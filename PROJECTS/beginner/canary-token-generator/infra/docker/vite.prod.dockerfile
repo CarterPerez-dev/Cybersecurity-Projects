@@ -35,7 +35,7 @@ RUN pnpm build
 # ============================================================================
 # PRODUCTION STAGE
 # ============================================================================
-FROM nginx:1.29-alpine AS production
+FROM nginx:1.31-alpine AS production
 
 RUN rm -rf /usr/share/nginx/html/* && \
     rm /etc/nginx/conf.d/default.conf
