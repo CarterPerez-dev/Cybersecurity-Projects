@@ -15,7 +15,7 @@ COPY frontend/ .
 
 RUN pnpm build
 
-FROM nginx:1.29-alpine
+FROM nginx:1.31-alpine
 
 COPY conf/nginx/nginx.prod.conf /etc/nginx/nginx.conf
 COPY conf/nginx/prod.nginx /etc/nginx/conf.d/default.conf
