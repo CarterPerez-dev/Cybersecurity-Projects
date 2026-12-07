@@ -185,6 +185,8 @@ Tools, courses, certifications, communities, and frameworks for cybersecurity pr
 
 **[CertGames](https://certgames.com)** - The platform I built to do all of this in one place: practice questions, Learn lessons, guided projects, and these roadmaps with progress tracking. FREE
 
+[OSV Supply Chain Vulnerabilities MCP Server](https://mcpstamp.com/free-servers/osv-supply-chain-vulnerabilities-mcp/) - Free zero-key MCP endpoint for querying open source package advisories and CVEs in hands-on security labs.
+
 
 ## License
 
