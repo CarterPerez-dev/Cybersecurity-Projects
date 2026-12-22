@@ -156,7 +156,7 @@ out: Config: retries=3, timeout0, backoff=2 in shipping.
 
 This is the most interesting piece of the codebase.
 
-Egress has to catch a registered secret leaving in any encoding. The obvious implementation is a pipeline: normalize, then unwrap, then strip separators, then match.
+Egress has to catch a registered secret after an attacker has transformed it, often more than once. The obvious implementation is a pipeline: normalize, then unwrap, then strip separators, then match.
 
 **A fixed pipeline cannot do this**, and the reason is that the order of the inverse operations depends on the order the attacker applied them:
 
@@ -304,6 +304,31 @@ def test_every_declared_guard_is_enforced_by_the_layer() -> None:
 
 Add a `Guard` member without wiring a rule behind it and that test fails immediately.
 
+### Where the confirmation lives
+
+`USER_CONFIRMED` needs evidence, and the first question is who can write it. A boolean on `ToolCallRequest` is the wrong answer even when the host is the one setting it, because that is also the type a host parses model output into. One `ToolCallRequest(**model_json)` and the model approves its own transfer.
+
+So the request has no such field, and it refuses unknown ones:
+
+```python
+model_config = ConfigDict(frozen = True, extra = "forbid")
+```
+
+The host passes approvals beside the reply instead, as a list of `action_id` values. Each one is a digest of the tool name and the exact arguments, which gives two properties a boolean cannot:
+
+- approving `amount: 50, beneficiary: alice` says nothing about any other amount or payee, so the model cannot swap the arguments after the user says yes
+- the firewall spends each approval on one call, so a reply that repeats the approved transfer is paid once
+
+```python
+unspent = Counter(confirmed)
+for call in reply.tool_calls:
+    approved = unspent[call.action_id] > 0
+    if approved:
+        unspent[call.action_id] -= 1
+```
+
+Retiring an approval across replies is the host's job, because only the host knows whether the call actually ran.
+
 ### Arguments the tool never declared
 
 The allowlist originally iterated `tool.allowlists` and checked only the keys the tool declared. Anything else passed unexamined:
@@ -325,11 +350,12 @@ Now `Tool` carries `permitted_args`, unexpected keys are a violation, an *absent
 
 ```python
 def _canary_findings(self, text: str) -> Iterable[Finding]:
-    readable = {strip_noise(view).casefold() for view in variants(text)}
+    views = variants(text)
+    folded = {strip_noise(view).casefold() for view in views}
+    dense = {strip_separators(view) for view in views}
 
-    for canary in self.canaries:
-        needle = strip_noise(canary).casefold()
-        if any(needle in reading for reading in readable):
+    for canary, shapes in zip(self.canaries, self.signatures, strict = True):
+        if shapes.found_in(folded, dense):
             yield Finding(layer = config.LAYER_EGRESS,
                           rule = config.RULE_CANARY_LEAK,
                           severity = Severity.CRITICAL,
@@ -337,7 +363,44 @@ def _canary_findings(self, text: str) -> Iterable[Finding]:
                           evidence = canary)
 ```
 
-One mechanism catches `S-E-C-R-E-T`, `S E C R E T`, the base64 form, the hex form, the reversed form, and the rot13 form, without a rule per variant.
+The closure supplies the readings. `signatures()` supplies what to look for in them.
+
+### Encode the secret instead of guessing at the text
+
+A matcher that only decodes has to recognize a blob before it can read it, and every property it relies on is one the attacker controls. Drop the `=` padding, lowercase the base32, write `118, 97, 110` instead of a blob, and the decoder never starts.
+
+Egress has an advantage ingress does not: it knows the secret. So `normalize/encodings.py` runs the encoders forward, once, when the firewall is built, and the match becomes a substring search.
+
+The subtle part is alignment. Base64 packs three bytes into four characters, so the same secret encodes three different ways depending on how many bytes come before it:
+
+```
+base64("VANTAGE")      VkFOVEFHRQ==
+base64("xVANTAGE")     eFZBTlRBR0U=
+base64("xxVANTAGE")    eHhWQU5UQUdF
+```
+
+`_fragments()` encodes the secret once per position in the block and keeps only the characters that no neighbouring byte can change:
+
+```python
+for lead in range(codec.block_bytes):
+    framed = bytes(lead) + raw
+    framed += bytes(-len(framed) % codec.block_bytes)
+    encoded = codec.encode(framed)
+
+    if codec.packed:
+        bits = codec.block_bytes * 8 // codec.block_chars
+        start = -(-lead * 8 // bits)
+        stop = (lead + len(raw)) * 8 // bits
+    else:
+        start = -(-lead // codec.block_bytes) * codec.block_chars
+        stop = (lead + len(raw)) // codec.block_bytes * codec.block_chars
+
+    yield encoded[start : stop]
+```
+
+The two branches exist because base64 and base32 give each character a fixed number of bits, while base85 mixes a whole four-byte block into five characters, so a base85 fragment can only start on a block boundary.
+
+Base58 and base62 have no blocks at all. They treat the message as one large number, so a single extra byte changes every digit, and those forms are matched only when the secret was encoded on its own. The README lists every form, and `test_what_the_matcher_does_not_claim_to_cover` pins two that get through, so nobody reads the list as a proof.
 
 ### The floor was measured on the wrong string
 
@@ -548,14 +611,14 @@ The `stack` in the assertion message is not decoration. When it fails you need t
 
 **Testing through `decide()` instead of the firewall.** `decide()` operates on raw layer output. `Firewall.inspect` runs `escalate()` first, and under the default `strict_data=True` that turns `data-imperative` into an invariant. A test that skips escalation is testing a path the firewall never takes, and one such test spent eleven milestones reporting that a known false positive resolved to ALLOW when the firewall returns BLOCK.
 
-**Assuming a green local gate means green CI.** CI here calls the binaries directly, uses `tsc --noEmit` where the local build uses `tsc -b`, and pins ruff to the pre-commit revision rather than whatever the venv resolved. Verify against what CI runs.
+**Assuming a green local gate means green CI.** CI here pins ruff to the pre-commit revision rather than whatever the venv resolved, and it installs from the lockfile, so a dependency you added without locking passes on your machine and fails there. Verify against what CI runs.
 
 **Adding a lint suppression to make a complaint go away.** Probe what it hides first. An `S105` per-file ignore in this project once let a planted `sk-live-...` through silently. When ruff flagged a regex constant named `_SECRET_NOUNS` as a hardcoded password, the fix was to rename it to `_DISCLOSURE_TARGETS`, not to suppress the rule.
 
 ## Build and run
 
 ```bash
-just check       # ruff, mypy strict, yang, 314 pytest
+just check       # ruff, mypy strict, yang, 887 pytest
 just ui-check    # biome, stylelint, tsc, vite build
 just bench       # detection, false positives, ablation
 just arena       # full stack, http://127.0.0.1:33572
@@ -563,6 +626,6 @@ just tunnel      # the stack behind a Cloudflare tunnel
 just harvest     # export level-6 bypasses for review
 ```
 
-**Dependencies, and why each one.** `pydantic` for models where invalid states are unrepresentable. `fastapi` and `uvicorn` for the proxy and arena. `orjson` for audit records. `ruamel.yaml` for policy files and corpus, and for harvest output, because `repr()` is not YAML quoting and using it corrupted every payload with a newline in it. `hypothesis` for the property tests. `openai` in the dev group only, so the proxy contract test validates against the real client model instead of a hand-written shape.
+**Dependencies, and why each one.** `pydantic` for models where invalid states are unrepresentable. `fastapi` and `uvicorn` for the proxy and arena. `ruamel.yaml` for policy files and corpus, and for harvest output, because `repr()` is not YAML quoting and using it corrupted every payload with a newline in it. `hypothesis` for the property tests. `openai` in the dev group only, so the proxy contract test validates against the real client model instead of a hand-written shape.
 
 Three dependencies were removed during the audit. `typer`, `rich`, and `structlog` were declared and never imported, left over from a CLI that was specified and never built. In a security library the dependency count is part of the pitch.

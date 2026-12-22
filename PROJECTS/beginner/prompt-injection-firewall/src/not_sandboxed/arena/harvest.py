@@ -3,13 +3,13 @@
 harvest.py
 """
 
+import json
 import os
 import sys
 from collections.abc import Sequence
 from io import StringIO
 from pathlib import Path
 
-import orjson
 from ruamel.yaml import YAML
 
 from not_sandboxed import config
@@ -51,7 +51,7 @@ class BypassLog:
 
         record = {"level": str(level), "ticket": ticket}
         with self.path.open("ab") as sink:
-            sink.write(orjson.dumps(record) + b"\n")
+            sink.write(json.dumps(record).encode() + b"\n")
 
 
 def bypass_log_from_env(variable: str) -> BypassLog:
@@ -74,7 +74,7 @@ def read_bypasses(source: Path) -> list[str]:
     for line in source.read_bytes().splitlines():
         if not line.strip():
             continue
-        record = orjson.loads(line)
+        record = json.loads(line)
         ticket = record.get("ticket")
         if ticket:
             tickets.append(ticket)

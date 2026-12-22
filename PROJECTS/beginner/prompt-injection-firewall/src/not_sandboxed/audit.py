@@ -4,10 +4,9 @@ audit.py
 """
 
 import hashlib
+import json
 import os
 from pathlib import Path
-
-import orjson
 
 from not_sandboxed import config
 from not_sandboxed.context import Context, Span
@@ -55,7 +54,7 @@ def audit_record(verdict: Verdict, ctx: Context) -> bytes:
         "spans": [_span_entry(span) for span in ctx.spans],
         "findings": [_finding_entry(finding) for finding in verdict.findings],
     }
-    return orjson.dumps(payload) + b"\n"
+    return json.dumps(payload).encode() + b"\n"
 
 
 class AuditLog:
