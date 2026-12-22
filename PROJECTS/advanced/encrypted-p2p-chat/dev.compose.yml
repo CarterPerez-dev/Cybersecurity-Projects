@@ -1,5 +1,7 @@
-# ©AngelaMos | 2025
-# Development Docker Compose
+# ©AngelaMos | 2026
+# dev.compose.yml
+
+name: encrypted-p2p-chat-dev
 
 services:
   postgres:
@@ -8,61 +10,56 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-chat_auth}
       POSTGRES_USER: ${POSTGRES_USER:-chat_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.development.example to .env.development}
       POSTGRES_INITDB_ARGS: "-E UTF8 --locale=C"
     volumes:
       - postgres_dev_data:/var/lib/postgresql
     ports:
-      - "${POSTGRES_HOST_PORT:-54332}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-54332}:5432"
     networks:
       - chat_network_dev
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-chat_user} -d ${POSTGRES_DB:-chat_auth}"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   surrealdb:
     image: surrealdb/surrealdb:v4.0.2
     container_name: chat-surrealdb-dev
+    # The image runs as a user that cannot write to a new named volume
     user: "0:0"
-    command: start --log trace --user root --pass ${SURREAL_PASSWORD:?SURREAL_PASSWORD required} rocksdb:/data/database.db
+    command: start --log info rocksdb:/data/database.db
     environment:
-      - SURREAL_USER=root
-      - SURREAL_PASS=${SURREAL_PASSWORD}
+      SURREAL_USER: root
+      SURREAL_PASS: ${SURREAL_PASSWORD:?copy .env.development.example to .env.development}
     volumes:
       - surreal_dev_data:/data
     ports:
-      - "${SURREAL_HOST_PORT:-7781}:8000"
+      - "127.0.0.1:${SURREAL_HOST_PORT:-47781}:8000"
     networks:
       - chat_network_dev
     healthcheck:
       test: ["CMD", "/surreal", "isready", "--endpoint", "http://localhost:8000"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   redis:
     image: redis:8-alpine
     container_name: chat-redis-dev
-    command: >
-      redis-server
-      --appendonly yes
-      --maxmemory 2gb
-      --maxmemory-policy allkeys-lru
-      --save 60 1000
-      --loglevel warning
+    command: redis-server --appendonly yes --loglevel warning
     volumes:
       - redis_dev_data:/data
     ports:
-      - "${REDIS_HOST_PORT:-43434}:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-43434}:6379"
     networks:
       - chat_network_dev
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
   backend:
     build:
@@ -70,24 +67,19 @@ services:
       dockerfile: conf/docker/dev/fastapi.dockerfile
     container_name: chat-backend-dev
     environment:
-      ENV: ${ENV:-development}
-      DEBUG: ${DEBUG:-true}
-      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY required}
+      ENV: development
+      DEBUG: "true"
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-chat_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-chat_auth}
-      SURREAL_URL: ${SURREAL_URL:-ws://surrealdb:8000}
-      SURREAL_USER: ${SURREAL_USER:-root}
+      SURREAL_URL: ws://surrealdb:8000
       SURREAL_PASSWORD: ${SURREAL_PASSWORD}
-      SURREAL_NAMESPACE: ${SURREAL_NAMESPACE:-chat}
-      SURREAL_DATABASE: ${SURREAL_DATABASE:-production}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      REDIS_URL: redis://redis:6379
       RP_ID: ${RP_ID:-localhost}
       RP_NAME: ${RP_NAME:-Encrypted P2P Chat}
-      RP_ORIGIN: ${RP_ORIGIN:-http://localhost:32342}
-      CORS_ORIGINS: ${CORS_ORIGINS}
+      RP_ORIGIN: ${RP_ORIGIN:-http://localhost:38181}
+      FORWARDED_ALLOW_IPS: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     volumes:
       - ./backend:/app
       - /app/.venv
-      - /app/__pycache__
     depends_on:
       postgres:
         condition: service_healthy
@@ -98,7 +90,7 @@ services:
     networks:
       - chat_network_dev
     ports:
-      - "${BACKEND_HOST_PORT:-30200}:8000"
+      - "127.0.0.1:${BACKEND_HOST_PORT:-30200}:8000"
     restart: unless-stopped
 
   frontend:
@@ -106,10 +98,6 @@ services:
       context: .
       dockerfile: conf/docker/dev/vite.dockerfile
     container_name: chat-frontend-dev
-    environment:
-      - VITE_API_URL=${VITE_API_URL:-http://localhost:8000}
-      - VITE_WS_URL=${VITE_WS_URL:-ws://localhost:8000}
-      - VITE_RP_ID=${VITE_RP_ID:-localhost}
     volumes:
       - ./frontend:/app
       - /app/node_modules
@@ -118,17 +106,18 @@ services:
     networks:
       - chat_network_dev
     ports:
-      - "${FRONTEND_DEV_PORT:-34343}:5173"
+      - "127.0.0.1:${FRONTEND_DEV_PORT:-34343}:5173"
     restart: unless-stopped
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.30-alpine
     container_name: chat-nginx-dev
     ports:
-      - "${NGINX_HTTP_PORT:-3234}:80"
+      - "127.0.0.1:${NGINX_HTTP_PORT:-38181}:80"
     volumes:
       - ./conf/nginx/dev.nginx:/etc/nginx/nginx.conf:ro
       - ./conf/nginx/http.conf:/etc/nginx/http.conf:ro
+      - ./conf/nginx/proxy.conf:/etc/nginx/proxy.conf:ro
     depends_on:
       - backend
       - frontend

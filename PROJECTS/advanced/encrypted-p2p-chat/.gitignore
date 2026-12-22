@@ -1,8 +1,8 @@
 # Environment
-/.env
-.env.local
-backend/.env
-frontend/.env
+.env
+.env.*
+!.env.example
+!.env.development.example
 
 # Python build artifacts (paths anchored to backend so frontend/src/lib stays tracked)
 __pycache__/

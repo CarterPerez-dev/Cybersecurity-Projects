@@ -1,75 +1,32 @@
-# ©AngelaMos | 2025
-# Production Nginx Configuration
-# - Serves static frontend from /usr/share/nginx/html
-# - Proxies /api and /ws to FastAPI backend
-# - Caching, compression, security headers, rate limiting
+# ©AngelaMos | 2026
+# prod.nginx
 
 user nginx;
 worker_processes auto;
-worker_rlimit_nofile 100000;
 error_log /var/log/nginx/error.log warn;
 pid /var/run/nginx.pid;
 
 events {
     worker_connections 4096;
-    use epoll;
-    multi_accept on;
 }
 
 http {
     include /etc/nginx/mime.types;
+    include /etc/nginx/http.conf;
     default_type application/octet-stream;
 
-    # WebSocket upgrade handling
-    map $http_upgrade $connection_upgrade {
-        default upgrade;
-        ''      close;
-    }
+    access_log /var/log/nginx/access.log main_timed;
 
-    upstream backend {
-        server backend:8000 max_fails=3 fail_timeout=30s;
-        keepalive 32;
-    }
-
-    # Rate limit zones
-    limit_req_zone $binary_remote_addr zone=api_limit:10m rate=10r/s;
-    limit_conn_zone $binary_remote_addr zone=conn_limit:10m;
-
-    # Logging with timing and buffering
-    log_format main_timed '$remote_addr - $remote_user [$time_local] '
-                          '"$request" $status $body_bytes_sent '
-                          '"$http_referer" "$http_user_agent" '
-                          'rt=$request_time urt="$upstream_response_time"';
-
-    access_log /var/log/nginx/access.log main_timed buffer=32k flush=5s;
-
-    # Performance
     sendfile on;
     tcp_nopush on;
-    tcp_nodelay on;
     keepalive_timeout 65;
-    keepalive_requests 100;
-    types_hash_max_size 2048;
     server_tokens off;
 
-    # File cache
-    open_file_cache max=10000 inactive=20s;
-    open_file_cache_valid 30s;
-    open_file_cache_min_uses 2;
-    open_file_cache_errors on;
-
-    # Buffer sizes
-    client_body_buffer_size 128k;
-    client_header_buffer_size 16k;
-    client_max_body_size 10m;
-    large_client_header_buffers 4 16k;
-
-    # Timeouts
+    client_max_body_size 1m;
     client_body_timeout 12s;
     client_header_timeout 12s;
     send_timeout 10s;
 
-    # Gzip compression
     gzip on;
     gzip_vary on;
     gzip_proxied any;
@@ -78,15 +35,10 @@ http {
     gzip_types
         text/plain
         text/css
-        text/xml
-        text/javascript
         application/json
         application/javascript
-        application/xml+rss
-        application/atom+xml
-        font/truetype
-        font/opentype
-        application/vnd.ms-fontobject
+        text/javascript
+        application/manifest+json
         image/svg+xml;
 
     server {
@@ -97,91 +49,43 @@ http {
         root /usr/share/nginx/html;
         index index.html;
 
-        # Security headers
-        add_header X-Frame-Options "SAMEORIGIN" always;
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header X-XSS-Protection "1; mode=block" always;
-        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-        add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+        include /etc/nginx/security.conf;
 
-        # WebSocket to backend
-        location /ws {
+        location = /ws {
+            limit_conn conn_limit 20;
+            include /etc/nginx/proxy.conf;
             proxy_pass http://backend;
-            proxy_http_version 1.1;
-            proxy_set_header Upgrade $http_upgrade;
-            proxy_set_header Connection $connection_upgrade;
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
             proxy_read_timeout 3600s;
             proxy_send_timeout 3600s;
-            proxy_connect_timeout 75s;
-            proxy_buffering off;
         }
 
-        # API routes with rate limiting
-        location /api {
+        # The trailing slashes strip /api before the request is passed on
+        location /api/ {
             limit_req zone=api_limit burst=20 nodelay;
             limit_conn conn_limit 20;
-
-            proxy_pass http://backend;
-            proxy_http_version 1.1;
-            proxy_set_header Connection "";
-            proxy_set_header Host $host;
-            proxy_set_header X-Real-IP $remote_addr;
-            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-            proxy_set_header X-Forwarded-Proto $scheme;
-
-            proxy_buffering on;
-            proxy_buffers 8 24k;
-            proxy_buffer_size 2k;
-
-            proxy_connect_timeout 75s;
-            proxy_send_timeout 30s;
+            include /etc/nginx/proxy.conf;
+            proxy_pass http://backend/;
             proxy_read_timeout 30s;
         }
 
-        # Static assets - aggressive caching
-        location ~* \.(jpg|jpeg|png|gif|ico|svg|webp|avif)$ {
-            expires 1y;
-            add_header Cache-Control "public, immutable";
+        # Vite puts a content hash in these names, so they never go stale
+        location /assets/ {
+            include /etc/nginx/security.conf;
+            add_header Cache-Control "public, max-age=31536000, immutable";
             access_log off;
+            try_files $uri =404;
         }
 
-        location ~* \.(css|js)$ {
-            expires 1y;
-            add_header Cache-Control "public, immutable";
+        location = /healthz {
             access_log off;
-        }
-
-        location ~* \.(woff|woff2|ttf|eot|otf)$ {
-            expires 1y;
-            add_header Cache-Control "public, immutable";
-            access_log off;
-        }
-
-        # index.html - never cache
-        location = /index.html {
-            add_header Cache-Control "no-cache, no-store, must-revalidate";
-        }
-
-        # SPA fallback
-        location / {
-            try_files $uri $uri/ /index.html;
-        }
-
-        location /health {
-            access_log off;
+            default_type text/plain;
             return 200 "healthy\n";
-            add_header Content-Type text/plain;
         }
 
-        # Deny hidden files
-        location ~ /\. {
-            deny all;
-            access_log off;
-            log_not_found off;
+        location / {
+            include /etc/nginx/security.conf;
+            add_header Cache-Control "no-cache";
+            try_files $uri /index.html;
         }
     }
 }
