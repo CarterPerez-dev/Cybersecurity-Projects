@@ -1,0 +1,399 @@
+# ©AngelaMos | 2026
+# test-projects.yml
+#
+# Every test suite CI runs and every stack it starts, read by workflows/test.yml.
+#   root   a pull request runs the entry when it changes a file in here
+#   dir    where the command runs, if that is not the root
+#   tool   which toolchain to set up
+#   apt    system packages the build needs
+# $START_STACK is scripts/start-stack.sh
+
+# Foundations
+- name: hash-identifier
+  root: PROJECTS/foundations/hash-identifier
+  tool: uv
+  run: uv run --frozen --extra dev pytest
+- name: http-headers-scanner
+  root: PROJECTS/foundations/http-headers-scanner
+  tool: uv
+  run: uv run --frozen --extra dev pytest
+- name: password-manager
+  root: PROJECTS/foundations/password-manager
+  tool: uv
+  run: uv run --frozen pytest
+
+# Python
+- name: caesar-cipher
+  root: PROJECTS/beginner/caesar-cipher
+  tool: uv
+  run: uv run --frozen --extra dev pytest
+- name: dns-lookup
+  root: PROJECTS/beginner/dns-lookup
+  tool: uv
+  run: uv run --frozen --extra dev pytest
+- name: base64-tool
+  root: PROJECTS/beginner/base64-tool
+  tool: uv
+  run: uv run --frozen --extra dev pytest
+- name: keylogger
+  root: PROJECTS/beginner/keylogger
+  tool: uv
+  apt: xvfb
+  run: xvfb-run --auto-servernum uv run --frozen --extra dev pytest
+- name: network-traffic-analyzer
+  root: PROJECTS/beginner/network-traffic-analyzer
+  dir: PROJECTS/beginner/network-traffic-analyzer/python
+  tool: uv
+  run: uv run --frozen pytest
+- name: network-traffic-analyzer-cpp
+  root: PROJECTS/beginner/network-traffic-analyzer
+  dir: PROJECTS/beginner/network-traffic-analyzer/cpp
+  tool: cmake
+  apt: ninja-build libboost-program-options-dev libpcap-dev
+  run: |
+    cmake --preset debug
+    cmake --build build/debug
+    sudo ctest --test-dir build/debug --output-on-failure
+- name: prompt-injection-firewall
+  root: PROJECTS/beginner/prompt-injection-firewall
+  tool: uv
+  run: uv run --frozen pytest
+- name: linux-ebpf-security-tracer
+  root: PROJECTS/beginner/linux-ebpf-security-tracer
+  tool: uv
+  run: uv run --frozen pytest -m "not integration"
+- name: dlp-scanner
+  root: PROJECTS/intermediate/dlp-scanner
+  tool: uv
+  run: uv run --frozen pytest
+- name: api-rate-limiter
+  root: PROJECTS/advanced/api-rate-limiter
+  tool: uv
+  run: uv run --frozen --extra dev pytest
+- name: bug-bounty-platform
+  root: PROJECTS/advanced/bug-bounty-platform
+  dir: PROJECTS/advanced/bug-bounty-platform/backend
+  tool: uv
+  run: |
+    docker run --detach --rm --name ci-postgres --publish 127.0.0.1:47433:5432 \
+      --env POSTGRES_PASSWORD=ci postgres:18-alpine
+    timeout 60 sh -c 'until docker exec ci-postgres pg_isready --quiet --host localhost; do sleep 1; done'
+    export TEST_DATABASE_URL=postgresql+asyncpg://postgres:ci@127.0.0.1:47433/postgres
+    uv run --frozen --extra dev pytest
+- name: siem-dashboard
+  root: PROJECTS/intermediate/siem-dashboard
+  dir: PROJECTS/intermediate/siem-dashboard/backend
+  tool: uv
+  run: |
+    docker run --detach --rm --name ci-mongo --publish 127.0.0.1:47662:27017 mongo:9.0
+    docker run --detach --rm --name ci-redis --publish 127.0.0.1:47672:6379 redis:7-alpine
+    timeout 60 sh -c 'until docker exec ci-mongo mongosh --quiet --eval 1; do sleep 1; done'
+    export MONGO_URI=mongodb://127.0.0.1:47662 REDIS_URL=redis://127.0.0.1:47672
+    uv run --frozen --extra dev pytest
+- name: api-security-scanner
+  root: PROJECTS/intermediate/api-security-scanner
+  dir: PROJECTS/intermediate/api-security-scanner/backend
+  tool: uv
+  run: uv run --frozen --extra dev pytest
+- name: ai-threat-detection
+  root: PROJECTS/advanced/ai-threat-detection
+  dir: PROJECTS/advanced/ai-threat-detection/backend
+  tool: uv
+  run: uv run --frozen --extra dev --extra ml pytest
+- name: rveng
+  root: PROJECTS/advanced/rveng
+  tool: uv
+  run: uv run --frozen pytest
+- name: encrypted-p2p-chat
+  root: PROJECTS/advanced/encrypted-p2p-chat
+  dir: PROJECTS/advanced/encrypted-p2p-chat/backend
+  tool: uv
+  run: |
+    docker run --detach --rm --name ci-postgres --publish 127.0.0.1:47433:5432 \
+      --env POSTGRES_PASSWORD=ci --env POSTGRES_DB=chat postgres:18-alpine
+    docker run --detach --rm --name ci-surrealdb --publish 127.0.0.1:47781:8000 \
+      surrealdb/surrealdb:v4.0.2 start --user root --pass ci memory
+    timeout 60 sh -c 'until docker exec ci-postgres pg_isready --quiet --host localhost; do sleep 1; done'
+    export TEST_POSTGRES_URL=postgresql+asyncpg://postgres:ci@127.0.0.1:47433/chat
+    export SURREAL_URL=ws://127.0.0.1:47781 SURREAL_PASSWORD=ci
+    uv run --frozen pytest
+
+# Go
+- name: simple-vulnerability-scanner
+  root: PROJECTS/beginner/simple-vulnerability-scanner
+  tool: go
+  run: go test -race ./...
+- name: steganography-multi-tool
+  root: PROJECTS/beginner/steganography-multi-tool
+  tool: go
+  run: go test -race ./...
+- name: systemd-persistence-scanner
+  root: PROJECTS/beginner/systemd-persistence-scanner
+  tool: go
+  run: go test -race ./...
+- name: canary-token-generator
+  root: PROJECTS/beginner/canary-token-generator
+  dir: PROJECTS/beginner/canary-token-generator/backend
+  tool: go
+  run: go test -race -tags=integration ./...
+- name: docker-security-audit
+  root: PROJECTS/intermediate/docker-security-audit
+  tool: go
+  run: go test -race ./...
+- name: secrets-scanner
+  root: PROJECTS/intermediate/secrets-scanner
+  tool: go
+  run: go test -race ./...
+- name: sbom-generator-vulnerability-matcher
+  root: PROJECTS/intermediate/sbom-generator-vulnerability-matcher
+  tool: go
+  run: go test -race ./...
+- name: security-news-scraper
+  root: PROJECTS/intermediate/security-news-scraper
+  tool: go
+  run: go test -race ./...
+- name: chaos-engineering-tool
+  root: PROJECTS/intermediate/chaos-engineering-tool
+  tool: go
+  run: go test -race ./...
+- name: honeypot-network
+  root: PROJECTS/advanced/honeypot-network
+  tool: go
+  run: |
+    go test -race ./...
+    just test-db
+- name: monitor-the-situation-dashboard
+  root: PROJECTS/advanced/monitor-the-situation-dashboard
+  dir: PROJECTS/advanced/monitor-the-situation-dashboard/backend
+  tool: go
+  run: go test -race ./...
+
+# Rust
+- name: binary-analysis-tool
+  root: PROJECTS/intermediate/binary-analysis-tool
+  dir: PROJECTS/intermediate/binary-analysis-tool/backend
+  tool: rust
+  run: |
+    docker run --detach --rm --name ci-postgres --publish 127.0.0.1:47433:5432 \
+      --env POSTGRES_PASSWORD=ci postgres:18-alpine
+    timeout 60 sh -c 'until docker exec ci-postgres pg_isready --quiet --host localhost; do sleep 1; done'
+    export DATABASE_URL=postgres://postgres:ci@127.0.0.1:47433/postgres
+    cargo test --locked --workspace -- --include-ignored
+- name: ja3-ja4-tls-fingerprinting
+  root: PROJECTS/intermediate/ja3-ja4-tls-fingerprinting
+  tool: rust
+  apt: libpcap-dev
+  run: cargo test --locked --workspace
+- name: zero-day-vulnerability-scanner
+  root: PROJECTS/advanced/zero-day-vulnerability-scanner
+  tool: rust
+  apt: clang llvm
+  run: cargo test --locked --workspace
+
+# Zig
+- name: hsm-emulator
+  root: PROJECTS/advanced/hsm-emulator
+  tool: zig
+  run: zig build test --summary all
+- name: zig-stateless-scanner
+  root: PROJECTS/advanced/zig-stateless-scanner
+  tool: zig
+  apt: nftables
+  run: |
+    zig build test --summary all
+    zig build test -Dxdp=true --summary all
+    # The scans run in a network namespace of their own, which needs no root
+    sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+    zig build e2e
+
+# One each
+- name: haskell-reverse-proxy
+  root: PROJECTS/advanced/haskell-reverse-proxy
+  tool: haskell
+  run: stack --no-terminal test --fast
+- name: credential-rotation-enforcer
+  root: PROJECTS/intermediate/credential-rotation-enforcer
+  tool: crystal
+  apt: libyaml-dev libsqlite3-dev
+  run: |
+    shards install --frozen
+    just test-unit
+    just db-up
+    just test-integration
+- name: credential-enumeration
+  root: PROJECTS/intermediate/credential-enumeration
+  tool: nim
+  run: |
+    mkdir -p bin
+    nim c -o:bin/credenum src/harvester.nim
+    nim c -r -o:bin/test_all --path:src tests/test_all.nim
+- name: firewall-rule-engine
+  root: PROJECTS/beginner/firewall-rule-engine
+  tool: v
+  run: v test src
+- name: hash-cracker
+  root: PROJECTS/beginner/hash-cracker
+  tool: cmake
+  apt: ninja-build libssl-dev libboost-program-options-dev
+  run: |
+    cmake --preset debug
+    cmake --build build/debug
+    ctest --test-dir build/debug --output-on-failure
+- name: simple-port-scanner
+  root: PROJECTS/beginner/simple-port-scanner
+  tool: cmake
+  apt: libboost-program-options-dev
+  run: |
+    cmake -B build
+    cmake --build build
+    ctest --test-dir build --output-on-failure
+- name: linux-cis-hardening-auditor
+  root: PROJECTS/beginner/linux-cis-hardening-auditor
+  tool: bash
+  run: bash tests/test_runner.sh
+- name: deserialization-gadget-lab (Ruby 3.4)
+  root: PROJECTS/beginner/deserialization-gadget-lab
+  tool: ruby
+  version: '3.4'
+  run: &ruby_suites |
+    for suite in test/marshal/parser_test.rb test/scanner_test.rb test/chains_test.rb \
+                 test/marshal/boundary_detector_test.rb test/marshal/load_guard_test.rb \
+                 test/psych/inspector_test.rb test/corpus_test.rb; do
+      ruby -Ilib -Itest "$suite" || exit 1
+    done
+- name: deserialization-gadget-lab (Ruby 4.0)
+  root: PROJECTS/beginner/deserialization-gadget-lab
+  tool: ruby
+  version: '4.0'
+  run: *ruby_suites
+
+# Compose stacks, in production and for development. Dependabot changes their
+# images, and no other test would notice one that does not start any more
+- name: ai-threat-detection stack
+  root: PROJECTS/advanced/ai-threat-detection
+  tool: docker
+  run: |
+    just env
+    mkdir logs && touch logs/access.log
+    printf '%s\n' "NGINX_LOG_DIR=$PWD/logs" "NGINX_LOG_GID=$(id -g)" \
+      GEOIP_ACCOUNT_ID=1 GEOIP_LICENSE_KEY=1 >> .env
+    "$START_STACK" http://localhost:46969/api/ready --scale geoip-updater=0
+- name: ai-threat-detection dev stack
+  root: PROJECTS/advanced/ai-threat-detection
+  tool: docker
+  run: |
+    cp .env.example .env
+    COMPOSE_FILE=dev.compose.yml "$START_STACK" http://localhost:46969
+- name: bug-bounty-platform stack
+  root: PROJECTS/advanced/bug-bounty-platform
+  tool: docker
+  run: |
+    just setup
+    "$START_STACK" http://localhost:8420
+- name: bug-bounty-platform dev stack
+  root: PROJECTS/advanced/bug-bounty-platform
+  tool: docker
+  run: |
+    just setup
+    COMPOSE_FILE=dev.compose.yml "$START_STACK" http://localhost:8420
+- name: encrypted-p2p-chat stack
+  root: PROJECTS/advanced/encrypted-p2p-chat
+  tool: docker
+  run: |
+    just env
+    "$START_STACK" http://localhost:38180
+- name: encrypted-p2p-chat dev stack
+  root: PROJECTS/advanced/encrypted-p2p-chat
+  tool: docker
+  run: |
+    just env
+    export COMPOSE_FILE=dev.compose.yml COMPOSE_ENV_FILES=.env.development
+    "$START_STACK" http://localhost:38181/api/health
+- name: honeypot-network stack
+  root: PROJECTS/advanced/honeypot-network
+  tool: docker
+  run: '"$START_STACK" http://localhost:7119/api/stats/overview'
+- name: honeypot-network dev stack
+  root: PROJECTS/advanced/honeypot-network
+  tool: docker
+  run: COMPOSE_FILE=dev.compose.yml "$START_STACK" http://localhost:56722/api/stats/overview
+- name: monitor-the-situation-dashboard stack
+  root: PROJECTS/advanced/monitor-the-situation-dashboard
+  tool: docker
+  run: |
+    cp .env.example.prod .env.prod
+    printf '%s\n' POSTGRES_USER=ci POSTGRES_PASSWORD=ci POSTGRES_DB=ci \
+      REDIS_PASSWORD=ci >> .env.prod
+    COMPOSE_ENV_FILES=.env.prod "$START_STACK" http://localhost:7729/api/v1/readyz
+- name: monitor-the-situation-dashboard dev stack
+  root: PROJECTS/advanced/monitor-the-situation-dashboard
+  tool: docker
+  run: |
+    just env-init
+    COMPOSE_FILE=dev.compose.yml "$START_STACK" http://localhost:8432/api/v1/readyz
+- name: rveng stack
+  root: PROJECTS/advanced/rveng
+  tool: docker
+  run: '"$START_STACK" http://localhost:8790'
+- name: rveng dev stack
+  root: PROJECTS/advanced/rveng
+  tool: docker
+  run: COMPOSE_FILE=dev.compose.yml "$START_STACK" http://localhost:8791
+- name: canary-token-generator stack
+  root: PROJECTS/beginner/canary-token-generator
+  tool: docker
+  run: |
+    just init
+    "$START_STACK" http://localhost:22784
+- name: canary-token-generator dev stack
+  root: PROJECTS/beginner/canary-token-generator
+  tool: docker
+  run: |
+    just init
+    export COMPOSE_FILE=dev.compose.yml COMPOSE_ENV_FILES=.env.development
+    "$START_STACK" http://localhost:58495
+- name: prompt-injection-firewall stack
+  root: PROJECTS/beginner/prompt-injection-firewall
+  tool: docker
+  run: |
+    cp .env.example .env
+    "$START_STACK" http://localhost:33572/api/levels
+- name: prompt-injection-firewall dev stack
+  root: PROJECTS/beginner/prompt-injection-firewall
+  tool: docker
+  run: |
+    cp .env.development.example .env.development
+    export COMPOSE_FILE=dev.compose.yml COMPOSE_ENV_FILES=.env.development
+    "$START_STACK" http://localhost:61878/api/levels
+- name: api-security-scanner stack
+  root: PROJECTS/intermediate/api-security-scanner
+  tool: docker
+  run: |
+    echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
+    "$START_STACK" http://localhost:44380
+- name: api-security-scanner dev stack
+  root: PROJECTS/intermediate/api-security-scanner
+  tool: docker
+  run: |
+    echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
+    COMPOSE_FILE=dev.compose.yml "$START_STACK" http://localhost:44380/health
+- name: binary-analysis-tool stack
+  root: PROJECTS/intermediate/binary-analysis-tool
+  tool: docker
+  run: '"$START_STACK" http://localhost:22784'
+- name: binary-analysis-tool dev stack
+  root: PROJECTS/intermediate/binary-analysis-tool
+  tool: docker
+  run: COMPOSE_FILE=dev.compose.yml "$START_STACK" http://localhost:58495/api/health
+- name: siem-dashboard stack
+  root: PROJECTS/intermediate/siem-dashboard
+  tool: docker
+  run: |
+    just env
+    "$START_STACK" http://localhost:8431
+- name: siem-dashboard dev stack
+  root: PROJECTS/intermediate/siem-dashboard
+  tool: docker
+  run: |
+    just env
+    COMPOSE_FILE=dev.compose.yml "$START_STACK" http://localhost:8431
