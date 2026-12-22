@@ -1,6 +1,8 @@
-# ©AngelaMos | 2025
-# Production FastAPI Dockerfile
-# Multi stage build, gunicorn with uvicorn workers
+# ©AngelaMos | 2026
+# fastapi.dockerfile
+#
+# One process on purpose: live connections are held in memory, so a second
+# worker would never see the sockets the first one accepted
 
 FROM python:3.13-slim AS builder
 
@@ -17,8 +19,9 @@ RUN apt-get update && \
     libpq-dev && \
     rm -rf /var/lib/apt/lists/*
 
-COPY backend/pyproject.toml ./
-RUN uv pip install --target /app/deps . gunicorn
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv export --frozen --no-emit-project --no-dev -o requirements.txt && \
+    uv pip install --target /app/deps -r requirements.txt
 
 FROM python:3.13-slim
 
@@ -45,9 +48,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
     CMD curl -f http://localhost:8000/health || exit 1
 
-CMD ["gunicorn", "app.main:app", \
-     "--workers", "4", \
-     "--worker-class", "uvicorn.workers.UvicornWorker", \
-     "--bind", "0.0.0.0:8000", \
-     "--access-logfile", "-", \
-     "--error-logfile", "-"]
+CMD ["uvicorn", "app.factory:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

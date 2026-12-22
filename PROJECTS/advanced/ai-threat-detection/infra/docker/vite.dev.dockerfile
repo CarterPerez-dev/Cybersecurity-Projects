@@ -4,15 +4,19 @@
 # Development Dockerfile for the Vite frontend with hot
 # reload
 #
-# Based on node:24-alpine with corepack-activated pnpm.
-# Copies package.json, runs pnpm install, copies the
-# frontend source, and starts the Vite dev server on port
-# 5173. Source code is bind-mounted from the host in
-# dev.compose.yml for HMR. Connects to dev.compose.yml
+# Based on node:26-alpine with a pinned pnpm. Copies
+# package.json, runs pnpm install, copies the frontend
+# source, and starts the Vite dev server on port 5173.
+# Source code is bind-mounted from the host in
+# dev.compose.yml for HMR, so startup installs again to
+# match the mounted package.json. Connects to
+# dev.compose.yml
 
-FROM node:25-alpine
+FROM node:26-alpine
 
-RUN corepack enable && corepack prepare pnpm@10.29.1 --activate
+RUN npm install -g pnpm@10.29.1
+
+ENV CI=true
 
 WORKDIR /app
 
@@ -23,4 +27,4 @@ COPY frontend/ .
 
 EXPOSE 5173
 
-CMD ["pnpm", "dev"]
+CMD ["sh", "-c", "pnpm install && exec pnpm dev --host 0.0.0.0"]

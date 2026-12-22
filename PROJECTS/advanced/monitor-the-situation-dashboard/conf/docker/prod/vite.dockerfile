@@ -1,15 +1,15 @@
 # ©AngelaMos | 2026
 # vite.dockerfile
 
-FROM node:25-alpine AS build
+FROM node:26-alpine AS build
 
-RUN corepack enable && corepack prepare pnpm@10.29.1 --activate
+RUN npm install -g pnpm@10.29.1
 
 WORKDIR /app
 
 COPY frontend/package.json frontend/pnpm-lock.yaml* frontend/.npmrc* ./
 
-RUN pnpm install --frozen-lockfile || pnpm install
+RUN pnpm install --frozen-lockfile
 
 COPY frontend/ .
 

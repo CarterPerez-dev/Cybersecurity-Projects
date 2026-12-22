@@ -18,10 +18,12 @@ RUN apt-get update && \
     curl && \
     rm -rf /var/lib/apt/lists/*
 
-COPY backend/pyproject.toml ./
-RUN uv pip install --system -e .[dev]
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv export --frozen --no-emit-project --extra dev -o /tmp/requirements.txt && \
+    uv pip install --system -r /tmp/requirements.txt
 
 COPY backend/ .
+RUN uv pip install --system --no-deps -e .
 
 EXPOSE 8000
 

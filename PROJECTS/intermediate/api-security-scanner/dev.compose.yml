@@ -15,7 +15,7 @@ services:
     ports:
       - "127.0.0.1:${HOST_DB_PORT:-44432}:5432"
     volumes:
-      - postgres_data_dev:/var/lib/postgresql/data
+      - postgres_data_dev:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-apiuser} -d ${POSTGRES_DB:-apisecurity}"]
       interval: 10s

@@ -1,9 +1,11 @@
 # ©AngelaMos | 2026
 # vite.dockerfile
 
-FROM node:25-alpine
+FROM node:26-alpine
 
-RUN corepack enable && corepack prepare pnpm@10.29.1 --activate
+RUN npm install -g pnpm@10.29.1
+
+ENV CI=true
 
 WORKDIR /app
 
@@ -15,4 +17,4 @@ COPY frontend/ .
 
 EXPOSE 5173
 
-CMD ["pnpm", "run", "dev", "--", "--host", "0.0.0.0"]
+CMD ["sh", "-c", "pnpm install && exec pnpm dev --host 0.0.0.0"]

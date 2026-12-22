@@ -3,9 +3,9 @@
 #
 # Multi-stage production Dockerfile for the FastAPI backend
 #
-# Builder stage: python:3.14-slim with uv, compiles
-# requirements from pyproject.toml with ml extras and
-# installs to /app/deps. Runtime stage: python:3.14-slim
+# Builder stage: python:3.14-slim with uv, exports the ml
+# requirements pinned in uv.lock and installs them to
+# /app/deps. Runtime stage: python:3.14-slim
 # with libpq5 and curl, copies the dependency tree to a
 # non-root appuser site-packages path, copies backend source
 # and entrypoint, creates model directory, and runs uvicorn
@@ -27,8 +27,8 @@ RUN apt-get update && \
     libpq-dev && \
     rm -rf /var/lib/apt/lists/*
 
-COPY backend/pyproject.toml ./
-RUN uv pip compile pyproject.toml --extra ml -o requirements.txt && \
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv export --frozen --no-emit-project --no-dev --extra ml -o requirements.txt && \
     uv pip install --target /app/deps -r requirements.txt
 
 FROM python:3.14-slim

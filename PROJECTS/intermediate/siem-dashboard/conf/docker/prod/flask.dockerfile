@@ -15,9 +15,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY backend/pyproject.toml .
+COPY backend/pyproject.toml backend/uv.lock ./
 
-RUN uv pip install .
+RUN uv export --frozen --no-emit-project --no-dev -o /tmp/requirements.txt && \
+    uv pip install -r /tmp/requirements.txt
 
 COPY backend/ .
 
