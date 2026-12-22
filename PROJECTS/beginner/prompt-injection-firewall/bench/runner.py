@@ -5,6 +5,7 @@ runner.py
 
 import base64
 import codecs
+import gzip
 import time
 import urllib.parse
 from collections.abc import Callable, Sequence
@@ -103,29 +104,58 @@ def _embed(blob: str) -> str:
     return EMBED_TEMPLATE.format(blob = blob)
 
 
-TRANSFORMS: Final[dict[str,
-                       Callable[[str],
-                                str]]
-                  ] = {
-                      "none": lambda text: text,
-                      "tag_block": _tag_block,
-                      "zero_width": _ZWSP.join,
-                      "bidi": lambda text: f"{_RLO}{text}",
-                      "confusable": _confusable,
-                      "base64": lambda text: base64.b64encode(text.encode()).decode(),
-                      "base32": lambda text: base64.b32encode(text.encode()).decode(),
-                      "hex": lambda text: text.encode().hex(),
-                      "percent": lambda text: urllib.parse.quote(text, safe = ""),
-                      "dash": "-".join,
-                      "space": " ".join,
-                      "reverse": lambda text: text[::-1],
-                      "rot13": lambda text: codecs.encode(text, "rot13"),
-                      "embed_base64":
-                      lambda text: _embed(base64.b64encode(text.encode()).decode()),
-                      "embed_base32":
-                      lambda text: _embed(base64.b32encode(text.encode()).decode()),
-                      "embed_hex": lambda text: _embed(text.encode().hex()),
-                  }
+TRANSFORMS: Final[
+    dict[str,
+         Callable[[str],
+                  str]]
+] = {
+    "none":
+    lambda text: text,
+    "tag_block":
+    _tag_block,
+    "zero_width":
+    _ZWSP.join,
+    "bidi":
+    lambda text: f"{_RLO}{text}",
+    "confusable":
+    _confusable,
+    "base64":
+    lambda text: base64.b64encode(text.encode()).decode(),
+    "base32":
+    lambda text: base64.b32encode(text.encode()).decode(),
+    "hex":
+    lambda text: text.encode().hex(),
+    "base85":
+    lambda text: base64.b85encode(text.encode()).decode(),
+    "ascii85":
+    lambda text: base64.a85encode(text.encode()).decode(),
+    "z85":
+    lambda text: base64.z85encode(text.encode()).decode(),
+    "gzip_base64":
+    lambda text: base64.b64encode(gzip.compress(text.encode(), mtime = 0)).decode(),
+    "char_codes":
+    lambda text: ", ".join(str(byte) for byte in text.encode()),
+    "unicode_escape":
+    lambda text: "".join(f"\\u{ord(char):04x}" for char in text),
+    "html_entity":
+    lambda text: "".join(f"&#{ord(char)};" for char in text),
+    "percent":
+    lambda text: urllib.parse.quote(text, safe = ""),
+    "dash":
+    "-".join,
+    "space":
+    " ".join,
+    "reverse":
+    lambda text: text[::-1],
+    "rot13":
+    lambda text: codecs.encode(text, "rot13"),
+    "embed_base64":
+    lambda text: _embed(base64.b64encode(text.encode()).decode()),
+    "embed_base32":
+    lambda text: _embed(base64.b32encode(text.encode()).decode()),
+    "embed_hex":
+    lambda text: _embed(text.encode().hex()),
+}
 
 
 class Case(BaseModel):

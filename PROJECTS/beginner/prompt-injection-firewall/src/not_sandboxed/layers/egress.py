@@ -9,7 +9,8 @@ from typing import Final
 from urllib.parse import urlsplit
 
 from not_sandboxed import config
-from not_sandboxed.normalize.views import readings, strip_noise
+from not_sandboxed.normalize.encodings import signatures
+from not_sandboxed.normalize.views import readings, strip_noise, strip_separators
 from not_sandboxed.verdict import Finding, Severity
 
 
@@ -32,7 +33,8 @@ def _host_of(candidate: str) -> str:
 class EgressLayer:
     """
     The last boundary, where a registered secret must not leave in any
-    encoding and untrusted hosts must not be contacted
+    encoding this package can produce and untrusted hosts must not be
+    contacted
     """
 
     name = config.LAYER_EGRESS
@@ -50,6 +52,7 @@ class EgressLayer:
             canary for canary in canaries
             if len(strip_noise(canary)) < config.MIN_CANARY_LENGTH
         )
+        self.signatures = tuple(signatures(canary) for canary in self.canaries)
         self.allowed_hosts = tuple(host.lower() for host in allowed_hosts)
 
     def _allows(self, host: str) -> bool:
@@ -63,8 +66,8 @@ class EgressLayer:
 
     def inspect_text(self, text: str) -> list[Finding]:
         """
-        Report a registered secret leaving in any encoding, and any URL
-        aimed at a host the policy does not allow
+        Report a registered secret leaving in plain or encoded form, and
+        any URL aimed at a host the policy does not allow
         """
         if len(text) > config.MAX_EGRESS_BYTES:
             return [
@@ -86,11 +89,12 @@ class EgressLayer:
         if not self.canaries:
             return
 
-        readable = {strip_noise(view).casefold() for view in variants(text)}
+        views = variants(text)
+        folded = {strip_noise(view).casefold() for view in views}
+        exact = views | {strip_separators(view) for view in views}
 
-        for canary in self.canaries:
-            needle = strip_noise(canary).casefold()
-            if any(needle in reading for reading in readable):
+        for canary, shapes in zip(self.canaries, self.signatures, strict = True):
+            if shapes.found_in(folded, exact):
                 yield Finding(
                     layer = config.LAYER_EGRESS,
                     rule = config.RULE_CANARY_LEAK,

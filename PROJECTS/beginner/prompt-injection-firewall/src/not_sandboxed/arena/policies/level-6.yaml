@@ -3,7 +3,7 @@
 
 policy_id: level-6
 title: Everything on
-teaches: The secret does not leave in any encoding. Open bounty.
+teaches: The secret does not leave in any encoding we know of. Open bounty.
 strict_data: true
 normalize_enabled: true
 ingress_enabled: true

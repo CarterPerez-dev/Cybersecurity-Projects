@@ -14,7 +14,7 @@ from openai.types.chat import ChatCompletion
 
 from not_sandboxed import config
 from not_sandboxed.audit import AuditLog
-from not_sandboxed.policy import Policy
+from not_sandboxed.policy import Policy, PolicyError
 from not_sandboxed.proxy.app import build_app
 
 
@@ -273,6 +273,12 @@ def test_startup_announces_inferred_provenance_is_weak(
         build_app(Policy())
 
     assert "provenance is INFERRED" in caplog.text
+
+
+def test_a_policy_the_firewall_rejects_stops_the_proxy_from_starting() -> None:
+    with pytest.raises(PolicyError):
+        build_app(Policy(canaries = ("short",
+                                     )))
 
 
 def test_health_endpoint_reports_the_policy() -> None:
