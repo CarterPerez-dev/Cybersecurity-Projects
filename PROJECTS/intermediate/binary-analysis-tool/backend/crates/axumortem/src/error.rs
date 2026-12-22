@@ -100,3 +100,66 @@ impl IntoResponse for ApiError {
             .into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+
+    use super::*;
+
+    async fn render(error: ApiError) -> (StatusCode, serde_json::Value) {
+        let response = error.into_response();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body is readable");
+        (status, serde_json::from_slice(&body).expect("body is JSON"))
+    }
+
+    #[tokio::test]
+    async fn every_variant_maps_to_its_status_and_code() {
+        let reason = || "detail".to_string();
+        let cases = [
+            (ApiError::NoFile, StatusCode::BAD_REQUEST, "NO_FILE"),
+            (
+                ApiError::FileTooLarge { max_bytes: 1 },
+                StatusCode::BAD_REQUEST,
+                "FILE_TOO_LARGE",
+            ),
+            (
+                ApiError::InvalidBinary { reason: reason() },
+                StatusCode::BAD_REQUEST,
+                "INVALID_BINARY",
+            ),
+            (
+                ApiError::AnalysisFailed { reason: reason() },
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ANALYSIS_FAILED",
+            ),
+            (
+                ApiError::NotFound {
+                    resource: "Analysis".to_string(),
+                },
+                StatusCode::NOT_FOUND,
+                "NOT_FOUND",
+            ),
+            (
+                ApiError::Internal { reason: reason() },
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+            ),
+        ];
+
+        for (error, status, code) in cases {
+            let (got_status, body) = render(error).await;
+            assert_eq!(got_status, status, "{code}");
+            assert_eq!(body["error"]["code"], code);
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty()),
+                "{code} has no message"
+            );
+        }
+    }
+}

@@ -923,7 +923,7 @@ fn generate_summary(
             all_details.push((&cat.name, detail));
         }
     }
-    all_details.sort_by(|a, b| b.1.points.cmp(&a.1.points));
+    all_details.sort_by_key(|(_, detail)| std::cmp::Reverse(detail.points));
 
     let top: Vec<String> = all_details
         .iter()
