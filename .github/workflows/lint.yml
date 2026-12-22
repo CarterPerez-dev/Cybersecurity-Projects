@@ -9,6 +9,38 @@ on:
 
 
 jobs:
+  # What no project can check on its own
+  scripts:
+    name: Lint installers
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Compare the functions that the installers share
+      run: python3 .github/scripts/shared-functions.py
+
+    - name: Run shellcheck
+      run: git ls-files -z '*install.sh' '.github/scripts/*.sh' | xargs -0 shellcheck
+
+    # The one of a project overrides the one at the root
+    - name: Compare the copies of .gitattributes
+      run: git ls-files -z 'PROJECTS/*/.gitattributes' | xargs -0 -n 1 cmp .gitattributes
+
+    # No script starts with the line ends of Windows, and git writes those there
+    # unless .gitattributes forbids it
+    - name: Look for scripts that a checkout on Windows would break
+      run: |
+        git clone --quiet --config core.autocrlf=true . "$RUNNER_TEMP/windows"
+        cd "$RUNNER_TEMP/windows"
+        broken=$(git ls-files -z '*.sh' '*justfile' '*Justfile' | xargs -0 grep -lI $'\r$' || true)
+        echo "${broken:-none}"
+        [[ -z "$broken" ]]
+
   lint:
     name: Lint ${{ matrix.name }}
     runs-on: ubuntu-latest
