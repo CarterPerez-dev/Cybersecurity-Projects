@@ -88,7 +88,6 @@ def create_app() -> FastAPI:
             "url": settings.APP_LICENSE_URL,
         },
         openapi_tags = OPENAPI_TAGS,
-        openapi_version = "3.1.0",
         lifespan = lifespan,
         root_path = "/api",
         openapi_url = "/openapi.json",
