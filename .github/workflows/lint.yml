@@ -149,6 +149,9 @@ jobs:
           - name: steganography-multi-tool
             type: go
             path: PROJECTS/beginner/steganography-multi-tool
+          - name: security-news-scraper
+            type: go
+            path: PROJECTS/intermediate/security-news-scraper
           # Nim
           - name: credential-enumeration
             type: nim

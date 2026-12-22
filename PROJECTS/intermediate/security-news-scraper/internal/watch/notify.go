@@ -80,15 +80,7 @@ func buildPayload(r Report) webhookPayload {
 	summary := summarize(r)
 	items := make([]webhookItem, len(r.Notable))
 	for i, n := range r.Notable {
-		items[i] = webhookItem{
-			Title:   n.Title,
-			URL:     n.URL,
-			Score:   n.Score,
-			MaxCVSS: n.MaxCVSS,
-			IsKEV:   n.IsKEV,
-			CVEs:    n.CVEs,
-			Sources: n.Sources,
-		}
+		items[i] = webhookItem(n)
 	}
 	return webhookPayload{Text: summary, Content: summary, Items: items}
 }

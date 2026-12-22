@@ -4,7 +4,9 @@
 package setup
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -100,6 +102,19 @@ func TestSaveTightensExistingLooseFile(t *testing.T) {
 	}
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
 		t.Errorf("Save left perms %o on a pre-existing 0644 file, want 600", fi.Mode().Perm())
+	}
+}
+
+func TestFailedSaveLeavesNoCopyOfTheCredentials(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credentials")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCredentials(path, map[string]string{"OPENAI_API_KEY": "k"}); err == nil {
+		t.Fatal("a file replaced a directory")
+	}
+	if _, err := os.Stat(path + tmpSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("temporary copy still present: %v", err)
 	}
 }
 

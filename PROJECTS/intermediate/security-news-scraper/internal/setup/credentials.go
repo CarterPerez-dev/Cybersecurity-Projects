@@ -5,6 +5,7 @@ package setup
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -131,15 +132,20 @@ func writeCredentials(path string, kv map[string]string) error {
 
 	tmp := path + tmpSuffix
 	if err := os.WriteFile(tmp, []byte(b.String()), filePerm); err != nil {
-		return fmt.Errorf("setup: write credentials: %w", err)
+		return errors.Join(fmt.Errorf("setup: write credentials: %w", err), removeIfPresent(tmp))
 	}
 	if err := os.Chmod(tmp, filePerm); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("setup: secure credentials: %w", err)
+		return errors.Join(fmt.Errorf("setup: secure credentials: %w", err), removeIfPresent(tmp))
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("setup: replace credentials: %w", err)
+		return errors.Join(fmt.Errorf("setup: replace credentials: %w", err), removeIfPresent(tmp))
+	}
+	return nil
+}
+
+func removeIfPresent(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("setup: %s still holds credentials, delete it: %w", path, err)
 	}
 	return nil
 }

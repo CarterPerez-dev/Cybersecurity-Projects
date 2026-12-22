@@ -5,6 +5,7 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -30,7 +31,7 @@ func TestMockProvider(t *testing.T) {
 	if me.Name() != "mock" {
 		t.Errorf("default Name = %q, want mock", me.Name())
 	}
-	if _, err := me.Generate(context.Background(), IdeationRequest{}); err != sentinel {
+	if _, err := me.Generate(context.Background(), IdeationRequest{}); !errors.Is(err, sentinel) {
 		t.Errorf("err = %v, want the injected sentinel", err)
 	}
 }

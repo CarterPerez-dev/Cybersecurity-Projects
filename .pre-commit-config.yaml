@@ -196,6 +196,22 @@ repos:
         types: [go]
         pass_filenames: false
 
+      - id: golangci-lint-steganography-multi-tool
+        name: golangci-lint (steganography-multi-tool)
+        entry: bash -c 'cd PROJECTS/beginner/steganography-multi-tool && golangci-lint run --fix'
+        language: system
+        files: ^PROJECTS/beginner/steganography-multi-tool/
+        types: [go]
+        pass_filenames: false
+
+      - id: golangci-lint-security-news-scraper
+        name: golangci-lint (security-news-scraper)
+        entry: bash -c 'cd PROJECTS/intermediate/security-news-scraper && golangci-lint run --fix'
+        language: system
+        files: ^PROJECTS/intermediate/security-news-scraper/
+        types: [go]
+        pass_filenames: false
+
   # Biome Frontend Checks
   - repo: local
     hooks:
@@ -274,6 +290,20 @@ repos:
         entry: bash -c 'cd PROJECTS/intermediate/ja3-ja4-tls-fingerprinting/frontend && pnpm biome check .'
         language: system
         files: ^PROJECTS/intermediate/ja3-ja4-tls-fingerprinting/frontend/src/
+        pass_filenames: false
+
+      - id: biome-rveng
+        name: biome check (rveng frontend)
+        entry: bash -c 'cd PROJECTS/advanced/rveng/frontend && pnpm biome check .'
+        language: system
+        files: ^PROJECTS/advanced/rveng/frontend/src/
+        pass_filenames: false
+
+      - id: biome-prompt-injection-firewall
+        name: biome check (prompt-injection-firewall frontend)
+        entry: bash -c 'cd PROJECTS/beginner/prompt-injection-firewall/frontend && pnpm biome check .'
+        language: system
+        files: ^PROJECTS/beginner/prompt-injection-firewall/frontend/src/
         pass_filenames: false
 
   # Stylelint SCSS Checks

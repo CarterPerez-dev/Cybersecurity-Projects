@@ -1,0 +1,63 @@
+# ©AngelaMos | 2026
+# .golangci.yml
+
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+    - ineffassign
+    - gocritic
+    - gosec
+    - misspell
+    - unconvert
+    - unparam
+    - bodyclose
+    - rowserrcheck
+    - sqlclosecheck
+    - errorlint
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (*database/sql.Rows).Close
+        - (*github.com/CarterPerez-dev/nadezhda/internal/store.Store).Close
+    gosec:
+      excludes:
+        - G101
+        - G104
+        - G304
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+      - path: internal/store/watch\.go
+        linters:
+          - gosec
+        text: G202
+      - path: internal/tui/browser\.go
+        linters:
+          - gosec
+        text: G204
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

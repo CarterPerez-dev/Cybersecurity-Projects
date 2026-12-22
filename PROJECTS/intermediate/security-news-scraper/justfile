@@ -21,10 +21,10 @@ vet:
     go vet ./...
 
 fmt:
-    gofmt -w .
+    golangci-lint fmt
 
-lint: vet
-    test -z "$(gofmt -l .)"
+lint:
+    golangci-lint run
 
 tidy:
     go mod tidy

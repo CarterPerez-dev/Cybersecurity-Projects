@@ -100,12 +100,9 @@ func TestStripHTML(t *testing.T) {
 	}
 }
 
-func TestContentHashDeterministic(t *testing.T) {
-	const u = "https://example.com/a"
-	if ContentHash(u) != ContentHash(u) {
-		t.Error("ContentHash not deterministic")
-	}
-	if len(ContentHash(u)) != 64 {
-		t.Errorf("ContentHash length = %d, want 64 hex chars", len(ContentHash(u)))
+func TestContentHashMatchesHashesAlreadyInTheDatabase(t *testing.T) {
+	const want = "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac"
+	if got := ContentHash("https://example.com/a"); got != want {
+		t.Errorf("ContentHash = %s, want %s", got, want)
 	}
 }
