@@ -20,6 +20,7 @@ from webauthn import (
 from webauthn.helpers.structs import (
     AttestationConveyancePreference,
     AuthenticatorSelectionCriteria,
+    CredentialDeviceType,
     PublicKeyCredentialDescriptor,
     ResidentKeyRequirement,
     UserVerificationRequirement,
@@ -43,6 +44,11 @@ logger = logging.getLogger(__name__)
 class PasskeyManager:
     """
     WebAuthn passkey manager for registration and authentication
+
+    A passkey is the only factor here, so both ceremonies demand proof
+    that the authenticator verified its user with a PIN or biometric.
+    Asking for it in the options is a request. Checking the signed flag
+    is what enforces it
     """
     def __init__(self) -> None:
         """
@@ -57,19 +63,11 @@ class PasskeyManager:
         user_id: bytes,
         username: str,
         display_name: str,
-        exclude_credentials: list[bytes] | None = None,
     ) -> RegistrationOptionsResponse:
         """
         Generate WebAuthn registration options for passkey creation
         """
         challenge = secrets.token_bytes(WEBAUTHN_CHALLENGE_BYTES)
-
-        exclude_creds = []
-        if exclude_credentials:
-            exclude_creds = [
-                PublicKeyCredentialDescriptor(id = cred_id)
-                for cred_id in exclude_credentials
-            ]
 
         options = generate_registration_options(
             rp_id = self.rp_id,
@@ -83,10 +81,7 @@ class PasskeyManager:
                 resident_key = ResidentKeyRequirement.REQUIRED,
                 user_verification = UserVerificationRequirement.REQUIRED,
             ),
-            exclude_credentials = exclude_creds,
         )
-
-        logger.debug("Generated registration options for user %s", username)
 
         return RegistrationOptionsResponse(
             options = options_to_json_dict(options),
@@ -102,31 +97,27 @@ class PasskeyManager:
         """
         Verify WebAuthn registration response
         """
-        verified_registration = verify_registration_response(
+        verified = verify_registration_response(
             credential = credential,
             expected_challenge = expected_challenge,
             expected_rp_id = self.rp_id,
             expected_origin = self.rp_origin,
+            require_user_verification = True,
         )
 
         logger.info(
             "Verified registration for credential %s...",
-            bytes_to_base64url(verified_registration.credential_id)[: 16]
+            bytes_to_base64url(verified.credential_id)[: 16]
         )
 
         return VerifiedRegistration(
-            credential_id = verified_registration.credential_id,
-            credential_public_key = verified_registration.credential_public_key,
-            sign_count = verified_registration.sign_count,
-            aaguid = verified_registration.aaguid,
-            attestation_object = verified_registration.attestation_object,
-            credential_type = verified_registration.credential_type,
-            user_verified = verified_registration.user_verified,
-            attestation_format = verified_registration.fmt,
-            credential_device_type = verified_registration.credential_device_type,
-            credential_backed_up = verified_registration.credential_backed_up,
-            backup_eligible = (verified_registration.credential_backup_eligible),
-            backup_state = verified_registration.credential_backed_up,
+            credential_id = verified.credential_id,
+            credential_public_key = verified.credential_public_key,
+            sign_count = verified.sign_count,
+            aaguid = verified.aaguid,
+            attestation_format = verified.fmt,
+            backup_eligible = self._can_be_backed_up(verified.credential_device_type),
+            backup_state = verified.credential_backed_up,
         )
 
     def generate_authentication_options(
@@ -152,8 +143,6 @@ class PasskeyManager:
             user_verification = UserVerificationRequirement.REQUIRED,
         )
 
-        logger.debug("Generated authentication options")
-
         return AuthenticationOptionsResponse(
             options = options_to_json_dict(options),
             challenge = challenge,
@@ -168,43 +157,36 @@ class PasskeyManager:
         credential_current_sign_count: int,
     ) -> VerifiedAuthentication:
         """
-        Verify WebAuthn authentication response and check signature counter
+        Verify WebAuthn authentication response
+
+        The library also refuses a signature counter that did not move
+        forward, which is the sign of a cloned authenticator
         """
-        verified_authentication = verify_authentication_response(
+        verified = verify_authentication_response(
             credential = credential,
             expected_challenge = expected_challenge,
             expected_rp_id = self.rp_id,
             expected_origin = self.rp_origin,
             credential_public_key = credential_public_key,
             credential_current_sign_count = credential_current_sign_count,
-        )
-
-        new_sign_count = verified_authentication.new_sign_count
-
-        if (credential_current_sign_count != 0 and new_sign_count != 0
-                and new_sign_count <= credential_current_sign_count):
-            logger.error(
-                "Signature counter did not increase: current=%s, new=%s. Possible cloned authenticator detected!",
-                credential_current_sign_count,
-                new_sign_count
-            )
-            raise ValueError(
-                "Signature counter anomaly detected - potential cloned authenticator"
-            )
-
-        logger.info(
-            "Verified authentication with counter %s -> %s",
-            credential_current_sign_count,
-            new_sign_count
+            require_user_verification = True,
         )
 
         return VerifiedAuthentication(
-            new_sign_count = new_sign_count,
-            credential_id = verified_authentication.credential_id,
-            user_verified = verified_authentication.user_verified,
-            backup_state = verified_authentication.credential_backed_up,
-            backup_eligible = verified_authentication.credential_backup_eligible,
+            new_sign_count = verified.new_sign_count,
+            backup_state = verified.credential_backed_up,
+            backup_eligible = self._can_be_backed_up(verified.credential_device_type),
         )
+
+    @staticmethod
+    def _can_be_backed_up(device_type: CredentialDeviceType) -> bool:
+        """
+        Whether a passkey may be synced to other devices
+
+        The library folds the backup-eligible flag into the device type
+        and does not expose it separately
+        """
+        return device_type is CredentialDeviceType.MULTI_DEVICE
 
 
 passkey_manager = PasskeyManager()

@@ -3,7 +3,6 @@
 dependencies.py
 """
 
-import logging
 import secrets
 from uuid import UUID
 
@@ -20,9 +19,6 @@ from app.core.redis_manager import redis_manager
 from app.models.Base import get_session
 from app.models.User import User
 from app.services.auth_service import auth_service
-
-
-logger = logging.getLogger(__name__)
 
 
 async def issue_session(response: Response, user: User) -> str:
@@ -59,44 +55,20 @@ async def revoke_session(response: Response, token: str | None) -> None:
     )
 
 
-async def current_user(
-    chat_session: str | None = Cookie(default = None,
-                                      alias = SESSION_COOKIE_NAME),
-    session: AsyncSession = Depends(get_session),
-) -> User:
+async def user_for_session(session: AsyncSession, token: str | None) -> User | None:
     """
-    Resolve the user bound to the current session cookie or 401
+    The active user a session token belongs to, or nothing when the
+    token is unknown, expired, or its account was deactivated
     """
-    if not chat_session:
-        raise HTTPException(
-            status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = "Not authenticated",
-        )
+    if not token:
+        return None
 
-    user_id_str = await redis_manager.get_session_user(chat_session)
-    if user_id_str is None:
-        raise HTTPException(
-            status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = "Session expired or invalid",
-        )
+    user_id = await redis_manager.get_session_user(token)
+    if user_id is None:
+        return None
 
-    try:
-        user_id = UUID(user_id_str)
-    except ValueError as exc:
-        logger.error("Corrupt session payload for token: %s", exc)
-        raise HTTPException(
-            status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = "Session expired or invalid",
-        ) from exc
-
-    user = await auth_service.get_user_by_id(session = session, user_id = user_id)
-    if user is None or not user.is_active:
-        raise HTTPException(
-            status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = "Session expired or invalid",
-        )
-
-    return user
+    user = await auth_service.get_user_by_id(session, UUID(user_id))
+    return user if user is not None and user.is_active else None
 
 
 async def session_token_from_cookie(
@@ -107,3 +79,19 @@ async def session_token_from_cookie(
     Pass-through dependency to read the session cookie value
     """
     return chat_session
+
+
+async def current_user(
+    token: str | None = Depends(session_token_from_cookie),
+    session: AsyncSession = Depends(get_session),
+) -> User:
+    """
+    Resolve the user bound to the current session cookie or 401
+    """
+    user = await user_for_session(session, token)
+    if user is None:
+        raise HTTPException(
+            status_code = status.HTTP_401_UNAUTHORIZED,
+            detail = "Not authenticated",
+        )
+    return user

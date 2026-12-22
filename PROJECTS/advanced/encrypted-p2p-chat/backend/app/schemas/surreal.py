@@ -1,6 +1,6 @@
 """
-ⒸAngelaMos | 2025
-Pydantic schemas for SurrealDB responses
+©AngelaMos | 2026
+surreal.py
 """
 
 from datetime import datetime
@@ -12,65 +12,46 @@ from app.core.enums import PresenceStatus, RoomType
 
 class MessageResponse(BaseModel):
     """
-    Message response from SurrealDB
+    Ciphertext message as stored in SurrealDB
     """
     id: str
-    room_id: str | None = None
+    temp_id: str
+    room_id: str
     sender_id: str
     recipient_id: str
     ciphertext: str
     nonce: str
     header: str
     sender_username: str
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
+    created_at: datetime
+    read_at: datetime | None = None
 
 
 class RoomResponse(BaseModel):
     """
-    Room response from SurrealDB
+    Room as stored in SurrealDB
     """
     id: str
-    name: str | None = None
     room_type: RoomType
     created_by: str
     created_at: datetime
     updated_at: datetime
-    is_ephemeral: bool = False
-    ttl_seconds: int | None = None
+
+
+class RoomParticipant(BaseModel):
+    """
+    One user's seat in one room
+    """
+    room_id: str
+    user_id: str
+    role: str = "member"
+    joined_at: datetime
 
 
 class PresenceResponse(BaseModel):
     """
-    Presence response from SurrealDB
+    Last known presence of a user
     """
-    id: str
     user_id: str
-    room_id: str | None = None
     status: PresenceStatus
     last_seen: datetime
-    updated_at: datetime
-
-
-class LiveQueryUpdate(BaseModel):
-    """
-    Live query update notification from SurrealDB
-    """
-    action: str
-    result: MessageResponse | PresenceResponse | RoomResponse
-
-
-class LiveMessageUpdate(BaseModel):
-    """
-    Live message update notification
-    """
-    action: str
-    result: MessageResponse
-
-
-class LivePresenceUpdate(BaseModel):
-    """
-    Live presence update notification
-    """
-    action: str
-    result: PresenceResponse

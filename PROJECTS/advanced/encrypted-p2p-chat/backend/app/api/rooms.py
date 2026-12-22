@@ -5,16 +5,19 @@ rooms.py
 
 import logging
 from collections.abc import Iterable
-from datetime import UTC, datetime
+from datetime import datetime
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Query,
     status,
 )
-from sqlmodel import select
+from pydantic import BaseModel
+from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.config import (
@@ -22,7 +25,7 @@ from app.config import (
     MAX_MESSAGE_LIMIT,
 )
 from app.core.dependencies import current_user
-from app.core.enums import RoomType
+from app.core.enums import ParticipantRole
 from app.core.surreal_manager import surreal_db
 from app.core.websocket_manager import connection_manager
 from app.models.Base import get_session
@@ -33,7 +36,9 @@ from app.schemas.rooms import (
     RoomAPIResponse,
     RoomListResponse,
 )
+from app.schemas.surreal import MessageResponse, RoomResponse
 from app.schemas.websocket import RoomCreatedWS
+from app.services.presence_service import presence_service
 
 
 logger = logging.getLogger(__name__)
@@ -41,7 +46,63 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix = "/rooms", tags = ["rooms"])
 
 
-async def _hydrate_users(
+class MessagePage(BaseModel):
+    """
+    Newest messages of a room and whether older ones remain
+    """
+    messages: list[MessageResponse]
+    has_more: bool
+
+
+async def _describe_rooms(
+    session: AsyncSession,
+    rooms: list[RoomResponse],
+    viewer_id: UUID,
+) -> list[RoomAPIResponse]:
+    """
+    Build API responses for rooms as one of their members sees them
+    """
+    seats = await surreal_db.get_participants(room.id for room in rooms)
+    users = await _users_by_id(session, (seat.user_id for seat in seats))
+    unread = await surreal_db.get_unread_counts(str(viewer_id))
+
+    members: dict[str, list[ParticipantResponse]] = {room.id: [] for room in rooms}
+    for seat in seats:
+        user = users.get(seat.user_id)
+        if user is not None:
+            members[seat.room_id].append(
+                ParticipantResponse(
+                    user_id = seat.user_id,
+                    username = user.username,
+                    display_name = user.display_name,
+                    role = seat.role,
+                    joined_at = seat.joined_at,
+                )
+            )
+
+    return [
+        RoomAPIResponse(
+            id = room.id,
+            type = room.room_type,
+            name = next(
+                (
+                    member.display_name
+                    for member in members[room.id]
+                    if member.user_id != str(viewer_id)
+                ),
+                None,
+            ),
+            participants = members[room.id],
+            unread_count = unread.get(room.id,
+                                      0),
+            created_at = room.created_at,
+            updated_at = room.updated_at,
+        )
+        for room in rooms
+    ]
+
+
+async def _users_by_id(
     session: AsyncSession,
     user_ids: Iterable[str],
 ) -> dict[str,
@@ -49,54 +110,28 @@ async def _hydrate_users(
     """
     Bulk fetch users by id and return a mapping keyed by string uuid
     """
-    unique_ids: list[UUID] = []
-    seen: set[str] = set()
-    for raw in user_ids:
-        if not raw or raw in seen:
-            continue
-        try:
-            unique_ids.append(UUID(raw))
-            seen.add(raw)
-        except ValueError:
-            continue
-
-    if not unique_ids:
+    wanted = {UUID(user_id) for user_id in user_ids}
+    if not wanted:
         return {}
-
-    statement = select(User).where(User.id.in_(unique_ids))
-    result = await session.execute(statement)
-    rows = result.scalars().all()
-    return {str(u.id): u for u in rows}
+    users = await session.exec(select(User).where(col(User.id).in_(wanted)))
+    return {str(user.id): user for user in users.all()}
 
 
-def _build_participants(
-    raw_participants: list[dict],
-    users_by_id: dict[str,
-                      User],
-) -> list[ParticipantResponse]:
+async def _room_for_member(room_id: str, user: User) -> RoomResponse:
     """
-    Translate SurrealDB participant rows into API response models
+    Look up a room the user belongs to
+
+    A room that does not exist and one the user may not see answer the
+    same way, so the response does not confirm which ids are real
     """
-    out: list[ParticipantResponse] = []
-    for row in raw_participants:
-        uid = row.get("user_id")
-        if not uid:
-            continue
-        user = users_by_id.get(str(uid))
-        if user is None:
-            continue
-        out.append(
-            ParticipantResponse(
-                user_id = str(user.id),
-                username = user.username,
-                display_name = user.display_name,
-                role = row.get("role",
-                               "member"),
-                joined_at = str(row.get("joined_at",
-                                        "")),
-            )
-        )
-    return out
+    if await surreal_db.is_room_participant(room_id, str(user.id)):
+        rooms = await surreal_db.get_rooms([room_id])
+        if rooms:
+            return rooms[0]
+    raise HTTPException(
+        status_code = status.HTTP_404_NOT_FOUND,
+        detail = "Room not found",
+    )
 
 
 @router.post("", status_code = status.HTTP_201_CREATED)
@@ -106,93 +141,47 @@ async def create_room(
     session: AsyncSession = Depends(get_session),
 ) -> RoomAPIResponse:
     """
-    Create a new chat room with the current user as owner
+    Open a direct conversation, or return the one that already exists
     """
-    try:
-        participant_uuid = UUID(body.participant_id)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code = status.HTTP_400_BAD_REQUEST,
-            detail = "participant_id must be a valid UUID",
-        ) from exc
-
-    if participant_uuid == user.id:
+    if body.participant_id == user.id:
         raise HTTPException(
             status_code = status.HTTP_400_BAD_REQUEST,
             detail = "Cannot start a conversation with yourself",
         )
 
-    statement = select(User).where(User.id == participant_uuid)
-    result = await session.execute(statement)
-    participant = result.scalar_one_or_none()
-    if participant is None:
+    participant = await session.get(User, body.participant_id)
+    if participant is None or not participant.is_active:
         raise HTTPException(
             status_code = status.HTTP_404_NOT_FOUND,
             detail = "Participant not found",
         )
 
-    now = datetime.now(UTC)
-    room_data = {
-        "name": None,
-        "room_type": body.room_type.value,
-        "created_by": str(user.id),
-        "created_at": now.isoformat(),
-        "updated_at": now.isoformat(),
-        "is_ephemeral": body.room_type == RoomType.EPHEMERAL,
-    }
+    existing = await surreal_db.find_direct_room(str(user.id), str(participant.id))
+    if existing is not None:
+        return (await _describe_rooms(session, [existing], user.id))[0]
 
-    room = await surreal_db.create_room(room_data)
-    await surreal_db.add_room_participant(room.id, str(user.id), "owner")
-    await surreal_db.add_room_participant(room.id, str(participant.id), "member")
+    room = await surreal_db.create_room(str(user.id), str(participant.id))
+    logger.info("User %s opened room %s", user.id, room.id)
 
-    participants_list = [
-        ParticipantResponse(
-            user_id = str(user.id),
-            username = user.username,
-            display_name = user.display_name,
-            role = "owner",
-            joined_at = now.isoformat(),
-        ),
-        ParticipantResponse(
-            user_id = str(participant.id),
-            username = participant.username,
-            display_name = participant.display_name,
-            role = "member",
-            joined_at = now.isoformat(),
-        ),
-    ]
-
-    notification = RoomCreatedWS(
-        room_id = room.id,
-        room_type = room.room_type.value,
-        name = user.display_name,
-        participants = [p.model_dump() for p in participants_list],
-        is_encrypted = True,
-        created_at = room.created_at.isoformat(),
-        updated_at = room.updated_at.isoformat(),
-    )
-    await connection_manager.send_message(
+    invited = (await _describe_rooms(session, [room], participant.id))[0]
+    await connection_manager.send_to_user(
         participant.id,
-        notification.model_dump(mode = "json"),
+        RoomCreatedWS(
+            room_id = invited.id,
+            room_type = invited.type,
+            name = invited.name,
+            participants = [
+                member.model_dump(mode = "json") for member in invited.participants
+            ],
+            is_encrypted = invited.is_encrypted,
+            created_at = invited.created_at,
+            updated_at = invited.updated_at,
+        ),
     )
+    for member_id in (user.id, participant.id):
+        await presence_service.send_contacts_to(member_id)
 
-    logger.info(
-        "Created room %s with creator %s and participant %s",
-        room.id,
-        user.id,
-        participant.id,
-    )
-
-    return RoomAPIResponse(
-        id = room.id,
-        type = RoomType(room.room_type),
-        name = participant.display_name,
-        participants = participants_list,
-        unread_count = 0,
-        is_encrypted = True,
-        created_at = room.created_at.isoformat(),
-        updated_at = room.updated_at.isoformat(),
-    )
+    return (await _describe_rooms(session, [room], user.id))[0]
 
 
 @router.get("", status_code = status.HTTP_200_OK)
@@ -203,71 +192,8 @@ async def list_rooms(
     """
     List rooms in which the current user is a participant
     """
-    room_data_list = await surreal_db.get_rooms_for_user(str(user.id))
-
-    all_participant_rows: list[list[dict]] = []
-    user_ids: list[str] = []
-
-    for room_data in room_data_list:
-        if not room_data:
-            all_participant_rows.append([])
-            continue
-        room_id = str(room_data.get("id", ""))
-        rows = await surreal_db.get_room_participants(room_id)
-        all_participant_rows.append(rows)
-        for row in rows:
-            uid = row.get("user_id")
-            if uid:
-                user_ids.append(str(uid))
-
-    users_by_id = await _hydrate_users(session, user_ids)
-
-    rooms: list[RoomAPIResponse] = []
-    for room_data, raw_participants in zip(
-        room_data_list, all_participant_rows, strict = False
-    ):
-        if not room_data:
-            continue
-        room_id = str(room_data.get("id", ""))
-        participants = _build_participants(raw_participants, users_by_id)
-        other_participant = next(
-            (p for p in participants if p.user_id != str(user.id)),
-            None,
-        )
-        room_name = (other_participant.display_name if other_participant else None)
-
-        rooms.append(
-            RoomAPIResponse(
-                id = room_id,
-                type = RoomType(room_data.get("room_type",
-                                              "direct")),
-                name = room_name,
-                participants = participants,
-                unread_count = 0,
-                is_encrypted = True,
-                created_at = str(room_data.get("created_at",
-                                               "")),
-                updated_at = str(room_data.get("updated_at",
-                                               "")),
-            )
-        )
-
-    return RoomListResponse(rooms = rooms)
-
-
-async def _require_membership(
-    room_id: str,
-    user: User,
-) -> None:
-    """
-    Ensure the current user is a member of the room
-    """
-    is_member = await surreal_db.is_room_participant(room_id, str(user.id))
-    if not is_member:
-        raise HTTPException(
-            status_code = status.HTTP_403_FORBIDDEN,
-            detail = "Not a member of this room",
-        )
+    rooms = await surreal_db.get_rooms_for_user(str(user.id))
+    return RoomListResponse(rooms = await _describe_rooms(session, rooms, user.id))
 
 
 @router.get("/{room_id}", status_code = status.HTTP_200_OK)
@@ -279,68 +205,28 @@ async def get_room(
     """
     Return a single room the current user belongs to
     """
-    await _require_membership(room_id, user)
-
-    room_data = await surreal_db.get_room(room_id)
-    if not room_data:
-        raise HTTPException(
-            status_code = status.HTTP_404_NOT_FOUND,
-            detail = "Room not found",
-        )
-
-    raw_participants = await surreal_db.get_room_participants(room_id)
-    users_by_id = await _hydrate_users(
-        session,
-        (row.get("user_id") for row in raw_participants)
-    )
-    participants = _build_participants(raw_participants, users_by_id)
-
-    other_participant = next(
-        (p for p in participants if p.user_id != str(user.id)),
-        None,
-    )
-    room_name = other_participant.display_name if other_participant else None
-
-    created_at = room_data.get("created_at")
-    updated_at = room_data.get("updated_at")
-
-    return RoomAPIResponse(
-        id = str(room_data.get("id",
-                               room_id)),
-        type = RoomType(room_data.get("room_type",
-                                      "direct")),
-        name = room_name,
-        participants = participants,
-        unread_count = 0,
-        is_encrypted = True,
-        created_at = (
-            created_at.isoformat() if hasattr(created_at,
-                                              "isoformat") else str(created_at or "")
-        ),
-        updated_at = (
-            updated_at.isoformat() if hasattr(updated_at,
-                                              "isoformat") else str(updated_at or "")
-        ),
-    )
+    room = await _room_for_member(room_id, user)
+    return (await _describe_rooms(session, [room], user.id))[0]
 
 
 @router.get("/{room_id}/messages", status_code = status.HTTP_200_OK)
 async def get_room_messages(
     room_id: str,
     user: User = Depends(current_user),
-    limit: int = DEFAULT_MESSAGE_LIMIT,
-    offset: int = 0,
-) -> dict:
+    limit: Annotated[int,
+                     Query(ge = 1,
+                           le = MAX_MESSAGE_LIMIT)] = DEFAULT_MESSAGE_LIMIT,
+    before: datetime | None = None,
+) -> MessagePage:
     """
-    Return ciphertext messages for a room visible to the current user
+    Return ciphertext messages for a room, newest first
+
+    Paging by time instead of by offset keeps a page stable while new
+    messages arrive
     """
-    await _require_membership(room_id, user)
-    bounded_limit = max(1, min(limit, MAX_MESSAGE_LIMIT))
-    messages = await surreal_db.get_room_messages(room_id, bounded_limit, offset)
-    return {
-        "messages": [msg.model_dump(mode = "json") for msg in messages],
-        "has_more": len(messages) == bounded_limit,
-    }
+    room = await _room_for_member(room_id, user)
+    messages = await surreal_db.get_room_messages(room.id, limit + 1, before)
+    return MessagePage(messages = messages[: limit], has_more = len(messages) > limit)
 
 
 @router.delete("/{room_id}", status_code = status.HTTP_204_NO_CONTENT)
@@ -351,16 +237,11 @@ async def delete_room(
     """
     Delete a room owned by the current user along with its messages
     """
-    raw_participants = await surreal_db.get_room_participants(room_id)
-    if not raw_participants:
-        raise HTTPException(
-            status_code = status.HTTP_404_NOT_FOUND,
-            detail = "Room not found",
-        )
-
+    room = await _room_for_member(room_id, user)
+    seats = await surreal_db.get_participants([room.id])
     is_owner = any(
-        str(row.get("user_id")) == str(user.id) and row.get("role") == "owner"
-        for row in raw_participants
+        seat.user_id == str(user.id) and seat.role == ParticipantRole.OWNER
+        for seat in seats
     )
     if not is_owner:
         raise HTTPException(
@@ -368,5 +249,5 @@ async def delete_room(
             detail = "Only the room owner can delete it",
         )
 
-    await surreal_db.delete_room(room_id)
-    logger.info("Deleted room %s by user %s", room_id, user.id)
+    await surreal_db.delete_room(room.id)
+    logger.info("Deleted room %s by user %s", room.id, user.id)

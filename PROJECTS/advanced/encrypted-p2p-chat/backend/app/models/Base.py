@@ -1,18 +1,16 @@
 """
-ⒸAngelaMos | 2025
-Base SQLModel class with async PostgreSQL engine setup
+©AngelaMos | 2026
+Base.py
 """
 
 from datetime import UTC, datetime
 from collections.abc import AsyncGenerator
 
-from sqlalchemy import DateTime
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-    create_async_engine,
-)
+from sqlalchemy import DateTime, text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlmodel import Field, SQLModel
-from sqlalchemy.orm import sessionmaker
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.config import settings
 
@@ -34,7 +32,6 @@ class BaseDBModel(SQLModel):
     )
 
 
-# Create async engine for PostgreSQL
 engine = create_async_engine(
     str(settings.DATABASE_URL),
     echo = settings.DEBUG,
@@ -43,8 +40,7 @@ engine = create_async_engine(
     pool_pre_ping = True,
 )
 
-# Create async session factory
-async_session_maker = sessionmaker(  # type: ignore[call-overload]
+async_session_maker = async_sessionmaker(
     bind = engine,
     class_ = AsyncSession,
     expire_on_commit = False,
@@ -59,9 +55,13 @@ async def get_session() -> AsyncGenerator[AsyncSession]:
         yield session
 
 
-async def init_db() -> None:
+async def is_database_healthy() -> bool:
     """
-    Initialize database tables
+    Whether PostgreSQL answers a query right now
     """
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+    except (SQLAlchemyError, OSError):
+        return False
+    return True

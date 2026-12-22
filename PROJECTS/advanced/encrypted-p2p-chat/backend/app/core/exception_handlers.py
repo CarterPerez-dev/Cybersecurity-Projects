@@ -187,3 +187,4 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(DatabaseError, database_error_handler)
     app.add_exception_handler(AuthenticationError, authentication_error_handler)
     app.add_exception_handler(InvalidDataError, invalid_data_handler)
+    app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)

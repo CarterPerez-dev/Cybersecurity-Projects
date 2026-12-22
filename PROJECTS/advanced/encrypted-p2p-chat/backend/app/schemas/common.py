@@ -1,6 +1,6 @@
 """
-ⒸAngelaMos | 2025
-Common Pydantic schemas for API responses
+©AngelaMos | 2026
+common.py
 """
 
 from pydantic import BaseModel
@@ -18,6 +18,7 @@ class RootResponse(BaseModel):
 
 class HealthResponse(BaseModel):
     """
-    Health check endpoint response schema
+    Health of the service and of each database it depends on
     """
     status: str
+    services: dict[str, bool]

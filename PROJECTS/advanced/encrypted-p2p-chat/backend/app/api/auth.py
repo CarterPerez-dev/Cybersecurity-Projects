@@ -3,12 +3,9 @@
 auth.py
 """
 
-import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.config import (
@@ -23,6 +20,8 @@ from app.core.dependencies import (
     revoke_session,
     session_token_from_cookie,
 )
+from app.core.rate_limit import limiter
+from app.core.websocket_manager import connection_manager
 from app.models.Base import get_session
 from app.models.User import User
 from app.schemas.auth import (
@@ -37,25 +36,7 @@ from app.schemas.auth import (
 from app.services.auth_service import auth_service
 
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix = "/auth", tags = ["authentication"])
-
-limiter = Limiter(key_func = get_remote_address)
-
-
-def _user_to_response(user: User) -> UserResponse:
-    """
-    Adapt the ORM User into the API response model
-    """
-    return UserResponse(
-        id = str(user.id),
-        username = user.username,
-        display_name = user.display_name,
-        is_active = user.is_active,
-        is_verified = user.is_verified,
-        created_at = user.created_at.isoformat(),
-    )
 
 
 @router.post("/register/begin", status_code = status.HTTP_200_OK)
@@ -83,9 +64,9 @@ async def register_complete(
     """
     Complete WebAuthn passkey registration and start a session
     """
-    user = await auth_service.complete_registration(session, body, body.username)
+    user = await auth_service.complete_registration(session, body)
     await issue_session(response, user)
-    return _user_to_response(user)
+    return UserResponse.model_validate(user)
 
 
 @router.post("/authenticate/begin", status_code = status.HTTP_200_OK)
@@ -115,7 +96,7 @@ async def authenticate_complete(
     """
     user = await auth_service.complete_authentication(session, body)
     await issue_session(response, user)
-    return _user_to_response(user)
+    return UserResponse.model_validate(user)
 
 
 @router.get("/me", status_code = status.HTTP_200_OK)
@@ -123,7 +104,7 @@ async def me(user: User = Depends(current_user)) -> UserResponse:
     """
     Return the user bound to the current session
     """
-    return _user_to_response(user)
+    return UserResponse.model_validate(user)
 
 
 @router.post("/logout", status_code = status.HTTP_204_NO_CONTENT)
@@ -132,9 +113,11 @@ async def logout(
     token: str | None = Depends(session_token_from_cookie),
 ) -> None:
     """
-    Invalidate the current session and clear its cookie
+    Invalidate the current session, its cookie and its open sockets
     """
     await revoke_session(response, token)
+    if token:
+        await connection_manager.end_session(token)
 
 
 @router.post("/users/search", status_code = status.HTTP_200_OK)
@@ -154,5 +137,4 @@ async def search_users(
         body.limit,
         exclude_user_id = user.id,
     )
-
-    return UserSearchResponse(users = [_user_to_response(u) for u in users])
+    return UserSearchResponse(users = [UserResponse.model_validate(u) for u in users])

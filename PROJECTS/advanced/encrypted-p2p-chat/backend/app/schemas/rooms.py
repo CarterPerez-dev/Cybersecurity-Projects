@@ -1,7 +1,10 @@
 """
-ⒸAngelaMos | 2025
-Pydantic schemas for rooms API
+©AngelaMos | 2026
+rooms.py
 """
+
+from datetime import datetime
+from uuid import UUID
 
 from pydantic import BaseModel
 
@@ -10,11 +13,9 @@ from app.core.enums import RoomType
 
 class CreateRoomRequest(BaseModel):
     """
-    Request to create a new room
+    Request to open a conversation with another user
     """
-    creator_id: str
-    participant_id: str
-    room_type: RoomType = RoomType.DIRECT
+    participant_id: UUID
 
 
 class ParticipantResponse(BaseModel):
@@ -25,7 +26,7 @@ class ParticipantResponse(BaseModel):
     username: str
     display_name: str
     role: str = "member"
-    joined_at: str
+    joined_at: datetime
 
 
 class RoomAPIResponse(BaseModel):
@@ -38,8 +39,8 @@ class RoomAPIResponse(BaseModel):
     participants: list[ParticipantResponse]
     unread_count: int = 0
     is_encrypted: bool = True
-    created_at: str
-    updated_at: str
+    created_at: datetime
+    updated_at: datetime
 
 
 class RoomListResponse(BaseModel):

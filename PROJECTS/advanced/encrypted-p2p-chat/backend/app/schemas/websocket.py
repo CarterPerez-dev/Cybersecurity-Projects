@@ -1,18 +1,68 @@
 """
-ⒸAngelaMos | 2025
-Pydantic schemas for WebSocket message types
+©AngelaMos | 2026
+websocket.py
 """
 
-from typing import Any
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 from app.config import (
     ENCRYPTED_CONTENT_MAX_LENGTH,
+    HEADER_MAX_LENGTH,
+    IDENTITY_KEY_LENGTH,
     MESSAGE_ID_MAX_LENGTH,
+    NONCE_MAX_LENGTH,
+    ROOM_ID_MAX_LENGTH,
+    TEMP_ID_MAX_LENGTH,
+    WS_MESSAGE_TYPE_ENCRYPTED,
+    WS_MESSAGE_TYPE_ERROR,
+    WS_MESSAGE_TYPE_HEARTBEAT,
+    WS_MESSAGE_TYPE_PRESENCE,
+    WS_MESSAGE_TYPE_RECEIPT,
+    WS_MESSAGE_TYPE_TYPING,
 )
+from app.core.enums import PresenceStatus
+
+
+class SendMessageWS(BaseModel):
+    """
+    Ciphertext a client asks the server to store and deliver
+
+    recipient_identity is the key it was encrypted for, so a message
+    to a device the recipient has since replaced can be sent back
+    """
+    recipient_id: UUID
+    recipient_identity: str = Field(min_length = 1, max_length = IDENTITY_KEY_LENGTH)
+    room_id: str = Field(min_length = 1, max_length = ROOM_ID_MAX_LENGTH)
+    ciphertext: str = Field(min_length = 1, max_length = ENCRYPTED_CONTENT_MAX_LENGTH)
+    nonce: str = Field(min_length = 1, max_length = NONCE_MAX_LENGTH)
+    header: str = Field(min_length = 1, max_length = HEADER_MAX_LENGTH)
+    temp_id: str = Field(min_length = 1, max_length = TEMP_ID_MAX_LENGTH)
+
+
+class SetTypingWS(BaseModel):
+    """
+    A client reporting that its user started or stopped typing
+    """
+    room_id: str = Field(min_length = 1, max_length = ROOM_ID_MAX_LENGTH)
+    is_typing: bool = False
+
+
+class SetPresenceWS(BaseModel):
+    """
+    A client reporting a change in its user's presence
+    """
+    status: PresenceStatus
+
+
+class MarkReadWS(BaseModel):
+    """
+    A client reporting that its user has seen a message
+    """
+    message_id: str = Field(min_length = 1, max_length = MESSAGE_ID_MAX_LENGTH)
 
 
 class BaseWSMessage(BaseModel):
@@ -25,15 +75,14 @@ class BaseWSMessage(BaseModel):
 
 class EncryptedMessageWS(BaseWSMessage):
     """
-    Encrypted message sent over WebSocket
+    Encrypted message pushed to its recipient
     """
-    type: str = "encrypted_message"
-    message_id: str = Field(max_length = MESSAGE_ID_MAX_LENGTH)
+    type: str = WS_MESSAGE_TYPE_ENCRYPTED
+    message_id: str
     sender_id: str
     recipient_id: str
     room_id: str
-    content: str = ""
-    ciphertext: str = Field(max_length = ENCRYPTED_CONTENT_MAX_LENGTH)
+    ciphertext: str
     nonce: str
     header: str
     sender_username: str
@@ -41,21 +90,22 @@ class EncryptedMessageWS(BaseWSMessage):
 
 class TypingIndicatorWS(BaseWSMessage):
     """
-    Typing indicator message
+    Typing indicator shown to the other members of a room
     """
-    type: str = "typing"
+    type: str = WS_MESSAGE_TYPE_TYPING
     user_id: str
+    username: str
     room_id: str
     is_typing: bool
 
 
 class PresenceUpdateWS(BaseWSMessage):
     """
-    User presence update message
+    Presence of a user, sent to everyone who shares a room with them
     """
-    type: str = "presence"
+    type: str = WS_MESSAGE_TYPE_PRESENCE
     user_id: str
-    status: str
+    status: PresenceStatus
     last_seen: datetime
 
 
@@ -63,8 +113,9 @@ class ReadReceiptWS(BaseWSMessage):
     """
     Message read receipt
     """
-    type: str = "receipt"
-    message_id: str = Field(max_length = MESSAGE_ID_MAX_LENGTH)
+    type: str = WS_MESSAGE_TYPE_RECEIPT
+    message_id: str
+    room_id: str
     user_id: str
     read_at: datetime
 
@@ -73,29 +124,20 @@ class ErrorMessageWS(BaseWSMessage):
     """
     Error message sent over WebSocket
     """
-    type: str = "error"
+    type: str = WS_MESSAGE_TYPE_ERROR
     error_code: str
     error_message: str
     details: dict[str, Any] | None = None
 
 
-class WSConnectionRequest(BaseModel):
+class WSHeartbeat(BaseWSMessage):
     """
-    WebSocket connection request with auth token
+    WebSocket heartbeat ping
     """
-    user_id: UUID
-    token: str | None = None
+    type: str = WS_MESSAGE_TYPE_HEARTBEAT
 
 
-class WSHeartbeat(BaseModel):
-    """
-    WebSocket heartbeat ping/pong message
-    """
-    type: str = "heartbeat"
-    timestamp: datetime
-
-
-class RoomCreatedWS(BaseModel):
+class RoomCreatedWS(BaseWSMessage):
     """
     Room created notification sent over WebSocket
     """
@@ -105,8 +147,8 @@ class RoomCreatedWS(BaseModel):
     name: str | None
     participants: list[dict[str, Any]]
     is_encrypted: bool
-    created_at: str
-    updated_at: str
+    created_at: datetime
+    updated_at: datetime
 
 
 class MessageSentWS(BaseWSMessage):

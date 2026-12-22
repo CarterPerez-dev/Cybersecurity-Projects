@@ -3,20 +3,22 @@
 message_service.py
 """
 
+import asyncio
 import logging
-from typing import Any
-from uuid import UUID
 from datetime import UTC, datetime
+from uuid import UUID
 
-from sqlmodel import select
-from sqlmodel.ext.asyncio.session import AsyncSession
-
-from app.core.exceptions import (
-    DatabaseError,
-    UserNotFoundError,
-)
+from app.config import SURREAL_RECONNECT_SECONDS
+from app.core.exceptions import DatabaseError
 from app.core.surreal_manager import surreal_db
-from app.models.User import User
+from app.core.websocket_manager import connection_manager
+from app.schemas.surreal import MessageResponse
+from app.schemas.websocket import (
+    EncryptedMessageWS,
+    MessageSentWS,
+    ReadReceiptWS,
+    SendMessageWS,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -24,52 +26,87 @@ logger = logging.getLogger(__name__)
 
 class MessageService:
     """
-    Pass-through message storage service for client-encrypted messages
+    Stores ciphertext, delivers it, and reports back to its sender
+
+    The server never holds a key, so nothing here can read a message
     """
-    async def store_encrypted_message(
+    async def send(
         self,
-        session: AsyncSession,
         sender_id: UUID,
-        recipient_id: UUID,
-        ciphertext: str,
-        nonce: str,
-        header: str,
-        room_id: str | None = None,
-    ) -> Any:
+        sender_username: str,
+        message: SendMessageWS,
+    ) -> None:
         """
-        Stores client-encrypted message in SurrealDB without decrypting it
+        Store a message and confirm it to its sender
+
+        Storing it is also what delivers it, through the feed below
         """
-        sender_user_statement = select(User).where(User.id == sender_id)
-        sender_user_result = await session.execute(sender_user_statement)
-        sender_user = sender_user_result.scalar_one_or_none()
+        stored = await surreal_db.create_message(
+            str(sender_id),
+            sender_username,
+            message,
+        )
+        await connection_manager.send_to_user(
+            sender_id,
+            MessageSentWS(
+                temp_id = message.temp_id,
+                message_id = stored.id,
+                room_id = stored.room_id,
+                created_at = stored.created_at,
+            ),
+        )
 
-        if not sender_user:
-            raise UserNotFoundError("Sender not found")
+    async def mark_read(self, reader_id: UUID, message_id: str) -> None:
+        """
+        Record that a message was seen and tell its sender the first time
+        """
+        message = await surreal_db.mark_read(message_id, str(reader_id))
+        if message is None or message.read_at is None:
+            return
+        await connection_manager.send_to_user(
+            UUID(message.sender_id),
+            ReadReceiptWS(
+                message_id = message.id,
+                room_id = message.room_id,
+                user_id = str(reader_id),
+                read_at = message.read_at,
+            ),
+        )
 
-        now = datetime.now(UTC)
-        surreal_message = {
-            "sender_id": str(sender_id),
-            "recipient_id": str(recipient_id),
-            "room_id": room_id,
-            "ciphertext": ciphertext,
-            "nonce": nonce,
-            "header": header,
-            "sender_username": sender_user.username,
-            "created_at": now.isoformat(),
-            "updated_at": now.isoformat(),
-        }
+    async def deliver_forever(self) -> None:
+        """
+        Push every stored message to its recipient while the app runs
 
-        try:
-            result = await surreal_db.create_message(surreal_message)
-            logger.info(
-                "Stored client-encrypted message: %s -> %s",
-                sender_id,
-                recipient_id
-            )
-            return result
-        except Exception as e:
-            logger.error("Failed to store encrypted message: %s", e)
-            raise DatabaseError(f"Failed to store message: {str(e)}") from e
+        A lost database connection is retried, and the messages stored
+        in the meantime are replayed
+        """
+        delivered_until = datetime.now(UTC)
+        while True:
+            try:
+                async for message in surreal_db.new_messages(since = delivered_until):
+                    await self._deliver(message)
+                    delivered_until = max(delivered_until, message.created_at)
+            except DatabaseError as exc:
+                logger.warning("Message feed interrupted, retrying: %s", exc)
+            except Exception:
+                logger.exception("Message feed failed, retrying")
+            await asyncio.sleep(SURREAL_RECONNECT_SECONDS)
+
+    async def _deliver(self, message: MessageResponse) -> None:
+        await connection_manager.send_to_user(
+            UUID(message.recipient_id),
+            EncryptedMessageWS(
+                message_id = message.id,
+                sender_id = message.sender_id,
+                recipient_id = message.recipient_id,
+                room_id = message.room_id,
+                ciphertext = message.ciphertext,
+                nonce = message.nonce,
+                header = message.header,
+                sender_username = message.sender_username,
+                timestamp = message.created_at,
+            ),
+        )
 
 
 message_service = MessageService()

@@ -12,7 +12,8 @@ from datetime import (
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlmodel import select
+from sqlalchemy import func, update
+from sqlmodel import col, select
 from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -45,6 +46,16 @@ class PreKeyBundle:
     one_time_prekey: str | None = None
 
 
+@dataclass
+class PublishedKeys:
+    """
+    Which of a user's own keys the server is handing out
+    """
+    identity_key: str | None
+    signed_prekey: str | None
+    one_time_prekeys_left: int
+
+
 class PrekeyService:
     """
     Manages publication and retrieval of client-generated public prekey bundles
@@ -58,96 +69,67 @@ class PrekeyService:
         signed_prekey: str,
         signed_prekey_signature: str,
         one_time_prekeys: list[str]
-    ) -> IdentityKey:
+    ) -> PublishedKeys:
         """
         Stores client generated public keys for E2E encryption
+
+        Uploading the same keys twice changes nothing, so a client that
+        lost the response can safely send them again
         """
-        statement = select(User).where(User.id == user_id)
-        result = await session.execute(statement)
-        user = result.scalar_one_or_none()
+        await self._lock_user(session, user_id)
 
-        if not user:
-            logger.error("User not found: %s", user_id)
-            raise UserNotFoundError("User not found")
-
-        existing_ik_statement = select(IdentityKey).where(
-            IdentityKey.user_id == user_id
-        )
-        existing_ik_result = await session.execute(existing_ik_statement)
-        existing_ik = existing_ik_result.scalar_one_or_none()
-
-        if existing_ik:
-            existing_ik.public_key = identity_key
-            existing_ik.public_key_ed25519 = identity_key_ed25519
-            logger.info("Updated identity key for user %s", user_id)
-        else:
-            existing_ik = IdentityKey(
+        identity = await self._identity(session, user_id)
+        if identity is None:
+            identity = IdentityKey(
                 user_id = user_id,
                 public_key = identity_key,
-                public_key_ed25519 = identity_key_ed25519
+                public_key_ed25519 = identity_key_ed25519,
             )
-            session.add(existing_ik)
-            logger.info("Created identity key for user %s", user_id)
+            session.add(identity)
+        elif identity.public_key != identity_key:
+            await self._retire_one_time_prekeys(session, user_id)
+        identity.public_key = identity_key
+        identity.public_key_ed25519 = identity_key_ed25519
 
-        old_spks_statement = select(SignedPrekey).where(
-            SignedPrekey.user_id == user_id,
-            SignedPrekey.is_active
+        await self._publish_signed_prekey(
+            session,
+            user_id,
+            signed_prekey,
+            signed_prekey_signature,
         )
-        old_spks_result = await session.execute(old_spks_statement)
-        old_spks = old_spks_result.scalars().all()
-
-        for old_spk in old_spks:
-            old_spk.is_active = False
-
-        max_key_id_statement = select(SignedPrekey.key_id).where(
-            SignedPrekey.user_id == user_id
-        ).order_by(SignedPrekey.key_id.desc()).limit(1)
-        max_key_id_result = await session.execute(max_key_id_statement)
-        max_key_id = max_key_id_result.scalar_one_or_none()
-        new_spk_key_id = (max_key_id + 1) if max_key_id is not None else 1
-
-        expires_at = datetime.now(UTC) + timedelta(hours = SIGNED_PREKEY_ROTATION_HOURS)
-
-        new_spk = SignedPrekey(
-            user_id = user_id,
-            key_id = new_spk_key_id,
-            public_key = signed_prekey,
-            signature = signed_prekey_signature,
-            is_active = True,
-            expires_at = expires_at
-        )
-        session.add(new_spk)
-
-        max_opk_key_id_statement = select(OneTimePrekey.key_id).where(
-            OneTimePrekey.user_id == user_id
-        ).order_by(OneTimePrekey.key_id.desc()).limit(1)
-        max_opk_key_id_result = await session.execute(max_opk_key_id_statement)
-        max_opk_key_id = max_opk_key_id_result.scalar_one_or_none()
-        next_opk_key_id = (max_opk_key_id + 1) if max_opk_key_id is not None else 1
-
-        for i, opk_public in enumerate(one_time_prekeys):
-            new_opk = OneTimePrekey(
-                user_id = user_id,
-                key_id = next_opk_key_id + i,
-                public_key = opk_public,
-                is_used = False
-            )
-            session.add(new_opk)
+        await self._add_one_time_prekeys(session, user_id, one_time_prekeys)
 
         try:
             await session.commit()
-            await session.refresh(existing_ik)
-            logger.info(
-                "Stored client keys for user %s: IK + SPK + %s OPKs",
-                user_id,
-                len(one_time_prekeys)
-            )
         except IntegrityError as e:
             await session.rollback()
             logger.error("Database error storing client keys: %s", e)
             raise DatabaseError("Failed to store client keys") from e
 
-        return existing_ik
+        logger.info("Stored client keys for user %s", user_id)
+        return await self.get_published_keys(session, user_id)
+
+    async def get_published_keys(
+        self,
+        session: AsyncSession,
+        user_id: UUID,
+    ) -> PublishedKeys:
+        """
+        What the server currently hands out for a user
+        """
+        identity = await self._identity(session, user_id)
+        signed = await self._active_signed_prekey(session, user_id)
+        unused = await session.exec(
+            select(func.count()).select_from(OneTimePrekey).where(
+                col(OneTimePrekey.user_id) == user_id,
+                col(OneTimePrekey.is_used).is_(False),
+            )
+        )
+        return PublishedKeys(
+            identity_key = identity.public_key if identity else None,
+            signed_prekey = signed.public_key if signed else None,
+            one_time_prekeys_left = unused.one(),
+        )
 
     async def get_prekey_bundle(
         self,
@@ -157,63 +139,160 @@ class PrekeyService:
         """
         Retrieves prekey bundle for initiating X3DH key exchange
         """
-        ik_statement = select(IdentityKey).where(IdentityKey.user_id == user_id)
-        ik_result = await session.execute(ik_statement)
-        identity_key = ik_result.scalar_one_or_none()
-
-        if not identity_key:
-            logger.error("Identity key not found for user %s", user_id)
+        identity = await self._identity(session, user_id)
+        if identity is None:
             raise InvalidDataError("User has not uploaded keys yet")
 
-        spk_statement = select(SignedPrekey).where(
-            SignedPrekey.user_id == user_id,
-            SignedPrekey.is_active
-        ).order_by(SignedPrekey.created_at.desc())
-        spk_result = await session.execute(spk_statement)
-        signed_prekey = spk_result.scalar_one_or_none()
-
-        if not signed_prekey:
+        signed = await self._active_signed_prekey(session, user_id)
+        if signed is None:
             raise InvalidDataError("User has no active signed prekey")
 
-        opk_statement = select(OneTimePrekey).where(
-            OneTimePrekey.user_id == user_id,
-            OneTimePrekey.is_used.is_(False)
-        ).limit(1)
-        opk_result = await session.execute(opk_statement)
-        one_time_prekey = opk_result.scalar_one_or_none()
-
-        one_time_prekey_public = None
-        if one_time_prekey:
-            one_time_prekey.is_used = True
-            one_time_prekey_public = one_time_prekey.public_key
-            logger.debug(
-                "Consumed one time prekey %s for user %s",
-                one_time_prekey.key_id,
-                user_id
-            )
-
-            try:
-                await session.commit()
-            except IntegrityError as e:
-                await session.rollback()
-                logger.error("Database error consuming OPK: %s", e)
-                raise DatabaseError("Failed to consume one-time prekey") from e
-
-        bundle = PreKeyBundle(
-            identity_key = identity_key.public_key,
-            identity_key_ed25519 = identity_key.public_key_ed25519,
-            signed_prekey = signed_prekey.public_key,
-            signed_prekey_signature = signed_prekey.signature,
-            one_time_prekey = one_time_prekey_public
-        )
-
+        one_time = await self._spend_one_time_prekey(session, user_id)
         logger.info(
             "Retrieved prekey bundle for user %s (OPK: %s)",
             user_id,
-            'yes' if one_time_prekey_public else 'no'
+            'yes' if one_time else 'no'
+        )
+        return PreKeyBundle(
+            identity_key = identity.public_key,
+            identity_key_ed25519 = identity.public_key_ed25519,
+            signed_prekey = signed.public_key,
+            signed_prekey_signature = signed.signature,
+            one_time_prekey = one_time,
         )
 
-        return bundle
+    @staticmethod
+    async def _lock_user(session: AsyncSession, user_id: UUID) -> None:
+        """
+        Make concurrent uploads for one user wait for each other
+        """
+        result = await session.exec(
+            select(User.id).where(col(User.id) == user_id).with_for_update()
+        )
+        if result.one_or_none() is None:
+            raise UserNotFoundError("User not found")
+
+    @staticmethod
+    async def _identity(session: AsyncSession, user_id: UUID) -> IdentityKey | None:
+        result = await session.exec(
+            select(IdentityKey).where(col(IdentityKey.user_id) == user_id)
+        )
+        return result.one_or_none()
+
+    @staticmethod
+    async def _active_signed_prekey(
+        session: AsyncSession,
+        user_id: UUID,
+    ) -> SignedPrekey | None:
+        result = await session.exec(
+            select(SignedPrekey).where(
+                col(SignedPrekey.user_id) == user_id,
+                col(SignedPrekey.is_active).is_(True),
+            ).order_by(col(SignedPrekey.key_id).desc()).limit(1)
+        )
+        return result.one_or_none()
+
+    @staticmethod
+    async def _retire_one_time_prekeys(session: AsyncSession, user_id: UUID) -> None:
+        """
+        Stop handing out prekeys whose private halves belonged to an
+        identity the user no longer has
+        """
+        await session.exec(
+            update(OneTimePrekey).where(col(OneTimePrekey.user_id) == user_id
+                                        ).values(is_used = True)
+        )
+
+    async def _publish_signed_prekey(
+        self,
+        session: AsyncSession,
+        user_id: UUID,
+        public_key: str,
+        signature: str,
+    ) -> None:
+        current = await self._active_signed_prekey(session, user_id)
+        if current is not None and current.public_key == public_key:
+            return
+
+        await session.exec(
+            update(SignedPrekey).where(col(SignedPrekey.user_id) == user_id
+                                       ).values(is_active = False)
+        )
+        session.add(
+            SignedPrekey(
+                user_id = user_id,
+                key_id = await self._next_key_id(session,
+                                                 SignedPrekey,
+                                                 user_id),
+                public_key = public_key,
+                signature = signature,
+                is_active = True,
+                expires_at = datetime.now(UTC) +
+                timedelta(hours = SIGNED_PREKEY_ROTATION_HOURS),
+            )
+        )
+
+    async def _add_one_time_prekeys(
+        self,
+        session: AsyncSession,
+        user_id: UUID,
+        public_keys: list[str],
+    ) -> None:
+        """
+        Add prekeys the server has never seen
+
+        One that was already handed out must not become available again,
+        because two senders would then share it
+        """
+        result = await session.exec(
+            select(OneTimePrekey.public_key
+                   ).where(col(OneTimePrekey.user_id) == user_id)
+        )
+        known = set(result.all())
+        fresh = [key for key in dict.fromkeys(public_keys) if key not in known]
+
+        next_id = await self._next_key_id(session, OneTimePrekey, user_id)
+        session.add_all(
+            OneTimePrekey(user_id = user_id,
+                          key_id = key_id,
+                          public_key = key)
+            for key_id, key in enumerate(fresh, start = next_id)
+        )
+
+    @staticmethod
+    async def _next_key_id(
+        session: AsyncSession,
+        model: type[SignedPrekey] | type[OneTimePrekey],
+        user_id: UUID,
+    ) -> int:
+        result = await session.exec(
+            select(func.max(model.key_id)).where(col(model.user_id) == user_id)
+        )
+        return (result.one() or 0) + 1
+
+    @staticmethod
+    async def _spend_one_time_prekey(
+        session: AsyncSession,
+        user_id: UUID,
+    ) -> str | None:
+        """
+        Take one unused prekey, skipping any that another request is
+        taking at the same moment
+        """
+        result = await session.exec(
+            select(OneTimePrekey).where(
+                col(OneTimePrekey.user_id) == user_id,
+                col(OneTimePrekey.is_used).is_(False),
+            ).order_by(col(OneTimePrekey.key_id)
+                       ).limit(1).with_for_update(skip_locked = True)
+        )
+        prekey = result.one_or_none()
+        if prekey is None:
+            return None
+
+        prekey.is_used = True
+        await session.commit()
+        return prekey.public_key
 
 
 prekey_service = PrekeyService()
