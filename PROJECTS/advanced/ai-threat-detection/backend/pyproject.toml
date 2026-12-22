@@ -28,7 +28,7 @@ dependencies = [
     "fastapi>=0.128.8",
     "uvicorn[standard]>=0.40.0",
     "redis[hiredis]>=7.1.1",
-    "sqlalchemy>=2.0.46",
+    "sqlalchemy[asyncio]>=2.0.46",
     "sqlmodel>=0.0.33",
     "alembic>=1.18.4",
     "asyncpg>=0.31.0",
@@ -37,7 +37,6 @@ dependencies = [
     "watchdog>=6.0.0",
     "geoip2>=5.2.0",
     "typer>=0.23.0",
-    "orjson>=3.11.7",
     "httpx>=0.28.1",
 ]
 

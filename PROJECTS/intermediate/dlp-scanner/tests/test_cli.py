@@ -113,17 +113,17 @@ class TestCliHelp:
     def test_file_help(self) -> None:
         result = runner.invoke(app, ["file", "--help"])
         assert result.exit_code == 0
-        assert "TARGET" in result.output
+        assert "target" in result.output.lower()
 
     def test_db_help(self) -> None:
         result = runner.invoke(app, ["db", "--help"])
         assert result.exit_code == 0
-        assert "TARGET" in result.output
+        assert "target" in result.output.lower()
 
     def test_network_help(self) -> None:
         result = runner.invoke(app, ["network", "--help"])
         assert result.exit_code == 0
-        assert "TARGET" in result.output
+        assert "target" in result.output.lower()
 
     def test_report_help(self) -> None:
         result = runner.invoke(app, ["report", "--help"])
