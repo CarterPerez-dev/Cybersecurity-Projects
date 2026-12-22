@@ -1,0 +1,422 @@
+// ===================
+// © AngelaMos | 2026
+// crypto-service.test.ts
+// ===================
+
+import 'fake-indexeddb/auto'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { UploadKeysRequest } from '../lib/api-client'
+import {
+  type FullMessageHeader,
+  MAX_SESSIONS_PER_PEER,
+  type Message,
+  type OutgoingCiphertext,
+  type PreKeyBundle,
+  type PublishedKeys,
+} from '../types'
+
+class KeyServer {
+  private readonly keys = new Map<string, UploadKeysRequest>()
+  signedInAs = ''
+  isDown = false
+
+  private guard(): void {
+    if (this.isDown) throw new Error('offline')
+  }
+
+  async getPublishedKeys(): Promise<PublishedKeys> {
+    this.guard()
+    const mine = this.keys.get(this.signedInAs)
+    return {
+      identity_key: mine?.identity_key ?? null,
+      signed_prekey: mine?.signed_prekey ?? null,
+      one_time_prekeys_left: mine?.one_time_prekeys.length ?? 0,
+    }
+  }
+
+  async uploadKeys(upload: UploadKeysRequest): Promise<PublishedKeys> {
+    this.guard()
+    const before = this.keys.get(this.signedInAs)
+    const kept =
+      before?.identity_key === upload.identity_key ? before.one_time_prekeys : []
+    this.keys.set(this.signedInAs, {
+      ...upload,
+      one_time_prekeys: [...kept, ...upload.one_time_prekeys],
+    })
+    return await this.getPublishedKeys()
+  }
+
+  async getPrekeyBundle(userId: string): Promise<PreKeyBundle> {
+    this.guard()
+    const theirs = this.keys.get(userId)
+    if (theirs === undefined) throw new Error('No keys published')
+    return { ...theirs, one_time_prekey: theirs.one_time_prekeys.shift() ?? null }
+  }
+
+  drain(userId: string): void {
+    this.keys.get(userId)?.one_time_prekeys.splice(0)
+  }
+}
+
+const server = vi.hoisted((): { current: unknown } => ({ current: null }))
+
+vi.mock('../lib/api-client', () => ({
+  api: {
+    encryption: {
+      getPublishedKeys: () => (server.current as KeyServer).getPublishedKeys(),
+      uploadKeys: (keys: UploadKeysRequest) =>
+        (server.current as KeyServer).uploadKeys(keys),
+      getPrekeyBundle: (id: string) =>
+        (server.current as KeyServer).getPrekeyBundle(id),
+    },
+  },
+}))
+
+let keyServer: KeyServer
+
+type Tab = Awaited<ReturnType<typeof openTab>>
+
+let received = 0
+
+async function openTab(userId: string) {
+  const tab = await launchTab(userId)
+  await tab.start()
+  return tab
+}
+
+async function launchTab(userId: string) {
+  vi.resetModules()
+  const { cryptoService } = await import('./crypto-service')
+  const { eraseAccount } = await import('./database')
+  const identityChanges: string[] = []
+  cryptoService.onIdentityChange((peerId) => identityChanges.push(peerId))
+
+  const asUser = async <T>(work: () => Promise<T>): Promise<T> => {
+    keyServer.signedInAs = userId
+    return await work()
+  }
+
+  return {
+    userId,
+    identityChanges,
+    start: () => asUser(() => cryptoService.initialize(userId)),
+    send: (to: string, text: string) =>
+      asUser(() => cryptoService.encrypt(to, text)),
+    open: (from: string, wire: OutgoingCiphertext, id = `m${++received}`) =>
+      asUser(async () => {
+        const sealed: Message = {
+          id,
+          room_id: 'room',
+          sender_id: from,
+          sender_username: from,
+          content: '',
+          status: 'delivered',
+          created_at: new Date().toISOString(),
+        }
+        return (await cryptoService.open(sealed, wire)).content
+      }),
+    renew: (peer: string) => asUser(() => cryptoService.renewSession(peer)),
+    safetyNumber: (peer: string) => cryptoService.getSafetyNumber(peer),
+    close: () => cryptoService.close(),
+    erase: async () => {
+      await cryptoService.close()
+      await eraseAccount(userId)
+    },
+  }
+}
+
+let round = 0
+
+async function people(...names: string[]): Promise<Tab[]> {
+  round++
+  const tabs: Tab[] = []
+  for (const name of names) tabs.push(await openTab(`${name}-${round}`))
+  return tabs
+}
+
+function handshakeOf(wire: OutgoingCiphertext): FullMessageHeader['x3dh'] {
+  return (JSON.parse(wire.header) as FullMessageHeader).x3dh
+}
+
+beforeEach(() => {
+  keyServer = new KeyServer()
+  server.current = keyServer
+})
+
+describe('a conversation', () => {
+  it('works in both directions and survives a reload', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+
+    const hello = await alice.send(bob.userId, 'hello')
+    expect(await bob.open(alice.userId, hello)).toBe('hello')
+    const reply = await bob.send(alice.userId, 'hi')
+    expect(await alice.open(bob.userId, reply)).toBe('hi')
+
+    await bob.close()
+    const reloaded = await openTab(bob.userId)
+    const after = await alice.send(bob.userId, 'still there?')
+    expect(await reloaded.open(alice.userId, after)).toBe('still there?')
+  })
+
+  it('repeats the handshake until the other side has answered', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+
+    const lost = await alice.send(bob.userId, 'one')
+    const second = await alice.send(bob.userId, 'two')
+    expect(handshakeOf(lost)).toBeDefined()
+    expect(await bob.open(alice.userId, second)).toBe('two')
+    expect(await bob.open(alice.userId, lost)).toBe('one')
+
+    await alice.open(bob.userId, await bob.send(alice.userId, 'got both'))
+    expect(handshakeOf(await alice.send(bob.userId, 'three'))).toBeUndefined()
+  })
+
+  it('works when both people write first at the same moment', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const fromAlice = await alice.send(bob.userId, 'a1')
+    const fromBob = await bob.send(alice.userId, 'b1')
+
+    expect(await alice.open(bob.userId, fromBob)).toBe('b1')
+    expect(await bob.open(alice.userId, fromAlice)).toBe('a1')
+
+    for (let turn = 0; turn < 3; turn++) {
+      const next = await alice.send(bob.userId, `a${turn}`)
+      const answer = await bob.send(alice.userId, `b${turn}`)
+      expect(await bob.open(alice.userId, next)).toBe(`a${turn}`)
+      expect(await alice.open(bob.userId, answer)).toBe(`b${turn}`)
+    }
+  })
+
+  it('works when the server has run out of one-time prekeys', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    keyServer.drain(bob.userId)
+
+    const message = await alice.send(bob.userId, 'hello')
+
+    expect(handshakeOf(message)?.one_time_prekey).toBeNull()
+    expect(await bob.open(alice.userId, message)).toBe('hello')
+  })
+
+  it('still reads a first message sent before the signed prekey rotated', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const early = await alice.send(bob.userId, 'sent before')
+
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 3 * 86_400_000 })
+    await bob.close()
+    const later = await openTab(bob.userId)
+    vi.useRealTimers()
+
+    const fresh = await openTab(`carol-${round}`)
+    const handshake = handshakeOf(await fresh.send(bob.userId, 'sent after'))
+    expect(handshake?.signed_prekey).not.toBe(handshakeOf(early)?.signed_prekey)
+    expect(await later.open(alice.userId, early)).toBe('sent before')
+  })
+})
+
+describe('simultaneous work', () => {
+  it('never uses one message key for two messages', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const texts = Array.from({ length: 12 }, (_, index) => `message ${index}`)
+
+    const sent = await Promise.all(
+      texts.map((text) => alice.send(bob.userId, text))
+    )
+
+    const numbers = sent.map(
+      ({ header }) =>
+        (JSON.parse(header) as FullMessageHeader).ratchet.message_number
+    )
+    expect(new Set(numbers).size).toBe(texts.length)
+    const read = await Promise.all(
+      sent.map((message) => bob.open(alice.userId, message))
+    )
+    expect(read).toEqual(texts)
+  })
+
+  it('gives every tab the text when the same message reaches them all', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const secondTab = await openTab(bob.userId)
+    const message = await alice.send(bob.userId, 'hello')
+
+    const read = await Promise.all([
+      bob.open(alice.userId, message, 'same-id'),
+      secondTab.open(alice.userId, message, 'same-id'),
+      bob.open(alice.userId, message, 'same-id'),
+    ])
+
+    expect(read).toEqual(['hello', 'hello', 'hello'])
+  })
+
+  it('keeps two tabs in step when both of them send', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const secondTab = await openTab(alice.userId)
+
+    for (const [tab, text] of [
+      [alice, 'one'],
+      [secondTab, 'two'],
+      [alice, 'three'],
+    ] as const) {
+      expect(await bob.open(alice.userId, await tab.send(bob.userId, text))).toBe(
+        text
+      )
+    }
+  })
+})
+
+describe('failure', () => {
+  it('does not lose the real message after a damaged copy arrives', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const first = await alice.send(bob.userId, 'first')
+    const damaged = { ...first, ciphertext: `AAAA${first.ciphertext.slice(4)}` }
+
+    await expect(bob.open(alice.userId, damaged)).rejects.toThrow()
+
+    expect(await bob.open(alice.userId, first)).toBe('first')
+  })
+
+  it('rejects a message from someone other than its named sender', async () => {
+    const [alice, bob, mallory] = await people('alice', 'bob', 'mallory')
+    await bob.open(alice.userId, await alice.send(bob.userId, 'hi'))
+    await alice.open(bob.userId, await bob.send(alice.userId, 'hi'))
+    await bob.open(mallory.userId, await mallory.send(bob.userId, 'hello'))
+    await mallory.open(bob.userId, await bob.send(mallory.userId, 'hello'))
+
+    const forged = await mallory.send(bob.userId, 'I am alice')
+
+    await expect(bob.open(alice.userId, forged)).rejects.toThrow()
+  })
+
+  it('refuses a handshake replayed with a spent one-time prekey', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const first = await alice.send(bob.userId, 'pay me')
+    await bob.open(alice.userId, first)
+    await expect(bob.open(alice.userId, first, 'replay')).rejects.toThrow()
+
+    for (let i = 0; i < MAX_SESSIONS_PER_PEER; i++) {
+      await alice.renew(bob.userId)
+      await bob.open(alice.userId, await alice.send(bob.userId, 'newer session'))
+    }
+
+    await expect(bob.open(alice.userId, first, 'late replay')).rejects.toThrow(
+      'One-time prekey was already used'
+    )
+  })
+
+  it('publishes its keys on the next try when the first upload fails', async () => {
+    const [alice] = await people('alice')
+    const dave = await launchTab(`dave-${round}`)
+    keyServer.isDown = true
+    await expect(dave.start()).rejects.toThrow('offline')
+
+    keyServer.isDown = false
+    await dave.start()
+
+    const message = await alice.send(dave.userId, 'welcome')
+    expect(await dave.open(alice.userId, message)).toBe('welcome')
+  })
+
+  it('tops up one-time prekeys when they run low', async () => {
+    const [alice] = await people('alice')
+    keyServer.drain(alice.userId)
+
+    await alice.close()
+    await openTab(alice.userId)
+
+    keyServer.signedInAs = alice.userId
+    expect((await keyServer.getPublishedKeys()).one_time_prekeys_left).toBe(100)
+  })
+})
+
+describe('when a contact gets new keys', () => {
+  it('reconnects as soon as they write, and says so', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    await bob.open(alice.userId, await alice.send(bob.userId, 'hi'))
+    await alice.open(bob.userId, await bob.send(alice.userId, 'hi'))
+
+    await bob.erase()
+    const bobAgain = await openTab(bob.userId)
+    const back = await bobAgain.send(alice.userId, 'new laptop')
+
+    expect(await alice.open(bob.userId, back)).toBe('new laptop')
+    expect(alice.identityChanges).toEqual([bob.userId])
+    const reply = await alice.send(bob.userId, 'welcome back')
+    expect(await bobAgain.open(alice.userId, reply)).toBe('welcome back')
+  })
+
+  it('can start over when the server says the old keys are gone', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const old = await alice.send(bob.userId, 'to the old laptop')
+    await bob.erase()
+    const bobAgain = await openTab(bob.userId)
+
+    await alice.renew(bob.userId)
+    const fresh = await alice.send(bob.userId, 'to the new laptop')
+
+    expect(fresh.recipient_identity).not.toBe(old.recipient_identity)
+    expect(alice.identityChanges).toEqual([bob.userId])
+    expect(await bobAgain.open(alice.userId, fresh)).toBe('to the new laptop')
+  })
+
+  it('reads a late message from the old keys without going back to them', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    await bob.open(alice.userId, await alice.send(bob.userId, 'hi'))
+    await alice.open(bob.userId, await bob.send(alice.userId, 'hi'))
+    const late = await bob.send(alice.userId, 'sent just before the switch')
+    await bob.erase()
+    const bobAgain = await openTab(bob.userId)
+    await alice.open(bob.userId, await bobAgain.send(alice.userId, 'switched'))
+
+    expect(await alice.open(bob.userId, late)).toBe('sent just before the switch')
+
+    const reply = await alice.send(bob.userId, 'ok')
+    expect(await bobAgain.open(alice.userId, reply)).toBe('ok')
+    expect(alice.identityChanges).toEqual([bob.userId])
+  })
+})
+
+describe('the safety number', () => {
+  it('is the same for both people and changes with either key', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    expect(await alice.safetyNumber(bob.userId)).toBeNull()
+    await bob.open(alice.userId, await alice.send(bob.userId, 'hi'))
+
+    const before = await alice.safetyNumber(bob.userId)
+    expect(before).toMatch(/^(\d{5} ){11}\d{5}$/)
+    expect(await bob.safetyNumber(alice.userId)).toBe(before)
+
+    await bob.erase()
+    const bobAgain = await openTab(bob.userId)
+    await alice.open(bob.userId, await bobAgain.send(alice.userId, 'hi'))
+    expect(await alice.safetyNumber(bob.userId)).not.toBe(before)
+  }, 20_000)
+
+  it('ignores an identity the server writes into a later header', async () => {
+    const [alice, bob, mallory] = await people('alice', 'bob', 'mallory')
+    await bob.open(alice.userId, await alice.send(bob.userId, 'one'))
+    const honest = await bob.safetyNumber(alice.userId)
+    const second = await alice.send(bob.userId, 'two')
+    const header = JSON.parse(second.header) as FullMessageHeader
+    const evil = handshakeOf(await mallory.send(bob.userId, 'x'))
+    if (header.x3dh === undefined || evil === undefined) throw new Error('setup')
+    header.x3dh.identity_key = evil.identity_key
+
+    await bob.open(alice.userId, { ...second, header: JSON.stringify(header) })
+
+    expect(await bob.safetyNumber(alice.userId)).toBe(honest)
+    expect(bob.identityChanges).toEqual([])
+  }, 20_000)
+})
+
+describe('two accounts in one browser', () => {
+  it('never see each other, and erasing one keeps the other', async () => {
+    const [alice, bob, carol] = await people('alice', 'bob', 'carol')
+    const message = await alice.send(bob.userId, 'for bob')
+    await bob.open(alice.userId, message, 'shared-id')
+
+    await expect(carol.open(alice.userId, message, 'shared-id')).rejects.toThrow()
+
+    await carol.erase()
+    const next = await alice.send(bob.userId, 'still works')
+    expect(await bob.open(alice.userId, next)).toBe('still works')
+  })
+})

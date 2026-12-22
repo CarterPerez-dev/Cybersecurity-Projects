@@ -1,144 +1,88 @@
 // ===================
-// © AngelaMos | 2025
+// © AngelaMos | 2026
 // Chat.tsx
 // ===================
 
 import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
-import { createEffect, onCleanup, onMount, Show } from 'solid-js'
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
 import {
   ChatHeader,
   ChatInput,
   MessageList,
   NewConversation,
+  SafetyNumber,
 } from '../components/Chat'
-import { AppShell, ProtectedRoute } from '../components/Layout'
-import { cryptoService, saveDecryptedMessage } from '../crypto'
-import { roomService } from '../services'
+import { AppShell, ConfirmLogout, ProtectedRoute } from '../components/Layout'
+import {
+  loadLatestMessages,
+  loadOlderMessages,
+  openRoomWith,
+  retryMessage,
+  sendMessage,
+  startChat,
+  stopChat,
+} from '../services'
 import {
   $activeModal,
   $activeRoom,
+  $activeRoomHasMore,
   $activeRoomId,
-  $currentUser,
   $userId,
-  addMessage,
   closeModal,
   openModal,
   setActiveRoom,
   showToast,
 } from '../stores'
-import type { Participant } from '../types'
-import { connectWebSocket, disconnectWebSocket, wsManager } from '../websocket'
+import type { Message } from '../types'
+
+function reportFailure(title: string): (error: unknown) => void {
+  return (error) => {
+    console.warn(title, error)
+    showToast('error', title, 'PLEASE TRY AGAIN')
+  }
+}
 
 export default function Chat(): JSX.Element {
   const activeRoom = useStore($activeRoom)
   const activeRoomId = useStore($activeRoomId)
+  const hasMore = useStore($activeRoomHasMore)
   const userId = useStore($userId)
   const activeModal = useStore($activeModal)
+  const [loadingOlder, setLoadingOlder] = createSignal(false)
+
+  createEffect(() => {
+    const currentUserId = userId()
+    if (currentUserId === null) return
+    startChat(currentUserId)
+    onCleanup(stopChat)
+  })
 
   createEffect(() => {
     const roomId = activeRoomId()
-    if (roomId) {
-      roomService.loadMessages(roomId)
+    if (roomId !== null) {
+      loadLatestMessages(roomId).catch(reportFailure('COULD NOT LOAD MESSAGES'))
     }
   })
 
-  onMount(async () => {
-    const currentUserId = userId()
-    if (currentUserId) {
-      try {
-        await cryptoService.initialize(currentUserId)
-      } catch {}
-      connectWebSocket()
-      await roomService.loadRooms()
-    }
-  })
+  const handleLoadOlder = (roomId: string): void => {
+    setLoadingOlder(true)
+    loadOlderMessages(roomId)
+      .catch(reportFailure('COULD NOT LOAD OLDER MESSAGES'))
+      .finally(() => setLoadingOlder(false))
+  }
 
-  onCleanup(() => {
-    disconnectWebSocket()
-  })
+  const handleSend = (roomId: string, content: string): void => {
+    sendMessage(roomId, content).catch(reportFailure('SEND FAILED'))
+  }
 
-  const handleSendMessage = async (content: string): Promise<void> => {
-    const roomId = activeRoomId()
-    const room = activeRoom()
-    const currentUserId = userId()
-    const user = $currentUser.get()
-
-    if (roomId === null || room === null) {
-      showToast('error', 'SEND FAILED', 'NO ACTIVE ROOM')
-      return
-    }
-
-    if (currentUserId === null) {
-      showToast('error', 'SEND FAILED', 'NOT AUTHENTICATED')
-      return
-    }
-
-    const recipientId = room.participants.find(
-      (p: Participant) => p.user_id !== currentUserId
-    )?.user_id
-
-    if (recipientId === undefined) {
-      showToast('error', 'SEND FAILED', 'NO RECIPIENT FOUND')
-      return
-    }
-
-    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const now = new Date().toISOString()
-
-    const messageToSend = {
-      id: tempId,
-      room_id: roomId,
-      sender_id: currentUserId,
-      sender_username: user?.username ?? 'me',
-      content,
-      status: 'sending' as const,
-      is_encrypted: true,
-      created_at: now,
-      updated_at: now,
-    }
-
-    addMessage(roomId, messageToSend)
-
-    try {
-      const encrypted = await cryptoService.encrypt(recipientId, content)
-      const sent = wsManager.sendEncryptedMessage(
-        recipientId,
-        roomId,
-        encrypted,
-        tempId
-      )
-
-      if (sent) {
-        void saveDecryptedMessage(messageToSend)
-      } else {
-        showToast('error', 'SEND FAILED', 'NOT CONNECTED')
-      }
-    } catch (_error) {
-      showToast('error', 'SEND FAILED', 'ENCRYPTION ERROR')
-    }
+  const handleRetry = (message: Message): void => {
+    retryMessage(message).catch(reportFailure('SEND FAILED'))
   }
 
   const handleCreateRoom = async (targetUserId: string): Promise<void> => {
-    const currentUserId = userId()
-
-    if (currentUserId === null) {
-      showToast('error', 'FAILED', 'NOT AUTHENTICATED')
-      return
-    }
-
-    const room = await roomService.createRoom(targetUserId)
-
-    if (room) {
-      setActiveRoom(room.id)
-      closeModal()
-    } else {
-      showToast('error', 'FAILED', 'COULD NOT CREATE CONVERSATION')
-    }
-  }
-
-  const handleNewChat = (): void => {
-    openModal('new-conversation')
+    const room = await openRoomWith(targetUserId)
+    setActiveRoom(room.id)
   }
 
   return (
@@ -147,21 +91,27 @@ export default function Chat(): JSX.Element {
         <div class="h-full flex flex-col bg-black">
           <Show
             when={activeRoomId()}
-            fallback={<EmptyState onNewChat={handleNewChat} />}
+            fallback={
+              <EmptyState onNewChat={() => openModal('new-conversation')} />
+            }
             keyed
           >
             {(roomId) => (
               <>
-                <ChatHeader room={activeRoom()} />
-                <MessageList roomId={roomId} />
+                <ChatHeader
+                  room={activeRoom()}
+                  onInfoClick={() => openModal('encryption-info')}
+                />
+                <MessageList
+                  roomId={roomId}
+                  hasMore={hasMore()}
+                  loading={loadingOlder()}
+                  onLoadMore={() => handleLoadOlder(roomId)}
+                  onRetry={handleRetry}
+                />
                 <ChatInput
                   roomId={roomId}
-                  recipientId={
-                    activeRoom()?.participants.find(
-                      (p: Participant) => p.user_id !== userId()
-                    )?.user_id ?? ''
-                  }
-                  onSend={handleSendMessage}
+                  onSend={(content) => handleSend(roomId, content)}
                 />
               </>
             )}
@@ -172,6 +122,15 @@ export default function Chat(): JSX.Element {
           isOpen={activeModal() === 'new-conversation'}
           onClose={closeModal}
           onCreateRoom={handleCreateRoom}
+        />
+        <SafetyNumber
+          isOpen={activeModal() === 'encryption-info'}
+          onClose={closeModal}
+          room={activeRoom()}
+        />
+        <ConfirmLogout
+          isOpen={activeModal() === 'confirm-logout'}
+          onClose={closeModal}
         />
       </AppShell>
     </ProtectedRoute>

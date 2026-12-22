@@ -1,53 +1,36 @@
 // ===================
-// © AngelaMos | 2025
-// websockets.ts
+// © AngelaMos | 2026
+// websocket.ts
 // ===================
-import type { PresenceStatus } from './chat'
+import type { Participant, PresenceStatus, RoomType } from './chat'
+import type { OutgoingCiphertext, WireMessage } from './encryption'
 
-export type WSMessageType =
-  | 'encrypted_message'
-  | 'typing'
-  | 'presence'
-  | 'receipt'
-  | 'heartbeat'
-  | 'error'
-  | 'room_created'
-  | 'message_sent'
-
-export interface BaseWSMessage {
-  type: WSMessageType
-  timestamp?: string
-}
-
-export interface EncryptedMessageWS extends BaseWSMessage {
+export interface EncryptedMessageWS extends WireMessage {
   type: 'encrypted_message'
   message_id: string
   sender_id: string
   recipient_id: string
   room_id: string
-  content: string
-  ciphertext: string
-  nonce: string
-  header: string
   sender_username: string
+  timestamp: string
 }
 
-export interface TypingIndicatorWS extends BaseWSMessage {
+export interface TypingIndicatorWS {
   type: 'typing'
   user_id: string
+  username: string
   room_id: string
   is_typing: boolean
-  username: string
 }
 
-export interface PresenceUpdateWS extends BaseWSMessage {
+export interface PresenceUpdateWS {
   type: 'presence'
   user_id: string
   status: PresenceStatus
   last_seen: string
 }
 
-export interface ReadReceiptWS extends BaseWSMessage {
+export interface ReadReceiptWS {
   type: 'receipt'
   message_id: string
   room_id: string
@@ -55,40 +38,33 @@ export interface ReadReceiptWS extends BaseWSMessage {
   read_at: string
 }
 
-export interface HeartbeatWS extends BaseWSMessage {
+export interface HeartbeatWS {
   type: 'heartbeat'
 }
 
-export interface ErrorMessageWS extends BaseWSMessage {
+export interface ErrorMessageWS {
   type: 'error'
   error_code: string
   error_message: string
-  details?: Record<string, unknown>
+  details: { temp_id?: string } | null
 }
 
-export interface RoomCreatedWS extends BaseWSMessage {
+export interface RoomCreatedWS {
   type: 'room_created'
   room_id: string
-  room_type: string
+  room_type: RoomType
   name: string | null
-  participants: Array<{
-    user_id: string
-    username: string
-    display_name: string
-    role: string
-    joined_at: string
-  }>
+  participants: Participant[]
   is_encrypted: boolean
   created_at: string
   updated_at: string
 }
 
-export interface MessageSentWS extends BaseWSMessage {
+export interface MessageSentWS {
   type: 'message_sent'
   temp_id: string
   message_id: string
   room_id: string
-  status: string
   created_at: string
 }
 
@@ -102,13 +78,10 @@ export type WSMessage =
   | RoomCreatedWS
   | MessageSentWS
 
-export interface WSOutgoingEncryptedMessage {
+export interface WSOutgoingEncryptedMessage extends OutgoingCiphertext {
   type: 'encrypted_message'
   recipient_id: string
   room_id: string
-  ciphertext: string
-  nonce: string
-  header: string
   temp_id: string
 }
 
@@ -126,12 +99,10 @@ export interface WSOutgoingPresence {
 export interface WSOutgoingReceipt {
   type: 'receipt'
   message_id: string
-  room_id: string
 }
 
 export interface WSOutgoingHeartbeat {
   type: 'heartbeat'
-  timestamp: string
 }
 
 export type WSOutgoingMessage =
@@ -140,7 +111,3 @@ export type WSOutgoingMessage =
   | WSOutgoingPresence
   | WSOutgoingReceipt
   | WSOutgoingHeartbeat
-
-export const WS_HEARTBEAT_INTERVAL = 30000
-export const WS_RECONNECT_DELAY = 5000
-export const WS_MAX_RECONNECT_ATTEMPTS = 10

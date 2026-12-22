@@ -6,256 +6,155 @@
 import { cryptoService } from '../crypto'
 import { api } from '../lib/api-client'
 import { base64UrlDecode, base64UrlEncode } from '../lib/base64'
-import { setCurrentUser, logout as storeLogout } from '../stores'
-import type {
-  AuthenticationBeginRequest,
-  PublicKeyCredentialJSON,
-  RegistrationBeginRequest,
-  User,
-} from '../types'
+import {
+  $userId,
+  clearAllPresences,
+  clearAllTyping,
+  clearMessages,
+  clearRooms,
+  setCurrentUser,
+  logout as storeLogout,
+} from '../stores'
+import { ApiError, type PublicKeyCredentialJSON, type User } from '../types'
 import { isPublicKeyCredential } from '../types/guards'
+import { stopChat } from './chat.service'
+import { forgetLoadedMessages } from './message.service'
 
-interface PublicKeyCredentialStatic {
-  isUserVerifyingPlatformAuthenticatorAvailable(): Promise<boolean>
-  isConditionalMediationAvailable?: () => Promise<boolean>
+const UNAUTHORIZED = 401
+
+type Encoded<T> = Omit<T, 'challenge' | 'user' | 'allowCredentials'> & {
+  challenge: string
 }
 
-function publicKeyCredentialToJSON(
-  credential: PublicKeyCredential
-): PublicKeyCredentialJSON {
-  const response = credential.response
+interface EncodedCreationOptions
+  extends Encoded<PublicKeyCredentialCreationOptions> {
+  user: Omit<PublicKeyCredentialUserEntity, 'id'> & { id: string }
+}
 
+interface EncodedRequestOptions
+  extends Encoded<PublicKeyCredentialRequestOptions> {
+  allowCredentials?: (Omit<PublicKeyCredentialDescriptor, 'id'> & {
+    id: string
+  })[]
+}
+
+function toBuffer(encoded: string): ArrayBuffer {
+  return base64UrlDecode(encoded).buffer as ArrayBuffer
+}
+
+function toJSON(credential: PublicKeyCredential): PublicKeyCredentialJSON {
+  const { response } = credential
   const json: PublicKeyCredentialJSON = {
     id: credential.id,
     rawId: base64UrlEncode(credential.rawId),
     type: 'public-key',
-    response: {
-      clientDataJSON: base64UrlEncode(response.clientDataJSON),
-    },
-    authenticatorAttachment: credential.authenticatorAttachment as
-      | 'platform'
-      | 'cross-platform'
-      | undefined,
-    clientExtensionResults: credential.getClientExtensionResults() as Record<
-      string,
-      unknown
-    >,
+    response: { clientDataJSON: base64UrlEncode(response.clientDataJSON) },
+    clientExtensionResults: { ...credential.getClientExtensionResults() },
   }
 
-  if ('attestationObject' in response) {
-    const attestationResponse = response as AuthenticatorAttestationResponse
-    json.response.attestationObject = base64UrlEncode(
-      attestationResponse.attestationObject
-    )
+  if (response instanceof AuthenticatorAttestationResponse) {
+    json.response.attestationObject = base64UrlEncode(response.attestationObject)
   }
-
-  if ('authenticatorData' in response) {
-    const assertionResponse = response as AuthenticatorAssertionResponse
-    json.response.authenticatorData = base64UrlEncode(
-      assertionResponse.authenticatorData
-    )
-    json.response.signature = base64UrlEncode(assertionResponse.signature)
-    if (assertionResponse.userHandle !== null) {
-      json.response.userHandle = base64UrlEncode(assertionResponse.userHandle)
+  if (response instanceof AuthenticatorAssertionResponse) {
+    json.response.authenticatorData = base64UrlEncode(response.authenticatorData)
+    json.response.signature = base64UrlEncode(response.signature)
+    if (response.userHandle !== null) {
+      json.response.userHandle = base64UrlEncode(response.userHandle)
     }
   }
-
   return json
 }
 
-function toBufferSource(data: Uint8Array): ArrayBuffer {
-  return data.buffer.slice(
-    data.byteOffset,
-    data.byteOffset + data.byteLength
-  ) as ArrayBuffer
-}
-
-function preparePublicKeyOptions(
-  options: PublicKeyCredentialCreationOptions | PublicKeyCredentialRequestOptions
-): PublicKeyCredentialCreationOptions | PublicKeyCredentialRequestOptions {
-  const prepared = { ...options }
-
-  if ('challenge' in prepared && typeof prepared.challenge === 'string') {
-    prepared.challenge = toBufferSource(
-      base64UrlDecode(prepared.challenge as unknown as string)
-    )
-  }
-
-  if ('user' in prepared) {
-    const creationOptions = prepared as PublicKeyCredentialCreationOptions
-    if (typeof creationOptions.user.id === 'string') {
-      creationOptions.user.id = toBufferSource(
-        base64UrlDecode(creationOptions.user.id as unknown as string)
-      )
-    }
-  }
-
-  if ('excludeCredentials' in prepared) {
-    const creationOptions = prepared as PublicKeyCredentialCreationOptions
-    if (creationOptions.excludeCredentials !== undefined) {
-      creationOptions.excludeCredentials = creationOptions.excludeCredentials.map(
-        (cred) => ({
-          ...cred,
-          id:
-            typeof cred.id === 'string'
-              ? toBufferSource(base64UrlDecode(cred.id as unknown as string))
-              : cred.id,
-        })
-      )
-    }
-  }
-
-  if ('allowCredentials' in prepared) {
-    const requestOptions = prepared as PublicKeyCredentialRequestOptions
-    if (requestOptions.allowCredentials !== undefined) {
-      requestOptions.allowCredentials = requestOptions.allowCredentials.map(
-        (cred) => ({
-          ...cred,
-          id:
-            typeof cred.id === 'string'
-              ? toBufferSource(base64UrlDecode(cred.id as unknown as string))
-              : cred.id,
-        })
-      )
-    }
-  }
-
-  return prepared
-}
-
-export async function register(
-  username: string,
-  displayName: string,
-  deviceName?: string
-): Promise<User> {
-  const beginRequest: RegistrationBeginRequest = {
+async function register(username: string, displayName: string): Promise<void> {
+  const options = (await api.auth.beginRegistration({
     username,
     display_name: displayName,
-  }
-
-  const beginResponse = await api.auth.beginRegistration(beginRequest)
-
-  const publicKeyOptions = preparePublicKeyOptions(
-    beginResponse as unknown as PublicKeyCredentialCreationOptions
-  ) as PublicKeyCredentialCreationOptions
+  })) as unknown as EncodedCreationOptions
 
   const credential = await navigator.credentials.create({
-    publicKey: publicKeyOptions,
+    publicKey: {
+      ...options,
+      challenge: toBuffer(options.challenge),
+      user: { ...options.user, id: toBuffer(options.user.id) },
+    },
   })
-
   if (!isPublicKeyCredential(credential)) {
     throw new Error('Failed to create credential')
   }
 
-  const credentialJSON = publicKeyCredentialToJSON(credential)
-
-  const user = await api.auth.completeRegistration({
-    username,
-    credential: credentialJSON,
-    device_name: deviceName,
-  })
-
-  setCurrentUser(user)
-  await cryptoService.initialize(user.id)
-
-  return user
+  setCurrentUser(
+    await api.auth.completeRegistration({
+      username,
+      credential: toJSON(credential),
+    })
+  )
 }
 
-export async function login(username?: string): Promise<User> {
-  const beginRequest: AuthenticationBeginRequest = {
+async function login(username?: string): Promise<void> {
+  const options = (await api.auth.beginAuthentication({
     username,
-  }
-
-  const beginResponse = await api.auth.beginAuthentication(beginRequest)
-
-  const publicKeyOptions = preparePublicKeyOptions(
-    beginResponse as unknown as PublicKeyCredentialRequestOptions
-  ) as PublicKeyCredentialRequestOptions
+  })) as unknown as EncodedRequestOptions
 
   const credential = await navigator.credentials.get({
-    publicKey: publicKeyOptions,
+    publicKey: {
+      ...options,
+      challenge: toBuffer(options.challenge),
+      allowCredentials: options.allowCredentials?.map((allowed) => ({
+        ...allowed,
+        id: toBuffer(allowed.id),
+      })),
+    },
   })
-
   if (!isPublicKeyCredential(credential)) {
     throw new Error('Failed to get credential')
   }
 
-  const credentialJSON = publicKeyCredentialToJSON(credential)
-
-  const user = await api.auth.completeAuthentication({
-    credential: credentialJSON,
-  })
-
-  setCurrentUser(user)
-  await cryptoService.initialize(user.id)
-
-  return user
+  setCurrentUser(
+    await api.auth.completeAuthentication({ credential: toJSON(credential) })
+  )
 }
 
-export async function rehydrateSession(): Promise<User | null> {
+async function rehydrateSession(): Promise<User | null> {
   try {
     const user = await api.auth.me()
     setCurrentUser(user)
-    await cryptoService.initialize(user.id)
     return user
-  } catch {
-    storeLogout()
+  } catch (error) {
+    if (error instanceof ApiError && error.status === UNAUTHORIZED) storeLogout()
     return null
   }
 }
 
-export async function logout(): Promise<void> {
-  try {
-    await api.auth.logout()
-  } catch {
-    /* ignore network errors during logout */
-  }
-  await cryptoService.clearAllSessions()
+/**
+ * Signs out and removes this account's keys and messages from the browser.
+ * The local copy goes even when the server cannot be reached, because that
+ * is what someone leaving a shared computer is asking for
+ */
+async function logout(): Promise<{ endedOnServer: boolean }> {
+  const userId = $userId.get()
+  stopChat()
+  const endedOnServer = await api.auth.logout().then(
+    () => true,
+    () => false
+  )
+
+  if (userId !== null) await cryptoService.erase(userId)
+  forgetLoadedMessages()
+  clearMessages()
+  clearRooms()
+  clearAllPresences()
+  clearAllTyping()
   storeLogout()
+  return { endedOnServer }
 }
 
 export function isWebAuthnSupported(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.PublicKeyCredential !== 'undefined' &&
-    typeof navigator.credentials !== 'undefined'
-  )
+  return 'PublicKeyCredential' in window && 'credentials' in navigator
 }
 
 export async function isPlatformAuthenticatorAvailable(): Promise<boolean> {
-  if (!isWebAuthnSupported()) {
-    return false
-  }
-
-  try {
-    return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
-  } catch {
-    return false
-  }
+  if (!isWebAuthnSupported()) return false
+  return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
 }
 
-export async function isConditionalUIAvailable(): Promise<boolean> {
-  if (!isWebAuthnSupported()) {
-    return false
-  }
-
-  try {
-    const pkc = PublicKeyCredential as unknown as PublicKeyCredentialStatic
-    if (typeof pkc.isConditionalMediationAvailable === 'function') {
-      return await pkc.isConditionalMediationAvailable()
-    }
-    return false
-  } catch {
-    return false
-  }
-}
-
-export const authService = {
-  register,
-  login,
-  logout,
-  rehydrateSession,
-  isWebAuthnSupported,
-  isPlatformAuthenticatorAvailable,
-  isConditionalUIAvailable,
-}
+export const authService = { register, login, logout, rehydrateSession }

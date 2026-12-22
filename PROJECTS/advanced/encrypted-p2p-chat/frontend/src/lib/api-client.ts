@@ -5,130 +5,20 @@
 
 import { API_URL } from '../config'
 import type {
-  ApiErrorResponse,
   AuthenticationBeginRequest,
   AuthenticationCompleteRequest,
+  MessagePage,
   PreKeyBundle,
+  PublishedKeys,
   RegistrationBeginRequest,
   RegistrationCompleteRequest,
   Room,
   User,
 } from '../types'
 import { ApiError } from '../types'
+import { isObject } from '../types/guards'
 
-type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
-
-interface RequestOptions {
-  method?: HttpMethod
-  body?: unknown
-  headers?: Record<string, string>
-  signal?: AbortSignal
-}
-
-interface ApiClientConfig {
-  baseUrl: string
-  defaultHeaders: Record<string, string>
-}
-
-const DEFAULT_CONFIG: ApiClientConfig = {
-  baseUrl: API_URL,
-  defaultHeaders: {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  },
-}
-
-async function request<T>(
-  endpoint: string,
-  options: RequestOptions = {}
-): Promise<T> {
-  const { method = 'GET', body, headers = {}, signal } = options
-
-  const url = `${DEFAULT_CONFIG.baseUrl}${endpoint}`
-
-  const fetchOptions: RequestInit = {
-    method,
-    headers: {
-      ...DEFAULT_CONFIG.defaultHeaders,
-      ...headers,
-    },
-    signal,
-    credentials: 'include',
-  }
-
-  if (body !== undefined && method !== 'GET') {
-    fetchOptions.body = JSON.stringify(body)
-  }
-
-  const response = await fetch(url, fetchOptions)
-
-  if (!response.ok) {
-    let errorData: unknown
-
-    try {
-      errorData = await response.json()
-    } catch {
-      errorData = { detail: response.statusText }
-    }
-
-    const getErrorMessage = (): string => {
-      if (
-        typeof errorData === 'object' &&
-        errorData !== null &&
-        'detail' in errorData
-      ) {
-        const detail = (errorData as ApiErrorResponse).detail
-        return typeof detail === 'string'
-          ? detail
-          : `HTTP ${response.status}: ${response.statusText}`
-      }
-      return `HTTP ${response.status}: ${response.statusText}`
-    }
-
-    throw new ApiError(response.status, errorData, getErrorMessage())
-  }
-
-  if (response.status === 204) {
-    return undefined as T
-  }
-
-  return response.json() as Promise<T>
-}
-
-async function get<T>(endpoint: string, signal?: AbortSignal): Promise<T> {
-  return request<T>(endpoint, { method: 'GET', signal })
-}
-
-async function post<T>(
-  endpoint: string,
-  body?: unknown,
-  signal?: AbortSignal
-): Promise<T> {
-  return request<T>(endpoint, { method: 'POST', body, signal })
-}
-
-async function put<T>(
-  endpoint: string,
-  body?: unknown,
-  signal?: AbortSignal
-): Promise<T> {
-  return request<T>(endpoint, { method: 'PUT', body, signal })
-}
-
-async function del<T>(endpoint: string, signal?: AbortSignal): Promise<T> {
-  return request<T>(endpoint, { method: 'DELETE', signal })
-}
-
-export interface RootResponse {
-  app: string
-  version: string
-  status: string
-  environment: string
-}
-
-export interface HealthResponse {
-  status: string
-}
+const NO_CONTENT = 204
 
 export interface WebAuthnOptionsResponse
   extends PublicKeyCredentialCreationOptions,
@@ -142,125 +32,80 @@ export interface UploadKeysRequest {
   one_time_prekeys: string[]
 }
 
-export interface UploadKeysResponse {
-  status: string
-  message: string
+async function request<T>(
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string,
+  body?: unknown
+): Promise<T> {
+  const response = await fetch(`${API_URL}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    credentials: 'include',
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+
+  if (!response.ok) {
+    const data: unknown = await response.json().catch(() => null)
+    const detail =
+      isObject(data) && typeof data.detail === 'string'
+        ? data.detail
+        : `HTTP ${response.status}: ${response.statusText}`
+    throw new ApiError(response.status, data, detail)
+  }
+
+  return response.status === NO_CONTENT
+    ? (undefined as T)
+    : ((await response.json()) as T)
 }
 
-export interface CreateRoomRequest {
-  participant_id: string
-  room_type?: 'direct' | 'group' | 'ephemeral'
-}
-
-export interface RoomListResponse {
-  rooms: Room[]
-}
-
-export interface UserSearchRequest {
-  query: string
-  limit?: number
-}
-
-export interface UserSearchResponse {
-  users: User[]
+function roomPath(roomId: string): string {
+  return `/rooms/${encodeURIComponent(roomId)}`
 }
 
 export const api = {
-  root: {
-    getStatus: (): Promise<RootResponse> => get<RootResponse>('/'),
-
-    getHealth: (): Promise<HealthResponse> => get<HealthResponse>('/health'),
-  },
-
   users: {
-    search: (
-      data: UserSearchRequest,
-      signal?: AbortSignal
-    ): Promise<UserSearchResponse> =>
-      post<UserSearchResponse>('/auth/users/search', data, signal),
+    search: (data: { query: string; limit?: number }) =>
+      request<{ users: User[] }>('POST', '/auth/users/search', data),
   },
 
   auth: {
-    beginRegistration: (
-      data: RegistrationBeginRequest,
-      signal?: AbortSignal
-    ): Promise<WebAuthnOptionsResponse> =>
-      post<WebAuthnOptionsResponse>('/auth/register/begin', data, signal),
+    beginRegistration: (data: RegistrationBeginRequest) =>
+      request<WebAuthnOptionsResponse>('POST', '/auth/register/begin', data),
 
-    completeRegistration: (
-      data: RegistrationCompleteRequest,
-      signal?: AbortSignal
-    ): Promise<User> => post<User>('/auth/register/complete', data, signal),
+    completeRegistration: (data: RegistrationCompleteRequest) =>
+      request<User>('POST', '/auth/register/complete', data),
 
-    beginAuthentication: (
-      data: AuthenticationBeginRequest,
-      signal?: AbortSignal
-    ): Promise<WebAuthnOptionsResponse> =>
-      post<WebAuthnOptionsResponse>('/auth/authenticate/begin', data, signal),
+    beginAuthentication: (data: AuthenticationBeginRequest) =>
+      request<WebAuthnOptionsResponse>('POST', '/auth/authenticate/begin', data),
 
-    completeAuthentication: (
-      data: AuthenticationCompleteRequest,
-      signal?: AbortSignal
-    ): Promise<User> => post<User>('/auth/authenticate/complete', data, signal),
+    completeAuthentication: (data: AuthenticationCompleteRequest) =>
+      request<User>('POST', '/auth/authenticate/complete', data),
 
-    me: (signal?: AbortSignal): Promise<User> => get<User>('/auth/me', signal),
+    me: () => request<User>('GET', '/auth/me'),
 
-    logout: (signal?: AbortSignal): Promise<undefined> =>
-      post<undefined>('/auth/logout', undefined, signal),
+    logout: () => request<undefined>('POST', '/auth/logout'),
   },
 
   encryption: {
-    getPrekeyBundle: (
-      userId: string,
-      signal?: AbortSignal
-    ): Promise<PreKeyBundle> =>
-      get<PreKeyBundle>(`/encryption/prekey-bundle/${userId}`, signal),
+    getPrekeyBundle: (userId: string) =>
+      request<PreKeyBundle>('GET', `/encryption/prekey-bundle/${userId}`),
 
-    uploadKeys: (
-      userId: string,
-      keys: UploadKeysRequest,
-      signal?: AbortSignal
-    ): Promise<UploadKeysResponse> =>
-      post<UploadKeysResponse>(`/encryption/upload-keys/${userId}`, keys, signal),
+    getPublishedKeys: () => request<PublishedKeys>('GET', '/encryption/keys'),
+
+    uploadKeys: (keys: UploadKeysRequest) =>
+      request<PublishedKeys>('POST', '/encryption/keys', keys),
   },
 
   rooms: {
-    list: (signal?: AbortSignal): Promise<RoomListResponse> =>
-      get<RoomListResponse>('/rooms', signal),
+    list: () => request<{ rooms: Room[] }>('GET', '/rooms'),
 
-    create: (data: CreateRoomRequest, signal?: AbortSignal): Promise<Room> =>
-      post<Room>('/rooms', data, signal),
+    create: (participantId: string) =>
+      request<Room>('POST', '/rooms', { participant_id: participantId }),
 
-    get: (roomId: string, signal?: AbortSignal): Promise<Room> =>
-      get<Room>(`/rooms/${encodeURIComponent(roomId)}`, signal),
-
-    delete: (roomId: string, signal?: AbortSignal): Promise<undefined> =>
-      del<undefined>(`/rooms/${encodeURIComponent(roomId)}`, signal),
-
-    getMessages: (
-      roomId: string,
-      limit: number = 50,
-      offset: number = 0,
-      signal?: AbortSignal
-    ): Promise<{
-      messages: Array<{
-        id: string
-        room_id: string
-        sender_id: string
-        sender_username: string
-        ciphertext: string
-        nonce: string
-        header: string
-        created_at: string
-      }>
-      has_more: boolean
-    }> =>
-      get(
-        `/rooms/${encodeURIComponent(roomId)}/messages?limit=${limit}&offset=${offset}`,
-        signal
-      ),
+    getMessages: (roomId: string, page: { limit: number; before?: string }) => {
+      const query = new URLSearchParams({ limit: String(page.limit) })
+      if (page.before !== undefined) query.set('before', page.before)
+      return request<MessagePage>('GET', `${roomPath(roomId)}/messages?${query}`)
+    },
   },
 }
-
-export type { ApiClientConfig, RequestOptions }
-export { del, get, post, put, request }

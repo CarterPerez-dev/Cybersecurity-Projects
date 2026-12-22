@@ -59,7 +59,10 @@
       "suspicious": {
         "noExplicitAny": "error",
         "noDebugger": "error",
-        "noConsole": "warn",
+        "noConsole": {
+          "level": "warn",
+          "options": { "allow": ["warn", "error"] }
+        },
         "noArrayIndexKey": "warn",
         "noAssignInExpressions": "error",
         "noDoubleEquals": "error",

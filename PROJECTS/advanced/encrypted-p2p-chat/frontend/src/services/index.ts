@@ -1,6 +1,17 @@
 // ===================
-// © AngelaMos | 2025
+// © AngelaMos | 2026
 // index.ts
 // ===================
-export * from './auth.service'
-export * from './room.service'
+export {
+  authService,
+  isPlatformAuthenticatorAvailable,
+  isWebAuthnSupported,
+} from './auth.service'
+export { startChat, stopChat } from './chat.service'
+export {
+  loadLatestMessages,
+  loadOlderMessages,
+  retryMessage,
+  sendMessage,
+} from './message.service'
+export { openRoomWith } from './room.service'

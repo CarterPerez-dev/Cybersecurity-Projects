@@ -140,9 +140,10 @@ export default tseslint.config(
   },
 
   {
-    files: ['src/index.tsx'],
+    files: ['src/**/*.test.ts'],
     rules: {
-      '@typescript-eslint/no-non-null-assertion': 'off',
+      '@typescript-eslint/explicit-function-return-type': 'off',
+      '@typescript-eslint/require-await': 'off',
     },
   },
 

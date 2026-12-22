@@ -1,7 +1,7 @@
 // ===================
-// © AngelaMos | 2025
+// © AngelaMos | 2026
 // index.ts
 // ===================
 
-export * from './message-handlers'
-export * from './websocket-manager'
+export { handleWSMessage } from './message-handlers'
+export { $connectionStatus, wsManager } from './websocket-manager'

@@ -1,5 +1,5 @@
 // ===================
-// © AngelaMos | 2025
+// © AngelaMos | 2026
 // encryption.ts
 // ===================
 export interface PreKeyBundle {
@@ -10,26 +10,35 @@ export interface PreKeyBundle {
   one_time_prekey: string | null
 }
 
-export interface X3DHResult {
+export interface PublishedKeys {
+  identity_key: string | null
+  signed_prekey: string | null
+  one_time_prekeys_left: number
+}
+
+export interface X3DHSecret {
   shared_key: Uint8Array
   associated_data: Uint8Array
+}
+
+export interface X3DHResult extends X3DHSecret {
   ephemeral_public_key: string
-  used_one_time_prekey: boolean
 }
 
 export interface X3DHHeader {
   identity_key: string
   ephemeral_key: string
-  one_time_prekey_id: string | null
+  signed_prekey: string
+  one_time_prekey: string | null
 }
 
 export interface DoubleRatchetState {
-  peer_id: string
+  associated_data: Uint8Array
   root_key: Uint8Array
   sending_chain_key: Uint8Array
   receiving_chain_key: Uint8Array | null
-  dh_private_key: CryptoKeyPair | null
-  dh_public_key: Uint8Array | null
+  dh_key_pair: CryptoKeyPair
+  dh_public_key: Uint8Array
   dh_peer_public_key: Uint8Array | null
   sending_message_number: number
   receiving_message_number: number
@@ -38,17 +47,17 @@ export interface DoubleRatchetState {
 }
 
 export interface SerializedRatchetState {
-  peer_id: string
+  associated_data: string
   root_key: string
   sending_chain_key: string
   receiving_chain_key: string | null
-  dh_private_key: string | null
-  dh_public_key: string | null
+  dh_private_key: string
+  dh_public_key: string
   dh_peer_public_key: string | null
   sending_message_number: number
   receiving_message_number: number
   previous_sending_chain_length: number
-  skipped_message_keys: Record<string, string>
+  skipped_message_keys: [string, string][]
 }
 
 export interface EncryptedMessage {
@@ -68,6 +77,28 @@ export interface FullMessageHeader {
   x3dh?: X3DHHeader
 }
 
+export interface WireMessage {
+  ciphertext: string
+  nonce: string
+  header: string
+}
+
+export interface OutgoingCiphertext extends WireMessage {
+  recipient_identity: string
+}
+
+export interface PeerSession {
+  id: string
+  identity_key: string
+  ratchet: SerializedRatchetState
+  handshake: X3DHHeader | null
+}
+
+export interface PeerRecord {
+  peer_id: string
+  sessions: PeerSession[]
+}
+
 export interface IdentityKeyPair {
   x25519_private: string
   x25519_public: string
@@ -76,35 +107,26 @@ export interface IdentityKeyPair {
 }
 
 export interface SignedPreKey {
-  id: string
-  private_key: string
   public_key: string
+  private_key: string
   signature: string
   created_at: string
   expires_at: string
 }
 
 export interface OneTimePreKey {
-  id: string
-  private_key: string
   public_key: string
-  is_used: boolean
-  created_at: string
-}
-
-export interface StoredKeys {
-  identity: IdentityKeyPair | null
-  signed_prekey: SignedPreKey | null
-  one_time_prekeys: OneTimePreKey[]
+  private_key: string
 }
 
 export const X25519_KEY_SIZE = 32
-export const ED25519_KEY_SIZE = 32
-export const ED25519_SIGNATURE_SIZE = 64
 export const AES_GCM_KEY_SIZE = 32
 export const AES_GCM_NONCE_SIZE = 12
 export const HKDF_OUTPUT_SIZE = 32
 export const MAX_SKIP_MESSAGE_KEYS = 1000
 export const MAX_CACHED_MESSAGE_KEYS = 2000
+export const MAX_SESSIONS_PER_PEER = 5
 export const DEFAULT_ONE_TIME_PREKEY_COUNT = 100
+export const MIN_ONE_TIME_PREKEY_COUNT = 50
 export const SIGNED_PREKEY_ROTATION_HOURS = 48
+export const SIGNED_PREKEY_RETENTION_DAYS = 30

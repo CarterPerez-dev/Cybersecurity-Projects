@@ -5,9 +5,8 @@
 
 import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
-import { createMemo, For, Show } from 'solid-js'
-import { $activeRoomId, $rooms, setActiveRoom } from '../../stores'
-import type { Room } from '../../types'
+import { For, Show } from 'solid-js'
+import { $activeRoomId, $roomList, setActiveRoom } from '../../stores'
 import { Spinner } from '../UI/Spinner'
 import { ConversationItem } from './ConversationItem'
 
@@ -18,18 +17,8 @@ interface ConversationListProps {
 }
 
 export function ConversationList(props: ConversationListProps): JSX.Element {
-  const rooms = useStore($rooms)
+  const sortedRooms = useStore($roomList)
   const activeRoomId = useStore($activeRoomId)
-
-  const sortedRooms = createMemo((): Room[] => {
-    const roomsMap = rooms()
-    const roomList: Room[] = Object.values(roomsMap)
-    return roomList.sort((a, b) => {
-      const aTime = a.last_message?.created_at ?? a.updated_at
-      const bTime = b.last_message?.created_at ?? b.updated_at
-      return new Date(bTime).getTime() - new Date(aTime).getTime()
-    })
-  })
 
   const handleRoomClick = (roomId: string): void => {
     setActiveRoom(roomId)

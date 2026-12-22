@@ -9,6 +9,7 @@ import App from './App'
 import { ToastContainer } from './components/UI/Toast'
 import './index.css'
 import { authService } from './services'
+import { $isAuthenticated } from './stores'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -26,7 +27,7 @@ if (root === null) {
   throw new Error('Root element not found')
 }
 
-void authService.rehydrateSession()
+if ($isAuthenticated.get()) void authService.rehydrateSession()
 
 render(
   () => (

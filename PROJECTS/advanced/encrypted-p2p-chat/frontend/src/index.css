@@ -1,4 +1,6 @@
-@import url('https://fonts.googleapis.com/css2?family=Jersey+10&display=swap');
+@import "@fontsource/jersey-10/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/press-start-2p/latin-400.css";
 @import "tailwindcss";
 
 @theme {
@@ -24,14 +26,6 @@
   --shadow-pixel: 4px 4px 0 var(--color-orange);
   --shadow-pixel-sm: 2px 2px 0 var(--color-orange);
   --shadow-pixel-dark: 4px 4px 0 var(--color-dark-gray);
-}
-
-@font-face {
-  font-family: "Press Start 2P";
-  src: url("https://fonts.gstatic.com/s/pressstart2p/v15/e3t4euO8T-267oIAQAu6jDQyK3nVivM.woff2") format("woff2");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
 }
 
 *,

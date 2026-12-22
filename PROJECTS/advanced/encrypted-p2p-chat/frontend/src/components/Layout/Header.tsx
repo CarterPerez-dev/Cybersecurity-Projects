@@ -3,7 +3,7 @@
  */
 
 import { useStore } from '@nanostores/solid'
-import { A, useLocation } from '@solidjs/router'
+import { A } from '@solidjs/router'
 import type { JSX } from 'solid-js'
 import { Show } from 'solid-js'
 import {
@@ -21,7 +21,6 @@ export function Header(): JSX.Element {
   const isAuthenticated = useStore($isAuthenticated)
   const sidebarOpen = useStore($sidebarOpen)
   const currentUser = useStore($currentUser)
-  const location = useLocation()
 
   return (
     <header class="flex-shrink-0 bg-black border-b-4 border-orange">
@@ -79,14 +78,7 @@ export function Header(): JSX.Element {
             />
             <Show when={currentUser()} keyed>
               {(user) => (
-                <A
-                  href="/settings"
-                  class={`flex items-center gap-2 px-2 py-1 border-2 ${
-                    location.pathname === '/settings'
-                      ? 'border-orange bg-orange text-black'
-                      : 'border-transparent text-white hover:text-orange'
-                  }`}
-                >
+                <div class="flex items-center gap-2 px-2 py-1 text-white">
                   <Avatar
                     alt={user.display_name}
                     size="xs"
@@ -95,9 +87,15 @@ export function Header(): JSX.Element {
                   <span class="font-pixel text-[10px] hidden sm:block">
                     {user.display_name}
                   </span>
-                </A>
+                </div>
               )}
             </Show>
+            <IconButton
+              icon={<SignOutIcon />}
+              ariaLabel="Sign out"
+              size="sm"
+              onClick={() => openModal('confirm-logout')}
+            />
           </Show>
         </nav>
       </div>
@@ -200,6 +198,25 @@ function LockIcon(): JSX.Element {
         fill="currentColor"
         class="text-black"
       />
+    </svg>
+  )
+}
+
+function SignOutIcon(): JSX.Element {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <rect x="2" y="2" width="7" height="2" />
+      <rect x="2" y="4" width="2" height="8" />
+      <rect x="2" y="12" width="7" height="2" />
+      <rect x="6" y="7" width="8" height="2" />
+      <rect x="10" y="5" width="2" height="2" />
+      <rect x="10" y="9" width="2" height="2" />
     </svg>
   )
 }

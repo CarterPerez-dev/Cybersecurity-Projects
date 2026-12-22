@@ -19,6 +19,9 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@fontsource/jersey-10": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/press-start-2p": "^5.3.1",
     "@nanostores/persistent": "^1.3.5",
     "@nanostores/solid": "^1.1.1",
     "@solidjs/router": "^0.15.4",
@@ -35,6 +38,7 @@
     "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-solid": "^0.20.1",
+    "fake-indexeddb": "^6.2.9",
     "globals": "^17.15.0",
     "prettier": "^3.10.1",
     "prettier-plugin-tailwindcss": "^0.8.1",
