@@ -21,6 +21,7 @@ Connects to:
 """
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -29,8 +30,30 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
 
 from app.api.deps import get_session
-from app.config import Settings
+from app.config import Settings, settings
 from app.factory import create_app
+
+
+@pytest.fixture(scope = "session")
+def mlflow_uri(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """
+    One SQLite tracking store shared by every test that logs a run
+    """
+    return f"sqlite:///{tmp_path_factory.mktemp('mlflow')}/mlflow.db"
+
+
+@pytest.fixture
+def isolated_mlflow(
+    mlflow_uri: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> str:
+    """
+    Keep the configured tracking store and its artifacts out of the working tree
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(settings, "mlflow_tracking_uri", mlflow_uri)
+    return mlflow_uri
 
 
 @pytest.fixture

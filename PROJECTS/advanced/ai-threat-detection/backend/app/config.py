@@ -72,7 +72,7 @@ class Settings(BaseSettings):
     ensemble_weight_rf: float = 0.40
     ensemble_weight_if: float = 0.20
     ae_threshold_percentile: float = 99.5
-    mlflow_tracking_uri: str = "file:./mlruns"
+    mlflow_tracking_uri: str = "sqlite:///mlflow.db"
 
     @model_validator(mode = "after")
     def _check_ensemble_weights(self) -> Self:

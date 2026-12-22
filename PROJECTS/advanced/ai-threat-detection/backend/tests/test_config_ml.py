@@ -9,7 +9,7 @@ Validates that the default detection_mode is 'rules',
 ensemble weights (AE + RF + IF) sum to exactly 1.0,
 model_dir defaults to 'data/models', ae_threshold_
 percentile defaults to 99.5, and mlflow_tracking_uri
-defaults to 'file:./mlruns'
+defaults to 'sqlite:///mlflow.db'
 
 Connects to:
   app/config - Settings pydantic-settings model
@@ -52,6 +52,6 @@ def test_default_ae_threshold_percentile() -> None:
 
 def test_default_mlflow_tracking_uri() -> None:
     """
-    Default MLflow tracking URI uses local file storage.
+    Default MLflow tracking URI uses a local SQLite store.
     """
-    assert settings.mlflow_tracking_uri == "file:./mlruns"
+    assert settings.mlflow_tracking_uri == "sqlite:///mlflow.db"

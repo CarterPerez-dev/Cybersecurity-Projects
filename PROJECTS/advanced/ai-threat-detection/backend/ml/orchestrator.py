@@ -51,6 +51,7 @@ from ml.train_classifiers import (
 )
 from ml.validation import ValidationResult, validate_ensemble
 
+from app.config import settings
 from app.core.features.mappings import FEATURE_ORDER
 
 
@@ -117,7 +118,11 @@ class TrainingOrchestrator:
             len(split.X_normal_train),
         )
 
-        with VigilExperiment(self._experiment_name) as experiment:
+        tracked_run = VigilExperiment(
+            self._experiment_name,
+            tracking_uri = settings.mlflow_tracking_uri,
+        )
+        with tracked_run as experiment:
             experiment.log_params(
                 {
                     "epochs": self._epochs,

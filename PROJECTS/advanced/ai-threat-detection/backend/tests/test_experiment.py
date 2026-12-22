@@ -5,7 +5,7 @@ test_experiment.py
 Tests the VigilExperiment MLflow context manager for run
 lifecycle, parameter/metric logging, and status tagging
 
-Uses a tmp_path MLflow tracking URI for isolation.
+Uses the isolated_mlflow tracking store for isolation.
 Validates run ID is set on context entry and None before,
 log_params writes string values, log_metrics stores floats,
 log_artifact uploads files to the artifact list,
@@ -26,11 +26,11 @@ from ml.experiment import VigilExperiment
 
 
 @pytest.fixture(autouse = True)
-def _mlflow_tmp(tmp_path: Path) -> None:
+def _mlflow_tmp(isolated_mlflow: str) -> None:
     """
-    Point MLflow at a temp directory for isolation
+    Point MLflow at the throwaway store for isolation
     """
-    mlflow.set_tracking_uri(f"file:{tmp_path}/mlruns")
+    mlflow.set_tracking_uri(isolated_mlflow)
 
 
 class TestVigilExperiment:

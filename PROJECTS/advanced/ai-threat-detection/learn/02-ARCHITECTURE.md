@@ -435,7 +435,7 @@ ENSEMBLE_WEIGHT_AE=0.40     # Must sum to 1.0
 ENSEMBLE_WEIGHT_RF=0.40
 ENSEMBLE_WEIGHT_IF=0.20
 AE_THRESHOLD_PERCENTILE=99.5   # Autoencoder anomaly threshold calibration
-MLFLOW_TRACKING_URI=file:./mlruns
+MLFLOW_TRACKING_URI=sqlite:///mlflow.db
 ```
 
 ### Configuration Strategy

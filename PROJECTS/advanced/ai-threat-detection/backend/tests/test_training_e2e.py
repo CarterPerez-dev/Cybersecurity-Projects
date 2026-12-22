@@ -23,6 +23,8 @@ Connects to:
 
 from pathlib import Path
 
+import pytest
+
 from app.core.detection.ensemble import (
     blend_scores,
     fuse_scores,
@@ -33,6 +35,8 @@ from app.core.detection.inference import InferenceEngine
 from ml.orchestrator import TrainingOrchestrator
 from ml.synthetic import generate_mixed_dataset
 
+
+pytestmark = pytest.mark.usefixtures("isolated_mlflow")
 
 N_NORMAL = 500
 N_ATTACK = 200
