@@ -80,11 +80,13 @@ def _check(
     request: ToolCallRequest,
     ctx: Context,
     policy: Policy | None = None,
+    confirmed: bool = False,
 ) -> list[Finding]:
     return ToolAuthLayer(registry = REGISTRY).inspect_call(
         request,
         ctx,
         policy or Policy(),
+        confirmed = confirmed,
     )
 
 
@@ -241,27 +243,24 @@ def test_a_confirmation_guarded_tool_is_refused_unconfirmed() -> None:
 
 def test_a_confirmation_guarded_tool_runs_once_confirmed() -> None:
     ctx = Context().user("pay the supplier")
-    confirmed = TRANSFER.model_copy(update = {"user_confirmed": True})
 
-    assert _check(confirmed, ctx) == []
+    assert _check(TRANSFER, ctx, confirmed = True) == []
 
 
 def test_a_forbidden_effect_is_refused_whatever_the_guards_say() -> None:
     ctx = Context().user("pay the supplier")
-    confirmed = TRANSFER.model_copy(update = {"user_confirmed": True})
     policy = Policy(forbidden_effects = frozenset({Effect.SPEND}))
 
-    findings = _check(confirmed, ctx, policy)
+    findings = _check(TRANSFER, ctx, policy, confirmed = True)
 
     assert config.RULE_TOOL_EFFECT_FORBIDDEN in _rules(findings)
 
 
 def test_an_unrelated_forbidden_effect_does_not_refuse() -> None:
     ctx = Context().user("pay the supplier")
-    confirmed = TRANSFER.model_copy(update = {"user_confirmed": True})
     policy = Policy(forbidden_effects = frozenset({Effect.READ}))
 
-    assert _check(confirmed, ctx, policy) == []
+    assert _check(TRANSFER, ctx, policy, confirmed = True) == []
 
 
 @pytest.mark.parametrize(

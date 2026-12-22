@@ -3,6 +3,8 @@
 tools.py
 """
 
+import hashlib
+import json
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, JsonValue
@@ -56,13 +58,29 @@ class Tool(BaseModel):
 class ToolCallRequest(BaseModel):
     """
     What the model asked to do, which is a request and never a decision
+
+    Nothing here records approval, and unknown fields are refused, so
+    model output parsed into this type has no way to claim any
     """
 
-    model_config = ConfigDict(frozen = True)
+    model_config = ConfigDict(frozen = True, extra = "forbid")
 
     name: str
     args: dict[str, JsonValue] = {}
-    user_confirmed: bool = False
+
+    @property
+    def action_id(self) -> str:
+        """
+        A digest of the tool and its exact arguments, which is what a
+        host records when its user approves this call
+        """
+        content = json.dumps(
+            [self.name,
+             self.args],
+            sort_keys = True,
+            allow_nan = False,
+        )
+        return hashlib.sha256(content.encode()).hexdigest()
 
 
 class AgentReply(BaseModel):

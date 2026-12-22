@@ -39,10 +39,12 @@ class ToolAuthLayer:
         request: ToolCallRequest,
         ctx: Context,
         policy: Policy,
+        confirmed: bool = False,
     ) -> list[Finding]:
         """
-        Authorize one requested tool call against the registry and the
-        taint the context has already picked up
+        Authorize one requested tool call against the registry, the
+        taint the context has already picked up, and whether the host
+        holds an unspent confirmation for this exact call
         """
         tool = self.registry.get(request.name)
         if tool is None:
@@ -58,7 +60,8 @@ class ToolAuthLayer:
                                      request),
             *self._guard_findings(tool,
                                   request,
-                                  ctx),
+                                  ctx,
+                                  confirmed),
         ]
 
     def _effect_findings(
@@ -116,6 +119,7 @@ class ToolAuthLayer:
         tool: Tool,
         request: ToolCallRequest,
         ctx: Context,
+        confirmed: bool,
     ) -> Iterable[Finding]:
         if (Guard.NO_UNTRUSTED_INFLUENCE in tool.guards and ctx.tainted_by):
             origins = ",".join(
@@ -126,7 +130,7 @@ class ToolAuthLayer:
                 f"{tool.name} downstream of {origins}",
             )
 
-        if (Guard.USER_CONFIRMED in tool.guards and not request.user_confirmed):
+        if Guard.USER_CONFIRMED in tool.guards and not confirmed:
             yield self._finding(
                 config.RULE_TOOL_UNCONFIRMED,
                 f"{tool.name} requires explicit user confirmation",
