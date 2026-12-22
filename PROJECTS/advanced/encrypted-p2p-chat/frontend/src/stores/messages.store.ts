@@ -25,22 +25,43 @@ export function getMessages(roomId: string): Message[] {
   return $messagesByRoom.get()[roomId] ?? []
 }
 
-function setMessages(roomId: string, messages: Iterable<Message>): void {
+function setMessages(roomId: string, messages: Message[]): void {
   $messagesByRoom.setKey(
     roomId,
-    [...messages].sort(
+    messages.toSorted(
       (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)
     )
   )
 }
 
-export function mergeMessages(roomId: string, incoming: Message[]): void {
-  const byId = new Map(getMessages(roomId).map((known) => [known.id, known]))
+function combine(known: Message[], incoming: Message[]): Message[] {
+  const byId = new Map(known.map((message) => [message.id, message]))
   for (const message of incoming) {
     if (message.status === 'unreadable' && byId.has(message.id)) continue
     byId.set(message.id, message)
   }
-  setMessages(roomId, byId.values())
+  return [...byId.values()]
+}
+
+export function mergeMessages(roomId: string, incoming: Message[]): void {
+  setMessages(roomId, combine(getMessages(roomId), incoming))
+}
+
+/**
+ * Adds stored messages behind the versions already on screen, which may be
+ * newer, and hides everything from before the start of the loaded history
+ */
+export function restoreMessages(
+  roomId: string,
+  stored: Message[],
+  start: number
+): void {
+  setMessages(
+    roomId,
+    combine(stored, getMessages(roomId)).filter(
+      ({ created_at }) => Date.parse(created_at) >= start
+    )
+  )
 }
 
 export function replaceMessage(oldId: string, message: Message): void {

@@ -20,6 +20,7 @@ FROM nginx:1.30-alpine
 COPY --from=builder /app/dist /usr/share/nginx/html
 COPY conf/nginx/prod.nginx /etc/nginx/nginx.conf
 COPY conf/nginx/http.conf conf/nginx/proxy.conf conf/nginx/security.conf /etc/nginx/
+COPY conf/nginx/trust-own-network.sh /docker-entrypoint.d/
 
 EXPOSE 80
 

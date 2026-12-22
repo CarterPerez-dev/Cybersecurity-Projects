@@ -118,6 +118,7 @@ services:
       - ./conf/nginx/dev.nginx:/etc/nginx/nginx.conf:ro
       - ./conf/nginx/http.conf:/etc/nginx/http.conf:ro
       - ./conf/nginx/proxy.conf:/etc/nginx/proxy.conf:ro
+      - ./conf/nginx/trust-own-network.sh:/docker-entrypoint.d/trust-own-network.sh:ro
     depends_on:
       - backend
       - frontend
@@ -128,12 +129,8 @@ services:
 networks:
   chat_network_dev:
     driver: bridge
-    name: chat_network_dev
 
 volumes:
   postgres_dev_data:
-    name: chat_postgres_dev_data
   surreal_dev_data:
-    name: chat_surreal_dev_data
   redis_dev_data:
-    name: chat_redis_dev_data

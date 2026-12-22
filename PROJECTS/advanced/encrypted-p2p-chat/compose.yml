@@ -107,12 +107,8 @@ services:
 networks:
   chat_network:
     driver: bridge
-    name: chat_network
 
 volumes:
   postgres_data:
-    name: chat_postgres_data
   surreal_data:
-    name: chat_surreal_data
   redis_data:
-    name: chat_redis_data

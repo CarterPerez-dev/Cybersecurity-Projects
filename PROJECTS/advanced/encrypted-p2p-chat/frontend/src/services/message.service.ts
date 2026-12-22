@@ -24,6 +24,7 @@ import {
   markRoomActive,
   mergeMessages,
   replaceMessage,
+  restoreMessages,
   setHasMore,
   setMessageStatus,
   showToast,
@@ -43,6 +44,7 @@ import { loadRooms } from './room.service'
 export const UNREADABLE_TEXT = 'THIS MESSAGE CANNOT BE READ ON THIS DEVICE'
 
 const TAB_OPENED_AT = new Date().toISOString()
+const BEGINNING = Number.NEGATIVE_INFINITY
 
 const oldestLoaded = new Map<string, string>()
 const renewedFor = new Set<string>()
@@ -124,6 +126,7 @@ export async function sendMessage(roomId: string, text: string): Promise<void> {
 }
 
 export async function retryMessage(message: Message): Promise<void> {
+  renewedFor.delete(message.id)
   await setStatus(message, 'sending')
   await transmit(message)
 }
@@ -192,18 +195,13 @@ export async function acknowledgeRead(
 }
 
 export async function loadLatestMessages(roomId: string): Promise<void> {
-  const stored = await getStoredMessages(roomId)
-  mergeMessages(roomId, stored)
-
-  const isFirstPage = !oldestLoaded.has(roomId)
-  const page = await api.rooms.getMessages(roomId, { limit: MESSAGE_PAGE_SIZE })
-  await absorbPage(roomId, page, isFirstPage)
-
-  for (const message of getMessages(roomId)) {
-    if (message.status === 'sending' && message.created_at < TAB_OPENED_AT) {
-      await setStatus(message, 'failed')
-    }
+  if (!oldestLoaded.has(roomId)) {
+    restoreMessages(roomId, await getStoredMessages(roomId), BEGINNING)
   }
+
+  const page = await api.rooms.getMessages(roomId, { limit: MESSAGE_PAGE_SIZE })
+  if (reachesShownHistory(roomId, page)) await absorb(roomId, page)
+  else await showHistoryFrom(roomId, page)
   if (isReading(roomId)) await markRoomRead(roomId)
 }
 
@@ -214,22 +212,45 @@ export async function loadOlderMessages(roomId: string): Promise<void> {
     limit: MESSAGE_PAGE_SIZE,
     before,
   })
-  await absorbPage(roomId, page, true)
+  await showHistoryFrom(roomId, page)
+  if (isReading(roomId)) await markRoomRead(roomId)
 }
 
-async function absorbPage(
-  roomId: string,
-  { messages, has_more }: MessagePage,
-  isOldest: boolean
-): Promise<void> {
-  const oldestFirst = [...messages].reverse()
-  for (const ciphertext of oldestFirst) {
+function reachesShownHistory(roomId: string, { messages }: MessagePage): boolean {
+  const oldest = messages.at(-1)
+  return (
+    oldestLoaded.has(roomId) &&
+    (oldest === undefined ||
+      getMessages(roomId).some(({ id }) => id === oldest.id))
+  )
+}
+
+async function absorb(roomId: string, { messages }: MessagePage): Promise<void> {
+  for (const ciphertext of messages.toReversed()) {
     mergeMessages(roomId, [await settle(ciphertext)])
   }
-  if (isOldest) {
-    setHasMore(roomId, has_more)
-    if (oldestFirst.length > 0)
-      oldestLoaded.set(roomId, oldestFirst[0].created_at)
+}
+
+/**
+ * Shows this page and everything after it. What this browser stored from
+ * before the page stays hidden until its own page is loaded, because
+ * messages may be missing in between
+ */
+async function showHistoryFrom(roomId: string, page: MessagePage): Promise<void> {
+  await absorb(roomId, page)
+
+  const oldest = page.messages.at(-1)?.created_at
+  if (oldest !== undefined) oldestLoaded.set(roomId, oldest)
+  setHasMore(roomId, page.has_more)
+
+  const start =
+    page.has_more && oldest !== undefined ? Date.parse(oldest) : BEGINNING
+  restoreMessages(roomId, await getStoredMessages(roomId), start)
+
+  for (const message of getMessages(roomId)) {
+    if (message.status === 'sending' && message.created_at < TAB_OPENED_AT) {
+      await setStatus(message, 'failed')
+    }
   }
 }
 
