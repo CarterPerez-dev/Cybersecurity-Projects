@@ -26,12 +26,6 @@ repos:
         exclude: (\.venv|__pycache__|\.pytest_cache)/
 
       - id: ruff
-        name: ruff check (metadata-scrubber-tool)
-        args: [--fix, --exit-non-zero-on-fix]
-        files: ^PROJECTS/beginner/metadata-scrubber-tool/
-        exclude: (\.venv|__pycache__|\.pytest_cache)/
-
-      - id: ruff
         name: ruff check (network-traffic-analyzer)
         args: [--fix, --exit-non-zero-on-fix]
         files: ^PROJECTS/beginner/network-traffic-analyzer/python/
