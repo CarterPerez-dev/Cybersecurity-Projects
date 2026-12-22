@@ -71,7 +71,7 @@ crypha hide -i photo.png -o secret.png --format image -m "coordinates inside" --
 crypha reveal secret.png                                  # prompts for the passphrase, then decrypts
 ```
 
-Prefer the Go toolchain? `go install github.com/CarterPerez-dev/crypha/cmd/crypha@latest` works too, and `just build` builds from a checkout. Building from source needs Go 1.25+, fetched automatically if you are on an older Go.
+Prefer the Go toolchain? `go install github.com/CarterPerez-dev/crypha/cmd/crypha@latest` works too, and `just build` builds from a checkout. Building from source needs Go 1.26+, fetched automatically if you are on an older Go.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see every recipe.
@@ -131,7 +131,7 @@ Each carrier is an isolated package implementing a single `Carrier` interface (`
 just build       # -> ./dist/crypha   (or: go build -o dist/crypha ./cmd/crypha)
 just test        # go test ./...
 just test-race   # the race detector across the suite
-just lint        # golangci-lint, pinned to a Go 1.25 toolchain
+just lint        # golangci-lint run ./...
 ```
 
 Coverage is table-driven per carrier. Every carrier round-trips text and random-binary payloads and checks the exact capacity boundary: a payload at the limit succeeds and one byte over fails cleanly. The crypto path is known-answer tested (encrypt-decrypt returns the plaintext, a flipped ciphertext byte fails to open, and the echoed Argon2id parameters reproduce the key). The QR carrier is differentially tested against `skip2/go-qrcode` (its clean matrix must match) and `gozxing` (the stego image must still scan to the cover), so an injection can never exceed the correctable budget without a test noticing.

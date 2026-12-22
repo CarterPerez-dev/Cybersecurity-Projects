@@ -30,7 +30,7 @@ vet:
 
 [group('lint')]
 lint:
-    GOTOOLCHAIN=go1.25.7 golangci-lint run ./...
+    golangci-lint run ./...
 
 # =============================================================================
 # Testing

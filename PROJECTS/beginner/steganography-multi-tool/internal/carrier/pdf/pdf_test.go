@@ -26,7 +26,7 @@ var allTechniques = []Technique{TechniqueAttachment, TechniqueMetadata, Techniqu
 func minimalPDF(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := api.Create(nil, strings.NewReader(pageJSON), &buf, newConfig()); err != nil {
+	if err := api.Create(t.Context(), nil, strings.NewReader(pageJSON), &buf, newConfig()); err != nil {
 		t.Fatalf("create demo pdf: %v", err)
 	}
 	return buf.Bytes()
@@ -261,7 +261,7 @@ func TestCorruptPDFRejectedByTechniques(t *testing.T) {
 func TestForeignAttachmentIgnored(t *testing.T) {
 	cover := minimalPDF(t)
 	conf := newConfig()
-	ctx, err := api.ReadValidateAndOptimize(bytes.NewReader(cover), conf)
+	doc, err := api.ReadValidateAndOptimize(t.Context(), bytes.NewReader(cover), conf, nil)
 	if err != nil {
 		t.Fatalf("read cover: %v", err)
 	}
@@ -271,11 +271,11 @@ func TestForeignAttachmentIgnored(t *testing.T) {
 		FileName: "other.txt",
 		ModTime:  &epoch,
 	}
-	if err := ctx.AddAttachment(other, false); err != nil {
+	if err := doc.AddAttachment(t.Context(), other, false); err != nil {
 		t.Fatalf("add foreign attachment: %v", err)
 	}
 	var buf bytes.Buffer
-	if err := api.Write(ctx, &buf, conf); err != nil {
+	if err := api.Write(t.Context(), doc, &buf, conf); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	if _, ok := revealAttachment(buf.Bytes()); ok {
@@ -315,7 +315,7 @@ func TestAttachmentWriteErrorPropagates(t *testing.T) {
 func metaStego(t *testing.T, cover []byte, props map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := api.AddProperties(bytes.NewReader(cover), &buf, props, newConfig()); err != nil {
+	if err := api.AddProperties(t.Context(), bytes.NewReader(cover), &buf, props, newConfig()); err != nil {
 		t.Fatalf("add properties: %v", err)
 	}
 	return buf.Bytes()
