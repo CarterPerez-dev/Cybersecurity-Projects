@@ -262,5 +262,5 @@ export const api = {
   },
 }
 
-export { request, get, post, put, del }
-export type { RequestOptions, ApiClientConfig }
+export type { ApiClientConfig, RequestOptions }
+export { del, get, post, put, request }

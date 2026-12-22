@@ -97,4 +97,4 @@ export function getSettings(): UserSettings {
   return $settings.get()
 }
 
-export type { Theme, FontSize, NotificationSound, UserSettings }
+export type { FontSize, NotificationSound, Theme, UserSettings }

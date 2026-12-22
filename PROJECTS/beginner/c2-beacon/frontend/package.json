@@ -30,18 +30,13 @@
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^5.1.4",
+    "@vitejs/plugin-react": "^6.3.1",
     "sass": "^1.108.2",
     "stylelint": "^17.16.0",
     "stylelint-config-prettier-scss": "^1.0.0",
     "stylelint-config-standard-scss": "^17.0.0",
     "typescript": "~5.9.3",
-    "vite": "npm:rolldown-vite@7.3.1",
+    "vite": "^8.4.4",
     "vite-tsconfig-paths": "^6.1.1"
-  },
-  "pnpm": {
-    "overrides": {
-      "vite": "npm:rolldown-vite@7.3.1"
-    }
   }
 }

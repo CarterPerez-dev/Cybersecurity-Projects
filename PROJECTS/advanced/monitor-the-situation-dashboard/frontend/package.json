@@ -20,16 +20,13 @@
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.1",
     "@fontsource/geist-mono": "^5.3.1",
-    "@fontsource/inter": "^5.3.1",
     "@tanstack/react-query": "^5.108.7",
     "axios": "^1.22.0",
     "d3-array": "^3.2.5",
     "d3-scale": "^4.0.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-error-boundary": "^6.1.7",
     "react-globe.gl": "^2.38.0",
-    "react-icon": "^1.0.0",
     "react-icons": "^5.7.0",
     "react-router-dom": "^7.18.7",
     "sonner": "^2.0.8",
@@ -45,7 +42,7 @@
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^5.1.1",
+    "@vitejs/plugin-react": "^6.3.1",
     "@vitest/ui": "^4.1.5",
     "happy-dom": "^21.0.4",
     "sass": "^1.108.2",
@@ -53,14 +50,11 @@
     "stylelint-config-prettier-scss": "^1.0.0",
     "stylelint-config-standard-scss": "^16.0.0",
     "typescript": "~5.9.3",
-    "vite": "npm:rolldown-vite@7.2.5",
+    "vite": "^8.4.4",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^4.1.5"
   },
   "pnpm": {
-    "overrides": {
-      "vite": "npm:rolldown-vite@7.2.5"
-    },
     "onlyBuiltDependencies": [
       "@parcel/watcher",
       "esbuild"

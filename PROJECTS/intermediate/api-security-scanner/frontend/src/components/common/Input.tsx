@@ -15,6 +15,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
   ({ label, error, id, ...props }, ref) => {
     const inputId = id ?? `input-${label.toLowerCase().replace(/\s+/g, '-')}`
     const errorId = `${inputId}-error`
+    const hasError = error !== undefined
 
     return (
       <div className="input-wrapper">
@@ -24,14 +25,12 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
         <input
           ref={ref}
           id={inputId}
-          className={`input ${error !== null && error !== undefined ? 'input--error' : ''}`}
-          aria-invalid={!!(error !== null && error !== undefined)}
-          aria-describedby={
-            error !== null && error !== undefined ? errorId : undefined
-          }
+          className={`input ${hasError ? 'input--error' : ''}`}
+          aria-invalid={hasError}
+          aria-describedby={hasError ? errorId : undefined}
           {...props}
         />
-        {error !== null && error !== undefined ? (
+        {hasError ? (
           <p id={errorId} className="input-error" role="alert">
             {error}
           </p>

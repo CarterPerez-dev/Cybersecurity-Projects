@@ -4,12 +4,7 @@
 import { create } from 'zustand'
 
 export type GlobePointType =
-  | 'earthquake'
-  | 'ransomware'
-  | 'scan'
-  | 'iss'
-  | 'outage'
-  | 'hijack'
+  'earthquake' | 'ransomware' | 'scan' | 'iss' | 'outage' | 'hijack'
 
 export interface GlobePoint {
   id: string

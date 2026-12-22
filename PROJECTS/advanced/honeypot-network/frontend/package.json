@@ -42,5 +42,6 @@
     "stylelint-config-standard-scss": "^17.0.0",
     "typescript": "^7.0.2",
     "vite": "^6.4.6"
-  }
+  },
+  "packageManager": "pnpm@10.29.1"
 }

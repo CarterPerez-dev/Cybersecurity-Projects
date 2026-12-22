@@ -54,12 +54,7 @@ import { TabOverview } from './tab-overview'
 import { TabStrings } from './tab-strings'
 
 type TabId =
-  | 'overview'
-  | 'headers'
-  | 'imports'
-  | 'strings'
-  | 'entropy'
-  | 'disassembly'
+  'overview' | 'headers' | 'imports' | 'strings' | 'entropy' | 'disassembly'
 
 const TABS: readonly { id: TabId; label: string }[] = [
   { id: 'overview', label: 'OVERVIEW' },

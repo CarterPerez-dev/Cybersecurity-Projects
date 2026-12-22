@@ -28,10 +28,7 @@ import {
 import { handleWSMessage } from './message-handlers'
 
 export type ConnectionStatus =
-  | 'disconnected'
-  | 'connecting'
-  | 'connected'
-  | 'reconnecting'
+  'disconnected' | 'connecting' | 'connected' | 'reconnecting'
 
 export const $connectionStatus = atom<ConnectionStatus>('disconnected')
 export const $reconnectAttempts = atom<number>(0)

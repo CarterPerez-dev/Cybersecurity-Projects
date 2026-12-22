@@ -32,9 +32,9 @@ const createAuthErrorHandler = (context: string) => {
         errorData !== null &&
         'detail' in errorData
       ) {
-        const apiError = errorData as { detail: unknown }
-        if (typeof apiError.detail === 'string' && apiError.detail.length > 0) {
-          toast.error(apiError.detail)
+        const { detail } = errorData
+        if (typeof detail === 'string' && detail.length > 0) {
+          toast.error(detail)
           return
         }
       }
