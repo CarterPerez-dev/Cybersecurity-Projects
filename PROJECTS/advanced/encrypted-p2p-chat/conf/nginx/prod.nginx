@@ -51,8 +51,13 @@ http {
 
         include /etc/nginx/security.conf;
 
+        # Any page of this site can read the keys in the browser. The sandbox
+        # in this location and the next one takes that away from pages that
+        # come from the backend
         location = /ws {
             limit_conn conn_limit 20;
+            include /etc/nginx/security.conf;
+            add_header Content-Security-Policy "sandbox" always;
             include /etc/nginx/proxy.conf;
             proxy_pass http://backend;
             proxy_read_timeout 3600s;
@@ -63,6 +68,8 @@ http {
         location /api/ {
             limit_req zone=api_limit burst=20 nodelay;
             limit_conn conn_limit 20;
+            include /etc/nginx/security.conf;
+            add_header Content-Security-Policy "sandbox" always;
             include /etc/nginx/proxy.conf;
             proxy_pass http://backend/;
             proxy_read_timeout 30s;

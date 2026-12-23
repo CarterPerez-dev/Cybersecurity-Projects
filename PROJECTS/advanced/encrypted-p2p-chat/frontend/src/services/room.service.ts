@@ -5,6 +5,7 @@
 
 import { findReplaced } from '../crypto'
 import { api } from '../lib/api-client'
+import { isUsername } from '../lib/people'
 import {
   $activeRoomId,
   $rooms,
@@ -46,15 +47,21 @@ async function isTrusted(room: Room): Promise<boolean> {
   const peer = getOtherParticipant(room)
   if (peer === null) return true
 
+  if (!isUsername(peer.username)) {
+    warnAboutChat('IT IS WITH A NAME THAT NO ACCOUNT CAN HAVE. DO NOT TRUST IT')
+    return false
+  }
+
   const replaced = await findReplaced(room.id, peer)
   if (replaced === null) return true
 
   const name = replaced.username.toUpperCase()
-  showToast(
-    'error',
-    'CHAT CLOSED',
-    `THE SERVER SAYS THAT @${name} IS SOMEONE ELSE NOW. ASK THEM IN PERSON BEFORE YOU TRUST IT`,
-    0
+  warnAboutChat(
+    `THE SERVER SAYS THAT @${name} IS SOMEONE ELSE NOW. ASK THEM IN PERSON BEFORE YOU TRUST IT`
   )
   return false
+}
+
+function warnAboutChat(reason: string): void {
+  showToast('error', 'CHAT CLOSED', reason, 0)
 }

@@ -58,6 +58,18 @@ async function connect(userId: string): Promise<IDBDatabase> {
 }
 
 /**
+ * A browser that runs out of space may delete what a site has stored, and
+ * the only copy of the keys and the history with it. Some ask the user
+ * before they agree to keep it, so nothing waits for the answer
+ */
+function askToKeepStorage(): void {
+  if (!('storage' in navigator)) return
+  navigator.storage.persist().catch((error: unknown) => {
+    console.warn('The browser may delete the keys when space runs out', error)
+  })
+}
+
+/**
  * Each account gets its own database, so two people sharing a browser
  * never share keys or plaintext, and signing out can erase one account
  * without touching the other
@@ -67,6 +79,7 @@ export async function openAccount(userId: string): Promise<void> {
     await closeAccount()
     account = userId
     connection = connect(userId)
+    askToKeepStorage()
   }
   await connection
 }

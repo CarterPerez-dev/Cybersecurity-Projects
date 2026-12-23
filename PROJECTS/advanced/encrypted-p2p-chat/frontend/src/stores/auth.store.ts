@@ -47,6 +47,12 @@ export function findAccount(userId: string): Person | null {
   return accounts.find(({ user_id }) => user_id === userId) ?? null
 }
 
+export function hasNamesake({ user_id, username }: Person): boolean {
+  return Object.values($accounts.get()).some(
+    (account) => account.username === username && account.user_id !== user_id
+  )
+}
+
 export function rememberAccount(passkeyId: string, account: Person): void {
   $accounts.setKey(passkeyId, account)
 }

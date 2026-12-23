@@ -6,6 +6,7 @@
 import { cryptoService } from '../crypto'
 import { api } from '../lib/api-client'
 import { base64UrlDecode, base64UrlEncode } from '../lib/base64'
+import { normalizeUsername } from '../lib/people'
 import { $userId, forgetAccount, logout as forgetSession } from '../stores'
 import type { PublicKeyCredentialJSON } from '../types'
 import { isPublicKeyCredential } from '../types/guards'
@@ -57,7 +58,7 @@ function toJSON(credential: PublicKeyCredential): PublicKeyCredentialJSON {
 }
 
 async function register(typedName: string, displayName: string): Promise<void> {
-  const username = typedName.trim().toLowerCase()
+  const username = normalizeUsername(typedName)
   const options = (await api.auth.beginRegistration({
     username,
     display_name: displayName,
@@ -78,13 +79,12 @@ async function register(typedName: string, displayName: string): Promise<void> {
     username,
     credential: toJSON(credential),
   })
-  if (user.username !== username) {
-    throw new Error('The server registered you under another name')
-  }
-  beginSession(credential.id, user)
+  beginSession(credential.id, user, username)
 }
 
-async function login(username?: string): Promise<void> {
+async function login(typedName?: string): Promise<void> {
+  const username =
+    typedName === undefined ? undefined : normalizeUsername(typedName)
   const options = (await api.auth.beginAuthentication({
     username,
   })) as unknown as EncodedRequestOptions
@@ -103,10 +103,10 @@ async function login(username?: string): Promise<void> {
     throw new Error('Failed to get credential')
   }
 
-  beginSession(
-    credential.id,
-    await api.auth.completeAuthentication({ credential: toJSON(credential) })
-  )
+  const user = await api.auth.completeAuthentication({
+    credential: toJSON(credential),
+  })
+  beginSession(credential.id, user, username)
 }
 
 /**

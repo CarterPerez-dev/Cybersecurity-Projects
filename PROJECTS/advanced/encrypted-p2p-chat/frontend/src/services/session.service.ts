@@ -15,6 +15,7 @@ import {
   clearRooms,
   findAccount,
   logout as forgetSession,
+  hasNamesake,
   rememberAccount,
   setCurrentUser,
   showToast,
@@ -44,12 +45,31 @@ $userId.listen(() => {
  * Keys, history and known people are stored for the account that the server
  * says is signed in. With another answer all of them would start over and
  * nothing would warn about new keys, so a passkey keeps the account that it
- * opened first in this browser
+ * opened first in this browser.
+ *
+ * Registering again under a name this browser knows is possible, because a
+ * server can lose its accounts. It starts over as well, so it says so
  */
-export function beginSession(passkeyId: string, user: User): void {
+export function beginSession(
+  passkeyId: string,
+  user: User,
+  typedName?: string
+): void {
+  if (typedName !== undefined && typedName !== user.username) {
+    throw new Error(`The server calls you ${user.username}, not ${typedName}`)
+  }
+
   const known = accountOf(passkeyId)
   if (known !== null && !isSamePerson(known, personOf(user))) {
     throw new Error('The server says this passkey belongs to someone else')
+  }
+  if (known === null && hasNamesake(personOf(user))) {
+    showToast(
+      'warning',
+      'NEW ACCOUNT',
+      `THIS BROWSER KNEW ANOTHER @${user.username.toUpperCase()}. ITS CHATS AND CONTACTS STAY BEHIND, SO COMPARE SAFETY NUMBERS AGAIN`,
+      0
+    )
   }
   rememberAccount(passkeyId, personOf(user))
   setCurrentUser(user)

@@ -122,6 +122,33 @@ describe('signing in', () => {
     expect(tab.$currentUser.get()).toEqual(ALICE)
   })
 
+  it('stops when the server uses another name than you did', async () => {
+    const tab = await openTab()
+
+    expect(() => tab.beginSession(PASSKEY, ALICE, 'alicia')).toThrow(
+      'calls you alice, not alicia'
+    )
+    expect(tab.$isAuthenticated.get()).toBe(false)
+
+    tab.beginSession(PASSKEY, ALICE, 'alice')
+    expect(tab.$currentUser.get()).toEqual(ALICE)
+  })
+
+  it('says once that a new account with a known name starts over', async () => {
+    const again = user('alice-id-2', 'alice')
+    const tab = await openTab()
+    tab.beginSession(PASSKEY, ALICE)
+    expect(tab.warnings()).toEqual([])
+
+    tab.beginSession('new-passkey', again)
+    expect(tab.$currentUser.get()).toEqual(again)
+    expect(tab.warnings()).toEqual(['NEW ACCOUNT'])
+
+    const later = await openTab()
+    later.beginSession('new-passkey', again)
+    expect(later.warnings()).toEqual([])
+  })
+
   it('starts afresh once the account was erased from the browser', async () => {
     const tab = await openTab()
     tab.beginSession('passkey-of-carol', CAROL)
@@ -130,6 +157,7 @@ describe('signing in', () => {
     tab.forgetAccount(ALICE.id)
 
     tab.beginSession(PASSKEY, user('alice-id-2', 'alice'))
+    expect(tab.warnings()).toEqual([])
     expect(() => tab.beginSession('passkey-of-carol', ALICE)).toThrow()
   })
 })
@@ -220,6 +248,10 @@ describe('the end of a session', () => {
 
     if (next === undefined) tab.logout()
     else tab.beginSession('passkey-of-carol', next)
+
+    tab.mergeMessages('room', [
+      { id: 'late', content: 'was still loading', created_at: '' } as never,
+    ])
 
     expect(tab.$rooms.get()).toEqual({})
     expect(tab.$activeRoomId.get()).toBeNull()

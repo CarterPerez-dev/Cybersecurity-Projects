@@ -14,6 +14,7 @@ from app.config import (
     DEVICE_NAME_MAX_LENGTH,
     DISPLAY_NAME_MAX_LENGTH,
     DISPLAY_NAME_MIN_LENGTH,
+    DISPLAY_NAME_PATTERN,
     USERNAME_MAX_LENGTH,
     USERNAME_MIN_LENGTH,
     USERNAME_PATTERN,
@@ -31,6 +32,16 @@ Username = Annotated[
         min_length = USERNAME_MIN_LENGTH,
         max_length = USERNAME_MAX_LENGTH,
         pattern = USERNAME_PATTERN,
+    ),
+]
+
+DisplayName = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace = True,
+        min_length = DISPLAY_NAME_MIN_LENGTH,
+        max_length = DISPLAY_NAME_MAX_LENGTH,
+        pattern = DISPLAY_NAME_PATTERN,
     ),
 ]
 
@@ -79,10 +90,7 @@ class RegistrationBeginRequest(BaseModel):
     Request to begin passkey registration
     """
     username: Username
-    display_name: str = Field(
-        min_length = DISPLAY_NAME_MIN_LENGTH,
-        max_length = DISPLAY_NAME_MAX_LENGTH,
-    )
+    display_name: DisplayName
 
 
 class RegistrationCompleteRequest(BaseModel):

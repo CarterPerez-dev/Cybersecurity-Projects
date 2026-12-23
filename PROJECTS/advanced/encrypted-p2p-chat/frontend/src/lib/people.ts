@@ -4,6 +4,20 @@
 // ===================
 import type { Participant, Person, User } from '../types'
 
+const USERNAME = /^[a-z0-9_-]+$/
+
+export function normalizeUsername(typed: string): string {
+  return typed.trim().toLowerCase()
+}
+
+/**
+ * Every account has a name like this. Any other one, such as a "Bob" with a
+ * capital letter, can only be there to be taken for somebody else
+ */
+export function isUsername(name: string): boolean {
+  return USERNAME.test(name)
+}
+
 export function personOf(user: User): Person {
   return { user_id: user.id, username: user.username }
 }

@@ -86,6 +86,9 @@ export function Header(): JSX.Element {
                   />
                   <span class="font-pixel text-[10px] hidden sm:block">
                     {user.display_name}
+                    <span class="block text-[8px] text-gray">
+                      @{user.username}
+                    </span>
                   </span>
                 </div>
               )}

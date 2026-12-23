@@ -109,6 +109,21 @@ describe('a chat', () => {
     expect(tab.listed()).toEqual([])
   })
 
+  it.each(['Bob', 'b\u043eb', 'bob\u200b'])(
+    'does not open with somebody called %j, who could be taken for bob',
+    async (username) => {
+      server.rooms = [room('new', { ...MALLORY, username })]
+      const tab = await openTab()
+
+      await tab.loadRooms()
+
+      expect(tab.listed()).toEqual([])
+      expect(tab.warnings()).toEqual([
+        expect.stringMatching(/^CHAT CLOSED: .* NAME THAT NO ACCOUNT CAN HAVE/),
+      ])
+    }
+  )
+
   it('does not suffer from what the server says about another one', async () => {
     server.rooms = [room('chat', BOB)]
     const tab = await openTab()

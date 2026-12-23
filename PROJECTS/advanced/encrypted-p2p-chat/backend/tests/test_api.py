@@ -7,11 +7,13 @@ import json
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from sqlmodel import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import SESSION_COOKIE_NAME, settings
 from app.models.User import User
+from app.schemas.auth import RegistrationBeginRequest
 from tests.authenticator import SoftAuthenticator
 from tests.conftest import KEYS
 
@@ -124,6 +126,27 @@ async def test_a_name_differing_only_in_case_is_the_same_name(
         )
 
     assert again.status_code == 409
+
+
+@pytest.mark.parametrize("name", ["O'Brien", "José", "Ngọc-Anh", "हिन्दी", " J. R. 2 "])
+def test_display_names_from_everywhere_are_welcome(name: str) -> None:
+    request = RegistrationBeginRequest(username = "alice", display_name = name)
+    assert request.display_name == name.strip()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Bob (@bob)",
+        "Bob\N{ZERO WIDTH SPACE}",
+        "\N{RIGHT-TO-LEFT OVERRIDE}boB",
+        "Bob\nonline",
+        "   "
+    ],
+)
+def test_a_display_name_cannot_pretend_to_be_more_than_a_name(name: str) -> None:
+    with pytest.raises(ValidationError):
+        RegistrationBeginRequest(username = "mallory", display_name = name)
 
 
 async def test_a_passkey_that_cannot_be_saved_leaves_no_account_behind(

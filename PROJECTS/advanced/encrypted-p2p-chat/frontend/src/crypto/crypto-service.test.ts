@@ -850,6 +850,24 @@ describe('two accounts in one browser', () => {
   })
 })
 
+describe('the only copy of the keys', () => {
+  it('is something the browser is asked to keep, whatever it answers', async () => {
+    let timesAsked = 0
+    const persist = async () => {
+      timesAsked++
+      throw new Error('not now')
+    }
+    const askable = Object.defineProperty({}, 'locks', { value: navigator.locks })
+    vi.stubGlobal('navigator', Object.assign(askable, { storage: { persist } }))
+
+    const [alice] = await people('alice')
+    vi.unstubAllGlobals()
+
+    expect(timesAsked).toBe(1)
+    expect(await alice.safetyNumber('bob')).toBeNull()
+  })
+})
+
 describe('erasing an account', () => {
   it('removes the plaintext an older version kept for everyone', async () => {
     const leftovers = ['encrypted-chat-keys', 'encrypted-chat-messages']

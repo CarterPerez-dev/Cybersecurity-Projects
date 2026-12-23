@@ -5,7 +5,7 @@
 
 import { computed, map } from 'nanostores'
 import type { Message, MessageStatus } from '../types'
-import { $activeRoomId } from './rooms.store'
+import { $activeRoomId, $rooms } from './rooms.store'
 
 export const $messagesByRoom = map<Record<string, Message[]>>({})
 
@@ -32,7 +32,12 @@ export function getMessages(roomId: string): Message[] {
   return $messagesByRoom.get()[roomId] ?? []
 }
 
+/**
+ * A room can disappear while its history is still loading, for example when
+ * the session ends. What arrives afterwards is not kept
+ */
 function setMessages(roomId: string, messages: Message[]): void {
+  if ($rooms.get()[roomId] === undefined) return
   $messagesByRoom.setKey(
     roomId,
     messages.toSorted(
