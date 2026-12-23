@@ -74,6 +74,10 @@ dev = [
     { name = "ruff" },
     { name = "yang-fmt" },
 ]
+prod = [
+    { name = "gunicorn" },
+    { name = "uvicorn-worker" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -81,6 +85,7 @@ requires-dist = [
     { name = "bcrypt", specifier = "==5.1.0" },
     { name = "email-validator", specifier = "==2.4.0" },
     { name = "fastapi", specifier = "==0.165.2" },
+    { name = "gunicorn", marker = "extra == 'prod'", specifier = "==26.2.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = "==0.29.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.4.1" },
     { name = "pip-audit", marker = "extra == 'dev'", specifier = "==2.10.1" },
@@ -102,9 +107,10 @@ requires-dist = [
     { name = "sqlalchemy", specifier = "==2.1.10" },
     { name = "urllib3", specifier = "==2.8.1" },
     { name = "uvicorn", extras = ["standard"], specifier = "==0.56.0" },
+    { name = "uvicorn-worker", marker = "extra == 'prod'", specifier = "==0.4.0" },
     { name = "yang-fmt", marker = "extra == 'dev'", url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["prod", "dev"]
 
 [[package]]
 name = "ast-serialize"
@@ -671,6 +677,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/fd/31/6a97257d2f6c287adae314ac5cdaf20fd89d700497daacbb16b9fa415b73/filelock-4.7.0.tar.gz", hash = "sha256:e8bd243a446fc6d5b72beaf66ea9c8fe861b9c9282cd22866c41e9899182c076", size = 776112, upload-time = "2026-12-18T23:46:05.467Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/98/67/9a25620cfe8714d1cbc824dfa137726f51c3f96907d03481d59dc4b9a826/filelock-4.7.0-py3-none-any.whl", hash = "sha256:4683ff145006a0a568ae9ebcacedab5b7c36974ff1852beb8d24eb543b68769b", size = 250968, upload-time = "2026-12-18T23:46:03.958Z" },
+]
+
+[[package]]
+name = "gunicorn"
+version = "26.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d9/8a/e4ef6ee11701b6cd64702848415ffb69eeff85cb388a3c6c7fe86f22f3f8/gunicorn-26.2.0.tar.gz", hash = "sha256:62b864895d9ebff0b2f9867ba04fe811c93121596540830c9c916d0769668447", size = 787921, upload-time = "2026-08-24T15:05:59.3Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fe/85/7522a52e5e2f42faf1a129113ab63e548c42e103e9af395b7bfe65e403e2/gunicorn-26.2.0-py3-none-any.whl", hash = "sha256:bd249d0b3f7972f7432f0a6b6ff3b3ee2d129f70cd1ff6c09a9dd9e29a2b88e3", size = 228389, upload-time = "2026-08-24T15:05:57.67Z" },
 ]
 
 [[package]]
@@ -1959,6 +1974,19 @@ standard = [
     { name = "uvloop", marker = "platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'" },
     { name = "watchfiles" },
     { name = "websockets" },
+]
+
+[[package]]
+name = "uvicorn-worker"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "gunicorn" },
+    { name = "uvicorn" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/80/59/9101b9c0680fd80e9d26c07deb822a5d18a324339fcf9cd017885ee808ad/uvicorn_worker-0.4.0.tar.gz", hash = "sha256:8ee5306070d8f38dce124adce488c3c0b50f20cf0c0222b12c66188da7214493", size = 9361, upload-time = "2025-09-20T10:47:01.218Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/90/25/09cd7a90c8bb7fb693be0d6704fccd5f9778d5513214b7a01cc4a94ff314/uvicorn_worker-0.4.0-py3-none-any.whl", hash = "sha256:e2ed952cef976f5e9e429d7269640bbcafbd36c80aa80f1003c8c77a6797abde", size = 5364, upload-time = "2025-09-20T10:46:59.776Z" },
 ]
 
 [[package]]

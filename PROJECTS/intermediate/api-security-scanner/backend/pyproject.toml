@@ -32,6 +32,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+prod = [
+    "gunicorn==26.2.0",
+    "uvicorn-worker==0.4.0",
+]
 dev = [
     "pylint==4.1.5",
     "pre-commit==4.7.0",
