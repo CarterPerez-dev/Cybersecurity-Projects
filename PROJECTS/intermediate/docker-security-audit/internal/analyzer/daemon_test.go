@@ -16,7 +16,6 @@ Tests:
 Docker itself allows on the same host
   TestDaemon_ControlsDescribeTheSetting - each finding carries its own
 control and fix
-  TestDaemon_MalformedSecurityOptions - unreadable options are an error
 
 Connects to:
   daemon.go - DaemonAnalyzer under test
@@ -30,8 +29,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/api/types/system"
+	"github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/api/types/system"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -77,11 +76,6 @@ func TestDaemon_Seccomp(t *testing.T) {
 		{
 			"custom profile",
 			[]string{"name=seccomp,profile=/etc/seccomp.json", "name=userns"},
-			map[finding.Severity]int{},
-		},
-		{
-			"daemon older than API 1.25",
-			[]string{"seccomp", "userns"},
 			map[finding.Severity]int{},
 		},
 		{
@@ -282,13 +276,4 @@ func TestDaemon_ControlsDescribeTheSetting(t *testing.T) {
 			assert.Contains(t, f.Remediation, tc.fix)
 		})
 	}
-}
-
-func TestDaemon_MalformedSecurityOptions(t *testing.T) {
-	findings, err := analyzeDaemon(
-		t,
-		withSecurityOptions("name=seccomp,profile"),
-	)
-	assert.Error(t, err)
-	assert.Empty(t, findings)
 }

@@ -4,7 +4,7 @@ These challenges are based on the actual codebase. Each one extends docksec with
 
 Start with Level 1 if you're new to the codebase. Work through them sequentially because later challenges build on earlier concepts.
 
-The Go snippets compile against the Docker SDK version in `go.mod`. The types come from the packages below `github.com/docker/docker/api/types`: `network.ListOptions` is in `api/types/network`, `container.InspectResponse` in `api/types/container`, and so on.
+The Go snippets compile against the Docker SDK version in `go.mod`. It has two modules. What Docker sends is described by the packages below `github.com/moby/moby/api/types`, so `container.InspectResponse` is in `api/types/container` and `network.Inspect` in `api/types/network`. Requests, their options, and their results are in `github.com/moby/moby/client`. Many examples on the web still import `github.com/docker/docker`. That module ended with version 28 and gets no more fixes.
 
 ## Level 1: Add Simple Checks
 
@@ -228,22 +228,22 @@ func (c *Client) ListNetworks(ctx context.Context) ([]network.Summary, error) {
     listCtx, cancel := context.WithTimeout(ctx, config.DefaultTimeout)
     defer cancel()
 
-    networks, err := c.api.NetworkList(listCtx, network.ListOptions{})
+    result, err := c.api.NetworkList(listCtx, client.NetworkListOptions{})
     if err != nil {
         return nil, fmt.Errorf("listing networks: %w", err)
     }
-    return networks, nil
+    return result.Items, nil
 }
 
 func (c *Client) InspectNetwork(ctx context.Context, networkID string) (network.Inspect, error) {
     inspectCtx, cancel := context.WithTimeout(ctx, config.InspectTimeout)
     defer cancel()
 
-    info, err := c.api.NetworkInspect(inspectCtx, networkID, network.InspectOptions{})
+    result, err := c.api.NetworkInspect(inspectCtx, networkID, client.NetworkInspectOptions{})
     if err != nil {
         return network.Inspect{}, fmt.Errorf("inspecting network %s: %w", networkID, err)
     }
-    return info, nil
+    return result.Network, nil
 }
 ```
 
@@ -342,29 +342,29 @@ Docker volumes persist data outside container filesystem. `docker rm` leaves the
 Two more methods in `internal/docker/client.go`:
 ```go
 // internal/docker/client.go
-func (c *Client) ListVolumes(ctx context.Context) ([]*volume.Volume, error) {
+func (c *Client) ListVolumes(ctx context.Context) ([]volume.Volume, error) {
     listCtx, cancel := context.WithTimeout(ctx, config.DefaultTimeout)
     defer cancel()
 
-    response, err := c.api.VolumeList(listCtx, volume.ListOptions{})
+    result, err := c.api.VolumeList(listCtx, client.VolumeListOptions{})
     if err != nil {
         return nil, fmt.Errorf("listing volumes: %w", err)
     }
-    return response.Volumes, nil
+    return result.Items, nil
 }
 
 func (c *Client) ListContainersUsing(ctx context.Context, volumeName string) ([]container.Summary, error) {
     listCtx, cancel := context.WithTimeout(ctx, config.DefaultTimeout)
     defer cancel()
 
-    containers, err := c.api.ContainerList(listCtx, container.ListOptions{
+    result, err := c.api.ContainerList(listCtx, client.ContainerListOptions{
         All:     true,
-        Filters: filters.NewArgs(filters.Arg("volume", volumeName)),
+        Filters: client.Filters{}.Add("volume", volumeName),
     })
     if err != nil {
         return nil, fmt.Errorf("listing containers with volume %s: %w", volumeName, err)
     }
-    return containers, nil
+    return result.Items, nil
 }
 ```
 
@@ -450,7 +450,9 @@ func (c *Client) ListProcesses(ctx context.Context, containerID string) ([]strin
     topCtx, cancel := context.WithTimeout(ctx, config.InspectTimeout)
     defer cancel()
 
-    top, err := c.api.ContainerTop(topCtx, containerID, []string{"-eo", "pid"})
+    top, err := c.api.ContainerTop(topCtx, containerID, client.ContainerTopOptions{
+        Arguments: []string{"-eo", "pid"},
+    })
     if err != nil {
         return nil, fmt.Errorf("listing processes of %s: %w", containerID, err)
     }
@@ -688,12 +690,12 @@ Docker reports everything that happens as a stream of events. Add it to the clie
 ```go
 // internal/docker/client.go
 func (c *Client) ContainerEvents(ctx context.Context) (<-chan events.Message, <-chan error) {
-    return c.api.Events(ctx, events.ListOptions{
-        Filters: filters.NewArgs(
-            filters.Arg("type", string(events.ContainerEventType)),
-            filters.Arg("event", string(events.ActionStart)),
-        ),
+    stream := c.api.Events(ctx, client.EventsListOptions{
+        Filters: client.Filters{}.
+            Add("type", string(events.ContainerEventType)).
+            Add("event", string(events.ActionStart)),
     })
+    return stream.Messages, stream.Err
 }
 ```
 
@@ -857,8 +859,8 @@ import (
     "context"
     "testing"
 
-    "github.com/docker/docker/api/types/container"
-    "github.com/docker/docker/client"
+    "github.com/moby/moby/api/types/container"
+    "github.com/moby/moby/client"
     "github.com/stretchr/testify/assert"
     "github.com/stretchr/testify/require"
 
@@ -873,26 +875,20 @@ const (
 )
 
 func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
-    api, err := client.NewClientWithOpts(
-        client.FromEnv,
-        client.WithAPIVersionNegotiation(),
-    )
+    api, err := client.New(client.FromEnv)
     require.NoError(t, err)
 
-    created, err := api.ContainerCreate(
-        t.Context(),
-        &container.Config{Image: testImage},
-        &container.HostConfig{Privileged: true},
-        nil,
-        nil,
-        testName,
-    )
+    created, err := api.ContainerCreate(t.Context(), client.ContainerCreateOptions{
+        Name:       testName,
+        Image:      testImage,
+        HostConfig: &container.HostConfig{Privileged: true},
+    })
     require.NoError(t, err)
     t.Cleanup(func() {
-        _ = api.ContainerRemove(
+        _, _ = api.ContainerRemove(
             context.Background(),
             created.ID,
-            container.RemoveOptions{Force: true},
+            client.ContainerRemoveOptions{Force: true},
         )
     })
 
@@ -1105,7 +1101,7 @@ Create browser extension that runs docksec when viewing Dockerfiles on GitHub.
 **Stuck on a challenge?**
 
 1. Check the existing code for similar patterns
-2. Read Docker SDK documentation: https://pkg.go.dev/github.com/docker/docker
+2. Read Docker SDK documentation: https://pkg.go.dev/github.com/moby/moby/client
 3. Review CIS Docker Benchmark: https://www.cisecurity.org/benchmark/docker
 4. Look at similar tools: Docker Bench, Trivy, Falco source code
 

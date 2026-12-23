@@ -55,8 +55,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -94,11 +94,9 @@ func TestMain(m *testing.M) {
 
 func addPrivilegedContainer(name string) {
 	daemon.AddContainer(container.InspectResponse{
-		ContainerJSONBase: &container.ContainerJSONBase{
-			ID:         name + "-id",
-			Name:       "/" + name,
-			HostConfig: &container.HostConfig{Privileged: true},
-		},
+		ID:         name + "-id",
+		Name:       "/" + name,
+		HostConfig: &container.HostConfig{Privileged: true},
 	})
 }
 

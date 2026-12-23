@@ -50,7 +50,7 @@ Before starting, you should understand:
 
 **Tools you'll need:**
 - **Go** - `go.mod` asks for version 1.26.8. An older Go, from 1.21 on, downloads that version by itself.
-- **Docker Engine** - running locally or accessible via `DOCKER_HOST`. Docker Desktop on Mac/Windows works fine. You don't need it to scan files or to run the tests.
+- **Docker Engine 19.03 or newer** - running locally or accessible via `DOCKER_HOST`. Docker Desktop on Mac/Windows works fine. You don't need it to scan files or to run the tests.
 - **just** (optional) - runs the recipes in the `justfile`, such as `just build` and `just test`. Type `just` to list them.
 - **Git** - to clone the repository and track your changes
 

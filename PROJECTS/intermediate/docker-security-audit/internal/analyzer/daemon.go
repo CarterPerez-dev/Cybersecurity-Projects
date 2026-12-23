@@ -31,14 +31,13 @@ package analyzer
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/url"
 	"slices"
 	"strings"
 
-	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/api/types/system"
+	"github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/client/pkg/security"
 
 	"github.com/CarterPerez-dev/docksec/internal/benchmark"
 	"github.com/CarterPerez-dev/docksec/internal/docker"
@@ -71,10 +70,7 @@ func (a *DaemonAnalyzer) Analyze(
 		return nil, err
 	}
 
-	securityOpts, err := system.DecodeSecurityOptions(info.SecurityOptions)
-	if err != nil {
-		return nil, fmt.Errorf("reading daemon security options: %w", err)
-	}
+	securityOpts := security.DecodeOptions(info.SecurityOptions)
 
 	target := finding.Target{
 		Type: finding.TargetDaemon,
@@ -117,14 +113,14 @@ func (a *DaemonAnalyzer) Analyze(
 }
 
 func findSecurityOption(
-	opts []system.SecurityOpt,
+	opts []security.Option,
 	name string,
-) (system.SecurityOpt, bool) {
-	i := slices.IndexFunc(opts, func(opt system.SecurityOpt) bool {
+) (security.Option, bool) {
+	i := slices.IndexFunc(opts, func(opt security.Option) bool {
 		return opt.Name == name
 	})
 	if i < 0 {
-		return system.SecurityOpt{}, false
+		return security.Option{}, false
 	}
 	return opts[i], true
 }
@@ -156,7 +152,7 @@ func insecureRegistries(registries *registry.ServiceConfig) []string {
 
 	var insecure []string
 	for _, network := range registries.InsecureRegistryCIDRs {
-		if !network.IP.IsLoopback() {
+		if !network.Addr().IsLoopback() {
 			insecure = append(insecure, network.String())
 		}
 	}
@@ -181,7 +177,7 @@ func isOnThisHost(registryName string) bool {
 
 func (a *DaemonAnalyzer) checkSeccompDefault(
 	target finding.Target,
-	securityOpts []system.SecurityOpt,
+	securityOpts []security.Option,
 ) finding.Collection {
 	var findings finding.Collection
 
@@ -189,7 +185,7 @@ func (a *DaemonAnalyzer) checkSeccompDefault(
 	seccomp, isSupported := findSecurityOption(securityOpts, "seccomp")
 	isUnconfined := slices.Contains(
 		seccomp.Options,
-		system.KeyValue{Key: "profile", Value: unconfinedProfile},
+		security.KeyValue{Key: "profile", Value: unconfinedProfile},
 	)
 
 	if isUnconfined {
@@ -257,7 +253,7 @@ func (a *DaemonAnalyzer) checkExperimental(
 
 func (a *DaemonAnalyzer) checkUsernsRemap(
 	target finding.Target,
-	securityOpts []system.SecurityOpt,
+	securityOpts []security.Option,
 ) finding.Collection {
 	var findings finding.Collection
 

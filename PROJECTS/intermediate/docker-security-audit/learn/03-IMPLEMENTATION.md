@@ -799,7 +799,7 @@ func (c *Client) Ping(ctx context.Context) error {
     pingCtx, cancel := context.WithTimeout(ctx, config.ConnectionTimeout)
     defer cancel()
 
-    _, err := c.api.Ping(pingCtx)
+    _, err := c.api.Ping(pingCtx, client.PingOptions{})
     if err != nil {
         return fmt.Errorf("pinging docker daemon: %w", err)
     }
@@ -814,7 +814,7 @@ func (c *Client) Ping(ctx context.Context) error {
 ```go
 // Bad: Silent failure
 func (c *Client) Ping(ctx context.Context) error {
-    _, err := c.api.Ping(ctx)
+    _, err := c.api.Ping(ctx, client.PingOptions{})
     if err != nil {
         log.Println("ping failed")
         return nil  // Pretend success
