@@ -7,23 +7,31 @@ Rich terminal output for all CLI commands
 Handles all display logic for encoded strings, decoded bytes,
 detection tables, peel layer summaries, and chain step results.
 Detects whether stdout is a TTY or a pipe and switches between
-Rich-formatted panels and raw text output. All Rich output goes
-to stderr so piped stdout stays machine-readable.
+Rich-formatted panels and raw output. All Rich output goes to stderr
+so piped stdout stays machine-readable.
+
+Decoded data is untrusted. It reaches the terminal only as a preview
+from utils.py, wrapped in Text so that Rich does not read brackets in it
+as markup. In the layer list of peel, which has no borders, a preview is
+cut at the edge of the terminal and never wrapped. A second line could be
+made to look like another layer. A pipe gets the exact bytes, without a
+preview.
 
 Key exports:
   print_encoded() - Displays an encoded string in a Rich panel or raw to stdout
-  print_decoded() - Displays decoded bytes as text or hex fallback
-  print_detection() - Renders a confidence table for detect results
-  print_peel_result() - Renders each peel layer and a final output panel
+  print_decoded() - Displays decoded bytes in a Rich panel or raw to stdout
+  print_detection() - Renders a confidence table or one tab-separated line per format
+  print_peel_result() - Renders each peel layer, then a final panel or the raw bytes
   print_chain_result() - Renders each encoding step and the final chain result
   print_score_breakdown() - Renders per-format score table for verbose mode
+  print_error() - Renders an error message on stderr
   is_piped() - Returns True when stdout is not a TTY
 
 Connects to:
-  constants.py - imports CONFIDENCE_THRESHOLD, PREVIEW_LENGTH, EncodingFormat
+  constants.py - imports CONFIDENCE_THRESHOLD, OUTPUT_PREVIEW_LENGTH, EncodingFormat
   detector.py - imports DetectionResult
   peeler.py - imports PeelResult
-  utils.py - imports safe_bytes_preview
+  utils.py - imports safe_bytes_preview, truncate
   cli.py - imports all print_* functions
 """
 
@@ -37,11 +45,11 @@ from rich.text import Text
 from base64_tool.constants import (
     CONFIDENCE_THRESHOLD,
     EncodingFormat,
-    PREVIEW_LENGTH,
+    OUTPUT_PREVIEW_LENGTH,
 )
 from base64_tool.detector import DetectionResult
 from base64_tool.peeler import PeelResult
-from base64_tool.utils import safe_bytes_preview
+from base64_tool.utils import safe_bytes_preview, truncate
 
 
 console = Console(stderr = True)
@@ -51,14 +59,18 @@ def is_piped() -> bool:
     return not sys.stdout.isatty()
 
 
-def write_raw(text: str) -> None:
-    sys.stdout.write(text)
-    sys.stdout.flush()
+def write_raw(data: bytes) -> None:
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
+def print_error(error: Exception) -> None:
+    console.print(Text.assemble(("Error:", "red"), f" {error}"))
 
 
 def print_encoded(result: str, fmt: EncodingFormat) -> None:
     if is_piped():
-        write_raw(result)
+        write_raw(result.encode("utf-8"))
         return
     panel = Panel(
         Text(result,
@@ -70,10 +82,10 @@ def print_encoded(result: str, fmt: EncodingFormat) -> None:
 
 
 def print_decoded(result: bytes) -> None:
-    preview = safe_bytes_preview(result, length = 4096)
     if is_piped():
-        write_raw(preview)
+        write_raw(result)
         return
+    preview = safe_bytes_preview(result, OUTPUT_PREVIEW_LENGTH, multiline = True)
     panel = Panel(
         Text(preview,
              style = "green"),
@@ -136,6 +148,11 @@ def print_detection(
         console.print("[yellow]No encoding format detected.[/yellow]")
         return
 
+    if is_piped():
+        lines = [f"{r.format.value}\t{r.confidence:.2f}\n" for r in results]
+        write_raw("".join(lines).encode("ascii"))
+        return
+
     table = Table(
         title = "Detection Results",
         show_header = True,
@@ -154,14 +171,11 @@ def print_detection(
         confidence_str = f"{result.confidence:.0%}"
         preview = ""
         if result.decoded is not None:
-            preview = safe_bytes_preview(
-                result.decoded,
-                PREVIEW_LENGTH,
-            )
+            preview = safe_bytes_preview(result.decoded, multiline = True)
         table.add_row(
             result.format.value,
             confidence_str,
-            preview,
+            Text(preview),
         )
 
     console.print(table)
@@ -174,6 +188,8 @@ def print_peel_result(
 ) -> None:
     if not result.success:
         console.print("[yellow]No encoding layers detected.[/yellow]")
+        if is_piped():
+            write_raw(result.final_output)
         return
 
     layer_count = len(result.layers)
@@ -192,7 +208,12 @@ def print_peel_result(
             f"[cyan]{layer.format.value}[/cyan]  "
             f"[{color}]{layer.confidence:.0%}[/{color}]"
         )
-        console.print(f"    [dim]{layer.decoded_preview}[/dim]")
+        console.print(
+            Text(f"    {layer.decoded_preview}",
+                 style = "dim"),
+            no_wrap = True,
+            overflow = "ellipsis",
+        )
 
         if verbose and layer.all_scores:
             console.print()
@@ -201,7 +222,23 @@ def print_peel_result(
 
     console.print()
 
-    preview = safe_bytes_preview(result.final_output, length = 4096)
+    if result.unpeeled is not None:
+        console.print(
+            f"  [yellow]Not peeled:[/yellow] {result.unpeeled.format.value} "
+            f"{result.unpeeled.confidence:.0%}. "
+            "Run peel on the output to go further"
+        )
+        console.print()
+
+    if is_piped():
+        write_raw(result.final_output)
+        return
+
+    preview = safe_bytes_preview(
+        result.final_output,
+        OUTPUT_PREVIEW_LENGTH,
+        multiline = True,
+    )
     panel = Panel(
         Text(preview,
              style = "bold green"),
@@ -218,7 +255,7 @@ def print_chain_result(
     final: str,
 ) -> None:
     if is_piped():
-        write_raw(final)
+        write_raw(final.encode("utf-8"))
         return
 
     console.print()
@@ -226,14 +263,10 @@ def print_chain_result(
     console.print()
 
     for i, (fmt, intermediate) in enumerate(steps):
-        marker = "start" if i == 0 else "step"
-        arrow = f"  [{marker}] " if i == 0 else "    -> "
-        truncated = intermediate[: PREVIEW_LENGTH]
-        ellipsis = "..." if len(intermediate) > PREVIEW_LENGTH else ""
-        console.print(
-            f"{arrow}[cyan]{fmt.value}[/cyan]  "
-            f"[dim]{truncated}{ellipsis}[/dim]"
-        )
+        line = Text("  [start] " if i == 0 else "    -> ")
+        line.append(fmt.value, style = "cyan")
+        line.append(f"  {truncate(intermediate)}", style = "dim")
+        console.print(line)
 
     console.print()
     panel = Panel(

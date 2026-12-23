@@ -10,8 +10,8 @@ ROT13 shifts each letter by 13 positions. It's a Caesar cipher with a fixed key 
 - Add `ROT13 = "rot13"` to `EncodingFormat` in `constants.py`
 - Write `encode_rot13(data: bytes) -> str` and `decode_rot13(data: str) -> bytes` in `encoders.py`
 - Add the entry to `ENCODER_REGISTRY`
-- Write a scorer `_score_rot13` in `detector.py` (hint: try decoding and check if the result has more recognizable English words than the input)
-- Add tests
+- Write a scorer `_score_rot13` in `detector.py` and add it to `_SCORERS` (hint: try decoding and check if the result has more recognizable English words than the input)
+- Add tests. The existing roundtrip tests will run on your format too, and they encode arbitrary bytes (hint: `latin-1` maps every byte to one character)
 
 **Why this matters:** ROT13 is trivial to implement but the detection scorer is tricky. How do you distinguish ROT13 text from plain ASCII text? Both use the same character set. You'll need a language-level heuristic (letter frequency analysis, common word matching).
 
@@ -49,7 +49,7 @@ Add a `-o` / `--output` flag to write results directly to a file instead of stdo
 - For peel, write the final output
 - Print a confirmation message to stderr
 
-**Why this matters:** When decoding binary payloads (malware samples, images), you need the exact bytes written to disk, not a terminal preview.
+**Why this matters:** Redirecting stdout (`b64tool decode ... > payload.bin`) already writes the exact bytes of a binary payload. But if you forget the redirect, all you get is a hex preview on the terminal. A flag can also refuse to overwrite an existing file, while a redirect overwrites it without asking.
 
 ---
 
@@ -79,8 +79,8 @@ The `chain` command encodes through multiple layers. Build a `decode-chain` comm
 
 **Example:**
 ```bash
-b64tool decode-chain "4147567362473873" --steps base64,hex
-# Step 1: hex decode → "AGVsbG8s"
+b64tool decode-chain "5347567362473873" --steps base64,hex
+# Step 1: hex decode → "SGVsbG8s"
 # Step 2: base64 decode → "Hello,"
 ```
 
