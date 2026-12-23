@@ -26,7 +26,7 @@ The DNS lookup tool follows a clean three-layer architecture:
 │  Library: dnspython                         │
 └──────────────┬──────────────────────────────┘
                │
-               ├─> DNS Protocol (UDP:53)
+               ├─> DNS Protocol (UDP:53, TCP:53 for long replies)
                ├─> WHOIS Protocol (TCP:43)
                │
 ┌──────────────▼──────────────────────────────┐
@@ -50,23 +50,24 @@ This separation allows:
 User: dnslookup query example.com
             │
             ▼
-    cli.py:112-167 (query command)
+    cli.py: query()
             │
-            ├─> Parse arguments
+            ├─> Parse arguments, server_callback() checks --server
             ├─> parse_record_types() → [A, AAAA, MX, ...]
             │
             ▼
-    resolver.py:213-250 (lookup function)
+    resolver.py: lookup()
             │
+            ├─> parse_name() → dns.name.Name
             ├─> create_resolver() → dns.asyncresolver.Resolver
             ├─> Start timer
             ├─> Create tasks for each record type
             │
             ▼
-    resolver.py:191-209 (query_record_type)
+    resolver.py: query_record_type()
             │
-            ├─> await resolver.resolve(domain, "A")
-            ├─> await resolver.resolve(domain, "AAAA")
+            ├─> await resolver.resolve(name, "A")
+            ├─> await resolver.resolve(name, "AAAA")
             ├─> ... (parallel execution)
             │
             ▼
@@ -76,7 +77,7 @@ User: dnslookup query example.com
     DNSResult object (records + metadata)
             │
             ▼
-    output.py:83-127 (print_results_table)
+    output.py: print_results_table()
             │
             └─> Rich Table → Terminal
 ```
@@ -86,37 +87,46 @@ User: dnslookup query example.com
 User: dnslookup batch domains.txt
             │
             ▼
-    cli.py:266-350 (batch command)
+    cli.py: batch()
             │
-            ├─> Read file line by line
-            ├─> Filter comments and empty lines
+            ├─> read_domains(): no comments, no empty lines
+            ├─> check_output(): can the results be saved?
             │
             ▼
-    resolver.py:428-440 (batch_lookup)
+    resolver.py: batch_lookup()
             │
             └─> [lookup(d1), lookup(d2), ..., lookup(dn)]
                       │
+                      ├─> asyncio.Semaphore: a lookup waits for a free slot
                       ▼
             asyncio.gather() → parallel execution
                       │
                       ▼
             [DNSResult, DNSResult, DNSResult, ...]
                       │
+                      ├─> --output: save_results() → file
+                      ├─> --json:   results_to_json() → stdout
                       ▼
-    output.py:340-377 (print_batch_results)
+    output.py: print_batch_results()
 ```
 
-The key optimization: all domains queried concurrently (`resolver.py:432-440`).
+The key optimization: domains are queried concurrently, but never with more than `MAX_CONCURRENT_QUERIES` (100) queries in flight. Every query opens a socket, and a process may only have so many files and sockets open (`ulimit -n` prints the limit, often 1024). Without a bound, a list of 400 domains with three record types each asks for 1200 sockets, and every query past the limit fails before it is sent.
+
+The table has one column per requested record type. An A cell shows the first address and the other cells show a count. `-` means the domain has no such record, and `err` means the query failed, with the reason listed under the table. A null MX is no mail server, so it counts as `-` too.
+
+All seven types fit into 80 columns. On a narrower terminal the table is cut off on the right, because the counts are worth nothing without the domain on the left. `--json` always has everything.
+
+The line under the table shows how long the whole run took. The time in each row is no use for that. The lookups overlap, so adding up the rows counts the same second many times over.
 
 ### DNS Trace Flow
 ```
 User: dnslookup trace example.com
             │
             ▼
-    cli.py:219-263 (trace command)
+    cli.py: trace()
             │
             ▼
-    resolver.py:293-426 (trace_dns)
+    resolver.py: trace_dns()
             │
             ├─> Start at root servers [.]
             │   └─> Query a.root-servers.net:198.41.0.4
@@ -124,24 +134,26 @@ User: dnslookup trace example.com
             │
             ├─> Query .com TLD server
             │   └─> Get NS records for example.com
-            │       Response: "Refer to ns1.example.com"
+            │       Response: "Refer to ns1.example.com and ns2.example.com"
             │
             ├─> Query authoritative server
-            │   └─> ns1.example.com
+            │   ├─> ns1.example.com
+            │   │   No reply → ask the next server of the zone
+            │   └─> ns2.example.com
             │       Response: "A 93.184.216.34" (answer!)
             │
-            └─> Build TraceResult with hops
+            └─> Build TraceResult with one hop per server asked
                       │
                       ▼
-    output.py:266-310 (print_trace_result)
+    output.py: print_trace_result()
             └─> Rich Tree visualization
 ```
 
-This mimics how a real recursive resolver operates.
+This mimics how a real recursive resolver operates. One difference is worth knowing: when a nameserver's address does not come with the referral, the trace looks it up through your normal resolver instead of tracing that name too.
 
 ## Core Data Structures
 
-### RecordType Enum (`resolver.py:24-33`)
+### RecordType Enum (in `resolver.py`)
 ```python
 class RecordType(StrEnum):
     A = "A"
@@ -156,7 +168,7 @@ class RecordType(StrEnum):
 
 Using `StrEnum` provides type safety while allowing string comparison. The values match DNS protocol record type names exactly.
 
-### DNSRecord Dataclass (`resolver.py:46-54`)
+### DNSRecord Dataclass (in `resolver.py`)
 ```python
 @dataclass
 class DNSRecord:
@@ -166,9 +178,9 @@ class DNSRecord:
     priority: int | None = None
 ```
 
-Represents a single DNS resource record. The `priority` field is `None` for most record types but populated for MX records (`resolver.py:148-150`).
+Represents a single DNS resource record. The `priority` field is `None` for most record types but populated for MX records by `extract_record_value()`.
 
-### DNSResult Dataclass (`resolver.py:57-65`)
+### DNSResult Dataclass (in `resolver.py`)
 ```python
 @dataclass
 class DNSResult:
@@ -177,19 +189,20 @@ class DNSResult:
     errors: list[str] = field(default_factory=list)
     query_time_ms: float = 0.0
     nameserver: str | None = None
+    failed_types: list[RecordType] = field(default_factory=list)
 ```
 
-Aggregates all information about a query. Using `field(default_factory=list)` prevents mutable default argument bugs.
+Aggregates all information about a query. Using `field(default_factory=list)` prevents mutable default argument bugs. `errors` holds text for people and scripts, and `failed_types` tells the batch table which cells it knows nothing about.
 
-### TraceHop and TraceResult (`resolver.py:68-88`)
+### TraceHop and TraceResult (in `resolver.py`)
 ```python
 @dataclass
 class TraceHop:
-    zone: str              # ".", ".com", "example.com"
+    zone: str              # ".", "com", "example.com"
     server: str            # "a.root-servers.net"
-    server_ip: str         # "198.41.0.4"
-    response: str          # Human-readable response
-    is_authoritative: bool # Final answer vs referral
+    server_ip: str | None  # "198.41.0.4", None if the name did not resolve
+    response: str          # Human-readable response, or why there was none
+    is_authoritative: bool = False  # AA bit of the reply
 
 @dataclass
 class TraceResult:
@@ -207,16 +220,19 @@ Models the complete resolution path through DNS hierarchy.
 
 The resolver never imports output. It returns data structures. The CLI layer calls both:
 ```python
-# cli.py:155-167
+# cli.py, query()
 result = asyncio.run(lookup(domain, record_types, server, timeout))
 
 if json_output:
-    console.print(results_to_json(result))
+    print_json(results_to_json(result))
 else:
     print_header(domain)
     print_results_table(result)
     print_errors(result)
     print_summary(result)
+
+if result.errors:
+    raise typer.Exit(1)
 ```
 
 This allows:
@@ -226,48 +242,61 @@ This allows:
 
 ### Error Handling Strategy
 
-The resolver catches exceptions and converts to error messages (`resolver.py:181-189`):
+dnspython raises an exception whenever a query does not return records. Only one of those exceptions can describe a normal result, so `query_record_type()` in `resolver.py` catches only that one:
 ```python
-except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer, 
-        dns.resolver.NoNameservers):
-    pass  # Expected, not an error
-except dns.exception.Timeout:
-    pass  # Also expected
+except dns.resolver.NoAnswer as e:
+    if is_referral(e.response()):
+        raise dns.exception.DNSException(
+            "The server only refers to other servers"
+        ) from None
 ```
 
-Errors are accumulated in `DNSResult.errors` list rather than raising exceptions. This allows partial results (some record types succeed, others fail).
+`NoAnswer` stands for two different replies. In one, the server knows the name and says that it lacks this record type. That is a result, and the list of records stays empty. In the other, the server does not know the name and only lists servers that might. `is_referral()` recognizes it by NS records without an SOA record (RFC 2308), sent by a server that does not claim to be authoritative.
+
+The referral and everything else (NXDOMAIN, SERVFAIL, a timeout, an unreachable network) travel up to `lookup()`, which accumulates them in the `DNSResult.errors` list. This allows partial results (some record types succeed, others fail) without ever turning a failure into "no records".
+
+Two things can go wrong before the first query: the text is not a valid name, or the system has no DNS server configured. Both concern all record types, so `lookup()` checks them first and reports them once.
+
+The CLI then prints what it has and exits with code 1. A script can rely on that code, or read `errors` from the JSON.
 
 ### Async Execution Model
 
-The project uses `asyncio` throughout for I/O-bound DNS operations. Key pattern (`resolver.py:233-242`):
+`query`, `reverse`, and `batch` use `asyncio`, because their queries do not depend on each other. A trace has nothing to run in parallel: each reply decides which server is asked next, so `trace_dns()` is an ordinary function. Key pattern (`lookup()` in `resolver.py`):
 ```python
-tasks = [query_record_type(domain, rt, resolver) for rt in record_types]
+tasks = [query_record_type(name, rt, resolver) for rt in record_types]
 query_results = await asyncio.gather(*tasks, return_exceptions=True)
 
-for i, query_result in enumerate(query_results):
-    if isinstance(query_result, Exception):
-        result.errors.append(f"{record_types[i]}: {query_result}")
+for record_type, query_result in zip(record_types, query_results, strict=True):
+    if isinstance(query_result, dns.resolver.NXDOMAIN):
+        error = error_text(query_result)
+        if error not in result.errors:
+            result.errors.append(error)
+    elif isinstance(query_result, BaseException):
+        result.failed_types.append(record_type)
+        result.errors.append(f"{record_type}: {query_result}")
     else:
         result.records.extend(query_result)
 ```
 
-`return_exceptions=True` prevents one failure from canceling other tasks.
+NXDOMAIN gets its own branch because it is about the name. Seven record types would otherwise report the same fact seven times.
+
+`return_exceptions=True` makes `gather()` wait for every task and hand over exceptions like results. Without it, `gather()` raises the first exception at once. It does not cancel the other tasks: they go on without anyone waiting for them, and their results are lost.
 
 ## DNS Protocol Implementation
 
-### Creating a Resolver (`resolver.py:91-107`)
+### Creating a Resolver (`create_resolver()` in `resolver.py`)
 ```python
 def create_resolver(
     nameserver: str | None = None,
     timeout: float = 5.0,
 ) -> dns.asyncresolver.Resolver:
-    resolver = dns.asyncresolver.Resolver()
+    resolver = dns.asyncresolver.Resolver(configure=not nameserver)
     resolver.timeout = timeout
     resolver.lifetime = timeout * 2  # Total query lifetime
-    
+
     if nameserver:
         resolver.nameservers = [nameserver]
-    
+
     return resolver
 ```
 
@@ -275,85 +304,134 @@ Two timeout values:
 - `timeout`: Per-query timeout
 - `lifetime`: Total time including retries
 
-### Extracting Record Values (`resolver.py:110-158`)
+`configure=not nameserver` reads `/etc/resolv.conf` only when its servers are needed. dnspython raises an exception if that file names no server, and a broken system setup is just when you want to ask a server of your own choice.
+
+### Extracting Record Values (`extract_record_value()` in `resolver.py`)
 
 Different record types have different response structures:
 ```python
 if record_type == RecordType.A or record_type == RecordType.AAAA:
     value = rdata.address  # Simple IP string
 elif record_type == RecordType.MX:
-    value = str(rdata.exchange).rstrip(".")
+    value = name_text(rdata.exchange)
     priority = rdata.preference  # MX-specific
 elif record_type in (RecordType.NS, RecordType.CNAME, RecordType.PTR):
-    value = str(rdata.target).rstrip(".")  # FQDN
+    value = name_text(rdata.target)  # FQDN
 ```
 
-The `.rstrip(".")` removes trailing dot from fully qualified domain names.
+`name_text()` leaves out the dot at the end of a fully qualified domain name. The name of the DNS root is nothing but that dot, so there it stays. A null MX (`0 .`) would otherwise look like a mail server without a name.
 
 ### Trace Implementation Deep Dive
 
-The trace function (`resolver.py:293-426`) implements iterative DNS resolution. Key sections:
+`trace_dns()` in `resolver.py` implements iterative DNS resolution as a single loop. Three variables describe where it is: the `name` it resolves, the `zone` it has reached, and the `servers` of that zone it has not asked yet. Each pass asks one server and records one hop.
 
-**1. Start at root servers** (`resolver.py:307-314`):
+**1. Start at the root**
 ```python
-root_servers = [
-    ("a.root-servers.net", "198.41.0.4"),
-    ("b.root-servers.net", "170.247.170.2"),
-    ("c.root-servers.net", "192.33.4.12"),
-]
-current_servers = root_servers
-current_zone = "."
+zone = dns.name.root
+servers = list(ROOT_SERVERS)
+
+while servers:
+    server, address = servers.pop(0)
 ```
 
-**2. Query loop** (`resolver.py:318-420`):
-Each iteration queries a server, processes the response, and follows referrals.
-
-**3. Check for answer** (`resolver.py:329-348`):
+**2. Ask one server** (`query_server()`)
 ```python
-if response.answer:
-    for rrset in response.answer:
-        for rdata in rrset:
-            result.final_answer = str(rdata)
-            break
-    # Record this hop as authoritative
-    result.hops.append(TraceHop(..., is_authoritative=True))
-    break  # Done!
+query = dns.message.make_query(name, rdtype, flags=0)
+response, _ = dns.query.udp_with_fallback(query, server_ip, timeout=TRACE_TIMEOUT)
 ```
 
-**4. Follow referrals** (`resolver.py:350-404`):
+`flags=0` leaves out the RD (Recursion Desired) bit, so the server says what it knows itself instead of fetching the answer elsewhere. A UDP reply without extensions holds at most 512 bytes. A longer one arrives cut short with the TC (truncated) bit set, and `udp_with_fallback()` then repeats the query over TCP.
+
+If the server is silent or refuses, the hop records why and the loop asks the next server of the zone. The trace only fails when the list is empty.
+
+**3. Read the reply**
+
+| Reply | Meaning | Next step |
+|-------|---------|-----------|
+| A CNAME whose target the zone cannot answer for | Alias | Start at the root again with the new name |
+| Records of the requested type | The answer | Stop |
+| An SOA record of a zone that has no say about the name | Lame server | Ask the next server of this zone |
+| NXDOMAIN | The name does not exist | Stop |
+| An SOA record in the authority section, or an empty authoritative reply | The name exists without this record type | Stop |
+| NS records for a zone closer to the name | Referral | Ask the servers of that zone |
+| Anything else | Lame server | Ask the next server of this zone |
+
+The order matters twice. A denial comes with the SOA record of the zone it speaks for, so that record is checked before the denial is believed. And RFC 2308 allows a "no such record" reply to carry an SOA record and NS records together. Read as a referral, it would send the trace back to the server it just asked.
+
+**4. Only move closer to the name** (`find_referral()`)
 ```python
-if response.authority:
-    ns_records = []
-    for rrset in response.authority:
-        if rrset.rdtype == dns.rdatatype.NS:
-            for rdata in rrset:
-                ns_name = str(rdata.target).rstrip(".")
-                ns_records.append(ns_name)
+if (rrset.rdtype == dns.rdatatype.NS and rrset.name != zone
+        and rrset.name.is_subdomain(zone) and name.is_subdomain(rrset.name)):
+    return rrset
 ```
 
-**5. Resolve glue records** (`resolver.py:374-403`):
+A misconfigured server can refer a zone to itself or back up to the root. Following that would loop forever. This rule only accepts a zone below the current one that still contains the name, and a name has a limited number of labels, so the walk has to end.
+
+A hostile zone has two more ways to keep a trace busy: hundreds of dead nameservers, or a chain of CNAMEs that never ends. `MAX_TRACE_HOPS` stops both after 50 servers.
+
+**5. Use glue records** (`referral_servers()`)
+
 Glue records provide IP addresses for nameservers to avoid circular dependencies.
 ```python
-glue_ips = {}
-if response.additional:
-    for rrset in response.additional:
-        if rrset.rdtype == dns.rdatatype.A:
-            for rdata in rrset:
-                glue_ips[str(rrset.name).rstrip(".")] = rdata.address
+glue = response.get_rrset(
+    response.additional,
+    rdata.target,
+    dns.rdataclass.IN,
+    dns.rdatatype.A,
+)
 ```
+
+Servers with glue are asked first. The address of any other server is only looked up when its turn comes.
+
+**6. Believe a server only about its own zone** (`find_alias()` and `find_soa()`)
+
+A server can add the address of a CNAME target to its reply even if the target belongs to someone else. The trace ignores such an address and asks the target's own servers. Resolvers call this a bailiwick check and use it against cache poisoning.
+
+The same goes for a denial. A server that was never set up for the zone may still say that the name does not exist, with the SOA record of the root or of some other zone. `find_soa()` finds that record. The trace accepts it from the current zone, or from one below it that holds the name, because one server can host both. With any other SOA record the server is lame, and the next one is asked.
 
 ## Output Formatting Architecture
 
 ### Rich Console Integration
 
-All output goes through a single console instance (`output.py:19`):
+All output goes through two shared console instances in `output.py`:
 ```python
-console = Console()
+class PlainConsole(Console):
+    def __init__(self, stderr: bool = False) -> None:
+        super().__init__(markup=False, emoji=False, stderr=stderr)
+
+    def render_str(self, text: str, **options: Any) -> Text:
+        return super().render_str(escape_controls(text), **options)
+
+
+console = PlainConsole()
+error_console = PlainConsole(stderr=True)
 ```
 
-This ensures consistent styling and supports color detection.
+This ensures consistent styling and supports color detection. Three decisions are built into these lines.
 
-### Record Type Coloring (`output.py:22-32`)
+**Results and messages use different streams.** `console` prints results to stdout. Warnings, errors, and the spinner go to stderr through `error_console`. That is what makes `dnslookup query example.com --json | jq` work.
+
+**Markup is off.** By default Rich reads `[bold]` in any string as a style and `:b:` as an emoji. That is handy for your own text and a problem for text from DNS, because whoever runs a zone chooses what its records say. With markup on, these records break the output:
+
+| Record value | What Rich does with it |
+|--------------|------------------------|
+| `v=spf1 [include everything] -all` | Prints `v=spf1  -all`, so part of the record is hidden |
+| `hello [/] world` | Raises `MarkupError`, so the tool shows nothing at all |
+| `2001:db8:1:b::10` | Replaces `:b:` with an emoji, so the address is wrong |
+
+**Control characters are shown, not sent.** Some characters are commands to the terminal. Most commands start with the escape character: `ESC[2J` clears the screen, and `ESC]0;` sets the window title. A WHOIS server can put them into the name of an organization, and Rich passes them on. That is enough to wipe out a warning or to fake a result. Rich calls `render_str()` for every string it prints, so that is where `escape_controls()` turns the command into the visible text `\x1b[2J`.
+
+With these defaults a plain string is safe whatever it contains, so there is nothing to remember to escape. Fixed labels opt in to markup through `fixed_label()`. The one case that needs attention is a value with a style. Rich leaves a ready-made `Text` object alone, so such a value is built with `plain(value, "bold white")`, which escapes it in the same way.
+
+JSON is safe already, because `json.dumps()` escapes control characters. It has another problem. `console.print()` wraps long lines at the width of the terminal, and at 80 columns when there is no terminal. A line break inside a JSON string is a syntax error, so `print_json()` writes the text unwrapped:
+```python
+if sys.stdout.isatty():
+    console.out(payload)
+else:
+    print(payload)
+```
+
+### Record Type Coloring (`RECORD_COLORS` in `output.py`)
 ```python
 RECORD_COLORS: dict[RecordType, str] = {
     RecordType.A: "green",
@@ -369,7 +447,7 @@ RECORD_COLORS: dict[RecordType, str] = {
 
 Colors help visually distinguish record types in mixed-type queries.
 
-### TTL Formatting (`output.py:45-61`)
+### TTL Formatting (`format_ttl()` in `output.py`)
 
 Converts seconds to human-readable format:
 ```python
@@ -383,45 +461,40 @@ elif ttl >= 3600:
 
 This makes TTL values easier to understand at a glance.
 
-### Tree Visualization for Traces (`output.py:266-310`)
+### Tree Visualization for Traces (`print_trace_result()` in `output.py`)
 ```python
-tree = Tree(
-    "[bold blue]:globe_showing_americas: DNS Resolution Path[/bold blue]",
-    guide_style="blue",
-)
+for zone, hops in groupby(result.hops, key=lambda hop: hop.zone):
+    zone_node = tree.add(plain(get_zone_label(zone), "bold yellow"))
 
-zone_nodes: dict[str, Any] = {}
-
-for hop in result.hops:
-    if hop.zone not in zone_nodes:
-        zone_node = tree.add(zone_display)
-        zone_nodes[hop.zone] = zone_node
-    else:
-        zone_node = zone_nodes[hop.zone]
-    
-    server_branch = zone_node.add(f"[{server_style}]:arrow_right: {hop.server}[/{server_style}]")
+    for hop in hops:
+        server_style = "green" if hop.is_authoritative else "cyan"
+        server_line = fixed_label(f"[{server_style}]:arrow_right:[/] ")
+        server_line.append_text(plain(hop.server, server_style))
+        server_line.append_text(plain(f" ({hop.server_ip or 'no address'})", "dim"))
+        zone_node.add(server_line).add(plain(hop.response, "dim"))
 ```
 
-Groups hops by zone for clearer visualization.
+Groups hops by zone for clearer visualization. `groupby()` starts a new group whenever the zone changes. Servers of one zone that were tried in turn share a branch, while the second walk after a CNAME gets branches of its own.
 
 ## Configuration and Dependency Management
 
-### Project Configuration (`pyproject.toml:1-36`)
+### Project Configuration (`[project]` in `pyproject.toml`)
 ```toml
 [project]
 name = "dnslookup-cli"
-version = "0.1.1"
+version = "0.2.0"
+license = "AGPL-3.0-or-later"
 dependencies = [
-    "dnspython>=2.8.0",   # DNS protocol library
-    "rich>=14.2.0",       # Terminal formatting
-    "typer>=0.20.0",      # CLI framework
-    "python-whois>=0.9.6", # WHOIS lookups
+    "dnspython[idna]>=2.9.0",  # DNS protocol library, with IDNA 2008
+    "rich>=14.2.0",            # Terminal formatting
+    "typer>=0.20.0",           # CLI framework
+    "python-whois>=0.9.6",     # WHOIS lookups
 ]
 ```
 
 Minimal dependencies keep the project lightweight.
 
-### Development Tools (`pyproject.toml:38-45`)
+### Development Tools (`dev` in `pyproject.toml`)
 ```toml
 [project.optional-dependencies]
 dev = [
@@ -431,44 +504,62 @@ dev = [
     "ruff>=0.9.0",             # Linting
     "mypy>=1.15.0",            # Type checking
 ]
+
+[dependency-groups]
+dev = ["yang-fmt>=1.0.0"]      # Formatting
 ```
+
+The published package lists its optional dependencies, but not its dependency groups. That is why the formatter is in a group: it comes from GitHub, and PyPI does not have it.
 
 ## Task Automation (justfile)
 
-The justfile provides convenient commands (`justfile:17-150`):
+The justfile provides convenient commands, for example:
 ```make
 run *ARGS:
     uv run dnslookup {{ARGS}}
 
 lookup domain *ARGS:
-    uv run dnslookup {{domain}} {{ARGS}}
+    uv run dnslookup query {{domain}} {{ARGS}}
+
+format:
+    uv run yang -r -i dnslookup/ tests/
 
 ci: lint typecheck test
 ```
 
-This simplifies development workflow without requiring knowledge of `uv` syntax.
+This simplifies development workflow without requiring knowledge of `uv` syntax. `just lookup example.com` is short for `dnslookup query example.com`. `just ci` runs the linter, the format check, the type checker, and the tests.
 
 ## Security Considerations in Architecture
 
-**1. No persistent state**: Each query is independent
-- Prevents cache poisoning
-- No state to corrupt
+**1. No persistent state**: Each run is independent
+- Nothing is stored that could be corrupted or go stale
 - Simple to reason about
+- This is no protection against cache poisoning. `query` shows what the resolver has in its cache, right or wrong. `trace` asks the zone's own servers, and needs the resolver only for a nameserver whose address does not come with the referral
 
 **2. Explicit DNS server selection**: User controls which resolver to trust
+- `--server` takes an IP address. A hostname would have to be looked up first, by the resolver you are trying to avoid
+- Works on a system without a DNS server of its own
 - Can test against authoritative nameservers
 - Useful for validating DNS propagation
 
 **3. Timeout enforcement**: Network operations can't hang indefinitely
-- `timeout` per query (`resolver.py:99`)
-- `lifetime` for total operation (`resolver.py:100`)
+- `timeout` per query (`create_resolver()` in `resolver.py`)
+- `lifetime` for total operation (also in `create_resolver()`)
+- A trace waits `TRACE_TIMEOUT` (3 seconds) for each reply and asks at most `MAX_TRACE_HOPS` (50) servers
 
 **4. Error transparency**: All errors surfaced to user
 - No silent failures
 - User can investigate issues
+- Scripts see exit code 1
 
-**5. No local caching**: Fresh data every query
-- Prevents stale data issues
-- Higher load but more accurate
+**5. The name you type is the name that is asked**: No quiet replacement by a similar one
+- International names are encoded by IDNA 2008, as in a browser
+- A name that would turn into a different domain is refused
+
+**6. Untrusted text is never interpreted**: Records and WHOIS replies are written by strangers
+- Markup and emoji codes are off on both consoles
+- Control characters are shown as escape codes
+- JSON is written exactly as it was serialized
+- A server's reply only counts for names in its own zone
 
 Next, see `03-IMPLEMENTATION.md` for detailed code walkthroughs.

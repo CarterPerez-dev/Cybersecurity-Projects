@@ -28,7 +28,7 @@ run *ARGS:
 
 [group('run')]
 lookup domain *ARGS:
-    uv run dnslookup {{domain}} {{ARGS}}
+    uv run dnslookup query {{domain}} {{ARGS}}
 
 [group('run')]
 reverse ip:
@@ -55,16 +55,19 @@ ruff *ARGS:
     uv run ruff check dnslookup/ {{ARGS}}
 
 [group('lint')]
-ruff-fix:
+ruff-fix: && format
     uv run ruff check dnslookup/ --fix
-    uv run ruff format dnslookup/
 
 [group('lint')]
-ruff-format:
-    uv run ruff format dnslookup/
+format:
+    uv run yang -r -i dnslookup/ tests/
 
 [group('lint')]
-lint: ruff
+format-check:
+    uv run yang -r -d dnslookup/ tests/
+
+[group('lint')]
+lint: ruff format-check
 
 # =============================================================================
 # Type Checking
