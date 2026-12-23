@@ -19,11 +19,11 @@ default:
 
 [group('dev')]
 dev-up *ARGS:
-    docker compose -f dev.compose.yml up {{ARGS}}
+    docker compose -f dev.compose.yml up --build {{ARGS}}
 
 [group('dev')]
 dev-start *ARGS:
-    docker compose -f dev.compose.yml up -d {{ARGS}}
+    docker compose -f dev.compose.yml up -d --build {{ARGS}}
 
 [group('dev')]
 dev-down *ARGS:
@@ -55,11 +55,11 @@ dev-ps:
 
 [group('prod')]
 up *ARGS:
-    docker compose up {{ARGS}}
+    docker compose up --build {{ARGS}}
 
 [group('prod')]
 start *ARGS:
-    docker compose up -d {{ARGS}}
+    docker compose up -d --build {{ARGS}}
 
 [group('prod')]
 down *ARGS:
@@ -89,17 +89,22 @@ ps:
 # Verify (one-shot, host, no long-lived servers)
 # =============================================================================
 
-[group('verify')]
-test:
-    uv run pytest -q
+[private]
+frontend-packages:
+    cd frontend && pnpm install --frozen-lockfile
 
 [group('verify')]
-typecheck:
+test: frontend-packages
+    uv run pytest -q
+    cd frontend && pnpm test
+
+[group('verify')]
+typecheck: frontend-packages
     uv run mypy src tests
     cd frontend && pnpm typecheck
 
 [group('verify')]
-lint:
+lint: frontend-packages
     uv run ruff check .
     cd frontend && pnpm biome check .
 

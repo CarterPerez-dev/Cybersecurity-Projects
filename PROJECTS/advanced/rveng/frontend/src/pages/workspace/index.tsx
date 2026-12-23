@@ -20,7 +20,7 @@ export function Component(): React.ReactElement {
       <Link to={ROUTES.HOME} className={styles.back}>
         Back to challenges
       </Link>
-      <Workspace cid={cid} />
+      <Workspace key={cid} cid={cid} />
     </div>
   )
 }

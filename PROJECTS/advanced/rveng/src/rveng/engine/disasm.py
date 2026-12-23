@@ -5,38 +5,24 @@ disasm.py
 
 from dataclasses import dataclass
 
-from capstone import CS_ARCH_X86, CS_MODE_64, CS_OPT_SYNTAX_INTEL, Cs, CsInsn
+from capstone import (
+    CS_ARCH_X86,
+    CS_GRP_BRANCH_RELATIVE,
+    CS_MODE_64,
+    CS_OPT_SYNTAX_INTEL,
+    Cs,
+    CsInsn,
+)
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_REG_RIP
 
 from rveng.engine.elf import ElfImage, Section, Symbol
 
 
-COMPARE_MNEMONICS = frozenset({"cmp", "test"})
-CONDITIONAL_JUMPS = frozenset(
-    {
-        "je",
-        "jne",
-        "jz",
-        "jnz",
-        "jg",
-        "jge",
-        "jl",
-        "jle",
-        "ja",
-        "jae",
-        "jb",
-        "jbe",
-        "js",
-        "jns",
-        "jo",
-        "jno",
-        "jp",
-        "jnp",
-        "jc",
-        "jnc",
-    }
-)
-CALL_JUMP = frozenset({"call", "jmp"})
+CALL = "call"
+JMP = "jmp"
+RET = "ret"
+CALL_JUMP = frozenset({CALL, JMP})
+COMPARISONS = frozenset({"cmp", "test"})
 
 
 @dataclass(frozen = True)
@@ -52,22 +38,30 @@ class Instruction:
     immediate: int | None
     branch_target: int | None = None
     rip_target: int | None = None
+    absolute_targets: tuple[int, ...] = ()
 
     @property
     def size(self) -> int:
         return len(self.raw)
 
     @property
+    def operation(self) -> str:
+        """
+        The mnemonic without a prefix such as bnd, notrack or repz
+        """
+        return self.mnemonic.split()[-1]
+
+    @property
     def is_compare(self) -> bool:
-        return self.mnemonic in COMPARE_MNEMONICS
+        return self.operation in COMPARISONS
 
     @property
     def is_conditional_branch(self) -> bool:
-        return self.mnemonic in CONDITIONAL_JUMPS
+        return self.branch_target is not None and self.operation not in CALL_JUMP
 
     @property
     def is_flow(self) -> bool:
-        return (self.mnemonic in CONDITIONAL_JUMPS or self.mnemonic in CALL_JUMP)
+        return self.is_conditional_branch or self.operation in CALL_JUMP
 
     def render(self) -> str:
         return f"{self.address:x}: {self.mnemonic} {self.op_str}".rstrip()
@@ -96,24 +90,43 @@ def _rip_target(ins: CsInsn) -> int | None:
     return None
 
 
-def disassemble(code: bytes, base: int = 0) -> list[Instruction]:
+def _absolute_targets(ins: CsInsn, image: ElfImage | None) -> tuple[int, ...]:
+    if image is None:
+        return ()
+    values = []
+    for operand in ins.operands:
+        if operand.type == X86_OP_IMM and not ins.group(CS_GRP_BRANCH_RELATIVE):
+            values.append(operand.imm)
+        elif operand.type == X86_OP_MEM and operand.mem.base != X86_REG_RIP:
+            values.append(operand.mem.disp)
+    return tuple(value for value in values if image.is_fixed_address(value))
+
+
+def disassemble(code: bytes,
+                base: int = 0,
+                image: ElfImage | None = None) -> list[Instruction]:
     """
     Decode a byte range into annotated instructions at virtual base
+
+    Absolute targets need the image, because only its sections can tell an
+    address from any other number
     """
     md = _new_engine()
     out = []
     for ins in md.disasm(code, base):
         imm = _immediate(ins)
-        flow = (ins.mnemonic in CONDITIONAL_JUMPS or ins.mnemonic in CALL_JUMP)
+        relative = ins.group(CS_GRP_BRANCH_RELATIVE)
         out.append(
             Instruction(
                 address = ins.address,
                 mnemonic = ins.mnemonic,
                 op_str = ins.op_str,
                 raw = bytes(ins.bytes),
-                immediate = None if flow else imm,
-                branch_target = imm if flow else None,
+                immediate = None if relative else imm,
+                branch_target = imm if relative else None,
                 rip_target = _rip_target(ins),
+                absolute_targets = _absolute_targets(ins,
+                                                     image),
             )
         )
     return out
@@ -126,11 +139,7 @@ def disassemble_text(image: ElfImage) -> list[Instruction]:
     section = image.section(".text")
     if section is None:
         return []
-    code = image.data[section.offset : section.offset + section.size]
-    return disassemble(code, section.addr)
-
-
-RET = "ret"
+    return disassemble(section.file_bytes(image.data), section.addr, image)
 
 
 def _section_at(image: ElfImage, vaddr: int) -> Section | None:
@@ -154,9 +163,9 @@ def disassemble_at(image: ElfImage,
     start = vaddr - section.addr + section.offset
     end = min(start + max_bytes, section.offset + section.size)
     out = []
-    for ins in disassemble(image.data[start : end], vaddr):
+    for ins in disassemble(image.data[start : end], vaddr, image):
         out.append(ins)
-        if ins.mnemonic == RET:
+        if ins.operation == RET:
             break
     return out
 
@@ -169,11 +178,12 @@ def disassemble_symbol(image: ElfImage, symbol: Symbol) -> list[Instruction]:
     if shndx <= 0 or shndx >= len(image.sections):
         raise ValueError("symbol is not defined in an in-file section")
     section = image.sections[shndx]
-    start = symbol.value - section.addr + section.offset
-    if start < 0 or start + symbol.size > len(image.data):
-        raise ValueError("symbol maps outside the file")
-    code = image.data[start : start + symbol.size]
-    return disassemble(code, symbol.value)
+    body = section.file_bytes(image.data)
+    start = symbol.value - section.addr
+    end = start + symbol.size
+    if start < 0 or end > len(body):
+        raise ValueError("symbol has no bytes in the file")
+    return disassemble(body[start : end], symbol.value, image)
 
 
 def find_gate(instructions: list[Instruction]) -> Instruction | None:

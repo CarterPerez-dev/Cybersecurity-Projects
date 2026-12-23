@@ -5,10 +5,9 @@ xref.py
 
 from dataclasses import dataclass
 
-from rveng.engine.disasm import Instruction
+from rveng.engine.disasm import CALL, Instruction
 
 
-CALL = "call"
 KIND_CALL = "call"
 KIND_BRANCH = "branch"
 KIND_DATA = "data"
@@ -32,10 +31,15 @@ def references(instructions: list[Instruction]) -> list[Reference]:
     out = []
     for ins in instructions:
         if ins.branch_target is not None:
-            kind = KIND_CALL if ins.mnemonic == CALL else KIND_BRANCH
+            kind = KIND_CALL if ins.operation == CALL else KIND_BRANCH
             out.append(Reference(ins.address, ins.branch_target, kind))
         if ins.rip_target is not None:
             out.append(Reference(ins.address, ins.rip_target, KIND_DATA))
+        out.extend(
+            Reference(ins.address,
+                      target,
+                      KIND_DATA) for target in ins.absolute_targets
+        )
     return out
 
 

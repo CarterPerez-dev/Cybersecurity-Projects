@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from rveng.api import schemas
 from rveng.api.limits import (
     DEFAULT_SESSION,
+    MAX_BODY_BYTES,
     MAX_DISASM_BYTES,
     MAX_HEX_BYTES,
     MAX_SESSION_LEN,
@@ -19,12 +20,13 @@ from rveng.engine import cfg as cfgmod
 from rveng.engine import disasm, strings, xref
 from rveng.engine import hex as hexmod
 from rveng.engine.challenge import Challenge, grade
+from rveng.engine.disasm import CALL
 from rveng.engine.discover import discover_functions
 from rveng.engine.elf import ElfImage, NotAnElfError
 from rveng.engine.plt import plt_map
 
 
-router = APIRouter(prefix = "/api")
+router = APIRouter(prefix = "/api", max_body_size = MAX_BODY_BYTES)
 
 
 async def current_store(request: Request) -> ChallengeStore:
@@ -197,11 +199,11 @@ def disasm_view(
     instructions, label = instructions_for(image, symbol, address)
     imports = plt_map(image)
     solved = c.id in progress.solved(session)
-    gate = disasm.find_gate(instructions) if solved else None
-    gate_addr = gate.address if gate else None
+    listed = any(i.address == c.gate for i in instructions)
+    gate = c.gate if solved and listed else None
     return schemas.DisasmView(
         symbol = label,
-        gate_address = gate_addr,
+        gate_address = gate,
         instructions = [
             schemas.InstructionView(
                 address = i.address,
@@ -213,9 +215,9 @@ def disasm_view(
                 rip_target = i.rip_target,
                 call_name = (
                     imports.get(i.branch_target)
-                    if i.mnemonic == "call" and i.branch_target is not None else None
+                    if i.operation == CALL and i.branch_target is not None else None
                 ),
-                is_gate = (i.address == gate_addr)
+                is_gate = (i.address == gate)
             ) for i in instructions
         ]
     )
@@ -325,10 +327,11 @@ def get_progress(
                          max_length = MAX_SESSION_LEN)
 ) -> schemas.ProgressView:
     """
-    Show which challenges a session has solved
+    Show which of the loaded challenges a session has solved
     """
+    loaded = {c.id for c in store.list()}
     return schemas.ProgressView(
         session = session,
-        solved = sorted(progress.solved(session)),
-        total = len(store.list())
+        solved = sorted(loaded & progress.solved(session)),
+        total = len(loaded)
     )

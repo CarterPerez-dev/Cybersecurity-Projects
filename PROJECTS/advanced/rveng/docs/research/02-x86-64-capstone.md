@@ -52,8 +52,9 @@ to exactly this. From `objdump -d -M intel gate`:
 ```
 
 `0x539` = 1337. The C source compared `n == 1337`. A learner reads the `cmp`,
-converts the hex, and has the magic number. The engine's job is to surface this
-`cmp` clearly and annotate that the following `jne` is the gate.
+converts the hex, and has the magic number. The engine finds this `cmp` as the
+first comparison that carries an immediate (`find_gate`). The page marks it only
+once the challenge is solved, at the address that `challenge.json` gives.
 
 ## Capstone API
 
@@ -104,15 +105,22 @@ disassembling this fixed byte range must reproduce this instruction sequence.
 
 ## Annotation the engine adds
 
-Capstone gives raw instructions. The engine adds a thin annotation layer for
-teaching:
-- mark `cmp`/`test` as comparisons and surface the immediate operand in both
-  hex and decimal (so `0x539` is shown as 1337 without the learner converting).
-- mark jcc instructions as the conditional branch that acts on the preceding
-  comparison.
-- resolve intra-function jump/call targets to a relative label
-  (`check+0x17`) using the function's start address, matching objdump's
-  readability, sourced from the symbol table when present.
+Capstone gives raw instructions. The engine adds a thin annotation layer, the
+`Instruction` class in `disasm.py`:
+- `is_compare` marks `cmp` and `test`, and `immediate` holds their constant as a
+  number. The page prints the operand the way capstone writes it, `0x539`.
+  Reading that as 1337 is left to the learner.
+- `branch_target` is the address a direct jump or call goes to. The page shows
+  the plain address, not the `<check+0x17>` that objdump prints. Only a `call` to
+  an imported function, such as `atoi`, gets a name.
+- `is_conditional_branch` marks every branch that may also not be taken: the jcc
+  family, `jecxz`, `jrcxz` and the `loop` family. capstone puts them in
+  `CS_GRP_BRANCH_RELATIVE` together with direct `call` and `jmp`, and those two
+  are told apart by name.
+- `operation` is the mnemonic without a prefix. Builds with `-fcf-protection`
+  contain `notrack jmp`, and capstone reports that as one mnemonic.
+- `rip_target` and `absolute_targets` are the data addresses an instruction
+  refers to. See `05-static-analysis.md`.
 
 ## Facts an adversarial check confirmed or corrected
 
