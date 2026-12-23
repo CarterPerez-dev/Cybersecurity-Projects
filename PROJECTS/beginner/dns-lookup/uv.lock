@@ -169,7 +169,7 @@ requires-dist = [
 provides-extras = ["dev"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "yang-fmt", git = "https://github.com/CarterPerez-dev/yang?tag=v1.0.0" }]
+dev = [{ name = "yang-fmt", url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }]
 
 [[package]]
 name = "dnspython"
@@ -670,7 +670,14 @@ wheels = [
 [[package]]
 name = "yang-fmt"
 version = "1.0.0"
-source = { git = "https://github.com/CarterPerez-dev/yang?tag=v1.0.0#51408e47d8226b0f5599726ebd415e0bce0b535f" }
+source = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 dependencies = [
     { name = "platformdirs" },
+]
+sdist = { hash = "sha256:90ff306797540bd291ba3b4aab9e7a96bbb2949b8f9ccd21d11c7d658f567433" }
+
+[package.metadata]
+requires-dist = [
+    { name = "platformdirs", specifier = ">=3.5.1" },
+    { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.1" },
 ]
