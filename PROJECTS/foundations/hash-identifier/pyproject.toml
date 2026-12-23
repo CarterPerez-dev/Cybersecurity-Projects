@@ -38,7 +38,10 @@ description = "Identify hash types by prefix, length, and charset (foundations t
 
 # The minimum Python version this project supports.
 # >=3.13 means "Python 3.13 or anything newer."
-# We need 3.13 because we use modern type-hint syntax (X | None).
+# This is a choice, not a technical limit: ruff and mypy below check the
+# code as Python 3.13, so 3.13 is the oldest version we stand behind.
+# You do not need to install it yourself. uv reads this line and fetches
+# a matching Python if your machine has none.
 requires-python = ">=3.13"
 
 # Who wrote it. Shows up in package metadata.
@@ -65,17 +68,22 @@ license = {text = "AGPL-3.0-or-later"}
 dependencies = [
     # rich: pretty terminal output — colors, tables, panels.
     # Used to render the results of identification as a clean table.
-    "rich>=15.0.0",
+    "rich>=15.0.0,<16.0.0",
 ]
 
 # -----------------------------------------------------------------------------
 # optional-dependencies — extra libraries that are NOT needed at runtime
 # -----------------------------------------------------------------------------
-# These only matter to developers (testing, linting, formatting). End users
-# don't install them. Activated with: `uv sync --extra dev` or `--all-extras`.
+# These only matter to developers (testing, linting). End users don't
+# install them. Our group is called `dev`, and you ask for it like this:
+# `uv sync --extra dev`.
+#
+# yang, our code formatter, is not in the list on purpose. It is not on
+# PyPI, and listing its git repository here would mean that nobody can add
+# or update a package without git. `just format` downloads it instead.
 [project.optional-dependencies]
 dev = [
-    # pytest — runs our test suite (the test_*.py file in this directory).
+    # pytest — runs our test suite (the test_*.py files in this directory).
     "pytest>=9.0.3",
 
     # ruff — extremely fast linter and formatter. Catches bugs, style
@@ -88,18 +96,18 @@ dev = [
 
     # pylint — second linter that catches deeper logic issues ruff misses.
     "pylint>=4.0.5",
-
-    # yang: code formatter. Keeps every file looking identical.
-    "yang-fmt>=1.0.0,<2.0.0",
 ]
 
 # -----------------------------------------------------------------------------
 # project.scripts — command-line entry points
 # -----------------------------------------------------------------------------
-# After `uv sync`, the user can type `hashid <hash>` instead of
-# `python hash_identifier.py <hash>`. The right-hand side is
-# "<module>:<function>" — the function gets called when the command runs.
-# Here it points to the `main` function inside hash_identifier.py.
+# This gives the tool a command of its own. `uv sync` puts it into the
+# project's virtual environment, the .venv folder, and `uv run` looks in
+# there: `uv run hashid <hash>`. Plain `hashid` is "command not found",
+# unless you activate the environment first (`source .venv/bin/activate`).
+# The right-hand side is "<module>:<function>" — the function gets called
+# when the command runs. Here it points to the `main` function inside
+# hash_identifier.py.
 [project.scripts]
 hashid = "hash_identifier:main"
 
@@ -112,9 +120,6 @@ hashid = "hash_identifier:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
-
-[tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
 
 # Tell hatchling exactly which file to package. This project is a SINGLE
 # Python file (no src/<package>/ layout), so we use `only-include` to
@@ -164,18 +169,10 @@ ignore = [
 [tool.mypy]
 python_version = "3.13"
 
-# Require type annotations on every function — strict mode.
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-
-# Don't auto-add Optional just because a default is None. Be explicit.
-no_implicit_optional = true
-
-# Warn if we cast a value to a type it already has (dead code).
-warn_redundant_casts = true
-
-# Warn if a function might fall off the end without returning.
-warn_no_return = true
+# One switch for all of mypy's strict checks. Every function needs type
+# annotations, `list` has to say what is in it (`list[str]`), and a value
+# that can be None has to say so.
+strict = true
 
 # Pretty error output — helps when reading mypy output.
 show_error_codes = true
@@ -207,7 +204,7 @@ disable = [
 # =============================================================================
 [tool.pytest.ini_options]
 # Where to look for tests. "." = the project root, since this project's
-# test file lives next to the source file.
+# test files live next to the source file.
 testpaths = ["."]
 
 # Files that match this pattern are treated as test modules.

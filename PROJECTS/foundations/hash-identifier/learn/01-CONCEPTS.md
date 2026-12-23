@@ -11,7 +11,7 @@ Picture it as a kitchen blender that only goes forwards:
 ```
 "password"  ─────► [ MD5 blender ] ─────►  5f4dcc3b5aa765d61d8327deb882cf99
 "hello"     ─────► [ MD5 blender ] ─────►  5d41402abc4b2a76b9719d911017c592
-"hello!"    ─────► [ MD5 blender ] ─────►  d9014c4624844aa5bac314773d6b689a
+"hello!"    ─────► [ MD5 blender ] ─────►  5a8dd3ad0756a93ded72b823b19dd877
                           │
                           └─ change ONE character → totally different output
 ```
@@ -21,7 +21,7 @@ A few properties that fall out of this:
 - **Deterministic.** Same input, same output, every single time. This is the whole reason hashes are useful — you can store the hash of a password, and when someone logs in you re-hash what they typed and compare.
 - **Fixed-length output.** Whether you hash `"a"` or the entire Bible, MD5 always produces 32 hex characters. SHA-256 always produces 64. This length is the first big clue we use to identify which algorithm was used.
 - **One-way.** You can go from password → hash, but not from hash → password. There is no "un-hash" button. The only way to figure out which password produced a hash is to *guess passwords and hash them yourself* until you get a match. That guessing is what hashcat does.
-- **Avalanche effect.** Change one letter of the input and the entire output changes. `"password"` and `"Password"` produce hashes that share zero characters.
+- **Avalanche effect.** Change one letter of the input and the entire output changes. `"password"` and `"Password"` produce hashes that look nothing alike.
 
 If you want to play with this for yourself, in a Python REPL (`uv run python`):
 
@@ -48,7 +48,7 @@ Imagine you run a website. Users sign up with a password. The naive thing to do 
 +----------+------------+
 ```
 
-This is a catastrophe waiting to happen. The moment somebody breaches your database — and someone always eventually does — every user is exposed. Worse, since people [reuse passwords across sites](https://www.security.org/digital-safety/password-reuse-statistics/), the attacker now has the keys to Alice's bank, Alice's email, and Alice's Netflix.
+This is a catastrophe waiting to happen. The moment somebody breaches your database — and someone always eventually does — every user is exposed. Worse, since people [reuse passwords across sites](https://haveibeenpwned.com/Passwords), the attacker now has the keys to Alice's bank, Alice's email, and Alice's Netflix.
 
 The fix is to never store the password itself. Store its hash:
 
@@ -56,8 +56,8 @@ The fix is to never store the password itself. Store its hash:
 +----------+----------------------------------+
 | username | password_hash                    |
 +----------+----------------------------------+
-| alice    | 5f4dcc3b5aa765d61d8327deb882cf99 |  ← MD5("hunter2")... if it were
-| bob      | 0d107d09f5bbe40cade3de5c71e9e9b7 |     "password" (it isn't)
+| alice    | 2ab96390c7dbe3439de74d0c9b0b1767 |  ← MD5("hunter2")
+| bob      | 0d107d09f5bbe40cade3de5c71e9e9b7 |  ← MD5("letmein")
 +----------+----------------------------------+
 ```
 
@@ -69,13 +69,13 @@ The attacker who steals this database now has hashes, not passwords. They have t
 
 Identifying the hash format is the *first move* in every password-leak story. Until you know what algorithm made the hashes, nothing else happens.
 
-**[2012 LinkedIn breach](https://en.wikipedia.org/wiki/2012_LinkedIn_hack)** — 6.5 million unsalted SHA-1 hashes leaked. Forty hex characters each. Researchers identified the format in seconds, then cracked 90% of the hashes in 72 hours because SHA-1 is fast and the passwords had no salt (more on salt below). LinkedIn later admitted [117 million more accounts](https://www.theguardian.com/technology/2016/may/19/linkedin-2012-data-breach-hack-117-million-email-password-details) were exposed than originally disclosed.
+**[2012 LinkedIn breach](https://en.wikipedia.org/wiki/2012_LinkedIn_hack)** — 6.5 million unsalted SHA-1 hashes leaked. Forty hex characters each, so the format was easy to spot. Four years later it turned out that the thieves had taken far more: [117 million accounts with an email address and a hashed password](https://www.vice.com/en/article/another-day-another-hack-117-million-linkedin-emails-and-password/). A site that got hold of that data said it cracked 90% of the passwords in 72 hours. SHA-1 is fast, and the passwords had no salt (more on salt below).
 
-**[2013 Adobe breach](https://krebsonsecurity.com/2013/11/adobe-breach-impacted-at-least-38-million-users/)** — 153 million accounts, with passwords stored using 3DES encryption (not even hashing) and no unique salts. The lack of unique salts meant identical passwords produced identical ciphertext. Researchers could see, just by looking at the dump, which 1.9 million accounts shared the password `123456`.
+**[2013 Adobe breach](https://krebsonsecurity.com/2013/10/adobe-breach-impacted-at-least-38-million-users/)** — 153 million accounts, with passwords stored using 3DES encryption (not even hashing) and no unique salts. The lack of unique salts meant identical passwords produced identical ciphertext. Researchers could see, just by looking at the dump, which 1.9 million accounts shared the password `123456`.
 
-**[2016 Yahoo breach](https://en.wikipedia.org/wiki/Yahoo!_data_breaches)** — 3 billion accounts. Some hashed with MD5 (catastrophic), some with bcrypt (much better). The mixed format made identification the first task before any defense analysis could proceed.
+**[2014 Yahoo breach](https://en.wikipedia.org/wiki/Yahoo!_data_breaches)** — more than 500 million accounts, made public in 2016. Most of the passwords were hashed with bcrypt, which is hard to crack, and the rest possibly with older algorithms like MD5, which is not. In a mix like that, telling the two apart is the first task. (An earlier Yahoo breach, in August 2013, hit all 3 billion accounts.)
 
-**[2019 Collection #1](https://www.troyhunt.com/the-773-million-record-collection-1-data-reach/)** — 773 million email/password pairs aggregated from past breaches. Researchers had to sort which hashes were which algorithm before anything else.
+**[2019 Collection #1](https://www.troyhunt.com/the-773-million-record-collection-1-data-reach/)** — 1.16 billion pairs of an email address and a password, collected from many older breaches and covering 773 million addresses. The person who shared it called the databases "dehashed." Somebody had already identified and cracked the hashes, so the list held plain passwords, ready to be tried on other sites.
 
 The pattern is the same every time: dump appears → identify the algorithm → decide whether cracking is feasible → reach for hashcat.
 
@@ -85,25 +85,29 @@ This is the heart of the tool. A hash string carries up to three clues about its
 
 ### Signal 1: prefix (the strongest clue)
 
-Modern password hashes use a self-describing format called **PHC string format** (PHC stands for "Password Hashing Competition," the contest that gave us Argon2 in 2015). A PHC string starts with a marker that announces the algorithm:
+Most password hashes are stored as a string that describes itself: a marker that announces the algorithm, then everything needed to check a password against it. There are two ways to write such a string.
+
+The newer one is the **PHC string format** (PHC stands for "Password Hashing Competition," the contest that gave us Argon2 in 2015). It follows a written standard, and every setting is spelled out as `name=value`:
 
 ```
-$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG
+$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$30qzyWwD2lSUUirCQ2HnpzpY0e/8M99L
 ^^^^^^^^^^
  │
  └─ "I am an Argon2id hash. You don't have to guess."
 ```
 
+The older one is the **Modular Crypt Format**, or MCF. It grew out of the `crypt` function in Unix. The idea is the same, a short id between two `$` signs, but what comes after it is up to each algorithm. The `12` below is bcrypt's cost factor, and you just have to know that:
+
 ```
-$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQNQy.uK4Of2T7G.VHvgvWK
+$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW
 ^^^^
  │
  └─ "I am a bcrypt hash, variant 2b, cost factor 12."
 ```
 
-When a hash announces itself like this, identification is essentially free — you just compare prefixes. The tool reports **HIGH confidence** for prefix matches because the hash literally told you what it is. The PHC spec is documented [here](https://github.com/P-H-C/phc-string-format/blob/master/phc-sf-spec.md) if you want the full grammar.
+When a hash announces itself like this, identification is essentially free — you just compare prefixes. The tool reports **HIGH confidence** for prefix matches because the hash literally told you what it is. The PHC spec is documented [here](https://c2sp.org/phc-strings) if you want the full grammar.
 
-Old hashes do *not* do this. MD5 and SHA-1 just give you the raw hex digest with no prefix. Which is why the modern shift to PHC was a big deal — it makes the system self-documenting.
+Plain MD5 and SHA-1 do *not* do this. They give you the raw hex digest with no prefix, so we have to fall back on weaker clues. That is what signals 2 and 3 are for.
 
 Here's a non-exhaustive cheat sheet of common prefixes. The full table is in `hash_identifier.py` under `PREFIX_RULES`:
 
@@ -111,9 +115,11 @@ Here's a non-exhaustive cheat sheet of common prefixes. The full table is in `ha
 | ------------------ | ------------------- | ----------------------------------------------- |
 | `$argon2id$`       | Argon2id            | Modern web apps, the current gold standard      |
 | `$2b$`             | bcrypt              | Workhorse for the past 15 years                 |
-| `$6$`              | SHA-512 crypt       | `/etc/shadow` on most Linux distros             |
+| `$y$`              | yescrypt            | `/etc/shadow` on current Debian, Ubuntu, Fedora |
+| `$6$`              | SHA-512 crypt       | `/etc/shadow` on older Linux systems            |
 | `$apr1$`           | Apache MD5-crypt    | `.htpasswd` files (Apache basic auth)           |
-| `$P$`              | phpass              | WordPress and old phpBB forums                  |
+| `$wp$2y$`          | WordPress bcrypt    | WordPress 6.8 and newer                         |
+| `$P$`              | phpass              | WordPress before 6.8 and other PHP apps         |
 | `pbkdf2_sha256$`   | Django PBKDF2       | Default for Django web apps                     |
 | `{SSHA}`           | LDAP salted SHA-1   | LDAP directory passwords                        |
 
@@ -160,11 +166,11 @@ The point of a salt is to make every user's hash *different*, even if two users 
 
 Salts also defeat **rainbow tables**: precomputed lookup tables that map `hash → password` for billions of common passwords. With a unique salt per user, every entry in the rainbow table would have to be recomputed for *every salt*, which is infeasible.
 
-A PHC string like `$2b$12$EixZaYVK1fsbw1ZfbX3OXe...` contains the salt right there in the string (the `EixZaYVK1fsbw1ZfbX3OXe` part). That's not a security problem — the salt is supposed to be public. Its job is to make every hash unique, not to be secret.
+A bcrypt hash like `$2b$12$EixZaYVK1fsbw1ZfbX3OXe...` contains the salt right there in the string (the `EixZaYVK1fsbw1ZfbX3OXe` part). That's not a security problem — the salt is supposed to be public. Its job is to make every hash unique, not to be secret.
 
 ## 6. Why identification has to come first
 
-Cracking tools don't auto-detect the algorithm — they need you to tell them.
+A cracking tool has to know which algorithm to try. This is how you tell it:
 
 ```bash
 # Hashcat, mode 0 (MD5):
@@ -177,7 +183,9 @@ hashcat -m 3200 -a 0 '$2b$12$EixZaY...' wordlist.txt
 john --format=raw-md5 --wordlist=wordlist.txt hashes.txt
 ```
 
-Pick the wrong mode and hashcat will sit there comparing your bcrypt hash against MD5 outputs forever and finding nothing. So *before* you crack, you identify.
+You can leave that part out, and both tools will guess from the shape of the hash, the same way ours does. The guess only gets you so far. Several algorithms share a shape: give the MD5 hash above to `hashcat --identify` and it lists about a dozen modes that fit, with MD5, NTLM, and MD4 among them. When more than one mode fits, hashcat refuses to choose and asks you for `-m`. John does choose, and has `--format` for when it chose wrong. Either way, a person has to work out what the hash really is.
+
+What happens if you pick wrong? If the shapes differ, not much. hashcat won't even load a bcrypt hash in MD5 mode, and it tells you so right away. The mistake that costs you is between two hashes of the *same* shape. Give hashcat an NTLM hash in MD5 mode and nothing looks wrong. It works through your whole wordlist and finds nothing, even if the password is in there. So *before* you crack, you identify, and you use everything you know about where the hash came from. One that was taken from a Windows machine is much more likely to be NTLM than MD5.
 
 This is why a tool like the one in this project (and the older [`hashid`](https://github.com/psypanda/hashID) and [`hash-identifier`](https://github.com/blackploit/hash-identifier) projects it's inspired by) exists. It is the first step. Our tool is a beginner-friendly clone of that idea, written so you can read every line and understand every decision.
 
@@ -198,10 +206,10 @@ The cost is that we sometimes report multiple candidates with MEDIUM/LOW confide
 
 | Will                                                  | Will not                                            |
 | ----------------------------------------------------- | --------------------------------------------------- |
-| Identify ~30 hash formats by prefix                   | Crack any hash                                      |
+| Identify common password hashes by prefix             | Crack any hash                                      |
 | Identify common hex hashes by length                  | Compute hashes for you                              |
 | Recognize MySQL5, NetNTLM, DES crypt by shape         | Call hashcat or john for you                        |
-| Tell you "that's a JWT" or "that's base64, not a hash"| Tell you the password                               |
+| Tell you "that's a JWT" or "that's base64, decode it" | Tell you the password                               |
 | Print ranked candidates with confidence and reasoning | Make network requests                               |
 | Run as a one-shot CLI in milliseconds                 | Touch the filesystem                                |
 
