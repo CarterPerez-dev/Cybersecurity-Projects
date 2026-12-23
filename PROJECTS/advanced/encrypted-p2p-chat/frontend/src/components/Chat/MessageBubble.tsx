@@ -46,10 +46,10 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
           {props.message.content}
         </div>
 
-        <Show when={props.message.from_unknown_keys}>
+        <Show when={props.message.from_other_keys}>
           <p class="font-pixel text-[8px] text-away mt-2" role="alert">
-            SENT WITH KEYS YOU HAVE NOT SEEN FROM THIS CONTACT. THE SAFETY NUMBER
-            DOES NOT COVER THIS MESSAGE
+            SENT WITH OTHER KEYS THAN THIS CONTACT WAS USING. ASK THEM IN PERSON
+            IF THEY WROTE THIS
           </p>
         </Show>
 

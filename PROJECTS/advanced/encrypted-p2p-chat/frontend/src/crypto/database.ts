@@ -7,6 +7,7 @@ export const STORES = {
   IDENTITY: 'identity',
   SIGNED_PREKEYS: 'signed_prekeys',
   ONE_TIME_PREKEYS: 'one_time_prekeys',
+  ANSWERED_HANDSHAKES: 'answered_handshakes',
   PEERS: 'peers',
   MESSAGES: 'messages',
 } as const
@@ -40,6 +41,9 @@ async function connect(userId: string): Promise<IDBDatabase> {
     database.createObjectStore(STORES.IDENTITY)
     database.createObjectStore(STORES.SIGNED_PREKEYS, { keyPath: 'public_key' })
     database.createObjectStore(STORES.ONE_TIME_PREKEYS, { keyPath: 'public_key' })
+    database.createObjectStore(STORES.ANSWERED_HANDSHAKES, {
+      keyPath: 'ephemeral_key',
+    })
     database.createObjectStore(STORES.PEERS, { keyPath: 'peer_id' })
     database
       .createObjectStore(STORES.MESSAGES, { keyPath: 'id' })

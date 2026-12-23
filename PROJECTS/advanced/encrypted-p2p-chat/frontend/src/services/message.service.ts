@@ -58,6 +58,8 @@ interface OpenAttempt {
   isTooFarAhead: boolean
 }
 
+type Reach = 'opened' | 'too far' | 'unknown'
+
 async function openOrMark(
   sealed: Message,
   wire: WireMessage
@@ -299,30 +301,39 @@ async function absorb(roomId: string, page: MessagePage): Promise<void> {
  * before earlier ones have been. Those are opened and stored here, and stay
  * hidden until their own page is loaded
  */
-async function catchUp(roomId: string, page: MessagePage): Promise<void> {
-  const first = page.messages.findLast(
-    ({ sender_id }) => sender_id !== $userId.get()
-  )
-  if (!page.has_more || first === undefined || (await isInReach(first))) return
+async function catchUp(roomId: string, newest: MessagePage): Promise<void> {
+  let page = newest
+  let reach = await reachOf(page)
+  if (reach !== 'too far' || !page.has_more) return
 
   setCatchingUp(roomId, true)
-  const earlier = await api.rooms.getMessages(roomId, {
-    limit: MESSAGE_PAGE_SIZE,
-    before: page.messages.at(-1)?.created_at,
-  })
-  await catchUp(roomId, earlier)
-  for (const ciphertext of earlier.messages.toReversed()) {
-    await settle(ciphertext)
+  const missed: StoredCiphertext[] = []
+  while (reach !== 'opened' && page.has_more) {
+    page = await api.rooms.getMessages(roomId, {
+      limit: MESSAGE_PAGE_SIZE,
+      before: page.messages.at(-1)?.created_at,
+    })
+    missed.push(...page.messages)
+    reach = await reachOf(page)
   }
+  for (const ciphertext of missed.toReversed()) await settle(ciphertext)
 }
 
-async function isInReach(ciphertext: StoredCiphertext): Promise<boolean> {
-  try {
-    await cryptoService.open(withoutText(ciphertext), ciphertext)
-    return true
-  } catch (error) {
-    return !(error instanceof TooFarAheadError)
+/**
+ * Asks the oldest message that has an answer. One that is broken for another
+ * reason says nothing about the messages before it
+ */
+async function reachOf({ messages }: MessagePage): Promise<Reach> {
+  for (const ciphertext of messages.toReversed()) {
+    if (ciphertext.sender_id === $userId.get()) continue
+    try {
+      await cryptoService.open(withoutText(ciphertext), ciphertext)
+      return 'opened'
+    } catch (error) {
+      if (error instanceof TooFarAheadError) return 'too far'
+    }
   }
+  return 'unknown'
 }
 
 /**
@@ -360,10 +371,17 @@ function withoutText(ciphertext: StoredCiphertext): Message {
   }
 }
 
+/**
+ * Messages come here in order, after everything before them was opened, so
+ * one that is still too far ahead will never be readable. Storing it as such
+ * keeps later visits from going through the history for it again
+ */
 async function settle(ciphertext: StoredCiphertext): Promise<Message> {
   const sealed = withoutText(ciphertext)
   if (ciphertext.sender_id !== $userId.get()) {
-    return (await openOrMark(sealed, ciphertext)).message
+    const { message, isTooFarAhead } = await openOrMark(sealed, ciphertext)
+    if (isTooFarAhead) await storeMessage(message)
+    return message
   }
 
   const own =

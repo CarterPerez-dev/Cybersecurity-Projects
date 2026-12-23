@@ -11,7 +11,6 @@ import type {
   OutgoingCiphertext,
   PeerRecord,
   PeerSession,
-  PublicIdentity,
   PublishedKeys,
   SignedPreKey,
   WireMessage,
@@ -72,22 +71,13 @@ interface Account {
 interface OpenedMessage {
   text: string
   session: PeerSession
-  spentOneTimePreKey: string | null
+  answered: X3DHHeader | null
 }
 
 type IdentityChangeListener = (peerId: string) => void
 
 function mostRecent(sessions: PeerSession[]): PeerSession[] {
   return sessions.slice(0, MAX_SESSIONS_PER_PEER)
-}
-
-function wasOnceCurrent(
-  { sessions }: PeerRecord,
-  identity: PublicIdentity
-): boolean {
-  return sessions.some(
-    (session) => session.was_current && isSameIdentity(session, identity)
-  )
 }
 
 class CryptoService {
@@ -176,9 +166,9 @@ class CryptoService {
    * The same message can reach every open tab and the history loader at
    * once, but its key only works for the first of them.
    *
-   * The server says who a message is from and when it was sent. Keys that
-   * never were the peer's current ones came with no warning and are in no
-   * safety number, so text sent with them could be anybody's and is marked
+   * The server says who a message is from and when it was sent, so it can
+   * put a stranger's text into this chat with any date. Only the keys can
+   * tell, and a message from others than the peer was using is marked
    */
   async open(sealed: Message, wire: WireMessage): Promise<Message> {
     const account = await this.requireAccount()
@@ -202,10 +192,11 @@ class CryptoService {
       const message: Message = {
         ...sealed,
         content: opened.text,
-        from_unknown_keys: !wasOnceCurrent(updated, opened.session),
+        from_other_keys:
+          peer !== null && !isSameIdentity(peer.sessions[0], opened.session),
       }
 
-      await storeReceivedMessage(message, updated, opened.spentOneTimePreKey)
+      await storeReceivedMessage(message, updated, opened.answered)
       this.reportIdentityChange(peer, updated)
       return message
     })
@@ -231,13 +222,12 @@ class CryptoService {
       sentAt < peer.identity_seen_at
 
     if (isReplaced) {
-      const late = { ...opened, was_current: wasOnceCurrent(peer, opened) }
       const older = others.filter(({ id }) => id !== current.id)
-      return { ...peer, sessions: mostRecent([current, late, ...older]) }
+      return { ...peer, sessions: mostRecent([current, opened, ...older]) }
     }
     return {
       ...peer,
-      sessions: mostRecent([{ ...opened, was_current: true }, ...others]),
+      sessions: mostRecent([opened, ...others]),
       identity_seen_at: Math.max(peer.identity_seen_at, sentAt),
     }
   }
@@ -409,7 +399,6 @@ class CryptoService {
         signed_prekey: bundle.signed_prekey,
         one_time_prekey: bundle.one_time_prekey,
       },
-      was_current: true,
     }
     return {
       peer_id: peerId,
@@ -432,8 +421,7 @@ class CryptoService {
         started ?? (await this.answerHandshake(account, header.x3dh))
       return {
         ...(await this.openWithSession(session, wire, header)),
-        spentOneTimePreKey:
-          started === undefined ? header.x3dh.one_time_prekey : null,
+        answered: started === undefined ? header.x3dh : null,
       }
     }
 
@@ -442,7 +430,7 @@ class CryptoService {
       try {
         return {
           ...(await this.openWithSession(session, wire, header)),
-          spentOneTimePreKey: null,
+          answered: null,
         }
       } catch (error) {
         if (error instanceof TooFarAheadError) failure = error
@@ -516,7 +504,6 @@ class CryptoService {
       identity_key_ed25519: handshake.identity_key_ed25519,
       ratchet: await serializeRatchetState(ratchet),
       handshake: null,
-      was_current: false,
     }
   }
 }

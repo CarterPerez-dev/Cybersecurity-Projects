@@ -115,6 +115,19 @@ function fromBob(number: number): StoredCiphertext {
   }
 }
 
+function broken(number: number): StoredCiphertext {
+  return { ...fromBob(number), ciphertext: 'junk' }
+}
+
+function fromAlice(number: number): StoredCiphertext {
+  return {
+    ...fromBob(number),
+    id: `alice-${number}`,
+    sender_id: ALICE.id,
+    sender_username: ALICE.username,
+  }
+}
+
 function asDelivered(stored: StoredCiphertext): EncryptedMessageWS {
   return {
     ...stored,
@@ -404,16 +417,64 @@ describe('the history', () => {
   })
 
   it('does not search the past for a message that is simply unreadable', async () => {
-    outside.history = numbers(1, 3 * MESSAGE_PAGE_SIZE).map((number) => ({
-      ...fromBob(number),
-      ciphertext: 'junk',
-    }))
+    outside.history = numbers(1, 3 * MESSAGE_PAGE_SIZE).map(broken)
     const tab = await openTab()
 
     await tab.loadLatestMessages(ROOM)
 
     expect(outside.pagesRead).toBe(1)
     expect(tab.shown()[0]).toMatchObject({ status: 'unreadable' })
+  })
+
+  it.each([
+    ['a broken message', 1, broken],
+    ['a page of broken messages', MESSAGE_PAGE_SIZE, broken],
+    ['a page you wrote', MESSAGE_PAGE_SIZE, fromAlice],
+  ])('looks past %s for what was missed', async (_what, count, obstacle) => {
+    const last = 4 * MESSAGE_PAGE_SIZE
+    const newest = last - MESSAGE_PAGE_SIZE + 1
+    const first = count === 1 ? newest : newest - count
+    outside.reach = 2 * MESSAGE_PAGE_SIZE
+    outside.history = numbers(1, last).map((number) =>
+      number >= first && number < first + count
+        ? obstacle(number)
+        : fromBob(number)
+    )
+    const tab = await openTab()
+
+    await tab.loadLatestMessages(ROOM)
+
+    expect(tab.texts().slice(1)).toEqual(
+      numbers(newest + 1, last).map((n) => `message ${n}`)
+    )
+  })
+
+  it('goes back once for messages whose numbers are made up', async () => {
+    const real = 3 * MESSAGE_PAGE_SIZE
+    const madeUp = (number: number): StoredCiphertext => ({
+      ...fromBob(number),
+      id: `bob-${number + 1_000_000}`,
+    })
+    outside.reach = MESSAGE_PAGE_SIZE
+    outside.history = [
+      ...numbers(1, real).map(fromBob),
+      ...numbers(real + 1, real + MESSAGE_PAGE_SIZE).map(madeUp),
+    ]
+    const tab = await openTab()
+    await tab.loadLatestMessages(ROOM)
+    const before = outside.pagesRead
+
+    for (const number of [1, 2, 3]) {
+      const next = madeUp(real + MESSAGE_PAGE_SIZE + number)
+      outside.history.push(next)
+      await tab.receiveMessage(asDelivered(next))
+    }
+
+    expect(outside.pagesRead).toBe(before + 3)
+    expect(tab.shown().at(-1)).toMatchObject({ status: 'unreadable' })
+    const answer = fromBob(real + MESSAGE_PAGE_SIZE + 4)
+    await tab.receiveMessage(asDelivered({ ...answer, id: `bob-${real + 1}` }))
+    expect(tab.texts().at(-1)).toBe(answer.ciphertext.replace('sealed:', ''))
   })
 
   it('keeps the pages you opened when nothing was missed', async () => {

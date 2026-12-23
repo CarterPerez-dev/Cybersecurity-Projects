@@ -95,7 +95,6 @@ export interface PeerSession extends PublicIdentity {
   id: string
   ratchet: SerializedRatchetState
   handshake: X3DHHeader | null
-  was_current: boolean
 }
 
 export interface PeerRecord {
