@@ -25,14 +25,14 @@ export interface X3DHSecret {
   associated_data: Uint8Array
 }
 
-export interface X3DHResult extends X3DHSecret {
-  ephemeral_public_key: string
-}
-
 export interface X3DHHeader extends PublicIdentity {
   ephemeral_key: string
   signed_prekey: string
   one_time_prekey: string | null
+}
+
+export interface X3DHResult extends X3DHSecret {
+  handshake: X3DHHeader
 }
 
 export interface DoubleRatchetState {

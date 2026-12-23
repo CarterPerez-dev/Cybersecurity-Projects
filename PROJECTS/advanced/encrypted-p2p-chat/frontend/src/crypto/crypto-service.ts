@@ -381,7 +381,7 @@ class CryptoService {
     olderSessions: PeerSession[] = []
   ): Promise<PeerRecord> {
     const bundle = await api.encryption.getPrekeyBundle(peerId)
-    const secret = await initiateX3DH(identity, bundle)
+    const { handshake, ...secret } = await initiateX3DH(identity, bundle)
     const ratchet = await initializeRatchetSender(
       secret.shared_key,
       base64ToBytes(bundle.signed_prekey),
@@ -389,16 +389,11 @@ class CryptoService {
     )
 
     const session: PeerSession = {
-      id: secret.ephemeral_public_key,
+      id: handshake.ephemeral_key,
       identity_key: bundle.identity_key,
       identity_key_ed25519: bundle.identity_key_ed25519,
       ratchet: await serializeRatchetState(ratchet),
-      handshake: {
-        ...publicIdentityOf(identity),
-        ephemeral_key: secret.ephemeral_public_key,
-        signed_prekey: bundle.signed_prekey,
-        one_time_prekey: bundle.one_time_prekey,
-      },
+      handshake,
     }
     return {
       peer_id: peerId,
@@ -482,8 +477,7 @@ class CryptoService {
       identity,
       signedPreKey,
       oneTimePreKey,
-      handshake,
-      handshake.ephemeral_key
+      handshake
     )
     const ratchet = await initializeRatchetReceiver(
       secret.shared_key,

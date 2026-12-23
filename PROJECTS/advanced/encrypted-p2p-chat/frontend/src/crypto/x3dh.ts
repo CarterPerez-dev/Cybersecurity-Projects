@@ -8,6 +8,7 @@ import type {
   PreKeyBundle,
   PublicIdentity,
   SignedPreKey,
+  X3DHHeader,
   X3DHResult,
   X3DHSecret,
 } from '../types'
@@ -106,11 +107,24 @@ export async function verifySignedPreKey(
   }
 }
 
+/**
+ * Different public keys can lead to the same secrets, and every key can be
+ * spelled in several ways. The handshake is part of the associated data as it
+ * was written, so a copy with any other spelling opens nothing, and one with
+ * the same spelling is recognized by its ephemeral key
+ */
 async function deriveSecret(
   dhResults: Uint8Array[],
-  initiator: PublicIdentity,
+  handshake: X3DHHeader,
   responder: PublicIdentity
 ): Promise<X3DHSecret> {
+  const written = [
+    handshake.identity_key,
+    handshake.identity_key_ed25519,
+    handshake.ephemeral_key,
+    handshake.signed_prekey,
+    handshake.one_time_prekey,
+  ]
   return {
     shared_key: await hkdfDerive(
       concatBytes(X3DH_F_PREFIX, ...dhResults),
@@ -119,8 +133,9 @@ async function deriveSecret(
       HKDF_OUTPUT_SIZE
     ),
     associated_data: concatBytes(
-      identityBytes(initiator),
-      identityBytes(responder)
+      identityBytes(handshake),
+      identityBytes(responder),
+      new TextEncoder().encode(JSON.stringify(written))
     ),
   }
 }
@@ -162,20 +177,20 @@ export async function initiateX3DH(
     )
   }
 
-  return {
-    ...(await deriveSecret(dhResults, publicIdentityOf(identity), bundle)),
-    ephemeral_public_key: bytesToBase64(
-      await exportPublicKey(ephemeral.publicKey)
-    ),
+  const handshake: X3DHHeader = {
+    ...publicIdentityOf(identity),
+    ephemeral_key: bytesToBase64(await exportPublicKey(ephemeral.publicKey)),
+    signed_prekey: bundle.signed_prekey,
+    one_time_prekey: bundle.one_time_prekey,
   }
+  return { ...(await deriveSecret(dhResults, handshake, bundle)), handshake }
 }
 
 export async function receiveX3DH(
   identity: IdentityKeyPair,
   signedPreKey: SignedPreKey,
   oneTimePreKey: OneTimePreKey | null,
-  sender: PublicIdentity,
-  senderEphemeralKey: string
+  handshake: X3DHHeader
 ): Promise<X3DHSecret> {
   const [identityPrivate, signedPreKeyPrivate] = await Promise.all(
     [identity.x25519_private, signedPreKey.private_key].map((key) =>
@@ -183,7 +198,7 @@ export async function receiveX3DH(
     )
   )
   const [senderIdentity, senderEphemeral] = await Promise.all(
-    [sender.identity_key, senderEphemeralKey].map((key) =>
+    [handshake.identity_key, handshake.ephemeral_key].map((key) =>
       importX25519PublicKey(base64ToBytes(key))
     )
   )
@@ -202,5 +217,5 @@ export async function receiveX3DH(
     )
   }
 
-  return await deriveSecret(dhResults, sender, publicIdentityOf(identity))
+  return await deriveSecret(dhResults, handshake, publicIdentityOf(identity))
 }

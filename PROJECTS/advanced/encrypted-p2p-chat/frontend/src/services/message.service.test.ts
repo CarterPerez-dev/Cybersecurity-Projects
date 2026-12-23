@@ -26,7 +26,7 @@ interface Outside {
   sent: WSOutgoingMessage[]
   renewed: [peerId: string, refusedIdentity: string][]
   cannotEncrypt: boolean
-  openedUpTo: number
+  openedUpTo: Map<string, number>
   reach: number
 }
 
@@ -76,11 +76,10 @@ async function cryptoWithoutSecrets() {
         if (known !== null) return known
         if (!wire.ciphertext.startsWith('sealed:')) throw new Error('forged')
 
-        const number = Number(message.id.replace('bob-', ''))
-        if (number - outside.openedUpTo > outside.reach) {
-          throw new TooFarAheadError()
-        }
-        outside.openedUpTo = Math.max(outside.openedUpTo, number)
+        const [browser, number] = message.id.split('-')
+        const before = outside.openedUpTo.get(browser) ?? 0
+        if (Number(number) - before > outside.reach) throw new TooFarAheadError()
+        outside.openedUpTo.set(browser, Math.max(before, Number(number)))
         const opened = {
           ...message,
           content: wire.ciphertext.slice('sealed:'.length),
@@ -102,17 +101,25 @@ function at(minute: number): string {
   return new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString()
 }
 
-function fromBob(number: number): StoredCiphertext {
+function fromBrowser(
+  browser: 'desk' | 'phone',
+  number: number,
+  minute: number
+): StoredCiphertext {
   return {
-    ...sealed(`message ${number}`),
-    id: `bob-${number}`,
-    temp_id: `temp-bob-${number}`,
+    ...sealed(`message ${minute}`),
+    id: `${browser}-${number}`,
+    temp_id: `temp-${browser}-${number}`,
     room_id: ROOM,
     sender_id: BOB.id,
     sender_username: BOB.username,
-    created_at: at(number),
+    created_at: at(minute),
     read_at: null,
   }
+}
+
+function fromBob(number: number): StoredCiphertext {
+  return fromBrowser('desk', number, number)
 }
 
 function broken(number: number): StoredCiphertext {
@@ -196,7 +203,7 @@ beforeEach(() => {
     sent: [],
     renewed: [],
     cannotEncrypt: false,
-    openedUpTo: 0,
+    openedUpTo: new Map(),
     reach: Number.POSITIVE_INFINITY,
   } satisfies Outside)
 })
@@ -316,7 +323,7 @@ describe('a message you receive', () => {
     const tab = await openTab()
     await tab.receiveMessage(asDelivered(fromBob(1)))
 
-    expect(tab.lastFrame()).toEqual({ type: 'receipt', message_id: 'bob-1' })
+    expect(tab.lastFrame()).toEqual({ type: 'receipt', message_id: 'desk-1' })
     expect(tab.stores.$totalUnreadCount.get()).toBe(0)
   })
 
@@ -449,32 +456,93 @@ describe('the history', () => {
     )
   })
 
-  it('goes back once for messages whose numbers are made up', async () => {
+  it.each([10, MESSAGE_PAGE_SIZE + 10])(
+    'opens what was sent before and after %i messages from another browser',
+    async (count) => {
+      const switched = 4 * MESSAGE_PAGE_SIZE
+      const back = switched + count
+      const last = back + MESSAGE_PAGE_SIZE - 5
+      outside.reach = 2 * MESSAGE_PAGE_SIZE
+      outside.history = [
+        ...numbers(1, switched).map(fromBob),
+        ...numbers(1, count).map((n) => fromBrowser('phone', n, switched + n)),
+        ...numbers(back + 1, last).map((n) => fromBrowser('desk', n - count, n)),
+      ]
+      const tab = await openTab()
+
+      await tab.loadLatestMessages(ROOM)
+
+      expect(tab.texts()).toEqual(
+        numbers(last - MESSAGE_PAGE_SIZE + 1, last).map((n) => `message ${n}`)
+      )
+    }
+  )
+
+  it('goes back even if a single message is waiting for the past', async () => {
+    const missed = 4 * MESSAGE_PAGE_SIZE
+    outside.reach = 2 * MESSAGE_PAGE_SIZE
+    outside.history = numbers(1, missed).map(fromBob)
+    const arriving = [
+      ...numbers(1, MESSAGE_PAGE_SIZE - 1).map((n) =>
+        fromBrowser('phone', n, missed + n)
+      ),
+      fromBrowser('desk', missed + 1, missed + MESSAGE_PAGE_SIZE),
+    ]
+    const tab = await openTab()
+
+    for (const message of arriving) {
+      outside.history.push(message)
+      await tab.receiveMessage(asDelivered(message))
+    }
+
+    expect(tab.texts().at(-1)).toBe(`message ${missed + MESSAGE_PAGE_SIZE}`)
+  })
+
+  it('opens what follows a message whose number is made up', async () => {
+    const last = 5 * MESSAGE_PAGE_SIZE
+    const madeUp = 2 * MESSAGE_PAGE_SIZE
+    outside.reach = MESSAGE_PAGE_SIZE
+    outside.history = numbers(1, last).map((n) =>
+      n === madeUp ? fromBrowser('desk', 1_000_000, n) : fromBob(n)
+    )
+    const tab = await openTab()
+
+    await tab.loadLatestMessages(ROOM)
+
+    expect(tab.texts()).toEqual(
+      numbers(last - MESSAGE_PAGE_SIZE + 1, last).map((n) => `message ${n}`)
+    )
+  })
+
+  it('searches the history once for messages whose numbers are made up', async () => {
     const real = 3 * MESSAGE_PAGE_SIZE
-    const madeUp = (number: number): StoredCiphertext => ({
-      ...fromBob(number),
-      id: `bob-${number + 1_000_000}`,
-    })
+    const madeUp = (n: number) => fromBrowser('desk', n + 1_000_000, n)
     outside.reach = MESSAGE_PAGE_SIZE
     outside.history = [
       ...numbers(1, real).map(fromBob),
       ...numbers(real + 1, real + MESSAGE_PAGE_SIZE).map(madeUp),
     ]
+    await (await openTab()).loadLatestMessages(ROOM)
+    expect(outside.pagesRead).toBe(4)
     const tab = await openTab()
     await tab.loadLatestMessages(ROOM)
-    const before = outside.pagesRead
+    expect(outside.pagesRead).toBe(4 + 1)
 
-    for (const number of [1, 2, 3]) {
-      const next = madeUp(real + MESSAGE_PAGE_SIZE + number)
-      outside.history.push(next)
-      await tab.receiveMessage(asDelivered(next))
+    const count = MESSAGE_PAGE_SIZE + 3
+    for (const n of numbers(real + MESSAGE_PAGE_SIZE + 1, real + count)) {
+      outside.history.push(madeUp(n))
+      await tab.receiveMessage(asDelivered(madeUp(n)))
     }
-
-    expect(outside.pagesRead).toBe(before + 3)
+    expect(outside.pagesRead).toBe(4 + 1 + 3)
     expect(tab.shown().at(-1)).toMatchObject({ status: 'unreadable' })
-    const answer = fromBob(real + MESSAGE_PAGE_SIZE + 4)
-    await tab.receiveMessage(asDelivered({ ...answer, id: `bob-${real + 1}` }))
-    expect(tab.texts().at(-1)).toBe(answer.ciphertext.replace('sealed:', ''))
+
+    const last = real + count + 3 * MESSAGE_PAGE_SIZE
+    const missed = numbers(real + count + 1, last)
+    outside.history.push(...missed.map((n) => fromBrowser('desk', n - count, n)))
+    await tab.loadLatestMessages(ROOM)
+    expect(tab.texts().slice(-MESSAGE_PAGE_SIZE)).toEqual(
+      missed.slice(-MESSAGE_PAGE_SIZE).map((n) => `message ${n}`)
+    )
   })
 
   it('keeps the pages you opened when nothing was missed', async () => {
@@ -526,6 +594,6 @@ describe('the history', () => {
     expect(outside.sent).toHaveLength(MESSAGE_PAGE_SIZE)
 
     await tab.loadOlderMessages(ROOM)
-    expect(tab.lastFrame()).toEqual({ type: 'receipt', message_id: 'bob-1' })
+    expect(tab.lastFrame()).toEqual({ type: 'receipt', message_id: 'desk-1' })
   })
 })

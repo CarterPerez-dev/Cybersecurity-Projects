@@ -58,8 +58,6 @@ interface OpenAttempt {
   isTooFarAhead: boolean
 }
 
-type Reach = 'opened' | 'too far' | 'unknown'
-
 async function openOrMark(
   sealed: Message,
   wire: WireMessage
@@ -70,10 +68,14 @@ async function openOrMark(
   } catch (error) {
     console.warn('Could not decrypt a message', error)
     return {
-      message: { ...sealed, content: UNREADABLE_TEXT, status: 'unreadable' },
+      message: asUnreadable(sealed),
       isTooFarAhead: error instanceof TooFarAheadError,
     }
   }
+}
+
+function asUnreadable(sealed: Message): Message {
+  return { ...sealed, content: UNREADABLE_TEXT, status: 'unreadable' }
 }
 
 function isReading(roomId: string): boolean {
@@ -299,41 +301,60 @@ async function absorb(roomId: string, page: MessagePage): Promise<void> {
 /**
  * After a long absence the newest messages can be too far ahead to open
  * before earlier ones have been. Those are opened and stored here, and stay
- * hidden until their own page is loaded
+ * hidden until their own page is loaded.
+ *
+ * A message that is still too far ahead once everything before it was tried
+ * has a number nobody could have reached, and is stored as unreadable
  */
 async function catchUp(roomId: string, newest: MessagePage): Promise<void> {
   let page = newest
-  let reach = await reachOf(page)
-  if (reach !== 'too far' || !page.has_more) return
+  let waiting = await openInOrder(page.messages)
 
-  setCatchingUp(roomId, true)
-  const missed: StoredCiphertext[] = []
-  while (reach !== 'opened' && page.has_more) {
+  while (waiting.length > 0 && !(await wasSearched(page))) {
+    setCatchingUp(roomId, true)
     page = await api.rooms.getMessages(roomId, {
       limit: MESSAGE_PAGE_SIZE,
       before: page.messages.at(-1)?.created_at,
     })
-    missed.push(...page.messages)
-    reach = await reachOf(page)
+    waiting = await openInOrder([...waiting, ...page.messages])
   }
-  for (const ciphertext of missed.toReversed()) await settle(ciphertext)
+
+  while (waiting.length > 0) {
+    const unreachable = waiting[waiting.length - 1]
+    await storeMessage(asUnreadable(withoutText(unreachable)))
+    waiting = await openInOrder(waiting)
+  }
 }
 
 /**
- * Asks the oldest message that has an answer. One that is broken for another
- * reason says nothing about the messages before it
+ * A stored unreadable message is the end of an earlier search, which tried
+ * everything before it. Going back any further would find nothing new
  */
-async function reachOf({ messages }: MessagePage): Promise<Reach> {
-  for (const ciphertext of messages.toReversed()) {
-    if (ciphertext.sender_id === $userId.get()) continue
+async function wasSearched({
+  messages,
+  has_more,
+}: MessagePage): Promise<boolean> {
+  if (!has_more) return true
+  const stored = await Promise.all(messages.map(({ id }) => getStoredMessage(id)))
+  return stored.some((message) => message?.status === 'unreadable')
+}
+
+/**
+ * Opens messages from the oldest to the newest. Stops at one that is too far
+ * ahead and returns it with everything after it
+ */
+async function openInOrder(
+  messages: StoredCiphertext[]
+): Promise<StoredCiphertext[]> {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].sender_id === $userId.get()) continue
     try {
-      await cryptoService.open(withoutText(ciphertext), ciphertext)
-      return 'opened'
+      await cryptoService.open(withoutText(messages[i]), messages[i])
     } catch (error) {
-      if (error instanceof TooFarAheadError) return 'too far'
+      if (error instanceof TooFarAheadError) return messages.slice(0, i + 1)
     }
   }
-  return 'unknown'
+  return []
 }
 
 /**
@@ -371,25 +392,16 @@ function withoutText(ciphertext: StoredCiphertext): Message {
   }
 }
 
-/**
- * Messages come here in order, after everything before them was opened, so
- * one that is still too far ahead will never be readable. Storing it as such
- * keeps later visits from going through the history for it again
- */
 async function settle(ciphertext: StoredCiphertext): Promise<Message> {
   const sealed = withoutText(ciphertext)
   if (ciphertext.sender_id !== $userId.get()) {
-    const { message, isTooFarAhead } = await openOrMark(sealed, ciphertext)
-    if (isTooFarAhead) await storeMessage(message)
-    return message
+    return (await openOrMark(sealed, ciphertext)).message
   }
 
   const own =
     (await getStoredMessage(ciphertext.id)) ??
     (await getStoredMessage(ciphertext.temp_id))
-  if (own === null) {
-    return { ...sealed, content: UNREADABLE_TEXT, status: 'unreadable' }
-  }
+  if (own === null) return asUnreadable(sealed)
   const confirmed: Message = {
     ...own,
     id: ciphertext.id,

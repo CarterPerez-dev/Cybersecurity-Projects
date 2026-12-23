@@ -61,8 +61,7 @@ describe('X3DH', () => {
         bob.identity,
         bob.signedPreKey,
         hasOneTimePreKey ? bob.oneTimePreKey : null,
-        publicIdentityOf(alice),
-        sent.ephemeral_public_key
+        sent.handshake
       )
 
       expect(sent.shared_key).toEqual(received.shared_key)
@@ -79,19 +78,35 @@ describe('X3DH', () => {
       bob.identity,
       bob.signedPreKey,
       bob.oneTimePreKey,
-      publicIdentityOf(alice),
-      sent.ephemeral_public_key
+      sent.handshake
     )
 
-    expect(sent.associated_data).toEqual(
-      concatBytes(
-        base64ToBytes(alice.x25519_public),
-        base64ToBytes(alice.ed25519_public),
-        base64ToBytes(bob.identity.x25519_public),
-        base64ToBytes(bob.identity.ed25519_public)
-      )
+    const identities = concatBytes(
+      base64ToBytes(alice.x25519_public),
+      base64ToBytes(alice.ed25519_public),
+      base64ToBytes(bob.identity.x25519_public),
+      base64ToBytes(bob.identity.ed25519_public)
     )
+    expect(sent.associated_data.slice(0, identities.length)).toEqual(identities)
     expect(received.associated_data).toEqual(sent.associated_data)
+  })
+
+  it('ties the session to the handshake as it was written', async () => {
+    const alice = await generateIdentityKeyPair()
+    const bob = await publishKeys()
+    const { handshake, ...sent } = await initiateX3DH(alice, bob.bundle)
+
+    for (const [name, key] of Object.entries(handshake)) {
+      const received = await receiveX3DH(
+        bob.identity,
+        bob.signedPreKey,
+        bob.oneTimePreKey,
+        { ...handshake, [name]: `${key}=` }
+      )
+
+      expect(received.shared_key).toEqual(sent.shared_key)
+      expect(received.associated_data).not.toEqual(sent.associated_data)
+    }
   })
 
   it('does not agree when someone else claims to be the sender', async () => {
@@ -104,8 +119,7 @@ describe('X3DH', () => {
       bob.identity,
       bob.signedPreKey,
       bob.oneTimePreKey,
-      publicIdentityOf(alice),
-      sent.ephemeral_public_key
+      { ...sent.handshake, ...publicIdentityOf(alice) }
     )
 
     expect(received.shared_key).not.toEqual(sent.shared_key)

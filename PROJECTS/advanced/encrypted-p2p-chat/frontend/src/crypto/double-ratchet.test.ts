@@ -59,8 +59,7 @@ async function startConversation(): Promise<Conversation> {
     bobIdentity,
     signedPreKey,
     oneTimePreKey,
-    publicIdentityOf(aliceIdentity),
-    sent.ephemeral_public_key
+    sent.handshake
   )
 
   return {

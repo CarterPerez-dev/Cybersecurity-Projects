@@ -14,7 +14,9 @@ import {
   type OutgoingCiphertext,
   type PreKeyBundle,
   type PublishedKeys,
+  X25519_KEY_SIZE,
 } from '../types'
+import { base64ToBytes, bytesToBase64 } from './primitives'
 
 class KeyServer {
   private readonly keys = new Map<string, UploadKeysRequest>()
@@ -185,6 +187,36 @@ function createDatabase(name: string): Promise<void> {
 
 function handshakeOf(wire: OutgoingCiphertext): FullMessageHeader['x3dh'] {
   return (JSON.parse(wire.header) as FullMessageHeader).x3dh
+}
+
+function withTopBitSet(publicKey: string): string {
+  const bytes = base64ToBytes(publicKey)
+  bytes[bytes.length - 1] |= 0x80
+  return bytesToBase64(bytes)
+}
+
+const CURVE_PRIME = 2n ** 255n - 19n
+
+function power(base: bigint, exponent: bigint): bigint {
+  if (exponent === 0n) return 1n
+  const half = power((base * base) % CURVE_PRIME, exponent / 2n)
+  return exponent % 2n === 1n ? (half * base) % CURVE_PRIME : half
+}
+
+/**
+ * On Curve25519, u and 1/u are two public keys with the same shared secrets
+ */
+function inverted(publicKey: string): string {
+  const bytes = base64ToBytes(publicKey)
+  const start = bytes.length - X25519_KEY_SIZE
+  const u = bytes
+    .slice(start)
+    .reduceRight((n, byte) => n * 256n + BigInt(byte), 0n)
+  let inverse = power(u, CURVE_PRIME - 2n)
+  for (let i = start; i < bytes.length; i++, inverse /= 256n) {
+    bytes[i] = Number(inverse % 256n)
+  }
+  return bytesToBase64(bytes)
 }
 
 beforeEach(() => {
@@ -385,6 +417,24 @@ describe('failure', () => {
       await bob.open(alice.userId, await alice.send(bob.userId, 'newer session'))
     }
     await expect(bob.open(alice.userId, first, 'late replay')).rejects.toThrow()
+  })
+
+  it.each([
+    ['in another spelling', (key: string) => `${key}=`],
+    ['with its unused top bit set', withTopBitSet],
+    ['replaced by an equivalent one', inverted],
+  ])('refuses a replayed handshake with its key %s', async (_how, change) => {
+    const [alice, bob] = await people('alice', 'bob')
+    keyServer.drain(bob.userId)
+    const first = await alice.send(bob.userId, 'pay me')
+    await bob.open(alice.userId, first)
+
+    const header = JSON.parse(first.header) as FullMessageHeader
+    if (header.x3dh === undefined) throw new Error('setup')
+    header.x3dh.ephemeral_key = change(header.x3dh.ephemeral_key)
+    const copy = { ...first, header: JSON.stringify(header) }
+
+    await expect(bob.open(alice.userId, copy, 'replay')).rejects.toThrow()
   })
 
   it('opens only one of two copies that arrive at once in two names', async () => {
