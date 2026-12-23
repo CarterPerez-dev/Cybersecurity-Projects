@@ -79,7 +79,7 @@ The terminal you installed from may not find `portia` yet. Open a new one, or ru
 go install github.com/CarterPerez-dev/portia/cmd/portia@latest
 ```
 
-Requires Go 1.24+. The binary is placed in your `$GOPATH/bin` (or `$GOBIN`).
+Requires Go 1.26+. The binary is placed in your `$GOPATH/bin` (or `$GOBIN`).
 
 **Option 3: Build from source** (requires Go 1.26+)
 ```bash
