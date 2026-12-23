@@ -4,31 +4,48 @@ directory.go
 
 Filesystem directory scanner that streams 50-line chunks
 
-Walks a directory tree, skipping known noise directories (.git, node_modules,
-vendor, .venv, etc.) and binary file extensions. Text files are read in 50-line
-chunks and sent on an output channel for concurrent processing. Files larger
-than MaxSize are skipped entirely.
+Walks a directory tree, skipping everything on the global path allowlist (.git,
+node_modules, vendor, build output, lock files, etc.) and binary file
+extensions. Text files are cut into 50-line chunks and sent on an output
+channel for concurrent processing. Files larger than MaxSize are skipped
+entirely, and counted.
+
+Only regular files are opened. Symbolic links are not followed, so the tree
+being scanned cannot pull in files from outside it, and a named pipe or device
+cannot block or feed the scan forever.
+
+The path the caller names is held to more than the paths below it: a directory
+is scanned whatever it is called, a link is followed, and a path that cannot be
+scanned is an error, because an empty result would read as a clean one. Paths
+below it that cannot be read are collected for the caller to report.
 
 Key exports:
   Directory - scanner with Path, MaxSize, and Excludes fields
   NewDirectory - constructs a Directory with defaults applied
+  Unreadable - errors for the paths the last scan could not read
 
 Connects to:
-  source/source.go - implements the Source interface
+  source/source.go - implements the Source interface, shares its chunking and
+    the choice of files to skip
+  rules/registry.go - reads GlobalPathAllowlist
   engine/pipeline.go - receives Chunk values from Directory.Chunks()
-  cli/scan.go - creates a Directory and passes it to the pipeline
+  cli/scan.go - creates a Directory and reports its unreadable paths
 */
 
 package source
 
 import (
-	"bufio"
 	"context"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/CarterPerez-dev/portia/internal/rules"
 	"github.com/CarterPerez-dev/portia/pkg/types"
 )
 
@@ -38,6 +55,9 @@ type Directory struct {
 	Path     string
 	MaxSize  int64
 	Excludes []string
+
+	unreadable []error
+	tooLarge   int
 }
 
 func NewDirectory(
@@ -60,133 +80,146 @@ func (d *Directory) String() string {
 func (d *Directory) Chunks(
 	ctx context.Context, out chan<- types.Chunk,
 ) error {
-	return filepath.WalkDir(
-		d.Path,
-		func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return nil //nolint:nilerr
-			}
+	d.unreadable, d.tooLarge = nil, 0
 
+	info, err := os.Stat(d.Path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return d.scanNamedFile(ctx, info, out)
+	}
+
+	root, err := filepath.EvalSymlinks(d.Path)
+	if err != nil {
+		return err
+	}
+
+	return filepath.WalkDir(
+		root,
+		func(path string, entry fs.DirEntry, walkErr error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if path == root {
+				return walkErr
+			}
+
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
 
 			if entry.IsDir() {
-				base := entry.Name()
-				if base == ".git" || base == "node_modules" ||
-					base == "vendor" || base == "__pycache__" ||
-					base == ".venv" || base == "venv" ||
-					base == ".svn" || base == ".hg" ||
-					base == ".tox" || base == ".mypy_cache" ||
-					base == ".pytest_cache" || base == ".ruff_cache" ||
-					base == ".next" || base == ".nuxt" ||
-					base == ".terraform" || base == ".gradle" ||
-					base == "Pods" || base == "coverage" ||
-					base == ".nyc_output" || base == ".bundle" ||
-					base == "target" || base == ".eggs" {
-					return filepath.SkipDir
-				}
-				return nil
+				return d.visitDir(rel+"/", walkErr)
 			}
-
-			rel, relErr := filepath.Rel(d.Path, path)
-			if relErr != nil {
-				rel = path
-			}
-
-			if d.isExcluded(rel) {
-				return nil
-			}
-
-			if isBinaryExt(path) {
-				return nil
-			}
-
-			info, infoErr := entry.Info()
-			if infoErr != nil || info.Size() > d.MaxSize {
-				return nil //nolint:nilerr
-			}
-
-			return d.emitChunks(ctx, path, rel, out)
+			return d.visitFile(ctx, path, rel, entry, out)
 		},
 	)
 }
 
-func (d *Directory) emitChunks(
+func (d *Directory) Unreadable() []error {
+	return d.unreadable
+}
+
+func (d *Directory) TooLarge() int {
+	return d.tooLarge
+}
+
+func (d *Directory) scanNamedFile(
 	ctx context.Context,
-	absPath, relPath string,
+	info fs.FileInfo,
 	out chan<- types.Chunk,
 ) error {
-	f, err := os.Open(absPath) //nolint:gosec
+	name := filepath.Base(d.Path)
+	switch {
+	case !info.Mode().IsRegular():
+		return fmt.Errorf(
+			"%s is neither a regular file nor a directory", d.Path,
+		)
+	case info.Size() > d.MaxSize:
+		return fmt.Errorf(
+			"%s has %d bytes, more than the maximum of %d",
+			d.Path, info.Size(), d.MaxSize,
+		)
+	case isAllowlisted(name):
+		return fmt.Errorf(
+			"%s is never scanned: %s is on the global path allowlist",
+			d.Path, name,
+		)
+	case isExcluded(name, d.Excludes):
+		return nil
+	}
+
+	content, err := readFile(d.Path, d.MaxSize)
 	if err != nil {
-		return nil //nolint:nilerr
+		return err
 	}
-	defer f.Close() //nolint:errcheck
+	return sendChunks(ctx, out, splitIntoChunks(
+		content, types.Chunk{FilePath: name},
+	))
+}
 
-	var buf strings.Builder
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 512*1024), 512*1024)
-
-	lineNum := 0
-	chunkStart := 1
-	linesInChunk := 0
-
-	for scanner.Scan() {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		lineNum++
-		linesInChunk++
-
-		if buf.Len() > 0 {
-			buf.WriteByte('\n')
-		}
-		buf.WriteString(scanner.Text())
-
-		if linesInChunk >= 50 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case out <- types.Chunk{
-				Content:   buf.String(),
-				FilePath:  relPath,
-				LineStart: chunkStart,
-			}:
-			}
-			buf.Reset()
-			chunkStart = lineNum + 1
-			linesInChunk = 0
-		}
+func (d *Directory) visitDir(rel string, err error) error {
+	if isAllowlisted(rel) {
+		return filepath.SkipDir
 	}
-
-	if buf.Len() > 0 {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case out <- types.Chunk{
-			Content:   buf.String(),
-			FilePath:  relPath,
-			LineStart: chunkStart,
-		}:
-		}
+	if err != nil && !isExcluded(rel, d.Excludes) {
+		d.unreadable = append(d.unreadable, err)
 	}
-
 	return nil
 }
 
-func (d *Directory) isExcluded(relPath string) bool {
-	for _, pattern := range d.Excludes {
-		if matched, _ := filepath.Match( //nolint:errcheck
-			pattern, filepath.Base(relPath),
-		); matched {
-			return true
-		}
-		if strings.Contains(relPath, pattern) {
-			return true
-		}
+func (d *Directory) visitFile(
+	ctx context.Context,
+	path, rel string,
+	entry fs.DirEntry,
+	out chan<- types.Chunk,
+) error {
+	if !entry.Type().IsRegular() || isSkipped(rel, d.Excludes) {
+		return nil
 	}
-	return false
+
+	info, err := entry.Info()
+	if err != nil {
+		d.unreadable = append(d.unreadable, err)
+		return nil
+	}
+	if info.Size() > d.MaxSize {
+		d.tooLarge++
+		return nil
+	}
+
+	content, err := readFile(path, d.MaxSize)
+	if err != nil {
+		d.unreadable = append(d.unreadable, err)
+		return nil
+	}
+	return sendChunks(ctx, out, splitIntoChunks(
+		content, types.Chunk{FilePath: rel},
+	))
+}
+
+func readFile(path string, limit int64) (string, error) {
+	f, err := os.Open(path) //nolint:gosec
+	if err != nil {
+		return "", err
+	}
+	defer f.Close() //nolint:errcheck
+
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func isAllowlisted(rel string) bool {
+	return slices.ContainsFunc(
+		rules.GlobalPathAllowlist,
+		func(re *regexp.Regexp) bool { return re.MatchString(rel) },
+	)
 }
 
 var binaryExts = map[string]bool{

@@ -6,10 +6,21 @@ Have I Been Pwned API client with caching, circuit breaker, and rate limiting
 
 Checks whether a secret appears in known data breaches using the HIBP
 k-anonymity range API. Only the SHA-1 hash prefix is sent; the suffix is
-compared locally. Results are cached in a 10k-entry LRU. A circuit breaker
-trips after 5 consecutive failures. A token-bucket rate limiter enforces one
-request per 200ms with burst 5. 429 responses trigger up to 3 retries with
-exponential backoff.
+compared locally. Results are cached in a 10k-entry LRU. A token-bucket rate
+limiter enforces one request per 200ms with burst 5. After a 429 response the
+client asks again, up to 3 times in all, 2 and 4 seconds apart.
+
+A circuit breaker opens after 5 failed checks in a row and lets one request
+through a minute later. It has no Interval, which would clear the count of
+failures on a schedule: checks that run into the rate limit take 6 seconds
+each, so a count that is cleared twice a minute never gets to 5.
+
+A match only counts once the response was read to its end. The scanner hands
+out the last line of a response that was cut short like any other, so its
+breach count can be missing digits.
+
+Callers print the errors, and a url.Error quotes the request URL, which ends in
+the hash prefix. Only the cause inside it is returned.
 
 Key exports:
   Client - HTTP client wiring together cache, circuit breaker, and rate limiter
@@ -26,8 +37,10 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha1"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -59,13 +72,12 @@ func NewClient() *Client {
 	breaker := gobreaker.NewCircuitBreaker[Result](
 		gobreaker.Settings{
 			Name:        "hibp",
-			MaxRequests: 3,
-			Interval:    30 * time.Second,
-			Timeout:     60 * time.Second,
+			MaxRequests: 1,
+			Timeout:     openFor,
 			ReadyToTrip: func(
 				counts gobreaker.Counts,
 			) bool {
-				return counts.ConsecutiveFailures > 5
+				return counts.ConsecutiveFailures >= maxFailures
 			},
 		},
 	)
@@ -107,12 +119,16 @@ func (c *Client) Check(
 	return result, nil
 }
 
-const maxRetries = 3
+const (
+	maxRetries  = 3
+	maxFailures = 5
+	openFor     = 60 * time.Second
+)
 
 func (c *Client) queryAPI(
 	ctx context.Context, prefix, suffix string,
 ) (Result, error) {
-	url := c.baseURL + prefix
+	endpoint := c.baseURL + prefix
 
 	for attempt := range maxRetries {
 		if attempt > 0 {
@@ -124,7 +140,7 @@ func (c *Client) queryAPI(
 			}
 		}
 
-		result, retry, err := c.doQuery(ctx, url, suffix)
+		result, retry, err := c.doQuery(ctx, endpoint, suffix)
 		if !retry {
 			return result, err
 		}
@@ -134,10 +150,10 @@ func (c *Client) queryAPI(
 }
 
 func (c *Client) doQuery(
-	ctx context.Context, url, suffix string,
+	ctx context.Context, endpoint, suffix string,
 ) (Result, bool, error) {
 	req, err := http.NewRequestWithContext(
-		ctx, http.MethodGet, url, nil,
+		ctx, http.MethodGet, endpoint, nil,
 	)
 	if err != nil {
 		return Result{}, false,
@@ -148,6 +164,10 @@ func (c *Client) doQuery(
 
 	resp, err := c.httpClient.Do(req) //nolint:gosec
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return Result{}, false,
 			fmt.Errorf("HIBP request: %w", err)
 	}
@@ -163,30 +183,32 @@ func (c *Client) doQuery(
 		)
 	}
 
+	var result Result
 	scanner := bufio.NewScanner(resp.Body)
 	upperSuffix := strings.ToUpper(suffix)
 	for scanner.Scan() {
 		line := scanner.Text()
 		parts := strings.SplitN(line, ":", 2)
-		if len(parts) != 2 {
+		if len(parts) != 2 || parts[0] != upperSuffix {
 			continue
 		}
-		if parts[0] == upperSuffix {
-			trimmed := strings.TrimSpace(parts[1])
-			count, err := strconv.Atoi(trimmed)
-			if err != nil {
-				return Result{}, false, fmt.Errorf(
-					"parse breach count %q: %w",
-					trimmed,
-					err,
-				)
-			}
-			return Result{Breached: true, Count: count},
-				false, nil
+		trimmed := strings.TrimSpace(parts[1])
+		count, err := strconv.Atoi(trimmed)
+		if err != nil {
+			return Result{}, false, fmt.Errorf(
+				"parse breach count %q: %w",
+				trimmed,
+				err,
+			)
 		}
+		result = Result{Breached: true, Count: count}
+	}
+	if err := scanner.Err(); err != nil {
+		return Result{}, false,
+			fmt.Errorf("read HIBP response: %w", err)
 	}
 
-	return Result{Breached: false, Count: 0}, false, nil
+	return result, false, nil
 }
 
 func sha1Hash(s string) string {

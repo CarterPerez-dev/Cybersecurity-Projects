@@ -2,7 +2,7 @@
 ©AngelaMos | 2026
 builtin.go
 
-Built-in detection rules for 70+ secret types
+Built-in catalog of 150 detection rules
 
 Defines builtinRules, a catalog of compiled Rule structs covering AWS,
 GitHub, GitLab, GCP, Azure, Slack, Stripe, Twilio, SendGrid, Shopify, npm,
@@ -10,13 +10,43 @@ PyPI, JWT, SSH private keys, database connection strings, and more. Each rule
 carries keywords for fast pre-filtering, a regex, an optional entropy minimum,
 and a SecretGroup index to extract the actual secret value from a match.
 
+What a pattern has to respect:
+  Every string it can match contains one of the rule's keywords, otherwise the
+  rule never runs on it. The exceptions are formats that say too little on
+  their own, such as Telegram bot tokens: there the keywords name the provider
+  and act as required context.
+
+  It captures the whole token. Reporters mask what was captured, so the rest of
+  a token that is cut short would be printed. A closing \b cuts tokens whose
+  alphabet has symbols, because it finds no boundary after a final - or =. Such
+  a pattern ends in endOfKey or in an open-ended quantifier.
+
+assigned builds the patterns for keys that only the name they are assigned to
+gives away, such as TWILIO_AUTH_TOKEN. assignedSecret builds the generic rules,
+where the way the assignment is written decides what counts as a literal:
+  password = "any text"   in quotes, at least minLength characters
+  "password": "s3cret!"   after a quoted name, one word with a digit or symbol,
+                          because translation files map "password" to the word
+                          for it in another language
+  password = s3cret       without quotes, one word with a digit, because in
+                          source code this is usually the name of a variable
+The last two take their minimum length from the entropy threshold: 3.0 bits
+need at least 8 different characters, 3.5 bits at least 12.
+
+A value in quotes ends at the next quote of the same kind that is not escaped.
+Without quotes, a quote right before a letter or digit is part of the value. If
+any quote ended it, "s3cret-of-Bob's" would lose its last letter.
+
+Both also read a declaration with a type, as in password: str = "...". The type
+has to be one for strings. With any word in its place, the attribute in
+<token type="..."/> would be a declaration too.
+
 Key exports:
   RegisterBuiltins - loads all built-in rules into a Registry
 
 Connects to:
   rules/registry.go - receives each Rule via Register()
-  cli/scan.go - calls RegisterBuiltins before running a directory scan
-  cli/git.go - calls RegisterBuiltins before scanning git history
+  cli/scan.go - calls RegisterBuiltins before a scan
   cli/config.go - calls RegisterBuiltins to list available rules
 */
 
@@ -24,11 +54,59 @@ package rules
 
 import (
 	"regexp"
+	"strconv"
 
 	"github.com/CarterPerez-dev/portia/pkg/types"
 )
 
+const (
+	stringType = `(?:\s*:(?:\s*&'\w+)?[\w\s&.|<>\[\]]*(?:str|string|final|u8)\b` +
+		`[\w\s|<>\[\]?!]*|\s+(?:as\s+)?string|\[\w*\])?`
+
+	assign        = `['"]?\]?` + stringType + `[\s:=>]+['"]?`
+	endOfKey      = `(?:[^a-zA-Z0-9+/=_\-]|$)`
+	restOfKeyLine = `(?:[^\-'"]|-[^\-'"])*`
+
+	uuid = `[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}`
+	jwt  = `eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+`
+)
+
 func ptr(f float64) *float64 { return &f }
+
+func assigned(name, value string) *regexp.Regexp {
+	return regexp.MustCompile(
+		`(?i)` + name + assign + `(` + value + `)` + endOfKey,
+	)
+}
+
+func assignedSecret(names string, minLength int) *regexp.Regexp {
+	const (
+		operator  = `\s*(?::=|=>|[:=])\s*`
+		bareFirst = "[^\\s'\"`(){}\\[\\]<>,;$&|*=:]"
+		bareChar  = "[^\\s'\"`(){}\\[\\]<>,;]"
+		bare      = `((?:[0-9]|` + bareFirst + bareChar + `*[0-9])` +
+			bareChar + `*(?:['"]\w\S*?)?)(?:\s|['"](?:\W|$)|$)`
+	)
+	name := `(?:` + names + `)`
+	quotedName := `['"][\w.\-]*` + name + `['"]\]?`
+	text := inQuotes(func(quote string) string {
+		return `(?:[^\\` + quote + `]|\\.){` + strconv.Itoa(minLength) + `,}`
+	})
+	word := inQuotes(func(quote string) string {
+		chars := `(?:[^\s\\` + quote + `]|\\\S)*`
+		return chars + `[0-9!@#$%^&*]` + chars
+	})
+
+	return regexp.MustCompile(
+		`(?i)` + name + stringType + operator + text +
+			`|` + quotedName + operator + word +
+			`|(?:` + name + `|` + quotedName + `)` + operator + bare,
+	)
+}
+
+func inQuotes(value func(quote string) string) string {
+	return `(?:"(` + value(`"`) + `\\?)"|'(` + value(`'`) + `\\?)')`
+}
 
 func RegisterBuiltins(reg *Registry) {
 	for _, r := range builtinRules {
@@ -41,7 +119,7 @@ var builtinRules = []*types.Rule{
 		ID:          "aws-access-key-id",
 		Description: "AWS Access Key ID",
 		Severity:    types.SeverityCritical,
-		Keywords:    []string{"AKIA"},
+		Keywords:    []string{"AKIA", "ABIA", "ACCA", "ASIA"},
 		Pattern: regexp.MustCompile(
 			`\b((?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16})\b`,
 		),
@@ -52,10 +130,10 @@ var builtinRules = []*types.Rule{
 		ID:          "aws-secret-access-key",
 		Description: "AWS Secret Access Key",
 		Severity:    types.SeverityCritical,
-		Keywords:    []string{"aws_secret", "aws_access", "secret_access"},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:aws_secret_access_key|aws_secret|secret_access)` +
-				`[\s=:'"]+([A-Za-z0-9/+=]{40})\b`,
+		Keywords:    []string{"aws_secret", "secret_access", "secretaccess"},
+		Pattern: assigned(
+			`(?:aws_secret(?:_access)?(?:_key)?|secret_?access(?:_?key)?)`,
+			`[a-zA-Z0-9/+=]{40}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -66,10 +144,7 @@ var builtinRules = []*types.Rule{
 		Description: "AWS Session Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"aws_session_token"},
-		Pattern: regexp.MustCompile(
-			`(?i)aws_session_token[\s=:'"]+` +
-				`([A-Za-z0-9/+=]{100,})\b`,
-		),
+		Pattern:     assigned(`aws_session_token`, `[a-zA-Z0-9/+=]{100,}`),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
 	},
@@ -112,7 +187,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"ghs_"},
 		Pattern: regexp.MustCompile(
-			`\b(ghs_[a-zA-Z0-9]{36})\b`,
+			`\b(ghs_(?:[0-9]+_` + jwt + `|[a-zA-Z0-9]{36}\b))`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -123,7 +198,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"ghr_"},
 		Pattern: regexp.MustCompile(
-			`\b(ghr_[a-zA-Z0-9]{36})\b`,
+			`\b(ghr_[a-zA-Z0-9]{36,})\b`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -134,7 +209,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"glpat-"},
 		Pattern: regexp.MustCompile(
-			`\b(glpat-[a-zA-Z0-9\-_]{20,})\b`,
+			`\b(glpat-[a-zA-Z0-9\-_]{20,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -156,7 +231,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"glrt-"},
 		Pattern: regexp.MustCompile(
-			`\b(glrt-[a-zA-Z0-9\-_]{20,})\b`,
+			`\b(glrt-[a-zA-Z0-9\-_]{20,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -167,7 +242,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"AIza"},
 		Pattern: regexp.MustCompile(
-			`\b(AIza[0-9A-Za-z\-_]{35})\b`,
+			`\b(AIza[0-9A-Za-z\-_]{35})` + endOfKey,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -188,7 +263,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"GOCSPX-"},
 		Pattern: regexp.MustCompile(
-			`\b(GOCSPX-[a-zA-Z0-9\-_]{28})\b`,
+			`\b(GOCSPX-[a-zA-Z0-9\-_]{28})` + endOfKey,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -198,9 +273,9 @@ var builtinRules = []*types.Rule{
 		Description: "Azure Active Directory Client Secret",
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"azure", "client_secret"},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:client_secret|azure[_.]?secret)` +
-				`[\s=:'"]+([a-zA-Z0-9~._\-]{34,})\b`,
+		Pattern: assigned(
+			`(?:client_secret|azure[_.]?secret)`,
+			`[a-zA-Z0-9~._\-]{34,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -212,7 +287,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"AccountKey="},
 		Pattern: regexp.MustCompile(
-			`AccountKey=([a-zA-Z0-9+/=]{88})\b`,
+			`AccountKey=([a-zA-Z0-9+/]{86}==)`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -223,10 +298,12 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"Server=tcp:", ".database.windows.net"},
 		Pattern: regexp.MustCompile(
-			`Server=tcp:[^;]+\.database\.windows\.net[^;]*;` +
-				`[^"'\s]*Password=[^;'"]+`,
+			`(?i)Server=tcp:[^;'"]+\.database\.windows\.net[^'"]*;` +
+				`\s*(?:Password|Pwd)=(?:` +
+				`(\{(?:[^}]|\}\})+\})(?:[;'"\s]|$)|((?:[^;'"]|'\w)+))`,
 		),
-		SecretType: types.SecretTypeConnectionString,
+		SecretGroup: 1,
+		SecretType:  types.SecretTypeConnectionString,
 	},
 	{
 		ID:          "slack-bot-token",
@@ -348,7 +425,8 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"SG."},
 		Pattern: regexp.MustCompile(
-			`\b(SG\.[a-zA-Z0-9\-_]{22}\.[a-zA-Z0-9\-_]{43})\b`,
+			`\b(SG\.[a-zA-Z0-9\-_]{22}\.[a-zA-Z0-9\-_]{43})` +
+				endOfKey,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -425,7 +503,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"pypi-"},
 		Pattern: regexp.MustCompile(
-			`\b(pypi-[a-zA-Z0-9\-_]{100,})\b`,
+			`\b(pypi-[a-zA-Z0-9\-_]{100,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -447,7 +525,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"dckr_pat_"},
 		Pattern: regexp.MustCompile(
-			`\b(dckr_pat_[a-zA-Z0-9\-_]{27,})\b`,
+			`\b(dckr_pat_[a-zA-Z0-9\-_]{27,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -459,7 +537,7 @@ var builtinRules = []*types.Rule{
 		Keywords:    []string{"eyJ"},
 		Pattern: regexp.MustCompile(
 			`\b(eyJ[a-zA-Z0-9\-_]+\.eyJ[a-zA-Z0-9\-_]+` +
-				`\.[a-zA-Z0-9\-_]+)\b`,
+				`\.[a-zA-Z0-9\-_]+)`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -470,7 +548,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"BEGIN RSA PRIVATE KEY"},
 		Pattern: regexp.MustCompile(
-			`-----BEGIN RSA PRIVATE KEY-----`,
+			`-----BEGIN RSA PRIVATE KEY-----` + restOfKeyLine,
 		),
 		SecretType: types.SecretTypePrivateKey,
 	},
@@ -480,7 +558,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"BEGIN OPENSSH PRIVATE KEY"},
 		Pattern: regexp.MustCompile(
-			`-----BEGIN OPENSSH PRIVATE KEY-----`,
+			`-----BEGIN OPENSSH PRIVATE KEY-----` + restOfKeyLine,
 		),
 		SecretType: types.SecretTypePrivateKey,
 	},
@@ -490,7 +568,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"BEGIN EC PRIVATE KEY"},
 		Pattern: regexp.MustCompile(
-			`-----BEGIN EC PRIVATE KEY-----`,
+			`-----BEGIN EC PRIVATE KEY-----` + restOfKeyLine,
 		),
 		SecretType: types.SecretTypePrivateKey,
 	},
@@ -500,7 +578,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"BEGIN DSA PRIVATE KEY"},
 		Pattern: regexp.MustCompile(
-			`-----BEGIN DSA PRIVATE KEY-----`,
+			`-----BEGIN DSA PRIVATE KEY-----` + restOfKeyLine,
 		),
 		SecretType: types.SecretTypePrivateKey,
 	},
@@ -510,7 +588,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"BEGIN PGP PRIVATE KEY"},
 		Pattern: regexp.MustCompile(
-			`-----BEGIN PGP PRIVATE KEY BLOCK-----`,
+			`-----BEGIN PGP PRIVATE KEY BLOCK-----` + restOfKeyLine,
 		),
 		SecretType: types.SecretTypePrivateKey,
 	},
@@ -520,7 +598,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"BEGIN PRIVATE KEY"},
 		Pattern: regexp.MustCompile(
-			`-----BEGIN PRIVATE KEY-----`,
+			`-----BEGIN PRIVATE KEY-----` + restOfKeyLine,
 		),
 		SecretType: types.SecretTypePrivateKey,
 	},
@@ -531,10 +609,7 @@ var builtinRules = []*types.Rule{
 		Keywords: []string{
 			"password", "passwd", "pwd",
 		},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:password|passwd|pwd)\s*` +
-				`[:=]\s*['"]([^'"]{8,})['"]`,
-		),
+		Pattern:     assignedSecret(`password|passwd|pwd`, 8),
 		SecretGroup: 1,
 		Entropy:     ptr(3.0),
 		SecretType:  types.SecretTypePassword,
@@ -544,10 +619,7 @@ var builtinRules = []*types.Rule{
 		Description: "Secret in Assignment",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"secret"},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:secret|secret_key|secretkey)\s*` +
-				`[:=]\s*['"]([^'"]{8,})['"]`,
-		),
+		Pattern:     assignedSecret(`secret(?:[_-]?key)?`, 8),
 		SecretGroup: 1,
 		Entropy:     ptr(3.0),
 		SecretType:  types.SecretTypePassword,
@@ -556,11 +628,11 @@ var builtinRules = []*types.Rule{
 		ID:          "generic-api-key",
 		Description: "API Key in Assignment",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"api_key", "apikey"},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:api_?key|api_?secret)\s*` +
-				`[:=]\s*['"]([^'"]{16,})['"]`,
-		),
+		Keywords: []string{
+			"api_key", "api-key", "apikey",
+			"api_secret", "api-secret", "apisecret",
+		},
+		Pattern:     assignedSecret(`api[_-]?(?:key|secret)`, 16),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
 		SecretType:  types.SecretTypeAPIKey,
@@ -569,10 +641,10 @@ var builtinRules = []*types.Rule{
 		ID:          "generic-token",
 		Description: "Token in Assignment",
 		Severity:    types.SeverityMedium,
-		Keywords:    []string{"token", "auth_token", "access_token"},
+		Keywords:    []string{"token", "bearer"},
 		Pattern: regexp.MustCompile(
-			`(?i)(?:token|auth_token|access_token|bearer)\s*` +
-				`[:=]\s*['"]([^'"]{16,})['"]`,
+			assignedSecret(`token|bearer`, 16).String() +
+				`|\bbearer\s+([\w\-.~+/=]*[0-9][\w\-.~+/=]*)`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -617,9 +689,9 @@ var builtinRules = []*types.Rule{
 		ID:          "redis-connection",
 		Description: "Redis Connection String",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"redis://"},
+		Keywords:    []string{"redis://", "rediss://"},
 		Pattern: regexp.MustCompile(
-			`(redis://[^\s'"}{]+:[^\s'"}{@]+@[^\s'"}{]+)`,
+			`(rediss?://[^\s'"}{]*:[^\s'"}{@]+@[^\s'"}{]+)`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeConnectionString,
@@ -642,7 +714,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"hvs.", "hvb.", "hvr."},
 		Pattern: regexp.MustCompile(
-			`\b(hv[sbr]\.[a-zA-Z0-9\-_]{24,})\b`,
+			`\b(hv[sbr]\.[a-zA-Z0-9\-_]{24,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -653,7 +725,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"atlasv1"},
 		Pattern: regexp.MustCompile(
-			`\b([a-zA-Z0-9]{14}\.atlasv1\.[a-zA-Z0-9\-_]{60,})\b`,
+			`\b([a-zA-Z0-9]{14}\.atlasv1\.[a-zA-Z0-9\-_]{60,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -662,10 +734,9 @@ var builtinRules = []*types.Rule{
 		ID:          "datadog-api-key",
 		Description: "Datadog API Key",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"datadog", "dd_api_key"},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:datadog|dd)[\s_-]*api[\s_-]*key\s*[:=]\s*` +
-				`['"]?([a-f0-9]{32})['"]?\b`,
+		Keywords:    []string{"datadog", "dd_api", "dd-api", "ddapi"},
+		Pattern: assigned(
+			`(?:datadog|dd)[\s_-]*api[\s_-]*key`, `[a-f0-9]{32}`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -674,10 +745,14 @@ var builtinRules = []*types.Rule{
 		ID:          "newrelic-license-key",
 		Description: "New Relic License Key",
 		Severity:    types.SeverityMedium,
-		Keywords:    []string{"newrelic", "new_relic", "license_key"},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:new[\s_-]*relic|nr)[\s_-]*(?:license|insert)` +
-				`[\s_-]*key\s*[:=]\s*['"]?([a-f0-9]{40})['"]?\b`,
+		Keywords: []string{
+			"relic", "nr_license", "nr-license", "nrlicense",
+			"nr_insert", "nr-insert", "nrinsert",
+		},
+		Pattern: assigned(
+			`(?:new[\s_-]*relic|nr)[\s_-]*(?:license|insert)[\s_-]*key`,
+			`[a-f0-9]{40}|NRII-[a-zA-Z0-9\-_]{25,32}|`+
+				`(?:[a-f0-9]{32}|eu01xx[a-f0-9]{26})FFFFNRAL`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -688,7 +763,8 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"telegram", "bot"},
 		Pattern: regexp.MustCompile(
-			`\b([0-9]{8,10}:[A-Za-z0-9_\-]{35})\b`,
+			`(?:\b|bot)([0-9]{8,10}:[A-Za-z0-9_\-]{35})` +
+				`(?:[^A-Za-z0-9_\-]|$)`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -701,7 +777,7 @@ var builtinRules = []*types.Rule{
 		Pattern: regexp.MustCompile(
 			`\b([MN][A-Za-z0-9]{23,}\.` +
 				`[A-Za-z0-9\-_]{6}\.` +
-				`[A-Za-z0-9\-_]{27,})\b`,
+				`[A-Za-z0-9\-_]{27,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -710,7 +786,10 @@ var builtinRules = []*types.Rule{
 		ID:          "discord-webhook",
 		Description: "Discord Webhook URL",
 		Severity:    types.SeverityMedium,
-		Keywords:    []string{"discord.com/api/webhooks"},
+		Keywords: []string{
+			"discord.com/api/webhooks",
+			"discordapp.com/api/webhooks",
+		},
 		Pattern: regexp.MustCompile(
 			`(https://discord(?:app)?\.com/api/webhooks/` +
 				`[0-9]+/[a-zA-Z0-9\-_]+)`,
@@ -722,11 +801,10 @@ var builtinRules = []*types.Rule{
 		ID:          "heroku-api-key",
 		Description: "Heroku API Key",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"heroku", "HEROKU_API_KEY"},
-		Pattern: regexp.MustCompile(
-			`(?i)heroku[\s_-]*api[\s_-]*key\s*[:=]\s*` +
-				`['"]?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-` +
-				`[0-9a-f]{4}-[0-9a-f]{12})['"]?`,
+		Keywords:    []string{"heroku"},
+		Pattern: assigned(
+			`heroku[\s_-]*api[\s_-]*key`,
+			uuid+`|HRKU-AA[a-zA-Z0-9\-_]{58}`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -735,14 +813,9 @@ var builtinRules = []*types.Rule{
 		ID:          "supabase-service-key",
 		Description: "Supabase Service Role Key",
 		Severity:    types.SeverityCritical,
-		Keywords: []string{
-			"supabase_service_role",
-			"service_role_key",
-			"SUPABASE_SERVICE",
-		},
-		Pattern: regexp.MustCompile(
-			`(?i)supabase[\s_-]*service[\s_-]*role[\s_-]*key?\s*[:=]\s*` +
-				`['"]?(eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+)['"]?`,
+		Keywords:    []string{"supabase"},
+		Pattern: assigned(
+			`supabase[\s_-]*service[\s_-]*(?:role[\s_-]*)?(?:key)?`, jwt,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -808,7 +881,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"sk-proj-"},
 		Pattern: regexp.MustCompile(
-			`\b(sk-proj-[a-zA-Z0-9\-_]{80,})\b`,
+			`\b(sk-proj-[a-zA-Z0-9\-_]{80,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -819,7 +892,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"sk-ant-"},
 		Pattern: regexp.MustCompile(
-			`\b(sk-ant-[a-zA-Z0-9\-_]{80,})\b`,
+			`\b(sk-ant-[a-zA-Z0-9\-_]{80,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -841,7 +914,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"hvb."},
 		Pattern: regexp.MustCompile(
-			`\b(hvb\.[a-zA-Z0-9\-_]{100,})\b`,
+			`\b(hvb\.[a-zA-Z0-9\-_]{100,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -852,7 +925,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"dp.st."},
 		Pattern: regexp.MustCompile(
-			`\b(dp\.st\.[a-zA-Z0-9\-_]{40,})\b`,
+			`\b(dp\.st\.(?:[a-z0-9\-_]{2,35}\.)?[a-zA-Z0-9]{40,})\b`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -906,9 +979,9 @@ var builtinRules = []*types.Rule{
 		Description: "Confluent Access Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"confluent"},
-		Pattern: regexp.MustCompile(
-			`(?i)confluent[\s_-]*(?:api[\s_-]*)?(?:key|secret)\s*` +
-				`[:=]\s*['"]?([a-zA-Z0-9]{16})['"]?`,
+		Pattern: assigned(
+			`confluent[\s_-]*(?:api[\s_-]*)?(?:key|secret)`,
+			`[a-zA-Z0-9]{16}|[a-zA-Z0-9+/]{64}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -918,9 +991,10 @@ var builtinRules = []*types.Rule{
 		ID:          "grafana-api-key",
 		Description: "Grafana API Key or Service Account Token",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"glsa_", "eyJr"},
+		Keywords:    []string{"glsa_", "eyJrIjoi"},
 		Pattern: regexp.MustCompile(
-			`\b(glsa_[a-zA-Z0-9]{32}_[a-f0-9]{8})\b`,
+			`\b(glsa_[a-zA-Z0-9]{32}_[a-f0-9]{8}\b|` +
+				`eyJrIjoi[a-zA-Z0-9+/]{60,}={0,2})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -931,7 +1005,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"glc_"},
 		Pattern: regexp.MustCompile(
-			`\b(glc_[a-zA-Z0-9\-_+=]{32,})\b`,
+			`\b(glc_[a-zA-Z0-9\-_+/=]{32,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -941,9 +1015,8 @@ var builtinRules = []*types.Rule{
 		Description: "Cloudflare API Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"cloudflare"},
-		Pattern: regexp.MustCompile(
-			`(?i)cloudflare[\s_-]*(?:api[\s_-]*)?key\s*[:=]\s*` +
-				`['"]?([a-f0-9]{37})['"]?`,
+		Pattern: assigned(
+			`cloudflare[\s_-]*(?:api[\s_-]*)?key`, `[a-f0-9]{37}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -954,9 +1027,8 @@ var builtinRules = []*types.Rule{
 		Description: "Cloudflare API Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"cloudflare"},
-		Pattern: regexp.MustCompile(
-			`(?i)cloudflare[\s_-]*(?:api[\s_-]*)?token\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9_\-]{40})['"]?`,
+		Pattern: assigned(
+			`cloudflare[\s_-]*(?:api[\s_-]*)?token`, `[a-zA-Z0-9_\-]{40}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -978,9 +1050,8 @@ var builtinRules = []*types.Rule{
 		Description: "Vercel Access Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"vercel"},
-		Pattern: regexp.MustCompile(
-			`(?i)vercel[\s_-]*(?:api[\s_-]*)?token\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9]{24})['"]?`,
+		Pattern: assigned(
+			`vercel[\s_-]*(?:api[\s_-]*)?token`, `[a-zA-Z0-9]{24}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -992,7 +1063,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"nfp_"},
 		Pattern: regexp.MustCompile(
-			`\b(nfp_[a-zA-Z0-9]{40,})\b`,
+			`\b(nfp_[a-zA-Z0-9_]{36,})\b`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1014,7 +1085,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityMedium,
 		Keywords:    []string{"figd_"},
 		Pattern: regexp.MustCompile(
-			`\b(figd_[a-zA-Z0-9\-_]{40,})\b`,
+			`\b(figd_[a-zA-Z0-9\-_]{40,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1025,7 +1096,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"fo1_"},
 		Pattern: regexp.MustCompile(
-			`\b(fo1_[a-zA-Z0-9_\-]{40,})\b`,
+			`\b(fo1_[a-zA-Z0-9_\-]{40,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1036,7 +1107,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"pscale_tkn_"},
 		Pattern: regexp.MustCompile(
-			`\b(pscale_tkn_[a-zA-Z0-9\-_]{40,})\b`,
+			`\b(pscale_tkn_[a-zA-Z0-9\-_]{40,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1047,7 +1118,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"pscale_pw_"},
 		Pattern: regexp.MustCompile(
-			`\b(pscale_pw_[a-zA-Z0-9\-_]{40,})\b`,
+			`\b(pscale_pw_[a-zA-Z0-9\-_]{40,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypePassword,
@@ -1058,7 +1129,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"r8_"},
 		Pattern: regexp.MustCompile(
-			`\b(r8_[a-zA-Z0-9]{38,})\b`,
+			`\b(r8_[a-zA-Z0-9]{37,})\b`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1069,7 +1140,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"sntrys_"},
 		Pattern: regexp.MustCompile(
-			`\b(sntrys_[a-zA-Z0-9\-_]{60,})\b`,
+			`\b(sntrys_[a-zA-Z0-9\-_+/=]{60,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1080,7 +1151,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"ATATT"},
 		Pattern: regexp.MustCompile(
-			`\b(ATATT[a-zA-Z0-9\-_]{50,})\b`,
+			`\b(ATATT[a-zA-Z0-9\-_=]{50,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1091,7 +1162,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityMedium,
 		Keywords:    []string{"pk.eyJ"},
 		Pattern: regexp.MustCompile(
-			`\b(pk\.eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+)\b`,
+			`\b(pk\.eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+)`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1102,7 +1173,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"sk.eyJ"},
 		Pattern: regexp.MustCompile(
-			`\b(sk\.eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+)\b`,
+			`\b(sk\.eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+)`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1122,10 +1193,9 @@ var builtinRules = []*types.Rule{
 		ID:          "facebook-app-secret",
 		Description: "Facebook/Meta App Secret",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"facebook", "fb_secret", "app_secret"},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:facebook|fb)[\s_-]*(?:app[\s_-]*)?secret\s*[:=]\s*` +
-				`['"]?([a-f0-9]{32})['"]?`,
+		Keywords:    []string{"facebook", "fb_", "fb-", "fbapp", "fbsecret"},
+		Pattern: assigned(
+			`(?:facebook|fb)[\s_-]*(?:app[\s_-]*)?secret`, `[a-f0-9]{32}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1136,9 +1206,9 @@ var builtinRules = []*types.Rule{
 		Description: "Twitter/X API Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"twitter", "x_api_key"},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:twitter|x)[\s_-]*(?:api[\s_-]*)?(?:key|secret)\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9]{25,50})['"]?`,
+		Pattern: assigned(
+			`(?:twitter|x)[\s_-]*(?:api[\s_-]*)?(?:key|secret)`,
+			`[a-zA-Z0-9]{25,50}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1148,10 +1218,9 @@ var builtinRules = []*types.Rule{
 		ID:          "discord-client-secret",
 		Description: "Discord Client Secret",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"discord", "client_secret"},
-		Pattern: regexp.MustCompile(
-			`(?i)discord[\s_-]*client[\s_-]*secret\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9\-_]{32})['"]?`,
+		Keywords:    []string{"discord"},
+		Pattern: assigned(
+			`discord[\s_-]*client[\s_-]*secret`, `[a-zA-Z0-9\-_]{32}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1162,9 +1231,9 @@ var builtinRules = []*types.Rule{
 		Description: "Okta API Token",
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"okta", "ssws"},
-		Pattern: regexp.MustCompile(
-			`(?i)(?:okta[\s_-]*(?:api[\s_-]*)?token|SSWS)\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9\-_]{30,})['"]?`,
+		Pattern: assigned(
+			`(?:okta[\s_-]*(?:api[\s_-]*)?token|\bSSWS)`,
+			`[a-zA-Z0-9\-_]{30,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1175,9 +1244,7 @@ var builtinRules = []*types.Rule{
 		Description: "LaunchDarkly SDK Key",
 		Severity:    types.SeverityMedium,
 		Keywords:    []string{"launchdarkly", "launch_darkly"},
-		Pattern: regexp.MustCompile(
-			`\b(sdk-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\b`,
-		),
+		Pattern:     regexp.MustCompile(`\b(sdk-` + uuid + `)\b`),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
 	},
@@ -1186,9 +1253,7 @@ var builtinRules = []*types.Rule{
 		Description: "LaunchDarkly API Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"launchdarkly", "launch_darkly"},
-		Pattern: regexp.MustCompile(
-			`\b(api-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\b`,
-		),
+		Pattern:     regexp.MustCompile(`\b(api-` + uuid + `)\b`),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
 	},
@@ -1197,9 +1262,8 @@ var builtinRules = []*types.Rule{
 		Description: "Algolia API Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"algolia"},
-		Pattern: regexp.MustCompile(
-			`(?i)algolia[\s_-]*(?:api[\s_-]*)?(?:key|secret)\s*[:=]\s*` +
-				`['"]?([a-f0-9]{32})['"]?`,
+		Pattern: assigned(
+			`algolia[\s_-]*(?:api[\s_-]*)?(?:key|secret)`, `[a-f0-9]{32}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1222,7 +1286,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"sq0atp-"},
 		Pattern: regexp.MustCompile(
-			`\b(sq0atp-[a-zA-Z0-9\-_]{22})\b`,
+			`\b(sq0atp-[a-zA-Z0-9\-_]{22})` + endOfKey,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1233,7 +1297,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"sq0csp-"},
 		Pattern: regexp.MustCompile(
-			`\b(sq0csp-[a-zA-Z0-9\-_]{43})\b`,
+			`\b(sq0csp-[a-zA-Z0-9\-_]{43})` + endOfKey,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -1254,8 +1318,9 @@ var builtinRules = []*types.Rule{
 		Description: "Mailgun Private API Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"mailgun"},
-		Pattern: regexp.MustCompile(
-			`(?i)mailgun[\s_-]*(?:api[\s_-]*)?key\s*[:=]\s*['"]?(key-[a-f0-9]{32})['"]?`,
+		Pattern: assigned(
+			`mailgun[\s_-]*(?:api[\s_-]*)?key`,
+			`key-[a-f0-9]{32}|[a-f0-9]{32}-[a-f0-9]{8}-[a-f0-9]{8}`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -1266,7 +1331,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"re_"},
 		Pattern: regexp.MustCompile(
-			`\b(re_[a-zA-Z0-9_]{36,})\b`,
+			`\b(re_[a-zA-Z0-9]{8}_[a-zA-Z0-9]{24})\b`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -1288,7 +1353,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"pplx-"},
 		Pattern: regexp.MustCompile(
-			`\b(pplx-[a-f0-9]{48})\b`,
+			`\b(pplx-[a-zA-Z0-9]{48})\b`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -1299,7 +1364,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"ops_"},
 		Pattern: regexp.MustCompile(
-			`\b(ops_[a-zA-Z0-9+/=\-_]{43,})\b`,
+			`\b(ops_[a-zA-Z0-9+/=\-_]{43,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1363,9 +1428,9 @@ var builtinRules = []*types.Rule{
 		ID:          "dynatrace-api-token",
 		Description: "Dynatrace API Token",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"dynatrace"},
+		Keywords:    []string{"dt0"},
 		Pattern: regexp.MustCompile(
-			`\b(dt0[a-zA-Z]{2}\.[a-zA-Z0-9]{24}\.[a-zA-Z0-9]{64})\b`,
+			`\b(dt0[a-z][0-9]{2}\.[A-Z0-9]{24}\.[A-Z0-9]{64})\b`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1387,7 +1452,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"AAAA"},
 		Pattern: regexp.MustCompile(
-			`\b(AAAA[a-zA-Z0-9_\-]{7}:APA91[a-zA-Z0-9_\-]{100,})\b`,
+			`\b(AAAA[a-zA-Z0-9_\-]{7}:APA91[a-zA-Z0-9_\-]{100,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -1398,7 +1463,8 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityMedium,
 		Keywords:    []string{"webhook.office.com"},
 		Pattern: regexp.MustCompile(
-			`(https://[a-z0-9]+\.webhook\.office\.com/webhookb2/[a-f0-9\-@/]{60,})`,
+			`(https://[a-zA-Z0-9\-]+\.webhook\.office\.com/webhookb2/` +
+				uuid + `@` + uuid + `/IncomingWebhook/[a-zA-Z0-9/\-_]+)`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1407,10 +1473,9 @@ var builtinRules = []*types.Rule{
 		ID:          "hubspot-private-app-token",
 		Description: "HubSpot Private App Token",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"hubspot"},
+		Keywords:    []string{"pat-"},
 		Pattern: regexp.MustCompile(
-			`\b(pat-[a-z]{2,3}-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-` +
-				`[a-f0-9]{4}-[a-f0-9]{12})\b`,
+			`\b(pat-[a-z]{2}[0-9]-` + uuid + `)\b`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1421,7 +1486,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"pscale_deploy_"},
 		Pattern: regexp.MustCompile(
-			`\b(pscale_deploy_[a-zA-Z0-9\-_]{40,})\b`,
+			`\b(pscale_deploy_[a-zA-Z0-9\-_]{40,})`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1432,7 +1497,7 @@ var builtinRules = []*types.Rule{
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"dp.ct."},
 		Pattern: regexp.MustCompile(
-			`\b(dp\.ct\.[a-zA-Z0-9\-_]{40,})\b`,
+			`\b(dp\.ct\.[a-zA-Z0-9]{40,})\b`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1463,7 +1528,7 @@ var builtinRules = []*types.Rule{
 		ID:          "braintree-access-token",
 		Description: "Braintree Production Access Token",
 		Severity:    types.SeverityCritical,
-		Keywords:    []string{"braintree"},
+		Keywords:    []string{"access_token$production$"},
 		Pattern: regexp.MustCompile(
 			`\b(access_token\$production\$[a-z0-9]{16}\$[a-f0-9]{32})\b`,
 		),
@@ -1486,10 +1551,7 @@ var builtinRules = []*types.Rule{
 		Description: "Turso Database Auth Token",
 		Severity:    types.SeverityCritical,
 		Keywords:    []string{"turso"},
-		Pattern: regexp.MustCompile(
-			`(?i)turso[\s_-]*(?:auth[\s_-]*)?token\s*[:=]\s*` +
-				`['"]?(eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+)['"]?`,
-		),
+		Pattern:     assigned(`turso[\s_-]*(?:auth[\s_-]*)?token`, jwt),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
 	},
@@ -1497,9 +1559,9 @@ var builtinRules = []*types.Rule{
 		ID:          "twilio-auth-token",
 		Description: "Twilio Auth Token",
 		Severity:    types.SeverityCritical,
-		Keywords:    []string{"twilio", "auth_token"},
-		Pattern: regexp.MustCompile(
-			`(?i)twilio[\s_-]*auth[\s_-]*token\s*[:=]\s*['"]?([a-f0-9]{32})['"]?`,
+		Keywords:    []string{"twilio"},
+		Pattern: assigned(
+			`twilio[\s_-]*auth[\s_-]*token`, `[a-f0-9]{32}`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1508,10 +1570,10 @@ var builtinRules = []*types.Rule{
 		ID:          "pagerduty-api-key",
 		Description: "PagerDuty API Key",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"pagerduty"},
-		Pattern: regexp.MustCompile(
-			`(?i)pager[\s_-]*duty[\s_-]*(?:api[\s_-]*)?(?:key|token)\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9_\-+]{20,})['"]?`,
+		Keywords:    []string{"pagerduty", "pager_duty", "pager-duty"},
+		Pattern: assigned(
+			`pager[\s_-]*duty[\s_-]*(?:api[\s_-]*)?(?:key|token)`,
+			`[a-zA-Z0-9_\-+]{20,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1522,10 +1584,7 @@ var builtinRules = []*types.Rule{
 		Description: "Snyk API Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"snyk"},
-		Pattern: regexp.MustCompile(
-			`(?i)snyk[\s_-]*(?:api[\s_-]*)?token\s*[:=]\s*` +
-				`['"]?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?`,
-		),
+		Pattern:     assigned(`snyk[\s_-]*(?:api[\s_-]*)?token`, uuid),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
 	},
@@ -1534,8 +1593,9 @@ var builtinRules = []*types.Rule{
 		Description: "Honeycomb API Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"honeycomb"},
-		Pattern: regexp.MustCompile(
-			`(?i)honeycomb[\s_-]*(?:api[\s_-]*)?(?:key|token)\s*[:=]\s*['"]?([a-zA-Z0-9]{22,64})['"]?`,
+		Pattern: assigned(
+			`honeycomb[\s_-]*(?:api[\s_-]*)?(?:key|token)`,
+			`[a-zA-Z0-9]{22,64}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1545,9 +1605,9 @@ var builtinRules = []*types.Rule{
 		ID:          "segment-write-key",
 		Description: "Segment Write Key",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"segment", "write_key"},
-		Pattern: regexp.MustCompile(
-			`(?i)segment[\s_-]*write[\s_-]*key\s*[:=]\s*['"]?([a-zA-Z0-9]{32,})['"]?`,
+		Keywords:    []string{"segment"},
+		Pattern: assigned(
+			`segment[\s_-]*write[\s_-]*key`, `[a-zA-Z0-9]{32,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1558,8 +1618,8 @@ var builtinRules = []*types.Rule{
 		Description: "Rollbar Access Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"rollbar"},
-		Pattern: regexp.MustCompile(
-			`(?i)rollbar[\s_-]*(?:access[\s_-]*)?token\s*[:=]\s*['"]?([a-f0-9]{32})['"]?`,
+		Pattern: assigned(
+			`rollbar[\s_-]*(?:access[\s_-]*)?token`, `[a-f0-9]{32}`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1569,8 +1629,8 @@ var builtinRules = []*types.Rule{
 		Description: "Zendesk API Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"zendesk"},
-		Pattern: regexp.MustCompile(
-			`(?i)zendesk[\s_-]*(?:api[\s_-]*)?token\s*[:=]\s*['"]?([a-zA-Z0-9]{40,})['"]?`,
+		Pattern: assigned(
+			`zendesk[\s_-]*(?:api[\s_-]*)?token`, `[a-zA-Z0-9]{40,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1581,8 +1641,9 @@ var builtinRules = []*types.Rule{
 		Description: "Hetzner Cloud API Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"hetzner"},
-		Pattern: regexp.MustCompile(
-			`(?i)hetzner[\s_-]*(?:api[\s_-]*)?(?:key|token)\s*[:=]\s*['"]?([a-zA-Z0-9]{64})['"]?`,
+		Pattern: assigned(
+			`hetzner[\s_-]*(?:api[\s_-]*)?(?:key|token)`,
+			`[a-zA-Z0-9]{64}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1593,8 +1654,9 @@ var builtinRules = []*types.Rule{
 		Description: "Linode API Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"linode"},
-		Pattern: regexp.MustCompile(
-			`(?i)linode[\s_-]*(?:api[\s_-]*)?(?:key|token)\s*[:=]\s*['"]?([a-zA-Z0-9]{64})['"]?`,
+		Pattern: assigned(
+			`linode[\s_-]*(?:api[\s_-]*)?(?:key|token)`,
+			`[a-zA-Z0-9]{64}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1605,9 +1667,9 @@ var builtinRules = []*types.Rule{
 		Description: "Vultr API Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"vultr"},
-		Pattern: regexp.MustCompile(
-			`(?i)vultr[\s_-]*(?:api[\s_-]*)?(?:key|token)\s*[:=]\s*` +
-				`['"]?([A-Z0-9]{8}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{12})['"]?`,
+		Pattern: assigned(
+			`vultr[\s_-]*(?:api[\s_-]*)?(?:key|token)`,
+			`[a-zA-Z0-9]{36}`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -1617,8 +1679,9 @@ var builtinRules = []*types.Rule{
 		Description: "Buildkite API Access Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"buildkite"},
-		Pattern: regexp.MustCompile(
-			`(?i)buildkite[\s_-]*(?:api[\s_-]*)?(?:key|token)\s*[:=]\s*['"]?([a-zA-Z0-9\-_]{20,})['"]?`,
+		Pattern: assigned(
+			`buildkite[\s_-]*(?:api[\s_-]*)?(?:key|token)`,
+			`[a-zA-Z0-9\-_]{20,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1629,8 +1692,8 @@ var builtinRules = []*types.Rule{
 		Description: "Mixpanel Project Secret",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"mixpanel"},
-		Pattern: regexp.MustCompile(
-			`(?i)mixpanel[\s_-]*(?:api[\s_-]*)?secret\s*[:=]\s*['"]?([a-f0-9]{32})['"]?`,
+		Pattern: assigned(
+			`mixpanel[\s_-]*(?:api[\s_-]*)?secret`, `[a-f0-9]{32}`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,
@@ -1640,8 +1703,8 @@ var builtinRules = []*types.Rule{
 		Description: "Freshdesk API Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"freshdesk"},
-		Pattern: regexp.MustCompile(
-			`(?i)freshdesk[\s_-]*(?:api[\s_-]*)?key\s*[:=]\s*['"]?([a-zA-Z0-9]{20,})['"]?`,
+		Pattern: assigned(
+			`freshdesk[\s_-]*(?:api[\s_-]*)?key`, `[a-zA-Z0-9]{20,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1651,10 +1714,10 @@ var builtinRules = []*types.Rule{
 		ID:          "elastic-api-key",
 		Description: "Elasticsearch API Key",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"elastic", "elasticsearch"},
-		Pattern: regexp.MustCompile(
-			`(?i)elastic(?:search)?[\s_-]*(?:api[\s_-]*)?(?:key|token)\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9+/=]{32,})['"]?`,
+		Keywords:    []string{"elastic"},
+		Pattern: assigned(
+			`elastic(?:search)?[\s_-]*(?:api[\s_-]*)?(?:key|token)`,
+			`[a-zA-Z0-9+/=]{32,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1665,9 +1728,9 @@ var builtinRules = []*types.Rule{
 		Description: "Coinbase API Key",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"coinbase"},
-		Pattern: regexp.MustCompile(
-			`(?i)coinbase[\s_-]*(?:api[\s_-]*)?(?:key|secret|token)\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9_\-]{32,})['"]?`,
+		Pattern: assigned(
+			`coinbase[\s_-]*(?:api[\s_-]*)?(?:key|secret|token)`,
+			`[a-zA-Z0-9_\-]{32,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1677,11 +1740,8 @@ var builtinRules = []*types.Rule{
 		ID:          "supabase-anon-key",
 		Description: "Supabase Anonymous Key",
 		Severity:    types.SeverityMedium,
-		Keywords:    []string{"supabase_anon_key", "SUPABASE_ANON"},
-		Pattern: regexp.MustCompile(
-			`(?i)supabase[\s_-]*anon[\s_-]*key\s*[:=]\s*` +
-				`['"]?(eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+)['"]?`,
-		),
+		Keywords:    []string{"supabase"},
+		Pattern:     assigned(`supabase[\s_-]*anon[\s_-]*key`, jwt),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
 	},
@@ -1689,9 +1749,10 @@ var builtinRules = []*types.Rule{
 		ID:          "ibm-cloud-api-key",
 		Description: "IBM Cloud API Key",
 		Severity:    types.SeverityHigh,
-		Keywords:    []string{"ibm", "ibmcloud"},
-		Pattern: regexp.MustCompile(
-			`(?i)ibm(?:cloud)?[\s_-]*(?:api[\s_-]*)?key\s*[:=]\s*['"]?([a-zA-Z0-9_\-]{44})['"]?`,
+		Keywords:    []string{"ibm"},
+		Pattern: assigned(
+			`ibm(?:cloud)?[\s_-]*(?:api[\s_-]*)?key`,
+			`[a-zA-Z0-9_\-]{44}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1702,8 +1763,9 @@ var builtinRules = []*types.Rule{
 		Description: "Upstash REST API Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"upstash"},
-		Pattern: regexp.MustCompile(
-			`(?i)upstash[\s_-]*(?:rest[\s_-]*)?(?:token|url)\s*[:=]\s*['"]?([a-zA-Z0-9+/=_\-]{80,})['"]?`,
+		Pattern: assigned(
+			`upstash[\s_-]*(?:redis[\s_-]*)?(?:rest[\s_-]*)?token`,
+			`[a-zA-Z0-9+/=_\-]{40,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1714,9 +1776,8 @@ var builtinRules = []*types.Rule{
 		Description: "Postmark Server Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"postmark"},
-		Pattern: regexp.MustCompile(
-			`(?i)postmark[\s_-]*(?:server[\s_-]*)?(?:api[\s_-]*)?token\s*[:=]\s*` +
-				`['"]?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?`,
+		Pattern: assigned(
+			`postmark[\s_-]*(?:server[\s_-]*)?(?:api[\s_-]*)?token`, uuid,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeToken,
@@ -1726,9 +1787,10 @@ var builtinRules = []*types.Rule{
 		Description: "Contentful Content Delivery API Token",
 		Severity:    types.SeverityMedium,
 		Keywords:    []string{"contentful"},
-		Pattern: regexp.MustCompile(
-			`(?i)contentful[\s_-]*(?:delivery[\s_-]*)?(?:api[\s_-]*)?(?:key|token)\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9_\-]{43,})['"]?`,
+		Pattern: assigned(
+			`contentful[\s_-]*(?:delivery[\s_-]*)?(?:api[\s_-]*)?`+
+				`(?:key|token)`,
+			`[a-zA-Z0-9_\-]{43,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1739,9 +1801,10 @@ var builtinRules = []*types.Rule{
 		Description: "Intercom Access Token",
 		Severity:    types.SeverityHigh,
 		Keywords:    []string{"intercom"},
-		Pattern: regexp.MustCompile(
-			`(?i)intercom[\s_-]*(?:access[\s_-]*)?(?:api[\s_-]*)?(?:key|token)\s*[:=]\s*` +
-				`['"]?([a-zA-Z0-9_\-]{60,})['"]?`,
+		Pattern: assigned(
+			`intercom[\s_-]*(?:access[\s_-]*)?(?:api[\s_-]*)?`+
+				`(?:key|token)`,
+			`[a-zA-Z0-9_\-=]{60,}`,
 		),
 		SecretGroup: 1,
 		Entropy:     ptr(3.5),
@@ -1752,8 +1815,9 @@ var builtinRules = []*types.Rule{
 		Description: "Amplitude API Key",
 		Severity:    types.SeverityMedium,
 		Keywords:    []string{"amplitude"},
-		Pattern: regexp.MustCompile(
-			`(?i)amplitude[\s_-]*(?:api[\s_-]*)?(?:key|secret)\s*[:=]\s*['"]?([a-f0-9]{32})['"]?`,
+		Pattern: assigned(
+			`amplitude[\s_-]*(?:api[\s_-]*)?(?:key|secret)`,
+			`[a-f0-9]{32}`,
 		),
 		SecretGroup: 1,
 		SecretType:  types.SecretTypeAPIKey,

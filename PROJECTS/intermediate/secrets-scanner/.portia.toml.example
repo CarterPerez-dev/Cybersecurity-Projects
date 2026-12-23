@@ -1,8 +1,10 @@
 # ©AngelaMos | 2026
 # .portia.toml
 
+# "portia config rules" lists the rule IDs. With enable, no other rule runs.
 [rules]
-# disable = ["generic-password"]
+# disable = ["generic-password", "high-entropy-string"]
+# enable = ["aws-access-key-id"]
 
 [scan]
 max_file_size = 1048576
@@ -18,7 +20,9 @@ no_color = false
 [hibp]
 enabled = false
 
+# paths and values are regular expressions that may match anywhere in the path
+# or the secret. stopwords are plain words of at least 4 characters.
 [allowlist]
-# paths = ["test/fixtures/"]
+# paths = ["^test/fixtures/"]
 # values = ["my_test_value"]
 # stopwords = ["mycompany"]

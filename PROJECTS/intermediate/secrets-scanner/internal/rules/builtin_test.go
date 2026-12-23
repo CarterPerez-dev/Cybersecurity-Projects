@@ -11,12 +11,18 @@ Tests:
     Twilio, Slack, JWT, SSH/PGP keys, DB connection strings, Shopify, npm, PyPI, Docker,
     Vault, DigitalOcean, Grafana, Databricks, HuggingFace, Supabase, and more)
   MatchKeywords routes content to the correct rule by keyword
+  Whatever a pattern can match contains one of the rule's own keywords, except
+    for the formats in keywordsAreContext, which are too common to report
+    without a hint of the provider nearby
   No false positives on benign code patterns (imports, constants, comments, loops)
 */
 
 package rules
 
 import (
+	"math/rand/v2"
+	"regexp/syntax"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -136,7 +142,8 @@ func TestBuiltinPatternMatches(t *testing.T) { //nolint:funlen,gocognit
 		"azure storage key": {
 			ruleID: "azure-storage-key",
 			input: `AccountKey=` +
-				`abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz`,
+				`Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsu` +
+				`Fq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==`,
 			wantMatch: true,
 		},
 		"slack bot token": {
@@ -480,6 +487,89 @@ func TestBuiltinPatternMatches(t *testing.T) { //nolint:funlen,gocognit
 			}
 		})
 	}
+}
+
+const samplesPerRule = 100
+
+var keywordsAreContext = map[string]bool{
+	"telegram-bot-token":   true,
+	"discord-bot-token":    true,
+	"launchdarkly-sdk-key": true,
+	"launchdarkly-api-key": true,
+	"twitter-api-key":      true,
+}
+
+func TestKeywordsSelectEverythingAPatternMatches(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	RegisterBuiltins(reg)
+	rng := rand.New(rand.NewPCG(1, 2))
+
+	for _, rule := range reg.All() {
+		tree, err := syntax.Parse(rule.Pattern.String(), syntax.Perl)
+		require.NoError(t, err)
+
+		matched := 0
+		for range samplesPerRule {
+			text := sampleOf(rng, tree)
+			if !rule.Pattern.MatchString(text) {
+				continue
+			}
+			matched++
+			if !keywordsAreContext[rule.ID] {
+				require.Contains(t, reg.MatchKeywords(text), rule,
+					"%s has no keyword for %q", rule.ID, text)
+			}
+		}
+		assert.Positive(t, matched, "no sample matched %s", rule.ID)
+	}
+}
+
+func sampleOf(rng *rand.Rand, re *syntax.Regexp) string {
+	var b strings.Builder
+	repeat := func(times int) {
+		for range times {
+			b.WriteString(sampleOf(rng, re.Sub[0]))
+		}
+	}
+
+	switch re.Op { //nolint:exhaustive
+	case syntax.OpLiteral:
+		b.WriteString(string(re.Rune))
+	case syntax.OpCharClass:
+		b.WriteRune(sampleOfClass(rng, re.Rune))
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			b.WriteString(sampleOf(rng, sub))
+		}
+	case syntax.OpAlternate:
+		b.WriteString(sampleOf(rng, re.Sub[rng.IntN(len(re.Sub))]))
+	case syntax.OpCapture:
+		repeat(1)
+	case syntax.OpStar, syntax.OpQuest:
+		repeat(rng.IntN(2))
+	case syntax.OpPlus:
+		repeat(1 + rng.IntN(2))
+	case syntax.OpRepeat:
+		repeat(re.Min)
+	}
+	return b.String()
+}
+
+func sampleOfClass(rng *rand.Rand, ranges []rune) rune {
+	var visible []rune
+	for c := rune('!'); c <= '~'; c++ {
+		for i := 0; i < len(ranges); i += 2 {
+			if ranges[i] <= c && c <= ranges[i+1] {
+				visible = append(visible, c)
+			}
+		}
+	}
+	if len(visible) == 0 {
+		return ' '
+	}
+	return visible[rng.IntN(len(visible))]
 }
 
 func TestBuiltinKeywordMatches(t *testing.T) {

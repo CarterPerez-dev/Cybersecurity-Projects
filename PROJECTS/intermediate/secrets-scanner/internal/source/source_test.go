@@ -2,7 +2,7 @@
 ©AngelaMos | 2026
 source_test.go
 
-Tests for source/directory.go and source/git.go
+Tests for source/source.go and source/directory.go
 
 Tests:
   Directory source emits chunks for text files, skips binary extensions
@@ -10,14 +10,16 @@ Tests:
   Directory skips .git directory automatically
   Max file size limit skips oversized files
   Files longer than 50 lines split into multiple chunks with correct LineStart
+  Line numbers stay right after blank lines, CRLF endings, and very long lines
+  A named file keeps its name and still honors the exclude patterns
+  A path that cannot be scanned is an error, never an empty result
+  The skip list and the lock file list apply below the named path, not to it
+  Links inside the tree are not followed, a link named as the path is
   Context cancellation propagates from Chunks() as context.Canceled
   Directory String() returns "directory:<path>"
-  Git source emits chunks with CommitSHA and Author metadata from commit history
-  Git staged-only mode scans the index rather than commit history
-  Git depth limit restricts the number of commits scanned
-  Git exclude patterns skip matching files from history
-  Git String() returns "git:<path>"
+  A blank exclude entry excludes nothing, in a directory and in a repository
   splitIntoChunks produces 50-line windows with correct LineStart offsets
+  splitIntoChunks turns CRLF line endings into LF
   isBinaryExt correctly classifies binary and text extension types
 */
 
@@ -27,36 +29,86 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/portia/pkg/types"
 )
 
-func collectChunks(
-	t *testing.T, src Source,
-) []types.Chunk {
-	t.Helper()
-	out := make(chan types.Chunk, 100)
-	ctx := context.Background()
+const sourceDeadline = 10 * time.Second
 
+const passwordLine = `password = "xK9mP2vL5nQ8jR3t"`
+
+func runSource(
+	t *testing.T, src Source,
+) ([]types.Chunk, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	out := make(chan types.Chunk, 100)
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- src.Chunks(ctx, out)
 		close(out)
 	}()
 
+	deadline := time.After(sourceDeadline)
 	var chunks []types.Chunk
-	for c := range out {
-		chunks = append(chunks, c)
+	for {
+		select {
+		case c, open := <-out:
+			if !open {
+				return chunks, <-errCh
+			}
+			chunks = append(chunks, c)
+		case <-deadline:
+			t.Fatalf("source still running after %s", sourceDeadline)
+		}
 	}
-	require.NoError(t, <-errCh)
+}
+
+func collectChunks(
+	t *testing.T, src Source,
+) []types.Chunk {
+	t.Helper()
+	chunks, err := runSource(t, src)
+	require.NoError(t, err)
 	return chunks
+}
+
+func writeFile(t *testing.T, content string, path ...string) string {
+	t.Helper()
+	name := filepath.Join(path...)
+	require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o755))
+	require.NoError(t, os.WriteFile(name, []byte(content), 0o644))
+	return name
+}
+
+func filePaths(chunks []types.Chunk) []string {
+	paths := make([]string, 0, len(chunks))
+	for _, c := range chunks {
+		if !slices.Contains(paths, c.FilePath) {
+			paths = append(paths, c.FilePath)
+		}
+	}
+	return paths
+}
+
+func lineOf(chunks []types.Chunk, text string) int {
+	for _, c := range chunks {
+		for i, line := range strings.Split(c.Content, "\n") {
+			if line == text {
+				return c.LineStart + i
+			}
+		}
+	}
+	return 0
 }
 
 func TestDirectoryChunks(t *testing.T) {
@@ -153,6 +205,7 @@ func TestDirectoryMaxSize(t *testing.T) {
 
 	require.Len(t, chunks, 1)
 	assert.Equal(t, "small.txt", chunks[0].FilePath)
+	assert.Equal(t, 1, src.TooLarge())
 }
 
 func TestDirectoryChunking(t *testing.T) {
@@ -175,6 +228,149 @@ func TestDirectoryChunking(t *testing.T) {
 	require.GreaterOrEqual(t, len(chunks), 2)
 	assert.Equal(t, 1, chunks[0].LineStart)
 	assert.Equal(t, 51, chunks[1].LineStart)
+}
+
+func TestDirectoryLineNumbers(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		before string
+		want   int
+	}{
+		"text above":           {"a\nb\nc\n", 4},
+		"blank lines above":    {"\n\n\n", 4},
+		"windows line endings": {"\r\n\r\n\r\n", 4},
+		"blank lines at a chunk start": {
+			strings.Repeat("x\n", 50) + "\n\n",
+			53,
+		},
+		"a blank chunk above": {strings.Repeat("\n", 120), 121},
+		"a line of 600,000 bytes above": {
+			strings.Repeat("x", 600_000) + "\n", 2,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeFile(t, tc.before+passwordLine+"\n", dir, "app.py")
+
+			chunks := collectChunks(t, NewDirectory(dir, 0, nil))
+			assert.Equal(t, tc.want, lineOf(chunks, passwordLine))
+		})
+	}
+}
+
+func TestDirectoryNamedFile(t *testing.T) {
+	t.Parallel()
+
+	file := writeFile(t, passwordLine+"\n", t.TempDir(), "config.py")
+
+	chunks := collectChunks(t, NewDirectory(file, 0, nil))
+	assert.Equal(t, []string{"config.py"}, filePaths(chunks))
+
+	excluded := NewDirectory(file, 0, []string{"*.py"})
+	assert.Empty(t, collectChunks(t, excluded))
+}
+
+func TestDirectoryRejectsUnusablePath(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	tests := map[string]string{
+		"missing":             filepath.Join(dir, "missing"),
+		"empty":               "",
+		"over the size limit": writeFile(t, "123456789", dir, "big.txt"),
+		"on the allowlist":    writeFile(t, "h1:abc", dir, "go.sum"),
+	}
+
+	for name, path := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			chunks, err := runSource(t, NewDirectory(path, 8, nil))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), path)
+			assert.Empty(t, chunks)
+		})
+	}
+}
+
+func TestDirectorySkipListAppliesBelowTheRoot(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{
+		"vendor", "target", "coverage", "venv", "node_modules",
+		"build", "dist", "out",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeFile(t, passwordLine, dir, name, "a.py")
+			writeFile(t, passwordLine, dir, "src", name, "b.py")
+			writeFile(t, passwordLine, dir, "src", "c.py")
+
+			below := collectChunks(t, NewDirectory(dir, 0, nil))
+			assert.Equal(t, []string{"src/c.py"}, filePaths(below))
+
+			named := NewDirectory(filepath.Join(dir, name), 0, nil)
+			assert.Equal(t,
+				[]string{"a.py"}, filePaths(collectChunks(t, named)))
+		})
+	}
+}
+
+func TestDirectoryDoesNotReadAllowlistedFiles(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	writeFile(t, "sha256:abc\n", dir, "uv.lock")
+	writeFile(t, "h1:abc\n", dir, "sub", "go.sum")
+	writeFile(t, "x\n", dir, "app.py")
+
+	chunks := collectChunks(t, NewDirectory(dir, 0, nil))
+	assert.Equal(t, []string{"app.py"}, filePaths(chunks))
+}
+
+func TestDirectoryDoesNotFollowLinks(t *testing.T) {
+	t.Parallel()
+
+	outside := t.TempDir()
+	credentials := writeFile(t, passwordLine, outside, "credentials")
+
+	dir := t.TempDir()
+	writeFile(t, "x\n", dir, "app.py")
+	for name, target := range map[string]string{
+		"notes.txt": credentials,
+		"outside":   outside,
+		"dangling":  filepath.Join(dir, "missing"),
+		"itself":    filepath.Join(dir, "itself"),
+	} {
+		require.NoError(t, os.Symlink(target, filepath.Join(dir, name)))
+	}
+
+	src := NewDirectory(dir, 0, nil)
+	assert.Equal(t, []string{"app.py"}, filePaths(collectChunks(t, src)))
+	assert.Empty(t, src.Unreadable())
+}
+
+func TestDirectoryFollowsLinkedRoot(t *testing.T) {
+	t.Parallel()
+
+	real := t.TempDir()
+	file := writeFile(t, passwordLine, real, "app.py")
+
+	links := t.TempDir()
+	toDir := filepath.Join(links, "project")
+	toFile := filepath.Join(links, "linked.py")
+	require.NoError(t, os.Symlink(real, toDir))
+	require.NoError(t, os.Symlink(file, toFile))
+
+	chunks := collectChunks(t, NewDirectory(toDir, 0, nil))
+	assert.Equal(t, []string{"app.py"}, filePaths(chunks))
+
+	chunks = collectChunks(t, NewDirectory(toFile, 0, nil))
+	assert.Equal(t, []string{"linked.py"}, filePaths(chunks))
 }
 
 func TestDirectoryContextCancel(t *testing.T) {
@@ -205,175 +401,31 @@ func TestDirectoryString(t *testing.T) {
 	assert.Equal(t, "directory:/tmp/test", src.String())
 }
 
-func TestGitChunks(t *testing.T) {
+func TestExcludesIgnoreBlankEntries(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	repo, err := git.PlainInit(dir, false)
-	require.NoError(t, err)
+	repo := newRepo(t)
+	repo.stage("app.py", passwordLine)
+	repo.stage("my notes.txt", passwordLine)
+	repo.stage("docs/guide.md", passwordLine)
 
-	wt, err := repo.Worktree()
-	require.NoError(t, err)
-
-	require.NoError(t, os.WriteFile( //nolint:gosec
-		filepath.Join(dir, "secret.py"),
-		[]byte(`api_key = "sk_live_4eC39HqLyjWDarjtT1zdp7dc"`+"\n"),
-		0o644,
-	))
-	_, err = wt.Add("secret.py")
-	require.NoError(t, err)
-
-	_, err = wt.Commit("add secret", &git.CommitOptions{
-		Author: &object.Signature{
-			Name:  "Test",
-			Email: "test@example.com",
-			When:  time.Now(),
-		},
-	})
-	require.NoError(t, err)
-
-	src := NewGit(dir, "", "", 0, false, 0, nil)
-	chunks := collectChunks(t, src)
-
-	require.GreaterOrEqual(t, len(chunks), 1)
-	assert.Equal(t, "secret.py", chunks[0].FilePath)
-	assert.Contains(t, chunks[0].Content, "sk_live_")
-	assert.NotEmpty(t, chunks[0].CommitSHA)
-	assert.Equal(t, "test@example.com", chunks[0].Author)
-}
-
-func TestGitStagedOnly(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	repo, err := git.PlainInit(dir, false)
-	require.NoError(t, err)
-
-	wt, err := repo.Worktree()
-	require.NoError(t, err)
-
-	require.NoError(t, os.WriteFile( //nolint:gosec
-		filepath.Join(dir, "committed.txt"),
-		[]byte("committed content\n"),
-		0o644,
-	))
-	_, err = wt.Add("committed.txt")
-	require.NoError(t, err)
-	_, err = wt.Commit("initial", &git.CommitOptions{
-		Author: &object.Signature{
-			Name:  "Test",
-			Email: "test@example.com",
-			When:  time.Now(),
-		},
-	})
-	require.NoError(t, err)
-
-	require.NoError(t, os.WriteFile( //nolint:gosec
-		filepath.Join(dir, "staged.txt"),
-		[]byte("new staged content\n"),
-		0o644,
-	))
-	_, err = wt.Add("staged.txt")
-	require.NoError(t, err)
-
-	src := NewGit(dir, "", "", 0, true, 0, nil)
-	chunks := collectChunks(t, src)
-
-	found := false
-	for _, c := range chunks {
-		if c.FilePath == "staged.txt" {
-			found = true
-			assert.Contains(t, c.Content, "new staged content")
-		}
-	}
-	assert.True(t, found, "expected to find staged.txt chunk")
-}
-
-func TestGitDepthLimit(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	repo, err := git.PlainInit(dir, false)
-	require.NoError(t, err)
-
-	wt, err := repo.Worktree()
-	require.NoError(t, err)
-
-	for i := range 5 {
-		name := "file" + string(rune('0'+i)) + ".txt"
-		require.NoError(t, os.WriteFile( //nolint:gosec
-			filepath.Join(dir, name),
-			[]byte("content "+name+"\n"),
-			0o644,
-		))
-		_, err = wt.Add(name)
-		require.NoError(t, err)
-		_, err = wt.Commit("commit "+name, &git.CommitOptions{
-			Author: &object.Signature{
-				Name:  "Test",
-				Email: "test@example.com",
-				When:  time.Now().Add(time.Duration(i) * time.Minute),
-			},
+	for name, excludes := range map[string][]string{
+		"trailing comma":           {"docs/", ""},
+		"trailing comma and space": {"docs/", " "},
+		"space after a comma":      {"tests/", " docs/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, src := range []Source{
+				NewDirectory(repo.dir, 0, excludes),
+				NewGit(repo.dir, "", "", 0, true, 0, excludes),
+			} {
+				assert.Equal(t,
+					[]string{"app.py", "my notes.txt"},
+					filePaths(collectChunks(t, src)))
+			}
 		})
-		require.NoError(t, err)
 	}
-
-	src := NewGit(dir, "", "", 2, false, 0, nil)
-	chunks := collectChunks(t, src)
-
-	files := make(map[string]bool)
-	for _, c := range chunks {
-		files[c.FilePath] = true
-	}
-	assert.LessOrEqual(t, len(files), 5)
-}
-
-func TestGitExcludes(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	repo, err := git.PlainInit(dir, false)
-	require.NoError(t, err)
-
-	wt, err := repo.Worktree()
-	require.NoError(t, err)
-
-	require.NoError(t, os.WriteFile( //nolint:gosec
-		filepath.Join(dir, "keep.go"),
-		[]byte("package main\n"),
-		0o644,
-	))
-	require.NoError(t, os.WriteFile( //nolint:gosec
-		filepath.Join(dir, "skip.lock"),
-		[]byte("lock data\n"),
-		0o644,
-	))
-	_, err = wt.Add("keep.go")
-	require.NoError(t, err)
-	_, err = wt.Add("skip.lock")
-	require.NoError(t, err)
-
-	_, err = wt.Commit("add files", &git.CommitOptions{
-		Author: &object.Signature{
-			Name:  "Test",
-			Email: "test@example.com",
-			When:  time.Now(),
-		},
-	})
-	require.NoError(t, err)
-
-	src := NewGit(dir, "", "", 0, false, 0, []string{".lock"})
-	chunks := collectChunks(t, src)
-
-	for _, c := range chunks {
-		assert.NotContains(t, c.FilePath, ".lock")
-	}
-}
-
-func TestGitString(t *testing.T) {
-	t.Parallel()
-	src := NewGit("/tmp/repo", "", "", 0, false, 0, nil)
-	assert.Equal(t, "git:/tmp/repo", src.String())
 }
 
 func TestSplitIntoChunks(t *testing.T) {
@@ -391,24 +443,31 @@ func TestSplitIntoChunks(t *testing.T) {
 		content += l
 	}
 
-	chunks := splitIntoChunks(
-		content, "test.txt", "abc123", "dev@test.com", time.Now(),
-	)
+	chunks := splitIntoChunks(content, types.Chunk{
+		FilePath: "test.txt", CommitSHA: "abc123", Author: "dev@test.com",
+	})
 
 	require.Len(t, chunks, 3)
 	assert.Equal(t, 1, chunks[0].LineStart)
 	assert.Equal(t, 51, chunks[1].LineStart)
 	assert.Equal(t, 101, chunks[2].LineStart)
-	assert.Equal(t, "abc123", chunks[0].CommitSHA)
-	assert.Equal(t, "dev@test.com", chunks[0].Author)
+	for _, chunk := range chunks {
+		assert.Equal(t, "test.txt", chunk.FilePath)
+		assert.Equal(t, "abc123", chunk.CommitSHA)
+		assert.Equal(t, "dev@test.com", chunk.Author)
+	}
+}
+
+func TestSplitIntoChunksDropsCarriageReturns(t *testing.T) {
+	t.Parallel()
+	chunks := splitIntoChunks("a\r\nb\rc\r\n", types.Chunk{})
+	require.Len(t, chunks, 1)
+	assert.Equal(t, "a\nb\rc\n", chunks[0].Content)
 }
 
 func TestSplitIntoChunksEmpty(t *testing.T) {
 	t.Parallel()
-	chunks := splitIntoChunks(
-		"", "test.txt", "", "", time.Time{},
-	)
-	assert.Empty(t, chunks)
+	assert.Empty(t, splitIntoChunks("", types.Chunk{}))
 }
 
 func TestIsBinaryExt(t *testing.T) {
