@@ -1,6 +1,7 @@
 # ©AngelaMos | 2026
 # justfile
 
+set positional-arguments
 set shell := ["bash", "-uc"]
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
@@ -81,6 +82,12 @@ prod-build *ARGS: env
 prod-logs *SERVICE:
     {{prod}} logs -f {{SERVICE}}
 
+[unix]
+[group("prod")]
+prod-create-admin *ARGS:
+    {{prod}} exec backend flask admin create "$@"
+
+[windows]
 [group("prod")]
 prod-create-admin *ARGS:
     {{prod}} exec backend flask admin create {{ARGS}}
@@ -109,6 +116,13 @@ tunnel-logs:
 # Backend
 # =============================================================================
 
+[unix]
+[doc("Create an admin in the dev stack: just create-admin --username admin --email admin@example.com")]
+[group("backend")]
+create-admin *ARGS:
+    {{dev}} exec backend flask admin create "$@"
+
+[windows]
 [doc("Create an admin in the dev stack: just create-admin --username admin --email admin@example.com")]
 [group("backend")]
 create-admin *ARGS:
@@ -122,6 +136,13 @@ shell:
 flask-shell:
     {{dev}} exec backend flask shell
 
+[unix]
+[doc("Run the backend tests on test databases inside the dev stack")]
+[group("backend")]
+test *ARGS:
+    {{dev}} exec backend pytest "$@"
+
+[windows]
 [doc("Run the backend tests on test databases inside the dev stack")]
 [group("backend")]
 test *ARGS:

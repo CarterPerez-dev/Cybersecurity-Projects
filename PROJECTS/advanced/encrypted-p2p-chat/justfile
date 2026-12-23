@@ -1,6 +1,7 @@
 # ©AngelaMos | 2026
 # justfile
 
+set positional-arguments
 set shell := ["bash", "-uc"]
 
 prod := "docker compose --env-file .env"
@@ -44,11 +45,11 @@ test: test-backend test-frontend
 
 [group('check')]
 test-backend *ARGS:
-    cd backend && uv run pytest {{ARGS}}
+    cd backend && uv run pytest "$@"
 
 [group('check')]
 test-frontend *ARGS:
-    cd frontend && pnpm test {{ARGS}}
+    cd frontend && pnpm test "$@"
 
 [doc('Run the backend tests against the databases of the running dev stack')]
 [group('check')]
@@ -130,7 +131,7 @@ shell SERVICE='backend':
 [doc('Write a migration for model changes, using the running dev stack')]
 [group('db')]
 migration MESSAGE:
-    {{dev}} exec backend alembic revision --autogenerate -m "{{MESSAGE}}"
+    {{dev}} exec backend alembic revision --autogenerate -m {{quote(MESSAGE)}}
 
 [doc('Apply migrations now, which every start of the backend also does')]
 [group('db')]
