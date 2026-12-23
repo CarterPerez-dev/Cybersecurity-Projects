@@ -335,7 +335,8 @@ A quick map of the project:
 | Path | What is in it |
 |------|---------------|
 | `http_headers_scanner.py` | The whole scanner. Rules, evaluation, scan, CLI. |
-| `test_http_headers_scanner.py` | All tests. Uses pytest and respx. |
+| `test_http_headers_scanner.py` | The tests for the scanner. Uses pytest and respx. |
+| `test_scripts.py` | The tests for `install.sh` and `just run`. |
 | `pyproject.toml` | Project metadata, dependencies, tool configs (ruff, mypy, pylint, pytest). |
 | `.style.yang` | Formatting rules for yang. |
 | `uv.lock` | Exact versions of every transitive dependency. Reproducible builds. |

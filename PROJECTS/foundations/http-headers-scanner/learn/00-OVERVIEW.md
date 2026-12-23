@@ -110,6 +110,7 @@ You do NOT need to know in advance:
 
 - **A terminal that runs bash.** Mac and Linux have one built in (Terminal.app or any of dozens on Linux). On Windows, use Git Bash (it comes with [Git for Windows](https://git-scm.com)) or WSL. PowerShell cannot run `install.sh`.
 - **A working internet connection.** The install script downloads a few tools, and the scanner makes one real HTTPS request to whatever URL you point it at.
+- **`curl`.** The install script downloads with it. If you don't have it, the script stops and shows you the command that installs it.
 
 The install script (`install.sh`) will set up everything else for you: `uv` (a Python package manager), `just` (a command runner), a virtual environment, and all the libraries this project uses.
 
@@ -120,7 +121,8 @@ The install script (`install.sh`) will set up everything else for you: `uv` (a P
 From the project folder:
 
 ```bash
-# One-shot install. Sets up Python tooling, installs dependencies.
+# One-shot install. Sets up Python tooling, installs dependencies, and
+# runs the tests to confirm the code works on your machine.
 ./install.sh
 
 # Scan a real site.
@@ -129,20 +131,23 @@ just run -- https://example.com
 # Add a custom timeout if a site is slow to respond.
 just run -- https://github.com --timeout 5
 
-# Run the tests to confirm the code works on your machine.
+# Run the tests again whenever you change something.
 just test
 ```
+
+If the script had to install `uv` or `just`, it ends by telling you to open a new terminal. Do that. A terminal reads its list of command folders once, when it starts, so the old one does not know about the new folder yet.
 
 If `./install.sh` errors out with "permission denied," run `chmod +x install.sh` first to mark the file as executable, then try again.
 
 ## Project layout
 
-The whole project is intentionally small. Two Python files plus tooling.
+The whole project is intentionally small. One Python file for the scanner, two for its tests, plus tooling.
 
 ```
 http-headers-scanner/
 ├── http_headers_scanner.py        the actual scanner: rules, scoring, CLI
 ├── test_http_headers_scanner.py   tests for the scanner
+├── test_scripts.py                tests for install.sh and `just run` (skip these at first)
 ├── pyproject.toml                 project metadata + dependency list
 ├── uv.lock                        exact versions of every dependency
 ├── justfile                       shortcut commands (just test, just run, etc.)
@@ -163,8 +168,13 @@ Everything important lives in **one Python file** (`http_headers_scanner.py`). T
 **`./install.sh: Permission denied`**
 The file is not marked as executable. Run `chmod +x install.sh` and try again.
 
-**`just: command not found` after install**
-The install script puts `just` in `~/.local/bin`. That folder may not be on your PATH in a fresh terminal. Either restart your terminal or run `export PATH="$HOME/.local/bin:$PATH"`. To make it permanent, add that line to `~/.bashrc` or `~/.zshrc`.
+**`just: command not found` or `uv: command not found`**
+Open a new terminal and try again. The install script puts both tools in `~/.local/bin` and adds that folder to your PATH (the list of folders your terminal searches for commands), but only terminals you open afterwards notice.
+
+Did the script say "Could not write to" and the name of a file? Then it was not allowed to change the file that sets up your PATH. Usually that file belongs to `root`, because it was created with `sudo`. `sudo chown "$USER" ~/.bashrc` gives it back to you (use the file name from the message). Then run `./install.sh` again. It is safe to repeat, and it only does what is not done yet.
+
+**Tests fail right after install**
+The last thing `./install.sh` checks is that every test passes. If one doesn't, a file has probably changed by accident: `git status` lists the files that differ from the original. (Downloaded a ZIP instead of using git? Unpack it again.) If nothing has changed, rebuild the virtual environment with `just clean` and then `just setup`.
 
 **`Request failed:` when scanning a real URL**
 The rest of the line says why. If you are behind a corporate firewall or VPN, some sites may refuse to respond, or they may block the scanner's default User-Agent. That is not a bug in the code, it is the world being annoying. Try a different URL like `https://example.com` first to confirm the basic plumbing works.

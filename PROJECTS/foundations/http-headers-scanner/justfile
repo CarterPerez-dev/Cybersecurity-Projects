@@ -85,13 +85,13 @@ test:
 [group('test')]
 lint:
     @echo "=== Ruff ==="
-    uv run ruff check http_headers_scanner.py test_http_headers_scanner.py
+    uv run ruff check .
     @echo ""
     @echo "=== Pylint ==="
     uv run pylint http_headers_scanner.py
     @echo ""
     @echo "=== Mypy ==="
-    uv run mypy http_headers_scanner.py test_http_headers_scanner.py
+    uv run mypy *.py
     @echo ""
     @echo "All linters passed."
 
@@ -104,13 +104,13 @@ format:
     # it, so we hand it the address of the source code on GitHub.
     # -i = in place. Edits the files directly instead of printing diffs.
     uvx --from https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz \
-        yang -i http_headers_scanner.py test_http_headers_scanner.py
+        yang -i *.py
     @echo "Code formatted."
 
 # Auto-fix what ruff can fix on its own (unused imports, etc.)
 [group('test')]
 fix:
-    uv run ruff check http_headers_scanner.py test_http_headers_scanner.py --fix
+    uv run ruff check . --fix
 
 
 # =============================================================================
@@ -157,11 +157,10 @@ run *args:
     EOF
         exit 0
     fi
-    # Forward args via "$@" — NOT via {{args}}. Why: {{args}} is a
-    # TEXTUAL substitution done by just before bash runs the script,
-    # so a URL or option value with $ in it would get those $-references
-    # expanded as bash variables and arrive at the headers CLI mangled.
-    # "$@" hands bash the original argv unchanged.
+    # "$@" hands over what you typed, unchanged. Never write args in double
+    # braces in this recipe, not even in a comment: just pastes the text in
+    # before bash reads the script, and a line break in a pasted URL would
+    # end the comment and run the rest as a command.
     uv run headers "$@"
 
 

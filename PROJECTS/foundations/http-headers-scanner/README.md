@@ -55,6 +55,8 @@ just run -- https://example.com
 # prints a table of six headers, a grade from A to F, and what to fix
 ```
 
+If `./install.sh` had to install `uv` or `just`, the terminal you ran it in cannot find them yet. Open a new terminal, or run the `export PATH=...` line the script prints, before the second command.
+
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
 >

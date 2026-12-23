@@ -86,7 +86,7 @@ dependencies = [
 # or update a package without git. `just format` downloads it instead.
 [project.optional-dependencies]
 dev = [
-    # pytest — runs our test suite (the test_*.py file in this directory).
+    # pytest — runs our test suite (the test_*.py files in this directory).
     "pytest>=9.0.3",
 
     # respx — mocks httpx responses so our tests don't need the network.
@@ -109,9 +109,10 @@ dev = [
 # -----------------------------------------------------------------------------
 # project.scripts — command-line entry points
 # -----------------------------------------------------------------------------
-# After `uv sync`, the user can type `headers <url>` instead of
-# `python http_headers_scanner.py <url>`. The right-hand side is
-# "<module>:<function>" — the function gets called when the command runs.
+# After `uv sync`, `uv run headers <url>` starts the scanner. `uv run` is
+# there because the `headers` command lives inside the virtual
+# environment. The right-hand side is "<module>:<function>" — the
+# function gets called when the command runs.
 [project.scripts]
 headers = "http_headers_scanner:main"
 
