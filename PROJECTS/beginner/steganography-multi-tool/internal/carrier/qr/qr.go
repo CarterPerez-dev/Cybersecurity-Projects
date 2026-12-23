@@ -43,18 +43,15 @@ func (qrCarrier) Hide(cover io.Reader, payload []byte, out io.Writer) error {
 	if len(payload) == 0 {
 		return ErrEmptyPayload
 	}
-	coverText, err := io.ReadAll(cover)
+	coverText, err := readCover(cover)
 	if err != nil {
-		return fmt.Errorf("crypha/qr: read cover: %w", err)
-	}
-	if len(coverText) == 0 {
-		return ErrCoverRequired
+		return err
 	}
 	if len(payload) > maxCapacity() {
 		return fmt.Errorf("%w: need %d bytes, max is %d", ErrPayloadTooLarge, len(payload), maxCapacity())
 	}
 
-	code, version, err := selectVersion(string(coverText), len(payload))
+	code, version, err := selectVersion(coverText, len(payload))
 	if err != nil {
 		return err
 	}
@@ -118,16 +115,13 @@ func (qrCarrier) Reveal(stego io.Reader) ([]byte, error) {
 }
 
 func (qrCarrier) Capacity(cover io.Reader) (int, error) {
-	coverText, err := io.ReadAll(cover)
+	coverText, err := readCover(cover)
 	if err != nil {
-		return 0, fmt.Errorf("crypha/qr: read cover: %w", err)
-	}
-	if len(coverText) == 0 {
-		return 0, ErrCoverRequired
+		return 0, err
 	}
 	best := 0
 	for version := minSupportedVersion; version <= maxSupportedVersion; version++ {
-		if _, err := qrcode.NewWithForcedVersion(string(coverText), version, qrcode.Highest); err != nil {
+		if _, err := qrcode.NewWithForcedVersion(coverText, version, qrcode.Highest); err != nil {
 			continue
 		}
 		if c := versionTable[version].capacityBytes(); c > best {
@@ -143,6 +137,17 @@ func (qrCarrier) Sniff(stego io.ReadSeeker) bool {
 		return false
 	}
 	return hasFinderPatterns(m)
+}
+
+func readCover(cover io.Reader) (string, error) {
+	text, err := io.ReadAll(io.LimitReader(cover, tooLongForAnySymbol()))
+	if err != nil {
+		return "", fmt.Errorf("crypha/qr: read cover: %w", err)
+	}
+	if len(text) == 0 {
+		return "", ErrCoverRequired
+	}
+	return string(text), nil
 }
 
 func selectVersion(coverText string, payloadLen int) (*qrcode.QRCode, int, error) {
@@ -263,4 +268,9 @@ func isFinder(m matrix, ox, oy int) bool {
 
 func maxCapacity() int {
 	return versionTable[maxSupportedVersion].capacityBytes()
+}
+
+func tooLongForAnySymbol() int64 {
+	dataBits := versionTable[maxSupportedVersion].dataCodewords() * bitsPerCodeword
+	return int64(dataBits*numericGroupDigits/numericGroupBits) + 1
 }

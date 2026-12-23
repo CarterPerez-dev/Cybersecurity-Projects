@@ -21,6 +21,9 @@ func Pack(data []byte, opts Options) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, ErrEmptyPayload
 	}
+	if opts.Passphrase != nil && len(opts.Passphrase) == 0 {
+		return nil, ErrEmptyPassphrase
+	}
 
 	var flags byte
 	body := data
@@ -32,6 +35,9 @@ func Pack(data []byte, opts Options) ([]byte, error) {
 		}
 		body = c
 		flags |= flagCompressed
+	}
+	if _, err := sizeAround(body, opts); err != nil {
+		return nil, err
 	}
 
 	header := new(bytes.Buffer)

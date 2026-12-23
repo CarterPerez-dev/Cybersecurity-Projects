@@ -14,6 +14,9 @@ import (
 )
 
 func compress(data []byte) ([]byte, error) {
+	if len(data) > maxCompressible {
+		return nil, ErrOverCompressLimit
+	}
 	var buf bytes.Buffer
 	w, err := flate.NewWriter(&buf, flate.BestCompression)
 	if err != nil {
@@ -31,5 +34,12 @@ func compress(data []byte) ([]byte, error) {
 func decompress(data []byte) ([]byte, error) {
 	r := flate.NewReader(bytes.NewReader(data))
 	defer func() { _ = r.Close() }()
-	return io.ReadAll(r)
+	out, err := io.ReadAll(io.LimitReader(r, maxCompressible+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxCompressible {
+		return nil, ErrOverCompressLimit
+	}
+	return out, nil
 }

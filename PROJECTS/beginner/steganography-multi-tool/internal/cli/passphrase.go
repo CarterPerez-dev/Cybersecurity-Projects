@@ -13,6 +13,9 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/CarterPerez-dev/crypha/internal/config"
+	"github.com/CarterPerez-dev/crypha/internal/payload"
+	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
 
@@ -24,7 +27,7 @@ const (
 )
 
 var (
-	errPassphraseNonInteractive = errors.New("encryption requested but no passphrase provided; pass -k or set " + envPassphrase)
+	errPassphraseNonInteractive = errors.New("encryption requested but no passphrase provided; pass -k or set " + config.EnvPassphrase)
 	errPassphraseMismatch       = errors.New("passphrases did not match")
 )
 
@@ -33,27 +36,36 @@ var (
 	readSecret  = func() ([]byte, error) { return term.ReadPassword(int(os.Stdin.Fd())) }
 )
 
-func passphraseFromFlagOrEnv(flagValue string) []byte {
-	if flagValue != "" {
-		return []byte(flagValue)
+func passphraseFromFlagOrEnv(cmd *cobra.Command) ([]byte, error) {
+	if flag := cmd.Flags().Lookup(flagPassphrase); flag.Changed {
+		if flag.Value.String() == "" {
+			return nil, payload.ErrEmptyPassphrase
+		}
+		return []byte(flag.Value.String()), nil
 	}
-	if env := os.Getenv(envPassphrase); env != "" {
-		return []byte(env)
+	if env := os.Getenv(config.EnvPassphrase); env != "" {
+		return []byte(env), nil
 	}
-	return nil
+	return nil, nil
 }
 
-func resolveHidePassphrase(flagValue string, encryptWanted bool) ([]byte, error) {
-	if p := passphraseFromFlagOrEnv(flagValue); p != nil {
-		return p, nil
+func resolveHidePassphrase(cmd *cobra.Command) ([]byte, error) {
+	pass, err := passphraseFromFlagOrEnv(cmd)
+	if err != nil || pass != nil {
+		return pass, err
 	}
-	if !encryptWanted {
+	if !encryptionRequested(cmd) {
 		return nil, nil
 	}
 	if !interactive() {
 		return nil, errPassphraseNonInteractive
 	}
 	return promptPassphraseConfirmed()
+}
+
+func encryptionRequested(cmd *cobra.Command) bool {
+	encrypt, _ := cmd.Flags().GetBool(flagEncrypt)
+	return encrypt || cmd.Flags().Changed(flagCipher) || cmd.Flags().Changed(flagStrength)
 }
 
 func promptPassphraseConfirmed() ([]byte, error) {
@@ -67,6 +79,9 @@ func promptPassphraseConfirmed() ([]byte, error) {
 	}
 	if !bytes.Equal(first, second) {
 		return nil, errPassphraseMismatch
+	}
+	if len(first) == 0 {
+		return nil, payload.ErrEmptyPassphrase
 	}
 	return first, nil
 }

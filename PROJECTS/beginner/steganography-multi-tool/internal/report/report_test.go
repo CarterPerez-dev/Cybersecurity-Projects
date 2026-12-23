@@ -119,6 +119,67 @@ func TestHideSummary(t *testing.T) {
 	}
 }
 
+func TestTerminalSafe(t *testing.T) {
+	safe := []string{"", "plain", "two\nlines\r\nand\ttabs", "caf\u00e9 \U0001F600", "zero\u200bwidth"}
+	unsafe := []string{
+		"\x1b[2K", "\x1b]0;title\x07", "back\bspace", "bell\a", "null\x00", "delete\x7f",
+		"overwritten\rline", "\u009b2J", "\u0085", "\xff\xfe",
+	}
+	for _, text := range safe {
+		if !TerminalSafe([]byte(text)) {
+			t.Errorf("TerminalSafe(%q) = false", text)
+		}
+	}
+	for _, text := range unsafe {
+		if TerminalSafe([]byte(text)) {
+			t.Errorf("TerminalSafe(%q) = true", text)
+		}
+	}
+}
+
+func TestPrintableEscapesOnlyWhatIsUnsafe(t *testing.T) {
+	cases := map[string]string{
+		"plain \"quoted\" caf\u00e9":              "plain \"quoted\" caf\u00e9",
+		"unknown command\n\nDid you mean\n\tthis": "unknown command\n\nDid you mean\n\tthis",
+		"title \x1b]0;OWNED\x07":                  `title \x1b]0;OWNED\a`,
+		"real text\x1b[2K\rfake":                  `real text\x1b[2K\rfake`,
+		"8-bit \u009b2J":                          `8-bit \u009b2J`,
+		"no text \xff":                            `no text \xff`,
+	}
+	for text, want := range cases {
+		if got := Printable(text); got != want || !TerminalSafe([]byte(got)) {
+			t.Errorf("Printable(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestReasonIsOnePrintableLine(t *testing.T) {
+	cases := map[string]string{
+		"crypha/pdf: read pdf: bad name":        "read pdf: bad name",
+		"open cover.pdf: no such file":          "open cover.pdf: no such file",
+		"crypha/pdf: bad name x\nimage\t115196": "bad name x image 115196",
+		"crypha/pdf: bad name \x1b[2K\rfine":    `bad name \x1b[2K\rfine`,
+	}
+	for text, want := range cases {
+		if got := Reason(errors.New(text)); got != want {
+			t.Errorf("Reason(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestCapacityKeepsOneSafeRowPerCarrier(t *testing.T) {
+	rows := []engine.CapacityRow{{Format: "pdf", Err: errors.New("crypha/pdf: bad name \x1b]0;OWNED\x07\nimage  999999")}}
+	for _, asJSON := range []bool{false, true} {
+		var buf bytes.Buffer
+		if err := Capacity(&buf, rows, asJSON); err != nil {
+			t.Fatalf("Capacity: %v", err)
+		}
+		if out := buf.String(); !TerminalSafe(buf.Bytes()) || !strings.Contains(out, "OWNED") || strings.Contains(out, "\nimage") {
+			t.Errorf("json %v: capacity output = %q", asJSON, out)
+		}
+	}
+}
+
 func TestVersion(t *testing.T) {
 	var buf bytes.Buffer
 	if err := Version(&buf, false); err != nil {

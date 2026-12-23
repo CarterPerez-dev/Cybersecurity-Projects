@@ -29,7 +29,7 @@ func hideStego(t *testing.T, secret string) []byte {
 	m, _ = step(m, keyEnter())
 	m, _ = step(m, keyEnter())
 	m.outPath.SetValue(out)
-	m, _ = step(m, keyEnter())
+	m = settle(step(m, keyEnter()))
 	m, cmd := step(m, keyEnter())
 	m = finishRun(t, m, cmd)
 	if m.engineErr != nil {
@@ -150,6 +150,52 @@ func TestCoverKeyForwarding(t *testing.T) {
 	}
 }
 
+func TestSuggestedNameFollowsTheChoice(t *testing.T) {
+	toSaveStep := func(m Model, format, cover string, data []byte) Model {
+		for m.stage != stageFormat {
+			m, _ = step(m, keyEsc())
+		}
+		m = pickFormat(t, m, format)
+		m, _ = step(m, keyEnter())
+		m, _ = step(m, fileLoadedMsg{origin: stageCover, path: cover, data: data})
+		if m.message.Value() == "" {
+			m, _ = step(m, typeText("hi"))
+		}
+		m, _ = step(m, keyEnter())
+		m, _ = step(m, keyEnter())
+		if m.stage != stageSave {
+			t.Fatalf("stage = %v, want the save step", m.stage)
+		}
+		return m
+	}
+	picture := makePNG(t, 64, 64)
+	start, _ := step(ready(), keyEnter())
+
+	m := toSaveStep(start, "image", "a-photo.png", picture)
+	if got := m.outPath.Value(); got != "a-photo.stego.png" {
+		t.Errorf("first suggestion = %q", got)
+	}
+	m = toSaveStep(m, "text", "b-notes.txt", []byte("notes"))
+	if got := m.outPath.Value(); got != "b-notes.stego.txt" {
+		t.Errorf("after another carrier and cover the suggestion is %q", got)
+	}
+	m = toSaveStep(m, "text", "c-letter.txt", []byte("letter"))
+	if got := m.outPath.Value(); got != "c-letter.stego.txt" {
+		t.Errorf("after another cover the suggestion is %q", got)
+	}
+
+	m.outPath.SetValue("mine.txt")
+	m = toSaveStep(m, "image", "a-photo.png", picture)
+	if got := m.outPath.Value(); got != "mine.txt" {
+		t.Errorf("a typed name was replaced with %q", got)
+	}
+	m.outPath.SetValue(" ")
+	m = toSaveStep(m, "image", "a-photo.png", picture)
+	if got := m.outPath.Value(); got != "a-photo.stego.png" {
+		t.Errorf("an emptied field is filled with %q", got)
+	}
+}
+
 func TestCapacityReviewKeys(t *testing.T) {
 	cover := makePNG(t, 32, 32)
 	m := ready()
@@ -211,14 +257,14 @@ func TestHideFitsUsesCompressedSize(t *testing.T) {
 	}
 	m, _ = step(m, keyEnter())
 	m.outPath.SetValue(filepath.Join(t.TempDir(), "o.png"))
-	m, _ = step(m, keyEnter())
+	m = settle(step(m, keyEnter()))
 	if m.stage != stageReview {
 		t.Fatalf("stage = %v", m.stage)
 	}
 	if len(big)+14 <= m.capValue {
 		t.Fatalf("precondition broken: raw payload already fits (cap=%d)", m.capValue)
 	}
-	if !m.hideFits() {
-		t.Fatalf("compressible payload should fit: envelope=%d cap=%d", m.envelopeSize, m.capValue)
+	if problem := m.hideProblem(); problem != nil {
+		t.Fatalf("compressible payload should fit: envelope=%d cap=%d: %v", m.envelopeSize, m.capValue, problem)
 	}
 }

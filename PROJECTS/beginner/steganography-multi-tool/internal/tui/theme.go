@@ -85,12 +85,12 @@ const (
 	horizontalGutter = 2
 )
 
-func frameStyle(width int) lipgloss.Style {
+func frameStyle(contentWidth int) lipgloss.Style {
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color(hexFrame)).
 		Padding(framePadY, framePadX).
-		Width(width)
+		Width(contentWidth + framePadX*2)
 }
 
 func badge(text, hex string) string {

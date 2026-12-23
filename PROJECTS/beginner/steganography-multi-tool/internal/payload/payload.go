@@ -50,10 +50,14 @@ const (
 	cipherLen  = 1
 	tagLen     = 16
 
+	maxCompressible = 256 << 20
+	maxEnvelope     = 1<<32 - 1
+
 	argonDefaultTime   uint32 = 3
 	argonDefaultMemory uint32 = 64 * 1024
 	argonHighTime      uint32 = 1
 	argonHighMemory    uint32 = 2048 * 1024
+	argonMaxTime       uint32 = 16
 	argonMaxMemory     uint32 = argonHighMemory
 	argonThreads       uint8  = 4
 )
@@ -62,6 +66,9 @@ var magic = [4]byte{0xC7, 0x1A, 0x9E, 0x5B}
 
 var (
 	ErrEmptyPayload       = errors.New("crypha: empty payload")
+	ErrEmptyPassphrase    = errors.New("crypha: the passphrase is empty")
+	ErrOverCompressLimit  = errors.New("crypha: payload is over the 256 MiB limit for compression")
+	ErrOverEnvelopeLimit  = errors.New("crypha: payload is over the 4 GiB limit of the envelope")
 	ErrBadMagic           = errors.New("crypha: not a crypha payload (bad magic)")
 	ErrUnsupportedVersion = errors.New("crypha: unsupported envelope version")
 	ErrTruncated          = errors.New("crypha: truncated envelope")
@@ -89,5 +96,13 @@ func EnvelopeSize(data []byte, opts Options) (int, error) {
 		}
 		body = c
 	}
-	return Overhead(len(opts.Passphrase) > 0) + len(body), nil
+	return sizeAround(body, opts)
+}
+
+func sizeAround(body []byte, opts Options) (int, error) {
+	size := Overhead(len(opts.Passphrase) > 0) + len(body)
+	if uint64(size) > maxEnvelope {
+		return 0, ErrOverEnvelopeLimit
+	}
+	return size, nil
 }

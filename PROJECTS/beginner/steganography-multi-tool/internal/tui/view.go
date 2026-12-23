@@ -8,18 +8,21 @@ The render layer: layout composition and one render per wizard stage
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/CarterPerez-dev/crypha/internal/payload"
+	"github.com/CarterPerez-dev/crypha/internal/report"
 	"github.com/charmbracelet/lipgloss"
 )
 
 const (
 	previewMaxLines = 6
 	previewHexBytes = 32
+	measuringText   = "measuring the cover ..."
 	startingMessage = "\n  starting crypha ...\n"
 	farewell        = "crypha out\n"
 )
@@ -40,7 +43,7 @@ func (m Model) View() string {
 		m.stageView(inner),
 	}
 	if m.err != nil {
-		parts = append(parts, "", styleError.Width(inner).Render(m.err.Error()))
+		parts = append(parts, "", styleError.Width(inner).Render(report.Reason(m.err)))
 	}
 	parts = append(parts, "", renderFooter(m.footerHints()))
 	framed := frameStyle(inner).Render(lipgloss.JoinVertical(lipgloss.Left, parts...))
@@ -129,17 +132,23 @@ func (m Model) saveView() string {
 
 func (m Model) reviewView(w int) string {
 	if m.op == opCapacity {
-		title := "capacity for " + filepath.Base(m.coverPath)
-		return section(title, renderCapacityTable(m.capRows, capBarWidth))
+		body := styleHint.Render(measuringText)
+		if m.measuring == nil {
+			body = renderCapacityTable(m.capRows, capBarWidth)
+		}
+		return section("capacity for "+filepath.Base(m.coverPath), body)
 	}
-	meter := renderHideMeter(len(m.payloadBytes), m.envelopeSize, m.capValue, m.capErr, meterBarWidth)
-	body := lipgloss.JoinVertical(lipgloss.Left,
-		m.hideSummary(),
-		"",
-		meter,
-		"",
-		styleHint.Render("enter to embed  ·  esc to go back"))
-	return section("review", body)
+	parts := []string{m.hideSummary(), ""}
+	if m.measuring == nil && m.capErr == nil && m.envelopeErr == nil && m.capValue > 0 {
+		parts = append(parts, renderHideMeter(len(m.payloadBytes), m.envelopeSize, m.capValue, meterBarWidth), "")
+	}
+	next := styleHint.Render("enter to embed  ·  esc to go back")
+	if m.measuring != nil {
+		next = styleHint.Render(measuringText)
+	} else if problem := m.hideProblem(); problem != nil {
+		next = styleError.Width(w).Render(report.Reason(problem))
+	}
+	return section("review", lipgloss.JoinVertical(lipgloss.Left, append(parts, next)...))
 }
 
 func (m Model) hideSummary() string {
@@ -182,8 +191,11 @@ func (m Model) runningView() string {
 
 func (m Model) passphraseView() string {
 	prompt := "this payload is encrypted; enter the passphrase to unlock it"
-	if m.passPrompts > 1 {
+	switch {
+	case m.passPrompts > 1:
 		prompt = "that passphrase did not work, try again"
+	case errors.Is(m.engineErr, payload.ErrDecrypt):
+		prompt = "the passphrase already set does not unlock this payload; enter the right one"
 	}
 	body := lipgloss.JoinVertical(lipgloss.Left,
 		styleWarn.Render(prompt),
@@ -196,7 +208,7 @@ func (m Model) passphraseView() string {
 
 func (m Model) resultView(w int) string {
 	if m.engineErr != nil {
-		return section("failed", styleError.Width(w).Render(reasonText(m.engineErr)))
+		return section("failed", styleError.Width(w).Render(report.Reason(m.engineErr)))
 	}
 	if m.op == opReveal {
 		return m.revealResultView(w)
@@ -263,7 +275,7 @@ func revealPreview(data []byte, w int) string {
 	if len(data) == 0 {
 		return styleHint.Render("(empty payload)")
 	}
-	if isPrintable(data) {
+	if report.TerminalSafe(data) {
 		text := lipgloss.NewStyle().Foreground(lipgloss.Color(hexBright)).Width(w).MaxHeight(previewMaxLines).Render(string(data))
 		return lipgloss.JoinVertical(lipgloss.Left, styleLabel.Render("message"), text)
 	}
@@ -298,21 +310,6 @@ func boolBadges(encrypted, compressed bool) string {
 		parts = append(parts, badge("compressed", hexBlue))
 	}
 	return strings.Join(parts, " ")
-}
-
-func isPrintable(data []byte) bool {
-	if !utf8.Valid(data) {
-		return false
-	}
-	for _, r := range string(data) {
-		if r == '\n' || r == '\t' || r == '\r' {
-			continue
-		}
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 func hexPreview(data []byte, n int) string {

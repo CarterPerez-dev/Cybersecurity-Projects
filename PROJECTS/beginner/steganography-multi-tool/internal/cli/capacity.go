@@ -58,6 +58,6 @@ func capacityRows(format string, cover []byte) ([]engine.CapacityRow, error) {
 	if _, err := engine.ResolveCarrier(format, ""); err != nil {
 		return nil, err
 	}
-	n, cerr := engine.Capacity(format, bytes.NewReader(cover))
+	n, cerr := engine.Capacity(format, "", bytes.NewReader(cover))
 	return []engine.CapacityRow{{Format: format, Capacity: n, Err: cerr}}, nil
 }
