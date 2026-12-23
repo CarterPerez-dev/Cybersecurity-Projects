@@ -91,5 +91,6 @@ func (j *JSON) Report(
 
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
 	return enc.Encode(output)
 }
