@@ -2,14 +2,14 @@
 
 This file explains how the code is organised and why. It is the bridge between "I get what HTTP headers are" (the previous file) and "I can read this exact Python code" (the next file). Read it after concepts and before implementation.
 
-The whole scanner is one Python file plus one test file. Less than 700 lines total. That is small enough that you might wonder why we are using the word "architecture" at all. The answer: even small programs benefit from being split into pieces, and the WAY they get split matters. A real production scanner is going to grow into many files. Learning what the split looks like at this size makes the bigger ones less scary.
+The whole scanner is one Python file plus one test file, and a good part of both is comments. That is small enough that you might wonder why we are using the word "architecture" at all. The answer: even small programs benefit from being split into pieces, and the WAY they get split matters. A real production scanner is going to grow into many files. Learning what the split looks like at this size makes the bigger ones less scary.
 
 ## 1. The big picture
 
 The scanner is a pipeline. Data flows left to right through four stages:
 
 ```
-   ┌────────┐  URL  ┌──────────┐  bytes   ┌────────────┐  findings  ┌──────────┐
+   ┌────────┐  URL  ┌──────────┐  headers ┌────────────┐  findings  ┌──────────┐
    │  User  │ ────▶ │  scan()  │ ──────▶  │ evaluate_  │ ────────▶  │  render  │
    │  CLI   │       │  fetches │          │  header()  │            │  report  │
    └────────┘       └──────────┘  loop    │   ×6       │            └──────────┘
@@ -17,13 +17,13 @@ The scanner is a pipeline. Data flows left to right through four stages:
 ```
 
 1. **CLI layer.** The user types `headers https://example.com`. `argparse` turns that into a normal Python object with `args.url` and `args.timeout`.
-2. **Network layer (`scan()`).** Makes one HTTPS request, follows redirects, returns the raw headers as a dict.
+2. **Network layer (`scan()` and its helper `_fetch()`).** Makes one HTTPS request, follows redirects, and collects the response headers. It never downloads the page itself.
 3. **Evaluation layer (`evaluate_header()`).** Pure function. Takes one rule and the response headers, returns one finding. Called once per rule. No network. No printing.
 4. **Render layer (`_render_report()`).** Takes the report, prints a coloured table plus the grade panel plus recommendations.
 
 The reason it is laid out this way: each stage is independently testable. We can hand `evaluate_header()` a fake dict of headers and check the finding, without ever touching the internet. We can build a fake `ScanReport` and check the score and grade, without running `scan()` at all.
 
-If any of these stages were mashed together (for example, if `scan()` directly printed its output and the math lived inside the print logic), testing would mean spinning up a real or fake web server every time. Splitting them apart is the whole reason you can write 20 tests that run in under a second.
+If any of these stages were mashed together (for example, if `scan()` directly printed its output and the math lived inside the print logic), testing would mean spinning up a real or fake web server every time. Splitting them apart is the whole reason you can write dozens of tests that run in about a second.
 
 ## 2. The four key data shapes
 
@@ -31,12 +31,13 @@ We use **dataclasses** for our data. A dataclass is just a class where Python wr
 
 ```python
 class HeaderRule:
-    def __init__(self, header, severity, description, recommendation, must_match=None):
+    def __init__(self, header, severity, description, recommendation, must_match=r"\S", csp_directive=None):
         self.header = header
         self.severity = severity
         self.description = description
         self.recommendation = recommendation
         self.must_match = must_match
+        self.csp_directive = csp_directive
 ```
 
 You write this:
@@ -48,7 +49,8 @@ class HeaderRule:
     severity: Severity
     description: str
     recommendation: str
-    must_match: str | None = None
+    must_match: str = r"\S"
+    csp_directive: str | None = None
 ```
 
 The `@dataclass` decorator on top reads the field declarations and generates the `__init__` for you. It also generates equality (`==`), a string representation, and a few other useful things.
@@ -62,7 +64,10 @@ We have four shapes total:
 
 ### 2.1 `HeaderRule`: "what we are looking for"
 
-One rule is one thing-to-check. Header name, severity, description (for humans), a recommendation (what to set if missing), and an optional `must_match` regex (for headers like `X-Content-Type-Options` where the *value* has to be right, not just present — a plain word like `"nosniff"` works as a substring check, while a richer pattern like `r"max-age\s*=\s*[1-9]"` rejects HSTS values that disable themselves).
+One rule is one thing-to-check. It has a header name, a severity, a description (for humans), a recommendation (what to set if the header is missing or weak), and two fields you can leave out:
+
+- **`must_match`** is a regex, a pattern the *value* has to fit. A header can be there and still do nothing, like `Strict-Transport-Security: max-age=0`, so most rules set this. If a rule leaves it out, any value that is not blank will do.
+- **`csp_directive`** names the CSP directive that replaces the header. Only the `X-Frame-Options` rule sets it (to `frame-ancestors`), because browsers ignore that header when the CSP has the directive.
 
 This is the rule the scanner walks down. The whole list of rules lives in a module-level constant called `RULES`. Adding a new header check means appending to that list. The rest of the code is generic.
 
@@ -73,7 +78,7 @@ One finding is the result of running one rule against the server's response. It 
 - The rule it came from (so the renderer can show severity, recommendation, etc. without doing a second lookup).
 - A `status`: `ok`, `weak`, or `missing`.
 - The `actual_value` the server sent (or `None` if the header was missing).
-- A short human-readable `note` describing what happened ("Present", "Present and contains `nosniff`", "Header `X` is not set", etc.).
+- A short human-readable `note` describing what happened ("Present", "Header `X` is not set", "Present but not a safe value", etc.).
 
 Findings are also frozen. Once we evaluate a rule, the result does not change. That makes the report safe to pass around to multiple functions without worrying that one of them mutates it.
 
@@ -85,6 +90,8 @@ The interesting part: `score` and `grade` are **computed properties**, not store
 
 - We do not have to remember to recalculate them when findings change (they cannot change, the report is frozen, but the principle stands).
 - A test can build a report with a synthetic set of findings and immediately ask `report.score`, no plumbing required.
+
+They look at the findings and nothing else. The `RULES` list may grow tomorrow, but a report from today keeps the score it had.
 
 ### 2.4 The `Severity` and `Status` types
 
@@ -109,7 +116,8 @@ The single most important architectural decision in this project is the **fence 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
 │  THE I/O LAYER                                                      │
-│  - scan()                       (calls httpx.get, hits the network) │
+│  - _fetch()                     (uses httpx, hits the network)      │
+│  - scan()                       (calls _fetch, then the pure layer) │
 │  - main()                       (reads sys.argv, calls scan)        │
 │  - _render_report()             (writes to the terminal)            │
 └───────────────────────────────┬─────────────────────────────────────┘
@@ -161,13 +169,14 @@ $ just run -- https://github.com
    and the `--timeout` option, then call parse_args().
    Result: args.url = "https://github.com", args.timeout = 10.0
 
-3. main() → scan(url, timeout)
+3. main() → scan(url, timeout) → _fetch(...)
    ─────────────────────────────────────────────────────
-   scan() calls httpx.get() with follow_redirects=True
-   and a custom User-Agent. httpx does DNS, opens a TCP
-   connection, negotiates TLS, sends the GET request,
-   reads the response, follows any redirects. Returns a
-   Response object.
+   _fetch() sends a GET request with a custom User-Agent.
+   httpx does DNS, opens a TCP connection, negotiates
+   TLS, and reads the response headers. We hang up before
+   the page follows. If the answer was a redirect, we do
+   it all again with the next URL. Returns a Response
+   object.
 
 4. scan() → response_headers (a dict[str, str])
    ─────────────────────────────────────────────────────
@@ -181,8 +190,9 @@ $ just run -- https://github.com
    A list comprehension. Run evaluate_header() once for
    each of the six rules. Each call is pure: it looks
    up the header in the dict (case-insensitive), checks
-   must_match (via re.search, case-insensitive) if set,
-   returns a HeaderFinding.
+   the value against must_match (via re.search), and
+   returns a HeaderFinding. If the rule names a CSP
+   directive and the CSP has it, that is graded instead.
 
 6. scan() → ScanReport
    ─────────────────────────────────────────────────────
@@ -191,15 +201,15 @@ $ just run -- https://github.com
 
 7. main() → _render_report(report, console)
    ─────────────────────────────────────────────────────
-   The renderer builds a rich Table, adds one row per
-   finding, prints it. Then builds the grade Panel,
-   prints it. Then iterates over non-ok findings and
-   prints their recommendations.
+   The renderer prints the URL, then builds a rich Table,
+   adds one row per finding, and prints it. Then it builds
+   the grade Panel and prints that. Then it iterates over
+   non-ok findings and prints their recommendations.
 
 8. main() → exit code
    ─────────────────────────────────────────────────────
    Look at report.grade. A or B → return 0 (success).
-   C or D → return 1 (warning). F or network error → 2.
+   C or D → return 1 (warning). F or a failed scan → 2.
    sys.exit(main()) sends the code to the shell.
 ```
 
@@ -213,19 +223,21 @@ A useful rule of thumb: **one job per function**. If you can describe what a fun
 
 Look at our functions through that lens:
 
-- **`evaluate_header()`**: "Apply one rule to one set of headers and return a finding." One job.
-- **`scan()`**: "Fetch a URL and return a report." One job. It does also call `evaluate_header()` internally, but that is delegation, not a second job.
+- **`evaluate_header()`**: "Apply one rule to one set of headers and return a finding." One job. It leaves the searching to `_find_header()` and `_find_csp_directive()`.
+- **`_fetch()`**: "Get the last response for a URL, without the page." One job.
+- **`scan()`**: "Fetch a URL and return a report." One job. It does also call `_fetch()` and `evaluate_header()` internally, but that is delegation, not a second job.
+- **`_as_plain_text()`**: "Make text from outside safe to print." One job, used in three places.
 - **`_render_report()`**: "Pretty-print a report to the terminal." One job.
 - **`_build_argument_parser()`**: "Build the argparse parser." One job. Worth splitting out so tests can call it without firing main().
 - **`main()`**: "Glue the others together and pick an exit code." One job: orchestration.
 
-The underscore prefix on `_render_report` and `_build_argument_parser` is a Python convention meaning "this is private, not part of the public API." Other code in the same file can still call them, but anyone importing the module should consider them internal.
+The underscore prefix on names like `_render_report` and `_build_argument_parser` is a Python convention meaning "this is private, not part of the public API." Other code in the same file can still call them, but anyone importing the module should consider them internal.
 
 ## 6. The single source of truth: the `RULES` list
 
-Notice that `RULES` is defined once, at the top of the file, as a list of `HeaderRule` objects. The scoring functions, the evaluation function, and the renderer all walk this list at runtime. None of them have hardcoded knowledge of which headers exist.
+Notice that `RULES` is defined once, at the top of the file, as a list of `HeaderRule` objects. `scan()` walks this list and gets one finding per rule. The scoring and the renderer then walk the findings. None of them have hardcoded knowledge of which headers exist.
 
-What this buys us: **adding a seventh header to check is a one-line change**. Append a `HeaderRule` to the list. The scanner picks it up automatically. The test suite picks it up automatically (the synthetic-report helper uses `RULES` directly). No code in `scan()`, in the rendering, in the scoring needs to change.
+What this buys us: **adding a seventh header to check is one new entry in a list**. Append a `HeaderRule`, and the scanner picks it up automatically. No code in `scan()`, in the rendering, in the scoring needs to change. Only the tests that expect exact scores need new numbers, because the points no longer add up to 100.
 
 This is what people mean when they say "data driven" code. The behaviour is determined by data (the rules table), not by hardcoded logic per case. It is also one of the easiest patterns to recognise once you start looking for it.
 
@@ -254,7 +266,7 @@ When you write a test that calls `scan("https://example.com")`, you have a probl
 ```
    Test code             respx (interceptor)         The real internet
    ─────────             ───────────────────         ─────────────────
-   respx.get(URL).mock(   intercepts httpx.get,
+   respx.get(URL).mock(   intercepts httpx,
        return_value=...   never sends a packet,
    )                      hands back the fake
    scan(URL)         ───▶ Response object        ──╳  never reached
@@ -268,7 +280,19 @@ Two layers of error handling.
 
 In `scan()`, we **let errors propagate**. If DNS fails, if the host refuses the connection, if the request times out, httpx raises an exception. We do not catch it. The function's job is to fetch and grade, not to decide what to do when fetching fails.
 
-In `main()`, we **catch `httpx.RequestError` once** and turn it into a clean message plus exit code 2. The user does not need to see a 30-line Python traceback for "could not connect." They need to see "request failed."
+In `main()`, we **catch every way a scan can fail, once,** and turn it into a clean message plus exit code 2. The user does not need to see a 30-line Python traceback for "could not connect." They need to see "request failed." The message goes to **stderr**, the output channel for errors, so it still shows up on screen when the user saves the report with `> report.txt`.
+
+A scan can fail in more ways than "the network is down":
+
+| Exception | What went wrong |
+|---|---|
+| `httpx.RequestError` | The network: no such site, connection refused, a timeout |
+| `httpx.InvalidURL` | The URL: `https://example.com:port` has a word where the port number goes |
+| `ValueError` | A host name that cannot exist, or a proxy setting that makes no sense |
+| `OSError` | A certificate file that is missing or broken |
+| `ImportError` | A SOCKS proxy, which needs an extra package |
+
+Forgetting one of these is worse than it looks. When Python crashes, it exits with code 1, and for this scanner 1 means "grade C or D." A script would take the crash for a result. So why not catch everything with `except Exception`? Because that would also hide mistakes in our own code, like a misspelled variable, behind "request failed."
 
 This is a pattern worth internalising: **the library code lets errors bubble up, the CLI code translates them into user-friendly output.** The library author does not know what context the library is being called from, so they should not pretend to know how to handle errors. The CLI author knows exactly what context the call is being made in (a user typed a command), so they can present errors appropriately.
 
@@ -279,15 +303,16 @@ Most CLIs return exit code 0 for success and 1 for any kind of failure. Our scan
 ```
 0 → grade A or B   (CI: green, no action needed)
 1 → grade C or D   (CI: yellow, worth investigating)
-2 → grade F or network error  (CI: red, must fix)
+2 → grade F, or the scan failed  (CI: red, must fix)
 ```
 
 This is useful when you wire the scanner into CI. A pipeline can run:
 
 ```
-just run -- https://my-deployed-site.com
-if [ $? -gt 1 ]; then exit 1; fi   # fail the build only on F or error
+just run -- https://my-deployed-site.com || [ $? -eq 1 ]   # fail the build only on F or error
 ```
+
+`||` means "if that did not exit with 0, run this instead," and `[ $? -eq 1 ]` succeeds only if the exit code was 1. So a C or D passes, and an F or a failed scan stops the build. It has to be one line, because GitHub Actions and most other CI systems stop at the first command that does not exit with 0. They would never reach a check on the next line.
 
 You can decide for yourself what threshold counts as "fail the build." The point is the scanner gives you the information to decide. A binary success/failure exit code throws away too much detail.
 
@@ -311,7 +336,8 @@ A quick map of the project:
 |------|---------------|
 | `http_headers_scanner.py` | The whole scanner. Rules, evaluation, scan, CLI. |
 | `test_http_headers_scanner.py` | All tests. Uses pytest and respx. |
-| `pyproject.toml` | Project metadata, dependencies, tool configs (ruff, mypy, pylint, yang, pytest). |
+| `pyproject.toml` | Project metadata, dependencies, tool configs (ruff, mypy, pylint, pytest). |
+| `.style.yang` | Formatting rules for yang. |
 | `uv.lock` | Exact versions of every transitive dependency. Reproducible builds. |
 | `justfile` | Shortcut commands: `just test`, `just lint`, `just run`. |
 | `install.sh` | One-shot installer for new clones. |

@@ -7,11 +7,14 @@
 # regardless of whether they have uv or just installed yet.
 #
 # What this script does, in order:
-#   1. Verifies Python 3.13+ is installed (we need modern type-hint syntax)
-#   2. Installs uv if it is missing (uv is the Python package manager we use)
-#   3. Installs just if it is missing (just is the command runner)
-#   4. Calls `just setup` to create the venv and install dependencies
-#   5. Prints next steps
+#   1. Installs uv if it is missing (uv is the Python package manager we use)
+#   2. Installs just if it is missing (just is the command runner)
+#   3. Calls `just setup` to create the venv and install dependencies
+#   4. Prints next steps
+#
+# There is no check for Python here. uv looks for a version that fits
+# `requires-python` in pyproject.toml and downloads one if there is none,
+# so it does not matter which Python this computer has.
 #
 # Run with:  ./install.sh
 # Or:        bash install.sh
@@ -43,48 +46,12 @@ error()   { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 success() { echo -e "${GREEN}[OK]${NC} $1"; }
 
 # -----------------------------------------------------------------------------
-# Step 1 — Confirm Python 3.13+ is on the system
+# Step 1 — Install uv if missing (https://docs.astral.sh/uv)
 # -----------------------------------------------------------------------------
-check_python() {
-    info "Checking for Python 3.13+..."
-
+install_uv() {
     # `command -v <name>` prints the path of <name> if it exists, nothing
     # otherwise. `&>/dev/null` discards both stdout and stderr — we only
     # care about the exit code (0 = found, non-zero = missing).
-    if ! command -v python3 &>/dev/null; then
-        error "python3 not found. Please install Python 3.13 or newer."
-        error "  macOS:  brew install python@3.13"
-        error "  Linux:  sudo apt install python3.13   (Debian/Ubuntu)"
-        error "  Windows: download from python.org"
-        exit 1
-    fi
-
-    # Read the version from Python itself — the most reliable source.
-    # `local` makes these variables function-scoped instead of leaking
-    # into the rest of the script.
-    local version
-    version=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-
-    local major minor
-    # `cut -d. -f1` splits the string on `.` and takes field 1.
-    major=$(echo "$version" | cut -d. -f1)
-    minor=$(echo "$version" | cut -d. -f2)
-
-    # `(( ... ))` is bash arithmetic context — lets us write `<` `>` etc.
-    # The compound condition fails if major < 3, OR if major == 3 and
-    # minor < 13. So Python 3.12 fails, 3.13 passes, 4.0 passes.
-    if (( major < 3 )) || { (( major == 3 )) && (( minor < 13 )); }; then
-        error "Python 3.13+ is required, found Python $version"
-        exit 1
-    fi
-
-    success "Python $version detected"
-}
-
-# -----------------------------------------------------------------------------
-# Step 2 — Install uv if missing (https://docs.astral.sh/uv)
-# -----------------------------------------------------------------------------
-install_uv() {
     # Already installed? Print confirmation and bail out of this function.
     # `return 0` exits the function with success — the caller continues.
     if command -v uv &>/dev/null; then
@@ -114,7 +81,7 @@ install_uv() {
 }
 
 # -----------------------------------------------------------------------------
-# Step 3 — Install just if missing (https://github.com/casey/just)
+# Step 2 — Install just if missing (https://github.com/casey/just)
 # -----------------------------------------------------------------------------
 install_just() {
     if command -v just &>/dev/null; then
@@ -136,7 +103,7 @@ install_just() {
 }
 
 # -----------------------------------------------------------------------------
-# Step 4 — Use just to set up the project (venv + dependencies)
+# Step 3 — Use just to set up the project (venv + dependencies)
 # -----------------------------------------------------------------------------
 project_setup() {
     info "Running 'just setup'..."
@@ -154,7 +121,6 @@ main() {
     echo "================================================"
     echo ""
 
-    check_python
     install_uv
     install_just
     project_setup

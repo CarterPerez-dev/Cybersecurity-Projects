@@ -14,11 +14,14 @@
 # Export every variable defined here as an environment variable for
 # the recipes that just runs.
 set export
-# On Linux/macOS, run recipe lines with bash and -u (error on
-# unset variables) and -c (read commands from a string).
+# Run recipe lines with bash and -u (error on unset variables) and -c
+# (read commands from a string). This applies on every platform,
+# including Windows, on purpose. The `run` recipe below is a bash
+# shebang script and the `clean` recipe uses `rm -rf`, so this project
+# needs bash regardless.
+# Windows users: run these commands from Git Bash (ships with Git for
+# Windows) or WSL.
 set shell := ["bash", "-uc"]
-# On Windows, fall back to PowerShell with no logo / non-interactive.
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 # Make recipe arguments available to shebang scripts as `$1`, `$2`,
 # `$@`, and `$#`. Without this, shebang recipes only see args via the
 # textual `{{args}}` substitution, which is unsafe for inputs that
@@ -38,17 +41,18 @@ default:
 [group('setup')]
 setup:
     @echo "Creating virtual environment with uv..."
-    # uv venv creates a .venv/ folder using the system Python that
-    # matches `requires-python` in pyproject.toml.
+    # uv venv creates a .venv/ folder using a Python that matches
+    # `requires-python` in pyproject.toml. If this computer has none,
+    # uv downloads one for this project.
     # --allow-existing makes the recipe safe to re-run after a partial install.
     uv venv --allow-existing
     @echo ""
     @echo "Installing dependencies (including dev tools)..."
-    # --all-extras pulls in every optional-dependencies group (just `dev`
-    # for us). Without this, dev tools like pytest do not get installed.
-    uv sync --all-extras
+    # --extra dev pulls in the `dev` group from pyproject.toml. Without
+    # this, dev tools like pytest do not get installed.
+    uv sync --extra dev
     @echo ""
-    @echo "✓ Setup complete!"
+    @echo "Setup complete."
     @echo ""
     @echo "Try it out:"
     @echo "  just run -- https://example.com"
@@ -62,7 +66,7 @@ install:
 # Install runtime + dev dependencies
 [group('setup')]
 install-dev:
-    uv sync --all-extras
+    uv sync --extra dev
 
 
 # =============================================================================
@@ -87,17 +91,21 @@ lint:
     uv run pylint http_headers_scanner.py
     @echo ""
     @echo "=== Mypy ==="
-    uv run mypy http_headers_scanner.py
+    uv run mypy http_headers_scanner.py test_http_headers_scanner.py
     @echo ""
-    @echo "✓ All linters passed"
+    @echo "All linters passed."
 
 # Auto-format every Python file with yang
 [group('test')]
 format:
     @echo "Formatting code with yang..."
+    # uvx comes with uv. It downloads a tool and runs it, without adding
+    # it to our project. yang is not on PyPI, where uvx would look for
+    # it, so we hand it the address of the source code on GitHub.
     # -i = in place. Edits the files directly instead of printing diffs.
-    uv run yang -i http_headers_scanner.py test_http_headers_scanner.py
-    @echo "✓ Code formatted"
+    uvx --from https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz \
+        yang -i http_headers_scanner.py test_http_headers_scanner.py
+    @echo "Code formatted."
 
 # Auto-fix what ruff can fix on its own (unused imports, etc.)
 [group('test')]
@@ -109,23 +117,33 @@ fix:
 # Run the CLI
 # =============================================================================
 
-# Run headers — pass the URL after `--`
 # Example:  just run -- https://example.com
 #           just run -- https://github.com --timeout 5
+#
 # [no-exit-message] silences just's "Recipe `run` failed with exit
 # code N" line when the scanner exits non-zero. The scanner uses
-# exit 1 for grade C/D and exit 2 for grade F or network error —
+# exit 1 for grade C/D and exit 2 for grade F or a failed scan —
 # meaningful CI signals, not "the recipe is broken." The exit code
 # itself is still propagated to whoever invoked just.
+#
+# NOTE: the single comment line below is what `just --list` prints as
+# this recipe's description. just uses the LAST unbroken run of comment
+# lines above a recipe, so the blank line above it is load-bearing:
+# without it the menu would show the tail of this paragraph instead.
+
+# Scan a URL. Pass the URL after `--`
 [group('run')]
 [no-exit-message]
 run *args:
     #!/usr/bin/env bash
+    # just hands us the `--` too. Drop it, because argparse reads
+    # everything after a `--` as plain text, even `--timeout`.
+    if [ "${1:-}" = "--" ]; then shift; fi
     # If no args were given, print a friendly usage block and exit
     # cleanly. Without this, `just run` (no args) would invoke
-    # `uv run headers` with nothing, argparse would exit 2, and just
-    # would tack a "Recipe `run` failed" error on top — confusing for
-    # someone just trying to see how the command works.
+    # `uv run headers` with nothing and argparse would answer with an
+    # error — confusing for someone just trying to see how the command
+    # works.
     if [ $# -eq 0 ]; then
         cat <<'EOF'
     Usage: just run -- <url> [options]
@@ -159,7 +177,7 @@ clean:
     rm -rf .mypy_cache .ruff_cache .pytest_cache
     rm -rf *.egg-info build dist
     rm -rf .coverage htmlcov
-    @echo "✓ Cleaned"
+    @echo "Cleaned."
 
 # Lock the exact dependency versions to uv.lock
 [group('utility')]
@@ -170,7 +188,7 @@ lock:
 [group('utility')]
 update:
     uv lock --upgrade
-    uv sync --all-extras
+    uv sync --extra dev
 
 
 # =============================================================================
@@ -181,9 +199,13 @@ update:
 [group('ci')]
 all: setup lint test
     @echo ""
-    @echo "✓ Setup, lint, and tests all passed"
+    @echo "Setup, lint, and tests all passed."
 
-# Lint + test only — what CI runs after dependencies are installed
+# The `--help` line checks that options still get past the `--`. pytest
+# cannot see that, because it never goes through this file.
+
+# Lint + test in one command, without the setup
 [group('ci')]
 ci: lint test
-    @echo "✓ CI checks passed"
+    @just run -- --help > /dev/null
+    @echo "CI checks passed."

@@ -38,7 +38,9 @@ description = "Scan a URL for HTTP security headers and grade the result (founda
 
 # The minimum Python version this project supports.
 # >=3.13 means "Python 3.13 or anything newer."
-# We need 3.13 because we use modern type-hint syntax (X | None).
+# Nothing in the code needs a version this new. 3.13 is simply the one
+# that ruff, mypy, and pylint check against below, and uv downloads it
+# for you if you do not have it.
 requires-python = ">=3.13"
 
 # Who wrote it. Shows up in package metadata.
@@ -65,18 +67,23 @@ dependencies = [
     # it is async-ready, supports HTTP/2, and ships first-class type hints.
     # (We use the SYNC API in this project for simplicity — async would
     # be overkill for a single-URL scanner.)
-    "httpx>=0.28.1",
+    "httpx>=0.28.1,<1.0.0",
 
     # rich: pretty terminal output — colors, tables, panels.
     # Used to render the scan report as a clean grading table.
-    "rich>=15.0.0",
+    "rich>=15.0.0,<16.0.0",
 ]
 
 # -----------------------------------------------------------------------------
 # optional-dependencies — extra libraries that are NOT needed at runtime
 # -----------------------------------------------------------------------------
-# These only matter to developers (testing, linting, formatting). End users
-# don't install them. Activated with: `uv sync --extra dev` or `--all-extras`.
+# These only matter to developers (testing, linting). End users don't
+# install them. Our group is called `dev`, and you ask for it like this:
+# `uv sync --extra dev`.
+#
+# yang, our code formatter, is not in the list on purpose. It is not on
+# PyPI, and listing its git repository here would mean that nobody can add
+# or update a package without git. `just format` downloads it instead.
 [project.optional-dependencies]
 dev = [
     # pytest — runs our test suite (the test_*.py file in this directory).
@@ -97,9 +104,6 @@ dev = [
 
     # pylint — second linter that catches deeper logic issues ruff misses.
     "pylint>=4.0.5",
-
-    # yang: code formatter. Keeps every file looking identical.
-    "yang-fmt>=1.0.0,<2.0.0",
 ]
 
 # -----------------------------------------------------------------------------
@@ -120,9 +124,6 @@ headers = "http_headers_scanner:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
-
-[tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
 
 # Tell hatchling exactly which file to package. This project is a SINGLE
 # Python file (no src/<package>/ layout), so we use `only-include` to
@@ -172,18 +173,10 @@ ignore = [
 [tool.mypy]
 python_version = "3.13"
 
-# Require type annotations on every function — strict mode.
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-
-# Don't auto-add Optional just because a default is None. Be explicit.
-no_implicit_optional = true
-
-# Warn if we cast a value to a type it already has (dead code).
-warn_redundant_casts = true
-
-# Warn if a function might fall off the end without returning.
-warn_no_return = true
+# One switch for all of mypy's strict checks. Every function needs type
+# annotations, `list` has to say what is in it (`list[str]`), and a value
+# that can be None has to say so.
+strict = true
 
 # Pretty error output — helps when reading mypy output.
 show_error_codes = true
