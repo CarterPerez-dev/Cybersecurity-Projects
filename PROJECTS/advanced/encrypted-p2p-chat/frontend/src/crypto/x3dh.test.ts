@@ -21,6 +21,8 @@ import {
   verifySignedPreKey,
 } from './x3dh'
 
+const NAMES = { initiator: 'alice', responder: 'bob' }
+
 interface Responder {
   identity: IdentityKeyPair
   signedPreKey: SignedPreKey
@@ -53,15 +55,18 @@ describe('X3DH', () => {
       const alice = await generateIdentityKeyPair()
       const bob = await publishKeys()
 
-      const sent = await initiateX3DH(alice, {
-        ...bob.bundle,
-        one_time_prekey: hasOneTimePreKey ? bob.bundle.one_time_prekey : null,
-      })
+      const one_time_prekey = hasOneTimePreKey ? bob.bundle.one_time_prekey : null
+      const sent = await initiateX3DH(
+        alice,
+        { ...bob.bundle, one_time_prekey },
+        NAMES
+      )
       const received = await receiveX3DH(
         bob.identity,
         bob.signedPreKey,
         hasOneTimePreKey ? bob.oneTimePreKey : null,
-        sent.handshake
+        sent.handshake,
+        NAMES
       )
 
       expect(sent.shared_key).toEqual(received.shared_key)
@@ -73,12 +78,13 @@ describe('X3DH', () => {
     const alice = await generateIdentityKeyPair()
     const bob = await publishKeys()
 
-    const sent = await initiateX3DH(alice, bob.bundle)
+    const sent = await initiateX3DH(alice, bob.bundle, NAMES)
     const received = await receiveX3DH(
       bob.identity,
       bob.signedPreKey,
       bob.oneTimePreKey,
-      sent.handshake
+      sent.handshake,
+      NAMES
     )
 
     const identities = concatBytes(
@@ -94,14 +100,15 @@ describe('X3DH', () => {
   it('ties the session to the handshake as it was written', async () => {
     const alice = await generateIdentityKeyPair()
     const bob = await publishKeys()
-    const { handshake, ...sent } = await initiateX3DH(alice, bob.bundle)
+    const { handshake, ...sent } = await initiateX3DH(alice, bob.bundle, NAMES)
 
     for (const [name, key] of Object.entries(handshake)) {
       const received = await receiveX3DH(
         bob.identity,
         bob.signedPreKey,
         bob.oneTimePreKey,
-        { ...handshake, [name]: `${key}=` }
+        { ...handshake, [name]: `${key}=` },
+        NAMES
       )
 
       expect(received.shared_key).toEqual(sent.shared_key)
@@ -109,17 +116,39 @@ describe('X3DH', () => {
     }
   })
 
+  it.each([
+    ['sender', { ...NAMES, initiator: 'mallory' }],
+    ['recipient', { ...NAMES, responder: 'mallory' }],
+    ['direction', { initiator: 'bob', responder: 'alice' }],
+  ])('ties the session to the names, not to another %s', async (_who, names) => {
+    const alice = await generateIdentityKeyPair()
+    const bob = await publishKeys()
+    const { handshake, ...sent } = await initiateX3DH(alice, bob.bundle, NAMES)
+
+    const received = await receiveX3DH(
+      bob.identity,
+      bob.signedPreKey,
+      bob.oneTimePreKey,
+      handshake,
+      names
+    )
+
+    expect(received.shared_key).toEqual(sent.shared_key)
+    expect(received.associated_data).not.toEqual(sent.associated_data)
+  })
+
   it('does not agree when someone else claims to be the sender', async () => {
     const alice = await generateIdentityKeyPair()
     const mallory = await generateIdentityKeyPair()
     const bob = await publishKeys()
 
-    const sent = await initiateX3DH(mallory, bob.bundle)
+    const sent = await initiateX3DH(mallory, bob.bundle, NAMES)
     const received = await receiveX3DH(
       bob.identity,
       bob.signedPreKey,
       bob.oneTimePreKey,
-      { ...sent.handshake, ...publicIdentityOf(alice) }
+      { ...sent.handshake, ...publicIdentityOf(alice) },
+      NAMES
     )
 
     expect(received.shared_key).not.toEqual(sent.shared_key)
@@ -130,18 +159,12 @@ describe('X3DH', () => {
     const bob = await publishKeys()
     const mallory = await publishKeys()
 
-    await expect(
-      initiateX3DH(alice, {
-        ...bob.bundle,
-        signed_prekey: mallory.bundle.signed_prekey,
-      })
-    ).rejects.toThrow(/Invalid signed prekey signature/)
-    await expect(
-      initiateX3DH(alice, {
-        ...bob.bundle,
-        signed_prekey_signature: mallory.bundle.signed_prekey_signature,
-      })
-    ).rejects.toThrow(/Invalid signed prekey signature/)
+    const { signed_prekey, signed_prekey_signature } = mallory.bundle
+    for (const swapped of [{ signed_prekey }, { signed_prekey_signature }]) {
+      await expect(
+        initiateX3DH(alice, { ...bob.bundle, ...swapped }, NAMES)
+      ).rejects.toThrow(/Invalid signed prekey signature/)
+    }
   })
 
   it('treats a signature it cannot parse as invalid', async () => {

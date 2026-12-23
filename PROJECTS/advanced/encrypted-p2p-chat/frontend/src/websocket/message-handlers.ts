@@ -10,7 +10,13 @@ import {
   rejectMessage,
 } from '../services/message.service'
 import { admitRoom } from '../services/room.service'
-import { setUserPresence, setUserTyping, showToast } from '../stores'
+import {
+  $rooms,
+  getOtherParticipant,
+  setUserPresence,
+  setUserTyping,
+  showToast,
+} from '../stores'
 import type { ErrorMessageWS, WSMessage } from '../types'
 
 const HANDLED_QUIETLY = 'stale_identity'
@@ -34,14 +40,17 @@ export async function handleWSMessage(message: WSMessage): Promise<void> {
     case 'receipt':
       await acknowledgeRead(message.room_id, message.message_id)
       break
-    case 'typing':
+    case 'typing': {
+      const peer = getOtherParticipant($rooms.get()[message.room_id] ?? null)
+      if (peer?.user_id !== message.user_id) break
       setUserTyping(
         message.room_id,
-        message.user_id,
-        message.username,
+        peer.user_id,
+        peer.username,
         message.is_typing
       )
       break
+    }
     case 'presence':
       setUserPresence(message.user_id, message.status, message.last_seen)
       break
@@ -49,7 +58,6 @@ export async function handleWSMessage(message: WSMessage): Promise<void> {
       const isAdmitted = await admitRoom({
         id: message.room_id,
         type: message.room_type,
-        name: message.name,
         participants: message.participants,
         unread_count: 0,
         is_encrypted: message.is_encrypted,

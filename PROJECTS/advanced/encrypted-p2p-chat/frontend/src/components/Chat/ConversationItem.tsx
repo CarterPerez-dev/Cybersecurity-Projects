@@ -22,8 +22,7 @@ export function ConversationItem(props: ConversationItemProps): JSX.Element {
   const otherParticipant = (): Participant | null =>
     getOtherParticipant(props.room)
 
-  const displayName = (): string =>
-    props.room.name ?? otherParticipant()?.display_name ?? 'CHAT'
+  const displayName = (): string => otherParticipant()?.display_name ?? 'CHAT'
 
   const initials = (): string => {
     const name = displayName()

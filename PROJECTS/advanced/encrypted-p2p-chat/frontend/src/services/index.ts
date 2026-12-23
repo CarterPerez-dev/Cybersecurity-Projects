@@ -15,3 +15,4 @@ export {
   sendMessage,
 } from './message.service'
 export { openRoomWith } from './room.service'
+export { resumeSession } from './session.service'

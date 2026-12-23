@@ -52,9 +52,8 @@ export default function Chat(): JSX.Element {
   const [loadingOlder, setLoadingOlder] = createSignal(false)
 
   createEffect(() => {
-    const currentUserId = userId()
-    if (currentUserId === null) return
-    startChat(currentUserId)
+    if (userId() === null) return
+    startChat()
     onCleanup(stopChat)
   })
 

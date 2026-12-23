@@ -62,14 +62,6 @@ export interface PublicKeyCredentialJSON {
   clientExtensionResults: Record<string, unknown>
 }
 
-export interface Session {
-  userId: string
-  username: string
-  displayName: string
-  isActive: boolean
-  authenticatedAt: string
-}
-
 export const USERNAME_MIN_LENGTH = 3
 export const USERNAME_MAX_LENGTH = 50
 export const DISPLAY_NAME_MIN_LENGTH = 1

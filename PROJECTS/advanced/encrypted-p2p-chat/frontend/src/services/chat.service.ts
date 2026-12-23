@@ -5,8 +5,10 @@
 
 import { KEY_UPKEEP_INTERVAL } from '../config'
 import { cryptoService } from '../crypto'
+import { fullName, personOf } from '../lib/people'
 import {
   $activeRoomId,
+  $currentUser,
   $rooms,
   logout as forgetSession,
   getOtherParticipant,
@@ -17,6 +19,7 @@ import { handleWSMessage } from '../websocket/message-handlers'
 import { wsManager } from '../websocket/websocket-manager'
 import { loadLatestMessages, markRoomRead } from './message.service'
 import { loadRooms } from './room.service'
+import { resumeSession } from './session.service'
 
 let keyUpkeep: ReturnType<typeof setInterval> | undefined
 
@@ -27,8 +30,11 @@ function reportFailure(title: string): (error: unknown) => void {
   }
 }
 
-async function refresh(userId: string): Promise<void> {
-  await cryptoService.initialize(userId)
+async function refresh(): Promise<void> {
+  const user = $currentUser.get() ?? (await resumeSession())
+  if (user === null) return
+
+  await cryptoService.initialize(personOf(user))
   await loadRooms()
   const roomId = $activeRoomId.get()
   if (roomId !== null) await loadLatestMessages(roomId)
@@ -38,7 +44,8 @@ function announceIdentityChange(peerId: string): void {
   const room = Object.values($rooms.get()).find(
     (candidate) => getOtherParticipant(candidate)?.user_id === peerId
   )
-  const name = getOtherParticipant(room ?? null)?.display_name ?? 'A CONTACT'
+  const peer = getOtherParticipant(room ?? null)
+  const name = peer === null ? 'A CONTACT' : fullName(peer)
   showToast(
     'warning',
     'SAFETY NUMBER CHANGED',
@@ -69,7 +76,7 @@ function maintainKeys(): void {
   })
 }
 
-export function startChat(userId: string): void {
+export function startChat(): void {
   cryptoService.onIdentityChange(announceIdentityChange)
   document.addEventListener('visibilitychange', handleVisibilityChange)
   clearInterval(keyUpkeep)
@@ -77,7 +84,7 @@ export function startChat(userId: string): void {
   wsManager.start({
     onConnected: () => {
       announcePresence()
-      refresh(userId).catch(reportFailure('COULD NOT LOAD YOUR CHATS'))
+      refresh().catch(reportFailure('COULD NOT LOAD YOUR CHATS'))
     },
     onMessage: (message: WSMessage) => {
       handleWSMessage(message).catch(reportFailure('COULD NOT HANDLE A MESSAGE'))

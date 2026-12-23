@@ -53,7 +53,6 @@ export interface RoomCreatedWS {
   type: 'room_created'
   room_id: string
   room_type: RoomType
-  name: string | null
   participants: Participant[]
   is_encrypted: boolean
   created_at: string

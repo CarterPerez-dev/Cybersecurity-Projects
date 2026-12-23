@@ -10,6 +10,7 @@ import type {
   EncryptedMessageWS,
   Message,
   OutgoingCiphertext,
+  Person,
   StoredCiphertext,
   WireMessage,
   WSOutgoingMessage,
@@ -64,7 +65,7 @@ async function cryptoWithoutSecrets() {
     ...store,
     TooFarAheadError,
     cryptoService: {
-      encrypt: async (_to: string, text: string): Promise<OutgoingCiphertext> => {
+      encrypt: async (_to: Person, text: string): Promise<OutgoingCiphertext> => {
         if (outside.cannotEncrypt) throw new Error('no keys')
         return {
           ...sealed(text),
@@ -91,8 +92,9 @@ async function cryptoWithoutSecrets() {
         await store.storeMessage(opened)
         return opened
       },
-      renewSession: async (peerId: string, refusedIdentity: string) =>
-        outside.renewed.push([peerId, refusedIdentity]),
+      renewSession: async ({ user_id }: Person, refusedIdentity: string) =>
+        outside.renewed.push([user_id, refusedIdentity]),
+      close: async () => undefined,
     },
   }
 }
@@ -162,30 +164,34 @@ async function openTab(userId = `alice-${round}`) {
   const { openAccount } = await import('../crypto/database')
   const service = await import('./message.service')
   const stores = await import('../stores')
+  await import('./session.service')
 
   await openAccount(userId)
-  stores.setCurrentUser({ ...ALICE, is_active: true } as never)
-  stores.addRoom({
-    id: ROOM,
-    type: 'direct',
-    name: null,
-    participants: [ALICE, BOB].map(({ id, ...names }) => ({
-      ...names,
-      user_id: id,
-      role: 'member',
-      joined_at: at(0),
-    })),
-    unread_count: 0,
-    is_encrypted: true,
-    created_at: at(0),
-    updated_at: at(0),
-  } as never)
-  stores.setActiveRoom(ROOM)
+  const signIn = () => {
+    stores.setCurrentUser({ ...ALICE, is_active: true } as never)
+    stores.addRoom({
+      id: ROOM,
+      type: 'direct',
+      participants: [ALICE, BOB].map(({ id, ...names }) => ({
+        ...names,
+        user_id: id,
+        role: 'member',
+        joined_at: at(0),
+      })),
+      unread_count: 0,
+      is_encrypted: true,
+      created_at: at(0),
+      updated_at: at(0),
+    } as never)
+    stores.setActiveRoom(ROOM)
+  }
+  signIn()
 
   const shown = () => stores.getMessages(ROOM)
   return {
     ...service,
     stores,
+    signIn,
     shown,
     texts: () => shown().map(({ content }) => content),
     lastFrame: () => outside.sent.at(-1),
@@ -288,6 +294,24 @@ describe('a message you send', () => {
     outside.cannotEncrypt = false
     await tab.retryMessage(tab.shown()[0])
     expect(tab.lastFrame()).toMatchObject({ ciphertext: 'sealed:hello' })
+    expect(tab.shown()).toMatchObject([{ status: 'sending' }])
+  })
+
+  it('is sent once, however often you press the button to try again', async () => {
+    const tab = await openTab()
+    const tempId = await tab.send('hello')
+    await tab.rejectMessage(tempId, 'rate_limited')
+    const [failed] = tab.shown()
+    const onScreen = {
+      ...failed,
+      get status() {
+        return tab.shown()[0].status
+      },
+    }
+
+    await Promise.all([tab.retryMessage(onScreen), tab.retryMessage(failed)])
+
+    expect(outside.sent).toHaveLength(2)
     expect(tab.shown()).toMatchObject([{ status: 'sending' }])
   })
 
@@ -422,6 +446,64 @@ describe('what the server says about a message', () => {
     ])
   })
 
+  it('confirms a message once, even with two answers at the same time', async () => {
+    const tab = await openTab()
+    const tempId = await tab.send('hello')
+
+    await Promise.all([
+      tab.confirmMessage(confirmation(tempId, 'first', 1)),
+      tab.confirmMessage(confirmation(tempId, 'second', 2)),
+      tab.rejectMessage(tempId, 'rate_limited'),
+    ])
+
+    const reloaded = await openTab()
+    await reloaded.loadLatestMessages(ROOM)
+    for (const { shown } of [tab, reloaded]) {
+      expect(shown()).toMatchObject([{ id: 'first', content: 'hello' }])
+    }
+  })
+
+  it('cannot use the id of one message to erase another', async () => {
+    const tab = await openTab()
+    const tempId = await tab.send('hello')
+
+    await Promise.all([
+      tab.confirmMessage(confirmation(tempId, 'desk-1', 1)),
+      tab.receiveMessage(asDelivered(fromBob(1))),
+    ])
+
+    const reloaded = await openTab()
+    await reloaded.loadLatestMessages(ROOM)
+    for (const { texts } of [tab, reloaded]) expect(texts()).toContain('hello')
+  })
+
+  it('cannot call a message read that has not left yet', async () => {
+    const tab = await openTab()
+    const tempId = await tab.send('hello')
+
+    outside.history = [{ ...fromAlice(1), id: tempId, read_at: at(2) }]
+    await tab.acknowledgeRead(ROOM, tempId)
+    await tab.loadLatestMessages(ROOM)
+    expect(tab.shown()).toMatchObject([{ status: 'sending' }])
+
+    await tab.confirmMessage(confirmation(tempId, 'sent', 1))
+    expect(tab.shown()).toMatchObject([{ id: 'sent', status: 'sent' }])
+  })
+
+  it('cannot put another name above a message', async () => {
+    const forged = { sender_username: 'carol' }
+    outside.history = [{ ...fromBob(1), ...forged }]
+    const tab = await openTab()
+
+    await tab.loadLatestMessages(ROOM)
+    await tab.receiveMessage(asDelivered({ ...fromBob(2), ...forged }))
+
+    expect(tab.shown().map(({ sender_username }) => sender_username)).toEqual([
+      BOB.username,
+      BOB.username,
+    ])
+  })
+
   it('cannot turn the words of someone else into yours', async () => {
     const tab = await openTab()
     await tab.receiveMessage(asDelivered(fromBob(1)))
@@ -452,6 +534,19 @@ describe('what the server says about a message', () => {
     await tab.loadLatestMessages(ROOM)
 
     expect(tab.shown()).toMatchObject([{ status: 'unreadable' }])
+  })
+
+  it('cannot confirm in one chat what is waiting in another', async () => {
+    const tab = await openTab()
+    const room = tab.stores.$rooms.get()[ROOM]
+    tab.stores.addRoom({ ...room, id: 'elsewhere' })
+    await tab.sendMessage('elsewhere', 'for carol')
+    const [waiting] = tab.stores.getMessages('elsewhere')
+    outside.history = [{ ...fromAlice(1), temp_id: waiting.id }]
+
+    await tab.loadLatestMessages(ROOM)
+
+    expect(tab.stores.getMessages('elsewhere')).toEqual([waiting])
   })
 
   it('changes the status of your own messages only', async () => {
@@ -716,6 +811,20 @@ describe('the history', () => {
 
     tab.stores.restoreMessages(ROOM, [{ ...onScreen, status: 'sent' }], 0)
     expect(tab.shown()).toEqual([onScreen])
+  })
+
+  it('is there again after signing out and in, even offline', async () => {
+    outside.history = [fromBob(1)]
+    const tab = await openTab()
+    await tab.loadLatestMessages(ROOM)
+
+    tab.stores.logout()
+    expect(tab.shown()).toEqual([])
+
+    tab.signIn()
+    outside.brokenPage = outside.pagesRead + 1
+    await expect(tab.loadLatestMessages(ROOM)).rejects.toThrow('offline')
+    expect(tab.texts()).toEqual(['message 1'])
   })
 
   it('acknowledges older messages once they are on screen', async () => {

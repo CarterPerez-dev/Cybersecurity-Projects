@@ -11,6 +11,7 @@ import type {
   OutgoingCiphertext,
   PeerRecord,
   PeerSession,
+  Person,
   PublishedKeys,
   SignedPreKey,
   WireMessage,
@@ -65,6 +66,7 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000
 
 interface Account {
   userId: string
+  username: string
   identity: IdentityKeyPair
 }
 
@@ -90,11 +92,12 @@ class CryptoService {
     this.identityChanged = listener
   }
 
-  async initialize(userId: string): Promise<void> {
+  async initialize(user: Person): Promise<void> {
+    const userId = user.user_id
     if (this.account === null || this.userId !== userId) {
       this.userId = userId
       this.listenToOtherTabs(userId)
-      this.account = this.loadAccount(userId)
+      this.account = this.loadAccount(user)
       this.account.catch(() => {
         if (this.userId === userId) this.account = null
       })
@@ -126,12 +129,12 @@ class CryptoService {
     await eraseAccount(userId)
   }
 
-  async encrypt(peerId: string, text: string): Promise<OutgoingCiphertext> {
+  async encrypt(to: Person, text: string): Promise<OutgoingCiphertext> {
     const account = await this.requireAccount()
 
-    return await this.exclusively(account, peerId, async () => {
+    return await this.exclusively(account, to.user_id, async () => {
       const peer =
-        (await getPeer(peerId)) ?? (await this.meetPeer(account, peerId))
+        (await getPeer(to.user_id)) ?? (await this.meetPeer(account, to))
       const [session, ...older] = peer.sessions
       const ratchet = await deserializeRatchetState(session.ratchet)
       const { ciphertext, nonce, header } = await encryptMessage(
@@ -185,6 +188,7 @@ class CryptoService {
       const peer = await getPeer(peerId)
       const opened = await this.openWithAnySession(
         account,
+        sealed.sender_username,
         peer?.sessions ?? [],
         wire
       )
@@ -255,14 +259,14 @@ class CryptoService {
    * only the first of them starts a session. Older sessions are kept to
    * read what the peer already sent
    */
-  async renewSession(peerId: string, refusedIdentity: string): Promise<void> {
+  async renewSession(peer: Person, refusedIdentity: string): Promise<void> {
     const account = await this.requireAccount()
 
-    await this.exclusively(account, peerId, async () => {
-      const previous = await getPeer(peerId)
+    await this.exclusively(account, peer.user_id, async () => {
+      const previous = await getPeer(peer.user_id)
       if (previous?.sessions[0].identity_key !== refusedIdentity) return
 
-      const renewed = await this.meetPeer(account, peerId, previous.sessions)
+      const renewed = await this.meetPeer(account, peer, previous.sessions)
       await savePeer(renewed)
       this.reportIdentityChange(previous, renewed)
     })
@@ -312,7 +316,10 @@ class CryptoService {
     return await navigator.locks.request(`chat:${userId}:${resource}`, task)
   }
 
-  private async loadAccount(userId: string): Promise<Account> {
+  private async loadAccount({
+    user_id: userId,
+    username,
+  }: Person): Promise<Account> {
     await openAccount(userId)
 
     return await this.exclusively({ userId }, 'account', async () => {
@@ -322,7 +329,7 @@ class CryptoService {
         await saveIdentityKey(identity)
       }
       await this.publishKeys(identity, await api.encryption.getPublishedKeys())
-      return { userId, identity }
+      return { userId, username, identity }
     })
   }
 
@@ -380,12 +387,15 @@ class CryptoService {
   }
 
   private async meetPeer(
-    { identity }: Account,
-    peerId: string,
+    { identity, username }: Account,
+    peer: Person,
     olderSessions: PeerSession[] = []
   ): Promise<PeerRecord> {
-    const bundle = await api.encryption.getPrekeyBundle(peerId)
-    const { handshake, ...secret } = await initiateX3DH(identity, bundle)
+    const bundle = await api.encryption.getPrekeyBundle(peer.user_id)
+    const { handshake, ...secret } = await initiateX3DH(identity, bundle, {
+      initiator: username,
+      responder: peer.username,
+    })
     const ratchet = await initializeRatchetSender(
       secret.shared_key,
       base64ToBytes(bundle.signed_prekey),
@@ -400,7 +410,7 @@ class CryptoService {
       handshake,
     }
     return {
-      peer_id: peerId,
+      peer_id: peer.user_id,
       sessions: mostRecent([session, ...olderSessions]),
       identity_seen_at: Date.parse(bundle.issued_at),
     }
@@ -408,6 +418,7 @@ class CryptoService {
 
   private async openWithAnySession(
     account: Account,
+    sender: string,
     sessions: PeerSession[],
     wire: WireMessage
   ): Promise<OpenedMessage> {
@@ -417,7 +428,7 @@ class CryptoService {
       const { ephemeral_key: id } = header.x3dh
       const started = sessions.find((session) => session.id === id)
       const session =
-        started ?? (await this.answerHandshake(account, header.x3dh))
+        started ?? (await this.answerHandshake(account, sender, header.x3dh))
       return {
         ...(await this.openWithSession(session, wire, header)),
         answered: started === undefined ? header.x3dh : null,
@@ -461,7 +472,8 @@ class CryptoService {
   }
 
   private async answerHandshake(
-    { identity }: Account,
+    { identity, username }: Account,
+    sender: string,
     handshake: X3DHHeader
   ): Promise<PeerSession> {
     const signedPreKey = await getSignedPreKey(handshake.signed_prekey)
@@ -481,7 +493,8 @@ class CryptoService {
       identity,
       signedPreKey,
       oneTimePreKey,
-      handshake
+      handshake,
+      { initiator: sender, responder: username }
     )
     const ratchet = await initializeRatchetReceiver(
       secret.shared_key,

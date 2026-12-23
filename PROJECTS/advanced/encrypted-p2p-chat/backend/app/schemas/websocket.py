@@ -146,7 +146,6 @@ class RoomCreatedWS(BaseWSMessage):
     type: str = "room_created"
     room_id: str
     room_type: str
-    name: str | None
     participants: list[dict[str, Any]]
     is_encrypted: bool
     created_at: datetime

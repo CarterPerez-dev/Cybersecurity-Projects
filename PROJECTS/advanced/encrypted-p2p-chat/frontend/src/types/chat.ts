@@ -40,7 +40,6 @@ export interface MessagePage {
 export interface Room {
   id: string
   type: RoomType
-  name: string | null
   participants: Participant[]
   unread_count: number
   is_encrypted: boolean
@@ -48,9 +47,12 @@ export interface Room {
   updated_at: string
 }
 
-export interface Participant {
+export interface Person {
   user_id: string
   username: string
+}
+
+export interface Participant extends Person {
   display_name: string
   role: 'owner' | 'member'
   joined_at: string

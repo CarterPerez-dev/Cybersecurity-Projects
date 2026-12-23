@@ -8,8 +8,8 @@ export { TooFarAheadError } from './double-ratchet'
 export {
   getStoredMessage,
   getStoredMessages,
-  replaceStoredMessage,
   storeMessage,
   storeUnlessKnown,
+  updateStoredMessage,
 } from './message-store'
-export { isSamePerson } from './people-store'
+export { findReplaced } from './people-store'

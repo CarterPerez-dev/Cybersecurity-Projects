@@ -28,8 +28,7 @@ export function ChatHeader(props: ChatHeaderProps): JSX.Element {
   const status = (userId: string): PresenceStatus =>
     presence()[userId]?.status ?? 'offline'
 
-  const displayName = (): string =>
-    props.room?.name ?? otherParticipant()?.display_name ?? 'CHAT'
+  const displayName = (): string => otherParticipant()?.display_name ?? 'CHAT'
 
   const initials = (): string => {
     const name = displayName()
@@ -56,7 +55,16 @@ export function ChatHeader(props: ChatHeaderProps): JSX.Element {
           </div>
 
           <div>
-            <h2 class="font-pixel text-xs text-white">{displayName()}</h2>
+            <h2 class="font-pixel text-xs text-white break-all">
+              {displayName()}{' '}
+              <Show when={otherParticipant()} keyed>
+                {(participant) => (
+                  <span class="text-[8px] text-gray">
+                    @{participant.username}
+                  </span>
+                )}
+              </Show>
+            </h2>
             <div class="flex items-center gap-2 mt-0.5">
               <Show when={props.room?.is_encrypted}>
                 <EncryptionBadge isEncrypted showLabel size="sm" />

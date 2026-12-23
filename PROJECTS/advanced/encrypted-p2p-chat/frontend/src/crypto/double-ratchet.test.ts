@@ -54,12 +54,15 @@ async function startConversation(): Promise<Conversation> {
     issued_at: new Date().toISOString(),
   }
 
-  const sent = await initiateX3DH(aliceIdentity, bundle)
+  const names = { initiator: 'alice', responder: 'bob' }
+
+  const sent = await initiateX3DH(aliceIdentity, bundle, names)
   const received = await receiveX3DH(
     bobIdentity,
     signedPreKey,
     oneTimePreKey,
-    sent.handshake
+    sent.handshake,
+    names
   )
 
   return {

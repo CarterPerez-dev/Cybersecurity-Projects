@@ -246,14 +246,13 @@ async def test_opening_a_conversation_needs_only_the_other_user(
         other = await register(bob, "bob")
 
         created = await alice.post("/rooms", json = {"participant_id": other["id"]})
-        seen_by_bob = (await bob.get("/rooms")).json()["rooms"]
+        listed = (await bob.get("/rooms")).json()["rooms"]
 
     assert created.status_code == 201
-    assert created.json()["name"] == "Bob"
-    assert [(room["id"],
-             room["name"])
-            for room in seen_by_bob] == [(created.json()["id"],
-                                          "Alice")]
+    assert [room["id"] for room in listed] == [created.json()["id"]]
+    for room in (created.json(), *listed):
+        names = {(who["username"], who["display_name"]) for who in room["participants"]}
+        assert names == {("alice", "Alice"), ("bob", "Bob")}
 
 
 async def test_the_same_two_people_share_one_conversation(browser, register) -> None:

@@ -35,7 +35,6 @@ class RoomAPIResponse(BaseModel):
     """
     id: str
     type: RoomType
-    name: str | None = None
     participants: list[ParticipantResponse]
     unread_count: int = 0
     is_encrypted: bool = True

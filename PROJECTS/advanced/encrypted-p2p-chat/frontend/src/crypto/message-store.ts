@@ -50,14 +50,43 @@ export async function storeUnlessKnown(message: Message): Promise<void> {
   })
 }
 
-export async function replaceStoredMessage(
-  oldId: string,
-  message: Message
-): Promise<void> {
+/**
+ * What the server says about a message is handled while other news about the
+ * same one may be on the way. Reading, deciding and writing happen in one
+ * transaction, so no answer is based on something that has changed since.
+ * A message never takes an id that another one has
+ */
+export async function updateStoredMessage(
+  id: string,
+  change: (stored: Message) => Message | null
+): Promise<Message | null> {
+  let updated: Message | null = null
+
   await transact([STORES.MESSAGES], 'readwrite', (tx) => {
-    tx.objectStore(STORES.MESSAGES).delete(oldId)
-    return tx.objectStore(STORES.MESSAGES).put(message)
+    const messages = tx.objectStore(STORES.MESSAGES)
+    const save = (message: Message): void => {
+      messages.put(message)
+      updated = message
+    }
+
+    const read = messages.get(id) as IDBRequest<Message | undefined>
+    read.onsuccess = () => {
+      const changed = read.result === undefined ? null : change(read.result)
+      if (changed === null) return
+      if (changed.id === id) {
+        save(changed)
+        return
+      }
+      const taken = messages.count(changed.id)
+      taken.onsuccess = () => {
+        if (taken.result > 0) return
+        messages.delete(id)
+        save(changed)
+      }
+    }
+    return read
   })
+  return updated
 }
 
 /**
@@ -65,9 +94,10 @@ export async function replaceStoredMessage(
  * separately from the new ratchet state would lose the message for good if
  * the tab closed in between, so both go in one transaction.
  *
- * A handshake is answered once. Adding it again fails and undoes the rest,
- * so a first message that is delivered a second time stays closed, even
- * when the server names someone else as its sender
+ * A handshake is answered once, and an id belongs to one message. Adding
+ * either of them again fails and undoes the rest, so a first message that is
+ * delivered a second time stays closed, even when the server names someone
+ * else as its sender, and nothing that was stored is written over
  */
 export async function storeReceivedMessage(
   message: Message,
@@ -91,7 +121,7 @@ export async function storeReceivedMessage(
         }
       }
       tx.objectStore(STORES.PEERS).put(peer)
-      return tx.objectStore(STORES.MESSAGES).put(message)
+      return tx.objectStore(STORES.MESSAGES).add(message)
     }
   )
 }

@@ -6,21 +6,11 @@
 import { cryptoService } from '../crypto'
 import { api } from '../lib/api-client'
 import { base64UrlDecode, base64UrlEncode } from '../lib/base64'
-import {
-  $userId,
-  clearAllPresences,
-  clearAllTyping,
-  clearMessages,
-  clearRooms,
-  setCurrentUser,
-  logout as storeLogout,
-} from '../stores'
-import { ApiError, type PublicKeyCredentialJSON, type User } from '../types'
+import { $userId, forgetAccount, logout as forgetSession } from '../stores'
+import type { PublicKeyCredentialJSON } from '../types'
 import { isPublicKeyCredential } from '../types/guards'
 import { stopChat } from './chat.service'
-import { forgetLoadedMessages } from './message.service'
-
-const UNAUTHORIZED = 401
+import { beginSession } from './session.service'
 
 type Encoded<T> = Omit<T, 'challenge' | 'user' | 'allowCredentials'> & {
   challenge: string
@@ -66,7 +56,8 @@ function toJSON(credential: PublicKeyCredential): PublicKeyCredentialJSON {
   return json
 }
 
-async function register(username: string, displayName: string): Promise<void> {
+async function register(typedName: string, displayName: string): Promise<void> {
+  const username = typedName.trim().toLowerCase()
   const options = (await api.auth.beginRegistration({
     username,
     display_name: displayName,
@@ -83,12 +74,14 @@ async function register(username: string, displayName: string): Promise<void> {
     throw new Error('Failed to create credential')
   }
 
-  setCurrentUser(
-    await api.auth.completeRegistration({
-      username,
-      credential: toJSON(credential),
-    })
-  )
+  const user = await api.auth.completeRegistration({
+    username,
+    credential: toJSON(credential),
+  })
+  if (user.username !== username) {
+    throw new Error('The server registered you under another name')
+  }
+  beginSession(credential.id, user)
 }
 
 async function login(username?: string): Promise<void> {
@@ -110,20 +103,10 @@ async function login(username?: string): Promise<void> {
     throw new Error('Failed to get credential')
   }
 
-  setCurrentUser(
+  beginSession(
+    credential.id,
     await api.auth.completeAuthentication({ credential: toJSON(credential) })
   )
-}
-
-async function rehydrateSession(): Promise<User | null> {
-  try {
-    const user = await api.auth.me()
-    setCurrentUser(user)
-    return user
-  } catch (error) {
-    if (error instanceof ApiError && error.status === UNAUTHORIZED) storeLogout()
-    return null
-  }
 }
 
 /**
@@ -139,13 +122,11 @@ async function logout(): Promise<{ endedOnServer: boolean }> {
     () => false
   )
 
-  if (userId !== null) await cryptoService.erase(userId)
-  forgetLoadedMessages()
-  clearMessages()
-  clearRooms()
-  clearAllPresences()
-  clearAllTyping()
-  storeLogout()
+  if (userId !== null) {
+    await cryptoService.erase(userId)
+    forgetAccount(userId)
+  }
+  forgetSession()
   return { endedOnServer }
 }
 
@@ -158,4 +139,4 @@ export async function isPlatformAuthenticatorAvailable(): Promise<boolean> {
   return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
 }
 
-export const authService = { register, login, logout, rehydrateSession }
+export const authService = { register, login, logout }

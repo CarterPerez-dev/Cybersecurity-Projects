@@ -20,6 +20,11 @@ export interface PublishedKeys {
   one_time_prekeys_left: number
 }
 
+export interface X3DHNames {
+  initiator: string
+  responder: string
+}
+
 export interface X3DHSecret {
   shared_key: Uint8Array
   associated_data: Uint8Array

@@ -59,10 +59,8 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         <Index each={sortedRooms()}>
           {(room, _idx) => {
             const isActive = createMemo(() => activeRoomId() === room().id)
-            const displayName = createMemo(
-              () =>
-                room().name ?? getOtherParticipant(room())?.display_name ?? 'Chat'
-            )
+            const peer = createMemo(() => getOtherParticipant(room()))
+            const displayName = createMemo(() => peer()?.display_name ?? 'Chat')
 
             return (
               <button
@@ -95,6 +93,13 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                   <span class="font-pixel text-[10px] truncate block">
                     {displayName()}
                   </span>
+                  <Show when={peer()} keyed>
+                    {({ username }) => (
+                      <span class="font-pixel text-[8px] truncate block opacity-60">
+                        @{username}
+                      </span>
+                    )}
+                  </Show>
                 </div>
                 <Show when={room().unread_count > 0}>
                   <Badge variant="primary" size="xs">

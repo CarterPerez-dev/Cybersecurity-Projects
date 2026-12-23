@@ -9,6 +9,7 @@ import type {
   PublicIdentity,
   SignedPreKey,
   X3DHHeader,
+  X3DHNames,
   X3DHResult,
   X3DHSecret,
 } from '../types'
@@ -111,14 +112,21 @@ export async function verifySignedPreKey(
  * Different public keys can lead to the same secrets, and every key can be
  * spelled in several ways. The handshake is part of the associated data as it
  * was written, so a copy with any other spelling opens nothing, and one with
- * the same spelling is recognized by its ephemeral key
+ * the same spelling is recognized by its ephemeral key.
+ *
+ * The usernames are what both people see. The server says which keys go with
+ * a name, and because the names are included, words that were meant for one
+ * person open for nobody else
  */
 async function deriveSecret(
   dhResults: Uint8Array[],
   handshake: X3DHHeader,
-  responder: PublicIdentity
+  responder: PublicIdentity,
+  names: X3DHNames
 ): Promise<X3DHSecret> {
   const written = [
+    names.initiator,
+    names.responder,
     handshake.identity_key,
     handshake.identity_key_ed25519,
     handshake.ephemeral_key,
@@ -142,7 +150,8 @@ async function deriveSecret(
 
 export async function initiateX3DH(
   identity: IdentityKeyPair,
-  bundle: PreKeyBundle
+  bundle: PreKeyBundle,
+  names: X3DHNames
 ): Promise<X3DHResult> {
   const signatureValid = await verifySignedPreKey(
     bundle.identity_key_ed25519,
@@ -183,14 +192,16 @@ export async function initiateX3DH(
     signed_prekey: bundle.signed_prekey,
     one_time_prekey: bundle.one_time_prekey,
   }
-  return { ...(await deriveSecret(dhResults, handshake, bundle)), handshake }
+  const secret = await deriveSecret(dhResults, handshake, bundle, names)
+  return { ...secret, handshake }
 }
 
 export async function receiveX3DH(
   identity: IdentityKeyPair,
   signedPreKey: SignedPreKey,
   oneTimePreKey: OneTimePreKey | null,
-  handshake: X3DHHeader
+  handshake: X3DHHeader,
+  names: X3DHNames
 ): Promise<X3DHSecret> {
   const [identityPrivate, signedPreKeyPrivate] = await Promise.all(
     [identity.x25519_private, signedPreKey.private_key].map((key) =>
@@ -217,5 +228,10 @@ export async function receiveX3DH(
     )
   }
 
-  return await deriveSecret(dhResults, handshake, publicIdentityOf(identity))
+  return await deriveSecret(
+    dhResults,
+    handshake,
+    publicIdentityOf(identity),
+    names
+  )
 }

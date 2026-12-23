@@ -5,11 +5,12 @@
 
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Room } from '../types'
+import type { Person, Room } from '../types'
 
-const ME = { user_id: 'alice-id', username: 'alice' }
-const BOB = { user_id: 'bob-id', username: 'bob' }
-const MALLORY = { user_id: 'mallory-id', username: 'mallory' }
+const ME: Person = { user_id: 'alice-id', username: 'alice' }
+const BOB: Person = { user_id: 'bob-id', username: 'bob' }
+const CAROL: Person = { user_id: 'carol-id', username: 'carol' }
+const MALLORY: Person = { user_id: 'mallory-id', username: 'mallory' }
 
 const server = vi.hoisted((): { rooms: Room[] } => ({ rooms: [] }))
 
@@ -25,7 +26,7 @@ vi.mock('../lib/api-client', () => ({
   },
 }))
 
-function room(id: string, person: typeof BOB): Room {
+function room(id: string, person: Person): Room {
   const participants = [ME, person].map((participant) => ({
     ...participant,
     display_name: 'Bob',
@@ -35,7 +36,6 @@ function room(id: string, person: typeof BOB): Room {
   return {
     id,
     type: 'direct',
-    name: null,
     participants,
     unread_count: 0,
     is_encrypted: true,
@@ -58,7 +58,10 @@ async function openTab() {
     setActiveRoom: stores.setActiveRoom,
     activeRoom: () => stores.$activeRoomId.get(),
     listed: () => Object.keys(stores.$rooms.get()),
-    warnings: () => stores.$toasts.get().map(({ title }) => title),
+    warnings: () =>
+      stores.$toasts
+        .get()
+        .map(({ title, description }) => `${title}: ${description}`),
   }
 }
 
@@ -84,6 +87,7 @@ describe('a chat', () => {
       'its name is given to someone else',
       room('new', { ...MALLORY, username: 'bob' }),
     ],
+    ['its person gets another name', room('new', { ...BOB, username: 'carol' })],
   ])('closes with a warning when %s', async (_how, forged) => {
     server.rooms = [room('chat', BOB)]
     const tab = await openTab()
@@ -95,9 +99,13 @@ describe('a chat', () => {
 
     expect(tab.listed()).toEqual([])
     expect(tab.activeRoom()).toBeNull()
-    expect(tab.warnings()).toEqual(['CHAT CLOSED'])
+    expect(tab.warnings()).toEqual([
+      expect.stringMatching(/^CHAT CLOSED: .* @BOB IS SOMEONE ELSE NOW/),
+    ])
     expect(await tab.admitRoom(forged)).toBe(false)
-    await expect(tab.openRoomWith(MALLORY.user_id)).rejects.toThrow()
+    await expect(
+      tab.openRoomWith(forged.participants[1].user_id)
+    ).rejects.toThrow()
     expect(tab.listed()).toEqual([])
   })
 
@@ -116,5 +124,18 @@ describe('a chat', () => {
 
     expect(tab.listed()).toEqual(['chat', 'other'])
     expect(tab.activeRoom()).toBe('chat')
+  })
+
+  it('opens with someone who was only named in a refused one', async () => {
+    server.rooms = [room('chat', BOB)]
+    const tab = await openTab()
+    await tab.loadRooms()
+
+    server.rooms = [room('chat', { ...MALLORY, username: 'carol' })]
+    await tab.loadRooms()
+    server.rooms = [room('chat', BOB), room('new', CAROL)]
+    await tab.loadRooms()
+
+    expect(tab.listed()).toEqual(['chat', 'new'])
   })
 })

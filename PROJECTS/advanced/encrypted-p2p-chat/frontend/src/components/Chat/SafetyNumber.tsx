@@ -6,8 +6,9 @@
 import type { JSX } from 'solid-js'
 import { createResource, For, Show } from 'solid-js'
 import { cryptoService } from '../../crypto'
+import { fullName } from '../../lib/people'
 import { getOtherParticipant } from '../../stores'
-import type { Room } from '../../types'
+import type { Participant, Room } from '../../types'
 import { Modal } from '../UI/Modal'
 
 interface SafetyNumberProps {
@@ -17,8 +18,13 @@ interface SafetyNumberProps {
 }
 
 export function SafetyNumber(props: SafetyNumberProps): JSX.Element {
-  const peer = (): { user_id: string; display_name: string } | null =>
+  const peer = (): Participant | null =>
     props.isOpen ? getOtherParticipant(props.room) : null
+
+  const peerName = (): string => {
+    const participant = peer()
+    return participant === null ? '' : fullName(participant).toUpperCase()
+  }
 
   const [computed] = createResource(
     () => peer()?.user_id,
@@ -48,10 +54,7 @@ export function SafetyNumber(props: SafetyNumberProps): JSX.Element {
         >
           {(number) => (
             <>
-              <p>
-                READ THIS NUMBER TO {peer()?.display_name.toUpperCase()} OVER A
-                CALL OR IN PERSON
-              </p>
+              <p>READ THIS NUMBER TO {peerName()} OVER A CALL OR IN PERSON</p>
               <div
                 class="grid grid-cols-4 gap-3 p-4 border-2 border-orange text-center"
                 data-safety-number={number()}

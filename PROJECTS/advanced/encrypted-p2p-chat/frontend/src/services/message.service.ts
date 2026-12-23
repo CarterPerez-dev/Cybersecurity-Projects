@@ -8,10 +8,10 @@ import {
   cryptoService,
   getStoredMessage,
   getStoredMessages,
-  replaceStoredMessage,
   storeMessage,
   storeUnlessKnown,
   TooFarAheadError,
+  updateStoredMessage,
 } from '../crypto'
 import { api } from '../lib/api-client'
 import {
@@ -38,6 +38,7 @@ import type {
   MessagePage,
   MessageSentWS,
   MessageStatus,
+  Participant,
   StoredCiphertext,
   WireMessage,
 } from '../types'
@@ -80,6 +81,10 @@ function asUnreadable(sealed: Message): Message {
   return { ...sealed, content: UNREADABLE_TEXT, status: 'unreadable' }
 }
 
+function peerIn(roomId: string): Participant | null {
+  return getOtherParticipant($rooms.get()[roomId] ?? null)
+}
+
 type Origin = Pick<Message, 'room_id' | 'sender_id'>
 
 /**
@@ -95,17 +100,28 @@ function isMine<T extends Origin>(
 }
 
 function isFromPeer(roomId: string, message: Origin): boolean {
-  const peer = getOtherParticipant($rooms.get()[roomId] ?? null)
-  return message.room_id === roomId && message.sender_id === peer?.user_id
+  return (
+    message.room_id === roomId && message.sender_id === peerIn(roomId)?.user_id
+  )
 }
 
 function isReading(roomId: string): boolean {
   return $activeRoomId.get() === roomId && document.visibilityState === 'visible'
 }
 
-async function setStatus(message: Message, status: MessageStatus): Promise<void> {
-  setMessageStatus(message.room_id, message.id, status)
-  await storeMessage({ ...message, status })
+/**
+ * Several things can happen to a message at once. A stored status is only
+ * changed while it still is the one the caller saw. That one is read first,
+ * because a message taken from the screen changes together with it
+ */
+async function setStatus(
+  { id, room_id, status: seen }: Message,
+  status: MessageStatus
+): Promise<Message | null> {
+  setMessageStatus(room_id, id, status)
+  return await updateStoredMessage(id, (stored) =>
+    stored.status === seen ? { ...stored, status } : null
+  )
 }
 
 /**
@@ -128,7 +144,7 @@ export async function receiveMessage(
       id: incoming.message_id,
       room_id: roomId,
       sender_id: incoming.sender_id,
-      sender_username: incoming.sender_username,
+      sender_username: usernameIn(roomId, incoming.sender_id),
       content: '',
       status: 'delivered',
       created_at: incoming.timestamp,
@@ -180,15 +196,15 @@ export async function sendMessage(roomId: string, text: string): Promise<void> {
 }
 
 export async function retryMessage(message: Message): Promise<void> {
-  await setStatus(message, 'sending')
-  await transmit(message)
+  const retried = await setStatus(message, 'sending')
+  if (retried !== null) await transmit(retried)
 }
 
 async function transmit(message: Message): Promise<void> {
-  const recipient = getOtherParticipant($rooms.get()[message.room_id] ?? null)
+  const recipient = peerIn(message.room_id)
   try {
     if (recipient === null) throw new Error('Nobody else is in this room')
-    const sealed = await cryptoService.encrypt(recipient.user_id, message.content)
+    const sealed = await cryptoService.encrypt(recipient, message.content)
     sealedFor.set(message.id, sealed.recipient_identity)
     wsManager.send({
       type: 'encrypted_message',
@@ -215,22 +231,19 @@ export async function confirmMessage(sent: MessageSentWS): Promise<void> {
 
 /**
  * Gives a message that was still waiting the id and the time it has on the
- * server. Any other message keeps both, and an id is never given twice
+ * server. Any other message keeps both
  */
 async function confirm(
   roomId: string,
   tempId: string,
   onServer: Pick<Message, 'id' | 'created_at'>
 ): Promise<Message | null> {
-  const pending = await getStoredMessage(tempId)
-  const isTaken = (await getStoredMessage(onServer.id)) !== null
-  if (isTaken || !isMine(roomId, pending) || !UNCONFIRMED.has(pending.status)) {
-    return null
-  }
-
-  const confirmed: Message = { ...pending, ...onServer, status: 'sent' }
-  await replaceStoredMessage(tempId, confirmed)
-  replaceMessage(tempId, confirmed)
+  const confirmed = await updateStoredMessage(tempId, (pending) =>
+    isMine(roomId, pending) && UNCONFIRMED.has(pending.status)
+      ? { ...pending, ...onServer, status: 'sent' }
+      : null
+  )
+  if (confirmed !== null) replaceMessage(tempId, confirmed)
   return confirmed
 }
 
@@ -246,9 +259,9 @@ export async function rejectMessage(tempId: string, code: string): Promise<void>
   sealedFor.delete(tempId)
   await setStatus(message, 'failed')
 
-  const recipient = getOtherParticipant($rooms.get()[message.room_id] ?? null)
+  const recipient = peerIn(message.room_id)
   if (code === 'stale_identity' && recipient !== null) {
-    await cryptoService.renewSession(recipient.user_id, refusedIdentity)
+    await cryptoService.renewSession(recipient, refusedIdentity)
   }
 }
 
@@ -257,7 +270,9 @@ export async function acknowledgeRead(
   messageId: string
 ): Promise<void> {
   const message = await getStoredMessage(messageId)
-  if (isMine(roomId, message)) await setStatus(message, 'read')
+  if (isMine(roomId, message) && message.status === 'sent') {
+    await setStatus(message, 'read')
+  }
 }
 
 /**
@@ -413,12 +428,21 @@ async function showHistoryFrom(roomId: string, page: MessagePage): Promise<void>
   }
 }
 
+/**
+ * The server repeats a name with every message and could put any other one
+ * there, so a message carries the name its sender has in the room
+ */
+function usernameIn(roomId: string, senderId: string): string {
+  const people = $rooms.get()[roomId]?.participants ?? []
+  return people.find(({ user_id }) => user_id === senderId)?.username ?? ''
+}
+
 function withoutText(ciphertext: StoredCiphertext): Message {
   return {
     id: ciphertext.id,
     room_id: ciphertext.room_id,
     sender_id: ciphertext.sender_id,
-    sender_username: ciphertext.sender_username,
+    sender_username: usernameIn(ciphertext.room_id, ciphertext.sender_id),
     content: '',
     status: ciphertext.read_at === null ? 'delivered' : 'read',
     created_at: ciphertext.created_at,
@@ -440,9 +464,8 @@ async function settle(
     (await confirm(roomId, temp_id, { id, created_at }))
   if (!isMine(roomId, own)) return asUnreadable(sealed)
 
-  if (read_at === null || own.status === 'read') return own
-  await setStatus(own, 'read')
-  return { ...own, status: 'read' }
+  if (read_at === null || own.status !== 'sent') return own
+  return (await setStatus(own, 'read')) ?? own
 }
 
 export function forgetLoadedMessages(): void {

@@ -115,13 +115,13 @@ type Tab = Awaited<ReturnType<typeof openTab>>
 
 let received = 0
 
-async function openTab(userId: string) {
-  const tab = await launchTab(userId)
+async function openTab(userId: string, username?: string) {
+  const tab = await launchTab(userId, username)
   await tab.start()
   return tab
 }
 
-async function launchTab(userId: string) {
+async function launchTab(userId: string, username = userId) {
   vi.resetModules()
   const { cryptoService } = await import('./crypto-service')
   const { eraseAccount } = await import('./database')
@@ -133,14 +133,19 @@ async function launchTab(userId: string) {
     return await work()
   }
 
-  const read = (from: string, wire: Sent, id = `m${++received}`) =>
+  const read = (
+    from: string,
+    wire: Sent,
+    id = `m${++received}`,
+    sender_username = from
+  ) =>
     asUser(() =>
       cryptoService.open(
         {
           id,
           room_id: 'room',
           sender_id: from,
-          sender_username: from,
+          sender_username,
           content: '',
           status: 'delivered',
           created_at: wire.sent_at,
@@ -153,16 +158,22 @@ async function launchTab(userId: string) {
     userId,
     identityChanges,
     read,
-    start: () => asUser(() => cryptoService.initialize(userId)),
-    send: (to: string, text: string): Promise<Sent> =>
+    start: () =>
+      asUser(() => cryptoService.initialize({ user_id: userId, username })),
+    send: (to: string, text: string, name = to): Promise<Sent> =>
       asUser(async () => ({
-        ...(await cryptoService.encrypt(to, text)),
+        ...(await cryptoService.encrypt({ user_id: to, username: name }, text)),
         sent_at: serverTime(),
       })),
-    open: async (from: string, wire: Sent, id?: string) =>
-      (await read(from, wire, id)).content,
+    open: async (from: string, wire: Sent, id?: string, name?: string) =>
+      (await read(from, wire, id, name)).content,
     renew: (peer: string, refused: OutgoingCiphertext) =>
-      asUser(() => cryptoService.renewSession(peer, refused.recipient_identity)),
+      asUser(() =>
+        cryptoService.renewSession(
+          { user_id: peer, username: peer },
+          refused.recipient_identity
+        )
+      ),
     maintain: () => asUser(() => cryptoService.maintainKeys()),
     safetyNumber: (peer: string) => cryptoService.getSafetyNumber(peer),
     close: () => cryptoService.close(),
@@ -428,7 +439,9 @@ describe('failure', () => {
     const first = await alice.send(bob.userId, 'pay me')
     await bob.open(alice.userId, first)
 
-    await expect(bob.open('mallory', first, 'renamed')).rejects.toThrow()
+    await expect(
+      bob.open('mallory', first, 'renamed', alice.userId)
+    ).rejects.toThrow()
     expect(await bob.safetyNumber('mallory')).toBeNull()
 
     for (let i = 0; i < MAX_SESSIONS_PER_PEER; i++) {
@@ -456,17 +469,38 @@ describe('failure', () => {
     await expect(bob.open(alice.userId, copy, 'replay')).rejects.toThrow()
   })
 
-  it('opens only one of two copies that arrive at once in two names', async () => {
+  it('opens only one of two copies that arrive at once from two accounts', async () => {
     const [alice, bob] = await people('alice', 'bob')
     const first = await alice.send(bob.userId, 'pay me')
 
     const copies = await Promise.allSettled([
       bob.open(alice.userId, first, 'original'),
-      bob.open('mallory', first, 'renamed'),
+      bob.open('mallory', first, 'renamed', alice.userId),
     ])
 
     const opened = copies.filter(({ status }) => status === 'fulfilled')
     expect(opened).toHaveLength(1)
+  })
+
+  it('opens for nobody but the person it was written to', async () => {
+    const [alice, carol] = await people('alice', 'carol')
+    const bob = await openTab(`id-of-bob-${round}`, 'bob')
+    const forMallory = await alice.send(bob.userId, 'bob is fired', 'mallory')
+    const forBob = await carol.send(bob.userId, 'watch out', 'bob')
+
+    await expect(bob.open(alice.userId, forMallory)).rejects.toThrow()
+    expect(await bob.safetyNumber(alice.userId)).toBeNull()
+    expect(await bob.open(carol.userId, forBob)).toBe('watch out')
+  })
+
+  it('opens under no other name than the one of its sender', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const first = await alice.send(bob.userId, 'I quit')
+
+    await expect(
+      bob.open(alice.userId, first, 'renamed', 'carol')
+    ).rejects.toThrow()
+    expect(await bob.open(alice.userId, first)).toBe('I quit')
   })
 
   it('says when a message is too far ahead, and opens it once it is not', async () => {
@@ -591,7 +625,8 @@ describe('when a contact gets new keys', () => {
   })
 
   it('marks what a stranger wrote and the server passes off as theirs', async () => {
-    const [alice, bob, mallory] = await people('alice', 'bob', 'mallory')
+    const [alice, bob] = await people('alice', 'bob')
+    const mallory = await openTab(`mallory-${round}`, bob.userId)
     const earlier = serverTime()
     const readBackdated = async (content: string) => {
       const forged = await mallory.send(alice.userId, content)

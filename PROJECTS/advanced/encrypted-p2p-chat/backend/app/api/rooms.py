@@ -84,21 +84,12 @@ async def _describe_rooms(
         RoomAPIResponse(
             id = room.id,
             type = room.room_type,
-            name = next(
-                (
-                    member.display_name
-                    for member in members[room.id]
-                    if member.user_id != str(viewer_id)
-                ),
-                None,
-            ),
             participants = members[room.id],
             unread_count = unread.get(room.id,
                                       0),
             created_at = room.created_at,
             updated_at = room.updated_at,
-        )
-        for room in rooms
+        ) for room in rooms
     ]
 
 
@@ -182,7 +173,6 @@ async def _introduce(
         RoomCreatedWS(
             room_id = invited.id,
             room_type = invited.type,
-            name = invited.name,
             participants = [
                 member.model_dump(mode = "json") for member in invited.participants
             ],
