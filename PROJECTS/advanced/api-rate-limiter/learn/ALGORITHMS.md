@@ -6,11 +6,11 @@ This package ships three algorithms. Most people just pick one without understan
 
 | Algorithm | Good at | Bad at |
 |-----------|---------|--------|
-| Sliding Window | Accuracy, memory efficiency | Nothing really |
-| Token Bucket | Handling bursts gracefully | Can feel unpredictable |
+| Sliding Window | No boundary bursts, memory efficiency | An exact limit for every 60 seconds (see below) |
+| Token Bucket | Letting clients go on soon after a burst | Can feel unpredictable |
 | Fixed Window | Simplicity, speed | Boundary bursts (see below) |
 
-Sliding window is the default because Cloudflare tested it across 400 million requests and measured 99.997% accuracy. That is not marketing, that is just what the math works out to.
+Sliding window is the default because it has no burst at the edge of a window and needs only two numbers per client. In exchange it is an estimate. [How accurate it is](#how-accurate-the-sliding-window-is) depends on how the requests arrive.
 
 ## Fixed Window (and why it has a problem)
 
@@ -60,9 +60,9 @@ Previous window    Current window
 weighted = (50 * 0.6) + 20 = 30 + 20 = 50
 ```
 
-Memory cost is just two integers per client (previous count, current count). The 99.997% accuracy comes from the fact that you are approximating a true sliding window with minimal storage.
+Memory cost is just two integers per client (previous count, current count). A perfect sliding window log would store the time of every request instead.
 
-The tradeoff is about 6% average error compared to a perfect sliding window log. In practice nobody notices.
+The price is an assumption: the formula treats the requests of the previous window as if they had been spread evenly over it. Here, 50 requests in the previous minute count as 30, no matter when in that minute they were sent.
 
 ## Token Bucket (for bursty traffic)
 
@@ -81,11 +81,11 @@ Wait 3 seconds:
 [OOOOOOOO--]  <- refilled to 8 tokens
 ```
 
-The key difference from sliding window: burst tolerance.
+The key difference from sliding window: what happens after a burst.
 
-With sliding window at 60 requests/minute, a client can only ever make 60 requests in any 60 second period. Steady, predictable.
+With sliding window at 60 requests/minute, a client that sends all 60 at once has to wait for the next window, which can take a whole minute. After that it gets new requests one by one, while the burst slides out of the window.
 
-With token bucket at 60 tokens/minute capacity and 1 token/second refill, a client can burn all 60 tokens instantly if they saved up, then wait for refills. Bursty, but still respects the average rate.
+With token bucket at 60 tokens/minute capacity and 1 token/second refill, the same client can send its next request after one second. The average rate is the same, but a burst does not lock anyone out for long.
 
 The math:
 ```python
@@ -96,33 +96,37 @@ if tokens >= 1:
 return denied
 ```
 
-When to use it: APIs where legitimate clients have bursty patterns. Mobile apps that sync on open. Batch processing endpoints. Anything where "60 per minute average" makes more sense than "never more than 60 in any minute."
+When to use it: APIs where legitimate clients have bursty patterns. Mobile apps that sync on open. Batch processing endpoints. Anything where a client should be able to go on right after a burst instead of waiting for the next window.
 
 ## How We Store This Stuff
 
 All three algorithms need to track state per client. The storage layer handles this.
 
-For sliding window, we store:
+For sliding and fixed window, we store one counter per window. The last part of the key is the number of the window, which is the Unix time divided by the window size:
 ```
-key: "rl:v1:user:GET:/api/data:abc123:60"
-value: {count: 47, window_start: 1703894400}
+key: "ratelimit:v1:user:decorator:GET:/api/data:203.0.113.7:60:100:29966386"
+value: 47
 ```
 
 For token bucket:
 ```
-key: "rl:v1:user:GET:/api/data:abc123:bucket"
-value: {tokens: 8.5, last_update: 1703894567.123}
+key: "ratelimit:v1:user:decorator:GET:/api/data:203.0.113.7:60:100:bucket"
+value: {tokens: 97.003, last_refill: 1797988759.625, capacity: 100, refill_rate: 1.6667}
 ```
+
+In both, `203.0.113.7` is who the limit applies to and `60:100` is the rule, 100 requests in 60 seconds.
+
+A counter is deleted when it no longer matters: a window at the latest two window lengths after its last request, a bucket after the time it takes to fill up. A full bucket and no bucket are the same thing, so nothing is lost.
 
 Memory storage uses Python dicts with LRU eviction when you hit max keys. Redis storage uses Lua scripts to make the read-modify-write atomic (more on why in the architecture doc).
 
 ## Picking an Algorithm
 
-Most of the time: sliding window. It is accurate, memory efficient, and has no weird edge cases.
+Most of the time: sliding window. It is memory efficient, and no client can send more than the limit at once.
 
 Use token bucket when:
-- Your clients legitimately need burst capacity
-- "Average rate" matters more than "instantaneous rate"
+- Your clients send in bursts and should not have to wait long after one
+- "Average rate" matters more than "requests in this minute"
 - You are rate limiting something like file uploads or batch operations
 
 Use fixed window when:
@@ -130,12 +134,26 @@ Use fixed window when:
 - The boundary burst is acceptable for your use case
 - You are doing something like daily API quotas where minute-level precision does not matter
 
-## The Math Behind Sliding Window Accuracy
+## How Accurate the Sliding Window Is
 
-If you are curious why the 6% error claim holds up:
+The formula is exact when the requests of the previous window were spread evenly over it. When they were not, it is wrong, and someone who knows that can use it.
 
-The worst case is when all requests from the previous window happened at the very end, and all requests from the current window happened at the very beginning. The weighted formula slightly miscounts in this scenario.
+Take a limit of 60/minute. A client sends 60 requests in the last tenth of a second of one minute. In the next minute those 60 lose weight as time goes on, although all of them are less than a minute old, so one new request per second gets through. After 59.6 seconds, 120 requests have passed. That is twice the limit in less than a minute.
 
-But in practice, requests are distributed somewhat evenly (especially under attack, which is when accuracy matters most). Real world testing shows the error averages around 0.003% under normal load. The 6% figure is the theoretical worst case with adversarial timing.
+`test_well_timed_requests_reach_twice_the_limit` in `tests/test_algorithms.py` sends exactly these requests. The same attempt with all three algorithms, at 60 requests per minute:
 
-For rate limiting, this is more than good enough. You are not doing financial accounting here. Being off by one or two requests out of a hundred is fine.
+| Algorithm | Most requests in any 60 seconds | Most requests in the 0.2 seconds around a window edge | Next request after a burst of 60 at second 0 |
+|-----------|------|------|------|
+| Fixed Window | 120 | 120 | second 60 |
+| Sliding Window | 120 | 61 | second 60 |
+| Token Bucket | 119 | 60 | second 1 |
+
+So none of the three promises "never more than 60 in any 60 seconds". What the sliding window and the token bucket do promise is that the second 60 arrive one per second instead of all at once, and that is the difference between a busy server and one that falls over. If you need the strict promise, store the time of every request, or set the limit to half of what you can handle.
+
+How much does this matter with real traffic? Cloudflare [compared the same formula with exact counting](https://blog.cloudflare.com/counting-things-a-lot-of-different-things/) for 400 million requests from 270,000 sources:
+
+- 0.003% of the requests were wrongly allowed or rejected
+- The calculated rate was 6% away from the real one on average
+- Three sources got through although they were over their limit, none of them by more than 15%
+
+These are averages over ordinary clients on Cloudflare's network. They are not an upper bound, and they say nothing about a client that times its requests on purpose.

@@ -6,23 +6,36 @@ Tests for the RateLimiter class
 
 Tests:
   Initialization (default, custom settings, provided storage)
-  check() method (first request, multiple rules, raise behavior,
-    endpoint/user independence, custom key_func, auto-init)
-  limit() decorator (basic, enforcement, multiple rules)
-  Fail-open behavior when storage is unavailable
+  check() method (first request, multiple rules, strictest result,
+    raise behavior, endpoint/user independence, custom key_func,
+    auto-init)
+  limit() decorator (basic, enforcement, multiple rules, no rules,
+    no request)
+  Storage backends that only follow the protocol
+  Fallback, fail-open and fail-closed when storage is unavailable
   Settings access and idempotent init/close
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any, get_protocol_members
+
 import pytest
 
-from fastapi_420.config import RateLimiterSettings
-from fastapi_420.exceptions import EnhanceYourCalm, HTTP_420_ENHANCE_YOUR_CALM
+from fastapi_420.config import DefenseSettings, RateLimiterSettings, StorageSettings
+from fastapi_420.exceptions import (
+    HTTP_420_ENHANCE_YOUR_CALM,
+    ConfigurationError,
+    EnhanceYourCalm,
+    StorageError,
+)
 from fastapi_420.limiter import RateLimiter
 from fastapi_420.storage import MemoryStorage
-from fastapi_420.types import Algorithm
+from fastapi_420.types import Algorithm, RateLimitResult, StorageBackend
 
 from tests.conftest import (
+    ALGORITHMS,
+    WINDOW_HOUR,
     RequestFactory,
 )
 
@@ -119,6 +132,45 @@ class TestRateLimiterCheck:
         assert result.allowed is True
 
         await limiter.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "rules",
+        [("3/minute",
+          "1000/hour"),
+         ("1000/hour",
+          "3/minute")],
+        ids = ["strictest first",
+               "strictest last"],
+    )
+    async def test_check_returns_the_strictest_rule(
+        self,
+        rules: tuple[str,
+                     str],
+    ) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        result = await limiter.check(RequestFactory.create(), *rules)
+        await limiter.close()
+
+        assert (result.limit, result.remaining) == (3, 2)
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("frozen_time")
+    async def test_check_returns_the_longest_wait(self) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        for _ in range(3):
+            result = await limiter.check(
+                RequestFactory.create(),
+                "2/hour",
+                "2/minute",
+                raise_on_limit = False,
+            )
+        await limiter.close()
+
+        assert result.allowed is False
+        assert result.retry_after == WINDOW_HOUR
 
     @pytest.mark.asyncio
     async def test_check_uses_default_rules_when_none_provided(self) -> None:
@@ -319,19 +371,56 @@ class TestRateLimiterDecorator:
         await limiter.close()
 
     @pytest.mark.asyncio
-    async def test_decorator_without_request_skips(self) -> None:
-        storage = MemoryStorage()
-        limiter = RateLimiter(storage = storage)
-        await limiter.init()
+    @pytest.mark.usefixtures("frozen_time")
+    async def test_decorator_without_rules_applies_the_default_limits(self) -> None:
+        settings = RateLimiterSettings(DEFAULT_LIMITS = ["100/hour", "2/minute"])
+        limiter = RateLimiter(settings = settings, storage = MemoryStorage())
 
-        @limiter.limit("5/minute")
-        async def endpoint():
+        @limiter.limit()
+        async def endpoint(request):
             return {"success": True}
 
-        result = await endpoint()
-        assert result == {"success": True}
-
+        for _ in range(2):
+            await endpoint(RequestFactory.create())
+        with pytest.raises(EnhanceYourCalm) as exc_info:
+            await endpoint(RequestFactory.create())
         await limiter.close()
+
+        assert exc_info.value.result.limit == 2
+
+    def test_decorator_without_request_is_an_error(self) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        with pytest.raises(ConfigurationError, match = "endpoint does not get"):
+
+            @limiter.limit("5/minute")
+            async def endpoint():
+                return {"success": True}
+
+    @pytest.mark.asyncio
+    async def test_decorator_called_without_request_is_an_error(self) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+        calls = []
+
+        @limiter.limit("5/minute")
+        async def endpoint(data):
+            calls.append(data)
+
+        with pytest.raises(ConfigurationError, match = "endpoint does not get"):
+            await endpoint("not a request")
+        await limiter.close()
+
+        assert calls == []
+
+    @pytest.mark.asyncio
+    async def test_decorator_needs_no_request_while_disabled(self) -> None:
+        limiter = RateLimiter(RateLimiterSettings(ENABLED = False))
+
+        @limiter.limit("5/minute")
+        async def endpoint(request):
+            return {"success": True}
+
+        assert await endpoint(None) == {"success": True}
 
     @pytest.mark.asyncio
     async def test_decorator_request_in_kwargs(self) -> None:
@@ -351,25 +440,134 @@ class TestRateLimiterDecorator:
         await limiter.close()
 
 
-class TestRateLimiterFailOpen:
+class TestCustomStorage:
     """
-    Tests for fail-open behavior
+    Tests for a backend that has the methods of the protocol and no more
     """
     @pytest.mark.asyncio
-    async def test_fail_open_allows_requests_on_storage_failure(self) -> None:
-        settings = RateLimiterSettings(FAIL_OPEN = True)
-        storage = MemoryStorage()
-        await storage.close()
+    @pytest.mark.usefixtures("frozen_time")
+    @pytest.mark.parametrize("algorithm", ALGORITHMS)
+    @pytest.mark.parametrize("defended", [False, True])
+    async def test_protocol_is_all_a_backend_needs(
+        self,
+        algorithm: Algorithm,
+        defended: bool,
+    ) -> None:
+        memory = MemoryStorage()
+        methods = get_protocol_members(StorageBackend)
+        backend = SimpleNamespace(**{name: getattr(memory, name) for name in methods})
+        settings = RateLimiterSettings(
+            ALGORITHM = algorithm,
+            LOG_VIOLATIONS = False,
+            defense = DefenseSettings(ENABLED = defended),
+        )
+        limiter = RateLimiter(settings, backend)
 
-        limiter = RateLimiter(settings = settings, storage = storage)
-        limiter._initialized = True
-        limiter._storage = storage
-        limiter._fallback_storage = None
+        await limiter.init()
+        results = [
+            await limiter.check(
+                RequestFactory.create(),
+                "2/minute",
+                "100/hour",
+                raise_on_limit = False,
+            ) for _ in range(3)
+        ]
+        await limiter.close()
 
-        request = RequestFactory.create()
-        result = await limiter.check(request, "100/minute", raise_on_limit = False)
+        assert isinstance(backend, StorageBackend)
+        assert [result.allowed for result in results] == [True, True, False]
 
-        assert result.allowed is True
+    def test_backend_that_lacks_a_method_is_rejected_at_creation(self) -> None:
+        memory = MemoryStorage()
+        lacking = {"check_all", "increment_fixed_window"}
+        methods = get_protocol_members(StorageBackend) - lacking
+        backend = SimpleNamespace(**{name: getattr(memory, name) for name in methods})
+
+        only_these = "it has no check_all, increment_fixed_window$"
+        with pytest.raises(ConfigurationError, match = only_these):
+            RateLimiter(storage = backend)
+
+
+class BrokenStorage(MemoryStorage):
+    """
+    Storage that says it is healthy but cannot count
+    """
+    async def increment(self, **_: Any) -> RateLimitResult:
+        raise StorageError(operation = "increment")
+
+    async def check_all(self, *_: Any) -> dict[str, RateLimitResult]:
+        raise StorageError(operation = "check_all")
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [["2/minute"],
+     ["2/minute",
+      "100/hour"]],
+    ids = ["one rule",
+           "two rules"],
+)
+class TestRateLimiterFailOpen:
+    """
+    Tests for a storage of any kind that fails to count
+    """
+    @staticmethod
+    async def send_three_requests(
+        rules: list[str],
+        fallback: bool,
+        fail_open: bool,
+    ) -> list[RateLimitResult]:
+        """
+        Send three requests to a limiter that cannot count
+        """
+        limiter = RateLimiter(
+            RateLimiterSettings(
+                FAIL_OPEN = fail_open,
+                storage = StorageSettings(FALLBACK_TO_MEMORY = fallback),
+            ),
+            BrokenStorage(),
+        )
+        try:
+            return [
+                await limiter.check(
+                    RequestFactory.create(),
+                    *rules,
+                    raise_on_limit = False,
+                ) for _ in range(3)
+            ]
+        finally:
+            await limiter.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fail_open", [True, False])
+    async def test_fallback_takes_over(
+        self,
+        rules: list[str],
+        fail_open: bool,
+    ) -> None:
+        results = await self.send_three_requests(rules, True, fail_open)
+
+        assert [result.allowed for result in results] == [True, True, False]
+
+    @pytest.mark.asyncio
+    async def test_fail_open_allows_requests_on_storage_failure(
+        self,
+        rules: list[str],
+    ) -> None:
+        results = await self.send_three_requests(rules, False, True)
+
+        assert all(result.allowed for result in results)
+        assert not any(result.is_enforced for result in results)
+
+    @pytest.mark.asyncio
+    async def test_fail_closed_raises_on_storage_failure(
+        self,
+        rules: list[str],
+    ) -> None:
+        with pytest.raises(StorageError) as exc_info:
+            await self.send_three_requests(rules, False, False)
+
+        assert isinstance(exc_info.value.__cause__, StorageError)
 
 
 class TestRateLimiterSettings:

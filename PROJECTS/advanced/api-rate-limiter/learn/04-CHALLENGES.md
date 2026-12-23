@@ -20,8 +20,8 @@ Debugging and client-side logic. Clients can see exactly which limit they hit an
 - Debugging rate limiting behavior
 
 **Hints:**
-- Look at `src/fastapi_420/types.py:66-92` where RateLimitResult is defined. Add new fields for policy name and scope.
-- Modify the `headers` property at lines 84-92 to include your new headers.
+- Look at `RateLimitResult` in `src/fastapi_420/types.py`. Add new fields for policy name and scope.
+- Modify its `headers` property to include your new headers.
 - Test it by making requests and checking response headers: `curl -i localhost:8000/api/test`
 
 **Test it works:**
@@ -48,7 +48,7 @@ More explicit than middleware configuration. Developers see limits directly in c
 - Integrating with FastAPI's dependency injection system
 
 **Hints:**
-- Study the existing decorator at `src/fastapi_420/limiter.py:143-177`
+- Study the existing decorator, `RateLimiter.limit()` in `src/fastapi_420/limiter.py`
 - The challenge is making it work without passing request explicitly. Use FastAPI's Depends() to inject request.
 - Don't forget to call `functools.wraps(func)` to preserve the original function's name and docstring.
 
@@ -77,8 +77,8 @@ Cost savings. Instead of running 3 separate Redis instances, run one with namesp
 - Key namespacing strategies
 
 **Hints:**
-- Modify `RateLimitKey.build()` at `src/fastapi_420/types.py:354-362` to include environment prefix
-- Get environment from settings: `self._settings.ENVIRONMENT`
+- Modify `RateLimitKey.build()` in `src/fastapi_420/types.py` to include environment prefix
+- Get environment from settings: `settings.ENVIRONMENT`. The keys are built in `build_budgets()` in `src/fastapi_420/budgets.py` and in `CircuitBreaker.from_settings()` in `src/fastapi_420/defense/circuit_breaker.py`
 - Result should be: `dev:ratelimit:v1:user:...` instead of `ratelimit:v1:user:...`
 
 **Test it works:**
@@ -111,12 +111,12 @@ OpenAI's API uses this pattern. Different models cost different amounts of "toke
 
 1. **Add cost parameter to check method**
    - Files to create: None (modify existing)
-   - Files to modify: `src/fastapi_420/limiter.py:181`, `src/fastapi_420/algorithms/base.py:26`
+   - Functions to modify: `RateLimiter.check()` in `src/fastapi_420/limiter.py`, `charge()` in `src/fastapi_420/budgets.py`, `BaseAlgorithm.check_all()` in `src/fastapi_420/algorithms/base.py`, `BaseStorage.check_all()` in `src/fastapi_420/storage/base.py`
 
 2. **Multiply counter by cost**
-   - Hook into storage increment operations
-   - Pass cost to Lua scripts
-   - Update sliding window algorithm to handle weighted counts
+   - Pass cost to the Lua scripts and to `MemoryStorage._check_window()`, as one more number of each counter
+   - The token bucket is almost done. Its counters already say how many tokens a request takes, `BaseStorage.check_all()` just always passes 1
+   - Compare before you count: a request fits if `weighted_count + cost <= limit`
 
 3. **Test edge cases:**
    - What if cost=0? (Free requests)
@@ -125,7 +125,7 @@ OpenAI's API uses this pattern. Different models cost different amounts of "toke
 
 **Hints:**
 - Start by adding an optional `cost: int = 1` parameter to `limiter.check()`
-- In the Lua script, change `redis.call('INCR', current_key)` to `redis.call('INCRBY', current_key, cost)`
+- In the Lua script, change `redis.call('INCR', counter.key)` to `redis.call('INCRBY', counter.key, counter.cost)`
 - For testing, create endpoints with different costs: `/cheap` (cost=1), `/expensive` (cost=10)
 
 **Extra credit:**
@@ -305,7 +305,7 @@ Your implementation should:
 ### Challenge 8: Implement Distributed Circuit Breaker
 
 **What to build:**
-Circuit breaker that shares state across multiple API servers using Redis. When one server trips the circuit, all servers immediately enter the same state. Current implementation is per-process only.
+Circuit breaker that shares state across multiple API servers using Redis. When one server trips the circuit, all servers immediately enter the same state. In the current implementation the servers share the number of requests, but each process decides and remembers for itself whether the circuit is open.
 
 **Estimated time:**
 2-3 days for full implementation with testing
@@ -360,10 +360,16 @@ Before you code, think through:
 **Phase 2: Atomic Tripping** (4-6 hours)
 - Use Lua script for atomic trip operation:
 ```lua
-  local current_count = redis.call('GET', 'circuit:requests')
+  local threshold = tonumber(ARGV[1])
+  local now = ARGV[2]
+
+  if redis.call('HGET', 'circuit:state', 'is_open') == '1' then
+      return 0
+  end
+
+  local current_count = tonumber(redis.call('GET', 'circuit:requests')) or 0
   if current_count >= threshold then
-      redis.call('HSET', 'circuit:state', 'is_open', '1')
-      redis.call('HSET', 'circuit:state', 'trip_time', now)
+      redis.call('HSET', 'circuit:state', 'is_open', '1', 'trip_time', now)
       redis.call('PUBLISH', 'circuit:events', 'TRIPPED')
       return 1
   end
@@ -373,7 +379,7 @@ Before you code, think through:
 
 **Phase 3: Event Propagation** (5-7 hours)
 - Subscribe to Redis pub/sub channel: `circuit:events`
-- Events: TRIPPED, HALF_OPEN, CLOSED
+- Events: TRIPPED, CLOSED
 - Background task listens for events, updates local cache
 - Local cache reduces Redis reads (check local first, Redis if stale)
 
@@ -394,8 +400,8 @@ Before you code, think through:
    - Hint: Add "confidence" metric. If Redis connection is flaky, increase thresholds or disable circuit entirely (fail-open).
 
 3. **Thundering Herd**
-   - Problem: Circuit opens, 100 servers all try to enter half-open state simultaneously after recovery_time.
-   - Hint: Randomize recovery time: `recovery_time ± random(0, 5)` so servers stagger their retry attempts.
+   - Problem: Circuit opens, 100 servers all close it again at the same moment after recovery_time, and everything that was held back arrives at once.
+   - Hint: Randomize recovery time: `recovery_time ± random(0, 5)` so servers close one after the other.
 
 **Success criteria:**
 Your implementation should:
@@ -408,7 +414,7 @@ Your implementation should:
 ### Challenge 9: Build Custom Algorithm - Generic Cell Rate Algorithm (GCRA)
 
 **What to build:**
-Implement the GCRA algorithm used by ATM networks and some high-performance rate limiters. More precise than token bucket, allows bursting within a defined "cell delay variation tolerance."
+Implement the GCRA algorithm used by ATM networks and some high-performance rate limiters. It lets the same bursts through as a token bucket, but stores a single timestamp per client.
 
 **Estimated time:**
 3-4 days including research, implementation, and thorough testing
@@ -424,72 +430,114 @@ Strong understanding of token bucket and sliding window algorithms. Read the GCR
 
 **How GCRA works:**
 
-GCRA tracks "Theoretical Arrival Time" (TAT). Each request should arrive no earlier than TAT. If request arrives at time T:
+GCRA tracks "Theoretical Arrival Time" (TAT): the moment at which the next request would arrive from a client that sends them at exactly the allowed rate. If request arrives at time T:
 ```
 if T >= TAT:
+    TAT = T + 1/rate
+    ALLOW
+else:
+    DENY
+```
+
+Without a tolerance there are no bursts at all. With one, a request may be early:
+```
+if T >= TAT - tolerance:
     TAT = max(TAT, T) + 1/rate
     ALLOW
 else:
     DENY
 ```
 
-With burst tolerance, allow requests that arrive up to `limit` time units early:
-```
-if T >= TAT - limit:
-    TAT = max(TAT, T) + 1/rate
-    ALLOW
-else:
-    DENY
-```
+For a burst of `limit` requests the tolerance is `(limit - 1) / rate`. The first request of a burst is on time, the second is `1/rate` early, and the last one `(limit - 1)` times that. A tolerance of `limit / rate` lets one request too many through.
 
 **Implementation:**
 
 1. **Create algorithm file**: `src/fastapi_420/algorithms/gcra.py`
 2. **Define state**: Store TAT in Redis/memory
-3. **Implement check method**:
+3. **Implement the algorithm**:
 ```python
-   async def check(self, storage, key, rule, timestamp=None):
-       now = timestamp or time.time()
-       rate = rule.requests / rule.window_seconds  # requests per second
-       limit = rule.requests  # burst tolerance
-       
-       tat = await storage.get_gcra_state(key)
-       if tat is None:
-           tat = now
-       
-       if now >= tat - limit / rate:
-           # Allow
-           new_tat = max(tat, now) + 1/rate
-           await storage.set_gcra_state(key, new_tat, ttl=rule.window_seconds)
-           remaining = calculate_remaining(new_tat, now, rate, limit)
-           return RateLimitResult(allowed=True, remaining=remaining, ...)
-       else:
-           # Deny
-           return RateLimitResult(allowed=False, retry_after=tat - now, ...)
+import math
+import time
+
+from fastapi_420.algorithms import BaseAlgorithm
+from fastapi_420.types import RateLimitResult, RateLimitRule
+
+
+class GCRAAlgorithm(BaseAlgorithm):
+    name = "gcra"
+
+    async def check(self, storage, key, rule, timestamp=None):
+        now = time.time() if timestamp is None else timestamp
+        interval = rule.window_seconds / rule.requests
+        tolerance = (rule.requests - 1) * interval
+
+        tat = await storage.get_gcra_state(key)
+        if tat is None or tat < now:
+            tat = now
+
+        # Every added interval rounds a little. Milliseconds are exact enough
+        wait = round(tat - tolerance - now, 3)
+        if wait > 0:
+            return RateLimitResult(
+                allowed=False,
+                limit=rule.requests,
+                remaining=0,
+                reset_after=tat - now,
+                retry_after=wait,
+            )
+
+        tat += interval
+        await storage.set_gcra_state(key, tat, ttl=math.ceil(tat - now))
+        return RateLimitResult(
+            allowed=True,
+            limit=rule.requests,
+            remaining=int(round(rule.requests - (tat - now) / interval, 3)),
+            reset_after=tat - now,
+        )
+
+    async def get_current_usage(self, storage, key, rule):
+        tat = await storage.get_gcra_state(key)
+        early = max(0, tat - time.time()) if tat else 0
+        return math.ceil(round(early * rule.refill_rate, 3))
 ```
 
-4. **Add storage methods**: `get_gcra_state()` and `set_gcra_state()` to storage backends
-5. **Write comprehensive tests**: Edge cases like clock adjustments, very high rates, fractional rates
+4. **Add storage methods**: `get_gcra_state()` and `set_gcra_state()` to storage backends. That is enough to try it out, but it is not atomic: two requests can read the same TAT, and both get through
+5. **Make it atomic**: Turn the method into a script `src/fastapi_420/storage/lua/gcra.lua` and a `MemoryStorage._check_gcra()`, like the other algorithms. [Where to Add Features](./02-ARCHITECTURE.md#where-to-add-features) lists the places. After that, routes with several rules work too
+6. **Write comprehensive tests**: Edge cases like clock adjustments, very high rates, fractional rates
 
 **Testing strategy:**
 ```python
-# Test burst tolerance
-rule = RateLimitRule(requests=10, window_seconds=10)  # 1 req/sec, burst of 10
-algo = GCRAAlgorithm()
+async def test_burst_then_steady_rate(storage):
+    algo = GCRAAlgorithm()
+    rule = RateLimitRule(requests=10, window_seconds=10)  # 1 request per second
 
-# Should allow 10 immediate requests
-for i in range(10):
-    assert algo.check(storage, "test", rule, timestamp=0).allowed
+    # 10 requests at once are the burst
+    for _ in range(10):
+        assert (await algo.check(storage, "burst", rule, timestamp=0)).allowed
 
-# 11th should deny
-assert not algo.check(storage, "test", rule, timestamp=0).allowed
+    # The 11th is one second too early
+    denied = await algo.check(storage, "burst", rule, timestamp=0)
+    assert not denied.allowed
+    assert denied.retry_after == 1
 
-# After 1 second, should allow 1 more
-assert algo.check(storage, "test", rule, timestamp=1.0).allowed
+    # One second later there is room for exactly one more
+    assert (await algo.check(storage, "burst", rule, timestamp=1)).allowed
+    assert not (await algo.check(storage, "burst", rule, timestamp=1)).allowed
+
+
+async def test_rounding_does_not_cost_a_request(storage):
+    algo = GCRAAlgorithm()
+    rule = RateLimitRule.parse("300/minute")
+    now = time.time()
+
+    for _ in range(300):
+        assert (await algo.check(storage, "rounding", rule, timestamp=now)).allowed
 ```
 
+The first test uses `timestamp=0` on purpose. It catches `timestamp or time.time()`, which takes 0 for "no timestamp" and quietly uses the clock.
+
 **Compare with token bucket:**
-Both algorithms allow bursting, but GCRA is more precise. Token bucket updates in discrete increments (add X tokens every Y seconds). GCRA uses continuous time (TAT can be any float value).
+With this tolerance, GCRA and a token bucket with a capacity of `limit` allow and deny the same requests. The difference is the state. A bucket stores how many tokens it has and when that was true, GCRA stores one timestamp that says both.
 
 ## Mix and Match
 
@@ -524,13 +572,13 @@ Export rate limiting metrics to Prometheus for visualization in Grafana. Track r
 2. Create metrics in `src/fastapi_420/metrics.py`:
 ```python
    from prometheus_client import Counter, Histogram
-   
+
    requests_total = Counter(
        'ratelimit_requests_total',
        'Total requests checked',
        ['algorithm', 'allowed']
    )
-   
+
    check_latency = Histogram(
        'ratelimit_check_duration_seconds',
        'Time to check rate limit'
@@ -560,7 +608,7 @@ Run the rate-limited API in Kubernetes with Redis, monitoring, and auto-scaling.
 
 1. **Create Dockerfile** for API:
 ```dockerfile
-   FROM python:3.12-slim
+   FROM python:3.14-slim
    WORKDIR /app
    COPY requirements.txt .
    RUN pip install -r requirements.txt
@@ -584,7 +632,7 @@ Run the rate-limited API in Kubernetes with Redis, monitoring, and auto-scaling.
            image: redis:7-alpine
            ports:
            - containerPort: 6379
-   
+
    # api-deployment.yaml
    apiVersion: apps/v1
    kind: Deployment
@@ -602,7 +650,7 @@ Run the rate-limited API in Kubernetes with Redis, monitoring, and auto-scaling.
              value: "redis://redis:6379"
            ports:
            - containerPort: 8000
-   
+
    # api-service.yaml
    apiVersion: v1
    kind: Service
@@ -626,7 +674,8 @@ Run the rate-limited API in Kubernetes with Redis, monitoring, and auto-scaling.
    data:
      RATELIMIT_ALGORITHM: "sliding_window"
      RATELIMIT_DEFAULT_LIMIT: "100/minute"
-     RATELIMIT_CIRCUIT_THRESHOLD: "10000"
+     RATELIMIT_DEFENSE_ENABLED: "true"
+     RATELIMIT_DEFENSE_CIRCUIT_THRESHOLD: "10000"
 ```
 
 4. **Horizontal Pod Autoscaler**:
@@ -653,6 +702,7 @@ Run the rate-limited API in Kubernetes with Redis, monitoring, and auto-scaling.
 
 **Production checklist:**
 - [ ] Redis has persistent volume for data
+- [ ] The API sees the addresses of its clients. A `LoadBalancer` service replaces them with the address of a node, so everyone shares one limit. Set `externalTrafficPolicy: Local`, or name your ingress in `RATELIMIT_FP_TRUSTED_PROXIES` and set `RATELIMIT_FP_TRUST_X_FORWARDED_FOR`
 - [ ] Secrets used for sensitive config (not ConfigMap)
 - [ ] Resource limits set (CPU/memory)
 - [ ] Liveness and readiness probes configured
@@ -667,14 +717,14 @@ Run the rate-limited API in Kubernetes with Redis, monitoring, and auto-scaling.
 Optimize the rate limiter to handle 100k requests/sec on a single machine without falling over.
 
 **Current bottleneck:**
-At 10k req/sec, Redis network latency becomes limiting factor. Each request = 1 Redis call = 1ms round trip = max 1000 req/sec per connection.
+One process makes about 9,000 checks per second with Redis on the same machine, and it needs a whole CPU core for that. So the limit is Python, not Redis, and more connections do not help. That changes when Redis is far away. A connection carries one check per round trip, so at 20ms the default 100 connections cannot do more than 5,000 per second.
 
 **Optimization approaches:**
 
-**Approach 1: Connection Pooling**
-- How: Increase `REDIS_MAX_CONNECTIONS` from 100 to 1000
-- Gain: 100x parallelism, can handle 100k req/sec
-- Tradeoff: Redis connection overhead, more memory
+**Approach 1: More Processes**
+- How: Run one worker per core. They all count in the same Redis
+- Gain: Grows with the number of cores, until the one core that Redis uses for its commands is full
+- Tradeoff: Every process has its own pool, so there are more connections to Redis. If the round trip is long, raise `REDIS_MAX_CONNECTIONS` as well
 
 **Approach 2: Local Caching with Eventual Consistency**
 - How: Cache rate limit state in-memory for 100ms. Only sync with Redis every 100ms.
@@ -705,31 +755,33 @@ Target metrics:
 ### Challenge: Reduce Memory Usage by 90%
 
 **The goal:**
-Reduce memory consumption for 1 million active rate limit keys from ~100MB to ~10MB.
+Reduce memory consumption for 1 million active rate limit keys from ~350MB to ~35MB.
 
 **Current usage:**
 Each key stores:
-- Python dict entry: 56 bytes
-- WindowEntry: 24 bytes
-- String key (~50 chars): 50 bytes
-Total: ~130 bytes/key * 1M keys = 130MB
+- String key (63 chars): 107 bytes
+- WindowEntry with its numbers: 120 bytes
+- OrderedDict entry: 105 bytes
+Total with everything around it: ~350 bytes/key * 1M keys = 350MB
 
 **Optimization areas:**
 
 **Area 1: Use Redis instead of Memory**
 - What's inefficient: Python objects have overhead
 - How to fix: Store in Redis (more memory efficient)
-- Savings: 70% reduction
+- Savings: About half. The same counter takes 160 bytes there
 
 **Area 2: Compress Keys**
-- What's inefficient: Keys like "ratelimit:v1:user:POST:/api/endpoint:192.168.1.1:Mozilla...:60" are 100+ chars
+- What's inefficient: Keys like "ratelimit:v1:user:middleware:POST:/api/endpoint:192.168.1.1:60:100:29966375" are 75 chars, and longer with long routes
 - How to fix: Hash keys to 16-char hex strings
-- Savings: 80% reduction in key size
+- Savings: About 60 bytes per key. Not more, because every Python string has 41 bytes of overhead
 
 **Area 3: Use Slots**
-- What's inefficient: Python's `__dict__` attribute on dataclasses
-- How to fix: Add `__slots__` to WindowEntry, RateLimitResult
-- Savings: 30% reduction in object size
+- What's inefficient: Every WindowEntry has room for attributes that are added later
+- How to fix: `@dataclass(slots=True)` on WindowEntry
+- Savings: 120 bytes become 80
+
+These three are not enough. Even a plain dict from 16 bytes to one integer takes 100 bytes per entry in Python. For the rest you need a structure of your own, for example a table in an `array`
 
 ## Security Challenges
 
@@ -745,10 +797,10 @@ This protects against:
 
 **Implementation:**
 
-1. **Extract tier from JWT**:
+1. **Extract tier from JWT**. `AuthExtractor` already checks the signature with `JWT_SECRET`, so take the tier from the payload it verified:
 ```python
    # In auth extractor
-   payload = jwt.decode(token, secret, algorithms=['HS256'])
+   payload = jwt.decode(token, self.jwt_secret, algorithms=self.jwt_algorithms)
    tier = payload.get('tier', 'free')  # free, paid, enterprise
 ```
 
@@ -782,15 +834,15 @@ This protects against:
 Audit the rate limiter against OWASP API Security Top 10 and fix any gaps.
 
 **Current gaps:**
-- **API4:2023 - Unrestricted Resource Consumption**: Partially covered by rate limiting. Gap: No per-IP limits on unauthenticated endpoints.
+- **API4:2023 - Unrestricted Resource Consumption**: Partially covered by rate limiting. Gap: Anonymous clients get the same number of requests as verified users.
 - **API5:2023 - Broken Function Level Authorization**: Gap: Circuit breaker bypass doesn't check if "authenticated" user actually has permission.
-- **API8:2023 - Security Misconfiguration**: Gap: No validation that production has Redis configured.
+- **API8:2023 - Security Misconfiguration**: Gap: Production starts without Redis as long as `FALLBACK_TO_MEMORY` is on, which is the default.
 
 **Remediation:**
 
-1. **Add per-IP limits for unauthenticated**:
+1. **Add stricter limits for unauthenticated**. Ask for `auth_verified`. An `auth_identifier` can also come from an API key or cookie that nobody checked:
 ```python
-   if not fingerprint.auth_identifier:
+   if not fingerprint.auth_verified:
        # Stricter limits for anonymous
        rules = [RateLimitRule.parse('10/minute')]
 ```

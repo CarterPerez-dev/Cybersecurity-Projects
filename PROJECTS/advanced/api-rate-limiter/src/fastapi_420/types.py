@@ -13,9 +13,11 @@ backends must satisfy.
 
 Key exports:
   Algorithm, FingerprintLevel, DefenseMode - behavior enums
+  LimitSource - which decorator, dependency or middleware set a limit
   RateLimitResult - frozen result from a limit check
   RateLimitRule - frozen rule with parse() for "100/minute" strings
   FingerprintData - extracted client identity fields
+  BudgetOwner - who a request is charged to
   StorageBackend, Fingerprinter, RateLimitAlgorithm - Protocols
 """
 # pylint: disable=unnecessary-ellipsis
@@ -23,7 +25,8 @@ Key exports:
 from __future__ import annotations
 
 from enum import StrEnum
-from dataclasses import dataclass, field
+from math import ceil
+from dataclasses import dataclass
 
 from typing import (
     TYPE_CHECKING,
@@ -33,6 +36,9 @@ from typing import (
 
 if TYPE_CHECKING:
     from starlette.requests import Request
+
+
+RETRY_AFTER = "Retry-After"
 
 
 class Algorithm(StrEnum):
@@ -82,6 +88,23 @@ class Layer(StrEnum):
     GLOBAL = "global"
 
 
+class LimitSource(StrEnum):
+    """
+    Where a limit was declared
+
+    Each source has counters of its own, so two limits on one route do
+    not use up each other. Equal limits from one source have the same
+    counter, and a request counts in it once.
+    """
+    CHECK = "check"
+    DECORATOR = "decorator"
+    DEPENDENCY = "dependency"
+    SCOPED = "scoped"
+    MIDDLEWARE = "middleware"
+    SLOW_DOWN = "slow_down"
+    DEFENSE = "defense"
+
+
 @dataclass(frozen = True, slots = True)
 class RateLimitResult:
     """
@@ -93,19 +116,39 @@ class RateLimitResult:
     reset_after: float
     retry_after: float | None = None
 
+    @classmethod
+    def unlimited(cls) -> RateLimitResult:
+        """
+        Create the result for a request that no limit was applied to
+        """
+        return cls(allowed = True, limit = 0, remaining = 0, reset_after = 0)
+
+    @property
+    def is_enforced(self) -> bool:
+        """
+        Check if a limit was applied to the request
+        """
+        return self.limit > 0
+
     @property
     def headers(self) -> dict[str, str]:
         """
         Generate IETF draft-compliant rate limit headers
+
+        They hold whole seconds. Rounded down, a client that comes back
+        on time would be too early and get rejected again.
         """
+        if not self.is_enforced:
+            return {}
+
         hdrs = {
             "RateLimit-Limit": str(self.limit),
             "RateLimit-Remaining": str(max(0,
                                            self.remaining)),
-            "RateLimit-Reset": str(int(self.reset_after)),
+            "RateLimit-Reset": str(ceil(self.reset_after)),
         }
         if self.retry_after is not None:
-            hdrs["Retry-After"] = str(int(self.retry_after))
+            hdrs[RETRY_AFTER] = str(max(1, ceil(self.retry_after)))
         return hdrs
 
 
@@ -161,6 +204,13 @@ class RateLimitRule:
 
         return cls(requests = requests, window_seconds = window_map[window_str])
 
+    @property
+    def refill_rate(self) -> float:
+        """
+        Get how many tokens a bucket for this rule gets back per second
+        """
+        return self.requests / self.window_seconds
+
     def __str__(self) -> str:
         if self.window_seconds == 1:
             unit = "second"
@@ -189,6 +239,7 @@ class FingerprintData:
     auth_identifier: str | None = None
     tls_fingerprint: str | None = None
     geo_asn: str | None = None
+    auth_verified: bool = False
 
     def to_composite_key(self, level: FingerprintLevel) -> str:
         """
@@ -219,6 +270,15 @@ class FingerprintData:
             self.geo_asn or "",
         ]
         return ":".join(components)
+
+
+@dataclass(frozen = True, slots = True)
+class BudgetOwner:
+    """
+    Who a request is charged to, and how many times a rule they may use
+    """
+    identifier: str
+    multiplier: int = 1
 
 
 @dataclass(slots = True)
@@ -257,8 +317,8 @@ class CircuitState:
     is_open: bool = False
     failure_count: int = 0
     last_failure_time: float = 0.0
-    half_open_requests: int = 0
     total_requests_in_window: int = 0
+    open_until: float = 0.0
 
 
 @dataclass(slots = True)
@@ -270,7 +330,7 @@ class DefenseContext:
     endpoint: str
     method: str
     is_authenticated: bool = False
-    reputation_score: float = 1.0
+    reputation_score: float = 0.0
     request_count_last_minute: int = 0
 
 
@@ -285,19 +345,47 @@ class RateLimitKey:
     endpoint: str = ""
     identifier: str = ""
     window: int = 0
+    source: str = ""
+    requests: int = 0
 
     def build(self) -> str:
         """
         Build the full Redis key string.
+
+        The source and the number of requests are left out when unset
         """
-        return f"{self.prefix}:{self.version}:{self.layer.value}:{self.endpoint}:{self.identifier}:{self.window}"
+        parts = [self.prefix, self.version, self.layer.value]
+        if self.source:
+            parts.append(self.source)
+
+        parts += [self.endpoint, self.identifier, str(self.window)]
+        if self.requests:
+            parts.append(str(self.requests))
+
+        return ":".join(parts)
 
 
 @runtime_checkable
 class StorageBackend(Protocol):
     """
     Protocol for rate limit storage backends
+
+    A backend that cannot answer has to raise StorageError. The limiter
+    then uses the memory fallback or follows FAIL_OPEN.
     """
+    async def check_all(
+        self,
+        algorithm: Algorithm,
+        budgets: dict[str,
+                      RateLimitRule],
+    ) -> dict[str,
+              RateLimitResult]:
+        """
+        Atomically count a request in every budget, or in none if one
+        is used up
+        """
+        ...
+
     async def get_window_state(
         self,
         key: str,
@@ -316,7 +404,20 @@ class StorageBackend(Protocol):
         timestamp: float | None = None,
     ) -> RateLimitResult:
         """
-        Atomically check and increment counter, returning result
+        Atomically check and increment a sliding window counter
+        """
+        ...
+
+    async def increment_fixed_window(
+        self,
+        key: str,
+        window_seconds: int,
+        limit: int,
+        timestamp: float | None = None,
+    ) -> RateLimitResult:
+        """
+        Atomically check and increment a counter that restarts at zero
+        in every window
         """
         ...
 
@@ -382,28 +483,3 @@ class RateLimitAlgorithm(Protocol):
         Check if request is allowed under rate limit
         """
         ...
-
-
-@dataclass
-class LimiterConfig:
-    """
-    Main configuration for the rate limiter.
-    """
-    default_rules: list[RateLimitRule] = field(default_factory = list)
-    algorithm: Algorithm = Algorithm.SLIDING_WINDOW
-    fingerprint_level: FingerprintLevel = FingerprintLevel.NORMAL
-    defense_mode: DefenseMode = DefenseMode.ADAPTIVE
-    fail_open: bool = True
-    key_prefix: str = "ratelimit"
-    include_headers: bool = True
-    log_violations: bool = True
-
-    global_limit: RateLimitRule | None = None
-    endpoint_limits: dict[str, list[RateLimitRule]] = field(default_factory = dict)
-
-    def __post_init__(self) -> None:
-        if not self.default_rules:
-            self.default_rules = [
-                RateLimitRule.parse("100/minute"),
-                RateLimitRule.parse("1000/hour"),
-            ]

@@ -6,31 +6,33 @@ A production-ready rate limiting library for FastAPI that implements three battl
 
 ## Why This Matters
 
-On February 28, 2018, GitHub experienced a 1.35 Tbps DDoS attack, the largest recorded at the time. The attack lasted only 10 minutes because their rate limiting and traffic filtering systems kicked in. Without proper rate limiting, even legitimate traffic spikes can take down APIs. When the iPhone 15 launched, Apple's activation servers struggled under load from millions of simultaneous requests. Rate limiting isn't just about security, it's about availability.
+An API has only so many CPU seconds, database connections and paid calls to other services. Without a limit, one client can use all of them, and it does not have to be an attacker. On July 11, 2008, many people could not activate the iPhone 3G they had just bought, because [the activation servers were overwhelmed](https://www.datacenterknowledge.com/archives/2008/07/11/itunes-activation-servers-overwhelmed). Rate limiting isn't just about security, it's about availability.
+
+It does not stop every flood, though. On February 28, 2018, a DDoS attack with 1.35 terabits per second took GitHub offline from 17:21 to 17:26 UTC and disturbed it until 17:30. What ended it was not a rate limit. GitHub [sent its traffic through Akamai](https://github.blog/news-insights/company-news/ddos-incident-report/), whose network is large enough to take in such an attack and filter it. A limiter inside an application only sees the requests that make it through the network in front of it.
 
 **Real world scenarios where this applies:**
-- **Preventing credential stuffing** - In 2019, Dunkin' Donuts suffered a credential stuffing attack where attackers made millions of login attempts using stolen credentials. Rate limiting login endpoints to 3-5 attempts per minute blocks this attack pattern completely.
+- **Slowing down credential stuffing** - Between 2015 and 2018, attackers tried passwords from other data breaches on Dunkin' and got into [tens of thousands of customer accounts](https://ag.ny.gov/press-release/2020/attorney-general-james-gets-dunkin-fill-holes-security-reimburse-hacked-customers). With 3 logins per minute and 10 per hour, one address can try about 240 passwords a day instead of millions. An attacker with thousands of addresses still gets somewhere, so a login also needs a limit per account and a second factor.
 - **API cost control** - If you're calling expensive third-party APIs or running ML inference, a single misbehaving client can cost you thousands of dollars in a few hours. Rate limits protect your budget.
-- **Fair resource distribution** - In 2020, scalpers used bots to buy all the PS5 inventory within seconds of release. E-commerce sites now use rate limiting on checkout endpoints to give real customers a fair chance.
+- **Fair resource distribution** - Walmart blocked [more than 20 million bot attempts](https://corporate.walmart.com/news/2020/12/15/doing-our-part-to-ensure-customers-not-grinch-bots-can-buy-this-seasons-hottest-items) in the first 30 minutes of a PlayStation 5 sale in November 2020. A limit on the checkout keeps one client from taking what was meant for many.
 
 ## What You'll Learn
 
 This project teaches you how production rate limiting actually works. By building it yourself, you'll understand:
 
 **Security Concepts:**
-- **Three-layer defense architecture** - Why you need per-user limits (stop individual abuse), per-endpoint limits (prevent endpoint-specific attacks), and global limits (DDoS protection). One layer isn't enough. The 2016 Dyn DNS attack bypassed per-user limits by using millions of IoT devices.
-- **Client fingerprinting** - How to identify clients reliably when IPs aren't unique (NAT, proxies, mobile networks). You'll learn why fingerprinting just IP addresses is broken, especially for IPv6 where users control entire /64 blocks (18 quintillion addresses).
-- **Algorithm tradeoffs** - Why sliding window is recommended for production (accurate with constant memory), when token bucket makes sense (burst tolerance), and why fixed window has a boundary problem that attackers exploit.
+- **Three-layer defense architecture** - Why you need per-user limits (stop individual abuse), per-endpoint limits (prevent endpoint-specific attacks), and global limits (DDoS protection). One layer isn't enough. A botnet can send a few requests from each of a hundred thousand addresses, and not one of them reaches a per-user limit.
+- **Client identity** - Which parts of a request prove who sent it (the connecting address, a signed token) and which are only text an attacker can change (User-Agent, API key, cookies). You'll learn why IPv6 addresses have to be limited per /64 block (18 quintillion addresses), and how to be fair to the many people behind one NAT address without giving attackers extra attempts.
+- **Algorithm tradeoffs** - Why sliding window is recommended for production (no boundary burst, constant memory), when token bucket makes sense (burst tolerance), and why fixed window has a boundary problem that attackers exploit.
 
 **Technical Skills:**
 - **Atomic operations with Lua scripts** - Rate limiting requires atomic read-modify-write operations. You'll see how Redis Lua scripts (stored in `src/fastapi_420/storage/lua/`) guarantee correctness even under heavy concurrent load.
-- **ASGI middleware integration** - How to hook into FastAPI's request lifecycle at `src/fastapi_420/middleware.py:37-106` to apply rate limits globally without modifying every endpoint.
-- **Async Python patterns** - Managing concurrent requests with asyncio locks (`src/fastapi_420/storage/memory.py:44`), background cleanup tasks, and graceful shutdown.
+- **ASGI middleware integration** - How to hook into FastAPI's request lifecycle with `RateLimitMiddleware` in `src/fastapi_420/middleware.py` to apply rate limits globally without modifying every endpoint.
+- **Async Python patterns** - Managing concurrent requests with asyncio locks (`MemoryStorage` in `src/fastapi_420/storage/memory.py`), background cleanup tasks, and graceful shutdown.
 
 **Tools and Techniques:**
 - **Redis for distributed systems** - The in-memory storage at `src/fastapi_420/storage/memory.py` works for single instances, but production systems need Redis (`src/fastapi_420/storage/redis_backend.py`) to share state across multiple servers.
-- **Pydantic settings validation** - The config system at `src/fastapi_420/config.py:120-164` validates environment variables at startup, failing fast if misconfigured instead of causing runtime errors.
-- **Testing rate limiters** - The test suite shows patterns for testing time-dependent code using explicit timestamps (`tests/test_algorithms.py:143`) rather than sleeping in tests.
+- **Pydantic settings validation** - `RateLimiterSettings` in `src/fastapi_420/config.py` validates environment variables at startup, failing fast if misconfigured instead of causing runtime errors.
+- **Testing rate limiters** - The test suite shows patterns for testing time-dependent code without sleeping: explicit timestamps (`test_fixed_window_starts_empty` in `tests/test_redis_storage.py`) and a stopped clock (the `frozen_time` fixture in `tests/conftest.py`).
 
 ## Prerequisites
 
@@ -42,8 +44,8 @@ Before starting, you should understand:
 - **HTTP headers** - Know what `X-Forwarded-For`, `User-Agent`, and `Authorization` headers are for. The fingerprinting system relies heavily on header analysis.
 
 **Tools you'll need:**
-- **Python 3.12+** - Uses new type hints like `list[str]` instead of `List[str]`
-- **Redis (optional)** - For production use. Install with Docker: `docker run -d -p 6379:6379 redis:7-alpine`
+- **Python 3.14+** - The package does not install on older versions. `uv sync` downloads Python 3.14 if you don't have it
+- **Redis (optional)** - For sharing limits between processes. The compose file in the quick start runs one that only this machine can reach. Never publish a Redis without a password on all interfaces.
 - **httpx or curl** - For testing API endpoints
 
 **Helpful but not required:**
@@ -58,35 +60,34 @@ Get the project running locally:
 cd PROJECTS/advanced/api-rate-limiter
 
 # Install dependencies
-pip install -e . --break-system-packages
+uv sync
 
 # Optional: Start Redis for production-like testing
 docker compose -f examples/docker-compose.yml up -d
 
 # Run the example app
-python examples/app.py
+uv run python examples/app.py
 ```
 
-Expected output: Server starts on http://0.0.0.0:8000 with multiple rate-limited endpoints. Try hitting the strict login endpoint:
+Expected output: Server starts on http://0.0.0.0:8000 with multiple rate-limited endpoints. Send the same login four times from a second terminal:
 ```bash
-# First 3 requests work
-curl http://localhost:8000/auth/login -X POST -d "username=test&password=test"
-
-# 4th request gets HTTP 420
-curl -i http://localhost:8000/auth/login -X POST -d "username=test&password=test"
+for attempt in 1 2 3 4; do
+  curl -i http://localhost:8000/auth/login -d "username=test&password=test"
+done
 ```
 
-You'll see `HTTP/1.1 420 Enhance Your Calm` with `Retry-After` and `RateLimit-*` headers.
+The first three attempts return `HTTP/1.1 200 OK`. The fourth returns `HTTP/1.1 420` with `Retry-After` and `RateLimit-*` headers. The status line has no text after the number because 420 is not a registered code, so uvicorn has no phrase for it. "Enhance your calm" is in the response body.
 
 ## Project Structure
 ```
 api-rate-limiter/
 ├── src/fastapi_420/
 │   ├── algorithms/           # Rate limiting algorithms
-│   │   ├── sliding_window.py # Recommended default (99.997% accurate)
+│   │   ├── sliding_window.py # Recommended default
 │   │   ├── token_bucket.py   # For burst tolerance
 │   │   └── fixed_window.py   # Simple but has boundary issues
 │   ├── storage/              # Storage backends
+│   │   ├── base.py           # What both backends share
 │   │   ├── memory.py         # In-memory (single instance)
 │   │   ├── redis_backend.py  # Redis (distributed)
 │   │   └── lua/              # Atomic Lua scripts
@@ -95,10 +96,12 @@ api-rate-limiter/
 │   │   ├── headers.py        # User-Agent, Accept-* headers
 │   │   ├── auth.py           # JWT, API keys, sessions
 │   │   └── composite.py      # Combines all methods
-│   ├── defense/              # Multi-layer protection
+│   ├── defense/              # Flood protection, off by default
 │   │   ├── layers.py         # User/Endpoint/Global limits
-│   │   └── circuit_breaker.py# DDoS protection
+│   │   └── circuit_breaker.py# Global limit
 │   ├── limiter.py            # Main RateLimiter class
+│   ├── budgets.py            # Whose budget a request is charged to
+│   ├── endpoints.py          # Which route a request counts against
 │   ├── middleware.py         # ASGI middleware
 │   ├── dependencies.py       # FastAPI dependency injection
 │   ├── config.py             # Settings with Pydantic
@@ -117,17 +120,13 @@ api-rate-limiter/
 
 ## Common Issues
 
-**"Redis connection failed" but I want to use memory storage**
-```
-REDIS_URL not set, fallback to memory storage enabled
-```
-Solution: This is fine for development. The `FALLBACK_TO_MEMORY=True` setting (default) automatically switches to in-memory storage when Redis is unavailable. For production, set `REDIS_URL` environment variable.
+**The log says `Rate limit storage is unavailable, counting in memory`**
+Solution: This is fine for development. The limiter was given a Redis address, but Redis does not answer there, so with `FALLBACK_TO_MEMORY=True` (default) it counts in memory. The example app has the address in its code, your own app takes it from `RATELIMIT_REDIS_URL`. If you want memory storage, leave that variable unset and the message goes away. In production, set it: every worker that counts in memory counts for itself.
 
-**"Rate limit not working for requests from different IPs"**
-Solution: Check if you're behind a proxy. If using nginx or cloudflare, set `TRUST_X_FORWARDED_FOR=True` in your settings so the IP extractor reads `X-Forwarded-For` header instead of the proxy IP. See `src/fastapi_420/fingerprinting/ip.py:52-68` for proxy handling logic.
+**"Different clients are limited together", or "HTTP 420 on the first request"**
+Solution: Check if you're behind a proxy. The app then sees the address of the proxy for every client, so all of them share one budget. Set `TRUST_X_FORWARDED_FOR=True` and list your proxies in `TRUSTED_PROXIES`, for example `["10.0.0.0/8"]`. Behind Cloudflare and nginx that has to include the Cloudflare networks as well as the address of nginx. See `IPExtractor` in `src/fastapi_420/fingerprinting/ip.py` for the logic.
 
-**"Getting HTTP 420 immediately on first request"**
-Check the circuit breaker threshold. If `CIRCUIT_THRESHOLD` is too low (like 100) and you're load testing, the global circuit breaker might be triggering. See `src/fastapi_420/defense/circuit_breaker.py:45-55` for threshold logic.
+If you switched on the flood protection (`RATELIMIT_DEFENSE_ENABLED=true`), check its circuit breaker too. If the threshold is too low (like 100) and you're load testing, the circuit opens for everyone and the log says `Circuit breaker tripped`. See `CircuitBreaker.check()` in `src/fastapi_420/defense/circuit_breaker.py`.
 
 ## Related Projects
 

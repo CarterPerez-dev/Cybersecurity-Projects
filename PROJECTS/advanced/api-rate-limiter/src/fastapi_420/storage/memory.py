@@ -6,16 +6,19 @@ In-memory storage backend using OrderedDict for LRU eviction
 
 Stores rate limit state in process memory, protected by an
 asyncio.Lock for concurrency safety. Implements sliding window
-tracking with dual-window weighted interpolation, and token
-bucket with refill-on-access. Runs a background cleanup task
-that periodically sweeps expired entries. When max keys is
-reached, the least recently used entries get evicted first.
+tracking with dual-window weighted interpolation, fixed window
+counting, and token bucket with refill-on-access. Runs a
+background cleanup task that periodically sweeps expired entries.
+When max keys is reached, the least recently used entries get
+evicted first.
 
 Key exports:
   MemoryStorage - full storage backend with from_settings(),
-    increment(), consume_token(), close(), health_check()
+    check_all(), increment(), increment_fixed_window(),
+    consume_token(), close(), health_check()
 
 Connects to:
+  base.py - extends BaseStorage
   types.py - imports WindowState, TokenBucketState, StorageType
 """
 from __future__ import annotations
@@ -24,10 +27,13 @@ import asyncio
 import contextlib
 import time
 from collections import OrderedDict
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from fastapi_420.storage.base import BaseStorage
 from fastapi_420.types import (
+    Algorithm,
     RateLimitResult,
     StorageType,
     TokenBucketState,
@@ -36,6 +42,9 @@ from fastapi_420.types import (
 
 if TYPE_CHECKING:
     from fastapi_420.config import StorageSettings
+
+
+type Check = tuple[RateLimitResult, Callable[[], None]]
 
 
 @dataclass
@@ -49,17 +58,18 @@ class WindowEntry:
 
 
 @dataclass
-class MemoryStorage:
+class MemoryStorage(BaseStorage):
     """
     In memory storage backend for rate limiting.
 
-    Thread safe through asyncio locks. Suitable for single instance
-    deployments, development, and as a fallback when Redis is unavailable
+    Safe for the concurrent tasks of one event loop. Suitable for single
+    instance deployments, development, and as a fallback when Redis is
+    unavailable
     """
     max_keys: int = 100_000
     cleanup_interval: int = 60
     _windows: OrderedDict[str, WindowEntry] = field(default_factory = OrderedDict)
-    _buckets: dict[str, TokenBucketState] = field(default_factory = dict)
+    _buckets: OrderedDict[str, TokenBucketState] = field(default_factory = OrderedDict)
     _lock: asyncio.Lock = field(default_factory = asyncio.Lock)
     _cleanup_task: asyncio.Task[None] | None = field(default = None, repr = False)
     _closed: bool = field(default = False)
@@ -78,6 +88,7 @@ class MemoryStorage:
         """
         Start background cleanup task for expired entries
         """
+        self._closed = False
         if self._cleanup_task is None:
             self._cleanup_task = asyncio.create_task(self._cleanup_loop())
 
@@ -91,7 +102,7 @@ class MemoryStorage:
 
     async def _cleanup_expired(self) -> None:
         """
-        Remove expired entries from storage
+        Remove windows that no longer count and buckets that are full
         """
         now = time.time()
         async with self._lock:
@@ -103,17 +114,10 @@ class MemoryStorage:
 
             expired_buckets = [
                 key for key, state in self._buckets.items()
-                if state.last_refill + 3600 < now
+                if state.last_refill + state.capacity / state.refill_rate < now
             ]
             for key in expired_buckets:
                 del self._buckets[key]
-
-    async def _enforce_max_keys(self) -> None:
-        """
-        Evict oldest entries when max_keys is exceeded
-        """
-        while len(self._windows) > self.max_keys:
-            self._windows.popitem(last = False)
 
     async def get_window_state(
         self,
@@ -141,65 +145,6 @@ class MemoryStorage:
                 window_seconds = window_seconds,
             )
 
-    async def increment(
-        self,
-        key: str,
-        window_seconds: int,
-        limit: int,
-        timestamp: float | None = None,
-    ) -> RateLimitResult:
-        """
-        Atomically check and increment counter using sliding window algorithm
-        """
-        now = timestamp if timestamp is not None else time.time()
-        current_window = int(now // window_seconds)
-        previous_window = current_window - 1
-        elapsed_ratio = (now % window_seconds) / window_seconds
-
-        current_key = f"{key}:{current_window}"
-        previous_key = f"{key}:{previous_window}"
-
-        async with self._lock:
-            current_entry = self._windows.get(current_key)
-            previous_entry = self._windows.get(previous_key)
-
-            current_count = current_entry.count if current_entry else 0
-            previous_count = previous_entry.count if previous_entry else 0
-
-            weighted_count = int(previous_count * (1 - elapsed_ratio) + current_count)
-
-            if weighted_count >= limit:
-                reset_after = window_seconds - (now % window_seconds)
-                return RateLimitResult(
-                    allowed = False,
-                    limit = limit,
-                    remaining = 0,
-                    reset_after = reset_after,
-                    retry_after = reset_after,
-                )
-
-            if current_entry:
-                current_entry.count += 1
-            else:
-                self._windows[current_key] = WindowEntry(
-                    count = 1,
-                    window_start = current_window,
-                    expires_at = now + (window_seconds * 2),
-                )
-                self._windows.move_to_end(current_key)
-                await self._enforce_max_keys()
-
-            new_weighted = int(previous_count * (1 - elapsed_ratio) + current_count + 1)
-            remaining = max(0, limit - new_weighted)
-            reset_after = window_seconds - (now % window_seconds)
-
-            return RateLimitResult(
-                allowed = True,
-                limit = limit,
-                remaining = remaining,
-                reset_after = reset_after,
-            )
-
     async def get_token_bucket_state(
         self,
         key: str,
@@ -210,58 +155,181 @@ class MemoryStorage:
         async with self._lock:
             return self._buckets.get(key)
 
-    async def consume_token(
+    async def _count(
+        self,
+        algorithm: Algorithm,
+        counters: Mapping[str,
+                          tuple[float,
+                                ...]],
+        now: float,
+    ) -> dict[str,
+              RateLimitResult]:
+        """
+        Check every counter first and change them only if all allow it
+        """
+        check: Callable[..., Check] = self._check_sliding_window
+        if algorithm is Algorithm.FIXED_WINDOW:
+            check = self._check_fixed_window
+        elif algorithm is Algorithm.TOKEN_BUCKET:
+            check = self._check_token_bucket
+        elif algorithm is not Algorithm.SLIDING_WINDOW:
+            raise KeyError(algorithm)
+
+        results = {}
+        commits = []
+        async with self._lock:
+            for key, numbers in counters.items():
+                results[key], commit = check(key, now, *numbers)
+                commits.append(commit)
+
+            if all(result.allowed for result in results.values()):
+                for commit in commits:
+                    commit()
+
+        return results
+
+    def _check_sliding_window(
         self,
         key: str,
+        now: float,
+        limit: int,
+        window_seconds: int,
+    ) -> Check:
+        """
+        Weigh the previous window by the part of it that still counts
+        """
+        previous_key = f"{key}:{int(now // window_seconds) - 1}"
+        previous_entry = self._look_up(self._windows, previous_key)
+        previous_count = previous_entry.count if previous_entry else 0
+        elapsed_ratio = (now % window_seconds) / window_seconds
+
+        return self._check_window(
+            key,
+            now,
+            limit,
+            window_seconds,
+            previous_count * (1 - elapsed_ratio),
+        )
+
+    def _check_fixed_window(
+        self,
+        key: str,
+        now: float,
+        limit: int,
+        window_seconds: int,
+    ) -> Check:
+        """
+        Start from zero in every window
+        """
+        return self._check_window(key, now, limit, window_seconds, 0)
+
+    def _check_window(
+        self,
+        key: str,
+        now: float,
+        limit: int,
+        window_seconds: int,
+        carried_over: float,
+    ) -> Check:
+        """
+        Return the result for a request and the call that counts it
+        """
+        current_window = int(now // window_seconds)
+        current_key = f"{key}:{current_window}"
+
+        entry = self._look_up(self._windows, current_key)
+        if entry is None:
+            entry = WindowEntry(
+                window_start = current_window,
+                expires_at = now + (window_seconds * 2),
+            )
+
+        def count() -> None:
+            entry.count += 1
+            self._keep(self._windows, current_key, entry)
+
+        weighted_count = int(carried_over + entry.count)
+        allowed = weighted_count < limit
+        reset_after = window_seconds - (now % window_seconds)
+
+        return RateLimitResult(
+            allowed = allowed,
+            limit = limit,
+            remaining = limit - weighted_count - 1 if allowed else 0,
+            reset_after = reset_after,
+            retry_after = None if allowed else reset_after,
+        ), count
+
+    def _check_token_bucket(
+        self,
+        key: str,
+        now: float,
         capacity: int,
         refill_rate: float,
-        tokens_to_consume: int = 1,
-    ) -> RateLimitResult:
+        tokens_to_consume: int,
+    ) -> Check:
         """
-        Attempt to consume tokens from bucket
+        Return the result for a request and the call that takes its tokens
         """
-        now = time.time()
+        tokens = float(capacity)
+        state = self._look_up(self._buckets, key)
+        if state:
+            elapsed = now - state.last_refill
+            tokens = min(tokens, state.tokens + elapsed * refill_rate)
 
-        async with self._lock:
-            state = self._buckets.get(key)
+        allowed = tokens >= tokens_to_consume
+        if allowed:
+            tokens -= tokens_to_consume
+            reset_after = (capacity - tokens) / refill_rate
+        else:
+            reset_after = (tokens_to_consume - tokens) / refill_rate
 
-            if state is None:
-                state = TokenBucketState(
-                    tokens = float(capacity),
+        def take() -> None:
+            self._keep(
+                self._buckets,
+                key,
+                TokenBucketState(
+                    tokens = tokens,
                     last_refill = now,
                     capacity = capacity,
                     refill_rate = refill_rate,
-                )
-                self._buckets[key] = state
-
-            elapsed = now - state.last_refill
-            tokens_to_add = elapsed * refill_rate
-            state.tokens = min(float(capacity), state.tokens + tokens_to_add)
-            state.last_refill = now
-
-            if state.tokens >= tokens_to_consume:
-                state.tokens -= tokens_to_consume
-                time_to_full = (
-                    capacity - state.tokens
-                ) / refill_rate if refill_rate > 0 else 0
-
-                return RateLimitResult(
-                    allowed = True,
-                    limit = capacity,
-                    remaining = int(state.tokens),
-                    reset_after = time_to_full,
-                )
-
-            tokens_needed = tokens_to_consume - state.tokens
-            wait_time = tokens_needed / refill_rate if refill_rate > 0 else float("inf")
-
-            return RateLimitResult(
-                allowed = False,
-                limit = capacity,
-                remaining = 0,
-                reset_after = wait_time,
-                retry_after = wait_time,
+                ),
             )
+
+        return RateLimitResult(
+            allowed = allowed,
+            limit = capacity,
+            remaining = int(tokens) if allowed else 0,
+            reset_after = reset_after,
+            retry_after = None if allowed else reset_after,
+        ), take
+
+    @staticmethod
+    def _look_up[Entry](
+        entries: OrderedDict[str,
+                             Entry],
+        key: str,
+    ) -> Entry | None:
+        """
+        Get an entry and mark it as the most recently used one
+        """
+        if key in entries:
+            entries.move_to_end(key)
+        return entries.get(key)
+
+    def _keep[Entry](
+        self,
+        entries: OrderedDict[str,
+                             Entry],
+        key: str,
+        entry: Entry,
+    ) -> None:
+        """
+        Store an entry and evict the least recently used ones over max_keys
+        """
+        entries[key] = entry
+        while len(entries) > self.max_keys:
+            entries.popitem(last = False)
 
     async def close(self) -> None:
         """

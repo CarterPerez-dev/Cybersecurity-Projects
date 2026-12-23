@@ -7,17 +7,25 @@ Main RateLimiter class that orchestrates the library
 This is the central entry point. RateLimiter wires together the
 storage backend, algorithm, and fingerprinter on init(), then
 exposes two ways to enforce limits: a limit() decorator for
-routes and a check() method for manual use. Handles fail-open
-logic so a storage outage degrades to allowing requests rather
-than crashing the API. Builds composite rate limit keys from
-the client fingerprint, endpoint path, and layer.
+routes and a check() method for manual use. Counts each request
+per route template, per source of the limit, and per owner of the
+budget, and in the defense layers if they are enabled.
+
+A StorageError means that the storage is down. The limiter then
+counts in memory or follows FAIL_OPEN, and leaves the storage alone
+until the retry interval is over. That way an outage delays one
+request per interval instead of all of them.
 
 Key exports:
   RateLimiter - main class with init(), close(), limit(),
     check(), and settings/is_initialized properties
 
 Connects to:
+  budgets.py - finds who pays for a request, builds the budgets and
+    charges them
   config.py - reads RateLimiterSettings via get_settings()
+  defense/__init__.py - uses CircuitBreaker and LayeredDefense
+  endpoints.py - finds the route template of a request
   exceptions.py - raises EnhanceYourCalm, catches StorageError
   algorithms/__init__.py - calls create_algorithm()
   fingerprinting/__init__.py - uses CompositeFingerprinter
@@ -26,27 +34,51 @@ Connects to:
 
 from __future__ import annotations
 
+import time
 import asyncio
+import inspect
 import logging
 import functools
+from annotationlib import Format
+from types import UnionType
 from typing import (
     Any,
     ParamSpec,
     TypeVar,
     TYPE_CHECKING,
+    get_args,
+    get_origin,
+    get_protocol_members,
+    get_type_hints,
 )
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from fastapi_420.algorithms import (
     create_algorithm,
 )
+from fastapi_420.budgets import (
+    budget_owners,
+    build_budgets,
+    charge,
+    tightest,
+)
 from fastapi_420.config import (
     RateLimiterSettings,
     get_settings,
 )
+from fastapi_420.defense import (
+    CircuitBreaker,
+    LayeredDefense,
+    LayerResult,
+)
+from fastapi_420.endpoints import (
+    route_templates,
+)
 from fastapi_420.exceptions import (
+    ConfigurationError,
     EnhanceYourCalm,
     StorageConnectionError,
     StorageError,
@@ -60,15 +92,20 @@ from fastapi_420.storage import (
     create_storage,
 )
 from fastapi_420.types import (
+    BudgetOwner,
+    DefenseMode,
     Layer,
-    RateLimitKey,
+    LimitSource,
     RateLimitResult,
     RateLimitRule,
+    StorageBackend,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from fastapi_420.algorithms.base import BaseAlgorithm
-    from fastapi_420.storage import Storage
+    from fastapi_420.types import FingerprintData
 
 
 logger = logging.getLogger("fastapi_420")
@@ -92,19 +129,49 @@ class RateLimiter:
     def __init__(
         self,
         settings: RateLimiterSettings | None = None,
-        storage: Storage | None = None,
+        storage: StorageBackend | None = None,
     ) -> None:
+        if storage is not None:
+            _require_every_method(storage)
+
         self._settings = settings or get_settings()
         self._storage = storage
         self._fallback_storage: MemoryStorage | None = None
+        self._retry_storage_at = 0.0
         self._algorithm: BaseAlgorithm | None = None
         self._fingerprinter: CompositeFingerprinter | None = None
+        self._circuit_breaker: CircuitBreaker | None = None
         self._initialized = False
         self._lock = asyncio.Lock()
+
+        if not self._settings.ENABLED:
+            logger.warning("Rate limiter is disabled, all requests are allowed")
 
     async def init(self) -> None:
         """
         Initialize storage, algorithm, and fingerprinter
+
+        Raises StorageConnectionError if Redis is down and neither the
+        memory fallback nor FAIL_OPEN covers for it. A disabled limiter
+        needs no storage, so it can start while Redis is down
+        """
+        if not self._settings.ENABLED or self._initialized:
+            return
+
+        await self._set_up()
+
+        if isinstance(self._storage, RedisStorage):
+            try:
+                await self._storage.connect()
+            except StorageConnectionError as error:
+                self._start_outage(error)
+                if not (self._fallback_storage or self._settings.FAIL_OPEN):
+                    self._initialized = False
+                    raise
+
+    async def _set_up(self) -> None:
+        """
+        Create what the limiter consists of, without contacting Redis
         """
         async with self._lock:
             if self._initialized:
@@ -117,38 +184,28 @@ class RateLimiter:
                 self._fallback_storage = MemoryStorage.from_settings(
                     self._settings.storage
                 )
-                await self._fallback_storage.start_cleanup_task()
 
-            if isinstance(self._storage, RedisStorage):
-                try:
-                    await self._storage.connect()
-                except StorageConnectionError:
-                    if self._settings.FAIL_OPEN and self._fallback_storage:
-                        logger.warning(
-                            "Redis unavailable, using memory fallback",
-                            extra = {"redis_url": self._settings.storage.REDIS_URL},
-                        )
-                        self._storage = self._fallback_storage
-                        self._fallback_storage = None
-                    else:
-                        raise
-
-            if isinstance(self._storage,
-                          MemoryStorage) and self._storage != self._fallback_storage:
-                await self._storage.start_cleanup_task()
+            for storage in (self._storage, self._fallback_storage):
+                if isinstance(storage, MemoryStorage):
+                    await storage.start_cleanup_task()
 
             self._algorithm = create_algorithm(self._settings.ALGORITHM)
             self._fingerprinter = CompositeFingerprinter.from_settings(
                 self._settings.fingerprint
             )
 
+            defense = self._settings.defense
+            if defense.ENABLED and defense.MODE != DefenseMode.DISABLED:
+                self._circuit_breaker = CircuitBreaker.from_settings(self._settings)
+
             self._initialized = True
             logger.info(
                 "Rate limiter initialized",
                 extra = {
                     "algorithm": self._settings.ALGORITHM.value,
-                    "storage": self._storage.storage_type.value,
+                    "storage": type(self._storage).__name__,
                     "fingerprint_level": self._settings.fingerprint.LEVEL.value,
+                    "defense": defense.ENABLED,
                 },
             )
 
@@ -162,6 +219,7 @@ class RateLimiter:
         if self._fallback_storage:
             await self._fallback_storage.close()
 
+        self._retry_storage_at = 0.0
         self._initialized = False
 
     def limit(
@@ -176,27 +234,48 @@ class RateLimiter:
         """
         Decorator to apply rate limits to an endpoint
 
+        Raises ConfigurationError if the endpoint does not take the
+        Request, because then the limit could not be enforced
+
         Args:
-            rules: Rate limit strings like "100/minute", "1000/hour"
+            rules: Rate limit strings like "100/minute", "1000/hour",
+                DEFAULT_LIMITS if there are none
             key_func: Optional custom function to generate rate limit key
         """
         parsed_rules = [RateLimitRule.parse(rule) for rule in rules]
 
         def decorator(func: Callable[P, R]) -> Callable[P, R]:
-            @functools.wraps(func)
-            async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-                request = self._extract_request(args, kwargs)
-
-                if request is None:
-                    return await func(*args, **kwargs)  # type: ignore[misc, no-any-return]
-
-                await self._check_rate_limits(
-                    request = request,
-                    rules = parsed_rules,
-                    key_func = key_func,
+            if inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func):
+                raise ConfigurationError(
+                    f"{func.__qualname__} yields its response, and that starts "
+                    "before the decorator could reject the request. Use "
+                    "Depends(RateLimitDep(...)) for this route"
                 )
 
-                return await func(*args, **kwargs)  # type: ignore[misc, no-any-return]
+            missing_request = (
+                f"{getattr(func, '__qualname__', func)} does not get the request, "
+                "so the decorator cannot tell whom to limit. Give it a parameter "
+                "request: Request, or use Depends(RateLimitDep(...)) for this route"
+            )
+            if not _may_get_request(func):
+                raise ConfigurationError(missing_request)
+
+            @functools.wraps(func)
+            async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+                if self._settings.ENABLED:
+                    request = self._extract_request(args, kwargs)
+                    if request is None:
+                        raise ConfigurationError(missing_request)
+
+                    await self._check_rate_limits(
+                        request = request,
+                        rules = parsed_rules,
+                        source = LimitSource.DECORATOR,
+                        key_func = key_func,
+                        declared_by = wrapper,
+                    )
+
+                return await _call_endpoint(func, *args, **kwargs)  # type: ignore[no-any-return]
 
             return wrapper  # type: ignore[return-value]
 
@@ -209,125 +288,222 @@ class RateLimiter:
         key_func: Callable[[Request],
                            str] | None = None,
         raise_on_limit: bool = True,
+        source: LimitSource = LimitSource.CHECK,
+        scope: str | None = None,
+        declared_by: object | None = None,
     ) -> RateLimitResult:
         """
         Manually check rate limit without decorator
 
-        Returns the result of the strictest (most restrictive) rule
+        Returns the result of the strictest (most restrictive) rule.
+        Checks with a different source never share a counter. Neither
+        do two routes, unless their checks name the same scope.
+
+        Every call counts. A limit that belongs to a route, such as a
+        dependency, passes itself as declared_by. Then two equal limits
+        count the same request only once.
         """
-        parsed_rules = [RateLimitRule.parse(rule) for rule in rules]
-
-        if not parsed_rules:
-            parsed_rules = self._settings.get_default_rules()
-
         return await self._check_rate_limits(
             request = request,
-            rules = parsed_rules,
+            rules = [RateLimitRule.parse(rule) for rule in rules],
+            source = source,
             key_func = key_func,
             raise_on_limit = raise_on_limit,
+            scope = scope,
+            declared_by = declared_by,
         )
 
     async def _check_rate_limits(
         self,
         request: Request,
         rules: list[RateLimitRule],
+        source: LimitSource,
         key_func: Callable[[Request],
                            str] | None = None,
         raise_on_limit: bool = True,
+        scope: str | None = None,
+        declared_by: object | None = None,
     ) -> RateLimitResult:
         """
         Check all rules and return/raise for the most restrictive failure
         """
+        if not self._settings.ENABLED:
+            return RateLimitResult.unlimited()
+
         if not self._initialized:
-            await self.init()
+            await self._set_up()
 
-        storage = await self._get_active_storage()
-        if storage is None:
-            if self._settings.FAIL_OPEN:
-                return RateLimitResult(
-                    allowed = True,
-                    limit = 0,
-                    remaining = 0,
-                    reset_after = 0,
-                )
-            raise StorageError(operation = "check", backend = None)
-
-        fingerprint = await self._fingerprinter.extract(request)  # type: ignore[union-attr]
+        rules = rules or self._settings.get_default_rules()
         endpoint = self._get_endpoint(request)
-
+        fingerprint = await self._fingerprinter.extract(request)  # type: ignore[union-attr]
         if key_func:
-            identifier = key_func(request)
+            owners = [BudgetOwner(key_func(request))]
         else:
-            identifier = fingerprint.to_composite_key(self._settings.fingerprint.LEVEL)
+            owners = budget_owners(fingerprint, self._settings)
 
-        worst_result: RateLimitResult | None = None
+        verdict = await self._ask_storage(
+            functools.partial(
+                self._count,
+                request,
+                fingerprint,
+                endpoint,
+                rules,
+                build_budgets(
+                    owners,
+                    rules,
+                    scope or endpoint,
+                    source,
+                    self._settings,
+                ),
+                source,
+                declared_by,
+            )
+        )
+        result = verdict.result
 
-        for rule in rules:
-            key = RateLimitKey(
-                prefix = self._settings.KEY_PREFIX,
-                version = self._settings.KEY_VERSION,
-                layer = Layer.USER,
-                endpoint = endpoint,
-                identifier = identifier,
-                window = rule.window_seconds,
-            ).build()
+        if result.allowed:
+            return result
 
-            result = await self._algorithm.check(  # type: ignore[union-attr]
-                storage = storage,
-                key = key,
-                rule = rule,
+        if self._settings.LOG_VIOLATIONS:
+            logger.warning(
+                "Rate limit exceeded",
+                extra = {
+                    "layer": verdict.layer.value,
+                    "endpoint": endpoint,
+                    "identifier": owners[0].identifier[: 16],
+                    "remaining": result.remaining,
+                    "reset_after": result.reset_after,
+                },
             )
 
-            if not result.allowed:  # noqa: SIM102
-                if worst_result is None or result.retry_after > (worst_result.retry_after or 0):  # type: ignore[operator]
-                    worst_result = result
+        if raise_on_limit:
+            raise EnhanceYourCalm(
+                result = result,
+                message = self._settings.HTTP_420_MESSAGE,
+                detail = verdict.detail or self._settings.HTTP_420_DETAIL,
+                include_headers = self._settings.INCLUDE_HEADERS,
+            )
 
-        if worst_result is not None:
-            if self._settings.LOG_VIOLATIONS:
-                logger.warning(
-                    "Rate limit exceeded",
-                    extra = {
-                        "endpoint": endpoint,
-                        "identifier": identifier[: 16],
-                        "remaining": worst_result.remaining,
-                        "reset_after": worst_result.reset_after,
-                    },
-                )
+        return result
 
-            if raise_on_limit:
-                raise EnhanceYourCalm(
-                    result = worst_result,
-                    message = self._settings.HTTP_420_MESSAGE,
-                    detail = self._settings.HTTP_420_DETAIL,
-                )
-
-            return worst_result
-
-        best_result = result
-        return best_result
-
-    async def _get_active_storage(self) -> Storage | None:
+    async def _count(
+        self,
+        request: Request,
+        fingerprint: FingerprintData,
+        endpoint: str,
+        rules: list[RateLimitRule],
+        budgets: dict[str,
+                      RateLimitRule],
+        source: LimitSource,
+        declared_by: object | None,
+        storage: StorageBackend,
+    ) -> LayerResult:
         """
-        Get active storage, falling back to memory if primary fails
+        Count a request, unless a budget or a defense layer rejects it
         """
-        if self._storage is None:
-            return self._fallback_storage
+        if self._settings.defense.ENABLED:
+            defense = LayeredDefense(storage, self._settings, self._circuit_breaker)
+            return await defense.evaluate(
+                request,
+                fingerprint,
+                endpoint,
+                rules,
+                budgets,
+                source,
+                declared_by,
+            )
 
-        try:
-            is_healthy = await self._storage.health_check()
-            if is_healthy:
-                return self._storage
-        except Exception:  # noqa: S110
-            pass
+        results = await charge(
+            request,
+            declared_by,
+            budgets,
+            self._algorithm,  # type: ignore[arg-type]
+            storage,
+        )
+        return LayerResult(Layer.USER, tightest(results.values()))
+
+    async def _ask_storage(
+        self,
+        count: Callable[[StorageBackend],
+                        Awaitable[LayerResult]],
+    ) -> LayerResult:
+        """
+        Count in the first storage that works
+        """
+        failure: StorageError | None = None
+
+        for storage in self._usable_storages():
+            try:
+                verdict = await count(storage)
+            except StorageError as error:
+                self._start_outage(error)
+                failure = error
+                continue
+
+            if storage is self._storage:
+                self._end_outage()
+            return verdict
+
+        if self._settings.FAIL_OPEN:
+            return LayerResult(Layer.USER, RateLimitResult.unlimited())
+
+        raise StorageError(operation = "check") from failure
+
+    def _usable_storages(self) -> Iterator[StorageBackend]:
+        """
+        List where a request can be counted, the memory fallback last
+
+        During an outage the storage is left out. Once per retry interval
+        one request tries it, while the others still go around it.
+        """
+        now = time.monotonic()
+        if now >= self._retry_storage_at:
+            if self._retry_storage_at:
+                self._retry_storage_at = now + self._retry_interval
+            yield self._storage  # type: ignore[misc]
 
         if self._fallback_storage:
-            logger.warning(
-                "Primary storage unavailable, using memory fallback",
-                extra = {"primary_storage": self._storage.storage_type.value},
-            )
-            return self._fallback_storage
+            yield self._fallback_storage
 
-        return None
+    def _start_outage(self, error: StorageError) -> None:
+        """
+        Leave the storage alone for the retry interval
+        """
+        if not self._retry_storage_at:
+            if self._fallback_storage:
+                consequence = "counting in memory"
+            elif self._settings.FAIL_OPEN:
+                consequence = "allowing all requests"
+            else:
+                consequence = "rejecting all requests"
+
+            logger.warning(
+                "Rate limit storage is unavailable, %s",
+                consequence,
+                extra = {
+                    "redis_address": getattr(self._storage,
+                                             "address",
+                                             None),
+                    **error.details,
+                },
+            )
+
+        self._retry_storage_at = time.monotonic() + self._retry_interval
+
+    def _end_outage(self) -> None:
+        """
+        Use the storage for every request again
+        """
+        if self._retry_storage_at:
+            logger.info("Rate limit storage is available again")
+            self._retry_storage_at = 0.0
+
+    @property
+    def _retry_interval(self) -> float:
+        """
+        Get how long an unavailable storage is left alone
+        """
+        return self._settings.storage.REDIS_RETRY_INTERVAL
 
     def _extract_request(
         self,
@@ -353,11 +529,7 @@ class RateLimiter:
         """
         Get endpoint identifier from request
         """
-        route = request.scope.get("route")
-        if route:
-            return f"{request.method}:{route.path}"
-
-        return f"{request.method}:{request.url.path}"
+        return f"{request.method}:{route_templates(request)[0]}"
 
     @property
     def settings(self) -> RateLimiterSettings:
@@ -372,3 +544,60 @@ class RateLimiter:
         Check if limiter is initialized
         """
         return self._initialized
+
+
+def _require_every_method(storage: StorageBackend) -> None:
+    """
+    Raise ConfigurationError if a storage backend lacks a method
+
+    Which methods are called depends on the limit. An app would start
+    without one of them, and then fail on requests to some routes.
+    """
+    missing = [
+        name for name in sorted(get_protocol_members(StorageBackend))
+        if not hasattr(storage, name)
+    ]
+    if missing:
+        raise ConfigurationError(
+            f"{type(storage).__name__} is not a StorageBackend, because it has no "
+            f"{', '.join(missing)}"
+        )
+
+
+def _may_get_request(func: Callable[..., Any]) -> bool:
+    """
+    Check if any parameter of a function could be the Request
+
+    A parameter without a type could be anything, and so could one whose
+    type does not exist yet. Only the call can tell in these cases.
+    """
+    types = get_type_hints(func, format = Format.FORWARDREF)
+    signature = inspect.signature(func, annotation_format = Format.FORWARDREF)
+    return any(_may_be_request(types.get(name, Any)) for name in signature.parameters)
+
+
+def _may_be_request(annotation: Any) -> bool:
+    """
+    Check if a value of this type could be a Request
+    """
+    if isinstance(annotation, UnionType):
+        return any(map(_may_be_request, get_args(annotation)))
+
+    kind = get_origin(annotation) or annotation
+    if annotation is Any or not isinstance(kind, type):
+        return True
+    return kind in Request.__mro__ or Request in kind.__mro__
+
+
+async def _call_endpoint(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """
+    Call an endpoint without blocking the event loop
+
+    A plain def runs in a worker thread, like in FastAPI. It can also be
+    another decorator, which returns the coroutine of an async endpoint.
+    """
+    if any(map(inspect.iscoroutinefunction, (func, inspect.unwrap(func)))):
+        return await func(*args, **kwargs)
+
+    response = await run_in_threadpool(func, *args, **kwargs)
+    return await response if inspect.isawaitable(response) else response
