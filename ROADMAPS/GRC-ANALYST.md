@@ -255,10 +255,10 @@ Total time to senior level: **4-6 years** with progressive GRC responsibility.
 ## Related Projects
 
 Understand GRC through practical application:
-- [Password Policy Auditor](../SYNOPSES/intermediate/Password.Policy.Auditor.md)
-- [File Integrity Monitor](../SYNOPSES/beginner/File.Integrity.Monitor.md)
-- [Cloud Asset Inventory](../SYNOPSES/intermediate/Cloud.Asset.Inventory.md)
-- [Backup Integrity Checker](../SYNOPSES/intermediate/Backup.Integrity.Checker.md)
+- [Linux CIS Hardening Auditor](../PROJECTS/beginner/linux-cis-hardening-auditor)
+- [Credential Rotation Enforcer](../PROJECTS/intermediate/credential-rotation-enforcer)
+- [DLP Scanner](../PROJECTS/intermediate/dlp-scanner)
+- [Cloud Security Compliance Dashboard](../SYNOPSES/advanced/Cloud.Security.Compliance.Dashboard.md)
 
 ---
 

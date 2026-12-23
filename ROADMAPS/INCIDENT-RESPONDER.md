@@ -197,9 +197,9 @@ Understanding the IR process:
 ## Related Projects
 
 Practice incident response skills with these projects:
-- [File Integrity Monitor](../SYNOPSES/beginner/File.Integrity.Monitor.md)
+- [Systemd Persistence Scanner](../PROJECTS/beginner/systemd-persistence-scanner)
+- [Network Traffic Analyzer](../PROJECTS/beginner/network-traffic-analyzer)
 - [SSH Brute Force Detector](../SYNOPSES/beginner/SSH.Brute.Force.Detector.md)
-- [Network Traffic Analyzer](../SYNOPSES/beginner/Network.Traffic.Analyzer.md)
 - [Malware Analysis Platform](../SYNOPSES/advanced/Malware.Analysis.Platform.md)
 
 ---

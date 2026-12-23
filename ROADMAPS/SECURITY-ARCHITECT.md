@@ -229,7 +229,7 @@ Security Architects must be familiar with:
 
 Understand architecture through implementation:
 - [Bug Bounty Platform](../PROJECTS/advanced/bug-bounty-platform)
-- [Cloud Security Posture Management](../SYNOPSES/advanced/Cloud.Security.Posture.Management.md)
+- [Cloud Security Compliance Dashboard](../SYNOPSES/advanced/Cloud.Security.Compliance.Dashboard.md)
 - [Zero Trust Architecture](../SYNOPSES/advanced) (when available)
 - [API Security Scanner](../PROJECTS/intermediate/api-security-scanner)
 

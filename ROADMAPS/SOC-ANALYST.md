@@ -135,9 +135,9 @@ Total time to job-ready: **~12-24 months** with consistent study and hands-on pr
 ## Related Projects
 
 Practice SOC skills with these projects:
-- [SIEM Dashboard](../SYNOPSES/intermediate/SIEM.Dashboard.md)
-- [Threat Intelligence Aggregator](../SYNOPSES/intermediate/Threat.Intelligence.Aggregator.md)
-- [Network Traffic Analyzer](../SYNOPSES/beginner/Network.Traffic.Analyzer.md)
+- [SIEM Dashboard](../PROJECTS/intermediate/siem-dashboard)
+- ["Monitor the Situation" Dashboard](../PROJECTS/advanced/monitor-the-situation-dashboard)
+- [Network Traffic Analyzer](../PROJECTS/beginner/network-traffic-analyzer)
 - [SSH Brute Force Detector](../SYNOPSES/beginner/SSH.Brute.Force.Detector.md)
 
 ---
