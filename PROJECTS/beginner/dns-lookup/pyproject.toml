@@ -49,7 +49,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["dnslookup"]

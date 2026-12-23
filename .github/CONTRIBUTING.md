@@ -153,7 +153,7 @@ Format your code using the repository's custom yang configuration. Copy the [.st
 uv run yang --recursive --in-place src tests
 ```
 
-yang comes with the dev group, so `uv sync` already installed it. Not using the template yet? `uv add --dev "yang-fmt @ git+https://github.com/CarterPerez-dev/yang" --tag v1.0.0`.
+yang comes with the dev group, so `uv sync` already installed it. Not using the template yet? `uv add --dev "yang-fmt @ https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz"`. An archive needs no git on the machines that install your project.
 
 More info: [yang, a maintained fork of Google's yapf](https://github.com/CarterPerez-dev/yang)
 
