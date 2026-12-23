@@ -38,6 +38,24 @@ class BaseRepository(Generic[ModelT]):
         return await session.get(cls.model, id)
 
     @classmethod
+    async def lock(
+        cls,
+        session: AsyncSession,
+        id: UUID,
+    ) -> ModelT | None:
+        """
+        Reload a record by ID and lock it until the transaction ends
+
+        Other transactions can still insert rows that refer to it
+        """
+        return await session.get(
+            cls.model,
+            id,
+            populate_existing = True,
+            with_for_update = {"key_share": True},
+        )
+
+    @classmethod
     async def get_multi(
         cls,
         session: AsyncSession,
@@ -82,11 +100,15 @@ class BaseRepository(Generic[ModelT]):
     ) -> ModelT:
         """
         Update an existing record
+
+        Without a change there is nothing to store and nothing to read back, which would
+        fail if another request has just deleted the record
         """
         for key, value in kwargs.items():
             setattr(instance, key, value)
-        await session.flush()
-        await session.refresh(instance)
+        if session.is_modified(instance):
+            await session.flush()
+            await session.refresh(instance)
         return instance
 
     @classmethod

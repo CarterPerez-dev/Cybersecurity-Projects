@@ -113,6 +113,13 @@ class AssetType(StrEnum):
     OTHER = "other"
 
 
+class Currency(StrEnum):
+    """
+    The one currency of all amounts, because bounties and totals are stored without any
+    """
+    USD = "USD"
+
+
 class Severity(StrEnum):
     """
     Vulnerability severity levels aligned with CVSS.

@@ -91,6 +91,10 @@ export const QUERY_KEYS = {
       [...QUERY_KEYS.REPORTS.ALL, 'inbox', { page, size }] as const,
     STATS: () => [...QUERY_KEYS.REPORTS.ALL, 'stats'] as const,
     BY_ID: (id: string) => [...QUERY_KEYS.REPORTS.ALL, 'detail', id] as const,
+    COMMENTS: (id: string) =>
+      [...QUERY_KEYS.REPORTS.ALL, 'comments', id] as const,
+    COMMENT_PAGE: (id: string, page: number) =>
+      [...QUERY_KEYS.REPORTS.COMMENTS(id), { page }] as const,
     BY_PROGRAM: (programId: string, page: number, size: number) =>
       [...QUERY_KEYS.REPORTS.ALL, 'program', programId, { page, size }] as const,
   },
@@ -99,8 +103,9 @@ export const QUERY_KEYS = {
     STATS: () => [...QUERY_KEYS.ADMIN.ALL, 'stats'] as const,
     USERS: {
       ALL: () => [...QUERY_KEYS.ADMIN.ALL, 'users'] as const,
+      LISTS: () => [...QUERY_KEYS.ADMIN.USERS.ALL(), 'list'] as const,
       LIST: (page: number, size: number, role?: string) =>
-        [...QUERY_KEYS.ADMIN.USERS.ALL(), 'list', { page, size, role }] as const,
+        [...QUERY_KEYS.ADMIN.USERS.LISTS(), { page, size, role }] as const,
       BY_ID: (id: string) =>
         [...QUERY_KEYS.ADMIN.USERS.ALL(), 'detail', id] as const,
     },
@@ -163,6 +168,10 @@ export const STORAGE_KEYS = {
   UI: 'ui-storage',
 } as const
 
+export const LOCK_NAMES = {
+  TOKEN_REFRESH: 'token-refresh',
+} as const
+
 export const QUERY_CONFIG = {
   STALE_TIME: {
     USER: 0,
@@ -188,6 +197,7 @@ export const HTTP_STATUS = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  UNPROCESSABLE: 422,
   TOO_MANY_REQUESTS: 429,
   INTERNAL_SERVER: 500,
 } as const
@@ -195,6 +205,21 @@ export const HTTP_STATUS = {
 export const PASSWORD_CONSTRAINTS = {
   MIN_LENGTH: 8,
   MAX_LENGTH: 128,
+} as const
+
+export const PASSWORD_HINT = `At least ${PASSWORD_CONSTRAINTS.MIN_LENGTH} characters, with an uppercase letter, a lowercase letter and a digit`
+
+export const REPORT_CONSTRAINTS = {
+  TITLE_MAX_LENGTH: 500,
+  DESCRIPTION_MAX_LENGTH: 50000,
+  STEPS_MAX_LENGTH: 50000,
+  IMPACT_MAX_LENGTH: 10000,
+  COMMENT_MAX_LENGTH: 20000,
+} as const
+
+export const ASSET_CONSTRAINTS = {
+  IDENTIFIER_MAX_LENGTH: 500,
+  DESCRIPTION_MAX_LENGTH: 2000,
 } as const
 
 export const PAGINATION = {

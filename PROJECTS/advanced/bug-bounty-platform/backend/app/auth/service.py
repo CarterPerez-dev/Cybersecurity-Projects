@@ -13,6 +13,7 @@ from core.exceptions import (
     TokenError,
     TokenRevokedError,
 )
+from core.field_types import normalize_email
 from core.security import (
     hash_token,
     create_access_token,
@@ -48,8 +49,15 @@ class AuthService:
                User]:
         """
         Authenticate user and create tokens
+
+        The user is read again after the slow password check, so a password that was
+        replaced in the meantime cannot open a session
         """
-        user = await UserRepository.get_by_email(self.session, email)
+        address = normalize_email(email)
+        user = (
+            await UserRepository.get_by_email(self.session,
+                                              address) if address else None
+        )
         hashed_password = user.hashed_password if user else None
 
         is_valid, new_hash = await verify_password_with_timing_safety(
@@ -59,6 +67,10 @@ class AuthService:
         if not is_valid or user is None:
             raise InvalidCredentials()
 
+        user = await UserRepository.lock(self.session, user.id)
+        if user is None or user.hashed_password != hashed_password:
+            raise InvalidCredentials()
+
         if not user.is_active:
             raise InvalidCredentials()
 
@@ -66,7 +78,25 @@ class AuthService:
             await UserRepository.update_password(self.session, user, new_hash)
 
         access_token = create_access_token(user.id, user.token_version)
+        raw_refresh = await self.start_session(
+            user,
+            device_id,
+            device_name,
+            ip_address,
+        )
 
+        return access_token, raw_refresh, user
+
+    async def start_session(
+        self,
+        user: User,
+        device_id: str | None = None,
+        device_name: str | None = None,
+        ip_address: str | None = None,
+    ) -> str:
+        """
+        Open a new token family and return its first refresh token
+        """
         family_id = uuid6.uuid7()
         raw_refresh, token_hash, expires_at = create_refresh_token(user.id, family_id)
 
@@ -81,7 +111,7 @@ class AuthService:
             ip_address = ip_address,
         )
 
-        return access_token, raw_refresh, user
+        return raw_refresh
 
     async def login(
         self,
@@ -120,30 +150,33 @@ class AuthService:
         """
         Refresh access token using refresh token
 
-        Implements token rotation with replay attack detection
+        Implements token rotation with replay attack detection. Revoking the family
+        is committed here because the error that follows rolls the request back
         """
         token_hash = hash_token(refresh_token)
+        user = await RefreshTokenRepository.lock_owner(self.session, token_hash)
         stored_token = await RefreshTokenRepository.get_by_hash(
             self.session,
             token_hash
         )
 
-        if stored_token is None:
+        if user is None or stored_token is None:
             raise TokenError(message = "Invalid refresh token")
 
         if stored_token.is_revoked:
-            await RefreshTokenRepository.revoke_family(
-                self.session,
-                stored_token.family_id
-            )
+            if not stored_token.was_just_revoked:
+                await RefreshTokenRepository.revoke_family(
+                    self.session,
+                    stored_token.family_id
+                )
+                await self.session.commit()
             raise TokenRevokedError()
 
         if stored_token.is_expired:
             raise TokenError(message = "Refresh token expired")
 
-        user = await UserRepository.get_by_id(self.session, stored_token.user_id)
-        if user is None or not user.is_active:
-            raise TokenError(message = "User not found or inactive")
+        if not user.is_active:
+            raise TokenError(message = "User is inactive")
 
         await RefreshTokenRepository.revoke_token(self.session, stored_token)
 
@@ -171,18 +204,22 @@ class AuthService:
         refresh_token: str,
     ) -> None:
         """
-        Logout by revoking refresh token
+        Logout by revoking the token family of this session
 
-        Silently succeeds if token is already revoked or doesn't exist
+        Silently succeeds if the session is already over or doesn't exist
         """
         token_hash = hash_token(refresh_token)
+        await RefreshTokenRepository.lock_owner(self.session, token_hash)
         stored_token = await RefreshTokenRepository.get_by_hash(
             self.session,
             token_hash
         )
 
-        if stored_token and not stored_token.is_revoked:
-            await RefreshTokenRepository.revoke_token(self.session, stored_token)
+        if stored_token:
+            await RefreshTokenRepository.revoke_family(
+                self.session,
+                stored_token.family_id
+            )
 
     async def logout_all(
         self,

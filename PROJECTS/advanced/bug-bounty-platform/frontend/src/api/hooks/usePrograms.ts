@@ -26,7 +26,7 @@ import {
   type RewardTierCreate,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
-import { apiClient } from '@/core/api'
+import { apiClient, getErrorMessage } from '@/core/api'
 
 export const programQueries = {
   all: () => QUERY_KEYS.PROGRAMS.ALL,
@@ -130,8 +130,8 @@ export const useCreateProgram = (): UseMutationResult<
 
       toast.success(`Program "${newProgram.name}" created successfully`)
     },
-    onError: () => {
-      toast.error('Failed to create program')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to create program'))
     },
   })
 }
@@ -178,8 +178,8 @@ export const useUpdateProgram = (): UseMutationResult<
 
       toast.success(`Program "${updatedProgram.name}" updated successfully`)
     },
-    onError: () => {
-      toast.error('Failed to update program')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to update program'))
     },
   })
 }
@@ -199,8 +199,8 @@ export const useDeleteProgram = (): UseMutationResult<void, Error, string> => {
 
       toast.success('Program deleted successfully')
     },
-    onError: () => {
-      toast.error('Failed to delete program')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to delete program'))
     },
   })
 }
@@ -244,8 +244,8 @@ export const useAddAsset = (): UseMutationResult<
 
       toast.success('Asset added successfully')
     },
-    onError: () => {
-      toast.error('Failed to add asset')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to add asset'))
     },
   })
 }
@@ -285,8 +285,8 @@ export const useDeleteAsset = (): UseMutationResult<
 
       toast.success('Asset deleted successfully')
     },
-    onError: () => {
-      toast.error('Failed to delete asset')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to delete asset'))
     },
   })
 }
@@ -330,8 +330,8 @@ export const useSetRewardTiers = (): UseMutationResult<
 
       toast.success('Reward tiers updated successfully')
     },
-    onError: () => {
-      toast.error('Failed to update reward tiers')
+    onError: (error) => {
+      toast.error(getErrorMessage(error, 'Failed to update reward tiers'))
     },
   })
 }

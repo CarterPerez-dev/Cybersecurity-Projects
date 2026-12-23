@@ -6,13 +6,23 @@ factory.py
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import (
+    Depends,
+    FastAPI,
+    Request,
+    status,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from config import settings, API_PREFIX
+from config import (
+    settings,
+    API_PREFIX,
+    PYDANTIC_MESSAGE_PREFIX,
+)
 from core.database import sessionmanager
 from core.exceptions import BaseAppException
 from core.logging import configure_logging
@@ -88,8 +98,8 @@ def create_app() -> FastAPI:
             "url": settings.APP_LICENSE_URL,
         },
         openapi_tags = OPENAPI_TAGS,
+        dependencies = [Depends(limiter.apply_default)],
         lifespan = lifespan,
-        root_path = "/api",
         openapi_url = "/openapi.json",
         docs_url = "/docs",
         redoc_url = "/redoc",
@@ -120,13 +130,36 @@ def create_app() -> FastAPI:
             },
         )
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        """
+        Describe rejected input without repeating it
+
+        It can be a password, or a value like NaN that a JSON response cannot contain
+        """
+        return JSONResponse(
+            status_code = status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content = {
+                "detail": [
+                    {
+                        "loc": error["loc"],
+                        "msg": error["msg"].removeprefix(PYDANTIC_MESSAGE_PREFIX),
+                        "type": error["type"],
+                    } for error in exc.errors()
+                ]
+            },
+        )
+
     @app.get("/", response_model = AppInfoResponse, tags = ["root"])
-    async def root() -> AppInfoResponse:
+    async def root(request: Request) -> AppInfoResponse:
         return AppInfoResponse(
             name = settings.APP_NAME,
             version = settings.APP_VERSION,
             environment = settings.ENVIRONMENT.value,
-            docs_url = "/docs",
+            docs_url = f"{request.scope['root_path']}{app.docs_url}",
         )
 
     app.include_router(health_router)

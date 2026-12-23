@@ -7,6 +7,7 @@ import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'
 import { type UserResponse, UserRole } from '@/api/types'
 import { STORAGE_KEYS } from '@/config'
+import { useProgramFormStore } from './program.form.store'
 
 interface AuthState {
   user: UserResponse | null
@@ -18,6 +19,7 @@ interface AuthState {
 interface AuthActions {
   login: (user: UserResponse, accessToken: string) => void
   logout: () => void
+  expire: () => void
   setLoading: (loading: boolean) => void
   setAccessToken: (token: string | null) => void
   updateUser: (updates: Partial<UserResponse>) => void
@@ -28,13 +30,16 @@ type AuthStore = AuthState & AuthActions
 export const useAuthStore = create<AuthStore>()(
   devtools(
     persist(
-      (set) => ({
+      (set, get) => ({
         user: null,
         accessToken: null,
         isAuthenticated: false,
         isLoading: false,
 
-        login: (user, accessToken) =>
+        login: (user, accessToken) => {
+          if (get().user?.id !== user.id) {
+            useProgramFormStore.getState().clearForm()
+          }
           set(
             {
               user,
@@ -44,9 +49,11 @@ export const useAuthStore = create<AuthStore>()(
             },
             false,
             'auth/login'
-          ),
+          )
+        },
 
-        logout: () =>
+        logout: () => {
+          useProgramFormStore.getState().clearForm()
           set(
             {
               user: null,
@@ -56,6 +63,19 @@ export const useAuthStore = create<AuthStore>()(
             },
             false,
             'auth/logout'
+          )
+        },
+
+        // Keeps the user. The next login needs it to tell whose draft is in the form
+        expire: () =>
+          set(
+            {
+              accessToken: null,
+              isAuthenticated: false,
+              isLoading: false,
+            },
+            false,
+            'auth/expire'
           ),
 
         setLoading: (loading) =>

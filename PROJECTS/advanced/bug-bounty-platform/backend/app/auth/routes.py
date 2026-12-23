@@ -16,6 +16,7 @@ from fastapi import (
 from fastapi.security import (
     OAuth2PasswordRequestForm,
 )
+from slowapi.util import get_remote_address
 
 from config import settings
 from core.dependencies import (
@@ -43,7 +44,7 @@ router = APIRouter(prefix = "/auth", tags = ["auth"])
 
 
 @router.post("/login", response_model = TokenWithUserResponse, responses = {**AUTH_401})
-@limiter.limit(settings.RATE_LIMIT_AUTH)
+@limiter.limit(settings.RATE_LIMIT_AUTH, key_func = get_remote_address)
 async def login(
     request: Request,
     response: Response,
@@ -131,16 +132,23 @@ async def get_current_user(current_user: CurrentUser) -> UserResponse:
     status_code = status.HTTP_204_NO_CONTENT,
     responses = {**AUTH_401}
 )
+@limiter.limit(settings.RATE_LIMIT_AUTH)
 async def change_password(
+    request: Request,
+    response: Response,
     user_service: UserServiceDep,
+    auth_service: AuthServiceDep,
     current_user: CurrentUser,
+    ip: ClientIP,
     data: PasswordChange,
 ) -> None:
     """
-    Change current user password
+    Change current user password and sign out every other device
     """
     await user_service.change_password(
         current_user,
         data.current_password,
         data.new_password,
     )
+    refresh_token = await auth_service.start_session(current_user, ip_address = ip)
+    set_refresh_cookie(response, refresh_token)

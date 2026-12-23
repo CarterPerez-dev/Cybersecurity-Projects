@@ -29,7 +29,7 @@ export function Component(): React.ReactElement {
   const [statusFilter, setStatusFilter] = useState<string>('')
   const [modal, setModal] = useState<ModalState>({ type: 'closed' })
 
-  const { data, isLoading } = useAdminPrograms({
+  const { data, isLoading, error } = useAdminPrograms({
     page,
     size: PAGINATION.DEFAULT_SIZE,
     status: statusFilter || undefined,
@@ -88,6 +88,10 @@ export function Component(): React.ReactElement {
 
         <div className={styles.tableBody}>
           {isLoading && <div className={styles.loading}>Loading...</div>}
+
+          {error && !data && (
+            <div className={styles.error}>Failed to load programs</div>
+          )}
 
           {!isLoading && data?.items.length === 0 && (
             <div className={styles.empty}>No programs found</div>
