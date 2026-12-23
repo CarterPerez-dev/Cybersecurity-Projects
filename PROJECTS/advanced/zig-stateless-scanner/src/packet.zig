@@ -625,9 +625,10 @@ test "Addr.eql distinguishes families and values" {
     const a = Addr{ .v4 = 0x0a000001 };
     const b = Addr{ .v4 = 0x0a000001 };
     const c = Addr{ .v4 = 0x0a000002 };
-    const v6a = Addr{ .v6 = [_]u8{0} ** 15 ++ [_]u8{1} };
-    const v6b = Addr{ .v6 = [_]u8{0} ** 15 ++ [_]u8{1} };
-    const v6c = Addr{ .v6 = [_]u8{0} ** 15 ++ [_]u8{2} };
+    const zeros: [15]u8 = @splat(0);
+    const v6a = Addr{ .v6 = zeros ++ [_]u8{1} };
+    const v6b = Addr{ .v6 = zeros ++ [_]u8{1} };
+    const v6c = Addr{ .v6 = zeros ++ [_]u8{2} };
     try std.testing.expect(a.eql(b));
     try std.testing.expect(!a.eql(c));
     try std.testing.expect(v6a.eql(v6b));
@@ -638,8 +639,8 @@ test "Addr.eql distinguishes families and values" {
 test "Addr.order sorts v4 before v6, then by value" {
     const v4lo = Addr{ .v4 = 1 };
     const v4hi = Addr{ .v4 = 2 };
-    const v6lo = Addr{ .v6 = [_]u8{0} ** 16 };
-    const v6hi = Addr{ .v6 = [_]u8{0} ** 15 ++ [_]u8{1} };
+    const v6lo = Addr{ .v6 = @splat(0) };
+    const v6hi = Addr{ .v6 = @as([15]u8, @splat(0)) ++ [_]u8{1} };
     try std.testing.expectEqual(std.math.Order.lt, v4lo.order(v4hi));
     try std.testing.expectEqual(std.math.Order.lt, v4hi.order(v6lo));
     try std.testing.expectEqual(std.math.Order.lt, v6lo.order(v6hi));

@@ -49,7 +49,7 @@ fn parseV6Groups(text: []const u8, out: *[8]u16) !usize {
 
 pub fn parseIpv6(text: []const u8) ![16]u8 {
     if (text.len == 0 or text.len > 45) return error.InvalidIpv6;
-    var out = [_]u8{0} ** 16;
+    var out: [16]u8 = @splat(0);
 
     if (std.mem.indexOf(u8, text, "::")) |pos| {
         if (std.mem.indexOf(u8, text[pos + 2 ..], "::") != null) return error.InvalidIpv6;
@@ -279,7 +279,7 @@ test "parseIpv6Route returns the default-route nexthop for the matching iface" {
 
 test "parseMac parses colon-separated hex" {
     try std.testing.expectEqual([6]u8{ 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff }, try parseMac("aa:bb:cc:dd:ee:ff"));
-    try std.testing.expectEqual([_]u8{0} ** 6, try parseMac("00:00:00:00:00:00"));
+    try std.testing.expectEqual(@as([6]u8, @splat(0)), try parseMac("00:00:00:00:00:00"));
     try std.testing.expectError(error.InvalidMac, parseMac("aa:bb:cc"));
 }
 

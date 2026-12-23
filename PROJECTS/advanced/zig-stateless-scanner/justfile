@@ -26,16 +26,16 @@ build:
 
 [group('build')]
 safe:
-    zig build -Doptimize=ReleaseSafe
+    zig build -Doptimize=safe
 
 [group('build')]
 fast:
-    zig build -Doptimize=ReleaseFast
+    zig build -Doptimize=fast
 
 # ReleaseSafe with the AF_XDP TX backend compiled in
 [group('build')]
 xdp:
-    zig build -Doptimize=ReleaseSafe -Dxdp=true
+    zig build -Doptimize=safe -Dxdp=true
 
 # static musl binaries for every distribution target -> zig-out/release/
 [group('build')]
@@ -58,9 +58,9 @@ test-verbose:
 [group('test')]
 test-all:
     zig build test --summary all
-    zig build test -Doptimize=ReleaseSafe --summary all
+    zig build test -Doptimize=safe --summary all
     zig build test -Dxdp=true --summary all
-    zig build test -Doptimize=ReleaseSafe -Dxdp=true --summary all
+    zig build test -Doptimize=safe -Dxdp=true --summary all
 
 # =============================================================================
 # Bench

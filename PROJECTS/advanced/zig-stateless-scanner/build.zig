@@ -36,13 +36,13 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(host.exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run zingela");
     run_step.dependOn(&run_cmd.step);
 
-    const smoke_cmd = b.addSystemCommand(&.{b.getInstallPath(.bin, "zingela")});
+    const smoke_cmd = b.addRunFile(.{ .relative = .{ .base = .install_bin, .sub_path = "zingela" } });
     smoke_cmd.addArg("smoke");
-    if (b.args) |args| smoke_cmd.addArgs(args);
+    smoke_cmd.addPassthruArgs();
     smoke_cmd.step.dependOn(b.getInstallStep());
     const smoke_step = b.step("smoke", "AF_PACKET ground-truth smoke on the installed binary (setcap it first)");
     smoke_step.dependOn(&smoke_cmd.step);
@@ -54,11 +54,11 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&rt.step);
     }
 
-    const bench_src = buildZingela(b, target, .ReleaseFast, xdp_enabled);
+    const bench_src = buildZingela(b, target, .fast, xdp_enabled);
     const bench_mod = b.createModule(.{
         .root_source_file = b.path("src/bench.zig"),
         .target = target,
-        .optimize = .ReleaseFast,
+        .optimize = .fast,
     });
     bench_mod.addImport("packet", bench_src.packet);
     bench_mod.addImport("cookie", bench_src.cookie);
@@ -67,14 +67,14 @@ pub fn build(b: *std.Build) void {
     bench_mod.addImport("dedup", bench_src.dedup);
     const bench_exe = b.addExecutable(.{ .name = "zingela-bench", .root_module = bench_mod });
     const bench_run = b.addRunArtifact(bench_exe);
-    if (b.args) |args| bench_run.addArgs(args);
+    bench_run.addPassthruArgs();
     const bench_step = b.step("bench", "Run the hot-path microbenchmarks (ReleaseFast, measured on this host)");
     bench_step.dependOn(&bench_run.step);
 
     const release_step = b.step("release", "Build static musl release binaries for every distribution target");
     for (release_targets) |rt| {
         const resolved = b.resolveTargetQuery(rt.query);
-        const built = buildZingela(b, resolved, .ReleaseSafe, xdp_enabled);
+        const built = buildZingela(b, resolved, .safe, xdp_enabled);
         const inst = b.addInstallArtifact(built.exe, .{
             .dest_dir = .{ .override = .{ .custom = "release" } },
             .dest_sub_path = rt.asset,
@@ -86,7 +86,7 @@ pub fn build(b: *std.Build) void {
 fn buildZingela(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     xdp_enabled: bool,
 ) Built {
     const opts = b.addOptions();
@@ -347,7 +347,7 @@ fn buildZingela(
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = optimize != .Debug,
+            .strip = optimize != .debug,
         }),
     });
     exe.root_module.addImport("cli", cli_mod);

@@ -10,7 +10,7 @@
 ```
 
 [![Cybersecurity Projects](https://img.shields.io/badge/Cybersecurity--Projects-Project%20%2336-red?style=flat&logo=github)](https://github.com/CarterPerez-dev/Cybersecurity-Projects/tree/main/PROJECTS/advanced/zig-stateless-scanner)
-[![Zig](https://img.shields.io/badge/Zig-0.16.0-F7A41D?style=flat&logo=zig&logoColor=white)](https://ziglang.org)
+[![Zig](https://img.shields.io/badge/Zig-0.17.1-F7A41D?style=flat&logo=zig&logoColor=white)](https://ziglang.org)
 [![Backend](https://img.shields.io/badge/backend-AF__PACKET%20%2B%20AF__XDP-4B7BEC?style=flat)](https://www.kernel.org/doc/html/latest/networking/af_xdp.html)
 [![Binary](https://img.shields.io/badge/binary-static%20musl-6d4aff?style=flat)](https://musl.libc.org)
 [![License: AGPLv3](https://img.shields.io/badge/License-AGPL_v3-purple.svg)](https://www.gnu.org/licenses/agpl-3.0)
@@ -64,7 +64,7 @@ curl -fsSL https://angelamos.com/zingela/install.sh | bash
 zingela scan --target 192.0.2.0/24 --ports 80,443 --rate 20000
 ```
 
-One command takes a fresh Linux box to `zingela` on your PATH. The installer downloads a prebuilt static musl binary when a release is available and otherwise builds from source (fetching Zig 0.16 if it is missing), then grants `cap_net_raw,cap_net_admin` so raw scans run without sudo.
+One command takes a fresh Linux box to `zingela` on your PATH. The installer downloads a prebuilt static musl binary when a release is available and otherwise builds from source (fetching Zig 0.17.1 and checking its SHA-256 if it is missing), then grants `cap_net_raw,cap_net_admin` so raw scans run without sudo.
 
 The target shown, `192.0.2.0/24`, is a reserved documentation range (RFC 5737) that zingela skips by design, so it reports zero targets. Substitute a range you own or are authorized to scan. For an unprivileged scan that needs no capabilities, add `--connect`.
 
@@ -114,7 +114,7 @@ Nothing links the transmit column to the receive column except arithmetic: the c
 
 ```bash
 zig build                 # debug build at zig-out/bin/zingela
-zig build -Doptimize=ReleaseSafe   # the shipped artifact
+zig build -Doptimize=safe # the shipped artifact
 zig build -Dxdp=true      # include the AF_XDP TX backend
 zig build test            # unit tests (240)
 zig build bench           # hot-path microbenchmarks

@@ -20,7 +20,7 @@ pub fn probeFor(port: u16) []const u8 {
 
 pub const ServiceInfo = struct {
     service: []const u8 = "unknown",
-    info: [max_info]u8 = [_]u8{0} ** max_info,
+    info: [max_info]u8 = @splat(0),
     info_len: usize = 0,
     tls: bool = false,
 

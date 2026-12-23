@@ -109,8 +109,8 @@ pub fn ConnTable(comptime cap: u16) type {
             next: u16 = nil,
         };
 
-        buckets: [cap]u16 = [_]u16{nil} ** cap,
-        pool: [cap]Node = [_]Node{.{}} ** cap,
+        buckets: [cap]u16 = @splat(nil),
+        pool: [cap]Node = @splat(.{}),
         free_head: u16,
         count: u16 = 0,
         seed: u64 = 0,
@@ -756,7 +756,7 @@ test "an expired connection is swept with a RST and the drop counter tracks back
 }
 
 test "parse strips ethernet padding using the IP total-length field" {
-    var frame = [_]u8{0} ** 64;
+    var frame: [64]u8 = @splat(0);
     std.mem.writeInt(u16, frame[ETH_OFF_TYPE..][0..2], ETHERTYPE_IPV4, .big);
     frame[ETH_HDR_LEN] = 0x45;
     const total_len: u16 = 20 + 20 + 3;

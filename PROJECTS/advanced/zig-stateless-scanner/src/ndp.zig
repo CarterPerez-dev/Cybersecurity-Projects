@@ -36,7 +36,7 @@ fn multicastMac(target: [16]u8) [6]u8 {
 }
 
 pub fn buildSolicit(our_ip6: [16]u8, our_mac: [6]u8, target: [16]u8) [solicit_frame_len]u8 {
-    var frame = [_]u8{0} ** solicit_frame_len;
+    var frame: [solicit_frame_len]u8 = @splat(0);
     const mcast = solicitedNodeMulticast(target);
 
     const eth = packet.EthHdr{
@@ -176,7 +176,7 @@ test "buildSolicit produces a hop-limit-255 NS with a self-verifying ICMPv6 chec
 
 test "matchNa returns the neighbor MAC for a matching advertisement and rejects mismatches" {
     const neighbor_mac = [6]u8{ 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
-    var na = [_]u8{0} ** 78;
+    var na: [78]u8 = @splat(0);
     @memcpy(na[6..12], &neighbor_mac);
     std.mem.writeInt(u16, na[12..14], ethertype_ipv6, .big);
     na[eth_len + 6] = ip6_next_icmpv6;

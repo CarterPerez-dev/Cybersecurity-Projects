@@ -648,7 +648,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8, e
         try allocator.dupe(u16, &default_udp_ports)
     else
         try allocator.dupe(u16, &default_tcp_ports);
-    const gw_mac = if (netutil.getFlag(args, "--gw-mac")) |m| try netutil.parseMac(m) else [_]u8{0} ** 6;
+    const gw_mac: [6]u8 = if (netutil.getFlag(args, "--gw-mac")) |m| try netutil.parseMac(m) else @splat(0);
     const src_ip = if (netutil.getFlag(args, "--src-ip")) |s| try netutil.parseIpv4(s) else try netutil.resolveSrcIp(ifname);
     const src_mac = try netutil.resolveSrcMac(ifname);
 

@@ -9,8 +9,8 @@ fn build_syn(dst_port: u16) [54]u8 {
     var frame: [54]u8 = undefined;
 
     const eth = packet.EthHdr{
-        .dst = .{0} ** 6,
-        .src = .{0} ** 6,
+        .dst = @splat(0),
+        .src = @splat(0),
         .ethertype = std.mem.nativeToBig(u16, 0x0800),
     };
     @memcpy(frame[0..14], std.mem.asBytes(&eth));

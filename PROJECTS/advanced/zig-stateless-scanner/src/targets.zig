@@ -230,15 +230,17 @@ pub const Cidr6 = struct {
 
 const Reserved6 = struct { prefix: [16]u8, bits: u8 };
 
+const zeros: [16]u8 = @splat(0);
+
 const reserved6 = [_]Reserved6{
-    .{ .prefix = [_]u8{0} ** 16, .bits = 128 },
-    .{ .prefix = [_]u8{0} ** 15 ++ [_]u8{1}, .bits = 128 },
-    .{ .prefix = [_]u8{0} ** 10 ++ [_]u8{ 0xff, 0xff } ++ [_]u8{0} ** 4, .bits = 96 },
-    .{ .prefix = [_]u8{ 0x01, 0x00 } ++ [_]u8{0} ** 14, .bits = 8 },
-    .{ .prefix = [_]u8{ 0x20, 0x01, 0x0d, 0xb8 } ++ [_]u8{0} ** 12, .bits = 32 },
-    .{ .prefix = [_]u8{ 0xfc, 0x00 } ++ [_]u8{0} ** 14, .bits = 7 },
-    .{ .prefix = [_]u8{ 0xfe, 0x80 } ++ [_]u8{0} ** 14, .bits = 10 },
-    .{ .prefix = [_]u8{ 0xff, 0x00 } ++ [_]u8{0} ** 14, .bits = 8 },
+    .{ .prefix = zeros, .bits = 128 },
+    .{ .prefix = zeros[0..15].* ++ [_]u8{1}, .bits = 128 },
+    .{ .prefix = zeros[0..10].* ++ [_]u8{ 0xff, 0xff } ++ zeros[0..4].*, .bits = 96 },
+    .{ .prefix = [_]u8{ 0x01, 0x00 } ++ zeros[0..14].*, .bits = 8 },
+    .{ .prefix = [_]u8{ 0x20, 0x01, 0x0d, 0xb8 } ++ zeros[0..12].*, .bits = 32 },
+    .{ .prefix = [_]u8{ 0xfc, 0x00 } ++ zeros[0..14].*, .bits = 7 },
+    .{ .prefix = [_]u8{ 0xfe, 0x80 } ++ zeros[0..14].*, .bits = 10 },
+    .{ .prefix = [_]u8{ 0xff, 0x00 } ++ zeros[0..14].*, .bits = 8 },
 };
 
 fn inPrefix6(addr: [16]u8, prefix: [16]u8, bits: u8) bool {

@@ -13,8 +13,10 @@ TAGLINE="stateless mass TCP/UDP scanner - single static Zig binary"
 REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 INSTALL_DIR="${ZINGELA_INSTALL_DIR:-$HOME/.local/bin}"
 DEFAULT_BRANCH="main"
-ZIG_VER="0.16.0"
-ZIG_MIN="0.16.0"
+ZIG_VER="0.17.1"
+ZIG_MIN="0.17.1"
+ZIG_SHA256_X86_64="3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
+ZIG_SHA256_AARCH64="a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795"
 DO_SETCAP=1
 
 # --- colors (gated so `| bash`, logs and CI stay clean) -------------------
@@ -107,8 +109,8 @@ case "$OS" in
     *) die "unsupported OS: $OS (${BINARY} is Linux-only)" ;;
 esac
 case "$ARCH" in
-    x86_64|amd64) MUSL_ARCH="x86_64" ;;
-    aarch64|arm64) MUSL_ARCH="aarch64" ;;
+    x86_64|amd64) MUSL_ARCH="x86_64"; ZIG_SHA256="$ZIG_SHA256_X86_64" ;;
+    aarch64|arm64) MUSL_ARCH="aarch64"; ZIG_SHA256="$ZIG_SHA256_AARCH64" ;;
     *) die "unsupported arch: $ARCH (${BINARY} builds for x86_64 and aarch64)" ;;
 esac
 
@@ -141,7 +143,7 @@ resolve_project_dir() {
     printf '%s\n' "$cache/${PROJECT_SUBDIR}"
 }
 
-# --- toolchain: Zig 0.16, auto-fetched if missing/too old -----------------
+# --- toolchain: Zig, auto-fetched if missing/too old ----------------------
 need_toolchain() {
     if have zig; then
         local v; v="$(zig version 2>/dev/null | head -1)"
@@ -158,6 +160,8 @@ need_toolchain() {
         info "downloading https://ziglang.org/download/${ZIG_VER}/${zroot}.tar.xz"
         download "https://ziglang.org/download/${ZIG_VER}/${zroot}.tar.xz" "$TMP_DIR/zig.tar.xz" \
             || die "could not download Zig ${ZIG_VER}"
+        printf '%s  %s\n' "$ZIG_SHA256" "$TMP_DIR/zig.tar.xz" | sha256sum -c - >/dev/null 2>&1 \
+            || die "the Zig download does not match its published checksum; not running it"
         if ! tar -xf "$TMP_DIR/zig.tar.xz" -C "$zdir" 2>/dev/null; then
             pkg_install xz-utils 2>/dev/null || pkg_install xz 2>/dev/null || true
             tar -xf "$TMP_DIR/zig.tar.xz" -C "$zdir" || die "could not extract Zig (need tar + xz)"

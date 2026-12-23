@@ -66,7 +66,7 @@ pub const SynTemplate = struct {
         const tcp_total = tcp_len + opts.len;
         const data_off_words: u8 = @intCast(tcp_total / 4);
 
-        var base: [max_frame_len]u8 = [_]u8{0} ** max_frame_len;
+        var base: [max_frame_len]u8 = @splat(0);
 
         const eth = packet.EthHdr{
             .dst = cfg.dst_mac,
@@ -225,7 +225,7 @@ pub const SynTemplate6 = struct {
         const tcp_total = tcp_len + opts.len;
         const data_off_words: u8 = @intCast(tcp_total / 4);
 
-        var base: [max_frame_len]u8 = [_]u8{0} ** max_frame_len;
+        var base: [max_frame_len]u8 = @splat(0);
 
         const eth = packet.EthHdr{
             .dst = cfg.dst_mac,
@@ -240,7 +240,7 @@ pub const SynTemplate6 = struct {
             .next_header = ip6_next_tcp,
             .hop_limit = default_hop_limit,
             .src = cfg.src_ip,
-            .dst = [_]u8{0} ** 16,
+            .dst = @splat(0),
         };
         @memcpy(base[eth_len..l4_off6], std.mem.asBytes(&ip6));
 
@@ -452,8 +452,8 @@ test "an ack-flag scan carries the cookie in the ack field and leaves seq zero" 
 
 test "source-port rotation stays in range and keeps the seq cookie consistent with the written port" {
     const tmpl = SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
@@ -474,8 +474,8 @@ test "source-port rotation stays in range and keeps the seq cookie consistent wi
 
 test "two different targets rotate to two different source ports" {
     const tmpl = SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
@@ -493,8 +493,8 @@ test "two different targets rotate to two different source ports" {
 test "variantCount counts the real probe plus every decoy" {
     const decoys = [_]u32{ 0x01010101, 0x02020202, 0x03030303 };
     const tmpl = SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),

@@ -2,6 +2,7 @@
 // cli.zig
 
 const std = @import("std");
+const builtin = @import("builtin");
 const build_config = @import("build_config");
 const output = @import("output");
 
@@ -19,7 +20,7 @@ pub fn printBanner(io: std.Io, env: *std.process.Environ.Map) !void {
     const out = &fw.interface;
     const level = output.envLevel(io, std.Io.File.stdout(), env, .auto);
     try output.bannerWordmark(out, level, banner_art);
-    try out.print("  zingela {s}  stateless mass scanner (Zig 0.16)\n\n", .{build_config.version});
+    try out.print("  zingela {s}  stateless mass scanner (Zig {s})\n\n", .{ build_config.version, builtin.zig_version_string });
     try out.flush();
 }
 

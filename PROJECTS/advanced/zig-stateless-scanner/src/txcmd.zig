@@ -46,7 +46,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: []const []const u8) !
     const src_port = if (getFlag(args, "--src-port")) |p| try std.fmt.parseInt(u16, p, 10) else default_src_port;
 
     const ports = if (getFlag(args, "--ports")) |p| try parsePorts(allocator, p) else try allocator.dupe(u16, &default_ports);
-    const gw_mac = if (getFlag(args, "--gw-mac")) |m| try parseMac(m) else [_]u8{0} ** 6;
+    const gw_mac: [6]u8 = if (getFlag(args, "--gw-mac")) |m| try parseMac(m) else @splat(0);
     const src_ip = if (getFlag(args, "--src-ip")) |s| try parseIpv4(s) else try resolveSrcIp(ifname);
     const src_mac = try resolveSrcMac(ifname);
 

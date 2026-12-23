@@ -472,7 +472,7 @@ test "non-IPv4 ethertype is ignored" {
 
 test "runt frames return null instead of reading out of bounds" {
     const ck = cookie.Cookie.init(test_key);
-    var tiny = [_]u8{0} ** 20;
+    var tiny: [20]u8 = @splat(0);
     try std.testing.expect(classify(&tiny, ck) == null);
     var empty = [_]u8{};
     try std.testing.expect(classify(&empty, ck) == null);
@@ -577,7 +577,7 @@ test "classifyUdp ignores non-IPv4 and runt frames" {
     buildUdpReply(&f, their_ip, our_ip, udp_port, ck.udpSrcPort(their_ip, udp_port, our_ip, udp_base, udp_span));
     std.mem.writeInt(u16, f[ETH_OFF_TYPE..][0..2], 0x0806, .big);
     try std.testing.expect(classifyUdp(&f, ck, udp_base, udp_span) == null);
-    var tiny = [_]u8{0} ** 20;
+    var tiny: [20]u8 = @splat(0);
     try std.testing.expect(classifyUdp(&tiny, ck, udp_base, udp_span) == null);
 }
 
@@ -771,7 +771,7 @@ test "classifyTcp6 ignores IPv4 frames and runt frames" {
     buildTcp6Reply(&f, their_ip6, our_ip6, their_port6, our_port6, 0, ck.seq6(their_ip6, their_port6, our_ip6, our_port6) +% 1, TCP_FLAG_SYN | TCP_FLAG_ACK);
     std.mem.writeInt(u16, f[ETH_OFF_TYPE..][0..2], ETHERTYPE_IPV4, .big);
     try std.testing.expect(classifyTcp6(&f, ck, .syn) == null);
-    var tiny = [_]u8{0} ** 30;
+    var tiny: [30]u8 = @splat(0);
     try std.testing.expect(classifyTcp6(&tiny, ck, .syn) == null);
 }
 

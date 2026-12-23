@@ -108,7 +108,7 @@ pub const Backend = struct {
             return error.IfIndexFailed;
         const ifindex: i32 = ifr.ifru.ivalue;
 
-        var ver: u32 = @intFromEnum(linux.tpacket_versions.V2);
+        var ver: u32 = @backingInt(linux.tpacket_versions.V2);
         if (linux.errno(linux.setsockopt(fd, linux.SOL.PACKET, linux.PACKET.VERSION, std.mem.asBytes(&ver), @sizeOf(u32))) != .SUCCESS)
             return error.SetSockOptFailed;
 

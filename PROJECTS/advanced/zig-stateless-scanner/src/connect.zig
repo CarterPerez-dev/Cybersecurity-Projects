@@ -69,13 +69,13 @@ const Probe = union(enum) {
 fn classifySoError(so_err: u32) State {
     return switch (so_err) {
         0 => .open,
-        @intFromEnum(linux.E.CONNREFUSED) => .closed,
-        @intFromEnum(linux.E.HOSTUNREACH),
-        @intFromEnum(linux.E.NETUNREACH),
-        @intFromEnum(linux.E.TIMEDOUT),
-        @intFromEnum(linux.E.ACCES),
-        @intFromEnum(linux.E.PERM),
-        @intFromEnum(linux.E.CONNRESET),
+        @backingInt(linux.E.CONNREFUSED) => .closed,
+        @backingInt(linux.E.HOSTUNREACH),
+        @backingInt(linux.E.NETUNREACH),
+        @backingInt(linux.E.TIMEDOUT),
+        @backingInt(linux.E.ACCES),
+        @backingInt(linux.E.PERM),
+        @backingInt(linux.E.CONNRESET),
         => .filtered,
         else => .filtered,
     };
@@ -335,9 +335,9 @@ pub fn run(gpa: std.mem.Allocator, p: Params) !void {
 
 test "classifySoError maps SO_ERROR values to scan states" {
     try std.testing.expectEqual(State.open, classifySoError(0));
-    try std.testing.expectEqual(State.closed, classifySoError(@intFromEnum(linux.E.CONNREFUSED)));
-    try std.testing.expectEqual(State.filtered, classifySoError(@intFromEnum(linux.E.HOSTUNREACH)));
-    try std.testing.expectEqual(State.filtered, classifySoError(@intFromEnum(linux.E.TIMEDOUT)));
+    try std.testing.expectEqual(State.closed, classifySoError(@backingInt(linux.E.CONNREFUSED)));
+    try std.testing.expectEqual(State.filtered, classifySoError(@backingInt(linux.E.HOSTUNREACH)));
+    try std.testing.expectEqual(State.filtered, classifySoError(@backingInt(linux.E.TIMEDOUT)));
     try std.testing.expectEqual(State.filtered, classifySoError(9999));
 }
 

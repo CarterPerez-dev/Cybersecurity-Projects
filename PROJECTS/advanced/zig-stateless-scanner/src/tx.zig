@@ -176,8 +176,8 @@ test "the TX engine drives the M2 bijection through stamp + ratelimit + submit" 
     defer eng.deinit();
 
     const tmpl = template.SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
@@ -207,15 +207,15 @@ test "the TX engine drives the M2 bijection through stamp + ratelimit + submit" 
 }
 
 test "max_packets caps the send count below the target total" {
-    const test_key = [_]u8{0} ** 16;
+    const test_key: [16]u8 = @splat(0);
     const cidrs = [_]targets.Range{try targets.parseCidr("8.8.8.0/28")};
     const ports = [_]u16{ 80, 443, 22 };
     var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &ports, 0x1234);
     defer eng.deinit();
 
     const tmpl = template.SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
@@ -241,15 +241,15 @@ const StuckSink = struct {
 };
 
 test "run bails at the deadline when the sink never drains (stall watchdog)" {
-    const test_key = [_]u8{0} ** 16;
+    const test_key: [16]u8 = @splat(0);
     const cidrs = [_]targets.Range{try targets.parseCidr("8.8.8.0/28")};
     const ports = [_]u16{80};
     var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &ports, 0x1234);
     defer eng.deinit();
 
     const tmpl = template.SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
@@ -264,7 +264,7 @@ test "run bails at the deadline when the sink never drains (stall watchdog)" {
 }
 
 test "decoys emit the real probe plus every spoofed source for each target" {
-    const test_key = [_]u8{0} ** 16;
+    const test_key: [16]u8 = @splat(0);
     const cidrs = [_]targets.Range{try targets.parseCidr("8.8.8.0/30")};
     const ports = [_]u16{80};
     var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &ports, 9);
@@ -273,8 +273,8 @@ test "decoys emit the real probe plus every spoofed source for each target" {
 
     const decoys = [_]u32{ 0x01010101, 0x02020202 };
     const tmpl = template.SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
@@ -297,7 +297,7 @@ test "decoys emit the real probe plus every spoofed source for each target" {
 }
 
 test "jittered pacing covers every target and advances the clock by the sleeps" {
-    const test_key = [_]u8{0} ** 16;
+    const test_key: [16]u8 = @splat(0);
     const cidrs = [_]targets.Range{try targets.parseCidr("8.8.8.0/29")};
     const ports = [_]u16{80};
     var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &ports, 4);
@@ -305,8 +305,8 @@ test "jittered pacing covers every target and advances the clock by the sleeps" 
     const total = eng.total;
 
     const tmpl = template.SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
@@ -343,7 +343,7 @@ const CountSink = struct {
 };
 
 test "decoy scans keep making progress past the initial token burst (no livelock)" {
-    const test_key = [_]u8{0} ** 16;
+    const test_key: [16]u8 = @splat(0);
     const cidrs = [_]targets.Range{try targets.parseCidr("8.8.0.0/20")};
     const ports = [_]u16{80};
     var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &ports, 11);
@@ -352,8 +352,8 @@ test "decoy scans keep making progress past the initial token burst (no livelock
 
     const decoys = [_]u32{ 0x01010101, 0x02020202 };
     const tmpl = template.SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
@@ -395,7 +395,7 @@ const V6Sink = struct {
 };
 
 test "the IPv6 TX engine drives Engine6 through stamp6 with self-verifying checksums and a bijection" {
-    const test_key = [_]u8{0} ** 16;
+    const test_key: [16]u8 = @splat(0);
     const cidr = try targets.parseCidr6("2001:470:1:2::/122");
     const ports = [_]u16{ 80, 443 };
     var eng = try targets.Engine6.init(std.testing.allocator, cidr, &ports, 0xBEEF, targets.default_max_hosts6);
@@ -404,8 +404,8 @@ test "the IPv6 TX engine drives Engine6 through stamp6 with self-verifying check
 
     const src_ip = try @import("netutil").parseIpv6("2001:470:1:2::1");
     const tmpl = template.SynTemplate6.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = src_ip,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
@@ -437,7 +437,7 @@ test "the IPv6 TX engine drives Engine6 through stamp6 with self-verifying check
 }
 
 test "decoy groups resume across backpressure without re-sending the real probe" {
-    const test_key = [_]u8{0} ** 16;
+    const test_key: [16]u8 = @splat(0);
     const cidrs = [_]targets.Range{try targets.parseCidr("8.8.8.0/29")};
     const ports = [_]u16{80};
     var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &ports, 13);
@@ -446,8 +446,8 @@ test "decoy groups resume across backpressure without re-sending the real probe"
 
     const decoys = [_]u32{ 0x01010101, 0x02020202 };
     const tmpl = template.SynTemplate.init(.{
-        .src_mac = .{0} ** 6,
-        .dst_mac = .{0} ** 6,
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
         .cookie = cookie.Cookie.init(test_key),
