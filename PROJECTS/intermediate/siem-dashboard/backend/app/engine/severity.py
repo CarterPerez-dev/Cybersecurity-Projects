@@ -14,8 +14,7 @@ Key exports:
 
 Connects to:
   models/LogEvent.py - imports Severity for return values
-  controllers/log_ctrl.py - calls classify before persisting
-  scenarios/runner.py - calls classify for each playbook event
+  engine/pipeline.py - calls classify before persisting
 """
 
 import re
@@ -132,23 +131,17 @@ def classify(normalized: dict[str, Any]) -> str:
 def _build_searchable_text(normalized: dict[str, Any]) -> str:
     """
     Concatenate relevant fields into a single string for pattern matching
+
+    The message comes from the raw event because only the generic
+    normalizer carries it over
     """
+    details = normalized.get("normalized", {})
     parts = [
-        str(normalized.get("event_type",
-                           "")),
-        str(normalized.get("message",
-                           "")),
-        str(normalized.get("normalized",
-                           {}).get("message",
-                                   "")),
-        str(normalized.get("normalized",
-                           {}).get("signature_name",
-                                   "")),
-        str(normalized.get("normalized",
-                           {}).get("classification",
-                                   "")),
-        str(normalized.get("normalized",
-                           {}).get("command_line",
-                                   "")),
+        normalized.get("event_type"),
+        normalized.get("raw",
+                       {}).get("message"),
+        details.get("signature_name"),
+        details.get("classification"),
+        details.get("command_line"),
     ]
-    return " ".join(parts)
+    return " ".join(str(part) for part in parts if part)

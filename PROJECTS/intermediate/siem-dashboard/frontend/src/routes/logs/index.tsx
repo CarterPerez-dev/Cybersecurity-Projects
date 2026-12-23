@@ -13,16 +13,19 @@
 //   Component - lazy-loaded log viewer page; displayName "LogViewer"
 //
 // Connects to:
+//   useEventStream.ts - useLiveLogs refreshes the list as events arrive
 //   useLogs.ts - paginated log list with source/severity filtering
+//   stream.store.ts - reads whether the list is kept up to date
 //   log.types.ts - LogEvent, LogQueryParams types
 //   config.ts - SEVERITY_LABELS for display strings
 // ===================
 
 import { useState } from 'react'
 import { LuChevronLeft, LuChevronRight, LuSearch, LuX } from 'react-icons/lu'
-import { useLogDetail, useLogs } from '@/api/hooks'
+import { useLiveLogs, useLogDetail, useLogs } from '@/api/hooks'
 import type { LogEvent, LogQueryParams } from '@/api/types'
 import { SEVERITY_LABELS } from '@/config'
+import { useStreamStore } from '@/core/stores'
 import styles from './logs.module.scss'
 
 const SOURCE_OPTIONS = [
@@ -52,6 +55,8 @@ export function Component(): React.ReactElement {
     ...(search && { event_type: search }),
   }
 
+  useLiveLogs()
+  const isLive = useStreamStore((s) => s.logConnected)
   const { data, isLoading } = useLogs(params)
   const detail = useLogDetail(selectedId ?? '')
 
@@ -90,6 +95,10 @@ export function Component(): React.ReactElement {
             ))}
           </select>
         </div>
+
+        {!isLive && (
+          <span className={styles.behind}>Waiting for live updates...</span>
+        )}
 
         <div className={styles.searchWrapper}>
           <LuSearch className={styles.searchIcon} />

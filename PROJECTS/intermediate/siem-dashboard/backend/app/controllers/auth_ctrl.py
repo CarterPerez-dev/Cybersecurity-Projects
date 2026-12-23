@@ -13,7 +13,7 @@ Key exports:
 
 Connects to:
   core/auth.py - hash_password, verify_password, create_access_token
-  core/errors.py - raises ConflictError, AuthenticationError, ValidationError
+  core/errors.py - raises ConflictError, AuthenticationError, ForbiddenError, ValidationError
   models/User.py - find_by_username, create_user, username_exists
   schemas/auth.py - instantiates TokenResponse, UserResponse, UpdateProfileResponse
   routes/auth.py - called from route handlers
@@ -29,7 +29,12 @@ from app.core.auth import (
     verify_password_timing_safe,
     create_access_token,
 )
-from app.core.errors import ConflictError, AuthenticationError, ValidationError
+from app.core.errors import (
+    AuthenticationError,
+    ConflictError,
+    ForbiddenError,
+    ValidationError,
+)
 from app.models.User import User
 from app.schemas.auth import TokenResponse, UserResponse, UpdateProfileResponse
 
@@ -105,7 +110,7 @@ def update_profile() -> dict[str, Any]:
 
     is_valid, _ = verify_password(data.current_password, user.password_hash)
     if not is_valid:
-        raise AuthenticationError("Current password is incorrect")
+        raise ForbiddenError("Current password is incorrect")
 
     updates: dict[str, str] = {}
 

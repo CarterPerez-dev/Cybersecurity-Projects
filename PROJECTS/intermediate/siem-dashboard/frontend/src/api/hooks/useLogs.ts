@@ -6,8 +6,8 @@
 //
 // useLogs returns a paginated, filterable event list polled on the frequent
 // strategy. useLogSearch queries the full-text search endpoint and is only
-// enabled when a query string is present. useLogPivot fetches all events
-// matching a given IP, username, or hostname for alert investigation.
+// enabled when a query string is present. useLogPivot pages through the events
+// that share an IP, username, or hostname for alert investigation.
 //
 // Key exports:
 //   useLogs - paginated log list with source/severity filtering
@@ -34,7 +34,7 @@ import { apiClient, QUERY_STRATEGIES } from '@/core/lib'
 
 export const logQueries = {
   all: () => QUERY_KEYS.LOGS.ALL,
-  list: (page: number, size: number) => QUERY_KEYS.LOGS.LIST(page, size),
+  list: (params: LogQueryParams) => QUERY_KEYS.LOGS.LIST(params),
   byId: (id: string) => QUERY_KEYS.LOGS.BY_ID(id),
   search: (query: string, page: number, size: number) =>
     QUERY_KEYS.LOGS.SEARCH(query, page, size),
@@ -44,11 +44,8 @@ export const logQueries = {
 export const useLogs = (
   params: LogQueryParams = {}
 ): UseQueryResult<PaginatedResponse<LogEvent>, Error> => {
-  const page = params.page ?? PAGINATION.DEFAULT_PAGE
-  const perPage = params.per_page ?? PAGINATION.DEFAULT_SIZE
-
   return useQuery({
-    queryKey: logQueries.list(page, perPage),
+    queryKey: logQueries.list(params),
     queryFn: async () => {
       const response = await apiClient.get<PaginatedResponse<LogEvent>>(
         API_ENDPOINTS.LOGS.LIST,
@@ -95,13 +92,14 @@ export const useLogSearch = (
 
 export const useLogPivot = (
   params: PivotParams
-): UseQueryResult<LogEvent[], Error> => {
+): UseQueryResult<PaginatedResponse<LogEvent>, Error> => {
   return useQuery({
     queryKey: logQueries.pivot(params),
     queryFn: async () => {
-      const response = await apiClient.get<LogEvent[]>(API_ENDPOINTS.LOGS.PIVOT, {
-        params,
-      })
+      const response = await apiClient.get<PaginatedResponse<LogEvent>>(
+        API_ENDPOINTS.LOGS.PIVOT,
+        { params }
+      )
       return response.data
     },
     enabled:

@@ -4,9 +4,10 @@
 //
 // Typed API error class, error code enum, and Axios error transformer
 //
-// ApiError extends Error with a typed code, HTTP status code, and optional
-// field-level details map. transformAxiosError converts raw Axios errors
-// into ApiErrors with appropriate codes. Also augments the React Query type
+// ApiError extends Error with a typed code, HTTP status code, and the
+// field-level details of a rejected form. transformAxiosError converts raw
+// Axios errors into ApiErrors whose message is the sentence the server
+// wrote for people. Also augments the React Query type
 // registry so defaultError is typed as ApiError across all hooks without
 // explicit annotation.
 //
@@ -36,16 +37,21 @@ export const ApiErrorCode = {
 
 export type ApiErrorCode = (typeof ApiErrorCode)[keyof typeof ApiErrorCode]
 
+export interface FieldError {
+  field: string
+  message: string
+}
+
 export class ApiError extends Error {
   readonly code: ApiErrorCode
   readonly statusCode: number
-  readonly details?: Record<string, string[]>
+  readonly details?: FieldError[]
 
   constructor(
     message: string,
     code: ApiErrorCode,
     statusCode: number,
-    details?: Record<string, string[]>
+    details?: FieldError[]
   ) {
     super(message)
     this.name = 'ApiError'
@@ -78,9 +84,17 @@ export class ApiError extends Error {
 }
 
 interface ApiErrorResponse {
-  error?: string
   message?: string
-  detail?: string
+  details?: FieldError[]
+}
+
+function describe(data: ApiErrorResponse | undefined): string | undefined {
+  if (data?.details === undefined || data.details.length === 0) {
+    return data?.message
+  }
+  return data.details
+    .map(({ field, message }) => (field ? `${field}: ${message}` : message))
+    .join('; ')
 }
 
 export function transformAxiosError(error: AxiosError<unknown>): ApiError {
@@ -90,8 +104,7 @@ export function transformAxiosError(error: AxiosError<unknown>): ApiError {
 
   const { status } = error.response
   const data = error.response.data as ApiErrorResponse | undefined
-  const message =
-    data?.error ?? data?.message ?? data?.detail ?? 'An error occurred'
+  const message = describe(data) ?? 'An error occurred'
 
   const codeMap: Record<number, ApiErrorCode> = {
     400: ApiErrorCode.VALIDATION_ERROR,
@@ -109,7 +122,7 @@ export function transformAxiosError(error: AxiosError<unknown>): ApiError {
 
   const code = codeMap[status] || ApiErrorCode.UNKNOWN_ERROR
 
-  return new ApiError(message, code, status)
+  return new ApiError(message, code, status, data?.details)
 }
 
 declare module '@tanstack/react-query' {

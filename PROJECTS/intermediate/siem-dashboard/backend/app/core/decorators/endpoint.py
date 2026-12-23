@@ -24,6 +24,7 @@ from collections.abc import Callable, Sequence
 
 import structlog
 from flask import g, jsonify
+from werkzeug.exceptions import HTTPException
 
 from app.core.errors import AppError, AuthenticationError, ForbiddenError
 from app.core.auth import decode_access_token, extract_bearer_token
@@ -52,7 +53,7 @@ def endpoint(
                 if roles is not None:
                     _enforce_roles(roles)
                 return fn(*args, **kwargs)
-            except AppError:
+            except (AppError, HTTPException):
                 raise
             except Exception:
                 logger.exception(
@@ -72,6 +73,10 @@ def endpoint(
 def _resolve_auth(required: bool) -> None:
     """
     Extract JWT and load user onto flask g or raise if required
+
+    The account is read from the database on every request, so a
+    deactivated user is locked out at once instead of when the token
+    they still hold expires
     """
     g.current_user = None
     token = extract_bearer_token()
@@ -88,9 +93,9 @@ def _resolve_auth(required: bool) -> None:
         return
 
     user = User.get_or_none(payload["sub"])
-    if user is None:
+    if user is None or not user.is_active:
         if required:
-            raise AuthenticationError("User not found")
+            raise AuthenticationError("Account is unknown or deactivated")
         return
     g.current_user = user
 

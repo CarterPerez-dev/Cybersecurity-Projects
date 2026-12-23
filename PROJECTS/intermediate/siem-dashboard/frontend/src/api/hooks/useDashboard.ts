@@ -4,10 +4,10 @@
 //
 // React Query hooks for the four dashboard data endpoints
 //
-// All four hooks use the dashboard query strategy (30s stale, 30s polling)
-// so every panel refreshes together at the same cadence. useDashboardOverview
+// All four hooks use the dashboard query strategy, so every panel refreshes
+// together at the same cadence. useDashboardOverview
 // fetches aggregate counts. useTimeline defaults to a 24h window with 15-minute
-// buckets. useSeverityBreakdown returns per-severity alert counts.
+// buckets. useSeverityBreakdown returns per-severity event counts.
 // useTopSources returns the highest-volume source IPs by event count.
 //
 // Key exports:

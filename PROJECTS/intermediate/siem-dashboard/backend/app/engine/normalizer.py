@@ -14,8 +14,7 @@ Key exports:
 
 Connects to:
   models/LogEvent.py - imports SourceType for the registry
-  controllers/log_ctrl.py - calls normalize before persisting an event
-  scenarios/runner.py - calls normalize for each playbook event
+  engine/pipeline.py - calls normalize before persisting an event
 """
 
 from datetime import datetime, UTC
@@ -24,6 +23,18 @@ from collections.abc import Callable
 
 from app.models.LogEvent import SourceType
 
+
+COMMON_FIELDS = (
+    "source_ip",
+    "dest_ip",
+    "source_port",
+    "dest_port",
+    "event_type",
+    "hostname",
+    "username",
+    "mitre_tactic",
+    "mitre_technique",
+)
 
 NormalizerFn = Callable[[dict[str, Any]], dict[str, Any]]
 
@@ -44,33 +55,32 @@ def _register(source_type: SourceType) -> Callable[[NormalizerFn], NormalizerFn]
 def normalize(raw: dict[str, Any]) -> dict[str, Any]:
     """
     Dispatch to the appropriate format normalizer and return enriched data
-    """
-    source_type = raw.get("source_type", SourceType.GENERIC)
-    normalizer_fn = NORMALIZERS.get(source_type, _normalize_generic)
-    base = _extract_common(raw)
-    specific = normalizer_fn(raw)
-    base["normalized"] = {**base.get("normalized", {}), **specific}
-    return base
 
-
-def _extract_common(raw: dict[str, Any]) -> dict[str, Any]:
+    An event from an unknown source is kept as generic, and one dated
+    ahead of us as happening now. Dated next year, it would push every
+    real event out of the sliding windows, which end at the newest one.
+    What the source itself said stays readable under raw
     """
-    Pull fields shared across all log formats into a base dict
-    """
+    source_type = raw.get("source_type")
+    if source_type not in NORMALIZERS:
+        source_type = SourceType.GENERIC
+    specific = NORMALIZERS[source_type](raw)
+    now = datetime.now(UTC)
     return {
-        "timestamp": raw.get("timestamp",
-                             datetime.now(UTC)),
-        "source_type": raw.get("source_type",
-                               SourceType.GENERIC),
-        "source_ip": raw.get("source_ip"),
-        "dest_ip": raw.get("dest_ip"),
-        "source_port": raw.get("source_port"),
-        "dest_port": raw.get("dest_port"),
-        "event_type": raw.get("event_type"),
-        "hostname": raw.get("hostname"),
-        "username": raw.get("username"),
+        **{
+            field: raw.get(field)
+            for field in COMMON_FIELDS
+        },
+        "timestamp": min(raw.get("timestamp") or now,
+                         now),
+        "source_type": source_type,
+        "metadata": raw.get("metadata") or {},
         "raw": raw,
-        "normalized": {},
+        "normalized": {
+            k: v
+            for k, v in specific.items()
+            if v is not None
+        },
     }
 
 

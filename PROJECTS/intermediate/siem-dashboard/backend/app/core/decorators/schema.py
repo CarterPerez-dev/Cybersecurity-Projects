@@ -13,7 +13,7 @@ Key exports:
   S - factory returning a decorator; takes a schema class and source param
 
 Connects to:
-  core/errors.py - raises ValidationError on Pydantic failure
+  core/errors.py - raises ValidationError, described by field_errors
   routes/ - applied to routes that accept request parameters
 """
 
@@ -26,7 +26,7 @@ from pydantic import (
     BaseModel,
     ValidationError as PydanticValidationError,
 )
-from app.core.errors import ValidationError
+from app.core.errors import ValidationError, field_errors
 
 
 def S(  # noqa: N802
@@ -45,16 +45,7 @@ def S(  # noqa: N802
             try:
                 g.validated = schema_class.model_validate(raw)
             except PydanticValidationError as exc:
-                raise ValidationError(
-                    message = "Validation failed",
-                    errors = [
-                        {
-                            "field": ".".join(str(loc) for loc in e["loc"]),
-                            "message": e["msg"],
-                            "type": e["type"],
-                        } for e in exc.errors()
-                    ],
-                ) from exc
+                raise ValidationError(errors = field_errors(exc)) from exc
             return fn(*args, **kwargs)
 
         return wrapper

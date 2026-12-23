@@ -6,8 +6,8 @@
 //
 // The form validates credentials against loginRequestSchema before sending.
 // On success, useLogin fetches the user profile and stores the token via
-// the auth store, then redirects to the dashboard. Password visibility
-// can be toggled via the eye icon button.
+// the auth store, then returns to the page that asked for a login, or to
+// the dashboard. Password visibility can be toggled via the eye icon button.
 //
 // Key components:
 //   Component - lazy-loaded login page; displayName "Login"
@@ -16,11 +16,12 @@
 //   useAuth.ts - useLogin mutation
 //   auth.types.ts - loginRequestSchema for client-side validation
 //   config.ts - ROUTES for navigation targets
+//   protected-route.tsx - leaves the page to return to in the location state
 // ===================
 
 import { useState } from 'react'
 import { LuArrowLeft, LuEye, LuEyeOff } from 'react-icons/lu'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useLogin } from '@/api/hooks'
 import { loginRequestSchema } from '@/api/types'
@@ -29,6 +30,7 @@ import styles from './login.module.scss'
 
 export function Component(): React.ReactElement {
   const navigate = useNavigate()
+  const { state } = useLocation() as { state: { from?: string } | null }
   const login = useLogin()
 
   const [username, setUsername] = useState('')
@@ -48,7 +50,7 @@ export function Component(): React.ReactElement {
 
     login.mutate(result.data, {
       onSuccess: () => {
-        navigate(ROUTES.DASHBOARD)
+        navigate(state?.from ?? ROUTES.DASHBOARD, { replace: true })
       },
     })
   }
