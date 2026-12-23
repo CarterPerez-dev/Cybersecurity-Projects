@@ -8,7 +8,7 @@ This is the single most important concept in this project, and confusing them ca
 
 **Encryption** transforms data using a secret key. Without the key, you can't get the original back. AES, RSA, ChaCha20. These are encryption.
 
-CWE-261 (Weak Encoding for Password) exists specifically because developers store passwords with base64 "encryption" instead of actual hashing. In 2018, a D-Link camera (CVE-2017-8417) stored admin credentials in base64 on the device. Anyone with network access could decode them instantly.
+CWE-261 (Weak Encoding for Password) exists specifically because developers store passwords with base64 "encryption" instead of actual hashing. MITRE lists CVE-2022-45099 as an example: Dell PowerScale OneFS 8.2.x through 9.4.x protected a backup (NDMP) password with a weak encoding, and a local attacker with privileges could use it to take over the whole system.
 
 The rule: if you can reverse it without a password or key, it's encoding. Encoding is for compatibility, not security.
 
@@ -52,6 +52,15 @@ Standard base64 uses `+` and `/` which are special characters in URLs. Base64URL
 - `/` becomes `_`
 
 JWTs use base64url. So do many API tokens. If you see `-` or `_` in what looks like base64, it's probably base64url.
+
+JWTs also drop the `=` padding, because `=` has a meaning in URLs too. Nothing is lost: the length of the text already tells the decoder how much padding is missing. To read the claims of a JWT, split it at the dots and decode the middle part:
+
+```bash
+b64tool decode -f base64url eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ
+# {"sub":"1234567890","name":"John Doe","iat":1516239022}
+```
+
+No key was needed for that. The signature in the last part protects the claims against changes, not against readers.
 
 ### Size Overhead
 
@@ -100,9 +109,11 @@ RFC 4648 is the definitive standard for Base16, Base32, and Base64 encoding. Key
 - Defines the exact alphabets and padding rules
 - Specifies when decoders MUST reject vs MAY accept malformed input
 - Base64 padding is `=`, and it MUST appear only at the end
-- Decoders that accept non-alphabet characters create security issues (padding oracle attacks become possible)
+- Decoders that skip non-alphabet characters create security issues (sections 3.3 and 12)
 
-Python's `base64` module follows RFC 4648. The `validate=True` parameter in `b64decode` enforces strict compliance, rejecting any non-alphabet characters. This project uses strict decoding.
+Skipping characters means that many different strings decode to the same bytes. The RFC names what an attacker can do with that: hide data in the skipped characters (a covert channel), get past a check that compares the encoded strings, or feed unexpected input to a buggy parser. A blocklist that contains `SGVsbG8=` does not match `SGVs*bG8=`, but a lax decoder turns both into `Hello`.
+
+Python's `base64.b64decode` skips such characters by default. Its `validate=True` parameter rejects them. The base64, base64url, and base32 decoders in this project reject anything outside their alphabet, with one exception: whitespace is removed first, because long base64 is usually wrapped into lines.
 
 ## Encoding in Attacks
 
@@ -118,6 +129,14 @@ Double:     %253Cscript%253Ealert(1)%253C/script%253E  ← WAF decodes once,
 ```
 
 The web server decodes again, and the browser gets the original XSS payload. This is OWASP's A05:2025 Injection category. Double encoding still works against poorly configured WAFs in 2026.
+
+You can watch both layers come off:
+
+```bash
+b64tool peel '%253Cscript%253Ealert(1)%253C/script%253E'
+# Layer 1: %3Cscript%3Ealert(1)%3C/script%3E
+# Layer 2: <script>alert(1)</script>
+```
 
 ### Multi-Layer Obfuscation (Malware)
 
@@ -144,23 +163,34 @@ How do you figure out what encoding something is? Pattern matching and heuristic
 - Characters from `A-Za-z0-9+/=`
 - Length divisible by 4
 - Ends with 0, 1, or 2 `=` characters
-- Mixed case (uppercase AND lowercase letters)
+- Mixed case in odd places. `SGVsbG8=` has a capital right after a lowercase letter (`bG`), `Password` and `/home/Alice` do not
+
+**Base64URL signals:**
+- `-` and `_` where base64 has `+` and `/`
+- Often no padding, so the length need not be divisible by 4
 
 **Base32 signals:**
 - All uppercase `A-Z` and digits `2-7`
 - Length divisible by 8
 - Padding with 0, 1, 3, 4, or 6 `=` characters
+- At least one digit, because letters alone are more likely a word
 
 **Hex signals:**
 - Only `0-9` and `a-f` (or `A-F`)
 - Even length
 - Consistent casing (all lower or all upper)
-- Sometimes has separators (`:`, `-`, spaces)
+- Sometimes has separators (`:`, `-`, spaces) between groups of equal width
+- At least one letter, because digits alone are more likely a number
 
 **URL encoding signals:**
 - Contains `%XX` sequences where XX is valid hex
+- No spaces, because encoding replaces them
 
 The tricky part: some strings match multiple formats. The hex string `CAFE` is also valid base32 (if padded to 8 chars) and base64 (if length works out). Good detection uses confidence scoring, not binary yes/no. This project assigns each format a confidence from 0.0 to 1.0 and ranks them.
+
+The harder part: plain text matches formats too. `password` is eight letters from the base32 alphabet. `10.10.10.10` can be read as four hex bytes. An MD5 digest is text that people copy around, and it is also the hex form of 16 bytes. A decoder turns every one of them into garbage without complaint. So a detector looks for a sign of encoding that plain text lacks, or for a decode that is readable. Without either, the match is probably a coincidence.
+
+This matters most when you strip layers one after another. If base64 decodes to `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY`, the example secret key from the AWS documentation, that text is valid base64 again. Decoding it a second time destroys the key. Knowing when to stop is part of the job.
 
 ## Testing Your Understanding
 

@@ -3,11 +3,11 @@
 
 [project]
 name = "b64tool"
-version = "0.1.0"
+version = "0.2.0"
 description = "Multi-format encoding/decoding CLI with recursive layer detection for security analysis."
 readme = "README.md"
 requires-python = ">=3.14"
-license = { text = "MIT" }
+license = "AGPL-3.0-or-later"
 authors = [{ name = "CarterPerez-dev", email = "support@certgames.com" }]
 keywords = [
     "base64",
@@ -23,14 +23,13 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3.14",
     "Topic :: Security",
     "Topic :: Utilities",
 ]
 dependencies = [
-    "typer>=0.21.1,<0.22.0",
+    "typer>=0.28.0,<0.29.0",
     "rich>=14.3.2,<15.0.0",
 ]
 
@@ -57,8 +56,14 @@ b64tool = "base64_tool.cli:app"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.uv.sources]
+yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/base64_tool"]
+
+[dependency-groups]
+dev = ["yang-fmt>=1.0.0"]
 
 [tool.ruff]
 target-version = "py314"
@@ -92,9 +97,8 @@ ignore = [
     "RUF005",
 ]
 
-[tool.ruff.format]
-quote-style = "double"
-indent-style = "space"
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S603", "S607"]
 
 [tool.mypy]
 python_version = "3.14"
@@ -108,7 +112,6 @@ disallow_incomplete_defs = true
 py-version = "3.14"
 jobs = 4
 persistent = true
-suggestion-mode = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
