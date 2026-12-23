@@ -40,10 +40,13 @@ die()  { printf '%s\n' "  ${RED}x $*${RESET}" >&2; exit 1; }
 header(){ printf '\n%s\n\n' "${BOLD}${CYAN}--- $* ---${RESET}" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-trap 'printf "%s\n" "${RED}x install failed${RESET}" >&2' ERR
 TMP_DIR=""
-cleanup() { if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi; }
-trap cleanup EXIT
+finish() {
+    local status=$?
+    if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
+    if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
+}
+trap finish EXIT
 
 banner() {
     printf '%s' "${CYAN}${BOLD}" >&2
@@ -212,7 +215,7 @@ wire_path() {
     case "$shell" in
         zsh)  rc="$HOME/.zshrc" ;;
         fish) mkdir -p "$HOME/.config/fish/conf.d"
-              echo "fish_add_path $INSTALL_DIR" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
+              echo "fish_add_path \"$INSTALL_DIR\"" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
               ok "added to fish conf.d" ;;
         bash) # A login bash reads only the first of the last three, so creating
               # .bash_profile would switch off the user's .bash_login or .profile.
@@ -221,8 +224,9 @@ wire_path() {
               done ;;
         *)    rc="$HOME/.profile" ;;
     esac
-    if [ -n "$rc" ] && ! grep -qF "$INSTALL_DIR" "$rc" 2>/dev/null; then
-        printf '\nexport PATH="%s:$PATH"\n' "$INSTALL_DIR" >> "$rc"
+    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
+    if [ -n "$rc" ] && ! grep -qxF "$line" "$rc" 2>/dev/null; then
+        printf '\n%s\n' "$line" >> "$rc"
         ok "added $INSTALL_DIR to PATH in $rc"
     fi
     export PATH="$INSTALL_DIR:$PATH"
