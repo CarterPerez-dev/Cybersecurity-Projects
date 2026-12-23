@@ -62,6 +62,9 @@ jobs:
           - name: ai-threat-detection-backend
             type: ruff
             path: PROJECTS/advanced/ai-threat-detection/backend
+          - name: rveng
+            type: ruff
+            path: PROJECTS/advanced/rveng
           - name: linux-ebpf-security-tracer
             type: ruff
             path: PROJECTS/beginner/linux-ebpf-security-tracer
