@@ -23,7 +23,7 @@
 <br>
 
 ```ruby
-docker compose up -d    →    localhost:8420
+just setup && docker compose up -d    →    localhost:8420
 ```
 
 <br>
@@ -44,7 +44,7 @@ Public marketing page introducing the four core flows — browse programs, submi
 
 ### Sign Up
 
-Email and password account creation with confirmation field and inline validation
+Email and password account creation with a confirmation field and the password rules
 
 ![Sign Up](assets/images/signup.png)
 
@@ -52,7 +52,7 @@ Email and password account creation with confirmation field and inline validatio
 
 ### Login
 
-Credential-based authentication issuing rotating JWT refresh tokens with multi-device session tracking
+Email and password login that starts a separate session on each device
 
 ![Login](assets/images/login.png)
 
@@ -60,7 +60,7 @@ Credential-based authentication issuing rotating JWT refresh tokens with multi-d
 
 ### Programs
 
-Researcher view of active bug bounty programs with reward summary and response SLA per program
+Researcher view of active bug bounty programs with the description and response SLA of each program
 
 ![Programs](assets/images/programs.png)
 
@@ -84,6 +84,6 @@ Profile management and password rotation with current-password verification
 
 ### User Management
 
-Admin user directory with role and status filtering, account provisioning, and inline edit and delete actions
+Admin user directory with the role and status of each account, account creation, and inline edit and delete actions
 
 ![Users](assets/images/users.png)

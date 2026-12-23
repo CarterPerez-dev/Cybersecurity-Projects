@@ -17,7 +17,6 @@ export const adminProgramResponseSchema = z.object({
   company_name: z.string().nullable(),
   name: z.string(),
   slug: z.string(),
-  description: z.string().nullable(),
   status: z.nativeEnum(ProgramStatus),
   visibility: z.nativeEnum(ProgramVisibility),
   response_sla_hours: z.number(),
@@ -35,7 +34,6 @@ export const adminProgramUpdateSchema = z.object({
   name: z.string().optional(),
   status: z.nativeEnum(ProgramStatus).optional(),
   visibility: z.nativeEnum(ProgramVisibility).optional(),
-  is_featured: z.boolean().optional(),
 })
 
 export const adminReportResponseSchema = z.object({
@@ -66,10 +64,9 @@ export const adminReportListResponseSchema = z.object({
 
 export const adminReportUpdateSchema = z.object({
   status: z.nativeEnum(ReportStatus).optional(),
-  severity_final: z.nativeEnum(Severity).optional(),
-  cvss_score: z.number().min(0).max(10).optional(),
-  bounty_amount: z.number().min(0).optional(),
-  admin_notes: z.string().optional(),
+  severity_final: z.nativeEnum(Severity).nullable().optional(),
+  cvss_score: z.number().min(0).max(10).nullable().optional(),
+  bounty_amount: z.number().min(0).nullable().optional(),
 })
 
 export const platformStatsResponseSchema = z.object({

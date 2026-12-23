@@ -19,6 +19,7 @@ from .common_schemas import (
     HealthDetailedResponse,
 )
 from .database import sessionmanager
+from .rate_limit import STORAGE_OPTIONS
 
 
 router = APIRouter(tags = ["health"])
@@ -47,7 +48,7 @@ async def health_check() -> HealthResponse:
 )
 async def health_check_detailed() -> HealthDetailedResponse:
     """
-    Detailed health check including database connectivity
+    Detailed health check including database and Redis connectivity
     """
     db_status = HealthStatus.UNHEALTHY
     redis_status = None
@@ -61,17 +62,16 @@ async def health_check_detailed() -> HealthDetailedResponse:
 
     if settings.REDIS_URL:
         try:
-            r = redis.from_url(str(settings.REDIS_URL))
-            await r.ping()
+            async with redis.from_url(str(settings.REDIS_URL), **STORAGE_OPTIONS) as r:
+                await r.ping()
             redis_status = HealthStatus.HEALTHY
-            await r.close()
         except Exception:
             redis_status = HealthStatus.UNHEALTHY
 
-    overall = HealthStatus.HEALTHY if db_status == HealthStatus.HEALTHY else HealthStatus.DEGRADED
+    is_degraded = HealthStatus.UNHEALTHY in (db_status, redis_status)
 
     return HealthDetailedResponse(
-        status = overall,
+        status = HealthStatus.DEGRADED if is_degraded else HealthStatus.HEALTHY,
         environment = settings.ENVIRONMENT.value,
         version = settings.APP_VERSION,
         database = db_status,

@@ -16,7 +16,6 @@ import {
   AUTH_SUCCESS_MESSAGES,
   AuthResponseError,
   isValidLogoutAllResponse,
-  isValidTokenResponse,
   isValidTokenWithUserResponse,
   isValidUserResponse,
   type LoginRequest,
@@ -26,7 +25,13 @@ import {
   type UserResponse,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS, ROUTES } from '@/config'
-import { apiClient, QUERY_STRATEGIES } from '@/core/api'
+import {
+  ApiError,
+  ApiErrorCode,
+  apiClient,
+  getErrorMessage,
+  QUERY_STRATEGIES,
+} from '@/core/api'
 import { useAuthStore } from '@/core/lib'
 
 export const authQueries = {
@@ -107,8 +112,13 @@ export const useLogin = (): UseMutationResult<
       toast.success(welcomeMessage)
     },
     onError: (error: Error): void => {
+      const isRefused =
+        error instanceof ApiError &&
+        error.code === ApiErrorCode.AUTHENTICATION_ERROR
       const message =
-        error instanceof AuthResponseError ? error.message : 'Login failed'
+        isRefused || error instanceof AuthResponseError
+          ? `Login failed: ${error.message}`
+          : getErrorMessage(error, 'Login failed')
       toast.error(message)
     },
   })
@@ -178,7 +188,7 @@ export const useLogoutAll = (): UseMutationResult<
       const message =
         error instanceof AuthResponseError
           ? error.message
-          : 'Failed to logout all sessions'
+          : getErrorMessage(error, 'Failed to logout all sessions')
       toast.error(message)
     },
   })
@@ -201,43 +211,7 @@ export const useChangePassword = (): UseMutationResult<
       toast.success(AUTH_SUCCESS_MESSAGES.PASSWORD_CHANGED)
     },
     onError: (error: Error): void => {
-      const message =
-        error instanceof AuthResponseError
-          ? error.message
-          : 'Failed to change password'
-      toast.error(message)
+      toast.error(getErrorMessage(error, 'Failed to change password'))
     },
   })
-}
-
-export const useRefreshAuth = (): (() => Promise<void>) => {
-  const queryClient = useQueryClient()
-  const { setAccessToken, login, logout } = useAuthStore()
-
-  return async (): Promise<void> => {
-    try {
-      const response = await apiClient.post<unknown>(API_ENDPOINTS.AUTH.REFRESH)
-      const data: unknown = response.data
-
-      if (!isValidTokenResponse(data)) {
-        throw new AuthResponseError(
-          AUTH_ERROR_MESSAGES.INVALID_TOKEN_RESPONSE,
-          API_ENDPOINTS.AUTH.REFRESH
-        )
-      }
-
-      setAccessToken(data.access_token)
-
-      const userResponse = await apiClient.get<unknown>(API_ENDPOINTS.AUTH.ME)
-      const userData: unknown = userResponse.data
-
-      if (isValidUserResponse(userData)) {
-        login(userData, data.access_token)
-        queryClient.setQueryData(authQueries.me(), userData)
-      }
-    } catch {
-      logout()
-      queryClient.removeQueries({ queryKey: authQueries.all() })
-    }
-  }
 }

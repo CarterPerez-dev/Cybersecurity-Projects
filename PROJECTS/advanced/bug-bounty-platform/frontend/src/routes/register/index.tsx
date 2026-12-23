@@ -5,25 +5,17 @@
 
 import { useState } from 'react'
 import { LuArrowLeft, LuEye, LuEyeOff } from 'react-icons/lu'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { z } from 'zod'
 import { useRegister } from '@/api/hooks'
 import { userCreateRequestSchema } from '@/api/types'
-import { PASSWORD_CONSTRAINTS, ROUTES } from '@/config'
+import { PASSWORD_HINT, ROUTES } from '@/config'
 import { useAuthFormStore } from '@/core/lib'
 import styles from './register.module.scss'
 
 const registerFormSchema = userCreateRequestSchema
-  .extend({
-    confirmPassword: z
-      .string()
-      .min(
-        PASSWORD_CONSTRAINTS.MIN_LENGTH,
-        `Password must be at least ${PASSWORD_CONSTRAINTS.MIN_LENGTH} characters`
-      )
-      .max(PASSWORD_CONSTRAINTS.MAX_LENGTH),
-  })
+  .extend({ confirmPassword: z.string() })
   .refine((data) => data.password === data.confirmPassword, {
     message: 'Passwords do not match',
     path: ['confirmPassword'],
@@ -31,6 +23,7 @@ const registerFormSchema = userCreateRequestSchema
 
 export function Component(): React.ReactElement {
   const navigate = useNavigate()
+  const { state } = useLocation()
   const register = useRegister()
 
   const { registerEmail, setRegisterEmail, clearRegisterForm } =
@@ -60,8 +53,7 @@ export function Component(): React.ReactElement {
       {
         onSuccess: () => {
           clearRegisterForm()
-          toast.success('Account created successfully')
-          navigate(ROUTES.LOGIN)
+          navigate(ROUTES.LOGIN, { state })
         },
       }
     )
@@ -117,6 +109,7 @@ export function Component(): React.ReactElement {
                 {showPassword ? <LuEyeOff /> : <LuEye />}
               </button>
             </div>
+            <p className={styles.hint}>{PASSWORD_HINT}</p>
           </div>
 
           <div className={styles.field}>
@@ -156,7 +149,7 @@ export function Component(): React.ReactElement {
 
         <p className={styles.footer}>
           Already have an account?{' '}
-          <Link to={ROUTES.LOGIN} className={styles.link}>
+          <Link to={ROUTES.LOGIN} state={state} className={styles.link}>
             Login
           </Link>
         </p>

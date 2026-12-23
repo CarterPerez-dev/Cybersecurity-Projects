@@ -3,13 +3,14 @@
  * index.tsx
  */
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { LuEye, LuEyeOff } from 'react-icons/lu'
 import { toast } from 'sonner'
 import { useChangePassword, useLogoutAll } from '@/api/hooks/useAuth'
 import { useUpdateProfile } from '@/api/hooks/useUsers'
 import { passwordChangeRequestSchema, userUpdateRequestSchema } from '@/api/types'
-import { useSettingsFormStore, useUser } from '@/core/lib'
+import { PASSWORD_HINT } from '@/config'
+import { useUser } from '@/core/lib'
 import styles from './settings.module.scss'
 
 export function Component(): React.ReactElement {
@@ -18,7 +19,7 @@ export function Component(): React.ReactElement {
   const changePassword = useChangePassword()
   const logoutAll = useLogoutAll()
 
-  const { fullName, setFullName } = useSettingsFormStore()
+  const [fullName, setFullName] = useState(user?.full_name ?? '')
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -26,17 +27,11 @@ export function Component(): React.ReactElement {
   const [showNewPassword, setShowNewPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
 
-  useEffect(() => {
-    if (user?.full_name && !fullName) {
-      setFullName(user.full_name)
-    }
-  }, [user?.full_name, fullName, setFullName])
-
   const handleProfileUpdate = (e: React.FormEvent): void => {
     e.preventDefault()
 
     const result = userUpdateRequestSchema.safeParse({
-      full_name: fullName || null,
+      full_name: fullName.trim() || null,
     })
 
     if (!result.success) {
@@ -45,11 +40,7 @@ export function Component(): React.ReactElement {
       return
     }
 
-    updateProfile.mutate(result.data, {
-      onSuccess: () => {
-        toast.success('Profile updated successfully')
-      },
-    })
+    updateProfile.mutate(result.data)
   }
 
   const handlePasswordChange = (e: React.FormEvent): void => {
@@ -76,7 +67,6 @@ export function Component(): React.ReactElement {
         setCurrentPassword('')
         setNewPassword('')
         setConfirmPassword('')
-        toast.success('Password changed successfully')
       },
     })
   }
@@ -208,7 +198,7 @@ export function Component(): React.ReactElement {
                   {showNewPassword ? <LuEyeOff /> : <LuEye />}
                 </button>
               </div>
-              <p className={styles.hint}>Minimum 8 characters</p>
+              <p className={styles.hint}>{PASSWORD_HINT}</p>
             </div>
 
             <div className={styles.field}>

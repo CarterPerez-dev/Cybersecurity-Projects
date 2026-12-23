@@ -8,13 +8,13 @@ import { LuPencil, LuX } from 'react-icons/lu'
 import { useAdminReports, useAdminUpdateReport } from '@/api/hooks'
 import {
   type AdminReportResponse,
-  type AdminReportUpdate,
   REPORT_STATUS_LABELS,
   type ReportStatus,
   SEVERITY_LABELS,
   type Severity,
 } from '@/api/types'
 import { PAGINATION } from '@/config'
+import { changedFields } from '@/core/lib'
 import styles from './reports.module.scss'
 
 type ModalState =
@@ -26,7 +26,7 @@ export function Component(): React.ReactElement {
   const [severityFilter, setSeverityFilter] = useState<string>('')
   const [modal, setModal] = useState<ModalState>({ type: 'closed' })
 
-  const { data, isLoading } = useAdminReports({
+  const { data, isLoading, error } = useAdminReports({
     page,
     size: PAGINATION.DEFAULT_SIZE,
     status: statusFilter || undefined,
@@ -34,22 +34,20 @@ export function Component(): React.ReactElement {
   })
   const updateReport = useAdminUpdateReport()
 
-  const handleUpdate = (reportId: string, formData: FormData): void => {
-    const updateData: AdminReportUpdate = {}
-
-    const status = formData.get('status') as ReportStatus
-    if (status) updateData.status = status
-
-    const severityFinal = formData.get('severity_final') as Severity
-    if (severityFinal) updateData.severity_final = severityFinal
-
-    const bountyAmountStr = formData.get('bounty_amount') as string
-    if (bountyAmountStr) {
-      updateData.bounty_amount = Math.round(parseFloat(bountyAmountStr) * 100)
+  const handleUpdate = (
+    report: AdminReportResponse,
+    formData: FormData
+  ): void => {
+    const severity = formData.get('severity_final') as Severity | ''
+    const bounty = formData.get('bounty_amount') as string
+    const edited = {
+      status: formData.get('status') as ReportStatus,
+      severity_final: severity || null,
+      bounty_amount: bounty ? Math.round(parseFloat(bounty) * 100) : null,
     }
 
     updateReport.mutate(
-      { id: reportId, data: updateData },
+      { id: report.id, data: changedFields(edited, report) },
       { onSuccess: () => setModal({ type: 'closed' }) }
     )
   }
@@ -119,6 +117,10 @@ export function Component(): React.ReactElement {
 
         <div className={styles.tableBody}>
           {isLoading && <div className={styles.loading}>Loading...</div>}
+
+          {error && !data && (
+            <div className={styles.error}>Failed to load reports</div>
+          )}
 
           {!isLoading && data?.items.length === 0 && (
             <div className={styles.empty}>No reports found</div>
@@ -230,7 +232,7 @@ export function Component(): React.ReactElement {
               className={styles.form}
               onSubmit={(e) => {
                 e.preventDefault()
-                handleUpdate(modal.report.id, new FormData(e.currentTarget))
+                handleUpdate(modal.report, new FormData(e.currentTarget))
               }}
             >
               <div className={styles.reportLabel}>

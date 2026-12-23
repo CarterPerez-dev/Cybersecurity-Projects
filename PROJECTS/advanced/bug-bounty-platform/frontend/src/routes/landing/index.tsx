@@ -51,8 +51,8 @@ export function Component(): React.ReactElement {
             </div>
             <h2 className={styles.sectionTitle}>Responsible Disclosure</h2>
             <p className={styles.sectionText}>
-              Work directly with security teams through our secure platform. All
-              communications are tracked and encrypted.
+              Work directly with the security team in the comments of your report.
+              Only you and the company can read them.
             </p>
           </section>
 
@@ -62,8 +62,8 @@ export function Component(): React.ReactElement {
             </div>
             <h2 className={styles.sectionTitle}>Earn Rewards</h2>
             <p className={styles.sectionText}>
-              Get paid for valid security findings. Build your reputation and
-              climb the leaderboard as you discover more bugs.
+              The company sets the bounty when it triages your report. Your
+              dashboard adds up what your accepted reports have earned.
             </p>
           </section>
         </div>

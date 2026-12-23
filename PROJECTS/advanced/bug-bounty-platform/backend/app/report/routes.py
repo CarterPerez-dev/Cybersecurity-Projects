@@ -5,10 +5,14 @@ routes.py
 
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, status
 
-from config import ReportStatus
-from core.dependencies import CurrentUser
+from config import settings, ReportStatus
+from core.dependencies import (
+    CurrentUser,
+    PageNumber,
+    PageSize,
+)
 from core.responses import (
     AUTH_401,
     FORBIDDEN_403,
@@ -16,6 +20,7 @@ from core.responses import (
 )
 from .schemas import (
     CommentCreate,
+    CommentListResponse,
     CommentResponse,
     ReportCreate,
     ReportDetailResponse,
@@ -59,11 +64,8 @@ async def submit_report(
 async def list_my_reports(
     report_service: ReportServiceDep,
     current_user: CurrentUser,
-    page: int = Query(default = 1,
-                      ge = 1),
-    size: int = Query(default = 20,
-                      ge = 1,
-                      le = 100),
+    page: PageNumber = 1,
+    size: PageSize = settings.PAGINATION_DEFAULT_SIZE,
 ) -> ReportListResponse:
     """
     List reports submitted by current user
@@ -79,11 +81,8 @@ async def list_my_reports(
 async def list_inbox(
     report_service: ReportServiceDep,
     current_user: CurrentUser,
-    page: int = Query(default = 1,
-                      ge = 1),
-    size: int = Query(default = 20,
-                      ge = 1,
-                      le = 100),
+    page: PageNumber = 1,
+    size: PageSize = settings.PAGINATION_DEFAULT_SIZE,
 ) -> ReportListResponse:
     """
     List all reports across user's programs (company inbox)
@@ -119,11 +118,8 @@ async def list_program_reports(
     report_service: ReportServiceDep,
     current_user: CurrentUser,
     program_id: UUID,
-    page: int = Query(default = 1,
-                      ge = 1),
-    size: int = Query(default = 20,
-                      ge = 1,
-                      le = 100),
+    page: PageNumber = 1,
+    size: PageSize = settings.PAGINATION_DEFAULT_SIZE,
     status_filter: ReportStatus | None = None,
 ) -> ReportListResponse:
     """
@@ -201,7 +197,7 @@ async def triage_report(
 
 @router.get(
     "/{report_id}/comments",
-    response_model = list[CommentResponse],
+    response_model = CommentListResponse,
     responses = {
         **AUTH_401,
         **NOT_FOUND_404
@@ -211,11 +207,12 @@ async def list_comments(
     report_service: ReportServiceDep,
     current_user: CurrentUser,
     report_id: UUID,
-) -> list[CommentResponse]:
+    page: PageNumber = 1,
+) -> CommentListResponse:
     """
-    List comments for a report
+    List comments for a report, newest first
     """
-    return await report_service.list_comments(current_user, report_id)
+    return await report_service.list_comments(current_user, report_id, page)
 
 
 @router.post(

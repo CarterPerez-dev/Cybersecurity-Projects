@@ -1,891 +1,469 @@
 # Architecture Deep Dive
 
-This document provides an in-depth explanation of the Bug Bounty Platform's architecture, design decisions, and the reasoning behind technical choices.
+This document shows how the Bug Bounty Platform is put together, what each part is responsible for, and why it was built this way.
 
 ---
 
 ## Table of Contents
 
 1. [Overview](#overview)
-2. [High-Level Architecture](#high-level-architecture)
-3. [Backend Architecture](#backend-architecture)
-4. [Frontend Architecture](#frontend-architecture)
-5. [Database Design](#database-design)
-6. [Security Architecture](#security-architecture)
-7. [Infrastructure](#infrastructure)
-8. [Design Decisions](#design-decisions)
+2. [Backend Architecture](#backend-architecture)
+3. [Frontend Architecture](#frontend-architecture)
+4. [Infrastructure](#infrastructure)
+5. [Performance Considerations](#performance-considerations)
+6. [Design Decisions](#design-decisions)
 
 ---
 
 ## Overview
 
-This platform is built using a modern, production-ready architecture that emphasizes:
-
-1. **Separation of Concerns** - Clear boundaries between layers
-2. **Type Safety** - Compile-time guarantees in both backend and frontend
-3. **Async-First** - Scalable concurrent operations
-4. **Security by Design** - Multiple defense layers
-5. **Developer Experience** - Hot reload, linting, type checking
-6. **Production Ready** - Containerized, migrated, monitored
-
----
-
-## High-Level Architecture
-
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                        Client Browser                        │
-│                  (React + TypeScript SPA)                    │
+│  Browser                                                    │
+│  - React single-page app                                    │
 └────────────────────────┬────────────────────────────────────┘
                          │ HTTPS
-                         ▼
-┌─────────────────────────────────────────────────────────────┐
-│                       Nginx (Reverse Proxy)                  │
-│  - Serves static React build                                 │
-│  - Proxies /api/* to FastAPI backend                         │
-│  - Gzip compression + security headers                       │
+┌────────────────────────▼────────────────────────────────────┐
+│  Cloudflare Tunnel or another TLS proxy                     │
+└────────────────────────┬────────────────────────────────────┘
+                         │ HTTP
+┌────────────────────────▼────────────────────────────────────┐
+│  nginx                                                      │
+│  - Serves the built frontend                                │
+│  - Passes /api on to the backend                            │
+│  - Security headers, compression, first rate limit          │
 └────────────────────────┬────────────────────────────────────┘
                          │
-        ┌────────────────┴────────────────┐
-        │                                 │
-        ▼                                 ▼
-┌────────────────────┐          ┌────────────────────┐
-│  FastAPI Backend   │◄────────►│  Redis (Cache)     │
-│  (Python 3.12+)    │          │  - Sessions        │
-│  - REST API        │          │  - Rate limiting   │
-│  - JWT Auth        │          └────────────────────┘
-│  - Business Logic  │
-└─────────┬──────────┘
-          │
-          ▼
-┌────────────────────┐
-│  PostgreSQL 18     │
-│  - Primary data    │
-│  - UUID v7 PKs     │
-│  - ACID guarantees │
-└────────────────────┘
+┌────────────────────────▼────────────────────────────────────┐
+│  FastAPI, 4 worker processes                                │
+│  - REST API                                                 │
+│  - Permissions and business rules                           │
+└───────────┬─────────────────────────────────┬───────────────┘
+            │                                 │
+┌───────────▼───────────┐         ┌───────────▼───────────┐
+│  PostgreSQL 18        │         │  Redis 7              │
+│  - All data           │         │  - Rate limit counts  │
+└───────────────────────┘         └───────────────────────┘
 ```
 
-### Why This Architecture?
+**One backend, one database.** The parts for users, programs, reports and administration are separate folders in one application, not separate services. A change that touches several of them is one database transaction, and there is one thing to deploy and one log to read. The folders keep the option open to split one off later.
 
-**Traditional Monolith vs. Microservices:**
-- This is a **modular monolith** - easier to develop, deploy, and debug than microservices
-- Services can be extracted into microservices later if needed
-- Single database = ACID transactions across all entities
+**Why nginx in front?**
+- The pages and the API have the same address. The browser needs no CORS, and the refresh cookie can be limited to this site
+- Static files never reach Python
+- It turns away clients that send more than 10 requests per second for longer than a moment, and bodies over 1 MB, before they cost anything
 
-**Why Nginx?**
-- Production-grade reverse proxy
-- Static file serving for React build
-- Gzip compression reduces bandwidth
-- SSL/TLS termination
-- Load balancing (if scaled horizontally)
-
-**Why Redis?**
-- Fast in-memory cache for session data
-- Rate limiting without hitting PostgreSQL
-- Can be used for pub/sub (WebSockets) if needed later
+**Why Redis?** Four worker processes have to count the requests of a client together. That is all it does here: sessions are rows in PostgreSQL, and no data is cached. Without Redis the site keeps working, and each worker counts for itself.
 
 ---
 
 ## Backend Architecture
 
-### Layered Architecture
-
-The backend follows a **strict layered architecture**:
+### Layers
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│                    Routes (API Layer)                     │
-│  - HTTP request/response handling                         │
-│  - Input validation (Pydantic schemas)                    │
-│  - Dependency injection                                   │
-│  - OpenAPI documentation                                  │
+│  Routes                                                  │
+│  - Paths, status codes, request and response schemas     │
+│  - Who may call this at all                              │
 └────────────────────────┬─────────────────────────────────┘
                          │ calls
-                         ▼
-┌──────────────────────────────────────────────────────────┐
-│                  Services (Business Logic)                │
-│  - Core business rules                                    │
-│  - Orchestrates multiple repositories                     │
-│  - Transaction management                                 │
-│  - Domain logic                                           │
+┌────────────────────────▼─────────────────────────────────┐
+│  Services                                                │
+│  - Business rules, ownership                             │
+│  - Combine several repositories                          │
 └────────────────────────┬─────────────────────────────────┘
                          │ calls
-                         ▼
-┌──────────────────────────────────────────────────────────┐
-│               Repositories (Data Access)                  │
-│  - CRUD operations                                        │
-│  - Query building                                         │
-│  - Database interaction                                   │
-│  - No business logic                                      │
+┌────────────────────────▼─────────────────────────────────┐
+│  Repositories                                            │
+│  - Queries and locks                                     │
 └────────────────────────┬─────────────────────────────────┘
-                         │ operates on
-                         ▼
-┌──────────────────────────────────────────────────────────┐
-│                  Models (Database Entities)               │
-│  - SQLAlchemy ORM models                                  │
-│  - Relationships                                          │
-│  - Database schema definition                             │
+                         │ returns
+┌────────────────────────▼─────────────────────────────────┐
+│  Models                                                  │
+│  - Tables, relationships, rules of a single object       │
 └──────────────────────────────────────────────────────────┘
 ```
 
-### Example: User Login Flow
+Each layer knows the one below it and not the one above. A service does not know that it was called by an HTTP request, so a test or a script can call it too. [PATTERNS.md](./PATTERNS.md#layered-architecture) shows the code of all four for one request.
 
-Let's trace a login request through the layers:
+### A Request, Step by Step
 
-```python
-# 1. Route Layer (backend/app/auth/routes.py)
-@router.post("/login")
-async def login(
-    credentials: LoginRequest,
-    session: DatabaseSession,
-) -> TokenResponse:
-    access_token, refresh_token = await authenticate_user(
-        session=session,
-        email=credentials.email,
-        password=credentials.password,
-        device_info=credentials.device_info,
-    )
-    return TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
-    )
+What happens at `POST /api/v1/auth/login`:
+
+1. **nginx** (`infra/nginx/prod.nginx`) checks its limit, removes `/api` from the path, sets `X-Forwarded-For` to the visitor's address and passes the request on
+2. **`CorrelationIdMiddleware`** (`backend/app/middleware/correlation.py`) gives the request an ID. It is in every log line of this request and in the `X-Correlation-ID` header of the response, so an error report can be matched with the log
+3. **FastAPI** reads the form and prepares what the route asks for, here a service with a database session. **The rate limiter** (`backend/app/core/rate_limit.py`) then counts the request for the visitor's address
+4. **The route** `login` (`backend/app/auth/routes.py`) calls the service:
+
+   ```python
+   @router.post("/login", response_model = TokenWithUserResponse, responses = {**AUTH_401})
+   @limiter.limit(settings.RATE_LIMIT_AUTH, key_func = get_remote_address)
+   async def login(
+       request: Request,
+       response: Response,
+       auth_service: AuthServiceDep,
+       ip: ClientIP,
+       form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
+   ) -> TokenWithUserResponse:
+       result, refresh_token = await auth_service.login(
+           email=form_data.username,
+           password=form_data.password,
+           ip_address=ip,
+       )
+       set_refresh_cookie(response, refresh_token)
+       return result
+   ```
+
+5. **The service** (`AuthService.authenticate` in `backend/app/auth/service.py`) checks the password, signs an access token and stores the hash of a new refresh token. [SECURITY.md](./SECURITY.md#login-flow) explains its order of steps
+6. **The repositories** (`UserRepository`, `RefreshTokenRepository`) send the queries
+7. **`get_db_session`** (`backend/app/core/database.py`) commits once the route has returned. If anything has raised, it rolls back everything
+8. FastAPI turns the result into JSON and sends it
+
+### Errors
+
+A service that cannot do what was asked raises an exception from `backend/app/core/exceptions.py`. `create_app` in `backend/app/factory.py` registers a handler that turns it into a response:
+
+```json
+{"detail": "You are not the owner of this program", "type": "NotProgramOwner"}
 ```
 
-The route handler:
-- Receives HTTP POST request at `/api/v1/auth/login`
-- Validates input using `LoginRequest` Pydantic model
-- Injects database session via FastAPI's `Depends()`
-- Calls service function `authenticate_user()`
-- Returns response as `TokenResponse` Pydantic model
+| Status | Meaning |
+|--------|---------|
+| 401 | Not signed in, or the token is no longer valid |
+| 403 | Signed in, but not allowed |
+| 404 | Not there, or not for you to know |
+| 409 | In conflict with something that exists: a taken address or slug, the last admin, another request that was faster |
+| 422 | The input breaks a rule. For a malformed field, `detail` is a list that names each field |
+| 429 | Too many requests |
+| 500 | A mistake in the app. The log has the details, the response does not |
 
-```python
-# 2. Service Layer (backend/app/auth/service.py)
-async def authenticate_user(
-    session: AsyncSession,
-    email: str,
-    password: str,
-    device_info: str | None,
-) -> tuple[str, str]:
-    user_repo = UserRepository(session)
+### Modules
 
-    # Find user by email
-    user = await user_repo.find_by_email(email)
-    if not user:
-        raise InvalidCredentialsError()
-
-    # Verify password (timing-safe comparison)
-    if not security.verify_password(password, user.password_hash):
-        raise InvalidCredentialsError()
-
-    # Create tokens
-    access_token = security.create_access_token(user)
-    refresh_token = security.create_refresh_token()
-
-    # Store refresh token in database
-    token_repo = RefreshTokenRepository(session)
-    await token_repo.create_refresh_token(
-        user_id=user.id,
-        token=refresh_token,
-        device_info=device_info,
-    )
-
-    await session.commit()
-
-    return access_token, refresh_token
-```
-
-The service layer:
-- Implements business logic (authentication rules)
-- Coordinates multiple repositories (User + RefreshToken)
-- Handles password verification securely
-- Creates JWT tokens
-- Manages transactions (commit)
-- Throws domain exceptions (`InvalidCredentialsError`)
-
-```python
-# 3. Repository Layer (backend/app/user/repository.py)
-class UserRepository(BaseRepository[User]):
-    async def find_by_email(self, email: str) -> User | None:
-        stmt = select(User).where(User.email == email)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
-```
-
-The repository:
-- Builds SQL query using SQLAlchemy
-- Executes query against database
-- Returns ORM model or None
-- No business logic - pure data access
-
-```python
-# 4. Model Layer (backend/app/user/models.py)
-class User(Base):
-    __tablename__ = "users"
-
-    id: Mapped[UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
-    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
-    full_name: Mapped[str] = mapped_column(String(255))
-    role: Mapped[UserRole] = mapped_column(Enum(UserRole))
-
-    # Relationships
-    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
-        back_populates="user",
-        cascade="all, delete-orphan",
-    )
-```
-
-The model:
-- Defines database schema
-- Maps Python classes to database tables
-- Declares relationships between entities
-- Provides type hints for all fields
-
-### Why Layers?
-
-**Separation of Concerns:**
-- Routes don't know about database queries
-- Services don't know about HTTP
-- Repositories don't implement business rules
-- Models are pure data structures
-
-**Testability:**
-- Mock repositories to test services
-- Mock services to test routes
-- Unit test each layer independently
-
-**Maintainability:**
-- Change database? Update repositories only
-- Change business logic? Update services only
-- Change API format? Update routes and schemas only
-
-**Type Safety:**
-- Each layer has strict type annotations
-- MyPy verifies types at compile time
-- Refactoring is safe and predictable
-
----
-
-## Module Structure
-
-### Domain-Driven Design (DDD)
-
-Each domain module is self-contained:
+Everything about one subject is in one folder:
 
 ```
-backend/src/app/user/
-├── __init__.py
-├── models.py          # User database model
-├── repository.py      # UserRepository
-├── schemas.py         # Pydantic request/response models
-├── routes.py          # API endpoints
-├── service.py         # Business logic functions
-└── exceptions.py      # Domain-specific exceptions
+backend/app/user/
+├── User.py            # Model
+├── repository.py      # Queries
+├── service.py         # Rules
+├── schemas.py         # What goes in and out
+├── dependencies.py    # Creates the service for a route
+└── routes.py          # Endpoints
 ```
 
-**Why this structure?**
-- All user-related code is in one place
-- Easy to find relevant files
-- Can be extracted to a separate service later
-- Clear ownership and boundaries
-
-### Core Module
+`auth`, `program`, `report` and `admin` are built the same way. `backend/app/core` holds what they share:
 
 ```
-backend/src/app/core/
-├── Base.py                # Base model classes (UUIDMixin, etc.)
-├── base_repository.py     # Generic repository with CRUD
-├── database.py            # Database session management
-├── security.py            # Password hashing, JWT creation
-├── dependencies.py        # FastAPI dependencies (auth, etc.)
-├── exceptions.py          # Base exception classes
-├── enums.py               # SafeEnum pattern
-├── logging.py             # Structured logging
-├── rate_limit.py          # Rate limiting configuration
-└── constants.py           # String length constraints
+backend/app/core/
+├── Base.py               # Base class and mixins of the models
+├── base_repository.py    # Loading, creating, changing, deleting, locking
+├── base_schema.py        # Rules for every request and response
+├── common_schemas.py     # Answers of the root and health routes
+├── constants.py          # Lengths, limits and other fixed values
+├── database.py           # Connections, sessions, conflicts
+├── dependencies.py       # Current user, roles, page numbers
+├── enums.py              # Fixed sets of values and how they are stored
+├── error_schemas.py      # Shape of an error in the API documentation
+├── exceptions.py         # Errors with their status codes
+├── field_types.py        # Types with rules: email, password, slug, amount
+├── health_routes.py      # Health checks
+├── logging.py            # Log format
+├── rate_limit.py         # Request limits
+├── responses.py          # Error answers for the API documentation
+└── security.py           # Hashing, tokens, cookies
 ```
 
-The core module provides:
-- Reusable base classes
-- Shared utilities
-- Database connection management
-- Security primitives
+Settings come from environment variables and are checked at startup by `Settings` in `backend/app/config.py`. A wrong value stops the backend before it accepts a request.
+
+The interactive API documentation is at `/api/docs`.
+
+### Database
+
+[DATABASE.md](./DATABASE.md) describes the tables, the report workflow and the migrations. Three things are worth knowing before you read the models:
+
+- Primary keys are [UUIDs that start with the time](./DATABASE.md#uuid-v7-primary-keys)
+- Relationships are never loaded implicitly, [the query says what it needs](./DATABASE.md#lazy-loading-disabled)
+- Deleted means deleted. The rows that depend on it go too, and there is no trash
+
+### Security
+
+[SECURITY.md](./SECURITY.md) covers login, tokens, permissions and limits. Where to find each part:
+
+| Question | Code |
+|----------|------|
+| Who is asking? | `get_current_user` in `backend/app/core/dependencies.py` |
+| Is it an admin? | `RequireRole` in `backend/app/core/dependencies.py` |
+| Is it their program or report? | The services, before they change anything |
+| Who may see this program? | `Program.is_visible_to` in `backend/app/program/Program.py` |
+| Is the input acceptable? | `schemas.py` of each module |
+| Is it too often? | `backend/app/core/rate_limit.py` |
 
 ---
 
 ## Frontend Architecture
 
-### Component-Based Architecture
-
-React's component model enables:
-- **Reusability:** UI elements as self-contained components
-- **Composability:** Complex UIs from simple pieces
-- **Maintainability:** Change one component without breaking others
+### Folders
 
 ```
 frontend/src/
-├── routes/                    # File-based routing
-│   ├── landing/              # Public landing page
-│   ├── login/                # Authentication
-│   ├── dashboard/            # User dashboard
-│   ├── programs/             # Browse programs
-│   │   └── [slug]/          # Dynamic route for program detail
-│   ├── company/              # Company dashboard (nested routes)
-│   │   ├── programs/        # Manage programs
-│   │   ├── inbox/           # Incoming reports
-│   │   └── reports/         # Report triage
-│   └── admin/                # Admin panel
-│
-├── components/                # Reusable UI components
-│   ├── common/               # Shared components (Button, Card, etc.)
-│   ├── forms/                # Form components
-│   └── layouts/              # Layout components (Shell, etc.)
-│
-├── api/                       # Backend integration
-│   ├── hooks/                # React Query hooks (useAuth, usePrograms)
-│   ├── types/                # TypeScript interfaces
-│   └── index.ts              # Axios client configuration
-│
-├── stores/                    # State management (Zustand)
-│   ├── auth.store.ts         # Authentication state
-│   ├── shell.ui.store.ts     # UI state (sidebar, modals)
-│   └── *.form.store.ts       # Form state
-│
-└── core/                      # App configuration
-    ├── app/                  # App setup (router, providers)
-    ├── styles/               # Global styles
-    └── config.ts             # Constants and configuration
+├── main.tsx             # Entry point
+├── App.tsx              # Providers around the router
+├── config.ts            # Addresses, query keys, limits
+├── api/
+│   ├── hooks/           # A hook for each request to the API
+│   └── types/           # zod schemas of the data, and their types
+├── core/
+│   ├── api/             # HTTP client, errors, query settings
+│   ├── app/             # Router, page frame, parts that pages share
+│   └── lib/             # State of the browser
+├── routes/              # A folder for each page
+├── styles/              # Colors, sizes and mixins for SCSS
+└── testing/             # Renders the app with a fake API
 ```
 
-### State Management Strategy
+A page uses hooks, a hook uses the client, and no page sends a request by itself.
 
-The frontend uses a **hybrid state management approach**:
+### State
 
-```
-┌─────────────────────────────────────────────────────────┐
-│              Server State (TanStack Query)               │
-│  - API data (users, programs, reports)                   │
-│  - Automatic caching and revalidation                    │
-│  - Loading/error states                                  │
-│  - Optimistic updates                                    │
-└─────────────────────────────────────────────────────────┘
-                         +
-┌─────────────────────────────────────────────────────────┐
-│              Client State (Zustand)                      │
-│  - UI state (sidebar open/closed, modals)                │
-│  - Form state (program creation, report submission)      │
-│  - Authentication tokens (persisted to localStorage)     │
-└─────────────────────────────────────────────────────────┘
-```
+There are two kinds of state, and they have different owners.
 
-**Why two state management libraries?**
-
-1. **TanStack Query for server state:**
-   - Automatic caching (no need to manually cache API responses)
-   - Background refetching (keeps data fresh)
-   - Loading and error states out of the box
-   - Optimistic updates for better UX
-   - Pagination and infinite scroll support
-
-2. **Zustand for client state:**
-   - Simple API (less boilerplate than Redux)
-   - TypeScript-first design
-   - Persistence support (auth tokens)
-   - No provider wrapper needed
-   - Minimal re-renders
-
-**Example: Fetching programs with TanStack Query**
+**The server owns programs, reports and users.** The browser only has a copy that may be out of date. TanStack Query keeps these copies, from `frontend/src/api/hooks/usePrograms.ts`:
 
 ```typescript
-// api/hooks/usePrograms.ts
-export const usePrograms = (params?: ProgramQueryParams) => {
+const fetchPrograms = async (
+  page: number,
+  size: number
+): Promise<ProgramList> => {
+  const response = await apiClient.get<unknown>(API_ENDPOINTS.PROGRAMS.LIST, {
+    params: { page, size },
+  })
+
+  if (!isValidProgramList(response.data)) {
+    throw new Error('Invalid program list response')
+  }
+
+  return response.data
+}
+
+export const usePrograms = (
+  page: number = 1,
+  size: number = 20
+): UseQueryResult<ProgramList, Error> => {
   return useQuery({
-    queryKey: ["programs", params],
-    queryFn: () => api.get<ProgramListResponse>("/programs", { params }),
-    staleTime: 5 * 60 * 1000, // 5 minutes
-  });
-};
-
-// In component
-function ProgramList() {
-  const { data, isLoading, error } = usePrograms({ page: 1, limit: 20 });
-
-  if (isLoading) return <LoadingSpinner />;
-  if (error) return <ErrorMessage error={error} />;
-
-  return (
-    <div>
-      {data.items.map(program => (
-        <ProgramCard key={program.id} program={program} />
-      ))}
-    </div>
-  );
+    queryKey: programQueries.list(page, size),
+    queryFn: () => fetchPrograms(page, size),
+  })
 }
 ```
 
-TanStack Query automatically:
-- Caches the response (keyed by `["programs", params]`)
-- Shows loading state while fetching
-- Refetches on window focus (configurable)
-- Deduplicates concurrent requests
-- Provides error handling
+- The page gets `data`, `isLoading` and `error` and needs no state of its own
+- Two components that ask for the same key share one request and one copy
+- The copy is shown at once and loaded again when the page opens or the window gets the focus back
+- A mutation marks the queries it has made obsolete, and they load again
+- TypeScript types are gone when the code runs. `isValidProgramList` compares the answer with a zod schema, so a change in the API fails here with a clear message and not somewhere in a page
 
-**Example: UI state with Zustand**
+**The browser owns the rest,** and Zustand stores in `frontend/src/core/lib` hold it:
 
-```typescript
-// stores/shell.ui.store.ts
-interface ShellUIStore {
-  sidebarOpen: boolean;
-  toggleSidebar: () => void;
-}
+| Store | Holds | Survives a reload |
+|-------|-------|-------------------|
+| `auth.store.ts` | Who is signed in | The user, but not the access token |
+| `program.form.store.ts` | Draft of a new program | Yes, until it is sent, the user logs out, or somebody else logs in |
+| `auth.form.store.ts` | Email typed into login and sign-up | Yes |
+| `shell.ui.store.ts` | Whether the sidebar is collapsed, or open on a phone | Only collapsed |
 
-export const useShellUIStore = create<ShellUIStore>((set) => ({
-  sidebarOpen: true,
-  toggleSidebar: () => set((state) => ({
-    sidebarOpen: !state.sidebarOpen
-  })),
-}));
+The access token stays in memory on purpose. What is in `localStorage` can be read by every script on the page, and it stays there after the tab is closed.
 
-// In component
-function Sidebar() {
-  const { sidebarOpen, toggleSidebar } = useShellUIStore();
+### API Client
 
-  return (
-    <aside className={sidebarOpen ? "open" : "closed"}>
-      <button onClick={toggleSidebar}>Toggle</button>
-    </aside>
-  );
-}
-```
+`frontend/src/core/api/api.config.ts` does two things for every request:
 
-Zustand provides:
-- Simple hook-based API
-- No provider wrapper
-- TypeScript support
-- Minimal re-renders (only components using the changed state)
+1. It adds the access token from the store
+2. When the answer is a 401, it asks `/auth/refresh` for a new token and repeats the request once. The user notices nothing
 
-### File-Based Routing
+If the refresh gets a 401 as well, the session is over. The client marks the user as signed out and reloads the page, `ProtectedRoute` sends the visitor to the login page, and login leads back to where they were.
 
-Using React Router 7's file-based routing:
+A session that expires is not a logout. The store still knows who was signed in, so that `login` can compare: the same user finds the draft of a program again, and anybody else gets an empty form.
 
-```
-routes/
-├── landing/
-│   └── page.tsx               # → /
-├── login/
-│   └── page.tsx               # → /login
-├── programs/
-│   ├── page.tsx               # → /programs
-│   └── [slug]/
-│       └── page.tsx           # → /programs/:slug
-└── company/
-    ├── layout.tsx             # Shared layout for /company/*
-    ├── programs/
-    │   ├── page.tsx           # → /company/programs
-    │   └── [id]/
-    │       └── page.tsx       # → /company/programs/:id
-    └── inbox/
-        └── page.tsx           # → /company/inbox
-```
+Several requests can fail at the same moment. They wait for one refresh together, because each refresh token works only once. Tabs take turns for the same reason.
 
-**Benefits:**
-- Route structure mirrors file structure
-- Automatic code splitting (each route is a separate chunk)
-- Nested layouts (company routes share a layout)
-- Dynamic routes with `[param]` syntax
+### Routing
 
----
+`frontend/src/core/app/routers.tsx` lists all pages:
 
-## Database Design
-
-### Schema Overview
-
-```
-┌──────────────┐
-│    users     │
-│──────────────│
-│ id (UUID v7) │◄───┐
-│ email        │    │
-│ password     │    │
-│ role         │    │
-└──────────────┘    │
-                    │
-      ┌─────────────┴──────────────┬────────────────┐
-      │                            │                │
-      ▼                            ▼                ▼
-┌───────────────┐          ┌─────────────┐  ┌────────────┐
-│refresh_tokens │          │  programs   │  │  reports   │
-│───────────────│          │─────────────│  │────────────│
-│ id            │          │ id          │  │ id         │
-│ user_id (FK)  │          │ owner_id FK │  │ author_id  │
-│ token_hash    │          │ name        │  │ program_id │
-│ device_info   │          │ slug        │  │ title      │
-│ family_id     │          │ status      │  │ severity   │
-└───────────────┘          └─────────────┘  └────────────┘
-                                  │
-                      ┌───────────┴───────────┐
-                      ▼                       ▼
-                ┌──────────┐          ┌──────────────┐
-                │  assets  │          │ reward_tiers │
-                │──────────│          │──────────────│
-                │ id       │          │ id           │
-                │ program  │          │ program_id   │
-                │ type     │          │ severity     │
-                │ target   │          │ amount       │
-                └──────────┘          └──────────────┘
-```
-
-### UUID v7 Primary Keys
-
-Traditional auto-increment IDs have problems:
-- Predictable (security risk - enumerate all records)
-- Not globally unique (can't merge databases)
-- Require database round-trip to generate
-
-UUIDs solve this but have their own issues:
-- UUID v4 is random (bad for database indexing)
-- Not time-sortable (can't ORDER BY id to get chronological order)
-
-**UUID v7 is the best of both worlds:**
-- Time-sortable (first 48 bits are Unix timestamp in milliseconds)
-- Globally unique (no collisions even across databases)
-- Good for database indexes (lexicographic order = chronological order)
-- Secure (remaining bits are random)
-
-```python
-import uuid_utils as uuid
-
-# Generate UUID v7
-user_id = uuid.uuid7()  # → 018d3f54-8c3a-7000-a234-56789abcdef0
-                        #    ^^^^^^^^^^^^^^^^ ← timestamp
-                        #                     ^^^^^^^^^^^^^^^^^^^ ← random
-```
-
-### SafeEnum Pattern
-
-Traditional enums in SQLAlchemy store the enum name:
-
-```python
-class Status(enum.Enum):
-    ACTIVE = "active"
-    PAUSED = "paused"
-
-# Database stores: "ACTIVE" (the Python name)
-```
-
-**Problem:** If you rename the Python enum, the database breaks:
-
-```python
-class Status(enum.Enum):
-    RUNNING = "active"  # Renamed ACTIVE → RUNNING
-    PAUSED = "paused"
-
-# Database still has "ACTIVE", but Python doesn't recognize it!
-```
-
-**SafeEnum solution:** Store the value, not the name:
-
-```python
-class Status(SafeEnum):
-    ACTIVE = "active"
-    PAUSED = "paused"
-
-# Database stores: "active" (the value)
-```
-
-Now you can safely rename:
-
-```python
-class Status(SafeEnum):
-    RUNNING = "active"  # Value is still "active"
-    PAUSED = "paused"
-
-# Database has "active", Python maps it to Status.RUNNING ✓
-```
-
-### Soft Deletes vs Hard Deletes
-
-Some models use **soft deletes** (set `deleted_at` timestamp instead of removing row):
-
-```python
-class SoftDeleteMixin:
-    deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True),
-        nullable=True,
-        default=None,
-    )
-```
-
-**When to use soft deletes:**
-- User accounts (compliance requirements - keep audit trail)
-- Financial records (never truly delete)
-- Reports (preserve history even if program is deleted)
-
-**When to use hard deletes:**
-- Session tokens (no need to keep after logout)
-- Temporary data (caches, OTPs)
-- GDPR deletion requests (must truly delete)
-
----
-
-## Security Architecture
-
-### Multi-Layer Defense
-
-Security is implemented at multiple layers:
-
-```
-┌──────────────────────────────────────────────────────┐
-│  1. Input Validation (Pydantic)                       │
-│     - Type checking                                   │
-│     - String length limits                            │
-│     - Email/URL format validation                     │
-└────────────────────────┬─────────────────────────────┘
-                         │
-┌────────────────────────▼─────────────────────────────┐
-│  2. Authentication (JWT)                              │
-│     - Token-based auth                                │
-│     - Short-lived access tokens (15 min)              │
-│     - Long-lived refresh tokens (7 days)              │
-│     - Token versioning                                │
-└────────────────────────┬─────────────────────────────┘
-                         │
-┌────────────────────────▼─────────────────────────────┐
-│  3. Authorization (RBAC)                              │
-│     - Role-based access control                       │
-│     - Resource ownership checks                       │
-│     - Admin-only endpoints                            │
-└────────────────────────┬─────────────────────────────┘
-                         │
-┌────────────────────────▼─────────────────────────────┐
-│  4. Rate Limiting                                     │
-│     - 100 req/min default                             │
-│     - 20 req/min for auth endpoints                   │
-│     - Per-IP tracking                                 │
-└────────────────────────┬─────────────────────────────┘
-                         │
-┌────────────────────────▼─────────────────────────────┐
-│  5. Secure Storage                                    │
-│     - Argon2id password hashing                       │
-│     - Hashed refresh tokens (not plaintext)           │
-│     - Encrypted secrets in env vars                   │
-└──────────────────────────────────────────────────────┘
-```
-
-### JWT Token Flow
-
-```
-User Login
-   │
-   ▼
-┌──────────────────────────────────────┐
-│  1. POST /api/v1/auth/login          │
-│     { email, password }              │
-└────────────┬─────────────────────────┘
-             │
-             ▼
-┌──────────────────────────────────────┐
-│  2. Verify password (Argon2id)       │
-│     - Timing-safe comparison         │
-└────────────┬─────────────────────────┘
-             │
-             ▼
-┌──────────────────────────────────────┐
-│  3. Generate tokens                  │
-│     - access_token (15 min)          │
-│     - refresh_token (7 days)         │
-└────────────┬─────────────────────────┘
-             │
-             ▼
-┌──────────────────────────────────────┐
-│  4. Store refresh token in DB        │
-│     - Hashed (not plaintext)         │
-│     - With device info and IP        │
-│     - Family ID for replay detection │
-└────────────┬─────────────────────────┘
-             │
-             ▼
-┌──────────────────────────────────────┐
-│  5. Return tokens to client          │
-│     { access_token, refresh_token }  │
-└──────────────────────────────────────┘
-```
-
-**Access token payload:**
-```json
+```tsx
 {
-  "sub": "018d3f54-8c3a-7000-a234-56789abcdef0",  // user_id
-  "role": "USER",
-  "token_version": 1,
-  "exp": 1704123456,  // expires in 15 minutes
-  "iat": 1704122556
-}
+  path: '/programs/:slug',
+  lazy: () => import('@/routes/programs/[slug]'),
+},
 ```
 
-**Why short-lived access tokens?**
-- If stolen, attacker only has 15 minutes
-- No way to revoke access tokens (they're stateless)
-- Must use refresh token to get new access token
+The folders in `routes/` are named after the addresses to make them easy to find. The router does not look at them, so a new page needs an entry in this list.
 
-**Refresh token flow:**
+`lazy` makes the build put each page into a file of its own. A visitor of the landing page does not download the admin panel.
 
-```
-Access token expires (15 min)
-   │
-   ▼
-┌──────────────────────────────────────┐
-│  1. POST /api/v1/auth/refresh        │
-│     { refresh_token }                │
-└────────────┬─────────────────────────┘
-             │
-             ▼
-┌──────────────────────────────────────┐
-│  2. Verify refresh token in DB       │
-│     - Check hash matches             │
-│     - Check not expired              │
-│     - Check not revoked              │
-└────────────┬─────────────────────────┘
-             │
-             ▼
-┌──────────────────────────────────────┐
-│  3. Token rotation                   │
-│     - Delete old refresh token       │
-│     - Generate new refresh token     │
-│     - Store new token in DB          │
-└────────────┬─────────────────────────┘
-             │
-             ▼
-┌──────────────────────────────────────┐
-│  4. Generate new access token        │
-│     - Same user_id                   │
-│     - Incremented token_version      │
-└────────────┬─────────────────────────┘
-             │
-             ▼
-┌──────────────────────────────────────┐
-│  5. Return new tokens                │
-│     { access_token, refresh_token }  │
-└──────────────────────────────────────┘
-```
-
-**Token rotation prevents replay attacks:**
-- Each refresh token is single-use
-- If an attacker steals a refresh token, it becomes invalid after one use
-- If a refresh token is reused, we detect it (family ID mismatch) and revoke all tokens for that user
-
-### Token Versioning
-
-Token versioning allows instant invalidation:
-
-```python
-class User(Base):
-    token_version: Mapped[int] = mapped_column(Integer, default=1)
-
-# When user changes password:
-user.token_version += 1
-await session.commit()
-```
-
-Now all existing access tokens become invalid:
-- Old tokens have `token_version: 1`
-- User's current `token_version` is `2`
-- Token verification fails: `1 != 2`
-
-No need to maintain a token blacklist!
+Pages for signed-in users are children of `ProtectedRoute`, and the admin pages ask it for the admin role. That is for convenience and not for security: whoever changes the code in their browser can open every page. The data comes from the API, and the API checks each request itself.
 
 ---
 
 ## Infrastructure
 
-### Docker Compose Architecture
+### Containers
 
-**Production (`compose.yml`):**
+`compose.yml` describes production. The part that matters most:
 
 ```yaml
 services:
   nginx:
-    build: ./infra/nginx
+    build:
+      context: .
+      dockerfile: infra/docker/frontend-builder.prod.dockerfile
     ports:
-      - "${NGINX_HOST_PORT}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-8420}:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      dockerfile: ../infra/docker/fastapi.prod.dockerfile
+    env_file:
+      - .env
     environment:
-      - DATABASE_URL=${DATABASE_URL}
-      - REDIS_URL=${REDIS_URL}
-      - SECRET_KEY=${SECRET_KEY}
+      - FORWARDED_ALLOW_IPS=*
+      - SECRET_KEY=${SECRET_KEY:?run just setup first}
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-app_db}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
     depends_on:
-      - db
-      - redis
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   db:
     image: postgres:18-alpine
     volumes:
       - postgres_data:/var/lib/postgresql
     environment:
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?run just setup first}
+      - POSTGRES_DB=${POSTGRES_DB:-app_db}
 
   redis:
     image: redis:7-alpine
     volumes:
       - redis_data:/data
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?run just setup first}"]
 ```
 
-**Why this structure?**
-- **nginx depends on backend:** Nginx can't start until backend is ready
-- **backend depends on db + redis:** Backend needs database and cache
+- **Order:** The backend starts when PostgreSQL and Redis answer, and nginx when the backend does. The backend runs the migrations first
 - **Volumes for data persistence:** Database and Redis data survives container restarts
+- **Only nginx publishes a port, on 127.0.0.1:** A tunnel or a TLS proxy on the same machine brings visitors to it. The database, Redis and the backend are only used from inside the Compose network
+- **Required secrets:** Compose refuses to start while `SECRET_KEY` or one of the passwords is blank. `just setup` generates all three
+- **Each password is written once:** `DATABASE_URL` and `REDIS_URL` are built from the values in `.env`
 
-### Multi-Stage Docker Builds
+`dev.compose.yml` is a separate project with containers and volumes of its own. It mounts the source code, reloads both sides when a file changes, and publishes the ports of the database and Redis on 127.0.0.1 for your tools.
 
-**Backend Dockerfile:**
+### Reaching It from Outside
 
-```dockerfile
-# Stage 1: Build dependencies
-FROM python:3.12-slim as builder
-WORKDIR /app
-COPY pyproject.toml .
-RUN pip install --no-cache-dir -e .
+`cloudflared.compose.yml` adds a Cloudflare Tunnel to production. Put the token of the tunnel into `CLOUDFLARE_TUNNEL_TOKEN` in `.env` and start both together:
 
-# Stage 2: Production image
-FROM python:3.12-slim
-WORKDIR /app
-COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY ./src ./src
-CMD ["gunicorn", "main:app"]
+```bash
+just tunnel-start
 ```
 
-**Benefits:**
-- Smaller final image (no build tools)
-- Faster builds (dependencies cached in builder stage)
-- More secure (no build dependencies in production)
+This is short for `docker compose -f compose.yml -f cloudflared.compose.yml up -d`. The tunnel connects from inside to Cloudflare, so the machine needs no open port. `just start` starts the platform without it. The two are separate because the tunnel cannot run without a token, and most installations have none.
 
-**Frontend Dockerfile (Nginx):**
+Any other TLS proxy works as well. It has to forward to the port of nginx and add the visitor's address to `X-Forwarded-For`, otherwise [all visitors share one rate limit](./SECURITY.md#the-address-behind-a-proxy).
+
+### Images
+
+Both production images are built in two stages. The first one has the tools, the second one only gets the result.
+
+**Backend** (`infra/docker/fastapi.prod.dockerfile`, shortened):
 
 ```dockerfile
-# Stage 1: Build React app
-FROM node:22-alpine as builder
-WORKDIR /app
-COPY package.json pnpm-lock.yaml ./
-RUN pnpm install
+FROM python:3.12-slim AS builder
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY pyproject.toml uv.lock* ./
+RUN uv sync --locked --no-install-project --no-dev
 COPY . .
+RUN uv sync --locked --no-dev --no-editable
+
+FROM python:3.12-slim AS production
+COPY --from=builder --chown=appuser:appgroup /app/.venv /app/.venv
+COPY --from=builder --chown=appuser:appgroup /app/app /app/app
+USER appuser
+```
+
+**Frontend** (`infra/docker/frontend-builder.prod.dockerfile`, shortened):
+
+```dockerfile
+FROM node:26-slim AS builder
+COPY frontend/package.json frontend/pnpm-lock.yaml* ./
+RUN pnpm install --frozen-lockfile
+COPY frontend/ .
 RUN pnpm build
 
-# Stage 2: Serve with Nginx
-FROM nginx:alpine
+FROM nginx:1.30-alpine AS production
 COPY --from=builder /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/nginx.conf
+USER nginx
 ```
 
-**Benefits:**
-- No Node.js in production image
-- Nginx is optimized for serving static files
-- Smaller final image (~50MB vs ~500MB)
+- Packages are installed before the code is copied. A change in the code does not install them again
+- `--locked` and `--frozen-lockfile` install exactly what the lockfile says, or fail
+- The frontend image contains no Node.js, and neither image runs as root
+
+### Health Checks
+
+| Address | Says |
+|---------|------|
+| `/health` | nginx is running |
+| `/api/health` | The backend is running |
+| `/api/health/detailed` | The backend reaches PostgreSQL and Redis |
+
+```json
+{
+  "status": "degraded",
+  "environment": "production",
+  "version": "1.0.0",
+  "database": "healthy",
+  "redis": "unhealthy"
+}
+```
+
+`status` is `degraded` as soon as one of the two cannot be reached, otherwise it is `healthy`. The answer is a 200 in both cases, so a monitor has to read it. The health checks of the containers use `/health`, because each of them should say whether this container works, and not the ones behind it.
+
+---
+
+## Performance Considerations
+
+### Async and Its Limits
+
+The API is asynchronous: while one request waits for the database, the worker handles others. This works as long as nothing blocks. Hashing a password is a calculation and not waiting, so it runs in [a thread of its own](./SECURITY.md#argon2id-hashing).
+
+### Connection Pooling
+
+Opening a database connection is slow, so every worker keeps a pool of open ones:
+
+```bash
+DB_POOL_SIZE=15          # Connections that stay open
+DB_MAX_OVERFLOW=5        # More of them for a short time
+DB_POOL_TIMEOUT=30       # Seconds to wait for a free one
+DB_POOL_RECYCLE=1800     # Seconds after which one is replaced
+```
+
+Every worker process has its own pool. Production runs 4 workers, so they open at most 4 x (15 + 5) = 80 connections. PostgreSQL accepts 100 by default and refuses the next one, which turns the request behind it into a 500 error. Keep workers x (pool size + overflow) below that limit. A request that finds the pool empty then waits for its turn.
+
+### Queries
+
+- Programs, reports and users are loaded page by page, with 100 entries at most. Comments come 20 at a time
+- A list leaves out the [long texts](./SECURITY.md#length-limits) of its entries. They are loaded with the page that shows them
+- Related objects are loaded with the query and not one by one. `lazy = "raise"` makes the other way an error
+- Columns that are searched have an [index](./DATABASE.md#indexes-and-performance)
+
+There is no cache for data. PostgreSQL keeps what is used often in memory anyway, and a cache adds the hardest question there is: when is it wrong? Add one when a measurement shows which query needs it.
 
 ---
 
@@ -893,174 +471,33 @@ COPY nginx.conf /etc/nginx/nginx.conf
 
 ### Why FastAPI?
 
-**Compared to Flask:**
-- Async/await support (FastAPI wins)
-- Automatic OpenAPI docs (FastAPI wins)
-- Data validation built-in with Pydantic (FastAPI wins)
-- Type hints for IDE autocomplete (FastAPI wins)
+Type hints describe a request once, and FastAPI derives the validation and the documentation from them. It is asynchronous from the ground up, which suits an API that mostly waits for a database.
 
-**Compared to Django:**
-- Async ORM support (tie - Django 4.1+ has it)
-- Flexibility (FastAPI wins - Django is opinionated)
-- Admin panel (Django wins)
-- Batteries included (Django wins - has auth, admin, etc.)
-
-**Decision:** FastAPI for its async-first design and modern Python features.
+**What it costs:** Django brings accounts, permissions and an admin panel. All three had to be written here. For a product with little time that is a good reason to choose Django. For a project that is meant to show how these parts work, it is the point.
 
 ### Why PostgreSQL?
 
-**Compared to MySQL:**
-- JSON support (tie)
-- Full-text search (PostgreSQL wins)
-- ACID compliance (tie)
-- JSON indexes (PostgreSQL wins)
+The data is full of relations: reports belong to programs, comments to reports, and a report can point to another report. The database enforces them, together with unique values, check constraints and enum types. Row locks solve the cases where two requests get in each other's way.
 
-**Compared to MongoDB:**
-- ACID transactions (PostgreSQL wins)
-- Schema validation (tie - Postgres has JSON schema)
-- Joins (PostgreSQL wins)
-- Flexibility (MongoDB wins for unstructured data)
+**What it costs:** Every change to the schema needs a migration. SQLite in the tests is fast but does not behave the same everywhere, so some tests need a real server.
 
-**Decision:** PostgreSQL for ACID guarantees and relational data modeling.
+### Why React and TypeScript?
 
-### Why React + TypeScript?
+React has a library for almost everything, and many developers know it. TypeScript finds a renamed field in every page that uses it.
 
-**Compared to Vue:**
-- Ecosystem size (React wins)
-- TypeScript support (tie)
-- Learning curve (Vue wins - easier)
-- Corporate backing (tie - React by Meta, Vue independent)
-
-**Compared to Svelte:**
-- Maturity (React wins)
-- Job market (React wins)
-- Bundle size (Svelte wins)
-- Learning curve (Svelte wins)
-
-**Decision:** React + TypeScript for its mature ecosystem and industry adoption.
-
-### Why Zustand?
-
-**Compared to Redux:**
-- Boilerplate (Zustand wins - much simpler)
-- DevTools (Redux wins - more mature)
-- Middleware (tie)
-- Bundle size (Zustand wins)
-
-**Compared to Context API:**
-- Performance (Zustand wins - no unnecessary re-renders)
-- Persistence (Zustand wins - built-in)
-- DX (Zustand wins - simpler API)
-
-**Decision:** Zustand for its simplicity and performance.
+**What it costs:** The browser downloads the app before it shows anything, and whoever runs no JavaScript, such as some search engines, sees an empty page. That is fine behind a login. A public blog would need rendering on the server.
 
 ### Why TanStack Query?
 
-**Compared to Redux Toolkit Query:**
-- Flexibility (TanStack wins - not tied to Redux)
-- Cache management (tie)
-- Bundle size (TanStack wins)
-- Learning curve (tie)
+Loading data with `useEffect` and `useState` looks simple until two answers arrive in the wrong order, a page shows old data, or three components load the same thing. TanStack Query solves these once.
 
-**Compared to SWR:**
-- Features (TanStack wins - more complete)
-- Bundle size (SWR wins)
-- Pagination (TanStack wins)
-- Community (tie)
+### Why Zustand?
 
-**Decision:** TanStack Query for its comprehensive feature set and framework-agnostic design.
+It is small, and a store is a hook. It can also be used outside of components, which the API client needs: `useAuthStore.getState().accessToken` works in a function that React knows nothing about.
+
+React's own context would draw every component that uses it again after each change. A Zustand store lets a component name the part it is interested in.
 
 ---
-
-## Performance Considerations
-
-### Database Indexing
-
-Indexes are created for frequently queried columns:
-
-```python
-class User(Base):
-    email: Mapped[str] = mapped_column(
-        String(255),
-        unique=True,
-        index=True  # ← Index for fast lookups
-    )
-```
-
-**Trade-off:**
-- Faster reads (queries using email are fast)
-- Slower writes (index must be updated on insert/update)
-- More disk space (index is stored separately)
-
-### Connection Pooling
-
-Database connections are expensive to create. Connection pooling reuses connections:
-
-```python
-DB_POOL_SIZE=20          # Max connections in pool
-DB_MAX_OVERFLOW=10       # Extra connections when pool is full
-DB_POOL_TIMEOUT=30       # Wait 30s for available connection
-DB_POOL_RECYCLE=1800     # Recycle connections after 30min
-```
-
-**How it works:**
-1. Request arrives
-2. Backend grabs connection from pool
-3. Executes query
-4. Returns connection to pool (doesn't close it)
-5. Next request reuses same connection
-
-**Benefits:**
-- Faster request handling (no connection overhead)
-- Reduced database load (fewer connection negotiations)
-- Better scalability (handle more concurrent requests)
-
-### Redis Caching
-
-Redis is used for frequently accessed data:
-
-```python
-# Without cache
-user = await user_repo.find_by_id(user_id)  # Database query every time
-
-# With cache
-user = await redis.get(f"user:{user_id}")
-if not user:
-    user = await user_repo.find_by_id(user_id)
-    await redis.set(f"user:{user_id}", user, ex=300)  # Cache for 5 min
-```
-
-**Cache invalidation strategies:**
-1. Time-based (TTL) - expire after N seconds
-2. Event-based - invalidate on update/delete
-3. LRU (Least Recently Used) - Redis automatically evicts old keys
-
-### Frontend Code Splitting
-
-Vite automatically splits code by route:
-
-```typescript
-// routes/dashboard/page.tsx is lazy-loaded
-const Dashboard = lazy(() => import('./routes/dashboard/page'));
-```
-
-**Benefits:**
-- Faster initial page load (only load landing page)
-- Subsequent navigation is fast (chunks are cached)
-- Better bandwidth usage (don't load admin panel for regular users)
-
----
-
-## Conclusion
-
-This architecture prioritizes:
-1. **Developer Experience** - Hot reload, type safety, linting
-2. **Security** - Multiple defense layers, modern auth patterns
-3. **Scalability** - Async operations, connection pooling, caching
-4. **Maintainability** - Clear layer separation, domain-driven design
-5. **Production Readiness** - Containerization, migrations, monitoring
-
-Every design decision has trade-offs. This architecture favors correctness, security, and maintainability over raw performance (which can be optimized later if needed).
 
 For more details on specific topics:
 - Design patterns: [PATTERNS.md](./PATTERNS.md)

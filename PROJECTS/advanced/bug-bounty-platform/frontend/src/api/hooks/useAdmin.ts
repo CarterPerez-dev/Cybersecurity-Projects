@@ -40,13 +40,14 @@ import {
   UserResponseError,
 } from '@/api/types'
 import { API_ENDPOINTS, PAGINATION, QUERY_KEYS } from '@/config'
-import { apiClient, QUERY_STRATEGIES } from '@/core/api'
+import { apiClient, getErrorMessage, QUERY_STRATEGIES } from '@/core/api'
 
 export const adminQueries = {
   all: () => QUERY_KEYS.ADMIN.ALL,
   stats: () => QUERY_KEYS.ADMIN.STATS(),
   users: {
     all: () => QUERY_KEYS.ADMIN.USERS.ALL(),
+    lists: () => QUERY_KEYS.ADMIN.USERS.LISTS(),
     list: (page: number, size: number, role?: string) =>
       QUERY_KEYS.ADMIN.USERS.LIST(page, size, role),
     byId: (id: string) => QUERY_KEYS.ADMIN.USERS.BY_ID(id),
@@ -155,7 +156,7 @@ export const useAdminCreateUser = (): UseMutationResult<
     mutationFn: performAdminCreateUser,
     onSuccess: (newUser: UserResponse): void => {
       queryClient.setQueriesData<UserListResponse>(
-        { queryKey: adminQueries.users.all() },
+        { queryKey: adminQueries.users.lists() },
         (oldData) => {
           if (!oldData) return oldData
           return {
@@ -171,7 +172,7 @@ export const useAdminCreateUser = (): UseMutationResult<
       const message =
         error instanceof UserResponseError
           ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_CREATE
+          : getErrorMessage(error, USER_ERROR_MESSAGES.FAILED_TO_CREATE)
       toast.error(message)
     },
   })
@@ -216,7 +217,7 @@ export const useAdminUpdateUser = (): UseMutationResult<
     ): void => {
       queryClient.setQueryData(adminQueries.users.byId(variables.id), updatedUser)
       queryClient.setQueriesData<UserListResponse>(
-        { queryKey: adminQueries.users.all() },
+        { queryKey: adminQueries.users.lists() },
         (oldData) => {
           if (!oldData) return oldData
           return {
@@ -233,7 +234,7 @@ export const useAdminUpdateUser = (): UseMutationResult<
       const message =
         error instanceof UserResponseError
           ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_UPDATE
+          : getErrorMessage(error, USER_ERROR_MESSAGES.FAILED_TO_UPDATE)
       toast.error(message)
     },
   })
@@ -251,7 +252,7 @@ export const useAdminDeleteUser = (): UseMutationResult<void, Error, string> => 
     onSuccess: (_, deletedId: string): void => {
       queryClient.removeQueries({ queryKey: adminQueries.users.byId(deletedId) })
       queryClient.setQueriesData<UserListResponse>(
-        { queryKey: adminQueries.users.all() },
+        { queryKey: adminQueries.users.lists() },
         (oldData) => {
           if (!oldData) return oldData
           return {
@@ -267,7 +268,7 @@ export const useAdminDeleteUser = (): UseMutationResult<void, Error, string> => 
       const message =
         error instanceof UserResponseError
           ? error.message
-          : USER_ERROR_MESSAGES.FAILED_TO_DELETE
+          : getErrorMessage(error, USER_ERROR_MESSAGES.FAILED_TO_DELETE)
       toast.error(message)
     },
   })
@@ -397,7 +398,7 @@ export const useAdminUpdateProgram = (): UseMutationResult<
       const message =
         error instanceof AdminResponseError
           ? error.message
-          : ADMIN_ERROR_MESSAGES.FAILED_TO_UPDATE_PROGRAM
+          : getErrorMessage(error, ADMIN_ERROR_MESSAGES.FAILED_TO_UPDATE_PROGRAM)
       toast.error(message)
     },
   })
@@ -434,7 +435,7 @@ export const useAdminDeleteProgram = (): UseMutationResult<
       const message =
         error instanceof AdminResponseError
           ? error.message
-          : ADMIN_ERROR_MESSAGES.FAILED_TO_DELETE_PROGRAM
+          : getErrorMessage(error, ADMIN_ERROR_MESSAGES.FAILED_TO_DELETE_PROGRAM)
       toast.error(message)
     },
   })
@@ -549,7 +550,7 @@ export const useAdminUpdateReport = (): UseMutationResult<
       const message =
         error instanceof AdminResponseError
           ? error.message
-          : ADMIN_ERROR_MESSAGES.FAILED_TO_UPDATE_REPORT
+          : getErrorMessage(error, ADMIN_ERROR_MESSAGES.FAILED_TO_UPDATE_REPORT)
       toast.error(message)
     },
   })

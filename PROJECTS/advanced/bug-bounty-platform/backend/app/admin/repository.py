@@ -10,10 +10,13 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload
 
-from config import ProgramStatus, ReportStatus, UserRole
+from config import ProgramStatus, ReportStatus, Severity, UserRole
 from program.Program import Program
-from report.Report import Report
+from program.repository import ProgramRepository
+from report.Report import ACCEPTED_STATUSES, Report
+from report.repository import ReportRepository, has_severity, reputation
 from user.User import User
 
 
@@ -58,7 +61,9 @@ class AdminRepository:
             query = query.where(Program.status == status_filter)
 
         result = await session.execute(
-            query.order_by(Program.created_at.desc()).offset(skip).limit(limit)
+            query.options(*ProgramRepository.summary()).order_by(
+                Program.created_at.desc()
+            ).offset(skip).limit(limit)
         )
         return [tuple(row) for row in result.all()]
 
@@ -86,9 +91,13 @@ class AdminRepository:
         program_id: UUID,
     ) -> Program | None:
         """
-        Get program by ID for admin operations
+        Get program by ID with its company for admin operations
         """
-        return await session.get(Program, program_id)
+        return await session.get(
+            Program,
+            program_id,
+            options = [joinedload(Program.company)],
+        )
 
     @classmethod
     async def get_all_reports(
@@ -97,7 +106,7 @@ class AdminRepository:
         skip: int = 0,
         limit: int = 20,
         status_filter: ReportStatus | None = None,
-        severity_filter: str | None = None,
+        severity_filter: Severity | None = None,
     ) -> Sequence[tuple[Report,
                         Program,
                         User]]:
@@ -118,19 +127,22 @@ class AdminRepository:
             query = query.where(Report.status == status_filter)
 
         if severity_filter:
-            query = query.where(Report.severity_submitted == severity_filter)
+            query = query.where(has_severity(severity_filter))
 
         result = await session.execute(
-            query.order_by(Report.created_at.desc()).offset(skip).limit(limit)
+            query.options(
+                *ReportRepository.summary(),
+                *ProgramRepository.summary(),
+            ).order_by(Report.created_at.desc()).offset(skip).limit(limit)
         )
-        return [tuple(row) for row in result.all()]
+        return result.all()
 
     @classmethod
     async def count_all_reports(
         cls,
         session: AsyncSession,
         status_filter: ReportStatus | None = None,
-        severity_filter: str | None = None,
+        severity_filter: Severity | None = None,
     ) -> int:
         """
         Count all reports
@@ -141,21 +153,32 @@ class AdminRepository:
             query = query.where(Report.status == status_filter)
 
         if severity_filter:
-            query = query.where(Report.severity_submitted == severity_filter)
+            query = query.where(has_severity(severity_filter))
 
         result = await session.execute(query)
         return result.scalar_one()
 
     @classmethod
-    async def get_report_by_id(
+    async def lock_report_by_id(
         cls,
         session: AsyncSession,
         report_id: UUID,
     ) -> Report | None:
         """
-        Get report by ID for admin operations
+        Get report by ID with its program and researcher, locked like BaseRepository.lock
         """
-        return await session.get(Report, report_id)
+        return await session.get(
+            Report,
+            report_id,
+            options = [
+                joinedload(Report.program),
+                joinedload(Report.researcher),
+            ],
+            with_for_update = {
+                "key_share": True,
+                "of": Report
+            },
+        )
 
     @classmethod
     async def get_all_users_with_stats(
@@ -166,9 +189,10 @@ class AdminRepository:
         role_filter: UserRole | None = None,
     ) -> Sequence[tuple[User,
                         int,
+                        int,
                         int]]:
         """
-        Get all users with program and report counts
+        Get all users with program count, report count and reputation
         """
         program_count_subq = (
             select(Program.company_id,
@@ -177,11 +201,12 @@ class AdminRepository:
                    ).subquery()
         )
 
-        report_count_subq = (
-            select(Report.researcher_id,
-                   func.count(Report.id).label("report_count")).group_by(
-                       Report.researcher_id
-                   ).subquery()
+        report_stats_subq = (
+            select(
+                Report.researcher_id,
+                func.count(Report.id).label("report_count"),
+                reputation().label("reputation"),
+            ).group_by(Report.researcher_id).subquery()
         )
 
         query = (
@@ -189,12 +214,14 @@ class AdminRepository:
                 User,
                 func.coalesce(program_count_subq.c.program_count,
                               0).label("program_count"),
-                func.coalesce(report_count_subq.c.report_count,
-                              0).label("report_count")
+                func.coalesce(report_stats_subq.c.report_count,
+                              0).label("report_count"),
+                func.coalesce(report_stats_subq.c.reputation,
+                              0).label("reputation"),
             ).outerjoin(program_count_subq,
                         User.id == program_count_subq.c.company_id).outerjoin(
-                            report_count_subq,
-                            User.id == report_count_subq.c.researcher_id
+                            report_stats_subq,
+                            User.id == report_stats_subq.c.researcher_id
                         )
         )
 
@@ -265,7 +292,7 @@ class AdminRepository:
 
         total_bounties = await session.execute(
             select(func.coalesce(func.sum(Report.bounty_amount),
-                                 0)).where(Report.bounty_amount.isnot(None))
+                                 0)).where(Report.status.in_(ACCEPTED_STATUSES))
         )
 
         reports_this_month = await session.execute(

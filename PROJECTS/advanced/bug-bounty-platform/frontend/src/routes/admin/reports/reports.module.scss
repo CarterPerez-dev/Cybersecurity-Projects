@@ -316,6 +316,13 @@
   color: $text-muted;
 }
 
+.error {
+  @include flex-center;
+  padding: $space-12;
+  color: $error-default;
+  font-size: $font-size-sm;
+}
+
 .modal {
   position: fixed;
   inset: 0;

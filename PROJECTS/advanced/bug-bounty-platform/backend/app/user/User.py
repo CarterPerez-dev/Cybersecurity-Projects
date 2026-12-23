@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import String, Text
+from sqlalchemy import CheckConstraint, String, Text
 from sqlalchemy.orm import (
     Mapped,
     mapped_column,
@@ -40,6 +40,10 @@ class User(Base, UUIDMixin, TimestampMixin):
     User account model supporting both researchers and companies
     """
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("email = lower(email)",
+                        name = "email_lowercase"),
+    )
 
     email: Mapped[str] = mapped_column(
         String(EMAIL_MAX_LENGTH),
@@ -76,23 +80,25 @@ class User(Base, UUIDMixin, TimestampMixin):
         String(WEBSITE_MAX_LENGTH),
         default = None,
     )
-    reputation_score: Mapped[int] = mapped_column(default = 0)
 
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
         back_populates = "user",
         cascade = "all, delete-orphan",
+        passive_deletes = True,
         lazy = "raise",
     )
 
     programs: Mapped[list[Program]] = relationship(
         back_populates = "company",
         cascade = "all, delete-orphan",
+        passive_deletes = True,
         lazy = "raise",
     )
 
     reports: Mapped[list[Report]] = relationship(
         back_populates = "researcher",
         cascade = "all, delete-orphan",
+        passive_deletes = True,
         lazy = "raise",
     )
 

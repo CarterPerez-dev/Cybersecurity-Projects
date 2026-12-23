@@ -5,7 +5,7 @@ RefreshToken.py
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -26,6 +26,7 @@ from config import (
     DEVICE_NAME_MAX_LENGTH,
     IP_ADDRESS_MAX_LENGTH,
     TOKEN_HASH_LENGTH,
+    TOKEN_REUSE_GRACE_SECONDS,
 )
 from core.Base import (
     Base,
@@ -35,6 +36,17 @@ from core.Base import (
 
 if TYPE_CHECKING:
     from user.User import User
+
+
+def age_of(moment: datetime) -> timedelta:
+    """
+    Time since a stored moment, negative if it lies ahead
+
+    Handles both timezone aware and naive datetimes for SQLite compatibility
+    """
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo = UTC)
+    return datetime.now(UTC) - moment
 
 
 class RefreshToken(Base, UUIDMixin, TimestampMixin):
@@ -97,17 +109,22 @@ class RefreshToken(Base, UUIDMixin, TimestampMixin):
         self.revoked_at = datetime.now(UTC)
 
     @property
+    def was_just_revoked(self) -> bool:
+        """
+        Check if token was revoked too recently for its reuse to mean theft
+
+        Browser tabs share one cookie, so two of them can send it at the same moment
+        """
+        if self.revoked_at is None:
+            return False
+        return age_of(self.revoked_at) < timedelta(seconds = TOKEN_REUSE_GRACE_SECONDS)
+
+    @property
     def is_expired(self) -> bool:
         """
         Check if token has expired
-
-        Handles both timezone aware and naive datetimes for SQLite compatibility
         """
-        now = datetime.now(UTC)
-        expires = self.expires_at
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo = UTC)
-        return now > expires
+        return age_of(self.expires_at) > timedelta(0)
 
     @property
     def is_valid(self) -> bool:

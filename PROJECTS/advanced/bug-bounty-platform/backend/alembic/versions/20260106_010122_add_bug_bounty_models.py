@@ -438,13 +438,10 @@ def upgrade() -> None:
                   sa.String(length = 500),
                   nullable = True)
     )
-    op.add_column(
-        'users',
-        sa.Column('reputation_score',
-                  sa.Integer(),
-                  nullable = False)
-    )
+    op.add_column('users', sa.Column('reputation_score', sa.Integer(), nullable = True))
     # ### end Alembic commands ###
+    op.execute('UPDATE users SET reputation_score = 0')
+    op.alter_column('users', 'reputation_score', nullable = False)
 
 
 def downgrade() -> None:
@@ -471,3 +468,6 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_programs_company_id'), table_name = 'programs')
     op.drop_table('programs')
     # ### end Alembic commands ###
+    op.execute(
+        'DROP TYPE programstatus, programvisibility, assettype, severity, reportstatus'
+    )

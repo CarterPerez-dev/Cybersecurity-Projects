@@ -17,9 +17,14 @@ from config import (
     settings,
     ProgramStatus,
     ReportStatus,
+    Severity,
     UserRole,
 )
-from core.dependencies import RequireRole
+from core.dependencies import (
+    PageNumber,
+    PageSize,
+    RequireRole,
+)
 from core.responses import (
     AUTH_401,
     CONFLICT_409,
@@ -80,13 +85,8 @@ async def get_platform_stats(
 async def list_programs(
     admin_service: AdminServiceDep,
     _: AdminOnly,
-    page: int = Query(default = 1,
-                      ge = 1),
-    size: int = Query(
-        default = settings.PAGINATION_DEFAULT_SIZE,
-        ge = 1,
-        le = settings.PAGINATION_MAX_SIZE
-    ),
+    page: PageNumber = 1,
+    size: PageSize = settings.PAGINATION_DEFAULT_SIZE,
     status_filter: ProgramStatus
     | None = Query(default = None,
                    alias = "status"),
@@ -149,17 +149,12 @@ async def delete_program(
 async def list_reports(
     admin_service: AdminServiceDep,
     _: AdminOnly,
-    page: int = Query(default = 1,
-                      ge = 1),
-    size: int = Query(
-        default = settings.PAGINATION_DEFAULT_SIZE,
-        ge = 1,
-        le = settings.PAGINATION_MAX_SIZE
-    ),
+    page: PageNumber = 1,
+    size: PageSize = settings.PAGINATION_DEFAULT_SIZE,
     status_filter: ReportStatus
     | None = Query(default = None,
                    alias = "status"),
-    severity_filter: str
+    severity_filter: Severity
     | None = Query(default = None,
                    alias = "severity"),
 ) -> AdminReportListResponse:
@@ -201,13 +196,8 @@ async def update_report(
 async def list_users(
     admin_service: AdminServiceDep,
     _: AdminOnly,
-    page: int = Query(default = 1,
-                      ge = 1),
-    size: int = Query(
-        default = settings.PAGINATION_DEFAULT_SIZE,
-        ge = 1,
-        le = settings.PAGINATION_MAX_SIZE
-    ),
+    page: PageNumber = 1,
+    size: PageSize = settings.PAGINATION_DEFAULT_SIZE,
     role_filter: UserRole | None = Query(default = None,
                                          alias = "role"),
 ) -> AdminUserListResponse:
@@ -286,7 +276,8 @@ async def update_user(
     responses = {
         **AUTH_401,
         **FORBIDDEN_403,
-        **NOT_FOUND_404
+        **NOT_FOUND_404,
+        **CONFLICT_409
     },
 )
 async def delete_user(

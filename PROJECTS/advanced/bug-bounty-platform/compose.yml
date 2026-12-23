@@ -4,7 +4,7 @@
 # =========================================
 
 
-name: ${APP_NAME:-template}
+name: bug-bounty-platform
 
 services:
   # Nginx + Frontend
@@ -14,10 +14,9 @@ services:
       dockerfile: infra/docker/frontend-builder.prod.dockerfile
       args:
         - VITE_API_URL=${VITE_API_URL:-/api}
-        - VITE_APP_TITLE=${VITE_APP_TITLE:-My App}
-    container_name: ${APP_NAME:-template}-nginx
+    container_name: bug-bounty-platform-nginx
     ports:
-      - "${NGINX_HOST_PORT:-8420}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-8420}:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -39,15 +38,21 @@ services:
     build:
       context: ./backend
       dockerfile: ../infra/docker/fastapi.prod.dockerfile
-    container_name: ${APP_NAME:-template}-backend
+    container_name: bug-bounty-platform-backend
     expose:
       - "8000"
     env_file:
       - .env
+    # With FORWARDED_ALLOW_IPS=* the backend believes every X-Forwarded-For header.
+    # That is safe only while nginx is the one way in, so do not publish its port
     environment:
       - ENVIRONMENT=production
       - DEBUG=false
       - RELOAD=false
+      - FORWARDED_ALLOW_IPS=*
+      - SECRET_KEY=${SECRET_KEY:?run just setup first}
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-app_db}
+      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379
     depends_on:
       db:
         condition: service_healthy
@@ -74,14 +79,12 @@ services:
   # PostgreSQL DB
   db:
     image: postgres:18-alpine
-    container_name: ${APP_NAME:-template}-db
-    ports:
-      - "${POSTGRES_HOST_PORT:-3420}:5432"
+    container_name: bug-bounty-platform-db
     volumes:
       - postgres_data:/var/lib/postgresql
     environment:
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?run just setup first}
       - POSTGRES_DB=${POSTGRES_DB:-app_db}
     networks:
       - backend
@@ -104,12 +107,12 @@ services:
   # Redis
   redis:
     image: redis:7-alpine
-    container_name: ${APP_NAME:-template}-redis
-    ports:
-      - "${REDIS_HOST_PORT:-6420}:6379"
+    container_name: bug-bounty-platform-redis
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes ${REDIS_PASSWORD:+--requirepass ${REDIS_PASSWORD}}
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?run just setup first}"]
+    environment:
+      - REDISCLI_AUTH=${REDIS_PASSWORD}
     networks:
       - backend
     deploy:
@@ -125,26 +128,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    restart: unless-stopped
-
-  # Cloudflare Tunnel
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: ${APP_NAME:-template}-tunnel
-    command: tunnel run --token ${CLOUDFLARE_TUNNEL_TOKEN}
-    networks:
-      - backend
-    depends_on:
-      nginx:
-        condition: service_started
-    deploy:
-      resources:
-        limits:
-          cpus: '0.5'
-          memory: 128M
-        reservations:
-          cpus: '0.1'
-          memory: 32M
     restart: unless-stopped
 
 networks:

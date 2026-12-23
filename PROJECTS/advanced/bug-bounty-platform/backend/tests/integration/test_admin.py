@@ -198,35 +198,17 @@ async def test_admin_delete_user(
     admin_user: User,
     admin_auth_headers: dict[str,
                              str],
-    db_session,
+    test_user: User,
 ):
     """
     Admin can delete a user
     """
-    from user.User import User as UserModel
-    from core.security import hash_password
+    url = url_admin_user_by_id(str(test_user.id))
 
-    user_to_delete = UserModel(
-        email = "deleteme@test.com",
-        hashed_password = await hash_password("TestPass123"),
-        full_name = "Delete Me",
-    )
-    db_session.add(user_to_delete)
-    await db_session.flush()
-    await db_session.refresh(user_to_delete)
-    user_id = str(user_to_delete.id)
-
-    response = await client.delete(
-        url_admin_user_by_id(user_id),
-        headers = admin_auth_headers,
-    )
+    response = await client.delete(url, headers = admin_auth_headers)
+    get_response = await client.get(url, headers = admin_auth_headers)
 
     assert response.status_code == 204
-
-    get_response = await client.get(
-        url_admin_user_by_id(user_id),
-        headers = admin_auth_headers,
-    )
     assert get_response.status_code == 404
 
 

@@ -98,6 +98,44 @@ async def test_get_user_by_id(
 
 
 @pytest.mark.asyncio
+async def test_other_accounts_are_not_found(
+    client: AsyncClient,
+    admin_user: User,
+    auth_headers: dict[str,
+                       str],
+):
+    """
+    Program lists show the ID of an owner, which must not lead to address and role
+    """
+    response = await client.get(
+        url_user_by_id(str(admin_user.id)),
+        headers = auth_headers,
+    )
+
+    assert response.status_code == 404
+    assert admin_user.email not in response.text
+
+
+@pytest.mark.asyncio
+async def test_admin_can_look_up_any_account(
+    client: AsyncClient,
+    test_user: User,
+    admin_auth_headers: dict[str,
+                             str],
+):
+    """
+    Admins see all accounts here as well as in the admin panel
+    """
+    response = await client.get(
+        url_user_by_id(str(test_user.id)),
+        headers = admin_auth_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["email"] == test_user.email
+
+
+@pytest.mark.asyncio
 async def test_get_user_unauthenticated(client: AsyncClient, test_user: User):
     """
     Get user without auth returns 401

@@ -13,6 +13,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     field_serializer,
+    field_validator,
 )
 
 
@@ -24,6 +25,16 @@ class BaseSchema(BaseModel):
         from_attributes = True,
         str_strip_whitespace = True,
     )
+
+    @field_validator('*')
+    @classmethod
+    def refuse_nul(cls, value: Any) -> Any:
+        """
+        Refuse NUL characters, which PostgreSQL cannot store in text
+        """
+        if isinstance(value, str) and "\x00" in value:
+            raise ValueError("Text must not contain NUL characters")
+        return value
 
     @field_serializer('*', mode = 'wrap', when_used = 'json')
     def serialize_decimals(

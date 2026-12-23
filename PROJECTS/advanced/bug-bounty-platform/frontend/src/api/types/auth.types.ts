@@ -9,16 +9,46 @@ import { PASSWORD_CONSTRAINTS } from '@/config'
 export const UserRole = {
   UNKNOWN: 'unknown',
   USER: 'user',
+  COMPANY: 'company',
   ADMIN: 'admin',
 } as const
 
 export type UserRole = (typeof UserRole)[keyof typeof UserRole]
 
+export const ASSIGNABLE_ROLE_LABELS: Record<
+  Exclude<UserRole, 'unknown'>,
+  string
+> = {
+  user: 'User',
+  company: 'Company',
+  admin: 'Admin',
+}
+
+// The server takes more addresses than email() does by default, and whoever has one
+// must be able to log in and to be edited
+export const accountEmailSchema = z
+  .string()
+  .email({ pattern: z.regexes.unicodeEmail })
+
+export const newPasswordSchema = z
+  .string()
+  .min(
+    PASSWORD_CONSTRAINTS.MIN_LENGTH,
+    `Password must be at least ${PASSWORD_CONSTRAINTS.MIN_LENGTH} characters`
+  )
+  .max(
+    PASSWORD_CONSTRAINTS.MAX_LENGTH,
+    `Password must be at most ${PASSWORD_CONSTRAINTS.MAX_LENGTH} characters`
+  )
+  .regex(/\p{Uppercase}/u, 'Password must contain at least one uppercase letter')
+  .regex(/\p{Lowercase}/u, 'Password must contain at least one lowercase letter')
+  .regex(/\p{Nd}/u, 'Password must contain at least one digit')
+
 export const userResponseSchema = z.object({
   id: z.string().uuid(),
   created_at: z.string().datetime(),
   updated_at: z.string().datetime().nullable(),
-  email: z.string().email(),
+  email: z.string(),
   full_name: z.string().nullable(),
   is_active: z.boolean(),
   is_verified: z.boolean(),
@@ -35,7 +65,7 @@ export const tokenWithUserResponseSchema = tokenResponseSchema.extend({
 })
 
 export const loginRequestSchema = z.object({
-  username: z.string().email(),
+  username: accountEmailSchema,
   password: z
     .string()
     .min(PASSWORD_CONSTRAINTS.MIN_LENGTH)
@@ -44,19 +74,13 @@ export const loginRequestSchema = z.object({
 
 export const registerRequestSchema = z.object({
   email: z.string().email(),
-  password: z
-    .string()
-    .min(PASSWORD_CONSTRAINTS.MIN_LENGTH)
-    .max(PASSWORD_CONSTRAINTS.MAX_LENGTH),
+  password: newPasswordSchema,
   full_name: z.string().max(255).optional(),
 })
 
 export const passwordChangeRequestSchema = z.object({
   current_password: z.string(),
-  new_password: z
-    .string()
-    .min(PASSWORD_CONSTRAINTS.MIN_LENGTH)
-    .max(PASSWORD_CONSTRAINTS.MAX_LENGTH),
+  new_password: newPasswordSchema,
 })
 
 export const logoutAllResponseSchema = z.object({

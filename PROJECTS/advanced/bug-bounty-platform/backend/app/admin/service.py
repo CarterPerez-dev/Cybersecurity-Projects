@@ -7,8 +7,13 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import ProgramStatus, ReportStatus, UserRole
+from config import ProgramStatus, ReportStatus, Severity, UserRole
 from core.exceptions import ResourceNotFound
+from program.Program import Program
+from program.repository import ProgramRepository
+from report.Report import Report
+from report.repository import ReportRepository
+from user.User import User
 from .repository import AdminRepository
 from .schemas import (
     AdminProgramListResponse,
@@ -21,6 +26,58 @@ from .schemas import (
     AdminUserResponse,
     PlatformStatsResponse,
 )
+
+
+def program_response(
+    program: Program,
+    company: User,
+    report_count: int,
+) -> AdminProgramResponse:
+    """
+    Combine a program with its company info and report count
+    """
+    return AdminProgramResponse(
+        id = program.id,
+        created_at = program.created_at,
+        updated_at = program.updated_at,
+        company_id = program.company_id,
+        company_email = company.email,
+        company_name = company.company_name or company.full_name,
+        name = program.name,
+        slug = program.slug,
+        status = program.status,
+        visibility = program.visibility,
+        response_sla_hours = program.response_sla_hours,
+        report_count = report_count,
+    )
+
+
+def report_response(
+    report: Report,
+    program: Program,
+    researcher: User,
+) -> AdminReportResponse:
+    """
+    Combine a report with its program and researcher info
+    """
+    return AdminReportResponse(
+        id = report.id,
+        created_at = report.created_at,
+        updated_at = report.updated_at,
+        program_id = report.program_id,
+        program_name = program.name,
+        program_slug = program.slug,
+        researcher_id = report.researcher_id,
+        researcher_email = researcher.email,
+        researcher_name = researcher.full_name,
+        title = report.title,
+        severity_submitted = report.severity_submitted,
+        severity_final = report.severity_final,
+        status = report.status,
+        bounty_amount = report.bounty_amount,
+        triaged_at = report.triaged_at,
+        resolved_at = report.resolved_at,
+    )
 
 
 class AdminService:
@@ -53,26 +110,8 @@ class AdminService:
             status_filter = status_filter,
         )
 
-        items = [
-            AdminProgramResponse(
-                id = program.id,
-                created_at = program.created_at,
-                updated_at = program.updated_at,
-                company_id = program.company_id,
-                company_email = company.email,
-                company_name = company.company_name or company.full_name,
-                name = program.name,
-                slug = program.slug,
-                description = program.description,
-                status = program.status,
-                visibility = program.visibility,
-                response_sla_hours = program.response_sla_hours,
-                report_count = report_count,
-            ) for program, company, report_count in results
-        ]
-
         return AdminProgramListResponse(
-            items = items,
+            items = [program_response(*row) for row in results],
             total = total,
             page = page,
             size = size,
@@ -90,38 +129,14 @@ class AdminService:
         if not program:
             raise ResourceNotFound("Program", str(program_id))
 
-        update_data = data.model_dump(exclude_unset = True)
-        for key, value in update_data.items():
-            setattr(program, key, value)
-
-        await self.session.flush()
-        await self.session.refresh(program)
-
-        results = await AdminRepository.get_all_programs(
+        await ProgramRepository.update(
             self.session,
-            skip = 0,
-            limit = 1,
-            status_filter = None
+            program,
+            **data.model_dump(exclude_unset = True),
         )
-        for p, company, report_count in results:
-            if p.id == program_id:
-                return AdminProgramResponse(
-                    id = program.id,
-                    created_at = program.created_at,
-                    updated_at = program.updated_at,
-                    company_id = program.company_id,
-                    company_email = company.email,
-                    company_name = company.company_name or company.full_name,
-                    name = program.name,
-                    slug = program.slug,
-                    description = program.description,
-                    status = program.status,
-                    visibility = program.visibility,
-                    response_sla_hours = program.response_sla_hours,
-                    report_count = report_count,
-                )
 
-        raise ResourceNotFound("Program", str(program_id))
+        report_count = await ReportRepository.count_by_program(self.session, program_id)
+        return program_response(program, program.company, report_count)
 
     async def delete_program(self, program_id: UUID) -> None:
         """
@@ -139,7 +154,7 @@ class AdminService:
         page: int,
         size: int,
         status_filter: ReportStatus | None = None,
-        severity_filter: str | None = None,
+        severity_filter: Severity | None = None,
     ) -> AdminReportListResponse:
         """
         List all reports with program/researcher info
@@ -160,29 +175,8 @@ class AdminService:
             severity_filter = severity_filter,
         )
 
-        items = [
-            AdminReportResponse(
-                id = report.id,
-                created_at = report.created_at,
-                updated_at = report.updated_at,
-                program_id = report.program_id,
-                program_name = program.name,
-                program_slug = program.slug,
-                researcher_id = report.researcher_id,
-                researcher_email = researcher.email,
-                researcher_name = researcher.full_name,
-                title = report.title,
-                severity_submitted = report.severity_submitted,
-                severity_final = report.severity_final,
-                status = report.status,
-                bounty_amount = report.bounty_amount,
-                triaged_at = report.triaged_at,
-                resolved_at = report.resolved_at,
-            ) for report, program, researcher in results
-        ]
-
         return AdminReportListResponse(
-            items = items,
+            items = [report_response(*row) for row in results],
             total = total,
             page = page,
             size = size,
@@ -196,44 +190,19 @@ class AdminService:
         """
         Update a report (admin override)
         """
-        report = await AdminRepository.get_report_by_id(self.session, report_id)
+        report = await AdminRepository.lock_report_by_id(self.session, report_id)
         if not report:
             raise ResourceNotFound("Report", str(report_id))
 
-        update_data = data.model_dump(exclude_unset = True, exclude = {"admin_notes"})
-        for key, value in update_data.items():
-            setattr(report, key, value)
+        update_data = data.model_dump(exclude_unset = True)
 
-        await self.session.flush()
-        await self.session.refresh(report)
+        new_status = update_data.pop("status", None)
+        if new_status is not None:
+            report.move_to(new_status)
 
-        results = await AdminRepository.get_all_reports(
-            self.session,
-            skip = 0,
-            limit = 1000
-        )
-        for r, program, researcher in results:
-            if r.id == report_id:
-                return AdminReportResponse(
-                    id = report.id,
-                    created_at = report.created_at,
-                    updated_at = report.updated_at,
-                    program_id = report.program_id,
-                    program_name = program.name,
-                    program_slug = program.slug,
-                    researcher_id = report.researcher_id,
-                    researcher_email = researcher.email,
-                    researcher_name = researcher.full_name,
-                    title = report.title,
-                    severity_submitted = report.severity_submitted,
-                    severity_final = report.severity_final,
-                    status = report.status,
-                    bounty_amount = report.bounty_amount,
-                    triaged_at = report.triaged_at,
-                    resolved_at = report.resolved_at,
-                )
+        await ReportRepository.update(self.session, report, **update_data)
 
-        raise ResourceNotFound("Report", str(report_id))
+        return report_response(report, report.program, report.researcher)
 
     async def list_users_with_stats(
         self,
@@ -269,10 +238,10 @@ class AdminService:
                 is_active = user.is_active,
                 is_verified = user.is_verified,
                 role = user.role,
-                reputation_score = user.reputation_score,
+                reputation_score = reputation,
                 program_count = program_count,
                 report_count = report_count,
-            ) for user, program_count, report_count in results
+            ) for user, program_count, report_count, reputation in results
         ]
 
         return AdminUserListResponse(
