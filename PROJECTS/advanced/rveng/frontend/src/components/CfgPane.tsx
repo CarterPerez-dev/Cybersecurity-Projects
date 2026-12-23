@@ -15,7 +15,7 @@ interface CfgPaneProps {
 }
 
 export function CfgPane({ cid, target }: CfgPaneProps): React.ReactElement {
-  const { data, isLoading, isError } = useCfg(cid, target)
+  const { data, error } = useCfg(cid, target)
 
   const outEdges = useMemo(() => {
     const map = new Map<number, { dst: number; kind: string }[]>()
@@ -30,11 +30,13 @@ export function CfgPane({ cid, target }: CfgPaneProps): React.ReactElement {
   if (target === null) {
     return <div className={styles.state}>No function selected</div>
   }
-  if (isLoading) {
-    return <div className={styles.state}>Building graph...</div>
+  if (error) {
+    return (
+      <div className={styles.state}>Failed to build graph: {error.message}</div>
+    )
   }
-  if (isError || !data) {
-    return <div className={styles.state}>Failed to build graph</div>
+  if (!data) {
+    return <div className={styles.state}>Building graph...</div>
   }
 
   return (

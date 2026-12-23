@@ -8,8 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from rveng.api.limits import DEV_ORIGIN_REGEX, MAX_BODY_BYTES
-from rveng.api.middleware import BodySizeLimitMiddleware
+from rveng.api.limits import DEV_ORIGIN_REGEX
 from rveng.api.routes import router
 from rveng.api.store import (
     ChallengeStore,
@@ -28,11 +27,20 @@ def create_app(
 ) -> FastAPI:
     """
     Build the rveng API over a challenge store and progress store
+
+    The defaults are folders of this repository, which an installed package
+    does not have
     """
+    if store is None:
+        if not CHALLENGES_ROOT.is_dir():
+            raise FileNotFoundError(
+                f"no challenges at {CHALLENGES_ROOT}: pass create_app() a store "
+                "made with load_store()"
+            )
+        store = load_store(CHALLENGES_ROOT)
     app = FastAPI(title = "rveng")
-    app.state.store = store or load_store(CHALLENGES_ROOT)
+    app.state.store = store
     app.state.progress = progress or SqliteProgress()
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes = MAX_BODY_BYTES)
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex = DEV_ORIGIN_REGEX,

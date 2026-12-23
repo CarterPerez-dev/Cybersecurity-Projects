@@ -8,8 +8,8 @@ from rveng.engine.elf import ElfImage, read_int
 
 DYNSYM = ".dynsym"
 DYNSTR = ".dynstr"
-RELA_PLT = ".rela.plt"
-PLT = ".plt"
+RELOCATION_SECTIONS = frozenset({".rela.plt", ".rela.dyn"})
+STUB_SECTIONS = frozenset({".plt", ".plt.sec", ".plt.got"})
 
 SYM_ENTRY = 24
 SYM_NAME = 0x00
@@ -17,6 +17,7 @@ SYM_NAME = 0x00
 RELA_ENTRY = 24
 RELA_OFFSET = 0x00
 RELA_INFO = 0x08
+NO_SYMBOL = 0
 
 PLT_ENTRY = 16
 JMP_RIP = b"\xff\x25"
@@ -35,8 +36,8 @@ def _dynamic_names(image: ElfImage) -> list[str]:
     dynstr = image.section(DYNSTR)
     if dynsym is None or dynstr is None or dynsym.entsize == 0:
         return []
-    names = image.data[dynstr.offset : dynstr.offset + dynstr.size]
-    body = image.data[dynsym.offset : dynsym.offset + dynsym.size]
+    names = dynstr.file_bytes(image.data)
+    body = dynsym.file_bytes(image.data)
     en = image.header.endian
     out = []
     for base in range(0, len(body) - SYM_ENTRY + 1, SYM_ENTRY):
@@ -46,18 +47,18 @@ def _dynamic_names(image: ElfImage) -> list[str]:
 
 
 def _got_to_name(image: ElfImage, names: list[str]) -> dict[int, str]:
-    rela = image.section(RELA_PLT)
-    if rela is None or rela.entsize == 0:
-        return {}
-    body = image.data[rela.offset : rela.offset + rela.size]
     en = image.header.endian
     mapping = {}
-    for base in range(0, len(body) - RELA_ENTRY + 1, RELA_ENTRY):
-        r_offset = read_int(en + "Q", body, base + RELA_OFFSET)
-        r_info = read_int(en + "Q", body, base + RELA_INFO)
-        sym_index = r_info >> 32
-        if 0 <= sym_index < len(names):
-            mapping[r_offset] = names[sym_index]
+    for section in image.sections:
+        if section.name not in RELOCATION_SECTIONS or section.entsize == 0:
+            continue
+        body = section.file_bytes(image.data)
+        for base in range(0, len(body) - RELA_ENTRY + 1, RELA_ENTRY):
+            r_offset = read_int(en + "Q", body, base + RELA_OFFSET)
+            r_info = read_int(en + "Q", body, base + RELA_INFO)
+            sym_index = r_info >> 32
+            if NO_SYMBOL < sym_index < len(names):
+                mapping[r_offset] = names[sym_index]
     return mapping
 
 
@@ -73,23 +74,19 @@ def plt_map(image: ElfImage) -> dict[int, str]:
     """
     Map each PLT stub address to the imported symbol it jumps to
     """
-    plt = image.section(PLT)
-    if plt is None:
-        return {}
     got_names = _got_to_name(image, _dynamic_names(image))
-    if not got_names:
-        return {}
-    body = image.data[plt.offset : plt.offset + plt.size]
     en = image.header.endian
     result = {}
-    for base in range(0, len(body) - PLT_ENTRY + 1, PLT_ENTRY):
-        entry = body[base : base + PLT_ENTRY]
-        got_slot = _stub_got_slot(entry, plt.addr + base, en)
-        if got_slot is None:
+    for section in image.sections:
+        if section.name not in STUB_SECTIONS:
             continue
-        name = got_names.get(got_slot)
-        if name is not None:
-            result[plt.addr + base] = name
+        body = section.file_bytes(image.data)
+        size = section.entsize or PLT_ENTRY
+        for base in range(0, len(body) - size + 1, size):
+            stub = section.addr + base
+            got_slot = _stub_got_slot(body[base : base + size], stub, en)
+            if got_slot in got_names:
+                result[stub] = got_names[got_slot]
     return result
 
 

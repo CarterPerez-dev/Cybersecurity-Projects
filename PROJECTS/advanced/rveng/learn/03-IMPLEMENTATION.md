@@ -44,17 +44,21 @@ and offers `section(name)`, `symbol(name)`, and `functions()` (symbols whose typ
 is `STT_FUNC`).
 
 The one design note worth internalizing: a section can be `SHT_NOBITS` (`.bss`),
-meaning it occupies memory but no file bytes. `Section.file_bytes` returns empty
-for those, so nothing tries to read file content that is not there.
+meaning it occupies memory but no file bytes. Its header has an offset all the
+same, and other bytes are stored there: in `gate`, `.bss` and `.comment` share
+offset `0x3028`. So the engine reads a section through `Section.file_bytes`,
+which returns empty for `.bss`, and `disassemble_symbol` refuses a symbol in it
+instead of decoding bytes that belong to something else.
 
 ## hex.py: the canonical dump
 
-`hex.py` renders the same layout as `xxd`: an 8-hex-digit offset, sixteen bytes
-of hex split into two groups of eight, then the ASCII gutter. `HexLine.ascii_
-gutter` prints a byte as its character only when it is in the printable range
-`0x20` to `0x7E`, and a `.` otherwise. That gutter is the whole skill of
-`01-hex-reading`: the secret string `the_flag_is_here` is invisible in the hex
-columns but obvious in the gutter, sitting in `.rodata` at file offset `0x2004`.
+`hex.py` renders the same layout as `hexdump -C`: an 8-hex-digit offset, sixteen
+bytes of hex split into two groups of eight, then the ASCII gutter.
+`HexLine.ascii_gutter` prints a byte as its character only when it is in the
+printable range `0x20` to `0x7E`, and a `.` otherwise. That gutter is the whole
+skill of `01-read-the-hex`: in `gate`, the secret string `the_flag_is_here` is
+invisible in the hex columns but obvious in the gutter, sitting in `.rodata` at
+file offset `0x2004`.
 
 ## strings.py: printable runs
 
@@ -90,34 +94,50 @@ Intel syntax is the one where the constant prints as `0x539`; the setting is
 instruction's operands, not just its text.
 
 Every decoded instruction becomes an `Instruction` dataclass carrying its
-address, mnemonic, operand string, raw bytes, and three annotations that the
+address, mnemonic, operand string, raw bytes, and four annotations that the
 higher layers depend on:
 
 - `immediate`: the immediate operand of a non-flow instruction, so `cmp [rbp-4],
   0x539` exposes `0x539`. This is pulled by `_immediate`, which reads the
   `X86_OP_IMM` operand.
-- `branch_target`: for a control-flow instruction (a conditional jump, `call`,
-  or `jmp`), the immediate is the destination address instead of a data value.
-  The engine routes the immediate to `branch_target` for flow ops and to
-  `immediate` for everything else, so the two never get confused.
+- `branch_target`: for a branch that names its destination (a conditional jump, a
+  `loop`, a direct `call` or `jmp`), the immediate is the destination address
+  instead of a data value. capstone puts all of those in its
+  `CS_GRP_BRANCH_RELATIVE` group. The engine routes the immediate to
+  `branch_target` for them and to `immediate` for everything else, so the two
+  never get confused.
 - `rip_target`: for a RIP-relative memory operand, the absolute address it
   points at, computed by `_rip_target` as `instruction address + instruction
   size + displacement`. This is how `lea rax, [rip+X]` loading the secret string
   resolves to `0x402004`.
+- `absolute_targets`: addresses written out in full inside the instruction, like
+  the `mov rdi, 0x401164` with which `_start` hands `main` to libc. An address
+  and any other number look the same there, so `_absolute_targets` asks the
+  image: the number has to fall inside a loaded section of a file with fixed
+  addresses. `0x401164` does. `0x539` does not, so it stays a plain number.
+
+What an instruction does is decided from `operation`, never from `mnemonic`.
+capstone writes prefixes into the mnemonic, so a program built with
+`-fcf-protection` has a `notrack jmp` where another has a `jmp`. `operation` is
+the last word of it, the same for both. An instruction with a branch target whose
+operation is neither `call` nor `jmp` is a conditional branch.
 
 There are three ways to disassemble:
 
 - `disassemble_symbol` uses a symbol's section index, value, and size to carve
   exactly that function's bytes. This is the clean path when symbols exist.
-- `disassemble_at` disassembles from a raw virtual address until the first `ret`.
-  This is the path for a stripped binary, where you have an address (from
-  discovery) but no size.
+- `disassemble_at` disassembles from a raw virtual address until the first `ret`,
+  or for 4096 bytes if none comes before that. This is the path for a stripped
+  binary, where you have an address (from discovery) but no size.
 - `disassemble_text` decodes the whole `.text` section for whole-binary analysis
   like cross-referencing.
 
 `find_gate` returns the first comparison instruction that carries an immediate,
-which for `gate` is the `cmp ..., 0x539`. That is the machine reading the gate
-the same way a learner does.
+which in `check` is the `cmp ..., 0x539`. That is the machine reading the gate
+the same way a learner does. It only works on the right function: in `main` the
+first such comparison is the `argc > 1` test at `0x401185`. That is why the API
+does not use it to mark the gate, and takes the address from the `gate` field of
+`challenge.json` instead.
 
 ## plt.py: giving imported calls their names back
 
@@ -126,26 +146,36 @@ A stripped or dynamically linked binary calls libc functions through PLT stubs.
 
 - `_dynamic_names` reads `.dynsym` and resolves each dynamic symbol's name from
   `.dynstr`.
-- `_got_to_name` reads `.rela.plt`. Each relocation has a target GOT address
-  (`r_offset`) and a packed `r_info` whose top 32 bits are the dynamic-symbol
-  index. It maps each GOT slot to the imported name.
-- `_stub_got_slot` finds the `jmp [rip+disp]` inside a 16-byte PLT entry (the
-  opcode is `ff 25`) and computes which GOT slot it jumps through, as `entry
-  address + jump offset + 6 + displacement`.
-- `plt_map` ties it together: for every PLT stub, find its GOT slot, look up the
-  name bound to that slot.
+- `_got_to_name` reads `.rela.plt` and `.rela.dyn`. Each relocation has a target
+  GOT address (`r_offset`) and a packed `r_info` whose top 32 bits are the
+  dynamic-symbol index. It maps each GOT slot to the imported name. Index 0 means
+  the relocation has no symbol, so it is skipped.
+- `_stub_got_slot` finds the `jmp [rip+disp]` inside one stub (the opcode is
+  `ff 25`) and computes which GOT slot it jumps through, as `stub address + jump
+  offset + 6 + displacement`.
+- `plt_map` ties it together: for every stub in `.plt`, `.plt.sec` and
+  `.plt.got`, find its GOT slot, look up the name bound to that slot.
 
 For `gate` this produces exactly `0x401030 -> puts`, `0x401040 -> printf`,
 `0x401050 -> atoi`. That is why the disassembly of `main` can show `call atoi`
 instead of `call 0x401050`.
 
+`gate` only has a `.plt`. The other two sections show up in hardened builds, such
+as `/usr/bin/ls` on Ubuntu 22.04. With `-fcf-protection` every stub has to begin
+with an `endbr64`, which no longer fits into a 16-byte `.plt` entry, so the linker
+splits it and calls go to the half in `.plt.sec`. A function the program also
+reaches through its GOT gets its stub in `.plt.got` and its relocation in
+`.rela.dyn`. The tests cover that layout with `gate_hardened`, the same source
+built this way.
+
 ## xref.py and cfg.py: structure over the instruction stream
 
 `xref.py` turns decoded instructions into references. Every `branch_target`
-becomes a call or branch reference, every `rip_target` becomes a data reference.
-`build_xrefs` groups them by the address they point at, so you can ask "who
-references `check`?" and `xrefs_to` filters to one target. Running it over the
-sample finds `main` calling `check`.
+becomes a call or branch reference, every `rip_target` and every absolute target
+becomes a data reference. `build_xrefs` groups them by the address they point at,
+so you can ask "who references `check`?" and `xrefs_to` filters to one target.
+Running it over the sample finds `main` calling `check`, and `_start` passing the
+address of `main`. In a stripped binary that second one is how you find `main`.
 
 `cfg.py` builds a control-flow graph for a single function using the classic
 leader algorithm:
@@ -157,7 +187,8 @@ leader algorithm:
 2. `build_cfg` slices the instruction stream at those leaders into `BasicBlock`s.
 3. It connects them: a conditional branch emits a `taken` edge to its target and
    a `fallthrough` edge to the next block; a `jmp` emits a `jump` edge; a plain
-   block falls through; a `ret` emits nothing.
+   block falls through; a `ret` emits nothing. Neither does the `jmp rax` that a
+   `switch` compiles to, because its target is not in the instruction.
 
 For `check`, this produces the diamond you would expect: an entry block with the
 `cmp`/`jne`, a taken edge to the fail path and a fallthrough edge to the success
@@ -168,11 +199,24 @@ path.
 When a binary is stripped, `functions()` returns nothing, so navigation needs
 another anchor. `discover_functions` scans every executable section for the
 standard function prologue `55 48 89 e5`, which is `push rbp; mov rbp, rsp`, the
-frame setup that begins most `-O0` functions. Each hit becomes a `Discovered
-Function` labeled `sub_<address>`. On `gate_stripped` this rediscovers the entry
-of `check` at `0x401146` even though its name is gone, and the disassembly-by-
-address path takes over from there. This is exactly how you work a real stripped
-binary: no names, so you find code by its shape.
+frame setup that begins most `-O0` functions. In a hardened build an `endbr64`
+comes first, and the function starts there, because that is the address calls go
+to.
+
+The bytes alone are not enough. In `gate_stripped` they also appear at
+`0x40111d`, in the middle of the runtime's `__do_global_dtors_aux`, right after a
+`jne`. When that branch is not taken, execution runs straight into them. Nothing
+runs into the start of a function: the instruction before it is the end of
+another function (a `ret`, a `jmp`, a call or a system call that never returns)
+or padding. The system call matters in small programs without libc, whose exit
+function ends with the `syscall` that exits. So `_run_into` disassembles the
+section, collects every address that execution can run into, and a match at one of
+those is dropped.
+
+On `gate_stripped` this leaves exactly `check` at `0x401146` and `main` at
+`0x401164`. Each becomes a `DiscoveredFunction` labeled `sub_<address>`, and the
+disassembly-by-address path takes over from there. This is exactly how you work a
+real stripped binary: no names, so you find code by its shape.
 
 ## challenge.py: the grader and the reveal
 

@@ -583,8 +583,11 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "capstone" },
+]
+
+[package.optional-dependencies]
+api = [
     { name = "fastapi" },
-    { name = "pyelftools" },
     { name = "uvicorn" },
 ]
 
@@ -592,26 +595,30 @@ dependencies = [
 dev = [
     { name = "httpx" },
     { name = "mypy" },
+    { name = "pyelftools" },
     { name = "pytest" },
     { name = "ruff" },
+    { name = "rveng", extra = ["api"] },
     { name = "yang-fmt" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "capstone", specifier = ">=5.0.9" },
-    { name = "fastapi", specifier = ">=0.139.0" },
-    { name = "pyelftools", specifier = ">=0.33" },
-    { name = "uvicorn", specifier = ">=0.50.0" },
+    { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.164.0" },
+    { name = "uvicorn", marker = "extra == 'api'", specifier = ">=0.50.0" },
 ]
+provides-extras = ["api"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "mypy", specifier = ">=1.19.1" },
+    { name = "pyelftools", specifier = ">=0.33" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "ruff", specifier = ">=0.17.6" },
-    { name = "yang-fmt", git = "https://github.com/CarterPerez-dev/yang?tag=v1.0.0" },
+    { name = "rveng", extras = ["api"] },
+    { name = "yang-fmt", url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" },
 ]
 
 [[package]]
@@ -663,7 +670,14 @@ wheels = [
 [[package]]
 name = "yang-fmt"
 version = "1.0.0"
-source = { git = "https://github.com/CarterPerez-dev/yang?tag=v1.0.0#51408e47d8226b0f5599726ebd415e0bce0b535f" }
+source = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 dependencies = [
     { name = "platformdirs" },
+]
+sdist = { hash = "sha256:90ff306797540bd291ba3b4aab9e7a96bbb2949b8f9ccd21d11c7d658f567433" }
+
+[package.metadata]
+requires-dist = [
+    { name = "platformdirs", specifier = ">=3.5.1" },
+    { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.1" },
 ]

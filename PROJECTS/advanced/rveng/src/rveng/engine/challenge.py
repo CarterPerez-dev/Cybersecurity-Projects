@@ -64,6 +64,7 @@ class Challenge:
     binary: bytes
     source: str
     answer: AnswerSpec
+    gate: int | None = None
 
     @property
     def category(self) -> Category:

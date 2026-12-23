@@ -57,8 +57,9 @@ engine/challenge.py the challenge model and the solve-then-reveal grader
 ```
 
 The dependency direction is strict: everything depends on `elf.py` and its byte
-buffer, `disasm.py` feeds `xref.py` and `cfg.py`, and `challenge.py` depends on
-`patch.py` for patch grading. Nothing points back up toward the API.
+buffer, `disasm.py` feeds `xref.py`, `cfg.py` and `discover.py`, and
+`challenge.py` depends on `patch.py` for patch grading. Nothing points back up
+toward the API.
 
 ## The API layer
 
@@ -69,11 +70,14 @@ exposes read-only analysis of them, and grades submissions.
 api/app.py        builds the FastAPI app over a challenge and a progress store
 api/routes.py     defines every route
 api/store.py      loads challenges from disk; the progress store (Protocol + impls)
-api/schemas.py    the Pydantic response and request shapes
+api/schemas.py    the Pydantic shapes of responses, requests and challenge.json
 api/limits.py     size and length caps for untrusted input
-api/middleware.py a body-size cap enforced before the body is parsed
 api/server.py     the ASGI entry point (create_app())
 ```
+
+One of those caps is on the whole request body. The router in `routes.py` passes it
+to FastAPI as `max_body_size`, so a body over 64 KiB is answered with 413 before
+it is parsed, whether it announces its length or arrives in chunks.
 
 The routes are deliberately boring. Given a challenge id they return a hex view,
 an ELF summary, a disassembly, a control-flow graph, cross-references, or the
@@ -105,7 +109,9 @@ browser
 The engine did the analysis; the API only translated ids to calls and objects to
 JSON. Crucially, the gate-highlight annotation on the disassembly is withheld
 until the challenge is solved, so a learner sees honest raw disassembly first and
-the "this is the gate" hint only after they have found it themselves.
+the "this is the gate" hint only after they have found it themselves. The address
+to highlight comes from the challenge's `challenge.json`, so no other comparison
+in the binary is ever presented as the gate.
 
 ## Progress behind an interface
 
@@ -132,10 +138,17 @@ routes ---> ProgressStore (protocol)
   InMemoryProgress    SqliteProgress    (host app plugs its own here)
 ```
 
+The store outlives the challenges: it sits in a volume, and a challenge folder can
+be renamed or removed at any time. So `/api/progress` reports only the solved
+challenges that are loaded right now. The record of the others stays, and counts
+again when a challenge with that id is back.
+
 ## The deployment topology
 
 rveng self-hosts on localhost with Docker. There is no cloud, no TLS, no domain,
-no account. Two containers in production:
+no account. Because nobody logs in, both stacks publish their port on `127.0.0.1`
+only, so other machines on the network cannot reach them. Two containers in
+production:
 
 ```
 PROD (compose.yml, project "rveng")        DEV (dev.compose.yml, project "rveng-dev")
@@ -165,3 +178,12 @@ importing `rveng.engine`, reusing the challenge assets as-is, pointing the
 React components. The engine and content come along unchanged. That is the
 difference between building a throwaway project and building a feature that
 happens to also stand alone.
+
+The package is split along the same line. Installing `rveng` brings capstone and
+nothing else, because that is all the engine imports. A host that also wants the
+HTTP routes installs `rveng[api]`, which adds FastAPI and uvicorn. The challenges
+are not part of the package, so the host says where they are:
+
+```
+create_app(store = load_store(Path("challenges")), progress = host_progress)
+```

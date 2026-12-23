@@ -24,6 +24,8 @@ E_SHENTSIZE = 0x3A
 E_SHNUM = 0x3C
 E_SHSTRNDX = 0x3E
 
+ET_EXEC = 2
+
 SHDR_SIZE = 64
 SH_NAME = 0x00
 SH_TYPE = 0x04
@@ -192,6 +194,12 @@ class ElfImage:
 
     def functions(self) -> list[Symbol]:
         return [s for s in self.symbols if s.type == STT_FUNC]
+
+    def is_fixed_address(self, value: int) -> bool:
+        return self.header.e_type == ET_EXEC and any(
+            s.flags & SHF_ALLOC and s.addr <= value < s.addr + s.size
+            for s in self.sections
+        )
 
 
 def parse_header(data: bytes) -> ElfHeader:

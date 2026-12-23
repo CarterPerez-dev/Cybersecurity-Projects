@@ -79,7 +79,9 @@ five modules, each grounded in the sample `gate` binary:
 
 - Confirmed against the real binary: the magic number is `0x539` (1337), the
   deciding function is `check` at 0x401146, and the gate is the `jne` at
-  0x401154. These are the concrete answers the sample's challenges grade.
+  0x401154. Those are the facts of `gate`, which challenge 05 ships. A revealed
+  source must not answer another challenge, so the other five ship builds with
+  their own function name, number and secret at the same addresses.
 - The reveal-after-solve ordering is the load-bearing pedagogy: source is
   withheld until a correct submission, which is only possible because every
   answer is machine-checkable.

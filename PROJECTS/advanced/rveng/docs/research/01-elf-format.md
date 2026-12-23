@@ -94,8 +94,8 @@ describe segments: how the file maps into memory at load time. From
 | 0x2df8 | 0x403df8 | 0x230 | RW | .data .bss and relro |
 
 Sections are the linker/analysis view. Segments are the loader view. The engine
-parses sections for the learning modules (naming, layout) and can show segments
-for the elf-anatomy module to explain how file bytes become a running process.
+parses sections, which is all the challenges need. It reads `e_phoff` with the
+rest of the header but not the table behind it, so no view shows segments.
 
 ## Symbol table (Elf64_Sym)
 
@@ -109,24 +109,27 @@ for the elf-anatomy module to explain how file bytes become a running process.
 | 0x401164 | 126 | FUNC | GLOBAL | main |
 
 Each symbol carries value (address), size, a type (FUNC/OBJECT/etc.), a binding
-(LOCAL/GLOBAL/WEAK), and a section index. `check` at 0x401146 with size 30 is
+(LOCAL/GLOBAL/WEAK), and a section index. The function at 0x401146 with size 30
+(`check` here, `judge` in the build that the strings-symbols challenge ships) is
 the target of the strings-symbols and disassembly modules. A stripped binary
 has no `.symtab`, which is why later challenges can strip symbols to force
 learners into raw disassembly.
 
-## What we hand-roll vs delegate
+## What we hand-roll, and what checks it
 
-Hand-roll (this is the ELF-format learning surface):
+Hand-rolled, because this is the ELF-format learning surface:
 - e_ident + Elf64_Ehdr field parse from raw bytes (the table above).
 - Section header table walk: read e_shoff/e_shnum/e_shentsize, iterate entries,
   resolve names via e_shstrndx.
+- Symbol table walk: `.symtab` with its names from `.strtab`.
+- Import names, in `plt.py`: `.dynsym`, `.dynstr` and the relocation tables.
 
-Delegate to pyelftools where hand-rolling adds no pedagogical value:
-- Program header details, relocation tables, dynamic section, DWARF.
+Not parsed at all: program headers, the dynamic section, DWARF.
 
-pyelftools 0.33 is the installed reference and is used to cross-check the
-hand-rolled parser in the M1 known-answer tests: the hand-rolled header and
-section fields must equal what pyelftools reports for the same binary.
+pyelftools 0.33 is a development dependency that the engine never imports. The
+tests use it as a second opinion: for the same binary, the entry point, the
+number of sections, the address of `.text` and the value of `check` must equal
+what pyelftools reports.
 
 ## Facts an adversarial check confirmed or corrected
 
