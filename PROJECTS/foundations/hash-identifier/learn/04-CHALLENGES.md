@@ -8,34 +8,34 @@ For every challenge: **write the test first.** Then make the test pass. That's t
 
 ### Challenge 1.1: Add a new prefix rule
 
-`PREFIX_RULES` has ~25 entries today. There are dozens more. Pick one from the list below and add it:
+`PREFIX_RULES` has about 30 entries today. There are dozens more. Pick one from the list below and add it:
 
-| Prefix       | Algorithm          | Where it comes from                       |
-| ------------ | ------------------ | ----------------------------------------- |
-| `$pbkdf2$`   | PBKDF2-SHA1 (Atlassian) | Older Atlassian / Jira hashes        |
-| `$ml$`       | macOS / iCloud Keychain | Apple PBKDF2-SHA512                  |
-| `{x-pbkdf2}` | PBKDF2 (some Atlassian)  | LDAP-style wrapper                  |
-| `$sha1$`     | sha1crypt          | A rare crypt(3) variant                   |
-| `$md5,`      | Solaris MD5 crypt  | Note the comma instead of `$` — be careful |
+| Prefix      | Algorithm               | Where it comes from                                    |
+| ----------- | ----------------------- | ------------------------------------------------------ |
+| `$pbkdf2$`  | PBKDF2-SHA1 (passlib)   | passlib, a Python library for storing passwords        |
+| `{PKCS5S2}` | PBKDF2-SHA1 (Atlassian) | Jira and other Atlassian products                      |
+| `$ml$`      | PBKDF2-SHA512 (macOS)   | macOS 10.8 and newer, written the way hashcat wants it |
+| `$sha1$`    | sha1crypt               | NetBSD and Juniper network devices                     |
+| `$md5,`     | Solaris MD5 crypt       | Solaris. Be careful, it ends in a comma, not in a `$`  |
 
 **Steps:**
 
-1. Open `hash_identifier.py`. Add one row to `PREFIX_RULES`.
-2. Open `test_hash_identifier.py`. Copy an existing prefix test (e.g. `test_argon2id_prefix_is_recognized`). Rename it. Replace the input string with a sample of your new prefix. Update the assertion.
-3. Run `just test`. The new test should pass. The meta-test `test_every_prefix_rule_is_recognized_with_high_confidence` should also still pass.
-4. Run the tool on your new input: `just run -- '$pbkdf2$...'`. Confirm the new algorithm shows up.
+1. Get a real hash to test with. hashcat's [example hashes](https://hashcat.net/wiki/doku.php?id=example_hashes) page has one for every prefix in the list. Open it and search for the prefix.
+2. Open `test_hash_identifier.py`. Add a line to `REAL_SAMPLES`: the name you want to see, a few spaces, and the hash. Run `just test` and watch your line fail.
+3. Open `hash_identifier.py`. Add one row to `PREFIX_RULES`, with exactly the same name. Run `just test` again. Everything should pass now.
+4. Run the tool on your hash: `just run -- '...'`, in single quotes. Confirm the new algorithm shows up.
 
 **What you learn:** the table-driven design pays off — you wrote zero new logic, just data. That's the goal.
 
 ### Challenge 1.2: Add a length to HEX_LENGTH_RULES
 
-There's no rule for 24 hex chars (96 bits) right now. That length is rare but `Tiger-128` and some old custom hashes produce it.
+There's no rule for 8 hex chars (32 bits) right now. That is the size of CRC-32, the checksum inside ZIP and PNG files. It is made to catch accidents, not attackers, but hashcat has a mode for it all the same (11500).
 
-1. Add `24: ["Tiger-128"]` to `HEX_LENGTH_RULES`.
-2. Write a test (`test_tiger128_length_returns_tiger128`).
-3. Run `just test`.
+1. Let Python compute a real one: `uv run python -c "import zlib; print(format(zlib.crc32(b'password'), '08x'))"`.
+2. Write a test with it (`test_crc32_length_returns_crc32`). Run `just test` and watch it fail.
+3. Add `8: ["CRC-32"]` to `HEX_LENGTH_RULES`. Run `just test` again.
 
-**Twist:** what should happen if someone passes a 24-character string that *isn't* hex? The existing `_is_hex` check should handle it. Read step 3 of `identify()` and confirm.
+**Twist:** what should happen if someone passes an 8-character string that *isn't* hex, like the word `password`? The existing `_is_hex` check should handle it. Read step 3 of `identify()` and confirm.
 
 ### Challenge 1.3: Add a `--json` output mode
 
@@ -54,12 +54,12 @@ Right now the CLI only prints a colored table. Add a `--json` flag that prints t
 
 ### Challenge 2.1: Read hashes from a file or stdin
 
-Right now the tool takes one hash per invocation. Real workflows have files with millions of hashes. Extend the CLI so it can take input from a file (`--file hashes.txt`) or from standard input when no positional argument is given (so `cat hashes.txt | hashid` works).
+Right now the tool takes one hash per invocation. Real workflows have files with millions of hashes. Extend the CLI so it can take input from a file (`--file hashes.txt`) or from standard input when no positional argument is given (so `cat hashes.txt | uv run hashid` works).
 
 **Hints:**
 
 - Make the positional `hash` argument optional with `nargs="?"`.
-- Add `--file` with `type=argparse.FileType("r")`.
+- Add `--file` with `type=Path` (`from pathlib import Path`), and open the file after `parse_args()` is done: `with args.file.open() as lines:`. Older tutorials use `type=argparse.FileType("r")` here. Python 3.14 deprecated it, because it opens the file before the rest of the command line has been checked.
 - Use `sys.stdin.read()` (or iterate `sys.stdin` line-by-line) when both are missing.
 - The output for batch input should be different — probably one line per input, not a colored table for each. Decide what format makes sense and document it.
 
@@ -81,11 +81,12 @@ Next step: hashcat -m 3200 -a 0 '$2b$12$EixZ...' wordlist.txt
 
 - `Optional` fields on a dataclass need defaults: `hashcat_mode: int | None = None`.
 - The mode lookup is another data table — keep the data-driven design.
+- The three `test_hint_...` tests describe the nudge as it is today. Change them to the text you want first, and watch them fail.
 - John the Ripper uses different names (e.g. `bcrypt`, `raw-md5`). Add those too if you're feeling generous.
 
 ### Challenge 2.3: Recognize more "not a hash" inputs
 
-Step 5 only catches JWTs and base64 blobs. Many other things get pasted into hash identifiers by accident. Add detectors for:
+Step 5 only catches JWTs and base64. Many other things get pasted into hash identifiers by accident. Add detectors for:
 
 - **URLs** — start with `http://` or `https://`. Tell the user it's a URL.
 - **Hex with `0x` prefix** — Ethereum addresses, memory addresses. Tell the user.
@@ -133,7 +134,7 @@ Once you know the algorithm, you also implicitly know how hard the hash is to cr
 
 Add a `crack_difficulty: Literal["trivial", "moderate", "hard", "very_hard"]` field to `HashCandidate`, filled in from a per-algorithm table. Print it in the output table.
 
-**Twist:** for parameterized hashes (bcrypt cost factor, Argon2 memory/time), parse the parameters out of the PHC string. A bcrypt hash with cost factor 4 is much weaker than one with cost factor 14. Have your output reflect that:
+**Twist:** for parameterized hashes (bcrypt cost factor, Argon2 memory/time), parse the parameters out of the hash string. A bcrypt hash with cost factor 4 is much weaker than one with cost factor 14. Have your output reflect that:
 
 ```
 algorithm  difficulty  reason
@@ -147,11 +148,16 @@ bcrypt     very_hard   cost=14 — paranoid setting
 
 ### Challenge 4.1: Run identification against a real breach dump
 
-The [HaveIBeenPwned](https://haveibeenpwned.com/Passwords) password file is a publicly-distributed list of ~1 billion SHA-1 hashes of leaked passwords, available as a torrent. (Use the **SHA-1** version, not the NTLM version — and use it only for educational analysis; don't try to "crack" it for any malicious purpose. The hashes themselves are public.)
+[Have I Been Pwned](https://haveibeenpwned.com/Passwords) publishes a huge list of leaked passwords as SHA-1 hashes. You get it with their [Pwned Passwords Downloader](https://github.com/HaveIBeenPwned/PwnedPasswordsDownloader). (Use the **SHA-1** version, not the NTLM version — and use it only for educational analysis; don't try to "crack" it for any malicious purpose. The hashes themselves are public.)
 
-Run your tool against the first 1000 lines. Confirm it identifies them all as SHA-1 (40 hex chars). Measure throughput: how many hashes per second can your tool process? Where's the bottleneck?
+Two things to know before you start:
 
-**Bigger lesson:** the brain is microseconds; the bottleneck is the CLI printing. To process millions of hashes you'd skip `rich` and stream JSON to stdout. That's a different program for a different use case.
+- Run the downloader with `--single`. Without it you get about a million small files, and they leave out the first five characters of every hash. Either way it is a big download.
+- Each line is a hash, a colon, and how often that password was seen, like `000000005AD76BD555C1D6D771DE417A4B87E4B4:10`. Your tool only wants the hash, so cut off the rest: `head -n 1000 pwnedpasswords.txt | cut -d: -f1 > hashes.txt`.
+
+Run your tool against those 1000 lines (challenge 2.1 taught it to read a file). Confirm it identifies them all as SHA-1 (40 hex chars). Measure throughput: how many hashes per second can your tool process? Where's the bottleneck?
+
+**Bigger lesson:** the brain needs a few microseconds per hash. Drawing a table with `rich` takes about a hundred times as long, and starting Python for every single hash takes longer still, about a tenth of a second. To process millions of hashes you'd start the program once, skip `rich`, and stream JSON to stdout. That's a different program for a different use case.
 
 ### Challenge 4.2: Compare to `hashid` and `name-that-hash`
 
@@ -175,7 +181,7 @@ Write up your findings. This is exactly the kind of work security researchers do
 **Hints:**
 
 - Read [pre-commit's hook tutorial](https://pre-commit.com/#new-hooks).
-- For each line of each changed file, run `identify(line)`. If the top candidate is HIGH confidence and isn't a generic-PHC or not-a-hash, refuse.
+- For each line of each changed file, run `identify(line)`. If the top candidate is HIGH confidence, refuse. The generic `$name$` match and the JWT and base64 hints are always LOW, so they never block a commit.
 - Exit code 1 = block the commit; exit code 0 = allow it.
 - Add allowlist comments like `# pragma: allow-hash` so that legitimate test fixtures don't get blocked.
 

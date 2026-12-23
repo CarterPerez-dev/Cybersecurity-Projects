@@ -67,9 +67,9 @@ Here's what happens when you type `just run -- 5f4dcc3b5aa765d61d8327deb882cf99`
                               │               ▼                     │
                               │  ┌─────────────────────────────┐    │
                               │  │ Step 3: hex + length match? │    │
-                              │  │  → 32 hex chars → MD5/NTLM..│ ✔  │
+                              │  │  → 32 hex chars → MD5/NTLM..│    │
                               │  └────────────┬────────────────┘    │
-                              │               │                     │
+                              │  match        │                     │
                               │       returns [HashCandidate, ...]  │
                               └────────────────┬────────────────────┘
                                                │
@@ -113,7 +113,7 @@ This shape — "try the strongest signal first, fall back to weaker ones" — is
                       ▼
         ┌────────────────────────────────┐
         │ Step 2: special shapes?        │ HIGH/MEDIUM
-        │ NetNTLMv2 / NetNTLMv1 (`::`)   │ ────────►  return
+        │ NetNTLMv2 / NetNTLMv1 records  │ ────────►  return
         │ MySQL5  (`*` + 40 upper hex)   │ first match
         │ DES crypt  (13 chars)          │
         └─────────────┬──────────────────┘
@@ -128,38 +128,39 @@ This shape — "try the strongest signal first, fall back to weaker ones" — is
                       │ not hex
                       ▼
         ┌────────────────────────────────┐
-        │ Step 4: generic `$algo$...`?   │ LOW
-        │ Looks like a PHC string but    │ ────────►  return
-        │ we have no specific rule.      │ generic match
-        │ Report it as a generic PHC.    │
+        │ Step 4: generic `$name$...`?   │ LOW
+        │ It has a marker like the ones  │ ────────►  return
+        │ in step 1, but not one we know.│ generic match
+        │ Report the name inside it.     │
         └─────────────┬──────────────────┘
                       │ no
                       ▼
         ┌────────────────────────────────┐
         │ Step 5: shape hint?            │ LOW
-        │ Looks like a JWT (eyJ...) or   │ ────────►  return
-        │ base64 (`+`, `/`, `=`)?        │ "not a hash"
-        │ Tell the user it's not a hash. │
+        │ A JWT (`eyJ` plus dots), or    │ ────────►  return
+        │ base64 from end to end?        │ shape hint
+        │ Tell the user what it is.      │
         └─────────────┬──────────────────┘
                       │ no
                       ▼
         ┌────────────────────────────────┐
         │ Step 6: give up.               │ none
         │ Return empty list.             │ ────────►  []
-        │ CLI prints "could not identify"│
+        │ CLI prints "No identification  │
+        │ possible."                     │
         └────────────────────────────────┘
 ```
 
 Order matters here, and the order isn't arbitrary. We always try **the most specific test first** and **the most general test last**:
 
-1. PHC prefixes are dead giveaways — the hash itself names the algorithm.
+1. Prefixes are dead giveaways — the hash itself names the algorithm.
 2. Special shapes (NetNTLM, MySQL5, DES crypt) are also strong: they have distinctive structures.
 3. Hex + length is a *narrowing* signal, not a definitive one — it picks a family, not a member.
-4. Generic PHC fallback catches hashes that *look* PHC-shaped but aren't in our table.
+4. The generic fallback catches hashes that have a `$name$` marker but aren't in our table.
 5. Shape hints handle the common "I pasted the wrong thing" case (people drop JWTs into hash identifiers all the time).
 6. Empty list = honest "I don't know."
 
-If we reversed the order — say, checked length before prefix — we would misclassify a bcrypt hash as "60 hex chars, no length rule" because we'd never look at its `$2b$` prefix. Order encodes priority.
+The order decides who wins when two steps match the same string. A bcrypt hash has a `$name$` marker, so step 4 would take it as well. Run step 4 before step 1 and the tool answers "MCF/PHC-style hash (2b)" at LOW confidence, although the prefix table knows exactly what it is. Not every pair of steps competes like that. A string with a known prefix always contains a character that isn't hex, so it makes no difference whether step 1 or step 3 looks at it first. But with the strongest signal first, you never have to work out which case you are in.
 
 ## 4. The HashCandidate object
 
@@ -171,14 +172,14 @@ The brain doesn't return a string — it returns a list of `HashCandidate` objec
 │                                                             │
 │    algorithm:   str         e.g. "MD5", "bcrypt", "SHA-256" │
 │    confidence:  Literal     "high" | "medium" | "low"       │
-│    reason:      str         "prefix `$2b$` — bcrypt PHC..." │
+│    reason:      str         "prefix `$2b$` — Modular Cr..." │
 │                                                             │
 │  frozen=True   ── immutable, can't be mutated after creation│
 │  slots=True    ── memory-efficient (no __dict__)            │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-The shape is intentional. **`algorithm`** is what hashcat wants to know. **`confidence`** tells the human reader how much to trust this guess. **`reason`** is the *evidence* — a one-line explanation of why the tool made this guess. The reason field is what makes the tool teachable: the user sees not just "bcrypt" but "prefix `$2b$` — bcrypt PHC string, 2b variant (current)."
+The shape is intentional. **`algorithm`** is what hashcat wants to know. **`confidence`** tells the human reader how much to trust this guess. **`reason`** is the *evidence* — a one-line explanation of why the tool made this guess. The reason field is what makes the tool teachable: the user sees not just "bcrypt" but "prefix `$2b$` — Modular Crypt Format, 2b variant (current)."
 
 We use `@dataclass(frozen=True, slots=True)` instead of writing a class with `__init__` and `__repr__` by hand:
 
@@ -195,9 +196,9 @@ If you wanted to add a new hash format to this tool, you would not write new log
 PREFIX_RULES: list of (prefix, algorithm, note)
 ─────────────────────────────────────────────────
 ("$argon2id$", "Argon2id", "modern PHC string..."),
-("$2b$",       "bcrypt",   "bcrypt PHC string..."),
+("$2b$",       "bcrypt",   "Modular Crypt Format..."),
 ("$6$",        "SHA-512 crypt", "Unix crypt..."),
-... ~25 more rows
+... about 30 rows in total
 
 
 HEX_LENGTH_RULES: dict of {length_in_hex_chars: [algorithms]}
@@ -209,22 +210,22 @@ HEX_LENGTH_RULES: dict of {length_in_hex_chars: [algorithms]}
 ... etc
 
 
-HEX_CHARSET, _HEX_UPPER_CHARSET, _DESCRYPT_CHARSET
-──────────────────────────────────────────────────
+HEX_CHARSET, _HEX_UPPER_CHARSET, _DESCRYPT_CHARSET, _BASE64_CHARSET, ...
+────────────────────────────────────────────────────────────────────────
 The alphabets used by each format. frozenset for fast lookup.
 ```
 
 This is called a **data-driven design**. The rules live in data, not code. Three benefits:
 
-1. **Adding a new format is one line.** No new function, no new test scaffolding to write.
-2. **The rules are inspectable.** You can read `PREFIX_RULES` and immediately see every format the tool knows.
-3. **The rules are testable.** The test file iterates over `PREFIX_RULES` and confirms each prefix is recognized — so the data and the behavior cannot drift out of sync.
+1. **Adding a new format is one line.** No new function, and one more line in the tests: a real hash in that format.
+2. **The rules are inspectable.** You can read `PREFIX_RULES` and immediately see every prefix the tool knows.
+3. **The rules are testable.** The test file has a real hash for every row of `PREFIX_RULES`, and for every length in `HEX_LENGTH_RULES` the names it expects. A typo in a prefix or a name has nowhere to hide.
 
 When you read the implementation page next, watch how few of the function bodies have *if/elif/elif* chains. The decisions happen inside table lookups, not inside conditionals. That's the data-driven design at work.
 
-## 6. Two helper functions
+## 6. The helper functions
 
-The brain is one big function (`identify`), but two small helpers live next to it. They both answer yes/no questions about the input string:
+The brain is one big function (`identify`), but a few small helpers live next to it. They all answer yes/no questions about the input string:
 
 ```
 ┌──────────────────────────────────────────────────────────┐
@@ -239,6 +240,15 @@ The brain is one big function (`identify`), but two small helpers live next to i
 │  _is_descrypt(text) -> bool                              │
 │    "Is text 13 chars from `./0-9A-Za-z`?"                │
 │    Used in step 2 for legacy DES crypt detection.        │
+├──────────────────────────────────────────────────────────┤
+│  _is_netntlmv2(text) -> bool                             │
+│  _is_netntlmv1(text) -> bool                             │
+│    "Does every field of this `:` record fit the format?" │
+│    Used in step 2 for NetNTLM detection.                 │
+├──────────────────────────────────────────────────────────┤
+│  _is_base64(text) -> bool                                │
+│    "Is the whole text base64, and not by accident?"      │
+│    Used in step 5 for the base64 hint.                   │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -273,13 +283,16 @@ The CLI layer is the part the human actually interacts with. It does three thing
 
 ┌────────────────────────────────────────────────────────────┐
 │ main()                                                     │
-│   Parses args, calls identify(), prints the table.         │
+│   Parses args, calls identify(), prints the table and a    │
+│   hint about which cracker to try next.                    │
 │   Returns an exit code:                                    │
 │     0 → at least one candidate found                       │
 │     1 → no candidates (printed an error message)           │
+│   argparse ends the program with 2 when the command line   │
+│   makes no sense, like `--top 0`.                          │
 │                                                            │
 │   The exit code lets shell scripts do                      │
-│       `if hashid "$x"; then ...`                           │
+│       `if uv run hashid "$x"; then ...`                    │
 │   to react to whether identification succeeded.            │
 └────────────────────────────────────────────────────────────┘
 ```
@@ -288,46 +301,25 @@ The crucial design choice in the CLI layer is **dependency injection**. `_render
 
 ## 8. The test file mirrors the brain
 
-`test_hash_identifier.py` is structured to mirror `hash_identifier.py`. It tests every behavior the tool claims to have:
+`test_hash_identifier.py` is structured to mirror `hash_identifier.py`. Every step of `identify()` has tests, and so does every part of the command line:
 
-```
-test_bcrypt_prefix_is_recognized            ── covers PREFIX_RULES row $2b$
-test_argon2id_prefix_is_recognized          ── covers PREFIX_RULES row $argon2id$
-test_apr1_prefix_is_recognized              ── covers PREFIX_RULES row $apr1$
-test_sha512_crypt_prefix_is_recognized      ── covers PREFIX_RULES row $6$
-test_django_pbkdf2_prefix_is_recognized     ── covers PREFIX_RULES row pbkdf2_sha256$
+| Part of the code          | What the tests check                                              | Start reading at                             |
+| ------------------------- | ----------------------------------------------------------------- | -------------------------------------------- |
+| Step 1, prefixes          | A real hash for every row of `PREFIX_RULES`                       | `test_bcrypt_prefix_is_recognized`           |
+| Step 2, special shapes    | NetNTLM, MySQL5, and DES crypt, and rows that only look like them | `test_mysql5_format_is_recognized`           |
+| Step 3, hex and length    | Real digests, and every name for every length, in order           | `test_md5_length_returns_md5_first`          |
+| Step 4, generic fallback  | Names that real tools use, and names we refuse                    | `test_unknown_marker_falls_back_to_generic`  |
+| Step 5, shape hints       | JWTs and base64, and text that is neither                         | `test_jwt_input_is_called_out_as_not_a_hash` |
+| Step 6, no match          | Empty input, plain words, hex of a length we don't know           | `test_garbage_returns_no_candidates`         |
+| The command line          | The table, `--top`, the exit codes, the hint, and hostile input   | `test_table_shows_every_candidate`           |
+| `HashCandidate`           | That `frozen=True` holds                                          | `test_hash_candidate_is_frozen`              |
+| The demo in `README.md`   | That the tool still says what the README claims                   | `test_readme_demo_table_matches_the_tool`    |
 
-test_mysql5_format_is_recognized            ── covers Step 2 / _is_mysql5
-test_mysql5_rejects_lowercase_body          ── covers the "be honest, don't lie" rule
-test_netntlmv2_format_is_recognized         ── covers Step 2 / NetNTLMv2
-test_netntlmv1_format_is_recognized         ── covers Step 2 / NetNTLMv1
-test_descrypt_format_is_recognized          ── covers Step 2 / _is_descrypt
+The two tests that start with `test_every_prefix_rule_` are the most interesting ones. The first goes through `REAL_SAMPLES`, a list of real hashes with the name we expect for each. The second fails if a row of `PREFIX_RULES` has no hash in that list, so you can't add a format and forget to test it.
 
-test_md5_length_returns_md5_first           ── covers Step 3 / 32 hex chars
-test_sha1_length_returns_sha1_first         ── covers Step 3 / 40 hex chars
-test_sha256_length_returns_sha256_first     ── covers Step 3 / 64 hex chars
-test_mysql323_length_returns_mysql323_first ── covers Step 3 / 16 hex chars
+Why type the expected names in by hand, when they are all in `PREFIX_RULES` already? Because a test that takes its answers from the code it tests can never disagree with that code. Change the name next to `$1$` to "Argon2id" by mistake, and such a test would simply expect "Argon2id." A hand-written list says "MD5 crypt," and the test fails.
 
-test_unknown_phc_string_falls_back_to_generic
-                                            ── covers Step 4
-
-test_jwt_input_is_called_out_as_not_a_hash  ── covers Step 5
-test_base64_blob_is_called_out_as_not_a_hash── covers Step 5
-
-test_empty_input_returns_no_candidates      ── covers Step 6 (edge case)
-test_garbage_returns_no_candidates          ── covers Step 6
-test_input_is_trimmed_of_whitespace         ── covers the .strip() at the top
-
-test_hash_candidate_is_frozen               ── covers the @dataclass(frozen=True)
-
-test_every_prefix_rule_is_recognized_with_high_confidence
-                                            ── meta-test: iterates over
-                                            ── PREFIX_RULES and asserts every
-                                            ── row produces a HIGH-confidence
-                                            ── match. Keeps data and code in sync.
-```
-
-The meta-test at the bottom is the most interesting one. It's a guard against future regressions: if you add a new row to `PREFIX_RULES` and forget to update the matching logic, this test fires. The test loops over the data, not over hardcoded inputs — so the test grows automatically as the data table grows.
+There is a second test file, `test_scripts.py`. It does the same job for the parts of the project that are not Python: `install.sh` and the `just run` recipe.
 
 ## 9. Why pure functions matter here
 
@@ -350,4 +342,4 @@ This is sometimes called the [Functional Core, Imperative Shell](https://www.des
 
 ## 10. Next up
 
-You now know the shape: three layers, six steps, three data tables, three helpers, one `HashCandidate` record, one CLI shell. Read **[03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md)** next and we'll walk every line of `hash_identifier.py` together.
+You now know the shape: three layers, six steps, a few data tables, a few helpers, one `HashCandidate` record, one CLI shell. Read **[03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md)** next and we'll walk every line of `hash_identifier.py` together.

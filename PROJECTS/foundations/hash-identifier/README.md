@@ -23,10 +23,10 @@
 
 ## What It Does
 
-- Identify ~30 hash formats by prefix (`$2b$`, `$argon2id$`, `$apr1$`, `pbkdf2_sha256$`, `{SSHA}`, and more)
+- Identify common password hash formats by prefix (`$2b$`, `$argon2id$`, `$apr1$`, `pbkdf2_sha256$`, `{SSHA}`, and more)
 - Identify common hex hashes by length (MD5, SHA-1, SHA-256, SHA-512, NTLM, MD4, RIPEMD, BLAKE2, SHA-3)
 - Recognize MySQL5, NetNTLMv1/v2, and traditional 13-char DES crypt by shape
-- Detect non-hash inputs (JWTs, base64 blobs) and tell the user what they actually pasted
+- Recognize JWTs and base64 data by shape and tell the user what they actually pasted
 - Return ranked candidates with `high` / `medium` / `low` confidence and a one-line *reason* for every guess
 - Pure-function core — no network, no filesystem, no global state, instant runtime
 - Rich-rendered colored output table; clean exit codes for shell scripting
@@ -36,8 +36,10 @@
 ```bash
 ./install.sh
 just run -- 5f4dcc3b5aa765d61d8327deb882cf99
-# ✔ MD5 (medium) — 32 hex chars, most likely candidate at this length
+# MD5 (medium) — 32 hex chars, most likely candidate at this length
 ```
+
+If `./install.sh` had to install `uv` or `just`, the terminal you ran it in cannot find them yet. Open a new terminal, or run the `export PATH=...` line the script prints, before the second command.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
@@ -52,15 +54,15 @@ Try these — each demonstrates a different identification path:
 |------|-------------|-----|
 | `5f4dcc3b5aa765d61d8327deb882cf99` | MD5 | 32 hex chars — most likely candidate at this length |
 | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` | SHA-256 | 64 hex chars — most likely candidate at this length |
-| `$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQNQy.uK4Of2T7G.VHvgvWK` | bcrypt | prefix `$2b$` — bcrypt PHC string, 2b variant (current) |
-| `$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG` | Argon2id | prefix `$argon2id$` — modern PHC string, the current standard |
+| `$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW` | bcrypt | prefix `$2b$` — Modular Crypt Format, 2b variant (current) |
+| `$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$30qzyWwD2lSUUirCQ2HnpzpY0e/8M99L` | Argon2id | prefix `$argon2id$` — modern PHC string, the current standard |
 | `$apr1$JlOdSlVe$ipa1mTAv3LFRBHHzqaIaH/` | Apache MD5-crypt | prefix `$apr1$` — Apache htpasswd MD5 variant (`htpasswd -m`) |
 | `*A4B6157319038724E3560894F7F932C8886EBFCF` | MySQL5 | starts with `*` followed by 40 uppercase hex chars |
-| `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgN...` | JWT (not a hash) | leading `eyJ` is base64 of `{"` — JWT, not a hash |
+| `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U` | JWT (not a hash) | `eyJ` plus dots — JWT or Flask session cookie, not a hash |
 
 ```bash
 just run -- 5f4dcc3b5aa765d61d8327deb882cf99
-just run -- '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQNQy.uK4Of2T7G.VHvgvWK'
+just run -- '$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW'
 just run -- '*A4B6157319038724E3560894F7F932C8886EBFCF'
 just run -- e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 ```
@@ -72,19 +74,20 @@ just run -- e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 
 ```bash
 just            # list available recipes
-just test       # run pytest (30+ tests, runs in under a second)
-just lint       # ruff + mypy --strict + pylint
-just format     # yang
+just test       # run pytest (100+ tests, takes a few seconds)
+just lint       # ruff + pylint + mypy in strict mode
+just format     # yang (needs the internet, because it comes from GitHub)
 just run -- <h> # identify a hash
 ```
 
 ## Requirements
 
-- **Python 3.13+** — the install script will check.
+- **curl** — `./install.sh` downloads with it, and tells you how to install it if it is missing.
+- **Python 3.13+** — you do not have to install it. `uv` uses the one on your machine if there is one, and downloads its own copy if not.
 - [`uv`](https://github.com/astral-sh/uv) — modern Python package manager (auto-installed by `./install.sh`).
 - [`just`](https://github.com/casey/just) — command runner (auto-installed by `./install.sh`).
 
-No compilers, no system libraries, no network access required. The project is one Python file plus tests.
+No git, no compilers, no system libraries, no network access required at runtime: the install needs a connection, the tool never does. The project is one Python file plus tests.
 
 ## Learn
 
@@ -100,7 +103,7 @@ This project includes step-by-step learning materials covering security theory, 
 
 ## See Also
 
-- [`PROJECTS/beginner/hash-cracker`](../../beginner/hash-cracker) — the natural sibling. Once this tool tells you *what* a hash is, that one teaches you how to crack it.
+- [`PROJECTS/beginner/hash-cracker`](../../beginner/hash-cracker) — the natural sibling. When this tool says MD5, SHA-1, SHA-256, or SHA-512, that one teaches you how to crack it.
 - [`PROJECTS/foundations/http-headers-scanner`](../http-headers-scanner) — another foundations-tier Python project, slightly more involved I/O.
 - [`PROJECTS/foundations/password-manager`](../password-manager) — the hardest foundations-tier project; covers Argon2id, AES-GCM, and on-disk vaults.
 
