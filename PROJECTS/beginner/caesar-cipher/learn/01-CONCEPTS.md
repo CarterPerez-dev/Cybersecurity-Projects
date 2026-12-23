@@ -61,22 +61,28 @@ The chi-squared test measures how far an observed distribution differs from an e
 χ² = Σ ((observed - expected)² / expected)
 ```
 
-Lower scores mean better matches. In `analyzer.py:27-42`, the code calculates this:
+Lower scores mean better matches. The `FrequencyAnalyzer` class in `analyzer.py` calculates this:
 ```python
+@staticmethod
+def count_letters(text: str) -> Counter[str]:
+    return Counter(char.upper() for char in text if char in ALL_LETTERS)
+
 def calculate_chi_squared(self, text: str) -> float:
-    text_upper = text.upper()
-    letter_counts = Counter(char for char in text_upper if char.isalpha())
-    
-    total_letters = sum(letter_counts.values())
+    letter_counts = self.count_letters(text)
+
+    if not letter_counts:
+        return float("inf")
+
+    total_letters = letter_counts.total()
     chi_squared = 0.0
-    
+
     for letter, expected_freq in self.reference_frequencies.items():
         observed_count = letter_counts.get(letter, 0)
         expected_count = (expected_freq / 100) * total_letters
-        
+
         if expected_count > 0:
             chi_squared += ((observed_count - expected_count)**2) / expected_count
-    
+
     return chi_squared
 ```
 
@@ -88,20 +94,20 @@ def calculate_chi_squared(self, text: str) -> float:
 def count_letters(text):
     return Counter(c for c in text if c.isupper())
 
-# Good - normalize to uppercase first
+# Good - count both cases as the same letter
 def count_letters(text):
-    return Counter(c for c in text.upper() if c.isalpha())
+    return Counter(c.upper() for c in text if c in string.ascii_letters)
 ```
 
-Frequency analysis needs all letters. The code in `analyzer.py:29` converts to uppercase before counting.
+Frequency analysis needs all letters. `count_letters()` converts each one to uppercase as it counts.
 
 **Mistake 2: Including non-letters in frequency counts**
 
-Spaces, punctuation, and numbers will skew your statistics. Only count actual letters. The code uses `if char.isalpha()` to filter properly.
+Spaces, punctuation, and numbers will skew your statistics. So will letters the cipher never shifts: `isalpha()` is also true for `é` and `П`, but they look the same under every key and have no entry in the frequency table. The code only counts A to Z, which is what `ALL_LETTERS` holds.
 
 **Mistake 3: Short text gives unreliable results**
 
-You need at least 50-100 letters for frequency analysis to work. With "HI" encrypted, there's not enough data. The chi-squared test returns `float("inf")` for empty strings in `analyzer.py:33`.
+You need at least 50-100 letters for frequency analysis to work. With "HI" encrypted, there's not enough data, and `crack` prints a low confidence note for anything under 50 letters. With no letters at all, `calculate_chi_squared()` returns `float("inf")` and `crack` reports an error instead of guessing.
 
 ## Brute Force Attacks
 
@@ -115,13 +121,13 @@ Brute force sets the absolute maximum security of any cipher. Even with perfect 
 
 ### How It Works
 
-The `crack()` method in `cipher.py:53-60` implements this:
+The `CaesarCipher.crack()` method in `cipher.py` implements this:
 ```python
 @staticmethod
-def crack(ciphertext: str) -> list[tuple[int, str]]:
+def crack(ciphertext: str, alphabet: str | None = None) -> list[tuple[int, str]]:
     results = []
     for shift in range(ALPHABET_SIZE):
-        cipher = CaesarCipher(key=shift)
+        cipher = CaesarCipher(key=shift, alphabet=alphabet)
         decrypted = cipher.decrypt(ciphertext)
         results.append((shift, decrypted))
     return results
@@ -131,13 +137,13 @@ Try shift 0, shift 1, shift 2, all the way to shift 25. Return all results and l
 
 ### Key Space Analysis
 ```
-Caesar cipher:     26 possible keys (2^4.7 bits)
-4-digit PIN:       10,000 possibilities (2^13 bits)
-8-char password:   ~200 trillion (2^47 bits if using a-z, A-Z, 0-9)
-AES-128:           2^128 ≈ 10^38 possibilities
+Caesar cipher:     26 possible keys (4.7 bits)
+4-digit PIN:       10,000 possibilities (13.3 bits)
+8-char password:   ~218 trillion possibilities (47.6 bits if using a-z, A-Z, 0-9)
+AES-128:           2^128 ≈ 3.4 x 10^38 possibilities (128 bits)
 ```
 
-Anything under 2^40 is considered brute forceable today. Caesar is laughably weak.
+N bits means 2^N possibilities. Anything under 2^40 is considered brute forceable today. Caesar is laughably weak.
 
 ## How These Concepts Relate
 ```
@@ -166,8 +172,8 @@ This project addresses:
 ### MITRE ATT&CK
 
 Relevant techniques:
-- **T1552.001** - Credentials from Password Stores - Weak encryption of stored credentials can be broken like this
-- **T1140** - Deobfuscate/Decode Files or Information - Attackers use frequency analysis on ROT13 and similar "obfuscation"
+- **T1552.001** - Unsecured Credentials: Credentials In Files - Attackers search disks for stored passwords. Scrambling a password with something like Caesar does not protect it (see Case Study 2)
+- **T1140** - Deobfuscate/Decode Files or Information - Malware decodes its own hidden strings and files when it runs. If the hiding is only a letter shift, an analyst can undo it the way this tool does
 
 ### CWE
 
@@ -177,23 +183,23 @@ Common weakness enumerations covered:
 
 ## Real World Examples
 
-### Case Study 1: Zodiac Killer Cipher (1969)
+### Case Study 1: Zodiac Killer Ciphers (1969)
 
-The Zodiac Killer sent encrypted messages to newspapers. His Z408 cipher was a homophonic substitution (multiple symbols per letter) but still fell to frequency analysis. Solved in 1969 by a schoolteacher and his wife using pencil and paper.
+The Zodiac Killer sent encrypted messages to newspapers. His first cipher, Z408, was a homophonic substitution: common letters get several symbols each, which flattens the letter counts that frequency analysis relies on. It was still solved within days, by hand, by a schoolteacher and his wife.
 
-What happened: The killer used 54 different symbols but they still mapped to 26 letters. Frequency analysis revealed the patterns. The Z340 cipher took 51 years to crack (finally solved in 2020) because it used polyalphabetic techniques.
+What happened: The killer used 54 different symbols, but each one still stood for a single letter. Donald and Bettye Harden guessed that the word "kill" would appear and worked outward from there, because every correct guess filled in more of the text. The Z340 cipher took 51 years to crack (finally solved in 2020) because it combined homophonic substitution with transposition, so the letters were out of order as well as disguised.
 
 How this could have been prevented: Modern encryption with proper key length and randomization. Using ROT13 or Caesar on sensitive data is security theater.
 
-### Case Study 2: CVE-2015-2187 (ROT13 for passwords)
+### Case Study 2: Netscape Mail Passwords (1999)
 
-In 2015, researchers found that some router firmware was storing admin passwords using ROT13 encoding. This is Caesar cipher with shift=13. Anyone with file access could instantly decrypt all passwords.
+In December 1999, Tim Hollebeek and John Viega of Reliable Software Technologies worked out how Netscape scrambled the mail password it saved on a user's computer. [Their write-up](https://web.archive.org/web/20010707164952/http://www.cigital.com/news/bad-crypto-tech.html) lists four steps: a substitution cipher "very similar to ROT13" (Caesar with shift=13), reversing the bytes, an XOR with a constant key, and regrouping the bits. Any program that could read the scrambled password could recover the real one.
 
-What happened: Developers confused encoding with encryption. ROT13 is meant for spoiler text, not security.
+What happened: The two of them broke it in eight hours without looking at Netscape's code. They saved passwords of their own choosing, starting with a single character, and watched how the output changed. This is the known plaintext attack from earlier on this page, with the attacker picking the plaintext.
 
-What defenses failed: No security review caught the use of a broken cipher for credential storage.
+What defenses failed: The XOR key never changed, so the only secret was the method itself, and four weak steps in a row did not add up to a strong one. Netscape said the scheme was weak on purpose, so that experts could help people who forgot their password.
 
-Lesson: Never use Caesar cipher (or ROT13) for anything security-sensitive. Use bcrypt, scrypt, or argon2 for password hashing.
+Lesson: Never use Caesar cipher (or ROT13) for anything security-sensitive. A server that only checks passwords should store a bcrypt, scrypt, or Argon2 hash. A mail program needs the real password to log in, so it should keep it in the operating system's credential store.
 
 ## Testing Your Understanding
 

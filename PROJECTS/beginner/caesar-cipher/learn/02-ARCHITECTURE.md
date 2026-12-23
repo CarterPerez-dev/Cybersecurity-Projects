@@ -7,7 +7,7 @@ This document breaks down how the system is designed and why certain architectur
 ┌─────────────────┐
 │   CLI Layer     │  (main.py)
 │  - encrypt cmd  │  Typer commands, Rich output
-│  - decrypt cmd  │  
+│  - decrypt cmd  │
 │  - crack cmd    │
 └────────┬────────┘
          │
@@ -29,7 +29,7 @@ This document breaks down how the system is designed and why certain architectur
 ┌─────────────────┐
 │  Utils Layer    │  (utils.py, constants.py)
 │  - file I/O     │  Support functions
-│  - validation   │  Reference data
+│  - constants    │  Reference data
 └─────────────────┘
 ```
 
@@ -37,7 +37,7 @@ This document breaks down how the system is designed and why certain architectur
 
 **CLI Layer (main.py)**
 - Purpose: User-facing commands that parse arguments and call core functions
-- Responsibilities: Input validation, file handling, formatted output with Rich tables
+- Responsibilities: Option parsing, error messages, formatted output with Rich tables
 - Interfaces: Exposes three commands via Typer (encrypt, decrypt, crack)
 
 **Cipher Layer (cipher.py)**
@@ -61,50 +61,62 @@ This document breaks down how the system is designed and why certain architectur
 
 Step by step walkthrough of encrypting text:
 ```
-1. User Input → CLI Parser (main.py:34-56)
-   Validates key is 0-25, reads text from arg/file/stdin
+1. User Input → CLI Parser (encrypt() in main.py)
+   Parses the text, key, and file options
 
-2. CLI → CaesarCipher (cipher.py:13-28)
-   Creates cipher instance with validated key
+2. CLI → CaesarCipher (__init__() in cipher.py)
+   Creates cipher instance, rejects keys outside -25 to 26
 
-3. CaesarCipher → Encryption Loop (cipher.py:43-46)
+3. CLI → Input (read_input() in utils.py)
+   Reads text from arg/file/stdin
+
+4. CaesarCipher → Encryption Loop (encrypt() in cipher.py)
    Shifts each character, preserves non-letters
-   
-4. Encrypted Text → Output (main.py:56-60)
-   Writes to file or prints with Rich formatting
+
+5. Encrypted Text → Output (write_output() in utils.py)
+   Writes to file, or prints the text after a colored label
 ```
+
+The cipher comes before the input on purpose. A bad key then fails at once, instead of waiting for text on stdin that can't be used.
 
 Example with code references:
 ```
 1. User runs: caesar-cipher encrypt "HELLO" --key 3
-   main.py:34 → validates key with utils.validate_key()
-   main.py:47 → reads input via read_input()
+   encrypt() in main.py → receives text="HELLO" and key=3
 
-2. main.py:48 → Creates CaesarCipher(key=3)
-   cipher.py:16 → Stores key % 26 to handle wrapping
+2. encrypt() → Creates CaesarCipher(key=3)
+   CaesarCipher.__init__() → Stores key % 26, so -3 and 23 become the same key
 
-3. main.py:49 → Calls cipher.encrypt("HELLO")
-   cipher.py:43-46 → Iterates each char with _shift_char()
-   cipher.py:31-38 → Shifts H→K, E→H, L→O, L→O, O→R
+3. encrypt() → Calls read_input("HELLO", None)
+   read_input() → Returns the argument, no file or stdin needed
 
-4. main.py:52 → Outputs "KHOOR" via console.print()
+4. encrypt() → Calls cipher.encrypt("HELLO")
+   CaesarCipher.encrypt() → Iterates each char with _shift_char()
+   _shift_char() → Shifts H→K, E→H, L→O, L→O, O→R
+
+5. encrypt() → Prints the green label via console.print()
+   write_output() → Prints "KHOOR"
 ```
 
 ### Cracking Flow
 
 More complex: tries all keys and ranks by frequency.
 ```
-1. User Input → CLI (main.py:108-128)
+1. User Input → CLI (crack() in main.py)
    Reads ciphertext, gets options (--top N, --all)
 
-2. CLI → Brute Force (cipher.py:53-60)
+2. CLI → Letter Count (count_letters() in analyzer.py)
+   Stops with an error if there is no letter from A to Z
+
+3. CLI → Brute Force (CaesarCipher.crack() in cipher.py)
    Generates all 26 possible decryptions
 
-3. Candidates → Frequency Analysis (analyzer.py:53-60)
+4. Candidates → Frequency Analysis (rank_candidates() in analyzer.py)
    Scores each with chi-squared test
 
-4. Ranked Results → Table Output (main.py:135-148)
-   Displays top matches in Rich table
+5. Ranked Results → Table Output (crack() in main.py)
+   Displays top matches in Rich table, then the best match in full
+   Adds a low confidence note if there are fewer than 50 letters
 ```
 
 ## Design Patterns
@@ -131,12 +143,12 @@ Using `@staticmethod` to create variations without instantiation.
 
 **Where we use it:**
 ```python
-# cipher.py:52-60
+# CaesarCipher in cipher.py
 @staticmethod
-def crack(ciphertext: str) -> list[tuple[int, str]]:
+def crack(ciphertext: str, alphabet: str | None = None) -> list[tuple[int, str]]:
     results = []
     for shift in range(ALPHABET_SIZE):
-        cipher = CaesarCipher(key=shift)
+        cipher = CaesarCipher(key=shift, alphabet=alphabet)
         decrypted = cipher.decrypt(ciphertext)
         results.append((shift, decrypted))
     return results
@@ -194,35 +206,45 @@ Prevents dependencies from becoming circular. CLI can import cipher, but cipher 
 
 ### CaesarCipher
 ```python
-# cipher.py:13-28
+# cipher.py
 class CaesarCipher:
     def __init__(self, key: int, alphabet: str | None = None) -> None:
-        if not -25 <= key <= 26:
-            raise ValueError("Key must be between -25 and 26")
-        
+        if not MIN_KEY <= key <= MAX_KEY:
+            msg = f"Key must be between {MIN_KEY} and {MAX_KEY}, got {key}"
+            raise ValueError(msg)
+
+        letters = UPPERCASE_LETTERS if alphabet is None else alphabet.upper()
+
+        if sorted(letters) != sorted(UPPERCASE_LETTERS):
+            msg = "Alphabet must contain each letter from A to Z exactly once"
+            raise ValueError(msg)
+
         self.key = key % ALPHABET_SIZE
-        self.alphabet = alphabet or (UPPERCASE_LETTERS + LOWERCASE_LETTERS)
+        self.uppercase = letters
+        self.lowercase = letters.lower()
 ```
 
 **Fields explained:**
-- `key`: The shift amount, normalized to 0-25 via modulo. Storing it this way means encryption never has to handle wrapping again.
-- `alphabet`: Normally just A-Z + a-z, but configurable for custom alphabets. Not used in CLI but extensible.
+- `key`: The shift amount, normalized to 0-25 via modulo. Equivalent keys such as -3 and 23 are stored as the same number.
+- `uppercase` and `lowercase`: The 26 letters in the order the cipher shifts through them, once for each case. Normally A-Z, but the `alphabet` parameter can put them in another order. Not used in CLI but extensible.
+
+The alphabet has to be a reordering of A-Z because decryption depends on it. If a letter were missing or listed twice, some text would not decrypt back to the original.
 
 **Relationships:**
-- Uses constants from `constants.py` (ALPHABET_SIZE, letter sets)
+- Uses constants from `constants.py` (ALPHABET_SIZE, key range, letters)
 - Used by all three CLI commands
 - Has no dependencies on analyzer (one-way relationship)
 
 ### FrequencyAnalyzer
 ```python
-# analyzer.py:11-16
+# analyzer.py
 class FrequencyAnalyzer:
     def __init__(self) -> None:
         self.reference_frequencies = ENGLISH_LETTER_FREQUENCIES
 ```
 
 **Fields explained:**
-- `reference_frequencies`: Dictionary mapping 'A'-'Z' to their expected percentages in English text. Loaded from `constants.py:17-43`.
+- `reference_frequencies`: Dictionary mapping 'A'-'Z' to their expected percentages in English text. Loaded from `ENGLISH_LETTER_FREQUENCIES` in `constants.py`.
 
 **Relationships:**
 - Used only by the `crack` command
@@ -247,11 +269,11 @@ What we're NOT protecting against (out of scope):
 
 This project doesn't have security defenses because it's teaching cryptanalysis, not building secure crypto. But it does have input validation:
 ```
-Layer 1: Key validation (utils.py:36-40, cipher.py:19-22)
+Layer 1: Key validation (CaesarCipher.__init__() in cipher.py)
     ↓
-Layer 2: Input source validation (utils.py:11-24)
+Layer 2: Input source validation (read_input() in utils.py)
     ↓
-Layer 3: File encoding (utils.py:17, 32)
+Layer 3: File encoding (read_input() and write_output() in utils.py)
 ```
 
 The validation ensures the program doesn't crash, but there's no security boundary. Don't use Caesar cipher for actual secrets.
@@ -292,16 +314,15 @@ Same configuration. This isn't deployed to production because it's a teaching to
 ### Bottlenecks
 
 Where this system gets slow under load:
-1. **Frequency analysis on huge files** - The chi-squared calculation is O(n) where n is text length. For multi-MB files, this adds up when run 26 times.
+1. **Cracking huge files** - Decrypting and scoring are both O(n) where n is text length. For multi-MB files, this adds up when both run 26 times.
 2. **Rich table rendering** - Printing 26 rows of output is slower than plain text.
 
-Neither matters in practice. The cipher itself is so fast that I/O dominates.
+Neither matters for normal messages. A 1 MB file is where cracking starts to take seconds.
 
 ### Optimizations
 
 What we did to make it faster:
-- **List comprehension in encrypt()**: Using `"".join(self._shift_char(char, self.key) for char in plaintext)` in `cipher.py:46` instead of building a list and joining is more memory efficient.
-- **Early return in chi-squared**: If there are no letters at all, return infinity immediately (analyzer.py:33) instead of trying to calculate on empty data.
+- **Count letters once per candidate**: `calculate_chi_squared()` reads the text a single time to build a `Counter`, then loops over the 26 table entries instead of searching the text again for each letter.
 
 ### Scalability
 
@@ -309,7 +330,7 @@ What we did to make it faster:
 Doesn't apply. Single-threaded Python processing text. More CPU doesn't help.
 
 **Horizontal scaling:**
-You could parallelize the crack command to try all 26 shifts in parallel, but it's already instant. Not worth the complexity.
+You could parallelize the crack command to try all 26 shifts in parallel, but it's already instant for normal messages. Not worth the complexity.
 
 ## Design Decisions
 
@@ -356,39 +377,52 @@ This is a local CLI tool, not a deployed service. Installation is via pip:
 pip install caesar-salad-cipher
 ```
 
-The `pyproject.toml:31-32` entry point makes the command available:
+The entry point in `pyproject.toml` makes the command available:
 ```toml
 [project.scripts]
 caesar-cipher = "caesar_cipher.main:app"
 ```
 
-After installation, `caesar-cipher` is in your PATH and calls `main.py:app()`.
+After installation, `caesar-cipher` is in your PATH and calls `app()` in `main.py`.
 
 ## Error Handling Strategy
 
 ### Error Types
 
 1. **Invalid Key** - Key outside -25 to 26 range
-   - Raised by `cipher.py:20-22` and `utils.py:36-40`
-   - Caught in `main.py:59, 97, 152` and printed as error
+   - Raised by `CaesarCipher.__init__()` in `cipher.py`
+   - Caught in `encrypt()` and `decrypt()` in `main.py` and printed as error
 
 2. **Missing Input** - No text provided
-   - Raised by `utils.py:23` if all sources (arg, file, stdin) are empty
+   - Raised by `read_input()` in `utils.py` if there is no TEXT argument, no input file, and stdin is a terminal
    - Caught in main commands
+   - Empty text is not missing. `encrypt` and `decrypt` accept an empty argument or an empty pipe
 
-3. **File Not Found** - Input file doesn't exist
-   - Raised by `Path.read_text()` in `utils.py:17`
+3. **Nothing to Crack** - No letters from A to Z in the text
+   - Raised by `crack()` in `main.py`, because every shift would give the same result
+   - Caught at the end of the same command
+
+4. **File Not Found** - Input file doesn't exist
+   - Raised by `Path.read_bytes()` in `read_input()`
    - Caught generically as OSError
 
 ### Recovery Mechanisms
 
 There's no automatic recovery. The tool exits with code 1 on error:
 ```python
-# main.py:59-60
+# encrypt(), decrypt(), and crack() in main.py
+except BrokenPipeError:
+    raise
 except (ValueError, OSError) as e:
-    console.print(f"[red]Error:[/red] {e}")
+    err_console.print("[red]Error:[/red]", Text(str(e)), soft_wrap=True)
     raise typer.Exit(code=1) from None
 ```
+
+`err_console` writes to stderr. If errors went to stdout, `caesar-cipher encrypt -i missing.txt > cipher.txt` would save the error message as if it were ciphertext.
+
+A broken pipe is not reported at all. It only means that the reader, such as `head`, has seen enough. Typer ends the program with code 1 and no message.
+
+Typer handles malformed options itself, such as `--key abc` or `--top 0`. Those also go to stderr, with exit code 2.
 
 **Why exit instead of retry:**
 It's a CLI tool. If the user gave a bad key, they need to fix it and run again. No point staying alive.
@@ -399,8 +433,8 @@ It's a CLI tool. If the user gave a bad key, they need to fix it and run again. 
 
 Want to add support for numbers? Here's where it goes:
 
-1. Modify `constants.py` to include '0'-'9' in the alphabet
-2. Update `cipher.py:31-40` _shift_char() to handle digits
+1. Add a constant for '0'-'9' to `constants.py`
+2. Update `_shift_char()` in `cipher.py` to handle digits
 3. Adjust tests in `test_cipher.py` to verify digit shifting
 
 Want to add Vigenère cipher?
@@ -423,7 +457,7 @@ These are not bugs, they're conscious trade-offs. The project is for learning cl
 ### ROT13 Online Tools
 
 How we're different:
-- ROT13 tools only do shift=13. We support any key 0-25.
+- ROT13 tools only do shift=13. We support any key from -25 to 26.
 - We have frequency analysis built in for cracking.
 
 Why we made different choices:
@@ -441,8 +475,10 @@ Quick map of where to find things:
 - `src/caesar_cipher/analyzer.py` - Chi-squared calculation and candidate ranking
 - `src/caesar_cipher/main.py` - CLI commands and Rich table formatting
 - `src/caesar_cipher/constants.py` - English letter frequencies (the key to breaking Caesar)
+- `src/caesar_cipher/utils.py` - Reading text from an argument, file, or stdin, and writing the result
 - `tests/test_cipher.py` - Encryption/decryption roundtrip tests
 - `tests/test_analyzer.py` - Frequency analysis correctness tests
+- `tests/test_cli.py` - Command output, error handling, files, and pipes
 
 ## Next Steps
 

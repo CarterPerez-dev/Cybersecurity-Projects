@@ -6,13 +6,13 @@ These challenges are ordered by difficulty. Start with the easier ones to build 
 
 ## Easy Challenges
 
-### Challenge 1: Add Shift-by-Words Support
+### Challenge 1: Add a Progressive Shift
 
 **What to build:**
-Instead of shifting every letter by the same amount, shift the first letter by 1, second letter by 2, third by 3, etc. This is called an autokey variant.
+Instead of shifting every letter by the same amount, let the shift grow by one per letter. With key 1, shift the first letter by 1, second letter by 2, third by 3, etc. Start at 0 instead and you have the Trithemius cipher from 1508.
 
 **Why it's useful:**
-This breaks frequency analysis. The same plaintext letter encrypts to different ciphertext letters depending on position. Much stronger than basic Caesar.
+This breaks frequency analysis. The same plaintext letter encrypts to different ciphertext letters depending on position. It does not stop brute force, though: there are still only 26 keys to try.
 
 **What you'll learn:**
 - How position-dependent encryption works
@@ -20,14 +20,15 @@ This breaks frequency analysis. The same plaintext letter encrypts to different 
 - Modifying the core cipher loop
 
 **Hints:**
-- Look at `cipher.py:43-46` - You'll need to pass both char and its position to `_shift_char()`
-- Use `enumerate()` to get character positions
-- The key becomes `(self.key + position) % ALPHABET_SIZE`
+- Look at `CaesarCipher.encrypt()` in `cipher.py` - It passes the same shift to `_shift_char()` for every character
+- Use `enumerate()` to get character positions, starting at 0
+- The shift becomes `(self.key + position) % ALPHABET_SIZE`
+- `decrypt()` needs the same change with the sign flipped
 
 **Test it works:**
 ```bash
 caesar-cipher encrypt "AAA" --key 1
-# Should give "ABC" not "BBB"
+# Should give "BCD" not "BBB"
 ```
 
 ### Challenge 2: Support Custom Alphabets
@@ -39,19 +40,19 @@ Let users specify their own alphabet, like "QWERTYUIOPASDFGHJKLZXCVBNM" (keyboar
 Custom alphabets are used in actual historical ciphers (like cipher disk devices). This teaches you about cipher flexibility.
 
 **What you'll learn:**
-- How to validate custom input
+- How to pass a new option from the CLI down to the cipher
 - Why alphabet order doesn't affect Caesar's weakness
 - Interface design for optional parameters
 
 **Hints:**
-- The `CaesarCipher.__init__()` already accepts an `alphabet` parameter in `cipher.py:16`
-- Add a `--alphabet` option in `main.py`
-- Validate that alphabet has 26 unique characters
+- `CaesarCipher.__init__()` in `cipher.py` already accepts an `alphabet` parameter and rejects anything that isn't the 26 letters A-Z in some order
+- Add an `--alphabet` option in `main.py`
+- `CaesarCipher.crack()` accepts the same parameter, so the crack command can have the option too
 
 **Test it works:**
 ```bash
 caesar-cipher encrypt "HELLO" --key 1 --alphabet "ZYXWVUTSRQPONMLKJIHGFEDCBA"
-# Should shift using reverse alphabet
+# Should give "GDKKN", because each letter moves one step towards A
 ```
 
 ### Challenge 3: Add Statistics Display
@@ -68,7 +69,7 @@ Visualizing frequency makes it obvious why frequency analysis works. You'll see 
 - Presenting statistical information clearly
 
 **Hints:**
-- Use `collections.Counter` like `analyzer.py:30`
+- `FrequencyAnalyzer.count_letters()` in `analyzer.py` already returns a `collections.Counter`
 - Rich can make bar charts with `█` characters repeated N times
 - Sort letters by frequency to make patterns obvious
 
@@ -174,7 +175,8 @@ Frequency analysis is universal. Every language has characteristic letter patter
 
 3. **CLI support**
 ```bash
-   caesar-cipher crack "SADDW FW UYMJYJ" --language spanish
+   caesar-cipher crack "HQ XQ OXJDU GH OD PDQFKD GH FXBR QRPEUH QR TXLHUR DFRUGDUPH" --language spanish
+   # Best match (Shift 3): EN UN LUGAR DE LA MANCHA DE CUYO NOMBRE NO QUIERO ACORDARME
 ```
 
 **Gotchas:**
@@ -391,7 +393,7 @@ Let users encrypt/decrypt messages via Telegram chat.
 Make crack command work on huge files without noticeable delay.
 
 **Current bottleneck:**
-Frequency analysis runs on full text 26 times. For 1MB, that's 26MB of processing.
+The full text is decrypted 26 times, and each result is scored. For 1MB, that's 26MB of decryption and 26MB of frequency analysis.
 
 **Optimization approaches:**
 
@@ -434,8 +436,7 @@ python -m memory_profiler main.py crack --input-file huge.txt
 ```
 
 **Common optimization areas:**
-- Streaming file read instead of `read_text()`
-- Generator expressions instead of lists
+- Streaming file read instead of loading the whole file in `read_input()`
 - Don't store all 26 full decryptions, just the letter frequencies
 
 ## Security Challenges
@@ -470,15 +471,15 @@ def encrypt_and_mac(plaintext: str, key: int, mac_key: bytes) -> tuple[str, str]
 ### Challenge: Implement Timing Attack Protection
 
 **The goal:**
-Make decryption take constant time regardless of whether key is correct. Prevents attackers from using timing to guess keys.
+Check the MAC from the previous challenge in constant time. Prevents attackers from using timing to forge one.
 
 **Threat model:**
-Currently, incorrect keys might fail faster than correct ones (early exit on validation). An attacker measuring response times could exploit this.
+Decryption itself has nothing to leak. `decrypt()` never learns whether the key is correct, so it does the same work for every key. The MAC check is different: `==` can stop at the first character that differs, so a guess with more correct characters takes slightly longer to reject. An attacker measuring response times could exploit this to find a valid MAC piece by piece.
 
 **Remediation:**
-- Always decrypt completely even if you know it's wrong
-- Add random delay to normalize timing
 - Use `hmac.compare_digest()` for MAC comparison (constant time)
+- Check the MAC before you decrypt, and give every failure the same error message
+- Don't rely on a random delay. It averages out when the attacker measures often enough
 
 ## Contribution Ideas
 
@@ -503,7 +504,7 @@ Use the concepts you learned here to build:
 - Playfair cipher - Digraph substitution using 5x5 key square
 - Bifid cipher - Combines substitution and transposition
 - Four-square cipher - Uses four 5x5 matrices
-- Hill cipher - Matrix multiplication based polyalphabetic cipher
+- Hill cipher - Polygraphic cipher that encrypts blocks of letters with matrix multiplication
 
 ### Study Real Implementations
 
@@ -530,7 +531,7 @@ Stuck on a challenge?
 1. **Debug systematically**
    - What did you expect? "Frequency analysis should rank 'HELLO' first"
    - What actually happened? "It ranked gibberish higher"
-   - Smallest test case? "Input: 'KHOOR', Expected shift: 3, Got shift: 7"
+   - Smallest test case? "Input: 'KHOOR', Expected shift: 3, Got shift: 14"
 
 2. **Read the existing code**
    - The analyzer uses chi-squared - how does that work?
@@ -549,7 +550,7 @@ Stuck on a challenge?
 
 Track your progress:
 
-- [ ] Easy Challenge 1: Autokey variant
+- [ ] Easy Challenge 1: Progressive shift
 - [ ] Easy Challenge 2: Custom alphabets
 - [ ] Easy Challenge 3: Stats display
 - [ ] Intermediate Challenge 4: ROT13 mode
