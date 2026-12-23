@@ -1,0 +1,21 @@
+# ©AngelaMos | 2026
+# .dockerignore
+
+.git
+**/.env
+**/.env.*
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.vite
+**/htmlcov
+**/.coverage
+**/*.log
+**/*.md
+backend/tests
+frontend/dist
+learn

@@ -17,8 +17,9 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY backend/pyproject.toml ./
-RUN uv pip install -r pyproject.toml gunicorn==26.2.0
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN uv export --frozen --no-emit-project --no-dev --extra prod -o /tmp/requirements.txt \
+    && uv pip install -r /tmp/requirements.txt
 
 COPY backend/ .
 
@@ -30,7 +31,7 @@ EXPOSE 8000
 CMD ["gunicorn", "main:app", \
      "--preload", \
      "--workers", "4", \
-     "--worker-class", "uvicorn.workers.UvicornWorker", \
+     "--worker-class", "uvicorn_worker.UvicornWorker", \
      "--bind", "0.0.0.0:8000", \
      "--access-logfile", "-", \
      "--error-logfile", "-"]
