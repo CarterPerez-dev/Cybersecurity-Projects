@@ -39,10 +39,10 @@ origins_to_test = [
 
 for origin in origins_to_test:
     response = self.make_request("GET", "/", headers={"Origin": origin})
-    
+
     allow_origin = response.headers.get("Access-Control-Allow-Origin")
     allow_creds = response.headers.get("Access-Control-Allow-Credentials")
-    
+
     if allow_origin == origin or allow_origin == "*":
         # Found CORS misconfiguration
 ```
@@ -64,7 +64,7 @@ Weak passwords are the #1 cause of account takeovers. The LinkedIn breach (2012)
 - Balancing security with usability
 
 **Hints:**
-- Modify `backend/schemas/user_schemas.py:26-38` (the password validator)
+- Modify `validate_password_strength` in `backend/schemas/user_schemas.py`
 - Download common password lists from SecLists on GitHub
 - Calculate entropy: `log2(character_space ^ length)`
 - Check for sequential characters, repeated characters, dictionary words
@@ -76,7 +76,7 @@ Weak passwords are the #1 cause of account takeovers. The LinkedIn breach (2012)
 def check_password_strength(password: str) -> dict[str, Any]:
     score = 0
     feedback = []
-    
+
     # Length check
     if len(password) >= 12:
         score += 2
@@ -84,7 +84,7 @@ def check_password_strength(password: str) -> dict[str, Any]:
         score += 1
     else:
         feedback.append("Password should be at least 12 characters")
-    
+
     # Character variety
     if re.search(r"[A-Z]", password):
         score += 1
@@ -94,20 +94,20 @@ def check_password_strength(password: str) -> dict[str, Any]:
         score += 1
     if re.search(r"[^A-Za-z0-9]", password):
         score += 1
-    
+
     # Check against common passwords
     common_passwords = load_common_passwords()  # Load from file
     if password.lower() in common_passwords:
         score = 0
         feedback.append("This is a commonly used password")
-    
+
     # Patterns
     if re.search(r"(.)\1{2,}", password):  # Repeated chars
         score -= 1
         feedback.append("Avoid repeated characters")
-    
+
     strength = "weak" if score < 3 else "medium" if score < 5 else "strong"
-    
+
     return {
         "strength": strength,
         "score": score,
@@ -138,7 +138,7 @@ Performance data helps tune scanner timeouts and detect issues. If the SQLi scan
 - Performance baseline establishment
 
 **Hints:**
-- `BaseScanner.make_request()` already tracks `request_time` at line 117
+- `BaseScanner.send_once()` already sets `request_time` on every response
 - Store timing data in new `ScanMetrics` model
 - Calculate percentiles with `numpy.percentile()`
 - Frontend can use Chart.js or Recharts to visualize
@@ -174,23 +174,23 @@ class StoredXSSScanner(BaseScanner):
         # Generate unique marker
         marker = f"XSS_{uuid.uuid4().hex[:8]}"
         payload = f"<script>alert('{marker}')</script>"
-        
+
         # Step 1: Submit payload
         submit_result = self._submit_payload(payload, marker)
         if not submit_result["submitted"]:
-            return self._safe_result("Could not submit payload")
-        
+            raise ScanInconclusiveError("Could not submit payload")
+
         # Step 2: Retrieve and check
         retrieve_result = self._retrieve_and_check(marker)
         if retrieve_result["vulnerable"]:
             return self._vulnerable_result(payload, marker, retrieve_result)
-        
+
         return self._safe_result("No stored XSS detected")
-    
+
     def _submit_payload(self, payload: str, marker: str) -> dict[str, Any]:
         # Try common endpoints
         endpoints = ["/comments", "/api/posts", "/api/profile"]
-        
+
         for endpoint in endpoints:
             try:
                 response = self.make_request(
@@ -198,30 +198,30 @@ class StoredXSSScanner(BaseScanner):
                     endpoint,
                     json={"content": payload, "text": payload, "bio": payload}
                 )
-                
+
                 if response.status_code in (200, 201):
                     return {"submitted": True, "endpoint": endpoint}
-            except Exception:
+            except requests.RequestException:
                 continue
-        
+
         return {"submitted": False}
-    
+
     def _retrieve_and_check(self, marker: str) -> dict[str, Any]:
         # Retrieve content to see if payload persists
         response = self.make_request("GET", "/")
-        
+
         if marker in response.text:
             # Check if it's encoded
             if f"&lt;script&gt;" in response.text:
                 return {"vulnerable": False, "encoded": True}
-            
+
             # Check if CSP would block it
             csp = response.headers.get("Content-Security-Policy", "")
             if "script-src 'none'" in csp or "script-src 'self'" in csp:
                 return {"vulnerable": False, "csp_protected": True}
-            
+
             return {"vulnerable": True, "marker": marker}
-        
+
         return {"vulnerable": False}
 ```
 
@@ -233,6 +233,8 @@ class StoredXSSScanner(BaseScanner):
 - Payload appears in JSON response (context matters)
 
 **Gotchas:**
+- Endpoints are paths below the target URL. Scan the root of the API for these, `https://api.example.com/users` would lead to `/users/comments`
+- A test that never got its payload in has nothing to say about the target. `ScanInconclusiveError` turns it into a result with status `error` instead of a false "safe"
 - Don't leave test payloads in production systems (always clean up)
 - Some systems delay rendering (cache, async processing) so marker might not appear immediately
 - Be careful with user attribution - don't associate test payloads with real users
@@ -253,57 +255,44 @@ Modern rate limiters use multiple signals (IP, user agent, session, fingerprint)
 
 **Implementation approach:**
 
-1. **Extend rate limit scanner** in `backend/scanners/rate_limit_scanner.py`:
+1. **Extend rate limit scanner** in `backend/scanners/rate_limit_scanner.py`. It already drives the target into its limit and then checks every technique with `_test_technique`: a disguised request has to be answered while plain ones around it are refused. A new technique only has to describe its disguise:
 ```python
-def _test_header_rotation_bypass(self) -> dict[str, Any]:
-    """
-    Test if rotating headers bypasses rate limits
-    """
+class BypassTechnique(NamedTuple):
+    method: str
+    label: str
+    endpoint: str
+    spoofed_header: str | None
+    rotates_user_agent: bool = False  # New
+
+# In _gets_through, before the request is sent
+if technique.rotates_user_agent:
     user_agents = RateLimitBypassPayloads.USER_AGENT_ROTATION
-    
-    # Establish that rate limit exists
-    for _ in range(20):
-        response = self.make_request("GET", "/")
-        if response.status_code == 429:
-            break
-    else:
-        return {"bypass_successful": False, "reason": "No rate limit found"}
-    
-    # Try bypassing with User-Agent rotation
-    success_count = 0
-    for i in range(20):
-        ua = user_agents[i % len(user_agents)]
-        
-        response = self.make_request(
-            "GET", "/",
-            headers={"User-Agent": ua}
-        )
-        
-        if response.status_code != 429:
-            success_count += 1
-        else:
-            break
-    
-    if success_count == 20:
-        return {
-            "bypass_successful": True,
-            "bypass_method": "User-Agent Rotation",
-            "requests_completed": success_count,
-        }
-    
-    return {"bypass_successful": False}
+    headers["User-Agent"] = user_agents[self.request_count % len(user_agents)]
+
+# In _list_bypass_techniques
+rotation = [
+    BypassTechnique("Header Rotation", "User-Agent", "/", None, True),
+]
+return spoofing + rotation + variations
 ```
 
-2. **Test combinations**:
+2. **Test combinations**. A limiter that keeps one count per address and another per User-Agent only gives in when both change:
 ```python
-combinations = [
-    {"User-Agent": ua, "X-Forwarded-For": ip},
-    {"User-Agent": ua, "Origin": origin},
-    # etc
-]
+BypassTechnique(
+    "Header Rotation",
+    "User-Agent and X-Forwarded-For",
+    "/",
+    "X-Forwarded-For",
+    True,
+)
 ```
 
 3. **Add timing analysis** to detect soft limits (degraded but not blocked).
+
+**Gotchas:**
+- Send the requests with `send_once`. `make_request` waits until a 429 is over, so you never get to see one
+- Don't call it a bypass because 20 disguised requests in a row were answered. The limiter may have started a new window in the meantime, and then plain requests are answered as well
+- Techniques are tested in the order of the list until the test has sent `max_requests`. Each one costs a request, and one that works costs 17. The `details` of the result say how many had their turn
 
 **Resources:**
 - Read "Bypassing Rate Limits" on PortSwigger Research blog
@@ -338,7 +327,7 @@ class XXEScanner(BaseScanner):
                 file_disclosure,
                 Severity.CRITICAL
             )
-        
+
         # Test SSRF
         ssrf_test = self._test_ssrf_xxe()
         if ssrf_test["vulnerable"]:
@@ -347,9 +336,9 @@ class XXEScanner(BaseScanner):
                 ssrf_test,
                 Severity.HIGH
             )
-        
+
         return self._safe_result()
-    
+
     def _test_file_disclosure(self) -> dict[str, Any]:
         # Payload to read /etc/passwd
         payload = """<?xml version="1.0" encoding="UTF-8"?>
@@ -357,14 +346,14 @@ class XXEScanner(BaseScanner):
           <!ENTITY xxe SYSTEM "file:///etc/passwd">
         ]>
         <data>&xxe;</data>"""
-        
+
         response = self.make_request(
             "POST",
             "/",
             data=payload,
             headers={"Content-Type": "application/xml"}
         )
-        
+
         # Check if file contents leaked
         if "root:" in response.text or "bin/bash" in response.text:
             return {
@@ -372,31 +361,31 @@ class XXEScanner(BaseScanner):
                 "payload": payload,
                 "leaked_data": response.text[:200]
             }
-        
+
         return {"vulnerable": False}
-    
+
     def _test_ssrf_xxe(self) -> dict[str, Any]:
         # Test if parser makes external requests
         # Use Burp Collaborator or similar out-of-band detection
-        
+
         collaborator_url = "http://burpcollaborator.net/unique-id"
-        
+
         payload = f"""<?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE foo [
           <!ENTITY xxe SYSTEM "{collaborator_url}">
         ]>
         <data>&xxe;</data>"""
-        
+
         response = self.make_request(
             "POST",
             "/",
             data=payload,
             headers={"Content-Type": "application/xml"}
         )
-        
+
         # Check if request was made (need out-of-band detection)
         # This is simplified - real implementation needs callback server
-        
+
         return {"vulnerable": False, "note": "Manual verification required"}
 ```
 
@@ -449,38 +438,38 @@ from typing import Any
 class ScannerPlugin(ABC):
     """
     Base class for scanner plugins
-    
+
     All plugins must inherit from this and implement required methods
     """
-    
+
     @property
     @abstractmethod
     def name(self) -> str:
         """Unique scanner name (e.g., 'custom_xxe')"""
         pass
-    
+
     @property
     @abstractmethod
     def version(self) -> str:
         """Plugin version (semver: '1.0.0')"""
         pass
-    
+
     @property
     @abstractmethod
     def test_type(self) -> str:
         """Test type identifier (must be unique)"""
         pass
-    
+
     @abstractmethod
     def scan(self, target_url: str, **kwargs: Any) -> dict[str, Any]:
         """
         Execute scan and return results
-        
+
         Returns:
             dict with keys: vulnerable, details, evidence, recommendations
         """
         pass
-    
+
     def validate(self) -> bool:
         """
         Validate plugin configuration
@@ -500,20 +489,20 @@ class PluginLoader:
     def __init__(self, plugin_dir: str = "plugins"):
         self.plugin_dir = Path(plugin_dir)
         self.loaded_plugins: dict[str, Type[ScannerPlugin]] = {}
-    
+
     def discover_plugins(self) -> list[Type[ScannerPlugin]]:
         """
         Discover and load all plugins from plugin directory
         """
         if not self.plugin_dir.exists():
             return []
-        
+
         plugins = []
-        
+
         for file in self.plugin_dir.glob("*.py"):
             if file.stem.startswith("_"):
                 continue  # Skip __init__.py, _template.py
-            
+
             try:
                 plugin_class = self._load_plugin_from_file(file)
                 if plugin_class:
@@ -521,9 +510,9 @@ class PluginLoader:
             except Exception as e:
                 print(f"Failed to load plugin {file}: {e}")
                 continue  # Don't let broken plugins crash the scanner
-        
+
         return plugins
-    
+
     def _load_plugin_from_file(self, filepath: Path) -> Type[ScannerPlugin] | None:
         """
         Dynamically load plugin class from Python file
@@ -532,26 +521,26 @@ class PluginLoader:
             f"plugins.{filepath.stem}",
             filepath
         )
-        
+
         if spec is None or spec.loader is None:
             return None
-        
+
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        
+
         # Find ScannerPlugin subclass
         for attr_name in dir(module):
             attr = getattr(module, attr_name)
-            
-            if (isinstance(attr, type) and 
-                issubclass(attr, ScannerPlugin) and 
+
+            if (isinstance(attr, type) and
+                issubclass(attr, ScannerPlugin) and
                 attr is not ScannerPlugin):
-                
+
                 # Instantiate to validate
                 instance = attr()
                 if instance.validate():
                     return attr
-        
+
         return None
 ```
 
@@ -563,40 +552,40 @@ from scanners.base_scanner import BaseScanner
 class ExampleScanner(ScannerPlugin, BaseScanner):
     """
     Example scanner plugin
-    
+
     Copy this to create your own scanners
     """
-    
+
     @property
     def name(self) -> str:
         return "example_scanner"
-    
+
     @property
     def version(self) -> str:
         return "1.0.0"
-    
+
     @property
     def test_type(self) -> str:
         return "example"
-    
+
     def scan(self, target_url: str, **kwargs) -> dict[str, Any]:
         """
         Your scanner logic here
         """
         self.target_url = target_url
-        
+
         response = self.make_request("GET", "/")
-        
+
         # Implement your detection logic
         vulnerable = self._check_for_vulnerability(response)
-        
+
         return {
             "vulnerable": vulnerable,
             "details": "Example vulnerability found" if vulnerable else "Safe",
             "evidence": {"status_code": response.status_code},
             "recommendations": ["Fix the issue"] if vulnerable else [],
         }
-    
+
     def _check_for_vulnerability(self, response) -> bool:
         # Your detection logic
         return False
@@ -691,7 +680,7 @@ async def handle_callback(identifier: str, request: Request):
         "headers": dict(request.headers),
         "client_ip": request.client.host,
     }
-    
+
     return {"status": "received"}
 
 @app.get("/check/{identifier}")
@@ -700,12 +689,12 @@ async def check_callback(identifier: str):
     Check if callback was received
     """
     callback = callbacks_received.get(identifier)
-    
+
     if callback:
         # Clean up old callback
         del callbacks_received[identifier]
         return {"received": True, "data": callback}
-    
+
     return {"received": False}
 ```
 
@@ -723,89 +712,64 @@ class SSRFScanner(BaseScanner):
     def __init__(self, target_url: str, callback_server: str, **kwargs):
         super().__init__(target_url, **kwargs)
         self.callback_server = callback_server  # http://callback.io
-    
+
     def scan(self) -> TestResultCreate:
         # Test URL parameters
         url_param_test = self._test_url_parameters()
         if url_param_test["vulnerable"]:
             return self._vulnerable_result(url_param_test)
-        
+
         # Test headers
         header_test = self._test_headers()
         if header_test["vulnerable"]:
             return self._vulnerable_result(header_test)
-        
+
         return self._safe_result()
-    
+
     def _test_url_parameters(self) -> dict[str, Any]:
-        # Generate unique identifier
-        identifier = str(uuid.uuid4())
-        
-        # Payloads to test
-        params = ["url", "callback", "webhook", "redirect", "link"]
-        
-        for param in params:
-            callback_url = f"{self.callback_server}/callback/{identifier}"
-            
+        sent = {}
+
+        for param in ["url", "callback", "webhook", "redirect", "link"]:
+            # An identifier of its own tells later which parameter worked
+            sent[param] = str(uuid.uuid4())
+            callback_url = f"{self.callback_server}/callback/{sent[param]}"
+
             # Submit SSRF payload
-            response = self.make_request(
-                "GET",
-                f"/?{param}={callback_url}"
-            )
-            
-            # Wait for callback
-            time.sleep(5)
-            
-            # Check if callback was received
-            check_response = requests.get(
-                f"{self.callback_server}/check/{identifier}"
-            )
-            
-            if check_response.json()["received"]:
-                return {
-                    "vulnerable": True,
-                    "parameter": param,
-                    "callback_data": check_response.json()["data"],
-                }
-        
-        return {"vulnerable": False}
-    
+            self.make_request("GET", "/", params={param: callback_url}, retry=False)
+
+        return self._wait_for_callback("parameter", sent)
+
     def _test_headers(self) -> dict[str, Any]:
         """
         Test headers like Referer, X-Forwarded-Host for SSRF
         """
-        identifier = str(uuid.uuid4())
-        callback_url = f"{self.callback_server}/callback/{identifier}"
-        
-        headers_to_test = [
-            "Referer",
-            "X-Forwarded-Host",
-            "X-Original-URL",
-            "Host",
-        ]
-        
-        for header in headers_to_test:
-            response = self.make_request(
-                "GET",
-                "/",
-                headers={header: callback_url}
-            )
-            
-            time.sleep(5)
-            
-            check_response = requests.get(
-                f"{self.callback_server}/check/{identifier}"
-            )
-            
-            if check_response.json()["received"]:
-                return {
-                    "vulnerable": True,
-                    "header": header,
-                    "callback_data": check_response.json()["data"],
-                }
-        
+        sent = {}
+
+        for header in ["Referer", "X-Forwarded-Host", "X-Original-URL", "Host"]:
+            sent[header] = str(uuid.uuid4())
+            callback_url = f"{self.callback_server}/callback/{sent[header]}"
+
+            self.make_request("GET", "/", headers={header: callback_url}, retry=False)
+
+        return self._wait_for_callback("header", sent)
+
+    def _wait_for_callback(self, kind: str, sent: dict[str, str]) -> dict[str, Any]:
+        time.sleep(5)
+
+        for name, identifier in sent.items():
+            # Check if callback was received
+            check = requests.get(
+                f"{self.callback_server}/check/{identifier}",
+                timeout=5
+            ).json()
+
+            if check["received"]:
+                return {"vulnerable": True, kind: name, "callback_data": check["data"]}
+
         return {"vulnerable": False}
 ```
+
+All payloads go out before the wait, because a test has to be done after 40 seconds (`SCANNER_MAX_SECONDS_PER_TEST`). Five seconds after each of the nine payloads would take longer than that.
 
 **Phase 3: Add DNS Callback Alternative** (2-3 hours)
 
@@ -818,22 +782,22 @@ def _test_dns_callback(self) -> dict[str, Any]:
     """
     identifier = uuid.uuid4().hex[:8]
     dns_domain = f"{identifier}.callback.io"  # Your DNS server
-    
+
     # Submit payload that triggers DNS lookup
     payloads = [
         f"http://{dns_domain}/",
         f"https://{dns_domain}/",
         f"//{dns_domain}/",
     ]
-    
+
     for payload in payloads:
         self.make_request("GET", f"/?url={payload}")
-    
+
     time.sleep(5)
-    
+
     # Check DNS logs for lookup
     # (Requires DNS server that logs queries)
-    
+
     return {"vulnerable": False}  # Implement DNS checking
 ```
 
@@ -845,7 +809,7 @@ For fully blind SSRF (no callbacks possible), use timing:
 def _test_timing_based_ssrf(self) -> dict[str, Any]:
     """
     Detect SSRF via timing differences
-    
+
     Internal IPs respond fast, external IPs are slower
     """
     # Baseline with external IP (slow)
@@ -854,25 +818,25 @@ def _test_timing_based_ssrf(self) -> dict[str, Any]:
         start = time.time()
         self.make_request("GET", "/?url=http://example.com/")
         baseline_times.append(time.time() - start)
-    
+
     baseline_avg = statistics.mean(baseline_times)
-    
+
     # Test with internal IPs (should be faster if SSRF exists)
     internal_ips = [
         "http://127.0.0.1/",
         "http://localhost/",
         "http://192.168.1.1/",
     ]
-    
+
     for ip in internal_ips:
         test_times = []
         for _ in range(5):
             start = time.time()
             self.make_request("GET", f"/?url={ip}")
             test_times.append(time.time() - start)
-        
+
         test_avg = statistics.mean(test_times)
-        
+
         # If internal IP is significantly faster, SSRF likely exists
         if test_avg < (baseline_avg * 0.5):
             return {
@@ -881,7 +845,7 @@ def _test_timing_based_ssrf(self) -> dict[str, Any]:
                 "baseline_time": baseline_avg,
                 "internal_ip_time": test_avg,
             }
-    
+
     return {"vulnerable": False}
 ```
 
@@ -907,10 +871,19 @@ if __name__ == "__main__":
     app.run(port=5000)
 ```
 
-Run scanner against it:
+Run scanner against it. The scanners refuse internal addresses, and your own machine is one, so this needs `SCANNER_ALLOW_PRIVATE_TARGETS`:
 ```bash
+cd backend
+
+export DATABASE_URL=sqlite:// SECRET_KEY=$(openssl rand -hex 32)
+export SCANNER_ALLOW_PRIVATE_TARGETS=true
+
 # Should detect SSRF and receive callback
-python -m backend.scanners.ssrf_scanner http://localhost:5000
+uv run python -c "
+from scanners.ssrf_scanner import SSRFScanner
+
+print(SSRFScanner('http://localhost:5000/', callback_server='http://callback.io').scan())
+"
 ```
 
 **Success criteria:**
@@ -956,7 +929,7 @@ class VulnerabilitySummary:
     medium: int
     low: int
     info: int
-    
+
     @property
     def total(self) -> int:
         return self.critical + self.high + self.medium + self.low + self.info
@@ -965,59 +938,59 @@ class ReportGenerator:
     def __init__(self, scan_id: int, db: Session):
         self.scan = ScanRepository.get_by_id(db, scan_id)
         self.db = db
-    
+
     def generate_pdf(self, output_path: str) -> str:
         """
         Generate comprehensive PDF report
         """
         c = canvas.Canvas(output_path, pagesize=letter)
         width, height = letter
-        
+
         # Cover page
         self._add_cover_page(c, width, height)
         c.showPage()
-        
+
         # Executive summary
         self._add_executive_summary(c, width, height)
         c.showPage()
-        
+
         # Vulnerability details
         self._add_vulnerability_details(c, width, height)
-        
+
         c.save()
         return output_path
-    
+
     def _add_cover_page(self, c, width, height):
         c.setFont("Helvetica-Bold", 24)
         c.drawString(100, height - 100, "Security Scan Report")
-        
+
         c.setFont("Helvetica", 14)
         c.drawString(100, height - 150, f"Target: {self.scan.target_url}")
         c.drawString(100, height - 180, f"Date: {self.scan.scan_date}")
-        
+
         # Add severity chart
         self._add_severity_chart(c, width, height - 400)
-    
+
     def _add_severity_chart(self, c, x, y):
         """
         Create pie chart of vulnerabilities by severity
         """
         summary = self._calculate_summary()
-        
+
         # Create matplotlib chart
         fig, ax = plt.subplots(figsize=(4, 4))
-        
+
         labels = ["Critical", "High", "Medium", "Low", "Info"]
         sizes = [summary.critical, summary.high, summary.medium, summary.low, summary.info]
         colors = ["#dc2626", "#ea580c", "#f59e0b", "#3b82f6", "#6b7280"]
-        
+
         ax.pie(sizes, labels=labels, colors=colors, autopct="%1.1f%%")
-        
+
         # Save to temp file and embed in PDF
         chart_path = "/tmp/severity_chart.png"
         plt.savefig(chart_path)
         plt.close()
-        
+
         c.drawImage(chart_path, x, y, width=300, height=300)
 ```
 
@@ -1030,7 +1003,7 @@ class CVSSCalculator:
     """
     Calculate CVSS v3.1 scores for vulnerabilities
     """
-    
+
     def calculate_score(
         self,
         test_result: TestResult
@@ -1047,13 +1020,13 @@ class CVSSCalculator:
         c = self._confidentiality_impact(test_result)  # High/Low/None
         i = self._integrity_impact(test_result)
         a = self._availability_impact(test_result)
-        
+
         # Calculate base score using CVSS formula
         # (Simplified - full implementation in CVSS spec)
-        
+
         impact = 1 - ((1 - c) * (1 - i) * (1 - a))
         exploitability = 8.22 * av * ac * pr * ui
-        
+
         if impact <= 0:
             base_score = 0
         else:
@@ -1061,7 +1034,7 @@ class CVSSCalculator:
                 (impact + exploitability) * 1.08,
                 10.0
             )
-        
+
         return {
             "score": round(base_score, 1),
             "severity": self._score_to_severity(base_score),
@@ -1154,13 +1127,13 @@ from typing import List
 class SlackNotifier:
     def __init__(self, webhook_url: str):
         self.webhook_url = webhook_url
-    
+
     def send_scan_complete(self, scan: Scan):
         """
         Send notification when scan completes
         """
         summary = self._calculate_summary(scan)
-        
+
         blocks = [
             {
                 "type": "header",
@@ -1185,7 +1158,7 @@ class SlackNotifier:
                 ]
             }
         ]
-        
+
         if summary.critical > 0 or summary.high > 0:
             blocks.append({
                 "type": "section",
@@ -1194,7 +1167,7 @@ class SlackNotifier:
                     "text": "⚠️ *Critical vulnerabilities found!* Review immediately."
                 }
             })
-        
+
         requests.post(self.webhook_url, json={"blocks": blocks})
 ```
 
@@ -1222,75 +1195,90 @@ Get this running in production on real infrastructure.
 - SSL/TLS certificate setup
 - Database backups and maintenance
 
+**How it fits together:**
+The stack publishes a single port, `127.0.0.1:44380`, and speaks plain HTTP there. It cannot be reached from outside, and it has no certificate. Both are the job of a proxy on the same server, so the deployment has two halves: start the stack, then put a proxy in front of it.
+
 **Steps:**
 
 1. **Provision server** (DigitalOcean Droplet, AWS EC2)
    - Ubuntu 24.04 LTS
    - 2GB RAM minimum (4GB recommended)
    - Open ports: 80 (HTTP), 443 (HTTPS), 22 (SSH)
+   - DNS record of your domain that points to it
 
-2. **Install Docker** on server:
+2. **Install Docker** on server, the script includes Docker Compose:
 ```bash
 ssh root@your-server-ip
 
 curl -fsSL https://get.docker.com -o get-docker.sh
 sh get-docker.sh
-
-apt install docker-compose-plugin
 ```
 
-3. **Clone project** and configure:
+3. **Clone project** and write the production settings:
 ```bash
-git clone https://github.com/yourusername/api-security-scanner.git
-cd api-security-scanner
+git clone https://github.com/CarterPerez-dev/Cybersecurity-Projects.git
+cd Cybersecurity-Projects/PROJECTS/intermediate/api-security-scanner
 
-cp .env.example .env
-nano .env  # Edit production settings
+echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
+echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)" >> .env
+echo "CORS_ORIGINS=https://yourdomain.com" >> .env
 ```
 
-4. **Set production environment variables**:
+The shell has to run `openssl` here. A `.env` file is not a script, so `SECRET_KEY=$(openssl rand -hex 32)` typed into an editor would make that text the key.
+
+Postgres only reads its password when it creates the database, so it has to be there before the first start. `compose.yml` builds `DATABASE_URL` from it and turns `DEBUG` off, so neither of the two has to be in `.env`. If you want to use a managed database, change the line with `DATABASE_URL` in `compose.yml`.
+
+4. **Start the stack** and ask it for a sign of life, still on the server:
 ```bash
-# .env for production
-SECRET_KEY=$(openssl rand -hex 32)
-DEBUG=false
-DATABASE_URL=postgresql://...
-CORS_ORIGINS=https://yourdomain.com
+docker compose up -d --build
+
+curl http://127.0.0.1:44380/api/health
 ```
 
-5. **Set up SSL with Let's Encrypt**:
+It answers `{"status":"healthy"}`. That request went through the nginx container to the backend, so everything behind the proxy works.
+
+5. **Put nginx with a certificate in front of it**:
 ```bash
-# Install certbot
-apt install certbot python3-certbot-nginx
-
-# Get certificate
-certbot --nginx -d yourdomain.com
+apt install nginx certbot python3-certbot-nginx
 ```
 
-6. **Update nginx config** in `conf/nginx/prod.nginx` to use SSL:
+Create `/etc/nginx/sites-available/api-security-scanner`:
 ```nginx
 server {
-    listen 443 ssl http2;
+    listen 80;
     server_name yourdomain.com;
-    
-    ssl_certificate /etc/letsencrypt/live/yourdomain.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/yourdomain.com/privkey.pem;
-    
-    # ... rest of config
+
+    location / {
+        proxy_pass http://127.0.0.1:44380;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 180s;
+    }
 }
 ```
 
-7. **Deploy**:
+Two of these lines are easy to forget. Without `X-Forwarded-For`, the backend sees the same address for all users and counts them against one login limit. Without `proxy_read_timeout`, nginx gives up after 60 seconds, and a scan with all four tests can take up to 160.
+
+Enable it and let certbot do the rest. It gets the certificate, adds it to this file, and redirects HTTP to HTTPS:
 ```bash
-docker compose -f compose.yml up -d --build
+ln -s /etc/nginx/sites-available/api-security-scanner /etc/nginx/sites-enabled/
+nginx -t && systemctl reload nginx
+
+certbot --nginx -d yourdomain.com
 ```
 
+Open `https://yourdomain.com` and create your account.
+
+**With Cloudflare instead of step 5:** Create a tunnel in the Cloudflare dashboard and publish `http://127.0.0.1:44380` as its service. That needs neither an open port nor a certificate on the server. Cloudflare waits 125 seconds for an answer, though, and only Enterprise plans can change that. Set `SCANNER_MAX_SECONDS_PER_TEST` in `backend/config.py` to 30 and build again, then the longest scan is done after 120.
+
 **Production checklist:**
-- [ ] Changed `SECRET_KEY` to random value
-- [ ] Set `DEBUG=false`
-- [ ] Configured real database (not localhost)
-- [ ] Set up SSL certificates
-- [ ] Configured firewall (ufw allow 80,443,22)
-- [ ] Set up backups (database dumps to S3/Spaces)
+- [ ] Created a `SECRET_KEY` on this server and nowhere else
+- [ ] Set a `POSTGRES_PASSWORD` before the first start
+- [ ] `SCANNER_ALLOW_PRIVATE_TARGETS` is not set. Whoever opens the site can register, and with it could scan the private network of the server
+- [ ] `https://yourdomain.com` works and `http://yourdomain.com` leads there
+- [ ] Configured firewall (`ufw allow 22,80,443/tcp`, then `ufw enable`)
+- [ ] Set up backups (`docker exec apisec_db_prod pg_dump -U apiuser apisecurity > backup.sql`, copied to S3/Spaces)
 - [ ] Configure monitoring (Prometheus, Grafana, or cloud provider)
 - [ ] Set up logging (centralized logs, log rotation)
 
@@ -1302,7 +1290,7 @@ docker compose -f compose.yml up -d --build
 Scale the system to handle 1000 scans running simultaneously without crashing or slowing down.
 
 **Current bottleneck:**
-Scans run synchronously in request handler. Database connections limited to 5 by default. Memory usage grows linearly with concurrent scans.
+Scans run synchronously in request handler, and each one occupies a thread until it is done. A worker therefore accepts 10 at a time (`SCANNER_MAX_CONCURRENT_SCANS` in `config.py`) and answers 503 to more, which makes 40 for the four workers of the production stack. Memory usage grows linearly with concurrent scans.
 
 **Optimization approaches:**
 
@@ -1350,10 +1338,13 @@ engine = create_engine(
 
 **Benchmark it:**
 ```bash
-# Load testing with Apache Bench
-ab -n 1000 -c 100 http://localhost:8000/scans/ \
+# Load testing with Apache Bench against the development stack
+# Raise API_RATE_LIMIT_SCAN in .env first, all requests come from one address
+ab -n 1000 -c 100 \
    -H "Authorization: Bearer TOKEN" \
-   -p scan_request.json
+   -T application/json \
+   -p scan_request.json \
+   http://localhost:44800/scans/
 ```
 
 Target metrics:
@@ -1384,8 +1375,7 @@ tracemalloc.stop()
 ```
 
 **Common optimization areas:**
-- Store response bodies in memory (large responses eat RAM)
-- Session objects not being cleaned up
+- Response bodies in memory. `_read_body` in `base_scanner.py` keeps up to 1 MB of each, although most checks only look at the status code
 - Evidence JSON storing entire responses
 
 Fix:
@@ -1422,7 +1412,7 @@ import hashlib
 class WebhookSigner:
     def __init__(self, secret: str):
         self.secret = secret.encode()
-    
+
     def sign(self, payload: str) -> str:
         """
         Create HMAC-SHA256 signature of payload
@@ -1432,9 +1422,9 @@ class WebhookSigner:
             payload.encode(),
             hashlib.sha256
         ).hexdigest()
-        
+
         return signature
-    
+
     def verify(self, payload: str, signature: str) -> bool:
         """
         Verify signature is valid
@@ -1481,7 +1471,7 @@ Add audit logging:
 # models/AuditLog.py
 class AuditLog(BaseModel):
     __tablename__ = "audit_logs"
-    
+
     user_id = Column(Integer, ForeignKey("users.id"))
     action = Column(String(100))  # "scan_created", "login_success"
     ip_address = Column(String(45))  # Support IPv6

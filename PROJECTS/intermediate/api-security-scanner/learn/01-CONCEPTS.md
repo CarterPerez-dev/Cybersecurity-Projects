@@ -26,56 +26,57 @@ The 2020 Venmo scraping incident exposed transaction data for millions of users.
 
 ### How It Works
 
-Look at how this project detects rate limiting in `backend/scanners/rate_limit_scanner.py`:
+Look at how this project detects rate limiting in `_detect_rate_limiting` in `backend/scanners/rate_limit_scanner.py`. The core of it is a burst that ends as soon as the target stops answering the way it did before:
 
 ```python
-# Lines 62-145
-def _detect_rate_limiting(self, test_request_count: int = 20) -> dict[str, Any]:
-    """
-    Detect rate limiting by analyzing headers and response patterns
-    """
-    rate_limit_patterns = RateLimitBypassPayloads.get_header_patterns()
-    
-    results = {
-        "rate_limit_detected": False,
-        "rate_limit_headers": {},
-        "enforcement_status": None,
-    }
-    
-    for attempt in range(1, test_request_count + 1):
-        response = self.make_request("GET", "/")
-        
-        # Check for standard rate limit headers
-        for header_type, pattern in rate_limit_patterns.items():
-            for header_name, header_value in headers_lower.items():
-                if re.search(pattern, header_name, re.IGNORECASE):
-                    results["rate_limit_headers"][header_type] = {
-                        "header_name": header_name,
-                        "value": header_value,
-                    }
-                    results["rate_limit_detected"] = True
-        
-        # Check if we hit the limit
-        if response.status_code == 429:
-            results["enforcement_status"] = "ACTIVE"
-            results["attempts_until_limit"] = attempt
-            break
+response = normal                # what the target answers to a single request
+requests_sent = 1
+headers = self._find_rate_limit_headers(normal)
+
+with suppress(ScanInconclusiveError):    # out of requests or time
+    while response.status_code == normal.status_code:
+        response = self.send_once("GET", "/")
+        requests_sent += 1
+        headers |= self._find_rate_limit_headers(response)
 ```
 
-This code makes requests until it either hits a 429 response or finds rate limit headers. The headers follow patterns like `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`. These are from the IETF draft standard that most APIs follow.
+`send_once` sends a request without spacing and hands back whatever comes back, a 429 included. The other tests use `make_request`, which spaces requests out and waits when the target says 429. That is polite, but a scanner that keeps under every limit never finds one.
 
-The scanner distinguishes between three states:
-1. **No rate limiting** - sends 20 requests, never gets blocked or sees headers
-2. **Headers only** - advertises limits in headers but never enforces them with 429
-3. **Active enforcement** - actually blocks requests when limits are exceeded
+The headers follow patterns like `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`. They are a convention, not a standard. Early versions of an IETF draft (`draft-ietf-httpapi-ratelimit-headers`) used the same names without the `X-` prefix, and the scanner recognizes both spellings. The current version of the draft puts everything into one `RateLimit` header, which the scanner does not read yet.
+
+The scanner distinguishes between four outcomes:
+1. **Enforced** - a request got a 429. The limiter works, now the scanner tries to get around it
+2. **Headers only** - the target announces a limit but answered more requests than that without refusing one
+3. **Not reached** - the target announces a limit higher than the number of requests the scanner may send
+4. **None** - no 429 and no headers. The finding says how many requests were sent in how many seconds, because a limit of 100 per minute looks exactly like no limit to a scanner that sends 50
+
+Anything else gets no verdict. If the target switches from 200 to 503 during the burst, it may be a limiter that does not use 429 or a server that is falling over, and the scanner cannot tell which.
 
 ### Common Attacks
 
-1. **IP header spoofing** - Many rate limiters trust headers like `X-Forwarded-For` to identify clients. Attackers rotate fake IP addresses in this header to bypass limits. The scanner tests this in `rate_limit_scanner.py:218-255`.
+1. **IP header spoofing** - Many rate limiters trust headers like `X-Forwarded-For` to identify clients. Attackers rotate fake IP addresses in this header to bypass limits.
 
 2. **Distributed attacks** - Use botnets or cloud providers to attack from many real IPs simultaneously, staying under per-IP limits while overwhelming the service overall.
 
-3. **Endpoint variation bypass** - Some rate limiters are case sensitive or miss URL variations. Try `/api/users`, `/API/users`, `/api/users/`, `/api/users?`, etc. Code at `rate_limit_scanner.py:257-286`.
+3. **Endpoint variation bypass** - Some rate limiters count every spelling of a URL on its own. Try `/api/users`, `/api/users/`, `/api/users//`, `/api/users?dummy=1`, etc.
+
+The scanner tests the first and the third in `_test_bypass_techniques`, right after the limiter has started to refuse requests. The hard part is not sending a spoofed request but knowing what a 200 means. A limiter that hands out one token per second lets one request through every second, disguised or not, and a scanner that takes that for a bypass reports a hole that does not exist. So `_test_technique` works in rounds of four requests, one disguised and three plain, in random order:
+
+```python
+while rounds_won < BYPASS_ROUNDS:
+    disguised = random.randrange(ROUND_SIZE)
+    refused = 0
+
+    for position in range(ROUND_SIZE):
+        if position != disguised:
+            refused += self.send_once("GET", "/").status_code == 429
+        elif not self._gets_through(technique, normal):
+            return False
+
+    rounds_won += refused == ROUND_SIZE - 1
+```
+
+A round counts if the disguised request was the only one that got through. If the disguise does nothing, that takes luck: the one served request could have been any of the four, so the chance is 1 in 4 at most. Winning four rounds by luck happens less than once in 250 attempts.
 
 4. **Resource exhaustion without limits** - Even with rate limiting, if limits are too high (1000 requests/minute), an attacker can still cause damage. The Cloudflare outage in 2022 was caused by a regex pattern that consumed CPU - even rate-limited requests added up.
 
@@ -90,25 +91,27 @@ Use Cloudflare, AWS WAF, or similar to block obvious abuse before it hits your i
 Kong, AWS API Gateway, or nginx can enforce rate limits per IP, per API key, or per user. This catches most abuse.
 
 **Layer 3: Application level**
-The backend in this project uses SlowAPI (see `backend/factory.py:34-36`):
+The backend in this project uses SlowAPI (see `create_app` in `backend/factory.py`):
 ```python
 limiter = Limiter(key_func=get_remote_address)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 ```
 
-And applies limits to specific endpoints (`backend/routes/auth.py:25-42`):
+And applies limits to specific endpoints (`backend/routes/auth.py`):
 ```python
 @router.post("/register", ...)
 @limiter.limit(settings.API_RATE_LIMIT_REGISTER)  # "15/minute" from config
-async def register(request: Request, ...):
+def register(request: Request, ...):
     return AuthService.register_user(db, user_data)
 ```
 
+`get_remote_address` is the address of whoever opened the connection. Behind a reverse proxy that is the proxy, for every client, so one attacker who uses up the login limit locks everybody out. The proxy therefore passes the real address on in `X-Forwarded-For`, and the application has to know which senders of that header it may believe. The compose files name them in `FORWARDED_ALLOW_IPS`: the private networks nginx connects from, and nobody else.
+
 **Critical defenses:**
-- Don't trust client-provided headers like `X-Forwarded-For` without validation
+- Don't trust client-provided headers like `X-Forwarded-For` without validation, only believe them from your own proxy
 - Use multiple identifiers - IP, user ID, API key combined
-- Implement exponential backoff - longer lockouts for repeated violations  
+- Implement exponential backoff - longer lockouts for repeated violations
 - Return `Retry-After` header telling clients when to try again
 - Log rate limit violations for security monitoring
 
@@ -170,7 +173,7 @@ Proper validation must:
 3. Validate expiration time if present
 4. Reject tokens with the "none" algorithm
 
-Look at how this project validates tokens in `backend/core/security.py:48-62`:
+Look at how this project validates tokens in `decode_token` in `backend/core/security.py`:
 ```python
 def decode_token(token: str) -> dict[str, str]:
     """
@@ -189,7 +192,7 @@ def decode_token(token: str) -> dict[str, str]:
 
 ### Common Attacks
 
-1. **None algorithm attack** - JWT supports an algorithm called "none" which means "no signature required." Some libraries accept these tokens even though they're unsigned. The scanner tests this in `auth_scanner.py:168-213`:
+1. **None algorithm attack** - JWT supports an algorithm called "none" which means "no signature required." Some libraries accept these tokens even though they're unsigned. The scanner tests this in `_test_none_algorithm` in `auth_scanner.py`:
 
 ```python
 def _test_none_algorithm(self) -> dict[str, Any]:
@@ -197,39 +200,58 @@ def _test_none_algorithm(self) -> dict[str, Any]:
     Test if server accepts JWT with 'none' algorithm
     """
     header, payload, signature = self.auth_token.split(".")
-    
-    none_variants = ["none", "None", "NONE", "nOnE"]  # Case variations
-    
+
+    none_variants = AuthPayloads.get_jwt_none_variants()  # none, None, NONE, nOnE, ...
+
     for variant in none_variants:
         malicious_header = self._base64url_encode(
-            json.dumps({"alg": variant, "typ": "JWT"})
+            json.dumps({"alg": variant, "typ": "JWT"}).encode()
         )
         malicious_token = f"{malicious_header}.{payload}."  # No signature
-        
-        response = self.make_request(
-            "GET", "/",
-            headers={"Authorization": f"Bearer {malicious_token}"}
-        )
-        
-        if response.status_code == 200:
-            return {"vulnerable": True, "algorithm_variant": variant}
+
+        response = self._request_with_token(malicious_token)
+
+        if self.is_success(response):
+            return {"vulnerable": True, "algorithm_variant": variant, ...}
 ```
 
-2. **Missing authentication** - Endpoints that should require auth don't check for it. Test in `auth_scanner.py:89-131`:
+Before that, `_test_jwt_vulnerabilities` sends the token exactly as the user supplied it. If the target refuses even that one, because it has expired for example, refusing the forged ones proves nothing and the test ends without a verdict.
+
+2. **Missing authentication** - Endpoints that should require auth don't check for it. Test in `_test_missing_authentication`:
 ```python
 def _test_missing_authentication(self) -> dict[str, Any]:
     """
     Test if endpoint requires authentication
     """
-    session_without_auth = self.session.__class__()  # New session, no token
-    
-    response = session_without_auth.get(self.target_url, timeout=...)
-    
-    if response.status_code == 200:
-        return {"vulnerable": True, "description": "Endpoint accessible without authentication"}
+    # None removes the header that the session would send
+    response = self.make_request("GET", "/", headers={"Authorization": None})
+
+    if self.is_success(response):
+        return {"vulnerable": True, "description": "Endpoint accessible without authentication", ...}
+
+    if response.status_code in (401, 403) or self._is_login_page(response):
+        return {"vulnerable": False, "description": "Endpoint properly requires authentication", ...}
+
+    raise ScanInconclusiveError(...)
 ```
 
-3. **Weak secret keys** - If the JWT secret is weak ("secret", "password", company name), attackers can brute force it and forge valid tokens. Tools like hashcat can try millions of secrets per second.
+The last line matters as much as the first check. A 404 or a 500 is neither open nor protected, and calling it safe would tell someone with a typo in the URL that their API is fine.
+
+A redirect is the reason for the two helpers. Many applications answer a visitor without a session with a redirect to their login page, and that page has status 200. `is_success` therefore only counts a success of the requested address itself, and `_is_login_page` recognizes the redirect to a login page as the refusal it is.
+
+3. **Weak secret keys** - If the JWT secret is weak ("secret", "password", company name), attackers can brute force it and forge valid tokens. Tools like hashcat can try millions of secrets per second, and they never have to ask the server: the token contains both the signed text and the signature. `_test_weak_secret` does the same with a short list:
+
+```python
+signed, _, signature = self.auth_token.rpartition(".")
+
+for secret in AuthPayloads.WEAK_JWT_SECRETS:
+    expected = hmac.digest(secret.encode(), signed.encode(), HMAC_DIGESTS[algorithm])
+
+    if self._base64url_encode(expected) == signature:
+        return {"vulnerable": True, "vulnerability_type": "Weak Signing Secret", "secret": secret, ...}
+```
+
+The list in `scanners/payloads.py` holds common words and the example secrets of a few documentations. A clean result means that the secret is none of those. It does not mean that the secret is strong.
 
 4. **Algorithm confusion** - Server expects RS256 (asymmetric) but accepts HS256 (symmetric). Attacker uses the public key as the HMAC secret to forge tokens.
 
@@ -237,14 +259,14 @@ def _test_missing_authentication(self) -> dict[str, Any]:
 
 The project implements proper JWT validation. Here's what to do:
 
-**Token creation** (`core/security.py:33-56`):
+**Token creation** (`create_access_token` in `core/security.py`):
 ```python
 def create_access_token(data: dict[str, str], expires_delta: timedelta | None = None) -> str:
     to_encode = data.copy()
-    
+
     expire = datetime.utcnow() + (expires_delta or timedelta(minutes=1440))
     to_encode.update({"exp": expire})
-    
+
     encoded_jwt = jwt.encode(
         to_encode,
         settings.SECRET_KEY,  # Must be cryptographically random, 256+ bits
@@ -253,25 +275,35 @@ def create_access_token(data: dict[str, str], expires_delta: timedelta | None = 
     return encoded_jwt
 ```
 
-**Token validation** - Happens in `core/dependencies.py:17-49`:
+The settings refuse a `SECRET_KEY` that is shorter than 32 characters or still an example value, so the backend does not start with a guessable one (`reject_guessable_key` in `config.py`).
+
+**Token validation** - Happens in `get_current_user` in `core/dependencies.py`:
 ```python
-async def get_current_user(
+def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db),
 ) -> UserResponse:
     try:
         payload = decode_token(credentials.credentials)
         email: str | None = payload.get("sub")
-        
+
         if email is None:
-            raise HTTPException(status_code=401, detail="Invalid credentials")
-        
+            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
+
         user = UserRepository.get_by_email(db, email)
         if not user:
             raise HTTPException(status_code=401, detail="User not found")
-        
+
+        if not user.is_active:
+            raise HTTPException(status_code=401, detail="Account is inactive")
+
         return UserResponse.model_validate(user)
+
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid authentication credentials")
 ```
+
+The signature proves that the token was issued here, not that its owner still has access. That is what the two database checks are for: they lock a deleted or deactivated account out at once instead of when the token expires.
 
 **Critical defenses:**
 - Use a strong random secret (generate with `openssl rand -hex 32`)
@@ -341,7 +373,7 @@ There are three main types of SQL injection that this project detects:
 
 **1. Error-based SQLi** - Trigger database errors that leak information
 
-The scanner sends payloads like `' OR '1'='1` and checks if database error messages appear in the response (`sqli_scanner.py:51-94`):
+The scanner sends payloads like `' OR '1'='1` and checks if database error messages appear in the response (`_test_error_based_sqli` in `sqli_scanner.py`):
 
 ```python
 def _test_error_based_sqli(self) -> dict[str, Any]:
@@ -350,11 +382,10 @@ def _test_error_based_sqli(self) -> dict[str, Any]:
     """
     error_signatures = SQLiPayloads.get_error_signatures()  # MySQL, Postgres, MSSQL, Oracle
     basic_payloads = SQLiPayloads.BASIC_AUTHENTICATION_BYPASS
-    
-    for payload in basic_payloads:
-        response = self.make_request("GET", f"/?id={payload}")
+
+    for payload, response in self._answers_to(basic_payloads):
         response_text_lower = response.text.lower()
-        
+
         # Look for database error signatures
         for db_type, signatures in error_signatures.items():
             for signature in signatures:
@@ -367,11 +398,13 @@ def _test_error_based_sqli(self) -> dict[str, Any]:
                     }
 ```
 
-Error signatures are defined in `scanners/payloads.py:9-30`:
+`_answers_to` puts one payload after the other into a query parameter of the target and yields the answers. The parameter is the first one in the URL you scan, so for `/find?user=7&sort=asc` it is `user` and `sort` stays as it is. A URL without parameters gets `id`. A firewall may drop some of the payloads on the way. Those are counted, and if nothing else turns up, the test ends without a verdict instead of calling the target safe.
+
+Error signatures are defined in `SQLiPayloads` in `scanners/payloads.py`:
 ```python
 ERROR_SIGNATURES = {
     "mysql": ["sql syntax", "mysql_fetch", "mysql error"],
-    "postgres": ["postgresql", "pg_query", "syntax error"],
+    "postgres": ["postgresql", "pg_query", "error: syntax error"],
     "mssql": ["sqlserver jdbc driver", "sqlexception"],
     "oracle": ["ora-", "oracle.jdbc", "pl/sql"],
 }
@@ -382,31 +415,22 @@ ERROR_SIGNATURES = {
 Send queries with conditions that are always true (`1=1`) vs always false (`1=2`) and compare response lengths:
 
 ```python
-def _test_boolean_based_sqli(self) -> dict[str, Any]:
+def _test_boolean_based_sqli(self, normal: requests.Response) -> dict[str, Any]:
     """
     Test for boolean based blind SQL injection
     """
-    baseline_response = self.make_request("GET", "/?id=1")
-    baseline_length = len(baseline_response.text)
-    
-    # Try true conditions: ' AND 1=1--
+    # True conditions: 1' AND 1=1--
     true_payloads = [p for p in boolean_payloads if "AND '1'='1" in p or "AND 1=1" in p]
-    true_lengths = []
-    for payload in true_payloads:
-        response = self.make_request("GET", f"/?id={payload}")
-        true_lengths.append(len(response.text))
-    
-    # Try false conditions: ' AND 1=2--
-    false_payloads = [p for p in boolean_payloads if "AND '1'='2" in p]
-    false_lengths = []
-    for payload in false_payloads:
-        response = self.make_request("GET", f"/?id={payload}")
-        false_lengths.append(len(response.text))
-    
+    # False conditions: 1' AND 1=2--
+    false_payloads = [p for p in boolean_payloads if "AND '1'='2" in p or "AND 1=2" in p]
+
+    true_lengths = [len(r.text) for _, r in self._answers_to(true_payloads)]
+    false_lengths = [len(r.text) for _, r in self._answers_to(false_payloads)]
+
     avg_true = statistics.mean(true_lengths)
     avg_false = statistics.mean(false_lengths)
     length_diff = abs(avg_true - avg_false)
-    
+
     if length_diff > 100:  # Significant difference
         return {"vulnerable": True, "length_difference": length_diff}
 ```
@@ -424,32 +448,33 @@ def _test_time_based_sqli(self, delay_seconds: int = 5) -> dict[str, Any]:
     # Establish normal response time
     baseline_mean, baseline_stdev = self.get_baseline_timing("/")
     expected_delay_time = baseline_mean + delay_seconds
-    
+
     delay_payloads = {
         "mysql": [p for p in all_time_payloads if "SLEEP" in p],
         "postgres": [p for p in all_time_payloads if "pg_sleep" in p],
         "mssql": [p for p in all_time_payloads if "WAITFOR" in p],
     }
-    
+
     for db_type, payloads in delay_payloads.items():
         for payload in payloads:
-            delay_times = []
-            for _ in range(3):  # Multiple samples
-                response = self.make_request("GET", f"/?id={payload}", timeout=delay_seconds + 10)
-                elapsed = getattr(response, "request_time", 0.0)
-                delay_times.append(elapsed)
-            
-            avg_delay = statistics.mean(delay_times)
-            
-            if avg_delay >= expected_delay_time - 1:  # Within 1 second of expected
+            delay_times = self._measure_delays(
+                payload,
+                delay_seconds,
+                needed=expected_delay_time - 1,  # Within 1 second of expected
+            )
+
+            if delay_times:
+                avg_delay = statistics.mean(delay_times)
                 return {"vulnerable": True, "database_type": db_type, "response_time": f"{avg_delay:.3f}s"}
 ```
 
+`_measure_delays` sends the payload, then the same payload with a delay of zero, then the first one again, and gives up as soon as an answer does not fit. Slow, fast, slow is what a database does that runs the payload, and hardly anything else. A server that has a bad moment is slow once. A page that searches for whatever you send it is slow all three times. So is a firewall that swallows every request with `SLEEP` in it and leaves the scanner waiting, and that one is not a finding but a reason to end without a verdict.
+
 ### Common Attacks
 
-The payloads are in `scanners/payloads.py`. Here are the techniques:
+The payloads are in `SQLiPayloads` in `scanners/payloads.py`. Here are the techniques:
 
-1. **Authentication bypass** (`payloads.py:33-48`):
+1. **Authentication bypass** (`BASIC_AUTHENTICATION_BYPASS`):
 ```python
 BASIC_AUTHENTICATION_BYPASS = [
     "' OR '1'='1",        # Makes WHERE clause always true
@@ -459,7 +484,7 @@ BASIC_AUTHENTICATION_BYPASS = [
 ]
 ```
 
-2. **Union-based extraction** (`payloads.py:50-60`):
+2. **Union-based extraction** (`UNION_BASED`):
 ```python
 UNION_BASED = [
     "' UNION SELECT NULL--",                    # Find column count
@@ -468,7 +493,7 @@ UNION_BASED = [
 ]
 ```
 
-3. **Stacked queries** (`payloads.py:92-99`):
+3. **Stacked queries** (`STACKED_QUERIES`):
 ```python
 STACKED_QUERIES = [
     "'; DROP TABLE users--",                    # Delete data
@@ -500,7 +525,7 @@ result = db.query(User).filter(User.email == email).first()
 # Parameters: {'email_1': 'user@example.com'}
 ```
 
-This project uses the repository pattern to keep SQL safe. Look at `repositories/user_repository.py:25-35`:
+This project uses the repository pattern to keep SQL safe. Look at `get_by_email` in `repositories/user_repository.py`:
 ```python
 @staticmethod
 def get_by_email(db: Session, email: str) -> User | None:
@@ -575,31 +600,29 @@ The scanner tests two patterns:
 
 **1. ID enumeration** - Sequential or predictable IDs make it easy to guess valid values
 
-Extract IDs from API responses, then try variations (`idor_scanner.py:119-153`):
+Extract IDs from API responses, then try variations (`_extract_ids_from_response` in `idor_scanner.py`):
 
 ```python
 def _extract_ids_from_response(self) -> list[Any]:
     """
     Extract potential IDs from API response
     """
-    response = self.make_request("GET", "/")
-    
+    response_text = self.get_successful_response().text
+
     # Look for UUIDs: a1b2c3d4-1234-5678-9abc-def012345678
     uuid_pattern = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-    uuids = re.findall(uuid_pattern, response.text, re.IGNORECASE)
-    
+    uuids = re.findall(uuid_pattern, response_text, re.IGNORECASE)
+
     # Look for numeric IDs: "id": 123
     numeric_id_pattern = r'"id"\s*:\s*(\d+)'
-    numeric_ids = re.findall(numeric_id_pattern, response.text)
-    
-    ids = []
-    ids.extend(uuids[:3])
-    ids.extend([int(nid) for nid in numeric_ids[:3]])
-    
-    return ids
+    numeric_ids = re.findall(numeric_id_pattern, response_text)
+
+    return [*uuids, *map(int, numeric_ids)]
 ```
 
-Then test if those IDs can be manipulated (`idor_scanner.py:155-204`):
+`get_successful_response` ends the test without a verdict if the target answers anything but a success. An expired token leads to a 401 and no IDs, and that is no proof of working authorization.
+
+Then test if those IDs can be manipulated (`_test_numeric_id_manipulation`):
 
 ```python
 def _test_numeric_id_manipulation(self, extracted_ids: list[Any]) -> dict[str, Any]:
@@ -607,67 +630,49 @@ def _test_numeric_id_manipulation(self, extracted_ids: list[Any]) -> dict[str, A
     Test numeric ID manipulation for IDOR
     """
     numeric_ids = [id_val for id_val in extracted_ids if isinstance(id_val, int)]
-    
-    base_id = numeric_ids[0]
-    test_ids = [0, -1, 1, 2, 9999, 99999, 999999]  # Common patterns
-    
-    accessible_unauthorized = []
-    
-    for test_id in test_ids:
-        if test_id == base_id:
-            continue
-        
-        response = self.make_request("GET", f"/{test_id}")
-        
-        if response.status_code == 200:  # Should be 403 or 404
-            accessible_unauthorized.append({
-                "id": test_id,
-                "status_code": response.status_code,
-                "response_length": len(response.text)
-            })
-    
+
+    # Common patterns: 0, -1, 1, 2, 9999, ... without the IDs the user was shown
+    test_ids = [
+        test_id for test_id in IDORPayloads.NUMERIC_ID_MANIPULATIONS
+        if test_id not in numeric_ids
+    ]
+
+    accessible_unauthorized = self._request_objects(test_ids)  # 200, should be 403 or 404
+
     if accessible_unauthorized:
         return {"vulnerable": True, "unauthorized_access": accessible_unauthorized}
 ```
+
+The IDs go below the URL you scan, so `/api/orders` leads to `/api/orders/9999`. If that URL already names a single object, like `/api/orders/1041`, the scanner steps up to `/api/orders` first (`_step_up_to_collection`).
 
 **2. Predictable patterns** - Sequential IDs reveal total count and enable scraping
 
 If you get IDs `[100, 101, 102]` when making requests, you know there are at least 102 objects and you can enumerate all of them.
 
 ```python
-def _test_predictable_id_patterns(self) -> dict[str, Any]:
+def _test_predictable_id_patterns(self, extracted_ids: list[Any]) -> dict[str, Any]:
     """
     Test if IDs follow predictable patterns
     """
-    ids1 = self._extract_ids_from_response()
-    ids2 = self._extract_ids_from_response()
-    
-    numeric_ids1 = [id for id in ids1 if isinstance(id, int)]
-    numeric_ids2 = [id for id in ids2 if isinstance(id, int)]
-    
-    if len(numeric_ids1) >= 2:
-        diff1 = abs(numeric_ids1[1] - numeric_ids1[0])
-        
-        if len(numeric_ids2) >= 2:
-            diff2 = abs(numeric_ids2[1] - numeric_ids2[0])
-            
-            if diff1 == diff2 and diff1 == 1:  # Increments by 1 each time
-                return {
-                    "vulnerable": True,
-                    "pattern_type": "Sequential IDs",
-                    "id_difference": diff1
-                }
+    numeric_ids = [id_val for id_val in extracted_ids if isinstance(id_val, int)]
+
+    if len(numeric_ids) >= 2 and abs(numeric_ids[1] - numeric_ids[0]) == 1:
+        return {
+            "vulnerable": True,
+            "pattern_type": "Sequential IDs",
+            "id_difference": 1,
+        }
 ```
 
 ### Common Attacks
 
-Attack payloads in `scanners/payloads.py:179-216`:
+Attack payloads in `IDORPayloads` in `scanners/payloads.py`:
 
 1. **Numeric ID manipulation**:
 ```python
 NUMERIC_ID_MANIPULATIONS = [
     0,        # First record
-    -1,       # May wrap to last record  
+    -1,       # May wrap to last record
     1,        # Common starting ID
     9999,     # Try common ranges
     999999,   # Higher ranges
@@ -709,14 +714,14 @@ async def get_document(doc_id: int, user: User = Depends(get_current_user)):
         Document.id == doc_id,
         Document.owner_id == user.id  # Authorization check
     ).first()
-    
+
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
-    
+
     return document
 ```
 
-This project demonstrates proper authorization in `services/scan_service.py:67-84`:
+This project demonstrates proper authorization in `get_scan_by_id` in `services/scan_service.py`:
 
 ```python
 @staticmethod
@@ -725,14 +730,14 @@ def get_scan_by_id(db: Session, scan_id: int, user_id: int) -> ScanResponse:
     Get scan by ID with authorization check
     """
     scan = ScanRepository.get_by_id(db, scan_id)
-    
+
     if not scan:
         raise HTTPException(status_code=404, detail="Scan not found")
-    
+
     # CRITICAL: Check if user owns this scan
     if scan.user_id != user_id:
         raise HTTPException(status_code=403, detail="Not authorized to access this scan")
-    
+
     return ScanResponse.model_validate(scan)
 ```
 
@@ -914,4 +919,3 @@ If these questions feel unclear, re-read the relevant sections. The implementati
 - "How I Hacked Facebook OAuth to Get Full Access" - Egor Homakov (2013)
 - "Exploiting the Auth Token Length Oracle" - explains timing attacks on authentication
 - Original JWT RFC 7519 - Understand the standard and its security considerations
-

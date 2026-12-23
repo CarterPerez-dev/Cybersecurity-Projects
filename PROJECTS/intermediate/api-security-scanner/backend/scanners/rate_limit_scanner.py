@@ -8,8 +8,11 @@ OWASP API4:2023
 from __future__ import annotations
 
 import re
-import time
-from typing import Any
+import random
+from contextlib import suppress
+from typing import Any, NamedTuple
+
+import requests
 
 from core.enums import (
     ScanStatus,
@@ -18,8 +21,25 @@ from core.enums import (
 )
 from schemas.test_result_schemas import TestResultCreate
 
-from .base_scanner import BaseScanner
+from .base_scanner import BaseScanner, ScanInconclusiveError
 from .payloads import RateLimitBypassPayloads
+
+
+UNTESTABLE_STATUS_CODES = (404, 405, 410)
+MIN_BURST = 20
+ROUND_SIZE = 4
+BYPASS_ROUNDS = 4
+
+
+class BypassTechnique(NamedTuple):
+    """
+    One way to get requests past a limiter
+    """
+
+    method: str
+    label: str
+    endpoint: str
+    spoofed_header: str | None
 
 
 class RateLimitScanner(BaseScanner):
@@ -33,13 +53,27 @@ class RateLimitScanner(BaseScanner):
         Returns:
             TestResultCreate: Scan result with findings
         """
-        rate_limit_info = self._detect_rate_limiting()
+        normal = self.make_request("GET", "/")
 
-        if not rate_limit_info["rate_limit_detected"]:
+        if normal.status_code in UNTESTABLE_STATUS_CODES or normal.status_code >= 500:
+            raise ScanInconclusiveError(
+                f"Target answered HTTP {normal.status_code}, nothing was tested"
+            )
+
+        rate_limit_info = self._detect_rate_limiting(normal)
+        enforcement = rate_limit_info["enforcement_status"]
+        limit = rate_limit_info["limit_threshold"]
+        sent = rate_limit_info["requests_sent"]
+        burst = f"{sent} requests in {rate_limit_info['seconds']}s"
+
+        if enforcement == "NONE":
             return self._create_vulnerable_result(
-                details = "No rate limiting detected on target endpoint",
+                details = f"No rate limit reached: {burst} were all answered with "
+                f"HTTP {normal.status_code} and without rate limit headers",
                 evidence = rate_limit_info,
+                severity = Severity.MEDIUM,
                 recommendations = [
+                    "Check whether a higher limit is in place, this test stops early",
                     "Implement rate limiting to prevent abuse and DoS attacks",
                     "Use standard rate limit headers (X-RateLimit-Limit, X-RateLimit-Remaining)",
                     "Return 429 Too Many Requests when limits are exceeded",
@@ -47,9 +81,11 @@ class RateLimitScanner(BaseScanner):
                 ],
             )
 
-        if rate_limit_info["enforcement_status"] == "HEADERS_ONLY":
+        if enforcement == "HEADERS_ONLY":
+            announced = f"a limit of {limit}" if limit else "rate limits"
             return self._create_vulnerable_result(
-                details = "Rate limit headers present but not enforced",
+                details = f"Target announces {announced} but answered {burst} "
+                "without refusing one",
                 evidence = rate_limit_info,
                 severity = Severity.MEDIUM,
                 recommendations = [
@@ -58,245 +94,310 @@ class RateLimitScanner(BaseScanner):
                 ],
             )
 
-        bypass_results = self._test_bypass_techniques()
+        if enforcement == "NOT_REACHED":
+            return self._create_safe_result(
+                details = f"Target announces a limit of {limit}, "
+                f"which {burst} did not reach",
+                evidence = rate_limit_info,
+                recommendations = [
+                    "Verify with a load test that the announced limit is enforced",
+                ],
+            )
+
+        bypass_results = self._test_bypass_techniques(normal)
+        evidence = {
+            "rate_limit_info": rate_limit_info,
+            "bypass_details": bypass_results,
+        }
 
         if bypass_results["bypass_successful"]:
+            bypass = f"{bypass_results['bypass_method']} ({bypass_results['technique']})"
             return self._create_vulnerable_result(
-                details =
-                f"Rate limiting bypassed using: {bypass_results['bypass_method']}",
-                evidence = {
-                    "rate_limit_info": rate_limit_info,
-                    "bypass_details": bypass_results,
-                },
+                details = f"Rate limiting bypassed using: {bypass}",
+                evidence = evidence,
                 severity = Severity.HIGH,
                 recommendations = [
-                    f"Fix bypass vulnerability: {bypass_results['bypass_method']}",
+                    f"Fix bypass vulnerability: {bypass}",
                     "Do not trust client-provided IP headers (X-Forwarded-For, X-Real-IP)",
                     "Implement rate limiting at multiple layers (IP, user, API key)",
                     "Validate and sanitize all client-provided headers",
                 ],
             )
 
-        return TestResultCreate(
-            test_name = TestType.RATE_LIMIT,
-            status = ScanStatus.SAFE,
-            severity = Severity.INFO,
-            details = "Rate limiting properly implemented and enforced",
-            evidence_json = {
-                "rate_limit_info": rate_limit_info,
-                "bypass_attempts": bypass_results,
-            },
-            recommendations_json = [
+        return self._create_safe_result(
+            details = f"Rate limit enforced after {sent - 1} requests, "
+            f"{len(bypass_results['techniques_tested'])} of "
+            f"{bypass_results['techniques_known']} bypass techniques tested "
+            "without success",
+            evidence = evidence,
+            recommendations = [
                 "Rate limiting is properly configured",
                 "Continue monitoring for new bypass techniques",
             ],
         )
 
-    def _detect_rate_limiting(self, test_request_count: int = 20) -> dict[str, Any]:
+    def _detect_rate_limiting(self, normal: requests.Response) -> dict[str, Any]:
         """
-        Detect rate limiting by analyzing headers and response patterns
+        Send requests back to back until the target stops answering normally
 
-        Based on industry research: checks for standard headers and 429 responses
+        The burst also ends when the test runs out of requests or time, the
+        result then tells how far it got.
 
         Args:
-            test_request_count: Number of requests to send
+            normal: Response of the target before the burst
 
         Returns:
             dict[str, Any]: Rate limiting detection results
-        """
-        rate_limit_patterns = RateLimitBypassPayloads.get_header_patterns()
 
-        results = {
-            "rate_limit_detected": False,
-            "rate_limit_headers": {},
-            "limit_threshold": None,
-            "reset_window": None,
-            "enforcement_status": None,
-            "attempts_until_limit": None,
-            "request_results": [],
+        Raises:
+            ScanInconclusiveError: If the burst does not show how it is limited
+        """
+        response = normal
+        requests_sent = 1
+        headers = self._find_rate_limit_headers(normal)
+        burst_started = self.elapsed
+
+        with suppress(ScanInconclusiveError):
+            while response.status_code == normal.status_code:
+                response = self.send_once("GET", "/")
+                requests_sent += 1
+                headers |= self._find_rate_limit_headers(response)
+
+        seconds = round(self.elapsed - burst_started, 1)
+        limit_threshold = headers.get("limit", {}).get("value")
+
+        if response.status_code == 429:
+            enforcement_status = "ACTIVE"
+        elif response.status_code != normal.status_code:
+            raise ScanInconclusiveError(
+                f"Target changed from HTTP {normal.status_code} to HTTP "
+                f"{response.status_code} after {requests_sent - 1} requests, "
+                "only a 429 is a clear sign of a rate limit"
+            )
+        elif headers:
+            announced = re.match(r"\d+", limit_threshold or "")
+            out_of_reach = announced and int(announced.group()) >= requests_sent
+            enforcement_status = "NOT_REACHED" if out_of_reach else "HEADERS_ONLY"
+        elif requests_sent >= MIN_BURST:
+            enforcement_status = "NONE"
+        else:
+            raise ScanInconclusiveError(
+                f"{requests_sent} requests in {seconds}s reached no rate limit, "
+                f"it takes at least {MIN_BURST} to call it absent"
+            )
+
+        return {
+            "rate_limit_detected": enforcement_status != "NONE",
+            "rate_limit_headers": headers,
+            "limit_threshold": limit_threshold,
+            "reset_window": headers.get("reset",
+                                        {}).get("value"),
+            "enforcement_status": enforcement_status,
+            "requests_sent": requests_sent,
+            "seconds": seconds,
         }
 
-        for attempt in range(1, test_request_count + 1):
-            try:
-                response = self.make_request("GET", "/")
-
-                headers_lower = {k.lower(): v for k, v in response.headers.items()}
-
-                for header_type, pattern in rate_limit_patterns.items():
-                    for header_name, header_value in headers_lower.items():
-                        if re.search(pattern, header_name, re.IGNORECASE):
-                            results["rate_limit_headers"][header_type] = {
-                                "header_name": header_name,
-                                "value": header_value,
-                            }
-                            results["rate_limit_detected"] = True
-
-                results["request_results"].append(
-                    {
-                        "attempt":
-                        attempt,
-                        "status_code":
-                        response.status_code,
-                        "response_time_ms":
-                        round(getattr(response,
-                                      "request_time",
-                                      0.0) * 1000,
-                              2),
-                    }
-                )
-
-                if response.status_code == 429:
-                    results["enforcement_status"] = "ACTIVE"
-                    results["attempts_until_limit"] = attempt
-
-                    retry_after = response.headers.get("Retry-After")
-                    if retry_after:
-                        results["retry_after_seconds"] = retry_after
-
-                    break
-
-                time.sleep(0.1)
-
-            except Exception as e:
-                results["request_results"].append({"attempt": attempt, "error": str(e)})
-                break
-
-        if results["rate_limit_detected"]:
-            if "limit" in results["rate_limit_headers"]:
-                results["limit_threshold"] = results["rate_limit_headers"]["limit"][
-                    "value"]
-
-            if "reset" in results["rate_limit_headers"]:
-                results["reset_window"] = results["rate_limit_headers"]["reset"]["value"
-                                                                                 ]
-
-            if not results["enforcement_status"]:
-                results["enforcement_status"] = "HEADERS_ONLY"
-        else:
-            results["enforcement_status"] = "NONE"
-
-        return results
-
-    def _test_bypass_techniques(self) -> dict[str, Any]:
+    def _find_rate_limit_headers(
+        self,
+        response: requests.Response,
+    ) -> dict[str,
+              dict[str,
+                   str]]:
         """
-        Test common rate limit bypass techniques
+        Collect the rate limit headers of a response
+
+        Args:
+            response: HTTP response object
+
+        Returns:
+            dict[str, dict[str, str]]: Header name and value for each header type
+        """
+        patterns = RateLimitBypassPayloads.get_header_patterns()
+
+        return {
+            header_type: {
+                "header_name": name.lower(),
+                "value": value,
+            }
+            for header_type, pattern in patterns.items()
+            for name, value in response.headers.items()
+            if re.search(pattern, name, re.IGNORECASE)
+        }
+
+    def _test_bypass_techniques(self, normal: requests.Response) -> dict[str, Any]:
+        """
+        Test common rate limit bypass techniques while the limiter refuses
 
         Based on HackTricks and OWASP:
         - IP header spoofing (X-Forwarded-For, X-Real-IP, etc.)
-        - Endpoint case variations
+        - Other spellings of the endpoint
+
+        Ends early if the test runs out of requests or time, or if the target
+        hangs up. That the limiter works is known by then.
+
+        Args:
+            normal: Response of the target before it was limited
 
         Returns:
             dict[str, Any]: Bypass test results
         """
-        results = {
-            "bypass_successful": False,
-            "bypass_method": None,
-            "bypass_details": {},
-        }
+        techniques = self._list_bypass_techniques()
+        results: dict[str,
+                      Any] = {
+                          "bypass_successful": False,
+                          "bypass_method": None,
+                          "technique": None,
+                          "techniques_tested": [],
+                          "techniques_known": len(techniques),
+                      }
 
-        ip_bypass = self._test_ip_header_bypass()
-        if ip_bypass["bypass_successful"]:
-            results["bypass_successful"] = True
-            results["bypass_method"] = "IP Header Spoofing"
-            results["bypass_details"] = ip_bypass
-            return results
+        with suppress(ScanInconclusiveError, requests.RequestException):
+            for technique in techniques:
+                works = self._test_technique(technique, normal)
+                results["techniques_tested"].append(technique.label)
 
-        endpoint_bypass = self._test_endpoint_variation_bypass()
-        if endpoint_bypass["bypass_successful"]:
-            results["bypass_successful"] = True
-            results["bypass_method"] = "Endpoint Case Variation"
-            results["bypass_details"] = endpoint_bypass
-            return results
-
-        results["bypass_details"] = {
-            "ip_header_test": ip_bypass,
-            "endpoint_variation_test": endpoint_bypass,
-        }
+                if works:
+                    results["bypass_successful"] = True
+                    results["bypass_method"] = technique.method
+                    results["technique"] = technique.label
+                    break
 
         return results
 
-    def _test_ip_header_bypass(self, test_count: int = 15) -> dict[str, Any]:
+    def _list_bypass_techniques(self) -> list[BypassTechnique]:
         """
-        Test if rate limiting can be bypassed with IP spoofing headers
+        List the techniques that lead to a request of their own
 
-        Many rate limiters trust X-Forwarded-For and similar headers,
-        allowing attackers to bypass limits by rotating fake IPs
+        Requests normalizes URLs, which turns some spellings of the endpoint
+        into the same one.
+
+        Returns:
+            list[BypassTechnique]: Techniques to test
+        """
+        endpoints: dict[str, str] = {}
+
+        for endpoint in ["/", *RateLimitBypassPayloads.get_endpoint_variations()]:
+            request = requests.Request("GET", self.build_url(endpoint)).prepare()
+            endpoints.setdefault(str(request.url), endpoint)
+
+        spoofing = [
+            BypassTechnique("IP Header Spoofing",
+                            name,
+                            "/",
+                            name)
+            for name in RateLimitBypassPayloads.get_bypass_headers()
+        ]
+        variations = [
+            BypassTechnique("Endpoint Variation",
+                            url,
+                            endpoint,
+                            None)
+            for url, endpoint in endpoints.items()
+            if endpoint != "/"
+        ]
+
+        return spoofing + variations
+
+    def _test_technique(
+        self,
+        technique: BypassTechnique,
+        normal: requests.Response,
+    ) -> bool:
+        """
+        Check if a technique gets requests past a limiter that refuses
+
+        Limiters let single requests through again as time passes, so a
+        served request alone proves nothing. Each round therefore hides one
+        disguised request at a random position among three plain ones, and
+        counts if it is the only one served. Without an effect the chance of
+        that is 1 in 4 at most, and less than 1 in 250 for all four rounds.
 
         Args:
-            test_count: Number of requests to test
+            technique: Technique to test
+            normal: Response of the target before it was limited
 
         Returns:
-            dict[str, Any]: IP bypass test results
+            bool: True if the technique works
         """
-        bypass_headers = RateLimitBypassPayloads.HEADER_SPOOFING
+        if not self._gets_through(technique, normal):
+            return False
 
-        for header_dict in bypass_headers:
-            header_name = list(header_dict.keys())[0]
-            success_count = 0
+        rounds_won = 0
 
-            for i in range(test_count):
-                fake_ip = f"10.{i % 255}.{(i // 255) % 255}.1"
-                test_headers = {header_name: fake_ip}
+        while rounds_won < BYPASS_ROUNDS:
+            disguised = random.randrange(ROUND_SIZE)
+            refused = 0
 
-                try:
-                    response = self.make_request("GET", "/", headers = test_headers)
+            for position in range(ROUND_SIZE):
+                if position != disguised:
+                    refused += self.send_once("GET", "/").status_code == 429
+                elif not self._gets_through(technique, normal):
+                    return False
 
-                    if response.status_code != 429:
-                        success_count += 1
-                    else:
-                        break
+            rounds_won += refused == ROUND_SIZE - 1
 
-                except Exception:
-                    break
+        return True
 
-            if success_count == test_count:
-                return {
-                    "bypass_successful": True,
-                    "header_used": header_name,
-                    "requests_completed": success_count,
-                    "fake_ip_example": "10.0.0.1",
-                }
-
-        return {
-            "bypass_successful": False,
-            "headers_tested": [list(h.keys())[0] for h in bypass_headers],
-        }
-
-    def _test_endpoint_variation_bypass(self) -> dict[str, Any]:
+    def _gets_through(
+        self,
+        technique: BypassTechnique,
+        normal: requests.Response,
+    ) -> bool:
         """
-        Test if endpoint case variations bypass rate limiting
+        Send one disguised request and check if the target answers normally
 
-        Some rate limiters are case-sensitive or miss URL variations
+        Every spoofed address is new. All are from the documentation range
+        203.0.113.0/24 (RFC 5737), which is public but belongs to nobody. The
+        content type tells the target apart from an error or fallback page
+        that is served with the same status.
+
+        Args:
+            technique: Technique to use
+            normal: Response of the target before it was limited
 
         Returns:
-            dict[str, Any]: Endpoint variation test results
+            bool: True if status and content type are the normal ones
         """
-        variations = RateLimitBypassPayloads.get_endpoint_variations()
+        headers = {}
 
-        for variant in variations:
-            success_count = 0
+        if technique.spoofed_header:
+            address = f"203.0.113.{self.request_count % 254 + 1}"
+            headers[technique.spoofed_header] = address
 
-            for _ in range(10):
-                try:
-                    response = self.make_request("GET", variant)
-                    if response.status_code != 429:
-                        success_count += 1
-                    else:
-                        break
-                except Exception:
-                    break
+        response = self.send_once("GET", technique.endpoint, headers = headers)
+        content_type = response.headers.get("Content-Type")
 
-            if success_count == 10 and variant != "/":
-                return {
-                    "bypass_successful": True,
-                    "bypass_variant": variant,
-                    "requests_completed": success_count,
-                }
+        if content_type != normal.headers.get("Content-Type"):
+            return False
 
-        return {
-            "bypass_successful": False,
-            "variations_tested": variations,
-        }
+        return response.status_code == normal.status_code
+
+    def _create_safe_result(
+        self,
+        details: str,
+        evidence: dict[str,
+                       Any],
+        recommendations: list[str],
+    ) -> TestResultCreate:
+        """
+        Create a scan result without a finding
+
+        Args:
+            details: What was tested and what it showed
+            evidence: Evidence dictionary
+            recommendations: List of recommendations
+
+        Returns:
+            TestResultCreate: Safe result
+        """
+        return TestResultCreate(
+            test_name = TestType.RATE_LIMIT,
+            status = ScanStatus.SAFE,
+            severity = Severity.INFO,
+            details = details,
+            evidence_json = evidence,
+            recommendations_json = recommendations,
+        )
 
     def _create_vulnerable_result(
         self,
