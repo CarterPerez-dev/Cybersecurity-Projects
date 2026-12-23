@@ -18,8 +18,17 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test-package.yml
+    with:
+      directory: PROJECTS/beginner/dns-lookup
+      pythons: '["3.13", "3.14"]'
+      smoke: dnslookup --help
+
   pypi-publish:
     name: Upload dns-lookup to PyPI
+    needs: test
     runs-on: ubuntu-latest
     environment:
       name: pypi

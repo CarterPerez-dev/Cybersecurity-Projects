@@ -18,8 +18,17 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test-package.yml
+    with:
+      directory: PROJECTS/beginner/network-traffic-analyzer/python
+      pythons: '["3.14"]'
+      smoke: netanal --help
+
   pypi-publish:
     name: Upload network-traffic-analyzer to PyPI
+    needs: test
     runs-on: ubuntu-latest
     environment:
       name: pypi
