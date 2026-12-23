@@ -168,6 +168,16 @@ async function people(...names: string[]): Promise<Tab[]> {
   return tabs
 }
 
+function createDatabase(name: string): Promise<void> {
+  return new Promise((resolve) => {
+    const request = indexedDB.open(name)
+    request.onsuccess = () => {
+      request.result.close()
+      resolve()
+    }
+  })
+}
+
 function handshakeOf(wire: OutgoingCiphertext): FullMessageHeader['x3dh'] {
   return (JSON.parse(wire.header) as FullMessageHeader).x3dh
 }
@@ -190,6 +200,20 @@ describe('a conversation', () => {
     const reloaded = await openTab(bob.userId)
     const after = await alice.send(bob.userId, 'still there?')
     expect(await reloaded.open(alice.userId, after)).toBe('still there?')
+  })
+
+  it('names the keys that both people publish', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+
+    const message = await alice.send(bob.userId, 'hello')
+
+    const published = [
+      await keyServer.publishedBy(alice.userId),
+      await keyServer.publishedBy(bob.userId),
+    ]
+    expect([message.sender_identity, message.recipient_identity]).toEqual(
+      published.map(({ identity_key }) => identity_key)
+    )
   })
 
   it('repeats the handshake until the other side has answered', async () => {
@@ -471,6 +495,42 @@ describe('when a contact gets new keys', () => {
       expect(await bobAgain.open(alice.userId, reply)).toBe('ok')
     }
   )
+
+  it('follows them back to a browser they used before', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    await bob.open(alice.userId, await alice.send(bob.userId, 'hi'))
+    await alice.open(bob.userId, await bob.send(alice.userId, 'hi'))
+    await bob.close()
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    const onPhone = await openTab(bob.userId)
+    vi.unstubAllGlobals()
+    await alice.open(bob.userId, await onPhone.send(alice.userId, 'on the phone'))
+
+    const atDesk = await openTab(bob.userId)
+    await alice.open(bob.userId, await atDesk.send(alice.userId, 'at my desk'))
+
+    expect(await alice.safetyNumber(bob.userId)).toBe(
+      await atDesk.safetyNumber(alice.userId)
+    )
+    const reply = await alice.send(bob.userId, 'ok')
+    expect(await atDesk.open(alice.userId, reply)).toBe('ok')
+    expect(alice.identityChanges).toEqual([bob.userId, bob.userId])
+  }, 20_000)
+
+  it('warns in every open tab, whichever of them reads the message', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const secondTab = await openTab(alice.userId)
+    await bob.open(alice.userId, await alice.send(bob.userId, 'hi'))
+    await bob.erase()
+    const bobAgain = await openTab(bob.userId)
+
+    await alice.open(bob.userId, await bobAgain.send(alice.userId, 'new laptop'))
+
+    expect(alice.identityChanges).toEqual([bob.userId])
+    await vi.waitFor(() =>
+      expect(secondTab.identityChanges).toEqual([bob.userId])
+    )
+  })
 })
 
 describe('the published keys', () => {
@@ -573,5 +633,22 @@ describe('two accounts in one browser', () => {
     await carol.erase()
     const next = await alice.send(bob.userId, 'still works')
     expect(await bob.open(alice.userId, next)).toBe('still works')
+  })
+})
+
+describe('erasing an account', () => {
+  it('removes the plaintext an older version kept for everyone', async () => {
+    const leftovers = ['encrypted-chat-keys', 'encrypted-chat-messages']
+    for (const name of leftovers) await createDatabase(name)
+    const [alice, bob] = await people('alice', 'bob')
+
+    await alice.erase()
+
+    await vi.waitFor(async () => {
+      const names = (await indexedDB.databases()).map(({ name }) => name)
+      expect(names).not.toEqual(expect.arrayContaining([leftovers[0]]))
+      expect(names).not.toEqual(expect.arrayContaining([leftovers[1]]))
+      expect(names).toContain(`encrypted-chat:${bob.userId}`)
+    })
   })
 })

@@ -172,11 +172,17 @@ class WebSocketService:
             message.recipient_id,
         )
         async with async_session_maker() as session:
-            published = await prekey_service.get_published_keys(
+            published = await prekey_service.get_identity_keys(
                 session,
+                connection.user_id,
                 message.recipient_id,
             )
-        if published.identity_key != message.recipient_identity:
+        if published.get(connection.user_id) != message.sender_identity:
+            raise RejectedMessageError(
+                "replaced_identity",
+                "You signed in on another browser. Reload to chat from this one",
+            )
+        if published.get(message.recipient_id) != message.recipient_identity:
             raise RejectedMessageError(
                 "stale_identity",
                 "The recipient has new encryption keys",

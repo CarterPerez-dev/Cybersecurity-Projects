@@ -67,8 +67,13 @@ WS_CLOSE_NORMAL = 1000
 WS_CLOSE_UNAUTHENTICATED = 4401
 WS_CLOSE_FORBIDDEN_ORIGIN = 4403
 
-# Longest one message may take to leave before its socket is given up
+# Longest a message may wait to leave before its socket is given up,
+# counted from when it was queued so that a slow reader cannot build a backlog
 WS_SEND_TIMEOUT_SECONDS = 30.0
+
+# How fast one socket may talk to the server before it is made to wait
+WS_BURST = 100
+WS_MESSAGES_PER_SECOND = 20.0
 
 # Public key max base64 lengths stored server-side
 IDENTITY_KEY_LENGTH = 64

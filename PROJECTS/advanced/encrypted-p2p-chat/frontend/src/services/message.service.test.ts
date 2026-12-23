@@ -63,7 +63,11 @@ async function cryptoWithoutSecrets() {
     cryptoService: {
       encrypt: async (_to: string, text: string): Promise<OutgoingCiphertext> => {
         if (outside.cannotEncrypt) throw new Error('no keys')
-        return { ...sealed(text), recipient_identity: 'identity' }
+        return {
+          ...sealed(text),
+          sender_identity: 'own identity',
+          recipient_identity: 'identity',
+        }
       },
       open: async (message: Message, wire: WireMessage): Promise<Message> => {
         const known = await store.getStoredMessage(message.id)
@@ -259,15 +263,18 @@ describe('a message you send', () => {
     expect(tab.lastFrame()).toMatchObject({ temp_id: tempId })
   })
 
-  it('keeps the session when it is refused for any other reason', async () => {
-    const tab = await openTab()
-    const tempId = await tab.send('hello')
+  it.each(['rate_limited', 'replaced_identity'])(
+    'keeps the session when it is refused as %s',
+    async (code) => {
+      const tab = await openTab()
+      const tempId = await tab.send('hello')
 
-    await tab.rejectMessage(tempId, 'rate_limited')
+      await tab.rejectMessage(tempId, code)
 
-    expect(outside.renewed).toEqual([])
-    expect(tab.shown()).toMatchObject([{ status: 'failed' }])
-  })
+      expect(outside.renewed).toEqual([])
+      expect(tab.shown()).toMatchObject([{ status: 'failed' }])
+    }
+  )
 
   it('stays read when the receipt overtakes the confirmation', async () => {
     const tab = await openTab()

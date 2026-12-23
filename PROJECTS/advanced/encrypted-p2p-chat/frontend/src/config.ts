@@ -15,6 +15,9 @@ export const WS_HEARTBEAT_INTERVAL = 30_000
 export const WS_RECONNECT_DELAY = 1_000
 export const WS_MAX_RECONNECT_DELAY = 30_000
 
+export const RATE_LIMIT_DELAY = 1_000
+export const RATE_LIMIT_TRIES = 10
+
 export const KEY_UPKEEP_INTERVAL = 60 * 60 * 1_000
 
 export const MESSAGE_MAX_LENGTH = 12_000

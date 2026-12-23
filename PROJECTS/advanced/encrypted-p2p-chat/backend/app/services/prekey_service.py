@@ -135,6 +135,23 @@ class PrekeyService:
             one_time_prekeys_left = unused.one(),
         )
 
+    async def get_identity_keys(
+        self,
+        session: AsyncSession,
+        *user_ids: UUID,
+    ) -> dict[UUID,
+              str]:
+        """
+        The identity key the server hands out for each of these users
+        """
+        result = await session.exec(
+            select(IdentityKey.user_id,
+                   IdentityKey.public_key).where(
+                       col(IdentityKey.user_id).in_(user_ids)
+                   )
+        )
+        return dict(result.all())
+
     async def get_prekey_bundle(
         self,
         session: AsyncSession,

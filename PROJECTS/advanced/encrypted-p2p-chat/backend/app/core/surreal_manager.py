@@ -244,8 +244,11 @@ class SurrealDBManager:
         now = datetime.now(UTC).isoformat()
         record = _new_record("messages")
         content = {
-            **message.model_dump(mode = "json",
-                                 exclude = {"recipient_identity"}),
+            **message.model_dump(
+                mode = "json",
+                exclude = {"sender_identity",
+                           "recipient_identity"},
+            ),
             "sender_id":
             sender_id,
             "sender_username":

@@ -59,9 +59,9 @@ class Tab:
     async def close(self, code: int = 1000, reason: str = "") -> None:
         await self.is_reading.wait()
         self.close_code = code
-        self._hand_over(None)
+        self.hand_over(None)
 
-    def _hand_over(self, text: str | None) -> None:
+    def hand_over(self, text: str | None) -> None:
         self._is_idle.clear()
         self._outgoing.put_nowait(text)
 
@@ -80,7 +80,7 @@ class Tab:
         return text
 
     async def send(self, message: Any) -> None:
-        self._hand_over(message if isinstance(message, str) else json.dumps(message))
+        self.hand_over(message if isinstance(message, str) else json.dumps(message))
         await self.settle()
 
     async def settle(self) -> None:
@@ -148,6 +148,7 @@ async def pair(browser, register) -> AsyncGenerator[dict[str, Any]]:
 def _outgoing(pair: dict[str, Any], **changes: Any) -> dict[str, Any]:
     return {
         "type": "encrypted_message",
+        "sender_identity": "ik",
         "recipient_id": pair["bob_id"],
         "recipient_identity": "ik",
         "room_id": pair["room"],
@@ -212,6 +213,10 @@ async def test_a_sent_message_is_stored_and_confirmed(pair, open_tab) -> None:
             "recipient_identity": "a key bob has since replaced"
         },
          "stale_identity"),
+        ({
+            "sender_identity": "a key alice has since replaced"
+        },
+         "replaced_identity"),
         ({
             "type": "nonsense"
         },
@@ -377,6 +382,55 @@ async def test_a_client_that_stops_reading_delays_nobody_and_is_dropped(
     await asyncio.sleep(0.5)
     [left] = connection_manager.connections[UUID(pair["bob_id"])]
     assert left.websocket is reading
+
+
+async def test_a_client_that_reads_slower_than_it_is_written_to_is_dropped(
+    pair,
+    open_tab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(websocket_manager, "WS_SEND_TIMEOUT_SECONDS", 0.4)
+    slow = await open_tab(pair["bob_token"])
+    alice = await open_tab(pair["alice_token"])
+    deliver = slow.send_json
+
+    async def read_slowly(message: dict[str, Any]) -> None:
+        await asyncio.sleep(0.15)
+        await deliver(message)
+
+    monkeypatch.setattr(slow, "send_json", read_slowly)
+    for number in range(10):
+        await alice.send(
+            {
+                "type": "typing",
+                "room_id": pair["room"],
+                "is_typing": number % 2 == 0,
+            }
+        )
+    await asyncio.sleep(0.5)
+
+    assert UUID(pair["bob_id"]) not in connection_manager.connections
+    assert 0 < len(slow.of_type("typing")) < 5
+
+
+async def test_a_client_that_keeps_talking_is_slowed_down_and_still_heard(
+    pair,
+    open_tab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(websocket_manager, "WS_BURST", 3)
+    monkeypatch.setattr(websocket_manager, "WS_MESSAGES_PER_SECOND", 20.0)
+    bob = await open_tab(pair["bob_token"])
+    alice = await open_tab(pair["alice_token"])
+    typing = json.dumps({"type": "typing", "room_id": pair["room"], "is_typing": True})
+
+    started = asyncio.get_running_loop().time()
+    for _ in range(9):
+        alice.hand_over(typing)
+    await alice.settle()
+
+    assert asyncio.get_running_loop().time() - started > 0.25
+    assert len(bob.of_type("typing")) == 9
 
 
 async def test_someone_connecting_is_told_who_is_already_online(

@@ -87,6 +87,7 @@ export interface WireMessage {
 }
 
 export interface OutgoingCiphertext extends WireMessage {
+  sender_identity: string
   recipient_identity: string
 }
 

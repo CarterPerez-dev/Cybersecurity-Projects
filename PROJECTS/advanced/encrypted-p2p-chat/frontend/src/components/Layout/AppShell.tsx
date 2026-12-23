@@ -24,10 +24,12 @@ export function AppShell(props: AppShellProps): JSX.Element {
   const showSidebar = (): boolean => props.showSidebar ?? true
   const showHeader = (): boolean => props.showHeader ?? true
 
+  const uncoverChat = (): void => {
+    if (window.matchMedia(BELOW_MD).matches) closeSidebar()
+  }
+
   createEffect(() => {
-    if (activeRoomId() !== null && window.matchMedia(BELOW_MD).matches) {
-      closeSidebar()
-    }
+    if (activeRoomId() !== null) uncoverChat()
   })
 
   return (
@@ -46,7 +48,7 @@ export function AppShell(props: AppShellProps): JSX.Element {
             onClick={closeSidebar}
           />
           <div class="absolute inset-y-0 left-0 z-40 w-72 border-r-2 border-orange overflow-hidden flex-shrink-0 md:static">
-            <Sidebar />
+            <Sidebar onSelect={uncoverChat} />
           </div>
         </Show>
 

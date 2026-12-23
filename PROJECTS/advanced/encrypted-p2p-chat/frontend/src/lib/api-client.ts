@@ -3,7 +3,7 @@
 // api-client.ts
 // ===================
 
-import { API_URL } from '../config'
+import { API_URL, RATE_LIMIT_DELAY, RATE_LIMIT_TRIES } from '../config'
 import type {
   AuthenticationBeginRequest,
   AuthenticationCompleteRequest,
@@ -19,6 +19,7 @@ import { ApiError } from '../types'
 import { isObject } from '../types/guards'
 
 const NO_CONTENT = 204
+const TOO_MANY_REQUESTS = 429
 
 export interface WebAuthnOptionsResponse
   extends PublicKeyCredentialCreationOptions,
@@ -56,6 +57,24 @@ async function request<T>(
   return response.status === NO_CONTENT
     ? (undefined as T)
     : ((await response.json()) as T)
+}
+
+/**
+ * After a long absence there are more pages to fetch than one address may
+ * ask for at once. Being told to slow down is not a failure, so this waits
+ * for the next allowance and asks again
+ */
+async function withPatience<T>(attempt: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await attempt()
+    } catch (error) {
+      const isTooFast =
+        error instanceof ApiError && error.status === TOO_MANY_REQUESTS
+      if (!isTooFast || tries === RATE_LIMIT_TRIES) throw error
+      await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_DELAY))
+    }
+  }
 }
 
 function roomPath(roomId: string): string {
@@ -105,7 +124,8 @@ export const api = {
     getMessages: (roomId: string, page: { limit: number; before?: string }) => {
       const query = new URLSearchParams({ limit: String(page.limit) })
       if (page.before !== undefined) query.set('before', page.before)
-      return request<MessagePage>('GET', `${roomPath(roomId)}/messages?${query}`)
+      const path = `${roomPath(roomId)}/messages?${query}`
+      return withPatience(() => request<MessagePage>('GET', path))
     },
   },
 }

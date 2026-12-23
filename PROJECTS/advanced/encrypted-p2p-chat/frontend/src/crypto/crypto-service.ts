@@ -83,6 +83,7 @@ function mostRecent(sessions: PeerSession[]): PeerSession[] {
 class CryptoService {
   private userId: string | null = null
   private account: Promise<Account> | null = null
+  private otherTabs: BroadcastChannel | null = null
   private identityChanged: IdentityChangeListener = () => undefined
 
   onIdentityChange(listener: IdentityChangeListener): void {
@@ -92,6 +93,7 @@ class CryptoService {
   async initialize(userId: string): Promise<void> {
     if (this.account === null || this.userId !== userId) {
       this.userId = userId
+      this.listenToOtherTabs(userId)
       this.account = this.loadAccount(userId)
       this.account.catch(() => {
         if (this.userId === userId) this.account = null
@@ -100,9 +102,22 @@ class CryptoService {
     await this.account
   }
 
+  /**
+   * Only the tab that opens a message first notices new keys in it, and it
+   * may be a hidden one. The warning has to show wherever the user is
+   */
+  private listenToOtherTabs(userId: string): void {
+    this.otherTabs?.close()
+    this.otherTabs = new BroadcastChannel(`chat:${userId}`)
+    this.otherTabs.onmessage = ({ data }: MessageEvent<string>) =>
+      this.identityChanged(data)
+  }
+
   async close(): Promise<void> {
     this.userId = null
     this.account = null
+    this.otherTabs?.close()
+    this.otherTabs = null
     await closeAccount()
   }
 
@@ -140,6 +155,7 @@ class CryptoService {
         ciphertext: bytesToBase64(ciphertext),
         nonce: bytesToBase64(nonce),
         header: JSON.stringify(fullHeader),
+        sender_identity: account.identity.x25519_public,
         recipient_identity: session.identity_key,
       }
     })
@@ -179,8 +195,10 @@ class CryptoService {
 
   /**
    * The session a peer last used goes first and is the one we answer with.
-   * Messages also arrive late or out of order, so one from an identity the
-   * peer has since replaced is readable but does not bring it back
+   * Messages also arrive late or out of order, so one from before the peer
+   * was seen with other keys is readable but does not bring its keys back.
+   * A later one does, because the server only takes messages from the
+   * browser whose keys it is publishing
    */
   private withOpenedSession(
     peer: PeerRecord,
@@ -192,7 +210,7 @@ class CryptoService {
     const isReplaced =
       current !== undefined &&
       !isSameIdentity(current, opened) &&
-      (others.length < peer.sessions.length || sentAt < peer.identity_seen_at)
+      sentAt < peer.identity_seen_at
 
     if (isReplaced) {
       const older = others.filter(({ id }) => id !== current.id)
@@ -214,6 +232,7 @@ class CryptoService {
       !isSameIdentity(before.sessions[0], after.sessions[0])
     ) {
       this.identityChanged(after.peer_id)
+      this.otherTabs?.postMessage(after.peer_id)
     }
   }
 

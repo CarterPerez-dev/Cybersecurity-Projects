@@ -17,10 +17,19 @@ import { Avatar } from '../UI/Avatar'
 import { Badge } from '../UI/Badge'
 import { IconButton } from '../UI/IconButton'
 
-export function Sidebar(): JSX.Element {
+interface SidebarProps {
+  onSelect: () => void
+}
+
+export function Sidebar(props: SidebarProps): JSX.Element {
   const sortedRooms = useStore($roomList)
   const activeRoomId = useStore($activeRoomId)
   const totalUnread = useStore($totalUnreadCount)
+
+  const select = (roomId: string): void => {
+    setActiveRoom(roomId)
+    props.onSelect()
+  }
 
   return (
     <div class="flex flex-col h-full bg-black">
@@ -60,7 +69,7 @@ export function Sidebar(): JSX.Element {
                 type="button"
                 data-room-id={room().id}
                 data-active={isActive()}
-                onClick={() => setActiveRoom(room().id)}
+                onClick={() => select(room().id)}
                 style={{
                   width: '100%',
                   display: 'flex',

@@ -14,14 +14,17 @@ from fastapi import WebSocket
 from pydantic import BaseModel
 
 from app.config import (
+    WS_BURST,
     WS_CLOSE_NORMAL,
     WS_CLOSE_UNAUTHENTICATED,
     WS_HEARTBEAT_INTERVAL,
     WS_MAX_CONNECTIONS_PER_USER,
+    WS_MESSAGES_PER_SECOND,
     WS_SEND_TIMEOUT_SECONDS,
 )
 from app.core.dependencies import user_for_session
 from app.core.enums import PresenceStatus
+from app.core.throttle import Throttle
 from app.models.Base import async_session_maker
 from app.schemas.websocket import ErrorMessageWS, WSHeartbeat
 
@@ -38,6 +41,9 @@ class CloseRequest:
     reason: str
 
 
+type Outbox = asyncio.Queue[tuple[float, BaseModel | CloseRequest]]
+
+
 @dataclass(eq = False)
 class Connection:
     """
@@ -49,10 +55,15 @@ class Connection:
     username: str
     session_token: str
     status: PresenceStatus = PresenceStatus.ONLINE
-    outbox: asyncio.Queue[BaseModel | CloseRequest] = field(
-        default_factory = asyncio.Queue,
+    outbox: Outbox = field(default_factory = asyncio.Queue, repr = False)
+    throttle: Throttle = field(
+        default_factory = lambda: Throttle(WS_BURST, WS_MESSAGES_PER_SECOND),
         repr = False,
     )
+
+    def _queue(self, message: BaseModel | CloseRequest) -> None:
+        now = asyncio.get_running_loop().time()
+        self.outbox.put_nowait((now + WS_SEND_TIMEOUT_SECONDS, message))
 
     def send(self, message: BaseModel) -> None:
         """
@@ -61,7 +72,7 @@ class Connection:
         Writing to a client that has stopped reading waits without end,
         so callers, who are usually serving somebody else, only queue
         """
-        self.outbox.put_nowait(message)
+        self._queue(message)
 
     def send_error(
         self,
@@ -85,25 +96,34 @@ class Connection:
         """
         Close the socket once everything queued before this is sent
         """
-        self.outbox.put_nowait(CloseRequest(code, reason))
+        self._queue(CloseRequest(code, reason))
+
+    async def pace(self) -> None:
+        """
+        Make a client that keeps talking wait before it is heard again
+
+        Nothing is refused, so a hundred read receipts sent at once all
+        count, and what the client sends meanwhile waits on its own side
+        """
+        await asyncio.sleep(self.throttle.delay(asyncio.get_running_loop().time()))
 
     async def transmit(self) -> None:
         """
-        Send what is queued until the socket is closed, gone or stalled
+        Send what is queued until the socket is closed, gone or too slow
 
         The server's ping timeout does not end a stalled socket, because
         closing one waits for the same buffer that is not moving
         """
         try:
             while True:
-                message = await self.outbox.get()
-                async with asyncio.timeout(WS_SEND_TIMEOUT_SECONDS):
+                deadline, message = await self.outbox.get()
+                async with asyncio.timeout_at(deadline):
                     if isinstance(message, CloseRequest):
                         await self.websocket.close(message.code, message.reason)
                         return
                     await self.websocket.send_json(message.model_dump(mode = "json"))
         except TimeoutError:
-            logger.warning("Dropping a socket of %s that stopped reading", self.user_id)
+            logger.warning("Dropping a socket of %s that fell behind", self.user_id)
         except Exception as exc:
             logger.info("Could not reach a socket of %s: %s", self.user_id, exc)
 

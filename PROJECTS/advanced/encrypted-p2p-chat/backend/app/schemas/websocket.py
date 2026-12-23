@@ -31,9 +31,11 @@ class SendMessageWS(BaseModel):
     """
     Ciphertext a client asks the server to store and deliver
 
-    recipient_identity is the key it was encrypted for, so a message
-    to a device the recipient has since replaced can be sent back
+    The identities are the keys it was encrypted with and for. A message
+    is only taken while both are the published ones, so nobody writes to
+    a browser the recipient has replaced, or from one they cannot answer
     """
+    sender_identity: str = Field(min_length = 1, max_length = IDENTITY_KEY_LENGTH)
     recipient_id: UUID
     recipient_identity: str = Field(min_length = 1, max_length = IDENTITY_KEY_LENGTH)
     room_id: str = Field(min_length = 1, max_length = ROOM_ID_MAX_LENGTH)

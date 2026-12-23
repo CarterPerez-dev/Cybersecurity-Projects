@@ -17,6 +17,8 @@ type StoreName = (typeof STORES)[keyof typeof STORES]
 
 const DB_VERSION = 1
 
+const UNUSED_DATABASES = ['encrypted-chat-keys', 'encrypted-chat-messages']
+
 let account: string | null = null
 let connection: Promise<IDBDatabase> | null = null
 
@@ -70,9 +72,15 @@ export async function closeAccount(): Promise<void> {
   if (open !== null) (await open).close()
 }
 
+/**
+ * The unused databases hold plaintext and private keys from a version that
+ * shared them between accounts. Nothing waits for them, because a tab still
+ * running that version keeps them until it is closed
+ */
 export async function eraseAccount(userId: string): Promise<void> {
   if (account === userId) await closeAccount()
   await settled(indexedDB.deleteDatabase(databaseName(userId)))
+  for (const name of UNUSED_DATABASES) indexedDB.deleteDatabase(name)
 }
 
 /**

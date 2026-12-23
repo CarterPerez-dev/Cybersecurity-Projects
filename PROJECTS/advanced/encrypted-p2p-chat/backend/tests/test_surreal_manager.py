@@ -34,6 +34,7 @@ async def _message(
         sender,
         "sender",
         SendMessageWS(
+            sender_identity = "ik",
             recipient_id = UUID(recipient),
             recipient_identity = "ik",
             room_id = room_id,
@@ -115,6 +116,15 @@ async def test_repeating_an_attempt_stores_the_message_once() -> None:
     assert repeated.id == first.id
     assert [message.id for message in stored] == [from_bob.id, first.id]
     assert stored[-1].temp_id == "temp-1"
+
+
+async def test_nothing_is_kept_about_a_message_beyond_what_delivers_it() -> None:
+    room = await surreal_db.create_room(ALICE, BOB)
+    await _message(room.id, ALICE, BOB)
+
+    [record] = await surreal_db._query("SELECT * FROM messages")
+
+    assert set(record) == set(MessageResponse.model_fields) - {"read_at"}
 
 
 async def test_a_new_message_moves_its_room_to_the_top() -> None:

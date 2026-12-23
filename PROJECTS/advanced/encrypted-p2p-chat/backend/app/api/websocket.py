@@ -113,3 +113,4 @@ async def _listen(connection: Connection, transmitting: asyncio.Task[None]) -> N
         except (ValueError, KeyError):
             message = None
         await websocket_service.route_message(connection, message)
+        await connection.pace()
