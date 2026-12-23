@@ -30,11 +30,11 @@ build:
 
 [group('build')]
 debug:
-    zig build -Doptimize=Debug
+    zig build -Doptimize=debug
 
 [group('build')]
 release:
-    zig build -Doptimize=ReleaseSafe
+    zig build -Doptimize=safe
 
 # =============================================================================
 # Test

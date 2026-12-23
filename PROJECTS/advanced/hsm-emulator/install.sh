@@ -16,7 +16,7 @@ ok()    { printf "${GREEN}✓${NC} %s\n" "$1"; }
 warn()  { printf "${YELLOW}!${NC} %s\n" "$1"; }
 fail()  { printf "${RED}✗${NC} %s\n" "$1"; exit 1; }
 
-MIN_ZIG="0.16.0"
+MIN_ZIG="0.17.1"
 
 banner() {
     printf "\n"
@@ -36,7 +36,7 @@ EOF
 
 check_zig() {
     if ! command -v zig &>/dev/null; then
-        fail "Zig is not installed. Get 0.16.0 at https://ziglang.org/download/"
+        fail "Zig is not installed. Get $MIN_ZIG at https://ziglang.org/download/"
     fi
 
     local ver
@@ -44,7 +44,7 @@ check_zig() {
 
     if ! printf '%s\n%s\n' "$MIN_ZIG" "$ver" \
         | sort -V | head -n1 | grep -qx "$MIN_ZIG"; then
-        fail "Zig $MIN_ZIG+ required (found $ver). This project tracks 0.16 idioms."
+        fail "Zig $MIN_ZIG+ required (found $ver)."
     fi
 
     ok "Zig $ver"
