@@ -77,7 +77,7 @@ This downloads a pre-built binary for your platform (Linux/macOS, amd64/arm64). 
 go install github.com/CarterPerez-dev/portia/cmd/portia@latest
 ```
 
-Requires Go 1.24+. The binary is placed in your `$GOPATH/bin` (or `$GOBIN`).
+Requires Go 1.26+. The binary is placed in your `$GOPATH/bin` (or `$GOBIN`).
 
 **Option 3: Build from source** (requires Go 1.26+)
 ```bash
