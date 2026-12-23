@@ -5,10 +5,8 @@
 set -euo pipefail
 
 REPO_OWNER="CarterPerez-dev"
-REPO_NAME="credential-enumeration"
 BINARY="credenum"
 INSTALL_DIR="${CREDENUM_INSTALL_DIR:-$HOME/.credenum/bin}"
-VERSION="${CREDENUM_VERSION:-}"
 MIN_NIM_MAJOR=2
 MIN_NIM_MINOR=2
 
@@ -16,7 +14,6 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 CYAN='\033[0;36m'
-MAGENTA='\033[0;35m'
 BOLD='\033[1m'
 DIM='\033[2m'
 NC='\033[0m'
@@ -25,10 +22,6 @@ info()   { echo -e "  ${GREEN}+${NC} $1"; }
 warn()   { echo -e "  ${YELLOW}!${NC} $1"; }
 fail()   { echo -e "  ${RED}x${NC} $1"; exit 1; }
 header() { echo -e "\n${BOLD}${CYAN}--- $1 ---${NC}\n"; }
-
-TMP_DIR=""
-cleanup() { [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"; }
-trap cleanup EXIT
 
 echo -e "${BOLD}"
 echo -e "  ${RED} ▄▀▀ █▀▄ ██▀ █▀▄ ██▀ █▄ █ █ █ █▄▄▀▄${NC}"
@@ -67,7 +60,17 @@ if ! command -v nim &>/dev/null; then
   Or visit: https://nim-lang.org/install.html"
 fi
 
-NIM_VER=$(nim --version | head -1 | grep -oP '\d+\.\d+\.\d+')
+NIM_OUTPUT=$(nim --version 2>&1 || true)
+NIM_VER=$(sed -nE 's/^Nim Compiler Version ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' <<< "$NIM_OUTPUT")
+
+if [[ -z "$NIM_VER" ]]; then
+    fail "Cannot read the version of $(command -v nim). It says:
+
+${NIM_OUTPUT}
+
+  If choosenim manages it, run: choosenim stable"
+fi
+
 NIM_MAJOR=$(echo "$NIM_VER" | cut -d. -f1)
 NIM_MINOR=$(echo "$NIM_VER" | cut -d. -f2)
 
@@ -95,6 +98,9 @@ STATIC_FLAGS=""
 if command -v musl-gcc &>/dev/null; then
     STATIC_FLAGS="-d:musl"
     info "Using musl for static binary"
+else
+    warn "musl-gcc not found: the binary will depend on the C library of this system.
+    Install musl-gcc and run this again for a static one."
 fi
 
 nim c -d:release ${STATIC_FLAGS} --opt:size -o:"$SRC_DIR/bin/credenum" "$SRC_DIR/src/harvester.nim"

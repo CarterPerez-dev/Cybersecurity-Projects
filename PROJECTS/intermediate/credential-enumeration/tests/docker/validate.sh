@@ -2,31 +2,30 @@
 # ©AngelaMos | 2026
 # validate.sh
 #
-# Docker-based integration test for all 7 collector categories
+# Integration test for all 7 collector categories
 #
-# Runs the credenum binary against planted test fixtures under
-# /home/testuser and validates that every expected finding appears
-# in the output. Captures JSON-format output into OUTPUT, then
-# runs the terminal renderer for visual inspection. The check()
-# helper greps the captured output for a case-insensitive pattern
-# and tallies pass/fail counts.
+# Runs the credenum binary against the two homes from plant.sh. In the
+# exposed home each check names one finding completely: severity, path,
+# category (the current section) and description. A scan that finds the
+# file but grades it wrong, or counts no keys in it, fails the check. The
+# number of findings has to equal the number of checks, so one that
+# nobody expected is a failure too. The harmless home must scan clean,
+# with nothing above INFO and exit code 0.
 #
-# Validates 30 findings across all categories: ssh (unprotected
-# key, encrypted key, weak config, authorized keys, known hosts),
-# cloud (AWS static keys, AWS config, GCP service account,
-# Kubernetes config), browser (Firefox logins, cookies, key
-# database, Chromium login data), history (secret pattern, curl
-# auth, sshpass, environment file), keyring (GNOME Keyring,
-# KeePass database, password store), git (plaintext credentials,
-# credential helper, GitHub token), apptoken (PostgreSQL, MySQL,
-# Docker auth, netrc, npm, PyPI, GitHub CLI, Vault). Exits with
-# code 1 if any check fails.
+# The report is flattened to one finding per line, because the image has
+# no JSON parser. Exits with code 1 if any check fails.
+#
+# Usage: validate.sh <directory given to plant.sh>
 #
 # Connects to:
-#   credenum binary                - all 7 collector modules
-#   tests/docker/Dockerfile        - fixture layout in /home/testuser
+#   credenum binary         - all 7 collector modules, found on PATH
+#   tests/docker/plant.sh   - creates the scanned homes
+#   tests/docker/Dockerfile - runs this as the command of the image
+#   tests/test_docker.nim   - runs it without Docker
 
 set -euo pipefail
+
+HOMES="$(cd "${1:?usage: validate.sh <directory>}" && pwd)"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -35,11 +34,12 @@ NC='\033[0m'
 
 PASS=0
 FAIL=0
+CATEGORY=""
 
-check() {
+verdict() {
     local label="$1"
-    local pattern="$2"
-    if echo "$OUTPUT" | grep -qi "$pattern"; then
+    shift
+    if "$@"; then
         echo -e "  ${GREEN}+${NC} $label"
         PASS=$((PASS + 1))
     else
@@ -48,63 +48,106 @@ check() {
     fi
 }
 
-echo -e "\n${BOLD}Running credenum...${NC}\n"
+scan() {
+    TARGET="$1"
+    STATUS=0
+    REPORT="$(credenum --target "$TARGET" --format json)" || STATUS=$?
+    FINDINGS="$(tr -s ' \n' ' ' <<< "$REPORT" | sed 's/{ "path": /\n&/g')"
+}
 
-OUTPUT=$(credenum --target /home/testuser --format json 2>&1) || true
+section() {
+    CATEGORY="$1"
+    echo -e "\n${BOLD}[$1]${NC}"
+}
 
-echo -e "${BOLD}Terminal output:${NC}\n"
-credenum --target /home/testuser 2>&1 || true
+reported() {
+    grep -qF -- "$1" <<< "$FINDINGS"
+}
 
-echo -e "\n${BOLD}Validating findings across all 7 categories...${NC}\n"
+check() {
+    local finding="{ \"path\": \"$TARGET/$2\", \"category\": \"$CATEGORY\","
+    finding+=" \"severity\": \"$1\", \"description\": \"$3\","
+    verdict "$1 $2: $3" reported "$finding"
+}
 
-echo -e "${BOLD}[ssh]${NC}"
-check "SSH unprotected private key"         "no passphrase"
-check "SSH encrypted private key"           "passphrase-protected"
-check "SSH config weak settings"            "PasswordAuthentication"
-check "SSH authorized keys"                 "authorized public keys"
-check "SSH known hosts"                     "known hosts"
+only_expected_findings() {
+    [ "$(grep -c '^{ "path": ' <<< "$FINDINGS")" -eq "$1" ]
+}
 
-echo -e "\n${BOLD}[cloud]${NC}"
-check "AWS credentials with static keys"    "static keys"
-check "AWS config profiles"                 "profiles"
-check "GCP service account"                 "service_account"
-check "Kubernetes config"                   "contexts"
+nothing_above_info() {
+    reported '"severity": "info"' && ! grep -qE '"severity": "(low|medium|high|critical)"' <<< "$FINDINGS"
+}
 
-echo -e "\n${BOLD}[browser]${NC}"
-check "Firefox stored logins"               "Firefox stored logins"
-check "Firefox cookies"                     "Firefox cookies"
-check "Firefox key database"                "Firefox key"
-check "Chromium login data"                 "google-chrome.*login"
+credenum --target "$HOMES/exposed" || true
 
-echo -e "\n${BOLD}[history]${NC}"
-check "History secret pattern"              "Secret in shell history"
-check "Sensitive command (curl auth)"       "curl.*authoriz"
-check "Sensitive command (sshpass)"         "sshpass"
-check "Environment file"                    "Environment file"
+echo -e "\n${BOLD}Validating the exposed home...${NC}"
+scan "$HOMES/exposed"
 
-echo -e "\n${BOLD}[keyring]${NC}"
-check "GNOME Keyring"                       "GNOME Keyring"
-check "KeePass database"                    "KeePass"
-check "Password store"                      "password-store"
+section ssh
+check high     .ssh/id_rsa_unprotected   "OpenSSH private key (no passphrase)"
+check info     .ssh/id_ed25519_encrypted "OpenSSH private key (passphrase-protected)"
+check info     .ssh/id_ecdsa.pem         "ECDSA private key (passphrase-protected)"
+check high     .ssh/id_rsa.pk8           "PKCS#8 private key (no passphrase)"
+check info     .ssh/config               "SSH config with 2 host entries"
+check medium   .ssh/config               "Weak SSH setting: PasswordAuthentication enabled"
+check medium   .ssh/config               "Weak SSH setting: StrictHostKeyChecking disabled"
+check info     .ssh/authorized_keys      "1 authorized public keys"
+check info     .ssh/known_hosts          "1 known hosts"
 
-echo -e "\n${BOLD}[git]${NC}"
-check "Git credentials plaintext"           "Plaintext Git credential"
-check "Git credential helper"               "credential helper"
-check "GitHub token"                        "GitHub.*token"
+section cloud
+check critical .aws/credentials          "AWS credentials file: 2 profiles, 1 static keys, 1 session keys"
+check info     .aws/config               "AWS config: 2 profiles, SSO configured, MFA configured"
+check high     .config/gcloud/application_default_credentials.json "GCP application default credentials (service_account)"
+check high     .azure/service_principal_entries.json "Azure service principal secret"
+check high     .kube/config              "Kubernetes config: 2 contexts, 1 users"
 
-echo -e "\n${BOLD}[apptoken]${NC}"
-check "PostgreSQL pgpass"                   "PostgreSQL"
-check "MySQL config"                        "MySQL"
-check "Docker registry auth"               "Docker.*auth"
-check "Netrc credential file"              "Netrc credential"
-check "npm auth token"                     "npm registry"
-check "PyPI credentials"                   "PyPI.*credentials"
-check "GitHub CLI OAuth token"             "GitHub CLI"
-check "Vault token"                        "Vault token"
+section browser
+check medium   .mozilla/firefox/test.default/logins.json "Firefox stored logins database"
+check high     .mozilla/firefox/test.default/cookies.sqlite "Firefox cookies database"
+check medium   .mozilla/firefox/test.default/key4.db "Firefox key database"
+check critical ".config/google-chrome/Default/Login Data" "google-chrome stored login database"
 
-echo ""
-echo -e "${BOLD}Results: ${GREEN}${PASS} passed${NC}, ${RED}${FAIL} failed${NC}"
-echo ""
+section history
+check high     .bash_history             "Secret in shell history (line ~2)"
+check medium   .bash_history             "Sensitive command in history (line ~3): curl with authorization"
+check medium   .bash_history             "Sensitive command in history (line ~4): sshpass with -p"
+check high     .zsh_history              "Secret in shell history (line ~1)"
+check critical projects/app/.env         "Environment file: .env"
+
+section keyring
+check medium   .local/share/keyrings/login.keyring "GNOME Keyring database"
+check medium   .local/share/kwalletd/kdewallet.kwl "KDE Wallet database"
+check medium   vault.kdbx                "KeePass database file"
+check info     .password-store           "pass (password-store) with 3 entries"
+check medium   .config/Bitwarden         "Bitwarden local vault data"
+check critical .config/Bitwarden/data.json "Bitwarden vault file"
+
+section git
+check critical .git-credentials          "Plaintext Git credential store with 1 entries"
+check medium   .gitconfig                "Git credential helper configured: store"
+check high     .gitconfig                "GitHub personal access token detected"
+
+section apptoken
+check medium   .config/Slack             "Slack desktop session data"
+check critical .pgpass                   "PostgreSQL password file with 1 entries"
+check critical .my.cnf                   "MySQL configuration (contains password)"
+check high     .docker/config.json       "Docker configuration with registry auth tokens"
+check critical .netrc                    "Netrc credential file with 1 entries"
+check critical .npmrc                    "npm registry authentication token"
+check critical .pypirc                   "PyPI configuration (contains credentials)"
+check high     .config/gh/hosts.yml      "GitHub CLI OAuth token"
+check critical .vault-token              "HashiCorp Vault token"
+
+echo -e "\n${BOLD}[whole scan]${NC}"
+verdict "no other findings" only_expected_findings "$((PASS + FAIL))"
+verdict "exit code 1" [ "$STATUS" -eq 1 ]
+
+echo -e "\n${BOLD}Validating the harmless home...${NC}\n"
+scan "$HOMES/harmless"
+verdict "nothing above INFO" nothing_above_info
+verdict "exit code 0" [ "$STATUS" -eq 0 ]
+
+echo -e "\n${BOLD}Results: ${GREEN}${PASS} passed${NC}, ${RED}${FAIL} failed${NC}\n"
 
 if [ "$FAIL" -gt 0 ]; then
     echo -e "${RED}VALIDATION FAILED${NC}"

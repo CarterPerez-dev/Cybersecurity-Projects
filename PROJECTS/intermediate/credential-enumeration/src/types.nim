@@ -8,14 +8,22 @@
 # string-backed enums. Finding captures a discovered credential exposure
 # with path, severity, description, optional Credential detail,
 # permissions, modification time, and file size. CollectorResult groups
-# findings from a single module with timing and error tracking. Report
-# aggregates all collector results with metadata (timestamp, target,
-# version, duration, module list) and a severity summary array.
-# HarvestConfig holds CLI-parsed runtime options. CollectorProc defines
-# the nimcall signature all collector modules implement.
+# findings from a single module with the paths it looked at, timing and
+# error tracking. Report aggregates all collector results with metadata
+# (timestamp, target, version, duration, module list) and a severity
+# summary array. HarvestConfig holds CLI-parsed runtime options.
+# HistoryFormat names the syntax a history file is written in, and
+# CommandRule describes which flags of a program carry a credential.
+# ConfigSyntax lists the characters that separate a key from its value,
+# start a comment behind a value, and separate several entries on one
+# line. AppTarget names the data directory of a desktop application and
+# the files in it that hold secrets. CollectorProc defines the nimcall
+# signature all collector modules implement.
 #
 # Connects to:
-#   config.nim           - constructs HarvestConfig via defaultConfig
+#   config.nim           - constructs HarvestConfig via defaultConfig and
+#                           fills the HistoryFormat, CommandRule and
+#                           ConfigSyntax tables
 #   collectors/base.nim  - makeFinding/makeFindingWithCred build Findings
 #   output/json.nim      - serializes Report/Finding/Credential to JSON
 #   output/terminal.nim  - renders Report/Finding with severity badges
@@ -60,6 +68,7 @@ type
   CollectorResult* = object
     name*: string
     category*: Category
+    targets*: seq[string]
     findings*: seq[Finding]
     durationMs*: int64
     errors*: seq[string]
@@ -90,5 +99,33 @@ type
     dryRun*: bool
     quiet*: bool
     verbose*: bool
+
+  HistoryFormat* = enum
+    hfShell
+    hfZsh
+    hfFish
+    hfPython
+
+  FlagKind* = enum
+    fkSecret
+    fkAttachedSecret
+    fkUserAndPassword
+
+  CommandRule* = object
+    programs*: seq[string]
+    flags*: seq[(string, FlagKind)]
+    switches*: string
+    phrase*: string
+
+  ConfigSyntax* = object
+    separators*: set[char]
+    commentMarks*: set[char]
+    itemMarks*: set[char]
+
+  AppTarget* = object
+    path*: string
+    description*: string
+    secretFiles*: seq[string]
+    fileDescription*: string
 
   CollectorProc* = proc(config: HarvestConfig): CollectorResult {.nimcall, raises: [].}

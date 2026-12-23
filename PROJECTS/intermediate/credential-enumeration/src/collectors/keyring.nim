@@ -5,135 +5,108 @@
 #
 # Detects credential stores from five sources. scanGnomeKeyring walks
 # ~/.local/share/keyrings for .keyring database files. scanKdeWallet
-# checks ~/.local/share/kwalletd for wallet files. scanKeePass
-# recursively searches up to depth 5 for .kdbx database files,
-# skipping hidden/vendored directories. scanPassStore checks
-# ~/.password-store and counts GPG-encrypted entries. scanBitwarden
-# checks for Bitwarden desktop and CLI local vault directories.
-# Each finding's severity is based on file permissions (world-readable
-# escalates to critical).
+# checks ~/.local/share/kwalletd for .kwl wallets, which sit next to a
+# .salt file each. scanKeePass recursively searches up to depth 5 for
+# .kdbx database files, skipping hidden/vendored directories.
+# scanPassStore checks ~/.password-store and counts the GPG-encrypted
+# entries in all of its folders. scanBitwarden checks for Bitwarden
+# desktop and CLI local vaults. Each finding's severity is based on file
+# permissions (world-readable escalates to critical). A directory that
+# cannot be listed is an error only, never a statement about how many
+# entries it has.
 #
 # Connects to:
-#   collectors/base.nim - expandHome, safeDirExists, safeFileExists,
-#                          isWorldReadable, isGroupReadable, makeFinding,
-#                          makeFindingWithCred, matchesExclude,
-#                          permissionSeverity
-#   config.nim          - GnomeKeyringDir, KdeWalletDir, KeePassExtension,
-#                          PassStoreDir, BitwardenDir, BitwardenCliDir
+#   collectors/base.nim - expandHome, safeDirExists, walkEntries,
+#                          addStoreFinding, addAppFindings, makeFinding,
+#                          makeFindingWithCred
+#   config.nim          - GnomeKeyringDir, KdeWalletDir, PassStoreDir,
+#                          BitwardenDirs, BitwardenSecretFiles, the file
+#                          extension of each store, MaxPassDepth
 
 {.push raises: [].}
 
-import std/[os, strutils, tables, monotimes, times]
+import std/[monotimes, os, strutils, tables, times]
 import ../types
 import ../config
 import base
 
 proc scanGnomeKeyring(config: HarvestConfig, result: var CollectorResult) =
   let keyringDir = expandHome(config, GnomeKeyringDir)
-  if not safeDirExists(keyringDir):
+  if not safeDirExists(config, keyringDir, result):
     return
 
-  try:
-    var dbCount = 0
-    for kind, path in walkDir(keyringDir):
-      if kind != pcFile:
-        continue
-      if path.endsWith(".keyring"):
-        inc dbCount
-        let sev =
-          if isWorldReadable(path):
-            svCritical
-          elif isGroupReadable(path):
-            svHigh
-          else:
-            svMedium
+  let findingCount = result.findings.len
+  let errorCount = result.errors.len
+  for _, path in walkEntries(config, keyringDir, result):
+    if path.endsWith(GnomeKeyringExtension):
+      addStoreFinding(config, path, "GNOME Keyring database", catKeyring, result)
 
-        result.findings.add(
-          makeFinding(path, "GNOME Keyring database", catKeyring, sev)
-        )
-
-    if dbCount == 0:
-      result.findings.add(
-        makeFinding(
-          keyringDir, "GNOME Keyring directory exists (empty)", catKeyring, svInfo
-        )
+  if result.findings.len == findingCount and result.errors.len == errorCount:
+    result.findings.add(
+      makeFinding(
+        keyringDir, "GNOME Keyring directory (no databases found)", catKeyring, svInfo
       )
-  except CatchableError as e:
-    result.errors.add("Error scanning GNOME Keyring: " & e.msg)
+    )
 
 proc scanKdeWallet(config: HarvestConfig, result: var CollectorResult) =
   let walletDir = expandHome(config, KdeWalletDir)
-  if not safeDirExists(walletDir):
+  if not safeDirExists(config, walletDir, result):
     return
 
-  try:
-    for kind, path in walkDir(walletDir):
-      if kind != pcFile:
-        continue
-      let sev =
-        if isWorldReadable(path):
-          svCritical
-        elif isGroupReadable(path):
-          svHigh
-        else:
-          svMedium
-
-      result.findings.add(makeFinding(path, "KDE Wallet database", catKeyring, sev))
-  except CatchableError as e:
-    result.errors.add("Error scanning KDE Wallet: " & e.msg)
+  for _, path in walkEntries(config, walletDir, result):
+    if path.endsWith(KdeWalletExtension):
+      addStoreFinding(config, path, "KDE Wallet database", catKeyring, result)
 
 proc walkForKdbx(
-    dir: string, depth: int, excludePatterns: seq[string], result: var CollectorResult
+    config: HarvestConfig, dir: string, depth: int, result: var CollectorResult
 ) =
   if depth > 5:
     return
-  try:
-    for kind, path in walkDir(dir):
-      if matchesExclude(path, excludePatterns):
+  for kind, path in walkEntries(config, dir, result):
+    case kind
+    of pcFile, pcLinkToFile:
+      if path.endsWith(KeePassExtension):
+        addStoreFinding(config, path, "KeePass database file", catKeyring, result)
+    of pcDir:
+      let dirName = path.extractFilename()
+      if dirName.startsWith(".") and
+          dirName notin [".config", ".local", ".keepass", ".keepassxc"]:
         continue
-      case kind
-      of pcFile:
-        if path.endsWith(KeePassExtension):
-          let sev =
-            if isWorldReadable(path):
-              svCritical
-            elif isGroupReadable(path):
-              svHigh
-            else:
-              svMedium
-
-          result.findings.add(
-            makeFinding(path, "KeePass database file", catKeyring, sev)
-          )
-      of pcDir:
-        let dirName = path.extractFilename()
-        if dirName.startsWith(".") and
-            dirName notin [".config", ".local", ".keepass", ".keepassxc"]:
-          continue
-        if dirName in
-            ["node_modules", "vendor", ".git", "__pycache__", ".venv", "venv", ".cache"]:
-          continue
-        walkForKdbx(path, depth + 1, excludePatterns, result)
-      else:
-        discard
-  except CatchableError:
-    discard
+      if dirName in
+          ["node_modules", "vendor", ".git", "__pycache__", ".venv", "venv", ".cache"]:
+        continue
+      walkForKdbx(config, path, depth + 1, result)
+    of pcLinkToDir:
+      discard
 
 proc scanKeePass(config: HarvestConfig, result: var CollectorResult) =
-  walkForKdbx(config.targetDir, 0, config.excludePatterns, result)
+  walkForKdbx(config, config.targetDir, 0, result)
+
+proc countPassEntries(
+    config: HarvestConfig, dir: string, depth: int, res: var CollectorResult
+): int =
+  if depth > MaxPassDepth:
+    return
+  for kind, path in walkEntries(config, dir, res):
+    case kind
+    of pcFile, pcLinkToFile:
+      if path.endsWith(PassEntryExtension):
+        inc result
+    of pcDir:
+      if not path.extractFilename().startsWith("."):
+        result += countPassEntries(config, path, depth + 1, res)
+    of pcLinkToDir:
+      discard
 
 proc scanPassStore(config: HarvestConfig, result: var CollectorResult) =
   let passDir = expandHome(config, PassStoreDir)
-  if not safeDirExists(passDir):
+  if not safeDirExists(config, passDir, result):
     return
 
-  var entryCount = 0
-  try:
-    for kind, path in walkDir(passDir, relative = false):
-      if kind == pcFile and path.endsWith(".gpg"):
-        inc entryCount
-  except CatchableError as e:
-    result.errors.add("Error scanning pass store: " & e.msg)
+  let errorCount = result.errors.len
+  let entryCount = countPassEntries(config, passDir, 0, result)
+  if result.errors.len > errorCount:
+    return
 
   var cred = Credential(
     source: passDir,
@@ -154,14 +127,14 @@ proc scanPassStore(config: HarvestConfig, result: var CollectorResult) =
   )
 
 proc scanBitwarden(config: HarvestConfig, result: var CollectorResult) =
-  let dirs = [expandHome(config, BitwardenDir), expandHome(config, BitwardenCliDir)]
-
-  for dir in dirs:
-    if safeDirExists(dir):
-      let sev = permissionSeverity(dir, isDir = true)
-      result.findings.add(
-        makeFinding(dir, "Bitwarden local vault data", catKeyring, sev)
-      )
+  for dir in BitwardenDirs:
+    let target = AppTarget(
+      path: dir,
+      description: "Bitwarden local vault data",
+      secretFiles: BitwardenSecretFiles,
+      fileDescription: "Bitwarden vault file",
+    )
+    addAppFindings(config, target, catKeyring, result)
 
 proc collect*(config: HarvestConfig): CollectorResult =
   result = newCollectorResult("keyring", catKeyring)

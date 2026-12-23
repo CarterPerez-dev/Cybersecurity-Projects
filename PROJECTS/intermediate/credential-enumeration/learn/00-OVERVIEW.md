@@ -4,13 +4,13 @@
 
 ## What This Is
 
-A command-line tool that scans Linux home directories for exposed credentials after gaining access to a system. It checks 7 categories of credential storage: SSH keys, browser data, cloud provider configs (AWS/GCP/Azure/Kubernetes), shell history, keyrings, Git credential stores, and application tokens. Each finding is classified by severity based on file permissions and exposure risk. Written in Nim and compiled to a single static binary.
+A command-line tool that scans Linux home directories for exposed credentials after gaining access to a system. It checks 7 categories of credential storage: SSH keys, browser data, cloud provider configs (AWS/GCP/Azure/Kubernetes), shell history, keyrings, Git credential stores, and application tokens. Each finding is classified by severity based on file permissions and exposure risk. Written in Nim and compiled to a single file, which can be linked statically to run on any Linux.
 
 ## Why This Matters
 
-Credentials left in home directories are one of the most reliable footholds attackers find after initial access. The LastPass breach in 2022-2023 traced back to a DevOps engineer's home machine where an attacker found SSH keys and cloud credentials that gave access to production vaults. In the CircleCI incident (January 2023), an engineer's laptop was compromised and session tokens were stolen from browser storage, which gave the attacker access to customer secrets across the platform. The Uber breach in September 2022 started with social engineering but escalated because hardcoded credentials were sitting in PowerShell scripts on internal network shares.
+Credentials left in home directories are one of the most reliable footholds attackers find after initial access. [SSH-Snake](https://sysdig.com/blog/ssh-snake/), a worm released in January 2024, needs nothing else: it collects the SSH keys and the shell history on a host and uses them to log in to the next one. In the [CircleCI incident](https://circleci.com/blog/jan-4-2023-incident-report/) (January 2023), malware on an engineer's laptop stole a session cookie, which gave the attacker access to customer secrets. In the [Uber breach](https://blog.gitguardian.com/uber-breach-2022/) of September 2022, an attacker logged in as a contractor and reportedly found hardcoded admin credentials in a PowerShell script on the internal network.
 
-These aren't exotic attack techniques. MITRE ATT&CK catalogs them as T1552 (Unsecured Credentials) with sub-techniques for credentials in files (T1552.001), bash history (T1552.003), and private keys (T1552.004). Separately, T1555 covers credentials from password stores (T1555.001 for keychains, T1555.003 for web browsers). These techniques appear in nearly every post-access kill chain because they work so often and so reliably.
+These aren't exotic attack techniques. MITRE ATT&CK catalogs them as T1552 (Unsecured Credentials) with sub-techniques for credentials in files (T1552.001), shell history (T1552.003), and private keys (T1552.004). Separately, T1555 covers credentials from password stores (T1555.003 for web browsers, T1555.005 for password managers). These techniques appear in nearly every post-access kill chain because they work so often and so reliably.
 
 This project teaches you what attackers look for, where they look, and how to detect that exposure before it gets exploited.
 
@@ -25,7 +25,7 @@ This project teaches you what attackers look for, where they look, and how to de
 
 **Security Concepts:**
 - MITRE ATT&CK credential access techniques (T1552, T1555) and how they map to real file system locations
-- Linux file permission model and why 0644 on an SSH private key is a finding but 0600 is not
+- Linux file permission model and why an SSH private key is worse off at 0644 than at 0600
 - How browsers store credentials (Firefox's logins.json + key4.db, Chromium's Login Data SQLite database)
 - Cloud credential storage patterns across AWS, GCP, Azure, and Kubernetes
 - Shell history as an intelligence source: leaked secrets in exports, credential-bearing commands, .env files
@@ -40,7 +40,7 @@ This project teaches you what attackers look for, where they look, and how to de
 **Tools and Techniques:**
 - Nim systems programming with ORC memory management and zero-exception guarantees (`{.push raises: [].}`)
 - Static binary compilation with musl for deployment without runtime dependencies
-- Cross-compilation targeting x86_64 and aarch64 via zigcc
+- Cross-compilation targeting x86_64 and aarch64 with the C compiler of Zig
 - Docker-based integration testing with planted credential fixtures
 - Just as a task runner for build, test, and release workflows
 
@@ -56,6 +56,11 @@ This project teaches you what attackers look for, where they look, and how to de
 - Docker (for integration tests)
 - Just task runner (optional but recommended)
 - A Linux system (the tool targets Linux credential stores specifically)
+
+**Only for some builds:**
+- `musl-gcc` for a small static binary (Debian and Ubuntu: `apt install musl-tools`)
+- UPX for `just release-small`
+- [Zig](https://ziglang.org/download/) for `just build-x86` and `just build-arm64`
 
 **Helpful but not required:**
 - Familiarity with Nim syntax. If you know Python, you can read Nim. The significant differences are compile-time types and manual memory layout
@@ -74,6 +79,12 @@ credenum
 
 Expected output: A colored terminal report showing findings grouped by module (SSH, browser, cloud, history, keyring, git, apptoken). Each finding shows a severity badge, file path, permissions, and modification timestamp. The summary at the bottom shows total findings by severity.
 
+To see every path a scan looks at, without reading any of them:
+
+```bash
+credenum --dry-run
+```
+
 To run with JSON output:
 
 ```bash
@@ -86,13 +97,25 @@ To scan specific modules only:
 credenum --modules ssh,git,cloud
 ```
 
+To save the report to a file that only you can read:
+
+```bash
+credenum --format json --output report.json
+```
+
+To run the unit and scan tests:
+
+```bash
+just test
+```
+
 To run the integration test suite:
 
 ```bash
 just docker-test
 ```
 
-This builds a Docker container with planted credential fixtures across all 7 categories and validates that the scanner detects each one.
+This builds a Docker image, for which it needs a network connection. The image has a home with planted credentials of all 7 categories. The test checks the path, severity and description of every finding in it, and that a second home, with the same tools but no credentials, scans clean.
 
 ## Project Structure
 
@@ -109,18 +132,24 @@ credential-enumeration/
 │   │   ├── ssh.nim                # Private keys, config, authorized_keys, known_hosts
 │   │   ├── git.nim                # .git-credentials, config helpers, GitHub/GitLab tokens
 │   │   ├── cloud.nim              # AWS, GCP, Azure, Kubernetes credential files
-│   │   ├── history.nim            # Shell history secrets, command patterns, .env files
+│   │   ├── history.nim            # Shell history files and .env files
+│   │   ├── commands.nim           # Finds credentials in one recorded command line
 │   │   ├── keyring.nim            # GNOME Keyring, KDE Wallet, KeePass, pass, Bitwarden
 │   │   └── apptoken.nim           # Database creds, dev tokens, infra tokens, Docker auth
 │   └── output/
 │       ├── terminal.nim           # Box-drawn colored terminal renderer
-│       └── json.nim               # Structured JSON output with metadata
+│       ├── json.nim               # Structured JSON output with metadata
+│       └── text.nim               # Makes scanned text safe to print, writes it completely
 ├── tests/
-│   ├── test_all.nim               # Unit tests (30+ cases)
+│   ├── test_all.nim               # Unit tests, imports all suites below
+│   ├── homes.nim                  # Builds throwaway homes for the suites
+│   ├── test_*.nim                 # Collectors, command line, install.sh, integration scripts
 │   └── docker/
 │       ├── Dockerfile             # Multi-stage: nim builder + ubuntu test runtime
-│       ├── validate.sh            # Integration test: runs scanner, checks all 7 categories
-│       └── planted/               # Credential fixtures (SSH keys, AWS creds, tokens, etc)
+│       ├── plant.sh               # Creates a home full of credentials and one without
+│       └── validate.sh            # Integration test: scans both, checks every finding
+├── scripts/
+│   └── zigcc                      # Zig's C compiler as one command, for cross-compiling
 ├── config.nims                    # Nim compiler switches (ORC, musl, zigcc, cross-compile)
 ├── credenum.nimble                # Package manifest
 ├── Justfile                       # Build, test, release, format commands
@@ -138,24 +167,30 @@ credential-enumeration/
 
 **Nim version too old**
 ```
-Error: Nim 2.2+ required (found 1.6.x)
+  x Nim 2.2+ required (found 1.6.14).
 ```
-Solution: Update via `choosenim stable` or install from https://nim-lang.org/install.html
+Solution: Update via `choosenim stable` or install from https://nim-lang.org/install.html. If `install.sh` says that it cannot read the version instead, `nim` is only the launcher of choosenim without a compiler behind it. The same command fixes that.
 
-**Static build fails (musl not found)**
+**The binary does not start on another machine**
 ```
-Error: musl-gcc not found
+./credenum: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.34' not found (required by ./credenum)
 ```
-Solution: Install musl tools. On Debian/Ubuntu: `apt install musl-tools`. On Arch: `pacman -S musl`. The install script falls back to dynamic linking if musl is unavailable.
+Solution: The binary is linked dynamically and needs a C library at least as new as the one it was built with. On Alpine, which has no glibc, the same binary fails with `not found`. `just build` and `just release` always link dynamically, and `install.sh` does so when it finds no `musl-gcc`. Use `just release-static` for a binary that you want to copy. It works without `musl-gcc` too, but then it contains glibc and is about three times as large.
 
-**Docker test shows 0 findings**
+**The scan exits with code 2**
 ```
-Results: 0 passed, 30 failed
+Cannot list /home/bob/app/pgdata: Permission denied
 ```
-Solution: The planted credential fixtures may not have been copied. Check that `tests/docker/planted/` contains the test files and rebuild with `just docker-build`.
+Solution: The scan could not check everything, so it does not claim that the home is clean. The lines with a cross in each module say what is missing. Run the scan as the owner of the files or as root, or exclude the path if you accept that it is not checked: `credenum --exclude app/pgdata`.
+
+**The integration test fails after a change to a collector**
+```
+  x critical .aws/credentials: AWS credentials file: 2 profiles, 1 static keys, 1 session keys
+```
+Solution: Each line names the severity, path and description that a finding must have. If you changed one of them on purpose, update the check in `tests/docker/validate.sh`. When only `no other findings` fails, the scan reports something that no check expects.
 
 **Binary too large**
-The debug build produces a ~2MB binary. For a smaller binary: `just release-small` compiles with optimizations, strips symbols, and compresses with UPX, producing a binary under 200KB.
+The debug build is about 1.1MB. `just release` optimizes it and strips the symbols, which leaves about 300KB. `just release-small` links it statically and compresses it with UPX. With `musl-gcc` installed the result is under 200KB.
 
 ## Related Projects
 

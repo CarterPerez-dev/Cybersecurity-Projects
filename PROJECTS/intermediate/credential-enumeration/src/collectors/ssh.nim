@@ -4,49 +4,103 @@
 # SSH key and configuration collector
 #
 # Scans the target's ~/.ssh directory for credential exposure across
-# four areas. scanKeys walks all files looking for PEM/OpenSSH private
-# key headers, classifies each as encrypted or unencrypted by checking
-# for passphrase markers (ENCRYPTED, bcrypt, aes256-ctr), and escalates
-# severity based on encryption status and file permissions (world/group
-# readable). scanConfig parses ssh_config for host entry counts and
-# weak settings (PasswordAuthentication yes, StrictHostKeyChecking no).
+# four areas. scanKeys walks the directory and its subdirectories for
+# files with a line that is a private key header, following symlinks to
+# files but not to directories. Each key is classified as encrypted or
+# unencrypted: PEM and PKCS#8 say so in clear text, the OpenSSH format
+# names its cipher at the start of the base64 body. Unencrypted keys are
+# HIGH, and escalate raises any key that other users can read.
+# scanConfig counts the host entries of ssh_config and looks for the
+# settings in SshWeakSettings. A setting that is repeated for several
+# hosts is one finding with its number. parseOption reads a line in any
+# of the forms ssh accepts, with blanks or an equals sign and with quotes.
 # scanAuthorizedKeys counts non-comment public key entries.
-# scanKnownHosts counts known host entries. Also validates .ssh
-# directory permissions against the expected 0700.
+# scanKnownHosts counts known host entries. Also reports a .ssh
+# directory that is open to more users than its owner.
 #
 # Connects to:
-#   collectors/base.nim - expandHome, safeFileExists, safeDirExists,
-#                          readFileContent, readFileLines, makeFinding,
-#                          makeFindingWithCred, permissionSeverity
-#   config.nim          - SshDir, SshKeyHeaders, SshEncryptedMarkers,
-#                          SshSafeDirPerms, SshConfig, SshAuthorizedKeys,
+#   collectors/base.nim - expandHome, safeDirExists, walkEntries,
+#                          readFileHead, readFileContent, makeFinding,
+#                          makeFindingWithCred, escalate,
+#                          directorySeverity
+#   config.nim          - SshDir, SshKeyHeaders, OpenSshHeader,
+#                          OpenSshMagic, OpenSshNoCipher,
+#                          EncryptedPkcs8Header, EncryptedPemMarker,
+#                          SshKeyReadLimit, MaxSshDepth, SshSafeDirPerms,
+#                          SshConfig, SshHostKeyword, SshAllHosts,
+#                          SshWeakSettings, SshAuthorizedKeys,
 #                          SshKnownHosts
 
 {.push raises: [].}
 
-import std/[os, strutils, tables, monotimes, times]
+import std/[monotimes, options, os, strutils, tables, times]
 import ../types
 import ../config
 import base
 
+proc privateKeyType(content: string): string =
+  for line in content.splitLines():
+    for (header, keyType) in SshKeyHeaders:
+      if line.strip(leading = false) == header:
+        return keyType
+
 proc isPrivateKey*(content: string): bool =
-  for header in SshKeyHeaders:
-    if content.startsWith(header):
-      return true
+  privateKeyType(content).len > 0
 
 proc isEncrypted*(content: string): bool =
-  for marker in SshEncryptedMarkers:
-    if marker in content:
-      return true
+  let start = content.find(OpenSshHeader)
+  if start >= 0:
+    let body = content[start + OpenSshHeader.len .. ^1].strip(trailing = false)
+    return body.startsWith(OpenSshMagic) and not body.startsWith(OpenSshNoCipher)
+  result = EncryptedPkcs8Header in content or EncryptedPemMarker in content
+
+proc scanKeyFile(config: HarvestConfig, path: string, result: var CollectorResult) =
+  let head = readFileHead(config, path, SshKeyReadLimit, result)
+  if head.isNone or not isPrivateKey(head.get):
+    return
+
+  let encrypted = isEncrypted(head.get)
+  let keyType = privateKeyType(head.get)
+  let sev = escalate(if encrypted: svInfo else: svHigh, path)
+
+  let desc =
+    if encrypted:
+      keyType & " private key (passphrase-protected)"
+    else:
+      keyType & " private key (no passphrase)"
+
+  var cred = Credential(
+    source: path,
+    credType: "ssh_private_key",
+    preview: keyType & " key",
+    metadata: initTable[string, string](),
+  )
+  cred.setMeta("encrypted", $encrypted)
+  cred.setMeta("permissions", getPermsString(path))
+
+  result.findings.add(makeFindingWithCred(path, desc, catSsh, sev, cred))
+
+proc walkForKeys(
+    config: HarvestConfig, dir: string, depth: int, result: var CollectorResult
+) =
+  if depth > MaxSshDepth:
+    return
+  for kind, path in walkEntries(config, dir, result):
+    case kind
+    of pcFile, pcLinkToFile:
+      scanKeyFile(config, path, result)
+    of pcDir:
+      walkForKeys(config, path, depth + 1, result)
+    of pcLinkToDir:
+      discard
 
 proc scanKeys(config: HarvestConfig, result: var CollectorResult) =
   let sshPath = expandHome(config, SshDir)
-  if not safeDirExists(sshPath):
+  if not safeDirExists(config, sshPath, result):
     return
 
-  let dirPerms = getNumericPerms(sshPath)
-  if dirPerms >= 0 and dirPerms != OwnerOnlyDirPerms:
-    let sev = permissionSeverity(sshPath, isDir = true)
+  let sev = directorySeverity(sshPath)
+  if sev > svInfo:
     result.findings.add(
       makeFinding(
         sshPath,
@@ -57,86 +111,30 @@ proc scanKeys(config: HarvestConfig, result: var CollectorResult) =
       )
     )
 
-  try:
-    for kind, path in walkDir(sshPath):
-      if kind != pcFile:
-        continue
-      if matchesExclude(path, config.excludePatterns):
-        continue
+  walkForKeys(config, sshPath, 0, result)
 
-      let content = readFileContent(path)
-      if content.len == 0:
-        continue
-
-      if not isPrivateKey(content):
-        continue
-
-      let encrypted = isEncrypted(content)
-      let perms = getNumericPerms(path)
-      var sev: Severity
-
-      if not encrypted:
-        sev = svHigh
-      else:
-        sev = svInfo
-
-      if perms >= 0 and (perms and WorldReadBit) != 0:
-        sev = svCritical
-      elif perms >= 0 and (perms and GroupReadBit) != 0:
-        if sev < svHigh:
-          sev = svHigh
-
-      let keyType =
-        if content.startsWith(SshKeyHeaders[0]):
-          "OpenSSH"
-        elif content.startsWith(SshKeyHeaders[1]):
-          "RSA"
-        elif content.startsWith(SshKeyHeaders[2]):
-          "ECDSA"
-        elif content.startsWith(SshKeyHeaders[3]):
-          "DSA"
-        else:
-          "Unknown"
-
-      let desc =
-        if encrypted:
-          keyType & " private key (passphrase-protected)"
-        else:
-          keyType & " private key (no passphrase)"
-
-      var cred = Credential(
-        source: path,
-        credType: "ssh_private_key",
-        preview: keyType & " key",
-        metadata: initTable[string, string](),
-      )
-      cred.setMeta("encrypted", $encrypted)
-      cred.setMeta("permissions", getPermsString(path))
-
-      result.findings.add(makeFindingWithCred(path, desc, catSsh, sev, cred))
-  except CatchableError as e:
-    result.errors.add("Error scanning SSH keys: " & e.msg)
+proc parseOption(line: string): tuple[keyword: string, value: string] =
+  let words = line.replace('=', ' ').splitWhitespace(maxsplit = 2)
+  if words.len > 1:
+    result.keyword = words[0].strip(chars = Quotes).toLowerAscii()
+    result.value = words[1].strip(chars = Quotes).toLowerAscii()
 
 proc scanConfig(config: HarvestConfig, result: var CollectorResult) =
   let configPath = expandHome(config, SshDir / SshConfig)
-  if not safeFileExists(configPath):
+  let content = readFileContent(config, configPath, result)
+  if content.isNone:
     return
 
-  let lines = readFileLines(configPath)
   var hostCount = 0
-  var weakSettings: seq[string] = @[]
+  var weakCounts: array[SshWeakSettings.len, int]
 
-  for line in lines:
-    let stripped = line.strip()
-    if stripped.toLowerAscii().startsWith("host ") and
-        not stripped.toLowerAscii().startsWith("host *"):
+  for line in content.get.splitLines():
+    let (keyword, value) = parseOption(line)
+    if keyword == SshHostKeyword and value != SshAllHosts:
       inc hostCount
-
-    if stripped.toLowerAscii().startsWith("passwordauthentication yes"):
-      weakSettings.add("PasswordAuthentication enabled")
-
-    if stripped.toLowerAscii().startsWith("stricthostkeychecking no"):
-      weakSettings.add("StrictHostKeyChecking disabled")
+    for i, (setting, weakValues, _) in SshWeakSettings:
+      if keyword == setting and value in weakValues:
+        inc weakCounts[i]
 
   if hostCount > 0:
     result.findings.add(
@@ -145,19 +143,22 @@ proc scanConfig(config: HarvestConfig, result: var CollectorResult) =
       )
     )
 
-  for setting in weakSettings:
-    result.findings.add(
-      makeFinding(configPath, "Weak SSH setting: " & setting, catSsh, svMedium)
-    )
+  for i, (_, _, description) in SshWeakSettings:
+    if weakCounts[i] == 0:
+      continue
+    var desc = "Weak SSH setting: " & description
+    if weakCounts[i] > 1:
+      desc &= " (" & $weakCounts[i] & " times)"
+    result.findings.add(makeFinding(configPath, desc, catSsh, svMedium))
 
 proc scanAuthorizedKeys(config: HarvestConfig, result: var CollectorResult) =
   let akPath = expandHome(config, SshDir / SshAuthorizedKeys)
-  if not safeFileExists(akPath):
+  let content = readFileContent(config, akPath, result)
+  if content.isNone:
     return
 
-  let lines = readFileLines(akPath)
   var keyCount = 0
-  for line in lines:
+  for line in content.get.splitLines():
     if line.strip().len > 0 and not line.strip().startsWith("#"):
       inc keyCount
 
@@ -168,12 +169,12 @@ proc scanAuthorizedKeys(config: HarvestConfig, result: var CollectorResult) =
 
 proc scanKnownHosts(config: HarvestConfig, result: var CollectorResult) =
   let khPath = expandHome(config, SshDir / SshKnownHosts)
-  if not safeFileExists(khPath):
+  let content = readFileContent(config, khPath, result)
+  if content.isNone:
     return
 
-  let lines = readFileLines(khPath)
   var hostCount = 0
-  for line in lines:
+  for line in content.get.splitLines():
     if line.strip().len > 0 and not line.strip().startsWith("#"):
       inc hostCount
 
