@@ -21,7 +21,7 @@ from schemas.user_schemas import UserResponse
 security = HTTPBearer()
 
 
-async def get_current_user(
+def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db),
 ) -> UserResponse:
@@ -45,6 +45,13 @@ async def get_current_user(
             raise HTTPException(
                 status_code = status.HTTP_401_UNAUTHORIZED,
                 detail = "User not found",
+                headers = {"WWW-Authenticate": "Bearer"},
+            )
+
+        if not user.is_active:
+            raise HTTPException(
+                status_code = status.HTTP_401_UNAUTHORIZED,
+                detail = "Account is inactive",
                 headers = {"WWW-Authenticate": "Bearer"},
             )
 

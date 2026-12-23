@@ -6,6 +6,7 @@
 import { GiMagnifyingGlass } from 'react-icons/gi'
 import { Link } from 'react-router-dom'
 import { useGetScans } from '@/hooks/useScan'
+import { summarizeScan } from '@/lib/scanSummary'
 import { formatDate } from '@/lib/utils'
 import './ScansList.css'
 
@@ -58,10 +59,7 @@ export const ScansList = (): React.ReactElement => {
 
         <div className="scans-list__body">
           {scans.map((scan) => {
-            const vulnerableCount = scan.test_results.filter(
-              (r) => r.status === 'vulnerable'
-            ).length
-
+            const summary = summarizeScan(scan.test_results)
             const scanDate = formatDate(scan.scan_date)
 
             return (
@@ -73,13 +71,9 @@ export const ScansList = (): React.ReactElement => {
                 <div className="scans-list__cell">{scan.test_results.length}</div>
                 <div className="scans-list__cell">
                   <span
-                    className={`scans-list__vuln-badge ${
-                      vulnerableCount > 0
-                        ? 'scans-list__vuln-badge--danger'
-                        : 'scans-list__vuln-badge--safe'
-                    }`}
+                    className={`scans-list__vuln-badge scans-list__vuln-badge--${summary.tone}`}
                   >
-                    {vulnerableCount}
+                    {summary.text}
                   </span>
                 </div>
                 <div className="scans-list__cell">

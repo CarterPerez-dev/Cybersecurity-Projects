@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import quote, urlsplit, urlunsplit
+
+import requests
 
 from core.enums import ScanStatus, Severity, TestType
 from schemas.test_result_schemas import TestResultCreate
-from .base_scanner import BaseScanner
+from .base_scanner import BaseScanner, ScanInconclusiveError
 from .payloads import IDORPayloads
 
 
@@ -37,7 +40,10 @@ class IDORScanner(BaseScanner):
         Returns:
             TestResultCreate: Scan result with findings
         """
-        id_enumeration_test = self._test_id_enumeration()
+        extracted_ids = self._extract_ids_from_response()
+        self._step_up_to_collection(extracted_ids)
+
+        id_enumeration_test = self._test_id_enumeration(extracted_ids)
 
         if id_enumeration_test["vulnerable"]:
             return self._create_vulnerable_result(
@@ -54,7 +60,7 @@ class IDORScanner(BaseScanner):
                 ],
             )
 
-        predictable_id_test = self._test_predictable_id_patterns()
+        predictable_id_test = self._test_predictable_id_patterns(extracted_ids)
 
         if predictable_id_test["vulnerable"]:
             return self._create_vulnerable_result(
@@ -83,18 +89,34 @@ class IDORScanner(BaseScanner):
             ],
         )
 
-    def _test_id_enumeration(self) -> dict[str, Any]:
+    def _step_up_to_collection(self, extracted_ids: list[Any]) -> None:
+        """
+        Make the parent path the target if the URL names a single object
+
+        Other objects are siblings of that object and not below it.
+
+        Args:
+            extracted_ids: List of IDs extracted from responses
+        """
+        target = urlsplit(self.target_url)
+        parent, _, last_segment = target.path.rstrip("/").rpartition("/")
+
+        if last_segment.lower() in {str(id_val).lower() for id_val in extracted_ids}:
+            self.target_url = urlunsplit(target._replace(path = f"{parent}/"))
+
+    def _test_id_enumeration(self, extracted_ids: list[Any]) -> dict[str, Any]:
         """
         Test for ID enumeration vulnerabilities
 
         Attempts to access resources with modified IDs to detect
         missing authorization checks.
 
+        Args:
+            extracted_ids: List of IDs extracted from responses
+
         Returns:
             dict[str, Any]: ID enumeration test results
         """
-        extracted_ids = self._extract_ids_from_response()
-
         if not extracted_ids:
             return {
                 "vulnerable": False,
@@ -123,29 +145,60 @@ class IDORScanner(BaseScanner):
 
         Returns:
             list[Any]: List of extracted IDs
+
+        Raises:
+            ScanInconclusiveError: If the target does not serve the request
         """
-        try:
-            response = self.make_request("GET", "/")
+        response_text = self.get_successful_response().text
 
-            if response.status_code != 200:
-                return []
+        uuid_pattern = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+        uuids = re.findall(uuid_pattern, response_text, re.IGNORECASE)
 
-            response_text = response.text
+        numeric_id_pattern = r'"id"\s*:\s*(\d+)'
+        numeric_ids = re.findall(numeric_id_pattern, response_text)
 
-            uuid_pattern = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-            uuids = re.findall(uuid_pattern, response_text, re.IGNORECASE)
+        return [*uuids, *map(int, numeric_ids)]
 
-            numeric_id_pattern = r'"id"\s*:\s*(\d+)'
-            numeric_ids = re.findall(numeric_id_pattern, response_text)
+    def _request_objects(self, object_ids: list[Any]) -> list[dict[str, Any]]:
+        """
+        Request objects by ID and collect those the target serves
 
-            ids = []
-            ids.extend(uuids[: 3])
-            ids.extend([int(nid) for nid in numeric_ids[: 3]])
+        Args:
+            object_ids: IDs to put below the target, one path segment each
 
-            return ids
+        Returns:
+            list[dict[str, Any]]: Objects answered with status 200
 
-        except Exception:
-            return []
+        Raises:
+            ScanInconclusiveError: If none of the requests got an answer
+        """
+        accessible = []
+        unanswered = 0
+
+        for object_id in object_ids:
+            try:
+                response = self.make_request(
+                    "GET",
+                    f"/{quote(str(object_id), safe = '%')}",
+                    retry = False,
+                )
+            except requests.RequestException:
+                unanswered += 1
+                continue
+
+            if response.status_code == 200:
+                accessible.append(
+                    {
+                        "id": object_id,
+                        "status_code": response.status_code,
+                        "response_length": len(response.text),
+                    }
+                )
+
+        if unanswered == len(object_ids):
+            raise ScanInconclusiveError("Target answered no request for an object")
+
+        return accessible
 
     def _test_numeric_id_manipulation(self, extracted_ids: list[Any]) -> dict[str, Any]:
         """
@@ -165,36 +218,18 @@ class IDORScanner(BaseScanner):
                 "description": "No numeric IDs to test",
             }
 
-        base_id = numeric_ids[0]
+        test_ids = [
+            test_id for test_id in IDORPayloads.NUMERIC_ID_MANIPULATIONS
+            if test_id not in numeric_ids
+        ]
 
-        test_ids = IDORPayloads.NUMERIC_ID_MANIPULATIONS
-
-        accessible_unauthorized = []
-
-        for test_id in test_ids:
-            if test_id == base_id:
-                continue
-
-            try:
-                response = self.make_request("GET", f"/{test_id}")
-
-                if response.status_code == 200:
-                    accessible_unauthorized.append(
-                        {
-                            "id": test_id,
-                            "status_code": response.status_code,
-                            "response_length": len(response.text),
-                        }
-                    )
-
-            except Exception:
-                continue
+        accessible_unauthorized = self._request_objects(test_ids)
 
         if accessible_unauthorized:
             return {
                 "vulnerable": True,
                 "vulnerability_type": "Numeric ID Enumeration",
-                "base_id": base_id,
+                "base_id": numeric_ids[0],
                 "unauthorized_access": accessible_unauthorized,
                 "count": len(accessible_unauthorized),
             }
@@ -224,23 +259,7 @@ class IDORScanner(BaseScanner):
 
         test_ids = IDORPayloads.STRING_ID_MANIPULATIONS
 
-        accessible_unauthorized = []
-
-        for test_id in test_ids:
-            try:
-                response = self.make_request("GET", f"/{test_id}")
-
-                if response.status_code == 200:
-                    accessible_unauthorized.append(
-                        {
-                            "id": test_id,
-                            "status_code": response.status_code,
-                            "response_length": len(response.text),
-                        }
-                    )
-
-            except Exception:
-                continue
+        accessible_unauthorized = self._request_objects(test_ids)
 
         if accessible_unauthorized:
             return {
@@ -255,48 +274,32 @@ class IDORScanner(BaseScanner):
             "string_ids_tested": len(test_ids),
         }
 
-    def _test_predictable_id_patterns(self) -> dict[str, Any]:
+    def _test_predictable_id_patterns(self, extracted_ids: list[Any]) -> dict[str, Any]:
         """
         Test if IDs follow predictable patterns
 
         Predictable IDs (sequential, timestamps) enable enumeration attacks.
 
+        Args:
+            extracted_ids: List of IDs extracted from responses
+
         Returns:
             dict[str, Any]: Predictable ID pattern test results
         """
-        try:
-            ids1 = self._extract_ids_from_response()
+        numeric_ids = [id_val for id_val in extracted_ids if isinstance(id_val, int)]
 
-            ids2 = self._extract_ids_from_response()
-
-            numeric_ids1 = [id for id in ids1 if isinstance(id, int)]
-            numeric_ids2 = [id for id in ids2 if isinstance(id, int)]
-
-            if len(numeric_ids1) >= 2:
-                diff1 = abs(numeric_ids1[1] - numeric_ids1[0])
-
-                if len(numeric_ids2) >= 2:
-                    diff2 = abs(numeric_ids2[1] - numeric_ids2[0])
-
-                    if diff1 == diff2 and diff1 == 1:
-                        return {
-                            "vulnerable": True,
-                            "pattern_type": "Sequential IDs",
-                            "id_difference": diff1,
-                            "example_ids": numeric_ids1[: 3],
-                        }
-
+        if len(numeric_ids) >= 2 and abs(numeric_ids[1] - numeric_ids[0]) == 1:
             return {
-                "vulnerable": False,
-                "description": "No predictable ID patterns detected",
+                "vulnerable": True,
+                "pattern_type": "Sequential IDs",
+                "id_difference": 1,
+                "example_ids": numeric_ids[: 3],
             }
 
-        except Exception as e:
-            return {
-                "vulnerable": False,
-                "error": str(e),
-                "description": "Error testing ID patterns",
-            }
+        return {
+            "vulnerable": False,
+            "description": "No predictable ID patterns detected",
+        }
 
     def _create_vulnerable_result(
         self,

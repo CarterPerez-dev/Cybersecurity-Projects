@@ -6,24 +6,20 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { immer } from 'zustand/middleware/immer'
-import type { ScanTestType } from '@/config/constants'
+import { SCAN_TEST_TYPES, type ScanTestType } from '@/config/constants'
 
 interface LoginFormState {
   email: string
-  password: string
   expiresAt: number | null
 }
 
 interface RegisterFormState {
   email: string
-  password: string
-  confirmPassword: string
   expiresAt: number | null
 }
 
 interface ScanFormState {
   targetUrl: string
-  authToken: string
   selectedTests: ScanTestType[]
   maxRequests: string
   expiresAt: number | null
@@ -68,21 +64,17 @@ const getExpiry = (): number => Date.now() + SEVEN_DAYS_MS
 
 const initialLoginForm: LoginFormState = {
   email: '',
-  password: '',
   expiresAt: null,
 }
 
 const initialRegisterForm: RegisterFormState = {
   email: '',
-  password: '',
-  confirmPassword: '',
   expiresAt: null,
 }
 
 const initialScanForm: ScanFormState = {
   targetUrl: '',
-  authToken: '',
-  selectedTests: [],
+  selectedTests: [SCAN_TEST_TYPES.RATE_LIMIT],
   maxRequests: '50',
   expiresAt: null,
 }
@@ -91,13 +83,21 @@ const initialTestResults: TestResultsState = {
   expandedTests: {},
 }
 
+const initialState: UIState = {
+  loginForm: initialLoginForm,
+  registerForm: initialRegisterForm,
+  scanForm: initialScanForm,
+  testResults: initialTestResults,
+}
+
+/**
+ * Everything in here is written to localStorage and outlives the session, so
+ * passwords and tokens belong in the state of their form instead
+ */
 export const useUIStore = create<UIStore>()(
   persist(
     immer((set) => ({
-      loginForm: initialLoginForm,
-      registerForm: initialRegisterForm,
-      scanForm: initialScanForm,
-      testResults: initialTestResults,
+      ...initialState,
 
       setLoginFormField: (field, value): void => {
         set((state) => {
@@ -174,6 +174,9 @@ export const useUIStore = create<UIStore>()(
     })),
     {
       name: 'ui-storage',
+      version: 1,
+      // Data stored under another version can hold passwords, so none is kept
+      migrate: () => initialState,
       partialize: (state) => ({
         loginForm: state.loginForm,
         registerForm: state.registerForm,

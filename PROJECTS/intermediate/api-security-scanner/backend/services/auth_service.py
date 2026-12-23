@@ -6,6 +6,7 @@ Authentication service for user registration and login
 from __future__ import annotations
 
 from datetime import timedelta
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 
@@ -33,6 +34,9 @@ class AuthService:
         """
         Register a new user
 
+        The unique index on the address tells if it is taken. A query before
+        the insert cannot: two requests at once would both find it free.
+
         Args:
             db: Database session
             user_data: User registration data
@@ -40,20 +44,20 @@ class AuthService:
         Returns:
             UserResponse: Created user data
         """
-        existing_user = UserRepository.get_by_email(db, user_data.email)
-        if existing_user:
+        hashed_password = hash_password(user_data.password)
+
+        try:
+            user = UserRepository.create_user(
+                db = db,
+                email = user_data.email,
+                hashed_password = hashed_password,
+            )
+        except IntegrityError:
+            db.rollback()
             raise HTTPException(
                 status_code = status.HTTP_400_BAD_REQUEST,
                 detail = "Email already registered",
-            )
-
-        hashed_password = hash_password(user_data.password)
-
-        user = UserRepository.create_user(
-            db = db,
-            email = user_data.email,
-            hashed_password = hashed_password,
-        )
+            ) from None
 
         return UserResponse.model_validate(user)
 

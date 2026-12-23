@@ -1,11 +1,16 @@
 """
 ©AngelaMos | 2025
 Scan routes - create, retrieve, and manage security scans
+
+The handlers block, so they are plain functions: FastAPI runs those in its
+thread pool, an async handler would stop every other request
 """
 
 from fastapi import (
     APIRouter,
     Depends,
+    Path,
+    Query,
     Request,
     status,
 )
@@ -13,7 +18,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
 
-from config import settings
+from config import POSTGRES_MAX_INTEGER, settings
 from core.database import get_db
 from core.dependencies import get_current_user
 from schemas.scan_schemas import (
@@ -34,7 +39,7 @@ limiter = Limiter(key_func = get_remote_address)
     status_code = status.HTTP_201_CREATED,
 )
 @limiter.limit(settings.API_RATE_LIMIT_SCAN)
-async def create_scan(
+def create_scan(
     request: Request,
     scan_request: ScanRequest,
     db: Session = Depends(get_db),
@@ -52,10 +57,18 @@ async def create_scan(
     status_code = status.HTTP_200_OK,
 )
 @limiter.limit(settings.API_RATE_LIMIT_DEFAULT)
-async def get_user_scans(
+def get_user_scans(
     request: Request,
-    skip: int = 0,
-    limit: int | None = None,
+    skip: int = Query(
+        default = 0,
+        ge = 0,
+        le = POSTGRES_MAX_INTEGER,
+    ),
+    limit: int = Query(
+        default = settings.DEFAULT_PAGINATION_LIMIT,
+        ge = 1,
+        le = settings.MAX_PAGINATION_LIMIT,
+    ),
     db: Session = Depends(get_db),
     current_user: UserResponse = Depends(get_current_user),
 ) -> list[ScanResponse]:
@@ -71,9 +84,12 @@ async def get_user_scans(
     status_code = status.HTTP_200_OK,
 )
 @limiter.limit(settings.API_RATE_LIMIT_DEFAULT)
-async def get_scan(
+def get_scan(
     request: Request,
-    scan_id: int,
+    scan_id: int = Path(
+        ge = 1,
+        le = POSTGRES_MAX_INTEGER,
+    ),
     db: Session = Depends(get_db),
     current_user: UserResponse = Depends(get_current_user),
 ) -> ScanResponse:
@@ -88,9 +104,12 @@ async def get_scan(
     status_code = status.HTTP_204_NO_CONTENT,
 )
 @limiter.limit(settings.API_RATE_LIMIT_DEFAULT)
-async def delete_scan(
+def delete_scan(
     request: Request,
-    scan_id: int,
+    scan_id: int = Path(
+        ge = 1,
+        le = POSTGRES_MAX_INTEGER,
+    ),
     db: Session = Depends(get_db),
     current_user: UserResponse = Depends(get_current_user),
 ) -> None:

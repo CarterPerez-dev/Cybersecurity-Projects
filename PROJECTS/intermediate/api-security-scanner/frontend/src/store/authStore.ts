@@ -6,6 +6,8 @@
 import { create } from 'zustand'
 import { immer } from 'zustand/middleware/immer'
 import { STORAGE_KEYS } from '@/config/constants'
+import { queryClient } from '@/lib/queryClient'
+import { useUIStore } from '@/store/uiStore'
 import type { AuthUser } from '@/types/auth.types'
 
 interface AuthState {
@@ -24,6 +26,14 @@ interface AuthActions {
 
 type AuthStore = AuthState & AuthActions
 
+/**
+ * Drop loaded scans and the scan form, the next user may be somebody else
+ */
+const forgetPreviousUser = (): void => {
+  queryClient.clear()
+  useUIStore.getState().clearScanForm()
+}
+
 export const useAuthStore = create<AuthStore>()(
   immer((set) => ({
     user: null,
@@ -41,6 +51,7 @@ export const useAuthStore = create<AuthStore>()(
 
       localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, token)
       localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(user))
+      forgetPreviousUser()
     },
 
     clearAuth: (): void => {
@@ -53,6 +64,7 @@ export const useAuthStore = create<AuthStore>()(
 
       localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN)
       localStorage.removeItem(STORAGE_KEYS.USER)
+      forgetPreviousUser()
     },
 
     loadUserFromStorage: (): void => {

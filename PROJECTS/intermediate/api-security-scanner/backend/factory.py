@@ -21,8 +21,12 @@ from routes import auth_router, scans_router
 def create_app() -> FastAPI:
     """
     Application factory function
+
+    gunicorn runs this before it forks its workers. Closing the pooled
+    connection keeps them from talking to the database over the same socket.
     """
     Base.metadata.create_all(bind = engine)
+    engine.dispose()
 
     app = FastAPI(
         title = settings.APP_NAME,

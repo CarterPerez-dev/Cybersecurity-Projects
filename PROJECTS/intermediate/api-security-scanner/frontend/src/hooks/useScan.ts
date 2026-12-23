@@ -15,7 +15,9 @@ import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { SCAN_ERROR_CONTEXTS, SCAN_ERROR_MESSAGES } from '@/config/constants'
 import { createApiErrorHandler } from '@/lib/errors'
+import { summarizeScan } from '@/lib/scanSummary'
 import { scanMutations, scanQueries, scanQueryKeys } from '@/services/scanService'
+import { useAuthStore } from '@/store/authStore'
 import {
   isValidCreateScanResponse,
   isValidGetScanResponse,
@@ -60,15 +62,28 @@ export const useGetScan = (
   })
 }
 
+const readToken = (): string | null => useAuthStore.getState().token
+
+/**
+ * Start a scan. It can take minutes, and whoever is signed in when it ends only
+ * hears about it if the login is still the one that started it.
+ */
 export const useCreateScan = (): UseMutationResult<
   CreateScanResponse,
   AxiosError,
-  CreateScanRequest
+  CreateScanRequest,
+  string | null
 > => {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const reportError = createApiErrorHandler(SCAN_ERROR_CONTEXTS.CREATE_SCAN)
 
-  return useMutation<CreateScanResponse, AxiosError, CreateScanRequest>({
+  return useMutation<
+    CreateScanResponse,
+    AxiosError,
+    CreateScanRequest,
+    string | null
+  >({
     mutationFn: async (data: CreateScanRequest): Promise<CreateScanResponse> => {
       const response = await scanMutations.createScan(data)
       if (!isValidCreateScanResponse(response)) {
@@ -76,15 +91,25 @@ export const useCreateScan = (): UseMutationResult<
       }
       return response
     },
-    onSuccess: (data: CreateScanResponse): void => {
+    onMutate: readToken,
+    onSuccess: (data, _request, startedWith): void => {
       void queryClient.invalidateQueries({
         queryKey: scanQueryKeys.lists(),
       })
+      if (readToken() !== startedWith) return
 
-      toast.success('Scan completed successfully!')
+      const { text, tone } = summarizeScan(data.test_results)
+      if (tone === 'unknown') {
+        toast.warning(`Scan finished: ${text}`)
+      } else {
+        toast.success('Scan completed successfully!')
+      }
+
       void navigate(`/scans/${data.id.toString()}`)
     },
-    onError: createApiErrorHandler(SCAN_ERROR_CONTEXTS.CREATE_SCAN),
+    onError: (error, _request, startedWith): void => {
+      if (readToken() === startedWith) reportError(error)
+    },
   })
 }
 
