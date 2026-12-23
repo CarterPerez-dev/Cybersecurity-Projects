@@ -384,6 +384,23 @@ func TestJSONReportNoFindings(t *testing.T) {
 	assert.Empty(t, output.Findings)
 }
 
+func TestMachineReadableReportsKeepMarkupCharacters(t *testing.T) {
+	t.Parallel()
+	for name, r := range map[string]Reporter{
+		"json": &JSON{}, "sarif": &SARIF{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			result := testResult()
+			result.Findings[0].Description = "Key <id> & secret"
+
+			var buf bytes.Buffer
+			require.NoError(t, r.Report(&buf, result))
+			assert.Contains(t, buf.String(), "Key <id> & secret")
+		})
+	}
+}
+
 func TestSARIFReport(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer

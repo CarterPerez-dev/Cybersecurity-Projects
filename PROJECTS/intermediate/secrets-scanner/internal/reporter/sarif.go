@@ -170,6 +170,7 @@ func (s *SARIF) Report(
 
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
 	return enc.Encode(log)
 }
 
