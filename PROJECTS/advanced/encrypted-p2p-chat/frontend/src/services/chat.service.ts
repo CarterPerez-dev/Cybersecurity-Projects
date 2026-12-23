@@ -3,6 +3,7 @@
 // chat.service.ts
 // ===================
 
+import { KEY_UPKEEP_INTERVAL } from '../config'
 import { cryptoService } from '../crypto'
 import {
   $activeRoomId,
@@ -16,6 +17,8 @@ import { handleWSMessage } from '../websocket/message-handlers'
 import { wsManager } from '../websocket/websocket-manager'
 import { loadLatestMessages, markRoomRead } from './message.service'
 import { loadRooms } from './room.service'
+
+let keyUpkeep: ReturnType<typeof setInterval> | undefined
 
 function reportFailure(title: string): (error: unknown) => void {
   return (error) => {
@@ -44,21 +47,36 @@ function announceIdentityChange(peerId: string): void {
   )
 }
 
-function handleVisibilityChange(): void {
-  const isVisible = document.visibilityState === 'visible'
-  wsManager.send({ type: 'presence', status: isVisible ? 'online' : 'away' })
+function isVisible(): boolean {
+  return document.visibilityState === 'visible'
+}
 
+function announcePresence(): void {
+  wsManager.send({ type: 'presence', status: isVisible() ? 'online' : 'away' })
+}
+
+function handleVisibilityChange(): void {
+  announcePresence()
   const roomId = $activeRoomId.get()
-  if (isVisible && roomId !== null) {
+  if (isVisible() && roomId !== null) {
     markRoomRead(roomId).catch(reportFailure('COULD NOT MARK AS READ'))
   }
+}
+
+function maintainKeys(): void {
+  cryptoService.maintainKeys().catch((error: unknown) => {
+    console.warn('Could not refresh the published keys', error)
+  })
 }
 
 export function startChat(userId: string): void {
   cryptoService.onIdentityChange(announceIdentityChange)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  clearInterval(keyUpkeep)
+  keyUpkeep = setInterval(maintainKeys, KEY_UPKEEP_INTERVAL)
   wsManager.start({
     onConnected: () => {
+      announcePresence()
       refresh(userId).catch(reportFailure('COULD NOT LOAD YOUR CHATS'))
     },
     onMessage: (message: WSMessage) => {
@@ -70,5 +88,6 @@ export function startChat(userId: string): void {
 
 export function stopChat(): void {
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  clearInterval(keyUpkeep)
   wsManager.stop()
 }

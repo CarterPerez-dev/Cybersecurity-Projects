@@ -53,6 +53,7 @@ export interface PublicKeyCredentialJSON {
   response: {
     clientDataJSON: string
     attestationObject?: string
+    transports?: string[]
     authenticatorData?: string
     signature?: string
     userHandle?: string

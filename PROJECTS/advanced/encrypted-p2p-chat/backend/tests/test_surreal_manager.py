@@ -77,6 +77,19 @@ async def test_two_users_find_the_room_they_share() -> None:
     assert await surreal_db.find_direct_room(BOB, CAROL) is None
 
 
+async def test_two_users_opening_a_room_at_once_get_the_same_one() -> None:
+    opened = await asyncio.gather(
+        surreal_db.open_direct_room(ALICE,
+                                    BOB),
+        surreal_db.open_direct_room(BOB,
+                                    ALICE),
+    )
+
+    assert len({room.id for room, _ in opened}) == 1
+    assert sorted(is_new for _, is_new in opened) == [False, True]
+    assert len(await surreal_db.get_rooms_for_user(ALICE)) == 1
+
+
 async def test_history_pages_backwards_without_gaps_or_repeats() -> None:
     room = await surreal_db.create_room(ALICE, BOB)
     sent = [(await _message(room.id, ALICE, BOB)).id for _ in range(5)]

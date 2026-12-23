@@ -54,6 +54,7 @@ function toJSON(credential: PublicKeyCredential): PublicKeyCredentialJSON {
 
   if (response instanceof AuthenticatorAttestationResponse) {
     json.response.attestationObject = base64UrlEncode(response.attestationObject)
+    json.response.transports = response.getTransports()
   }
   if (response instanceof AuthenticatorAssertionResponse) {
     json.response.authenticatorData = base64UrlEncode(response.authenticatorData)

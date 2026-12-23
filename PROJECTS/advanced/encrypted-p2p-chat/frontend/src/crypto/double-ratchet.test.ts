@@ -19,6 +19,7 @@ import {
   initializeRatchetSender,
   serializeRatchetState,
 } from './double-ratchet'
+import { publicIdentityOf } from './identity'
 import {
   base64ToBytes,
   bytesToBase64,
@@ -46,11 +47,11 @@ async function startConversation(): Promise<Conversation> {
   const signedPreKey = await generateSignedPreKey(bobIdentity.ed25519_private)
   const [oneTimePreKey] = await generateOneTimePreKeys(1)
   const bundle: PreKeyBundle = {
-    identity_key: bobIdentity.x25519_public,
-    identity_key_ed25519: bobIdentity.ed25519_public,
+    ...publicIdentityOf(bobIdentity),
     signed_prekey: signedPreKey.public_key,
     signed_prekey_signature: signedPreKey.signature,
     one_time_prekey: oneTimePreKey.public_key,
+    issued_at: new Date().toISOString(),
   }
 
   const sent = await initiateX3DH(aliceIdentity, bundle)
@@ -58,7 +59,7 @@ async function startConversation(): Promise<Conversation> {
     bobIdentity,
     signedPreKey,
     oneTimePreKey,
-    aliceIdentity.x25519_public,
+    publicIdentityOf(aliceIdentity),
     sent.ephemeral_public_key
   )
 

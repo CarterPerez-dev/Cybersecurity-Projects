@@ -33,6 +33,7 @@ DEFINE TABLE IF NOT EXISTS rooms SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS room_participants SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS messages SCHEMALESS;
 DEFINE TABLE IF NOT EXISTS presence SCHEMALESS;
+DEFINE INDEX IF NOT EXISTS one_room_per_pair ON rooms FIELDS pair UNIQUE;
 DEFINE INDEX IF NOT EXISTS one_seat_per_user
     ON room_participants FIELDS user_id, room_id UNIQUE;
 DEFINE INDEX IF NOT EXISTS seats_in_room ON room_participants FIELDS room_id;
@@ -128,6 +129,7 @@ class SurrealDBManager:
         """
         self.db: AsyncWsSurrealConnection | None = None
         self._connecting = asyncio.Lock()
+        self._opening_room = asyncio.Lock()
 
     @property
     def is_connected(self) -> bool:
@@ -313,6 +315,8 @@ class SurrealDBManager:
         room = _new_record("rooms")
         content = {
             "room_type": RoomType.DIRECT.value,
+            "pair": ":".join(sorted((owner_id,
+                                     member_id))),
             "created_by": owner_id,
             "created_at": now,
             "updated_at": now,
@@ -343,6 +347,24 @@ class SurrealDBManager:
             (room for room in rooms if room.room_type is RoomType.DIRECT),
             None,
         )
+
+    async def open_direct_room(
+        self,
+        owner_id: str,
+        member_id: str,
+    ) -> tuple[RoomResponse,
+               bool]:
+        """
+        The direct room of two users, and whether this call created it
+
+        Both of them can ask at the same moment, so requests take turns.
+        The unique index alone would turn the slower one into an error
+        """
+        async with self._opening_room:
+            existing = await self.find_direct_room(owner_id, member_id)
+            if existing is not None:
+                return existing, False
+            return await self.create_room(owner_id, member_id), True
 
     async def get_rooms(self, room_ids: Iterable[str]) -> list[RoomResponse]:
         """

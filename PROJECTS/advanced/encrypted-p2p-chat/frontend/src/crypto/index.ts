@@ -4,6 +4,7 @@
 // ===================
 
 export { cryptoService } from './crypto-service'
+export { TooFarAheadError } from './double-ratchet'
 export {
   getStoredMessage,
   getStoredMessages,

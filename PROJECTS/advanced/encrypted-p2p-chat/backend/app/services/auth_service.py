@@ -96,6 +96,7 @@ class AuthService:
             backup_eligible = verified.backup_eligible,
             backup_state = verified.backup_state,
             attestation_type = verified.attestation_format,
+            transports = ",".join(sorted(verified.transports)) or None,
             device_name = device_name,
             last_used_at = datetime.now(UTC),
         )
@@ -293,7 +294,7 @@ class AuthService:
             user = await self.get_user_by_username(session, request.username)
             if user is not None and user.is_active:
                 allow_credentials = [
-                    base64url_to_bytes(cred.credential_id) for cred in user.credentials
+                    credential.to_descriptor() for credential in user.credentials
                 ]
 
         issued = passkey_manager.generate_authentication_options(

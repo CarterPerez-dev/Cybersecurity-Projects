@@ -38,12 +38,16 @@ logger = logging.getLogger(__name__)
 class PreKeyBundle:
     """
     Recipient prekey bundle for X3DH protocol
+
+    issued_at comes from the clock that dates messages, so a client can
+    tell which messages were sent before the identity in the bundle
     """
     identity_key: str
     identity_key_ed25519: str
     signed_prekey: str
     signed_prekey_signature: str
-    one_time_prekey: str | None = None
+    one_time_prekey: str | None
+    issued_at: datetime
 
 
 @dataclass
@@ -159,6 +163,7 @@ class PrekeyService:
             signed_prekey = signed.public_key,
             signed_prekey_signature = signed.signature,
             one_time_prekey = one_time,
+            issued_at = datetime.now(UTC),
         )
 
     @staticmethod

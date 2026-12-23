@@ -5,10 +5,15 @@ message_service.py
 
 import asyncio
 import logging
+from collections import deque
 from datetime import UTC, datetime
 from uuid import UUID
 
-from app.config import SURREAL_RECONNECT_SECONDS
+from app.config import (
+    SURREAL_RECONNECT_SECONDS,
+    SURREAL_REPLAY_MEMORY,
+    SURREAL_REPLAY_OVERLAP,
+)
 from app.core.exceptions import DatabaseError
 from app.core.surreal_manager import surreal_db
 from app.core.websocket_manager import connection_manager
@@ -46,7 +51,7 @@ class MessageService:
             sender_username,
             message,
         )
-        await connection_manager.send_to_user(
+        connection_manager.send_to_user(
             sender_id,
             MessageSentWS(
                 temp_id = message.temp_id,
@@ -63,7 +68,7 @@ class MessageService:
         message = await surreal_db.mark_read(message_id, str(reader_id))
         if message is None or message.read_at is None:
             return
-        await connection_manager.send_to_user(
+        connection_manager.send_to_user(
             UUID(message.sender_id),
             ReadReceiptWS(
                 message_id = message.id,
@@ -78,13 +83,20 @@ class MessageService:
         Push every stored message to its recipient while the app runs
 
         A lost database connection is retried, and the messages stored
-        in the meantime are replayed
+        in the meantime are replayed. The replay starts a little early,
+        because a message is dated before it is stored and can become
+        visible after one with a later date
         """
         delivered_until = datetime.now(UTC)
+        delivered: deque[str] = deque(maxlen = SURREAL_REPLAY_MEMORY)
         while True:
             try:
-                async for message in surreal_db.new_messages(since = delivered_until):
-                    await self._deliver(message)
+                async for message in surreal_db.new_messages(since = delivered_until -
+                                                             SURREAL_REPLAY_OVERLAP):
+                    if message.id in delivered:
+                        continue
+                    self._deliver(message)
+                    delivered.append(message.id)
                     delivered_until = max(delivered_until, message.created_at)
             except DatabaseError as exc:
                 logger.warning("Message feed interrupted, retrying: %s", exc)
@@ -92,8 +104,8 @@ class MessageService:
                 logger.exception("Message feed failed, retrying")
             await asyncio.sleep(SURREAL_RECONNECT_SECONDS)
 
-    async def _deliver(self, message: MessageResponse) -> None:
-        await connection_manager.send_to_user(
+    def _deliver(self, message: MessageResponse) -> None:
+        connection_manager.send_to_user(
             UUID(message.recipient_id),
             EncryptedMessageWS(
                 message_id = message.id,

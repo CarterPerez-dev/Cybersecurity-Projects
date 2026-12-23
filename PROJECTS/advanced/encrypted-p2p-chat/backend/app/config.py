@@ -3,6 +3,7 @@
 config.py
 """
 
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal, Self
 from functools import lru_cache
@@ -61,9 +62,13 @@ WS_MESSAGE_TYPE_RECEIPT = "receipt"
 WS_MESSAGE_TYPE_HEARTBEAT = "heartbeat"
 WS_MESSAGE_TYPE_ERROR = "error"
 
-# WebSocket close codes in the range reserved for applications
+# WebSocket close codes, where 4000 and up belong to the application
+WS_CLOSE_NORMAL = 1000
 WS_CLOSE_UNAUTHENTICATED = 4401
 WS_CLOSE_FORBIDDEN_ORIGIN = 4403
+
+# Longest one message may take to leave before its socket is given up
+WS_SEND_TIMEOUT_SECONDS = 30.0
 
 # Public key max base64 lengths stored server-side
 IDENTITY_KEY_LENGTH = 64
@@ -72,8 +77,10 @@ ONE_TIME_PREKEY_LENGTH = 64
 SIGNATURE_LENGTH = 128
 ONE_TIME_PREKEYS_PER_UPLOAD = 200
 
-# Pause before the message feed reconnects to SurrealDB
+# How the message feed picks up again after losing SurrealDB
 SURREAL_RECONNECT_SECONDS = 2.0
+SURREAL_REPLAY_OVERLAP = timedelta(seconds = 5)
+SURREAL_REPLAY_MEMORY = 1000
 
 # Redis connection pool
 REDIS_MAX_CONNECTIONS = 50

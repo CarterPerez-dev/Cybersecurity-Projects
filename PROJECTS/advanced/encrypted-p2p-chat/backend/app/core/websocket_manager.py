@@ -4,7 +4,6 @@ websocket_manager.py
 """
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -15,43 +14,56 @@ from fastapi import WebSocket
 from pydantic import BaseModel
 
 from app.config import (
+    WS_CLOSE_NORMAL,
     WS_CLOSE_UNAUTHENTICATED,
     WS_HEARTBEAT_INTERVAL,
     WS_MAX_CONNECTIONS_PER_USER,
+    WS_SEND_TIMEOUT_SECONDS,
 )
 from app.core.dependencies import user_for_session
+from app.core.enums import PresenceStatus
 from app.models.Base import async_session_maker
-from app.models.User import User
 from app.schemas.websocket import ErrorMessageWS, WSHeartbeat
 
 
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen = True)
+class CloseRequest:
+    """
+    An instruction to close a socket, queued behind its last messages
+    """
+    code: int
+    reason: str
+
+
 @dataclass(eq = False)
 class Connection:
     """
-    One open socket and the session that authorized it
+    One open socket, the session that authorized it, and what is still
+    waiting to be sent through it
     """
     websocket: WebSocket
     user_id: UUID
     username: str
     session_token: str
-    heartbeat: asyncio.Task[None] | None = field(default = None, repr = False)
+    status: PresenceStatus = PresenceStatus.ONLINE
+    outbox: asyncio.Queue[BaseModel | CloseRequest] = field(
+        default_factory = asyncio.Queue,
+        repr = False,
+    )
 
-    async def send(self, message: BaseModel) -> None:
+    def send(self, message: BaseModel) -> None:
         """
-        Send one message as JSON, ignoring a socket that is already gone
+        Queue one message for the client
 
-        The endpoint reading from the socket notices the same failure and
-        does the cleanup, so there is nothing for a sender to handle
+        Writing to a client that has stopped reading waits without end,
+        so callers, who are usually serving somebody else, only queue
         """
-        try:
-            await self.websocket.send_json(message.model_dump(mode = "json"))
-        except Exception as exc:
-            logger.info("Could not reach a socket of %s: %s", self.user_id, exc)
+        self.outbox.put_nowait(message)
 
-    async def send_error(
+    def send_error(
         self,
         error_code: str,
         error_message: str,
@@ -60,7 +72,7 @@ class Connection:
         """
         Say that something this client asked for did not happen
         """
-        await self.send(
+        self.send(
             ErrorMessageWS(
                 error_code = error_code,
                 error_message = error_message,
@@ -69,15 +81,31 @@ class Connection:
             )
         )
 
-    async def end_session(self) -> None:
+    def close(self, code: int = WS_CLOSE_NORMAL, reason: str = "") -> None:
         """
-        Close the socket because its session is no longer valid
+        Close the socket once everything queued before this is sent
         """
-        with contextlib.suppress(Exception):
-            await self.websocket.close(
-                code = WS_CLOSE_UNAUTHENTICATED,
-                reason = "Session ended",
-            )
+        self.outbox.put_nowait(CloseRequest(code, reason))
+
+    async def transmit(self) -> None:
+        """
+        Send what is queued until the socket is closed, gone or stalled
+
+        The server's ping timeout does not end a stalled socket, because
+        closing one waits for the same buffer that is not moving
+        """
+        try:
+            while True:
+                message = await self.outbox.get()
+                async with asyncio.timeout(WS_SEND_TIMEOUT_SECONDS):
+                    if isinstance(message, CloseRequest):
+                        await self.websocket.close(message.code, message.reason)
+                        return
+                    await self.websocket.send_json(message.model_dump(mode = "json"))
+        except TimeoutError:
+            logger.warning("Dropping a socket of %s that stopped reading", self.user_id)
+        except Exception as exc:
+            logger.info("Could not reach a socket of %s: %s", self.user_id, exc)
 
 
 class ConnectionManager:
@@ -90,39 +118,24 @@ class ConnectionManager:
         """
         self.connections: dict[UUID, list[Connection]] = {}
 
-    async def connect(
-        self,
-        websocket: WebSocket,
-        user: User,
-        session_token: str,
-    ) -> Connection | None:
+    def connect(self, connection: Connection) -> bool:
         """
-        Register an accepted socket, or refuse it when the user already
-        has as many as one account may hold
+        Register a socket, unless its user already has as many as one
+        account may hold
         """
-        connection = Connection(websocket, user.id, user.username, session_token)
+        user_id = connection.user_id
+        if len(self.connections.get(user_id, [])) >= WS_MAX_CONNECTIONS_PER_USER:
+            logger.warning("User %s is at the connection limit", user_id)
+            return False
 
-        if len(self.connections.get(user.id, [])) >= WS_MAX_CONNECTIONS_PER_USER:
-            logger.warning("User %s is at the connection limit", user.id)
-            await connection.send_error(
-                "max_connections",
-                f"Maximum {WS_MAX_CONNECTIONS_PER_USER} connections per user",
-            )
-            await websocket.close()
-            return None
-
-        self.connections.setdefault(user.id, []).append(connection)
-        connection.heartbeat = asyncio.create_task(self._heartbeat(connection))
-        logger.info("User %s connected", user.id)
-        return connection
+        self.connections.setdefault(user_id, []).append(connection)
+        logger.info("User %s connected", user_id)
+        return True
 
     def disconnect(self, connection: Connection) -> None:
         """
         Forget a socket whose endpoint has finished
         """
-        if connection.heartbeat is not None:
-            connection.heartbeat.cancel()
-
         remaining = self.connections.get(connection.user_id, [])
         if connection in remaining:
             remaining.remove(connection)
@@ -130,42 +143,46 @@ class ConnectionManager:
             self.connections.pop(connection.user_id, None)
         logger.info("User %s disconnected", connection.user_id)
 
-    def is_user_connected(self, user_id: UUID) -> bool:
+    def presence_of(self, user_id: UUID) -> PresenceStatus:
         """
-        Check if user has any active connections
-        """
-        return user_id in self.connections
+        Presence of a user across all of their tabs
 
-    async def send_to_user(self, user_id: UUID, message: BaseModel) -> None:
+        One tab in front of them makes them online, however many others
+        are hidden
+        """
+        statuses = {
+            connection.status
+            for connection in self.connections.get(user_id, [])
+        }
+        return next(
+            (status for status in PresenceStatus if status in statuses),
+            PresenceStatus.OFFLINE,
+        )
+
+    def send_to_user(self, user_id: UUID, message: BaseModel) -> None:
         """
         Send a message to every socket a user has open
         """
-        for connection in list(self.connections.get(user_id, [])):
-            await connection.send(message)
+        for connection in self.connections.get(user_id, []):
+            connection.send(message)
 
-    async def send_to_users(
-        self,
-        user_ids: Iterable[str],
-        message: BaseModel,
-    ) -> None:
+    def send_to_users(self, user_ids: Iterable[str], message: BaseModel) -> None:
         """
         Send a message to several users given by their string ids
         """
         for user_id in user_ids:
-            await self.send_to_user(UUID(user_id), message)
+            self.send_to_user(UUID(user_id), message)
 
-    async def end_session(self, session_token: str) -> None:
+    def end_session(self, session_token: str) -> None:
         """
         Close every socket that a signed-out session opened
         """
-        bound = [
-            connection for connections in self.connections.values()
-            for connection in connections if connection.session_token == session_token
-        ]
-        for connection in bound:
-            await connection.end_session()
+        for connections in self.connections.values():
+            for connection in connections:
+                if connection.session_token == session_token:
+                    connection.close(WS_CLOSE_UNAUTHENTICATED, "Session ended")
 
-    async def _heartbeat(self, connection: Connection) -> None:
+    async def keep_alive(self, connection: Connection) -> None:
         """
         Ping the client, and close its socket once its session has
         expired, been signed out, or belongs to a deactivated account
@@ -179,9 +196,9 @@ class ConnectionManager:
                 logger.warning("Could not recheck a session: %s", exc)
                 continue
             if user is None:
-                await connection.end_session()
+                connection.close(WS_CLOSE_UNAUTHENTICATED, "Session ended")
                 return
-            await connection.send(WSHeartbeat(timestamp = datetime.now(UTC)))
+            connection.send(WSHeartbeat(timestamp = datetime.now(UTC)))
 
 
 connection_manager = ConnectionManager()

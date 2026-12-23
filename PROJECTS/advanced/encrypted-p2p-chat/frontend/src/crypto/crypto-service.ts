@@ -11,6 +11,7 @@ import type {
   OutgoingCiphertext,
   PeerRecord,
   PeerSession,
+  PublishedKeys,
   SignedPreKey,
   WireMessage,
   X3DHHeader,
@@ -29,7 +30,9 @@ import {
   initializeRatchetReceiver,
   initializeRatchetSender,
   serializeRatchetState,
+  TooFarAheadError,
 } from './double-ratchet'
+import { isSameIdentity, publicIdentityOf } from './identity'
 import {
   deleteSignedPreKeys,
   getIdentityKey,
@@ -72,6 +75,10 @@ interface OpenedMessage {
 }
 
 type IdentityChangeListener = (peerId: string) => void
+
+function mostRecent(sessions: PeerSession[]): PeerSession[] {
+  return sessions.slice(0, MAX_SESSIONS_PER_PEER)
+}
 
 class CryptoService {
   private userId: string | null = null
@@ -151,64 +158,81 @@ class CryptoService {
       const known = await getStoredMessage(sealed.id)
       if (known !== null) return known
 
-      const sessions = (await getPeer(peerId))?.sessions ?? []
-      const opened = await this.openWithAnySession(account, sessions, wire)
-      const message = { ...sealed, content: opened.text }
-      const updated = this.withOpenedSession(sessions, opened.session)
-
-      await storeReceivedMessage(
-        message,
-        { peer_id: peerId, sessions: updated },
-        opened.spentOneTimePreKey
+      const peer = await getPeer(peerId)
+      const opened = await this.openWithAnySession(
+        account,
+        peer?.sessions ?? [],
+        wire
       )
-      this.reportIdentityChange(peerId, sessions, updated)
+      const message = { ...sealed, content: opened.text }
+      const updated = this.withOpenedSession(
+        peer ?? { peer_id: peerId, sessions: [], identity_seen_at: 0 },
+        opened.session,
+        Date.parse(sealed.created_at)
+      )
+
+      await storeReceivedMessage(message, updated, opened.spentOneTimePreKey)
+      this.reportIdentityChange(peer, updated)
       return message
     })
   }
 
   /**
    * The session a peer last used goes first and is the one we answer with.
-   * A late message from an identity they have since replaced is readable,
-   * but must not make us answer that old identity
+   * Messages also arrive late or out of order, so one from an identity the
+   * peer has since replaced is readable but does not bring it back
    */
   private withOpenedSession(
-    sessions: PeerSession[],
-    opened: PeerSession
-  ): PeerSession[] {
-    const isKnown = sessions.some(({ id }) => id === opened.id)
-    if (isKnown && opened.identity_key !== sessions[0].identity_key) {
-      return sessions.map((session) =>
-        session.id === opened.id ? opened : session
-      )
+    peer: PeerRecord,
+    opened: PeerSession,
+    sentAt: number
+  ): PeerRecord {
+    const [current] = peer.sessions
+    const others = peer.sessions.filter(({ id }) => id !== opened.id)
+    const isReplaced =
+      current !== undefined &&
+      !isSameIdentity(current, opened) &&
+      (others.length < peer.sessions.length || sentAt < peer.identity_seen_at)
+
+    if (isReplaced) {
+      const older = others.filter(({ id }) => id !== current.id)
+      return { ...peer, sessions: mostRecent([current, opened, ...older]) }
     }
-    return [opened, ...sessions.filter(({ id }) => id !== opened.id)].slice(
-      0,
-      MAX_SESSIONS_PER_PEER
-    )
+    return {
+      ...peer,
+      sessions: mostRecent([opened, ...others]),
+      identity_seen_at: Math.max(peer.identity_seen_at, sentAt),
+    }
   }
 
   private reportIdentityChange(
-    peerId: string,
-    before: PeerSession[],
-    after: PeerSession[]
+    before: PeerRecord | null,
+    after: PeerRecord
   ): void {
-    if (before.length > 0 && before[0].identity_key !== after[0].identity_key) {
-      this.identityChanged(peerId)
+    if (
+      before !== null &&
+      !isSameIdentity(before.sessions[0], after.sessions[0])
+    ) {
+      this.identityChanged(after.peer_id)
     }
   }
 
   /**
-   * Starts over with a peer whose published identity is no longer the one
-   * we have. Older sessions are kept to read what they already sent
+   * Starts over with a peer who no longer publishes the identity a message
+   * was encrypted for. Several messages can be refused for one change, and
+   * only the first of them starts a session. Older sessions are kept to
+   * read what the peer already sent
    */
-  async renewSession(peerId: string): Promise<void> {
+  async renewSession(peerId: string, refusedIdentity: string): Promise<void> {
     const account = await this.requireAccount()
 
     await this.exclusively(account, peerId, async () => {
-      const previous = (await getPeer(peerId))?.sessions ?? []
-      const renewed = await this.meetPeer(account, peerId, previous)
+      const previous = await getPeer(peerId)
+      if (previous?.sessions[0].identity_key !== refusedIdentity) return
+
+      const renewed = await this.meetPeer(account, peerId, previous.sessions)
       await savePeer(renewed)
-      this.reportIdentityChange(peerId, previous, renewed.sessions)
+      this.reportIdentityChange(previous, renewed)
     })
   }
 
@@ -218,9 +242,25 @@ class CryptoService {
     if (peer === null) return null
 
     return await computeSafetyNumber(
-      { userId, identityKey: identity.x25519_public },
-      { userId: peerId, identityKey: peer.sessions[0].identity_key }
+      { userId, identity: publicIdentityOf(identity) },
+      { userId: peerId, identity: peer.sessions[0] }
     )
+  }
+
+  /**
+   * Rotates the signed prekey and refills the one-time prekeys while a tab
+   * stays open. A browser whose identity was replaced by a newer sign-in
+   * must leave the published keys alone
+   */
+  async maintainKeys(): Promise<void> {
+    const account = await this.requireAccount()
+
+    await this.exclusively(account, 'account', async () => {
+      const published = await api.encryption.getPublishedKeys()
+      if (published.identity_key === account.identity.x25519_public) {
+        await this.publishKeys(account.identity, published)
+      }
+    })
   }
 
   private async requireAccount(): Promise<Account> {
@@ -249,7 +289,7 @@ class CryptoService {
         identity = await generateIdentityKeyPair()
         await saveIdentityKey(identity)
       }
-      await this.publishKeys(identity, await this.currentSignedPreKey(identity))
+      await this.publishKeys(identity, await api.encryption.getPublishedKeys())
       return { userId, identity }
     })
   }
@@ -275,29 +315,29 @@ class CryptoService {
 
   private async publishKeys(
     identity: IdentityKeyPair,
-    signedPreKey: SignedPreKey
+    published: PublishedKeys
   ): Promise<void> {
+    const signedPreKey = await this.currentSignedPreKey(identity)
     const upload = {
-      identity_key: identity.x25519_public,
-      identity_key_ed25519: identity.ed25519_public,
+      ...publicIdentityOf(identity),
       signed_prekey: signedPreKey.public_key,
       signed_prekey_signature: signedPreKey.signature,
     }
 
-    let published = await api.encryption.getPublishedKeys()
+    let current = published
     if (
-      published.identity_key !== upload.identity_key ||
-      published.signed_prekey !== upload.signed_prekey
+      current.identity_key !== upload.identity_key ||
+      current.signed_prekey !== upload.signed_prekey
     ) {
-      published = await api.encryption.uploadKeys({
+      current = await api.encryption.uploadKeys({
         ...upload,
         one_time_prekeys: [],
       })
     }
 
-    if (published.one_time_prekeys_left < MIN_ONE_TIME_PREKEY_COUNT) {
+    if (current.one_time_prekeys_left < MIN_ONE_TIME_PREKEY_COUNT) {
       const fresh = await generateOneTimePreKeys(
-        DEFAULT_ONE_TIME_PREKEY_COUNT - published.one_time_prekeys_left
+        DEFAULT_ONE_TIME_PREKEY_COUNT - current.one_time_prekeys_left
       )
       await saveOneTimePreKeys(fresh)
       await api.encryption.uploadKeys({
@@ -323,9 +363,10 @@ class CryptoService {
     const session: PeerSession = {
       id: secret.ephemeral_public_key,
       identity_key: bundle.identity_key,
+      identity_key_ed25519: bundle.identity_key_ed25519,
       ratchet: await serializeRatchetState(ratchet),
       handshake: {
-        identity_key: identity.x25519_public,
+        ...publicIdentityOf(identity),
         ephemeral_key: secret.ephemeral_public_key,
         signed_prekey: bundle.signed_prekey,
         one_time_prekey: bundle.one_time_prekey,
@@ -333,7 +374,8 @@ class CryptoService {
     }
     return {
       peer_id: peerId,
-      sessions: [session, ...olderSessions].slice(0, MAX_SESSIONS_PER_PEER),
+      sessions: mostRecent([session, ...olderSessions]),
+      identity_seen_at: Date.parse(bundle.issued_at),
     }
   }
 
@@ -356,13 +398,18 @@ class CryptoService {
       }
     }
 
+    let failure = new Error('No session can read this message')
     for (const session of sessions) {
-      const opened = await this.openWithSession(session, wire, header).catch(
-        () => null
-      )
-      if (opened !== null) return { ...opened, spentOneTimePreKey: null }
+      try {
+        return {
+          ...(await this.openWithSession(session, wire, header)),
+          spentOneTimePreKey: null,
+        }
+      } catch (error) {
+        if (error instanceof TooFarAheadError) failure = error
+      }
     }
-    throw new Error('No session can read this message')
+    throw failure
   }
 
   private async openWithSession(
@@ -408,7 +455,7 @@ class CryptoService {
       identity,
       signedPreKey,
       oneTimePreKey,
-      handshake.identity_key,
+      handshake,
       handshake.ephemeral_key
     )
     const ratchet = await initializeRatchetReceiver(
@@ -427,6 +474,7 @@ class CryptoService {
     return {
       id: handshake.ephemeral_key,
       identity_key: handshake.identity_key,
+      identity_key_ed25519: handshake.identity_key_ed25519,
       ratchet: await serializeRatchetState(ratchet),
       handshake: null,
     }

@@ -2,12 +2,16 @@
 // © AngelaMos | 2026
 // encryption.ts
 // ===================
-export interface PreKeyBundle {
+export interface PublicIdentity {
   identity_key: string
   identity_key_ed25519: string
+}
+
+export interface PreKeyBundle extends PublicIdentity {
   signed_prekey: string
   signed_prekey_signature: string
   one_time_prekey: string | null
+  issued_at: string
 }
 
 export interface PublishedKeys {
@@ -25,8 +29,7 @@ export interface X3DHResult extends X3DHSecret {
   ephemeral_public_key: string
 }
 
-export interface X3DHHeader {
-  identity_key: string
+export interface X3DHHeader extends PublicIdentity {
   ephemeral_key: string
   signed_prekey: string
   one_time_prekey: string | null
@@ -87,9 +90,8 @@ export interface OutgoingCiphertext extends WireMessage {
   recipient_identity: string
 }
 
-export interface PeerSession {
+export interface PeerSession extends PublicIdentity {
   id: string
-  identity_key: string
   ratchet: SerializedRatchetState
   handshake: X3DHHeader | null
 }
@@ -97,6 +99,7 @@ export interface PeerSession {
 export interface PeerRecord {
   peer_id: string
   sessions: PeerSession[]
+  identity_seen_at: number
 }
 
 export interface IdentityKeyPair {
@@ -120,7 +123,6 @@ export interface OneTimePreKey {
 }
 
 export const X25519_KEY_SIZE = 32
-export const AES_GCM_KEY_SIZE = 32
 export const AES_GCM_NONCE_SIZE = 12
 export const HKDF_OUTPUT_SIZE = 32
 export const MAX_SKIP_MESSAGE_KEYS = 1000

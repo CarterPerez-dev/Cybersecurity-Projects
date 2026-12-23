@@ -31,6 +31,7 @@ from app.core.exceptions import DatabaseError
 from app.core.surreal_manager import surreal_db
 from app.core.websocket_manager import connection_manager
 from app.models.User import User
+from app.schemas.surreal import MessageResponse
 from app.services import message_service as delivery
 from app.services.message_service import message_service
 from tests.conftest import KEYS
@@ -46,36 +47,55 @@ class Tab:
         self.accepted = False
         self.close_code: int | None = None
         self.received: list[dict[str, Any]] = []
+        self.is_reading = asyncio.Event()
+        self.is_reading.set()
         self._outgoing: asyncio.Queue[str | None] = asyncio.Queue()
+        self._is_idle = asyncio.Event()
+        self.serving = asyncio.create_task(websocket_endpoint(self))
 
     async def accept(self) -> None:
         self.accepted = True
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
+        await self.is_reading.wait()
         self.close_code = code
-        self._outgoing.put_nowait(None)
+        self._hand_over(None)
+
+    def _hand_over(self, text: str | None) -> None:
+        self._is_idle.clear()
+        self._outgoing.put_nowait(text)
 
     async def send_json(self, message: dict[str, Any]) -> None:
+        await self.is_reading.wait()
         if self.close_code is not None:
             raise RuntimeError("socket is closed")
         self.received.append(message)
 
     async def receive_text(self) -> str:
+        if self._outgoing.empty():
+            self._is_idle.set()
         text = await self._outgoing.get()
         if text is None:
             raise WebSocketDisconnect()
         return text
 
     async def send(self, message: Any) -> None:
-        self._outgoing.put_nowait(
-            message if isinstance(message,
-                                  str) else json.dumps(message)
-        )
+        self._hand_over(message if isinstance(message, str) else json.dumps(message))
         await self.settle()
 
     async def settle(self) -> None:
-        for _ in range(200):
-            await asyncio.sleep(0)
+        """
+        Wait until the endpoint has dealt with everything this tab sent
+        or has ended, then let the other sockets catch up
+        """
+        idle = asyncio.create_task(self._is_idle.wait())
+        await asyncio.wait(
+            {idle,
+             self.serving},
+            timeout = 5,
+            return_when = asyncio.FIRST_COMPLETED,
+        )
+        idle.cancel()
         await asyncio.sleep(0.02)
 
     def of_type(self, kind: str) -> list[dict[str, Any]]:
@@ -87,18 +107,19 @@ async def open_tab() -> AsyncGenerator[Callable[..., Awaitable[Tab]]]:
     """
     Connect tabs and close whatever a test left open
     """
-    running: list[tuple[Tab, asyncio.Task[None]]] = []
+    opened: list[Tab] = []
 
     async def _open(token: str = "", origin: str | None = None) -> Tab:
         tab = Tab(token, origin)
-        running.append((tab, asyncio.create_task(websocket_endpoint(tab))))
+        opened.append(tab)
         await tab.settle()
         return tab
 
     yield _open
-    for tab, task in running:
+    for tab in opened:
+        tab.is_reading.set()
         await tab.close()
-        await asyncio.wait_for(task, timeout = 2)
+        await asyncio.wait_for(tab.serving, timeout = 5)
     connection_manager.connections.clear()
 
 
@@ -314,6 +335,50 @@ async def test_contacts_learn_when_someone_arrives_and_leaves(
     assert alice.of_type("presence")[-1]["status"] == "offline"
 
 
+async def test_someone_is_only_away_when_all_their_tabs_are_hidden(
+    pair,
+    open_tab,
+) -> None:
+    alice = await open_tab(pair["alice_token"])
+    first = await open_tab(pair["bob_token"])
+    second = await open_tab(pair["bob_token"])
+
+    def seen_by_alice() -> str:
+        return alice.of_type("presence")[-1]["status"]
+
+    await first.send({"type": "presence", "status": "away"})
+    assert seen_by_alice() == "online"
+    await second.send({"type": "presence", "status": "away"})
+    assert seen_by_alice() == "away"
+    await second.send({"type": "presence", "status": "online"})
+    assert seen_by_alice() == "online"
+
+    await second.close()
+    await second.settle()
+    assert seen_by_alice() == "away"
+
+
+async def test_a_client_that_stops_reading_delays_nobody_and_is_dropped(
+    pair,
+    open_tab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(websocket_manager, "WS_SEND_TIMEOUT_SECONDS", 0.3)
+    stalled = await open_tab(pair["bob_token"])
+    reading = await open_tab(pair["bob_token"])
+    alice = await open_tab(pair["alice_token"])
+    stalled.is_reading.clear()
+
+    await alice.send({"type": "typing", "room_id": pair["room"], "is_typing": True})
+
+    assert len(reading.of_type("typing")) == 1
+    assert len(connection_manager.connections[UUID(pair["bob_id"])]) == 2
+
+    await asyncio.sleep(0.5)
+    [left] = connection_manager.connections[UUID(pair["bob_id"])]
+    assert left.websocket is reading
+
+
 async def test_someone_connecting_is_told_who_is_already_online(
     pair,
     open_tab,
@@ -345,6 +410,24 @@ async def test_a_read_receipt_reaches_the_sender_once(pair, open_tab) -> None:
     assert receipt["user_id"] == pair["bob_id"]
 
 
+async def _deliver_from(
+    feed: Callable[[datetime],
+                   AsyncGenerator[MessageResponse]],
+    recipient: Tab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Run the delivery loop on a scripted feed until it has nothing to do
+    """
+    monkeypatch.setattr(surreal_db, "new_messages", feed)
+    monkeypatch.setattr(delivery, "SURREAL_RECONNECT_SECONDS", 0)
+    running = asyncio.create_task(message_service.deliver_forever())
+    await recipient.settle()
+    running.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await running
+
+
 async def test_the_feed_is_the_only_thing_that_delivers_a_message(
     pair,
     open_tab,
@@ -358,7 +441,7 @@ async def test_the_feed_is_the_only_thing_that_delivers_a_message(
     starts: list[datetime] = []
     stored = await surreal_db.get_room_messages(pair["room"])
 
-    async def feed(since: datetime):
+    async def feed(since: datetime) -> AsyncGenerator[MessageResponse]:
         starts.append(since)
         if len(starts) == 1:
             raise DatabaseError("connection lost")
@@ -366,19 +449,44 @@ async def test_the_feed_is_the_only_thing_that_delivers_a_message(
             yield message
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(surreal_db, "new_messages", feed)
-    monkeypatch.setattr(delivery, "SURREAL_RECONNECT_SECONDS", 0)
-    running = asyncio.create_task(message_service.deliver_forever())
-    await bob.settle()
-    running.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await running
+    await _deliver_from(feed, bob, monkeypatch)
 
     [message] = bob.of_type("encrypted_message")
     assert message["ciphertext"] == "c2VjcmV0"
     assert message["message_id"] == stored[0].id
     assert alice.of_type("encrypted_message") == []
     assert starts[0] == starts[1]
+
+
+async def test_a_message_that_surfaces_late_is_replayed_and_none_twice(
+    pair,
+    open_tab,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice = await open_tab(pair["alice_token"])
+    bob = await open_tab(pair["bob_token"])
+    for number in range(2):
+        await alice.send(_outgoing(pair, temp_id = f"temp-{number}"))
+    newest, overtaken = await surreal_db.get_room_messages(pair["room"])
+    was_connected = False
+
+    async def feed(since: datetime) -> AsyncGenerator[MessageResponse]:
+        nonlocal was_connected
+        if not was_connected:
+            was_connected = True
+            yield newest
+            raise DatabaseError("connection lost")
+        for message in (overtaken, newest):
+            if message.created_at > since:
+                yield message
+        await asyncio.Event().wait()
+
+    await _deliver_from(feed, bob, monkeypatch)
+
+    assert [message["message_id"] for message in bob.of_type("encrypted_message")] == [
+        newest.id,
+        overtaken.id
+    ]
 
 
 async def test_signing_out_closes_the_sockets_of_that_session_only(
@@ -389,6 +497,7 @@ async def test_signing_out_closes_the_sockets_of_that_session_only(
     bob = await open_tab(pair["bob_token"])
 
     await pair["alice"].post("/auth/logout")
+    await alice.settle()
 
     assert alice.close_code == WS_CLOSE_UNAUTHENTICATED
     assert bob.close_code is None

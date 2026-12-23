@@ -21,6 +21,18 @@ interface MessageListProps {
   class?: string
 }
 
+function dayLabel(createdAt: string): string {
+  const date = new Date(createdAt)
+  const isThisYear = date.getFullYear() === new Date().getFullYear()
+
+  return date.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: isThisYear ? undefined : 'numeric',
+  })
+}
+
 export function MessageList(props: MessageListProps): JSX.Element {
   let containerRef: HTMLDivElement | undefined
   let heightBefore = 0
@@ -64,12 +76,7 @@ export function MessageList(props: MessageListProps): JSX.Element {
     const groups = new Map<string, Message[]>()
 
     for (const msg of msgs) {
-      const date = new Date(msg.created_at).toLocaleDateString('en-US', {
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric',
-      })
-
+      const date = dayLabel(msg.created_at)
       const existing = groups.get(date) ?? []
       groups.set(date, [...existing, msg])
     }

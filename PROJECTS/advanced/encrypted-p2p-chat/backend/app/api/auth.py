@@ -117,7 +117,7 @@ async def logout(
     """
     await revoke_session(response, token)
     if token:
-        await connection_manager.end_session(token)
+        connection_manager.end_session(token)
 
 
 @router.post("/users/search", status_code = status.HTTP_200_OK)

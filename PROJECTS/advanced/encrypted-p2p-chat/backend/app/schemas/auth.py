@@ -8,6 +8,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from webauthn.helpers.structs import AuthenticatorTransport
 
 from app.config import (
     DEVICE_NAME_MAX_LENGTH,
@@ -53,6 +54,7 @@ class VerifiedRegistration(BaseModel):
     attestation_format: str
     backup_eligible: bool
     backup_state: bool
+    transports: set[AuthenticatorTransport]
 
 
 class AuthenticationOptionsResponse(BaseModel):

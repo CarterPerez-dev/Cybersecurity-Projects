@@ -10,6 +10,7 @@ import type {
   PreKeyBundle,
   SignedPreKey,
 } from '../types'
+import { publicIdentityOf } from './identity'
 import { base64ToBytes, concatBytes } from './primitives'
 import {
   generateIdentityKeyPair,
@@ -36,11 +37,11 @@ async function publishKeys(): Promise<Responder> {
     signedPreKey,
     oneTimePreKey,
     bundle: {
-      identity_key: identity.x25519_public,
-      identity_key_ed25519: identity.ed25519_public,
+      ...publicIdentityOf(identity),
       signed_prekey: signedPreKey.public_key,
       signed_prekey_signature: signedPreKey.signature,
       one_time_prekey: oneTimePreKey.public_key,
+      issued_at: new Date().toISOString(),
     },
   }
 }
@@ -60,7 +61,7 @@ describe('X3DH', () => {
         bob.identity,
         bob.signedPreKey,
         hasOneTimePreKey ? bob.oneTimePreKey : null,
-        alice.x25519_public,
+        publicIdentityOf(alice),
         sent.ephemeral_public_key
       )
 
@@ -69,7 +70,7 @@ describe('X3DH', () => {
     }
   )
 
-  it('ties the session to both identities, initiator first', async () => {
+  it('ties the session to every key of both people, initiator first', async () => {
     const alice = await generateIdentityKeyPair()
     const bob = await publishKeys()
 
@@ -78,14 +79,16 @@ describe('X3DH', () => {
       bob.identity,
       bob.signedPreKey,
       bob.oneTimePreKey,
-      alice.x25519_public,
+      publicIdentityOf(alice),
       sent.ephemeral_public_key
     )
 
     expect(sent.associated_data).toEqual(
       concatBytes(
         base64ToBytes(alice.x25519_public),
-        base64ToBytes(bob.identity.x25519_public)
+        base64ToBytes(alice.ed25519_public),
+        base64ToBytes(bob.identity.x25519_public),
+        base64ToBytes(bob.identity.ed25519_public)
       )
     )
     expect(received.associated_data).toEqual(sent.associated_data)
@@ -101,7 +104,7 @@ describe('X3DH', () => {
       bob.identity,
       bob.signedPreKey,
       bob.oneTimePreKey,
-      alice.x25519_public,
+      publicIdentityOf(alice),
       sent.ephemeral_public_key
     )
 

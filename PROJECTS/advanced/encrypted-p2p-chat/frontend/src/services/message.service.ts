@@ -10,6 +10,7 @@ import {
   getStoredMessages,
   replaceStoredMessage,
   storeMessage,
+  TooFarAheadError,
 } from '../crypto'
 import { api } from '../lib/api-client'
 import {
@@ -47,7 +48,7 @@ const TAB_OPENED_AT = new Date().toISOString()
 const BEGINNING = Number.NEGATIVE_INFINITY
 
 const oldestLoaded = new Map<string, string>()
-const renewedFor = new Set<string>()
+const sealedFor = new Map<string, string>()
 
 async function openOrMark(sealed: Message, wire: WireMessage): Promise<Message> {
   try {
@@ -126,7 +127,6 @@ export async function sendMessage(roomId: string, text: string): Promise<void> {
 }
 
 export async function retryMessage(message: Message): Promise<void> {
-  renewedFor.delete(message.id)
   await setStatus(message, 'sending')
   await transmit(message)
 }
@@ -136,6 +136,7 @@ async function transmit(message: Message): Promise<void> {
   try {
     if (recipient === null) throw new Error('Nobody else is in this room')
     const sealed = await cryptoService.encrypt(recipient.user_id, message.content)
+    sealedFor.set(message.id, sealed.recipient_identity)
     wsManager.send({
       type: 'encrypted_message',
       recipient_id: recipient.user_id,
@@ -151,6 +152,7 @@ async function transmit(message: Message): Promise<void> {
 }
 
 export async function confirmMessage(sent: MessageSentWS): Promise<void> {
+  sealedFor.delete(sent.temp_id)
   const pending =
     (await getStoredMessage(sent.temp_id)) ??
     (await getStoredMessage(sent.message_id))
@@ -167,22 +169,26 @@ export async function confirmMessage(sent: MessageSentWS): Promise<void> {
   markRoomActive(sent.room_id, sent.created_at)
 }
 
+/**
+ * A refusal because the recipient has new keys does not send the text to
+ * those keys by itself. The server is the one naming them, so the sender
+ * gets the warning first and decides whether to try again
+ */
 export async function rejectMessage(tempId: string, code: string): Promise<void> {
+  const refusedIdentity = sealedFor.get(tempId)
+  sealedFor.delete(tempId)
   const message = await getStoredMessage(tempId)
   if (message === null) return
+  await setStatus(message, 'failed')
 
   const recipient = getOtherParticipant($rooms.get()[message.room_id] ?? null)
   if (
     code === 'stale_identity' &&
     recipient !== null &&
-    !renewedFor.has(tempId)
+    refusedIdentity !== undefined
   ) {
-    renewedFor.add(tempId)
-    await cryptoService.renewSession(recipient.user_id)
-    await transmit(message)
-    return
+    await cryptoService.renewSession(recipient.user_id, refusedIdentity)
   }
-  await setStatus(message, 'failed')
 }
 
 export async function acknowledgeRead(
@@ -225,9 +231,40 @@ function reachesShownHistory(roomId: string, { messages }: MessagePage): boolean
   )
 }
 
-async function absorb(roomId: string, { messages }: MessagePage): Promise<void> {
-  for (const ciphertext of messages.toReversed()) {
+async function absorb(roomId: string, page: MessagePage): Promise<void> {
+  await catchUp(roomId, page)
+  for (const ciphertext of page.messages.toReversed()) {
     mergeMessages(roomId, [await settle(ciphertext)])
+  }
+}
+
+/**
+ * After a long absence the newest messages can be too far ahead to open
+ * before earlier ones have been. Those are opened and stored here, and stay
+ * hidden until their own page is loaded
+ */
+async function catchUp(roomId: string, page: MessagePage): Promise<void> {
+  const first = page.messages.findLast(
+    ({ sender_id }) => sender_id !== $userId.get()
+  )
+  if (!page.has_more || first === undefined || (await isInReach(first))) return
+
+  const earlier = await api.rooms.getMessages(roomId, {
+    limit: MESSAGE_PAGE_SIZE,
+    before: page.messages.at(-1)?.created_at,
+  })
+  await catchUp(roomId, earlier)
+  for (const ciphertext of earlier.messages.toReversed()) {
+    await settle(ciphertext)
+  }
+}
+
+async function isInReach(ciphertext: StoredCiphertext): Promise<boolean> {
+  try {
+    await cryptoService.open(withoutText(ciphertext), ciphertext)
+    return true
+  } catch (error) {
+    return !(error instanceof TooFarAheadError)
   }
 }
 
@@ -254,17 +291,20 @@ async function showHistoryFrom(roomId: string, page: MessagePage): Promise<void>
   }
 }
 
-async function settle(ciphertext: StoredCiphertext): Promise<Message> {
-  const isRead = ciphertext.read_at !== null
-  const sealed: Message = {
+function withoutText(ciphertext: StoredCiphertext): Message {
+  return {
     id: ciphertext.id,
     room_id: ciphertext.room_id,
     sender_id: ciphertext.sender_id,
     sender_username: ciphertext.sender_username,
     content: '',
-    status: isRead ? 'read' : 'delivered',
+    status: ciphertext.read_at === null ? 'delivered' : 'read',
     created_at: ciphertext.created_at,
   }
+}
+
+async function settle(ciphertext: StoredCiphertext): Promise<Message> {
+  const sealed = withoutText(ciphertext)
   if (ciphertext.sender_id !== $userId.get()) {
     return await openOrMark(sealed, ciphertext)
   }
@@ -278,7 +318,7 @@ async function settle(ciphertext: StoredCiphertext): Promise<Message> {
   const confirmed: Message = {
     ...own,
     id: ciphertext.id,
-    status: isRead ? 'read' : 'sent',
+    status: ciphertext.read_at === null ? 'sent' : 'read',
     created_at: ciphertext.created_at,
   }
   await replaceStoredMessage(own.id, confirmed)
@@ -288,5 +328,5 @@ async function settle(ciphertext: StoredCiphertext): Promise<Message> {
 
 export function forgetLoadedMessages(): void {
   oldestLoaded.clear()
-  renewedFor.clear()
+  sealedFor.clear()
 }

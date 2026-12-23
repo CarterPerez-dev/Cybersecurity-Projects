@@ -4,11 +4,13 @@
 // ===================
 
 import 'fake-indexeddb/auto'
+import { IDBFactory } from 'fake-indexeddb'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UploadKeysRequest } from '../lib/api-client'
 import {
   type FullMessageHeader,
   MAX_SESSIONS_PER_PEER,
+  MAX_SKIP_MESSAGE_KEYS,
   type Message,
   type OutgoingCiphertext,
   type PreKeyBundle,
@@ -50,12 +52,39 @@ class KeyServer {
     this.guard()
     const theirs = this.keys.get(userId)
     if (theirs === undefined) throw new Error('No keys published')
-    return { ...theirs, one_time_prekey: theirs.one_time_prekeys.shift() ?? null }
+    return {
+      ...theirs,
+      one_time_prekey: theirs.one_time_prekeys.shift() ?? null,
+      issued_at: serverTime(),
+    }
+  }
+
+  async publishedBy(userId: string): Promise<PublishedKeys> {
+    this.signedInAs = userId
+    return await this.getPublishedKeys()
   }
 
   drain(userId: string): void {
     this.keys.get(userId)?.one_time_prekeys.splice(0)
   }
+
+  replaceSigner(userId: string, attacker: string): void {
+    const honest = this.keys.get(userId)
+    const forged = this.keys.get(attacker)
+    if (honest === undefined || forged === undefined) throw new Error('setup')
+    this.keys.set(userId, { ...forged, identity_key: honest.identity_key })
+  }
+}
+
+let lastEvent = 0
+
+function serverTime(): string {
+  lastEvent = Math.max(Date.now(), lastEvent + 1)
+  return new Date(lastEvent).toISOString()
+}
+
+interface Sent extends OutgoingCiphertext {
+  sent_at: string
 }
 
 const server = vi.hoisted((): { current: unknown } => ({ current: null }))
@@ -100,9 +129,12 @@ async function launchTab(userId: string) {
     userId,
     identityChanges,
     start: () => asUser(() => cryptoService.initialize(userId)),
-    send: (to: string, text: string) =>
-      asUser(() => cryptoService.encrypt(to, text)),
-    open: (from: string, wire: OutgoingCiphertext, id = `m${++received}`) =>
+    send: (to: string, text: string): Promise<Sent> =>
+      asUser(async () => ({
+        ...(await cryptoService.encrypt(to, text)),
+        sent_at: serverTime(),
+      })),
+    open: (from: string, wire: Sent, id = `m${++received}`) =>
       asUser(async () => {
         const sealed: Message = {
           id,
@@ -111,11 +143,13 @@ async function launchTab(userId: string) {
           sender_username: from,
           content: '',
           status: 'delivered',
-          created_at: new Date().toISOString(),
+          created_at: wire.sent_at,
         }
         return (await cryptoService.open(sealed, wire)).content
       }),
-    renew: (peer: string) => asUser(() => cryptoService.renewSession(peer)),
+    renew: (peer: string, refused: OutgoingCiphertext) =>
+      asUser(() => cryptoService.renewSession(peer, refused.recipient_identity)),
+    maintain: () => asUser(() => cryptoService.maintainKeys()),
     safetyNumber: (peer: string) => cryptoService.getSafetyNumber(peer),
     close: () => cryptoService.close(),
     erase: async () => {
@@ -293,7 +327,7 @@ describe('failure', () => {
     await expect(bob.open(alice.userId, first, 'replay')).rejects.toThrow()
 
     for (let i = 0; i < MAX_SESSIONS_PER_PEER; i++) {
-      await alice.renew(bob.userId)
+      await alice.renew(bob.userId, first)
       await bob.open(alice.userId, await alice.send(bob.userId, 'newer session'))
     }
 
@@ -301,6 +335,27 @@ describe('failure', () => {
       'One-time prekey was already used'
     )
   })
+
+  it('says when a message is too far ahead, and opens it once it is not', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    await bob.open(alice.userId, await alice.send(bob.userId, 'hi'))
+    await alice.open(bob.userId, await bob.send(alice.userId, 'hi'))
+    const missed: Sent[] = []
+    for (let i = 0; i < MAX_SKIP_MESSAGE_KEYS + 2; i++) {
+      missed.push(await alice.send(bob.userId, `missed ${i}`))
+    }
+    const newest = missed[missed.length - 1]
+
+    await expect(bob.open(alice.userId, newest)).rejects.toThrow(
+      'Too many skipped messages'
+    )
+
+    expect(await bob.open(alice.userId, missed[1])).toBe('missed 1')
+    expect(await bob.open(alice.userId, newest)).toBe(
+      `missed ${missed.length - 1}`
+    )
+    expect(await bob.open(alice.userId, missed[0])).toBe('missed 0')
+  }, 30_000)
 
   it('publishes its keys on the next try when the first upload fails', async () => {
     const [alice] = await people('alice')
@@ -349,12 +404,30 @@ describe('when a contact gets new keys', () => {
     await bob.erase()
     const bobAgain = await openTab(bob.userId)
 
-    await alice.renew(bob.userId)
+    await alice.renew(bob.userId, old)
     const fresh = await alice.send(bob.userId, 'to the new laptop')
 
     expect(fresh.recipient_identity).not.toBe(old.recipient_identity)
     expect(alice.identityChanges).toEqual([bob.userId])
     expect(await bobAgain.open(alice.userId, fresh)).toBe('to the new laptop')
+  })
+
+  it('starts over once, however many messages were refused', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    const refused = [
+      await alice.send(bob.userId, 'one'),
+      await alice.send(bob.userId, 'two'),
+      await alice.send(bob.userId, 'three'),
+    ]
+    await bob.erase()
+    await openTab(bob.userId)
+    const before = await keyServer.publishedBy(bob.userId)
+
+    for (const message of refused) await alice.renew(bob.userId, message)
+
+    const after = await keyServer.publishedBy(bob.userId)
+    expect(alice.identityChanges).toEqual([bob.userId])
+    expect(after.one_time_prekeys_left).toBe(before.one_time_prekeys_left - 1)
   })
 
   it('reads a late message from the old keys without going back to them', async () => {
@@ -372,6 +445,62 @@ describe('when a contact gets new keys', () => {
     expect(await bobAgain.open(alice.userId, reply)).toBe('ok')
     expect(alice.identityChanges).toEqual([bob.userId])
   })
+
+  it.each(['they wrote', 'we wrote'])(
+    'reads a first message from the old keys that turns up after %s',
+    async (who) => {
+      const [alice, bob] = await people('alice', 'bob')
+      const late = [
+        await bob.send(alice.userId, 'old one'),
+        await bob.send(alice.userId, 'old two'),
+      ]
+      await bob.erase()
+      const bobAgain = await openTab(bob.userId)
+      if (who === 'they wrote') {
+        const news = await bobAgain.send(alice.userId, 'new laptop')
+        await alice.open(bob.userId, news)
+      } else {
+        await alice.send(bob.userId, 'to the new laptop')
+      }
+
+      expect(await alice.open(bob.userId, late[0])).toBe('old one')
+      expect(await alice.open(bob.userId, late[1])).toBe('old two')
+
+      expect(alice.identityChanges).toEqual([])
+      const reply = await alice.send(bob.userId, 'ok')
+      expect(await bobAgain.open(alice.userId, reply)).toBe('ok')
+    }
+  )
+})
+
+describe('the published keys', () => {
+  it('are rotated and refilled while the tab stays open', async () => {
+    const [bob] = await people('bob')
+    const before = await keyServer.publishedBy(bob.userId)
+    keyServer.drain(bob.userId)
+
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 3 * 86_400_000 })
+    await bob.maintain()
+    vi.useRealTimers()
+
+    const after = await keyServer.publishedBy(bob.userId)
+    expect(after.identity_key).toBe(before.identity_key)
+    expect(after.signed_prekey).not.toBe(before.signed_prekey)
+    expect(after.one_time_prekeys_left).toBe(100)
+  })
+
+  it('are left to the browser that signed in last', async () => {
+    const [bob] = await people('bob')
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    await openTab(bob.userId)
+    vi.unstubAllGlobals()
+    keyServer.drain(bob.userId)
+    const newest = await keyServer.publishedBy(bob.userId)
+
+    await bob.maintain()
+
+    expect(await keyServer.publishedBy(bob.userId)).toEqual(newest)
+  })
 })
 
 describe('the safety number', () => {
@@ -388,6 +517,32 @@ describe('the safety number', () => {
     const bobAgain = await openTab(bob.userId)
     await alice.open(bob.userId, await bobAgain.send(alice.userId, 'hi'))
     expect(await alice.safetyNumber(bob.userId)).not.toBe(before)
+  }, 20_000)
+
+  it('differs when the server swaps only the signing key', async () => {
+    const [alice, bob, mallory] = await people('alice', 'bob', 'mallory')
+    await bob.send(alice.userId, 'hi')
+    keyServer.replaceSigner(bob.userId, mallory.userId)
+    await alice.send(bob.userId, 'hi')
+
+    expect(await alice.safetyNumber(bob.userId)).not.toBe(
+      await bob.safetyNumber(alice.userId)
+    )
+  }, 20_000)
+
+  it('is never built on a signing key the server wrote into a header', async () => {
+    const [alice, bob, mallory] = await people('alice', 'bob', 'mallory')
+    const first = await alice.send(bob.userId, 'hi')
+    const header = JSON.parse(first.header) as FullMessageHeader
+    const evil = handshakeOf(await mallory.send(bob.userId, 'x'))
+    if (header.x3dh === undefined || evil === undefined) throw new Error('setup')
+    header.x3dh.identity_key_ed25519 = evil.identity_key_ed25519
+    const forged = { ...first, header: JSON.stringify(header) }
+
+    await expect(bob.open(alice.userId, forged)).rejects.toThrow()
+
+    expect(await bob.safetyNumber(alice.userId)).toBeNull()
+    expect(await bob.open(alice.userId, first)).toBe('hi')
   }, 20_000)
 
   it('ignores an identity the server writes into a later header', async () => {

@@ -30,6 +30,12 @@ const MESSAGE_KEY_BYTE = new Uint8Array([0x01])
 const CHAIN_KEY_BYTE = new Uint8Array([0x02])
 const KEY_LENGTH = 32
 
+/**
+ * The gap before a message is larger than a stranger's header may make us
+ * compute. Opening the messages before it closes the gap
+ */
+export class TooFarAheadError extends Error {}
+
 export async function initializeRatchetSender(
   sharedKey: Uint8Array,
   peerPublicKey: Uint8Array,
@@ -144,7 +150,7 @@ async function skipMessageKeys(
     return
   }
   if (until - state.receiving_message_number > MAX_SKIP_MESSAGE_KEYS) {
-    throw new Error('Too many skipped messages')
+    throw new TooFarAheadError('Too many skipped messages')
   }
 
   const peerKey = bytesToBase64(state.dh_peer_public_key)

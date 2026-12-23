@@ -1,13 +1,16 @@
-/**
- * Main application shell layout
- */
+// ===================
+// © AngelaMos | 2026
+// AppShell.tsx
+// ===================
 
 import { useStore } from '@nanostores/solid'
 import type { JSX, ParentProps } from 'solid-js'
-import { Show } from 'solid-js'
-import { $isMobile, $sidebarOpen } from '../../stores'
+import { createEffect, Show } from 'solid-js'
+import { $activeRoomId, $sidebarOpen, closeSidebar } from '../../stores'
 import { Header } from './Header'
 import { Sidebar } from './Sidebar'
+
+const BELOW_MD = '(max-width: 767px)'
 
 interface AppShellProps extends ParentProps {
   showSidebar?: boolean
@@ -16,10 +19,16 @@ interface AppShellProps extends ParentProps {
 
 export function AppShell(props: AppShellProps): JSX.Element {
   const sidebarOpen = useStore($sidebarOpen)
-  const isMobile = useStore($isMobile)
+  const activeRoomId = useStore($activeRoomId)
 
   const showSidebar = (): boolean => props.showSidebar ?? true
   const showHeader = (): boolean => props.showHeader ?? true
+
+  createEffect(() => {
+    if (activeRoomId() !== null && window.matchMedia(BELOW_MD).matches) {
+      closeSidebar()
+    }
+  })
 
   return (
     <div class="flex flex-col h-screen w-screen overflow-hidden bg-black">
@@ -27,28 +36,22 @@ export function AppShell(props: AppShellProps): JSX.Element {
         <Header />
       </Show>
 
-      <div class="flex flex-1 overflow-hidden">
+      <div class="relative flex flex-1 overflow-hidden">
         <Show when={showSidebar() && sidebarOpen()}>
-          <div class="w-72 h-full border-r-2 border-orange overflow-hidden flex-shrink-0">
+          <button
+            type="button"
+            class="absolute inset-0 z-30 bg-black/80 border-0 cursor-default md:hidden"
+            tabIndex={-1}
+            aria-label="Close sidebar"
+            onClick={closeSidebar}
+          />
+          <div class="absolute inset-y-0 left-0 z-40 w-72 border-r-2 border-orange overflow-hidden flex-shrink-0 md:static">
             <Sidebar />
           </div>
         </Show>
 
         <main class="flex-1 overflow-hidden bg-black">{props.children}</main>
       </div>
-
-      <Show when={isMobile() && sidebarOpen()}>
-        <button
-          type="button"
-          class="fixed inset-0 z-30 bg-black/80 w-full h-full border-0 cursor-default appearance-none"
-          tabIndex={-1}
-          aria-label="Close sidebar"
-          onClick={() => $sidebarOpen.set(false)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') $sidebarOpen.set(false)
-          }}
-        />
-      </Show>
     </div>
   )
 }

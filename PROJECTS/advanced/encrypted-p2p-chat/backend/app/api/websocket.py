@@ -3,6 +3,7 @@
 websocket.py
 """
 
+import asyncio
 import json
 import logging
 
@@ -16,11 +17,11 @@ from app.config import (
     SESSION_COOKIE_NAME,
     WS_CLOSE_FORBIDDEN_ORIGIN,
     WS_CLOSE_UNAUTHENTICATED,
+    WS_MAX_CONNECTIONS_PER_USER,
     settings,
 )
 from app.core.dependencies import user_for_session
-from app.core.enums import PresenceStatus
-from app.core.websocket_manager import connection_manager
+from app.core.websocket_manager import Connection, connection_manager
 from app.models.Base import async_session_maker
 from app.services.presence_service import presence_service
 from app.services.websocket_service import websocket_service
@@ -55,22 +56,60 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         )
         return
 
-    connection = await connection_manager.connect(websocket, user, token)
-    if connection is None:
+    connection = Connection(websocket, user.id, user.username, token)
+    if not connection_manager.connect(connection):
+        connection.send_error(
+            "max_connections",
+            f"Maximum {WS_MAX_CONNECTIONS_PER_USER} connections per user",
+        )
+        connection.close()
+        await connection.transmit()
         return
 
     try:
-        await presence_service.announce(user.id, PresenceStatus.ONLINE)
-        await presence_service.send_contacts_to(user.id)
-        while True:
-            try:
-                message = json.loads(await websocket.receive_text())
-            except (ValueError, KeyError):
-                message = None
-            await websocket_service.route_message(connection, message)
+        await _serve(connection)
     except (WebSocketDisconnect, RuntimeError) as exc:
         logger.debug("Socket of %s ended: %r", user.id, exc)
     finally:
         connection_manager.disconnect(connection)
-        if not connection_manager.is_user_connected(user.id):
-            await presence_service.announce(user.id, PresenceStatus.OFFLINE)
+        await presence_service.announce(user.id)
+
+
+async def _serve(connection: Connection) -> None:
+    """
+    Run both directions of a socket until either of them ends
+    """
+    transmitting = asyncio.create_task(connection.transmit())
+    keeping_alive = asyncio.create_task(connection_manager.keep_alive(connection))
+    try:
+        await presence_service.announce(connection.user_id)
+        await presence_service.send_contacts_to(connection.user_id)
+        await _listen(connection, transmitting)
+    finally:
+        transmitting.cancel()
+        keeping_alive.cancel()
+
+
+async def _listen(connection: Connection, transmitting: asyncio.Task[None]) -> None:
+    """
+    Act on what the client sends for as long as it can be answered
+
+    A client that stopped reading never hangs up, so waiting for it to
+    do so would hold its place among the user's connections forever
+    """
+    while True:
+        receiving = asyncio.create_task(connection.websocket.receive_text())
+        await asyncio.wait(
+            {receiving,
+             transmitting},
+            return_when = asyncio.FIRST_COMPLETED,
+        )
+        if not receiving.done():
+            receiving.cancel()
+            return
+
+        try:
+            message = json.loads(receiving.result())
+        except (ValueError, KeyError):
+            message = None
+        await websocket_service.route_message(connection, message)

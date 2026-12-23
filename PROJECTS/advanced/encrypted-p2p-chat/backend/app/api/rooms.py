@@ -156,16 +156,29 @@ async def create_room(
             detail = "Participant not found",
         )
 
-    existing = await surreal_db.find_direct_room(str(user.id), str(participant.id))
-    if existing is not None:
-        return (await _describe_rooms(session, [existing], user.id))[0]
+    room, is_new = await surreal_db.open_direct_room(
+        str(user.id),
+        str(participant.id),
+    )
+    if is_new:
+        logger.info("User %s opened room %s", user.id, room.id)
+        await _introduce(session, room, user.id, participant.id)
+    return (await _describe_rooms(session, [room], user.id))[0]
 
-    room = await surreal_db.create_room(str(user.id), str(participant.id))
-    logger.info("User %s opened room %s", user.id, room.id)
 
-    invited = (await _describe_rooms(session, [room], participant.id))[0]
-    await connection_manager.send_to_user(
-        participant.id,
+async def _introduce(
+    session: AsyncSession,
+    room: RoomResponse,
+    owner_id: UUID,
+    invited_id: UUID,
+) -> None:
+    """
+    Show a new room to the invited person, and each of them the other's
+    presence
+    """
+    invited = (await _describe_rooms(session, [room], invited_id))[0]
+    connection_manager.send_to_user(
+        invited_id,
         RoomCreatedWS(
             room_id = invited.id,
             room_type = invited.type,
@@ -178,10 +191,8 @@ async def create_room(
             updated_at = invited.updated_at,
         ),
     )
-    for member_id in (user.id, participant.id):
+    for member_id in (owner_id, invited_id):
         await presence_service.send_contacts_to(member_id)
-
-    return (await _describe_rooms(session, [room], user.id))[0]
 
 
 @router.get("", status_code = status.HTTP_200_OK)

@@ -102,10 +102,10 @@ class WebSocketService:
             await self._dispatch(connection, kind, message)
         except RejectedMessageError as refusal:
             logger.warning("Refused a message from %s: %s", connection.user_id, refusal)
-            await connection.send_error(refusal.code, refusal.reason, temp_id)
+            connection.send_error(refusal.code, refusal.reason, temp_id)
         except Exception:
             logger.exception("Failed on a message from %s", connection.user_id)
-            await connection.send_error(
+            connection.send_error(
                 "processing_error",
                 "The server could not process that message",
                 temp_id,
@@ -186,7 +186,7 @@ class WebSocketService:
     async def _set_typing(self, connection: Connection, message: SetTypingWS) -> None:
         members = await self._members_including(message.room_id, connection.user_id)
         user_id = str(connection.user_id)
-        await connection_manager.send_to_users(
+        connection_manager.send_to_users(
             members - {user_id},
             TypingIndicatorWS(
                 user_id = user_id,
@@ -201,7 +201,8 @@ class WebSocketService:
         connection: Connection,
         message: SetPresenceWS,
     ) -> None:
-        await presence_service.announce(connection.user_id, message.status)
+        connection.status = message.status
+        await presence_service.announce(connection.user_id)
 
     async def _mark_read(self, connection: Connection, message: MarkReadWS) -> None:
         await message_service.mark_read(connection.user_id, message.message_id)

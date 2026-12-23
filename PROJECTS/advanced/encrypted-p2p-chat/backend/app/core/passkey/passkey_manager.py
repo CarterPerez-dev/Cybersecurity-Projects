@@ -10,6 +10,7 @@ from typing import Any
 from webauthn.helpers import (
     bytes_to_base64url,
     options_to_json_dict,
+    parse_registration_credential_json,
 )
 from webauthn import (
     generate_authentication_options,
@@ -97,8 +98,9 @@ class PasskeyManager:
         """
         Verify WebAuthn registration response
         """
+        parsed = parse_registration_credential_json(credential)
         verified = verify_registration_response(
-            credential = credential,
+            credential = parsed,
             expected_challenge = expected_challenge,
             expected_rp_id = self.rp_id,
             expected_origin = self.rp_origin,
@@ -118,28 +120,22 @@ class PasskeyManager:
             attestation_format = verified.fmt,
             backup_eligible = self._can_be_backed_up(verified.credential_device_type),
             backup_state = verified.credential_backed_up,
+            transports = set(parsed.response.transports or []),
         )
 
     def generate_authentication_options(
         self,
-        allow_credentials: list[bytes] | None = None,
+        allow_credentials: list[PublicKeyCredentialDescriptor] | None = None,
     ) -> AuthenticationOptionsResponse:
         """
         Generate WebAuthn authentication options for passkey verification
         """
         challenge = secrets.token_bytes(WEBAUTHN_CHALLENGE_BYTES)
 
-        allow_creds = None
-        if allow_credentials:
-            allow_creds = [
-                PublicKeyCredentialDescriptor(id = cred_id)
-                for cred_id in allow_credentials
-            ]
-
         options = generate_authentication_options(
             rp_id = self.rp_id,
             challenge = challenge,
-            allow_credentials = allow_creds,
+            allow_credentials = allow_credentials,
             user_verification = UserVerificationRequirement.REQUIRED,
         )
 

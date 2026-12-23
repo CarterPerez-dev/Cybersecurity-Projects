@@ -3,6 +3,7 @@
 test_prekey_service.py
 """
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -54,11 +55,13 @@ async def test_a_bundle_still_works_when_one_time_prekeys_run_out(
 ) -> None:
     await _publish(db_session, test_user)
 
+    before = datetime.now(UTC)
     bundle = await prekey_service.get_prekey_bundle(db_session, test_user.id)
 
     assert bundle.identity_key == "ik1"
     assert bundle.signed_prekey_signature == "spk1-sig"
     assert bundle.one_time_prekey is None
+    assert before <= bundle.issued_at <= datetime.now(UTC)
 
 
 async def test_a_bundle_needs_keys_to_exist(

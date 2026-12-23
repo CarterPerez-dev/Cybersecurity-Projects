@@ -34,8 +34,11 @@ class SoftAuthenticator:
         origin: str,
         rp_id: str = "localhost",
         flags: int = USER_PRESENT | USER_VERIFIED,
+        transports: tuple[str,
+                          ...] = (),
     ) -> None:
         self.origin = origin
+        self.transports = transports
         self.rp_id_hash = hashlib.sha256(rp_id.encode()).digest()
         self.flags = flags
         self.sign_count = 0
@@ -66,11 +69,13 @@ class SoftAuthenticator:
                 "authData": self._authenticator_data(HAS_CREDENTIAL) + attested,
             }
         )
-        return self._credential(
+        credential = self._credential(
             clientDataJSON = self._client_data("webauthn.create",
                                                options),
             attestationObject = attestation,
         )
+        credential["response"]["transports"] = list(self.transports)
+        return credential
 
     def authenticate(self, options: dict[str, Any]) -> dict[str, Any]:
         """

@@ -37,6 +37,33 @@ async def test_a_passkey_registers_signs_out_and_signs_back_in(
         assert (await client.get("/auth/me")).json()["id"] == user["id"]
 
 
+async def test_signing_in_by_name_says_how_to_reach_the_passkey(
+    browser,
+    register,
+) -> None:
+    phone = SoftAuthenticator(
+        settings.RP_ORIGIN,
+        transports = ("internal",
+                      "hybrid",
+                      "hybrid",
+                      "telepathy"),
+    )
+    async with browser() as client:
+        await register(client, "alice", phone)
+        await register(client, "bob")
+
+        known, silent = [
+            (
+                await client.post("/auth/authenticate/begin",
+                                  json = {"username": name})
+            ).json()["allowCredentials"]
+            for name in ("alice", "bob")
+        ]
+
+        assert [passkey["transports"] for passkey in known] == [["hybrid", "internal"]]
+        assert "transports" not in silent[0]
+
+
 async def test_a_challenge_can_only_be_answered_once(browser, register) -> None:
     passkey = SoftAuthenticator(settings.RP_ORIGIN)
     async with browser() as client:

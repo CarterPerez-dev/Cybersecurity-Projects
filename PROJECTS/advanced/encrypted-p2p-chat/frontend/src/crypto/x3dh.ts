@@ -6,6 +6,7 @@ import type {
   IdentityKeyPair,
   OneTimePreKey,
   PreKeyBundle,
+  PublicIdentity,
   SignedPreKey,
   X3DHResult,
   X3DHSecret,
@@ -15,6 +16,7 @@ import {
   HKDF_OUTPUT_SIZE,
   SIGNED_PREKEY_ROTATION_HOURS,
 } from '../types'
+import { identityBytes, publicIdentityOf } from './identity'
 import {
   base64ToBytes,
   bytesToBase64,
@@ -106,8 +108,8 @@ export async function verifySignedPreKey(
 
 async function deriveSecret(
   dhResults: Uint8Array[],
-  initiatorIdentity: string,
-  responderIdentity: string
+  initiator: PublicIdentity,
+  responder: PublicIdentity
 ): Promise<X3DHSecret> {
   return {
     shared_key: await hkdfDerive(
@@ -117,8 +119,8 @@ async function deriveSecret(
       HKDF_OUTPUT_SIZE
     ),
     associated_data: concatBytes(
-      base64ToBytes(initiatorIdentity),
-      base64ToBytes(responderIdentity)
+      identityBytes(initiator),
+      identityBytes(responder)
     ),
   }
 }
@@ -161,11 +163,7 @@ export async function initiateX3DH(
   }
 
   return {
-    ...(await deriveSecret(
-      dhResults,
-      identity.x25519_public,
-      bundle.identity_key
-    )),
+    ...(await deriveSecret(dhResults, publicIdentityOf(identity), bundle)),
     ephemeral_public_key: bytesToBase64(
       await exportPublicKey(ephemeral.publicKey)
     ),
@@ -176,7 +174,7 @@ export async function receiveX3DH(
   identity: IdentityKeyPair,
   signedPreKey: SignedPreKey,
   oneTimePreKey: OneTimePreKey | null,
-  senderIdentityKey: string,
+  sender: PublicIdentity,
   senderEphemeralKey: string
 ): Promise<X3DHSecret> {
   const [identityPrivate, signedPreKeyPrivate] = await Promise.all(
@@ -185,7 +183,7 @@ export async function receiveX3DH(
     )
   )
   const [senderIdentity, senderEphemeral] = await Promise.all(
-    [senderIdentityKey, senderEphemeralKey].map((key) =>
+    [sender.identity_key, senderEphemeralKey].map((key) =>
       importX25519PublicKey(base64ToBytes(key))
     )
   )
@@ -204,5 +202,5 @@ export async function receiveX3DH(
     )
   }
 
-  return await deriveSecret(dhResults, senderIdentityKey, identity.x25519_public)
+  return await deriveSecret(dhResults, sender, publicIdentityOf(identity))
 }
