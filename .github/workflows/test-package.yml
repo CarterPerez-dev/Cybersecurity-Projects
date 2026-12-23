@@ -52,6 +52,10 @@ jobs:
     - name: Install uv
       uses: astral-sh/setup-uv@v10.4.0
 
+    # The tests of the justfile recipes are skipped without it
+    - name: Install just
+      uses: extractions/setup-just@v4
+
     # The lock file only helps people who clone the repository. Everyone who
     # installs from PyPI gets whatever the declared ranges allow
     - name: Install the dependencies
