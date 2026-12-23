@@ -49,7 +49,7 @@ class ControlFlowGraph:
 
 
 def _is_terminator(ins: Instruction) -> bool:
-    return (ins.is_conditional_branch or ins.mnemonic == JMP or ins.mnemonic == RET)
+    return ins.is_conditional_branch or ins.mnemonic in {JMP, RET}
 
 
 def _leaders(instructions: list[Instruction], within: set[int]) -> list[int]:

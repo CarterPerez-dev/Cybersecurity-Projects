@@ -95,10 +95,12 @@ test:
 
 [group('verify')]
 typecheck:
+    uv run mypy src tests
     cd frontend && pnpm typecheck
 
 [group('verify')]
 lint:
+    uv run ruff check .
     cd frontend && pnpm biome check .
 
 [group('verify')]

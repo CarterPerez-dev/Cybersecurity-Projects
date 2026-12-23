@@ -5,10 +5,10 @@ disasm.py
 
 from dataclasses import dataclass
 
-from capstone import CS_ARCH_X86, CS_MODE_64, CS_OPT_SYNTAX_INTEL, Cs
+from capstone import CS_ARCH_X86, CS_MODE_64, CS_OPT_SYNTAX_INTEL, Cs, CsInsn
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_REG_RIP
 
-from rveng.engine.elf import ElfImage, Symbol
+from rveng.engine.elf import ElfImage, Section, Symbol
 
 
 COMPARE_MNEMONICS = frozenset({"cmp", "test"})
@@ -80,18 +80,19 @@ def _new_engine() -> Cs:
     return md
 
 
-def _immediate(ins) -> int | None:
-    value = None
+def _immediate(ins: CsInsn) -> int | None:
+    value: int | None = None
     for operand in ins.operands:
         if operand.type == X86_OP_IMM:
             value = operand.imm
     return value
 
 
-def _rip_target(ins) -> int | None:
+def _rip_target(ins: CsInsn) -> int | None:
     for operand in ins.operands:
         if operand.type == X86_OP_MEM and operand.mem.base == X86_REG_RIP:
-            return ins.address + ins.size + operand.mem.disp
+            target: int = ins.address + ins.size + operand.mem.disp
+            return target
     return None
 
 
@@ -132,7 +133,7 @@ def disassemble_text(image: ElfImage) -> list[Instruction]:
 RET = "ret"
 
 
-def _section_at(image: ElfImage, vaddr: int):
+def _section_at(image: ElfImage, vaddr: int) -> Section | None:
     for section in image.sections:
         if section.addr == 0 or section.is_nobits:
             continue

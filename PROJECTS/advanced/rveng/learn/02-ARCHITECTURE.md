@@ -66,7 +66,8 @@ buffer, `disasm.py` feeds `xref.py` and `cfg.py`, and `challenge.py` depends on
 exposes read-only analysis of them, and grades submissions.
 
 ```
-api/app.py        builds the FastAPI app and defines every route
+api/app.py        builds the FastAPI app over a challenge and a progress store
+api/routes.py     defines every route
 api/store.py      loads challenges from disk; the progress store (Protocol + impls)
 api/schemas.py    the Pydantic response and request shapes
 api/limits.py     size and length caps for untrusted input
@@ -90,7 +91,7 @@ browser
     |
   nginx  (serves the React app, proxies /api to the API container)
     |
-  FastAPI route in app.py
+  FastAPI route in routes.py
     |  look up the challenge by id  (store.py)
     |  parse its binary            (elf.ElfImage)
     |  find the symbol "check"     (image.symbol)

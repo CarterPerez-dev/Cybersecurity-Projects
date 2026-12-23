@@ -8,10 +8,11 @@ import logging
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from rveng.engine import patch
 from rveng.engine.challenge import (
+    AnswerSpec,
     Challenge,
     FoundValue,
     IdentifiedSymbol,
@@ -29,7 +30,14 @@ DATA_DIR = "data"
 DB_FILENAME = "progress.db"
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[3] / DATA_DIR / DB_FILENAME
 IN_MEMORY_DB = ":memory:"
-SOLVED_TABLE = "solved"
+CREATE_SOLVED = (
+    "CREATE TABLE IF NOT EXISTS solved ("
+    "session TEXT NOT NULL, "
+    "challenge_id TEXT NOT NULL, "
+    "PRIMARY KEY (session, challenge_id))"
+)
+INSERT_SOLVED = "INSERT OR IGNORE INTO solved (session, challenge_id) VALUES (?, ?)"
+SELECT_SOLVED = "SELECT challenge_id FROM solved WHERE session = ?"
 
 CAT_FOUND_VALUE = "found_value"
 CAT_IDENTIFIED_SYMBOL = "identified_symbol"
@@ -42,7 +50,7 @@ class ChallengeError(ValueError):
     """
 
 
-def _build_answer(spec: dict, binary: bytes):
+def _build_answer(spec: dict[str, Any], binary: bytes) -> AnswerSpec:
     category = spec.get("category")
     try:
         if category == CAT_FOUND_VALUE:
@@ -128,7 +136,7 @@ class InMemoryProgress:
     """
     A process-local progress store used for tests and ephemeral runs
     """
-    def __init__(self):
+    def __init__(self) -> None:
         self._solved: dict[str, set[str]] = {}
 
     def mark_solved(self, session: str, challenge_id: str) -> None:
@@ -148,30 +156,17 @@ class SqliteProgress:
             Path(self._path).parent.mkdir(parents = True, exist_ok = True)
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self._path, check_same_thread = False)
-        self._conn.execute(
-            f"CREATE TABLE IF NOT EXISTS {SOLVED_TABLE} ("
-            "session TEXT NOT NULL, "
-            "challenge_id TEXT NOT NULL, "
-            "PRIMARY KEY (session, challenge_id))"
-        )
+        self._conn.execute(CREATE_SOLVED)
         self._conn.commit()
 
     def mark_solved(self, session: str, challenge_id: str) -> None:
         with self._lock:
-            self._conn.execute(
-                f"INSERT OR IGNORE INTO {SOLVED_TABLE} "
-                "(session, challenge_id) VALUES (?, ?)",
-                (session,
-                 challenge_id)
-            )
+            self._conn.execute(INSERT_SOLVED, (session, challenge_id))
             self._conn.commit()
 
     def solved(self, session: str) -> set[str]:
         with self._lock:
-            rows = self._conn.execute(
-                f"SELECT challenge_id FROM {SOLVED_TABLE} "
-                "WHERE session = ?",
-                (session,
-                 )
-            ).fetchall()
+            rows = self._conn.execute(SELECT_SOLVED,
+                                      (session,
+                                       )).fetchall()
         return {row[0] for row in rows}

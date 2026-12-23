@@ -25,9 +25,9 @@ suite, not a dependency the engine leans on at runtime.
 
 Then it reads fixed offsets straight out of the header: `e_entry` at `0x18`,
 `e_shoff` at `0x28`, `e_shnum` at `0x3C`, and so on. For `gate` this yields
-`e_entry = 0x401060`, `e_shoff = 0x36a0` (13984), `e_shnum = 30`. `_validate_
-section_table` then bounds-checks the section table so a malformed file raises
-`NotAnElf` instead of reading out of range.
+`e_entry = 0x401060`, `e_shoff = 0x36a0` (13984), `e_shnum = 30`.
+`_validate_section_table` then bounds-checks the section table so a malformed
+file raises `NotAnElfError` instead of reading out of range.
 
 `parse_sections` reads all `e_shnum` section headers, then resolves each
 section's name. Names are not stored inline; each header holds a `name` offset
