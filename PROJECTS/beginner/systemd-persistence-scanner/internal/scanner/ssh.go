@@ -8,6 +8,11 @@ Checks authorized_keys files for forced command options, sshd_config
 for dangerous directives like PermitRootLogin and non-standard
 AuthorizedKeysFile paths, and detects ~/.ssh/rc login scripts.
 
+A planted key looks like any other key, so every key without such an
+option is listed as information. The list shows the fingerprint, which
+is also what sshd writes to its log, and a baseline diff then shows the
+keys that were added.
+
 MITRE ATT&CK:
   T1098.004 - Account Manipulation: SSH Authorized Keys
 */
@@ -15,7 +20,11 @@ MITRE ATT&CK:
 package scanner
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/CarterPerez-dev/sentinel/pkg/types"
@@ -24,6 +33,21 @@ import (
 const (
 	sshScannerName = "ssh"
 	mitreSSH       = "T1098.004"
+)
+
+var sshKeyOptions = []struct{ option, title string }{
+	{"command=", "Forced command in authorized_keys"},
+	{"environment=", "Environment override in authorized_keys"},
+}
+
+var (
+	sshKeyBlob = regexp.MustCompile(`\bAAAA[0-9A-Za-z+/]+={0,2}`)
+	sshdOption = regexp.MustCompile(`^\s*(\w+)\s*=?\s*(.*)`)
+	sshdQuotes = strings.NewReplacer(`"`, "", `'`, "")
+
+	standardKeysFile = regexp.MustCompile(
+		`^((%h/|/home/%u/)?\.ssh/authorized_keys2?|(?i:none))$`,
+	)
 )
 
 func init() {
@@ -37,14 +61,15 @@ func (s *SSHScanner) Name() string {
 }
 
 func (s *SSHScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
 	var findings []types.Finding
 
-	for _, home := range FindUserDirs(root) {
+	for _, home := range root.FindUserDirs() {
 		findings = append(
 			findings,
 			s.scanAuthorizedKeys(
+				root,
 				filepath.Join(
 					home, ".ssh", "authorized_keys",
 				),
@@ -53,6 +78,7 @@ func (s *SSHScanner) Scan(
 		findings = append(
 			findings,
 			s.scanAuthorizedKeys(
+				root,
 				filepath.Join(
 					home, ".ssh", "authorized_keys2",
 				),
@@ -60,37 +86,36 @@ func (s *SSHScanner) Scan(
 		)
 
 		rc := filepath.Join(home, ".ssh", "rc")
-		if FileExists(rc) {
+		if root.FileExists(rc) {
 			findings = append(findings, types.Finding{
 				Scanner:  sshScannerName,
 				Severity: types.SeverityMedium,
 				Title:    "SSH rc script detected",
 				Path:     rc,
-				Evidence: "~/.ssh/rc executes on every SSH login",
-				MITRE:    mitreSSH,
+				Evidence: withChecksum(
+					root, rc,
+					"~/.ssh/rc executes on every SSH login",
+				),
+				MITRE: mitreSSH,
 			})
 			findings = append(
 				findings,
 				ScanFileForPatterns(
-					rc, sshScannerName, mitreSSH,
+					root, rc, sshScannerName, mitreSSH,
 				)...,
 			)
 		}
 	}
 
-	sshdConfig := ResolveRoot(root, "/etc/ssh/sshd_config")
 	findings = append(
 		findings,
-		s.scanSSHDConfig(sshdConfig)...,
+		s.scanSSHDConfig(root, "/etc/ssh/sshd_config")...,
 	)
 
-	sshdConfigD := ResolveRoot(
-		root, "/etc/ssh/sshd_config.d",
-	)
-	for _, path := range ListFiles(sshdConfigD) {
+	for _, path := range root.ListFiles("/etc/ssh/sshd_config.d") {
 		findings = append(
 			findings,
-			s.scanSSHDConfig(path)...,
+			s.scanSSHDConfig(root, path)...,
 		)
 	}
 
@@ -98,99 +123,123 @@ func (s *SSHScanner) Scan(
 }
 
 func (s *SSHScanner) scanAuthorizedKeys(
-	path string,
+	root *Root, path string,
 ) []types.Finding {
-	lines := ReadLines(path)
-	if lines == nil {
-		return nil
-	}
-
 	var findings []types.Finding
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+	for _, line := range root.ReadLines(path) {
+		if IsCommentOrEmpty(line) {
 			continue
 		}
-
-		if strings.Contains(trimmed, "command=") {
-			findings = append(findings, types.Finding{
-				Scanner:  sshScannerName,
-				Severity: types.SeverityHigh,
-				Title:    "Forced command in authorized_keys",
-				Path:     path,
-				Evidence: truncate(trimmed),
-				MITRE:    mitreSSH,
-			})
-		}
-
-		if strings.Contains(trimmed, "environment=") {
-			findings = append(findings, types.Finding{
-				Scanner:  sshScannerName,
-				Severity: types.SeverityHigh,
-				Title:    "Environment override in authorized_keys",
-				Path:     path,
-				Evidence: truncate(trimmed),
-				MITRE:    mitreSSH,
-			})
-		}
-	}
-	return findings
-}
-
-func (s *SSHScanner) scanSSHDConfig(
-	path string,
-) []types.Finding {
-	lines := ReadLines(path)
-	if lines == nil {
-		return nil
-	}
-
-	var findings []types.Finding
-	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		lower := strings.ToLower(trimmed)
 
-		if strings.HasPrefix(lower, "permitrootlogin") &&
-			strings.Contains(lower, "yes") {
+		dangerous := false
+		for _, known := range sshKeyOptions {
+			if !strings.Contains(
+				strings.ToLower(trimmed), known.option,
+			) {
+				continue
+			}
+			dangerous = true
 			findings = append(findings, types.Finding{
 				Scanner:  sshScannerName,
-				Severity: types.SeverityMedium,
-				Title:    "PermitRootLogin enabled",
+				Severity: types.SeverityHigh,
+				Title:    known.title,
 				Path:     path,
 				Evidence: trimmed,
 				MITRE:    mitreSSH,
 			})
 		}
 
-		if strings.HasPrefix(lower, "authorizedkeysfile") {
-			val := strings.Fields(trimmed)
-			if len(val) >= 2 {
-				keyPath := val[1]
-				if !strings.Contains(
-					keyPath, ".ssh/authorized_keys",
-				) {
-					findings = append(
-						findings, types.Finding{
-							Scanner:  sshScannerName,
-							Severity: types.SeverityHigh,
-							Title:    "Non-standard AuthorizedKeysFile path",
-							Path:     path,
-							Evidence: trimmed,
-							MITRE:    mitreSSH,
-						},
-					)
-				}
-			}
+		if !dangerous {
+			findings = append(findings, types.Finding{
+				Scanner:  sshScannerName,
+				Severity: types.SeverityInfo,
+				Title:    "SSH key authorized for login",
+				Path:     path,
+				Evidence: sshKeyBlob.ReplaceAllStringFunc(
+					trimmed, keyFingerprint,
+				),
+				MITRE: mitreSSH,
+			})
 		}
 	}
 	return findings
 }
 
-const maxKeyLineLen = 120
-
-func truncate(s string) string {
-	if len(s) <= maxKeyLineLen {
-		return s
+func keyFingerprint(blob string) string {
+	key, err := base64.StdEncoding.DecodeString(blob)
+	if err != nil {
+		return blob
 	}
-	return s[:maxKeyLineLen] + "..."
+	sum := sha256.Sum256(key)
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+}
+
+func (s *SSHScanner) scanSSHDConfig(
+	root *Root, path string,
+) []types.Finding {
+	var findings []types.Finding
+	for _, line := range root.ReadLines(path) {
+		title, sev := judgeSSHDOption(parseSSHDOption(line))
+		if title == "" {
+			continue
+		}
+		findings = append(findings, types.Finding{
+			Scanner:  sshScannerName,
+			Severity: sev,
+			Title:    title,
+			Path:     path,
+			Evidence: strings.TrimSpace(line),
+			MITRE:    mitreSSH,
+		})
+	}
+	return findings
+}
+
+func parseSSHDOption(line string) (keyword string, args []string) {
+	option := sshdOption.FindStringSubmatch(sshdQuotes.Replace(line))
+	if option == nil {
+		return "", nil
+	}
+	for _, arg := range strings.Fields(option[2]) {
+		if strings.HasPrefix(arg, "#") {
+			break
+		}
+		args = append(args, arg)
+	}
+	return strings.ToLower(option[1]), args
+}
+
+func judgeSSHDOption(
+	keyword string, args []string,
+) (title string, sev types.Severity) {
+	if len(args) == 0 {
+		return "", types.SeverityInfo
+	}
+
+	switch keyword {
+	case "permitrootlogin":
+		if strings.EqualFold(args[0], "yes") {
+			return "PermitRootLogin enabled", types.SeverityMedium
+		}
+	case "authorizedkeysfile":
+		if slices.ContainsFunc(args, isNonStandardKeysFile) {
+			return "Non-standard AuthorizedKeysFile path",
+				types.SeverityHigh
+		}
+	case "authorizedkeyscommand":
+		if strings.EqualFold(args[0], "none") {
+			break
+		}
+		sev = types.SeverityMedium
+		if TempDirPattern.MatchString(args[0]) {
+			sev = types.SeverityHigh
+		}
+		return "AuthorizedKeysCommand supplies login keys", sev
+	}
+	return "", types.SeverityInfo
+}
+
+func isNonStandardKeysFile(path string) bool {
+	return !standardKeysFile.MatchString(path)
 }

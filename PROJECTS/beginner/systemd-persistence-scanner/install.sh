@@ -14,7 +14,7 @@ info()  { printf "${CYAN}▸${NC} %s\n" "$1"; }
 ok()    { printf "${GREEN}✓${NC} %s\n" "$1"; }
 fail()  { printf "${RED}✗${NC} %s\n" "$1"; exit 1; }
 
-MIN_GO="1.25"
+MIN_GO=$(awk '$1 == "go" { print $2 }' go.mod)
 
 check_go() {
     if ! command -v go &>/dev/null; then
@@ -22,7 +22,7 @@ check_go() {
     fi
 
     local ver
-    ver=$(go version | grep -oP 'go\K[0-9]+\.[0-9]+')
+    ver=$(go version | grep -oP 'go\K[0-9]+(\.[0-9]+)+')
 
     if ! printf '%s\n%s\n' "$MIN_GO" "$ver" \
         | sort -V | head -n1 | grep -qx "$MIN_GO"; then
@@ -42,18 +42,21 @@ check_just() {
 
 build() {
     info "Building sentinel..."
-    go build -ldflags="-s -w" -o bin/sentinel ./cmd/sentinel
+    CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/sentinel ./cmd/sentinel
     local size
     size=$(du -h bin/sentinel | cut -f1)
     ok "Built bin/sentinel ($size)"
 }
 
+# No -race here: it needs a C compiler, and nothing else in this script does.
 run_tests() {
     info "Running tests..."
-    if go test -race ./... >/dev/null 2>&1; then
+    local output
+    if output=$(go test ./... 2>&1); then
         ok "All tests passed"
     else
-        fail "Tests failed. Run 'go test -v ./...' for details."
+        printf "%s\n" "$output"
+        fail "Tests failed"
     fi
 }
 

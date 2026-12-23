@@ -21,6 +21,7 @@ import (
 const (
 	sshrcScannerName = "sshrc"
 	mitreSSHRC       = "T1546.004"
+	sshrcPath        = "/etc/ssh/sshrc"
 )
 
 func init() {
@@ -34,12 +35,11 @@ func (s *SSHRCScanner) Name() string {
 }
 
 func (s *SSHRCScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
 	var findings []types.Finding
 
-	sshrc := ResolveRoot(root, "/etc/ssh/sshrc")
-	if !FileExists(sshrc) {
+	if !root.FileExists(sshrcPath) {
 		return nil
 	}
 
@@ -47,24 +47,26 @@ func (s *SSHRCScanner) Scan(
 		Scanner:  sshrcScannerName,
 		Severity: types.SeverityMedium,
 		Title:    "System-wide sshrc login script exists",
-		Path:     sshrc,
-		Evidence: "/etc/ssh/sshrc runs on every SSH login",
-		MITRE:    mitreSSHRC,
+		Path:     sshrcPath,
+		Evidence: withChecksum(
+			root, sshrcPath, sshrcPath+" runs on every SSH login",
+		),
+		MITRE: mitreSSHRC,
 	})
 
 	findings = append(
 		findings,
 		ScanFileForPatterns(
-			sshrc, sshrcScannerName, mitreSSHRC,
+			root, sshrcPath, sshrcScannerName, mitreSSHRC,
 		)...,
 	)
 
-	if IsWorldWritable(sshrc) {
+	if root.IsWorldWritable(sshrcPath) {
 		findings = append(findings, types.Finding{
 			Scanner:  sshrcScannerName,
 			Severity: types.SeverityMedium,
 			Title:    "World-writable sshrc script",
-			Path:     sshrc,
+			Path:     sshrcPath,
 			Evidence: "Any user can modify this login script",
 			MITRE:    mitreSSHRC,
 		})

@@ -4,10 +4,24 @@ systemd.go
 
 Scans systemd unit files for persistence indicators
 
-Enumerates service and timer units across system and user directories,
-parses Exec directives, and flags units that show signs of attacker
-installation: suspicious commands, non-standard paths, world-writable
-files, and recent modification timestamps.
+Enumerates service, socket, path, and timer units across system and user
+directories, parses the directives that run a command, set the
+environment, or name a watched path, and flags units that show signs of
+attacker installation: suspicious commands, preloaded libraries, a
+trigger in a temp directory, world-writable files, and recent
+modification timestamps. A timer holds nothing but a schedule, so only
+the last two apply to it. Files named by EnvironmentFile directives are
+read as well, see envfile.go.
+
+The directories are those systemd loads units from by default. The ones
+it fills itself at boot, for generated and transient units, are left
+out. /lib/systemd/system is where units live on distributions that still
+keep /lib apart from /usr/lib.
+
+When two of them are the same place, its units are reported under the
+one that comes first. systemd installs /etc/xdg/systemd/user as a link
+to /etc/systemd/user, and most distributions link /lib to /usr/lib, so
+the usual names stand in front.
 
 MITRE ATT&CK:
   T1543.002 - Create or Modify System Process: Systemd Service
@@ -18,6 +32,8 @@ package scanner
 
 import (
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,22 +45,35 @@ const (
 	mitreSystemd       = "T1543.002"
 	mitreTimer         = "T1053.006"
 	mitrePath          = "T1543.002"
+	environmentFileKey = "EnvironmentFile"
 )
 
 var systemdDirs = []string{
+	"/etc/systemd/system.control",
 	"/etc/systemd/system",
+	"/etc/systemd/system.attached",
 	"/run/systemd/system",
+	"/usr/local/lib/systemd/system",
 	"/usr/lib/systemd/system",
+	"/lib/systemd/system",
+	"/etc/systemd/user",
+	"/etc/xdg/systemd/user",
+	"/run/systemd/user",
+	"/usr/local/share/systemd/user",
+	"/usr/share/systemd/user",
+	"/usr/local/lib/systemd/user",
+	"/usr/lib/systemd/user",
 }
 
-var execDirectives = []string{
-	"ExecStart=",
-	"ExecStartPre=",
-	"ExecStartPost=",
-	"ExecStop=",
-	"ExecStopPost=",
-	"ExecReload=",
+var systemdHomeDirs = []string{
+	".config/systemd/user.control",
+	".config/systemd/user",
+	".local/share/systemd/user",
 }
+
+var unitDirective = regexp.MustCompile(
+	`^\s*((?:Exec|Environment|Path|DirectoryNotEmpty)\w*)\s*=\s*(.*)`,
+)
 
 func init() {
 	Register(&SystemdScanner{})
@@ -57,37 +86,32 @@ func (s *SystemdScanner) Name() string {
 }
 
 func (s *SystemdScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
+	homes := root.FindUserDirs()
+	dirs := slices.Clone(systemdDirs)
+	for _, home := range homes {
+		for _, dir := range systemdHomeDirs {
+			dirs = append(dirs, filepath.Join(home, dir))
+		}
+	}
+
+	env := &environmentSearch{
+		root: root, homes: homes, read: map[string]bool{},
+	}
 	var findings []types.Finding
-
-	for _, dir := range systemdDirs {
-		resolved := ResolveRoot(root, dir)
-		findings = append(
-			findings,
-			s.scanDir(resolved)...,
-		)
+	for _, dir := range root.Distinct(dirs) {
+		findings = append(findings, s.scanDir(root, dir, env)...)
 	}
-
-	for _, home := range FindUserDirs(root) {
-		userDir := filepath.Join(
-			home, ".config", "systemd", "user",
-		)
-		findings = append(
-			findings,
-			s.scanDir(userDir)...,
-		)
-	}
-
 	return findings
 }
 
 func (s *SystemdScanner) scanDir(
-	dir string,
+	root *Root, dir string, env *environmentSearch,
 ) []types.Finding {
 	var findings []types.Finding
 
-	files := ListFiles(dir)
+	files := root.ListFiles(dir)
 	for _, path := range files {
 		ext := filepath.Ext(path)
 		if ext != ".service" && ext != ".timer" &&
@@ -105,19 +129,19 @@ func (s *SystemdScanner) scanDir(
 
 		findings = append(
 			findings,
-			s.analyzeUnit(path, mitre)...,
+			s.analyzeUnit(root, path, mitre, env)...,
 		)
 	}
 
-	entries := ListDir(dir)
+	entries := root.ListDir(dir)
 	for _, e := range entries {
-		if e.IsDir() && strings.HasSuffix(e.Name(), ".d") {
+		if strings.HasSuffix(e.Name(), dropInSuffix) {
 			dropinDir := filepath.Join(dir, e.Name())
-			for _, f := range ListFiles(dropinDir) {
+			for _, f := range root.ListFiles(dropinDir) {
 				if strings.HasSuffix(f, ".conf") {
 					findings = append(
 						findings,
-						s.analyzeUnit(f, mitreSystemd)...,
+						s.analyzeUnit(root, f, mitreSystemd, env)...,
 					)
 				}
 			}
@@ -128,38 +152,32 @@ func (s *SystemdScanner) scanDir(
 }
 
 func (s *SystemdScanner) analyzeUnit(
-	path, mitre string,
+	root *Root, path, mitre string, env *environmentSearch,
 ) []types.Finding {
 	var findings []types.Finding
-	lines := ReadLines(path)
+	var environmentFiles []string
 
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		for _, directive := range execDirectives {
-			if !strings.HasPrefix(trimmed, directive) {
-				continue
-			}
-			cmd := strings.TrimPrefix(trimmed, directive)
-			cmd = strings.TrimPrefix(cmd, "-")
-
-			matched, sev, label := MatchLine(cmd)
-			if matched {
-				findings = append(findings, types.Finding{
-					Scanner:  systemdScannerName,
-					Severity: sev,
-					Title: "Suspicious " +
-						strings.TrimSuffix(
-							directive, "=",
-						) + ": " + label,
-					Path:     path,
-					Evidence: trimmed,
-					MITRE:    mitre,
-				})
-			}
+	for _, d := range readDirectives(root, path, unitDirective) {
+		matched, sev, label := MatchLine(d.value)
+		if matched {
+			findings = append(findings, types.Finding{
+				Scanner:  systemdScannerName,
+				Severity: sev,
+				Title:    "Suspicious " + d.key + ": " + label,
+				Path:     path,
+				Evidence: d.line,
+				MITRE:    mitre,
+			})
+		}
+		if d.key == environmentFileKey {
+			environmentFiles = append(environmentFiles, d.value)
 		}
 	}
+	findings = append(
+		findings, env.scan(path, mitre, environmentFiles)...,
+	)
 
-	if IsWorldWritable(path) {
+	if root.IsWorldWritable(path) {
 		findings = append(findings, types.Finding{
 			Scanner:  systemdScannerName,
 			Severity: types.SeverityMedium,
@@ -170,14 +188,16 @@ func (s *SystemdScanner) analyzeUnit(
 		})
 	}
 
-	if ModifiedWithin(path, 24*time.Hour) {
+	if root.ModifiedWithin(path, 24*time.Hour) {
 		findings = append(findings, types.Finding{
 			Scanner:  systemdScannerName,
 			Severity: types.SeverityMedium,
 			Title:    "Recently modified unit file",
 			Path:     path,
-			Evidence: "Modified within the last 24 hours",
-			MITRE:    mitre,
+			Evidence: withChecksum(
+				root, path, "Modified within the last 24 hours",
+			),
+			MITRE: mitre,
 		})
 	}
 

@@ -6,118 +6,208 @@ ssh_test.go
 package scanner
 
 import (
-	"path/filepath"
-	"strings"
+	"fmt"
+	"slices"
 	"testing"
-
-	"github.com/CarterPerez-dev/sentinel/pkg/types"
 )
 
 func TestSSHScanner_CleanKeys(t *testing.T) {
-	s := &SSHScanner{}
-	path := filepath.Join(
-		testdataDir(), "ssh", "clean-authorized-keys",
+	assertFixture(
+		t, &SSHScanner{}, "/root/.ssh/authorized_keys",
+		"ssh/clean-authorized-keys",
+		"INFO SSH key authorized for login",
+		"INFO SSH key authorized for login",
+	)
+}
+
+func TestSSHScanner_AuthorizedKeys(t *testing.T) {
+	const (
+		key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA" +
+			"IOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+		fingerprint = "ssh-ed25519 " +
+			"SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
+		login   = "INFO SSH key authorized for login: "
+		command = "HIGH Forced command in authorized_keys: "
+		env     = "HIGH Environment override in authorized_keys: "
 	)
 
-	findings := s.scanAuthorizedKeys(path)
-	if len(findings) > 0 {
-		t.Errorf(
-			"clean keys produced %d findings, want 0",
-			len(findings),
-		)
+	tests := []struct {
+		name string
+		line string
+		want []string
+	}{
+		{
+			name: "plain key",
+			line: key + " admin@deploy",
+			want: []string{login + fingerprint + " admin@deploy"},
+		},
+		{
+			name: "key with a source address",
+			line: `from="192.0.2.0/24" ` + key,
+			want: []string{
+				login + `from="192.0.2.0/24" ` + fingerprint,
+			},
+		},
+		{
+			name: "forced command",
+			line: `command="/tmp/.b" ` + key,
+			want: []string{command + `command="/tmp/.b" ` + key},
+		},
+		{
+			name: "option names in other spellings",
+			line: `COMMAND="/tmp/.b",Environment="A=b" ` + key,
+			want: []string{
+				command + `COMMAND="/tmp/.b",Environment="A=b" ` + key,
+				env + `COMMAND="/tmp/.b",Environment="A=b" ` + key,
+			},
+		},
+		{
+			name: "commented out",
+			line: "# " + key,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tree := t.TempDir()
+			plantFile(
+				t, tree, "/root/.ssh/authorized_keys", tt.line+"\n",
+			)
+
+			var got []string
+			for _, f := range scanTree(t, &SSHScanner{}, tree) {
+				got = append(got, fmt.Sprintf(
+					"%s %s: %s", f.Severity.Label(), f.Title, f.Evidence,
+				))
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("findings = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSSHScanner_SSHDOptions(t *testing.T) {
+	const (
+		rootLogin = "MEDIUM PermitRootLogin enabled"
+		keysFile  = "HIGH Non-standard AuthorizedKeysFile path"
+		keysCmd   = "AuthorizedKeysCommand supplies login keys"
+	)
+
+	tests := []struct {
+		want  []string
+		lines []string
+	}{
+		{
+			want: []string{rootLogin},
+			lines: []string{
+				"PermitRootLogin yes",
+				"permitrootlogin\tYES",
+				"PermitRootLogin=yes",
+				`PermitRootLogin = "yes"`,
+				`"PermitRootLogin" 'yes' # no`,
+			},
+		},
+		{
+			want: []string{keysFile},
+			lines: []string{
+				"AuthorizedKeysFile /opt/.keys/%u",
+				"AuthorizedKeysFile=/opt/.keys/%u",
+				`AuthorizedKeysFile .ssh/authorized_keys "/opt/k"`,
+				"AuthorizedKeysFile /dev/shm/.ssh/authorized_keys",
+				"AuthorizedKeysFile .ssh/authorized_keys_evil",
+				"AuthorizedKeysFile ~/.ssh/authorized_keys",
+			},
+		},
+		{
+			want:  []string{"MEDIUM " + keysCmd},
+			lines: []string{"AuthorizedKeysCommand /opt/.keys/cmd %u"},
+		},
+		{
+			want: []string{"HIGH " + keysCmd},
+			lines: []string{
+				`AuthorizedKeysCommand="/dev/shm/.keys/cmd" %u`,
+			},
+		},
+		{
+			lines: []string{
+				"",
+				"PermitRootLogin",
+				"PermitRootLogin no # yes was the old value",
+				"PermitRootLogin prohibit-password",
+				"#PermitRootLogin yes",
+				"AuthorizedKeysFile none",
+				"AuthorizedKeysFile .ssh/authorized_keys # /opt/k",
+				"AuthorizedKeysFile .ssh/authorized_keys " +
+					".ssh/authorized_keys2",
+				"AuthorizedKeysFile %h/.ssh/authorized_keys",
+				"AuthorizedKeysFile /home/%u/.ssh/authorized_keys",
+				"AuthorizedKeysCommand none",
+				"AuthorizedKeysCommandUser root",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		for _, line := range tt.lines {
+			t.Run(line, func(t *testing.T) {
+				tree := t.TempDir()
+				plantFile(t, tree, "/etc/ssh/sshd_config", line+"\n")
+
+				assertTitles(
+					t, scanTree(t, &SSHScanner{}, tree), tt.want...,
+				)
+			})
+		}
 	}
 }
 
 func TestSSHScanner_CommandKeys(t *testing.T) {
-	s := &SSHScanner{}
-	path := filepath.Join(
-		testdataDir(), "ssh", "command-authorized-keys",
-	)
-
-	findings := s.scanAuthorizedKeys(path)
-	if len(findings) < 2 {
-		t.Fatalf(
-			"command keys: got %d findings, want >= 2",
-			len(findings),
-		)
-	}
-
-	hasCommand := false
-	hasEnv := false
-	for _, f := range findings {
-		if f.Severity == types.SeverityHigh {
-			switch {
-			case strings.Contains(f.Title, "Forced command"):
-				hasCommand = true
-			case strings.Contains(
-				f.Title, "Environment override",
-			):
-				hasEnv = true
-			}
-		}
-	}
-
-	if !hasCommand {
-		t.Error("expected finding for command= option")
-	}
-	if !hasEnv {
-		t.Error("expected finding for environment= option")
+	for _, path := range []string{
+		"/root/.ssh/authorized_keys",
+		"/home/a/.ssh/authorized_keys2",
+	} {
+		t.Run(path, func(t *testing.T) {
+			assertFixture(
+				t, &SSHScanner{}, path,
+				"ssh/command-authorized-keys",
+				"HIGH Forced command in authorized_keys",
+				"HIGH Environment override in authorized_keys",
+				"INFO SSH key authorized for login",
+			)
+		})
 	}
 }
 
-func TestSSHScanner_SSHDConfigDangerous(t *testing.T) {
-	s := &SSHScanner{}
-	path := filepath.Join(
-		testdataDir(), "ssh", "sshd_config-dangerous",
+func TestSSHScanner_LoginScript(t *testing.T) {
+	tree := t.TempDir()
+	plantFile(t, tree, "/home/a/.ssh/rc", downloadExec+"\n")
+
+	assertTitles(
+		t, scanTree(t, &SSHScanner{}, tree),
+		"MEDIUM SSH rc script detected",
+		"HIGH download-and-execute chain",
 	)
+}
 
-	findings := s.scanSSHDConfig(path)
-	if len(findings) < 2 {
-		t.Fatalf(
-			"dangerous sshd_config: got %d findings, want >= 2",
-			len(findings),
-		)
-	}
-
-	hasRootLogin := false
-	hasKeysFile := false
-	for _, f := range findings {
-		switch {
-		case strings.Contains(
-			f.Title, "PermitRootLogin",
-		):
-			hasRootLogin = true
-		case strings.Contains(
-			f.Title, "AuthorizedKeysFile",
-		):
-			hasKeysFile = true
-		}
-	}
-
-	if !hasRootLogin {
-		t.Error("expected finding for PermitRootLogin yes")
-	}
-	if !hasKeysFile {
-		t.Error(
-			"expected finding for non-standard AuthorizedKeysFile",
-		)
+func TestSSHScanner_SSHDConfigDangerous(t *testing.T) {
+	for _, path := range []string{
+		"/etc/ssh/sshd_config",
+		"/etc/ssh/sshd_config.d/x.conf",
+	} {
+		t.Run(path, func(t *testing.T) {
+			assertFixture(
+				t, &SSHScanner{}, path, "ssh/sshd_config-dangerous",
+				"MEDIUM PermitRootLogin enabled",
+				"HIGH Non-standard AuthorizedKeysFile path",
+			)
+		})
 	}
 }
 
 func TestSSHScanner_SSHDConfigClean(t *testing.T) {
-	s := &SSHScanner{}
-	path := filepath.Join(
-		testdataDir(), "ssh", "sshd_config-clean",
+	assertFixture(
+		t, &SSHScanner{}, "/etc/ssh/sshd_config",
+		"ssh/sshd_config-clean",
 	)
-
-	findings := s.scanSSHDConfig(path)
-	if len(findings) > 0 {
-		t.Errorf(
-			"clean sshd_config produced %d findings, want 0",
-			len(findings),
-		)
-		for _, f := range findings {
-			t.Logf("  finding: %s (%s)", f.Title, f.Evidence)
-		}
-	}
 }

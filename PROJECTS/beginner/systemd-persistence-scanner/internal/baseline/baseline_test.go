@@ -8,6 +8,7 @@ package baseline
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/CarterPerez-dev/sentinel/pkg/types"
@@ -63,6 +64,21 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 }
 
+func TestSave_NoFindingsIsAnEmptyList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	if err := Save(path, nil, "test-host"); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path) //nolint:gosec
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"findings": []`) {
+		t.Errorf("findings is not an empty list:\n%s", data)
+	}
+}
+
 func TestDiff(t *testing.T) {
 	baselineFindings := []types.Finding{
 		{
@@ -113,5 +129,65 @@ func TestDiff(t *testing.T) {
 			"new finding title = %q, want %q",
 			newFindings[0].Title, "new malicious entry",
 		)
+	}
+}
+
+func TestDiff_KnowsSavedFindingsInAnyEncoding(t *testing.T) {
+	var findings []types.Finding
+	for _, text := range []string{
+		"b\xfccher.tar",
+		"\xff\xfe\x00c\x00u\x00r\x00l",
+		"cut off \xe2\x82",
+		"half of a pair \xed\xa0\x80",
+		"replaced \ufffd",
+		"<b> & \u2028 \x1b[J",
+	} {
+		findings = append(
+			findings,
+			types.Finding{Path: "/etc/cron.d/job", Evidence: text},
+			types.Finding{Path: "/etc/cron.d/" + text},
+		)
+	}
+
+	path := filepath.Join(t.TempDir(), "baseline.json")
+	if err := Save(path, findings, "test-host"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Diff(snap, findings); len(got) != 0 {
+		t.Errorf("saved findings count as new: %q", got)
+	}
+
+	added := types.Finding{
+		Path: "/etc/cron.d/job", Evidence: "b\xfccher.zip",
+	}
+	got := Diff(snap, append(findings, added))
+	if len(got) != 1 || got[0] != added {
+		t.Errorf("diff = %q, want only %q", got, added)
+	}
+}
+
+func TestDiff_SecondFindingInAKnownFile(t *testing.T) {
+	known := types.Finding{
+		Scanner:  "cron",
+		Severity: types.SeverityMedium,
+		Title:    "Suspicious cron entry: network tool invocation",
+		Path:     "/etc/cron.d/app",
+		Evidence: "* * * * * root curl http://health.example.com",
+	}
+	added := known
+	added.Evidence = "* * * * * root curl http://c2.example.com"
+	rescored := known
+	rescored.Severity = types.SeverityHigh
+
+	got := Diff(
+		Snapshot{Findings: []types.Finding{known}},
+		[]types.Finding{rescored, added},
+	)
+	if len(got) != 1 || got[0] != added {
+		t.Errorf("diff = %+v, want only %+v", got, added)
 	}
 }

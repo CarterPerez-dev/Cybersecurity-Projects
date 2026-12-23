@@ -7,6 +7,9 @@ Root cobra command and global flag definitions
 Defines the sentinel root command with persistent flags for JSON
 output, minimum severity filtering, verbose mode, and custom scan
 root. Subcommands are attached in their respective init functions.
+Usage text follows a mistake on the command line, but not an error that
+comes up once a command is running. The help text takes the scanner
+names from the registry, so a new scanner shows up there by itself.
 */
 
 package cli
@@ -14,17 +17,20 @@ package cli
 import (
 	"log/slog"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/CarterPerez-dev/sentinel/internal/ui"
+	"github.com/CarterPerez-dev/sentinel/internal/scanner"
+	"github.com/CarterPerez-dev/sentinel/pkg/types"
 )
 
-const fallbackHostname = "unknown"
+const namesPerLine = 6
 
 var (
 	flagJSON        bool
-	flagMinSeverity string
+	flagMinSeverity types.Severity
 	flagVerbose     bool
 	flagRoot        string
 	flagIgnoreFile  string
@@ -33,18 +39,30 @@ var (
 var rootCmd = &cobra.Command{
 	Use:   "sentinel",
 	Short: "Linux persistence mechanism scanner",
-	Long: `sentinel scans a Linux system for persistence mechanisms
-across systemd, cron, shell profiles, SSH, LD_PRELOAD,
-kernel modules, udev rules, init.d, XDG autostart, at jobs,
-MOTD scripts, and PAM modules.`,
+	Long: `sentinel scans a Linux system for persistence mechanisms:
+places that run a program again after a reboot or a login.
+
+Scanners, as named in findings and ignore rules:
+` + scannerNames(),
 	PersistentPreRun: func(
 		cmd *cobra.Command, args []string,
 	) {
+		cmd.SilenceUsage = true
 		configureLogging()
-		if !flagJSON {
-			ui.PrintBanner()
-		}
 	},
+}
+
+func scannerNames() string {
+	var names []string
+	for _, s := range scanner.All() {
+		names = append(names, s.Name())
+	}
+
+	var lines []string
+	for line := range slices.Chunk(names, namesPerLine) {
+		lines = append(lines, "  "+strings.Join(line, ", "))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func configureLogging() {
@@ -65,8 +83,8 @@ func init() {
 		&flagJSON, "json", false,
 		"output results as JSON",
 	)
-	rootCmd.PersistentFlags().StringVar(
-		&flagMinSeverity, "min-severity", "info",
+	rootCmd.PersistentFlags().Var(
+		&flagMinSeverity, "min-severity",
 		"minimum severity to report (info|low|medium|high|critical)",
 	)
 	rootCmd.PersistentFlags().BoolVar(

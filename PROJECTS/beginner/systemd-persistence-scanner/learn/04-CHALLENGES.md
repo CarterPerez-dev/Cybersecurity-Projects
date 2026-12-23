@@ -17,7 +17,7 @@ Docker containers can be configured to restart automatically, and Docker volumes
 - Check /etc/systemd/system/docker.service.d/ for drop-in overrides
 - MITRE technique: T1610 (Deploy Container)
 
-**Test it works:** Create testdata/docker/daemon.json with an insecure configuration and verify the scanner flags it.
+**Test it works:** Create testdata/docker/daemon.json with an insecure configuration and link it to testdata/etc/docker/daemon.json. `sentinel scan --root testdata` should then report it.
 
 ### 2. Add Cloud-Init Persistence Scanner
 
@@ -100,7 +100,8 @@ When a finding references a suspicious file, incident responders need to verify 
 **What you'll learn:** How forensic tools chain evidence with cryptographic hashes, and the performance implications of hashing files during a scan.
 
 **Hints:**
-- Use `crypto/sha256` and `io.Copy()` for streaming hash computation
+- Start with `Root.Checksum()` in root.go. It hashes a file without loading it into memory, for the findings about whole files that a baseline compares
+- That method returns the first half of the hash. To look a file up in a malware database you need all of it
 - Only hash regular files, not directories or symlinks
 - Add the hash to both terminal and JSON output
 - Consider a `--no-hash` flag for performance-sensitive environments
@@ -183,10 +184,11 @@ Instead of a point-in-time scan, build a timeline that shows when each persisten
 Attackers know about persistence scanners. They use techniques to evade detection:
 
 - Unicode homoglyphs in filenames (using Cyrillic "е" instead of Latin "e")
-- Null bytes in file content to break line-based parsing
-- Extremely long lines to exhaust regex engines (ReDoS)
-- Symlinks pointing outside the scan root
+- Null bytes in file content to break line-based parsing (bash and dash drop them, so `cu<NUL>rl` in a `.bashrc` runs as `curl`, but no pattern matches it)
+- Thousands of matching lines in one file, to bury the finding that matters and to make the report huge
 - Hidden files (dotfiles) in unexpected locations
+
+Links that lead out of the scan root, named pipes and devices in place of a config file, and oversized files are already handled in root.go. Read that file first; it shows the kind of thinking this challenge needs.
 
 **What to build:** Harden the scanner against these evasion techniques.
 
@@ -194,8 +196,8 @@ Attackers know about persistence scanners. They use techniques to evade detectio
 
 **Specific checks to add:**
 - Detect non-ASCII characters in filenames and flag them
-- Follow symlinks cautiously (resolve and verify they stay within the scan root)
-- Set a maximum line length for pattern matching
+- Match a line the way the shell reads it, without its null bytes
+- Report a finding that repeats in one file a limited number of times, together with the total. Keep the limit per title, or a flood of harmless lines hides the dangerous one
 - Scan dotfiles explicitly (some scanners skip them)
 
 ### 11. Add CIS Benchmark Cross-Reference
@@ -210,7 +212,7 @@ Map sentinel findings to CIS Benchmark controls for the target distribution. A f
 
 ### 12. Benchmark and Optimize Pattern Matching
 
-The current pattern engine runs all 16 regexes against every line. On systems with thousands of configuration files, this could become a bottleneck.
+The current pattern engine runs all 18 patterns against every line. On systems with thousands of configuration files, this could become a bottleneck.
 
 **What to build:** Add benchmarks using `testing.B`, profile the pattern engine, and optimize hot paths.
 
