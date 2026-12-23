@@ -32,7 +32,7 @@ func (p kdfParams) valid() bool {
 	if p.threads == 0 || p.time == 0 {
 		return false
 	}
-	if p.memory > argonMaxMemory {
+	if p.time > argonMaxTime || p.memory > argonMaxMemory {
 		return false
 	}
 	return p.memory >= 8*uint32(p.threads)

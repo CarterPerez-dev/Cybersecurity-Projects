@@ -7,8 +7,8 @@ A hands-on tour of every carrier, end to end, with the real output crypha produc
 
 Two things to know before you start:
 
-- crypha writes the recovered payload to **stdout** and a one-line status to **stderr**. On a terminal they run together, because the payload has no trailing newline. Redirect with `-o out.bin`, or use `--json`, when you want them cleanly separated.
-- A passphrase from any source (`-k`, `CRYPHA_PASSPHRASE`, or the interactive prompt) always encrypts. crypha never writes plaintext when you asked for a key.
+- crypha writes the recovered payload to **stdout** and a one-line status to **stderr**. On a terminal they run together, because the payload has no trailing newline. Redirect with `-o out.bin`, or use `--json`, when you want them cleanly separated. A payload that is binary or contains terminal control characters is never printed on a terminal, so `-o` is the way to get it.
+- A passphrase from any source (`-k`, `CRYPHA_PASSPHRASE`, or the interactive prompt) always encrypts. crypha never writes plaintext when you asked for a key, and it refuses an empty one.
 
 ## Sample covers
 
@@ -24,7 +24,7 @@ printf 'The quick brown fox jumps over the lazy dog.' > cover.txt
 printf 'https://angelamos.com/crypha' > qr.txt               # the QR's visible content
 ```
 
-The image carrier wants an 8-bit truecolor PNG (or a 24-bit BMP); the `-depth 8 PNG24:` above forces that, since ImageMagick otherwise defaults to a 16-bit PNG, which crypha refuses.
+The image carrier wants an 8-bit truecolor PNG (or a 24-bit BMP); the `-depth 8 PNG24:` above forces that, since ImageMagick otherwise defaults to a 16-bit PNG, which crypha refuses. The stego image is a PNG for both kinds of cover.
 
 ## What can it hide, and where
 
@@ -190,11 +190,11 @@ ENCRYPTED   no
 COMPRESSED  no
 ```
 
-`reveal` tries every technique, so you never have to remember which one you used.
+`reveal` tries every technique, so you never have to remember which one you used. A PDF carries one payload at a time: hiding another one replaces it, whichever technique put the first one there. An attachment holds up to 500 MiB and metadata up to 20 MiB, which is about as much as the PDF library reads back; `append` takes more.
 
 ## Encryption, end to end
 
-Set a passphrase, ask to encrypt, and (optionally) compress. Here the passphrase comes from the environment so it never lands in your shell history:
+Set a passphrase, ask to encrypt, and (optionally) compress. Here the passphrase comes from the environment, so that no prompt interrupts the tour. A line like this one ends up in your shell history, so for a real secret leave the variable out and type the passphrase at the prompt:
 
 ```console
 $ export CRYPHA_PASSPHRASE="correct horse battery staple"
@@ -215,20 +215,30 @@ Only the passphrase opens this.
 revealed 31 bytes via image -> (stdout)
 ```
 
-With the wrong one, it fails closed. The header is authenticated, so a bad key or a tampered byte fails to open rather than returning garbage:
+With the wrong one you get an error and no data. On a terminal, `reveal` first asks you for another passphrase, up to three times. `</dev/null` takes the terminal away, as in a script:
 
 ```console
-$ CRYPHA_PASSPHRASE="wrong" crypha reveal enc.png
+$ CRYPHA_PASSPHRASE="wrong" crypha reveal enc.png </dev/null
 crypha: decryption failed (wrong passphrase or tampered data)
 $ echo $?
 1
 ```
 
-## JSON for scripts
+The header is authenticated together with the ciphertext, so somebody who alters either of them causes the same error. A file that was damaged by accident is refused earlier, by a checksum: `reveal` then finds no payload, or reports a `checksum mismatch` if you name the format.
 
-Every command takes a global `--json`. `reveal --json` base64-encodes the payload so binary is safe to pipe:
+`-k` also says that you expect an encrypted payload. `stego.png` from above was hidden without a passphrase, so `reveal` refuses it instead of passing off a stranger's message as one from somebody who knows the key:
 
 ```console
+$ crypha reveal stego.png -k "correct horse battery staple"
+crypha: this payload is not encrypted, so anyone could have written it; leave out -k to read it anyway
+```
+
+## JSON for scripts
+
+Every command takes a global `--json`. `reveal --json` base64-encodes the payload so binary is safe to pipe. Unset the passphrase first, or these commands use it as well:
+
+```console
+$ unset CRYPHA_PASSPHRASE
 $ crypha hide --format image -i cover.png -o j.png -m "json demo" --json
 {
   "format": "image",
@@ -250,7 +260,9 @@ $ crypha reveal j.png --json
 
 ## The interactive wizard
 
-Run `crypha` with no arguments in a terminal and it launches the bubbletea wizard: pick an operation, choose a format, browse to a cover with the file picker, type your message or select a payload file, set the secure options, and watch a live capacity meter fill as it checks the fit before embedding. It is the same engine as the CLI, so anything above works there too, with nothing to memorize.
+Run `crypha` with no arguments in a terminal and it launches the bubbletea wizard: pick an operation, choose a format, browse to a cover with the file picker, type your message or select a payload file, set the secure options, and watch a live capacity meter fill as it checks the fit before embedding. It drives the same engine as the CLI, so every carrier and option above is there too, with nothing to memorize.
+
+Encryption is off until you turn it on. With `CRYPHA_PASSPHRASE` exported it starts switched on with that passphrase, and `reveal` tries it before it asks you for one. The text fields hold one line each: a paste with line breaks or tabs is refused rather than changed. Press tab in the message step to load such a text from a file. Be careful with text that was damaged on its way to you, where bytes are not valid UTF-8 or show up as the replacement character U+FFFD. Ctrl+v refuses it, but in an ordinary terminal paste the terminal library drops those characters before crypha sees them, and a passphrase would then be a different one.
 
 ```bash
 crypha

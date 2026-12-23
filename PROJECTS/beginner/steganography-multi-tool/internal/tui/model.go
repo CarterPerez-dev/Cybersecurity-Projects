@@ -10,6 +10,7 @@ package tui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/CarterPerez-dev/crypha/internal/config"
 	"github.com/CarterPerez-dev/crypha/internal/engine"
 	"github.com/CarterPerez-dev/crypha/internal/payload"
+	"github.com/CarterPerez-dev/crypha/internal/report"
 	"github.com/charmbracelet/bubbles/filepicker"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -34,8 +36,6 @@ const (
 	messageWidth     = 58
 	passFieldWidth   = 34
 	outFieldWidth    = 50
-	passLimit        = 256
-	pathLimit        = 512
 	maxRevealPrompts = 3
 	animStep         = 0.06
 	animInterval     = 45 * time.Millisecond
@@ -44,11 +44,15 @@ const (
 )
 
 var (
-	errNeedPayload    = errors.New("enter a message, or press tab to choose a payload file")
-	errEmptyFile      = errors.New("that file is empty; choose a file with contents")
-	errNeedPassphrase = errors.New("encryption is on: enter a passphrase or turn encryption off")
-	errNeedOutput     = errors.New("enter an output path")
-	errPayloadTooBig  = errors.New("payload does not fit: go back and shorten it, enable compression, or pick a roomier carrier")
+	errNeedPayload     = errors.New("enter a message, or press tab to choose a payload file")
+	errEmptyFile       = errors.New("that file is empty; choose a file with contents")
+	errNeedPassphrase  = errors.New("encryption is on: enter a passphrase or turn encryption off")
+	errNeedOutput      = errors.New("enter an output path")
+	errPayloadTooBig   = errors.New("payload does not fit: go back and shorten it, enable compression, or pick a roomier carrier or technique")
+	errNoRoomToEncrypt = errors.New("an encrypted payload never fits this cover: go back and turn encryption off, or pick a roomier carrier")
+	errNoRoom          = errors.New("this cover has no room for any payload: go back and pick another cover or carrier")
+	errPasteRefused    = errors.New("nothing was pasted: the text has a line break, a tab or another character that this field cannot keep")
+	errMessageRefused  = fmt.Errorf("%w; press tab to load it from a file", errPasteRefused)
 )
 
 type stage int
@@ -82,6 +86,14 @@ const (
 	payloadFile
 )
 
+type measurement struct {
+	capValue     int
+	capErr       error
+	capRows      []capRow
+	envelopeSize int
+	envelopeErr  error
+}
+
 type Model struct {
 	width    int
 	height   int
@@ -109,12 +121,11 @@ type Model struct {
 	payloadMode  payloadMode
 	payloadLabel string
 	pass         []byte
+	suggested    string
 
-	capValue     int
-	capErr       error
-	capRows      []capRow
-	envelopeSize int
-	envelopeErr  error
+	measurement
+	measuring *measurement
+	embedNext bool
 
 	hideRes   engine.HideResult
 	revealRes engine.RevealResult
@@ -147,13 +158,11 @@ func New() Model {
 
 	out := textinput.New()
 	out.Prompt = ""
-	out.CharLimit = pathLimit
 	out.Width = outFieldWidth
 
 	rev := textinput.New()
 	rev.Prompt = ""
 	rev.EchoMode = textinput.EchoPassword
-	rev.CharLimit = passLimit
 	rev.Width = passFieldWidth
 
 	return Model{
@@ -161,7 +170,7 @@ func New() Model {
 		message: msg,
 		outPath: out,
 		revPass: rev,
-		secure:  newSecureForm(),
+		secure:  newSecureForm(os.Getenv(config.EnvPassphrase)),
 		opPick:  newPicker(operationItems()),
 	}
 }
@@ -233,26 +242,25 @@ func (m *Model) enter(s stage) tea.Cmd {
 		m.payloadMode = payloadMessage
 		return m.message.Focus()
 	case stageSave:
-		if strings.TrimSpace(m.outPath.Value()) == "" {
-			m.outPath.SetValue(suggestOutput(m.coverPath, m.format))
+		if name := strings.TrimSpace(m.outPath.Value()); name == "" || name == m.suggested {
+			m.suggested = suggestOutput(m.coverPath, m.format)
+			m.outPath.SetValue(m.suggested)
 		}
 		return m.outPath.Focus()
 	case stageReview:
-		m.prepareReview()
+		return m.startReview()
 	case stageRunning:
 		return m.startRun()
 	}
 	return nil
 }
 
-func (m *Model) prepareReview() {
-	switch m.op {
-	case opHide:
-		m.capValue, m.capErr = engine.Capacity(m.format, bytes.NewReader(m.coverBytes))
-		m.envelopeSize, m.envelopeErr = engine.EnvelopeSize(m.payloadBytes, m.buildOptions())
-	case opCapacity:
-		m.capRows = buildCapRows(engine.CapacityAll(m.coverBytes))
+func (m *Model) startReview() tea.Cmd {
+	m.measurement, m.measuring, m.embedNext = measurement{}, new(measurement), false
+	if m.op == opCapacity {
+		return measureCarriersCmd(m.coverBytes, m.measuring)
 	}
+	return measureFitCmd(m.hideRequest(), m.measuring)
 }
 
 func (m *Model) startRun() tea.Cmd {
@@ -263,14 +271,17 @@ func (m *Model) startRun() tea.Cmd {
 	case opReveal:
 		return tea.Batch(revealCmd(m.format, m.coverBytes, m.revPassValue()), tick())
 	default:
-		req := engine.HideRequest{
-			Format:    m.format,
-			Technique: m.technique,
-			Cover:     bytes.NewReader(m.coverBytes),
-			Payload:   m.payloadBytes,
-			Options:   m.buildOptions(),
-		}
-		return tea.Batch(hideCmd(req, m.outPath.Value()), tick())
+		return tea.Batch(hideCmd(m.hideRequest(), m.outPath.Value()), tick())
+	}
+}
+
+func (m Model) hideRequest() engine.HideRequest {
+	return engine.HideRequest{
+		Format:    m.format,
+		Technique: m.technique,
+		Cover:     bytes.NewReader(m.coverBytes),
+		Payload:   m.payloadBytes,
+		Options:   m.buildOptions(),
 	}
 }
 
@@ -293,8 +304,8 @@ func (m Model) buildOptions() payload.Options {
 
 func (m Model) revPassValue() []byte {
 	v := m.revPass.Value()
-	if v == "" {
-		return nil
+	if v == "" && m.passPrompts == 0 {
+		v = m.secure.exported
 	}
 	return []byte(v)
 }
@@ -303,14 +314,21 @@ func (m Model) encrypted() bool {
 	return len(m.pass) > 0
 }
 
-func (m Model) hideFits() bool {
-	if m.capErr != nil || m.envelopeErr != nil {
-		return false
+func (m Model) hideProblem() error {
+	switch {
+	case m.capErr != nil:
+		return m.capErr
+	case m.envelopeErr != nil:
+		return m.envelopeErr
+	case m.capValue >= math.MaxInt32 || m.envelopeSize <= m.capValue:
+		return nil
+	case m.capValue <= engine.Overhead(false):
+		return errNoRoom
+	case m.encrypted() && m.capValue <= engine.Overhead(true):
+		return errNoRoomToEncrypt
+	default:
+		return errPayloadTooBig
 	}
-	if m.capValue >= math.MaxInt32 {
-		return true
-	}
-	return m.envelopeSize <= m.capValue
 }
 
 func hasTechniques(format string) bool {
@@ -354,7 +372,7 @@ func buildCapRows(rows []engine.CapacityRow) []capRow {
 		cr := capRow{format: r.Format}
 		switch {
 		case r.Err != nil:
-			cr.note = reasonText(r.Err)
+			cr.note = report.Reason(r.Err)
 		case r.Capacity >= math.MaxInt32:
 			cr.applicable = true
 			cr.unbounded = true
@@ -371,7 +389,7 @@ func buildCapRows(rows []engine.CapacityRow) []capRow {
 
 func operationItems() []pickItem {
 	return []pickItem{
-		{title: "hide", desc: "embed an encrypted payload inside a cover file"},
+		{title: "hide", desc: "hide a message or a file inside a cover file, encrypted if you set a passphrase"},
 		{title: "reveal", desc: "extract and decrypt a payload hidden in a stego file"},
 		{title: "capacity", desc: "measure how many payload bytes each carrier can hold for a cover"},
 	}
