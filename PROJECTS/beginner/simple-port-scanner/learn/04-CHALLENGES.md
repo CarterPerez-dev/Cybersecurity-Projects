@@ -20,8 +20,9 @@ Security teams need machine-readable output for feeding into other tools. CSV lo
 - Making CLI tools pipeline-friendly
 
 **Hints:**
-- Add new option in `main.cpp` around line 14: `("output,o", po::value<std::string>(), "CSV output file")`
-- Modify `PortScanner::scan()` to write to a file stream instead of `printf`
+- Add new option next to the others in `main()`: `("output,o", po::value<std::string>(), "CSV output file")`
+- `PortScanner::finish()` prints every row. Write to a file stream there instead of using `printf`
+- Write `state.name` and leave out `state.color`, which holds a terminal escape sequence
 - CSV format: `port,state,service,banner` with proper escaping for quotes/commas in banners
 - Don't forget to close the file when scanning completes
 
@@ -38,7 +39,7 @@ cat results.csv
 Show percentage completion during scans so users know it's working and how long to wait.
 
 **Why it's useful:**
-Full TCP scans of 65535 ports take minutes. Without feedback, users think the tool hung. Progress bars reduce anxiety and support requests.
+Full TCP scans of 65535 ports can take many minutes. Without feedback, users think the tool hung. Progress bars reduce anxiety and support requests.
 
 **What you'll learn:**
 - Terminal control codes for overwriting lines
@@ -46,11 +47,11 @@ Full TCP scans of 65535 ports take minutes. Without feedback, users think the to
 - Balancing UI updates with performance (don't update every port, batch it)
 
 **Hints:**
-- Track `scanned_count` (ports finished) and `total_ports` (from start/end range)
+- Track `scanned_count` (ports finished) and `total_ports` (`ports.size()`)
 - Update display every N ports (not every port - too slow): `if (scanned_count % 100 == 0)`
 - Use `\r` to overwrite the current line: `printf("\rProgress: %d/%d (%.1f%%)", scanned, total, percent);`
 - Flush output after printing: `fflush(stdout);`
-- Look at `PortScanner.cpp:147,156` where statistics increment - add progress calculation there
+- `PortScanner::finish()` runs exactly once for every port, where statistics increment - add progress calculation there
 
 **Test it works:**
 ```bash
@@ -74,9 +75,9 @@ Pentesting requires scanning entire subnets. Rerunning the tool 254 times for a 
 - Coordinating async operations across different hosts
 
 **Hints:**
-- Modify `parse_port()` pattern to create `parse_hosts()` that splits on commas
-- Store vector of endpoints instead of single endpoint
-- Outer loop over hosts, inner loop over ports (or vice versa - try both and compare performance)
+- Follow the pattern of `parse_ports()` to create `parse_hosts()` that splits on commas
+- Start with a loop in `main()`: one `PortScanner` object can run several scans, so call `set_options()`, `start()`, and `run()` for each host
+- To scan hosts at the same time, store vector of endpoints instead of single endpoint. Outer loop over hosts, inner loop over ports (or vice versa - try both and compare performance)
 - Print host IP/name with each result so you can tell which host a port belongs to
 
 **Test it works:**
@@ -110,7 +111,7 @@ CI/CD pipelines run port scans and check results programmatically. JSON integrat
 
 2. **Collect results during scan** instead of immediate printing
    - Create `std::vector<ScanResult>` where `ScanResult` has port, state, service, banner fields
-   - In completion handlers, append to vector instead of `printf`
+   - In `PortScanner::finish()`, append to vector instead of `printf`
    - Print JSON at end in `run()`
 
 3. **Structure JSON output:**
@@ -154,11 +155,12 @@ Many hardened servers disable banners. HTTP servers configured with `ServerToken
    - Port 21: Read banner, send "SYST\r\n", parse system type
    - Port 25: Read banner, send "EHLO scanner\r\n", parse capabilities
 
-2. **Extend banner grab logic** in `PortScanner.cpp:143`
+2. **Extend banner grab logic** in `PortScanner::grab_banner()`
    - After reading initial banner, check if we have a probe for this port
    - If yes, send probe via `async_write`
    - Read response via another `async_read_some`
    - Parse response to extract version
+   - The timer set in `scan()` limits the whole exchange, so allow more time if you add round-trips
 
 3. **Parse version strings:**
    - HTTP: Extract from `Server:` header
@@ -525,12 +527,14 @@ IDS sees scanning from multiple sources, can't determine which is real. Only you
 Add jitter to probe timing:
 ```cpp
 // Bad: Regular 100ms intervals
-send_probe(); sleep(0.1);
-send_probe(); sleep(0.1);
+send_probe();
+std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
 // Good: Random intervals between 50-150ms
-send_probe(); sleep(random(0.05, 0.15));
-send_probe(); sleep(random(0.05, 0.15));
+std::mt19937 generator{std::random_device{}()};
+std::uniform_int_distribution<int> delay_ms(50, 150);
+send_probe();
+std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms(generator)));
 ```
 Defeats timing-based detection (burst of regular probes = scanner signature).
 
@@ -609,23 +613,25 @@ Run distributed scans from Lambda functions across different regions.
 ### Challenge: Handle 100,000 Concurrent Connections
 
 **The goal:**
-Scan 1000 hosts × 1000 ports each = 1,000,000 ports without crashing.
+Scan 1000 hosts × 1000 ports each = 1,000,000 ports without crashing. One run scans one host, so finish Challenge 3 first.
 
 **Current bottleneck:**
-File descriptor limits. Linux defaults to 1024 open files per process. Our scanner creates socket + timer per port = 2 FDs per concurrent operation. At 100 threads, we use ~200 FDs. At 100,000 we'd need 200,000 (impossible).
+File descriptor limits. Linux commonly allows 1024 open files per process. Every connection needs one FD, and the scanner uses 6 more for itself (all timers share one). At `-t 100` that makes 106 FDs. At 100,000 connections we'd need 100,006.
+
+`finish()` already closes each socket before the next probe starts, so the scanner never needs more than that. When it runs out anyway, it prints a notice and continues with as many connections as it could open. The results stay correct, but the scan is slower than you asked for.
 
 **Optimization approaches:**
 
 **Approach 1: Increase FD Limit**
-- How: `ulimit -n 100000` (temporary), modify `/etc/security/limits.conf` (permanent)
+- How: `ulimit -n 110000` (temporary), modify `/etc/security/limits.conf` (permanent)
 - Gain: Supports more concurrent connections
 - Tradeoff: Kernel memory for tracking FDs, still capped by system-wide limit
 
-**Approach 2: Socket Pooling and Reuse**
-- How: Close sockets immediately after results, reuse FD
-- Implementation: In completion handler, close socket before calling `scan()` again
-- Gain: Only need FDs for active probes
-- Tradeoff: Slightly more complex lifecycle management
+**Approach 2: Raise the Limit From Code**
+- How: Every process has a soft limit and a hard limit, and may raise its own soft limit up to the hard limit without root
+- Implementation: Call `getrlimit()` and `setrlimit()` with `RLIMIT_NOFILE` before the scan starts
+- Gain: Users don't have to run `ulimit` first
+- Tradeoff: Exists only on POSIX systems, so Windows needs a different code path
 
 **Approach 3: Hybrid Batch Processing**
 - How: Scan in batches of 10k ports, process results, scan next batch
@@ -635,10 +641,10 @@ File descriptor limits. Linux defaults to 1024 open files per process. Our scann
 **Benchmark it:**
 ```bash
 # Monitor FD usage
-watch -n 0.1 'ls -l /proc/$(pgrep simplePortScanner)/fd | wc -l'
+watch -n 0.1 'ls /proc/$(pidof simplePortScanner)/fd | wc -l'
 
 # Run large scan
-./simplePortScanner -i target -p 65535 -t 10000
+./simplePortScanner -i target -p 1-65535 -t 10000
 ```
 
 Target metrics:
@@ -679,19 +685,26 @@ This protects against:
 
 **Implementation:**
 ```cpp
-void knock_sequence(const std::string& target, const std::vector<int>& sequence) {
-    for (int port : sequence) {
-        tcp::socket s(io);
-        s.connect(tcp::endpoint(address, port));
-        s.close();
-        sleep(0.5);  // Delay between knocks
+// A new public method in PortScanner
+void PortScanner::knock(const std::vector<std::uint16_t>& sequence) {
+    for (const std::uint16_t port : sequence) {
+        tcp::socket socket(io);
+        // Sends the SYN and returns without waiting for an answer
+        socket.async_connect({endpoint.address(), port}, [](const boost::system::error_code&) {});
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));  // Delay between knocks
     }
-    // Now run actual scan
 }
 
-// Usage:
-knock_sequence("target.com", {1234, 5678, 9012});  // Secret sequence
+// Usage in main():
+scanner.set_options(...);
+scanner.knock({1234, 5678, 9012});  // Secret sequence
+scanner.start();
+scanner.run();
 ```
+
+Knock on the address you are about to scan. A name can have several, and `set_options()` has already picked one and stored it in `endpoint`. A second lookup could pick another, and the knocks would go to the wrong place.
+
+A blocking `connect()` would not work here, because knock ports are normally closed or filtered. It throws an exception if the port is closed, and waits for more than two minutes if a firewall drops the packet.
 
 **Testing the security:**
 - Configure target server with port knock daemon (knockd on Linux)
