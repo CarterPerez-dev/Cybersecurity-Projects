@@ -17,27 +17,36 @@ What is being verified, organized by section
    refuses to clobber an existing vault
 
 2. Round-trip — save a vault, reopen it, get back exactly what was
-   stored. Verify wrong-password, missing-file, malformed-file,
-   and out-of-range KDF parameters all raise the right exceptions
+   stored. Verify that a wrong password, a missing file, and every
+   kind of damage to the file raise the right exceptions
 
 3. Entry dataclass — Entry is frozen (cannot be mutated after
    construction); from_dict refuses corrupted input loudly instead
-   of silently filling in defaults for required fields
+   of silently filling in defaults for required fields, and turns
+   optional fields into text
 
 4. Entry operations — add / get / delete / names. Duplicate
-   detection, the `force` overwrite flag, sort order, entry-name
-   validation that rejects leading/trailing whitespace
+   detection, the `force` overwrite flag, what an overwrite does to
+   the two timestamps, sort order, entry-name validation that rejects
+   leading/trailing whitespace
 
 5. Master password rotation — change_master_password rotates BOTH
    the salt AND the key. After rotation the old password no longer
-   works; the new password unlocks; all entries survive
+   works; the new password unlocks; all entries survive, even if the
+   Argon2 settings change along with the password
 
 6. Lifecycle — close() and the context-manager `with` block both
-   drop the key + entries from memory when done
+   drop the key + entries from memory when done. A closed vault
+   refuses every further operation
 
 7. Persistence — every save produces a fresh nonce, never leaves a
-   stale .tmp file, and uses the secure 0600 file mode from the
-   very first syscall
+   stale .tmp file, uses the secure 0600 file mode from the very
+   first syscall, and reaches the disk in the right order. A save
+   that fails keeps the old file, and a save that has replaced the
+   file does not fail
+
+8. Overlapping sessions — two processes that have the same vault
+   open cannot wipe out each other's changes
 
 ────────────────────────────────────────────────────────────────────
 A short pytest primer for this file
@@ -62,6 +71,13 @@ A short pytest primer for this file
     function's parameters and wires them in automatically
 """
 
+# Standard library: turns bytes into text and back — the vault file
+# stores its binary fields this way, and some tests change them.
+import base64
+# Standard library: `contextlib.contextmanager` turns a generator into
+# something usable in a `with` statement — we build a stand-in for the
+# file lock with it.
+import contextlib
 # Standard library: `dataclasses.replace` lets us copy an Entry with
 # one field changed — handy for building "tampered" inputs.
 import dataclasses
@@ -74,6 +90,12 @@ import os
 # Standard library: symbolic names for permission bits (S_IRUSR
 # etc.) — makes the perm check read like English.
 import stat
+# Standard library: runs two pieces of code at the same time — used to
+# watch one save wait for another.
+import threading
+# Standard library: type hints. `Callable` is something you can call,
+# `Iterator` is what a generator function returns.
+from collections.abc import Callable, Iterator
 # Standard library: object-oriented filesystem paths — type hint
 # for the `tmp_path` fixture and our own helpers.
 from pathlib import Path
@@ -82,15 +104,21 @@ from pathlib import Path
 # `@pytest.mark.parametrize`.
 import pytest
 
+# Local: the vault module itself, next to the names imported from it
+# below. Tests need the module to reach `_file_lock` and to swap out
+# functions with monkeypatch.
+import password_manager.vault as vault_module
 # Local: file-mode and format-version constants. Tests assert
 # against these so the values stay defined in exactly one place.
 from password_manager.constants import (
     VAULT_FILE_MODE,
     VAULT_FORMAT_VERSION,
 )
-# Local: the one crypto error we expect when an unlock attempt
-# uses the wrong master password.
-from password_manager.crypto import WrongPasswordError
+# Local: the one crypto error we expect when an unlock attempt uses
+# the wrong master password, the record that holds Argon2 settings, and
+# the encrypt function, which one test needs to put unusual contents
+# into a vault.
+from password_manager.crypto import KdfParameters, WrongPasswordError, encrypt
 # Local: the full surface of the vault module — entry record,
 # main class, and every error type tests need to raise or catch.
 from password_manager.vault import (
@@ -99,17 +127,35 @@ from password_manager.vault import (
     EntryNotFoundError,
     UnlockedVault,
     VaultAlreadyExistsError,
+    VaultChangedError,
+    VaultClosedError,
     VaultFormatError,
     VaultNotFoundError,
 )
 # Local: fast KDF parameters from conftest, so Argon2 work in
-# tests stays in milliseconds.
-from tests.conftest import TEST_KDF_PARAMETERS
+# tests stays in milliseconds, a save that runs into trouble late, and
+# a disk that runs out of space.
+from tests.conftest import (
+    TEST_KDF_PARAMETERS,
+    broken_after_rename,
+    nearly_full_disk,
+)
 
 
 # =============================================================================
 # Helpers
 # =============================================================================
+
+# How long we watch a save that is supposed to be stuck waiting, and how
+# long it may take to finish once we let it go. The second one is
+# generous, because syncing to a busy disk can be slow
+STUCK_SECONDS = 0.3
+FINISH_SECONDS = 30
+
+# The date of an old entry. Our timestamps count whole seconds, and a
+# test takes far less than one, so two entries made in the same test
+# carry the same date. This one cannot be mistaken for "now"
+LONG_AGO = "2020-01-01T00:00:00+00:00"
 
 
 def _sample_entry(password: str = "s3cret") -> Entry:
@@ -196,10 +242,9 @@ def test_create_sets_file_mode_to_0600(
     Verify the vault file is created with restrictive POSIX permissions
 
     0600 means "the owner can read/write, nobody else can read OR
-    write." Even though the contents are encrypted, broadcasting
-    metadata (file size, timestamps, even that the file exists at
-    all) to other local users is sloppy. Pin permissions tight at
-    creation time
+    write." The contents are encrypted, but whoever can read the file
+    can also copy it, and then guess master passwords at home for as
+    long as they like. Pin permissions tight at creation time
 
     `stat.S_IMODE` masks off file-type bits, leaving just the
     permission bits we care about. On Windows POSIX modes do not
@@ -210,6 +255,38 @@ def test_create_sets_file_mode_to_0600(
     # On Windows, POSIX modes do not apply. Skip that platform's check
     if os.name != "nt":
         assert mode == VAULT_FILE_MODE
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows ignores Unix file modes")
+def test_create_keeps_the_vault_folder_private(
+    tmp_path: Path,
+    master_password: str,
+) -> None:
+    """
+    Verify only the owner can look into the folder create() makes
+
+    The mode of a file protects its contents. It does not hide the
+    file. Its size and the time of the last change are visible to
+    everybody who may list the folder, so the folder needs a mode of
+    its own
+
+    The umask is a setting of the process that takes permissions away
+    from new files and folders. With 022, a very common value, a folder
+    normally ends up readable for everybody. We set it here, so the
+    test does not depend on how your computer is configured
+
+    `& 0o077` keeps only the permission bits of the group and of all
+    other users. None of them may be set
+    """
+    path = tmp_path / "home" / ".password-vault" / "vault.json"
+    previous_umask = os.umask(0o022)
+    try:
+        _create_test_vault(path, master_password)
+    finally:
+        os.umask(previous_umask)
+
+    mode = stat.S_IMODE(path.parent.stat().st_mode)
+    assert mode & 0o077 == 0
 
 
 def test_create_writes_valid_envelope_json(
@@ -320,18 +397,36 @@ def test_unlock_missing_file_raises(tmp_path: Path) -> None:
         UnlockedVault.unlock(tmp_path / "nope.json", "any-password")
 
 
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"this is not json",
+        b"\xff\xfe\x00",
+        b"[" * 1_000_000,
+        b'{"version": ' + b"1" * 5000 + b"}",
+    ],
+    ids = ["plain-text",
+           "not-utf-8",
+           "nested-too-deeply",
+           "number-too-long"],
+)
 def test_unlock_invalid_json_raises(
     vault_path: Path,
+    contents: bytes,
 ) -> None:
     """
     Verify unlock() raises VaultFormatError when the file is not valid JSON
 
     Someone hand-edited the vault, or a disk error corrupted it. We
     cannot proceed but we also should not show a Python traceback —
-    catch json.JSONDecodeError internally and re-raise as our own
-    typed error
+    catch the error internally and re-raise as our own typed error
+
+    "The error" is really a family of errors. Python's JSON parser
+    complains about broken syntax in one way, about bytes that are not
+    text in another, and it gives up in yet other ways when brackets
+    are nested too deeply or a number has thousands of digits
     """
-    vault_path.write_text("this is not json")
+    vault_path.write_bytes(contents)
     with pytest.raises(VaultFormatError):
         UnlockedVault.unlock(vault_path, "any-password")
 
@@ -353,78 +448,147 @@ def test_unlock_unsupported_version_raises(
         UnlockedVault.unlock(vault_path, "any-password")
 
 
-def test_unlock_rejects_zero_time_cost(
-    vault_path: Path,
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("kdf", "name", "pbkdf2"),
+        ("kdf", "salt", "AAAAAA=="),  # 4 bytes, Argon2 wants at least 8
+        ("kdf", "salt", "not base64!"),
+        ("kdf", "time_cost", 0),
+        ("kdf", "time_cost", 2**32),
+        ("kdf", "time_cost", float("inf")),
+        ("kdf", "time_cost", "many"),
+        ("kdf", "memory_cost", 2**31),  # two terabytes
+        ("kdf", "parallelism", 2),  # the vault has memory for one lane
+        ("cipher", "name", "aes-256-cbc"),
+        ("cipher", "nonce", "AAAAAAAA"),  # 6 bytes instead of 12
+        ("cipher", "nonce", "AAAAAAAAAAAAAAAAAAAAAA=="),  # 16 bytes
+        ("cipher", "ciphertext", 5),
+    ],
+)
+def test_unlock_rejects_a_damaged_field(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+    section: str,
+    field: str,
+    value: object,
 ) -> None:
     """
-    Verify a corrupted vault with time_cost=0 surfaces as VaultFormatError
+    Verify one bad value anywhere in the envelope is a VaultFormatError
 
-    Without parameter validation, time_cost=0 would crash deep
-    inside argon2-cffi with a confusing low-level message. Catching
-    invalid KDF parameters at parse time means the user sees a clean
-    "invalid vault" message and the cryptography library never gets
-    handed garbage
+    We take a vault that works and break exactly one field. The password
+    is the right one, so the broken field is the only reason left to
+    refuse
 
-    The base64 fields below (`AAAA...==`) are dummy placeholders —
-    we never get far enough to use them because the parameter check
-    fires first
+    Without a check of our own, most of these would crash deep inside
+    argon2-cffi or the cryptography library, with an error that our
+    callers know nothing about. The two wrong algorithm names are worse.
+    Nothing would crash, and we would open a file that claims to be
+    encrypted with something else
     """
-    vault_path.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "kdf": {
-                    "name": "argon2id",
-                    "salt": "AAAAAAAAAAAAAAAAAAAAAA==",
-                    "time_cost": 0,
-                    "memory_cost": 8,
-                    "parallelism": 1,
-                },
-                "cipher": {
-                    "name": "aes-256-gcm",
-                    "nonce": "AAAAAAAAAAAAAAAA",
-                    "ciphertext": "AAAAAAAAAAAAAAAA",
-                },
-            }
-        )
-    )
+    envelope = json.loads(fresh_vault.path.read_text())
+    envelope[section][field] = value
+    fresh_vault.path.write_text(json.dumps(envelope))
+
     with pytest.raises(VaultFormatError):
-        UnlockedVault.unlock(vault_path, "any-password")
+        UnlockedVault.unlock(fresh_vault.path, master_password)
 
 
-def test_unlock_rejects_memory_cost_below_lane_floor(
-    vault_path: Path,
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "version",
+        "kdf",
+        "kdf.name",
+        "kdf.salt",
+        "kdf.time_cost",
+        "kdf.memory_cost",
+        "kdf.parallelism",
+        "cipher",
+        "cipher.name",
+        "cipher.nonce",
+        "cipher.ciphertext",
+    ],
+)
+def test_unlock_rejects_a_missing_field(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+    missing: str,
 ) -> None:
     """
-    Verify a vault that violates Argon2's "memory_cost >= 8 * parallelism" rule is rejected
+    Verify an envelope without one of its fields is a VaultFormatError
 
-    Argon2 algorithmically requires memory_cost >= 8 * parallelism.
-    A vault file that violates this invariant cannot decrypt; we
-    surface that as VaultFormatError BEFORE handing the parameters
-    to argon2-cffi. Same reasoning as the time_cost=0 test: validate
-    at the boundary so internal libraries never see bad input
+    `"kdf.salt".split(".")` gives ["kdf", "salt"]. The star in
+    `*section, field` puts the last piece into `field` and whatever
+    comes before it into the list `section`, which may be empty
     """
-    vault_path.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "kdf": {
-                    "name": "argon2id",
-                    "salt": "AAAAAAAAAAAAAAAAAAAAAA==",
-                    "time_cost": 1,
-                    "memory_cost": 4,
-                    "parallelism": 2,
-                },
-                "cipher": {
-                    "name": "aes-256-gcm",
-                    "nonce": "AAAAAAAAAAAAAAAA",
-                    "ciphertext": "AAAAAAAAAAAAAAAA",
-                },
-            }
-        )
-    )
+    envelope = json.loads(fresh_vault.path.read_text())
+    *section, field = missing.split(".")
+    holder = envelope[section[0]] if section else envelope
+    del holder[field]
+    fresh_vault.path.write_text(json.dumps(envelope))
+
     with pytest.raises(VaultFormatError):
-        UnlockedVault.unlock(vault_path, "any-password")
+        UnlockedVault.unlock(fresh_vault.path, master_password)
+
+
+def test_unlock_refuses_a_modified_ciphertext(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+) -> None:
+    """
+    Verify a vault does not open after somebody changed its contents
+
+    The same property as in test_crypto.py, but for a real file. We flip
+    one bit of the encrypted entries and leave the rest alone. The
+    master password is correct, and unlock() has to refuse anyway. It
+    says WrongPasswordError, because AES-GCM only reports THAT the two do
+    not fit together, not which of them is to blame
+    """
+    envelope = json.loads(fresh_vault.path.read_text())
+    ciphertext = bytearray(base64.b64decode(envelope["cipher"]["ciphertext"]))
+    ciphertext[0] ^= 0x01
+    envelope["cipher"]["ciphertext"] = base64.b64encode(ciphertext).decode()
+    fresh_vault.path.write_text(json.dumps(envelope))
+
+    with pytest.raises(WrongPasswordError):
+        UnlockedVault.unlock(fresh_vault.path, master_password)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        [],  # not a dictionary at all
+        None,
+        {"github": []},  # a dictionary, but not of entries
+        {"github": None},
+    ],
+    ids = ["list", "null", "entry-is-a-list", "entry-is-null"],
+)
+def test_unlock_rejects_decrypted_contents_of_the_wrong_shape(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+    contents: object,
+) -> None:
+    """
+    Verify valid JSON is not enough, it has to be a dictionary of entries
+
+    No accident can cause this one. AES-GCM would notice a damaged file
+    before we get to see the contents. It takes a program that knows the
+    master password and writes something we do not expect, such as a
+    vault tool in another language with a bug in it
+
+    We play that program here and encrypt the odd contents with the key
+    of the vault
+    """
+    nonce, ciphertext = encrypt(json.dumps(contents).encode(), fresh_vault.key)
+    envelope = json.loads(fresh_vault.path.read_text())
+    envelope["cipher"]["nonce"] = base64.b64encode(nonce).decode()
+    envelope["cipher"]["ciphertext"] = base64.b64encode(ciphertext).decode()
+    fresh_vault.path.write_text(json.dumps(envelope))
+
+    with pytest.raises(VaultFormatError):
+        UnlockedVault.unlock(fresh_vault.path, master_password)
 
 
 # =============================================================================
@@ -502,6 +666,39 @@ def test_entry_from_dict_uses_empty_string_for_missing_timestamps() -> None:
     entry = Entry.from_dict({"username": "alice", "password": "x"})
     assert entry.created_at == ""
     assert entry.updated_at == ""
+
+
+@pytest.mark.parametrize("field", ["url", "notes", "created_at", "updated_at"])
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (1765432100, "1765432100"),
+        (None, ""),  # null in the file
+    ],
+    ids = ["number", "null"],
+)
+def test_entry_from_dict_turns_optional_fields_into_text(
+    field: str,
+    value: object,
+    text: str,
+) -> None:
+    """
+    Verify Entry.from_dict makes a string of an optional field that is not one
+
+    Everything that works with an Entry relies on its fields being
+    strings. If the password is something else we refuse the vault, but
+    a timestamp or a note is no reason to lock anybody out. We keep the
+    value and turn it into text
+
+    null is how JSON says "nothing here". Python reads it as None, and
+    showing the user the word "None" would be silly, so it counts as a
+    missing field
+
+    With two `parametrize` decorators pytest runs every combination,
+    which makes 8 tests here
+    """
+    entry = Entry.from_dict({"username": "alice", "password": "x", field: value})
+    assert getattr(entry, field) == text
 
 
 # =============================================================================
@@ -582,8 +779,11 @@ def test_overwrite_preserves_created_at(
     This invariant is a small detail but it is the kind of polish
     that distinguishes a real tool from a homework assignment
     """
-    fresh_vault.add_entry("github", _sample_entry())
-    original_created = fresh_vault.get_entry("github").created_at
+    fresh_vault.add_entry(
+        "github",
+        dataclasses.replace(_sample_entry(),
+                            created_at = LONG_AGO),
+    )
 
     fresh_vault.add_entry(
         "github",
@@ -591,7 +791,33 @@ def test_overwrite_preserves_created_at(
         force = True,
     )
 
-    assert fresh_vault.get_entry("github").created_at == original_created
+    assert fresh_vault.get_entry("github").created_at == LONG_AGO
+
+
+def test_overwrite_bumps_updated_at(
+    fresh_vault: UnlockedVault,
+) -> None:
+    """
+    Verify a force-overwrite records that the entry has just changed
+
+    An Entry is immutable, so the natural way to edit one is to copy it
+    with `dataclasses.replace` and change a single field. The copy
+    brings the old updated_at along, and add_entry has to replace it
+
+    Timestamps in this format sort like the times they stand for, so
+    `>` between two of them means "later than"
+    """
+    old = dataclasses.replace(_sample_entry(), updated_at = LONG_AGO)
+    fresh_vault.add_entry("github", old)
+
+    fresh_vault.add_entry(
+        "github",
+        dataclasses.replace(old,
+                            password = "rotated"),
+        force = True,
+    )
+
+    assert fresh_vault.get_entry("github").updated_at > LONG_AGO
 
 
 def test_get_entry_missing_raises(fresh_vault: UnlockedVault) -> None:
@@ -741,6 +967,32 @@ def test_change_master_password_new_password_unlocks_with_entries_intact(
     assert reopened.entries["github"].password == "s3cret"
 
 
+def test_change_master_password_can_change_the_argon2_settings(
+    fresh_vault: UnlockedVault,
+) -> None:
+    """
+    Verify a vault opens after a rotation to different Argon2 settings
+
+    A rotation is the moment to move an old vault to stronger settings.
+    The key and the settings belong together: the file has to say how
+    the key was made, or nobody can make it again. If the two ever
+    disagreed, neither the old password nor the new one would open the
+    vault
+
+    All three values are different from those the vault was created
+    with, so none of them can be forgotten without this test noticing
+    """
+    stronger = KdfParameters(time_cost = 2, memory_cost = 16, parallelism = 2)
+    fresh_vault.add_entry("github", _sample_entry())
+
+    fresh_vault.change_master_password("the new one", kdf_parameters = stronger)
+    fresh_vault.save()
+
+    reopened = UnlockedVault.unlock(fresh_vault.path, "the new one")
+    assert reopened.kdf_parameters == stronger
+    assert reopened.names() == ["github"]
+
+
 def test_change_master_password_rejects_empty(
     fresh_vault: UnlockedVault,
 ) -> None:
@@ -824,6 +1076,60 @@ def test_context_manager_cleans_up_on_exception(
         raise RuntimeError("boom")
     assert vault.entries == {}
     assert vault.key == bytes(32)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda vault: vault.names(),
+        lambda vault: vault.get_entry("github"),
+        lambda vault: vault.require_addable("email"),
+        lambda vault: vault.add_entry("email", _sample_entry()),
+        lambda vault: vault.delete_entry("github"),
+        lambda vault: vault.change_master_password("the new one"),
+        lambda vault: vault.save(),
+    ],
+    ids = [
+        "names",
+        "get_entry",
+        "require_addable",
+        "add_entry",
+        "delete_entry",
+        "change_master_password",
+        "save",
+    ],
+)
+def test_closed_vault_refuses_every_operation(
+    fresh_vault: UnlockedVault,
+    operation: Callable[[UnlockedVault],
+                        object],
+) -> None:
+    """
+    Verify every method raises VaultClosedError once the vault is closed
+
+    One indent level is all it takes to put `vault.save()` AFTER the
+    `with` block instead of inside it. By then the entries are gone
+    and the key is 32 zero bytes, which AES accepts like any other
+    key. A save that went through would replace the real vault with an
+    empty one that the master password cannot open
+
+    Reading has to fail as well. `names()` returning an empty list
+    would tell the caller that the vault is empty, which is a wrong
+    answer and not a missing one
+
+    A `lambda` is a small function without a name. We put one per
+    method into the parameter list, and the test calls whichever one it
+    is given. The file on disk must not change in any of the cases
+    """
+    fresh_vault.add_entry("github", _sample_entry())
+    fresh_vault.save()
+    before = fresh_vault.path.read_bytes()
+    fresh_vault.close()
+
+    with pytest.raises(VaultClosedError):
+        operation(fresh_vault)
+
+    assert fresh_vault.path.read_bytes() == before
 
 
 # =============================================================================
@@ -919,6 +1225,45 @@ def test_save_creates_temp_file_with_secure_mode_only(
     assert all(m == VAULT_FILE_MODE for m in captured_modes)
 
 
+@pytest.mark.skipif(os.name == "nt", reason = "Windows cannot sync a folder")
+def test_save_syncs_to_disk_before_and_after_the_rename(
+    fresh_vault: UnlockedVault,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify save() flushes the file, renames it, and flushes the folder
+
+    A write first lands in the memory of the operating system, and
+    `os.fsync` is the call that forces it onto the disk. The order is
+    everything. If the rename got to the disk before the data, a power
+    loss in between would leave a vault with nothing in it. And if the
+    folder is never flushed, the rename itself can be lost
+
+    We cannot pull the plug in a test. So we watch the calls instead:
+    both functions still do their work, and also write down that they
+    were called. `os.fstat` tells us whether a sync was for a file or
+    for a folder
+    """
+    events: list[str] = []
+    real_fsync = os.fsync
+    real_replace = os.replace
+
+    def spy_fsync(fd: int) -> None:
+        is_folder = stat.S_ISDIR(os.fstat(fd).st_mode)
+        events.append("sync folder" if is_folder else "sync file")
+        real_fsync(fd)
+
+    def spy_replace(source: Path, target: Path) -> None:
+        events.append("rename")
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    monkeypatch.setattr(os, "replace", spy_replace)
+    fresh_vault.save()
+
+    assert events == ["sync file", "rename", "sync folder"]
+
+
 def test_save_cleans_up_temp_file_on_replace_failure(
     fresh_vault: UnlockedVault,
     monkeypatch: pytest.MonkeyPatch,
@@ -950,3 +1295,327 @@ def test_save_cleans_up_temp_file_on_replace_failure(
 
     tmp = fresh_vault.path.with_suffix(fresh_vault.path.suffix + ".tmp")
     assert not tmp.exists()
+
+
+def test_save_on_a_nearly_full_disk_keeps_the_old_vault(
+    fresh_vault: UnlockedVault,
+) -> None:
+    """
+    Verify a save that runs out of space raises and leaves the old file alone
+
+    A completely full disk is easy to notice, because the very first
+    write fails. A NEARLY full disk is the dangerous one. The operating
+    system stores the part that fits and reports how many bytes that
+    was, without any error. Code that ignores the number goes on to
+    rename half a vault over the good one, and every credential is lost
+
+    `nearly_full_disk` (from conftest.py) leaves room for half of the
+    file. We expect an OSError, the old vault byte for byte, and no
+    leftover .tmp file
+    """
+    fresh_vault.add_entry("github", _sample_entry())
+    fresh_vault.save()
+    before = fresh_vault.path.read_bytes()
+
+    fresh_vault.add_entry("email", _sample_entry())
+    with (
+            nearly_full_disk(len(before) // 2),
+            pytest.raises(OSError),
+    ):
+        fresh_vault.save()
+
+    assert fresh_vault.path.read_bytes() == before
+    tmp = fresh_vault.path.with_suffix(fresh_vault.path.suffix + ".tmp")
+    assert not tmp.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows has no fcntl lock")
+@pytest.mark.parametrize(
+    ("module", "function"),
+    [
+        # In the order in which save() calls them after the rename
+        (os, "open"),
+        (os, "fsync"),
+        (vault_module._fcntl, "flock"),
+    ],
+    ids = ["open-the-folder", "sync-the-folder", "release-the-lock"],
+)
+def test_save_cannot_fail_once_the_new_vault_is_in_place(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+    module: object,
+    function: str,
+) -> None:
+    """
+    Verify save() keeps quiet about trouble that comes after the rename
+
+    An OSError from save() has a meaning: the OLD vault is still there.
+    Callers rely on it, and `pv change-password` tells the user to keep
+    the old master password. After the rename that is no longer true
+
+    Trouble is quite possible at that point. Some file systems cannot
+    sync a folder, and a folder we may write to does not always let us
+    open it. The new vault is in place either way, so there is nothing
+    to report
+    """
+    fresh_vault.add_entry("github", _sample_entry())
+
+    with broken_after_rename(module, function):
+        fresh_vault.save()
+
+    reopened = UnlockedVault.unlock(fresh_vault.path, master_password)
+    assert reopened.names() == ["github"]
+
+
+# =============================================================================
+# Overlapping sessions — two processes, one vault
+# =============================================================================
+# An unlocked vault is a COPY of the file, taken at unlock time. While
+# one process waits at a prompt, another one can unlock the same file
+# and save it. Two UnlockedVault objects in one test stand in for the
+# two processes, because nothing is shared between them but the file
+
+
+def test_save_refuses_to_overwrite_a_newer_vault(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+) -> None:
+    """
+    Verify save() is refused when another session saved after our unlock
+
+    The first session unlocks the vault and waits. The second one
+    unlocks it too, adds an entry, and saves. The first session still
+    holds the OLD entries, so its save would write a vault without the
+    new one. Both users would see a success message, and one of the
+    two entries would be gone
+
+    VaultChangedError tells the caller that its copy is out of date
+    """
+    first = UnlockedVault.unlock(fresh_vault.path, master_password)
+    second = UnlockedVault.unlock(fresh_vault.path, master_password)
+
+    second.add_entry("email", _sample_entry())
+    second.save()
+
+    first.add_entry("bank", _sample_entry())
+    with pytest.raises(VaultChangedError):
+        first.save()
+
+    reopened = UnlockedVault.unlock(fresh_vault.path, master_password)
+    assert reopened.names() == ["email"]
+
+
+def test_stale_session_cannot_bring_back_the_old_master_password(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+) -> None:
+    """
+    Verify a session opened before a rotation cannot undo that rotation
+
+    A session keeps the key it derived at unlock time. If it could
+    still save after another process changed the master password, it
+    would encrypt the whole vault under the OLD key again. A user who
+    rotated a leaked password would believe the leak is closed while
+    the leaked password still opens the vault
+    """
+    stale = UnlockedVault.unlock(fresh_vault.path, master_password)
+
+    rotated = UnlockedVault.unlock(fresh_vault.path, master_password)
+    rotated.change_master_password(
+        "a brand new one",
+        kdf_parameters = TEST_KDF_PARAMETERS,
+    )
+    rotated.save()
+
+    with pytest.raises(VaultChangedError):
+        stale.save()
+
+    with pytest.raises(WrongPasswordError):
+        UnlockedVault.unlock(fresh_vault.path, master_password)
+    UnlockedVault.unlock(fresh_vault.path, "a brand new one")
+
+
+def test_one_session_can_save_many_times(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+) -> None:
+    """
+    Verify a session recognizes the file that it wrote itself
+
+    save() refuses when the file is not the one we read. After our own
+    save the file is a different one too, and that is fine. A session
+    has to remember what it wrote, or its second save would be refused
+    """
+    for name in ("a", "b", "c"):
+        fresh_vault.add_entry(name, _sample_entry())
+        fresh_vault.save()
+
+    reopened = UnlockedVault.unlock(fresh_vault.path, master_password)
+    assert reopened.names() == ["a", "b", "c"]
+
+
+def test_save_restores_a_vault_that_was_deleted_meanwhile(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+) -> None:
+    """
+    Verify save() writes the file again when it has disappeared
+
+    With no file at the path there is nothing to overwrite, so nobody
+    else's work is at risk. The entries in memory may be the last copy
+    there is, and refusing to write them would lose them all
+    """
+    fresh_vault.add_entry("github", _sample_entry())
+    fresh_vault.path.unlink()
+
+    fresh_vault.save()
+
+    reopened = UnlockedVault.unlock(fresh_vault.path, master_password)
+    assert reopened.names() == ["github"]
+
+
+def test_save_checks_the_file_after_it_gets_the_lock(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify save() looks at the file while it holds the lock, not before
+
+    "Check, then write" is only safe when nothing can happen between
+    the two. A save that checked first and waited for the lock second
+    would overwrite whatever the process ahead of it had just written
+
+    We swap `_file_lock` for a version that lets another session save
+    first and only then hands over the real lock. That is what waiting
+    in line behind another `pv` looks like from the inside
+    """
+    other = UnlockedVault.unlock(fresh_vault.path, master_password)
+    other.add_entry("email", _sample_entry())
+    real_lock = vault_module._file_lock
+
+    @contextlib.contextmanager
+    def lock_after_the_other_session(target_path: Path) -> Iterator[None]:
+        monkeypatch.setattr(vault_module, "_file_lock", real_lock)
+        other.save()
+        with real_lock(target_path):
+            yield
+
+    monkeypatch.setattr(
+        vault_module,
+        "_file_lock",
+        lock_after_the_other_session,
+    )
+    with pytest.raises(VaultChangedError):
+        fresh_vault.save()
+
+    reopened = UnlockedVault.unlock(fresh_vault.path, master_password)
+    assert reopened.names() == ["email"]
+
+
+def test_create_never_replaces_a_vault_created_meanwhile(
+    vault_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify create() refuses when the path is taken while it is working
+
+    create() looks for an existing file first and then spends a moment
+    on Argon2. Another process can create a vault at the same path in
+    that moment. The early look has already passed, so the decision has
+    to be made again when the file is written
+
+    We swap in a derive_key that lets "the other process" finish its
+    own create() first. Its password must still open the vault
+    """
+    real_derive_key = vault_module.derive_key
+
+    def derive_after_the_other_process(*args: object) -> bytes:
+        monkeypatch.setattr(vault_module, "derive_key", real_derive_key)
+        _create_test_vault(vault_path, "the other password")
+        return real_derive_key(*args)
+
+    monkeypatch.setattr(
+        vault_module,
+        "derive_key",
+        derive_after_the_other_process,
+    )
+    with pytest.raises(VaultAlreadyExistsError):
+        _create_test_vault(vault_path, "my password")
+
+    UnlockedVault.unlock(vault_path, "the other password")
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows has no fcntl lock")
+@pytest.mark.parametrize(
+    "opened_as",
+    ["test-vault.json",
+     "link.json"],
+    ids = ["same-path",
+           "symlink"],
+)
+def test_save_waits_while_another_process_holds_the_lock(
+    fresh_vault: UnlockedVault,
+    master_password: str,
+    opened_as: str,
+) -> None:
+    """
+    Verify a save cannot start while somebody else holds the file lock
+
+    We take the lock, start a save in a second thread, and confirm that
+    it has not finished after a short pause. Once we let go of the lock
+    it completes. flock ties a lock to the open file and not to the
+    process, so two threads compete for it the way two processes do
+
+    The second case opens the same vault through a symlink. Two names
+    for one file must lead to one lock, or the lock protects nothing
+    """
+    link = fresh_vault.path.with_name("link.json")
+    link.symlink_to(fresh_vault.path)
+    session = UnlockedVault.unlock(
+        fresh_vault.path.with_name(opened_as),
+        master_password,
+    )
+    saved = threading.Event()
+
+    def save_in_background() -> None:
+        session.save()
+        saved.set()
+
+    with vault_module._file_lock(fresh_vault.path):
+        threading.Thread(target = save_in_background, daemon = True).start()
+        assert not saved.wait(STUCK_SECONDS)
+    assert saved.wait(FINISH_SECONDS)
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "symlinks need extra rights")
+def test_save_through_a_symlink_updates_the_target(
+    tmp_path: Path,
+    master_password: str,
+) -> None:
+    """
+    Verify a symlinked vault path keeps the link and updates the real file
+
+    People keep the vault in a synced or backed-up folder and put a
+    symlink at the default location. os.replace swaps whatever sits at
+    the path it is given. Handed the link, it would put a regular file
+    in its place, and the copy in the synced folder would never change
+    again
+
+    The link exists before the vault does, so this covers create() as
+    well as unlock()
+    """
+    target = tmp_path / "synced" / "vault.json"
+    link = tmp_path / "vault.json"
+    link.symlink_to(target)
+
+    with _create_test_vault(link, master_password) as vault:
+        vault.add_entry("github", _sample_entry())
+        vault.save()
+    with UnlockedVault.unlock(link, master_password) as vault:
+        vault.add_entry("email", _sample_entry())
+        vault.save()
+
+    assert link.is_symlink()
+    reopened = UnlockedVault.unlock(target, master_password)
+    assert reopened.names() == ["email", "github"]

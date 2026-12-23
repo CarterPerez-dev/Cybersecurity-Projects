@@ -55,8 +55,8 @@ For each challenge below, you'll find:
 
 **Watch out for:**
 - Old vaults won't have the field — handle the missing-key case the same way `created_at` and `updated_at` do.
-- `get` now mutates the vault → must call `save()` before the `with` block ends.
-- This changes the threat model: an attacker who steals the vault now learns *which entry you used most recently*. Document the trade-off.
+- `get` now mutates the vault → must save *inside* the `with` block. After the block the vault is closed, and `save()` raises `VaultClosedError`. Use `_save_or_exit`, like the other commands do.
+- Think about what a stolen vault gives away. `last_used_at` is stored inside the encrypted entries, so a thief can't read it. But `get` now rewrites the file, so the file's modification time shows when you last used the vault, even if you only looked something up. It doesn't show which entry. Document the trade-off.
 
 ### 4. Hide passwords in `get` unless `--show` is passed
 
@@ -64,7 +64,7 @@ For each challenge below, you'll find:
 
 **Why it's interesting:** Tiny UX change, but it's the kind of feature real password managers ship for "in a meeting screen-sharing" moments.
 
-**Where to start:** Add a `--show / -s` flag to the `get` command. In `_render_entry`, branch on the flag.
+**Where to start:** Add a `--show / -s` flag to the `get` command. `get` prints the password itself, below the panel, so that is the place to branch on the flag.
 
 **Watch out for:**
 - Default to hidden, opt-in to visible — secure by default.
@@ -123,7 +123,7 @@ For each challenge below, you'll find:
 **Where to start:** Add a `--verify / -V` flag to `init`. After `UnlockedVault.create()` returns, call `UnlockedVault.unlock()` with the same password. Print a green check or a red panic.
 
 **Watch out for:**
-- The verify call costs another full Argon2 derivation (~0.5s). Make it opt-in, not default.
+- The verify call costs another full Argon2 derivation (roughly 50 to 200 milliseconds). Make it opt-in, not default.
 - If the verify *fails*, something is very wrong — refuse to leave the new vault in place. Delete it.
 
 ---
@@ -153,7 +153,7 @@ For each challenge below, you'll find:
 
 **Watch out for:**
 - Pay the new Argon2 cost only once, not twice. Refactor `change_master_password` so it can also "upgrade in place" without rotating the password.
-- The user will see two sequential ~0.5-second pauses. Tell them why with a message before the second one.
+- The user will wait for two derivations in a row. With stronger defaults the second one can be noticeably slow. Tell them why with a message before it starts.
 - Add a `--no-auto-upgrade` flag for users who don't want this.
 
 ### 11. Implement a `pv backup` command with versioned snapshots
@@ -196,7 +196,7 @@ You'll learn that real password managers make different trade-offs — sometimes
 
 ### 14. Write a vault-format reader in another language
 
-The vault format is documented in [02-ARCHITECTURE.md §3](./02-ARCHITECTURE.md#3-the-vault-file-format-on-disk) and the JSON keys are constants in `constants.py`. Write a read-only client in Rust, Go, or whatever you're learning next. You'll find the libraries to use (`argon2`, `aes-gcm`), match versions/parameters, and validate the cross-language round trip.
+The vault format is documented in [02-ARCHITECTURE.md §3](./02-ARCHITECTURE.md#3-the-vault-file-format-on-disk) and the JSON keys are constants in `constants.py`. Write a read-only client in Rust, Go, or whatever you're learning next. You'll find the libraries to use (`argon2`, `aes-gcm`), match versions/parameters, and validate the cross-language round trip. Read the salt and the Argon2 settings from the file every time you open it. `pv change-password` replaces them, so values you remembered from last time may no longer fit.
 
 This is a really good exercise. It demonstrates *why* we wrote the format down — and probably exposes places where the format underspecifies something (which is the kind of thing real-world interop projects find all the time).
 
