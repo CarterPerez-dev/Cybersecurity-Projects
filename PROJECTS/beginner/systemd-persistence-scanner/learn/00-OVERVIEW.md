@@ -8,7 +8,7 @@ A single-binary CLI tool that scans a Linux system for persistence mechanisms ac
 
 Persistence is how attackers survive reboots. After initial access, the first thing a competent adversary does is install a mechanism that brings them back. Linux has dozens of locations where code can be triggered automatically: boot services, login events, hardware changes, scheduled tasks, shell initialization, module loads, device events.
 
-In the 2020 SolarWinds compromise, attackers modified systemd services on Linux build servers to maintain access across updates. In the 2021 Codecov incident, attackers injected curl commands into shell profile scripts on CI/CD runners. The 2022 Orbit Linux malware used LD_PRELOAD to hook libc functions and hide from every detection tool on the system.
+Malware picks the location by the rights it has. The Linux backdoor RotaJakiro ([ATT&CK S1078](https://attack.mitre.org/software/S1078/)) installs a systemd service when it runs as root. As an ordinary user it adds a command to `~/.bashrc` and an autostart entry for the desktop. When [Netlab described it in April 2021](https://blog.netlab.360.com/stealth_rotajakiro_backdoor_en/), it had been around for at least three years, and no scanner on VirusTotal detected any of the four known samples. The 2022 Orbit Linux malware used LD_PRELOAD to hook libc functions and hide from every detection tool on the system.
 
 **Real world scenarios where this applies:**
 - Incident response triage: drop the binary on a compromised host and get a full persistence inventory in seconds
@@ -46,9 +46,10 @@ This project teaches you how Linux persistence works at every level of the boot 
 - Basic understanding of what services, cron, and shell profiles do
 
 **Tools you'll need:**
-- Go 1.25+ (the go.mod specifies this minimum)
+- Go 1.26+ (the go.mod specifies this minimum)
 - golangci-lint v2 (for linting)
 - just (optional, for running development commands)
+- a C compiler such as gcc (only for `just test`, because Go's race detector needs one)
 
 **Helpful but not required:**
 - Familiarity with systemd unit file syntax
@@ -68,26 +69,28 @@ cd PROJECTS/beginner/systemd-persistence-scanner
 Or install globally:
 
 ```bash
-go install github.com/CarterPerez-dev/sentinel/cmd/sentinel@latest
+CGO_ENABLED=0 go install github.com/CarterPerez-dev/sentinel/cmd/sentinel@latest
 sentinel scan
 ```
 
-Expected output: The tool prints the SENTINEL banner in alternating cyan/red, scans all 17 persistence categories in parallel, and displays any findings grouped by severity with color-coded labels, file paths, evidence snippets, and MITRE technique IDs. On a clean system you'll see mostly info-level findings for legitimate services and cron jobs.
+`CGO_ENABLED=0` matters for a tool you copy to other machines. Without it Go links some packages against the C library of the machine you build on, and the binary then depends on that library being present, in a recent enough version, on every machine you run it on. `./install.sh` and `just build` set it for you.
+
+Expected output: The tool prints the SENTINEL banner in alternating cyan/red, scans all 17 persistence categories in parallel, and displays any findings grouped by severity with color-coded labels, file paths, evidence snippets, and MITRE technique IDs. A clean system is not empty. It has information entries, such as the SSH keys that may log in and the kernel modules loaded at boot, and a medium finding for every systemd generator, because those run as root before logging starts. A few stock scripts that use `wget` or `/tmp` are rated medium as well.
 
 ## Project Structure
 
 ```
 systemd-persistence-scanner/
 ├── cmd/sentinel/          # Entry point (main.go)
-├── pkg/types/             # Shared domain types (Finding, Severity, Scanner interface)
+├── pkg/types/             # Shared domain types (Finding, Severity, ScanResult)
 ├── internal/
 │   ├── cli/               # Cobra commands (scan, baseline save/diff)
-│   ├── scanner/           # 17 scanner modules + registry + pattern engine + helpers
+│   ├── scanner/           # 17 scanner modules + registry + pattern engine + file access
 │   ├── baseline/          # JSON snapshot save/load/diff
 │   ├── config/            # Ignore-list filtering
 │   ├── report/            # Terminal and JSON output formatters
 │   └── ui/                # Color, spinner, banner, symbols
-├── testdata/              # Fixture files for each scanner's tests
+├── testdata/              # Fixture files for the tests, and a small system to scan
 ├── Justfile               # Development command runner
 └── install.sh             # Zero-friction setup script
 ```
@@ -101,14 +104,14 @@ systemd-persistence-scanner/
 
 ## Common Issues
 
-**"go: go.mod requires go >= 1.25"**
-You need Go 1.25 or later. Download from https://go.dev/dl/
+**"go: go.mod requires go >= 1.26.0"**
+You need Go 1.26 or later. Download from https://go.dev/dl/. Since Go 1.21 the `go` command normally fetches the version a project needs. This message means that is switched off with `GOTOOLCHAIN=local`, as in the official Docker images.
 
 **No findings on a minimal container or VM**
-That's expected. Clean systems have few persistence mechanisms. Try `sentinel scan --root testdata` to scan the bundled test fixtures and see the detection engine in action.
+That's expected. Clean systems have few persistence mechanisms. Run `./bin/sentinel scan --root testdata` to scan the bundled test fixtures and see the detection engine in action. The `etc`, `home`, `root` and `var` directories in there hold links that put each fixture where it would be on a real system: root's account is backdoored in several ways, and alice's is an ordinary one.
 
-**Permission denied on /var/spool/cron or /etc/shadow**
-Some directories require root access. Run `sudo sentinel scan` for a full system scan, or use `--root` to scan a mounted filesystem image without elevated privileges.
+**"[INCOMPLETE] These locations were not read in full"**
+Each line below it names a location and the reason. `permission denied` means the scan needs root, because root's home, other users' homes and the crontab spool are private: run `sudo ./bin/sentinel scan`. A mounted image keeps its file permissions, so `--root` needs root for them as well. `not a regular file` points at something that has no business there, such as a named pipe in place of a `.bashrc`.
 
 ## Related Projects
 

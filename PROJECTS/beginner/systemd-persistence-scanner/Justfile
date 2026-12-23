@@ -2,10 +2,11 @@
 # Justfile
 
 set export
+set positional-arguments
 set shell := ["bash", "-uc"]
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -20,7 +21,7 @@ default:
 
 [group('lint')]
 lint *ARGS:
-    golangci-lint run --timeout=5m {{ARGS}}
+    golangci-lint run --timeout=5m "$@"
 
 [group('lint')]
 lint-fix:
@@ -44,11 +45,11 @@ vet:
 
 [group('test')]
 test *ARGS:
-    go test -race ./... {{ARGS}}
+    go test -race ./... "$@"
 
 [group('test')]
 test-v *ARGS:
-    go test -race -v ./... {{ARGS}}
+    go test -race -v ./... "$@"
 
 [group('test')]
 cover:
@@ -71,7 +72,7 @@ check: lint vet
 
 [group('dev')]
 run *ARGS:
-    go run ./cmd/sentinel {{ARGS}}
+    go run ./cmd/sentinel "$@"
 
 [group('dev')]
 dev-scan:
@@ -99,7 +100,7 @@ dev-baseline-diff:
 
 [group('prod')]
 build:
-    go build -ldflags="-s -w" -o bin/sentinel ./cmd/sentinel
+    CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/sentinel ./cmd/sentinel
     @echo "Built: bin/sentinel ($(du -h bin/sentinel | cut -f1))"
 
 [group('prod')]
@@ -109,11 +110,11 @@ build-static:
 
 [group('prod')]
 build-debug:
-    go build -o bin/sentinel ./cmd/sentinel
+    CGO_ENABLED=0 go build -o bin/sentinel ./cmd/sentinel
 
 [group('prod')]
 install:
-    go install ./cmd/sentinel
+    CGO_ENABLED=0 go install ./cmd/sentinel
 
 # =============================================================================
 # Utilities

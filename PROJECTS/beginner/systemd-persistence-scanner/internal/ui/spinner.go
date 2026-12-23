@@ -4,9 +4,14 @@ spinner.go
 
 Goroutine-backed terminal spinner with graceful stop
 
-Renders a braille-frame animation while scanners run. Hides the
-cursor on start, clears the line on stop, and uses a WaitGroup to
-block until the background goroutine exits cleanly.
+Renders a braille-frame animation while scanners run. Clears the line on
+stop, and uses a WaitGroup to block until the background goroutine exits
+cleanly. Stays silent when colors are off. The color package turns them
+off for a file or a pipe, and a report that goes there should hold no
+control characters.
+
+The cursor stays visible. A program that hides it has to show it again
+on every way out, and Ctrl-C ends this one in the middle of a scan.
 */
 
 package ui
@@ -16,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fatih/color"
 )
 
 var frames = []string{
@@ -36,7 +43,7 @@ func NewSpinner(msg string) *Spinner {
 
 func (s *Spinner) Start() {
 	s.mu.Lock()
-	if s.active {
+	if s.active || color.NoColor {
 		s.mu.Unlock()
 		return
 	}
@@ -62,7 +69,6 @@ func (s *Spinner) Stop() {
 
 func (s *Spinner) run() {
 	defer s.wg.Done()
-	fmt.Print("\033[?25l")
 
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
@@ -72,7 +78,6 @@ func (s *Spinner) run() {
 		select {
 		case <-s.done:
 			clearLine()
-			fmt.Print("\033[?25h")
 			return
 		case <-ticker.C:
 			frame := frames[idx%len(frames)]

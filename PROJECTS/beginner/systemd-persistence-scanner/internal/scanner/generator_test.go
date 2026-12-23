@@ -7,63 +7,123 @@ package scanner
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
-
-	"github.com/CarterPerez-dev/sentinel/pkg/types"
 )
 
 func TestGeneratorScanner_MaliciousGenerator(t *testing.T) {
-	root := t.TempDir()
-	genDir := filepath.Join(
-		root, "etc", "systemd", "system-generators",
+	assertFixture(
+		t, &GeneratorScanner{},
+		"/etc/systemd/system-generators/backdoor-gen",
+		"generator/malicious-generator",
+		"MEDIUM Systemd generator executable found",
+		"HIGH download-and-execute chain",
+		"MEDIUM temporary directory reference",
 	)
-	if err := os.MkdirAll(genDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
+}
 
-	src := filepath.Join(
-		testdataDir(), "generator", "malicious-generator",
+func TestGeneratorScanner_RecentlyModified(t *testing.T) {
+	tree := t.TempDir()
+	writeTestFile(t, plantParent(
+		t, tree, "/etc/systemd/system-generators/app",
+	), "")
+
+	assertTitles(
+		t, scanTree(t, &GeneratorScanner{}, tree),
+		"MEDIUM Systemd generator executable found",
+		"HIGH Recently modified systemd generator",
 	)
-	data, err := os.ReadFile(src) //nolint:gosec
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(
-		t, filepath.Join(genDir, "backdoor-gen"), string(data),
+}
+
+func TestGeneratorScanner_MaskedGenerator(t *testing.T) {
+	tree := t.TempDir()
+	plantLink(
+		t, tree,
+		"/etc/systemd/system-generators/systemd-gpt-auto-generator",
+		os.DevNull,
 	)
 
-	g := &GeneratorScanner{}
-	findings := g.Scan(root)
+	assertTitles(
+		t, scanTree(t, &GeneratorScanner{}, tree),
+		"MEDIUM Systemd generator executable found",
+	)
+}
 
-	if len(findings) == 0 {
-		t.Fatal("generator with content produced no findings")
+func TestGeneratorScanner_MatchesScriptsNotMachineCode(
+	t *testing.T,
+) {
+	const found = "MEDIUM Systemd generator executable found"
+
+	tests := []struct {
+		name  string
+		start string
+		want  []string
+	}{
+		{
+			name:  "script",
+			start: "#!/bin/sh\n",
+			want:  []string{found, "HIGH download-and-execute chain"},
+		},
+		{
+			name:  "ELF file",
+			start: "\x7fELF\x02\x01\x01\n",
+			want:  []string{found},
+		},
 	}
 
-	hasExistence := false
-	hasPattern := false
-	for _, f := range findings {
-		if f.Title == "Systemd generator executable found" {
-			hasExistence = true
-		}
-		if f.Severity >= types.SeverityHigh {
-			hasPattern = true
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tree := t.TempDir()
+			plantFile(
+				t, tree, "/usr/lib/systemd/system-generators/app",
+				tt.start+downloadExec+"\n",
+			)
+
+			assertTitles(
+				t, scanTree(t, &GeneratorScanner{}, tree),
+				tt.want...,
+			)
+		})
+	}
+}
+
+func TestGeneratorScanner_EveryDirectory(t *testing.T) {
+	const found = "MEDIUM Systemd generator executable found"
+
+	for _, dir := range []string{
+		"/etc/systemd/system-generators",
+		"/run/systemd/system-generators",
+		"/usr/local/lib/systemd/system-generators",
+		"/usr/lib/systemd/system-generators",
+		"/lib/systemd/system-generators",
+		"/etc/systemd/user-generators",
+		"/run/systemd/user-generators",
+		"/usr/local/lib/systemd/user-generators",
+		"/usr/lib/systemd/user-generators",
+	} {
+		t.Run(dir, func(t *testing.T) {
+			tree := t.TempDir()
+			plantFile(t, tree, dir+"/app", "")
+
+			assertTitles(
+				t, scanTree(t, &GeneratorScanner{}, tree), found,
+			)
+		})
 	}
 
-	if !hasExistence {
-		t.Error("expected existence finding for generator")
-	}
-	if !hasPattern {
-		t.Error(
-			"expected high+ finding for curl|bash in generator",
+	t.Run("one directory under two names", func(t *testing.T) {
+		tree := t.TempDir()
+		plantFile(
+			t, tree, "/usr/lib/systemd/system-generators/app", "",
 		)
-	}
+		plantLink(t, tree, "/lib", "usr/lib")
+
+		assertTitles(t, scanTree(t, &GeneratorScanner{}, tree), found)
+	})
 }
 
 func TestGeneratorScanner_EmptyDir(t *testing.T) {
 	g := &GeneratorScanner{}
-	findings := g.Scan(t.TempDir())
+	findings := g.Scan(openRoot(t, t.TempDir()))
 
 	if len(findings) > 0 {
 		t.Errorf(
