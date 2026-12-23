@@ -4,9 +4,10 @@ config.go
 
 "config" subcommand with rules and show sub-subcommands
 
-Implements "portia config rules" to list all registered detection rules with
-severity coloring, and "portia config show" to print the active flag and config
-values. Both commands are read-only introspection tools with no side effects.
+Implements "portia config rules" to list every rule ID that rules.enable and
+rules.disable accept, with severity coloring, and "portia config show" to print
+the active flag and config values. Both commands are read-only introspection
+tools with no side effects.
 
 Connects to:
   cli/root.go - registered as configCmd via rootCmd.AddCommand
@@ -39,9 +40,10 @@ var configRulesCmd = &cobra.Command{
 }
 
 var configShowCmd = &cobra.Command{
-	Use:   "show",
-	Short: "Show active configuration",
-	RunE:  runConfigShow,
+	Use:     "show",
+	Short:   "Show active configuration",
+	PreRunE: initConfig,
+	RunE:    runConfigShow,
 }
 
 func init() {
@@ -56,10 +58,12 @@ func runConfigRules(_ *cobra.Command, _ []string) error {
 	all := reg.All()
 	fmt.Fprintf(os.Stdout, "\n%s %s\n\n", //nolint:errcheck
 		ui.Shield,
-		ui.CyanBold(fmt.Sprintf("%d detection rules", len(all))),
+		ui.CyanBold(fmt.Sprintf(
+			"%d detection rules and the entropy scan", len(all),
+		)),
 	)
 
-	for _, r := range all {
+	for _, r := range append(all, rules.EntropyRule) {
 		sevColor := ui.Cyan
 		switch r.Severity.String() {
 		case "CRITICAL":
@@ -85,38 +89,32 @@ func runConfigRules(_ *cobra.Command, _ []string) error {
 func runConfigShow(_ *cobra.Command, _ []string) error {
 	fmt.Fprintf(os.Stdout, "\n%s Active Configuration\n\n", //nolint:errcheck
 		ui.Arrow)
-	fmt.Fprintf( //nolint:errcheck
-		os.Stdout,
-		"  Format:     %s\n",
-		format,
-	)
-	fmt.Fprintf( //nolint:errcheck
-		os.Stdout,
-		"  Verbose:    %t\n",
-		verbose,
-	)
-	fmt.Fprintf( //nolint:errcheck
-		os.Stdout,
-		"  No Color:   %t\n",
-		noColor,
-	)
-	fmt.Fprintf( //nolint:errcheck
-		os.Stdout,
-		"  HIBP:       %t\n",
-		enableHIBP,
-	)
-	fmt.Fprintf( //nolint:errcheck
-		os.Stdout,
-		"  Max Size:   %d bytes\n",
-		maxSize,
-	)
+	printSetting("Format", format)
+	printSetting("Verbose", verbose)
+	printSetting("No Color", noColor)
+	printSetting("HIBP", enableHIBP)
+	printSetting("Max Size", fmt.Sprintf("%d bytes", maxSize))
 	if len(excludes) > 0 {
-		fmt.Fprintf(os.Stdout, "  Excludes:   %v\n", excludes) //nolint:errcheck
+		printSetting("Excludes", excludes)
 	}
-	if cfg != nil && len(cfg.Rules.Disable) > 0 {
-		fmt.Fprintf(os.Stdout, "  Disabled:   %v\n", //nolint:errcheck
-			cfg.Rules.Disable)
+	if len(cfg.Rules.Enable) > 0 {
+		printSetting("Enabled", fmt.Sprintf("only %v", cfg.Rules.Enable))
+	}
+	if len(cfg.Rules.Disable) > 0 {
+		printSetting("Disabled", cfg.Rules.Disable)
+	}
+	allow := cfg.Allowlist
+	if len(allow.Paths)+len(allow.Values)+len(allow.Stopwords) > 0 {
+		printSetting("Allowlist", fmt.Sprintf(
+			"paths %v, values %v, stopwords %v",
+			allow.Paths, allow.Values, allow.Stopwords,
+		))
 	}
 	fmt.Fprintln(os.Stdout) //nolint:errcheck
 	return nil
+}
+
+func printSetting(name string, value any) {
+	fmt.Fprintf(os.Stdout, "  %-12s%s\n", //nolint:errcheck
+		name+":", ui.Printable(fmt.Sprint(value)))
 }

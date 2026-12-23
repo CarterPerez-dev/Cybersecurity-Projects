@@ -4,11 +4,13 @@ json.go
 
 JSON output reporter
 
-Serializes scan results to indented JSON with a findings array and a summary
-block. Secrets are masked before output. Implements the Reporter interface.
+Serializes scan results to indented JSON with a findings array, a summary
+block, and the warnings of the scan if there are any. Secrets are masked before
+output. Implements the Reporter interface.
 
 Connects to:
   reporter/reporter.go - returned by New("json")
+  reporter/mask.go - masks secrets
   pkg/types/types.go - reads ScanResult and Finding fields
 */
 
@@ -26,6 +28,7 @@ type JSON struct{}
 type jsonOutput struct {
 	Findings []jsonFinding `json:"findings"`
 	Summary  jsonSummary   `json:"summary"`
+	Warnings []string      `json:"warnings,omitempty"`
 }
 
 type jsonFinding struct {
@@ -49,6 +52,7 @@ type jsonSummary struct {
 	Duration      string `json:"duration"`
 	HIBPChecked   int    `json:"hibp_checked,omitempty"`
 	HIBPBreached  int    `json:"hibp_breached,omitempty"`
+	HIBPFailed    int    `json:"hibp_failed,omitempty"`
 }
 
 func (j *JSON) Report(
@@ -62,16 +66,19 @@ func (j *JSON) Report(
 			Duration:      result.Duration.String(),
 			HIBPChecked:   result.HIBPChecked,
 			HIBPBreached:  result.HIBPBreached,
+			HIBPFailed:    result.HIBPFailed,
 		},
+		Warnings: result.Warnings,
 	}
 
+	m := newMasker(result.Findings)
 	output.Findings = make([]jsonFinding, len(result.Findings))
 	for i, f := range result.Findings {
 		output.Findings[i] = jsonFinding{
 			RuleID:      f.RuleID,
 			Description: f.Description,
 			Severity:    f.Severity.String(),
-			Secret:      maskSecret(f.Secret),
+			Secret:      m.secret(&f),
 			Entropy:     f.Entropy,
 			File:        f.FilePath,
 			Line:        f.LineNumber,
