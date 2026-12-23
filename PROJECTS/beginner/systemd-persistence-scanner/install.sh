@@ -18,6 +18,7 @@ BINARY="sentinel"
 TAGLINE="Find what survives a reboot: Linux persistence mechanisms, in one scan."
 REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 INSTALL_DIR="${SENTINEL_INSTALL_DIR:-$HOME/.local/bin}"
+START_PATH="$PATH"
 DEFAULT_BRANCH="main"
 # The oldest Go that fetches the version go.mod asks for by itself
 GO_MIN="1.21"
@@ -108,6 +109,7 @@ while [ $# -gt 0 ]; do
         *) die "unknown option: $1 (try --help)" ;;
     esac
 done
+case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
 
 # ============================================================================
 # OS / arch
@@ -212,7 +214,11 @@ wire_path() {
         fish) mkdir -p "$HOME/.config/fish/conf.d"
               echo "fish_add_path $INSTALL_DIR" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
               ok "added to fish conf.d" ;;
-        bash) rc="$HOME/.bashrc"; [ -f "$rc" ] || rc="$HOME/.bash_profile" ;;
+        bash) # A login bash reads only the first of the last three, so creating
+              # .bash_profile would switch off the user's .bash_login or .profile.
+              for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  [ -f "$rc" ] && break
+              done ;;
         *)    rc="$HOME/.profile" ;;
     esac
     if [ -n "$rc" ] && ! grep -qF "$INSTALL_DIR" "$rc" 2>/dev/null; then
@@ -220,6 +226,17 @@ wire_path() {
         ok "added $INSTALL_DIR to PATH in $rc"
     fi
     export PATH="$INSTALL_DIR:$PATH"
+}
+
+path_hint() {
+    local found
+    found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
+    if [ -z "$found" ]; then
+        warn "this terminal does not find $BINARY yet; open a new one, or run:"
+        printf '\n%s\n\n' "      export PATH=\"$INSTALL_DIR:\$PATH\"" >&2
+    elif ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then
+        warn "$found comes first on your PATH, so typing $BINARY still runs that one"
+    fi
 }
 
 # ============================================================================
@@ -243,6 +260,7 @@ main() {
     ok "$BINARY -> $(command -v "$BINARY")"
 
     printf '\n%s\n\n' "  ${GREEN}${BOLD}${BINARY} is ready.${RESET}" >&2
+    path_hint
     if have just && [ -f "${repo}/Justfile" ]; then
         printf '%s\n' "  ${DIM}dev commands:${RESET}  just" >&2
     fi
