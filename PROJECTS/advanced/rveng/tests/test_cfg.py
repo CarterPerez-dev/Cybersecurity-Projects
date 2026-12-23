@@ -3,7 +3,13 @@
 test_cfg.py
 """
 
-from rveng.engine.cfg import EDGE_FALLTHROUGH, EDGE_JUMP, EDGE_TAKEN, build_cfg
+from rveng.engine.cfg import (
+    EDGE_FALLTHROUGH,
+    EDGE_JUMP,
+    EDGE_TAKEN,
+    ControlFlowGraph,
+    build_cfg,
+)
 from rveng.engine.disasm import disassemble_symbol
 from rveng.engine.elf import ElfImage
 
@@ -14,9 +20,10 @@ B2 = 0x40115D
 B3 = 0x401162
 
 
-def _check_cfg(gate_bytes: bytes):
+def _check_cfg(gate_bytes: bytes) -> ControlFlowGraph:
     image = ElfImage(gate_bytes)
     symbol = image.symbol("check")
+    assert symbol is not None
     return build_cfg(disassemble_symbol(image, symbol))
 
 

@@ -3,8 +3,6 @@
 test_disasm.py
 """
 
-import pytest
-
 from rveng.engine import disasm, elf
 
 
@@ -56,6 +54,7 @@ def test_matches_objdump_instruction_for_instruction():
 def test_gate_immediate_is_1337():
     got = disasm.disassemble(CHECK_BYTES, 0x401146)
     gate = disasm.find_gate(got)
+    assert gate is not None
     assert gate.mnemonic == "cmp"
     assert gate.immediate == 1337
     assert gate.address == 0x40114D
@@ -71,7 +70,10 @@ def test_conditional_branch_flagged():
 def test_disassemble_symbol_from_image(gate_bytes: bytes):
     image = elf.ElfImage(gate_bytes)
     check = image.symbol("check")
+    assert check is not None
     got = disasm.disassemble_symbol(image, check)
+    gate = disasm.find_gate(got)
     assert got[0].address == 0x401146
-    assert disasm.find_gate(got).immediate == 1337
+    assert gate is not None
+    assert gate.immediate == 1337
     assert got[-1].mnemonic == "ret"

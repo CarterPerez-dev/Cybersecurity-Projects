@@ -3,9 +3,7 @@
 plt.py
 """
 
-import struct
-
-from rveng.engine.elf import ElfImage
+from rveng.engine.elf import ElfImage, read_int
 
 
 DYNSYM = ".dynsym"
@@ -42,7 +40,7 @@ def _dynamic_names(image: ElfImage) -> list[str]:
     en = image.header.endian
     out = []
     for base in range(0, len(body) - SYM_ENTRY + 1, SYM_ENTRY):
-        name_off = struct.unpack_from(en + "I", body, base + SYM_NAME)[0]
+        name_off = read_int(en + "I", body, base + SYM_NAME)
         out.append(_cstring(names, name_off))
     return out
 
@@ -55,8 +53,8 @@ def _got_to_name(image: ElfImage, names: list[str]) -> dict[int, str]:
     en = image.header.endian
     mapping = {}
     for base in range(0, len(body) - RELA_ENTRY + 1, RELA_ENTRY):
-        r_offset = struct.unpack_from(en + "Q", body, base + RELA_OFFSET)[0]
-        r_info = struct.unpack_from(en + "Q", body, base + RELA_INFO)[0]
+        r_offset = read_int(en + "Q", body, base + RELA_OFFSET)
+        r_info = read_int(en + "Q", body, base + RELA_INFO)
         sym_index = r_info >> 32
         if 0 <= sym_index < len(names):
             mapping[r_offset] = names[sym_index]
@@ -67,7 +65,7 @@ def _stub_got_slot(entry: bytes, entry_addr: int, endian: str) -> int | None:
     jmp = entry.find(JMP_RIP)
     if jmp == -1 or jmp + JMP_RIP_LEN > len(entry):
         return None
-    disp = struct.unpack_from(endian + "i", entry, jmp + 2)[0]
+    disp = read_int(endian + "i", entry, jmp + len(JMP_RIP))
     return entry_addr + jmp + JMP_RIP_LEN + disp
 
 

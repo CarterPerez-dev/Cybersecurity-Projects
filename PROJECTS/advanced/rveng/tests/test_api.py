@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-
 from rveng.api.app import create_app
 from rveng.api.limits import MAX_HEX_BYTES, MAX_SESSION_LEN
 from rveng.api.store import InMemoryProgress, SqliteProgress, load_store

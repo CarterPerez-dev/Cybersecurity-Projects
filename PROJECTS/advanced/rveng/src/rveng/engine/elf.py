@@ -67,10 +67,18 @@ SYMBOL_TYPES = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION"}
 SYMBOL_BINDS = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK"}
 
 
-class NotAnElf(ValueError):
+class NotAnElfError(ValueError):
     """
     Raised when the bytes are not a supported ELF64 image
     """
+
+
+def read_int(layout: str, data: bytes, offset: int) -> int:
+    """
+    Read the one integer a struct layout describes at offset
+    """
+    value: int = struct.unpack_from(layout, data, offset)[0]
+    return value
 
 
 def _cstring(blob: bytes, offset: int) -> str:
@@ -191,22 +199,38 @@ def parse_header(data: bytes) -> ElfHeader:
     Parse and validate the Elf64 header
     """
     if len(data) < EHDR_SIZE or not data.startswith(ELF_MAGIC):
-        raise NotAnElf("missing ELF magic")
+        raise NotAnElfError("missing ELF magic")
     if data[EI_CLASS] != ELFCLASS64:
-        raise NotAnElf("not ELF64")
+        raise NotAnElfError("not ELF64")
     endian = "<" if data[EI_DATA] == ELFDATA_LSB else ">"
-    read_h = lambda off: struct.unpack_from(endian + "H", data, off)[0]
-    read_q = lambda off: struct.unpack_from(endian + "Q", data, off)[0]
+    half = endian + "H"
+    xword = endian + "Q"
     header = ElfHeader(
         endian = endian,
-        e_type = read_h(E_TYPE),
-        e_machine = read_h(E_MACHINE),
-        e_entry = read_q(E_ENTRY),
-        e_phoff = read_q(E_PHOFF),
-        e_shoff = read_q(E_SHOFF),
-        e_shentsize = read_h(E_SHENTSIZE),
-        e_shnum = read_h(E_SHNUM),
-        e_shstrndx = read_h(E_SHSTRNDX),
+        e_type = read_int(half,
+                          data,
+                          E_TYPE),
+        e_machine = read_int(half,
+                             data,
+                             E_MACHINE),
+        e_entry = read_int(xword,
+                           data,
+                           E_ENTRY),
+        e_phoff = read_int(xword,
+                           data,
+                           E_PHOFF),
+        e_shoff = read_int(xword,
+                           data,
+                           E_SHOFF),
+        e_shentsize = read_int(half,
+                               data,
+                               E_SHENTSIZE),
+        e_shnum = read_int(half,
+                           data,
+                           E_SHNUM),
+        e_shstrndx = read_int(half,
+                              data,
+                              E_SHSTRNDX),
     )
     _validate_section_table(data, header)
     return header
@@ -216,15 +240,15 @@ def _validate_section_table(data: bytes, hdr: ElfHeader) -> None:
     if hdr.e_shnum == 0:
         return
     if hdr.e_shentsize < SHDR_SIZE:
-        raise NotAnElf("section entry size too small")
+        raise NotAnElfError("section entry size too small")
     table_end = hdr.e_shoff + hdr.e_shnum * hdr.e_shentsize
     if hdr.e_shoff < EHDR_SIZE or table_end > len(data):
-        raise NotAnElf("section table out of bounds")
+        raise NotAnElfError("section table out of bounds")
     if hdr.e_shstrndx >= hdr.e_shnum:
-        raise NotAnElf("section name table index out of range")
+        raise NotAnElfError("section name table index out of range")
 
 
-def _raw_sections(data: bytes, hdr: ElfHeader) -> list[dict]:
+def _raw_sections(data: bytes, hdr: ElfHeader) -> list[dict[str, int]]:
     en = hdr.endian
     rows = []
     for i in range(hdr.e_shnum):
@@ -270,23 +294,20 @@ def parse_sections(data: bytes, hdr: ElfHeader) -> list[Section]:
         return []
     shstr = rows[hdr.e_shstrndx]
     names = data[shstr["offset"]: shstr["offset"] + shstr["size"]]
-    sections = []
-    for row in rows:
-        sections.append(
-            Section(
-                index = row["index"],
-                name = _cstring(names,
-                                row["name_off"]),
-                type = row["type"],
-                flags = row["flags"],
-                addr = row["addr"],
-                offset = row["offset"],
-                size = row["size"],
-                link = row["link"],
-                entsize = row["entsize"],
-            )
-        )
-    return sections
+    return [
+        Section(
+            index = row["index"],
+            name = _cstring(names,
+                            row["name_off"]),
+            type = row["type"],
+            flags = row["flags"],
+            addr = row["addr"],
+            offset = row["offset"],
+            size = row["size"],
+            link = row["link"],
+            entsize = row["entsize"],
+        ) for row in rows
+    ]
 
 
 def parse_symbols(data: bytes,

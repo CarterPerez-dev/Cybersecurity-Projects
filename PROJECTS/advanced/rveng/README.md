@@ -76,7 +76,8 @@ Already have the repo cloned? Run it straight from the project directory:
 just up          # build and serve on http://localhost:8790
 just dev-up      # hot-reload dev stack on http://localhost:8791
 just test        # engine tests, no server (uv run pytest -q)
-just typecheck   # frontend type check, no server
+just typecheck   # engine and frontend type checks, no server
+just lint        # engine and frontend linters, no server
 just down        # stop
 ```
 
@@ -146,7 +147,8 @@ rveng/
 │   │   ├── hex.py  strings.py  patch.py   # dump, string scan, byte diff
 │   │   └── challenge.py  # the challenge model and solve-then-reveal grader
 │   └── api/              # thin FastAPI adapter over the engine
-│       ├── app.py        # create_app() and every read-only route
+│       ├── app.py        # create_app()
+│       ├── routes.py     # every read-only route, plus submit
 │       ├── store.py      # challenge loader + ProgressStore (in-memory / sqlite)
 │       ├── schemas.py limits.py middleware.py server.py
 ├── challenges/           # the six curated challenges (target + source + answer)
