@@ -7,10 +7,9 @@ set dotenv-load
 set export
 set positional-arguments
 set shell := ["bash", "-uc"]
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -24,36 +23,30 @@ default:
 # =============================================================================
 
 # A domain pasted from a log can hold anything. just writes {{ }} into the
-# command line as it is, so a name goes in with quote() or as "$@"
-[unix]
+# command line as it is, so a name goes in as "$@"
 [group('run')]
 run *ARGS:
     uv run dnslookup "$@"
 
-[windows]
-[group('run')]
-run *ARGS:
-    uv run dnslookup {{ARGS}}
-
 [group('run')]
 lookup domain *ARGS:
-    uv run dnslookup query {{quote(domain)}} {{ARGS}}
+    uv run dnslookup query "$@"
 
 [group('run')]
 reverse ip:
-    uv run dnslookup reverse {{quote(ip)}}
+    uv run dnslookup reverse "$@"
 
 [group('run')]
 trace domain:
-    uv run dnslookup trace {{quote(domain)}}
+    uv run dnslookup trace "$@"
 
 [group('run')]
 batch file *ARGS:
-    uv run dnslookup batch {{quote(file)}} {{ARGS}}
+    uv run dnslookup batch "$@"
 
 [group('run')]
 whois domain:
-    uv run dnslookup whois {{quote(domain)}}
+    uv run dnslookup whois "$@"
 
 # =============================================================================
 # Linting and Formatting
@@ -61,7 +54,7 @@ whois domain:
 
 [group('lint')]
 ruff *ARGS:
-    uv run ruff check dnslookup/ {{ARGS}}
+    uv run ruff check dnslookup/ "$@"
 
 [group('lint')]
 ruff-fix: && format
@@ -84,7 +77,7 @@ lint: ruff format-check
 
 [group('types')]
 mypy *ARGS:
-    uv run mypy dnslookup/ {{ARGS}}
+    uv run mypy dnslookup/ "$@"
 
 [group('types')]
 typecheck: mypy
@@ -95,7 +88,7 @@ typecheck: mypy
 
 [group('test')]
 test *ARGS:
-    uv run pytest {{ARGS}}
+    uv run pytest "$@"
 
 [group('test')]
 test-cov:

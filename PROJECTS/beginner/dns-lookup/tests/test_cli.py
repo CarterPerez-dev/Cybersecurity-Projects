@@ -30,7 +30,6 @@ Connects to:
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -73,6 +72,7 @@ from tests.fake_network import (
 
 Run = Callable[..., Result]
 DomainFile = Callable[..., str]
+Just = Callable[..., list[str]]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -985,15 +985,41 @@ class TestLongValues:
 
 
 @pytest.mark.skipif(not shutil.which("just"), reason = "the recipes need just on PATH")
+@pytest.mark.skipif(os.name == "nt", reason = "uses a shell script for uv")
 class TestRecipes:
     """
     Tests for the shortcuts in the justfile
     """
+    @pytest.fixture
+    def handed_to_uv(self, tmp_path: Path) -> Just:
+        """
+        Runs a recipe with a stand-in for uv and returns the arguments that reach it
+        """
+        uv = tmp_path / "uv"
+        uv.write_text('#!/bin/sh\nprintf "%s\\0" "$@"\n')
+        uv.chmod(0o755)
+        path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+
+        def just(*arguments: str) -> list[str]:
+            result = subprocess.run(
+                ["just",
+                 *arguments],
+                cwd = PROJECT_ROOT,
+                env = os.environ | {"PATH": path},
+                capture_output = True,
+                text = True,
+                check = True,
+            )
+            return result.stdout.split("\0")[:-1]
+
+        return just
+
     @pytest.mark.parametrize("recipe", ["lookup", "reverse", "trace", "batch", "whois"])
     def test_shortcut_runs_a_working_command(
         self,
         run: Run,
         domain_file: DomainFile,
+        handed_to_uv: Just,
         recipe: str
     ) -> None:
         """
@@ -1006,23 +1032,10 @@ class TestRecipes:
             "batch": domain_file("example.com"),
             "whois": "example.com",
         }[recipe]
-        shown = subprocess.run(
-            ["just",
-             "--color",
-             "never",
-             "--dry-run",
-             recipe,
-             target],
-            cwd = PROJECT_ROOT,
-            capture_output = True,
-            text = True,
-            check = True,
-        )
-        command = shlex.split(shown.stderr)
-        assert command[: 3] == ["uv", "run", "dnslookup"]
-        assert run(*command[3 :]).exit_code == 0
+        command = handed_to_uv(recipe, target)
+        assert command[: 2] == ["run", "dnslookup"]
+        assert run(*command[2 :]).exit_code == 0
 
-    @pytest.mark.skipif(os.name == "nt", reason = "uses a shell script for uv")
     @pytest.mark.parametrize(
         "recipe",
         ["run",
@@ -1034,27 +1047,22 @@ class TestRecipes:
     )
     def test_shell_does_not_read_what_was_typed(
         self,
-        tmp_path: Path,
+        handed_to_uv: Just,
         recipe: str
     ) -> None:
         """
         A pasted name reaches the application whole, whatever characters are in it
         """
         name = "it's $HOME; echo ran\necho ran too #"
-        uv = tmp_path / "uv"
-        uv.write_text('#!/bin/sh\nprintf "%s\\0" "$@"\n')
-        uv.chmod(0o755)
-        result = subprocess.run(
-            ["just",
-             recipe,
-             name],
-            cwd = PROJECT_ROOT,
-            env = os.environ | {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
-            capture_output = True,
-            text = True,
-            check = True,
-        )
-        assert result.stdout.split("\0")[-2 :] == [name, ""]
+        assert handed_to_uv(recipe, name)[-1] == name
+
+    @pytest.mark.parametrize("recipe", ["lookup", "batch", "ruff", "mypy", "test"])
+    def test_options_stay_whole(self, handed_to_uv: Just, recipe: str) -> None:
+        """
+        An option value with a space in it is still one argument
+        """
+        options = ["-k", "one or two"]
+        assert handed_to_uv(recipe, "example.com", *options)[-2 :] == options
 
 
 class TestTraceView:
