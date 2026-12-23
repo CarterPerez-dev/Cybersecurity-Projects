@@ -6,17 +6,40 @@ Tests for FrequencyAnalyzer covering chi-squared scoring and candidate ranking
 
 Tests:
   chi-squared scoring distinguishes English text from gibberish
-  empty string returns infinity
+  text with no letters A to Z returns infinity
+  characters the cipher never shifts do not affect the score
   rank_candidates() orders results by score ascending
   end-to-end crack-and-rank against a known plaintext
+  reference frequencies cover the alphabet and add up to 100 percent
 
 Connects to:
   analyzer.py - the class under test
   cipher.py - crack() output used as input to rank_candidates()
+  constants.py - the reference frequency table
 """
+
+import string
+
+import pytest
 
 from caesar_cipher.analyzer import FrequencyAnalyzer
 from caesar_cipher.cipher import CaesarCipher
+from caesar_cipher.constants import ENGLISH_LETTER_FREQUENCIES
+
+
+class TestReferenceFrequencies:
+    def test_every_letter_has_a_frequency(self) -> None:
+        """
+        Confirms the reference table holds exactly the 26 uppercase letters
+        """
+        assert sorted(ENGLISH_LETTER_FREQUENCIES) == list(string.ascii_uppercase)
+
+    def test_frequencies_add_up_to_one_hundred_percent(self) -> None:
+        """
+        Confirms no entry is off by more than two-decimal rounding can explain
+        """
+        total = sum(ENGLISH_LETTER_FREQUENCIES.values())
+        assert total == pytest.approx(100, abs = 0.05)
 
 
 class TestFrequencyAnalyzer:
@@ -44,6 +67,22 @@ class TestFrequencyAnalyzer:
         """
         analyzer = FrequencyAnalyzer()
         assert analyzer.calculate_chi_squared("") == float("inf")
+
+    @pytest.mark.parametrize("text", ["12345", "Привет", "ßß"], ids = ascii)
+    def test_calculate_chi_squared_no_letters_to_shift(self, text: str) -> None:
+        """
+        Confirms text with nothing from A to Z scores as badly as an empty string
+        """
+        analyzer = FrequencyAnalyzer()
+        assert analyzer.calculate_chi_squared(text) == float("inf")
+
+    def test_calculate_chi_squared_ignores_other_scripts(self) -> None:
+        """
+        Confirms letters outside A to Z leave the score of the rest unchanged
+        """
+        analyzer = FrequencyAnalyzer()
+        mixed = analyzer.calculate_chi_squared("the quick brown fox é ß Привет")
+        assert mixed == analyzer.calculate_chi_squared("the quick brown fox")
 
     def test_score_text_lowercase(self) -> None:
         """
