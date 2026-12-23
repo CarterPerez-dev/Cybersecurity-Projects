@@ -26,6 +26,11 @@
 # Bash strict mode for every recipe line: -e stop on first failure,
 # -u unset variable is an error, -o pipefail a failing producer fails the pipe.
 #
+# positional-arguments hands a recipe its arguments as "$@", the way they were
+# typed. just pastes {{ }} into the line before bash reads it, so the quotes of
+# `just test -k "a or b"` would be gone, and `just run "x; rm y"` would run rm.
+# Use "$@" for *args, and {{ quote(name) }} for a single parameter with free text.
+#
 # Deliberately ABSENT, and never to be added:
 #
 #   set dotenv-load / set dotenv-filename / set export
@@ -41,13 +46,15 @@
 #     run them, so a Windows shell setting only produces a split-brain file
 #     that half-works. Windows users run just from Git Bash or WSL.
 
+set positional-arguments := true
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # ── Variables ─────────────────────────────────────────────────────────────────
-# Backticks run at parse time, once per invocation.
+# Backticks run at parse time, once per invocation. --match keeps the tags of
+# other projects in the same repository out of the version.
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always --dirty 2>/dev/null || echo dev`
+version := `git describe --tags --always --dirty --match 'v[0-9]*' 2>/dev/null || echo dev`
 src_dir := "src"
 test_dir := "tests"
 package := "<package_name>"
@@ -93,7 +100,7 @@ format-check:
 [doc('ruff lint (extra flags pass through, e.g. just ruff --statistics)')]
 [group('python')]
 ruff *args:
-    uv run ruff check {{ src_dir }} {{ test_dir }} {{ args }}
+    uv run ruff check {{ src_dir }} {{ test_dir }} "$@"
 
 [doc('ruff lint with safe autofixes, then reformat')]
 [group('python')]
@@ -104,7 +111,7 @@ fix:
 [doc('mypy strict type check')]
 [group('python')]
 mypy *args:
-    uv run mypy {{ src_dir }} {{ test_dir }} {{ args }}
+    uv run mypy {{ src_dir }} {{ test_dir }} "$@"
 
 [doc('Every Python static check')]
 [group('python')]
@@ -117,7 +124,7 @@ lint: format-check ruff mypy
 [doc('Run the suite (extra flags pass through, e.g. just test -k parser)')]
 [group('test')]
 test *args:
-    uv run pytest {{ args }}
+    uv run pytest "$@"
 
 [doc('Run the suite with branch coverage')]
 [group('test')]
@@ -175,7 +182,7 @@ ci: lint test ui-check
 [doc('Build production images (cached)')]
 [group('prod')]
 build *args:
-    {{ prod }} build {{ args }}
+    {{ prod }} build "$@"
 
 [doc('Build production images from scratch')]
 [group('prod')]
@@ -185,12 +192,12 @@ rebuild:
 [doc('Start production stack detached')]
 [group('prod')]
 up *args:
-    {{ prod }} up -d {{ args }}
+    {{ prod }} up -d "$@"
 
 [doc('Stop and remove production containers (volumes kept)')]
 [group('prod')]
 down *args:
-    {{ prod }} down {{ args }}
+    {{ prod }} down "$@"
 
 [doc('Follow production logs (optionally for one service)')]
 [group('prod')]
@@ -216,17 +223,17 @@ shell service='backend':
 [doc('Start dev stack in the foreground (Ctrl-C stops it)')]
 [group('dev')]
 dev-up *args:
-    {{ dev }} up --build {{ args }}
+    {{ dev }} up --build "$@"
 
 [doc('Start dev stack detached')]
 [group('dev')]
 dev-start *args:
-    {{ dev }} up -d --build {{ args }}
+    {{ dev }} up -d --build "$@"
 
 [doc('Stop and remove dev containers (volumes kept)')]
 [group('dev')]
 dev-down *args:
-    {{ dev }} down {{ args }}
+    {{ dev }} down "$@"
 
 [doc('Rebuild dev images from scratch')]
 [group('dev')]
@@ -251,7 +258,7 @@ dev-shell service='backend':
 [doc('Run the test suite inside the dev backend container')]
 [group('dev')]
 dev-test *args:
-    {{ dev }} exec backend uv run pytest {{ args }}
+    {{ dev }} exec backend uv run pytest "$@"
 
 # =============================================================================
 # Tunnel: Public Deploy  (compose.yml + cloudflared.compose.yml + .env)
@@ -268,17 +275,17 @@ redeploy: (tunnel-down "--remove-orphans") build (tunnel-start "--remove-orphans
 [doc('Start the public stack in the foreground')]
 [group('tunnel')]
 tunnel-up *args:
-    {{ tunnel }} up {{ args }}
+    {{ tunnel }} up "$@"
 
 [doc('Start the public stack detached')]
 [group('tunnel')]
 tunnel-start *args:
-    {{ tunnel }} up -d {{ args }}
+    {{ tunnel }} up -d "$@"
 
 [doc('Stop the public stack (volumes kept)')]
 [group('tunnel')]
 tunnel-down *args:
-    {{ tunnel }} down {{ args }}
+    {{ tunnel }} down "$@"
 
 [doc('Follow public stack logs')]
 [group('tunnel')]
@@ -297,7 +304,7 @@ migrate target='head':
 [doc('Autogenerate a migration: just migration "add users table"')]
 [group('db')]
 migration message:
-    {{ dev }} exec backend uv run alembic revision --autogenerate -m "{{ message }}"
+    {{ dev }} exec backend uv run alembic revision --autogenerate -m {{ quote(message) }}
 
 [doc('Roll back one migration')]
 [group('db')]
