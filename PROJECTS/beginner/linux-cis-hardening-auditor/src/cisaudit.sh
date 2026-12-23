@@ -8,9 +8,11 @@
 # baseline compare/save, test-root override, threshold), sources all
 # library modules and check files, then dispatches through run_checks
 # to execute registered controls, compute_scores for scoring, and
-# generate_report for terminal/JSON/HTML output. Supports --list-controls
-# for a dry-run control inventory. Exits non-zero when the overall score
-# falls below --threshold.
+# generate_report for terminal/JSON/HTML output. A baseline is read
+# before the audit and compared before the new one is saved, so -b and
+# -s may name the same file. Supports --list-controls for a dry-run
+# control inventory. Exits 1 when the overall score falls below
+# --threshold and 2 when an option or its value is not valid.
 #
 # Connects to:
 #   lib/constants.sh         - version, exit codes, ANSI colors, section names
@@ -21,12 +23,20 @@
 #   lib/report_json.sh       - JSON report emitter
 #   lib/report_html.sh       - standalone HTML report generator
 #   lib/baseline.sh          - baseline save/load/diff
-#   controls/registry_data.sh - CIS control definitions (70+ register_control calls)
+#   controls/registry_data.sh - control definitions and their CIS numbers
 #   checks/*.sh              - per-section check implementations
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Older versions stop at the first declare -g, so this check has to stay
+# above all of them and use nothing that Bash 3 cannot parse.
+MIN_BASH_VERSION="4.2"
+if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < ${MIN_BASH_VERSION%.*} * 100 + ${MIN_BASH_VERSION#*.} )); then
+    echo "cisaudit needs Bash ${MIN_BASH_VERSION} or newer (found ${BASH_VERSION})" >&2
+    exit 1
+fi
+
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 
 declare -g QUIET="false"
 declare -g OPT_LEVEL="all"
@@ -71,7 +81,7 @@ print_help() {
     echo "    cisaudit [OPTIONS]"
     echo ""
     echo -e "${BOLD}OPTIONS${RESET}"
-    echo "    -l, --level LEVEL        Benchmark level: 1, 2, or all (default: all)"
+    echo "    -l, --level LEVEL        Benchmark level: 1, 2 (includes 1), or all (default: all)"
     echo "    -f, --format FORMAT      Output: terminal, json, html (default: terminal)"
     echo "    -o, --output FILE        Write report to file (default: stdout)"
     echo "    -c, --categories LIST    Categories to audit: 1,2,3,4,5,6 (default: all)"
@@ -93,41 +103,59 @@ print_help() {
     echo ""
     echo -e "${BOLD}BENCHMARK${RESET}"
     echo "    ${CIS_BENCHMARK}"
+    echo "    The control IDs are cisaudit's own. Reports and --list-controls"
+    echo "    show the number of the matching CIS recommendation next to them."
+}
+
+usage_error() {
+    fail "$1 (use --help for usage)" "$EXIT_USAGE"
+}
+
+require_value() {
+    [[ -n "${2:-}" ]] || usage_error "$1 needs a value"
 }
 
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -l|--level)
+                require_value "$@"
                 OPT_LEVEL="$2"
                 shift 2
                 ;;
             -f|--format)
+                require_value "$@"
                 OPT_FORMAT="$2"
                 shift 2
                 ;;
             -o|--output)
+                require_value "$@"
                 OPT_OUTPUT="$2"
                 shift 2
                 ;;
             -c|--categories)
+                require_value "$@"
                 OPT_CATEGORIES="$2"
                 shift 2
                 ;;
             -b|--baseline)
+                require_value "$@"
                 OPT_BASELINE="$2"
                 shift 2
                 ;;
             -s|--save-baseline)
+                require_value "$@"
                 OPT_SAVE_BASELINE="$2"
                 shift 2
                 ;;
             -t|--test-root)
-                SYSROOT="${2%/}"
+                require_value "$@"
+                SYSROOT="$2"
                 shift 2
                 ;;
             --threshold)
-                OPT_THRESHOLD="$2"
+                require_value "$@"
+                OPT_THRESHOLD="${2%\%}"
                 shift 2
                 ;;
             --list-controls)
@@ -147,19 +175,41 @@ parse_args() {
                 exit "$EXIT_OK"
                 ;;
             *)
-                fail "Unknown option: $1 (use --help for usage)"
+                usage_error "Unknown option: $1"
                 ;;
         esac
     done
 }
 
+validate_args() {
+    local section="[1-${#SECTION_ORDER[@]}]"
+
+    [[ "$OPT_LEVEL" =~ ^(1|2|all)$ ]] \
+        || usage_error "Unknown level '${OPT_LEVEL}': expected 1, 2, or all"
+    [[ "$OPT_FORMAT" =~ ^(terminal|json|html)$ ]] \
+        || usage_error "Unknown format '${OPT_FORMAT}': expected terminal, json, or html"
+    [[ "$OPT_CATEGORIES" =~ ^(all|${section}(,${section})*)$ ]] \
+        || usage_error "Unknown categories '${OPT_CATEGORIES}': expected section numbers such as 1,3,5"
+    [[ "$OPT_THRESHOLD" =~ ^(100(\.0+)?|[0-9]{1,2}(\.[0-9]+)?)$ ]] \
+        || usage_error "Invalid threshold '${OPT_THRESHOLD}': expected a percentage from 0 to 100"
+    [[ -d "$SYSROOT" && -r "$SYSROOT" && -x "$SYSROOT" ]] \
+        || usage_error "Test root '${SYSROOT}' is not a directory that can be read"
+
+    if [[ "$SYSROOT" -ef "/" ]]; then
+        SYSROOT="/"
+    else
+        SYSROOT="${SYSROOT%/}"
+    fi
+}
+
 list_controls() {
     local id
-    printf "${BOLD}%-10s %-8s %-8s %-50s${RESET}\n" "ID" "Level" "Scored" "Title"
-    printf "%-10s %-8s %-8s %-50s\n" "----------" "--------" "--------" "--------------------------------------------------"
+    printf "${BOLD}%-10s %-10s %-8s %-8s %-50s${RESET}\n" "ID" "CIS" "Level" "Scored" "Title"
+    printf "%-10s %-10s %-8s %-8s %-50s\n" "----------" "----------" "--------" "--------" "--------------------------------------------------"
     for id in "${REGISTERED_IDS[@]}"; do
-        printf "%-10s %-8s %-8s %-50s\n" \
+        printf "%-10s %-10s %-8s %-8s %-50s\n" \
             "$id" \
+            "${CTRL_CIS_ID[$id]:-none}" \
             "${CTRL_LEVEL[$id]}" \
             "${CTRL_SCORED[$id]}" \
             "${CTRL_TITLE[$id]}"
@@ -170,8 +220,9 @@ list_controls() {
 
 should_run_check() {
     local id="$1"
+    local level="${CTRL_LEVEL[$id]}"
 
-    if [[ "$OPT_LEVEL" != "all" && "${CTRL_LEVEL[$id]}" != "$OPT_LEVEL" ]]; then
+    if [[ "$OPT_LEVEL" != "all" ]] && (( level > OPT_LEVEL )); then
         return 1
     fi
 
@@ -235,9 +286,6 @@ generate_report() {
                 fail "HTML reporter not loaded"
             fi
             ;;
-        *)
-            fail "Unknown format: ${OPT_FORMAT} (use terminal, json, or html)"
-            ;;
     esac
 
     if [[ -n "$OPT_OUTPUT" ]]; then
@@ -248,20 +296,36 @@ generate_report() {
     fi
 }
 
+compare_with_baseline() {
+    if [[ "$OPT_FORMAT" == "terminal" || -n "$OPT_OUTPUT" ]]; then
+        diff_baseline "$OPT_BASELINE"
+    else
+        diff_baseline "$OPT_BASELINE" >&2
+    fi
+}
+
+below_threshold() {
+    awk -v score="$SCORE_OVERALL" -v threshold="$OPT_THRESHOLD" \
+        'BEGIN { exit !(score + 0 < threshold + 0) }'
+}
+
 main() {
-    check_bash_version
     parse_args "$@"
+    validate_args
 
     if [[ "$OPT_LIST_CONTROLS" == "true" ]]; then
         list_controls
         exit "$EXIT_OK"
     fi
 
-    detect_os
-    local is_root=0
-    check_root && is_root=1
+    if [[ -n "$OPT_BASELINE" ]]; then
+        load_baseline "$OPT_BASELINE"
+    fi
 
-    info "cisaudit v${VERSION} — ${CIS_BENCHMARK}"
+    detect_os
+    check_root
+
+    info "cisaudit v${VERSION} — mapped to ${CIS_BENCHMARK}"
     info "Target: ${SYSROOT} | OS: ${DETECTED_ID} ${DETECTED_VERSION} | Level: ${OPT_LEVEL}"
     info "Controls: $(get_total_controls) registered"
     [[ "$QUIET" == "true" ]] || echo "" >&2
@@ -271,25 +335,16 @@ main() {
 
     generate_report
 
-    if [[ -n "$OPT_SAVE_BASELINE" ]]; then
-        if declare -f save_baseline &>/dev/null; then
-            save_baseline "$OPT_SAVE_BASELINE"
-            info "Baseline saved to ${OPT_SAVE_BASELINE}"
-        else
-            warn "Baseline module not loaded"
-        fi
-    fi
-
     if [[ -n "$OPT_BASELINE" ]]; then
-        if declare -f diff_baseline &>/dev/null; then
-            diff_baseline "$OPT_BASELINE"
-        else
-            warn "Baseline module not loaded"
-        fi
+        compare_with_baseline
     fi
 
-    local score_int="${SCORE_OVERALL%.*}"
-    if (( score_int < OPT_THRESHOLD )); then
+    if [[ -n "$OPT_SAVE_BASELINE" ]]; then
+        save_baseline "$OPT_SAVE_BASELINE"
+        info "Baseline saved to ${OPT_SAVE_BASELINE}"
+    fi
+
+    if below_threshold; then
         exit "$EXIT_FAIL"
     fi
 

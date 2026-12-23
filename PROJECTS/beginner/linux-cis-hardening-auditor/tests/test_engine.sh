@@ -4,17 +4,19 @@
 #
 # Tests for the scoring engine
 #
-# Verifies compute_scores produces correct results across five
+# Verifies compute_scores produces correct results across six
 # scenarios: overall score is non-zero when checks produce mixed
 # results from fixtures, per-section scores are populated for Initial
 # Setup and Network Configuration, all-pass checks yield exactly
-# 100.0 overall, one pass plus one fail yields exactly 50.0, and
-# reset_results clears all counters and result arrays to zero.
+# 100.0 overall, one pass plus one fail yields exactly 50.0, unscored
+# controls are counted but change no score, and reset_results clears
+# all counters and result arrays to zero.
 #
 # Connects to:
 #   lib/engine.sh       - compute_scores, SCORE_OVERALL, SCORE_BY_SECTION
 #   lib/registry.sh     - reset_results, TOTAL_PASS/FAIL, RESULT_ORDER
-#   tests/test_helpers.sh - setup_test, TEST_TOTAL/PASS/FAIL counters
+#   tests/test_helpers.sh - setup_test, assert_equals,
+#                            TEST_TOTAL/PASS/FAIL counters
 
 test_engine_compute_scores_pass_fixtures() {
     CURRENT_TEST="test_engine_compute_scores_pass_fixtures"
@@ -106,6 +108,32 @@ test_engine_mixed_results() {
         ((TEST_FAIL++)) || true
         echo "  FAIL: ${CURRENT_TEST} — Expected 50.0 for 1 pass + 1 fail, got ${SCORE_OVERALL}" >&2
     fi
+}
+
+test_engine_unscored_controls_change_no_score() {
+    CURRENT_TEST="test_engine_unscored_controls_change_no_score"
+    setup_test "${PROJECT_DIR}/testdata/fixtures"
+
+    check_1_1_1
+    check_1_3_1
+
+    compute_scores
+
+    assert_equals "overall score" "100.0" "$SCORE_OVERALL"
+    assert_equals "section score" "100.0" "${SCORE_BY_SECTION[$SECTION_INITIAL_SETUP]}"
+    assert_equals "Level 1 score" "100.0" "$SCORE_LEVEL1"
+    assert_equals "failed controls" "1" "$TOTAL_FAIL"
+    assert_equals "failed controls in the section" "1" "${SECTION_FAIL[$SECTION_INITIAL_SETUP]}"
+
+    reset_results
+    record_result "3.1.1" "$STATUS_FAIL" "forwarding is on"
+    record_result "4.2.4" "$STATUS_PASS" "logging is configured"
+
+    compute_scores
+
+    assert_equals "overall score with an unscored pass" "0.0" "$SCORE_OVERALL"
+    assert_equals "score of a section without scored results" "N/A" \
+        "${SCORE_BY_SECTION[$SECTION_LOGGING]}"
 }
 
 test_engine_reset_clears_state() {
