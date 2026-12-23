@@ -3,13 +3,12 @@
 # Justfile - API Rate Limiter (fastapi-420)
 # =============================================================================
 
-set dotenv-load
-set export
+set positional-arguments
 set shell := ["bash", "-uc"]
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -22,37 +21,54 @@ default:
 # Linting and Formatting
 # =============================================================================
 
+[unix]
 [group('lint')]
 ruff *ARGS:
-    ruff check src/ tests/ {{ARGS}}
+    uv run ruff check . "$@"
+
+[windows]
+[group('lint')]
+ruff *ARGS:
+    uv run ruff check . {{ARGS}}
 
 [group('lint')]
-ruff-fix:
-    ruff check src/ tests/ --fix
-    ruff format src/ tests/
+ruff-fix: && format
+    uv run ruff check . --fix
 
 [group('lint')]
-ruff-format:
-    ruff format src/ tests/
+format:
+    uv run yang -r -i src/ tests/ examples/
 
+[group('lint')]
+format-check:
+    uv run yang -r -d src/ tests/ examples/
+
+[unix]
 [group('lint')]
 pylint *ARGS:
-    pylint src/fastapi_420 {{ARGS}}
+    uv run pylint src/fastapi_420 "$@"
+
+[windows]
+[group('lint')]
+pylint *ARGS:
+    uv run pylint src/fastapi_420 {{ARGS}}
 
 [group('lint')]
-lint: ruff pylint
+lint: ruff pylint format-check
 
 # =============================================================================
 # Type Checking
 # =============================================================================
 
+[unix]
 [group('types')]
 mypy *ARGS:
-    mypy src/ {{ARGS}}
+    uv run mypy src/ "$@"
 
+[windows]
 [group('types')]
-ty *ARGS:
-    ty check {{ARGS}}
+mypy *ARGS:
+    uv run mypy src/ {{ARGS}}
 
 [group('types')]
 typecheck: mypy
@@ -61,16 +77,22 @@ typecheck: mypy
 # Testing
 # =============================================================================
 
+[unix]
 [group('test')]
 pytest *ARGS:
-    pytest tests/ {{ARGS}}
+    uv run pytest tests/ "$@"
+
+[windows]
+[group('test')]
+pytest *ARGS:
+    uv run pytest tests/ {{ARGS}}
 
 [group('test')]
 test: pytest
 
 [group('test')]
 test-cov:
-    pytest tests/ --cov=src/fastapi_420 --cov-report=term-missing --cov-report=html
+    uv run pytest tests/ --cov=src/fastapi_420 --cov-report=term-missing --cov-report=html
 
 # =============================================================================
 # CI / Quality

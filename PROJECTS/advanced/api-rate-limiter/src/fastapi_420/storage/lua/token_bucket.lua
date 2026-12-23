@@ -3,47 +3,62 @@
 token_bucket.lua
 
 Atomic token bucket rate limiting.
-Returns: {allowed (0/1), remaining, reset_after, retry_after}
+Takes tokens from every bucket, or from none if one has too few.
+KEYS: one bucket per rule
+ARGV: now, then capacity, refill_rate and tokens_to_consume for each key
+Returns for each key: {allowed (0/1), remaining, reset_after}
+reset_after is a string because Redis cuts Lua numbers to integers.
 --]]
 
-local key = KEYS[1]
-local capacity = tonumber(ARGV[1])
-local refill_rate = tonumber(ARGV[2])
-local tokens_to_consume = tonumber(ARGV[3])
-local now = tonumber(ARGV[4])
+local now = tonumber(ARGV[1])
 
-local bucket_key = key .. ":bucket"
-local data = redis.call('HMGET', bucket_key, 'tokens', 'last_refill')
+local all_allowed = true
+local buckets = {}
+local replies = {}
 
-local tokens = tonumber(data[1])
-local last_refill = tonumber(data[2])
+for i, key in ipairs(KEYS) do
+    local capacity = tonumber(ARGV[3 * i - 1])
+    local refill_rate = tonumber(ARGV[3 * i])
+    local tokens_to_consume = tonumber(ARGV[3 * i + 1])
 
-if tokens == nil then
-    tokens = capacity
-    last_refill = now
-end
+    local bucket_key = key .. ":bucket"
+    local data = redis.call('HMGET', bucket_key, 'tokens', 'last_refill')
 
-local elapsed = now - last_refill
-local tokens_to_add = elapsed * refill_rate
-tokens = math.min(capacity, tokens + tokens_to_add)
+    local tokens = tonumber(data[1]) or capacity
+    local last_refill = tonumber(data[2]) or now
 
-if tokens >= tokens_to_consume then
-    tokens = tokens - tokens_to_consume
-    redis.call('HMSET', bucket_key, 'tokens', tokens, 'last_refill', now)
-    redis.call('EXPIRE', bucket_key, 3600)
+    local elapsed = now - last_refill
+    local tokens_to_add = elapsed * refill_rate
+    tokens = math.min(capacity, tokens + tokens_to_add)
 
-    local time_to_full = 0
-    if refill_rate > 0 then
-        time_to_full = (capacity - tokens) / refill_rate
+    if tokens >= tokens_to_consume then
+        tokens = tokens - tokens_to_consume
+        local time_to_full = (capacity - tokens) / refill_rate
+        replies[i] = {1, math.floor(tokens), tostring(time_to_full)}
+    else
+        local wait_time = (tokens_to_consume - tokens) / refill_rate
+        replies[i] = {0, 0, tostring(wait_time)}
+        all_allowed = false
     end
 
-    return {1, math.floor(tokens), time_to_full, 0}
+    buckets[i] = {
+        key = bucket_key,
+        tokens = tokens,
+        capacity = capacity,
+        refill_rate = refill_rate,
+        full_after = math.ceil(capacity / refill_rate),
+    }
 end
 
-redis.call('HMSET', bucket_key, 'tokens', tokens, 'last_refill', now)
-redis.call('EXPIRE', bucket_key, 3600)
+if all_allowed then
+    for _, bucket in ipairs(buckets) do
+        redis.call('HSET', bucket.key,
+            'tokens', bucket.tokens,
+            'last_refill', now,
+            'capacity', bucket.capacity,
+            'refill_rate', bucket.refill_rate)
+        redis.call('EXPIRE', bucket.key, bucket.full_after)
+    end
+end
 
-local tokens_needed = tokens_to_consume - tokens
-local wait_time = tokens_needed / refill_rate
-
-return {0, 0, wait_time, wait_time}
+return replies

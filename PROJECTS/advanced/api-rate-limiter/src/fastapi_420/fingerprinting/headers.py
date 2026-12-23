@@ -7,9 +7,11 @@ HTTP header fingerprinting for client identification
 Extracts browser-identifying headers (user-agent, accept-language,
 accept-encoding) and computes a SHA256 hash across a set of
 fingerprint-relevant headers. Optionally includes header ordering
-in the hash, which is browser-specific and difficult to spoof
-since different HTTP implementations send headers in different
-orders.
+in the hash. HTTP implementations send headers in different orders,
+and nobody can change that in a browser. A script chooses the order as
+freely as the values, so the hash tells honest clients apart and
+proves nothing. A client that keeps changing it still ends at the
+ceiling of its address.
 
 Key exports:
   HeadersExtractor - extracts individual headers and computes
@@ -28,8 +30,8 @@ class HeadersExtractor:
     """
     Extract fingerprint data from HTTP headers
 
-    Header ordering is browser-specific and not user-configurable,
-    making it useful for fingerprinting even when other headers are spoofed.
+    The order of the headers tells browsers apart whose other headers are
+    the same. Only a script can change it, and then it means nothing
     """
     FINGERPRINT_HEADERS: ClassVar[list[str]] = [
         "user-agent",
@@ -77,14 +79,17 @@ class HeadersExtractor:
         """
         Compute hash of fingerprint-relevant headers
 
-        Includes header ordering if configured, which is
-        browser-specific and harder to spoof.
+        Includes header ordering if configured. Headers that are not in
+        FINGERPRINT_HEADERS do not count there either. Cookie, for
+        example, comes and goes between two requests of one browser
         """
         components: list[str] = []
 
         if self.use_header_order:
             header_keys = [k.lower() for k in request.headers]
-            components.append("|".join(header_keys))
+            components.append(
+                "|".join(key for key in header_keys if key in self.FINGERPRINT_HEADERS)
+            )
 
         for header_name in self.FINGERPRINT_HEADERS:
             value = request.headers.get(header_name, "")

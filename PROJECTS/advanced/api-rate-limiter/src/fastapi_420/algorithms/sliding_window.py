@@ -6,12 +6,16 @@ Sliding window counter rate limiting algorithm
 
 The recommended default for production. Uses weighted interpolation
 between two adjacent fixed windows to approximate a true sliding
-window with ~99.997% accuracy. Gets O(1) memory per client (just
-two counters) compared to O(n) for a sorted-set sliding log.
-Eliminates the boundary burst problem that fixed windows have.
+window. Gets O(1) memory per client (just two counters) compared
+to O(n) for a sorted-set sliding log. A burst at the edge of a
+window gets one request more than the limit through, and then as many
+as slide out of the previous window (at 1000/minute at most 1017
+within a second), where fixed windows let twice the limit through.
+But the formula assumes that requests arrive evenly, so a client that
+times them can get up to twice the limit through in one window length.
 
 Connects to:
-  base.py - extends BaseAlgorithm
+  base.py - extends StorageAlgorithm
 """
 
 from __future__ import annotations
@@ -19,30 +23,26 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from fastapi_420.algorithms.base import BaseAlgorithm
+from fastapi_420.algorithms.base import StorageAlgorithm
 from fastapi_420.types import Algorithm
 
 if TYPE_CHECKING:
-    from fastapi_420.storage import Storage
-    from fastapi_420.types import RateLimitResult, RateLimitRule
+    from fastapi_420.types import RateLimitResult, RateLimitRule, StorageBackend
 
 
-class SlidingWindowAlgorithm(BaseAlgorithm):
+class SlidingWindowAlgorithm(StorageAlgorithm):
     """
     Sliding window counter algorithm
 
     The recommended default for production rate limiting.
-    Achieves ~99.997% accuracy with O(1) memory per client.
     Uses weighted interpolation between two fixed windows to
-    approximate a true sliding window.
+    approximate a true sliding window with O(1) memory per client
     """
-    @property
-    def name(self) -> str:
-        return Algorithm.SLIDING_WINDOW.value
+    name = Algorithm.SLIDING_WINDOW
 
     async def check(
         self,
-        storage: Storage,
+        storage: StorageBackend,
         key: str,
         rule: RateLimitRule,
         timestamp: float | None = None,
@@ -59,7 +59,7 @@ class SlidingWindowAlgorithm(BaseAlgorithm):
 
     async def get_current_usage(
         self,
-        storage: Storage,
+        storage: StorageBackend,
         key: str,
         rule: RateLimitRule,
     ) -> int:

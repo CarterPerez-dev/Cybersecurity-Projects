@@ -4,20 +4,20 @@ __init__.py
 
 Public API surface for fastapi-420
 
-Re-exports all user-facing classes, functions, and types into
+Re-exports the classes, functions, and types an app works with into
 a single top-level namespace so consumers can write
 "from fastapi_420 import RateLimiter" instead of reaching into
-submodules. The __all__ list defines the 28 public names that
-make up the library's API.
+submodules. The names in the __all__ list are the library's API.
 
 Connects to:
   config.py - re-exports settings classes and get_settings()
   defense/__init__.py - re-exports CircuitBreaker, LayeredDefense
   dependencies.py - re-exports all DI integration
-  exceptions.py - re-exports all exception classes
+  exceptions.py - re-exports EnhanceYourCalm, StorageError, others
   limiter.py - re-exports RateLimiter
   middleware.py - re-exports both middleware classes
-  types.py - re-exports all enums and data types
+  types.py - re-exports most enums, and the rule, result and
+    fingerprint types
 
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣤⣶⣿⣟⣻⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣦⣄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⣠⣴⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
@@ -52,6 +52,7 @@ Connects to:
 """
 
 from fastapi_420.config import (
+    DefenseSettings,
     FingerprintSettings,
     RateLimiterSettings,
     StorageSettings,
@@ -71,7 +72,6 @@ from fastapi_420.exceptions import (
     EnhanceYourCalm,
     HTTP_420_ENHANCE_YOUR_CALM,
     RateLimitError,
-    RateLimitExceeded,
     StorageError,
 )
 from fastapi_420.limiter import RateLimiter
@@ -85,28 +85,30 @@ from fastapi_420.types import (
     FingerprintData,
     FingerprintLevel,
     Layer,
+    LimitSource,
     RateLimitResult,
     RateLimitRule,
 )
 
 
-__version__ = "1.0.1"
+__version__ = "2.0.0"
 
 __all__ = [
     "HTTP_420_ENHANCE_YOUR_CALM",
     "Algorithm",
     "CircuitBreaker",
     "DefenseMode",
+    "DefenseSettings",
     "EnhanceYourCalm",
     "FingerprintData",
     "FingerprintLevel",
     "FingerprintSettings",
     "Layer",
     "LayeredDefense",
+    "LimitSource",
     "LimiterDep",
     "RateLimitDep",
     "RateLimitError",
-    "RateLimitExceeded",
     "RateLimitMiddleware",
     "RateLimitResult",
     "RateLimitRule",

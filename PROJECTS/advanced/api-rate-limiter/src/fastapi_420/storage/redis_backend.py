@@ -6,44 +6,67 @@ Redis storage backend using atomic Lua scripts
 
 All rate limit operations (sliding window increment, fixed window
 increment, token bucket consume) run as Lua scripts inside Redis
-for race-condition-free atomic execution. Scripts are loaded from
-disk on first use, and their SHA1 hashes are cached for EVALSHA
-calls. If Redis flushes its script cache, NOSCRIPT errors trigger
-automatic reload and retry.
+for race-condition-free atomic execution. The scripts are
+registered with redis-py, which calls them by hash with EVALSHA
+and loads them again when Redis answers NOSCRIPT. That happens
+on first use and after a restart or a failover.
+
+Every failure becomes a StorageError, whether Redis is gone, hangs,
+is out of memory or is a read-only replica. The limiter takes that
+for an outage and counts somewhere else.
+
+Too few connections are not an outage. A request that finds all of
+them in use waits until another one is done, and only then it is known
+what the wait was about. If a call to Redis has failed in the meantime,
+this one fails as well. If none has and the wait was longer than
+REDIS_SOCKET_TIMEOUT, Redis works, and the request ends with a
+StorageBusyError.
+
+A connection only works in the event loop that opened it, and only
+that loop can close it. A server has one loop, but tests often start
+one per test or per request. So each loop gets a session of its own,
+and its connections are closed when it ends.
 
 Key exports:
   RedisStorage - Redis-backed storage with from_settings(),
-    connect(), increment(), increment_fixed_window(),
+    connect(), check_all(), increment(), increment_fixed_window(),
     consume_token(), close(), health_check()
 
 Connects to:
-  exceptions.py - raises StorageConnectionError, StorageError
+  base.py - extends BaseStorage
+  exceptions.py - raises StorageConnectionError, StorageError and
+    StorageBusyError
   types.py - imports WindowState, TokenBucketState, StorageType
 """
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import (
     dataclass,
     field,
 )
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import redis.asyncio as redis
 from redis.asyncio.connection import ConnectionPool
-from redis.exceptions import (
-    ConnectionError as RedisConnectionError,
-)
-from redis.exceptions import (
-    ResponseError,
-    TimeoutError,
-)
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
+from redis.commands.core import AsyncScript
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import RedisError
 from fastapi_420.exceptions import (
+    StorageBusyError,
     StorageConnectionError,
     StorageError,
 )
+from fastapi_420.storage.base import BaseStorage
 from fastapi_420.types import (
+    Algorithm,
     RateLimitResult,
     StorageType,
     TokenBucketState,
@@ -51,14 +74,32 @@ from fastapi_420.types import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from fastapi_420.config import StorageSettings
 
 
-LUA_SCRIPTS_DIR = Path(__file__).parent / "lua"
+LUA_SCRIPTS = {
+    path.stem: path.read_text()
+    for path in (Path(__file__).parent / "lua").glob("*.lua")
+}
+BUCKET_FIELDS = ["tokens", "last_refill", "capacity", "refill_rate"]
+
+
+@dataclass(slots = True)
+class Session:
+    """
+    A Redis client and everything else that belongs to one event loop
+    """
+    client: redis.Redis[Any]
+    scripts: dict[str, AsyncScript]
+    closer: AsyncGenerator[None]
+    free_connections: asyncio.Semaphore
+    failed_at: float = 0.0
 
 
 @dataclass
-class RedisStorage:
+class RedisStorage(BaseStorage):
     """
     Redis storage backend with atomic Lua script operations
 
@@ -66,16 +107,16 @@ class RedisStorage:
     All rate limiting operations are atomic to prevent race conditions
     """
 
-    url: str
+    url: str = field(repr = False)
     max_connections: int = 100
-    socket_timeout: float = 5.0
-    retry_on_timeout: bool = True
-    decode_responses: bool = True
+    socket_timeout: float = 3.0
+    retry_on_timeout: bool = False
 
-    _client: redis.Redis[Any] | None = field(default = None, repr = False)
-    _pool: ConnectionPool[Any] | None = field(default = None, repr = False)
-    _script_shas: dict[str, str] = field(default_factory = dict, repr = False)
-    _scripts_loaded: bool = field(default = False, repr = False)
+    _sessions: dict[asyncio.AbstractEventLoop,
+                    Session] = field(
+                        default_factory = dict,
+                        repr = False
+                    )
 
     @classmethod
     def from_settings(cls, settings: StorageSettings) -> RedisStorage:
@@ -93,114 +134,162 @@ class RedisStorage:
             max_connections = settings.REDIS_MAX_CONNECTIONS,
             socket_timeout = settings.REDIS_SOCKET_TIMEOUT,
             retry_on_timeout = settings.REDIS_RETRY_ON_TIMEOUT,
-            decode_responses = settings.REDIS_DECODE_RESPONSES,
         )
 
     async def connect(self) -> None:
         """
-        Establish Redis connection and load Lua scripts.
+        Check that Redis answers
+
+        Optional, because every call connects by itself if necessary
         """
         try:
-            self._pool = ConnectionPool.from_url(
+            await self._call("connect", lambda session: session.client.ping())
+        except StorageError as e:
+            await self.close()
+            raise StorageConnectionError(
+                backend = StorageType.REDIS,
+                original_error = e.original_error,
+            ) from e
+
+    async def _get_session(self) -> Session:
+        """
+        Get the client of this event loop, creating it and registering
+        the scripts once
+
+        This sends nothing. The pool opens a connection when it needs
+        one, so the same client works again after an outage. A dropped
+        connection is replaced at once, but a timeout is not repeated
+        unless configured, because the request would wait twice
+        """
+        loop = asyncio.get_running_loop()
+        session = self._sessions.get(loop)
+        if session is None:
+            for known_loop in list(self._sessions):
+                if known_loop.is_closed():
+                    self._sessions.pop(known_loop, None)
+
+            pool: ConnectionPool[Any] = ConnectionPool.from_url(
                 self.url,
                 max_connections = self.max_connections,
                 socket_timeout = self.socket_timeout,
+                retry = Retry(NoBackoff(),
+                              1,
+                              (RedisConnectionError,
+                               )),
                 retry_on_timeout = self.retry_on_timeout,
-                decode_responses = self.decode_responses,
+                decode_responses = True,
             )
-            self._client = redis.Redis(connection_pool = self._pool)
+            client = redis.Redis(connection_pool = pool)
+            scripts = {
+                name: client.register_script(source)
+                for name, source in LUA_SCRIPTS.items()
+            }
+            session = Session(
+                client,
+                scripts,
+                _close_with_loop(pool),
+                asyncio.Semaphore(pool.max_connections),
+            )
+            await anext(session.closer)
+            self._sessions[loop] = session
 
-            await self._client.ping()
-            await self._load_scripts()
+        return session
 
-        except (RedisConnectionError, TimeoutError, OSError) as e:
-            raise StorageConnectionError(
-                backend = StorageType.REDIS,
-                original_error = e,
-            ) from e
-
-    async def _load_scripts(self) -> None:
+    async def _call[Reply](
+        self,
+        operation: str,
+        command: Callable[[Session],
+                          Awaitable[Reply]],
+    ) -> Reply:
         """
-        Load Lua scripts into Redis and cache their SHA1 hashes
+        Run a command on a free connection, and turn its failure into a
+        StorageError
         """
-        if self._client is None:
+        session = await self._get_session()
+        started = time.monotonic()
+
+        async with session.free_connections:
+            self._judge_wait(session, operation, started)
+            try:
+                return await command(session)
+            except (RedisError, OSError) as e:
+                session.failed_at = time.monotonic()
+                raise StorageError(
+                    operation = operation,
+                    backend = StorageType.REDIS,
+                    original_error = e,
+                ) from e
+
+    def _judge_wait(self, session: Session, operation: str, started: float) -> None:
+        """
+        Raise the error of a request that waited for its connection in vain
+
+        All others that waited get the connection next, one after the
+        other, so none of them waits for a Redis that hangs
+        """
+        if session.failed_at >= started:
             raise StorageError(
-                operation = "load_scripts",
+                operation = operation,
                 backend = StorageType.REDIS,
-                original_error = RuntimeError("Client not connected"),
+                original_error = RedisConnectionError(
+                    "Redis failed while this request waited for a connection"
+                ),
             )
 
-        script_files = {
-            "sliding_window": LUA_SCRIPTS_DIR / "sliding_window.lua",
-            "token_bucket": LUA_SCRIPTS_DIR / "token_bucket.lua",
-            "fixed_window": LUA_SCRIPTS_DIR / "fixed_window.lua",
-        }
-
-        for name, path in script_files.items():
-            script_content = path.read_text()
-            sha = await self._client.script_load(script_content)  # type: ignore[no-untyped-call]
-            self._script_shas[name] = sha
-
-        self._scripts_loaded = True
-
-    async def _ensure_connected(self) -> redis.Redis[Any]:
-        """
-        Ensure client is connected and scripts are loaded
-        """
-        if self._client is None:
-            await self.connect()
-
-        if self._client is None:
-            raise StorageError(
-                operation = "ensure_connected",
+        if time.monotonic() - started > self.socket_timeout:
+            raise StorageBusyError(
+                operation = operation,
                 backend = StorageType.REDIS,
-                original_error = RuntimeError("Failed to establish connection"),
+                connections = session.client.connection_pool.max_connections,
+                waited = self.socket_timeout,
             )
-
-        return self._client
 
     async def _execute_script(
         self,
         script_name: str,
         keys: list[str],
-        args: list[str | int | float],
-    ) -> list[int | float]:
+        args: list[float],
+    ) -> list[tuple[int,
+                    int,
+                    str]]:
         """
         Execute a Lua script using EVALSHA
         """
-        client = await self._ensure_connected()
+        return await self._call(
+            "execute_script",
+            lambda session: session.scripts[script_name](keys = keys, args = args),
+        )
 
-        if script_name not in self._script_shas:
-            raise StorageError(
-                operation = "execute_script",
-                backend = StorageType.REDIS,
-                original_error = ValueError(f"Unknown script: {script_name}"),
+    async def _count(
+        self,
+        algorithm: Algorithm,
+        counters: Mapping[str,
+                          tuple[float,
+                                ...]],
+        now: float,
+    ) -> dict[str,
+              RateLimitResult]:
+        """
+        Let the script of the algorithm decide about every counter
+        """
+        replies = await self._execute_script(
+            algorithm.value,
+            keys = list(counters),
+            args = [now,
+                    *chain.from_iterable(counters.values())],
+        )
+
+        results = {}
+        for (key, numbers), reply in zip(counters.items(), replies, strict = True):
+            allowed, remaining, reset_after = reply
+            results[key] = RateLimitResult(
+                allowed = bool(allowed),
+                limit = int(numbers[0]),
+                remaining = int(remaining),
+                reset_after = float(reset_after),
+                retry_after = None if allowed else float(reset_after),
             )
-
-        sha = self._script_shas[script_name]
-
-        try:
-            result = await client.evalsha(sha, len(keys), *keys, *args)  # type: ignore[no-untyped-call]
-            return result  # type: ignore[no-any-return]
-
-        except ResponseError as e:
-            if "NOSCRIPT" in str(e):
-                await self._load_scripts()
-                sha = self._script_shas[script_name]
-                result = await client.evalsha(sha, len(keys), *keys, *args)  # type: ignore[no-untyped-call]
-                return result  # type: ignore[no-any-return]
-            raise StorageError(
-                operation = "execute_script",
-                backend = StorageType.REDIS,
-                original_error = e,
-            ) from e
-
-        except (RedisConnectionError, TimeoutError) as e:
-            raise StorageError(
-                operation = "execute_script",
-                backend = StorageType.REDIS,
-                original_error = e,
-            ) from e
+        return results
 
     async def get_window_state(
         self,
@@ -210,7 +299,6 @@ class RedisStorage:
         """
         Get current sliding window state
         """
-        client = await self._ensure_connected()
         now = time.time()
         current_window = int(now // window_seconds)
         previous_window = current_window - 1
@@ -218,93 +306,16 @@ class RedisStorage:
         current_key = f"{key}:{current_window}"
         previous_key = f"{key}:{previous_window}"
 
-        try:
-            pipeline = client.pipeline()
-            pipeline.get(current_key)
-            pipeline.get(previous_key)
-            results = await pipeline.execute()
-
-            current_count = int(results[0]) if results[0] else 0
-            previous_count = int(results[1]) if results[1] else 0
-
-            return WindowState(
-                current_count = current_count,
-                previous_count = previous_count,
-                current_window = current_window,
-                window_seconds = window_seconds,
-            )
-
-        except (RedisConnectionError, TimeoutError) as e:
-            raise StorageError(
-                operation = "get_window_state",
-                backend = StorageType.REDIS,
-                original_error = e,
-            ) from e
-
-    async def increment(
-        self,
-        key: str,
-        window_seconds: int,
-        limit: int,
-        timestamp: float | None = None,
-    ) -> RateLimitResult:
-        """
-        Atomically check and increment counter using sliding window algorithm
-        """
-        now = timestamp if timestamp is not None else time.time()
-
-        result = await self._execute_script(
-            "sliding_window",
-            keys = [key],
-            args = [window_seconds,
-                    limit,
-                    now],
+        current_count, previous_count = await self._call(
+            "get_window_state",
+            lambda session: session.client.mget(current_key, previous_key),
         )
 
-        allowed = bool(result[0])
-        remaining = int(result[1])
-        reset_after = float(result[2])
-        retry_after = float(result[3]) if result[3] else None
-
-        return RateLimitResult(
-            allowed = allowed,
-            limit = limit,
-            remaining = remaining,
-            reset_after = reset_after,
-            retry_after = retry_after if not allowed else None,
-        )
-
-    async def increment_fixed_window(
-        self,
-        key: str,
-        window_seconds: int,
-        limit: int,
-        timestamp: float | None = None,
-    ) -> RateLimitResult:
-        """
-        Atomically check and increment counter using fixed window algorithm
-        """
-        now = timestamp if timestamp is not None else time.time()
-
-        result = await self._execute_script(
-            "fixed_window",
-            keys = [key],
-            args = [window_seconds,
-                    limit,
-                    now],
-        )
-
-        allowed = bool(result[0])
-        remaining = int(result[1])
-        reset_after = float(result[2])
-        retry_after = float(result[3]) if result[3] else None
-
-        return RateLimitResult(
-            allowed = allowed,
-            limit = limit,
-            remaining = remaining,
-            reset_after = reset_after,
-            retry_after = retry_after if not allowed else None,
+        return WindowState(
+            current_count = int(current_count or 0),
+            previous_count = int(previous_count or 0),
+            current_window = current_window,
+            window_seconds = window_seconds,
         )
 
     async def get_token_bucket_state(
@@ -314,94 +325,40 @@ class RedisStorage:
         """
         Get token bucket state if it exists
         """
-        client = await self._ensure_connected()
-        bucket_key = f"{key}:bucket"
-
-        try:
-            data = await client.hmget(
-                bucket_key,
-                "tokens",
-                "last_refill",
-                "capacity",
-                "refill_rate"
-            )
-
-            if data[0] is None:
-                return None
-
-            return TokenBucketState(
-                tokens = float(data[0]),
-                last_refill = float(data[1]),  # type: ignore[arg-type]
-                capacity = int(data[2]),  # type: ignore[arg-type]
-                refill_rate = float(data[3]),  # type: ignore[arg-type]
-            )
-
-        except (RedisConnectionError, TimeoutError) as e:
-            raise StorageError(
-                operation = "get_token_bucket_state",
-                backend = StorageType.REDIS,
-                original_error = e,
-            ) from e
-
-    async def consume_token(
-        self,
-        key: str,
-        capacity: int,
-        refill_rate: float,
-        tokens_to_consume: int = 1,
-    ) -> RateLimitResult:
-        """
-        Attempt to consume tokens from bucket atomically
-        """
-        now = time.time()
-
-        result = await self._execute_script(
-            "token_bucket",
-            keys = [key],
-            args = [capacity,
-                    refill_rate,
-                    tokens_to_consume,
-                    now],
+        data = await self._call(
+            "get_token_bucket_state",
+            lambda session: session.client.hmget(f"{key}:bucket", BUCKET_FIELDS),
         )
 
-        allowed = bool(result[0])
-        remaining = int(result[1])
-        reset_after = float(result[2])
-        retry_after = float(result[3]) if result[3] else None
+        if None in data:
+            return None
 
-        return RateLimitResult(
-            allowed = allowed,
-            limit = capacity,
-            remaining = remaining,
-            reset_after = reset_after,
-            retry_after = retry_after if not allowed else None,
+        return TokenBucketState(
+            tokens = float(data[0]),  # type: ignore[arg-type]
+            last_refill = float(data[1]),  # type: ignore[arg-type]
+            capacity = int(data[2]),  # type: ignore[arg-type]
+            refill_rate = float(data[3]),  # type: ignore[arg-type]
         )
 
     async def close(self) -> None:
         """
-        Close Redis connection.
+        Close the connections of this event loop
+
+        If the app has others, their connections are closed when they end
         """
-        if self._client:
-            await self._client.close()
-            self._client = None
-
-        if self._pool:
-            await self._pool.disconnect()
-            self._pool = None
-
-        self._scripts_loaded = False
-        self._script_shas.clear()
+        session = self._sessions.pop(asyncio.get_running_loop(), None)
+        if session:
+            await session.closer.aclose()
 
     async def health_check(self) -> bool:
         """
-        Check if Redis connection is healthy
+        Check if Redis answers, even if it is too busy to answer this
         """
         try:
-            client = await self._ensure_connected()
-            await client.ping()
-            return True
-        except (StorageError, RedisConnectionError, TimeoutError):
-            return False
+            await self._call("health_check", lambda session: session.client.ping())
+        except StorageError as e:
+            return isinstance(e, StorageBusyError)
+        return True
 
     @property
     def storage_type(self) -> StorageType:
@@ -411,8 +368,33 @@ class RedisStorage:
         return StorageType.REDIS
 
     @property
+    def address(self) -> str:
+        """
+        Return where Redis listens, without the credentials in the URL
+        """
+        parts = urlsplit(self.url)
+        return parts.netloc.rpartition("@")[2] or parts.path
+
+    @property
     def is_connected(self) -> bool:
         """
-        Check if client is connected
+        Check if there is a client whose event loop is not over
         """
-        return self._client is not None and self._scripts_loaded
+        return any(not loop.is_closed() for loop in list(self._sessions))
+
+
+async def _close_with_loop(pool: ConnectionPool[Any]) -> AsyncGenerator[None]:
+    """
+    Close the connections of a pool before their event loop is over
+
+    A loop finishes its asynchronous generators when it ends. After that
+    nobody could close the connections any more, and an app that starts
+    a loop per request would run out of file descriptors.
+
+    If a check still uses a connection, that one is closed afterwards
+    """
+    try:
+        yield
+    finally:
+        await pool.update_active_connections_for_reconnect()  # type: ignore[attr-defined]
+        await pool.disconnect(inuse_connections = False)

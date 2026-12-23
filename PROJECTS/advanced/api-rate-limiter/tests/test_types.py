@@ -2,15 +2,16 @@
 ⒸAngelaMos | 2025
 test_types.py
 
-Tests for all type definitions in types.py
+Tests for enums and dataclasses in types.py
 
 Tests:
   Enum values for Algorithm, FingerprintLevel, DefenseMode, others
   RateLimitRule.parse() with all time units, whitespace, case
   RateLimitResult header generation
-  FingerprintData composite key generation at all levels
+  FingerprintData composite keys at the relaxed, normal and strict level
   WindowState weighted count math
-  TokenBucketState, CircuitState, DefenseContext, RateLimitKey
+  TokenBucketState, CircuitState
+  RateLimitKey with and without its optional parts
 """
 from __future__ import annotations
 
@@ -19,11 +20,11 @@ import pytest
 from fastapi_420.types import (
     Algorithm,
     CircuitState,
-    DefenseContext,
     DefenseMode,
     FingerprintData,
     FingerprintLevel,
     Layer,
+    LimitSource,
     RateLimitKey,
     RateLimitResult,
     RateLimitRule,
@@ -42,14 +43,8 @@ from tests.conftest import (
     WINDOW_HOUR,
     WINDOW_MINUTE,
     WINDOW_SECOND,
-    CircuitStateFactory,
-    DefenseContextFactory,
     FingerprintFactory,
-    KeyFactory,
     ResultFactory,
-    RuleFactory,
-    TokenBucketStateFactory,
-    WindowStateFactory,
 )
 
 
@@ -65,9 +60,6 @@ class TestAlgorithmEnum:
 
     def test_fixed_window_value(self) -> None:
         assert Algorithm.FIXED_WINDOW.value == "fixed_window"
-
-    def test_leaky_bucket_value(self) -> None:
-        assert Algorithm.LEAKY_BUCKET.value == "leaky_bucket"
 
     def test_enum_is_str_enum(self) -> None:
         assert isinstance(Algorithm.SLIDING_WINDOW, str)
@@ -100,9 +92,6 @@ class TestDefenseModeEnum:
 
     def test_lockdown_value(self) -> None:
         assert DefenseMode.LOCKDOWN.value == "lockdown"
-
-    def test_challenge_value(self) -> None:
-        assert DefenseMode.CHALLENGE.value == "challenge"
 
     def test_disabled_value(self) -> None:
         assert DefenseMode.DISABLED.value == "disabled"
@@ -208,6 +197,14 @@ class TestRateLimitRule:
         with pytest.raises(ValueError, match = "Unknown time unit"):
             RateLimitRule.parse("100/fortnight")
 
+    def test_parse_takes_its_argument_by_name(self) -> None:
+        rule = RateLimitRule.parse(rule_string = "100/minute")
+        assert rule == RateLimitRule(requests = 100, window_seconds = WINDOW_MINUTE)
+
+    def test_parse_keeps_a_rule_that_text_cannot_express(self) -> None:
+        rule = RateLimitRule(requests = 50, window_seconds = 120)
+        assert RateLimitRule.parse(rule) == rule
+
     def test_str_representation_second(self) -> None:
         rule = RateLimitRule(requests = 10, window_seconds = 1)
         assert str(rule) == "10/second"
@@ -232,21 +229,6 @@ class TestRateLimitRule:
         rule = RateLimitRule(requests = 100, window_seconds = 60)
         with pytest.raises(AttributeError):
             rule.requests = 200
-
-    def test_factory_create(self) -> None:
-        rule = RuleFactory.create()
-        assert rule.requests == 100
-        assert rule.window_seconds == WINDOW_MINUTE
-
-    def test_factory_per_second(self) -> None:
-        rule = RuleFactory.per_second(10)
-        assert rule.requests == 10
-        assert rule.window_seconds == WINDOW_SECOND
-
-    def test_factory_strict(self) -> None:
-        rule = RuleFactory.strict()
-        assert rule.requests == 10
-        assert rule.window_seconds == WINDOW_MINUTE
 
 
 class TestRateLimitResult:
@@ -288,19 +270,36 @@ class TestRateLimitResult:
         headers = result.headers
         assert headers["RateLimit-Limit"] == "100"
         assert headers["RateLimit-Remaining"] == "50"
-        assert headers["RateLimit-Reset"] == "30"
+        assert headers["RateLimit-Reset"] == "31"
         assert "Retry-After" not in headers
 
-    def test_headers_with_retry_after(self) -> None:
+    @pytest.mark.parametrize(
+        ("retry_after",
+         "advertised"),
+        [
+            (45.5,
+             "46"),
+            (45.0,
+             "45"),
+            (0.6,
+             "1"),
+            (0.0,
+             "1"),
+        ],
+    )
+    def test_retry_after_is_never_too_early(
+        self,
+        retry_after: float,
+        advertised: str,
+    ) -> None:
         result = RateLimitResult(
             allowed = False,
             limit = 100,
             remaining = 0,
             reset_after = 60.0,
-            retry_after = 45.5,
+            retry_after = retry_after,
         )
-        headers = result.headers
-        assert headers["Retry-After"] == "45"
+        assert result.headers["Retry-After"] == advertised
 
     def test_headers_remaining_never_negative(self) -> None:
         result = RateLimitResult(
@@ -316,23 +315,6 @@ class TestRateLimitResult:
         result = ResultFactory.allowed()
         with pytest.raises(AttributeError):
             result.allowed = False
-
-    def test_factory_allowed(self) -> None:
-        result = ResultFactory.allowed(limit = 200, remaining = 150)
-        assert result.allowed is True
-        assert result.limit == 200
-        assert result.remaining == 150
-
-    def test_factory_denied(self) -> None:
-        result = ResultFactory.denied(retry_after = 30.0)
-        assert result.allowed is False
-        assert result.remaining == 0
-        assert result.retry_after == 30.0
-
-    def test_factory_near_limit(self) -> None:
-        result = ResultFactory.near_limit(remaining = 2)
-        assert result.allowed is True
-        assert result.remaining == 2
 
 
 class TestFingerprintData:
@@ -398,16 +380,6 @@ class TestFingerprintData:
         assert len(parts) == 8
         assert parts[0] == TEST_IP_V4
 
-    def test_factory_authenticated(self) -> None:
-        fp = FingerprintFactory.authenticated(auth_id = "testuser")
-        assert fp.auth_identifier is not None
-        assert len(fp.auth_identifier) == 16
-
-    def test_factory_minimal(self) -> None:
-        fp = FingerprintFactory.minimal()
-        assert fp.ip == TEST_IP_V4
-        assert fp.user_agent is None
-
 
 class TestWindowState:
     """
@@ -438,16 +410,6 @@ class TestWindowState:
         weighted = state.weighted_count(0.25)
         assert weighted == 80 * 0.75 + 40
 
-    def test_factory_empty(self) -> None:
-        state = WindowStateFactory.empty()
-        assert state.current_count == 0
-        assert state.previous_count == 0
-
-    def test_factory_with_usage(self) -> None:
-        state = WindowStateFactory.with_usage(current = 50, previous = 100)
-        assert state.current_count == 50
-        assert state.previous_count == 100
-
 
 class TestTokenBucketState:
     """
@@ -464,15 +426,6 @@ class TestTokenBucketState:
         assert state.capacity == 100
         assert state.refill_rate == 1.67
 
-    def test_factory_full(self) -> None:
-        state = TokenBucketStateFactory.full(capacity = 200)
-        assert state.tokens == 200.0
-        assert state.capacity == 200
-
-    def test_factory_empty(self) -> None:
-        state = TokenBucketStateFactory.empty()
-        assert state.tokens == 0.0
-
 
 class TestCircuitState:
     """
@@ -482,44 +435,6 @@ class TestCircuitState:
         state = CircuitState()
         assert state.is_open is False
         assert state.failure_count == 0
-
-    def test_factory_closed(self) -> None:
-        state = CircuitStateFactory.closed()
-        assert state.is_open is False
-
-    def test_factory_open(self) -> None:
-        state = CircuitStateFactory.open()
-        assert state.is_open is True
-        assert state.failure_count == 1
-        assert state.last_failure_time > 0
-
-
-class TestDefenseContext:
-    """
-    Tests for DefenseContext
-    """
-    def test_create_context(self) -> None:
-        fp = FingerprintFactory.create()
-        context = DefenseContext(
-            fingerprint = fp,
-            endpoint = TEST_ENDPOINT,
-            method = "GET",
-            is_authenticated = True,
-            reputation_score = 0.9,
-        )
-        assert context.endpoint == TEST_ENDPOINT
-        assert context.is_authenticated is True
-        assert context.reputation_score == 0.9
-
-    def test_factory_authenticated(self) -> None:
-        context = DefenseContextFactory.authenticated()
-        assert context.is_authenticated is True
-        assert context.fingerprint.auth_identifier is not None
-
-    def test_factory_suspicious(self) -> None:
-        context = DefenseContextFactory.suspicious(reputation_score = 0.2)
-        assert context.reputation_score == 0.2
-        assert context.request_count_last_minute == 500
 
 
 class TestRateLimitKey:
@@ -539,19 +454,15 @@ class TestRateLimitKey:
         expected = f"{KEY_PREFIX}:{KEY_VERSION}:user:{TEST_ENDPOINT}:{TEST_IP_V4}:{WINDOW_MINUTE}"
         assert built == expected
 
-    def test_factory_user_key(self) -> None:
-        key = KeyFactory.user_key()
+    def test_build_key_with_the_parts_that_keep_limits_apart(self) -> None:
+        key = RateLimitKey(
+            layer = Layer.ENDPOINT,
+            source = LimitSource.MIDDLEWARE,
+            endpoint = "GET:/items",
+            identifier = "global",
+            window = WINDOW_HOUR,
+            requests = 100,
+        )
         built = key.build()
-        assert ":user:" in built
-        assert TEST_ENDPOINT in built
 
-    def test_factory_endpoint_key(self) -> None:
-        key = KeyFactory.endpoint_key()
-        built = key.build()
-        assert ":endpoint:" in built
-        assert ":global:" in built
-
-    def test_factory_global_key(self) -> None:
-        key = KeyFactory.global_key()
-        built = key.build()
-        assert ":global:" in built
+        assert built == "ratelimit:v1:endpoint:middleware:GET:/items:global:3600:100"
