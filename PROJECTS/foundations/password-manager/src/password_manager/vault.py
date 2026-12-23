@@ -59,7 +59,8 @@ through, the file would be half-old, half-new — corrupt. We use the
 "write to temp file, fsync, then rename" pattern
 
   1. open vault.json.tmp with mode 0600 (never world-readable)
-  2. write the encrypted bytes
+  2. write ALL of the encrypted bytes (a nearly full disk may take
+     only some of them, and then we must stop right here)
   3. fsync the file's bytes to disk (otherwise they live only in the
      kernel page cache, which a power loss erases)
   4. os.replace vault.json.tmp onto vault.json (atomic rename)
@@ -69,17 +70,36 @@ through, the file would be half-old, half-new — corrupt. We use the
 At any instant after step 4, readers see either the OLD complete
 file or the NEW complete file — never half of either
 
-────────────────────────────────────────────────────────────────────
-File locking — never let two `pv` processes overwrite each other
-────────────────────────────────────────────────────────────────────
-Two `pv add` invocations against the same vault could otherwise
-race: each unlocks, each adds a different entry, each saves. Whoever
-saves second wipes the first one's entry. We hold an advisory
-fcntl lock on a sidecar `.lock` file during the encrypt-and-write
-window, so the second process blocks until the first finishes
+Step 4 also decides whether the save worked. If anything goes wrong
+before it, that is an error, and the old file is still there. After it
+the vault is saved, even if step 5 fails. The worst that can follow
+then is a power loss that brings the old file back, complete as it was
 
-On Windows fcntl is unavailable; we skip the lock there. NTFS still
-gives us atomic os.replace, we just lose cross-process serialization
+────────────────────────────────────────────────────────────────────
+Two `pv` processes at once — never overwrite somebody else's change
+────────────────────────────────────────────────────────────────────
+An unlocked vault is a COPY of the file, and by the time we save it
+that copy can be minutes old. Say two terminals run `pv add`. Both
+unlock, both add a different entry, both save. Whoever saves second
+would write a vault that does not contain the first one's entry
+
+So every save does two things
+
+  1. It takes an advisory fcntl lock on a sidecar `.lock` file. Only
+     one process at a time can be in the middle of a save
+  2. While it holds the lock, it compares the file on disk with the
+     bytes we last read or wrote. If they differ, somebody else saved
+     in the meantime, and we refuse with VaultChangedError
+
+Neither one is enough alone. With only the lock, the second save
+would wait for the first and then overwrite it anyway. With only the
+check, another process could save between our check and our write
+
+We do not hold the lock all the way from unlock to save. One terminal
+left waiting at a prompt would then block every other `pv`
+
+On Windows fcntl is unavailable and we skip the lock. The check still
+runs there, so only two saves in the same instant could collide
 
 ────────────────────────────────────────────────────────────────────
 What this file exposes
@@ -106,7 +126,8 @@ from __future__ import annotations
 # as ASCII text so we can store them in a JSON file.
 import base64
 # Standard library: `contextlib.suppress` lets us swallow a specific
-# exception in one line — used here when deleting temp files.
+# exception in one line — used here for steps whose failure does not
+# change the outcome, such as deleting a temp file that is not there.
 import contextlib
 # Standard library: serialize/deserialize the vault to and from
 # JSON — the on-disk format is plain JSON wrapping base64 blobs.
@@ -133,12 +154,9 @@ from types import TracebackType
 # can declare a return type of "instance of this same class".
 from typing import Any, Self
 
-# Local: every JSON key name, magic string, file mode, and Argon2
-# minimum lives in constants — vault.py never holds them inline.
+# Local: every JSON key name, magic string, file mode, and length
+# lives in constants — vault.py never holds them inline.
 from password_manager.constants import (
-    ARGON2_MEMORY_KIB_PER_LANE_MIN,
-    ARGON2_PARALLELISM_MIN,
-    ARGON2_TIME_COST_MIN,
     CIPHER_KEY_CIPHERTEXT,
     CIPHER_KEY_NAME,
     CIPHER_KEY_NONCE,
@@ -150,6 +168,9 @@ from password_manager.constants import (
     KDF_KEY_TIME_COST,
     KDF_NAME_ARGON2ID,
     KEY_LENGTH_BYTES,
+    NONCE_LENGTH_BYTES,
+    SALT_LENGTH_BYTES_MIN,
+    VAULT_DIRECTORY_MODE,
     VAULT_FILE_MODE,
     VAULT_FORMAT_VERSION,
     VAULT_KEY_CIPHER,
@@ -169,7 +190,7 @@ from password_manager.crypto import (
 
 # fcntl is POSIX-only. On Windows we fall back to no advisory lock
 # during save — NTFS still gives us atomic os.replace, we just lose
-# the protection against two pv processes racing on the same vault.
+# the protection against two pv processes saving in the same instant.
 # Importing inside a try/except lets the module load cleanly on
 # both platforms; the runtime check happens inside save()
 try:
@@ -207,6 +228,18 @@ class VaultAlreadyExistsError(VaultError):
 class VaultFormatError(VaultError):
     """
     Raised when the vault file is unreadable or has unexpected fields
+    """
+
+
+class VaultChangedError(VaultError):
+    """
+    Raised when the vault file is no longer the one we last read or wrote
+    """
+
+
+class VaultClosedError(VaultError):
+    """
+    Raised when a vault is used after close() dropped its contents
     """
 
 
@@ -295,9 +328,12 @@ def _file_lock(target_path: Path) -> Iterator[None]:
     Advisory means processes have to opt in by also calling flock —
     a process that ignores the lock can still write the file. Every
     write inside this codebase goes through save(), which DOES opt
-    in, so two `pv` instances cannot race against each other. An
-    external editor (vim, sed) does not, but that is the user
+    in. An external editor (vim, sed) does not, but that is the user
     knowingly stepping outside the tool's contract
+
+    The lock keeps two saves from running at the same time, and that
+    is all it does. It cannot tell us what happened to the file BEFORE
+    we got it, so save() has to check that itself
 
     On Windows fcntl is unavailable; the lock is a no-op there.
     NTFS still gives us atomic os.replace, we just lose the cross-
@@ -312,9 +348,9 @@ def _file_lock(target_path: Path) -> Iterator[None]:
 
     lock_path = target_path.with_suffix(target_path.suffix + ".lock")
     # The lock file's CONTENTS do not matter — fcntl tracks the lock
-    # by inode. We open in append mode so we never truncate, and so
-    # the file exists even if a previous process crashed mid-write
-    target_path.parent.mkdir(parents = True, exist_ok = True)
+    # by inode. O_CREAT makes the file if it is missing and otherwise
+    # opens the one that is there. The directory has to exist already,
+    # which save() takes care of
     fd = os.open(
         lock_path,
         os.O_RDWR | os.O_CREAT,
@@ -328,7 +364,11 @@ def _file_lock(target_path: Path) -> Iterator[None]:
         try:
             yield
         finally:
-            _fcntl.flock(fd, _fcntl.LOCK_UN)
+            # An error here must not get out, or a finished save would
+            # look like a failed one. Nothing is lost by ignoring it,
+            # because closing the file releases the lock as well
+            with contextlib.suppress(OSError):
+                _fcntl.flock(fd, _fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
@@ -402,7 +442,15 @@ class Entry:
         Timestamps default to empty strings (NOT to "now") — inventing
         a current timestamp on read would make an old entry look
         freshly created, which is misleading
+
+        An optional field may also hold something other than text. A
+        program that is not ours could store a timestamp as a number.
+        We turn it into text, because everything that works with an
+        Entry relies on its fields being strings. Refusing the vault
+        would be out of proportion: the passwords in it are fine
         """
+        if not isinstance(data, dict):
+            raise VaultFormatError("Entry is not a JSON object")
         try:
             username = data["username"]
             password = data["password"]
@@ -410,17 +458,16 @@ class Entry:
             raise VaultFormatError(f"Entry missing required field: {exc}") from exc
         if not isinstance(username, str) or not isinstance(password, str):
             raise VaultFormatError("Entry username and password must be strings")
+        # .get() returns None for a field that is missing. A field that
+        # is there but holds null, JSON's word for "nothing", is None as
+        # well. `or` turns both into an empty string
         return cls(
             username = username,
             password = password,
-            url = data.get("url",
-                           ""),
-            notes = data.get("notes",
-                             ""),
-            created_at = data.get("created_at",
-                                  ""),
-            updated_at = data.get("updated_at",
-                                  ""),
+            url = str(data.get("url") or ""),
+            notes = str(data.get("notes") or ""),
+            created_at = str(data.get("created_at") or ""),
+            updated_at = str(data.get("updated_at") or ""),
         )
 
 
@@ -435,6 +482,7 @@ class Entry:
 #   2. UnlockedVault.unlock(path, password) — open an EXISTING vault
 #   3. vault.add_entry(...) / get_entry / delete_entry / names()
 #   4. vault.save() — encrypt + atomic write back to disk
+#   5. vault.close() — drop the secrets. Nothing works after this
 
 
 @dataclass(slots = True)
@@ -451,10 +499,10 @@ class UnlockedVault:
     Fields
     ------
     path
-        Where this vault lives on disk
+        Where this vault lives on disk, with symlinks followed
     salt
-        The vault's salt (16 random bytes). Created once at init time
-        and never changes for the life of the vault
+        The vault's salt (16 random bytes). Created together with the
+        vault, and replaced only when the master password changes
     kdf_parameters
         Which Argon2 settings were used to derive the key. Stored in
         the file so old vaults still open after defaults change
@@ -462,12 +510,21 @@ class UnlockedVault:
         The 32-byte AES key. Treat as sensitive
     entries
         The user's credential rows, keyed by entry name
+    file_bytes
+        The vault file exactly as we last read or wrote it. save()
+        compares it with the file on disk to find out whether another
+        process saved in the meantime. None means we have not written
+        this vault yet. This is the encrypted form, so not a secret
+    closed
+        True once close() has run
     """
     path: Path
     salt: bytes
     kdf_parameters: KdfParameters
     key: bytes
     entries: dict[str, Entry]
+    file_bytes: bytes | None = None
+    closed: bool = False
 
     # -------------------------------------------------------------------------
     # Constructors
@@ -493,8 +550,8 @@ class UnlockedVault:
         production, callers leave it None and we use the recommended
         defaults from KdfParameters.defaults(). In tests, callers
         pass weaker parameters so that Argon2 derivation finishes in
-        milliseconds instead of seconds. Threading the value through
-        the constructor keeps test code from having to reach in and
+        well under a millisecond. Threading the value through the
+        constructor keeps test code from having to reach in and
         monkeypatch defaults() at runtime
 
         Parameters
@@ -510,10 +567,24 @@ class UnlockedVault:
         Raises
         ------
         VaultAlreadyExistsError
-            If a file already exists at `path`
+            If a file already exists at `path`, or another process
+            puts one there before we are done
+        KeyDerivationError
+            If Argon2 cannot run, for example for lack of memory
         ValueError
             If `master_password` is the empty string
+        OSError
+            If the disk refuses the write
         """
+        # Follow symlinks once, right here. Everything later (the lock
+        # file, the temp file, the rename) then works on the real file.
+        # os.replace onto a symlink would replace the LINK
+        path = path.resolve()
+
+        # Checking early saves the user a pointless Argon2 run. It is
+        # not the final word, because deriving the key takes time and
+        # another process can create the file meanwhile. save() below
+        # checks again at the moment of writing
         if path.exists():
             raise VaultAlreadyExistsError(f"Vault already exists at {path}")
 
@@ -555,21 +626,25 @@ class UnlockedVault:
             If no file exists at `path`
         VaultFormatError
             If the file exists but is not a valid vault
+        KeyDerivationError
+            If Argon2 cannot run, for example because the vault asks
+            for more memory than this computer has
         WrongPasswordError
             If the master password is wrong (or the file is tampered)
+        OSError
+            If the file is there but cannot be read
         """
-        if not path.exists():
-            raise VaultNotFoundError(f"No vault at {path}")
+        # Follow symlinks, for the same reason as in create()
+        path = path.resolve()
 
-        # Read the JSON envelope. utf-8 is the right default for any
-        # text-based format on disk
+        # We keep the raw bytes, because save() needs them later to see
+        # whether the file is still the one we are opening now
         try:
-            envelope = json.loads(path.read_text(encoding = "utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise VaultFormatError(
-                f"Vault file at {path} is not valid JSON: {exc}"
-            ) from exc
+            file_bytes = path.read_bytes()
+        except FileNotFoundError as exc:
+            raise VaultNotFoundError(f"No vault at {path}") from exc
 
+        envelope = _parse_json_object(file_bytes, f"Vault file at {path}")
         salt, kdf_parameters, nonce, ciphertext = _parse_envelope(envelope)
 
         # Derive the key using the salt and parameters that were
@@ -581,17 +656,10 @@ class UnlockedVault:
         # we let bubble up to the caller
         plaintext_bytes = decrypt(ciphertext, nonce, key)
 
-        # The plaintext is a JSON-encoded entries dict. Parse it back
-        try:
-            entries_data = json.loads(plaintext_bytes.decode("utf-8"))
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            # If the JSON is invalid AFTER successful decryption, the
-            # ciphertext was tampered in a way GCM did not catch (very
-            # unlikely) or — more likely — the file was corrupted
-            # before encryption somehow. Either way, treat as format
-            raise VaultFormatError(
-                f"Decrypted plaintext is not valid JSON: {exc}"
-            ) from exc
+        # The plaintext is a JSON-encoded entries dict. Parse it back. If
+        # this fails, the data was already broken when somebody
+        # encrypted it, because GCM would have noticed a change since
+        entries_data = _parse_json_object(plaintext_bytes, "Decrypted plaintext")
 
         # Convert each row from raw dict to Entry dataclass instance
         entries = {name: Entry.from_dict(row) for name, row in entries_data.items()}
@@ -602,6 +670,7 @@ class UnlockedVault:
             kdf_parameters = kdf_parameters,
             key = key,
             entries = entries,
+            file_bytes = file_bytes,
         )
 
     # -------------------------------------------------------------------------
@@ -627,15 +696,33 @@ class UnlockedVault:
              fsync the parent directory after, so a power loss cannot
              leave us with a 0-byte file or a stale-content-with-new-mtime
              outcome. Without these fsyncs, "atomic" is a story the
-             page cache tells us, not a guarantee on disk
-          3. Concurrent-safe — we hold an advisory file lock on a
-             sidecar .lock file for the whole encrypt-and-write
-             window, so two `pv add` processes cannot race and have
-             one's save silently overwrite the other's
+             page cache tells us, not a guarantee on disk. Where a
+             directory cannot be synced, a power loss may bring back
+             the OLD file, but a complete one
+          3. Concurrent-safe — while holding an advisory lock, we
+             make sure the file is still the one we last read or
+             wrote. If another `pv` saved in the meantime we refuse,
+             so nobody's change is silently overwritten
           4. Secure-by-creation — we open the tmp file with mode 0600
              from the very first syscall, so it is never briefly
              visible to other users with broader permissions
+
+        Raises
+        ------
+        VaultClosedError
+            If close() has already run
+        VaultChangedError
+            If another process saved this vault since we last read or
+            wrote it. Unlock it again and repeat the change
+        VaultAlreadyExistsError
+            If this is a new vault and `path` is already taken
+        OSError
+            If the disk refuses the write. Whatever was at `path` before
+            is then still there, and the next save() may try again.
+            Once the new file is in place, save() does not raise anymore
         """
+        self._require_open()
+
         # Serialize entries to JSON bytes (the plaintext we will encrypt).
         # sort_keys=True makes the output deterministic, which is nice
         # when diffing or debugging encrypted files
@@ -660,14 +747,41 @@ class UnlockedVault:
 
         # Make sure the parent directory exists. parents=True creates
         # intermediate directories. exist_ok=True means "no error if
-        # already there"
-        self.path.parent.mkdir(parents = True, exist_ok = True)
+        # already there". The mode is for the last directory only, the
+        # one that holds the vault, and only if we have to create it
+        self.path.parent.mkdir(
+            mode = VAULT_DIRECTORY_MODE,
+            parents = True,
+            exist_ok = True,
+        )
 
-        # Hold the advisory lock for the entire write — protects two
-        # pv processes from racing on the same vault. _file_lock is a
-        # context manager that no-ops cleanly on Windows
+        # Check and write under ONE lock, so that no other pv process
+        # can save between the two. _file_lock is a context manager
+        # that no-ops cleanly on Windows
         with _file_lock(self.path):
+            self._refuse_if_changed_on_disk()
             self._atomic_write(envelope_bytes)
+
+    def _refuse_if_changed_on_disk(self) -> None:
+        """
+        Make sure the file we are about to replace is the one we know
+
+        Only meaningful while holding the file lock. Without it,
+        another process could save right after we looked
+
+        A missing file is not a problem. There is nothing to overwrite,
+        and our copy may be the last one there is
+        """
+        try:
+            on_disk = self.path.read_bytes()
+        except FileNotFoundError:
+            return
+
+        if on_disk == self.file_bytes:
+            return
+        if self.file_bytes is None:
+            raise VaultAlreadyExistsError(f"Vault already exists at {self.path}")
+        raise VaultChangedError(f"Vault at {self.path} was changed by another process")
 
     def _atomic_write(self, envelope_bytes: bytes) -> None:
         """
@@ -679,29 +793,39 @@ class UnlockedVault:
         tmp_path = self.path.with_suffix(self.path.suffix + ".tmp")
 
         # Open with mode 0600 from the very first syscall. Using
-        # os.open + os.write (instead of Path.write_bytes) lets us
-        # specify the mode atomically; write_bytes would create the
-        # file with the process umask (often 0644) and require a
-        # separate chmod call, opening a brief race window where the
-        # tmp file is world-readable
+        # os.open (instead of Path.write_bytes) lets us specify the
+        # mode atomically; write_bytes would create the file with the
+        # process umask (often 0644) and require a separate chmod
+        # call, opening a brief race window where the tmp file is
+        # world-readable
         fd = os.open(
             tmp_path,
             os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
             VAULT_FILE_MODE,
         )
         try:
-            try:
-                os.write(fd, envelope_bytes)
+            # os.fdopen wraps the raw descriptor in a normal Python
+            # file object. That matters: os.write may store only PART
+            # of the data and report how much, and a nearly full disk
+            # does exactly that. The file object keeps going until
+            # every byte is stored or the disk raises an error, so the
+            # rename below never gets to see half a vault
+            with os.fdopen(fd, "wb") as tmp_file:
+                tmp_file.write(envelope_bytes)
+                # flush empties Python's own buffer into the kernel
+                tmp_file.flush()
                 # fsync flushes the file's bytes from the kernel page
                 # cache to the underlying disk. Without this the bytes
                 # are "written" only in the sense that read() can see
                 # them — a power loss at this moment loses everything
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+                os.fsync(tmp_file.fileno())
 
             # Atomic rename. After this call, readers see the new file
             os.replace(tmp_path, self.path)
+
+            # Remember what we just wrote. The next save() compares the
+            # file with this, and has to recognize it as our own
+            self.file_bytes = envelope_bytes
         except BaseException:
             # If anything blew up between create and rename, clean up
             # the leftover tmp file so we do not litter the directory
@@ -712,9 +836,14 @@ class UnlockedVault:
 
         # fsync the parent directory so the rename itself is durable.
         # POSIX requires this for the rename to survive power loss.
-        # Windows does not have directory fsync; NTFS gives us atomic
-        # replace without it, so we skip the call there
-        if os.name != "nt":
+        # Windows cannot do it, some file systems cannot either, and a
+        # directory we may write to does not always let us open it
+        #
+        # A failure here must not become an error. The new vault is in
+        # place by now, and to our callers an OSError means that the OLD
+        # one is still there. After a password change, they would tell
+        # the user to go on with a master password that opens nothing
+        with contextlib.suppress(OSError):
             dir_fd = os.open(self.path.parent, os.O_RDONLY)
             try:
                 os.fsync(dir_fd)
@@ -724,11 +853,14 @@ class UnlockedVault:
     # -------------------------------------------------------------------------
     # Entry operations — small, focused methods
     # -------------------------------------------------------------------------
+    # Each one runs _require_open() first, so a closed vault raises
+    # VaultClosedError instead of acting on its emptied contents
 
     def names(self) -> list[str]:
         """
         Return entry names in alphabetical order
         """
+        self._require_open()
         return sorted(self.entries.keys())
 
     def get_entry(self, name: str) -> Entry:
@@ -737,10 +869,24 @@ class UnlockedVault:
 
         Raises EntryNotFoundError if there is no such entry
         """
+        self._require_open()
         try:
             return self.entries[name]
         except KeyError as exc:
             raise EntryNotFoundError(f"No entry named: {name}") from exc
+
+    def require_addable(self, name: str, *, force: bool = False) -> None:
+        """
+        Raise the error that add_entry would raise for this name
+
+        add_entry needs a finished Entry, and collecting one takes a few
+        questions. This method lets a caller find out BEFORE it asks
+        them whether the answers would be any use
+        """
+        self._require_open()
+        _validate_entry_name(name)
+        if name in self.entries and not force:
+            raise EntryAlreadyExistsError(f"Entry already exists: {name}")
 
     def add_entry(
         self,
@@ -771,9 +917,7 @@ class UnlockedVault:
         EntryAlreadyExistsError
             If `name` already exists and force is False
         """
-        _validate_entry_name(name)
-        if name in self.entries and not force:
-            raise EntryAlreadyExistsError(f"Entry already exists: {name}")
+        self.require_addable(name, force = force)
         # When overwriting, preserve the original creation time and
         # bump the updated_at timestamp
         if name in self.entries:
@@ -794,6 +938,7 @@ class UnlockedVault:
 
         Raises EntryNotFoundError if there is no such entry
         """
+        self._require_open()
         try:
             return self.entries.pop(name)
         except KeyError as exc:
@@ -834,7 +979,17 @@ class UnlockedVault:
             Argon2 tuning. None means "use the current production
             defaults" — useful for upgrading parameters at the same
             time as rotating the password
+
+        Raises
+        ------
+        KeyDerivationError
+            If Argon2 cannot run. The vault then keeps its old key, so
+            nothing has changed
+        ValueError
+            If `new_master_password` is the empty string
         """
+        self._require_open()
+
         # derive_key handles the empty-password rejection itself, but
         # checking here too gives a clearer error (and avoids the cost
         # of generating a salt that we then throw away)
@@ -874,6 +1029,11 @@ class UnlockedVault:
         Best-effort cleanup. After calling close():
           - self.entries is replaced by an empty dict
           - self.key is replaced by KEY_LENGTH_BYTES of zero bytes
+          - self.closed is True, and every other method refuses to run
+
+        The last point protects the file on disk. 32 zero bytes is a
+        valid AES key, so without it a save() after close() would
+        encrypt the empty dict and replace the real vault with it
 
         Python bytes are immutable, so the ORIGINAL key bytes may
         still live in memory until garbage collection runs. This is
@@ -884,6 +1044,14 @@ class UnlockedVault:
         """
         self.entries = {}
         self.key = bytes(KEY_LENGTH_BYTES)
+        self.closed = True
+
+    def _require_open(self) -> None:
+        """
+        Raise VaultClosedError if close() has already run
+        """
+        if self.closed:
+            raise VaultClosedError("This vault is closed. Unlock it again to use it")
 
     def __enter__(self) -> Self:
         """
@@ -937,6 +1105,27 @@ def _build_envelope(
     }
 
 
+def _parse_json_object(data: bytes, what: str) -> dict[str, Any]:
+    """
+    Turn the bytes of a JSON object into a dictionary
+
+    `what` says what we are looking at. It only appears in error
+    messages. Raises VaultFormatError if the bytes are not JSON, or are
+    some other kind of JSON, such as a list or a number
+    """
+    # utf-8 is the right default for any text-based format on disk.
+    # ValueError is the parent of several errors: bytes that are not
+    # utf-8, text that is not JSON, a number with thousands of digits.
+    # RecursionError means that brackets are nested too deeply
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise VaultFormatError(f"{what} is not valid JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise VaultFormatError(f"{what} is not a JSON object")
+    return parsed
+
+
 def _parse_envelope(
     envelope: dict[str,
                    Any],
@@ -947,15 +1136,13 @@ def _parse_envelope(
     """
     Pull the fields we need out of the JSON envelope
 
-    Validates the version and algorithm names. Returns
+    Validates everything the file claims before anybody works with it:
+    the version, the algorithm names, the Argon2 settings, and the
+    length of the salt and the nonce. Returns
     (salt, kdf_parameters, nonce, ciphertext)
 
     Raises VaultFormatError if anything is missing or wrong
     """
-    # Top-level required keys
-    if not isinstance(envelope, dict):
-        raise VaultFormatError("Vault envelope is not a JSON object")
-
     version = envelope.get(VAULT_KEY_VERSION)
     if version != VAULT_FORMAT_VERSION:
         raise VaultFormatError(
@@ -968,7 +1155,12 @@ def _parse_envelope(
     if not isinstance(kdf, dict) or not isinstance(cipher, dict):
         raise VaultFormatError("Vault envelope missing kdf or cipher section")
 
-    # KDF section
+    # KDF section. A vault file that has been corrupted or hand-edited
+    # so it contains, say, time_cost=0 would otherwise crash deep
+    # inside argon2-cffi with a confusing message. KdfParameters checks
+    # its three numbers and raises ValueError, and we surface a clean
+    # VaultFormatError instead. OverflowError comes from int() when the
+    # file says `Infinity`, which Python's JSON parser lets through
     if kdf.get(KDF_KEY_NAME) != KDF_NAME_ARGON2ID:
         raise VaultFormatError(f"Unsupported KDF: {kdf.get(KDF_KEY_NAME)}")
     try:
@@ -978,32 +1170,14 @@ def _parse_envelope(
             memory_cost = int(kdf[KDF_KEY_MEMORY_COST]),
             parallelism = int(kdf[KDF_KEY_PARALLELISM]),
         )
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise VaultFormatError(f"Invalid KDF section: {exc}") from exc
-
-    # Validate the parsed KDF parameters against Argon2's algorithmic
-    # minimums. A vault file that has been corrupted or hand-edited
-    # so it contains, say, time_cost=0 would otherwise crash deep
-    # inside argon2-cffi with a confusing message. We catch it here
-    # and surface a clean VaultFormatError instead
-    if kdf_parameters.time_cost < ARGON2_TIME_COST_MIN:
+    # We compare with the least Argon2 accepts, not with the 16 bytes
+    # we use ourselves. If we ever change our own length, the vaults we
+    # have today must still open
+    if len(salt) < SALT_LENGTH_BYTES_MIN:
         raise VaultFormatError(
-            f"Invalid Argon2 time_cost: "
-            f"{kdf_parameters.time_cost} (minimum {ARGON2_TIME_COST_MIN})"
-        )
-    if kdf_parameters.parallelism < ARGON2_PARALLELISM_MIN:
-        raise VaultFormatError(
-            f"Invalid Argon2 parallelism: "
-            f"{kdf_parameters.parallelism} "
-            f"(minimum {ARGON2_PARALLELISM_MIN})"
-        )
-    memory_floor = (ARGON2_MEMORY_KIB_PER_LANE_MIN * kdf_parameters.parallelism)
-    if kdf_parameters.memory_cost < memory_floor:
-        raise VaultFormatError(
-            f"Invalid Argon2 memory_cost: "
-            f"{kdf_parameters.memory_cost} KiB "
-            f"(minimum {memory_floor} KiB for "
-            f"parallelism={kdf_parameters.parallelism})"
+            f"Invalid salt: {len(salt)} bytes (minimum {SALT_LENGTH_BYTES_MIN})"
         )
 
     # Cipher section
@@ -1014,5 +1188,9 @@ def _parse_envelope(
         ciphertext = _b64decode(cipher[CIPHER_KEY_CIPHERTEXT])
     except KeyError as exc:
         raise VaultFormatError(f"Cipher section missing field: {exc}") from exc
+    if len(nonce) != NONCE_LENGTH_BYTES:
+        raise VaultFormatError(
+            f"Invalid nonce: {len(nonce)} bytes (expected {NONCE_LENGTH_BYTES})"
+        )
 
     return salt, kdf_parameters, nonce, ciphertext

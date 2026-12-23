@@ -29,19 +29,33 @@ and pytest finds them here automatically
 ────────────────────────────────────────────────────────────────────
 Two costs we balance when choosing fixture scope
 ────────────────────────────────────────────────────────────────────
-  1. Time — Argon2 derivation is intentionally slow (~0.3 sec/call
-     in production). If every test created a new vault with real
-     parameters, the suite would take minutes
+  1. Time — Argon2 derivation is intentionally slow (roughly 50 to
+     200 milliseconds per call in production). The suite derives about
+     two hundred keys, so real parameters would add ten seconds or
+     more to every run
   2. Isolation — tests must NOT share writable state, or one test
      can corrupt another (especially dangerous with disk-based
      tests where leftover files leak across runs)
 
-We solve both: a "fast" KDF parameter set just for tests (so
-derivation runs in milliseconds, not seconds) and a fresh temporary
+We solve both: a "fast" KDF parameter set just for tests (so a
+derivation takes well under a millisecond) and a fresh temporary
 vault path per test (`tmp_path` is a built-in pytest fixture that
 auto-creates and auto-cleans a unique temp directory each time)
 """
 
+# Standard library: `contextlib.contextmanager` turns a generator
+# function into something usable in a `with` statement.
+import contextlib
+# Standard library: low-level filesystem functions — one helper below
+# puts a stand-in in the place of `os.replace`.
+import os
+# Standard library: settings of the running Python interpreter — we
+# pause its bytecode cache while the disk is "full", and ask which
+# operating system we are on.
+import sys
+# Standard library: type hint for a generator that yields items — the
+# return type of a function decorated with contextmanager.
+from collections.abc import Iterator
 # Standard library: object-oriented filesystem paths — used here as
 # a type hint for the `tmp_path` fixture pytest hands us.
 from pathlib import Path
@@ -61,10 +75,11 @@ from password_manager.vault import UnlockedVault
 # =============================================================================
 # Fast Argon2 parameters — for tests only, never use these in production
 # =============================================================================
-# These values are well below OWASP recommendations but they cut test
-# runtime from minutes to milliseconds. The cryptographic correctness
-# of the code is the same regardless of parameter strength — Argon2
-# does the same operations, just fewer of them
+# These values are well below OWASP recommendations but they cut each
+# derivation from 50 milliseconds or more to well under one. The
+# cryptographic correctness of the code is the same regardless of
+# parameter strength — Argon2 does the same operations, just fewer of
+# them
 #
 # memory_cost = 8 KiB is the absolute floor that Argon2 accepts when
 # parallelism = 1 (the algorithm requires memory_cost >= 8 *
@@ -76,6 +91,97 @@ TEST_KDF_PARAMETERS = KdfParameters(
     memory_cost = 8,
     parallelism = 1,
 )
+
+
+# =============================================================================
+# A computer that runs out of disk space or memory, on demand
+# =============================================================================
+# We cannot fill up a real disk in a test, but POSIX has switches with
+# the same effect. A "resource limit" tells the operating system how
+# much of something this process may use. Because the limit sits in the
+# operating system, the code under test runs unchanged and gets a real
+# error back
+
+
+@contextlib.contextmanager
+def _lowered_limit(name: str, value: int) -> Iterator[None]:
+    """
+    Lower one resource limit of this process, and restore it afterwards
+
+    Windows has no such limits, so the test is skipped there
+    """
+    resource = pytest.importorskip("resource")
+    limit = getattr(resource, name)
+    soft, hard = resource.getrlimit(limit)
+    resource.setrlimit(limit, (value, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(limit, (soft, hard))
+
+
+@contextlib.contextmanager
+def nearly_full_disk(free_bytes: int) -> Iterator[None]:
+    """
+    Let every file write store at most `free_bytes`, then fail
+
+    RLIMIT_FSIZE caps how large a file this process may write. A write
+    that crosses the cap stores the part that fits and reports a short
+    count, and the next one raises OSError. A disk with a few free
+    kilobytes does exactly that
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        # The first import of a module writes a cache file, and Python
+        # 3.13.0 would leave half of one behind and trip over it later
+        patch.setattr(sys, "dont_write_bytecode", True)
+        with _lowered_limit("RLIMIT_FSIZE", free_bytes):
+            yield
+
+
+@contextlib.contextmanager
+def little_memory(total_bytes: int) -> Iterator[None]:
+    """
+    Let this process have at most `total_bytes` of memory
+
+    RLIMIT_AS caps the memory a process may reserve. A request beyond
+    the cap fails, as it does on a computer that has nothing left to
+    give. Only Linux enforces this limit, so other systems skip the test
+    """
+    if sys.platform != "linux":
+        pytest.skip("only Linux enforces a memory limit")
+    with _lowered_limit("RLIMIT_AS", total_bytes):
+        yield
+
+
+# =============================================================================
+# A save that runs into trouble when the new vault is already in place
+# =============================================================================
+
+
+@contextlib.contextmanager
+def broken_after_rename(module: object, function: str) -> Iterator[None]:
+    """
+    Let one function raise OSError once os.replace has done its work
+
+    os.replace is the step that puts the new vault in the place of the
+    old one, and save() has a few more steps after it. To make one of
+    those fail, we wait for the real os.replace to finish and only then
+    swap in a function that raises. Everything save() does before the
+    rename works as usual
+    """
+    real_replace = os.replace
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise OSError("simulated failure after the rename")
+
+    with pytest.MonkeyPatch.context() as patch:
+
+        def replace_then_break(source: Path, target: Path) -> None:
+            real_replace(source, target)
+            patch.setattr(module, function, refuse)
+
+        patch.setattr(os, "replace", replace_then_break)
+        yield
 
 
 # =============================================================================

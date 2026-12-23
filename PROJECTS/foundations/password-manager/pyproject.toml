@@ -80,36 +80,6 @@ dependencies = [
 ]
 
 # -----------------------------------------------------------------------------
-# optional-dependencies — extra libraries that are NOT needed at runtime
-# -----------------------------------------------------------------------------
-# These only matter to developers (testing, linting, formatting). End users
-# don't install them. Activated with: `uv sync --extra dev` or `--all-extras`.
-[project.optional-dependencies]
-dev = [
-    # pytest — runs our test suite (the test_*.py files in tests/).
-    "pytest>=9.0.3",
-
-    # pytest-cov — measures how much of our code the tests actually
-    # exercise. "Coverage" — high coverage means well-tested code.
-    "pytest-cov>=7.1.0",
-
-    # ruff — extremely fast linter and formatter. Catches bugs, style
-    # issues, dead imports. Modern replacement for flake8/black/isort.
-    "ruff>=0.15.12",
-
-    # mypy — static type checker. Reads our type hints and tells us if
-    # we passed a string where an int was expected, BEFORE running the code.
-    "mypy>=2.1.0",
-
-    # pylint — second linter that catches deeper logic issues ruff misses.
-    "pylint>=4.0.9",
-
-    # yang: code formatter (a maintained fork of Google's yapf). Keeps
-    # every file looking identical.
-    "yang-fmt>=1.0.0,<2.0.0",
-]
-
-# -----------------------------------------------------------------------------
 # project.urls — links shown on PyPI / package pages
 # -----------------------------------------------------------------------------
 [project.urls]
@@ -129,6 +99,43 @@ password-vault = "password_manager.main:app"
 
 
 # =============================================================================
+# [dependency-groups] — tools for working ON this project
+# =============================================================================
+# These only matter to developers (testing, linting, formatting). End users
+# don't install them, and never even hear about them: everything under
+# [project] above is published with the package, and this section is not.
+# The format is standardized as well (PEP 735).
+#
+# `uv sync` installs the `dev` group by default. To leave it out, run
+# `uv sync --no-dev`.
+[dependency-groups]
+dev = [
+    # pytest — runs our test suite (the test_*.py files in tests/).
+    "pytest>=9.0.3",
+
+    # pytest-cov — measures how much of our code the tests actually
+    # exercise. "Coverage" — high coverage means well-tested code.
+    "pytest-cov>=7.1.0",
+
+    # ruff — extremely fast linter and formatter. Catches bugs, style
+    # issues, dead imports. Modern replacement for flake8/black/isort.
+    "ruff>=0.15.12",
+
+    # mypy — static type checker. Reads our type hints and tells us if
+    # we passed a string where an int was expected, BEFORE running the code.
+    "mypy>=2.1.0",
+
+    # pylint — second linter that catches deeper logic issues ruff misses.
+    "pylint>=4.0.9",
+]
+
+# The code formatter, yang, is not listed here. It is not on PyPI, the place
+# where every installer looks by default, and an installer that cannot find
+# a name there may pick up a package that a stranger registered under it.
+# `just format` downloads yang from GitHub when you need it.
+
+
+# =============================================================================
 # [build-system] — how to BUILD this project into an installable package
 # =============================================================================
 # Required by PEP 517. Tools like uv read this to know which builder
@@ -136,9 +143,6 @@ password-vault = "password_manager.main:app"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
-
-[tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
 
 # Tell hatchling where the actual Python code lives. Without this, it
 # guesses — and guesses wrong when the layout is src/<package>/.
@@ -230,14 +234,6 @@ exclude = [
     "venv",
     "tests",  # tests use fixtures and don't need strict typing
 ]
-
-# -----------------------------------------------------------------------------
-# Per-module overrides — silence missing stubs for argon2.
-# argon2-cffi doesn't ship type hints, so mypy can't check it. That's fine.
-# -----------------------------------------------------------------------------
-[[tool.mypy.overrides]]
-module = ["argon2.*"]
-ignore_missing_imports = true
 
 
 # =============================================================================

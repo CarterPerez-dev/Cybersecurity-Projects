@@ -22,17 +22,26 @@ Imagine you have this layout
         crypto.py
         generator.py
 
-WITHOUT the `__init__.py`, the folder is just a folder. Python does
-not know it is allowed to look inside. Writing `import
-password_manager` would fail
-
 WITH the `__init__.py`, Python looks at the folder and goes "ah, a
-package". Now `import password_manager` works, and so does
+package". `import password_manager` works, and so does
 `from password_manager.vault import UnlockedVault`
 
+WITHOUT the `__init__.py`, both of these STILL work. Python falls
+back to what it calls a "namespace package": it lets you reach the
+files inside, but there is no code that belongs to the folder itself.
+Everything this file provides is missing then
+
+    from password_manager import UnlockedVault   → ImportError
+    password_manager.__version__                 → AttributeError
+
+So if you ever see "cannot import name ... (unknown location)", look
+for a missing `__init__.py`. Other tools notice as well. mypy, for
+example, no longer understands our own imports and reports each one
+as an error
+
 The file does NOT have to contain anything. An EMPTY `__init__.py`
-is perfectly valid — its mere PRESENCE is the signal. The contents,
-if any, are bonus
+is perfectly valid — its mere PRESENCE makes the folder a regular
+package. The contents, if any, are bonus
 
 ────────────────────────────────────────────────────────────────────
 When the file DOES contain stuff (like this one)
@@ -67,14 +76,15 @@ What THIS specific __init__.py does
 
 Connects to
   vault.py — re-exports UnlockedVault, Entry, and every vault error
-  crypto.py — re-exports CryptoError, KdfParameters, WrongPasswordError
+  crypto.py — re-exports KdfParameters and every crypto error
 """
 
 # Local: re-export the crypto-layer pieces callers actually need —
-# the KDF parameter record plus the two error types they may catch.
+# the KDF parameter record plus the error types they may catch.
 from password_manager.crypto import (
     CryptoError,
     KdfParameters,
+    KeyDerivationError,
     WrongPasswordError,
 )
 # Local: re-export the vault-layer pieces — the Entry record, the
@@ -85,6 +95,8 @@ from password_manager.vault import (
     EntryNotFoundError,
     UnlockedVault,
     VaultAlreadyExistsError,
+    VaultChangedError,
+    VaultClosedError,
     VaultError,
     VaultFormatError,
     VaultNotFoundError,
@@ -99,8 +111,11 @@ __all__ = [
     "EntryAlreadyExistsError",
     "EntryNotFoundError",
     "KdfParameters",
+    "KeyDerivationError",
     "UnlockedVault",
     "VaultAlreadyExistsError",
+    "VaultChangedError",
+    "VaultClosedError",
     "VaultError",
     "VaultFormatError",
     "VaultNotFoundError",

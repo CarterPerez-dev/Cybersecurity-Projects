@@ -22,7 +22,9 @@ Two cryptographic ideas live in crypto.py
         salt-sensitive   so two users with the same password get
                          DIFFERENT keys (defeats rainbow tables)
         slow             so brute-force is expensive
-     We test all three properties below
+     We test all three properties below. We also compare one key with
+     the answer that the authors of Argon2 published, because a
+     function can have all three properties and still be the wrong one
 
   2. Authenticated encryption — encrypting bytes with AES-256-GCM in
      a way that ANY tampering (wrong key, modified ciphertext, or
@@ -32,13 +34,14 @@ Two cryptographic ideas live in crypto.py
 ────────────────────────────────────────────────────────────────────
 Why TEST_KDF_PARAMETERS exists
 ────────────────────────────────────────────────────────────────────
-Production Argon2 parameters are expensive on purpose (~300 ms per
-derivation). Running 20 tests at that cost would mean a 6-second
-test suite, which discourages running tests during development.
+Production Argon2 parameters are expensive on purpose (roughly 50 to
+200 milliseconds per derivation). The whole suite derives about two
+hundred keys. At that cost each, every run would take at least ten
+seconds longer, which discourages running tests during development.
 TEST_KDF_PARAMETERS (in conftest.py) uses the absolute minimum
-Argon2-acceptable values — derivation finishes in milliseconds while
-still exercising the same code path. Crypto correctness does not
-depend on parameter strength
+Argon2-acceptable values — a derivation takes well under a
+millisecond while still exercising the same code path. Crypto
+correctness does not depend on parameter strength
 
 ────────────────────────────────────────────────────────────────────
 A short pytest primer for this file
@@ -56,16 +59,25 @@ A short pytest primer for this file
     flip a bit for a tampering test, copy into a bytearray (mutable),
     mutate, then cast back to bytes when handing it to a function
     that expects bytes
+
+`monkeypatch` (built-in fixture)
+    Swaps a function for another one while a single test runs, and
+    puts the original back afterwards
 """
+
+# Standard library: the secure random source that crypto.py uses. One
+# test swaps a function in it for a predictable one.
+import secrets
 
 # Third-party: the test runner. Used for `pytest.raises` and the
 # `@pytest.mark.parametrize` decorator below.
 import pytest
 
 # Local: every crypto helper under test — the dataclass, the error
-# type, the encrypt/decrypt pair, and the random-bytes helpers.
+# types, the encrypt/decrypt pair, and the random-bytes helpers.
 from password_manager.crypto import (
     KdfParameters,
+    KeyDerivationError,
     WrongPasswordError,
     decrypt,
     derive_key,
@@ -113,12 +125,14 @@ def test_generate_salt_returns_different_values_on_each_call() -> None:
     We collect 50 salts into a set; if the source is random, all 50
     will be unique with overwhelming probability (16 random bytes =
     128 bits of entropy, collisions are astronomically unlikely).
-    A failure here means `secrets.token_bytes` is broken or has been
-    replaced with a non-secure source
+    A failure here means that salts repeat
+
+    What this can NOT tell us is whether the source is a secure one.
+    `random` gives 50 different values as well, and they are still
+    predictable. That is what test_random_bytes_come_from_secrets is
+    for
     """
     salts = {generate_salt() for _ in range(50)}
-    # 50 unique 16-byte values is overwhelmingly likely if the source
-    # is truly random. A failure here means token_bytes is broken
     assert len(salts) == 50
 
 
@@ -145,15 +159,80 @@ def test_generate_nonce_returns_different_values_on_each_call() -> None:
     `generate_nonce` is the most security-critical function here,
     and "no two values are ever the same" is the property that matters
 
-    Same 50-into-a-set check as for salts. Different values = working
+    Same 50-into-a-set check as for salts, with the same limits
     """
     nonces = {generate_nonce() for _ in range(50)}
     assert len(nonces) == 50
 
 
+def test_random_bytes_come_from_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify salts and nonces are exactly what secrets.token_bytes returns
+
+    Nobody can tell a good random source from a predictable one by
+    looking at the bytes. So we do it the other way round. We replace
+    `secrets.token_bytes` with a function that always returns the same
+    pattern, and expect that pattern to come out. If the bytes came from
+    anywhere else, such as `random`, they would not match
+    """
+    monkeypatch.setattr(secrets, "token_bytes", lambda count: b"\xab" * count)
+    assert generate_salt() == b"\xab" * SALT_LENGTH_BYTES
+    assert generate_nonce() == b"\xab" * NONCE_LENGTH_BYTES
+
+
 # =============================================================================
 # Key derivation — Argon2id properties
 # =============================================================================
+
+
+def test_derive_key_matches_the_published_argon2id_answer() -> None:
+    """
+    Verify derive_key gives the result that the Argon2 authors published
+
+    Every other test here asks whether derive_key is consistent with
+    ITSELF. A mistake in how we call Argon2 can pass all of them. With
+    Argon2d or Argon2i in place of Argon2id, for example, the keys would
+    still be deterministic and still depend on the salt
+
+    So we need an answer from somebody else. The reference implementation
+    ships with a list of inputs and the exact output for each, and this
+    is one of them. Such a pair is called a "test vector" or a "known
+    answer", and every serious crypto project tests against some
+
+    Source: src/test.c in github.com/P-H-C/phc-winner-argon2
+    """
+    key = derive_key(
+        "password",
+        b"somesalt",
+        KdfParameters(
+            time_cost = 2,
+            memory_cost = 65536,
+            parallelism = 1,
+        ),
+    )
+    assert key.hex() == (
+        "09316115d5cf24ed5a15a31a3ba326e5"
+        "cf32edc24702987c02b6566f61913cf7"
+    )
+
+
+def test_default_cost_meets_the_owasp_minimum() -> None:
+    """
+    Verify the default settings are expensive enough for real vaults
+
+    No other test looks at these numbers, so all of them would stay
+    green if the defaults became tiny. Every new vault would then be
+    cheap to attack, and nothing would tell us
+
+    OWASP asks for at least 19 MiB of memory and 2 passes. We write the
+    numbers out instead of importing them from constants.py, because a
+    test that compares a constant with itself can never fail
+    """
+    defaults = KdfParameters.defaults()
+    assert defaults.memory_cost >= 19 * 1024
+    assert defaults.time_cost >= 2
 
 
 def test_derive_key_returns_correct_length() -> None:
@@ -243,6 +322,61 @@ def test_kdf_parameters_defaults_are_immutable() -> None:
         params.time_cost = 999  # type: ignore[misc]
 
 
+@pytest.mark.parametrize(
+    ("time_cost", "memory_cost", "parallelism"),
+    [
+        (0, 8, 1),  # not a single pass
+        (2**32, 8, 1),  # four billion passes
+        (1, 8, 0),  # not a single lane
+        (1, 8000, 1000),  # a thousand lanes, so a thousand threads
+        (1, 15, 2),  # two lanes need 8 KiB each
+        (1, 2**31, 1),  # two terabytes of memory
+    ],
+)
+def test_kdf_parameters_refuse_settings_nobody_can_use(
+    time_cost: int,
+    memory_cost: int,
+    parallelism: int,
+) -> None:
+    """
+    Verify KdfParameters cannot be built from impossible numbers
+
+    When we open a vault, these numbers come from the file, and a file
+    can be damaged or made to do harm. If they are too small, Argon2
+    refuses to run. If they are too large, it tries to do what it was
+    told, and that may be more memory or time than the computer has
+
+    In every row just ONE number is out of range, so each limit has to
+    do its own work
+    """
+    with pytest.raises(ValueError):
+        KdfParameters(time_cost, memory_cost, parallelism)
+
+
+@pytest.mark.parametrize(
+    ("time_cost", "memory_cost", "parallelism"),
+    [
+        (1, 8, 1),  # the least Argon2 can work with
+        (1, 2**21, 4),  # the most expensive one RFC 9106 recommends
+    ],
+)
+def test_kdf_parameters_accept_the_whole_useful_range(
+    time_cost: int,
+    memory_cost: int,
+    parallelism: int,
+) -> None:
+    """
+    Verify the limits leave room for everything a real vault may use
+
+    A limit that is too strict would lock people out of their own
+    vaults. We check both ends: the smallest settings Argon2 can run,
+    and the most expensive ones that RFC 9106 recommends (2 GiB of
+    memory). Nothing is derived here, so the test needs neither the
+    time nor the memory
+    """
+    KdfParameters(time_cost, memory_cost, parallelism)
+
+
 def test_derive_key_rejects_empty_password() -> None:
     """
     Verify derive_key refuses an empty master password
@@ -256,6 +390,21 @@ def test_derive_key_rejects_empty_password() -> None:
     """
     with pytest.raises(ValueError):
         derive_key("", generate_salt(), TEST_KDF_PARAMETERS)
+
+
+def test_derive_key_reports_a_refusal_by_argon2() -> None:
+    """
+    Verify an error inside the Argon2 library becomes a KeyDerivationError
+
+    Callers of crypto.py should not have to know which library does the
+    work. They catch CryptoError or one of its subclasses. An error
+    type from argon2-cffi would slip past them and crash the program
+
+    The easiest refusal to trigger is a salt of 5 bytes, because Argon2
+    insists on 8. Running out of memory takes the same path
+    """
+    with pytest.raises(KeyDerivationError, match = "Salt is too short"):
+        derive_key("password", b"short", TEST_KDF_PARAMETERS)
 
 
 # =============================================================================

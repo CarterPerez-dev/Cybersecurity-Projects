@@ -17,6 +17,10 @@ What the generator must guarantee
    digit / symbol / uppercase" rules on websites
 3. Short or impossible requests are rejected loudly, never silently
    "fixed" to something else
+4. Every decision comes from the `secrets` module, so nobody can
+   predict the result
+5. No character gets changed when the password is pasted into a shell
+   between double quotes
 
 ────────────────────────────────────────────────────────────────────
 A short pytest primer for this file
@@ -39,16 +43,26 @@ A short pytest primer for this file
     Builds a Python set, which silently discards duplicates.
     `len({generate_password(16) for _ in range(100)}) == 100` is a
     clean way to assert "100 generated passwords were all unique"
+
+`monkeypatch` (built-in fixture)
+    Swaps a function or a value for another one while a single test
+    runs, and puts the original back afterwards
 """
 
-# Standard library: a few prebuilt character-set strings (digits,
-# ascii_letters, etc.) — handy for "every char is allowed" assertions.
+# Standard library: the secure random source that generator.py uses.
+# One test swaps its functions for predictable ones.
+import secrets
+# Standard library: a few prebuilt character-set strings (whitespace,
+# ascii_lowercase, etc.) — handy for assertions about characters.
 import string
 
-# Third-party: the test runner. Used for `pytest.raises` and the
-# `@pytest.mark.parametrize` decorator below.
+# Third-party: the test runner. Used for `pytest.raises` and for the
+# `monkeypatch` fixture.
 import pytest
 
+# Local: the generator module itself, next to the names imported from
+# it below. One test needs the module to lower a limit in it.
+import password_manager.generator as generator_module
 # Local: the character pools and length minimum. Importing them lets
 # the tests stay in sync if production code ever tweaks the alphabet.
 from password_manager.constants import (
@@ -146,19 +160,18 @@ def test_generate_password_contains_at_least_one_from_each_pool() -> None:
     LEAST one character from each enabled pool ends up in the result.
     We verify that property here by checking each pool with
     `any(c in pool for c in password)`
+
+    One password proves little, because it may have all four kinds by
+    pure luck. So we look at 200 of the shortest ones. Without the
+    guarantee, about half of them would be missing a kind
     """
-    password = generate_password(
-        16,
-        use_lowercase = True,
-        use_uppercase = True,
-        use_digits = True,
-        use_symbols = True,
-    )
-    # any(...) returns True if at least one char satisfies the predicate
-    assert any(c in LOWERCASE_LETTERS for c in password)
-    assert any(c in UPPERCASE_LETTERS for c in password)
-    assert any(c in DIGITS for c in password)
-    assert any(c in SAFE_SYMBOLS for c in password)
+    for _ in range(200):
+        password = generate_password(MINIMUM_GENERATED_PASSWORD_LENGTH)
+        # any(...) returns True if at least one char satisfies the predicate
+        assert any(c in LOWERCASE_LETTERS for c in password)
+        assert any(c in UPPERCASE_LETTERS for c in password)
+        assert any(c in DIGITS for c in password)
+        assert any(c in SAFE_SYMBOLS for c in password)
 
 
 def test_generate_password_only_lowercase_when_others_disabled() -> None:
@@ -201,7 +214,7 @@ def test_generate_password_excludes_symbols_when_disabled() -> None:
 
 
 # =============================================================================
-# Randomness — successive calls must produce different output
+# Randomness — different every time, and never predictable
 # =============================================================================
 
 
@@ -210,13 +223,13 @@ def test_generate_password_uniqueness_across_calls() -> None:
     Verify successive calls produce distinct passwords
 
     Two truly-random 16-character passwords colliding has probability
-    around 1 / (62 ^ 16), which is ~3e-29. So the chance of 100 calls
+    around 1 / (86 ^ 16), which is ~1e-31. So the chance of 100 calls
     producing 100 unique values is overwhelmingly close to 1
 
-    If this test EVER fails, the only reasonable explanation is that
-    the underlying random source (secrets.choice) is broken — for
-    instance, someone swapped it for `random.choice` which seeds off
-    a predictable source
+    If this test EVER fails, the generator repeats itself. It cannot
+    tell a secure random source from a predictable one, though. With
+    `random.choice` all 100 passwords would be different as well. The
+    next test takes care of that
 
     Building a set from the 100 calls and asserting `len(set) == 100`
     is the cleanest way to express "all of them were different"
@@ -225,9 +238,74 @@ def test_generate_password_uniqueness_across_calls() -> None:
     assert len(passwords) == 100
 
 
+def test_generate_password_takes_every_decision_from_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify nothing but the `secrets` module decides what comes out
+
+    A password made with `random` looks just as random as one made
+    with `secrets`. No amount of looking at passwords would show the
+    difference, so we do it the other way round. We swap the two
+    functions that the generator uses for versions without any
+    randomness
+
+      choice      hands out a, b, c, ... one after the other
+      randbelow   always gives the highest number allowed, and with
+                  that the shuffle leaves every character in its place
+
+    The password must then be a, b, c, ... as well. If a single
+    character or a single swap were decided by something else, it
+    would not be
+    """
+    letters = iter(string.ascii_lowercase)
+    monkeypatch.setattr(secrets, "choice", lambda _pool: next(letters))
+    monkeypatch.setattr(secrets, "randbelow", lambda bound: bound - 1)
+
+    assert generate_password(16) == string.ascii_lowercase[: 16]
+
+
+def test_generate_password_mixes_the_guaranteed_characters_in() -> None:
+    """
+    Verify the one-from-each-pool characters do not stay at the front
+
+    The generator first picks a lowercase letter, an uppercase letter,
+    a digit, and a symbol, in this order, and shuffles at the end.
+    Without the shuffle every password would start with that pattern,
+    and an attacker who knows it has fewer passwords to try
+
+    We look at the first character of 200 passwords. A lowercase letter
+    every single time would mean that nothing gets shuffled. Between two
+    sets, `a <= b` asks whether everything in a is also in b
+    """
+    first_characters = {generate_password(8)[0] for _ in range(200)}
+    assert not first_characters <= set(LOWERCASE_LETTERS)
+
+
 # =============================================================================
 # Alphabet boundaries — no garbage characters slip in
 # =============================================================================
+
+
+def test_symbols_survive_double_quotes_in_a_shell() -> None:
+    """
+    Verify the symbol pool has no character that a shell would replace
+
+    People paste passwords into commands, and put double quotes around
+    them
+
+        mysql --password="aB3$HOME9x"
+
+    Double quotes do not protect everything. The shell takes `$HOME9x`
+    for the name of a variable, finds no such variable, and hands mysql
+    the password `aB3`. The login fails although the password on the
+    screen is the right one. A backtick, a backslash, and (when you
+    type into a terminal) an exclamation mark are special as well
+
+    Quotes would end the text early, and a space is easy to miss when
+    you select a password with the mouse
+    """
+    assert not set(SAFE_SYMBOLS) & set("$`\\!\"' ")
 
 
 def test_generate_password_only_uses_expected_alphabet() -> None:
@@ -250,22 +328,34 @@ def test_generate_password_only_uses_expected_alphabet() -> None:
     assert not any(c in string.whitespace for c in password)
 
 
-def test_generate_password_short_request_with_many_pools_raises() -> None:
+def test_generate_password_accepts_exactly_the_minimum_length() -> None:
     """
-    Verify the minimum-length path interacts correctly with pool counts
+    Verify the shortest length we allow really works
 
-    Two related checks could conceivably reject a request
-
-      1. length below MINIMUM_GENERATED_PASSWORD_LENGTH (project floor)
-      2. length below the pool count (cannot fit one char from each)
-
-    For our defaults (minimum 8, four pools) the minimum-length check
-    fires first — there is no value of `length` that passes (1) but
-    fails (2). This test pins down the boundary: length == 8 with
-    four pools enabled must succeed, proving the two checks combine
-    sensibly. The test name says "raises" but the test verifies
-    success at the floor — kept as-is to preserve the existing name
+    "Below 8 is refused" and "8 is refused" are one typo apart: `<`
+    and `<=`. The test for the first one is further up. This one makes
+    sure that the limit itself is still allowed
     """
-    # 8 is exactly the minimum and fits 4 pools, should succeed
-    password = generate_password(8)
-    assert len(password) == 8
+    password = generate_password(MINIMUM_GENERATED_PASSWORD_LENGTH)
+    assert len(password) == MINIMUM_GENERATED_PASSWORD_LENGTH
+
+
+def test_generate_password_needs_room_for_every_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Verify a password shorter than the number of pools is refused
+
+    One character from each of four pools does not fit into three
+    characters. With a minimum length of 8 this cannot happen, so the
+    check in the generator waits for the day when somebody lowers the
+    minimum. We lower it here, only while this test runs, to see that
+    the check does its job
+    """
+    monkeypatch.setattr(
+        generator_module,
+        "MINIMUM_GENERATED_PASSWORD_LENGTH",
+        1,
+    )
+    with pytest.raises(PasswordTooShortError):
+        generate_password(3)
