@@ -12,28 +12,31 @@ The capability model was introduced in kernel 2.2 (1999) to enable privilege sep
 
 ### Why It Matters
 
-Containers run with a default set of capabilities that enable common operations. Docker drops 13 dangerous capabilities by default but still grants 14 others. Adding back dropped capabilities or granting new ones can enable complete container escape.
+Containers run with a default set of capabilities that enable common operations. Docker grants 14 of the 41 by default and drops the rest. Adding some of the dropped ones back can enable complete container escape.
 
 When you run `docker run --privileged`, Docker grants all 41 capabilities. This is equivalent to running as root on the host, bypassing every container isolation mechanism.
 
 ### How It Works
 
-Capabilities are stored as 64-bit bitmasks in the process credential structure. The kernel checks these bits before privileged operations. Here's how this project decodes them from `/proc/PID/status`:
+Capabilities are stored as 64-bit bitmasks in the process credential structure. The kernel checks these bits before privileged operations. `/proc/PID/status` shows them, here for the first process of a container that was started without options:
 
-```go
-// internal/proc/capabilities.go:87-112
-func (c *CapabilitySet) HasCapability(name string) bool {
-    bit, ok := capabilityNames[name]
-    if !ok {
-        return false
-    }
-    return (c.Effective & (1 << bit)) != 0
-}
+```bash
+$ docker run --rm alpine:3.22 grep CapEff /proc/1/status
+CapEff:	00000000a80425fb
 ```
 
-The `Effective` set determines what the process can currently do. Other sets (`Permitted`, `Inheritable`, `Bounding`, `Ambient`) control capability transitions across exec() and privilege changes.
+Every capability has a number, and bit N of the mask stands for capability N. `CAP_SYS_ADMIN` is number 21:
 
-The project maps all 41 capabilities to severity levels in `internal/rules/capabilities.go:24-323`:
+```bash
+$ echo $(( (0xa80425fb >> 21) & 1 ))
+0
+```
+
+It is not granted. With `--cap-add=SYS_ADMIN` the mask becomes `a82425fb`, and the same calculation gives 1. `capsh --decode=a80425fb` prints the names of all the bits that are set.
+
+`CapEff` is the effective set, which determines what the process can currently do. The other sets (`CapPrm`, `CapInh`, `CapBnd`, `CapAmb`) control capability transitions across exec() and privilege changes.
+
+docksec does not read these masks. It looks at what somebody asked for when the container was created, which `docker inspect` lists under `CapAdd`. The `Capabilities` map in `internal/rules/capabilities.go` gives all 41 capabilities a severity level:
 
 ```go
 "CAP_SYS_ADMIN": {
@@ -42,7 +45,9 @@ The project maps all 41 capabilities to severity levels in `internal/rules/capab
 }
 ```
 
-When scanning containers, the code at `internal/analyzer/container.go:76-102` iterates added capabilities and creates findings for dangerous ones:
+It has one more entry, `CAP_ALL`, because Docker also accepts `--cap-add=ALL`. That grants every capability at once, so it is rated CRITICAL.
+
+When scanning containers, `checkCapabilities` in `internal/analyzer/container.go` iterates added capabilities and creates findings for dangerous ones:
 
 ```go
 for _, cap := range info.HostConfig.CapAdd {
@@ -71,7 +76,7 @@ chroot /host
 # Now running on the host
 ```
 
-The Shocker exploit (CVE-2014-6407) used `CAP_DAC_READ_SEARCH` similarly. It could open any file descriptor by path, bypassing namespace isolation.
+The Shocker proof of concept from 2014 used `CAP_DAC_READ_SEARCH` in a similar way. With that capability a process may call `open_by_handle_at()`, which opens a file by its inode number instead of its path. A container only hides paths, so this reaches past it: the root directory of an ext4 file system always has inode 2, and from there the exploit walked to the host's `/etc/shadow`.
 
 **Process injection via CAP_SYS_PTRACE**
 
@@ -88,12 +93,13 @@ An attacker in a container with `CAP_SYS_PTRACE` and `--pid=host` can inject int
 
 **Network manipulation via CAP_NET_ADMIN**
 
-This capability allows modifying routing tables, firewall rules, and network namespaces. An attacker can:
+This capability allows modifying interfaces, routing tables, and firewall rules in the network namespace the container is in. An attacker can:
 
 - Redirect traffic destined for other containers
 - Create network tunnels to exfiltrate data
-- Modify iptables rules to bypass network policies
-- Escape to the host network namespace
+- Remove iptables rules that restrict the container
+
+With `--net=host` that namespace is the host's, and all of this happens to the host.
 
 ### Defense Strategies
 
@@ -117,13 +123,15 @@ Docker creates 6 namespaces for each container by default:
 - **Mount namespace** - isolates filesystem mount points
 - **IPC namespace** - isolates System V IPC and POSIX message queues
 - **UTS namespace** - isolates hostname and domain name
-- **User namespace** - isolates user and group IDs (optional, not default)
+- **Cgroup namespace** - hides the control groups of the host (on hosts with cgroup v2)
+
+The **user namespace**, which isolates user and group IDs, is not among them. Unless the daemon is configured to remap users, root in a container is root on the host with fewer capabilities.
 
 ### Why It Matters
 
 Sharing a namespace with the host breaks that isolation boundary. Running with `--pid=host` lets the container see all host processes. With `CAP_SYS_PTRACE`, it can inject into them.
 
-The most dangerous is `--net=host`, which puts the container on the host network stack. The container can now bind to any host port, sniff all traffic, and reconfigure the host's network.
+`--net=host` puts the container on the host network stack. The container can now bind to any host port, reach services that only listen on localhost, and sniff the host's traffic. With `CAP_NET_ADMIN` it can reconfigure the host's network as well.
 
 ### How It Works
 
@@ -135,12 +143,12 @@ lrwxrwxrwx 1 user user 0 Jan 31 12:00 pid -> 'pid:[4026531836]'
 lrwxrwxrwx 1 user user 0 Jan 31 12:00 net -> 'net:[4026531840]'
 ```
 
-Containers in different namespaces have different inode numbers. The code at `internal/analyzer/container.go:125-161` checks if containers share host namespaces:
+Containers in different namespaces have different inode numbers. `checkNamespaces` in `internal/analyzer/container.go` checks if containers share host namespaces:
 
 ```go
 if info.HostConfig.NetworkMode == "host" {
-    control, _ := benchmark.Get("5.9")
-    f := finding.New("CIS-5.9", control.Title, finding.SeverityHigh, target)
+    control, _ := benchmark.Get("5.10")
+    f := finding.New("CIS-5.10", control.Title, finding.SeverityHigh, target)
     findings = append(findings, f)
 }
 ```
@@ -183,16 +191,18 @@ This bypasses Docker's network isolation completely.
 
 ### Defense Strategies
 
-Never share host namespaces in production. The code at `internal/analyzer/container.go:145-161` flags all shared namespaces:
+Never share host namespaces in production. `checkNamespaces` flags four of them, the network, PID, IPC, and UTS namespace:
 
 ```go
 if info.HostConfig.PidMode == "host" {
-    // Creates HIGH severity finding for CIS 5.15
-}
-if info.HostConfig.IpcMode == "host" {
     // Creates HIGH severity finding for CIS 5.16
 }
+if info.HostConfig.IpcMode == "host" {
+    // Creates HIGH severity finding for CIS 5.17
+}
 ```
+
+Two more can be shared, and docksec does not look at either: the user namespace with `--userns=host` and the cgroup namespace with `--cgroupns=host`. The check for the first one is an exercise, [Adding a New Container Check](./03-IMPLEMENTATION.md#adding-a-new-container-check).
 
 For debugging, use `docker exec` to run tools in the container's namespaces rather than sharing the host's.
 
@@ -229,13 +239,15 @@ Docker applies a default seccomp profile unless you override it. The profile is 
 }
 ```
 
-The code at `internal/analyzer/container.go:163-207` checks for missing or disabled profiles:
+`checkSecurityOptions` in `internal/analyzer/container.go` checks for missing or disabled profiles. Docker accepts both `seccomp=unconfined` and `seccomp:unconfined`, so each option is split into a name and a value first:
 
 ```go
 for _, opt := range info.HostConfig.SecurityOpt {
-    if opt == "seccomp=unconfined" {
-        // Creates HIGH severity finding
-    }
+    name, value := splitSecurityOption(opt)
+    // name is "seccomp", "apparmor", or "no-new-privileges"
+}
+if seccompProfile == unconfinedProfile {
+    // Creates HIGH severity finding
 }
 ```
 
@@ -263,21 +275,33 @@ docker run --security-opt seccomp=unconfined app
 docker run --security-opt seccomp=./custom-profile.json app
 ```
 
-The project detects this at `internal/analyzer/container.go:186-193`.
+The project reports this as HIGH, for seccomp and for AppArmor.
 
-**Missing profiles entirely**
+**Relying on a default you didn't check**
 
-Older Docker versions or certain configurations don't apply profiles by default. The code checks both for explicit disabling and absence:
+A container without a seccomp option runs with the daemon's default profile. That is safe only if the daemon has one, so the container check asks for an explicit profile:
 
 ```go
-if !hasSeccomp && !info.HostConfig.Privileged {
+if seccompProfile == "" && !info.HostConfig.Privileged {
     // Creates MEDIUM severity finding
 }
 ```
 
+`checkSeccompDefault` in `internal/analyzer/daemon.go` looks at the other side. A daemon whose default profile is `unconfined` gets a HIGH finding, because every container without its own profile runs unfiltered.
+
+**Reading an empty AppArmor field as "no AppArmor"**
+
+`docker inspect` lists `apparmor=...` under `SecurityOpt` only when somebody passed the option. The profile that is really applied is in `AppArmorProfile`, and for a plain `docker run` on an AppArmor host that is `docker-default`. The project reads that field, so a default container is not reported and one that runs `unconfined` is.
+
+**Missing a setting that only the daemon knows**
+
+`no-new-privileges` keeps a process from gaining rights it did not start with, for example through a setuid binary. You can set it for one container with `--security-opt no-new-privileges`, or for all of them with `"no-new-privileges": true` in `daemon.json`. In the second case `docker inspect` shows nothing. Only `docker info` does, so the project reads both.
+
+The daemon applies its setting when it creates a container. A container that is older than the setting runs without it until you recreate it, and the Docker API does not show the difference.
+
 ### Defense Strategies
 
-Always use security profiles in production. Start with Docker's defaults and customize only when needed. The project flags both disabled and missing profiles with different severities (HIGH for explicit disabling, MEDIUM for absence).
+Always use security profiles in production. Start with Docker's defaults and customize only when needed. The project separates a profile that was switched off (HIGH) from one that was never set explicitly (MEDIUM, seccomp only).
 
 ## Sensitive Path Mounts
 
@@ -295,7 +319,7 @@ docker run --privileged -v /:/host -it ubuntu chroot /host /bin/bash
 # Now on the host
 ```
 
-This is how the Tesla Kubernetes breach happened.
+Portainer, Traefik, and many CI runners are started with this mount. A vulnerability in one of them is then a way onto the host.
 
 ### How It Works
 
@@ -313,13 +337,17 @@ Docker bind mounts are specified with `-v` or `--mount`. The Docker API includes
 }
 ```
 
-The code at `internal/analyzer/container.go:104-145` checks each mount against a database of 200+ dangerous paths defined in `internal/rules/paths.go`:
+`checkMounts` in `internal/analyzer/container.go` checks each bind mount against a database of 200+ dangerous paths defined in `internal/rules/paths.go`:
 
 ```go
-for _, mount := range info.Mounts {
-    source := mount.Source
+for _, point := range info.Mounts {
+    if point.Type != mount.TypeBind {
+        continue
+    }
+    source := point.Source
     if rules.IsDockerSocket(source) {
         // Creates CRITICAL severity finding
+        continue
     }
     if rules.IsSensitivePath(source) {
         severity := rules.GetPathSeverity(source)
@@ -328,16 +356,24 @@ for _, mount := range info.Mounts {
 }
 ```
 
+The type check matters. A named volume also has a source on the host, `/var/lib/docker/volumes/<name>/_data`, and `/var/lib/docker` is in the database. But Docker chose that directory for this one volume, so it exposes nothing else.
+
 The rules database includes:
 
-- Container runtime sockets (Docker, containerd, CRI-O)
+- Container runtime sockets (Docker, containerd, CRI-O, Podman), including rootless ones
 - System directories (`/proc`, `/sys`, `/dev`)
 - Configuration directories (`/etc`, `/root`)
 - Kubernetes secrets (`/var/lib/kubelet`, `/etc/kubernetes`)
 - Cloud provider credentials (`/root/.aws`, `/root/.kube`)
 - CI/CD agent data (`/var/lib/jenkins`, `/home/runner`)
 
-Each path has a severity level and description in `internal/rules/paths.go:32-1100`.
+Each path has a severity level and description in the `SensitiveHostPaths` and `DockerSocketPaths` maps.
+
+No list has every file on a host. A path that is not in the maps gets the rating of the closest directory above it that is, so `/etc/docker/daemon.json` counts as `/etc/docker`.
+
+The other direction matters as well. `-v /run:/host/run` never mentions the Docker socket, but the container finds it at `/host/run/docker.sock`. A directory that contains a runtime socket or Docker's own data is therefore CRITICAL. That covers `/run`, `/var`, `/var/lib`, and `/run/user/1000`, where rootless Docker keeps its socket.
+
+Compose files often write these paths relative to the home directory, as `~/.aws` or `$HOME/.ssh`. `checkVolumes` in `internal/analyzer/compose.go` looks them up as if they were under `/home`. In the same way, `$XDG_RUNTIME_DIR` stands for a directory under `/run/user`.
 
 ### Common Attacks
 
@@ -374,7 +410,7 @@ The `/sys` filesystem exposes kernel parameters. Writing to `/sys/kernel/` can d
 
 Never mount the Docker socket unless the container specifically provides Docker-as-a-Service (like CI/CD runners). Even then, use alternatives like Docker's rootless mode or Kaniko for builds.
 
-The project's path database is comprehensive. Adding a new dangerous path just requires an entry in `internal/rules/paths.go`.
+The project's path database is comprehensive. Adding a new dangerous path just requires an entry in `internal/rules/paths.go`. Write `/run` there, not `/var/run`, because that is the name the lookup uses for both.
 
 ## Secret Detection
 
@@ -392,27 +428,34 @@ docker inspect image:tag
 docker run image:tag env
 ```
 
-In 2019, researchers found over 100,000 Docker Hub images with leaked secrets. Many were active API keys for AWS, GitHub, and other services.
+In 2023, researchers at RWTH Aachen University analyzed 337,171 images from Docker Hub and private registries. 8.5% of them contained secrets: 52,107 private keys and 3,158 API secrets. More than 275,000 hosts on the internet were using one of the leaked keys. ([Secrets Revealed in Container Images](https://arxiv.org/abs/2307.03958))
+
+What one leaked credential can do showed at Tesla in 2018. Attackers found a Kubernetes console that was open to the internet without a password. One of the pods had AWS credentials in it, and those opened a storage bucket with sensitive data. The attackers also used the cluster to mine cryptocurrency. ([TechTarget on the RedLock report](https://www.techtarget.com/searchsecurity/news/252435506/Cryptojacking-attacks-hit-enterprises-cloud-servers))
 
 ### How It Works
 
-This project uses two techniques for secret detection:
+This project uses three techniques for secret detection:
 
-**Pattern matching** with 80+ regular expressions in `internal/rules/secrets.go:29-821`:
+**Pattern matching** with 100+ regular expressions, the `SecretPatterns` slice in `internal/rules/secrets.go`:
 
 ```go
 {
     Type: SecretTypeAWSKey,
-    Pattern: regexp.MustCompile(`(AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}`),
+    Pattern: regexp.MustCompile(`\b(AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b`),
     Description: "AWS Access Key ID",
 }
 ```
 
+A pattern must also leave ordinary text alone, and Dockerfiles are full of checksums. `acca` is valid hex, for example. A version of this pattern that ignores case and has no `\b` around it finds an AWS key in about one of 1,500 SHA-256 sums.
+
 **Entropy analysis** using Shannon entropy:
 
 ```go
-// internal/rules/secrets.go:910-925
+// internal/rules/secrets.go
 func CalculateEntropy(s string) float64 {
+    if len(s) == 0 {
+        return 0
+    }
     freq := make(map[rune]float64)
     for _, c := range s {
         freq[c]++
@@ -427,20 +470,54 @@ func CalculateEntropy(s string) float64 {
 }
 ```
 
-Secrets typically have high entropy (>4.5 bits per character) because they're random. The code at `internal/analyzer/dockerfile.go:154-213` scans Dockerfiles:
+Long random secrets have high entropy, more than 4.5 bits per character. URLs and option lists can score just as high, so `IsHighEntropyString` only accepts values shaped like a token: no spaces, colons, or variables.
+
+A short secret cannot get there. With 16 characters the most a string can reach is 4.0, when every character is different, and a name like `ProjectX-Backend1` comes close to that. What sets a random token apart is that it keeps switching between upper case, lower case, and digits, so the function counts that as well.
+
+Neither test sees a hexadecimal key. Hex has only 16 different characters, which limits it to 4.0 bits, and it looks exactly like a checksum. Such a key is only found by its pattern or by the name of its variable.
+
+**Variable names.** `DB_PASSWORD=hunter2` matches no pattern and has little entropy, but the name says what it is. Names also mislead, so the check looks at both sides of the `=`:
+
+| Variable | Secret | Decided by |
+|----------|--------|------------|
+| `DB_PASSWORD=hunter2` | yes | |
+| `PASSWORD_MIN_LENGTH=12` | no, a setting | `IsSensitiveEnvName` |
+| `DB_PASSWORD_FILE=/run/secrets/db` | no, it says where the password is | `IsSensitiveEnvName` |
+| `BASIC_AUTH=true` | no, a switch | `MayBeSecret` |
+| `DATABASE_URL=postgres://db/app` | no, an address | `MayBeSecret` |
+| `DATABASE_URL=postgres://app:hunter2@db/app` | yes, an address with a password | `MayBeSecret` |
+
+An address can also carry the password as a parameter, as in `jdbc:postgresql://db/app?password=hunter2`. With `https` a path is enough to count as a secret, because the address of a webhook is all you need to use it.
+
+`checkSecrets` in `internal/analyzer/dockerfile.go` checks the name and the entropy of every variable an `ENV` or `ARG` line sets, and applies the patterns to the whole instruction:
 
 ```go
-if rules.IsSensitiveEnvName(varName) {
-    // Check if variable name looks sensitive
+for _, variable := range cmd.Variables() {
+    isRequested := cmd.Instruction == "ARG" && variable.Value == ""
+    if rules.IsSensitiveEnvName(variable.Name) &&
+        (isRequested || rules.MayBeSecret(variable.Value)) {
+        // The name of a credential with a value that can be one
+    }
+    if rules.IsHighEntropyString(variable.Value, 16, 4.5) {
+        // Check if value has high entropy
+    }
 }
-if rules.IsHighEntropyString(varValue, 16, 4.5) {
-    // Check if value has high entropy
-}
-secrets := rules.DetectSecrets(line)
-for _, secret := range secrets {
+for _, secret := range rules.DetectSecrets(literalText(cmd)) {
     // Create finding for each detected secret type
 }
 ```
+
+`ARG DB_PASSWORD` is reported although there is no value in the file. The line asks for one in the build command, and you will see below where that value ends up. `literalText` includes heredoc bodies, so a key written by `COPY <<EOF /root/.ssh/id_rsa` is found as well.
+
+In compose files a variable is a secret only if its value is in the file. `${DB_PASSWORD}` is a reference and passes. `${DB_PASSWORD:-hunter2}` does not, because Compose uses `hunter2` whenever the variable is not set.
+
+Images are checked for names and patterns too. Besides the variables, docksec reads the build history, which is what `docker history` prints. The build puts more in there than most people expect:
+
+```
+RUN |1 NPM_TOKEN=npm_aB3x... /bin/sh -c npm ci
+```
+
+`--build-arg NPM_TOKEN=...` is gone from the finished image's variables, but it is part of the command that used it.
 
 ### Common Patterns
 
@@ -453,7 +530,7 @@ The project detects:
 - Database URLs: `postgres://user:pass@host/db`
 - Generic patterns: `API_KEY=...`, `PASSWORD=...`
 
-See `internal/rules/secrets.go:29-821` for the complete list.
+See `SecretPatterns` in `internal/rules/secrets.go` for the complete list.
 
 ### Defense Strategies
 
@@ -471,7 +548,9 @@ echo "sk-abc123" | docker secret create api_key -
 docker service create --secret api_key app
 ```
 
-The project flags both hardcoded secrets and high-entropy strings in `ENV`, `ARG`, and `RUN` instructions.
+A build that needs a secret gets it with `RUN --mount=type=secret`, which leaves nothing in the image or its history.
+
+The project searches `ENV`, `ARG`, `RUN`, and `LABEL` instructions for hardcoded secrets, and the values of `ENV` and `ARG` for high-entropy strings. It does not judge the variables of a container: `docker inspect` mixes those from the image with those from `docker run`, and the second kind is the "good" example above.
 
 ## CIS Docker Benchmark
 
@@ -480,31 +559,33 @@ The project flags both hardcoded secrets and high-entropy strings in `ENV`, `ARG
 The CIS Docker Benchmark is a consensus-driven security configuration guide published by the Center for Internet Security. It provides 100+ controls across 7 sections:
 
 1. Host Configuration
-2. Docker Daemon Configuration  
+2. Docker Daemon Configuration
 3. Docker Daemon Files and Directories
 4. Container Images and Build Files
 5. Container Runtime
 6. Docker Security Operations
 7. Docker Swarm Configuration
 
-Each control has an ID (like "5.4"), title, description, and remediation steps. Controls are marked as "scored" (required for compliance) or "not scored" (recommended).
+Each control has an ID (like "5.5"), title, description, and remediation steps. Version 1.6.0 marks a control as Automated when a tool can decide it, and as Manual when a person has to judge the result. In this project the `Scored` field is true for the automated ones.
+
+The numbers depend on the version. "Ensure that privileged containers are not used" is 5.5 in v1.6.0 but 5.4 in v1.5.0, because v1.6.0 put the Swarm mode control first in section 5. Always quote the version next to the number.
 
 ### Why It Matters
 
 The benchmark represents industry best practices developed by security practitioners. Following it prevents common misconfigurations that lead to breaches.
 
-Many compliance frameworks (PCI DSS, HIPAA, SOC 2) require following CIS benchmarks or equivalent standards. This project automates checking compliance.
+It also helps in an audit. PCI DSS, for example, asks for configuration standards that match industry-accepted ones, and its guidance names CIS as a source. This project automates part of that check.
 
 ### How It Works
 
-The project registers all CIS controls in `internal/benchmark/controls.go:61-end`. Each control includes metadata:
+The project registers all 117 CIS controls in the `register*Controls` functions of `internal/benchmark/controls.go`. Each control includes metadata:
 
 ```go
 Register(Control{
-    ID:          "5.4",
+    ID:          "5.5",
     Section:     "Container Runtime",
     Title:       "Ensure that privileged containers are not used",
-    Description: "Using --privileged gives all capabilities to the container...",
+    Description: "Privileged containers have all Linux kernel capabilities...",
     Remediation: "Do not run containers with --privileged flag...",
     Severity:    finding.SeverityCritical,
     Scored:      true,
@@ -516,14 +597,18 @@ Register(Control{
 Analyzers create findings that reference these controls:
 
 ```go
-control, _ := benchmark.Get("5.4")
-f := finding.New("CIS-5.4", control.Title, finding.SeverityCritical, target).
+control, _ := benchmark.Get("5.5")
+f := finding.New("CIS-5.5", control.Title, finding.SeverityCritical, target).
     WithDescription(control.Description).
     WithRemediation(control.Remediation).
     WithCISControl(control.ToCISControl())
 ```
 
-The `--cis` flag filters findings by control ID. The SARIF output includes CIS control IDs as tags for integration with compliance tools.
+The `--cis` flag limits a scan to some controls, as in `docksec scan --cis 5.5,5.32`. Many of the 117 controls cannot be checked from the outside, because they need a person to judge them or access to files on the host. If you ask for one of those, docksec refuses and lists the ones it can check. An empty result would look as if the control had passed.
+
+The benchmark does not say how bad a violation is. The severities are this project's own, and `docksec benchmark show 4.10` prints the highest one a finding of that control can have. Look there before you choose a value for `--fail-on`: secrets are HIGH, so `--fail-on critical` ignores them.
+
+The SARIF output includes CIS control IDs as tags for integration with compliance tools.
 
 ### Testing Your Understanding
 
@@ -543,11 +628,11 @@ If these questions feel unclear, re-read the relevant sections. The implementati
 - Docker Security Documentation - official Docker security best practices
 
 **Deep dives:**
-- "Understanding and Hardening Linux Containers" (NCC Group whitepaper) - container internals and escape techniques
-- "A Measurement Study of Docker Container Configurations on GitHub" (research paper) - data on real-world misconfigurations
-- Kernel source: security/capability.c - how capability checks actually work in the kernel
+- "Understanding and Hardening Linux Containers" (NCC Group whitepaper, 2016) - container internals and escape techniques
+- "An Empirical Analysis of the Docker Container Ecosystem on GitHub" (Cito et al., 2017) - data on how people really write Dockerfiles
+- Kernel source: security/commoncap.c - how capability checks actually work in the kernel
 
 **Historical context:**
-- Original Docker security audit by ThoughtWorks (2014) - identified many issues this benchmark addresses
+- [Shocker](https://www.exploit-db.com/exploits/33808) (2014) - source code of the container breakout described above, with comments that explain it
 - "Dirty COW" (CVE-2016-5195) - kernel vulnerability exploitable from containers
 - runc vulnerability CVE-2019-5736 - container escape via malicious image

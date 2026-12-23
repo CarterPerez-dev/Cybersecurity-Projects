@@ -6,18 +6,30 @@ Dockerfile parser that builds a structured AST with stage and command info
 
 Wraps the Moby buildkit parser to add stage tracking, per-stage
 instruction slicing, and multi-stage build awareness. DockerfileAST
-exposes query methods (GetInstructions, HasInstruction, FinalStage)
+exposes query methods (GetInstructions, EffectiveCommands, FinalStage)
 so callers can scan specific instruction types without traversing
 the raw AST.
+
+A stage's Base is the reference a build without --build-arg uses, and
+Parents are the earlier stages it builds on. There are several if the
+platform decides, as in FROM base-${TARGETARCH}. EffectiveCommands
+follows those links, because an image inherits USER and HEALTHCHECK from
+the stage it starts from unless FROM --reset clears them. It returns one
+command for each stage the search ends in, and nil for a platform whose
+image does not have the instruction.
+
+The argument of USER has its variables filled in. Buildkit keeps an ENV
+entry as three arguments (name, value, separator), except in ENV --unset,
+which lists bare names.
 
 Key exports:
   DockerfileAST - parsed Dockerfile with Stages and Commands
   ParseDockerfile, ParseDockerfileReader - parse from path or io.Reader
-  Stage, Command - typed instruction and stage containers
-  DockerfileVisitor - interface for the visitor pattern
+  Stage, Command, Variable - typed stage, instruction, and ENV/ARG entry
 
 Connects to:
-  visitor.go - DockerfileVisitor interface and RuleContext use these types
+  buildargs.go - values of ARG and ENV variables
+  analyzer/dockerfile.go - runs its checks against the AST
 */
 
 package parser
@@ -26,9 +38,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
+)
+
+const (
+	noStage      = -1
+	envEntrySize = 3
+	resetAll     = "all"
 )
 
 type DockerfileAST struct {
@@ -40,8 +59,8 @@ type DockerfileAST struct {
 
 type Stage struct {
 	Name      string
-	BaseName  string
-	BaseTag   string
+	Base      string
+	Parents   []int
 	StartLine int
 	EndLine   int
 	Commands  []Command
@@ -49,17 +68,24 @@ type Stage struct {
 
 type Command struct {
 	Instruction string
+	Flags       []string
 	Arguments   []string
+	Heredocs    []string
 	Original    string
 	StartLine   int
 	EndLine     int
 	Stage       int
 }
 
+type Variable struct {
+	Name  string
+	Value string
+}
+
 func ParseDockerfile(path string) (*DockerfileAST, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("opening dockerfile: %w", err)
+		return nil, err
 	}
 	defer func() { _ = file.Close() }()
 
@@ -83,85 +109,127 @@ func ParseDockerfileReader(path string, r io.Reader) (*DockerfileAST, error) {
 }
 
 func (d *DockerfileAST) extractStructure() {
-	stageIndex := -1
+	scopes := newBuildScopes()
+	stageNames := make(map[string]int)
 
 	for _, node := range d.Root.Children {
-		instruction := strings.ToUpper(node.Value)
+		cmd := newCommand(node)
 
-		cmd := Command{
-			Instruction: instruction,
-			Original:    node.Original,
-			StartLine:   node.StartLine,
-			EndLine:     node.EndLine,
-			Stage:       stageIndex,
-		}
-
-		for n := node.Next; n != nil; n = n.Next {
-			cmd.Arguments = append(cmd.Arguments, n.Value)
-		}
-
-		if instruction == "FROM" {
-			stageIndex++
-			stage := d.parseFromInstruction(node, stageIndex)
+		switch {
+		case cmd.Instruction == "FROM":
+			stage := newStage(cmd, scopes.bases(cmd), stageNames)
+			scopes.enterStage(stage.Parents, cmd.resets("ENV"))
+			if stage.Name != "" {
+				stageNames[stage.Name] = len(d.Stages)
+			}
 			d.Stages = append(d.Stages, stage)
-			cmd.Stage = stageIndex
+		case cmd.Instruction == "USER" && len(cmd.Arguments) > 0:
+			cmd.Arguments[0] = scopes.user(cmd.Arguments[0])
+		default:
+			scopes.apply(cmd)
 		}
 
+		cmd.Stage = len(d.Stages) - 1
 		d.Commands = append(d.Commands, cmd)
 
-		if stageIndex >= 0 && stageIndex < len(d.Stages) {
-			d.Stages[stageIndex].Commands = append(
-				d.Stages[stageIndex].Commands,
-				cmd,
-			)
-			d.Stages[stageIndex].EndLine = node.EndLine
+		if cmd.Stage != noStage {
+			stage := &d.Stages[cmd.Stage]
+			stage.Commands = append(stage.Commands, cmd)
+			stage.EndLine = cmd.EndLine
 		}
 	}
 }
 
-func (d *DockerfileAST) parseFromInstruction(
-	node *parser.Node,
-	index int,
-) Stage {
-	stage := Stage{
-		StartLine: node.StartLine,
-		EndLine:   node.EndLine,
-	}
-
-	if node.Next != nil {
-		imageRef := node.Next.Value
-		stage.BaseName, stage.BaseTag = parseImageReference(imageRef)
+func newCommand(node *parser.Node) Command {
+	cmd := Command{
+		Instruction: strings.ToUpper(node.Value),
+		Flags:       node.Flags,
+		Original:    node.Original,
+		StartLine:   node.StartLine,
+		EndLine:     node.EndLine,
 	}
 
 	for n := node.Next; n != nil; n = n.Next {
-		if strings.ToUpper(n.Value) == "AS" && n.Next != nil {
-			stage.Name = n.Next.Value
-			break
-		}
+		cmd.Arguments = append(cmd.Arguments, n.Value)
+	}
+	for _, heredoc := range node.Heredocs {
+		cmd.Heredocs = append(cmd.Heredocs, heredoc.Content)
 	}
 
-	if stage.Name == "" {
-		stage.Name = fmt.Sprintf("stage-%d", index)
+	return cmd
+}
+
+func newStage(
+	from Command,
+	bases []string,
+	stageNames map[string]int,
+) Stage {
+	stage := Stage{StartLine: from.StartLine}
+
+	for i, base := range bases {
+		if i == 0 {
+			stage.Base = base
+		}
+		parent, isStage := stageNames[base]
+		if isStage && !slices.Contains(stage.Parents, parent) {
+			stage.Parents = append(stage.Parents, parent)
+		}
+	}
+	if len(from.Arguments) == 3 &&
+		strings.EqualFold(from.Arguments[1], "AS") {
+		stage.Name = strings.ToLower(from.Arguments[2])
 	}
 
 	return stage
 }
 
-func parseImageReference(ref string) (name, tag string) {
-	ref = strings.TrimSpace(ref)
+func (c Command) Variables() []Variable {
+	var variables []Variable
 
-	if atIdx := strings.Index(ref, "@"); atIdx != -1 {
-		return ref[:atIdx], ref[atIdx:]
-	}
-
-	if colonIdx := strings.LastIndex(ref, ":"); colonIdx != -1 {
-		possibleTag := ref[colonIdx+1:]
-		if !strings.Contains(possibleTag, "/") {
-			return ref[:colonIdx], possibleTag
+	switch c.Instruction {
+	case "ENV":
+		if c.isUnset() {
+			return nil
+		}
+		for i := 0; i+1 < len(c.Arguments); i += envEntrySize {
+			variables = append(variables, Variable{
+				Name:  c.Arguments[i],
+				Value: strings.Trim(c.Arguments[i+1], `"'`),
+			})
+		}
+	case "ARG":
+		for _, argument := range c.Arguments {
+			name, value, _ := strings.Cut(argument, "=")
+			variables = append(variables, Variable{
+				Name:  name,
+				Value: strings.Trim(value, `"'`),
+			})
 		}
 	}
 
-	return ref, "latest"
+	return variables
+}
+
+func (c Command) isUnset() bool {
+	return slices.ContainsFunc(c.Flags, func(flag string) bool {
+		name, value, _ := strings.Cut(flag, "=")
+		return name == "--unset" && !strings.EqualFold(value, "false")
+	})
+}
+
+func (c Command) resets(instruction string) bool {
+	for _, flag := range c.Flags {
+		fields, isReset := strings.CutPrefix(flag, "--reset=")
+		if !isReset {
+			continue
+		}
+		for field := range strings.SplitSeq(fields, ",") {
+			if field == resetAll || strings.EqualFold(field, instruction) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d *DockerfileAST) GetInstructions(instruction string) []Command {
@@ -175,30 +243,36 @@ func (d *DockerfileAST) GetInstructions(instruction string) []Command {
 	return result
 }
 
-func (d *DockerfileAST) HasInstruction(instruction string) bool {
-	return len(d.GetInstructions(instruction)) > 0
-}
+func (d *DockerfileAST) EffectiveCommands(instruction string) []*Command {
+	var effective []*Command
+	isInherited := make([]bool, len(d.Stages))
 
-func (d *DockerfileAST) GetLastInstruction(instruction string) *Command {
-	instructions := d.GetInstructions(instruction)
-	if len(instructions) == 0 {
-		return nil
-	}
-	return &instructions[len(instructions)-1]
-}
+	for i := range slices.Backward(d.Stages) {
+		if i < len(d.Stages)-1 && !isInherited[i] {
+			continue
+		}
 
-func (d *DockerfileAST) GetStageInstructions(
-	stageIndex int,
-	instruction string,
-) []Command {
-	instruction = strings.ToUpper(instruction)
-	var result []Command
-	for _, cmd := range d.Commands {
-		if cmd.Stage == stageIndex && cmd.Instruction == instruction {
-			result = append(result, cmd)
+		stage := &d.Stages[i]
+		cmd := stage.last(instruction)
+		if cmd != nil || len(stage.Parents) == 0 ||
+			stage.Commands[0].resets(instruction) {
+			effective = append(effective, cmd)
+			continue
+		}
+		for _, parent := range stage.Parents {
+			isInherited[parent] = true
 		}
 	}
-	return result
+	return effective
+}
+
+func (s *Stage) last(instruction string) *Command {
+	for i := range slices.Backward(s.Commands) {
+		if strings.EqualFold(s.Commands[i].Instruction, instruction) {
+			return &s.Commands[i]
+		}
+	}
+	return nil
 }
 
 func (d *DockerfileAST) FinalStage() *Stage {
@@ -206,18 +280,4 @@ func (d *DockerfileAST) FinalStage() *Stage {
 		return nil
 	}
 	return &d.Stages[len(d.Stages)-1]
-}
-
-func (d *DockerfileAST) IsMultiStage() bool {
-	return len(d.Stages) > 1
-}
-
-func (d *DockerfileAST) Visit(visitor DockerfileVisitor) {
-	for _, cmd := range d.Commands {
-		visitor.VisitCommand(cmd)
-	}
-}
-
-type DockerfileVisitor interface {
-	VisitCommand(cmd Command)
 }

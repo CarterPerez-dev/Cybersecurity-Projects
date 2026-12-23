@@ -5,10 +5,13 @@ finding.go
 Core types for security findings produced by all analyzers
 
 Finding is the central data type flowing through the entire pipeline.
-Severity is an ordered enum (Info through Critical) with color
-support for terminal output. Collection provides filtering and
-aggregation over a slice of findings and is the return type of
-every Analyze() call.
+Severity is an ordered enum (Info through Critical). Collection provides
+filtering and aggregation over a slice of findings and is the return
+type of every Analyze() call.
+
+A finding's ID is a hash of its rule, title, target, and location. One
+rule can report several things on one target, so a title has to name
+what it found, and has to be the same on every scan.
 
 Key exports:
   Finding - single security issue with rule ID, severity, target, and
@@ -17,6 +20,8 @@ location
 CountBySeverity
   Severity - ordered enum Info < Low < Medium < High < Critical
   Target, Location, CISControl - embedded context types
+  ShortID - the first digits of a container or image ID, as docker ps and
+docker images print them
 
 Connects to:
   config.go - severity parsing and filter logic
@@ -36,10 +41,7 @@ import (
 	"time"
 )
 
-const (
-	containerIDShortLength = 12
-	imageIDShortLength     = 12
-)
+const shortIDLength = 12
 
 type Severity int
 
@@ -67,14 +69,6 @@ var stringToSeverity = func() map[string]Severity {
 	return m
 }()
 
-var severityColors = map[Severity]string{
-	SeverityInfo:     "\033[36m",
-	SeverityLow:      "\033[34m",
-	SeverityMedium:   "\033[33m",
-	SeverityHigh:     "\033[31m",
-	SeverityCritical: "\033[35m",
-}
-
 func (s Severity) String() string {
 	if str, ok := severityToString[s]; ok {
 		return str
@@ -82,16 +76,17 @@ func (s Severity) String() string {
 	return "UNKNOWN"
 }
 
-func (s Severity) Color() string {
-	if color, ok := severityColors[s]; ok {
-		return color
-	}
-	return "\033[0m"
-}
-
 func ParseSeverity(s string) (Severity, bool) {
 	sev, ok := stringToSeverity[strings.ToUpper(strings.TrimSpace(s))]
 	return sev, ok
+}
+
+func SeverityNames() []string {
+	names := make([]string, 0, len(severityToString))
+	for sev := SeverityInfo; sev <= SeverityCritical; sev++ {
+		names = append(names, strings.ToLower(sev.String()))
+	}
+	return names
 }
 
 type TargetType string
@@ -111,18 +106,17 @@ type Target struct {
 }
 
 func (t Target) String() string {
-	if t.ID != "" && len(t.ID) >= containerIDShortLength {
-		return fmt.Sprintf(
-			"%s:%s (%s)",
-			t.Type,
-			t.Name,
-			t.ID[:containerIDShortLength],
-		)
-	}
 	if t.ID != "" {
-		return fmt.Sprintf("%s:%s (%s)", t.Type, t.Name, t.ID)
+		return fmt.Sprintf("%s:%s (%s)", t.Type, t.Name, ShortID(t.ID))
 	}
 	return fmt.Sprintf("%s:%s", t.Type, t.Name)
+}
+
+func ShortID(id string) string {
+	if _, digest, hasAlgorithm := strings.Cut(id, ":"); hasAlgorithm {
+		id = digest
+	}
+	return id[:min(len(id), shortIDLength)]
 }
 
 type Location struct {
@@ -145,10 +139,6 @@ type CISControl struct {
 	Description string
 	Scored      bool
 	Level       int
-}
-
-func (c CISControl) String() string {
-	return fmt.Sprintf("CIS %s", c.ID)
 }
 
 type Finding struct {
@@ -185,8 +175,9 @@ func New(
 
 func (f *Finding) generateID() string {
 	data := fmt.Sprintf(
-		"%s|%s|%s|%s",
+		"%s|%s|%s|%s|%s",
 		f.RuleID,
+		f.Title,
 		f.Target.Type,
 		f.Target.Name,
 		f.Target.ID,
@@ -246,26 +237,6 @@ func (c Collection) AtOrAbove(sev Severity) Collection {
 	result := make(Collection, 0, len(c))
 	for _, f := range c {
 		if f.Severity >= sev {
-			result = append(result, f)
-		}
-	}
-	return result
-}
-
-func (c Collection) ByCategory(cat string) Collection {
-	result := make(Collection, 0, len(c))
-	for _, f := range c {
-		if f.Category == cat {
-			result = append(result, f)
-		}
-	}
-	return result
-}
-
-func (c Collection) ByTargetType(tt TargetType) Collection {
-	result := make(Collection, 0, len(c))
-	for _, f := range c {
-		if f.Target.Type == tt {
 			result = append(result, f)
 		}
 	}

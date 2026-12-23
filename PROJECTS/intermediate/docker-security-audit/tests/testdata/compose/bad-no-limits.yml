@@ -4,21 +4,14 @@ services:
   app:
     image: python:3.11
 
-    # MEDIUM: No memory limits - can OOM kill host
-    # MEDIUM: No CPU limits - can starve other containers
-    # MEDIUM: No PID limits - fork bomb possible
+    # No memory limit: a leak takes the memory of the whole host
+    # No CPU limit: a busy loop slows every other container down
+    # No PIDs limit: a fork bomb fills the process table
+    # No user, so the image decides, and most images run as root
+    # The root filesystem is writable
 
-    # MEDIUM: No restart policy
-
-    # MEDIUM: No health check
-
-    # MEDIUM: Running as root (no user directive)
-
-    # MEDIUM: No read-only root filesystem
-
-    # MEDIUM: No security options
-
-    # MEDIUM: Unnecessary capabilities (none dropped)
+    # Not checked by docksec: restart policy, health check, dropped
+    # capabilities, and no-new-privileges
 
     ports:
       - "8000:8000"

@@ -4,28 +4,22 @@ services:
   web:
     image: ubuntu:latest
 
-    # CRITICAL: Privileged container
+    # Full host access
     privileged: true
 
-    # MEDIUM: No resource limits
-    # MEDIUM: No restart policy
-
-    # HIGH: PID host mode - can see all host processes
+    # Sees every process on the host
     pid: host
 
-    # HIGH: IPC host mode
+    # Shares memory segments with the host
     ipc: host
 
     volumes:
-      # CRITICAL: Root filesystem mounted
+      # The whole host
       - /:/host
 
-      # CRITICAL: Proc filesystem
+      # Kernel interfaces
       - /proc:/host-proc
-
-      # CRITICAL: Sys filesystem
       - /sys:/host-sys
 
-    # MEDIUM: Running as root (no user specified)
-
+    # No user, no limits, and a writable root filesystem
     command: sleep infinity

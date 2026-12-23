@@ -5,11 +5,21 @@ compose.go
 ComposeAnalyzer scans docker-compose files for CIS Docker Benchmark
 violations
 
-Parses compose YAML using a raw yaml.Node tree to preserve line
+Reads compose YAML as a resolved yaml.Node tree, which keeps line
 numbers, then checks each service for privileged mode, dangerous
 capabilities, sensitive volume mounts, host namespace sharing, missing
 resource limits, hardcoded secrets in environment variables, and
-missing user or read-only configuration.
+missing user or read-only configuration. Only values written in the file
+count as hardcoded, inline defaults included. If a variable is part of a
+value, the rest counts only when it is an address with a password.
+
+A service can be more than its file shows: include and extends bring in
+other files. Those are not read, so each one is returned as an error next
+to the findings.
+
+HOME and XDG_RUNTIME_DIR are the only variables whose value is known
+well enough to judge a mount by: a home directory, and the directory of
+that user's rootless Docker socket.
 
 Key exports:
   ComposeAnalyzer - implements Analyzer for docker-compose files
@@ -17,24 +27,51 @@ Key exports:
 
 Connects to:
   analyzer.go - implements Analyzer interface, uses Category constants
+  parser/composetree.go - resolves anchors, merge keys, and variables
+  parser/interpolate.go - LiteralParts finds text written in the file
+  parser/compose.go - ParsePorts reads both port syntaxes
   rules/capabilities.go - checks cap_add capability severity
   rules/paths.go - checks volume mount paths
   rules/secrets.go - detects secrets and sensitive variable names
+  benchmark/controls.go - attachControls links CIS findings to controls
   finding.go - creates findings with line-accurate locations
 */
 
 package analyzer
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"os"
-	"strconv"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/CarterPerez-dev/docksec/internal/benchmark"
 	"github.com/CarterPerez-dev/docksec/internal/finding"
+	"github.com/CarterPerez-dev/docksec/internal/parser"
 	"github.com/CarterPerez-dev/docksec/internal/rules"
+)
+
+var (
+	errNoServices = errors.New("no services found")
+	hostDirectory = regexp.MustCompile(
+		`^(?:~|\$\{HOME\}|\$\{XDG_RUNTIME_DIR\})`,
+	)
+	anyHostDirectory = map[string]string{
+		"~":                  "/home/user",
+		"${HOME}":            "/home/user",
+		"${XDG_RUNTIME_DIR}": "/run/user/1000",
+	}
+	unlimited = regexp.MustCompile(
+		`^(?:-.*|0+(?:\.0+)?\s*[a-zA-Z]*)?$`,
+	)
 )
 
 type ComposeAnalyzer struct {
@@ -49,6 +86,13 @@ func (a *ComposeAnalyzer) Name() string {
 	return "compose:" + a.path
 }
 
+func (a *ComposeAnalyzer) Controls() []string {
+	return []string{
+		"4.1", "4.10", "5.2", "5.4", "5.5", "5.6", "5.10", "5.11",
+		"5.12", "5.13", "5.16", "5.17", "5.21", "5.22", "5.29", "5.32",
+	}
+}
+
 func (a *ComposeAnalyzer) Analyze(
 	ctx context.Context,
 ) (finding.Collection, error) {
@@ -57,9 +101,18 @@ func (a *ComposeAnalyzer) Analyze(
 		return nil, err
 	}
 
-	var root yaml.Node
-	if err := yaml.Unmarshal(data, &root); err != nil {
+	root, err := parser.ParseComposeTree(data)
+	if err != nil {
 		return nil, err
+	}
+
+	services := findNode(root, "services")
+	unread := a.reportUnread(append(
+		includedFiles(root),
+		extendedFiles(services)...,
+	))
+	if services == nil || len(services.Content) == 0 {
+		return nil, cmp.Or(unread, errNoServices)
 	}
 
 	target := finding.Target{
@@ -68,11 +121,6 @@ func (a *ComposeAnalyzer) Analyze(
 	}
 
 	var findings finding.Collection
-
-	services := findNode(&root, "services")
-	if services == nil {
-		return findings, nil
-	}
 
 	for i := 0; i < len(services.Content); i += 2 {
 		if i+1 >= len(services.Content) {
@@ -87,7 +135,82 @@ func (a *ComposeAnalyzer) Analyze(
 		)
 	}
 
-	return findings, nil
+	attachControls(findings)
+	return findings, unread
+}
+
+func includedFiles(root *yaml.Node) []string {
+	include := findNode(root, "include")
+	if include == nil {
+		return nil
+	}
+
+	var files []string
+	for _, entry := range include.Content {
+		if entry.Kind == yaml.MappingNode {
+			entry = findNode(entry, "path")
+		}
+		files = append(files, oneOrMore(entry)...)
+	}
+	return files
+}
+
+func oneOrMore(node *yaml.Node) []string {
+	if node == nil {
+		return nil
+	}
+	if node.Kind == yaml.ScalarNode {
+		return []string{node.Value}
+	}
+
+	var values []string
+	for _, item := range node.Content {
+		values = append(values, item.Value)
+	}
+	return values
+}
+
+func extendedFiles(services *yaml.Node) []string {
+	if services == nil {
+		return nil
+	}
+
+	var files []string
+	for i := 1; i < len(services.Content); i += 2 {
+		file := findNode(findNode(services.Content[i], "extends"), "file")
+		if file != nil {
+			files = append(files, file.Value)
+		}
+	}
+	return files
+}
+
+func (a *ComposeAnalyzer) reportUnread(files []string) error {
+	var unread []error
+	isKnown := map[string]bool{"": true}
+	for _, file := range files {
+		path := filepath.Join(filepath.Dir(a.path), file)
+		if isKnown[file] || path == filepath.Clean(a.path) {
+			continue
+		}
+		isKnown[file] = true
+		unread = append(unread, fmt.Errorf(
+			"%s: include and extends are not followed; %s",
+			file,
+			parser.MergeAdvice,
+		))
+	}
+	return errors.Join(unread...)
+}
+
+func attachControls(findings finding.Collection) {
+	for _, f := range findings {
+		id, isCIS := strings.CutPrefix(f.RuleID, "CIS-")
+		if control, exists := benchmark.Get(id); isCIS && exists {
+			f.WithReferences(control.References...).
+				WithCISControl(control.ToCISControl())
+		}
+	}
 }
 
 func (a *ComposeAnalyzer) analyzeService(
@@ -112,6 +235,7 @@ func (a *ComposeAnalyzer) analyzeService(
 	)
 	findings = append(findings, a.checkPidMode(target, serviceName, node)...)
 	findings = append(findings, a.checkIpcMode(target, serviceName, node)...)
+	findings = append(findings, a.checkUtsMode(target, serviceName, node)...)
 	findings = append(
 		findings,
 		a.checkSecurityOpt(target, serviceName, node)...,
@@ -139,10 +263,9 @@ func (a *ComposeAnalyzer) checkPrivileged(
 	var findings finding.Collection
 
 	privNode := findNode(node, "privileged")
-	if privNode != nil &&
-		(privNode.Value == "true" || privNode.Value == "yes") {
+	if parser.IsTrue(privNode) {
 		loc := &finding.Location{Path: a.path, Line: privNode.Line}
-		f := finding.New("CIS-5.4", "Service '"+serviceName+"' runs in privileged mode", finding.SeverityCritical, target).
+		f := finding.New("CIS-5.5", "Service '"+serviceName+"' runs in privileged mode", finding.SeverityCritical, target).
 			WithDescription("Privileged containers have full access to host devices and bypass security features.").
 			WithCategory(string(CategoryCompose)).
 			WithLocation(loc).
@@ -178,7 +301,7 @@ func (a *ComposeAnalyzer) checkCapabilities(
 			if capInfo.Severity == finding.SeverityCritical {
 				title = "Service '" + serviceName + "' adds critical capability: " + capName
 			}
-			f := finding.New("CIS-5.3", title, capInfo.Severity, target).
+			f := finding.New("CIS-5.4", title, capInfo.Severity, target).
 				WithDescription(capInfo.Description).
 				WithCategory(string(CategoryCompose)).
 				WithLocation(loc).
@@ -203,33 +326,20 @@ func (a *ComposeAnalyzer) checkVolumes(
 	}
 
 	for _, volNode := range volumesNode.Content {
-		var hostPath string
-		switch volNode.Kind {
-		case yaml.ScalarNode:
-			parts := strings.SplitN(volNode.Value, ":", 2)
-			hostPath = parts[0]
-		case yaml.MappingNode:
-			sourceNode := findNode(volNode, "source")
-			if sourceNode != nil {
-				hostPath = sourceNode.Value
-			}
-		}
-
+		hostPath := bindSource(volNode)
 		if hostPath == "" {
 			continue
 		}
+		rulePath := hostDirectory.ReplaceAllStringFunc(
+			hostPath,
+			func(name string) string { return anyHostDirectory[name] },
+		)
 
-		if rules.IsDockerSocket(hostPath) {
+		if rules.IsDockerSocket(rulePath) {
 			loc := &finding.Location{Path: a.path, Line: volNode.Line}
-			description := "Mounting a container runtime socket gives the container full control over the runtime."
-			if pathInfo, ok := rules.GetPathInfo(
-				hostPath,
-			); ok &&
-				pathInfo.Description != "" {
-				description = pathInfo.Description
-			}
-			f := finding.New("CIS-5.31", "Service '"+serviceName+"' mounts container runtime socket: "+hostPath, finding.SeverityCritical, target).
-				WithDescription(description).
+			pathInfo, _ := rules.GetPathInfo(rulePath)
+			f := finding.New("CIS-5.32", "Service '"+serviceName+"' mounts container runtime socket: "+hostPath, finding.SeverityCritical, target).
+				WithDescription(pathInfo.Description).
 				WithCategory(string(CategoryCompose)).
 				WithLocation(loc).
 				WithRemediation("Do not mount container runtime sockets (" + hostPath + ") inside containers.")
@@ -237,15 +347,15 @@ func (a *ComposeAnalyzer) checkVolumes(
 			continue
 		}
 
-		if rules.IsSensitivePath(hostPath) {
+		if rules.IsSensitivePath(rulePath) {
 			loc := &finding.Location{Path: a.path, Line: volNode.Line}
-			severity := rules.GetPathSeverity(hostPath)
-			pathInfo, _ := rules.GetPathInfo(hostPath)
+			severity := rules.GetPathSeverity(rulePath)
+			pathInfo, _ := rules.GetPathInfo(rulePath)
 			description := "Mounting sensitive host paths can enable container escape."
 			if pathInfo.Description != "" {
 				description = pathInfo.Description
 			}
-			f := finding.New("CIS-5.5", "Service '"+serviceName+"' mounts sensitive path: "+hostPath, severity, target).
+			f := finding.New("CIS-5.6", "Service '"+serviceName+"' mounts sensitive path: "+hostPath, severity, target).
 				WithDescription(description).
 				WithCategory(string(CategoryCompose)).
 				WithLocation(loc).
@@ -255,6 +365,23 @@ func (a *ComposeAnalyzer) checkVolumes(
 	}
 
 	return findings
+}
+
+func bindSource(volume *yaml.Node) string {
+	if volume.Kind == yaml.MappingNode {
+		kind := findNode(volume, "type")
+		source := findNode(volume, "source")
+		if source == nil || kind != nil && kind.Value != "bind" {
+			return ""
+		}
+		return source.Value
+	}
+
+	source, _, hasTarget := strings.Cut(volume.Value, ":")
+	if !hasTarget {
+		return ""
+	}
+	return source
 }
 
 func (a *ComposeAnalyzer) checkNetworkMode(
@@ -267,7 +394,7 @@ func (a *ComposeAnalyzer) checkNetworkMode(
 	netNode := findNode(node, "network_mode")
 	if netNode != nil && netNode.Value == "host" {
 		loc := &finding.Location{Path: a.path, Line: netNode.Line}
-		f := finding.New("CIS-5.9", "Service '"+serviceName+"' uses host network mode", finding.SeverityHigh, target).
+		f := finding.New("CIS-5.10", "Service '"+serviceName+"' uses host network mode", finding.SeverityHigh, target).
 			WithDescription("Host network mode allows the container to access all host network interfaces.").
 			WithCategory(string(CategoryCompose)).
 			WithLocation(loc).
@@ -288,7 +415,7 @@ func (a *ComposeAnalyzer) checkPidMode(
 	pidNode := findNode(node, "pid")
 	if pidNode != nil && pidNode.Value == "host" {
 		loc := &finding.Location{Path: a.path, Line: pidNode.Line}
-		f := finding.New("CIS-5.15", "Service '"+serviceName+"' shares host PID namespace", finding.SeverityHigh, target).
+		f := finding.New("CIS-5.16", "Service '"+serviceName+"' shares host PID namespace", finding.SeverityHigh, target).
 			WithDescription("Sharing PID namespace allows container to see and signal host processes.").
 			WithCategory(string(CategoryCompose)).
 			WithLocation(loc).
@@ -309,11 +436,32 @@ func (a *ComposeAnalyzer) checkIpcMode(
 	ipcNode := findNode(node, "ipc")
 	if ipcNode != nil && ipcNode.Value == "host" {
 		loc := &finding.Location{Path: a.path, Line: ipcNode.Line}
-		f := finding.New("CIS-5.16", "Service '"+serviceName+"' shares host IPC namespace", finding.SeverityHigh, target).
+		f := finding.New("CIS-5.17", "Service '"+serviceName+"' shares host IPC namespace", finding.SeverityHigh, target).
 			WithDescription("Sharing IPC namespace allows container to access host shared memory.").
 			WithCategory(string(CategoryCompose)).
 			WithLocation(loc).
 			WithRemediation("Remove 'ipc: host' from the service definition.")
+		findings = append(findings, f)
+	}
+
+	return findings
+}
+
+func (a *ComposeAnalyzer) checkUtsMode(
+	target finding.Target,
+	serviceName string,
+	node *yaml.Node,
+) finding.Collection {
+	var findings finding.Collection
+
+	utsNode := findNode(node, "uts")
+	if utsNode != nil && utsNode.Value == "host" {
+		loc := &finding.Location{Path: a.path, Line: utsNode.Line}
+		f := finding.New("CIS-5.21", "Service '"+serviceName+"' shares host UTS namespace", finding.SeverityMedium, target).
+			WithDescription("Sharing UTS namespace allows container to change the hostname of the host.").
+			WithCategory(string(CategoryCompose)).
+			WithLocation(loc).
+			WithRemediation("Remove 'uts: host' from the service definition.")
 		findings = append(findings, f)
 	}
 
@@ -337,7 +485,7 @@ func (a *ComposeAnalyzer) checkSecurityOpt(
 
 		if opt == "seccomp:unconfined" || opt == "seccomp=unconfined" {
 			loc := &finding.Location{Path: a.path, Line: optNode.Line}
-			f := finding.New("CIS-5.21", "Service '"+serviceName+"' disables seccomp profile", finding.SeverityHigh, target).
+			f := finding.New("CIS-5.22", "Service '"+serviceName+"' disables seccomp profile", finding.SeverityHigh, target).
 				WithDescription("Disabling seccomp removes syscall restrictions from the container.").
 				WithCategory(string(CategoryCompose)).
 				WithLocation(loc).
@@ -347,7 +495,7 @@ func (a *ComposeAnalyzer) checkSecurityOpt(
 
 		if opt == "apparmor:unconfined" || opt == "apparmor=unconfined" {
 			loc := &finding.Location{Path: a.path, Line: optNode.Line}
-			f := finding.New("CIS-5.1", "Service '"+serviceName+"' disables AppArmor profile", finding.SeverityHigh, target).
+			f := finding.New("CIS-5.2", "Service '"+serviceName+"' disables AppArmor profile", finding.SeverityHigh, target).
 				WithDescription("Disabling AppArmor removes mandatory access control from the container.").
 				WithCategory(string(CategoryCompose)).
 				WithLocation(loc).
@@ -366,38 +514,19 @@ func (a *ComposeAnalyzer) checkResourceLimits(
 ) finding.Collection {
 	var findings finding.Collection
 
-	deployNode := findNode(node, "deploy")
-	var resourcesNode *yaml.Node
-	if deployNode != nil {
-		resourcesNode = findNode(deployNode, "resources")
-	}
+	resourcesNode := findNode(findNode(node, "deploy"), "resources")
+	limitsNode := findNode(resourcesNode, "limits")
 
-	memLimitNode := findNode(node, "mem_limit")
-	cpuLimitNode := findNode(node, "cpus")
-	pidsLimitNode := findNode(node, "pids_limit")
-
-	hasMemLimit := memLimitNode != nil
-	hasCpuLimit := cpuLimitNode != nil
-	hasPidsLimit := pidsLimitNode != nil
-
-	if resourcesNode != nil {
-		limitsNode := findNode(resourcesNode, "limits")
-		if limitsNode != nil {
-			if findNode(limitsNode, "memory") != nil {
-				hasMemLimit = true
-			}
-			if findNode(limitsNode, "cpus") != nil {
-				hasCpuLimit = true
-			}
-			if findNode(limitsNode, "pids") != nil {
-				hasPidsLimit = true
-			}
-		}
-	}
+	hasMemLimit := setsLimit(node, "mem_limit") ||
+		setsLimit(limitsNode, "memory")
+	hasCpuLimit := setsLimit(node, "cpus", "cpu_quota", "cpu_shares") ||
+		setsLimit(limitsNode, "cpus")
+	hasPidsLimit := setsLimit(node, "pids_limit") ||
+		setsLimit(limitsNode, "pids")
 
 	if !hasMemLimit {
 		loc := &finding.Location{Path: a.path, Line: node.Line}
-		f := finding.New("CIS-5.10", "Service '"+serviceName+"' has no memory limit", finding.SeverityMedium, target).
+		f := finding.New("CIS-5.11", "Service '"+serviceName+"' has no memory limit", finding.SeverityMedium, target).
 			WithDescription("Without memory limits, a container can exhaust all available host memory.").
 			WithCategory(string(CategoryCompose)).
 			WithLocation(loc).
@@ -407,7 +536,7 @@ func (a *ComposeAnalyzer) checkResourceLimits(
 
 	if !hasCpuLimit {
 		loc := &finding.Location{Path: a.path, Line: node.Line}
-		f := finding.New("CIS-5.11", "Service '"+serviceName+"' has no CPU limit", finding.SeverityMedium, target).
+		f := finding.New("CIS-5.12", "Service '"+serviceName+"' has no CPU limit", finding.SeverityMedium, target).
 			WithDescription("Without CPU limits, a container can consume all available CPU resources.").
 			WithCategory(string(CategoryCompose)).
 			WithLocation(loc).
@@ -417,7 +546,7 @@ func (a *ComposeAnalyzer) checkResourceLimits(
 
 	if !hasPidsLimit {
 		loc := &finding.Location{Path: a.path, Line: node.Line}
-		f := finding.New("CIS-5.28", "Service '"+serviceName+"' has no PIDs limit", finding.SeverityMedium, target).
+		f := finding.New("CIS-5.29", "Service '"+serviceName+"' has no PIDs limit", finding.SeverityMedium, target).
 			WithDescription("Without PIDs limits, a container can fork-bomb and exhaust process table.").
 			WithCategory(string(CategoryCompose)).
 			WithLocation(loc).
@@ -426,6 +555,13 @@ func (a *ComposeAnalyzer) checkResourceLimits(
 	}
 
 	return findings
+}
+
+func setsLimit(node *yaml.Node, keys ...string) bool {
+	return slices.ContainsFunc(keys, func(key string) bool {
+		limit := findNode(node, key)
+		return limit != nil && !unlimited.MatchString(limit.Value)
+	})
 }
 
 func (a *ComposeAnalyzer) checkEnvironment(
@@ -440,76 +576,73 @@ func (a *ComposeAnalyzer) checkEnvironment(
 		return findings
 	}
 
-	if envNode.Kind == yaml.MappingNode {
-		for i := 0; i < len(envNode.Content); i += 2 {
-			if i+1 >= len(envNode.Content) {
-				break
-			}
-			keyNode := envNode.Content[i]
-			valueNode := envNode.Content[i+1]
-
-			if rules.IsSensitiveEnvName(keyNode.Value) &&
-				valueNode.Value != "" {
-				if !isVariableReference(valueNode.Value) {
-					loc := &finding.Location{Path: a.path, Line: keyNode.Line}
-					f := finding.New("CIS-4.10", "Service '"+serviceName+"' has sensitive variable '"+keyNode.Value+"' with hardcoded value", finding.SeverityHigh, target).
-						WithDescription("Hardcoding secrets in compose files exposes them in version control.").
-						WithCategory(string(CategoryCompose)).
-						WithLocation(loc).
-						WithRemediation("Use environment variable substitution: ${" + keyNode.Value + "} or Docker secrets.")
-					findings = append(findings, f)
-				}
-			}
-
-			secrets := rules.DetectSecrets(valueNode.Value)
-			for _, secret := range secrets {
-				loc := &finding.Location{Path: a.path, Line: valueNode.Line}
-				f := finding.New("CIS-4.10", "Service '"+serviceName+"' may contain "+string(secret.Type)+" in environment", finding.SeverityHigh, target).
-					WithDescription(secret.Description + " detected in environment variable.").
-					WithCategory(string(CategoryCompose)).
-					WithLocation(loc).
-					WithRemediation("Remove secrets from compose file. Use Docker secrets or external secret management.")
-				findings = append(findings, f)
-			}
+	switch envNode.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(envNode.Content); i += 2 {
+			name, value := envNode.Content[i], envNode.Content[i+1]
+			loc := &finding.Location{Path: a.path, Line: value.Line}
+			findings = append(findings, a.checkVariable(
+				target,
+				serviceName,
+				name.Value,
+				value.Value,
+				loc,
+			)...)
 		}
-	} else if envNode.Kind == yaml.SequenceNode {
-		for _, itemNode := range envNode.Content {
-			parts := strings.SplitN(itemNode.Value, "=", 2)
-			if len(parts) < 2 {
-				continue
-			}
-			varName := parts[0]
-			varValue := parts[1]
-
-			if rules.IsSensitiveEnvName(varName) && varValue != "" {
-				if !isVariableReference(varValue) {
-					loc := &finding.Location{
-						Path: a.path,
-						Line: itemNode.Line,
-					}
-					f := finding.New("CIS-4.10", "Service '"+serviceName+"' has sensitive variable '"+varName+"' with hardcoded value", finding.SeverityHigh, target).
-						WithDescription("Hardcoding secrets in compose files exposes them in version control.").
-						WithCategory(string(CategoryCompose)).
-						WithLocation(loc).
-						WithRemediation("Use environment variable substitution: ${" + varName + "} or Docker secrets.")
-					findings = append(findings, f)
-				}
-			}
-
-			secrets := rules.DetectSecrets(varValue)
-			for _, secret := range secrets {
-				loc := &finding.Location{Path: a.path, Line: itemNode.Line}
-				f := finding.New("CIS-4.10", "Service '"+serviceName+"' may contain "+string(secret.Type)+" in environment", finding.SeverityHigh, target).
-					WithDescription(secret.Description + " detected in environment variable.").
-					WithCategory(string(CategoryCompose)).
-					WithLocation(loc).
-					WithRemediation("Remove secrets from compose file. Use Docker secrets or external secret management.")
-				findings = append(findings, f)
-			}
+	case yaml.SequenceNode:
+		for _, item := range envNode.Content {
+			name, value, _ := strings.Cut(item.Value, "=")
+			loc := &finding.Location{Path: a.path, Line: item.Line}
+			findings = append(findings, a.checkVariable(
+				target,
+				serviceName,
+				name,
+				value,
+				loc,
+			)...)
 		}
 	}
 
 	return findings
+}
+
+func (a *ComposeAnalyzer) checkVariable(
+	target finding.Target,
+	serviceName string,
+	name string,
+	value string,
+	loc *finding.Location,
+) finding.Collection {
+	var findings finding.Collection
+
+	literals := parser.LiteralParts(value)
+
+	if rules.IsSensitiveEnvName(name) && isHardcoded(literals) {
+		f := finding.New("CIS-4.10", "Service '"+serviceName+"' has sensitive variable '"+name+"' with hardcoded value", finding.SeverityHigh, target).
+			WithDescription("Hardcoding secrets in compose files exposes them in version control.").
+			WithCategory(string(CategoryCompose)).
+			WithLocation(loc).
+			WithRemediation("Use environment variable substitution without a default: ${" + name + "}, or Docker secrets.")
+		findings = append(findings, f)
+	}
+
+	for _, secret := range rules.DetectSecrets(literals...) {
+		f := finding.New("CIS-4.10", "Service '"+serviceName+"' may contain "+secret.Description+" in variable '"+name+"'", finding.SeverityHigh, target).
+			WithDescription(secret.Description + " detected in environment variable.").
+			WithCategory(string(CategoryCompose)).
+			WithLocation(loc).
+			WithRemediation("Remove secrets from compose file. Use Docker secrets or external secret management.")
+		findings = append(findings, f)
+	}
+
+	return findings
+}
+
+func isHardcoded(literals []string) bool {
+	if len(literals) == 1 {
+		return rules.MayBeSecret(literals[0])
+	}
+	return rules.HoldsCredential(strings.Join(literals, ""))
 }
 
 func (a *ComposeAnalyzer) checkPorts(
@@ -519,57 +652,25 @@ func (a *ComposeAnalyzer) checkPorts(
 ) finding.Collection {
 	var findings finding.Collection
 
-	portsNode := findNode(node, "ports")
-	if portsNode == nil {
-		return findings
-	}
+	for _, port := range parser.ParsePorts(findNode(node, "ports")) {
+		loc := &finding.Location{Path: a.path, Line: port.Line}
 
-	for _, portNode := range portsNode.Content {
-		var portSpec string
-		switch portNode.Kind {
-		case yaml.ScalarNode:
-			portSpec = portNode.Value
-		case yaml.MappingNode:
-			publishedNode := findNode(portNode, "published")
-			hostIPNode := findNode(portNode, "host_ip")
-			if publishedNode != nil {
-				portSpec = publishedNode.Value
-			}
-			if hostIPNode != nil && hostIPNode.Value == "0.0.0.0" {
-				loc := &finding.Location{Path: a.path, Line: hostIPNode.Line}
-				f := finding.New("DS-COMPOSE-BIND", "Service '"+serviceName+"' explicitly binds to 0.0.0.0", finding.SeverityInfo, target).
-					WithDescription("Binding to 0.0.0.0 exposes the port on all network interfaces.").
-					WithCategory(string(CategoryCompose)).
-					WithLocation(loc).
-					WithRemediation("Consider binding to 127.0.0.1 for local-only access.")
-				findings = append(findings, f)
-			}
+		if ip := net.ParseIP(port.HostIP); ip != nil && ip.IsUnspecified() {
+			f := finding.New("DS-COMPOSE-BIND", "Service '"+serviceName+"' binds container port "+port.Target()+" to "+port.HostAddress(), finding.SeverityInfo, target).
+				WithDescription("Binding to " + port.HostIP + " exposes the port on all network interfaces.").
+				WithCategory(string(CategoryCompose)).
+				WithLocation(loc).
+				WithRemediation("Consider binding to 127.0.0.1 for local-only access.")
+			findings = append(findings, f)
 		}
 
-		if portSpec == "" {
-			continue
-		}
-
-		parts := strings.Split(portSpec, ":")
-		var hostPort string
-		if len(parts) >= 2 {
-			hostPort = parts[0]
-			if strings.Contains(hostPort, ".") {
-				hostPort = parts[1]
-			}
-		}
-
-		if hostPort != "" {
-			portNum, err := strconv.Atoi(hostPort)
-			if err == nil && portNum > 0 && portNum < 1024 {
-				loc := &finding.Location{Path: a.path, Line: portNode.Line}
-				f := finding.New("DS-COMPOSE-PRIVPORT", "Service '"+serviceName+"' exposes privileged port "+hostPort, finding.SeverityInfo, target).
-					WithDescription("Privileged ports (below 1024) typically require root privileges on the host.").
-					WithCategory(string(CategoryCompose)).
-					WithLocation(loc).
-					WithRemediation("Consider using non-privileged ports (>1024) with port mapping.")
-				findings = append(findings, f)
-			}
+		if isPrivilegedPort(port.HostPort) {
+			f := finding.New("DS-COMPOSE-PRIVPORT", "Service '"+serviceName+"' exposes privileged port "+port.Published(), finding.SeverityInfo, target).
+				WithDescription("Privileged ports (below 1024) typically require root privileges on the host.").
+				WithCategory(string(CategoryCompose)).
+				WithLocation(loc).
+				WithRemediation("Consider using non-privileged ports (>1024) with port mapping.")
+			findings = append(findings, f)
 		}
 	}
 
@@ -584,7 +685,7 @@ func (a *ComposeAnalyzer) checkUser(
 	var findings finding.Collection
 
 	userNode := findNode(node, "user")
-	if userNode == nil {
+	if userNode == nil || userNode.Value == "" {
 		loc := &finding.Location{Path: a.path, Line: node.Line}
 		f := finding.New("CIS-4.1", "Service '"+serviceName+"' does not specify user", finding.SeverityMedium, target).
 			WithDescription("Without a user specification, the container may run as root.").
@@ -592,9 +693,9 @@ func (a *ComposeAnalyzer) checkUser(
 			WithLocation(loc).
 			WithRemediation("Add 'user: \"1000:1000\"' or use the USER directive in the Dockerfile.")
 		findings = append(findings, f)
-	} else if userNode.Value == "root" || userNode.Value == "0" || userNode.Value == "0:0" {
+	} else if isRootUser(userNode.Value) {
 		loc := &finding.Location{Path: a.path, Line: userNode.Line}
-		f := finding.New("DS-COMPOSE-ROOT", "Service '"+serviceName+"' explicitly runs as root", finding.SeverityMedium, target).
+		f := finding.New("CIS-4.1", "Service '"+serviceName+"' explicitly runs as root", finding.SeverityMedium, target).
 			WithDescription("Running containers as root increases the risk of container escape.").
 			WithCategory(string(CategoryCompose)).
 			WithLocation(loc).
@@ -612,10 +713,9 @@ func (a *ComposeAnalyzer) checkReadOnly(
 ) finding.Collection {
 	var findings finding.Collection
 
-	readOnlyNode := findNode(node, "read_only")
-	if readOnlyNode == nil || readOnlyNode.Value != "true" {
+	if !parser.IsTrue(findNode(node, "read_only")) {
 		loc := &finding.Location{Path: a.path, Line: node.Line}
-		f := finding.New("CIS-5.12", "Service '"+serviceName+"' does not use read-only root filesystem", finding.SeverityMedium, target).
+		f := finding.New("CIS-5.13", "Service '"+serviceName+"' does not use read-only root filesystem", finding.SeverityMedium, target).
 			WithDescription("A writable root filesystem allows attackers to modify container binaries.").
 			WithCategory(string(CategoryCompose)).
 			WithLocation(loc).
@@ -649,8 +749,4 @@ func findNode(node *yaml.Node, key string) *yaml.Node {
 	}
 
 	return nil
-}
-
-func isVariableReference(value string) bool {
-	return strings.HasPrefix(value, "${") || strings.HasPrefix(value, "$")
 }

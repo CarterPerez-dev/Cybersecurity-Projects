@@ -8,7 +8,7 @@ fixtures
 Each function targets a specific fixture and asserts expected findings
 at correct rule IDs and severities. Covers secret detection, missing
 USER and HEALTHCHECK, :latest tags, ADD vs COPY, and clean best-
-practice Dockerfiles that should produce minimal findings.
+practice Dockerfiles that should produce no findings.
 
 Tests:
   TestDockerfileAnalyzer_BadSecrets - AWS, GitHub, DB, Stripe, OpenAI
@@ -16,9 +16,9 @@ secrets
   TestDockerfileAnalyzer_BadRootUser - missing USER and HEALTHCHECK
   TestDockerfileAnalyzer_BadPrivileged - :latest tag and missing USER
   TestDockerfileAnalyzer_BadAddCommand - ADD vs COPY and ADD with URL
-  TestDockerfileAnalyzer_GoodMinimal - no critical or high findings
-  TestDockerfileAnalyzer_GoodSecurity - best-practice Dockerfile
-near-clean
+  TestDockerfileAnalyzer_GoodMinimal - small Dockerfile without findings
+  TestDockerfileAnalyzer_GoodSecurity - best-practice Dockerfile without
+findings
   TestDockerfileAnalyzer_AllFiles - table-driven coverage across all
 fixtures
 
@@ -195,14 +195,15 @@ func TestDockerfileAnalyzer_BadAddCommand(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("detects ADD instead of COPY", func(t *testing.T) {
-		hasAddIssue := false
+		hasAddInsteadOfCopy := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-4.9" || f.RuleID == "DS-ADD-URL" {
-				hasAddIssue = true
+			if f.RuleID == "CIS-4.9" {
+				hasAddInsteadOfCopy = true
+				assert.Equal(t, finding.SeverityLow, f.Severity)
 				break
 			}
 		}
-		assert.True(t, hasAddIssue, "Should detect ADD usage issues")
+		assert.True(t, hasAddInsteadOfCopy, "Should detect ADD of a file")
 	})
 
 	t.Run("detects ADD with URL", func(t *testing.T) {
@@ -231,46 +232,7 @@ func TestDockerfileAnalyzer_GoodMinimal(t *testing.T) {
 	findings, err := a.Analyze(ctx)
 	require.NoError(t, err)
 
-	t.Run("has no critical findings", func(t *testing.T) {
-		assert.False(
-			t,
-			findings.HasSeverityAtOrAbove(finding.SeverityCritical),
-			"Good Dockerfile should have no CRITICAL findings",
-		)
-	})
-
-	t.Run("has no high severity findings", func(t *testing.T) {
-		assert.False(t, findings.HasSeverityAtOrAbove(finding.SeverityHigh),
-			"Good Dockerfile should have no HIGH findings")
-	})
-
-	t.Run("has USER instruction", func(t *testing.T) {
-		hasNoUserFinding := false
-		for _, f := range findings {
-			if f.RuleID == "CIS-4.1" {
-				hasNoUserFinding = true
-			}
-		}
-		assert.False(
-			t,
-			hasNoUserFinding,
-			"Should NOT have missing USER finding",
-		)
-	})
-
-	t.Run("has HEALTHCHECK", func(t *testing.T) {
-		hasNoHealthcheck := false
-		for _, f := range findings {
-			if f.RuleID == "CIS-4.6" {
-				hasNoHealthcheck = true
-			}
-		}
-		assert.False(
-			t,
-			hasNoHealthcheck,
-			"Should NOT have missing HEALTHCHECK finding",
-		)
-	})
+	assertNoFindings(t, findings)
 }
 
 func TestDockerfileAnalyzer_GoodSecurity(t *testing.T) {
@@ -286,18 +248,7 @@ func TestDockerfileAnalyzer_GoodSecurity(t *testing.T) {
 	findings, err := a.Analyze(ctx)
 	require.NoError(t, err)
 
-	t.Run("has minimal findings", func(t *testing.T) {
-		assert.LessOrEqual(t, len(findings), 2,
-			"Best-practice Dockerfile should have very few findings")
-	})
-
-	t.Run("no critical or high findings", func(t *testing.T) {
-		assert.False(
-			t,
-			findings.HasSeverityAtOrAbove(finding.SeverityHigh),
-			"Best-practice Dockerfile should have no HIGH or CRITICAL findings",
-		)
-	})
+	assertNoFindings(t, findings)
 }
 
 func TestDockerfileAnalyzer_AllFiles(t *testing.T) {
@@ -371,22 +322,22 @@ func TestDockerfileAnalyzer_AllFiles(t *testing.T) {
 			findings, err := a.Analyze(ctx)
 			require.NoError(t, err, "Analyze should not return error")
 
-			if tc.wantCritical {
-				assert.True(
-					t,
-					findings.HasSeverityAtOrAbove(finding.SeverityCritical),
-					"Should have CRITICAL findings",
-				)
-			}
+			assert.Equal(
+				t,
+				tc.wantCritical,
+				findings.HasSeverityAtOrAbove(finding.SeverityCritical),
+				"CRITICAL findings",
+			)
+			assert.Equal(
+				t,
+				tc.wantHigh,
+				findings.HasSeverityAtOrAbove(finding.SeverityHigh),
+				"HIGH or CRITICAL findings",
+			)
 
-			if tc.wantHigh {
-				assert.True(
-					t,
-					findings.HasSeverityAtOrAbove(finding.SeverityHigh),
-					"Should have HIGH findings",
-				)
+			if tc.minFindings == 0 {
+				assertNoFindings(t, findings)
 			}
-
 			assert.GreaterOrEqual(t, len(findings), tc.minFindings,
 				"Should have at least %d findings", tc.minFindings)
 
@@ -406,6 +357,13 @@ func TestDockerfileAnalyzer_AllFiles(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func assertNoFindings(t *testing.T, findings finding.Collection) {
+	t.Helper()
+	for _, f := range findings {
+		assert.Fail(t, "unexpected finding", "[%s] %s", f.Severity, f.Title)
 	}
 }
 

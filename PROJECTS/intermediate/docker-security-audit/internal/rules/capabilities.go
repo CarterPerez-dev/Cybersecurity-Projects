@@ -2,26 +2,23 @@
 ©AngelaMos | 2026
 capabilities.go
 
-Linux capability definitions with severity ratings and fast lookup
-functions
+Linux capability definitions with severity ratings
 
 Capabilities maps all 41 Linux capabilities (CAP_CHOWN through
-CAP_CHECKPOINT_RESTORE) to severity ratings and descriptions. Pre-
-computed sets (dangerousCapabilities, criticalCapabilities) enable
-O(1) lookups during scanning without iterating the full map.
+CAP_CHECKPOINT_RESTORE) to severity ratings and descriptions, plus
+CAP_ALL for Docker's ALL shorthand, which grants every one of them.
+Docker accepts a name in any case and with or without CAP_, so
+GetCapabilityInfo does too.
 
 Key exports:
   Capabilities - map of capability name to severity and description
-  IsDangerousCapability - true if severity >= HIGH
-  IsCriticalCapability - true if severity == CRITICAL
-  GetCapabilityInfo, GetCapabilitySeverity - lookup by name
+  GetCapabilityInfo - lookup by name
 
 Connects to:
   finding.go - uses Severity constants
   analyzer/container.go - classifies cap_add entries from container
 inspect
   analyzer/compose.go - classifies cap_add entries from compose services
-  proc/capabilities.go - uses IsDangerousCapability, IsCriticalCapability
 */
 
 package rules
@@ -283,30 +280,12 @@ var Capabilities = map[string]CapabilityInfo{
 		Severity:    finding.SeverityHigh,
 		Description: "Checkpoint and restore processes using CRIU. Access process memory, file descriptors, and state.",
 	},
+
+	"CAP_ALL": {
+		Severity:    finding.SeverityCritical,
+		Description: "Every capability at once. Load kernel modules, mount host disks, trace any process: effectively root on the host.",
+	},
 }
-
-// Pre computed sets for fast lookup
-var dangerousCapabilities = func() map[string]struct{} {
-	m := make(map[string]struct{})
-	for cap, info := range Capabilities {
-		if info.Severity >= finding.SeverityHigh {
-			m[cap] = struct{}{}
-			m[strings.TrimPrefix(cap, "CAP_")] = struct{}{}
-		}
-	}
-	return m
-}()
-
-var criticalCapabilities = func() map[string]struct{} {
-	m := make(map[string]struct{})
-	for cap, info := range Capabilities {
-		if info.Severity == finding.SeverityCritical {
-			m[cap] = struct{}{}
-			m[strings.TrimPrefix(cap, "CAP_")] = struct{}{}
-		}
-	}
-	return m
-}()
 
 func normalizeCapability(cap string) string {
 	normalized := strings.ToUpper(strings.TrimSpace(cap))
@@ -316,26 +295,7 @@ func normalizeCapability(cap string) string {
 	return normalized
 }
 
-func IsDangerousCapability(cap string) bool {
-	normalized := strings.ToUpper(strings.TrimSpace(cap))
-	_, exists := dangerousCapabilities[normalized]
-	return exists
-}
-
-func IsCriticalCapability(cap string) bool {
-	normalized := strings.ToUpper(strings.TrimSpace(cap))
-	_, exists := criticalCapabilities[normalized]
-	return exists
-}
-
 func GetCapabilityInfo(cap string) (CapabilityInfo, bool) {
 	info, ok := Capabilities[normalizeCapability(cap)]
 	return info, ok
-}
-
-func GetCapabilitySeverity(cap string) finding.Severity {
-	if info, ok := GetCapabilityInfo(cap); ok {
-		return info.Severity
-	}
-	return finding.SeverityLow
 }

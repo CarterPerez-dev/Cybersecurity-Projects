@@ -7,14 +7,23 @@ Sensitive host path and container socket definitions with severity ratings
 DockerSocketPaths covers container runtime sockets (Docker, containerd,
 CRI-O, Podman, CRI-dockerd, rkt). SensitiveHostPaths covers system
 config, kernel interfaces, CI/CD runner dirs, cloud agent dirs,
-secrets managers, databases, and more. Lookups use pre-computed hash
-sets and prefix matching for consistent O(1) checks.
+secrets managers, databases, and more.
+
+A path takes the entry of the closest directory above it that is listed,
+so /etc/docker/daemon.json is rated like /etc/docker and not like /etc.
+In the other direction, a directory is critical if a runtime socket or
+Docker's data is somewhere inside it. Parents of other entries are only
+low, because most of those paths do not exist on most hosts.
+
+/var/run is a symlink to /run, and every user has a directory under
+/run/user. The tables hold these paths once, as /run and /run/user/1000,
+and normalizePath maps every other spelling to them.
 
 Key exports:
   DockerSocketPaths - map of container runtime socket paths with severity
   SensitiveHostPaths - map of sensitive host filesystem paths with
 severity
-  IsSensitivePath, IsDockerSocket - fast boolean checks
+  IsSensitivePath, IsDockerSocket - boolean checks
   GetPathInfo, GetPathSeverity - retrieve description and severity by path
 
 Connects to:
@@ -26,9 +35,18 @@ Connects to:
 package rules
 
 import (
+	"iter"
+	"maps"
+	"path"
+	"regexp"
 	"strings"
 
 	"github.com/CarterPerez-dev/docksec/internal/finding"
+)
+
+const (
+	dockerDataRoot = "/var/lib/docker"
+	anyUserRunDir  = "/run/user/1000"
 )
 
 type PathInfo struct {
@@ -38,67 +56,51 @@ type PathInfo struct {
 
 var DockerSocketPaths = map[string]PathInfo{
 	// Docker sockets
-	"/var/run/docker.sock": {
+	"/run/docker.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "Docker daemon socket. Full control over Docker, container escape possible.",
 	},
-	"/run/docker.sock": {
-		Severity:    finding.SeverityCritical,
-		Description: "Docker daemon socket (alternate path). Full control over Docker.",
-	},
-	"/var/run/docker": {
+	"/run/docker": {
 		Severity:    finding.SeverityCritical,
 		Description: "Docker runtime directory. May contain socket or sensitive data.",
 	},
-	"/run/docker": {
+	"/run/dockershim.sock": {
 		Severity:    finding.SeverityCritical,
-		Description: "Docker runtime directory (alternate path).",
+		Description: "Dockershim socket. Docker CRI implementation.",
+	},
+	"/run/user/1000/docker.sock": {
+		Severity:    finding.SeverityCritical,
+		Description: "Rootless Docker socket. Full control over the containers and files of the user that runs it.",
 	},
 
 	// Containerd sockets
-	"/var/run/containerd/containerd.sock": {
+	"/run/containerd/containerd.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "Containerd socket. Direct container runtime access.",
 	},
-	"/run/containerd/containerd.sock": {
-		Severity:    finding.SeverityCritical,
-		Description: "Containerd socket (alternate path).",
-	},
 
 	// CRI-O sockets
-	"/var/run/crio/crio.sock": {
+	"/run/crio/crio.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "CRI-O socket. Direct container runtime access.",
 	},
-	"/run/crio/crio.sock": {
-		Severity:    finding.SeverityCritical,
-		Description: "CRI-O socket (alternate path).",
-	},
 
 	// Podman sockets
-	"/var/run/podman/podman.sock": {
+	"/run/podman/podman.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "Podman socket. Container management access.",
 	},
-	"/run/podman/podman.sock": {
-		Severity:    finding.SeverityCritical,
-		Description: "Podman socket (alternate path).",
-	},
-	"/var/run/user/1000/podman/podman.sock": {
+	"/run/user/1000/podman/podman.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "Rootless Podman socket. Container management access.",
 	},
 
 	// Additional container runtimes
-	"/var/run/cri-dockerd.sock": {
+	"/run/cri-dockerd.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "CRI-dockerd socket. Docker CRI implementation.",
 	},
-	"/run/cri-dockerd.sock": {
-		Severity:    finding.SeverityCritical,
-		Description: "CRI-dockerd socket (alternate path).",
-	},
-	"/var/run/rkt/api-service.sock": {
+	"/run/rkt/api-service.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "rkt container runtime socket.",
 	},
@@ -159,6 +161,14 @@ var SensitiveHostPaths = map[string]PathInfo{
 	"/etc/pki": {
 		Severity:    finding.SeverityCritical,
 		Description: "PKI certificates and keys.",
+	},
+	"/etc/localtime": {
+		Severity:    finding.SeverityLow,
+		Description: "Time zone rules (typically safe).",
+	},
+	"/etc/timezone": {
+		Severity:    finding.SeverityLow,
+		Description: "Time zone name (typically safe).",
 	},
 
 	// Container and orchestration configs
@@ -548,6 +558,10 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Severity:    finding.SeverityMedium,
 		Description: "Variable data directory.",
 	},
+	"/run": {
+		Severity:    finding.SeverityMedium,
+		Description: "Runtime directory. State and control sockets of host services.",
+	},
 	"/var/log": {
 		Severity:    finding.SeverityMedium,
 		Description: "System logs. Information disclosure, log tampering.",
@@ -656,25 +670,17 @@ var SensitiveHostPaths = map[string]PathInfo{
 	},
 
 	// Kubernetes runtime paths
-	"/var/run/secrets": {
-		Severity:    finding.SeverityCritical,
-		Description: "Kubernetes pod secrets mount point.",
-	},
-	"/var/run/secrets/kubernetes.io": {
-		Severity:    finding.SeverityCritical,
-		Description: "Kubernetes service account tokens.",
-	},
-	"/var/run/secrets/kubernetes.io/serviceaccount": {
-		Severity:    finding.SeverityCritical,
-		Description: "Service account token, CA cert, and namespace.",
-	},
 	"/run/secrets": {
 		Severity:    finding.SeverityCritical,
-		Description: "Secrets mount point (alternate path).",
+		Description: "Docker and Kubernetes secrets mount point.",
 	},
 	"/run/secrets/kubernetes.io": {
 		Severity:    finding.SeverityCritical,
-		Description: "Kubernetes service account tokens (alternate path).",
+		Description: "Kubernetes service account tokens.",
+	},
+	"/run/secrets/kubernetes.io/serviceaccount": {
+		Severity:    finding.SeverityCritical,
+		Description: "Service account token, CA cert, and namespace.",
 	},
 
 	// CI/CD runner directories
@@ -798,7 +804,7 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Severity:    finding.SeverityCritical,
 		Description: "Conjur configuration.",
 	},
-	"/var/run/secrets-store-csi": {
+	"/run/secrets-store-csi": {
 		Severity:    finding.SeverityCritical,
 		Description: "Secrets Store CSI driver mount point.",
 	},
@@ -808,7 +814,7 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Severity:    finding.SeverityCritical,
 		Description: "Istio data directory.",
 	},
-	"/var/run/secrets/istio": {
+	"/run/secrets/istio": {
 		Severity:    finding.SeverityCritical,
 		Description: "Istio service mesh certificates and tokens.",
 	},
@@ -1090,92 +1096,84 @@ var SensitiveHostPaths = map[string]PathInfo{
 	},
 }
 
-var sensitivePathLookup = func() map[string]struct{} {
-	m := make(map[string]struct{})
-	for path := range DockerSocketPaths {
-		m[path] = struct{}{}
-	}
-	for path := range SensitiveHostPaths {
-		m[path] = struct{}{}
-	}
-	return m
-}()
+var (
+	listedPaths = func() map[string]PathInfo {
+		m := maps.Clone(SensitiveHostPaths)
+		maps.Copy(m, DockerSocketPaths)
+		return m
+	}()
 
-var dockerSocketLookup = func() map[string]struct{} {
-	m := make(map[string]struct{})
-	for path := range DockerSocketPaths {
-		m[path] = struct{}{}
+	exposedRuntime = PathInfo{
+		Severity:    finding.SeverityCritical,
+		Description: "Contains a container runtime socket or the Docker data directory. Gives control over other containers and their data.",
 	}
-	return m
-}()
 
-func normalizePath(path string) string {
-	path = strings.TrimSpace(path)
-	path = strings.TrimSuffix(path, "/")
-	if path == "" {
-		return "/"
-	}
-	return path
+	varRun     = regexp.MustCompile(`^/var/run(/|$)`)
+	userRunDir = regexp.MustCompile(`^/run/user/[^/]+`)
+)
+
+func normalizePath(raw string) string {
+	normalized := path.Clean(strings.TrimSpace(raw))
+	normalized = varRun.ReplaceAllString(normalized, "/run$1")
+	return userRunDir.ReplaceAllString(normalized, anyUserRunDir)
 }
 
-func IsSensitivePath(path string) bool {
-	normalized := normalizePath(path)
-	if _, exists := sensitivePathLookup[normalized]; exists {
-		return true
-	}
-	for sensitivePath := range sensitivePathLookup {
-		if strings.HasPrefix(normalized, sensitivePath+"/") {
-			return true
-		}
-		if strings.HasPrefix(sensitivePath, normalized+"/") &&
-			normalized != "/" {
+func isBeneath(child, parent string) bool {
+	return strings.HasPrefix(child, strings.TrimSuffix(parent, "/")+"/")
+}
+
+func containsAny(directory string, paths iter.Seq[string]) bool {
+	for listed := range paths {
+		if isBeneath(listed, directory) {
 			return true
 		}
 	}
 	return false
 }
 
-func IsDockerSocket(path string) bool {
-	normalized := normalizePath(path)
-	if _, exists := dockerSocketLookup[normalized]; exists {
-		return true
+func nearestEntry(normalized string) (PathInfo, bool) {
+	if info, isListed := listedPaths[normalized]; isListed {
+		return info, true
 	}
-	for socketPath := range dockerSocketLookup {
-		if strings.HasPrefix(normalized, socketPath) {
+	parent := path.Dir(normalized)
+	if parent == "/" || parent == normalized {
+		return PathInfo{}, false
+	}
+	return nearestEntry(parent)
+}
+
+func IsSensitivePath(raw string) bool {
+	_, isSensitive := GetPathInfo(raw)
+	return isSensitive
+}
+
+func IsDockerSocket(raw string) bool {
+	normalized := normalizePath(raw)
+	for socket := range DockerSocketPaths {
+		if normalized == socket || isBeneath(normalized, socket) {
 			return true
 		}
 	}
 	return false
 }
 
-func GetPathInfo(path string) (PathInfo, bool) {
-	normalized := normalizePath(path)
-	if info, ok := DockerSocketPaths[normalized]; ok {
+func GetPathInfo(raw string) (PathInfo, bool) {
+	normalized := normalizePath(raw)
+	info, isListed := nearestEntry(normalized)
+
+	exposesRuntime := isBeneath(dockerDataRoot, normalized) ||
+		containsAny(normalized, maps.Keys(DockerSocketPaths))
+	if exposesRuntime && info.Severity < finding.SeverityCritical {
+		return exposedRuntime, true
+	}
+	if isListed {
 		return info, true
 	}
-	if info, ok := SensitiveHostPaths[normalized]; ok {
-		return info, true
-	}
-	return PathInfo{}, false
+	return PathInfo{Severity: finding.SeverityLow},
+		containsAny(normalized, maps.Keys(listedPaths))
 }
 
-func GetPathSeverity(path string) finding.Severity {
-	normalized := normalizePath(path)
-	if info, ok := DockerSocketPaths[normalized]; ok {
-		return info.Severity
-	}
-	if info, ok := SensitiveHostPaths[normalized]; ok {
-		return info.Severity
-	}
-	for sensitivePath, info := range SensitiveHostPaths {
-		if strings.HasPrefix(normalized, sensitivePath+"/") {
-			return info.Severity
-		}
-	}
-	for socketPath, info := range DockerSocketPaths {
-		if strings.HasPrefix(normalized, socketPath) {
-			return info.Severity
-		}
-	}
-	return finding.SeverityLow
+func GetPathSeverity(raw string) finding.Severity {
+	info, _ := GetPathInfo(raw)
+	return info.Severity
 }

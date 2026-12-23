@@ -87,13 +87,7 @@ func TestE2E_DockerfileAnalysis(t *testing.T) {
 
 		findings, err := a.Analyze(ctx)
 		require.NoError(t, err, "Analyze should not return error")
-
-		assert.False(t, findings.HasSeverityAtOrAbove(finding.SeverityHigh),
-			"Good Dockerfile should have no HIGH+ findings")
-
-		counts := findings.CountBySeverity()
-		t.Logf("Findings by severity: %+v", counts)
-		t.Logf("Total findings: %d", findings.Total())
+		assert.Empty(t, findings, "Good Dockerfile should have no findings")
 	})
 }
 
@@ -148,16 +142,11 @@ func TestE2E_ComposeAnalysis(t *testing.T) {
 
 		findings, err := a.Analyze(ctx)
 		require.NoError(t, err, "Analyze should not return error")
-
-		assert.False(
+		assert.Empty(
 			t,
-			findings.HasSeverityAtOrAbove(finding.SeverityCritical),
-			"Production compose should have no CRITICAL findings",
+			findings,
+			"Production compose should have no findings",
 		)
-
-		counts := findings.CountBySeverity()
-		t.Logf("Findings by severity: %+v", counts)
-		t.Logf("Total findings: %d", findings.Total())
 	})
 }
 
@@ -225,14 +214,14 @@ func TestE2E_MultipleFiles(t *testing.T) {
 			findings, err := a.Analyze(ctx)
 			require.NoError(t, err, "Analyze should not error for %s", f.path)
 
-			if f.wantIssues {
-				assert.NotEmpty(
-					t,
-					findings,
-					"File %s should have findings",
-					f.path,
-				)
-			}
+			assert.Equal(
+				t,
+				f.wantIssues,
+				len(findings) > 0,
+				"%s has %d findings",
+				f.path,
+				len(findings),
+			)
 
 			allFindings = append(allFindings, findings...)
 			t.Logf("%s: %d findings", f.path, len(findings))
@@ -324,19 +313,17 @@ func TestE2E_FindingProperties(t *testing.T) {
 		for _, f := range findings {
 			if len(f.RuleID) >= 4 && f.RuleID[:4] == "CIS-" {
 				hasCIS = true
-				if f.CISControl != nil {
-					assert.NotEmpty(
-						t,
-						f.CISControl.ID,
-						"CISControl should have ID",
-					)
-					assert.NotEmpty(
-						t,
-						f.CISControl.Title,
-						"CISControl should have Title",
-					)
-				}
-				break
+				require.NotNil(t, f.CISControl, f.RuleID)
+				assert.NotEmpty(
+					t,
+					f.CISControl.ID,
+					"CISControl should have ID",
+				)
+				assert.NotEmpty(
+					t,
+					f.CISControl.Title,
+					"CISControl should have Title",
+				)
 			}
 		}
 		assert.True(t, hasCIS, "Should have at least one CIS finding")

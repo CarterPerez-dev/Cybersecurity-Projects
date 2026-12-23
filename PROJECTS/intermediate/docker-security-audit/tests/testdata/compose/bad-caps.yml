@@ -4,7 +4,7 @@ services:
   app:
     image: alpine:latest
 
-    # CRITICAL: Extremely dangerous capabilities
+    # Capabilities that lead out of the container
     cap_add:
       - SYS_MODULE      # Load kernel modules
       - SYS_RAWIO       # Raw I/O, access /dev/mem
@@ -15,13 +15,12 @@ services:
       - NET_ADMIN       # Modify network, sniff traffic
       - BPF             # Load BPF programs
 
-    # MEDIUM: Should drop all caps first, then add only needed ones
-
     volumes:
-      # HIGH: Kernel modules
+      # Kernel modules
       - /lib/modules:/lib/modules:ro
 
-      # HIGH: Device access
+      # Device access
       - /dev:/dev
 
+    # No user, no limits, and a writable root filesystem
     command: sleep infinity
