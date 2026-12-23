@@ -4,144 +4,155 @@
 # Git credential store and token collector
 #
 # Scans for Git-related credential exposure in three areas.
-# scanGitCredentials reads ~/.git-credentials for plaintext URL
-# entries containing embedded passwords (severity high, critical if
-# world-readable). scanGitConfig parses ~/.gitconfig and
-# ~/.config/git/config for credential helper configuration, flagging
-# the "store" helper as medium severity since it persists plaintext.
-# scanTokenPatterns searches Git config files for GitHub personal
-# access token prefixes (ghp_, gho_, ghu_, ghs_, ghr_) and GitLab
-# token prefixes (glpat-), reporting detected tokens with redacted
-# previews.
+# scanGitCredentials reads the two files git-credential-store uses by
+# default for plaintext URL entries containing embedded passwords
+# (severity high, critical if readable by everyone). scanGitConfig reads
+# ~/.gitconfig and ~/.config/git/config once each. scanHelpers lists the
+# credential helpers of all credential sections, flagging the "store"
+# helper as medium severity since it persists plaintext, and names only
+# the program of a helper because its arguments may hold a secret.
+# scanTokens searches for GitHub personal access token prefixes (ghp_,
+# gho_, ghu_, ghs_, ghr_, github_pat_) and GitLab token prefixes
+# (glpat-), reporting detected tokens with redacted previews.
 #
 # Connects to:
-#   collectors/base.nim - expandHome, safeFileExists, readFileContent,
-#                          readFileLines, isWorldReadable, getPermsString,
-#                          makeFinding, makeFindingWithCred, redactValue
-#   config.nim          - GitCredentials, GitConfig, GitConfigLocal,
-#                          GitHubTokenPatterns, GitLabTokenPatterns
+#   collectors/base.nim - expandHome, readFileContent, getPermsString,
+#                          makeFinding, makeFindingWithCred, escalate,
+#                          redactValue
+#   config.nim          - GitCredentialFiles, GitConfigFiles,
+#                          GitCredentialSection, GitStoreHelper,
+#                          GitStoreCommand, GitHubTokenPatterns,
+#                          GitLabTokenPatterns
 
 {.push raises: [].}
 
-import std/[strutils, tables, monotimes, times]
+import std/[monotimes, options, sequtils, sets, strutils, tables, times]
 import ../types
 import ../config
 import base
 
+const
+  TokenChars = IdentChars + {'-'}
+  TokenPreviewLength = 20
+  TokenShownChars = 8
+
 proc scanGitCredentials(config: HarvestConfig, result: var CollectorResult) =
-  let credPath = expandHome(config, GitCredentials)
-  if not safeFileExists(credPath):
+  for subpath in GitCredentialFiles:
+    let credPath = expandHome(config, subpath)
+    let content = readFileContent(config, credPath, result)
+    if content.isNone:
+      continue
+
+    var credCount = 0
+    for line in content.get.splitLines():
+      if "://" in line:
+        inc credCount
+
+    if credCount == 0:
+      continue
+
+    var cred = Credential(
+      source: credPath,
+      credType: "git_plaintext_credentials",
+      preview: $credCount & " stored credentials",
+      metadata: initTable[string, string](),
+    )
+    cred.setMeta("count", $credCount)
+    cred.setMeta("permissions", getPermsString(credPath))
+
+    result.findings.add(
+      makeFindingWithCred(
+        credPath,
+        "Plaintext Git credential store with " & $credCount & " entries",
+        catGit,
+        escalate(svHigh, credPath),
+        cred,
+      )
+    )
+
+proc helperName(command: string): string =
+  let program = command.split({' ', '\t', '='}, maxsplit = 1)[0]
+  if program == GitStoreHelper or GitStoreCommand in command:
+    GitStoreHelper
+  else:
+    program
+
+proc credentialHelpers(content: string): OrderedSet[string] =
+  var section = ""
+  for line in content.splitLines():
+    var entry = line.strip()
+    if entry.startsWith("["):
+      let close = entry.find(']')
+      section = entry[0 .. close].toLowerAscii()
+      entry = entry[close + 1 .. ^1].strip()
+    if not section.startsWith(GitCredentialSection):
+      continue
+
+    let parts = entry.split('=', maxsplit = 1)
+    if parts.len < 2 or parts[0].strip().toLowerAscii() != "helper":
+      continue
+    let command = parts[1].strip(chars = {' ', '\t', '"'})
+    if command.len > 0:
+      result.incl(helperName(command))
+    elif section == GitCredentialSection & "]":
+      result.clear()
+
+proc scanHelpers(path: string, content: string, result: var CollectorResult) =
+  let helpers = credentialHelpers(content)
+  if helpers.len == 0:
     return
-
-  let lines = readFileLines(credPath)
-  var credCount = 0
-
-  for line in lines:
-    let stripped = line.strip()
-    if stripped.len > 0 and "://" in stripped:
-      inc credCount
-
-  if credCount == 0:
-    return
-
-  var cred = Credential(
-    source: credPath,
-    credType: "git_plaintext_credentials",
-    preview: $credCount & " stored credentials",
-    metadata: initTable[string, string](),
-  )
-  cred.setMeta("count", $credCount)
-  cred.setMeta("permissions", getPermsString(credPath))
-
-  let sev = if isWorldReadable(credPath): svCritical else: svHigh
-
+  let sev = if GitStoreHelper in helpers: svMedium else: svInfo
   result.findings.add(
-    makeFindingWithCred(
-      credPath,
-      "Plaintext Git credential store with " & $credCount & " entries",
-      catGit,
-      sev,
-      cred,
+    makeFinding(
+      path, "Git credential helper configured: " & helpers.toSeq.join(", "), catGit, sev
     )
   )
 
+proc scanTokens(
+    path: string,
+    content: string,
+    prefixes: openArray[string],
+    credType: string,
+    description: string,
+    result: var CollectorResult,
+) =
+  for prefix in prefixes:
+    let first = content.find(prefix)
+    if first < 0:
+      continue
+
+    var last = first
+    while last < min(first + TokenPreviewLength, content.len) and
+        content[last] in TokenChars:
+      inc last
+
+    let cred = Credential(
+      source: path,
+      credType: credType,
+      preview: redactValue(content[first ..< last], TokenShownChars),
+      metadata: initTable[string, string](),
+    )
+    result.findings.add(
+      makeFindingWithCred(path, description, catGit, escalate(svHigh, path), cred)
+    )
+    return
+
 proc scanGitConfig(config: HarvestConfig, result: var CollectorResult) =
-  let paths = [expandHome(config, GitConfig), expandHome(config, GitConfigLocal)]
-
-  for path in paths:
-    if not safeFileExists(path):
+  for subpath in GitConfigFiles:
+    let path = expandHome(config, subpath)
+    let content = readFileContent(config, path, result)
+    if content.isNone:
       continue
 
-    let content = readFileContent(path)
-    if content.len == 0:
-      continue
-
-    let lines = content.splitLines()
-    var inCredentialSection = false
-    var helperValue = ""
-
-    for line in lines:
-      let stripped = line.strip()
-      if stripped.startsWith("["):
-        inCredentialSection = stripped.toLowerAscii().startsWith("[credential")
-
-      if inCredentialSection and stripped.toLowerAscii().startsWith("helper"):
-        let parts = stripped.split("=", maxsplit = 1)
-        if parts.len == 2:
-          helperValue = parts[1].strip()
-
-    if helperValue.len > 0:
-      let sev = if helperValue == "store": svMedium else: svInfo
-      result.findings.add(
-        makeFinding(
-          path, "Git credential helper configured: " & helperValue, catGit, sev
-        )
-      )
-
-proc scanTokenPatterns(config: HarvestConfig, result: var CollectorResult) =
-  let configPaths = [expandHome(config, GitConfig), expandHome(config, GitConfigLocal)]
-
-  for path in configPaths:
-    if not safeFileExists(path):
-      continue
-
-    let content = readFileContent(path)
-    if content.len == 0:
-      continue
-
-    for pattern in GitHubTokenPatterns:
-      let idx = content.find(pattern)
-      if idx >= 0:
-        let tokenStart = content[idx ..< min(idx + 20, content.len)]
-        var cred = Credential(
-          source: path,
-          credType: "github_token",
-          preview: redactValue(tokenStart, 8),
-          metadata: initTable[string, string](),
-        )
-        result.findings.add(
-          makeFindingWithCred(
-            path, "GitHub personal access token detected", catGit, svHigh, cred
-          )
-        )
-        break
-
-    for pattern in GitLabTokenPatterns:
-      let idx = content.find(pattern)
-      if idx >= 0:
-        let tokenStart = content[idx ..< min(idx + 20, content.len)]
-        var cred = Credential(
-          source: path,
-          credType: "gitlab_token",
-          preview: redactValue(tokenStart, 8),
-          metadata: initTable[string, string](),
-        )
-        result.findings.add(
-          makeFindingWithCred(
-            path, "GitLab personal access token detected", catGit, svHigh, cred
-          )
-        )
-        break
+    scanHelpers(path, content.get, result)
+    scanTokens(
+      path, content.get, GitHubTokenPatterns, "github_token",
+      "GitHub personal access token detected", result,
+    )
+    scanTokens(
+      path, content.get, GitLabTokenPatterns, "gitlab_token",
+      "GitLab personal access token detected", result,
+    )
 
 proc collect*(config: HarvestConfig): CollectorResult =
   result = newCollectorResult("git", catGit)
@@ -149,7 +160,6 @@ proc collect*(config: HarvestConfig): CollectorResult =
 
   scanGitCredentials(config, result)
   scanGitConfig(config, result)
-  scanTokenPatterns(config, result)
 
   let elapsed = getMonoTime() - start
   result.durationMs = elapsed.inMilliseconds

@@ -7,4 +7,4 @@ nimcache/
 credenum
 *.exe
 *.out
-tests/docker/planted/
+tests/test_all

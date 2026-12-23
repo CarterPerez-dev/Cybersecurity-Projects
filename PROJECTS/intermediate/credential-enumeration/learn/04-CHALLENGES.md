@@ -18,12 +18,13 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 - Understanding container runtime credential storage
 
 **Hints:**
-- Follow the pattern: add Category value, add to config arrays, create collector file, wire up in runner
+- Follow the pattern: add Category value, add name, description and scan paths to the arrays in config.nim, create collector file, wire up in runner. The compiler tells you which of these is still missing
+- Run `credenum --dry-run` to see your module and its paths in the list
 - Check `~/.config/containers/` for auth.json, registries.conf, and containers.conf
 - Check for `~/.config/podman/` if it exists
 - The Docker auth scanning logic in apptoken.nim is a good reference for registry auth parsing
 
-**How to test:** Add Podman/container fixture files to `tests/docker/planted/.config/containers/` and add checks to `validate.sh`.
+**How to test:** Add a suite to `tests/` that plants an `auth.json` with and without a login, as `tests/test_apptoken.nim` does. Then plant the file in `tests/docker/plant.sh` and add a check to `validate.sh`.
 
 ### 2. Add CSV Output Format
 
@@ -40,6 +41,7 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 - Add `fmtCsv` to the `OutputFormat` enum
 - Create `output/csv.nim` with columns: severity, category, path, permissions, modified, description
 - Handle CSV escaping: wrap fields in quotes, double any internal quotes
+- CSV has no notation for control characters, so pass paths and descriptions through `printableText` from `output/text.nim`
 - The JSON renderer is a good structural reference
 
 **How to test:** Run with `--format csv` and import into a spreadsheet. Verify all findings appear and special characters in descriptions don't break parsing.
@@ -48,7 +50,7 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 
 **What to build:** A `--min-severity` flag that filters output to only show findings at or above a given severity level.
 
-**Why it's useful:** In CI pipelines, you might want to fail only on CRITICAL findings. In audit mode, you might want to see everything including INFO. The current tool shows all findings and only uses HIGH/CRITICAL for exit codes.
+**Why it's useful:** In CI pipelines, you might want to fail only on CRITICAL findings. In audit mode, you might want to see everything including INFO. The current tool shows all findings and exits with 1 as soon as one is HIGH or CRITICAL.
 
 **Skills you'll practice:**
 - CLI argument parsing in Nim
@@ -374,11 +376,11 @@ Output a compliance-focused report that shows which controls have findings.
 
 ## Getting Help
 
-**Debugging the scanner:** Run with `--verbose` to see all scanned paths including modules with zero findings. This helps identify if a module is looking in the wrong directory or if the target path is incorrect.
+**Debugging the scanner:** Run with `--verbose` to see all scanned paths including modules with zero findings. This helps identify if a module is looking in the wrong directory or if the target path is incorrect. `--dry-run` prints the same paths without scanning. An excluded path is in neither list.
 
 **Debugging a collector:** Add temporary `echo` statements before submitting the finding. Nim's stdlib `echo` works in `{.push raises: [].}` files without wrapping in try/except because `echo` is treated specially by the compiler.
 
-**Debugging the test suite:** Run `just test` for unit tests. If a specific test fails, the test output shows which `check` assertion failed and the expected vs actual values. For integration tests, `docker run --rm -it credenum-test bash` gives you a shell in the test container where you can run credenum manually.
+**Debugging the test suite:** Run `just test` for unit tests. If a specific test fails, the test output shows which `check` assertion failed and the expected vs actual values. For integration tests, `docker run --rm -it credenum-test bash` gives you a shell in the test container where you can run credenum manually, for example with `--target homes/exposed`. The same homes can be created without Docker with `tests/docker/plant.sh <directory>`.
 
 **Understanding Nim:** If you're new to Nim, the key concepts that appear in this codebase are:
 - Procedures (`proc`) are functions

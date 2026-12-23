@@ -1,0 +1,10 @@
+#!/bin/sh
+# ©AngelaMos | 2026
+# zigcc
+#
+# Zig's C compiler as a single command
+#
+# Nim quotes the name of the C compiler, so it would look for a program
+# called "zig cc". config.nims names this script instead.
+
+exec zig cc "$@"
