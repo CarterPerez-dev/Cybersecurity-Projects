@@ -9,25 +9,42 @@
 # ISO 8601 timestamp, hostname, OS detection, a summary block with
 # totals and overall/level scores, a sections array with per-section
 # pass/fail/warn/skip counts and scores, and a controls array with
-# each control's ID, section, title, level, scored flag, status,
-# evidence, and remediation. Provides json_escape for safe string
-# encoding and null-coalescing for N/A scores.
+# each control's ID, CIS number, section, title, rationale, level,
+# scored flag, status, evidence, and remediation. Provides json_escape
+# for safe string encoding, whatever bytes a scanned file contains, and
+# null for N/A scores and for controls without a CIS number.
 #
 # Connects to:
 #   lib/constants.sh - VERSION, CIS_BENCHMARK, STATUS_*
+#   lib/utils.sh     - is_utf8
 #   lib/registry.sh  - RESULT_ORDER, RESULT_STATUS, RESULT_EVIDENCE,
-#                       CTRL_TITLE, CTRL_SECTION, CTRL_LEVEL, CTRL_SCORED
+#                       CTRL_CIS_ID, CTRL_TITLE, CTRL_SECTION,
+#                       CTRL_DESCRIPTION, CTRL_LEVEL, CTRL_SCORED
 #   lib/engine.sh    - SCORE_OVERALL, SCORE_LEVEL1, SCORE_LEVEL2,
 #                       SCORE_BY_SECTION, SECTION_PASS/FAIL/WARN/SKIP
 #   lib/baseline.sh  - save_baseline calls emit_json_report
 
 json_escape() {
+    local LC_ALL=C
     local s="$1"
+    local code character
+
+    is_utf8 "$s" || s="${s//[^[:ascii:]]/$'\xef\xbf\xbd'}"
+
     s="${s//\\/\\\\}"
     s="${s//\"/\\\"}"
     s="${s//$'\n'/\\n}"
     s="${s//$'\t'/\\t}"
     s="${s//$'\r'/\\r}"
+
+    if [[ "$s" == *[[:cntrl:]]* ]]; then
+        for code in {1..31}; do
+            printf -v code '%02x' "$code"
+            printf -v character '%b' "\\x${code}"
+            s="${s//"$character"/\\u00${code}}"
+        done
+    fi
+
     printf '%s' "$s"
 }
 
@@ -46,6 +63,15 @@ _json_bool() {
         printf 'true'
     else
         printf 'false'
+    fi
+}
+
+_json_cis_id() {
+    local cis_id="${CTRL_CIS_ID[$1]:-none}"
+    if [[ "$cis_id" == "none" ]]; then
+        printf 'null'
+    else
+        printf '"%s"' "$cis_id"
     fi
 }
 
@@ -114,12 +140,15 @@ emit_json_report() {
         local ctrl_section="${CTRL_SECTION[$id]}"
         local level="${CTRL_LEVEL[$id]}"
         local scored="${CTRL_SCORED[$id]}"
+        local description="${CTRL_DESCRIPTION[$id]}"
         local remediation="${CTRL_REMEDIATION[$id]:-}"
 
         printf '    {\n'
         printf '      "id": "%s",\n' "$(json_escape "$id")"
+        printf '      "cis_id": %s,\n' "$(_json_cis_id "$id")"
         printf '      "section": "%s",\n' "$(json_escape "$ctrl_section")"
         printf '      "title": "%s",\n' "$(json_escape "$title")"
+        printf '      "description": "%s",\n' "$(json_escape "$description")"
         printf '      "level": %d,\n' "$level"
         printf '      "scored": %s,\n' "$(_json_bool "$scored")"
         printf '      "status": "%s",\n' "$(json_escape "$status")"

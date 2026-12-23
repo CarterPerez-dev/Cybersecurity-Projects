@@ -25,7 +25,7 @@ Compliance teams live in spreadsheets. A CSV report can be imported into Excel, 
 
 **Hints:**
 - Create `src/lib/report_csv.sh` with an `emit_csv_report` function
-- Add `csv` as a case in `generate_report` in `cisaudit.sh`
+- In `cisaudit.sh`, source the new file, add `csv` as a case in `generate_report`, and add it to the format check in `validate_args`
 - Header row: `ID,Section,Title,Level,Scored,Status,Evidence,Remediation`
 - Use a `csv_escape` function that wraps fields containing commas or double quotes in double quotes, and doubles any internal double quotes
 
@@ -41,7 +41,7 @@ head -5 report.csv
 Add a `--summary` flag that prints a one-line summary instead of the full report.
 
 **Why it's useful:**
-CI/CD pipelines need a quick pass/fail answer, not a multi-page report. A summary line like `cisaudit: 82/104 passed (78.8%) Level1=85.2% Level2=68.0%` is easy to parse in shell scripts and log aggregators.
+CI/CD pipelines need a quick pass/fail answer, not a multi-page report. A summary line like `cisaudit: score=96.6% level1=95.4% level2=100.0% pass=88 fail=5 warn=0 skip=16` is easy to parse in shell scripts and log aggregators.
 
 **What you'll learn:**
 - Adding a new CLI flag to `parse_args`
@@ -56,6 +56,7 @@ CI/CD pipelines need a quick pass/fail answer, not a multi-page report. A summar
 ```bash
 cisaudit -t testdata/fixtures --summary
 ```
+The numbers in the example above are the ones for this fixture.
 
 ### Challenge 3: Color Toggle
 
@@ -71,7 +72,8 @@ Piping colored output to a file or another tool produces garbage characters like
 
 **Hints:**
 - Add `--no-color` to `parse_args`
-- After parsing, if `--no-color` was set, re-declare all color variables as empty strings: `RED=""`, `GREEN=""`, etc.
+- `constants.sh` declares the colors read-only (`declare -gr`), so `RED=""` fails. Drop the `r` from these lines
+- After parsing, if `--no-color` was set, assign empty strings to all color variables: `RED=""`, `GREEN=""`, etc.
 - Alternatively, detect `[[ ! -t 1 ]]` (stdout is not a terminal) and auto-disable colors
 
 **Test it works:**
@@ -104,7 +106,7 @@ CIS publishes separate benchmarks for different distributions, but many controls
    package_is_installed() {
        case "$DETECTED_ID" in
            debian|ubuntu)
-               run_cmd dpkg-query -W -f='${Status}' "$1" | grep -q "install ok installed"
+               [[ "$(run_cmd dpkg-query -W -f='${Status}' "$1")" == *"install ok installed"* ]]
                ;;
            rhel|centos|rocky|almalinux)
                run_cmd rpm -q "$1" &>/dev/null
@@ -139,6 +141,7 @@ Security review findings are often documented in Markdown. A compliance report i
 
 **Hints:**
 - Create `src/lib/report_markdown.sh` with an `emit_markdown_report` function
+- Connect it in the same three places in `cisaudit.sh` as in Challenge 1
 - Use Markdown tables for the section breakdown
 - Use collapsible details blocks (`<details><summary>`) for individual control results
 - Failed controls should be expanded by default, passing controls collapsed
@@ -154,7 +157,7 @@ cisaudit -t testdata/fixtures -f markdown -o report.md
 Run independent check functions in parallel using background jobs to reduce audit time on systems with many controls.
 
 **Why it's useful:**
-Some checks involve network operations or file scans that take time. Running independent checks in parallel can cut audit time on large systems from minutes to seconds.
+An audit takes about one second today, so this is mostly practice. It starts to matter when you add checks that search the whole disk, for example for world-writable files or unexpected setuid programs. Those can take minutes, and the other checks should not have to wait for them.
 
 **What you'll learn:**
 - Bash background jobs (`&`)
@@ -182,7 +185,7 @@ Some checks involve network operations or file scans that take time. Running ind
 Add a `--fix` flag that applies remediation commands for failed controls after confirmation.
 
 **Why it's useful:**
-Going from audit report to hardened system currently requires manually running each remediation command. An auto-remediation mode with confirmation prompts turns a 2-hour manual hardening process into a 10-minute guided session.
+Going from audit report to hardened system currently requires manually running each remediation command. An auto-remediation mode with confirmation prompts turns that into a guided session, and it checks right away whether each fix worked.
 
 **What you'll learn:**
 - Dangerous operations and confirmation UX
@@ -194,13 +197,18 @@ Going from audit report to hardened system currently requires manually running e
 1. **Add `--fix` and `--fix-dry-run` flags** to the CLI parser
 2. **After running checks**, iterate failed controls and display the remediation command
 3. **Prompt the user** for each control: "Apply fix for 1.1.1 (cramfs)? [y/N/a(ll)]"
-4. **Execute remediation** with error handling (some commands require root, some may fail)
+4. **Execute remediation** in a shell of its own with error handling (some commands require root, some may fail). `_apply_fix` in `tests/test_remediation.sh` is a starting point
 5. **Re-run the specific check** after applying the fix to verify it passes
 6. **Print a summary** of what was fixed and what still needs manual attention
 
 **Gotchas:**
-- Some remediation commands are destructive (modifying GRUB config, changing fstab). Always require confirmation.
-- Some remediations require a reboot to take effect (kernel parameters set via sysctl.conf)
+- Some remediation commands are destructive. The fixes in Section 2 purge packages together with their configuration, others change the GRUB config or fstab. Always require confirmation.
+- A command that contains `CHANGE_ME` needs an answer first, such as the account that may log in over SSH. Ask for it, and never run the command without it.
+- The fixes for 5.2.2, 5.2.8, and 3.3.2 can lock you out of a remote machine if the answer is wrong. Keep the session open until a second login works.
+- The fix for 1.4.1 asks for a password, so it needs a terminal.
+- Some remediations require a reboot to take effect (the kernel parameters that 4.1.3 and 4.1.4 add to the GRUB config)
+- The fixes for kernel modules end in `modprobe -r`, which fails while the module is in use. The settings written before it still apply from the next boot on.
+- The fix for 1.1.8 stops on a machine that needs vfat, for example for its EFI partition. Report that as an exception, not as an error.
 - Never auto-fix in non-interactive mode (piped input). Check `[[ -t 0 ]]` before prompting.
 
 ### Challenge 8: Ansible Playbook Generation
@@ -230,21 +238,21 @@ In infrastructure-as-code environments, manual remediation does not persist. The
 
 **Implementation steps:**
 
-1. **Create a mapping** from CIS control categories to Ansible modules:
+1. **Create a mapping** from control categories to Ansible modules:
    - Kernel modules (1.1.x) → `community.general.modprobe`
    - Mount options (1.2.x) → `ansible.posix.mount`
-   - Sysctl parameters (3.x.x) → `ansible.posix.sysctl`
-   - SSH config (5.2.x) → `ansible.builtin.lineinfile`
-   - Package removal (2.x.x) → `ansible.builtin.apt` with `state: absent`
-   - File permissions (6.x.x) → `ansible.builtin.file`
+   - Sysctl parameters (3.1.x, 3.2.x) → `ansible.posix.sysctl`
+   - SSH config (5.2.x) → `ansible.builtin.lineinfile` with `insertbefore: BOF`, because sshd keeps the first value it reads
+   - Package removal (2.x.x) → `ansible.builtin.apt` with `state: absent` and `purge: true`, because the checks also look for the configuration a package leaves behind
+   - File permissions (6.1.x) → `ansible.builtin.file`
 
 2. **Generate the playbook** with tasks only for failed controls
-3. **Include tags** per CIS section so operators can run `ansible-playbook --tags section3` to apply only network hardening
+3. **Include tags** per section so operators can run `ansible-playbook --tags section3` to apply only network hardening
 
 **Hints:**
 - Use a heredoc for the playbook header (hosts, become, vars)
 - Generate one task per failed control
-- Include the CIS control ID in the task name for traceability
+- Include the control ID and its number from `CTRL_CIS_ID` in the task name for traceability
 
 ### Challenge 9: Configuration Profiles
 
@@ -349,7 +357,7 @@ Point-in-time audits catch problems but do not prevent drift. A server that pass
 
 2. **Store results** in a directory like `/var/lib/cisaudit/` with timestamped JSON files
 
-3. **Compare against the previous run** using the baseline module
+3. **Compare against the previous run** using the baseline module. `-b last.json -s last.json` compares with the previous results and then replaces them. A baseline that does not exist ends with exit code 2, so the first run needs `-s` alone
 
 4. **Send alerts** when:
    - Overall score drops below a threshold
@@ -371,7 +379,7 @@ Point-in-time audits catch problems but do not prevent drift. A server that pass
 ### Challenge: Pass CIS Level 2
 
 **The goal:**
-Take a fresh Debian 12 installation and use cisaudit to achieve 100% compliance on Level 2.
+Take a fresh Debian 12 installation and reach a score of 100% with `cisaudit -l 2`, which includes all Level 1 controls. That is a large step toward CIS Level 2, but not all of it, because the benchmark has recommendations that cisaudit does not check.
 
 **Current gaps on a fresh install:**
 - Filesystem modules are not disabled
@@ -379,17 +387,19 @@ Take a fresh Debian 12 installation and use cisaudit to achieve 100% compliance 
 - Bootloader has no password
 - Most services are in default configuration
 - Audit rules are not configured
-- SSH allows root login
+- SSH allows root to log in with a key
 - Password policies use defaults
 
 **Approach:**
-1. Run `sudo cisaudit -l 2 -f json -o baseline-fresh.json`
-2. Work through each failed control using the remediation commands
-3. Re-run after each section to track progress
-4. Document which Level 2 controls you had to skip and why
+1. Read [Applying the fixes](../README.md#applying-the-fixes), and use a virtual machine that you can reset
+2. Run `sudo cisaudit -l 2 -f json -o baseline-fresh.json`
+3. Work through each failed control using the remediation commands
+4. Run `sudo cisaudit -l 2 -b baseline-fresh.json` after each section to track progress
+5. Document which controls you had to skip and why
 
 **Watch out for:**
-- Disabling vfat breaks UEFI boot on some systems
+- The firewall fix for 3.3.2 lets only SSH through, so other services need rules of their own first
+- A UEFI machine needs vfat to boot, so 1.1.8 cannot pass there. Use a virtual machine that boots with BIOS, or document the exception
 - Disabling squashfs breaks snap packages
 - Setting aggressive password policies can lock you out if you are not careful
 - Some audit rules generate large volumes of log data
@@ -419,16 +429,16 @@ Send cisaudit results to a Wazuh SIEM for centralized compliance monitoring.
 Expose cisaudit scores as Prometheus metrics for visualization in Grafana.
 
 **Implementation plan:**
-1. Add a `prometheus` output format that emits metrics in OpenMetrics format
+1. Add a `prometheus` output format that emits metrics in OpenMetrics format, connected in `cisaudit.sh` as in Challenge 1
 2. Write a textfile collector script that runs cisaudit and writes metrics to `/var/lib/node_exporter/textfile_collector/`
 3. Create a Grafana dashboard with compliance gauges per section and a trend line over time
 
 **Metrics to expose:**
 ```
-cisaudit_score_overall{hostname="web01"} 82.5
+cisaudit_score_overall{hostname="web01"} 80.0
 cisaudit_score_section{section="Initial Setup"} 88.9
-cisaudit_controls_pass{hostname="web01"} 72
-cisaudit_controls_fail{hostname="web01"} 18
+cisaudit_controls_pass{hostname="web01"} 76
+cisaudit_controls_fail{hostname="web01"} 19
 ```
 
 ---

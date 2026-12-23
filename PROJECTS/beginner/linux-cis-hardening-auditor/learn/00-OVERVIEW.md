@@ -4,20 +4,22 @@
 
 ## What This Is
 
-A command-line tool written entirely in Bash that audits Linux systems against 104 controls from the CIS Debian Linux 12 Benchmark. It checks filesystem hardening, service minimization, network parameters, logging configuration, access controls, and system maintenance. It produces scored compliance reports in terminal, JSON, or HTML format, and it can compare results against a saved baseline to track drift over time.
+A command-line tool written entirely in Bash that audits Debian and Ubuntu systems against 109 controls. Each control is mapped to the matching recommendation in the CIS Debian Linux 12 Benchmark v1.1.0, if there is one. The controls cover filesystem hardening, service minimization, network parameters, logging configuration, access controls, and system maintenance. The tool produces scored reports in terminal, JSON, or HTML format, and it can compare results against a saved baseline to track drift over time.
 
 ## Why This Matters
 
-In December 2019, a misconfigured Citrix server (CVE-2019-19781) gave attackers a foothold into hundreds of organizations because basic CIS controls were not enforced. The patch existed. The advisory existed. But the systems were not hardened, and no automated audit caught the exposure before it was exploited. The attackers did not need a zero-day. They needed one server where IP forwarding was enabled, SSH root login was permitted, and audit logging was turned off.
+A secure setting only helps if it is really in place, and you do not know that until you check.
 
-Capital One's 2019 breach exposed 100 million credit applications. The root cause was a misconfigured WAF on an EC2 instance with excessive IAM permissions. But the forensic investigation revealed that basic system hardening controls, the exact kind CIS benchmarks define, were absent on the compromised servers. There was no file integrity monitoring, no restrictive mount options on /tmp, and the audit subsystem was not enabled.
+On December 17, 2019, Citrix announced CVE-2019-19781, a flaw that let attackers run code on its ADC and Gateway appliances without logging in. There was no patch yet, only configuration steps to mitigate it. The first fixed firmware followed on January 19, 2020, and the flaw was exploited in the wild ([CISA alert AA20-020A](https://www.cisa.gov/news-events/cybersecurity-advisories/aa20-020a)). For a month, the question was whether those steps had been applied to every appliance.
 
-CIS benchmarks exist because security teams kept seeing the same misconfigurations cause breaches. The Center for Internet Security formalized these lessons into prescriptive hardening guides that map directly to regulatory frameworks like NIST 800-53, PCI DSS, SOC 2, and HIPAA. If you run a CIS audit and score 85%, you can tell an auditor exactly which 15% you have not addressed and why. Without a benchmark, you are guessing.
+In March 2019, an outsider got access to the data of about 100 million people in the United States and 6 million in Canada at Capital One. The way in was a "configuration vulnerability" that a researcher reported to the company almost four months later ([Capital One](https://www.capitalone.com/digital/facts2019/)). A US regulator fined its banks $80 million for moving to the public cloud without effective risk assessment processes and for not correcting that in time ([OCC](https://www.occ.gov/news-issuances/news-releases/2020/nr-occ-2020-101.html)).
+
+CIS benchmarks turn such settings into a list that can be checked. The Center for Internet Security publishes them for operating systems, databases, cloud platforms, and more. Each recommendation says what to set, why, how to check it, and how to fix it. The PCI DSS names CIS as a source for hardening standards. If an audit gives you 85%, the report also lists the controls behind the other 15%, so you can say what is open and why.
 
 **Real world scenarios where this applies:**
 - A SOC analyst needs to verify that newly provisioned servers meet the organization's hardening standard before they go into production
 - An incident responder wants to quickly assess whether a compromised host had basic security controls in place when the breach occurred
-- A compliance team needs evidence that Linux servers meet CIS Level 1 benchmarks for a SOC 2 Type II audit
+- A compliance team wants to show at regular intervals that its Linux servers still match the organization's hardening standard
 
 ## What You'll Learn
 
@@ -27,7 +29,7 @@ This project teaches you how CIS benchmarks translate from PDF documents into au
 - CIS Benchmark structure: how controls are organized into sections, levels, and scored vs. unscored categories
 - Linux system hardening: what kernel parameters, mount options, service states, and file permissions matter and why
 - Compliance scoring: how to quantify a system's security posture as a percentage and track it over time
-- Defense in depth: how 104 small controls layer together to create a hardened system
+- Defense in depth: how 109 small controls layer together to create a hardened system
 
 **Technical Skills:**
 - Bash architecture: building a modular CLI tool with a registry pattern, pluggable check functions, and multiple output formatters
@@ -49,8 +51,9 @@ This project teaches you how CIS benchmarks translate from PDF documents into au
 - Understanding of file permissions (owner, group, mode bits like 644 and 600)
 
 **Tools you'll need:**
-- Bash 4+ (ships with every modern Linux distribution)
+- Bash 4.2 or newer (Debian 12 ships 5.2)
 - `just` command runner (optional but recommended for running tasks)
+- `python3` for the test suite, which uses it to read the JSON reports back
 - `shellcheck` for linting (optional, offered during install)
 
 **Helpful but not required:**
@@ -65,7 +68,7 @@ cd PROJECTS/beginner/linux-cis-hardening-auditor
 sudo cisaudit
 ```
 
-Expected output: a terminal report showing the CIS ASCII banner, an overall compliance score, a section breakdown table with pass/fail/warn/skip counts and progress bars, and detailed results for each of the 104 controls. Failed controls include evidence explaining what was found and a remediation command.
+Expected output: a terminal report showing the CIS ASCII banner, an overall compliance score, a section breakdown table with pass/fail/warn/skip counts and progress bars, and detailed results for each of the 109 controls. Every result other than PASS comes with evidence explaining what was found, and failed controls also with a remediation command.
 
 To run without root access, use the test fixtures:
 
@@ -91,8 +94,9 @@ linux-cis-hardening-auditor/
 │   │   ├── report_html.sh       # Standalone HTML report with dark theme
 │   │   └── baseline.sh          # Save and diff baselines for drift detection
 │   ├── controls/
-│   │   └── registry_data.sh     # All 104 control definitions with metadata
+│   │   └── registry_data.sh     # All 109 control definitions and their CIS numbers
 │   └── checks/
+│       ├── 00_shared.sh         # Helpers used by more than one section
 │       ├── 01_initial_setup.sh  # Filesystem, bootloader, ASLR, core dumps
 │       ├── 02_services.sh       # Unnecessary service detection
 │       ├── 03_network.sh        # Kernel network params, firewall, protocols
@@ -102,12 +106,13 @@ linux-cis-hardening-auditor/
 │       └── 06_maintenance.sh    # File permissions, duplicate UIDs, legacy entries
 ├── tests/
 │   ├── test_runner.sh           # Custom test framework runner
-│   ├── test_helpers.sh          # assert_status, assert_evidence_contains
-│   └── test_*.sh                # One test file per section + engine/baseline
+│   ├── test_helpers.sh          # Assertions, temporary test roots, stand-in commands
+│   ├── test_remediation.sh      # Applies the printed fixes and runs their checks again
+│   └── test_*.sh                # One file per section + registry, engine, reports, baseline, CLI, installer
 ├── testdata/
 │   ├── fixtures/                # Mock filesystem that passes most controls
 │   └── fixtures_fail/           # Mock filesystem designed to fail controls
-├── install.sh                   # One-command setup with PATH integration
+├── install.sh                   # Copies the tool to /usr/local and links the cisaudit command
 ├── Justfile                     # Command runner for audit, test, lint, baseline
 └── learn/                       # You are here
 ```
@@ -121,20 +126,23 @@ linux-cis-hardening-auditor/
 
 ## Common Issues
 
-**"Bash 4+ required" error**
+**"cisaudit needs Bash 4.2 or newer" error**
 ```
-[✖] Bash 4+ required (found 3.2.57)
+cisaudit needs Bash 4.2 or newer (found 3.2.57(1)-release)
 ```
-Solution: macOS ships with Bash 3.2 due to licensing. Install Bash 5 via `brew install bash` and run with `/opt/homebrew/bin/bash src/cisaudit.sh`.
+Solution: macOS ships with Bash 3.2 due to licensing. Install Bash 5 via `brew install bash` and run with `/opt/homebrew/bin/bash src/cisaudit.sh`. The checks also need the GNU versions of `grep`, `sed`, and `stat`, so a Linux machine or container is the easier way.
 
-**Most controls show SKIP in test mode**
-Solution: Controls that require live system access (checking running services with `systemctl`, querying `iptables` rules, inspecting running kernel modules with `lsmod`) will skip when using `-t testdata/fixtures` because those commands are not available in test mode. This is expected. File-based checks will still produce PASS/FAIL results.
+**Some controls show SKIP on a real system**
+Solution: Run the audit with `sudo`. Without root, a control is skipped when it needs a file that you cannot read, and the evidence names that file.
+
+**Some controls show SKIP in test mode**
+Solution: Controls that need the running system (file ownership and permissions, firewall rules for open ports, wireless interfaces) skip when using `-t testdata/fixtures`. A copied directory tree carries the owner and permissions of whoever made the copy, so they say nothing about the audited machine. A control also skips when the file it reads is missing from the tree. This is expected. The other controls still produce a result from the files.
 
 **Low score on a real system**
-Solution: Most Linux installations are not CIS-hardened out of the box. A fresh Debian install typically scores 40-60%. This is normal. Use the remediation commands in the report to harden the system, then re-run the audit.
+Solution: Most Linux installations are not CIS-hardened out of the box. A Debian 12 container with SSH, cron, auditd, and rsyslog in their default configuration scores 53%. This is normal. Read [Applying the fixes](../README.md#applying-the-fixes), use the remediation commands in the report to harden the system, then re-run the audit.
 
 ## Related Projects
 
 If you found this interesting, check out:
-- **Firewall Rule Engine** (intermediate) - builds the iptables/nftables rule management that CIS Section 3.3 checks for
-- **Network Traffic Analyzer** (beginner) - captures and analyzes the traffic that CIS network controls are designed to restrict
+- **Firewall Rule Engine** (beginner) - builds the iptables/nftables rule management that controls 3.3.1 to 3.3.5 check for
+- **Network Traffic Analyzer** (beginner) - captures and analyzes the traffic that the controls in Section 3 are designed to restrict

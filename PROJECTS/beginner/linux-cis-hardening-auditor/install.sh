@@ -17,7 +17,10 @@ warn()    { echo -e "${YELLOW}[WARN]${NC} $1"; }
 fail()    { echo -e "${RED}[FAIL]${NC} $1"; exit 1; }
 
 PROJECT="cisaudit"
-INSTALL_DIR="${HOME}/.local/bin"
+MIN_BASH_VERSION="4.2"
+PREFIX="${PREFIX:-/usr/local}"
+INSTALL_DIR="${PREFIX}/bin"
+LIB_DIR="${PREFIX}/lib/${PROJECT}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo -e "${BOLD}${CYAN}"
@@ -33,8 +36,8 @@ BANNER
 echo -e "${NC}"
 
 check_bash_version() {
-    if (( BASH_VERSINFO[0] < 4 )); then
-        fail "Bash 4+ required (found ${BASH_VERSION})"
+    if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < ${MIN_BASH_VERSION%.*} * 100 + ${MIN_BASH_VERSION#*.} )); then
+        fail "Bash ${MIN_BASH_VERSION} or newer required (found ${BASH_VERSION})"
     fi
     success "Bash ${BASH_VERSION}"
 }
@@ -62,7 +65,10 @@ install_shellcheck() {
     fi
 
     info "shellcheck not found (optional, for linting)"
-    read -rp "Install shellcheck for development? [y/N] " answer
+    [[ -t 0 ]] || return 0
+
+    local answer=""
+    read -rp "Install shellcheck for development? [y/N] " answer || true
     if [[ "${answer,,}" != "y" ]]; then
         return
     fi
@@ -82,65 +88,60 @@ install_shellcheck() {
     success "shellcheck installed"
 }
 
-make_executable() {
-    find "${SCRIPT_DIR}/src" -name "*.sh" -exec chmod +x {} \;
-    success "All scripts marked executable"
+prefix_is_writable() {
+    local dir
+    mkdir -p "${INSTALL_DIR}" "${LIB_DIR}" 2>/dev/null || return 1
+    for dir in "${INSTALL_DIR}" "${LIB_DIR}" "${LIB_DIR%/*}"; do
+        [[ -w "$dir" ]] || return 1
+    done
 }
 
-install_binary() {
-    mkdir -p "${INSTALL_DIR}"
-    ln -sf "${SCRIPT_DIR}/src/cisaudit.sh" "${INSTALL_DIR}/${PROJECT}"
-    success "Linked ${PROJECT} to ${INSTALL_DIR}/${PROJECT}"
+in_prefix() {
+    if [[ "$USE_SUDO" == "true" ]]; then
+        sudo "$@"
+    else
+        "$@"
+    fi
 }
 
-ensure_path() {
-    if echo "$PATH" | grep -q "${INSTALL_DIR}"; then
-        return
+install_files() {
+    USE_SUDO="false"
+    if ! prefix_is_writable; then
+        command -v sudo > /dev/null \
+            || fail "${PREFIX} is not writable: run as root or set PREFIX to another directory"
+        info "${PREFIX} is not writable, using sudo"
+        USE_SUDO="true"
     fi
 
-    warn "${INSTALL_DIR} is not in your PATH"
-
-    SHELL_NAME=$(basename "${SHELL:-bash}")
-    case "${SHELL_NAME}" in
-        zsh)  RC_FILE="${HOME}/.zshrc" ;;
-        fish) RC_FILE="${HOME}/.config/fish/config.fish" ;;
-        *)    RC_FILE="${HOME}/.bashrc" ;;
-    esac
-
-    if [[ "${SHELL_NAME}" == "fish" ]]; then
-        PATH_LINE="fish_add_path ${INSTALL_DIR}"
-    else
-        PATH_LINE="export PATH=\"${INSTALL_DIR}:\$PATH\""
-    fi
-
-    if [[ -f "${RC_FILE}" ]] && grep -q "${INSTALL_DIR}" "${RC_FILE}" 2>/dev/null; then
-        info "PATH entry already in ${RC_FILE}"
-    else
-        echo "${PATH_LINE}" >> "${RC_FILE}"
-        success "Added ${INSTALL_DIR} to PATH in ${RC_FILE}"
-        warn "Run 'source ${RC_FILE}' or restart your shell"
-    fi
-
-    export PATH="${INSTALL_DIR}:${PATH}"
+    in_prefix mkdir -p "${INSTALL_DIR}" "${LIB_DIR%/*}"
+    in_prefix rm -rf "${LIB_DIR:?}"
+    in_prefix cp -R "${SCRIPT_DIR}/src" "${LIB_DIR}"
+    in_prefix chmod -R a+rX,go-w "${LIB_DIR}"
+    in_prefix chmod a+x "${LIB_DIR}/cisaudit.sh"
+    in_prefix ln -sfn "${LIB_DIR}/cisaudit.sh" "${INSTALL_DIR}/${PROJECT}"
+    success "Installed ${INSTALL_DIR}/${PROJECT}"
 }
 
 verify_install() {
-    if command -v "${PROJECT}" &> /dev/null; then
-        VERSION=$("${PROJECT}" --version 2>/dev/null || echo "unknown")
-        success "Verification passed: ${VERSION}"
-    else
-        warn "Installed but not found in PATH"
-        info "Run: ${INSTALL_DIR}/${PROJECT} --version"
+    local output found
+
+    output=$("${INSTALL_DIR}/${PROJECT}" --version 2>&1) \
+        || fail "${INSTALL_DIR}/${PROJECT} does not start: ${output}"
+    success "Verification passed: ${output}"
+
+    found=$(command -v "${PROJECT}") || true
+    if [[ -z "$found" ]]; then
+        warn "${INSTALL_DIR} is not in your PATH"
+    elif [[ "$found" != "${INSTALL_DIR}/${PROJECT}" ]]; then
+        warn "${found} comes first in your PATH"
     fi
 }
 
 check_bash_version
 check_dependencies
-make_executable
-install_binary
-ensure_path
-install_shellcheck
+install_files
 verify_install
+install_shellcheck
 
 echo ""
 echo -e "${GREEN}${BOLD}Installation complete!${NC}"

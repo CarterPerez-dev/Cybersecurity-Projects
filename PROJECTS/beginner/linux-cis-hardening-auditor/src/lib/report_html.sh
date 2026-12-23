@@ -9,23 +9,28 @@
 # a responsive dashboard with score cards and level badges, a section
 # breakdown table with colored progress bars, and collapsible
 # <details> controls for each audited item showing status badges,
-# control IDs, evidence blocks, and remediation hints. Failed
-# controls auto-expand for immediate visibility. Responsive at
-# 640px breakpoint with print media query support.
+# control IDs with the matching CIS number, the rationale, evidence
+# blocks, and remediation hints. Failed controls auto-expand for
+# immediate visibility. Responsive at 640px breakpoint with print
+# media query support.
 #
 # Connects to:
 #   lib/constants.sh - VERSION, CIS_BENCHMARK, STATUS_*
+#   lib/utils.sh     - printable
 #   lib/registry.sh  - RESULT_ORDER, RESULT_STATUS, RESULT_EVIDENCE,
-#                       CTRL_TITLE, CTRL_SECTION, CTRL_LEVEL
+#                       CTRL_CIS_ID, CTRL_TITLE, CTRL_SECTION,
+#                       CTRL_DESCRIPTION, CTRL_LEVEL, CTRL_SCORED
 #   lib/engine.sh    - SCORE_OVERALL, SCORE_LEVEL1, SCORE_LEVEL2,
 #                       SCORE_BY_SECTION, SECTION_PASS/FAIL/WARN/SKIP
 
 html_escape() {
     local s="$1"
-    s="${s//&/\&amp;}"
-    s="${s//</\&lt;}"
-    s="${s//>/\&gt;}"
-    s="${s//\"/\&quot;}"
+    # In double quotes, Bash 4.2 would keep the backslash that Bash 5.2
+    # needs in front of the &.
+    s=${s//&/\&amp;}
+    s=${s//</\&lt;}
+    s=${s//>/\&gt;}
+    s=${s//\"/\&quot;}
     printf '%s' "$s"
 }
 
@@ -159,6 +164,7 @@ details.control[open] summary::before{transform:rotate(90deg)}
   padding:.75rem 1rem 1rem 2.5rem;border-top:1px solid var(--border);
   font-size:.85rem;
 }
+.control-detail .rationale{margin-bottom:.65rem}
 .control-detail .evidence{
   background:var(--code-bg);border:1px solid var(--border);border-radius:6px;
   padding:.6rem .85rem;margin-bottom:.65rem;
@@ -238,7 +244,7 @@ _emit_html_header() {
 <header>
 <h1>CIS Benchmark Audit Report</h1>
 <div class="meta">
-<span>${esc_bench}</span>
+<span>Mapped to ${esc_bench}</span>
 <span>${esc_hostname}</span>
 <span>OS: ${esc_os}</span>
 <span>${timestamp}</span>
@@ -378,7 +384,8 @@ _emit_html_details() {
             local status="${RESULT_STATUS[$id]}"
             local title="${CTRL_TITLE[$id]}"
             local level="${CTRL_LEVEL[$id]}"
-            local evidence="${RESULT_EVIDENCE[$id]:-}"
+            local evidence
+            evidence=$(printable "${RESULT_EVIDENCE[$id]:-}")
             local remediation="${CTRL_REMEDIATION[$id]:-}"
 
             local cls
@@ -388,6 +395,8 @@ _emit_html_details() {
             esc_id=$(html_escape "$id")
             local esc_title
             esc_title=$(html_escape "$title")
+            local esc_description
+            esc_description=$(html_escape "${CTRL_DESCRIPTION[$id]}")
 
             local open_attr=""
             if [[ "$status" == "$STATUS_FAIL" ]]; then
@@ -399,23 +408,28 @@ _emit_html_details() {
             printf '<span class="badge %s">%s</span>\n' "$cls" "$status"
             printf '<span class="control-id">%s</span>\n' "$esc_id"
             printf '<span class="control-title">%s</span>\n' "$esc_title"
+            if [[ "${CTRL_SCORED[$id]}" != "yes" ]]; then
+                printf '<span class="badge skip">not scored</span>\n'
+            fi
+            if [[ "${CTRL_CIS_ID[$id]:-none}" != "none" ]]; then
+                printf '<span class="badge level">CIS %s</span>\n' "${CTRL_CIS_ID[$id]}"
+            fi
             printf '<span class="badge level">L%s</span>\n' "$level"
             printf '</summary>\n'
 
-            if [[ -n "$evidence" || -n "$remediation" ]]; then
-                printf '<div class="control-detail">\n'
-                if [[ -n "$evidence" ]]; then
-                    local esc_evidence
-                    esc_evidence=$(html_escape "$evidence")
-                    printf '<div class="evidence">%s</div>\n' "$esc_evidence"
-                fi
-                if [[ -n "$remediation" ]]; then
-                    local esc_remediation
-                    esc_remediation=$(html_escape "$remediation")
-                    printf '<p class="remediation">Remediation: <code>%s</code></p>\n' "$esc_remediation"
-                fi
-                printf '</div>\n'
+            printf '<div class="control-detail">\n'
+            printf '<p class="rationale">%s</p>\n' "$esc_description"
+            if [[ -n "$evidence" ]]; then
+                local esc_evidence
+                esc_evidence=$(html_escape "$evidence")
+                printf '<div class="evidence">%s</div>\n' "$esc_evidence"
             fi
+            if [[ -n "$remediation" ]]; then
+                local esc_remediation
+                esc_remediation=$(html_escape "$remediation")
+                printf '<p class="remediation">Remediation: <code>%s</code></p>\n' "$esc_remediation"
+            fi
+            printf '</div>\n'
 
             printf '</details>\n'
         done
