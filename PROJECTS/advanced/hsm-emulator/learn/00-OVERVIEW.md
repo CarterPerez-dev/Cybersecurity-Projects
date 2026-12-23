@@ -55,7 +55,7 @@ You do not need prior HSM experience. You do need some comfort with the followin
 - **Symmetric versus asymmetric crypto.** The difference between AES (one shared key) and RSA/EC (a keypair). You do not need the math, but you should know which is which and what "sign" versus "encrypt" means.
 - **Basic Zig or a willingness to read it.** The code uses tagged unions, `comptime`, error unions, and slices. If you know Rust, Go, or modern C++, you can follow it.
 
-**Tools you'll need:**
+**Tools you'll need** (`install.sh` brings what is missing):
 - **Zig 0.17.1** to build the module. The exact version matters: Zig changes its language and build API between releases, and older compilers reject this code.
 - **OpenSC** for `pkcs11-tool` and `pkcs11-spy`. On Debian or Ubuntu: `apt install opensc`.
 - **OpenSSL development headers** (`libssl-dev`) so the module can link `libcrypto` for RSA.
