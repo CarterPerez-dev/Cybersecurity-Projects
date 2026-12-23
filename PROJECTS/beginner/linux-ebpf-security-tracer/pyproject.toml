@@ -19,8 +19,13 @@ ebpf-tracer = "src.main:app"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# The tracer runs as root. Without this, root would write the compiled modules
+# into .venv, and uv could not remove those files on the next update.
+[tool.uv]
+compile-bytecode = true
+
 [tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]

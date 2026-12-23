@@ -1,80 +1,58 @@
 // ©AngelaMos | 2026
 // privilege_tracer.c
 
-#include <uapi/linux/ptrace.h>
-#include <linux/sched.h>
-
 #define EVENT_SETUID 10
 #define EVENT_SETGID 11
-#define FILENAME_LEN 256
+#define UNCHANGED_ID ((u32)-1)
 
-struct event {
-    u64 timestamp_ns;
-    u32 pid;
-    u32 ppid;
-    u32 uid;
-    u32 gid;
-    u32 event_type;
-    u32 flags;
-    char comm[TASK_COMM_LEN];
-    char filename[FILENAME_LEN];
-    u32 addr_v4;
-    u16 port;
-    u16 protocol;
-    u32 target_uid;
-    u32 target_gid;
-    u32 ptrace_request;
-    u32 target_pid;
-};
+static __always_inline int record_setuid(u32 uid) {
+    if (uid == UNCHANGED_ID)
+        return 0;
 
-BPF_RINGBUF_OUTPUT(events, 1 << 18);
+    struct event *e = start_event(EVENT_SETUID);
+    if (!e)
+        return 0;
 
-static __always_inline void fill_base(struct event *e, u32 etype) {
-    u64 pid_tgid = bpf_get_current_pid_tgid();
-    u64 uid_gid = bpf_get_current_uid_gid();
-    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    e->target_uid = uid;
 
-    e->timestamp_ns = bpf_ktime_get_ns();
-    e->pid = pid_tgid >> 32;
-    e->uid = uid_gid & 0xFFFFFFFF;
-    e->gid = uid_gid >> 32;
-    e->event_type = etype;
-    e->flags = 0;
+    events.ringbuf_submit(e, 0);
+    return 0;
+}
 
-    bpf_probe_read_kernel(&e->ppid, sizeof(e->ppid),
-                          &task->real_parent->tgid);
-    bpf_get_current_comm(&e->comm, sizeof(e->comm));
-    __builtin_memset(e->filename, 0, sizeof(e->filename));
+static __always_inline int record_setgid(u32 gid) {
+    if (gid == UNCHANGED_ID)
+        return 0;
 
-    e->addr_v4 = 0;
-    e->port = 0;
-    e->protocol = 0;
-    e->target_uid = 0;
-    e->target_gid = 0;
-    e->ptrace_request = 0;
-    e->target_pid = 0;
+    struct event *e = start_event(EVENT_SETGID);
+    if (!e)
+        return 0;
+
+    e->target_gid = gid;
+
+    events.ringbuf_submit(e, 0);
+    return 0;
 }
 
 TRACEPOINT_PROBE(syscalls, sys_enter_setuid) {
-    struct event *e = events.ringbuf_reserve(sizeof(*e));
-    if (!e)
-        return 0;
+    return record_setuid(args->uid);
+}
 
-    fill_base(e, EVENT_SETUID);
-    e->target_uid = args->uid;
+TRACEPOINT_PROBE(syscalls, sys_enter_setreuid) {
+    return record_setuid(args->ruid);
+}
 
-    events.ringbuf_submit(e, 0);
-    return 0;
+TRACEPOINT_PROBE(syscalls, sys_enter_setresuid) {
+    return record_setuid(args->ruid);
 }
 
 TRACEPOINT_PROBE(syscalls, sys_enter_setgid) {
-    struct event *e = events.ringbuf_reserve(sizeof(*e));
-    if (!e)
-        return 0;
+    return record_setgid(args->gid);
+}
 
-    fill_base(e, EVENT_SETGID);
-    e->target_gid = args->gid;
+TRACEPOINT_PROBE(syscalls, sys_enter_setregid) {
+    return record_setgid(args->rgid);
+}
 
-    events.ringbuf_submit(e, 0);
-    return 0;
+TRACEPOINT_PROBE(syscalls, sys_enter_setresgid) {
+    return record_setgid(args->rgid);
 }
