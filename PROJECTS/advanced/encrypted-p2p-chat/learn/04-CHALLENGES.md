@@ -2,7 +2,9 @@
 
 These challenges extend the encrypted P2P chat with real features used in production messaging systems. They are ordered by difficulty and build on each other where noted.
 
-Each challenge references actual files in this project. The line numbers point you to the exact code you need to understand before you start. Read those lines first.
+Each challenge references actual files in this project and names the functions you need to understand before you start. Read those first.
+
+Two practical notes. To test with two people, use two different browsers, or one browser and a private window. Two tabs of one browser share the session cookie, so they are always the same person. And run `just test` before you start and after every step. The tests describe the behavior you must not break.
 
 ---
 
@@ -10,197 +12,169 @@ Each challenge references actual files in this project. The line numbers point y
 
 ---
 
-### Challenge 1: Read Receipts
+### Challenge 1: Receipt and Typing Privacy
 
-**What to build:** When Bob reads a message from Alice, send an encrypted read receipt back to Alice so she sees "Read" status on her message.
+**What to build:** Let people turn off read receipts and typing indicators. Someone who turns receipts off no longer tells others when they read a message, and in return no longer sees when others read theirs.
 
-**Why it matters:** Every modern messaging app has read receipts. Signal, WhatsApp, and iMessage all implement this. The interesting part is that read receipts themselves should be encrypted, because knowing WHEN someone read a message is metadata worth protecting. An adversary who can observe receipt timing can infer conversation patterns, responsiveness, and even sleep schedules.
+**Why it matters:** Knowing WHEN someone read a message is metadata worth protecting. An adversary who can observe receipt timing can infer conversation patterns, responsiveness, and even sleep schedules. Signal and WhatsApp both let you turn receipts off, and both make it mutual. Here they are always on.
 
 **What you will learn:**
 - WebSocket bidirectional messaging patterns
-- Extending the existing message type routing
-- UI state management for message delivery status
+- Persistent user settings with nanostores
+- How one stored value can quietly serve two purposes
 
 **Where to start reading:**
 
-The backend already has the scaffolding for this. Look at these files:
+The settings exist, but nothing reads them. The features exist, but nothing can switch them off:
 
-- `backend/app/config.py` defines `WS_MESSAGE_TYPE_RECEIPT = "receipt"` already
-- `backend/app/services/backend/app/services/websocket_service.py` already routes receipt messages to `handle_read_receipt`
-- `backend/app/services/backend/app/services/websocket_service.py` has a working `handle_read_receipt` implementation
-- `backend/app/schemas/websocket.py` defines `ReadReceiptWS` with `message_id`, `user_id`, and `read_at`
-
-So the backend is done. The work is on the frontend.
+- `frontend/src/stores/settings.store.ts` has `showReadReceipts` and `showTypingIndicators`, with setters, saved in localStorage
+- `ChatHeader.tsx` has an `onSettingsClick` prop that nobody passes, so the button is waiting for you. `ModalType` in `frontend/src/stores/ui.store.ts` lists the dialogs the app knows, `Chat.tsx` mounts them, and `SafetyNumber.tsx` is a good model for a new one
+- `reportTyping` in `frontend/src/components/Chat/ChatInput.tsx` sends typing events
+- `markRoomRead` in `frontend/src/services/message.service.ts` sends receipts, and `acknowledgeRead` in the same file handles incoming ones
+- `mark_read` in `backend/app/services/message_service.py` records the time and tells the sender
 
 **Implementation approach:**
 
-1. When Bob's client decrypts and displays a message from Alice, emit a receipt through the WebSocket:
- ```json
- {
- "type": "receipt",
- "message_id": "messages:abc123",
- "sender_id": "alice-uuid-here"
- }
- ```
+1. Build the settings dialog with two switches.
 
-2. Alice's client receives the `ReadReceiptWS` via the WebSocket message handler at `frontend/src/websocket/message-handlers.ts`. Add a handler for the `"receipt"` message type.
+2. Typing is the easy half. When the setting is off, `reportTyping` sends nothing, and `TypingIndicator.tsx` shows nothing.
 
-3. Update the message store (`frontend/src/stores/messages.store.ts`) to track message status. Add a `status` field with values: `"sending"`, `"sent"`, `"delivered"`, `"read"`.
+3. Receipts have a trap. Try the obvious solution first: when the setting is off, do not send the receipt. Then reload the page and look at the unread counts. Every message you have read is unread again, because `get_unread_counts` in `surreal_manager.py` counts messages without a `read_at`. The receipt does two jobs. It clears *your* badge, and it informs *the sender*.
 
-4. In the `MessageBubble.tsx` component (`frontend/src/components/Chat/MessageBubble.tsx`), render the status below the message text for outgoing messages.
+4. Separate the two. Add a flag to `MarkReadWS` in `backend/app/schemas/websocket.py` that says whether the sender may know, and respect it in `mark_read`.
+
+5. You are not done. The sender's client also loads the history, and `GET /rooms/{room_id}/messages` returns `read_at` to both people. `settle` in `message.service.ts` turns it into a green check mark. Find a way to store that the message was read without telling the sender through this back door.
 
 **Design decisions you need to make:**
-- Should receipts be encrypted? The current implementation sends them in plaintext over the WebSocket. A production system would encrypt them through the Double Ratchet, but that means each receipt advances the ratchet state. That is a meaningful tradeoff.
-- Should you batch receipts? If Bob scrolls through 50 unread messages, sending 50 individual receipts is wasteful. Consider sending one receipt for the latest message ID (implying all prior messages are also read).
-- What happens if Bob reads a message while offline (loaded from IndexedDB)? The receipt needs to be queued and sent when the WebSocket reconnects.
+- Is the setting per person or per conversation?
+- What does the other side see: a plain "sent" check mark forever, or a note that receipts are off?
+- Should turning receipts on again reveal the read times of the past? (No. How does your design make sure of that?)
 
 **How to test:**
-- Open two browser tabs as different users
-- Send a message from Tab A to Tab B
-- Verify Tab A shows "Sent" initially
-- Switch to Tab B and open the conversation, verify Tab A updates to "Read"
-- Check the browser DevTools Network tab (WS frames) to confirm the receipt travels over WebSocket, not a separate HTTP request
-- Close Tab B, send another message from Tab A, reopen Tab B, verify the receipt still works
+- Turn receipts off for Bob, send him a message, open it. Alice's check mark must not turn green, not even after she reloads
+- Reload Bob's page and verify that his unread count stays at zero
+- Watch the frames in the browser DevTools (Network tab, WS) and confirm that nothing about reading is sent that says more than it should
+- Turn receipts back on and check that only new messages report being read
 
 ---
 
-### Challenge 2: Typing Indicators
+### Challenge 2: Verified Contacts
 
-**What to build:** Show "Alice is typing..." in Bob's chat window while Alice is composing a message.
+**What to build:** A button in the safety number dialog that says "these match", a mark next to verified contacts, and a much louder reaction when a verified contact's keys change.
 
-**Why it matters:** Presence indicators are standard in messaging. The challenge is implementing them efficiently. A naive implementation floods the WebSocket with keypress events. A good implementation throttles to minimize bandwidth while keeping the UI responsive.
+**Why it matters:** Comparing safety numbers is the only defense against a server that hands out the wrong keys. The app can show the number, but it does not remember whether you compared it. So a contact you verified in person looks exactly like one you never checked, and when keys change, both get the same warning and the same TRY AGAIN button.
 
 **What you will learn:**
-- WebSocket event throttling and debouncing
-- Ephemeral state management (state that never persists to any database)
-- Frontend reactive updates with nanostores
+- Trust on first use, and how to go beyond it
+- Storing a decision so that it cannot go stale
+- Where a data structure is rebuilt from scratch, and what gets lost there
 
 **Where to start reading:**
 
-This feature is substantially built already. Study what exists:
-
-- `backend/app/config.py` defines `WS_MESSAGE_TYPE_TYPING = "typing"`
-- `backend/app/services/backend/app/services/websocket_service.py` routes typing messages to `handle_typing_indicator`
-- `backend/app/services/backend/app/services/websocket_service.py` broadcasts typing events to the room via `connection_manager.broadcast_to_room`
-- `backend/app/schemas/websocket.py` defines `TypingIndicatorWS` with `user_id`, `room_id`, `is_typing`
-- `frontend/src/stores/typing.store.ts` is a complete typing store with auto-clear timeouts (5 seconds,)
-- `frontend/src/components/Chat/TypingIndicator.tsx` already renders the typing indicator UI
-
-The backend and most of the frontend state management are done. What is missing:
+- `computeSafetyNumber` in `frontend/src/crypto/safety-number.ts` and the dialog in `frontend/src/components/Chat/SafetyNumber.tsx`
+- `getSafetyNumber`, `withOpenedSession`, `reportIdentityChange`, and `listenToOtherTabs` in `frontend/src/crypto/crypto-service.ts`
+- `isSameIdentity` in `frontend/src/crypto/identity.ts`, because an identity is two keys and not one
+- `announceIdentityChange` in `frontend/src/services/chat.service.ts`, which shows the warning
+- `PeerRecord` in `frontend/src/types/encryption.ts`, the record that is stored for each contact
 
 **Implementation approach:**
 
-1. In the `ChatInput.tsx` component (`frontend/src/components/Chat/ChatInput.tsx`), add an `onInput` handler that sends a typing event through the WebSocket.
+1. Do not store `verified: true`. Store the identity that was compared, both keys of it, for example as `verified_identity` in `PeerRecord`. A contact is verified when `isSameIdentity` says that it equals the identity of their current session. When the keys change, the answer changes by itself, and no code can forget to reset a flag.
 
-2. Throttle the typing events. You do not want to send one per keystroke. Implement a 3-second throttle window: send one "is_typing: true" event, then suppress all further events for 3 seconds. When the user stops typing (no keystrokes for 3 seconds), send "is_typing: false".
+2. Make the field survive. `encrypt` and `open` copy the existing record, but `meetPeer` builds a new one, and `renewSession` saves that. So your field disappears in the moment the contact gets new keys, which is exactly when you need to know that they had been verified. Write the failing test first.
 
-3. In the WebSocket message handler (`frontend/src/websocket/message-handlers.ts`), handle incoming `"typing"` messages by calling `setUserTyping` from the typing store.
+3. Add the button to the dialog and a mark to `ChatHeader.tsx`. The lock from `EncryptionBadge.tsx` is always there, so do not reuse it for this. It has to be something that can be absent.
 
-4. Wire the `TypingIndicator.tsx` component into the chat view if it is not already connected.
+4. For the stretch goal, make sure your text never goes to keys you did not verify. When the server answers `stale_identity`, the message is held back, but one click on TRY AGAIN sends it, compared or not. For a verified contact, let `retryMessage` show the new safety number and ask first. Then find the second path to the same problem. When the contact writes first with new keys, a warning appears, but your next reply goes to those keys and nothing in `transmit` asks you about it.
 
-**Throttling pattern:**
-```
-Keystroke at t=0ms -> send "typing: true"
-Keystroke at t=500ms -> suppress (within 3s window)
-Keystroke at t=1.2s -> suppress
-Keystroke at t=4.5s -> send "typing: true" (new window)
-No input for 3s -> send "typing: false"
-```
+5. Look at the messages, too, and not only at the contact. The app marks a message that was sent with other keys than the contact was using (`from_other_keys`). It does not know which keys you verified, so it is wrong in both directions. After a change, only the first message is marked. Those that follow with the same keys are not, and they stay in the chat even if the keys change back. And honest messages from before a change are marked when they are opened late, although you may have verified exactly those keys. "When a Contact Gets New Keys" in `01-CONCEPTS.md` goes through the cases. For a verified contact you can do better. `open` knows which identity a message was opened with. Store it with the message, and let `MessageBubble.tsx` compare it with the one you verified.
 
-**Do not encrypt typing events.** They are ephemeral metadata. Running them through the Double Ratchet would advance the ratchet state for throwaway data, wasting chain keys and increasing the risk of desynchronization.
+**Design decisions you need to make:**
+- What happens to a verified contact's mark when they open their account in another browser and later return to the old one?
+- What do you write next to a message that came from other keys than the ones you verified? It may really be from Bob, on another browser. Alice cannot tell, and neither can your code
+- Do you warn differently for contacts who were never verified? If every warning is loud, people learn to click it away.
 
 **How to test:**
-- Open two tabs as different users in the same room
-- Start typing in Tab A
-- Verify "typing..." appears in Tab B within 1 second
-- Stop typing and verify the indicator disappears after 5 seconds (the `TYPING_TIMEOUT_MS` constant at `typing.store.ts`)
-- Type rapidly and verify only one WebSocket event per 3-second window (check WS frames in DevTools)
-- Switch rooms and verify typing state resets
+- Verify Bob, exchange a few messages, reload. The mark must still be there
+- Sign Bob out and in again (that gives him new keys) and let him write. The mark must disappear and the warning must be hard to miss
+- Do both with two of Alice's tabs open. The warning about new keys already reaches every tab. Your mark does not, unless you make it: the second tab has to show it when you press the button in the first one, and lose it when Bob's keys change
+- With the stretch goal, let Alice write first after Bob's keys changed and press TRY AGAIN. The text must not leave her browser before she has seen the new number and agreed. Check the WebSocket frames, not just the screen
+- Extend `crypto-service.test.ts`. The group "when a contact gets new keys" shows how to give someone a new identity in a test
+- In the same file, play the dishonest server. The test "marks what a stranger wrote and the server passes off as theirs" shows how. Deliver two messages from Mallory as Bob's, both with later dates than his last one, and let the real Bob write again, so that the safety numbers match. Without step 5 the second message looks like any other. With it, it must stand out
+- Then the honest side: "reads and marks a late message from the old keys, and stays with the new" in the same file. If Alice had verified those old keys, the mark on that message has to go
 
 ---
 
-### Challenge 3: Message Timestamps and Ordering
+### Challenge 3: Timestamps for Everyone
 
-**What to build:** Display human-readable timestamps on messages ("2:34 PM", "Yesterday", "Jan 15") and ensure messages display in correct chronological order even when they arrive out of order over the WebSocket.
+**What to build:** Times and dates that follow the reader's language and habits, day separators that say "Today" and "Yesterday", and a message order that does not depend on a correct clock.
 
-**Why it matters:** The Double Ratchet protocol handles cryptographic out-of-order delivery (see `frontend/src/crypto/double-ratchet.ts` for the skipped message key logic), but the UI also needs to handle display ordering correctly. This is a common source of bugs in messaging apps. If Alice sends message A then message B, but B arrives at Bob first over the WebSocket, the UI must still display A before B.
+**Why it matters:** The Double Ratchet handles cryptographic out-of-order delivery (see `skipMessageKeys` in `frontend/src/crypto/double-ratchet.ts`), but the UI also needs to handle display ordering correctly, and time is a surprisingly deep source of bugs. The app sorts messages by time and shows separators between days already. It does so for a reader in the United States with a correct clock.
 
 **What you will learn:**
-- Client-side message sorting with stable ordering
 - Date formatting and localization using the `Intl` APIs
-- Handling clock skew between devices
+- Handling clock skew between a client and a server
+- Testing code that depends on the current time
 
 **Where to start reading:**
 
-- `backend/app/schemas/websocket.py` shows `EncryptedMessageWS` includes a `timestamp` field
-- `frontend/src/crypto/message-store.ts` already sorts messages by `created_at`
-- `frontend/src/lib/date.ts` is the existing date utility file
-- `frontend/src/components/Chat/MessageBubble.tsx` renders individual messages
+- `frontend/src/lib/date.ts`: `formatMessageTime` writes "2:34 PM" for everyone. `formatMessageDate` knows today and yesterday, in English, and only `formatRelativeTime` and `formatLastSeen` use it
+- `dayLabel` in `frontend/src/components/Chat/MessageList.tsx` makes labels like "Tue, Jan 15", with the year added for other years, in English for everyone. `groupMessagesByDate` below it uses the label itself as the key of the group
+- `setMessages` in `frontend/src/stores/messages.store.ts` sorts by `created_at`
+- `sendMessage` in `frontend/src/services/message.service.ts` sets `created_at` from the local clock, and `confirmMessage` replaces it with the server's time
 
 **Implementation approach:**
 
-1. The message store at `message-store.ts` already sorts by `created_at`. Verify this works when messages arrive out of order by checking that new messages insert at the correct position, not just appended at the end.
+1. Replace the fixed formats with `Intl.DateTimeFormat(undefined, ...)`, which uses the reader's own language and 12 or 24 hour clock. `Intl.RelativeTimeFormat` with `numeric: 'auto'` knows the words for today and yesterday in every language.
 
-2. Create a timestamp formatter. Use `Intl.RelativeTimeFormat` for recent messages and `Intl.DateTimeFormat` for older ones:
- - Under 1 minute: "Just now"
- - Under 1 hour: "12 min ago"
- - Same day: "2:34 PM"
- - Yesterday: "Yesterday at 2:34 PM"
- - Same year: "Jan 15 at 2:34 PM"
- - Older: "Jan 15, 2025 at 2:34 PM"
+2. Group messages by the actual day and only then make a label for it. A label works as a key as long as it means the same day forever. "Tue, Jan 15" nearly does. "Today" does not.
 
-3. Add date separator headers between messages from different days. When rendering the message list, compare each message's date with the previous message. If they differ, insert a "--- January 15, 2025 ---" separator.
+3. Handle clock skew. If Alice's clock is 5 minutes ahead, a message she is sending sorts below everything that arrives in the next 5 minutes, and jumps up when the server confirms it. The server sends its own time every 30 seconds in the `timestamp` of the heartbeat, which the client ignores. Use it to estimate the difference and correct the local time.
 
-4. Handle clock skew. If Alice's clock is 5 minutes ahead, her messages will have future timestamps. Clamp displayed times to never be "in the future" relative to the recipient's clock.
+4. Keep the labels honest. A chat that stays open over midnight must not keep calling yesterday "Today".
 
 **How to test:**
-- Send several messages quickly between two users and verify chronological order
-- Use browser DevTools to throttle the network to "Slow 3G", send multiple messages, and verify that out-of-order arrivals still display in the correct order
-- Send a message, wait 5 minutes, send another. Verify a date separator does NOT appear (same day). Wait until the next calendar day and send another. Verify the separator appears.
+- `date.ts` has no tests yet. Write them. `crypto-service.test.ts` shows how to fake the clock with `vi.useFakeTimers`
+- Change your browser's language and check both the time format and the separators
+- Give one browser a clock that is 10 minutes ahead, send a message while the other person sends several, and verify the order never changes on screen. Changing your computer's clock will not do, because the containers share it. Replace `Date` in the DevTools console of that one tab instead
 
 ---
 
-### Challenge 4: User Online Status
+### Challenge 4: Last Seen and Sidebar Presence
 
-**What to build:** Show green/gray dots next to usernames in the conversation list and chat header, indicating online/offline status in real time.
+**What to build:** Show presence next to every conversation in the sidebar, show when an offline contact was last active, and make "away" cover people who have left their desk without closing the tab.
 
-**Why it matters:** The project already has a complete backend presence system and a frontend presence store. This challenge connects the two through the WebSocket layer.
+**Why it matters:** The server already tells every client who is online, away, or offline, and when each contact was last seen. The interface uses a small part of it: the status of the person whose chat is open. And "online" only means that a tab is in front. A window that nobody has touched for an hour is still online.
 
 **What you will learn:**
-- SurrealDB presence records and their lifecycle
-- Frontend reactive state from WebSocket events
-- UI indicators with real-time updates
+- Reactive state from WebSocket events, and how to lose reactivity by accident
+- Detecting that nobody is there
+- UI indicators that age while nothing happens
 
 **Where to start reading:**
 
-The backend infrastructure is already built:
-
-- `backend/app/core/websocket_manager.py` calls `presence_service.set_user_online(user_id)` on WebSocket connect
-- `backend/app/core/websocket_manager.py` calls `presence_service.set_user_offline(user_id)` on disconnect (only when the last connection for that user closes)
-- `backend/app/services/presence_service.py` sets online status in SurrealDB
-- `backend/app/services/presence_service.py` sets offline status
-- `backend/app/services/backend/app/services/websocket_service.py` handles presence update messages
-
-The frontend store is also ready:
-
-- `frontend/src/stores/presence.store.ts` has `$presenceByUser` map, `setUserPresence`, `getUserStatus`, `isUserOnline`
-- `frontend/src/components/Chat/OnlineStatus.tsx` already renders the status indicator
+- `frontend/src/stores/presence.store.ts` keeps status and `last_seen` per user in `$presenceByUser`
+- `frontend/src/components/Chat/ChatHeader.tsx` shows how to read it, and `OnlineStatus.tsx` draws the dot
+- `frontend/src/components/Layout/Sidebar.tsx` is the list without presence
+- `formatLastSeen` in `frontend/src/lib/date.ts` is waiting to be used
+- `announcePresence` in `frontend/src/services/chat.service.ts` reports `online` or `away`, depending on whether the tab is visible
+- `presence_of` in `backend/app/core/websocket_manager.py` turns the reports of all of a user's tabs into one answer: the most present one wins
 
 **Implementation approach:**
 
-1. When a user connects via WebSocket, the backend already updates SurrealDB presence. What is missing is broadcasting that change to the user's contacts. In `websocket_manager.py`, after `presence_service.set_user_online(user_id)` succeeds , broadcast a presence update to all rooms that user belongs to.
+1. Add the dot to `Sidebar.tsx`. Subscribe with `useStore($presenceByUser)` from `lib/use-store.ts`, as the header does. `getUserStatus` looks more convenient, but it reads the store once, and the dot would never change.
 
-2. Add a `PresenceUpdateWS` handler in the frontend WebSocket message handler. When a `"presence"` message arrives, call `setUserPresence` from the presence store.
+2. Show "Active 5m ago" in the header when the contact is offline. The text has to change as time passes, even though no message arrives.
 
-3. In `ConversationList.tsx` (`frontend/src/components/Chat/ConversationList.tsx`) and `ChatHeader.tsx` (`frontend/src/components/Chat/ChatHeader.tsx`), read from `$presenceByUser` to display the correct online/offline indicator.
+3. Notice when nobody is there. Listen for mouse, keyboard, and touch events, restart a timer with each of them, and report `away` when it runs out and `online` with the next event. The server needs no change for this. Each tab only has to be honest about itself, and `presence_of` does the rest. Send a frame when the answer changes, not with every movement of the mouse.
 
-4. On initial WebSocket connection, request the current presence of all the user's contacts. This could be a new HTTP endpoint (`GET /users/presence?user_ids=...`) or a special WebSocket message that returns a bulk presence snapshot.
+**Design decisions you need to make:**
+- "Last seen" is metadata about people's lives. Should it be exact, rounded, or optional? If you built Challenge 1, add it to the settings, where `showOnlineStatus` is waiting. A client can report `offline` while it is connected, but the server announces `online` by itself when a socket opens.
 
 **How to test:**
-- Open Tab A as User1, verify User1 shows as online in the conversation list
-- Open Tab B as User2, verify both show as online
-- Close Tab B, verify User2 shows as offline in Tab A within a few seconds
-- Reopen Tab B, verify User2 shows as online again
+- Open Alice's chat with several conversations, close and open Bob's browser, and watch Bob's dot in the sidebar change within a second
+- Leave Bob's window in front and do not touch it. When the time is up (make it short for the test), Alice sees him as away. Move the mouse, and he is back
+- Open Bob in two windows next to each other, use only one of them, and verify he stays online. `test_someone_is_only_away_when_all_their_tabs_are_hidden` in `backend/tests/test_websocket.py` shows what the server makes of it
 
 ---
 
@@ -212,47 +186,45 @@ The frontend store is also ready:
 
 **What to build:** Let users search their own message history by keyword. Since messages are E2E encrypted, the server cannot search. All searching must happen client-side after decryption.
 
-**Why it matters:** This is a real engineering problem that Signal, WhatsApp, and iMessage each solve differently. Server-side search is impossible with E2E encryption, which is the entire point of E2E encryption. Client-side search requires careful design to balance security, performance, and UX.
-
-Signal allows searching decrypted messages on-device. WhatsApp backs up messages to Google Drive/iCloud (optionally encrypted) for searchability. iMessage uses a local Spotlight index. Each approach has different security properties.
+**Why it matters:** This is a real engineering problem for every encrypted messenger. Server-side search is impossible with E2E encryption, which is the entire point of E2E encryption. Client-side search requires careful design to balance security, performance, and UX. Signal's Android app, for example, keeps a full-text index in its local database.
 
 **What you will learn:**
 - Client-side full-text search in encrypted applications
-- IndexedDB as a search-capable local database
-- Security tradeoffs between searchability and forward secrecy
+- IndexedDB indexes and schema upgrades
+- What a browser can only find if it has seen it
 
 **Where to start reading:**
 
-- `frontend/src/crypto/message-store.ts` is the existing IndexedDB message store with `decrypted_messages` object store
-- `frontend/src/crypto/message-store.ts` creates indexes on `room_id`, `created_at`, and a compound `room_created` index
-- `frontend/src/crypto/message-store.ts` shows how messages are queried by room
-- `frontend/src/crypto/key-store.ts` shows `clearAllKeys` which wipes all crypto state on logout
+- `frontend/src/crypto/message-store.ts` stores readable messages: `storeMessage` for your own, `storeReceivedMessage` for others
+- `connect` in `frontend/src/crypto/database.ts` creates the object stores and the index on room and time, and `transact` is how everything reads and writes
+- `getStoredMessages` shows how messages are queried by room
+- `eraseAccount` deletes the whole database on sign-out
 
 **Implementation approach:**
 
-1. Decrypted messages are already stored in IndexedDB at `message-store.ts` (`saveDecryptedMessage`). The plaintext is already persisted locally. You do not need to add a separate plaintext store.
+1. The readable text is already in IndexedDB, so you do not need another copy of it. You need a way to find things in it.
 
 2. Add a `searchMessages` function to `message-store.ts`. IndexedDB does not support full-text search natively. You have two options:
 
- Option A (simple): Load all messages for the user, filter with `String.prototype.includes` or a regex. This works for small message histories (under 10,000 messages).
+   Option A (simple): Walk through all messages with a cursor and test each with `includes`. This works for small message histories (under 10,000 messages).
 
- Option B (performant): Build a simple inverted index in a separate IndexedDB object store. On each message save, tokenize the plaintext, store `{token: string, message_id: string}` entries. Search queries look up tokens in the index. This scales to hundreds of thousands of messages.
+   Option B (performant): Store the list of words of each message next to its text, and create an index on it with `multiEntry: true`. IndexedDB then has one index entry per word, and a prefix search is a key range. This scales to hundreds of thousands of messages.
 
-3. Build a search UI. Add a search input to the sidebar. Results should show message previews with the matching text highlighted. Clicking a result should navigate to that message in the conversation and scroll it into view.
+3. For option B, raise `DB_VERSION`. The current `onupgradeneeded` creates everything from scratch and would fail on a database that already exists. Look at `event.oldVersion` and only add what is missing. Existing messages need their words too.
 
-4. Clear the search index on logout. Add this to whatever logout function already calls `clearAllKeys` and `clearAllMessages`.
+4. Build a search UI. Add a search input to the sidebar. Results should show message previews with the matching text highlighted. Clicking a result should open the conversation and scroll to the message, which may not be on a page that is loaded yet (`loadOlderMessages` in `message.service.ts`).
 
 **Security considerations:**
 
-The local plaintext store is a security tradeoff. If the device is compromised, the search history exposes message content. Signal handles this by only searching messages from the current app session (not backed by a persistent index). Consider offering a setting: "Enable message search (stores decrypted messages locally)" vs. "Maximum security (no local message storage)".
+The index contains every word you ever wrote or received. It belongs in the account's own database, where sign-out already deletes it. If you put it anywhere else, you have to delete it yourself.
 
-Also consider: IndexedDB data survives browser cache clears in some browsers. Use `indexedDB.deleteDatabase` on logout, not just clearing object stores.
+Think about what the search can promise. A message is decrypted when it arrives or when its page of history is loaded, so older messages that you never scrolled to are usually not in the database. Searching them means downloading and decrypting them first. Tell the user what was searched.
 
 **How to test:**
 - Send several messages containing known keywords between two users
-- Search for a keyword and verify matching messages appear in results
 - Search for a keyword that appears in multiple rooms and verify results are grouped by room
-- Log out and verify the search index is cleared (check IndexedDB in DevTools Application tab)
+- Open a database that was created before your change and verify that old messages can be found
+- Sign out and verify the database is gone (DevTools, Application tab, IndexedDB)
 - Search with no results and verify an appropriate empty state renders
 
 ---
@@ -261,7 +233,7 @@ Also consider: IndexedDB data survives browser cache clears in some browsers. Us
 
 **What to build:** Allow users to send encrypted files (images, documents, audio) through the chat. Files must be encrypted client-side with the same E2E encryption guarantees as text messages.
 
-**Why it matters:** File sharing is a core feature of any messaging app. The challenge is encrypting large binary data efficiently while maintaining the same security properties as text messages. A 50MB video cannot be encrypted the same way as a 200-byte text message. You need chunked encryption, progress indicators, and a separate upload path.
+**Why it matters:** File sharing is a core feature of any messaging app. The challenge is encrypting large binary data efficiently while maintaining the same security properties as text messages. A 50MB video cannot be sent the same way as a 200-byte text message. You need chunked encryption, progress indicators, and a separate upload path.
 
 **What you will learn:**
 - Encrypting large binary data with AES-256-GCM
@@ -272,182 +244,174 @@ Also consider: IndexedDB data survives browser cache clears in some browsers. Us
 
 **Where to start reading:**
 
-- `frontend/src/crypto/frontend/src/crypto/primitives.ts` is the `aesGcmEncrypt` function. It accepts `Uint8Array` for plaintext, which means binary data works directly with no conversion needed.
-- `frontend/src/crypto/frontend/src/crypto/primitives.ts` is `aesGcmDecrypt`
-- `backend/app/services/backend/app/services/message_service.py` is `store_encrypted_message` which stores to SurrealDB
-- `backend/app/config.py` defines `ENCRYPTED_CONTENT_MAX_LENGTH = 50000` (this limits inline message content, not file uploads)
+- `aesGcmEncrypt` and `aesGcmDecrypt` in `frontend/src/crypto/primitives.ts` take a key, data, and associated data as `Uint8Array`, which means binary data works directly with no conversion needed
+- `sendMessage` and `transmit` in `frontend/src/services/message.service.ts`: the content of a message is a plain string today
+- `_room_for_member` in `backend/app/api/rooms.py` is the check every new endpoint needs
+- `ENCRYPTED_CONTENT_MAX_LENGTH = 50000` in `backend/app/config.py` limits a message, and `client_max_body_size 1m` in `conf/nginx/prod.nginx` limits an upload
+- `conf/nginx/security.conf`: the content security policy allows images from the site itself and from `data:` URLs, and nothing else
 
 **Implementation approach:**
 
-1. **Client: Read and encrypt the file**
- - Use `FileReader.readAsArrayBuffer` to get the raw bytes
- - For small files (under 1MB): encrypt the entire file as one AES-256-GCM operation using a message key from the Double Ratchet
- - For large files (over 1MB): chunk into 1MB segments. Encrypt each chunk with a derived key: `chunk_key = HKDF(message_key, salt=chunk_index)`
- - Each chunk gets its own nonce (never reuse nonces)
+1. **Client: Encrypt the file with a key of its own**
+   - Generate a random 32-byte file key with `crypto.getRandomValues`. Do not try to use the ratchet's message key. `encryptMessage` does not give it out, for good reason: it is used once and forgotten
+   - Split the file into chunks and encrypt each one with `aesGcmEncrypt`
+   - Use the associated data to say which chunk this is and how many there are
 
-2. **Client: Upload encrypted blob**
- - Create a new backend endpoint: `POST /api/messages/file`
- - Send the encrypted blob as multipart form data
- - Include metadata in the request: original filename, MIME type, file size, number of chunks, encryption header (same format as text message headers)
+2. **Client: Upload encrypted chunks**
+   - Create a new backend endpoint, `POST /files`, which the browser reaches as `/api/files`
+   - `request` in `api-client.ts` always sends JSON, so binary data needs a function of its own
+   - Keep chunks below the upload limit of nginx, or raise it for this one location
 
 3. **Backend: Store encrypted file**
- - Store the encrypted blob on disk or in object storage (not in SurrealDB, which is not designed for large binary data)
- - Store file metadata in SurrealDB: `file_id`, `sender_id`, `recipient_id`, `room_id`, `filename`, `mime_type`, `size`, `chunk_count`, `storage_path`
- - Return a `file_id` to the client
+   - Store the encrypted blob on disk (a Docker volume) or in object storage, not in SurrealDB, which is not designed for large binary data
+   - Store only what the server needs to know: `file_id`, owner, room, size, number of chunks. The file name and type are part of the content and do not belong here
+   - Only members of the room may download
 
 4. **Client: Send file message**
- - Send a regular encrypted message through the WebSocket, but the plaintext content is JSON metadata:
- ```json
- {
- "type": "file",
- "file_id": "abc123",
- "filename": "document.pdf",
- "mime_type": "application/pdf",
- "size": 1048576,
- "thumbnail": "<base64-encoded-encrypted-thumbnail>"
- }
- ```
- - The recipient decrypts this metadata, then downloads the encrypted file by `file_id`, then decrypts the file client-side
+   - Send a regular encrypted message through the WebSocket, but the plaintext content is JSON:
+     ```json
+     {
+       "type": "file",
+       "file_id": "abc123",
+       "key": "<base64url file key>",
+       "chunks": 11,
+       "filename": "document.pdf",
+       "mime_type": "application/pdf",
+       "size": 10485760,
+       "thumbnail": "<small base64 image>"
+     }
+     ```
+   - The recipient decrypts this, then downloads the chunks by `file_id`, then decrypts them with the key
+   - Existing messages are plain text, not JSON. Decide how a client tells them apart
 
-5. **For images: generate encrypted thumbnails**
- - Before uploading, use `<canvas>` to resize the image to a thumbnail (200x200)
- - Encrypt the thumbnail separately
- - Include the encrypted thumbnail inline in the message (it is small enough)
- - Render the thumbnail immediately, load the full image on click
+5. **For images: generate thumbnails**
+   - Before uploading, use `<canvas>` to resize the image to a thumbnail (200x200)
+   - Include it inline in the message. It is encrypted with everything else, and it has to fit into the 50,000 characters together with the rest
+   - Render the thumbnail immediately, load the full image on click
 
 **Security considerations:**
-- Validate file size limits on the backend to prevent DoS (suggest 100MB max)
-- The server validates file size and MIME type headers, but cannot verify encrypted content matches the claimed MIME type. The client must validate after decryption.
-- Consider using separate encryption keys for files vs. text messages. If a file key is compromised, it should not compromise the text message ratchet.
-- Strip EXIF data from images before encryption (EXIF contains GPS coordinates, camera model, timestamps)
+- Validate size limits on the backend to prevent DoS (suggest 100MB max), and limit how much one account can store
+- The server cannot check what is inside. The client must treat a decrypted file as hostile: show known image types, offer everything else as a download, and never open HTML or SVG on the site's own origin
+- Strip EXIF data from images before encryption (EXIF contains GPS coordinates, camera model, timestamps). Drawing to a canvas and exporting it again does that
+- The key travels in the ratchet message, so it inherits its forward secrecy. The blob on the server does not disappear by itself. Delete it when the room is deleted (`delete_room` in `surreal_manager.py`), and think about files whose message was never sent
 
 **Chunked encryption detail:**
 
-For files over 1MB, you need a chunking strategy. Here is a concrete approach:
+1. Split the file into chunks of a fixed size, for example 1,000,000 bytes. With the nonce and the tag that still fits under the limit of nginx, which is 1,048,576
+2. Encrypt chunk `i` with the file key and a fresh nonce, with `file_id`, `i`, and the total number of chunks as associated data
+3. The associated data binding prevents an attacker from reordering, duplicating, or truncating chunks. The total number also stands in the message, so the recipient knows when something is missing
+4. Upload chunks sequentially or in parallel, each with its nonce in front
 
-1. Split the file into 1MB (1,048,576 byte) chunks
-2. For each chunk, derive a per-chunk key: `chunk_key_i = HKDF(message_key, salt=uint32_to_bytes(i), info=b'file_chunk')`
-3. Encrypt each chunk: `encrypted_chunk_i = AES-GCM(chunk_key_i, chunk_i, associated_data=file_id || chunk_index || total_chunks)`
-4. The associated data binding prevents an attacker from reordering, duplicating, or truncating chunks
-5. Upload chunks sequentially or in parallel (the server stores them as `{file_id}_chunk_{i}`)
+Read the file in chunks as well. `file.slice(start, end).arrayBuffer()` loads one piece, while `file.arrayBuffer()` puts all of it into memory at once and makes the chunks pointless.
 
-On the receiving end:
-1. Download all chunks
-2. Derive the same per-chunk keys from the message key
-3. Decrypt each chunk, verify the associated data
-4. Concatenate decrypted chunks to reconstruct the original file
+On the receiving end, download, decrypt, and append one chunk at a time. Never show a file before the last chunk has verified.
 
 **Progress tracking:**
-
-For large files, display upload/download progress:
 - Track bytes uploaded/downloaded vs. total file size
 - Show a progress bar in the `MessageBubble` component
 - Allow cancellation mid-transfer (clean up partial uploads on the server)
 
 **How to test:**
 - Send a small text file (.txt, under 1KB) between two users, verify the recipient can download and decrypt it
-- Send an image (.png, under 5MB), verify a thumbnail appears immediately and the full image loads on click
+- Send an image (.png, under 5MB), verify a thumbnail appears immediately and the full image loads on click. Test with the production stack too, because only there the content security policy applies
 - Send a large file (over 10MB), verify chunked encryption works and a progress bar appears
-- Verify the server filesystem contains only encrypted blobs (open a stored file in a hex editor, confirm it looks like random data)
+- Verify the server only holds encrypted blobs (open a stored file in a hex editor, confirm it looks like random data) and that no file name appears in its logs or databases
 - Send a file to an offline user, verify they can download and decrypt it when they come online
-- Cancel a large file upload mid-transfer, verify partial data is cleaned up
-- Send a file with a tampered chunk (flip one byte), verify decryption fails with an authentication error
+- Swap two chunks on the server, then flip one byte in another, and verify that both are detected
 
 ---
 
 ### Challenge 7: Multi-Device Sync
 
-**What to build:** Allow a user to be logged in on multiple devices simultaneously, with messages synced across all devices while maintaining E2E encryption.
+**What to build:** Allow a user to be logged in on multiple devices simultaneously, with messages reaching all devices while maintaining E2E encryption.
 
-**Why it matters:** This is one of the hardest problems in E2E encrypted messaging. Signal uses the "linked devices" approach where each device has its own identity key and its own ratchet session with every contact. WhatsApp uses a multi-device architecture where the phone is the primary device and other devices get proxy sessions. iMessage gives each device its own key pair and encrypts each message N times (once per recipient device).
+**Why it matters:** This is one of the hardest problems in E2E encrypted messaging, and it is the most visible limit of this project: a second browser takes the account over from the first, which can then neither read nor write until it is loaded again. Real messengers solve it in different ways. Signal copies the account's identity key to a linked device and gives each device its own prekeys and sessions. WhatsApp and iMessage give each device keys of its own and encrypt each message once per device.
 
-Each approach has different properties for security, UX, and complexity. This challenge uses Signal's approach because it is the most secure and the codebase already supports multiple WebSocket connections per user.
+This challenge gives each device its own identity key. No private key ever has to leave the browser that made it, and it fits the way the code is built.
 
 **What you will learn:**
 - Multi-device identity key management
 - Session multiplication (N devices means N separate ratchet sessions per contact)
 - Device linking and verification
-- Conflict resolution in distributed cryptographic state
+- What changes when a single assumption, "one identity per account", is removed
 
 **Where to start reading:**
 
-- `backend/app/core/websocket_manager.py` stores `active_connections: dict[UUID, list[WebSocket]]` which already supports multiple connections per user
-- `backend/app/core/websocket_manager.py` enforces `WS_MAX_CONNECTIONS_PER_USER` (default 5, see `config.py`)
-- `backend/app/core/websocket_manager.py` iterates over ALL connections for a user when sending a message
-- `backend/app/services/backend/app/services/prekey_service.py` initializes user keys with identity key, signed prekey, and one-time prekeys
-- `backend/app/models/IdentityKey.py` stores one identity key per user (this needs to change)
-- `backend/app/services/backend/app/services/message_service.py` `initialize_conversation` creates one ratchet per user pair (this also needs to change)
+Follow the assumption through the code. It is in more places than you expect:
+
+- `backend/app/models/IdentityKey.py`: `user_id` is unique, so there is one identity per account
+- `store_client_keys` in `backend/app/services/prekey_service.py`: a new identity replaces the old one and retires its one-time prekeys
+- `SendMessageWS` in `backend/app/schemas/websocket.py`: one ciphertext, one `sender_identity`, and one `recipient_identity`
+- `_send_message` in `backend/app/services/websocket_service.py`: refuses a message from or for any identity but the published one
+- The index `one_message_per_attempt` in `backend/app/core/surreal_manager.py`: one stored message per `temp_id`
+- `_deliver` in `backend/app/services/message_service.py`: sends the same ciphertext to every socket a user has open
+- `PeerRecord` and `encrypt` in `frontend/src/crypto/crypto-service.ts`: a list of sessions per contact, of which one is used for sending
+- `withOpenedSession` and `maintainKeys` in the same file: a second identity can only mean that the first one was replaced, and the date of the last message says which of the two is in use
+
+Signal's specification of the Sesame algorithm (https://signal.org/docs/specifications/sesame/) describes how to manage sessions with many devices. The way this project keeps several sessions per contact and prefers the last one used is a small piece of it.
 
 **Architecture change:**
 
 Currently, the relationship is:
 ```
-Alice ----[one ratchet session]----> Bob
+Alice ----[one active session]----> Bob
 ```
 
 With multi-device, it becomes:
 ```
-Alice-Phone ----[ratchet A1-B1]----> Bob-Phone
-Alice-Phone ----[ratchet A1-B2]----> Bob-Laptop
-Alice-Laptop ----[ratchet A2-B1]----> Bob-Phone
-Alice-Laptop ----[ratchet A2-B2]----> Bob-Laptop
+Alice-Phone  ----[session A1-B1]----> Bob-Phone
+Alice-Phone  ----[session A1-B2]----> Bob-Laptop
+Alice-Phone  ----[session A1-A2]----> Alice-Laptop
+
+Alice-Laptop ----[session A2-B1]----> Bob-Phone
+Alice-Laptop ----[session A2-B2]----> Bob-Laptop
+Alice-Laptop ----[session A2-A1]----> Alice-Phone
 ```
 
-If Alice has 2 devices and Bob has 3 devices, there are 2 x 3 = 6 ratchet sessions between them. When Alice sends a message to Bob, she encrypts it 3 times (once per Bob device). Each of Bob's devices decrypts independently.
+If Alice has 2 devices and Bob has 3 devices, there are 2 x 3 = 6 sessions between them, plus the ones between each person's own devices. The last part is easy to forget. Without it, a message Alice writes on her phone never shows up on her laptop.
 
 **Implementation phases:**
 
 **Phase 1: Database schema changes**
-- Add a `device_id` column to the `IdentityKey`, `SignedPrekey`, and `OneTimePrekey` models. Change the unique constraint on `IdentityKey` from `(user_id)` to `(user_id, device_id)`.
-- Add a `devices` table: `device_id`, `user_id`, `device_name`, `created_at`, `last_active`.
-- Client-side ratchet state in `frontend/src/crypto/key-store.ts` becomes keyed on `(peer_user_id, peer_device_id)` instead of just `peer_id`.
+- Add a `devices` table: id, user, name, created, last active
+- Add a `device_id` column to the `IdentityKey`, `SignedPrekey`, and `OneTimePrekey` models. Change the unique constraint on `IdentityKey` from `(user_id)` to `(user_id, device_id)`
+- Write the migration with `just migration "add devices"`, and think about what it does with the keys that exist
+- Client-side, sessions in `PeerRecord` need to know which device they belong to
 
 **Phase 2: Device registration**
-- When a user registers a new device (via WebAuthn), generate a new identity key pair for that device.
-- Each device uploads its own prekey bundle (identity key, signed prekey, one-time prekeys).
-- The prekey bundle endpoint (`backend/app/services/prekey_service.py`) needs a `device_id` parameter.
+- When an account opens the chat in a browser without keys, it registers a device and uploads its own keys
+- `GET /encryption/prekey-bundle/{user_id}` returns one bundle per device
+- A `Connection` in `websocket_manager.py` must know which device is on the other end
 
 **Phase 3: Message fan-out**
-- Alice's client fetches all of Bob's per-device prekey bundles, then runs X3DH and encrypts once per device.
-- The WebSocket payload from Alice to the server now carries `device_id` alongside `recipient_id`.
-- The forwarding logic in `backend/app/services/websocket_service.py:handle_encrypted_message` routes each ciphertext to the recipient device's connection.
+- Alice's client encrypts once per device of Bob's and once per other device of her own, all under the lock for that contact, all saved in one transaction
+- The message to the server carries one entry per device: device id, identity, ciphertext, nonce, header
+- The check of `sender_identity` asks a different question from now on. It is no longer whether this is *the* identity of the account, but whether it is one of its devices
+- The server compares the list with the devices it knows. If one is missing or gone, it refuses with the current list. This is `stale_identity`, grown up, and it needs the same caution: the list comes from the server. A device that was linked by one Alice already knows (see phase 4) can be added without a question. For any other, hold the message back and ask her, as `rejectMessage` does
+- Each device only gets its own entry, live and from the history
 
 **Phase 4: Device linking**
-- A new device should NOT just register independently. It should be "linked" by an existing device.
-- Linking flow: new device displays a QR code containing its temporary public key. Existing device scans the QR code, performs a key exchange with the new device, and uploads a "device link" record to the server.
-- Without linking, the server could register a rogue device and intercept messages.
-
-**Message delivery to multiple devices:**
-
-When Alice sends a message to Bob (who has 3 devices), the flow is:
-
-1. Alice's client fetches prekey bundles for ALL of Bob's devices: `GET /encryption/prekey-bundle/{bob_id}?all_devices=true`
-2. Alice performs X3DH separately with each device's prekey bundle (3 separate key exchanges)
-3. Alice encrypts the message 3 times (once per ratchet session)
-4. Alice sends 3 encrypted payloads to the server, each tagged with `(recipient_id, device_id)`
-5. The server forwards each payload to the correct device
-
-This means the `store_encrypted_message` function at `backend/app/services/message_service.py` needs a `device_id` field. The SurrealDB message schema changes from `{sender_id, recipient_id, ciphertext}` to `{sender_id, sender_device_id, recipient_id, recipient_device_id, ciphertext}`.
+- A new device should NOT just register independently. It should be "linked" by an existing device
+- Linking flow: the new device shows a QR code with its identity key. An existing device scans it and signs the key with its own. Contacts and the user's other devices check that signature
+- Without linking, the server could register a rogue device and receive a copy of every message
 
 **Device verification:**
 
-How does Alice know she is encrypting to Bob's real devices and not a rogue device injected by the server? This is the same trust problem as the single-device case, but magnified. Each device has its own "safety number" (a hash of the identity key pair). Users should verify safety numbers for each device, not just each contact.
-
-Consider implementing a device list that shows all registered devices with their safety numbers:
+How does Alice know she is encrypting to Bob's real devices and not a rogue device injected by the server? This is the same trust problem as the single-device case, but magnified. The safety number has to cover all of a person's devices, and it changes whenever one is added or removed. Consider showing a device list:
 ```
 Bob's Devices:
- Phone (registered Jan 15) - Safety: 4a7b 2c3d ...
- Laptop (registered Jan 20) - Safety: 9f1e 8d2c ...
- Tablet (registered Feb 1) - Safety: 3b5a 7c4e ...
+  Phone   (linked Jan 15)
+  Laptop  (linked Jan 20, by Phone)
+  Tablet  (linked Feb 1, by Phone)
 ```
 
 **How to test:**
-- Register two devices for the same user (two different browser profiles or one regular + one incognito)
+- Register two devices for the same user (two different browsers)
 - Send a message from a third user to the multi-device user
 - Verify BOTH devices receive and can decrypt the message independently
+- Send from one device and verify the message appears on the sender's other device
 - Verify each device has independent ratchet state (advancing the ratchet on device A does not affect device B)
 - Disconnect one device, send messages, reconnect, and verify the reconnected device catches up
-- Register a third device and verify it establishes new ratchet sessions with all existing contacts
 - Remove a device and verify it can no longer decrypt new messages
 
 ---
@@ -458,168 +422,161 @@ Bob's Devices:
 
 ### Challenge 8: Group Encryption with Sender Keys
 
-**What to build:** Implement group chat encryption using the Sender Keys protocol (used by Signal for group messaging). In a group chat, each member has a "sender key" that they distribute to all other members. When sending a group message, you encrypt once with your sender key, and all members can decrypt.
+**What to build:** Implement group chat encryption using Sender Keys, the approach Signal and WhatsApp use for groups. In a group chat, each member has a "sender key" that they distribute to all other members. When sending a group message, you encrypt once with your sender key, and all members can decrypt.
 
-**Why it matters:** In 1:1 encryption, you encrypt each message once. In a group of N members, the naive approach encrypts each message N-1 times (once per other member). Sender Keys reduce this to O(1) encryption per message, which matters at scale. A group of 1000 members would require 999 encryptions per message without Sender Keys.
+**Why it matters:** In 1:1 encryption, you encrypt each message once. In a group of N members, the naive approach encrypts each message N-1 times (once per other member). Sender Keys reduce this to one encryption per message, which matters at scale. A group of 1000 members would require 999 encryptions per message without Sender Keys.
 
-Signal uses Sender Keys for group chats. WhatsApp adopted the same approach. The tradeoff is weaker forward secrecy compared to the Double Ratchet, because the sender key chain only ratchets forward (no DH ratchet).
+The tradeoff is weaker security compared to the Double Ratchet, because the sender key chain only ratchets forward (no DH ratchet). A stolen sender key stays useful until it is replaced.
 
 **What you will learn:**
-- Sender Keys protocol design and implementation
+- Sender Keys design and implementation
 - Group key distribution and rotation
 - Member addition/removal key management
 - The security tradeoffs between O(1) group encryption and O(N) pairwise encryption
 
 **Why this is hard:**
-- Adding a new member requires distributing ALL existing sender keys to them (via 1:1 encrypted channels)
+- Adding a new member requires every member to give them their sender key (via 1:1 encrypted channels)
 - Removing a member requires rotating ALL sender keys (the removed member knows the old keys and could derive all future chain keys from them)
 - Members who miss a key rotation cannot decrypt new messages until they receive the new sender key
-- Forward secrecy is weaker than 1:1. Compromising a sender key exposes ALL future messages from that sender until the next rotation.
+- Break-in recovery is missing. Compromising a sender key exposes ALL future messages from that sender until the next rotation
 
 **Where to start reading:**
 
-- `backend/app/api/rooms.py` creates rooms with participants. This is where group support starts.
-- `frontend/src/crypto/double-ratchet.ts` has the chain key derivation (`_kdf_ck`) which is the same pattern used in Sender Keys (single-direction chain)
-- `backend/app/core/websocket_manager.py` `broadcast_to_room` sends to all room members
-- `frontend/src/crypto/frontend/src/crypto/primitives.ts` AES-GCM encryption works for sender key messages too
+- `RoomType` in `backend/app/core/enums.py` has a single value, `DIRECT`. Search for everything that relies on it
+- `create_room` in `backend/app/api/rooms.py` and in `surreal_manager.py` take exactly two people, and the index `one_room_per_pair` allows them only one room
+- `SendMessageWS` has one recipient, and `mark_read` stores one `read_at` per message
+- `getOtherParticipant` in `frontend/src/stores/rooms.store.ts` assumes there is only one other person. `findReplaced` in `people-store.ts` remembers that one, and `isFromPeer` in `message.service.ts` ignores everybody else. With a group, somebody has to decide who may add a member, and the clients have to be able to check it
+- `deriveMessageKey` in `frontend/src/crypto/double-ratchet.ts` is the same single-direction chain that Sender Keys use
+- `cryptoService.encrypt` gives you a secure channel to each member. You will use it to hand out sender keys
 
 **Implementation phases:**
 
 **Phase 1: Research**
 
-Read Signal's Sender Keys specification. Understand the difference between "sender key distribution messages" (sent via 1:1 ratchets) and regular group messages (encrypted with the sender key).
+Signal's list of specifications does not include Sender Keys. Read "WhatsUpp with Sender Keys? Analysis, Improvements and Security Proofs" by Balbás, Collins, and Gajland (https://eprint.iacr.org/2023/1385), which describes the protocol precisely and lists its weaknesses. Then skim MLS (RFC 9420), the standard that solves the same problem with a tree of keys, so that you know what you are trading away.
 
-A sender key is a pair: `(chain_key, signing_key)`. The chain key advances like a single-direction ratchet (HMAC-based). The signing key authenticates the sender.
+A sender key consists of a chain key and a signing key pair. The chain key advances like a single-direction ratchet (HMAC-based). The signing key authenticates the sender. It is needed because every member holds the same chain key. Without a signature, any member could write messages in the name of any other.
 
-**Phase 2: Database schema**
+**Phase 2: Where things are stored**
 
-Create these tables in SurrealDB:
+The server needs to know the group and its members, and nothing else:
+
+```
+rooms              room_type: "group", and a name if you accept that
+                   the server can read it
+room_participants  one seat per member, as today
+```
+
+Sender keys go into a new object store in each member's IndexedDB:
 
 ```
 sender_keys {
- group_id: string,
- user_id: string,
- chain_key: bytes,
- chain_iteration: int,
- signing_public_key: bytes,
- created_at: datetime
-}
-
-group_members {
- group_id: string,
- user_id: string,
- role: string, // "admin" | "member"
- joined_at: datetime
+  room_id, sender_id     which chain this is
+  chain_key              current position of the chain
+  chain_iteration        its number
+  signing_public_key     to check the sender's signature
 }
 ```
+
+Never store a chain key on the server. Whoever has it can read every following message of that sender. A design that puts this table into SurrealDB is a group chat with TLS and extra steps.
 
 **Phase 3: Implementation**
 
 1. **Group creation:** When Alice creates a group with Bob and Carol:
- - Alice generates a sender key pair: `(chain_key_alice, signing_key_alice)`
- - Alice sends her sender key to Bob via their existing 1:1 encrypted channel (Double Ratchet)
- - Alice sends her sender key to Carol the same way
- - Bob and Carol do the same (each distributes their sender key to all other members)
- - Result: each member has N-1 sender keys (one per other member)
+   - Alice generates a chain key and a signing key pair
+   - Alice sends the chain key and the public signing key to Bob via their existing 1:1 encrypted channel (Double Ratchet), and to Carol the same way
+   - Bob and Carol do the same (each distributes their sender key to all other members)
+   - Result: each member has N-1 sender keys (one per other member), plus their own
 
 2. **Sending a message:** Alice encrypts the group message:
- - Derive message key: `message_key = HMAC-SHA256(chain_key, 0x01)`
- - Advance chain: `chain_key = HMAC-SHA256(chain_key, 0x02)`
- - Encrypt: `ciphertext = AES-GCM(message_key, plaintext)`
- - Sign: `signature = Ed25519.sign(signing_key, ciphertext)`
- - Broadcast ciphertext + signature + chain_iteration to the group
+   - Derive message key: `message_key = HMAC-SHA256(chain_key, 0x01)`
+   - Advance chain: `chain_key = HMAC-SHA256(chain_key, 0x02)`
+   - Encrypt: `ciphertext = AES-GCM(message_key, plaintext, ad)`, where `ad` names the room, the sender, and the iteration
+   - Sign: `signature = Ed25519.sign(signing_key, ad || ciphertext)`
+   - Send ciphertext, signature, and iteration once. The server forwards them to all members
 
 3. **Receiving a message:** Bob decrypts:
- - Look up Alice's sender key by `(group_id, sender_id)`
- - If `chain_iteration > local_iteration`: advance chain key to catch up
- - Derive the message key, decrypt, verify signature
+   - Look up Alice's sender key by `(room_id, sender_id)`
+   - Verify the signature first
+   - If the iteration is ahead of his copy: advance the chain to catch up, keeping the skipped keys, with the same kind of limits as `skipMessageKeys`
+   - Derive the message key and decrypt. As in `decryptMessage`, nothing is saved before that has worked
 
 4. **Member removal:** When Carol is removed:
- - Alice generates a NEW sender key pair
- - Alice distributes the new sender key to Bob (but NOT Carol)
- - Bob does the same
- - Carol still has the old sender keys but they are no longer used
+   - Alice and Bob each generate a NEW sender key
+   - They distribute the new keys to each other (but NOT Carol)
+   - Carol still has the old sender keys but they are no longer used
 
 5. **Member addition:** When Dave joins:
- - All existing members distribute their current sender keys to Dave via 1:1 channels
- - Dave generates and distributes his sender key to all members
+   - All existing members send their current sender keys to Dave via 1:1 channels
+   - Dave generates and distributes his sender key to all members
 
 **Key rotation strategy:**
 
-Sender keys should rotate periodically, not just on member removal. Consider rotating after every 100 messages or every 24 hours, whichever comes first. This limits the blast radius of a compromised sender key: an attacker who obtains Alice's sender key can only decrypt messages from Alice's current chain, not past chains.
-
-When a sender key rotates:
-1. The sender generates a new sender key pair
-2. The sender distributes the new key to all group members via 1:1 encrypted channels
-3. The sender includes a "key rotation" flag in the first message with the new key
-4. Recipients who receive a message with an unknown sender key chain must request a key distribution message
+Sender keys should rotate periodically, not just on member removal. Consider rotating after every 100 messages or every 24 hours, whichever comes first. This limits the blast radius of a compromised sender key: an attacker who obtains Alice's sender key can only decrypt messages from Alice's current chain, not past or future chains.
 
 **Error handling for missed key distributions:**
 
-If Bob misses a key distribution (he was offline when Alice rotated her sender key), he cannot decrypt Alice's new messages. Handle this gracefully:
-1. Bob receives a message from Alice with an unknown chain iteration
-2. Bob's client sends a "request sender key" message to Alice via 1:1 channel
-3. Alice re-distributes her current sender key to Bob
-4. Bob can now decrypt the buffered messages
+If Bob misses a key distribution, he cannot decrypt Alice's new messages. Handle this gracefully:
+1. Bob receives a message from Alice for a chain he does not know
+2. Bob's client keeps the ciphertext and asks Alice for the sender key via the 1:1 channel
+3. Alice sends her current sender key to Bob, after checking that he is still a member
+4. Bob can now decrypt the messages he kept
 
 This recovery mechanism is critical. Without it, a single missed key distribution permanently breaks the group for that member.
 
 **How to test:**
 - Create a group with 3 users
 - Send a message from each user, verify all members can decrypt
-- Remove one member, send a new message, verify the removed member cannot decrypt
-- Add a new member, verify they can decrypt new messages
-- Verify they cannot decrypt messages sent before they joined (unless you explicitly implement history sharing)
+- Let one member try to forge a message from another, verify the signature check catches it
+- Remove one member, send a new message, verify the removed member cannot decrypt it even if they get hold of the ciphertext
+- Add a new member, verify they can decrypt new messages but not ones sent before they joined
 - Take one member offline, rotate a sender key, bring them back online, verify they can recover via the key re-request mechanism
 - Send 101 messages from one user and verify automatic key rotation triggers
+- Dump the server's databases and verify that no sender key is in there
 
 ---
 
-### Challenge 9: Post-Quantum Key Exchange (Hybrid X25519 + Kyber)
+### Challenge 9: Post-Quantum Key Exchange (Hybrid X25519 + ML-KEM)
 
-**What to build:** Add a hybrid key exchange that combines classical X25519 with CRYSTALS-Kyber (ML-KEM), making the initial key agreement resistant to quantum computer attacks while maintaining security against classical computers.
+**What to build:** Add a hybrid key exchange that combines classical X25519 with ML-KEM (standardized from CRYSTALS-Kyber), making the initial key agreement resistant to quantum computer attacks while maintaining security against classical computers.
 
-**Why it matters:** Quantum computers running Shor's algorithm can break all current public-key cryptography based on the discrete logarithm problem, including X25519 and Ed25519. This is not hypothetical timeline speculation. Signal added post-quantum protection (PQXDH) in September 2023. Google Chrome uses hybrid ML-KEM for TLS since 2024. NIST finalized the ML-KEM standard (FIPS 203) in August 2024.
+**Why it matters:** Quantum computers running Shor's algorithm could break all current public-key cryptography based on the discrete logarithm problem, including X25519 and Ed25519. Nobody knows when a large enough machine will exist, but the industry is not waiting. Signal added post-quantum protection to its key agreement (PQXDH) in September 2023 and to its ratchet in October 2025. NIST finalized the ML-KEM standard (FIPS 203) in August 2024.
 
-The threat model that motivates this is "harvest now, decrypt later." An adversary records encrypted traffic today, stores it, and decrypts it in 10 years when they have a quantum computer. Hybrid PQ protection prevents this.
+The threat model that motivates this is "harvest now, decrypt later." An adversary records encrypted traffic today, stores it, and decrypts it years later when they have a quantum computer. Hybrid PQ protection prevents this.
 
 **What you will learn:**
 - Post-quantum cryptography fundamentals (lattice-based key encapsulation)
 - Hybrid key exchange design (classical + PQ combined)
-- CRYSTALS-Kyber / ML-KEM key encapsulation mechanism
-- Updating a production cryptographic protocol without breaking backwards compatibility
+- The difference between a key encapsulation mechanism and Diffie-Hellman
+- Updating a cryptographic protocol without opening a way to downgrade it
 
 **Where to start reading:**
 
-- `frontend/src/crypto/x3dh.ts` is `perform_x3dh_sender`. This is the exact function you will modify.
-- `frontend/src/crypto/x3dh.ts` is where the DH shared secrets are combined:
- ```python
- dh1 = alice_ik_private.exchange(bob_spk_public)
- dh2 = alice_ek_private.exchange(bob_ik_public)
- dh3 = alice_ek_private.exchange(bob_spk_public)
- # dh4 = alice_ek_private.exchange(bob_opk_public) (optional)
- key_material = dh1 + dh2 + dh3 [+ dh4]
- ```
-- `frontend/src/crypto/x3dh.ts` is where HKDF derives the shared key:
- ```python
- f = b'\xff' * X25519_KEY_SIZE
- hkdf = HKDF(algorithm=hashes.SHA256, length=X25519_KEY_SIZE,
- salt=b'\x00' * X25519_KEY_SIZE, info=b'X3DH')
- shared_key = hkdf.derive(f + key_material)
- ```
-- `backend/pyproject.toml:30` already includes `liboqs-python>=0.14.1` in dependencies
+- `initiateX3DH`, `receiveX3DH`, and `deriveSecret` in `frontend/src/crypto/x3dh.ts`. These are the functions you will modify. `deriveSecret` is where the DH results are combined:
+  ```typescript
+      shared_key: await hkdfDerive(
+        concatBytes(X3DH_F_PREFIX, ...dhResults),
+        EMPTY_SALT,
+        X3DH_INFO,
+        HKDF_OUTPUT_SIZE
+      ),
+  ```
+- `X3DHHeader` in `frontend/src/types/encryption.ts`, the handshake data that goes out with every message until the other side answers
+- `publishKeys` in `frontend/src/crypto/crypto-service.ts` and `store_client_keys` in `backend/app/services/prekey_service.py`, for the new kind of prekey
+- `HEADER_MAX_LENGTH` in `backend/app/config.py`
 
 **The hybrid approach:**
 
 The key insight is that you combine BOTH classical and post-quantum shared secrets. If either one is secure, the combined result is secure. This means:
-- If Kyber is broken but X25519 is not, you are still safe (classical security)
-- If X25519 is broken (quantum computer) but Kyber is not, you are still safe (PQ security)
-- Both must be broken simultaneously to compromise the session
+- If ML-KEM is broken but X25519 is not, you are still safe (classical security)
+- If X25519 is broken (quantum computer) but ML-KEM is not, you are still safe (PQ security)
+- Both must be broken to compromise the session
+
+PQXDH does it by appending the new secret to the DH results before the same HKDF:
 
 ```
-Classical: SK_classical = HKDF(DH1 || DH2 || DH3 [|| DH4])
-Post-quantum: SK_pq = Kyber.Decapsulate(ciphertext, secret_key)
-Combined: SK = HKDF(SK_classical || SK_pq, info=b'PQXDH')
+SS, CT = ML-KEM.Encapsulate(Bob's KEM prekey)
+SK     = HKDF(F || DH1 || DH2 || DH3 [|| DH4] || SS)
 ```
 
 **Implementation phases:**
@@ -630,121 +587,107 @@ Read these specifications:
 - Signal's PQXDH specification: https://signal.org/docs/specifications/pqxdh/
 - NIST FIPS 203 (ML-KEM): https://csrc.nist.gov/pubs/fips/203/final
 
-Understand the difference between a KEM (Key Encapsulation Mechanism) and a DH exchange. In Kyber:
-- Bob generates a Kyber keypair and publishes the public key
-- Alice calls `Encapsulate(bob_public_key)` which returns `(shared_secret, ciphertext)`
-- Alice sends `ciphertext` to Bob
-- Bob calls `Decapsulate(ciphertext, bob_private_key)` which returns `shared_secret`
-- Both sides now have the same `shared_secret`
+Understand the difference between a KEM (Key Encapsulation Mechanism) and a DH exchange:
+- Bob generates an ML-KEM keypair and publishes the public key
+- Alice calls encapsulate with Bob's public key, which returns a shared secret and a ciphertext
+- Alice sends the ciphertext to Bob
+- Bob calls decapsulate with the ciphertext and his private key, which returns the same shared secret
 
-**Phase 2: Prekey bundle extension**
+**Phase 2: Get ML-KEM into the browser**
 
-1. Add a `kyber_public_key` field to the `PreKeyBundle` dataclass at `frontend/src/crypto/x3dh.ts`
-2. When generating prekeys (`backend/app/services/prekey_service.py`), also generate a Kyber keypair using `liboqs-python`:
- ```python
- import oqs
- kem = oqs.KeyEncapsulation("Kyber768")
- kyber_public = kem.generate_keypair
- kyber_private = kem.export_secret_key
- ```
-3. Store the Kyber public key in the prekey bundle, private key in the database
+Key generation, encapsulation, and decapsulation all happen in the browser, like everything else that touches a secret. WebCrypto is gaining ML-KEM, but not every browser has it yet. Until then, a library such as `@noble/post-quantum` does the job. That breaks this project's rule of having no third-party cryptography, so write down why you accept it. Pin the exact version, and wrap it in `primitives.ts` so that only one file changes when browsers catch up.
 
-**Phase 3: X3DH extension**
+**Phase 3: Prekey bundle extension**
 
-Modify `perform_x3dh_sender` at `frontend/src/crypto/x3dh.ts`:
+1. Bob publishes ML-KEM prekeys, signed with his Ed25519 key like the signed prekey. PQXDH uses one-time KEM prekeys plus a "last-resort" one that is reused when they run out
+2. Add columns or a table for them. A public key is 1,184 bytes, which does not fit into the existing `VARCHAR(64)`. Write a migration with `just migration`
+3. Extend `ClientKeysUpload`, `PreKeyBundle`, and the types in `encryption.ts`
 
-1. After computing the classical `key_material` , check if the bundle includes a Kyber key
-2. If yes: encapsulate against the Kyber public key to get `(pq_shared_secret, pq_ciphertext)`
-3. Concatenate: `combined_material = key_material + pq_shared_secret`
-4. Change the HKDF info parameter: `info=b'PQXDH'` (to distinguish from classical sessions)
-5. Include `pq_ciphertext` in the `X3DHResult` so it can be sent to the recipient
+**Phase 4: X3DH extension**
 
-Modify `perform_x3dh_receiver` at `frontend/src/crypto/x3dh.ts`:
+In `initiateX3DH`:
+1. Verify the signature on the KEM prekey too
+2. Encapsulate, and append the shared secret to `dhResults` in `deriveSecret`
+3. Change the HKDF info. PQXDH uses a string that names all four parameters, such as `MyProtocol_CURVE25519_SHA-512_CRYSTALS-KYBER-1024`. Sessions with different ingredients must never derive the same key
+4. Put the KEM ciphertext, and which KEM prekey was used, into the handshake. The handshake names the other prekeys by their public key. Here that would be another 1,579 characters, so use a short id or a hash
+5. Add both to the `written` list in `deriveSecret`, so that the associated data covers them like the rest of the handshake. Section 4.12 of the PQXDH specification describes an attack that this prevents for some KEMs
 
-1. After computing the classical key material, check if a PQ ciphertext was provided
-2. If yes: decapsulate to recover `pq_shared_secret`
-3. Combine and derive as above
+In `receiveX3DH`: load the private KEM key, decapsulate, and append the secret in the same position.
 
-**Phase 4: Backwards compatibility**
+**Phase 5: Compatibility without a downgrade**
 
-If the peer does not have a Kyber public key in their prekey bundle (they have not upgraded), fall back to classical-only X3DH. The code path at `frontend/src/crypto/x3dh.ts` already handles the optional one-time prekey with an if/else. Use the same pattern for Kyber.
+If a contact has no KEM prekey (they have not updated), you could fall back to classical X3DH. Think about who decides that. The bundle comes from the server, and a malicious server can simply leave the KEM prekey out. A silent fallback is a switch that turns your new protection off. Show it in the interface, refuse it for contacts who had one before, or give it an end date.
 
 **Key sizes to be aware of:**
 - X25519 public key: 32 bytes
-- Kyber-768 public key: 1184 bytes
-- Kyber-768 ciphertext: 1088 bytes
-- Kyber-768 shared secret: 32 bytes
+- ML-KEM-768 public key: 1184 bytes (1,579 characters in base64url)
+- ML-KEM-768 ciphertext: 1088 bytes (1,451 characters in base64url)
+- ML-KEM-768 shared secret: 32 bytes
 
-The prekey bundle size increases significantly. Plan for this in your database schema and WebSocket message size limits.
+The ciphertext is repeated in every message until the other side answers. A header with a handshake is about 540 characters today, and the server's limit is 2,048. Do the sum before you find out the hard way.
+
+**What this does not give you:** Identity keys stay classical, so a quantum attacker who is active during the handshake could still impersonate someone. And the Double Ratchet heals with X25519 only, so a session broken by a quantum computer stays broken. Signal's answer to the second part is the Triple Ratchet, described in the current Double Ratchet specification.
 
 **How to test:**
-- Two PQ-capable clients establish a session. Verify the shared key differs from a classical-only session with the same key material.
-- A PQ-capable client talks to a classical-only client. Verify it falls back gracefully.
-- Generate 1000 PQ sessions and verify all shared keys are unique.
-- Benchmark: measure the time for X3DH with and without Kyber. Kyber should add under 10ms.
+- Two PQ-capable clients establish a session. Verify the shared key differs from a classical-only session with the same key material
+- Extend the tests in `x3dh.test.ts`: a swapped KEM prekey and a swapped signature must be refused
+- Change one byte of the KEM ciphertext. ML-KEM does not report an error, it returns a different secret. Verify that the first message fails to decrypt and nothing is saved
+- Let your test server leave out the KEM prekey, and verify that the user finds out
+- Benchmark: measure the time for `initiateX3DH` with and without ML-KEM. It should add a few milliseconds at most
 
 ---
 
 ### Challenge 10: Disappearing Messages with Cryptographic Enforcement
 
-**What to build:** Messages that automatically delete after a configurable time period, with the deletion enforced cryptographically. The decryption key is destroyed after the timer expires, making the message permanently unreadable even if the ciphertext persists.
+**What to build:** Messages that automatically become unreadable after a configurable time, on both devices, even though their ciphertext may stay on the server.
 
 **Why it matters:** Signal's disappearing messages feature is one of its most popular. But naive implementations just delete the UI element while the data remains in storage. If a forensic examiner recovers the database, the "deleted" messages are still there in plaintext or with intact keys.
 
-This challenge implements true cryptographic deletion: the ciphertext remains in SurrealDB (you cannot guarantee physical deletion from a database), but the key needed to decrypt it is securely destroyed. Without the key, the ciphertext is indistinguishable from random noise.
+In this project, half of the work is already done, and it is worth understanding why. The Double Ratchet destroys each message key right after it was used. Once Bob has opened a message, nothing that either of them still has can decrypt the ciphertext in SurrealDB. What keeps a message alive are the two readable copies: one in Alice's IndexedDB and one in Bob's. Deleting those is the deletion.
 
 **What you will learn:**
 - Cryptographic deletion (destroying keys instead of data)
-- Timer-based key lifecycle management
-- Secure memory wiping (harder than it sounds in JavaScript and Python)
-- Distributed timer synchronization between sender and recipient
+- Timers that keep running while the app is closed
+- What deleting means in a browser, and what it does not
+- Agreement between two people who do not trust the server to pass it on
 
 **Where to start reading:**
 
-- `frontend/src/crypto/double-ratchet.ts` is `_kdf_ck` which derives message keys. Each message gets a unique key.
-- `frontend/src/crypto/double-ratchet.ts` is `_store_skipped_message_keys` with eviction logic -234. This is the pattern you will extend for TTL-based eviction.
-- `frontend/src/crypto/double-ratchet.ts` is `_evict_oldest_skipped_keys` which deletes keys.
-- `frontend/src/crypto/key-store.ts` stores ratchet state in IndexedDB
-- `frontend/src/crypto/frontend/src/crypto/primitives.ts` has `generateRandomBytes` using `crypto.getRandomValues`
+- `frontend/src/crypto/message-store.ts`: every place where readable text is written
+- `takeMessageKey` in `frontend/src/crypto/double-ratchet.ts`: where a key is used up
+- `skipMessageKeys` in the same file: keys that are saved because their message has not arrived yet
+- `settle` in `frontend/src/services/message.service.ts`: what happens when the history contains a message that is not in the local store
+- `markRoomRead` in the same file: the moment a message counts as read
 
 **Implementation approach:**
 
-1. **Conversation setting:** Add a per-conversation setting: `disappear_after_seconds`. Values: 0 (disabled), 30, 300, 3600, 86400, 604800. Store this in the room metadata in SurrealDB.
+1. **The timer belongs inside the encryption.** Add the lifetime in seconds to each message's encrypted content. If it were a setting in SurrealDB, the server could change it, and would know who uses it. This needs a message format that is more than plain text. Challenge 6 needs one too.
 
-2. **Message key storage with TTL:** When a message is encrypted, the message key is normally discarded after encryption. For disappearing messages, the RECIPIENT stores the message key in IndexedDB with a TTL:
- ```
- {
- message_id: "msg_abc123",
- message_key: <32 bytes>,
- created_at: "2025-01-15T14:30:00Z",
- expires_at: "2025-01-15T15:30:00Z" // created_at + disappear_after_seconds
- }
- ```
+2. **Timer starts on read, not on arrival.** The recipient's timer starts when they first see the message. If the recipient is offline for a week, they still get the full duration after reading. The sender's copy starts counting when it is sent.
 
-3. **Timer starts on read, not on send.** The recipient's timer starts when they first decrypt the message. If the recipient is offline for a week, they still get the full timer duration after reading.
+3. **Expire even when nobody is looking.** Store the time of expiry with the message and check it whenever messages are loaded. `setTimeout` alone does nothing while the tab is closed.
 
-4. **Key destruction:** When the timer expires:
- - Frontend: overwrite the key material with random bytes before deleting from IndexedDB. In JavaScript: `crypto.getRandomValues(keyBuffer)` then delete.
- - Backend: just delete the SurrealDB row. The server holds no keys, so there's nothing to wipe — but the recipient's locally-cached plaintext (and message key, if it's still in the skipped-key cache) needs to be overwritten on the client.
+4. **Leave a tombstone.** Delete the text, but keep the message id with a status like `expired`. If you delete the whole record, the next load of the history finds the ciphertext on the server, does not find a local copy, tries to decrypt, fails because the key is gone, and shows "THIS MESSAGE CANNOT BE READ ON THIS DEVICE" where there should be nothing.
 
 5. **UI changes:**
- - Show a countdown timer on disappearing messages
- - After expiration, replace the message content with "[Message expired]"
- - The ciphertext remains in SurrealDB but is now permanently unreadable
+   - Show a countdown on disappearing messages
+   - After expiration, remove the bubble or replace its content with "Message expired"
 
 **The hard parts:**
 
-- What happens if the recipient never reads the message? The sender's copy should still eventually disappear. Implement a "maximum lifetime" that triggers regardless of read status.
-- What about screenshots? You cannot prevent them. This is a social problem, not a technical one. Signal shows a notification when a screenshot is taken (on mobile), but this is best-effort.
-- JavaScript garbage collection does not guarantee memory is wiped. When you overwrite a `Uint8Array`, the old values may still exist in memory until the GC reclaims the page. True secure deletion in JavaScript is not possible. Document this limitation.
-- The skipped message key cache (`frontend/src/crypto/double-ratchet.ts`) stores keys for out-of-order messages. These must also respect the TTL.
+- What happens if the recipient never reads the message? Then its key still exists, in the chain or among the skipped keys, and the ciphertext on the server is still readable to them. Decide on a maximum lifetime, and drop the key when it is over.
+- What about screenshots? You cannot prevent them, nor a modified client that ignores the timer. Disappearing messages are an agreement between people who trust each other, not a protection against the recipient.
+- JavaScript gives no control over memory. Strings cannot be overwritten, and a `Uint8Array` you clear may have been copied before. True secure deletion in JavaScript is not possible. Document this limitation.
+- Deleting from IndexedDB does not wipe the disk. The browser's storage engine keeps old data until it cleans up. Encrypting the stored text with a key that is deleted later only moves the problem to that key.
 
 **How to test:**
 - Enable disappearing messages (30 second timer) in a conversation
 - Send a message, verify it appears normally
-- Wait 30 seconds, verify the message content disappears and shows "[Message expired]"
-- Check IndexedDB to verify the message key is gone
-- Verify the ciphertext still exists in SurrealDB but cannot be decrypted (write a test script that attempts decryption and confirms it fails)
+- Wait 30 seconds after reading, verify the content disappears on both sides
+- Close the recipient's tab before the timer ends, open it after, and verify the text is never shown
+- Check IndexedDB to verify the text is gone on both sides
+- Reload both pages and verify the expired message does not come back as unreadable
+- Write a test that takes the ciphertext from the server and the recipient's current ratchet state and confirms that decryption fails
 
 ---
 
@@ -752,45 +695,43 @@ This challenge implements true cryptographic deletion: the ciphertext remains in
 
 ---
 
-### Challenge 11: Deniable Authentication (Triple DH)
+### Challenge 11: Deniability, Demonstrated and Broken
 
 **Estimated time:** 2-3 weeks
 
-**What to build:** Implement deniable authentication so that neither Alice nor Bob can prove to a third party that the other sent a specific message. This is a privacy property of the Signal Protocol that most implementations skip or get wrong.
+**What to build:** A program with which Bob forges a complete conversation "from Alice" that passes every cryptographic check, using only his own keys. Then break this property on purpose, and show that the forgery stops working.
 
-**Prerequisites:** Solid understanding of the X3DH implementation at `frontend/src/crypto/x3dh.ts`
+**Prerequisites:** Solid understanding of `initiateX3DH` and `receiveX3DH` in `frontend/src/crypto/x3dh.ts`
 
-**Why it matters:** In the current implementation, if Alice has Bob's signed messages (ciphertext + authentication tags), she could potentially show them to a third party to prove Bob said something. This is because the associated data (`frontend/src/crypto/x3dh.ts`) binds both identity keys to the session: `associated_data = alice_ik_public_bytes + bob_ik_public_bytes`.
+**Why it matters:** When Bob opens a message from Alice, he can be sure that she wrote it. But he cannot prove it to anyone else, because he could have made the message himself. This is called deniability. It is a design goal of the Signal Protocol, and it matters for journalists, activists, whistleblowers, and anyone whose words might be used against them. Many people believe that authenticated messages must be provable. This challenge shows you, with running code, that they are different things.
 
-Deniable authentication means that Alice could have forged the messages herself (because she also has the shared secret), so they are not valid cryptographic proof of Bob's authorship. This matters for journalists, activists, whistleblowers, and anyone who might be legally compelled to prove message authorship.
+**The core idea:**
 
-**The core problem:**
-
-X3DH provides implicit authentication through the DH operations involving identity keys. Both DH1 (`IK_A x SPK_B`) and DH2 (`EK_A x IK_B`) involve at least one identity key. A third party who trusts Alice and knows both identity keys could verify that the session was established between those specific identities.
-
-In a deniable protocol, the authentication MAC can be computed by EITHER party, so neither can prove the other computed it.
+X3DH authenticates with Diffie-Hellman and not with signatures. DH1 combines Alice's identity key with Bob's signed prekey. Alice can compute it with her private key, and Bob can compute it with his. So when a message arrives that depends on DH1, Bob reasons: "Only Alice or I could have made this. I did not. So it was Alice." A judge cannot follow the last step.
 
 **Where to start reading:**
 
-- `frontend/src/crypto/x3dh.ts` is the associated data computation: `associated_data = alice_ik_public_bytes + bob_ik_public_bytes`
-- `frontend/src/crypto/double-ratchet.ts` is `encrypt_message` where associated data is used in AES-GCM
-- `frontend/src/crypto/double-ratchet.ts` is `decrypt_message` which verifies the authentication tag
+- `receiveX3DH` needs Bob's private keys, both usernames, and a handshake, and a handshake holds nothing but *public* keys: Alice's identity, an ephemeral key, and the prekeys of Bob's that were used. Who says that Alice generated the ephemeral key?
+- `authenticatedData` in `frontend/src/crypto/double-ratchet.ts` binds both identities, both usernames, and the handshake to every message. Everything in it is public, so it proves nothing to outsiders
+- `generateSignedPreKey` contains the only signature in the protocol. What exactly does it say, and about whom?
 
 **Implementation approach:**
 
-1. Replace the associated data binding with a commitment scheme. Instead of `AD = IK_A || IK_B`, use `AD = HMAC(shared_key, IK_A || IK_B)`. Both parties can compute this MAC (they both have the shared key), so neither can prove the other did.
+1. **Forge.** Write a test that is given Bob's keys and only the public half of Alice's identity. Make up an ephemeral key pair, put its public half into a handshake with Alice's identity, let `receiveX3DH` compute the shared secret, and use the result to initialize a sending ratchet for "Alice". Produce a conversation of several messages in both directions and verify that it decrypts.
 
-2. Alternatively, implement a "triple DH" variant where you add a third DH: `DH5 = IK_A x IK_B`. This creates a shared secret that only requires Alice and Bob's identity keys. Since both parties can compute it, a transcript of messages authenticated with this secret is not proof against either party.
+2. **Be the judge.** Write a function that receives everything Bob could show to a court: the ciphertexts, the headers, and all of his private keys. Let it check whatever it wants. Give it a real conversation and a forged one, and convince yourself that no check can tell them apart.
 
-3. The associated data modification at `frontend/src/crypto/x3dh.ts` and the corresponding line at `frontend/src/crypto/x3dh.ts` must change in tandem (sender and receiver must produce the same associated data).
+3. **Break it.** Let clients sign every message with their Ed25519 key. It looks like a security improvement. Run your judge again, this time with Alice's public signing key: real conversations now carry a proof that Bob cannot forge. Describe what you gained (very little, since Bob already knew) and what Alice lost.
 
-**How to verify deniability:**
+4. **Look beyond the cryptography.** The server stores who sent which ciphertext and when, under an account with a passkey. If somebody trusts the server's records, how much deniability is left? Compare with Sealed Sender below.
 
-Write a program that:
-1. Takes a message transcript (ciphertexts + authentication tags)
-2. Takes ONLY Alice's key material (not Bob's private keys)
-3. Attempts to forge a valid transcript that looks identical
-4. If it succeeds, the protocol is deniable (Alice could have created the transcript alone)
+**Read:** "On the Cryptographic Deniability of the Signal Protocol" by Vatandas, Gennaro, Ithurburn, and Krawczyk (https://eprint.iacr.org/2021/642). It shows that the intuitive argument above needs stronger assumptions than most people think. The X3DH specification has its own section on deniability, including what happens when one side cooperates with the judge *during* the conversation.
+
+**Success criteria:**
+- The forged conversation passes everything that the real client checks
+- Your judge cannot do better than guessing
+- With signatures added, the forgery fails and the real conversation becomes provable
+- You can explain to someone else, without formulas, why "Bob is sure" and "Bob can prove it" are different
 
 ---
 
@@ -798,109 +739,99 @@ Write a program that:
 
 **Estimated time:** 3-4 weeks
 
-**What to build:** Allow users to create encrypted backups of their message history and encryption keys, stored server-side but encrypted with a user-controlled backup key. This enables account recovery on a new device without losing message history.
+**What to build:** Allow users to create encrypted backups of their identity and message history, stored server-side but encrypted with a key that only the user has. This enables account recovery in a new browser without losing the history or changing the safety number.
 
-**Prerequisites:** Complete Challenge 7 (Multi-Device Sync). You need to understand device key management before adding key backup.
+**Prerequisites:** Read Challenge 7 (Multi-Device Sync). You need to understand what happens when one account's keys exist in two places before adding key backup.
 
-**Why it matters:** The biggest UX problem with E2E encryption is that losing your device means losing your message history forever. This is mathematically inevitable if key material only exists on one device.
+**Why it matters:** The biggest UX problem with E2E encryption is that losing your device means losing your message history forever. In this project, signing out is enough, and so is a browser that clears the site's data by itself. This is inevitable if key material only exists in one place.
 
-WhatsApp solved this with Google Drive/iCloud backups encrypted with a user password (using Argon2id). Signal solved it with PIN-based Secure Value Recovery (SVR), which uses SGX enclaves to rate-limit PIN guessing. Both approaches have tradeoffs.
+WhatsApp's encrypted backups use a random key, which the user either keeps as a 64-digit number or protects with a password. In the second case, the key sits in a hardware security module that allows only a limited number of guesses. Signal's backups use a 64-character recovery key that is shown to the user and that Signal never sees. Both approaches have tradeoffs.
 
 **Planning questions you must answer before writing code:**
 
-1. What key material needs to be backed up?
- - Identity keys (X25519 + Ed25519 private keys)
- - Active ratchet states for each conversation
- - Signed prekey private keys
- - Message history (optional, large)
+1. What needs to be backed up?
+   - Identity keys (X25519 + Ed25519 private keys). With them, contacts keep the same safety number
+   - Message history (large)
+   - The remembered people (`people-store.ts`), and the user id and username of the account itself. Without them, the restored browser believes whatever the server says first
+   - Ratchet sessions? Look closely before you say yes. A session restored from yesterday's backup uses message keys that were already used, and is out of step with the other side
+   - Prekeys? The server has handed some of them out since the backup was made
 
 2. How is the backup encrypted?
- - Option A: User PIN/password -> Argon2id -> AES-256-GCM key
- - Option B: Random backup key displayed as a 24-word recovery phrase
- - Option C: Server-side HSM with rate limiting (Signal's SVR approach, requires hardware)
+   - Option A: Random recovery key shown to the user, for example as 24 words. Strong and simple, but people lose it
+   - Option B: Passphrase, stretched with a slow key derivation function. Convenient, and exactly as strong as the passphrase. WebCrypto offers PBKDF2 everywhere. Argon2id is the better function, but needs a library in most browsers
+   - Option C: Passphrase plus a server that limits guesses in hardware
 
 3. Where is the backup stored?
- - Server-side (encrypted blob in PostgreSQL or object storage)
- - User-exported file (like Signal's plaintext export, but encrypted)
+   - Server-side (an encrypted blob, not in a table with everything else)
+   - User-exported file
 
 4. How do you handle backup key loss?
- - Unrecoverable by design (most secure)
- - Social recovery (N-of-M trusted contacts must approve, like Shamir's Secret Sharing)
- - Server-side recovery with identity verification (weakest, requires trusting the server)
+   - Unrecoverable by design (most secure)
+   - Social recovery (N-of-M trusted contacts must approve, like Shamir's Secret Sharing)
+   - Server-side recovery with identity verification (weakest, requires trusting the server)
 
 **Where to start reading:**
 
-- `frontend/src/crypto/key-store.ts` saves identity keys to IndexedDB. This is the data that needs backing up.
-- `frontend/src/crypto/key-store.ts` saves ratchet states
-- `frontend/src/crypto/key-store.ts` `clearAllKeys` deletes everything on logout
-- `frontend/src/crypto/message-store.ts` saves decrypted messages
+- `STORES` in `frontend/src/crypto/database.ts`: everything an account owns
+- `getIdentityKey` and `saveIdentityKey` in `frontend/src/crypto/key-store.ts`
+- `getStoredMessages` in `frontend/src/crypto/message-store.ts`
+- `loadAccount` in `frontend/src/crypto/crypto-service.ts`: the moment a browser without keys creates new ones. A restore has to happen before that
+- `logout` in `frontend/src/services/auth.service.ts` and the dialog in `ConfirmLogout.tsx`, which promise that everything is gone. With a backup, that sentence has to change
 
 **Implementation phases:**
 
 **Phase 1: Backup format design**
 
-Define a JSON schema for the backup:
+Define a schema with a version number, because you will change it:
 ```json
 {
- "version": 1,
- "created_at": "2025-01-15T14:30:00Z",
- "identity_keys": {
- "x25519_private": "<base64>",
- "x25519_public": "<base64>",
- "ed25519_private": "<base64>",
- "ed25519_public": "<base64>"
- },
- "ratchet_states": [
- {
- "peer_id": "bob-uuid",
- "root_key": "<base64>",
- "sending_chain_key": "<base64>",
- "receiving_chain_key": "<base64>",
- "dh_private_key": "<base64>",
- "dh_peer_public_key": "<base64>",
- "sending_message_number": 42,
- "receiving_message_number": 37,
- "previous_sending_chain_length": 12
- }
- ],
- "messages": []
+  "version": 1,
+  "created_at": "2026-01-15T14:30:00Z",
+  "identity": {
+    "x25519_private": "<base64url>",
+    "x25519_public": "<base64url>",
+    "ed25519_private": "<base64url>",
+    "ed25519_public": "<base64url>"
+  },
+  "messages": []
 }
 ```
 
 **Phase 2: Backup encryption**
 
-1. User enters a PIN or passphrase
-2. Derive key: `backup_key = Argon2id(passphrase, salt, time_cost=3, memory_cost=65536, parallelism=4)`
-3. Encrypt: `encrypted_backup = AES-256-GCM(backup_key, JSON.stringify(backup_data))`
-4. Store `{salt, encrypted_backup, nonce}` on the server
+1. Generate the recovery key, or derive it: `backup_key = Argon2id(passphrase, salt, time_cost=3, memory_cost=65536, parallelism=4)`
+2. Encrypt with AES-256-GCM. Use the version and the user id as associated data, so that one user's backup cannot be passed off as another's
+3. Split large histories into chunks, as in Challenge 6
 
 **Phase 3: Backup upload/download endpoints**
 
-- `POST /api/backup` - upload encrypted backup blob
-- `GET /api/backup` - download encrypted backup blob
-- `DELETE /api/backup` - delete backup
+- `PUT /backup` to upload the encrypted blob
+- `GET /backup` to download it
+- `DELETE /backup` to delete it
 
-The server NEVER has the backup key. It stores only encrypted bytes.
+All three depend on `current_user` and take no user id. The server NEVER has the backup key. It stores only encrypted bytes. Note the upload limit in `conf/nginx/prod.nginx`.
 
 **Phase 4: Restore flow**
 
-1. User logs in on new device with WebAuthn
-2. Server returns the encrypted backup blob
-3. User enters PIN/passphrase
-4. Client derives backup key, decrypts backup
-5. Client writes identity keys and ratchet states to IndexedDB
-6. Client resumes existing conversations using the restored ratchet states
+1. User logs in on a new device with their passkey
+2. The client sees that this browser has no identity and that a backup exists, and asks *before* `loadAccount` creates a new identity
+3. User enters the recovery key or passphrase
+4. Client decrypts the backup and writes identity and messages to IndexedDB in one transaction
+5. Client creates new prekeys and publishes them under the old identity
+6. The server stops handing out the old one-time prekeys. Today it only does that when the identity changes (`store_client_keys`), and here it does not change. Without this step, somebody who writes for the first time gets a prekey whose private half was lost with the old browser, and the message cannot be opened
 
-**Phase 5: Edge case handling**
+**Phase 5: Reconnecting with contacts**
 
-What happens when the restored device and the original device are both active? Their ratchet states diverge immediately (the first message from either device advances the ratchet differently on each). This is the same problem as Challenge 7 (Multi-Device). The solution is: on restore, the new device uses the backup as a starting point but establishes NEW ratchet sessions with all contacts (essentially re-keying every conversation).
+This is the step most designs forget. The contacts still have sessions with the lost browser. Their next message uses one of those, and the restored browser cannot open it. The server will not complain either, because the identity key is the same, so there is no `stale_identity`. The restored client has to reach out first: a new session with every contact, started by a message that the interface does not show. Look at `withOpenedSession` to see why that is enough to make contacts switch over.
+
+And if the old browser was not lost at all? Then two browsers share an identity but not their prekeys and sessions. Two places recognize a replaced browser by its identity, `maintainKeys` in the client and `_send_message` on the server, and here both of them would notice nothing. Both browsers could send, but each answer could be read in only one of them, and they would replace each other's signed prekey every hour. Decide what happens, and tell the user.
 
 **Success criteria:**
 - User can create encrypted backup from the UI
-- Backup can be restored on a new device (different browser profile)
-- Restored device can send and receive messages in existing conversations
-- Backup blob is useless without the passphrase (verify by attempting decryption with wrong passphrase)
-- Server admin cannot read backup contents (verify by checking database contents)
+- Backup can be restored in a different browser, and the safety number stays the same
+- Contacts can write to the restored account without doing anything
+- Backup blob is useless without the key (verify by attempting decryption with a wrong one)
+- Server admin cannot read backup contents (verify by checking what is stored)
 
 ---
 
@@ -910,15 +841,15 @@ These combine multiple challenges into a single coherent application.
 
 ### Secure Team Messenger
 
-**Combine:** Group Encryption (8) + File Sharing (6) + Read Receipts (1) + Multi-Device (7)
+**Combine:** Group Encryption (8) + File Sharing (6) + Verified Contacts (2) + Multi-Device (7)
 
-Build a team messaging app similar to Signal's group chat with file attachments and delivery status across multiple devices. This covers the feature set of a basic Slack competitor with E2E encryption.
+Build a team messaging app similar to Signal's group chat with file attachments across multiple devices. This covers the feature set of a basic Slack competitor with E2E encryption.
 
 ### Whistleblower Platform
 
-**Combine:** Disappearing Messages (10) + Deniable Authentication (11) + File Sharing (6)
+**Combine:** Disappearing Messages (10) + Deniability (11) + File Sharing (6)
 
-Build a platform where sources can securely share documents with journalists. Messages self-destruct after reading, cannot be attributed to either party, and files are encrypted in transit and at rest. Think SecureDrop but with real-time chat.
+Build a platform where sources can securely share documents with journalists. Messages disappear after reading, prove nothing to third parties, and files are encrypted in transit and at rest. Think SecureDrop but with real-time chat. Then write down everything the server still knows about the source, and start working on that list.
 
 ### Enterprise Secure Chat
 
@@ -932,103 +863,112 @@ Build a corporate messaging system with compliance features (backup and recovery
 
 ---
 
-### Optimize Ratchet State Storage
+### Slim Down What Every Message Writes
 
-The current implementation serializes the entire ratchet state to PostgreSQL on every single message. Look at `backend/app/services/message_service.py` (`_save_ratchet_state_to_db`). Every call to `send_encrypted_message` or `decrypt_received_message` triggers a full ratchet state write with `await session.commit` .
+Every message you send or receive writes the contact's complete record to IndexedDB: up to 5 sessions, each with its whole ratchet state, including every saved key for a skipped message. Look at `encrypt` and `open` in `frontend/src/crypto/crypto-service.ts` and `serializeRatchetState` in `double-ratchet.ts`.
 
-This is a bottleneck. For a conversation with rapid back-and-forth messaging, you are writing to PostgreSQL twice per message (once for encrypt, once for decrypt).
+Normally that is nothing. A session without skipped keys is about 1 KB. But the cache holds up to 2,000 keys, and then a single session is about 230 KB. A contact with several such sessions costs a megabyte per message, read and written, to change a few hundred bytes.
 
-**Your task:** Profile the serialization overhead and implement a caching layer using Redis.
+**Your task:** Measure first, then store skipped keys separately so that the cost of a message no longer depends on how many old keys are lying around.
 
 **Approach:**
-1. On first ratchet state load, cache it in Redis with a key like `ratchet:{user_id}:{peer_user_id}`
-2. After each ratchet advance, write to Redis only (sub-millisecond)
-3. Periodically (every 10 messages or every 30 seconds) flush to PostgreSQL (durable storage)
-4. On WebSocket disconnect (`websocket_manager.py`), flush all cached states to PostgreSQL
-5. On startup, load from PostgreSQL (Redis is not durable across restarts)
+1. Write a benchmark that fills the cache (send 1,000 messages, deliver only the last one, twice) and measures `open` for the next message. `performance.now()` around the call is enough
+2. Move skipped keys into an object store of their own, keyed by session, DH public key, and message number
+3. Load only the one key a message needs. `takeMessageKey` expects a `Map` in the state, so either give it something that looks like one, or let it ask for a key
+4. Keep the limit of 2,000 keys, dropping the oldest. A `Map` remembers insertion order. An object store does not, unless you give it an index that does
 
-**Measurement:** Benchmark messages per second before and after with a simple load test. Target: greater than 100 messages per second per conversation.
+**What must stay true:**
+- The text, the ratchet, the removal of a used key, and the record of an answered handshake are saved in one transaction (`storeReceivedMessage` in `message-store.ts`). Splitting this up is faster and wrong
+- A message that fails to authenticate changes nothing, including in your new store
+- Existing accounts have their skipped keys in the old place. Raise `DB_VERSION` and move them
 
-**Risk:** If the server crashes between Redis write and PostgreSQL flush, you lose ratchet state. This means the next message will fail to decrypt (ratchet desynchronization). Mitigate with a background flush task and short flush intervals.
-
-**Detailed profiling steps:**
-
-1. Add timing instrumentation around `_save_ratchet_state_to_db`:
- ```python
- import time
- start = time.perf_counter
- await session.commit
- elapsed_ms = (time.perf_counter - start) * 1000
- logger.info("Ratchet state save: %.2fms", elapsed_ms)
- ```
-
-2. Run a load test: two users exchanging 1000 messages as fast as possible. Measure:
- - Average time per `_save_ratchet_state_to_db` call
- - Average time per `_load_ratchet_state_from_db` call
- - Total messages per second (end-to-end)
- - PostgreSQL connection pool utilization (`DB_POOL_SIZE` at `config.py`)
-
-3. Implement Redis caching, repeat the same load test, compare.
-
-**Redis cache schema:**
-```
-Key: ratchet:{user_id}:{peer_user_id}
-Value: JSON serialized ratchet state
-TTL: 300 seconds (auto-expire as safety net)
-```
-
-On each ratchet advance, write to Redis. Every 10 messages OR every 30 seconds, flush to PostgreSQL. On disconnect, flush immediately.
+**Measurement:** Milliseconds per `open` with 0, 500, and 2,000 cached keys, before and after. The tests run on an in-memory IndexedDB, so measure in a real browser too.
 
 ---
 
 ### WebSocket Load Testing
 
-Use `locust` or `k6` to load test the WebSocket layer. Determine how many concurrent WebSocket connections a single server instance can handle.
+Use `k6` or `locust` to load test the WebSocket layer. Determine how many concurrent WebSocket connections a single server instance can handle.
 
 **What to measure:**
 1. Maximum concurrent WebSocket connections before memory exhaustion
 2. Message throughput: messages per second at 100, 500, 1000, 5000 concurrent connections
-3. Latency: p50, p95, p99 message delivery latency at various connection counts
-4. Identify the bottleneck: Is it CPU (from encryption operations)? Memory (from connection pool at `websocket_manager.py`)? I/O (from SurrealDB writes)? Python GIL contention?
+3. Latency: p50, p95, p99 time from sending to delivery at various connection counts
+4. Identify the bottleneck. The server does no encryption, so it is not that. Is it validating JSON? The queries each message needs (count them, starting at `_send_message`)? Or the single feed in `deliver_forever`, which hands out all messages one after another?
+
+**The slow client.** This one deserves its own experiment. Let one client connect and stop reading from its socket, then send it enough messages to fill the buffers on the way. Watch the delivery times of everybody else. They should not move, because each `Connection` has its own `outbox` and its own `transmit` task. As a reference, the slowest delivery to another user took 1 ms in a measurement with one stalled client. To see what this protects from, make `send` write to the socket directly and run it again.
+
+Then find out what difficult clients still cost:
+- The `outbox` is limited by time and not by size. A message can wait there for 30 seconds before the server gives the client up. How much memory is that at most, if the people writing to this client use every limit they have? Count encrypted messages (60 per minute and sender, up to 50,000 characters each) and typing events separately. Does it matter how many tabs the slow client has open?
+- Count the open network connections of the process before and after a client was given up. The server forgets the socket, but uvicorn keeps the TCP connection until the client goes away. In production, nginx cuts such a client off after 10 seconds. On port 30200 there is no nginx in between. How many of these connections can one account collect there, and would you rely on nginx to prevent it?
+- Let clients send as fast as they can. After the first 100 messages, `pace` reads only 20 per second from each socket. How many clients like this does it take until everybody else notices?
+
+Decide whether you want to limit the size of the `outbox` as well, and what should happen to the messages that do not fit. Which ones may be dropped, because they are in the history anyway? Which ones may not?
 
 **Target:** Document the breaking point and propose a horizontal scaling strategy.
 
-**Scaling considerations:**
-
-The current architecture has a single `ConnectionManager` instance at `websocket_manager.py` holding all WebSocket connections in memory (`self.active_connections: dict[UUID, list[WebSocket]]`). This does not scale horizontally because connections on Server A are invisible to Server B.
-
-To scale to multiple server instances:
-1. Use Redis Pub/Sub for cross-instance message routing. When Server A needs to send a message to a user connected to Server B, it publishes to a Redis channel. Server B subscribes and forwards to the local WebSocket.
-2. Store connection metadata in Redis: `{user_id: [server_a_instance_id, server_b_instance_id]}`
-3. Use sticky sessions or consistent hashing to route WebSocket upgrade requests to the same server when possible (reduces cross-instance traffic)
-4. Consider using a dedicated WebSocket gateway (like Centrifugo or Soketi) in front of the FastAPI application
+**Setting up:** The development stack is the right target, and port 30200 reaches the backend without nginx in between. In production, nginx allows 20 connections per address, and you would be testing that limit. You need accounts, and accounts need passkeys. `SoftAuthenticator` in `backend/tests/authenticator.py` is a passkey in software, and `backend/tests/conftest.py` shows how to register with it. Publish keys for each account with `POST /encryption/keys` (any text will do, the server does not check it) and create a room for every pair. Then write one entry per account to `people.json`: `session`, `identity`, `room_id`, `peer_id`, and `peer_identity`. The two identities are the `identity_key` that this account and its peer have published. The server allows 5 new registrations per minute per address, 5 sockets per user, and 60 messages per user per minute. Raise the limits in a copy for testing, not in the code you ship.
 
 **Load test script outline (k6):**
 ```javascript
-import ws from 'k6/ws';
-export default function {
- // The server expects a session cookie; load tests should sign in first
- // and pass the cookie via params.headers.Cookie.
- const url = 'ws://localhost:8000/ws';
- const params = { headers: { Cookie: 'chat_session=<session-token>' } };
- const res = ws.connect(url, params, function (socket) {
- socket.on('open', => {
- socket.send(JSON.stringify({
- type: 'encrypted_message',
- recipient_id: '...',
- room_id: '...',
- ciphertext: '...',
- nonce: '...',
- header: '...'
- }));
- });
- socket.on('message', (msg) => {});
- socket.setTimeout( => socket.close, 30000);
- });
+import { WebSocket } from 'k6/websockets'
+
+const people = JSON.parse(open('./people.json'))
+
+export default function () {
+  const me = people[(__VU - 1) % people.length]
+  const socket = new WebSocket('ws://localhost:30200/ws', null, {
+    headers: {
+      Cookie: `chat_session=${me.session}`,
+      Origin: 'http://localhost:38181',
+    },
+  })
+
+  socket.addEventListener('open', () => {
+    let count = 0
+    const sending = setInterval(() => {
+      socket.send(
+        JSON.stringify({
+          type: 'encrypted_message',
+          sender_identity: me.identity,
+          recipient_id: me.peer_id,
+          recipient_identity: me.peer_identity,
+          room_id: me.room_id,
+          ciphertext: 'AAAA',
+          nonce: 'AAAA',
+          header: '{}',
+          temp_id: `load-${__VU}-${__ITER}-${count++}`,
+        })
+      )
+    }, 2000)
+
+    setTimeout(() => {
+      clearInterval(sending)
+      socket.close()
+    }, 30000)
+  })
+
+  socket.addEventListener('message', (event) => {
+    const message = JSON.parse(event.data)
+    if (message.type === 'error') console.warn(message.error_code)
+  })
 }
 ```
 
 Run with: `k6 run --vus 100 --duration 60s load_test.js`
+
+**Scaling considerations:**
+
+`ConnectionManager` in `backend/app/core/websocket_manager.py` holds all connections in the memory of one process. That is why production runs exactly one. If you start a second, some things keep working and others break without an error message. Make the list before you write code:
+
+- **Works:** delivering messages. Each process runs its own live query and sends what concerns its own sockets
+- **Breaks:** typing, read receipts, `message_sent` for the sender's other tabs, `room_created`, closing sockets on sign-out, and presence, because `presence_of` only sees the tabs of its own process. A process that starts also marks everybody offline (`clear_presence`), including the people connected to the other one
+- **Gets weaker:** the send limit in `websocket_service.py` and the limits from `slowapi`, which are counted per process, and the lock in `open_direct_room`. Without it, the unique index still prevents a second room, but one of two simultaneous requests gets an error
+
+To scale to multiple server instances:
+1. Use Redis Pub/Sub for cross-instance events. When Server A needs to reach a user, it publishes to a channel, and every server forwards to the sockets it has
+2. Move the counters to Redis. `slowapi` supports it with a setting
+3. Store in Redis which users are connected anywhere, with an expiry time, in case a server dies without saying goodbye
 
 ---
 
@@ -1036,25 +976,27 @@ Run with: `k6 run --vus 100 --duration 60s load_test.js`
 
 ---
 
-### Implement Certificate Transparency for Identity Keys
+### Implement Key Transparency for Identity Keys
 
 Build a system where identity key changes are logged to a verifiable append-only log, similar to Certificate Transparency for TLS certificates. This prevents the server from silently swapping identity keys to perform a man-in-the-middle attack.
 
-Currently, the server at `backend/app/services/prekey_service.py` serves prekey bundles. A compromised server could serve a fake identity key (its own), perform X3DH with both parties, and relay decrypted messages. The users would not know.
+Currently, `get_prekey_bundle` in `backend/app/services/prekey_service.py` serves prekey bundles. A compromised server could serve a fake identity key (its own) to Alice, another one to Bob, and sit in between, reading each message before it encrypts it again for the other side. Comparing safety numbers exposes that, but only for the few people who do it.
 
-A key transparency log makes this detectable: every identity key is logged, and clients can audit the log to verify their key has not been replaced.
+A key transparency log makes it detectable for everyone: every identity key is logged, and clients check automatically that their own key in the log is the one they published.
 
 **Implementation sketch:**
 
 1. Create a Merkle tree where each leaf is `(user_id, identity_key_hash, timestamp)`.
-2. When a user registers or changes their identity key, append a new leaf to the tree.
-3. Publish the Merkle root periodically (every hour) to a public log.
-4. Clients download the Merkle root and verify their own key is included (Merkle inclusion proof).
-5. If a client's key has been changed without their knowledge (the server swapped it), the Merkle proof will fail OR the client will see an unexpected key in the tree.
+2. When a user publishes a new identity key (`store_client_keys`), append a new leaf to the tree.
+3. Publish the Merkle root periodically (every hour) to a place the server cannot rewrite.
+4. When Alice fetches Bob's bundle, it comes with a proof that this key is in the tree (Merkle inclusion proof). Her client refuses a bundle without one.
+5. Each client checks regularly which keys the log has for its own user. If there is one it did not publish, it raises the alarm.
 
-**The hard part:** Consistency. The server must prove that the tree is append-only (no entries have been removed or modified). This requires signed tree heads and consistency proofs between consecutive tree states.
+**The hard part:** Consistency. The server must prove that the tree is append-only (no entries have been removed or modified), and that it shows the same tree to everybody. This requires signed tree heads, consistency proofs between consecutive tree states, and somebody independent who compares them.
 
-**Research:** Google's Key Transparency project, CONIKS (Key Verification for Messaging), and Signal's key transparency deployment (announced 2023).
+A second problem is specific to this project: a second browser replaces the account's key, which is indistinguishable from an attack in the log. How should the client react to a key that the same person published from another machine?
+
+**Research:** CONIKS ("Bringing Key Transparency to End Users", USENIX Security 2015), WhatsApp's Auditable Key Directory (April 2023), and Signal's automatic key verification (August 2026).
 
 ---
 
@@ -1064,19 +1006,29 @@ Perform a manual security audit of the X3DH and Double Ratchet implementations. 
 
 **Audit checklist:**
 
-1. **HKDF parameter usage** (`frontend/src/crypto/x3dh.ts`): Is the salt correct? Is the info string distinct between different uses? Are the output lengths appropriate?
+1. **HKDF parameter usage** (`deriveSecret` in `x3dh.ts`, `deriveRootAndChain` in `double-ratchet.ts`): Compare every parameter with the specification. Is the salt correct? Are the info strings distinct between different uses? Are the output lengths appropriate?
 
-2. **Nonce generation** (`frontend/src/crypto/double-ratchet.ts`): Is `os.urandom(AES_GCM_NONCE_SIZE)` called for every encryption? Is there any risk of nonce reuse?
+2. **Key and nonce reuse** (`aesGcmEncrypt` in `primitives.ts`, `exclusively` and `encrypt` in `crypto-service.ts`): Is the nonce fresh for every encryption? Can you construct a sequence of events, with crashes, two tabs, or a restored browser profile, in which one message key encrypts two messages?
 
-3. **WebCrypto API usage** (`frontend/src/crypto/primitives.ts`): Is the `iv` parameter always fresh? Are `additionalData` bindings correct? Are key usages properly restricted?
+3. **What is authenticated** (`authenticatedData` in `double-ratchet.ts`): List everything the server sends along with a message: id, room, sender, time, header. Which of these are covered by the tag? For each one that is not, describe what a malicious server could do by changing it.
 
-4. **Timing side channels**: Look at `frontend/src/crypto/primitives.ts` (`constantTimeEqual`). Is this actually constant time in JavaScript? (Spoiler: the `if (a.length !== b.length) return false` is an early return that leaks length information. Is this a problem in context?)
+4. **What the safety number covers** (`computeSafetyNumber` in `safety-number.ts`): Which keys take part in the protocol, and which of them are in the number? What could a server swap without changing it, and what would that buy?
 
-5. **Random number generation**: Verify that all randomness comes from `os.urandom` (Python) or `crypto.getRandomValues` (JavaScript). Search for any use of `random` or `Math.random`.
+5. **WebCrypto API usage** (`primitives.ts`): Are key usages properly restricted? What follows from keys being extractable? What does `source` protect from, and does every call go through it?
 
-6. **Key material in memory**: Are private keys ever logged? Search for `logger.debug` and `logger.info` calls that might print key material. Check that base64url-encoded keys are not accidentally included in error messages.
+6. **Timing side channels:** Find every place where a secret is checked: message tags, signatures, session tokens. Who does the comparing, and what does the documentation of that function promise? `isSameIdentity` stops at the first byte that differs. Why is that fine, or is it not?
 
-Write a report documenting your findings.
+7. **Random number generation:** Verify that all randomness comes from `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, or Python's `secrets` and `uuid4`. Search for any use of `Math.random` or Python's `random`.
+
+8. **Key material in logs:** Search for `console.warn` in the frontend and `logger` calls in the backend. Could any of them print a key, a message, or a session token, for example inside an error object?
+
+9. **Input from a hostile peer:** `open` parses a JSON header written by somebody else. Try to find a header that makes it hang, use a lot of memory, or save something it should not.
+
+10. **The server's word** (`withOpenedSession` and `renewSession` in `crypto-service.ts`): List everything the client believes because the server says so: `created_at` on a message, `issued_at` on a bundle, the claim that an identity is stale. What can a malicious server achieve by lying about each of them, and does the user notice? "When a Contact Gets New Keys" in `01-CONCEPTS.md` does this for the date of a message. Check whether it is right, then do the same for the others. `findReplaced` in `people-store.ts`, `beginSession` in `session.service.ts`, and `confirm` in `message.service.ts` are places where the client already doubts what it hears. All of them depend on what the browser remembers. So ask the other question as well: what can make the browser forget, who could cause that, and what would the user see? `proxy.conf` and `prod.nginx` in `conf/nginx` each close one way for a compromised backend. Explain what would happen without them, and look for others.
+
+11. **Who a message is for** (`deriveSecret` in `x3dh.ts`): Section 4.8 of the X3DH specification describes how Alice can write to one person and reach another. Both usernames are in the associated data because of that. Take them out, see which tests fail, and describe what a server could do then. Put them back and look for what they do not settle. Who tells each side which name belongs to which account, and when is that compared with anything?
+
+Write a report documenting your findings. For each one, say what an attacker needs, what they gain, and how sure you are. If you found something real, open an issue.
 
 ---
 
@@ -1084,44 +1036,46 @@ Write a report documenting your findings.
 
 Build a system where the server does not know who sent a message, only who it is for. Signal implemented this as "Sealed Sender."
 
-Currently, the WebSocket endpoint at `websocket.py` receives messages from authenticated users. The server knows `sender_id` (from the WebSocket connection) and `recipient_id` (from the message payload). It stores both in SurrealDB (`backend/app/services/message_service.py`).
+Currently, `websocket_endpoint` receives messages from authenticated users. The server knows the sender (from the session) and the recipient (from the message payload). `create_message` stores both in SurrealDB, together with the time.
 
-With Sealed Sender, the sender identity is encrypted inside the E2E encrypted payload. The server only sees the recipient (needed for routing). The sender is revealed only after the recipient decrypts.
+With Sealed Sender, the sender identity is encrypted inside an envelope that only the recipient can open. The server only sees the recipient (needed for routing).
 
-**Architecture:**
-1. Outer layer: encrypt the routing envelope (which includes the real encrypted message) with the SERVER's public key. The server decrypts this to learn the recipient, but the sender field is absent or encrypted.
-2. Inner layer: the E2E encrypted message as it works today, with sender identity inside the encrypted payload.
+**How Signal does it:**
+1. The message is encrypted with the Double Ratchet as usual
+2. The sender adds a short-lived *sender certificate* signed by the server, which says "this identity key belongs to this account". Recipients check it, so nobody can claim to be someone else
+3. Certificate and ciphertext go into an envelope, encrypted to the recipient's identity key with an ephemeral X25519 key
+4. The envelope is handed to the server *without signing in*, together with a delivery token that only the recipient's contacts know. The token replaces the sender's identity as protection against spam
 
-This requires the server to have its own keypair (separate from any user), and clients to know the server's public key.
+The fourth step is the one that matters most. An envelope sent over a WebSocket that belongs to Alice's session tells the server that it came from Alice, no matter how well it is encrypted.
+
+**What breaks in this project:**
+
+Before writing code, list everything that relies on the server knowing the sender:
+- Membership check, rate limit, and the check of `sender_identity` in `_send_message`. The one of `recipient_identity` can stay, because it says nothing about who is writing
+- The index that stops a repeated attempt from being stored twice
+- `message_sent`, which goes to all of the sender's tabs
+- Read receipts, which the server addresses to the sender
+- The history: your own messages in it, and which side a bubble appears on
+- `receiveMessage` in `message.service.ts`, which ignores a message unless its sender is the other person in the room
+- `open` in `crypto-service.ts`, which picks the sessions to try by sender, and needs the sender's username to answer a handshake
+
+Each of these needs a different answer. Receipts, for example, can become ordinary encrypted messages from Bob to Alice.
 
 **Implementation steps:**
 
-1. Generate a server X25519 keypair on startup. Publish the server's public key at a well-known endpoint: `GET /api/.well-known/server-key`.
+1. Write `sealEnvelope` and `openEnvelope` next to the other crypto code, with tests, before touching the server. `primitives.ts` has all the building blocks: a fresh X25519 key pair, a DH with the recipient's identity key, HKDF, and AES-GCM
+2. Add an endpoint that issues sender certificates to signed-in users
+3. Add an endpoint that accepts envelopes without a session, checks the delivery token, and stores them for the recipient
+4. Let the recipient open the envelope first, check the certificate, and then continue with the sender it names
 
-2. Modify the client message sending flow:
- - Construct the inner payload: the normal E2E encrypted message (ciphertext, nonce, header) PLUS `sender_id` in plaintext
- - Encrypt the inner payload with the intended recipient's ratchet (as currently done)
- - Construct the outer envelope: `{recipient_id: "bob-uuid", sealed_payload: "<encrypted inner>"}`
- - Encrypt the outer envelope with the server's public key (simple X25519 + AES-GCM)
- - Send only the outer ciphertext over the WebSocket
-
-3. Modify the server routing:
- - Decrypt the outer envelope using the server's private key
- - Read `recipient_id` from the decrypted envelope
- - Forward `sealed_payload` to the recipient
- - The server never sees `sender_id`
-
-4. Modify the recipient decryption:
- - Decrypt the sealed payload using the E2E ratchet
- - Extract `sender_id` from the decrypted content
- - Display the message with the correct sender attribution
-
-**Limitation:** The server still knows the recipient (it needs to for routing). And it knows the sender's IP address and WebSocket connection. True sender anonymity requires additional measures like Tor or mix networks. Sealed Sender hides sender identity from the server's message logs, not from network-level observation.
+**Limitation:** The server still knows the recipient (it needs to for routing). And it sees the sender's IP address. True sender anonymity requires additional measures like Tor or mix networks. Sealed Sender hides sender identity from the server's records, not from network-level observation.
 
 **How to test:**
 - Send a message between two users with Sealed Sender enabled
-- Check the server's SurrealDB message records and verify `sender_id` is absent or encrypted
+- Check the server's SurrealDB records and its logs, and verify the sender appears in neither
 - Verify the recipient can still correctly identify the sender after decryption
+- Forge an envelope with somebody else's name and verify the recipient rejects it
+- Send without a valid delivery token and verify the server refuses
 
 ---
 
@@ -1131,46 +1085,60 @@ This requires the server to have its own keypair (separate from any user), and c
 
 ### Write Property-Based Tests
 
-Use Hypothesis (Python) to write property-based tests for the cryptographic implementations.
+Use `fast-check` to write property-based tests for the cryptographic implementations. Instead of choosing examples, you state what must always be true, and the library looks for a counterexample and shrinks it to the smallest one it can find.
+
+`double-ratchet.test.ts` has a first step in this direction. The group "a hostile network" plays random conversations from six fixed seeds. Go further.
 
 **Properties to verify:**
 
-1. **X3DH symmetry:** For any two valid identity key pairs and any valid prekey bundle, `perform_x3dh_sender` and `perform_x3dh_receiver` produce the same `shared_key`. Reference: `frontend/src/crypto/x3dh.ts` and `frontend/src/crypto/x3dh.ts`.
+1. **X3DH symmetry:** For any two identities, any two usernames, and any prekey bundle, `initiateX3DH` and `receiveX3DH` produce the same `shared_key` and the same `associated_data`.
 
-2. **Double Ratchet round-trip:** For any sequence of plaintext messages in any order, encrypting with `encrypt_message` and decrypting with `decrypt_message` always returns the original plaintext. Reference: `frontend/src/crypto/double-ratchet.ts` and `frontend/src/crypto/double-ratchet.ts`.
+2. **Double Ratchet round-trip:** For any sequence of messages in any direction and any delivery order, every delivered message decrypts to the original plaintext, as long as the limits on skipped keys are respected.
 
-3. **AES-GCM round-trip:** For any plaintext and any valid key, `aesGcmEncrypt` followed by `aesGcmDecrypt` returns the original plaintext. Reference: `frontend/src/crypto/primitives.ts`.
+3. **AES-GCM round-trip:** For any plaintext (including an empty one) and any associated data, `aesGcmEncrypt` followed by `aesGcmDecrypt` returns the original plaintext.
 
-4. **No nonce reuse:** For N encryptions with the same key, all N nonces are distinct. (This should hold with overwhelming probability for random 12-byte nonces, but verify it empirically for N=10000.)
+4. **Failure changes nothing:** For any change to a ciphertext, a nonce, or one of the three header fields, `decryptMessage` throws and `serializeRatchetState` returns exactly what it returned before.
 
-5. **Forward secrecy:** After advancing the ratchet, old message keys cannot be derived from the new state. Generate a ratchet state, encrypt a message, advance the ratchet 100 steps, then verify that the message key from step 0 cannot be recomputed from the state at step 100.
+5. **A message opens once:** After any sequence of deliveries, delivering an old message again throws.
 
-6. **Out-of-order decryption:** For any permutation of N messages, decrypting them in that permuted order produces the same set of plaintexts as decrypting in the original order. This tests the skipped message key logic at `frontend/src/crypto/double-ratchet.ts`.
+6. **Storage is faithful:** At any point in any conversation, serializing and deserializing the state makes no difference to what follows.
 
-**Hypothesis strategy example:**
+**Example:**
 
-```python
-from hypothesis import given, strategies as st
+```typescript
+import * as fc from 'fast-check'
+import { expect, it } from 'vitest'
 
-@given(
- message_count=st.integers(min_value=1, max_value=50),
- delivery_order=st.permutations(range(50)) # random permutation
-)
-def test_out_of_order_delivery(message_count, delivery_order):
- """All messages decrypt correctly regardless of delivery order."""
- # Generate N messages
- # Encrypt them in order (advancing the sending ratchet)
- # Decrypt them in the shuffled order
- # Assert all plaintexts match the originals
+it('opens every message, whatever order they arrive in', async () => {
+  const texts = Array.from({ length: 30 }, (_, index) => `message ${index}`)
+
+  await fc.assert(
+    fc.property(
+      fc.shuffledSubarray([...texts.keys()], { minLength: 1 }),
+      async (delivered) => {
+        const { alice, bob } = await startConversation()
+        const sent = []
+        for (const text of texts) sent.push(await send(alice, text))
+
+        for (const index of delivered) {
+          expect(await read(bob, sent[index])).toBe(texts[index])
+        }
+      }
+    ),
+    { numRuns: 50 }
+  )
+})
 ```
 
-**Where to put the tests:** The crypto property tests belong in the frontend Vitest suite next to `x3dh.test.ts` and `double-ratchet.test.ts`. Add a new file like `frontend/src/crypto/properties.test.ts` for randomized round-trip and tamper checks. Reserve `backend/tests/` for backend integration tests (auth, prekey storage, session enforcement).
+`startConversation`, `send`, and `read` are helpers in `double-ratchet.test.ts`. Move them to a file of their own so that both can use them.
+
+**Where to put the tests:** Next to the existing ones, for example `frontend/src/crypto/properties.test.ts`. Install the library with `pnpm add -D fast-check` in `frontend/`. When you find a counterexample, add it as an ordinary test as well, so that it is tried every time.
 
 ---
 
 ### Add Formal Verification
 
-Use a symbolic model checker (ProVerif or Tamarin Prover) to formally verify that the X3DH + Double Ratchet implementation satisfies:
+Use a symbolic model checker (ProVerif or Tamarin Prover) to formally verify a model of this project's X3DH + Double Ratchet:
 
 1. **Secrecy:** An attacker who controls the network cannot learn message plaintext
 2. **Authentication:** A message that decrypts successfully was sent by the claimed sender
@@ -1181,20 +1149,23 @@ This is a research-level challenge. Start by modeling X3DH alone before adding t
 
 **Getting started with ProVerif:**
 
-ProVerif uses a process calculus to model cryptographic protocols. You describe the protocol as a set of processes (Alice, Bob, Attacker) and the cryptographic primitives they use. ProVerif then explores all possible interleavings and attacker strategies to find attacks.
+ProVerif uses a process calculus to model cryptographic protocols. You describe the protocol as a set of processes (Alice, Bob, a server) and the cryptographic primitives they use. The attacker is built in and controls the network. ProVerif then looks for attacks over all possible interleavings.
 
 A minimal X3DH model in ProVerif would:
-1. Define types for keys, nonces, and messages
-2. Model the DH operations as `fun dh(skey, pkey): key` with the equation `dh(skA, pk(skB)) = dh(skB, pk(skA))`
-3. Model HKDF as a random oracle: `fun kdf(key, key, key): key`
-4. Define Alice's process: generate ephemeral key, compute DH1/DH2/DH3, derive shared key, encrypt message
+1. Define types for private keys, public keys, and symmetric keys
+2. Model DH as `fun pk(skey): pkey.` and `fun dh(skey, pkey): key.`, with the equation `forall a: skey, b: skey; dh(a, pk(b)) = dh(b, pk(a)).`
+3. Model HKDF as a one-way function: `fun kdf(key, key, key): key.`
+4. Define Alice's process: check the signature, generate ephemeral key, compute DH1/DH2/DH3, derive shared key, encrypt message
 5. Define Bob's process: receive ephemeral key, compute DH1/DH2/DH3, derive shared key, decrypt message
-6. Query: `query attacker(message)` -- can the attacker learn the plaintext?
+6. Query: `query attacker(message).` Can the attacker learn the plaintext?
+
+Then use the model to test a decision that is specific to this project. A person's identity here is two keys, and the safety number covers both. Is that necessary? Give the attacker control over the server, let Alice and Bob verify only each other's X25519 key, and ask whether forward secrecy still holds for the first message. You should get an attack. Then let them verify both keys and see whether it is gone.
 
 **Resources:**
-- ProVerif manual: https://bblanche.gitlabpages.inria.fr/proverif/
+- ProVerif: https://bblanche.gitlabpages.inria.fr/proverif/
 - Tamarin Prover: https://tamarin-prover.com/
-- "A Formal Security Analysis of the Signal Messaging Protocol" by Cohn-Gordon et al. (2017) -- this paper formally verified Signal using Tamarin
+- "Automated Verification for Secure Messaging Protocols and Their Implementations: A Symbolic and Computational Approach" by Kobeissi, Bhargavan, and Blanchet (2017). Does what this challenge asks for with ProVerif and CryptoVerif, for an implementation in JavaScript
+- "A Formal Security Analysis of the Signal Messaging Protocol" by Cohn-Gordon et al. (2017). Proves the security of Signal's key exchange by hand, and is the best explanation of what exactly there is to prove
 
 ---
 
@@ -1202,15 +1173,15 @@ A minimal X3DH model in ProVerif would:
 
 Use this to track your progress. Check off each challenge as you complete it.
 
-- [ ] Easy 1: Read Receipts
-- [ ] Easy 2: Typing Indicators
-- [ ] Easy 3: Message Timestamps and Ordering
-- [ ] Easy 4: User Online Status
+- [ ] Easy 1: Receipt and Typing Privacy
+- [ ] Easy 2: Verified Contacts
+- [ ] Easy 3: Timestamps for Everyone
+- [ ] Easy 4: Last Seen and Sidebar Presence
 - [ ] Intermediate 5: Message Search (Encrypted)
 - [ ] Intermediate 6: File Sharing (Encrypted)
 - [ ] Intermediate 7: Multi-Device Sync
 - [ ] Advanced 8: Group Encryption (Sender Keys)
 - [ ] Advanced 9: Post-Quantum Key Exchange
 - [ ] Advanced 10: Disappearing Messages
-- [ ] Expert 11: Deniable Authentication
+- [ ] Expert 11: Deniability, Demonstrated and Broken
 - [ ] Expert 12: Secure Backup and Recovery
