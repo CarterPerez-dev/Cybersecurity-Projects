@@ -10,4 +10,6 @@ export {
   getStoredMessages,
   replaceStoredMessage,
   storeMessage,
+  storeUnlessKnown,
 } from './message-store'
+export { isSamePerson } from './people-store'

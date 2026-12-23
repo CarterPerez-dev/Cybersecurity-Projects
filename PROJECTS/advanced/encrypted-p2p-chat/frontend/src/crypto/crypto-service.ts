@@ -176,7 +176,11 @@ class CryptoService {
 
     return await this.exclusively(account, peerId, async () => {
       const known = await getStoredMessage(sealed.id)
-      if (known !== null) return known
+      if (known !== null) {
+        const { sender_id, room_id } = known
+        if (sender_id === peerId && room_id === sealed.room_id) return known
+        throw new Error('This id belongs to another message')
+      }
 
       const peer = await getPeer(peerId)
       const opened = await this.openWithAnySession(

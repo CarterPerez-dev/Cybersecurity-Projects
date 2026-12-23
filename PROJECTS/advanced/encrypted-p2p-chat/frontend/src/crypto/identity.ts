@@ -24,9 +24,14 @@ export function identityBytes(identity: PublicIdentity): Uint8Array {
   )
 }
 
+/**
+ * Compares what the safety number is made of, so a warning about new keys
+ * always comes with a new number, however the server spells the keys
+ */
 export function isSameIdentity(a: PublicIdentity, b: PublicIdentity): boolean {
+  const [ours, theirs] = [identityBytes(a), identityBytes(b)]
   return (
-    a.identity_key === b.identity_key &&
-    a.identity_key_ed25519 === b.identity_key_ed25519
+    ours.length === theirs.length &&
+    ours.every((byte, index) => byte === theirs[index])
   )
 }

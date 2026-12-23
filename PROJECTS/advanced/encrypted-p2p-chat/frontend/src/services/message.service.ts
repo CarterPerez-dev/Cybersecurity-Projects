@@ -10,6 +10,7 @@ import {
   getStoredMessages,
   replaceStoredMessage,
   storeMessage,
+  storeUnlessKnown,
   TooFarAheadError,
 } from '../crypto'
 import { api } from '../lib/api-client'
@@ -47,6 +48,7 @@ export const UNREADABLE_TEXT = 'THIS MESSAGE CANNOT BE READ ON THIS DEVICE'
 
 const TAB_OPENED_AT = new Date().toISOString()
 const BEGINNING = Number.NEGATIVE_INFINITY
+const UNCONFIRMED: ReadonlySet<MessageStatus> = new Set(['sending', 'failed'])
 
 const oldestLoaded = new Map<string, string>()
 const sealedFor = new Map<string, string>()
@@ -78,6 +80,25 @@ function asUnreadable(sealed: Message): Message {
   return { ...sealed, content: UNREADABLE_TEXT, status: 'unreadable' }
 }
 
+type Origin = Pick<Message, 'room_id' | 'sender_id'>
+
+/**
+ * The server chooses the ids of messages and may name one that belongs to
+ * another chat or person, so what it says about a message only counts when
+ * the room and the sender fit as well
+ */
+function isMine<T extends Origin>(
+  roomId: string,
+  message: T | null
+): message is T {
+  return message?.room_id === roomId && message.sender_id === $userId.get()
+}
+
+function isFromPeer(roomId: string, message: Origin): boolean {
+  const peer = getOtherParticipant($rooms.get()[roomId] ?? null)
+  return message.room_id === roomId && message.sender_id === peer?.user_id
+}
+
 function isReading(roomId: string): boolean {
   return $activeRoomId.get() === roomId && document.visibilityState === 'visible'
 }
@@ -97,6 +118,10 @@ export async function receiveMessage(
 ): Promise<void> {
   const roomId = incoming.room_id
   if ($rooms.get()[roomId] === undefined) await loadRooms()
+  if (!isFromPeer(roomId, incoming)) {
+    console.warn('Ignored a message from someone who is not in this chat')
+    return
+  }
 
   const { message, isTooFarAhead } = await openOrMark(
     {
@@ -181,20 +206,32 @@ async function transmit(message: Message): Promise<void> {
 
 export async function confirmMessage(sent: MessageSentWS): Promise<void> {
   sealedFor.delete(sent.temp_id)
-  const pending =
-    (await getStoredMessage(sent.temp_id)) ??
-    (await getStoredMessage(sent.message_id))
-  if (pending === null) return
-
-  const confirmed: Message = {
-    ...pending,
+  const confirmed = await confirm(sent.room_id, sent.temp_id, {
     id: sent.message_id,
-    status: pending.status === 'read' ? 'read' : 'sent',
     created_at: sent.created_at,
+  })
+  if (confirmed !== null) markRoomActive(sent.room_id, sent.created_at)
+}
+
+/**
+ * Gives a message that was still waiting the id and the time it has on the
+ * server. Any other message keeps both, and an id is never given twice
+ */
+async function confirm(
+  roomId: string,
+  tempId: string,
+  onServer: Pick<Message, 'id' | 'created_at'>
+): Promise<Message | null> {
+  const pending = await getStoredMessage(tempId)
+  const isTaken = (await getStoredMessage(onServer.id)) !== null
+  if (isTaken || !isMine(roomId, pending) || !UNCONFIRMED.has(pending.status)) {
+    return null
   }
-  await replaceStoredMessage(sent.temp_id, confirmed)
-  replaceMessage(sent.temp_id, confirmed)
-  markRoomActive(sent.room_id, sent.created_at)
+
+  const confirmed: Message = { ...pending, ...onServer, status: 'sent' }
+  await replaceStoredMessage(tempId, confirmed)
+  replaceMessage(tempId, confirmed)
+  return confirmed
 }
 
 /**
@@ -204,17 +241,13 @@ export async function confirmMessage(sent: MessageSentWS): Promise<void> {
  */
 export async function rejectMessage(tempId: string, code: string): Promise<void> {
   const refusedIdentity = sealedFor.get(tempId)
-  sealedFor.delete(tempId)
   const message = await getStoredMessage(tempId)
-  if (message === null) return
+  if (refusedIdentity === undefined || message === null) return
+  sealedFor.delete(tempId)
   await setStatus(message, 'failed')
 
   const recipient = getOtherParticipant($rooms.get()[message.room_id] ?? null)
-  if (
-    code === 'stale_identity' &&
-    recipient !== null &&
-    refusedIdentity !== undefined
-  ) {
+  if (code === 'stale_identity' && recipient !== null) {
     await cryptoService.renewSession(recipient.user_id, refusedIdentity)
   }
 }
@@ -223,9 +256,8 @@ export async function acknowledgeRead(
   roomId: string,
   messageId: string
 ): Promise<void> {
-  setMessageStatus(roomId, messageId, 'read')
   const message = await getStoredMessage(messageId)
-  if (message !== null) await storeMessage({ ...message, status: 'read' })
+  if (isMine(roomId, message)) await setStatus(message, 'read')
 }
 
 /**
@@ -291,7 +323,7 @@ async function absorb(roomId: string, page: MessagePage): Promise<void> {
   try {
     await catchUp(roomId, page)
     for (const ciphertext of page.messages.toReversed()) {
-      mergeMessages(roomId, [await settle(ciphertext)])
+      mergeMessages(roomId, [await settle(roomId, ciphertext)])
     }
   } finally {
     setCatchingUp(roomId, false)
@@ -308,7 +340,7 @@ async function absorb(roomId: string, page: MessagePage): Promise<void> {
  */
 async function catchUp(roomId: string, newest: MessagePage): Promise<void> {
   let page = newest
-  let waiting = await openInOrder(page.messages)
+  let waiting = await openInOrder(roomId, page.messages)
 
   while (waiting.length > 0 && !(await wasSearched(page))) {
     setCatchingUp(roomId, true)
@@ -316,13 +348,13 @@ async function catchUp(roomId: string, newest: MessagePage): Promise<void> {
       limit: MESSAGE_PAGE_SIZE,
       before: page.messages.at(-1)?.created_at,
     })
-    waiting = await openInOrder([...waiting, ...page.messages])
+    waiting = await openInOrder(roomId, [...waiting, ...page.messages])
   }
 
   while (waiting.length > 0) {
     const unreachable = waiting[waiting.length - 1]
-    await storeMessage(asUnreadable(withoutText(unreachable)))
-    waiting = await openInOrder(waiting)
+    await storeUnlessKnown(asUnreadable(withoutText(unreachable)))
+    waiting = await openInOrder(roomId, waiting)
   }
 }
 
@@ -344,10 +376,11 @@ async function wasSearched({
  * ahead and returns it with everything after it
  */
 async function openInOrder(
+  roomId: string,
   messages: StoredCiphertext[]
 ): Promise<StoredCiphertext[]> {
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].sender_id === $userId.get()) continue
+    if (!isFromPeer(roomId, messages[i])) continue
     try {
       await cryptoService.open(withoutText(messages[i]), messages[i])
     } catch (error) {
@@ -392,25 +425,24 @@ function withoutText(ciphertext: StoredCiphertext): Message {
   }
 }
 
-async function settle(ciphertext: StoredCiphertext): Promise<Message> {
+async function settle(
+  roomId: string,
+  ciphertext: StoredCiphertext
+): Promise<Message> {
   const sealed = withoutText(ciphertext)
-  if (ciphertext.sender_id !== $userId.get()) {
+  if (isFromPeer(roomId, ciphertext)) {
     return (await openOrMark(sealed, ciphertext)).message
   }
 
+  const { id, temp_id, created_at, read_at } = ciphertext
   const own =
-    (await getStoredMessage(ciphertext.id)) ??
-    (await getStoredMessage(ciphertext.temp_id))
-  if (own === null) return asUnreadable(sealed)
-  const confirmed: Message = {
-    ...own,
-    id: ciphertext.id,
-    status: ciphertext.read_at === null ? 'sent' : 'read',
-    created_at: ciphertext.created_at,
-  }
-  await replaceStoredMessage(own.id, confirmed)
-  replaceMessage(own.id, confirmed)
-  return confirmed
+    (await getStoredMessage(id)) ??
+    (await confirm(roomId, temp_id, { id, created_at }))
+  if (!isMine(roomId, own)) return asUnreadable(sealed)
+
+  if (read_at === null || own.status === 'read') return own
+  await setStatus(own, 'read')
+  return { ...own, status: 'read' }
 }
 
 export function forgetLoadedMessages(): void {

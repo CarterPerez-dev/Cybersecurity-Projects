@@ -35,6 +35,21 @@ export async function storeMessage(message: Message): Promise<void> {
   )
 }
 
+/**
+ * Another tab may have read the message in the meantime, and its text must
+ * not be lost
+ */
+export async function storeUnlessKnown(message: Message): Promise<void> {
+  await transact([STORES.MESSAGES], 'readwrite', (tx) => {
+    const messages = tx.objectStore(STORES.MESSAGES)
+    const known = messages.count(message.id)
+    known.onsuccess = () => {
+      if (known.result === 0) messages.put(message)
+    }
+    return known
+  })
+}
+
 export async function replaceStoredMessage(
   oldId: string,
   message: Message

@@ -1,0 +1,120 @@
+// ===================
+// © AngelaMos | 2026
+// room.service.test.ts
+// ===================
+
+import 'fake-indexeddb/auto'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Room } from '../types'
+
+const ME = { user_id: 'alice-id', username: 'alice' }
+const BOB = { user_id: 'bob-id', username: 'bob' }
+const MALLORY = { user_id: 'mallory-id', username: 'mallory' }
+
+const server = vi.hoisted((): { rooms: Room[] } => ({ rooms: [] }))
+
+vi.mock('../lib/api-client', () => ({
+  api: {
+    rooms: {
+      list: async () => ({ rooms: server.rooms }),
+      create: async (userId: string) =>
+        server.rooms.find(({ participants }) =>
+          participants.some(({ user_id }) => user_id === userId)
+        ),
+    },
+  },
+}))
+
+function room(id: string, person: typeof BOB): Room {
+  const participants = [ME, person].map((participant) => ({
+    ...participant,
+    display_name: 'Bob',
+    role: 'member' as const,
+    joined_at: '2026-01-01T00:00:00Z',
+  }))
+  return {
+    id,
+    type: 'direct',
+    name: null,
+    participants,
+    unread_count: 0,
+    is_encrypted: true,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  }
+}
+
+let round = 0
+
+async function openTab() {
+  vi.resetModules()
+  const { openAccount } = await import('../crypto/database')
+  const service = await import('./room.service')
+  const stores = await import('../stores')
+  await openAccount(`alice-${round}`)
+  stores.setCurrentUser({ id: ME.user_id, username: ME.username } as never)
+  return {
+    ...service,
+    setActiveRoom: stores.setActiveRoom,
+    activeRoom: () => stores.$activeRoomId.get(),
+    listed: () => Object.keys(stores.$rooms.get()),
+    warnings: () => stores.$toasts.get().map(({ title }) => title),
+  }
+}
+
+beforeEach(() => {
+  round++
+})
+
+describe('a chat', () => {
+  it('is there for the same person, visit after visit', async () => {
+    server.rooms = [room('chat', BOB)]
+
+    for (const tab of [await openTab(), await openTab()]) {
+      await tab.loadRooms()
+      expect(await tab.openRoomWith(BOB.user_id)).toMatchObject({ id: 'chat' })
+      expect(tab.listed()).toEqual(['chat'])
+      expect(tab.warnings()).toEqual([])
+    }
+  })
+
+  it.each([
+    ['its room is given to someone else', room('chat', MALLORY)],
+    [
+      'its name is given to someone else',
+      room('new', { ...MALLORY, username: 'bob' }),
+    ],
+  ])('closes with a warning when %s', async (_how, forged) => {
+    server.rooms = [room('chat', BOB)]
+    const tab = await openTab()
+    await tab.loadRooms()
+    tab.setActiveRoom('chat')
+
+    server.rooms = [forged]
+    await tab.loadRooms()
+
+    expect(tab.listed()).toEqual([])
+    expect(tab.activeRoom()).toBeNull()
+    expect(tab.warnings()).toEqual(['CHAT CLOSED'])
+    expect(await tab.admitRoom(forged)).toBe(false)
+    await expect(tab.openRoomWith(MALLORY.user_id)).rejects.toThrow()
+    expect(tab.listed()).toEqual([])
+  })
+
+  it('does not suffer from what the server says about another one', async () => {
+    server.rooms = [room('chat', BOB)]
+    const tab = await openTab()
+    await tab.loadRooms()
+    tab.setActiveRoom('chat')
+
+    server.rooms = [
+      room('chat', BOB),
+      room('forged', { ...MALLORY, username: 'bob' }),
+      room('other', MALLORY),
+    ]
+    await tab.loadRooms()
+
+    expect(tab.listed()).toEqual(['chat', 'other'])
+    expect(tab.activeRoom()).toBe('chat')
+  })
+})

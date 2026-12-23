@@ -28,6 +28,7 @@ interface Outside {
   cannotEncrypt: boolean
   openedUpTo: Map<string, number>
   reach: number
+  hasBusyTab: boolean
 }
 
 const outside = vi.hoisted((): Outside => ({}) as Outside)
@@ -76,14 +77,17 @@ async function cryptoWithoutSecrets() {
         if (known !== null) return known
         if (!wire.ciphertext.startsWith('sealed:')) throw new Error('forged')
 
-        const [browser, number] = message.id.split('-')
-        const before = outside.openedUpTo.get(browser) ?? 0
-        if (Number(number) - before > outside.reach) throw new TooFarAheadError()
-        outside.openedUpTo.set(browser, Math.max(before, Number(number)))
         const opened = {
           ...message,
           content: wire.ciphertext.slice('sealed:'.length),
         }
+        const [browser, number] = message.id.split('-')
+        const before = outside.openedUpTo.get(browser) ?? 0
+        if (Number(number) - before > outside.reach) {
+          if (outside.hasBusyTab) await store.storeMessage(opened)
+          throw new TooFarAheadError()
+        }
+        outside.openedUpTo.set(browser, Math.max(before, Number(number)))
         await store.storeMessage(opened)
         return opened
       },
@@ -205,6 +209,7 @@ beforeEach(() => {
     cannotEncrypt: false,
     openedUpTo: new Map(),
     reach: Number.POSITIVE_INFINITY,
+    hasBusyTab: false,
   } satisfies Outside)
 })
 
@@ -245,6 +250,20 @@ describe('a message you send', () => {
     expect(reloaded.shown()).toMatchObject([
       { id: 'server-id', content: 'hello', status: 'sent' },
     ])
+  })
+
+  it('is remembered as read, even when it was read while you were away', async () => {
+    const temp_id = await (await openTab()).send('hello')
+    outside.history = [{ ...fromAlice(1), temp_id }]
+    await (await openTab()).loadLatestMessages(ROOM)
+
+    outside.history = [{ ...fromAlice(1), temp_id, read_at: at(2) }]
+    await (await openTab()).loadLatestMessages(ROOM)
+
+    outside.brokenPage = outside.pagesRead + 1
+    const offline = await openTab()
+    await expect(offline.loadLatestMessages(ROOM)).rejects.toThrow('offline')
+    expect(offline.shown()).toMatchObject([{ content: 'hello', status: 'read' }])
   })
 
   it('says it failed when it was still waiting as the tab closed', async () => {
@@ -353,6 +372,107 @@ describe('a message you receive', () => {
     await loading
 
     expect(tab.texts()).toEqual(numbers(1, 4).map((n) => `message ${n}`))
+  })
+})
+
+describe('what the server says about a message', () => {
+  const confirmation = (temp_id: string, message_id: string, minute: number) =>
+    ({
+      type: 'message_sent',
+      temp_id,
+      message_id,
+      room_id: ROOM,
+      created_at: at(minute),
+    }) as const
+
+  it('does not let a stranger into the chat', async () => {
+    const stranger = { ...fromBob(2), sender_id: 'mallory' }
+    const elsewhere = { ...fromBob(3), room_id: 'another room' }
+    outside.history = [fromBob(1), stranger, elsewhere]
+    const tab = await openTab()
+
+    await tab.receiveMessage(asDelivered(stranger))
+    expect(tab.shown()).toEqual([])
+
+    await tab.loadLatestMessages(ROOM)
+    expect(tab.shown()).toMatchObject([
+      { content: 'message 1' },
+      { status: 'unreadable' },
+      { status: 'unreadable' },
+    ])
+  })
+
+  it('moves a message only once, from waiting to sent', async () => {
+    const tab = await openTab()
+    await tab.receiveMessage(asDelivered(fromBob(1)))
+    const tempId = await tab.send('hello')
+
+    await tab.confirmMessage(confirmation('desk-1', 'moved', 9))
+    await tab.confirmMessage(confirmation(tempId, 'desk-1', 9))
+    expect(tab.shown()).toMatchObject([
+      { id: 'desk-1', content: 'message 1', created_at: at(1) },
+      { id: tempId, content: 'hello', status: 'sending' },
+    ])
+
+    await tab.confirmMessage(confirmation(tempId, 'sent', 2))
+    await tab.confirmMessage(confirmation('sent', 'moved', 9))
+    expect(tab.shown()).toMatchObject([
+      { id: 'desk-1', content: 'message 1' },
+      { id: 'sent', content: 'hello', created_at: at(2) },
+    ])
+  })
+
+  it('cannot turn the words of someone else into yours', async () => {
+    const tab = await openTab()
+    await tab.receiveMessage(asDelivered(fromBob(1)))
+    outside.history = [
+      fromBob(1),
+      { ...fromAlice(2), temp_id: 'desk-1' },
+      { ...fromAlice(3), id: 'desk-1' },
+    ]
+
+    await tab.loadLatestMessages(ROOM)
+
+    expect(tab.shown()).toMatchObject([
+      { sender_id: BOB.id, content: 'message 1', created_at: at(1) },
+      { sender_id: ALICE.id, status: 'unreadable' },
+    ])
+  })
+
+  it('cannot repeat in one chat what you wrote in another', async () => {
+    const tab = await openTab()
+    const room = tab.stores.$rooms.get()[ROOM]
+    tab.stores.addRoom({ ...room, id: 'elsewhere' })
+    await tab.sendMessage('elsewhere', 'for carol')
+    const [{ id }] = tab.stores.getMessages('elsewhere')
+    const sent = { ...confirmation(id, 'known', 1), room_id: 'elsewhere' }
+    await tab.confirmMessage(sent)
+    outside.history = [{ ...fromAlice(2), id: 'known' }]
+
+    await tab.loadLatestMessages(ROOM)
+
+    expect(tab.shown()).toMatchObject([{ status: 'unreadable' }])
+  })
+
+  it('changes the status of your own messages only', async () => {
+    const tab = await openTab()
+    tab.stores.setActiveRoom(null)
+    await tab.receiveMessage(asDelivered(fromBob(1)))
+
+    await tab.acknowledgeRead(ROOM, 'desk-1')
+    await tab.rejectMessage('desk-1', 'rate_limited')
+
+    expect(tab.shown()).toMatchObject([{ status: 'delivered' }])
+  })
+
+  it('cannot fail a message that was already sent', async () => {
+    const tab = await openTab()
+    const tempId = await tab.send('hello')
+    await tab.confirmMessage(confirmation(tempId, 'sent', 1))
+
+    await tab.rejectMessage('sent', 'rate_limited')
+
+    expect(tab.shown()).toMatchObject([{ status: 'sent' }])
   })
 })
 
@@ -543,6 +663,17 @@ describe('the history', () => {
     expect(tab.texts().slice(-MESSAGE_PAGE_SIZE)).toEqual(
       missed.slice(-MESSAGE_PAGE_SIZE).map((n) => `message ${n}`)
     )
+  })
+
+  it('keeps what another tab read while this one was giving up', async () => {
+    outside.reach = 1
+    outside.hasBusyTab = true
+    outside.history = [fromBob(9)]
+    const tab = await openTab()
+
+    await tab.loadLatestMessages(ROOM)
+
+    expect(tab.texts()).toEqual(['message 9'])
   })
 
   it('keeps the pages you opened when nothing was missed', async () => {

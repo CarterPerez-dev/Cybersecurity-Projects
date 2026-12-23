@@ -9,6 +9,7 @@ export const STORES = {
   ONE_TIME_PREKEYS: 'one_time_prekeys',
   ANSWERED_HANDSHAKES: 'answered_handshakes',
   PEERS: 'peers',
+  PEOPLE: 'people',
   MESSAGES: 'messages',
 } as const
 
@@ -45,6 +46,7 @@ async function connect(userId: string): Promise<IDBDatabase> {
       keyPath: 'ephemeral_key',
     })
     database.createObjectStore(STORES.PEERS, { keyPath: 'peer_id' })
+    database.createObjectStore(STORES.PEOPLE)
     database
       .createObjectStore(STORES.MESSAGES, { keyPath: 'id' })
       .createIndex(ROOM_HISTORY_INDEX, ['room_id', 'created_at'])

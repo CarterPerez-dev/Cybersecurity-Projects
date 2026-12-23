@@ -69,6 +69,13 @@ class KeyServer {
     this.keys.get(userId)?.one_time_prekeys.splice(0)
   }
 
+  respell(userId: string): void {
+    const honest = this.keys.get(userId)
+    if (honest === undefined) throw new Error('setup')
+    const identity_key = `${honest.identity_key}=`
+    this.keys.set(userId, { ...honest, identity_key })
+  }
+
   replaceSigner(userId: string, attacker: string): void {
     const honest = this.keys.get(userId)
     const forged = this.keys.get(attacker)
@@ -387,6 +394,18 @@ describe('failure', () => {
     await expect(bob.open(alice.userId, forged)).rejects.toThrow()
   })
 
+  it('shows a stored message to nobody but its sender and its room', async () => {
+    const [alice, bob, carol] = await people('alice', 'bob', 'carol')
+    const secret = await carol.send(bob.userId, 'from carol')
+    await bob.open(carol.userId, secret, 'known id')
+    const message = await alice.send(bob.userId, 'from alice')
+
+    await expect(bob.open(alice.userId, message, 'known id')).rejects.toThrow()
+
+    expect(await bob.open(alice.userId, message, 'its own id')).toBe('from alice')
+    expect(await bob.open(carol.userId, secret, 'known id')).toBe('from carol')
+  })
+
   it('refuses a handshake replayed with a spent one-time prekey', async () => {
     const [alice, bob] = await people('alice', 'bob')
     const first = await alice.send(bob.userId, 'pay me')
@@ -660,6 +679,22 @@ describe('when a contact gets new keys', () => {
     expect(await atDesk.open(alice.userId, reply)).toBe('ok')
     expect(alice.identityChanges).toEqual([bob.userId, bob.userId])
   }, 20_000)
+
+  it('does not mistake another spelling of the same keys for new ones', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    keyServer.respell(bob.userId)
+    await alice.send(bob.userId, 'hi')
+    const number = await alice.safetyNumber(bob.userId)
+
+    const answer = await bob.send(alice.userId, 'hi')
+    expect(await alice.read(bob.userId, answer)).toMatchObject({
+      content: 'hi',
+      from_other_keys: false,
+    })
+
+    expect(alice.identityChanges).toEqual([])
+    expect(await alice.safetyNumber(bob.userId)).toBe(number)
+  })
 
   it('warns in every open tab, whichever of them reads the message', async () => {
     const [alice, bob] = await people('alice', 'bob')
