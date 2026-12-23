@@ -174,9 +174,9 @@ Total time to senior level: **5-7 years** with progressive responsibility and ha
 
 Build security engineering skills with these projects:
 - [API Rate Limiter](../PROJECTS/advanced/api-rate-limiter)
-- [Web Application Firewall](../SYNOPSES/intermediate/Web.Application.Firewall.md)
+- [Haskell Reverse Proxy](../PROJECTS/advanced/haskell-reverse-proxy)
 - [Container Security Scanner](../SYNOPSES/intermediate/Container.Security.Scanner.md)
-- [Cloud Security Posture Management](../SYNOPSES/advanced/Cloud.Security.Posture.Management.md)
+- [Cloud Security Compliance Dashboard](../SYNOPSES/advanced/Cloud.Security.Compliance.Dashboard.md)
 
 ---
 

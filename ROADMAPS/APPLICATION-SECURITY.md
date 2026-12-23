@@ -310,9 +310,9 @@ Must understand and test for:
 ## Related Projects
 
 Build application security skills with these projects:
-- [Web Vulnerability Scanner](../SYNOPSES/intermediate/Web.Vulnerability.Scanner.md)
 - [API Security Scanner](../PROJECTS/intermediate/api-security-scanner)
-- [OAuth Token Analyzer](../SYNOPSES/intermediate/OAuth.Token.Analyzer.md)
+- [Secrets Scanner](../PROJECTS/intermediate/secrets-scanner)
+- [Token Abuse Playground](../SYNOPSES/intermediate/Token.Abuse.Playground.md)
 - [Bug Bounty Platform](../PROJECTS/advanced/bug-bounty-platform)
 
 ---

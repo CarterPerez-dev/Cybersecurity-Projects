@@ -238,10 +238,10 @@ Total time to senior level: **4-6 years** with hands-on cloud security implement
 ## Related Projects
 
 Build cloud security skills with these projects:
-- [Cloud Asset Inventory](../SYNOPSES/intermediate/Cloud.Asset.Inventory.md)
-- [Cloud Security Posture Management](../SYNOPSES/advanced/Cloud.Security.Posture.Management.md)
-- [Container Security Scanner](../SYNOPSES/intermediate/Container.Security.Scanner.md)
 - [Docker Security Audit](../PROJECTS/intermediate/docker-security-audit)
+- [SBOM Generator & Vulnerability Matcher](../PROJECTS/intermediate/sbom-generator-vulnerability-matcher)
+- [Container Security Scanner](../SYNOPSES/intermediate/Container.Security.Scanner.md)
+- [Cloud Security Compliance Dashboard](../SYNOPSES/advanced/Cloud.Security.Compliance.Dashboard.md)
 
 ---
 

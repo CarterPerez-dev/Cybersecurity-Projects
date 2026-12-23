@@ -285,9 +285,9 @@ Total time to senior level: **5-7 years** with progressive network security expe
 
 Build network security skills with these projects:
 - [Simple Port Scanner](../PROJECTS/beginner/simple-port-scanner)
-- [Network Traffic Analyzer](../SYNOPSES/beginner/Network.Traffic.Analyzer.md)
+- [Network Traffic Analyzer](../PROJECTS/beginner/network-traffic-analyzer)
+- [Firewall Rule Engine](../PROJECTS/beginner/firewall-rule-engine)
 - [WiFi Network Scanner](../SYNOPSES/beginner/WiFi.Network.Scanner.md)
-- [Network Intrusion Prevention](../SYNOPSES/intermediate/Network.Intrusion.Prevention.md)
 - [DDoS Mitigation Tool](../SYNOPSES/intermediate/DDoS.Mitigation.Tool.md)
 
 ---

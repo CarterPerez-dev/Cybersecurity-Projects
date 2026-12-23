@@ -115,7 +115,7 @@ bun install
 ```
 
 
-### 6. README Requirements
+### 5. README Requirements
 
 Your project README should include:
 
@@ -130,7 +130,7 @@ Your project README should include:
 - **Security Considerations** - Any warnings or best practices
 - **License** - Project licensing information
 
-### 7. Code Quality Standards
+### 6. Code Quality Standards
 
 **Linting & Type Checking:**
 
@@ -165,13 +165,13 @@ More info: [yang, a maintained fork of Google's yapf](https://github.com/CarterP
 - Dependencies from trusted sources
 - No oudtated dependencies (prefferably the current stable version)
 
-### 8. Full-Stack Projects
+### 7. Full-Stack Projects
 
 Building a full-stack application? Use the included template as a starting point:
 
-**[Fullstack Template](./TEMPLATES/fullstack-template)** - A production-ready template with FastAPI, React, Docker, and more. Check the [GitHub repository](https://github.com/CarterPerez-dev/fullstack-template) for the latest updates.
+**[Fullstack Template](../TEMPLATES/fullstack-template)** - A production-ready template with FastAPI, React, Docker, and more. Check the [GitHub repository](https://github.com/CarterPerez-dev/fullstack-template) for the latest updates.
 
-### 9. Submit a Pull Request
+### 8. Submit a Pull Request
 
 **Create a new branch:**
 ```bash
