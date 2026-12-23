@@ -6,12 +6,11 @@
 
 **Goal:** Verify DNSSEC signatures on DNS responses.
 
-**Current State:** The tool retrieves records but doesn't validate signatures. Line `resolver.py:200-201` just fetches data without cryptographic verification.
+**Current State:** The tool retrieves records but doesn't validate signatures. `query_record_type()` in `resolver.py` just fetches data without cryptographic verification.
 
 **Implementation Tasks:**
-1. Enable DNSSEC in resolver (`resolver.py:91-107`)
+1. Enable DNSSEC in `create_resolver()` in `resolver.py`
 ```python
-   resolver = dns.asyncresolver.Resolver()
    resolver.use_edns(0, dns.flags.DO, 4096)  # Request DNSSEC records
 ```
 
@@ -39,7 +38,7 @@
 - Number of records returned
 
 **Implementation:**
-1. Create logger in `resolver.py:213-250`
+1. Create a logger in `resolver.py` and use it in `lookup()`
 2. Log before query: `logging.info(f"Querying {domain} for {record_types}")`
 3. Log after query: `logging.info(f"Got {len(result.records)} records in {result.query_time_ms}ms")`
 4. Add CLI flag: `--log-file queries.log`
@@ -55,7 +54,7 @@
 
 **Goal:** Export results to CSV for spreadsheet analysis.
 
-**Current State:** JSON output exists (`output.py:379-410`), but CSV would be more useful for some workflows.
+**Current State:** JSON output exists (`results_to_json()` in `output.py`), but CSV would be more useful for some workflows.
 
 **Implementation:**
 1. Add `results_to_csv()` function in `output.py`
@@ -78,7 +77,7 @@
 
 **Techniques to Implement:**
 
-**1. Brute Force** (`cli.py:266-350` as starting point)
+**1. Brute Force** (`batch()` in `cli.py` as starting point)
 ```python
 common_subdomains = ['www', 'mail', 'ftp', 'admin', 'test', 'dev', 'staging']
 for sub in common_subdomains:
@@ -195,7 +194,7 @@ def calculate_entropy(subdomain: str) -> float:
     """High entropy suggests encoded data"""
     counter = Counter(subdomain)
     length = len(subdomain)
-    return -sum((count/length) * math.log2(count/length) 
+    return -sum((count/length) * math.log2(count/length)
                 for count in counter.values())
 
 # Legitimate: www.example.com (low entropy)
@@ -283,18 +282,18 @@ def is_dga(domain: str) -> bool:
     labels = domain.split('.')
     if len(labels) < 2:
         return False
-    
+
     sld = labels[-2]  # second-level domain
-    
+
     # High consonant ratio
     consonants = sum(1 for c in sld if c in 'bcdfghjklmnpqrstvwxyz')
     if consonants / len(sld) > 0.7:
         return True
-    
+
     # No dictionary words
     # Low vowel ratio
     # High entropy
-    
+
     return False
 ```
 
@@ -310,7 +309,7 @@ if len(unique_ips_for_domain) > 10 and avg_ttl < 300:
 Regular periodic queries:
 ```python
 # Calculate query intervals
-intervals = [queries[i+1].time - queries[i].time 
+intervals = [queries[i+1].time - queries[i].time
              for i in range(len(queries)-1)]
 
 # If intervals are suspiciously regular
@@ -346,10 +345,10 @@ from dnslib.server import DNSServer
 class BlocklistResolver:
     def __init__(self, blocklist):
         self.blocklist = set(blocklist)
-    
+
     def resolve(self, request, handler):
         qname = str(request.q.qname)
-        
+
         if qname.rstrip('.') in self.blocklist:
             # Return sinkhole IP
             reply = request.reply()
@@ -416,7 +415,7 @@ if client_ip in one_shot_queries:
 
 **CAA (Certification Authority Authorization)**
 ```python
-# In resolver.py:24-33
+# In resolver.py
 class RecordType(StrEnum):
     # ... existing types ...
     CAA = "CAA"  # RFC 8659
@@ -502,7 +501,7 @@ def decode_response(txt_record: str) -> bytes:
 ```
 
 **Challenges:**
-- DNS has size limits (512 bytes UDP, 4096 TCP)
+- DNS has size limits: 255 bytes for a name, 512 bytes for a message over UDP (more with EDNS), and 65535 bytes over TCP
 - Must handle fragmentation
 - Packet loss requires retransmission
 - High latency (1-2s per request)
@@ -535,19 +534,21 @@ import time
 class DNSCache:
     def __init__(self):
         self.cache = {}
-    
+
     def get(self, key):
         if key in self.cache:
             value, expiry = self.cache[key]
             if time.time() < expiry:
                 return value
         return None
-    
+
     def set(self, key, value, ttl):
         self.cache[key] = (value, time.time() + ttl)
 ```
 
-**2. Recursive Resolution** (extend `trace_dns()` from `resolver.py:293-426`)
+**2. Recursive Resolution** (extend `trace_dns()` in `resolver.py`)
+
+`trace_dns()` already follows CNAMEs, asks the next server of a zone when one fails, and falls back to TCP for long replies. It only keeps the first record as text, though. A resolver has to return all of them with their TTLs.
 
 **3. Server Loop**
 ```python
@@ -556,18 +557,18 @@ from dnslib.server import DNSServer
 class RecursiveResolver:
     def resolve(self, request, handler):
         qname = str(request.q.qname)
-        
+
         # Check cache
         cached = self.cache.get(qname)
         if cached:
             return cached
-        
+
         # Perform recursive resolution
         result = trace_and_resolve(qname)
-        
+
         # Cache result
         self.cache.set(qname, result, ttl=300)
-        
+
         return result
 
 resolver = RecursiveResolver()
@@ -576,11 +577,11 @@ server.start_thread()
 ```
 
 **Challenges:**
-- Handle CNAME chains
+- Return the whole CNAME chain together with the records at its end
 - Implement negative caching (NXDOMAIN)
-- Deal with timeouts and retries
+- Retry after a lost packet and prefer the servers that answer fastest
 - DNSSEC validation
-- Handle TCP fallback for large responses
+- Accept queries over TCP too, for clients whose UDP reply was truncated
 
 **Testing:**
 ```bash
@@ -710,7 +711,7 @@ Each challenge builds specific skills:
 
 **Resources:**
 - DNS RFCs (1034, 1035, and extensions)
-- OWASP Testing Guide (DNS sections)
+- OWASP Web Security Testing Guide (WSTG-INFO-04 and WSTG-CONF-10 work with DNS)
 - MITRE ATT&CK Framework (T1590, T1071.004, T1584.002)
 - DNSViz for visualizing DNSSEC
 - Wireshark for packet analysis
