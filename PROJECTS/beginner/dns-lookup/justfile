@@ -5,6 +5,7 @@
 
 set dotenv-load
 set export
+set positional-arguments
 set shell := ["bash", "-uc"]
 set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
@@ -22,29 +23,37 @@ default:
 # Run
 # =============================================================================
 
+# A domain pasted from a log can hold anything. just writes {{ }} into the
+# command line as it is, so a name goes in with quote() or as "$@"
+[unix]
+[group('run')]
+run *ARGS:
+    uv run dnslookup "$@"
+
+[windows]
 [group('run')]
 run *ARGS:
     uv run dnslookup {{ARGS}}
 
 [group('run')]
 lookup domain *ARGS:
-    uv run dnslookup query {{domain}} {{ARGS}}
+    uv run dnslookup query {{quote(domain)}} {{ARGS}}
 
 [group('run')]
 reverse ip:
-    uv run dnslookup reverse {{ip}}
+    uv run dnslookup reverse {{quote(ip)}}
 
 [group('run')]
 trace domain:
-    uv run dnslookup trace {{domain}}
+    uv run dnslookup trace {{quote(domain)}}
 
 [group('run')]
 batch file *ARGS:
-    uv run dnslookup batch {{file}} {{ARGS}}
+    uv run dnslookup batch {{quote(file)}} {{ARGS}}
 
 [group('run')]
 whois domain:
-    uv run dnslookup whois {{domain}}
+    uv run dnslookup whois {{quote(domain)}}
 
 # =============================================================================
 # Linting and Formatting
