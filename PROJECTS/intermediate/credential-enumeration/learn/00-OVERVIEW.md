@@ -52,7 +52,7 @@ This project teaches you what attackers look for, where they look, and how to de
 - Security basics: what credentials are, why unprotected credentials are dangerous, what SSH keys do
 
 **Tools you'll need:**
-- Nim 2.2.0+ with nimble package manager
+- Nim 2.2.0+ and gcc for the `just` recipes. `install.sh` manages without both
 - Docker (for integration tests)
 - Just task runner (optional but recommended)
 - A Linux system (the tool targets Linux credential stores specifically)
@@ -153,7 +153,7 @@ credential-enumeration/
 ├── config.nims                    # Nim compiler switches (ORC, musl, zigcc, cross-compile)
 ├── credenum.nimble                # Package manifest
 ├── Justfile                       # Build, test, release, format commands
-└── install.sh                     # One-step install: compile + PATH setup
+└── install.sh                     # One-step install: toolchain, compile, PATH setup
 ```
 
 ## Next Steps
@@ -167,9 +167,10 @@ credential-enumeration/
 
 **Nim version too old**
 ```
-  x Nim 2.2+ required (found 1.6.14).
+  ! nim 1.6.14 is older than 2.2 and cannot build this
+  + downloading Nim 2.4.4 for this build only
 ```
-Solution: Update via `choosenim stable` or install from https://nim-lang.org/install.html. If `install.sh` says that it cannot read the version instead, `nim` is only the launcher of choosenim without a compiler behind it. The same command fixes that.
+Solution: Nothing to do for the installation, `install.sh` continues with a temporary compiler. The `just` recipes use your own Nim, so update it with `choosenim stable` or install it from https://nim-lang.org/install.html. If `install.sh` says that `nim` does not work because no installation has been chosen, `nim` is only the launcher of choosenim without a compiler behind it. The same command fixes that.
 
 **The binary does not start on another machine**
 ```

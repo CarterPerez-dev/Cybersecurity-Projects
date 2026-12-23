@@ -38,7 +38,7 @@ credenum --target /home/bob --exclude archive
 
 `--dry-run` lists every path the scan would look at. The exit code is 0 when nothing HIGH or CRITICAL was found, 1 when something was, and 2 when the result is incomplete, for example because a directory could not be read. `credenum --help` lists all flags.
 
-`install.sh` builds a static binary only if `musl-gcc` is installed. Otherwise the binary depends on the C library of your system and may not start on an older one. To copy credenum to other machines, build it with `just release-static`.
+`install.sh` needs nothing in advance. It installs gcc if there is none, downloads Nim for the build when yours is missing or too old, and adds `credenum` to your `PATH`. The binary is static only if `musl-gcc` is installed. Otherwise it depends on the C library of your system and may not start on an older one. To copy credenum to other machines, build it with `just release-static`.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
