@@ -276,16 +276,20 @@ jobs:
         GOTOOLCHAIN: go1.26.5
       run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
-    # Nim Setup
-    - name: Setup Nim
+    # Nim Setup. The release binaries, because nimble compiles the newest nph,
+    # and that can ask for another compiler and format differently
+    - name: Install Nim 2.4.4 and nph 0.7.0
       if: matrix.type == 'nim'
       run: |
-        curl https://nim-lang.org/choosenim/init.sh -sSf | bash -s -- -y
-        echo "$HOME/.nimble/bin" >> "$GITHUB_PATH"
-
-    - name: Install nph
-      if: matrix.type == 'nim'
-      run: nimble install -y nph
+        curl -fsSL --retry 3 -o /tmp/nim.tar.xz https://nim-lang.org/download/nim-2.4.4-linux_x64.tar.xz
+        curl -fsSL --retry 3 -o /tmp/nph.tar.gz https://github.com/arnetheduck/nph/releases/download/v0.7.0/nph-linux_x64.tar.gz
+        sha256sum --check <<'SUMS'
+        8b6b8f7c633d2dd90051dbf22ab3b7cbac24a59d33dcf9a6426dceac2ac4ecd2  /tmp/nim.tar.xz
+        1a01337e704e18471cf5d584547ff82ce92cb54df1e44b25c5027c73cc67479f  /tmp/nph.tar.gz
+        SUMS
+        tar -xJf /tmp/nim.tar.xz -C "$HOME"
+        tar -xzf /tmp/nph.tar.gz -C "$HOME/nim-2.4.4/bin"
+        echo "$HOME/nim-2.4.4/bin" >> "$GITHUB_PATH"
 
     # Pinned so a new clippy release cannot fail unchanged code. Dependabot
     # ignores this action: it publishes branches for Rust versions that do
