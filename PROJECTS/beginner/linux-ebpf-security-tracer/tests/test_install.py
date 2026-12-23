@@ -1,0 +1,265 @@
+"""
+©AngelaMos | 2026
+test_install.py
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+INSTALLER = Path(__file__).parent.parent / "install.sh"
+KERNEL = "5.15.153.1-microsoft-standard-WSL2"
+RUN_COMMAND = "sudo .venv/bin/ebpf-tracer"
+
+APT_BINDINGS = "apt-get install -y -qq python3-bpfcc"
+DNF_BINDINGS = "dnf install -y python3-bcc"
+PACMAN_BINDINGS = "pacman -S --needed --noconfirm python-bcc"
+
+BINDINGS_BY_OS_RELEASE = {
+    "ID=debian": APT_BINDINGS,
+    "ID=ubuntu\nID_LIKE=debian": APT_BINDINGS,
+    'ID=linuxmint\nID_LIKE="ubuntu debian"': APT_BINDINGS,
+    "ID=fedora": DNF_BINDINGS,
+    'ID="rhel"\nID_LIKE="fedora"': DNF_BINDINGS,
+    'ID="almalinux"\nID_LIKE="rhel centos fedora"': DNF_BINDINGS,
+    "ID=arch": PACMAN_BINDINGS,
+    "ID=endeavouros\nID_LIKE=arch": PACMAN_BINDINGS,
+}
+
+TRACING_BY_MOUNT = {
+    "tracefs /sys/kernel/tracing tracefs rw,nosuid 0 0": "OK",
+    "debugfs /sys/kernel/debug debugfs rw,nosuid 0 0": "OK",
+    "tmpfs /srv/tracefs tmpfs rw,nosuid 0 0": "not mounted",
+}
+
+SUDO = """#!/bin/sh
+echo "$@" >> commands.log
+case "$*" in
+    *"$MISSING_PACKAGE"*) echo "Unable to locate package" >&2; exit 100 ;;
+esac
+"""
+UV = f"""#!/bin/sh
+case "$*" in
+    "sync --no-dev") exec {sys.executable} -m venv --without-pip .venv ;;
+    sync*) echo "Git executable not found" >&2; exit 1 ;;
+esac
+"""
+UNAME = f"""#!/bin/sh
+echo {KERNEL}
+"""
+SYSTEM_PYTHON = f"""#!/bin/sh
+PYTHONPATH=system-packages exec {sys.executable} -S "$@"
+"""
+
+
+class Machine:
+    """
+    A project directory on a machine with stand-in system commands
+    """
+    def __init__(self, root: Path) -> None:
+        """
+        Copy the installer and put the stand-ins first on the PATH
+        """
+        self.root = root
+        self.commands = root / "bin"
+        self.commands.mkdir()
+        self.bindings = root / "system-packages" / "bcc"
+        self.bindings.parent.mkdir()
+        shutil.copy(INSTALLER, root)
+        for name, script in {
+                "sudo": SUDO,
+                "uv": UV,
+                "uname": UNAME,
+                "system-python": SYSTEM_PYTHON,
+                "python3": SYSTEM_PYTHON,
+        }.items():
+            command = self.commands / name
+            command.write_text(script)
+            command.chmod(0o755)
+
+    def provide_bcc(self) -> None:
+        """
+        Give the system Python the bindings in a directory users cannot write
+        """
+        self.bindings.mkdir()
+        (self.bindings / "__init__.py").touch()
+        self.bindings.chmod(0o555)
+
+    def install(
+        self,
+        os_release: str = "ID=debian",
+        missing_package: str = "nothing-is-missing",
+        mount: str = "proc /proc proc rw 0 0",
+    ) -> subprocess.CompletedProcess[str]:
+        """
+        Run the installer the way a user does
+        """
+        (self.root / "os-release").write_text(os_release)
+        (self.root / "mounts").write_text(f"{mount}\n")
+        return subprocess.run(
+            ["./install.sh"],
+            cwd = self.root,
+            env = {
+                "PATH": f"{self.commands}:{os.defpath}",
+                "HOME": str(self.root),
+                "OS_RELEASE": "os-release",
+                "MOUNTS": "mounts",
+                "SYSTEM_PYTHON": str(self.commands / "system-python"),
+                "MISSING_PACKAGE": missing_package,
+            },
+            capture_output = True,
+            text = True,
+        )
+
+    def requested(self) -> list[str]:
+        """
+        List the package manager calls the installer made
+        """
+        return (self.root / "commands.log").read_text().splitlines()
+
+    def environment_imports_bcc(self) -> bool:
+        """
+        Try the import the tracer starts with
+        """
+        python = self.root / ".venv" / "bin" / "python"
+        return subprocess.run([python, "-c", "import bcc"]).returncode == 0
+
+
+@pytest.fixture()
+def machine(tmp_path):
+    """
+    Provide a machine whose system Python has no bindings yet
+    """
+    machine = Machine(tmp_path)
+    yield machine
+    if machine.bindings.exists():
+        machine.bindings.chmod(0o755)
+
+
+class TestBindings:
+    """
+    Tests for making BCC usable from the project environment
+    """
+    def test_environment_can_import_bcc(self, machine):
+        """
+        Succeeds with an environment the tracer can start from
+        """
+        machine.provide_bcc()
+
+        result = machine.install()
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert machine.environment_imports_bcc()
+        assert RUN_COMMAND in result.stdout
+
+    def test_git_is_not_needed(self, machine):
+        """
+        Leaves out the development tools, which uv would fetch with git
+        """
+        machine.provide_bcc()
+
+        assert "Git executable not found" not in machine.install().stderr
+
+    def test_second_run_keeps_the_environment_working(self, machine):
+        """
+        Can be repeated without breaking the first installation
+        """
+        machine.provide_bcc()
+        machine.install()
+
+        assert machine.install().returncode == 0
+        assert machine.environment_imports_bcc()
+
+    def test_bindings_of_another_python_are_found(self, machine):
+        """
+        Falls back to the python3 on the PATH if the system one has no BCC
+        """
+        machine.provide_bcc()
+        (machine.commands / "system-python").write_text("#!/bin/sh\nexit 1\n")
+
+        assert machine.install().returncode == 0
+        assert machine.environment_imports_bcc()
+
+    def test_unusable_bcc_is_an_error(self, machine):
+        """
+        Does not claim success when the tracer could not start
+        """
+        result = machine.install()
+
+        assert result.returncode != 0
+        assert "Installation complete" not in result.stdout
+
+
+class TestSystemPackages:
+    """
+    Tests for installing packages through the package manager
+    """
+    @pytest.mark.parametrize(
+        ("os_release",
+         "command"),
+        BINDINGS_BY_OS_RELEASE.items(),
+    )
+    def test_bindings_are_requested_alone(self, machine, os_release, command):
+        """
+        Keeps one missing package from blocking the bindings
+        """
+        machine.provide_bcc()
+
+        machine.install(os_release)
+
+        assert command in machine.requested()
+
+    def test_missing_headers_are_a_warning(self, machine):
+        """
+        Continues on kernels without a headers package and says so
+        """
+        machine.provide_bcc()
+
+        result = machine.install(missing_package = f"linux-headers-{KERNEL}")
+
+        assert result.returncode == 0
+        assert "Unable to locate package" in result.stderr
+        assert f"headers for kernel {KERNEL}" in result.stdout
+
+    def test_missing_bindings_package_is_an_error(self, machine):
+        """
+        Stops with the package manager's own message
+        """
+        result = machine.install(missing_package = "python3-bpfcc")
+
+        assert result.returncode != 0
+        assert "Unable to locate package" in result.stderr
+
+    def test_unknown_distribution_can_bring_its_own_bindings(self, machine):
+        """
+        Works where the bindings were installed by hand
+        """
+        machine.provide_bcc()
+
+        result = machine.install('ID="opensuse-leap"\nID_LIKE="suse opensuse"')
+
+        assert result.returncode == 0
+        assert machine.environment_imports_bcc()
+
+
+class TestTracingFilesystem:
+    """
+    Tests for finding the filesystem BCC reads tracepoints from
+    """
+    @pytest.mark.parametrize(("mount", "state"), TRACING_BY_MOUNT.items())
+    def test_mount_table_decides(self, machine, mount, state):
+        """
+        Needs no access to the directory, which only root may enter
+        """
+        machine.provide_bcc()
+
+        result = machine.install(mount = mount)
+
+        assert re.search(f"Tracing filesystem:? {state}", result.stdout)
