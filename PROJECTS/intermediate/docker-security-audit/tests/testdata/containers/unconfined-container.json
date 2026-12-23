@@ -1,0 +1,54 @@
+{
+  "Id": "6ad54fc8572352adc92cc26166eec82bedb52a6fe5b1fce740014f014de9eca9",
+  "Created": "2026-12-22T21:39:18.805299207Z",
+  "Name": "/unconfined-app",
+  "Config": {
+    "Image": "alpine:3.22",
+    "User": "",
+    "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    ],
+    "Cmd": [
+      "sleep",
+      "45"
+    ],
+    "Volumes": null
+  },
+  "AppArmorProfile": "unconfined",
+  "HostConfig": {
+    "Privileged": false,
+    "PidMode": "",
+    "IpcMode": "private",
+    "UTSMode": "",
+    "NetworkMode": "none",
+    "RestartPolicy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "CapAdd": [
+      "ALL"
+    ],
+    "CapDrop": null,
+    "SecurityOpt": [
+      "apparmor=unconfined",
+      "seccomp:unconfined",
+      "no-new-privileges=true"
+    ],
+    "ReadonlyRootfs": false,
+    "Binds": null,
+    "Mounts": null,
+    "Memory": 2147483648,
+    "MemorySwap": 4294967296,
+    "NanoCpus": 2000000000,
+    "CpuShares": 0,
+    "CpuQuota": 0,
+    "CpuPeriod": 0,
+    "PidsLimit": null
+  },
+  "Mounts": [],
+  "State": {
+    "Status": "running",
+    "Running": true,
+    "Pid": 1558604
+  }
+}

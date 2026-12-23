@@ -19,7 +19,7 @@ Connects to:
 DefaultTimeout
   analyzer/container.go - ListContainers, InspectContainer
   analyzer/daemon.go - Info
-  analyzer/image.go - ListImages, InspectImage
+  analyzer/image.go - ListImages, InspectImage, ImageHistory
   scanner.go - constructs Client and passes it to runtime analyzers
 */
 
@@ -30,7 +30,6 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/system"
@@ -95,17 +94,6 @@ func (c *Client) Info(ctx context.Context) (system.Info, error) {
 		return system.Info{}, fmt.Errorf("getting docker info: %w", err)
 	}
 	return info, nil
-}
-
-func (c *Client) ServerVersion(ctx context.Context) (types.Version, error) {
-	versionCtx, cancel := context.WithTimeout(ctx, config.ConnectionTimeout)
-	defer cancel()
-
-	version, err := c.api.ServerVersion(versionCtx)
-	if err != nil {
-		return types.Version{}, fmt.Errorf("getting docker version: %w", err)
-	}
-	return version, nil
 }
 
 func (c *Client) ListContainers(

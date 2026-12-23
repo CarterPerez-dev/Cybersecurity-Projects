@@ -1,0 +1,299 @@
+/*
+©AngelaMos | 2026
+dockertest.go
+
+Fake Docker daemon for tests
+
+Serves the read-only endpoints docksec calls (ping, info, image history,
+and listing and inspecting containers and images) from values a test
+sets, over a loopback port. Every request passes through the real SDK
+client, so tests cover the path a scan takes without needing a Docker
+host.
+
+Key exports:
+  Daemon - the fake daemon and the state it reports
+  Daemon.RunTests - serves the API while a package's tests run
+  Daemon.Reset - back to a hardened daemon with nothing on it, and with
+the registries every daemon trusts by default
+  Daemon.Stop - every request fails until the next Reset
+  Daemon.BlockInfo - /info is refused, which socket proxies do by default
+
+Connects to:
+  docker/client.go - NewClient reads DOCKER_HOST, which RunTests sets
+*/
+
+package dockertest
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync"
+	"testing"
+
+	"github.com/docker/docker/api"
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/registry"
+	"github.com/docker/docker/api/types/system"
+	"github.com/docker/docker/client"
+)
+
+type Daemon struct {
+	mu            sync.Mutex
+	isStopped     bool
+	isInfoBlocked bool
+	info          system.Info
+	containers    []container.InspectResponse
+	images        []image.InspectResponse
+	histories     map[string][]image.HistoryResponseItem
+	failures      map[string]int
+	historyErrors map[string]int
+	onInspect     func()
+}
+
+func (d *Daemon) RunTests(m *testing.M) int {
+	d.Reset()
+	server := httptest.NewServer(d.routes())
+	defer server.Close()
+
+	for _, name := range []string{
+		client.EnvTLSVerify,
+		client.EnvOverrideCertPath,
+		client.EnvOverrideAPIVersion,
+	} {
+		_ = os.Unsetenv(name)
+	}
+	_ = os.Setenv(
+		client.EnvOverrideHost,
+		"tcp://"+server.Listener.Addr().String(),
+	)
+
+	return m.Run()
+}
+
+func (d *Daemon) Reset() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.info = system.Info{
+		ID:                 "fake-daemon",
+		LiveRestoreEnabled: true,
+		LoggingDriver:      "json-file",
+		CgroupDriver:       "systemd",
+		SecurityOptions: []string{
+			"name=apparmor",
+			"name=seccomp,profile=builtin",
+			"name=userns",
+			"name=cgroupns",
+		},
+		RegistryConfig: &registry.ServiceConfig{
+			InsecureRegistryCIDRs: []*registry.NetIPNet{
+				{IP: net.IPv6loopback, Mask: net.CIDRMask(128, 128)},
+				{IP: net.IPv4(127, 0, 0, 0).To4(), Mask: net.CIDRMask(8, 32)},
+			},
+			IndexConfigs: map[string]*registry.IndexInfo{
+				"docker.io": {
+					Name:     "docker.io",
+					Secure:   true,
+					Official: true,
+				},
+			},
+		},
+	}
+	d.isStopped = false
+	d.isInfoBlocked = false
+	d.containers = nil
+	d.images = nil
+	d.histories = make(map[string][]image.HistoryResponseItem)
+	d.failures = make(map[string]int)
+	d.historyErrors = make(map[string]int)
+	d.onInspect = func() {}
+}
+
+func (d *Daemon) Stop() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.isStopped = true
+}
+
+func (d *Daemon) BlockInfo() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.isInfoBlocked = true
+}
+
+func (d *Daemon) ChangeInfo(change func(info *system.Info)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	change(&d.info)
+}
+
+func (d *Daemon) AddContainer(ctr container.InspectResponse) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.containers = append(d.containers, ctr)
+}
+
+func (d *Daemon) AddImage(img image.InspectResponse) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.images = append(d.images, img)
+}
+
+func (d *Daemon) AddHistory(imageID string, createdBy ...string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, step := range createdBy {
+		d.histories[imageID] = append(
+			d.histories[imageID],
+			image.HistoryResponseItem{CreatedBy: step},
+		)
+	}
+}
+
+func (d *Daemon) FailInspect(id string, status int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.failures[id] = status
+}
+
+func (d *Daemon) FailHistory(imageID string, status int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.historyErrors[imageID] = status
+}
+
+func (d *Daemon) OnInspect(hook func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onInspect = hook
+}
+
+func (d *Daemon) routes() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"GET /_ping",
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Api-Version", api.DefaultVersion)
+			w.WriteHeader(http.StatusOK)
+		},
+	)
+	mux.HandleFunc("GET /{version}/info", d.showInfo)
+	mux.HandleFunc("GET /{version}/containers/json", d.listContainers)
+	mux.HandleFunc("GET /{version}/images/json", d.listImages)
+	mux.HandleFunc("GET /{version}/containers/{id}/json", d.inspect)
+	mux.HandleFunc("GET /{version}/images/{id}/json", d.inspect)
+	mux.HandleFunc("GET /{version}/images/{id}/history", d.showHistory)
+
+	return d.unlessStopped(mux)
+}
+
+func (d *Daemon) unlessStopped(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		isStopped := d.isStopped
+		d.mu.Unlock()
+
+		if isStopped {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (d *Daemon) showInfo(w http.ResponseWriter, _ *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.isInfoBlocked {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	reply(w, http.StatusOK, d.info)
+}
+
+func (d *Daemon) listContainers(w http.ResponseWriter, _ *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	summaries := make([]container.Summary, 0, len(d.containers))
+	for _, ctr := range d.containers {
+		summaries = append(summaries, container.Summary{
+			ID:    ctr.ID,
+			Names: []string{ctr.Name},
+		})
+	}
+	reply(w, http.StatusOK, summaries)
+}
+
+func (d *Daemon) listImages(w http.ResponseWriter, _ *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	summaries := make([]image.Summary, 0, len(d.images))
+	for _, img := range d.images {
+		summaries = append(summaries, image.Summary{
+			ID:       img.ID,
+			RepoTags: img.RepoTags,
+		})
+	}
+	reply(w, http.StatusOK, summaries)
+}
+
+func (d *Daemon) inspect(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	d.mu.Lock()
+	hook, status := d.onInspect, d.failures[id]
+	object := d.find(id)
+	d.mu.Unlock()
+
+	hook()
+
+	if status == 0 && object == nil {
+		status = http.StatusNotFound
+	}
+	if status != 0 {
+		reply(w, status, map[string]string{"message": "inspect " + id})
+		return
+	}
+	reply(w, http.StatusOK, object)
+}
+
+func (d *Daemon) showHistory(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if status := d.historyErrors[id]; status != 0 {
+		reply(w, status, map[string]string{"message": "history " + id})
+		return
+	}
+	reply(w, http.StatusOK, d.histories[id])
+}
+
+func (d *Daemon) find(id string) any {
+	for _, ctr := range d.containers {
+		if ctr.ID == id {
+			return ctr
+		}
+	}
+	for _, img := range d.images {
+		if img.ID == id {
+			return img
+		}
+	}
+	return nil
+}
+
+func reply(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}

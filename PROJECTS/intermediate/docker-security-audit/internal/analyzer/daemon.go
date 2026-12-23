@@ -5,10 +5,16 @@ daemon.go
 DaemonAnalyzer inspects Docker daemon configuration for CIS Section 2
 violations
 
-Calls the Docker daemon Info endpoint and checks for seccomp support,
-user namespace remapping, live restore, experimental mode, logging
-driver, and cgroup driver. Each check maps to a specific CIS Section
-2 control and produces a finding with remediation guidance.
+Calls the Docker daemon Info endpoint and checks for insecure registries,
+the default seccomp profile, user namespace remapping, live restore,
+experimental mode, logging driver, and cgroup driver. Each check maps to
+a specific CIS Section 2 control and produces a finding with remediation
+guidance. A rootless daemon already runs in a user namespace, so it is
+not asked to remap one.
+
+Every daemon accepts insecure registries on its own loopback addresses,
+and Docker Desktop adds one under docker.internal. Nobody configured
+those and their traffic stays on the machine, so they are not reported.
 
 Key exports:
   DaemonAnalyzer - implements Analyzer for the Docker daemon
@@ -25,12 +31,21 @@ package analyzer
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"net/url"
+	"slices"
 	"strings"
+
+	"github.com/docker/docker/api/types/registry"
+	"github.com/docker/docker/api/types/system"
 
 	"github.com/CarterPerez-dev/docksec/internal/benchmark"
 	"github.com/CarterPerez-dev/docksec/internal/docker"
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
+
+const dockerDesktopDomain = ".docker.internal"
 
 type DaemonAnalyzer struct {
 	client *docker.Client
@@ -44,12 +59,21 @@ func (a *DaemonAnalyzer) Name() string {
 	return "daemon"
 }
 
+func (a *DaemonAnalyzer) Controls() []string {
+	return []string{"2.5", "2.9", "2.13", "2.15", "2.17", "2.18"}
+}
+
 func (a *DaemonAnalyzer) Analyze(
 	ctx context.Context,
 ) (finding.Collection, error) {
 	info, err := a.client.Info(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	securityOpts, err := system.DecodeSecurityOptions(info.SecurityOptions)
+	if err != nil {
+		return nil, fmt.Errorf("reading daemon security options: %w", err)
 	}
 
 	target := finding.Target{
@@ -62,7 +86,11 @@ func (a *DaemonAnalyzer) Analyze(
 
 	findings = append(
 		findings,
-		a.checkSeccompDefault(target, info.SecurityOptions)...,
+		a.checkInsecureRegistries(target, info.RegistryConfig)...,
+	)
+	findings = append(
+		findings,
+		a.checkSeccompDefault(target, securityOpts)...,
 	)
 	findings = append(
 		findings,
@@ -74,7 +102,7 @@ func (a *DaemonAnalyzer) Analyze(
 	)
 	findings = append(
 		findings,
-		a.checkUsernsRemap(target, info.SecurityOptions)...,
+		a.checkUsernsRemap(target, securityOpts)...,
 	)
 	findings = append(
 		findings,
@@ -88,36 +116,97 @@ func (a *DaemonAnalyzer) Analyze(
 	return findings, nil
 }
 
-func (a *DaemonAnalyzer) checkSeccompDefault(
+func findSecurityOption(
+	opts []system.SecurityOpt,
+	name string,
+) (system.SecurityOpt, bool) {
+	i := slices.IndexFunc(opts, func(opt system.SecurityOpt) bool {
+		return opt.Name == name
+	})
+	if i < 0 {
+		return system.SecurityOpt{}, false
+	}
+	return opts[i], true
+}
+
+func (a *DaemonAnalyzer) checkInsecureRegistries(
 	target finding.Target,
-	securityOpts []string,
+	registries *registry.ServiceConfig,
 ) finding.Collection {
 	var findings finding.Collection
 
-	seccompEnabled := false
-	for _, opt := range securityOpts {
-		if strings.HasPrefix(opt, "seccomp") {
-			seccompEnabled = true
-			if strings.Contains(opt, "unconfined") {
-				control, _ := benchmark.Get("2.7")
-				f := finding.New("CIS-2.7", control.Title, finding.SeverityHigh, target).
-					WithDescription(control.Description).
-					WithCategory(string(CategoryDaemon)).
-					WithRemediation(control.Remediation).
-					WithReferences(control.References...).
-					WithCISControl(control.ToCISControl())
-				findings = append(findings, f)
-			}
-			break
-		}
-	}
-
-	if !seccompEnabled {
-		control, _ := benchmark.Get("2.7")
-		f := finding.New("CIS-2.7", "Seccomp not enabled on daemon", finding.SeverityMedium, target).
-			WithDescription("Docker daemon is not configured with seccomp support.").
+	control, _ := benchmark.Get("2.5")
+	for _, name := range insecureRegistries(registries) {
+		f := finding.New("CIS-2.5", "Insecure registry allowed: "+name, finding.SeverityHigh, target).
+			WithDescription(control.Description).
 			WithCategory(string(CategoryDaemon)).
 			WithRemediation(control.Remediation).
+			WithReferences(control.References...).
+			WithCISControl(control.ToCISControl())
+		findings = append(findings, f)
+	}
+
+	return findings
+}
+
+func insecureRegistries(registries *registry.ServiceConfig) []string {
+	if registries == nil {
+		return nil
+	}
+
+	var insecure []string
+	for _, network := range registries.InsecureRegistryCIDRs {
+		if !network.IP.IsLoopback() {
+			insecure = append(insecure, network.String())
+		}
+	}
+	for name, index := range registries.IndexConfigs {
+		if !index.Secure && !isOnThisHost(name) {
+			insecure = append(insecure, name)
+		}
+	}
+	slices.Sort(insecure)
+	return insecure
+}
+
+func isOnThisHost(registryName string) bool {
+	address, err := url.Parse("//" + registryName)
+	if err != nil {
+		return false
+	}
+	host := address.Hostname()
+	return host == "localhost" || net.ParseIP(host).IsLoopback() ||
+		strings.HasSuffix(host, dockerDesktopDomain)
+}
+
+func (a *DaemonAnalyzer) checkSeccompDefault(
+	target finding.Target,
+	securityOpts []system.SecurityOpt,
+) finding.Collection {
+	var findings finding.Collection
+
+	control, _ := benchmark.Get("2.17")
+	seccomp, isSupported := findSecurityOption(securityOpts, "seccomp")
+	isUnconfined := slices.Contains(
+		seccomp.Options,
+		system.KeyValue{Key: "profile", Value: unconfinedProfile},
+	)
+
+	if isUnconfined {
+		f := finding.New("CIS-2.17", "Seccomp is unconfined by default for every container", finding.SeverityHigh, target).
+			WithDescription("The daemon's default seccomp profile is unconfined, so containers that do not set their own profile run without system call filtering.").
+			WithCategory(string(CategoryDaemon)).
+			WithRemediation("Remove seccomp-profile: unconfined from daemon.json, or the --seccomp-profile=unconfined flag, to restore the built-in profile.").
+			WithReferences(control.References...).
+			WithCISControl(control.ToCISControl())
+		findings = append(findings, f)
+	}
+
+	if !isSupported {
+		f := finding.New("CIS-2.17", "Seccomp not enabled on daemon", finding.SeverityMedium, target).
+			WithDescription("The daemon reports no seccomp support, so containers run without system call filtering.").
+			WithCategory(string(CategoryDaemon)).
+			WithRemediation("Run the daemon on a kernel built with CONFIG_SECCOMP and CONFIG_SECCOMP_FILTER.").
 			WithReferences(control.References...).
 			WithCISControl(control.ToCISControl())
 		findings = append(findings, f)
@@ -133,8 +222,8 @@ func (a *DaemonAnalyzer) checkLiveRestore(
 	var findings finding.Collection
 
 	if !enabled {
-		control, _ := benchmark.Get("2.14")
-		f := finding.New("CIS-2.14", control.Title, finding.SeverityLow, target).
+		control, _ := benchmark.Get("2.15")
+		f := finding.New("CIS-2.15", control.Title, finding.SeverityLow, target).
 			WithDescription(control.Description).
 			WithCategory(string(CategoryDaemon)).
 			WithRemediation(control.Remediation).
@@ -153,8 +242,8 @@ func (a *DaemonAnalyzer) checkExperimental(
 	var findings finding.Collection
 
 	if enabled {
-		control, _ := benchmark.Get("2.8")
-		f := finding.New("CIS-2.8", control.Title, finding.SeverityLow, target).
+		control, _ := benchmark.Get("2.18")
+		f := finding.New("CIS-2.18", control.Title, finding.SeverityLow, target).
 			WithDescription(control.Description).
 			WithCategory(string(CategoryDaemon)).
 			WithRemediation(control.Remediation).
@@ -168,23 +257,21 @@ func (a *DaemonAnalyzer) checkExperimental(
 
 func (a *DaemonAnalyzer) checkUsernsRemap(
 	target finding.Target,
-	securityOpts []string,
+	securityOpts []system.SecurityOpt,
 ) finding.Collection {
 	var findings finding.Collection
 
-	usernsEnabled := false
-	for _, opt := range securityOpts {
-		if strings.HasPrefix(opt, "userns") {
-			usernsEnabled = true
-			break
-		}
-	}
+	_, isRemapped := findSecurityOption(securityOpts, "userns")
+	_, isRootless := findSecurityOption(securityOpts, "rootless")
 
-	if !usernsEnabled {
-		f := finding.New("CIS-2.8", "User namespace remapping not enabled", finding.SeverityInfo, target).
+	if !isRemapped && !isRootless {
+		control, _ := benchmark.Get("2.9")
+		f := finding.New("CIS-2.9", "User namespace remapping not enabled", finding.SeverityInfo, target).
 			WithDescription("User namespace remapping provides additional isolation by mapping container users to unprivileged host users.").
 			WithCategory(string(CategoryDaemon)).
-			WithRemediation("Configure --userns-remap in daemon.json for additional container isolation.")
+			WithRemediation(control.Remediation).
+			WithReferences(control.References...).
+			WithCISControl(control.ToCISControl())
 		findings = append(findings, f)
 	}
 
@@ -198,8 +285,8 @@ func (a *DaemonAnalyzer) checkLoggingDriver(
 	var findings finding.Collection
 
 	if driver == "" || driver == "none" {
-		control, _ := benchmark.Get("2.3")
-		f := finding.New("CIS-2.3", control.Title, finding.SeverityMedium, target).
+		control, _ := benchmark.Get("2.13")
+		f := finding.New("CIS-2.13", control.Title, finding.SeverityMedium, target).
 			WithDescription(control.Description).
 			WithCategory(string(CategoryDaemon)).
 			WithRemediation(control.Remediation).
