@@ -15,7 +15,7 @@ Key exports:
   verify_password_timing_safe - constant-time wrapper used at login
   create_access_token - sign a JWT with user_id as subject
   decode_access_token - verify and decode a JWT
-  extract_bearer_token - pull token from Authorization header or query param
+  extract_bearer_token - pull the token from the Authorization header
 
 Connects to:
   config.py - reads SECRET_KEY, JWT_ALGORITHM, JWT_EXPIRATION_HOURS
@@ -123,9 +123,9 @@ def decode_access_token(token: str) -> dict[str, Any]:
 
 def extract_bearer_token() -> str | None:
     """
-    Extract JWT from Authorization header or query param fallback for SSE
+    Extract the JWT from the Authorization header
+
+    A token in the URL would end up in every access log on the way
     """
-    auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        return auth_header[7 :]
-    return request.args.get("token")
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    return token if scheme == "Bearer" and token else None

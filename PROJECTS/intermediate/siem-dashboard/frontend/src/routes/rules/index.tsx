@@ -20,6 +20,7 @@
 
 import { useCallback, useState } from 'react'
 import { LuFlaskConical, LuPlus, LuTrash2, LuX } from 'react-icons/lu'
+import { toast } from 'sonner'
 import { useCreateRule, useDeleteRule, useRules, useTestRule } from '@/api/hooks'
 import type { CorrelationRule } from '@/api/types'
 import styles from './rules.module.scss'
@@ -175,7 +176,9 @@ function RuleForm({ onClose }: { onClose: () => void }): React.ReactElement {
     let parsed: Record<string, unknown>
     try {
       parsed = JSON.parse(conditions)
-    } catch {
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      toast.error(`Conditions are not valid JSON: ${reason}`)
       return
     }
 

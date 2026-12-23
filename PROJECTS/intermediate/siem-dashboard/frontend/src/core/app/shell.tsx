@@ -16,6 +16,8 @@
 //   router.tsx - Shell is mounted as a layout route element
 //   auth.store.ts - reads user and role for admin nav and avatar letter
 //   ui.store.ts - manages sidebar open/collapsed state
+//   stream.store.ts - reads whether live alerts are connected
+//   useEventStream.ts - useLiveAlerts announces alerts on every page
 //   useAuth.ts - calls useLogout for the logout button
 // ===================
 
@@ -36,9 +38,9 @@ import {
   LuUsers,
 } from 'react-icons/lu'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { useLogout } from '@/api/hooks'
+import { useLiveAlerts, useLogout } from '@/api/hooks'
 import { ROUTES } from '@/config'
-import { useAuthStore, useUIStore } from '@/core/stores'
+import { useAuthStore, useStreamStore, useUIStore } from '@/core/stores'
 import styles from './shell.module.scss'
 
 const NAV_ITEMS = [
@@ -82,6 +84,8 @@ export function Shell(): React.ReactElement {
   const { sidebarOpen, sidebarCollapsed, toggleSidebar, toggleSidebarCollapsed } =
     useUIStore()
   const { mutate: logout } = useLogout()
+  const isLive = useStreamStore((s) => s.alertConnected)
+  useLiveAlerts()
   const user = useAuthStore((s) => s.user)
   const isAdmin = user?.role === 'admin'
 
@@ -195,6 +199,12 @@ export function Shell(): React.ReactElement {
           </div>
 
           <div className={styles.headerRight}>
+            <span
+              className={`${styles.live} ${isLive ? styles.connected : ''}`}
+              data-live={isLive}
+            >
+              {isLive ? 'Live' : 'Connecting...'}
+            </span>
             <span className={styles.avatar}>{avatarLetter}</span>
           </div>
         </header>

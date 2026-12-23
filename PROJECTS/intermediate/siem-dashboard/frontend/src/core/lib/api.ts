@@ -6,9 +6,11 @@
 //
 // Creates the apiClient singleton with the VITE_API_URL base URL. The
 // request interceptor reads the access token from auth store state and
-// attaches it as a Bearer header. The response interceptor catches 401
-// responses, calls logout(), and redirects to /login, then rethrows as
-// an ApiError via transformAxiosError.
+// attaches it as a Bearer header. When a request that carried a token comes
+// back as 401 the session is over, so the response interceptor calls
+// logout() and ProtectedRoute shows the login page. A 401 without a token is
+// a failed login and leaves the page alone. Every error is rethrown as an
+// ApiError via transformAxiosError.
 //
 // Key exports:
 //   apiClient - pre-configured Axios instance used by all hooks
@@ -54,9 +56,9 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError): Promise<never> => {
-    if (error.response?.status === HTTP_STATUS.UNAUTHORIZED) {
+    const hadSession = error.config?.headers.Authorization !== undefined
+    if (error.response?.status === HTTP_STATUS.UNAUTHORIZED && hadSession) {
       useAuthStore.getState().logout()
-      window.location.href = '/login'
     }
     return Promise.reject(transformAxiosError(error))
   }

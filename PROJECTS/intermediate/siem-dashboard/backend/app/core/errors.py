@@ -7,23 +7,28 @@ Application exception hierarchy and Flask error handler registration
 Defines AppError and subclasses (NotFoundError, ValidationError,
 AuthenticationError, ForbiddenError, ConflictError), each carrying
 an HTTP status code. register_error_handlers attaches JSON handlers
-for all AppError subclasses plus 404, 405, and 500.
+for all AppError subclasses, for the errors Flask raises itself such
+as 404, 405 and 413, and for 500.
 
 Key exports:
   AppError - base exception with status_code and message
   NotFoundError, ValidationError, AuthenticationError, ForbiddenError, ConflictError
+  field_errors - describes what Pydantic refused, field by field
   register_error_handlers - attaches handlers to the Flask app
 
 Connects to:
   __init__.py - calls register_error_handlers
-  models/Base.py - raises NotFoundError from get_by_id
+  models/Base.py - raises NotFoundError from get_by_id, ConflictError from save
   core/decorators/endpoint.py - catches AppError, raises auth and forbidden errors
   core/decorators/schema.py - raises ValidationError on Pydantic failure
+  schemas/rule.py - calls field_errors
 """
 
 from typing import Any
 
 from flask import Flask, jsonify
+from pydantic import ValidationError as PydanticValidationError
+from werkzeug.exceptions import HTTPException
 
 
 class AppError(Exception):
@@ -94,6 +99,20 @@ class ConflictError(AppError):
     message = "Resource already exists"
 
 
+def field_errors(exc: PydanticValidationError) -> list[dict[str, str]]:
+    """
+    One entry per problem, without the prefix Pydantic puts in front of
+    a message that one of our own validators wrote
+    """
+    return [
+        {
+            "field": ".".join(str(part) for part in error["loc"]),
+            "message": error["msg"].removeprefix("Value error, "),
+            "type": error["type"],
+        } for error in exc.errors()
+    ]
+
+
 def register_error_handlers(app: Flask) -> None:
     """
     Attach JSON error handlers to the Flask app
@@ -109,19 +128,14 @@ def register_error_handlers(app: Flask) -> None:
             payload["details"] = error.errors
         return jsonify(payload), error.status_code
 
-    @app.errorhandler(404)
-    def handle_404(error):  # type: ignore[no-untyped-def]
-        return jsonify({
-            "error": "NotFound",
-            "message": "Endpoint not found",
-        }), 404
-
-    @app.errorhandler(405)
-    def handle_405(error):  # type: ignore[no-untyped-def]
-        return jsonify({
-            "error": "MethodNotAllowed",
-            "message": "Method not allowed",
-        }), 405
+    @app.errorhandler(HTTPException)
+    def handle_http_error(error: HTTPException):  # type: ignore[no-untyped-def]
+        return jsonify(
+            {
+                "error": type(error).__name__,
+                "message": error.description,
+            }
+        ), error.code
 
     @app.errorhandler(500)
     def handle_500(error):  # type: ignore[no-untyped-def]

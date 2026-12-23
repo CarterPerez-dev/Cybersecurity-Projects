@@ -2,27 +2,42 @@
 ©AngelaMos | 2026
 cli.py
 
-Flask CLI commands for admin account management
+Flask CLI commands for account management and the engine
 
-Provides the admin CLI group with a create command that either
-creates a new admin user or promotes an existing user by username
-or email. Registered on the Flask app during startup via register_cli.
+The admin group has a create command that either creates a new admin
+user or promotes an existing user by username or email. The engine
+group runs correlation and scenario playback as a process of its own.
 
 Key exports:
-  admin_cli - Click command group
-  register_cli - attaches admin_cli to the Flask app
+  admin_cli, engine_cli - Click command groups
+  register_cli - attaches both groups to the Flask app
 
 Connects to:
   __init__.py - calls register_cli
   core/auth.py - calls hash_password
+  engine/correlation.py - runs CorrelationEngine
+  engine/defaults.py - calls install_default_rules
   models/User.py - calls find_by_username, create_user, set_role
+  models/ScenarioRun.py - closes runs left over from an earlier engine
+  scenarios/runner.py - starts the scenario watcher
 """
 
+import signal
+import threading
+
 import click
+import structlog
 from flask import Flask
 
 from app.core.auth import hash_password
+from app.engine.correlation import CorrelationEngine
+from app.engine.defaults import install_default_rules
+from app.models.ScenarioRun import ScenarioRun
 from app.models.User import User, UserRole
+from app.scenarios.runner import watch
+
+
+logger = structlog.get_logger()
 
 
 @click.group("admin")
@@ -74,8 +89,44 @@ def create_admin(username: str, email: str, password: str) -> None:
     click.echo(f"Admin account '{username}' created successfully.")
 
 
+@click.group("engine")
+def engine_cli() -> None:
+    """
+    The process that detects attacks and plays scenarios
+    """
+
+
+@engine_cli.command("run")
+def run_engine() -> None:
+    """
+    Run the engine until the process is asked to stop
+
+    Exactly one of these may run at a time, because the sliding windows
+    live in its memory
+    """
+    stop = threading.Event()
+    for received in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(received, lambda *_: stop.set())
+
+    if install_default_rules():
+        logger.info("default_rules_installed")
+    abandoned = ScenarioRun.stop_abandoned()
+    logger.info("engine_started", abandoned_runs = abandoned)
+
+    threading.Thread(
+        target = watch,
+        args = (stop,
+                ),
+        name = "scenario-watcher",
+        daemon = True,
+    ).start()
+    CorrelationEngine(stop).run()
+    logger.info("engine_stopped")
+
+
 def register_cli(app: Flask) -> None:
     """
     Attach all CLI command groups to the Flask app
     """
     app.cli.add_command(admin_cli)
+    app.cli.add_command(engine_cli)

@@ -26,6 +26,7 @@ from typing import Any
 from datetime import datetime, UTC
 from enum import StrEnum
 
+import structlog
 from mongoengine import (
     StringField,
     DateTimeField,
@@ -33,11 +34,15 @@ from mongoengine import (
     ListField,
     ObjectIdField,
 )
+from redis.exceptions import RedisError
 
 from app.config import settings
 from app.core.streaming import publish_event
 from app.models.Base import BaseDocument
 from app.models.LogEvent import LogEvent, Severity
+
+
+logger = structlog.get_logger()
 
 
 class AlertStatus(StrEnum):
@@ -92,6 +97,9 @@ class Alert(BaseDocument):
     ) -> Alert:
         """
         Create an alert from a fired rule and publish to the alert stream
+
+        Publishing only saves an open browser the wait for its next
+        refresh, so a stream that is down does not undo a stored alert
         """
         alert = cls(
             rule_id = rule.id,
@@ -106,20 +114,26 @@ class Alert(BaseDocument):
         )
         alert.save()  # type: ignore[no-untyped-call]
 
-        publish_event(
-            settings.ALERT_STREAM_KEY,
-            {
-                "id": str(alert.id),
-                "rule_name": alert.rule_name,
-                "severity": alert.severity,
-                "title": alert.title,
-                "group_value": alert.group_value,
-                "matched_event_count": alert.matched_event_count,
-                "status": alert.status,
-            },
-        )
-
+        try:
+            publish_event(settings.ALERT_STREAM_KEY, alert.summary())
+        except RedisError:
+            logger.exception("alert_not_published", alert_id = str(alert.id))
         return alert
+
+    def summary(self) -> dict[str, Any]:
+        """
+        The short form sent over the alert stream to the browser
+        """
+        return {
+            "id": str(self.id),
+            "created_at": self.created_at.isoformat(),
+            "rule_name": self.rule_name,
+            "severity": self.severity,
+            "title": self.title,
+            "group_value": self.group_value,
+            "matched_event_count": self.matched_event_count,
+            "status": self.status,
+        }
 
     def update_status(
         self,

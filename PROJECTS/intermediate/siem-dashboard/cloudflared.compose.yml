@@ -4,8 +4,10 @@
 services:
   cloudflared:
     image: cloudflare/cloudflared:latest
-    container_name: ${APP_NAME:-siem}-tunnel
-    command: tunnel run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    container_name: siem-tunnel
+    command: tunnel run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set it in .env}
     networks:
       - backend
     depends_on:

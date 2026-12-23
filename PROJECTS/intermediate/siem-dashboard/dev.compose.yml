@@ -1,17 +1,42 @@
 # ©AngelaMos | 2026
 # dev.compose.yml
 
-name: ${APP_NAME:-siem}-dev
+name: siem-dev
+
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: conf/docker/dev/flask.dockerfile
+  volumes:
+    - ./backend:/app
+  environment:
+    FLASK_DEBUG: "1"
+    DEBUG: "true"
+    SECRET_KEY: ${SECRET_KEY:-change-me-this-key-is-public-and-for-development-only}
+    MONGO_URI: mongodb://mongo:27017/${MONGO_DB:-siem}
+    MONGO_DB: ${MONGO_DB:-siem}
+    REDIS_URL: redis://redis:6379/0
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  depends_on:
+    mongo:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - backend
+  restart: unless-stopped
 
 services:
   nginx:
-    image: nginx:1.29-alpine
-    container_name: ${APP_NAME:-siem}-nginx-dev
+    image: nginx:1.30-alpine
+    container_name: siem-nginx-dev
     ports:
-      - "${NGINX_HOST_PORT:-8431}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-8431}:80"
     volumes:
       - ./conf/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./conf/nginx/dev.nginx:/etc/nginx/conf.d/default.conf:ro
+      - ./conf/nginx/proxy.conf:/etc/nginx/proxy.conf:ro
+      - ./conf/nginx/trust-own-network.sh:/docker-entrypoint.d/trust-own-network.sh:ro
     depends_on:
       backend:
         condition: service_healthy
@@ -23,56 +48,45 @@ services:
     restart: unless-stopped
 
   backend:
-    build:
-      context: .
-      dockerfile: conf/docker/dev/flask.dockerfile
-    container_name: ${APP_NAME:-siem}-backend-dev
+    <<: *backend
+    container_name: siem-backend-dev
     ports:
-      - "${BACKEND_HOST_PORT:-5113}:5000"
-    volumes:
-      - ./backend:/app
-    env_file:
-      - .env
-    environment:
-      - FLASK_APP=wsgi:app
-      - FLASK_DEBUG=1
-      - MONGO_URI=mongodb://mongo:27017/${MONGO_DB:-siem}
-      - REDIS_URL=redis://redis:6379/0
-    depends_on:
-      mongo:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    networks:
-      - backend
+      - "127.0.0.1:${BACKEND_HOST_PORT:-5113}:5000"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:5000/health"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
-    restart: unless-stopped
+
+  # Restart it to load changed detection code: just dev-restart engine
+  engine:
+    <<: *backend
+    container_name: siem-engine-dev
+    command: ["flask", "engine", "run"]
 
   frontend:
     build:
       context: .
       dockerfile: conf/docker/dev/vite.dockerfile
-    container_name: ${APP_NAME:-siem}-frontend-dev
+    container_name: siem-frontend-dev
     ports:
-      - "${FRONTEND_HOST_PORT:-3959}:5173"
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-3959}:5173"
     volumes:
       - ./frontend:/app
     environment:
-      - VITE_API_URL=${VITE_API_URL:-/api}
+      VITE_API_URL: /api
+      VITE_API_TARGET: http://backend:5000
     networks:
       - frontend
+      - backend
     restart: unless-stopped
 
   mongo:
     image: mongo:9.0
-    container_name: ${APP_NAME:-siem}-mongo-dev
+    container_name: siem-mongo-dev
     ports:
-      - "${MONGO_HOST_PORT:-8654}:27017"
+      - "127.0.0.1:${MONGO_HOST_PORT:-8654}:27017"
     volumes:
       - mongo_data:/data/db
     networks:
@@ -87,9 +101,9 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: ${APP_NAME:-siem}-redis-dev
+    container_name: siem-redis-dev
     ports:
-      - "${REDIS_HOST_PORT:-6266}:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6266}:6379"
     volumes:
       - redis_data:/data
     command: redis-server --appendonly yes

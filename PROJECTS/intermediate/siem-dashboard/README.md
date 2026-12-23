@@ -16,26 +16,35 @@
 
 > Full-stack SIEM dashboard with real-time log correlation and MITRE ATT&CK attack scenario simulation engine.
 
-*This is a quick overview — security theory, architecture, and full walkthroughs are in the [learn modules](#learn).*
+*This is a quick overview. Security theory, architecture, and full walkthroughs are in the [learn modules](#learn).*
 
-**[Screenshots & live demo →](DEMO.md)**
+**[Screenshots & live demo](DEMO.md)**
 
 ## What It Does
 
-- Real-time log ingestion and event correlation with three rule types (Threshold, Sequence, Aggregation)
-- Four YAML-based attack playbooks mapped to MITRE ATT&CK (brute force, DNS tunneling, phishing, privilege escalation)
-- Server-Sent Events for live alert feed with paginated, filterable log viewer
-- Alert lifecycle management (acknowledge, investigate, resolve, false positive)
-- Attack simulation engine that generates realistic multi-stage security events
-- Built with Just for task automation with full Docker Compose deployment
+- Takes in log events over HTTP and correlates them with three rule types: threshold, sequence, and aggregation
+- Comes with six detection rules, and can run any rule against stored events to show which alerts it would raise
+- Plays back four YAML attack playbooks mapped to MITRE ATT&CK (brute force, DNS tunneling, phishing, privilege escalation) through the same pipeline as real logs
+- Updates the browser live over Server-Sent Events: a new alert shows a toast on every page, and the log viewer refreshes as events arrive
+- Tracks each alert through its lifecycle (acknowledge, investigate, resolve, false positive)
+- Runs in Docker Compose for development and production, with `just` recipes for both
 
 ## Quick Start
 
 ```bash
-docker compose up -d
+docker compose -f dev.compose.yml up --build
 ```
 
-Visit `http://localhost:8431` or the live demo at [siem.carterperez-dev.com](https://siem.carterperez-dev.com/)
+Open `http://localhost:8431`, create an account, and start the "Brute Force with Lateral Movement" scenario. Two alerts show up within a few seconds. The development stack needs no configuration.
+
+For production, create `.env` with random secrets once, then build and start:
+
+```bash
+just env
+just prod-build
+```
+
+It is served at the same address, so stop one stack before you start the other. There is also a live demo at [siem.carterperez-dev.com](https://siem.carterperez-dev.com/).
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
@@ -48,7 +57,7 @@ Visit `http://localhost:8431` or the live demo at [siem.carterperez-dev.com](htt
 
 **Frontend:** React 19, TypeScript, Vite, TanStack Query, Zustand, visx, SCSS Modules
 
-**Data:** MongoDB 8, Redis 7
+**Data:** MongoDB 9, Redis 7
 
 ## Learn
 

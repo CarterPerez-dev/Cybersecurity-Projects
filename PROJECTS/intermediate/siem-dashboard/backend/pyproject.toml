@@ -11,7 +11,6 @@ dependencies = [
     "pydantic-settings>=2.12.0,<3.0.0",
     "pyjwt>=2.11.0",
     "pwdlib[argon2]>=0.3.0,<0.4.0",
-    "uuid6>=2025.0.1,<2026.0.0",
     "redis>=7.1.0,<8.0.0",
     "flask-limiter>=3.12,<4.0.0",
     "structlog>=25.5.0,<26.0.0",
@@ -110,7 +109,6 @@ ignore_errors = true
 
 [[tool.mypy.overrides]]
 module = [
-    "uuid6",
     "structlog",
     "structlog.*",
     "flask_limiter",

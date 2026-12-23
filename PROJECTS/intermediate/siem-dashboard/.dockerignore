@@ -9,8 +9,8 @@
 **/*.pyc
 **/dist
 **/build
-.env*
-!.env.example
+**/.env*
+backend/tests
 .cache
 .pytest_cache
 .ruff_cache

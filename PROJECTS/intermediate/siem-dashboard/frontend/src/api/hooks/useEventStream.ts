@@ -2,108 +2,86 @@
 // ©AngelaMos | 2026
 // useEventStream.ts
 //
-// SSE hooks that connect to the live log and alert streams
+// Live updates from the log and alert streams
 //
-// useLogStream and useAlertStream each open an EventSource connection to the
-// backend. Because EventSource doesn't support custom headers, the JWT is
-// passed as a URL query parameter. On error the connection closes and
-// reconnects after 3 seconds. Events are pushed into the stream store's
-// ring buffers. Both hooks clean up their connection on unmount.
+// useLiveAlerts runs for as long as someone is signed in. Every new alert
+// shows a toast and refreshes the alert list and the dashboard at once
+// instead of at the next poll. useLiveLogs does the same for the log viewer
+// while that page is open, at most once per second, because one attack can
+// produce hundreds of events.
 //
 // Key exports:
-//   useLogStream - connects to /logs/stream and pushes events into streamStore
-//   useAlertStream - connects to /alerts/stream and pushes events into streamStore
+//   useLiveAlerts - announces new alerts and refreshes what shows them
+//   useLiveLogs - keeps the log viewer current
 //
 // Connects to:
-//   stream.store.ts - pushLogEvent, pushAlertEvent, setLogConnected, setAlertConnected
-//   auth.store.ts - reads accessToken for the URL query param
-//   api.ts - getBaseURL() for SSE URL construction
+//   sse.ts - followStream
+//   stream.store.ts - setAlertConnected, setLogConnected
+//   auth.store.ts - reads accessToken, calls logout when the session ended
+//   shell.tsx, logs/index.tsx - call the hooks
 // ===================
 
-import { useCallback, useEffect, useRef } from 'react'
-import type { StreamAlertEvent, StreamLogEvent } from '@/api/types'
-import { API_ENDPOINTS } from '@/config'
-import { getBaseURL } from '@/core/lib'
+import { useQueryClient } from '@tanstack/react-query'
+import { useEffect, useEffectEvent, useRef } from 'react'
+import { toast } from 'sonner'
+import { isValidStreamAlertEvent } from '@/api/types'
+import { API_ENDPOINTS, QUERY_KEYS, SEVERITY_LABELS } from '@/config'
+import { followStream, getBaseURL } from '@/core/lib'
 import { useAuthStore, useStreamStore } from '@/core/stores'
 
-const SSE_RECONNECT_DELAY = 3000
+const LOG_REFRESH_INTERVAL = 1000
 
-export function useLogStream(): void {
+function useEventStream(
+  path: string,
+  onConnected: (connected: boolean) => void,
+  onEvent: (data: unknown) => void
+): void {
   const token = useAuthStore((s) => s.accessToken)
-  const setLogConnected = useStreamStore((s) => s.setLogConnected)
-  const pushLogEvent = useStreamStore((s) => s.pushLogEvent)
-  const sourceRef = useRef<EventSource | null>(null)
-
-  const connect = useCallback(() => {
-    if (token === null) return
-
-    const url = `${getBaseURL()}${API_ENDPOINTS.LOGS.STREAM}?token=${encodeURIComponent(token)}`
-    const source = new EventSource(url)
-    sourceRef.current = source
-
-    source.onopen = () => setLogConnected(true)
-
-    source.addEventListener('log', (event: MessageEvent<string>) => {
-      const data = JSON.parse(event.data) as StreamLogEvent
-      pushLogEvent({ id: data.id, timestamp: data.timestamp, data })
-    })
-
-    source.onerror = () => {
-      setLogConnected(false)
-      source.close()
-      sourceRef.current = null
-      setTimeout(connect, SSE_RECONNECT_DELAY)
-    }
-  }, [token, setLogConnected, pushLogEvent])
+  const handleEvent = useEffectEvent(onEvent)
+  const handleConnected = useEffectEvent(onConnected)
 
   useEffect(() => {
-    connect()
+    if (token === null) return
+
+    const controller = new AbortController()
+    void followStream(`${getBaseURL()}${path}`, token, controller.signal, {
+      onConnected: (connected) => handleConnected(connected),
+      onEvent: (data) => handleEvent(data),
+      onSessionEnded: () => useAuthStore.getState().logout(),
+    })
     return () => {
-      sourceRef.current?.close()
-      sourceRef.current = null
-      setLogConnected(false)
+      controller.abort()
+      handleConnected(false)
     }
-  }, [connect, setLogConnected])
+  }, [path, token])
 }
 
-export function useAlertStream(): void {
-  const token = useAuthStore((s) => s.accessToken)
-  const setAlertConnected = useStreamStore((s) => s.setAlertConnected)
-  const pushAlertEvent = useStreamStore((s) => s.pushAlertEvent)
-  const sourceRef = useRef<EventSource | null>(null)
+export function useLiveAlerts(): void {
+  const queryClient = useQueryClient()
+  const setConnected = useStreamStore((s) => s.setAlertConnected)
 
-  const connect = useCallback(() => {
-    if (token === null) return
-
-    const url = `${getBaseURL()}${API_ENDPOINTS.ALERTS.STREAM}?token=${encodeURIComponent(token)}`
-    const source = new EventSource(url)
-    sourceRef.current = source
-
-    source.onopen = () => setAlertConnected(true)
-
-    source.addEventListener('alert', (event: MessageEvent<string>) => {
-      const data = JSON.parse(event.data) as StreamAlertEvent
-      pushAlertEvent({
-        id: data.id,
-        timestamp: new Date().toISOString(),
-        data,
-      })
+  useEventStream(API_ENDPOINTS.ALERTS.STREAM, setConnected, (alert) => {
+    if (!isValidStreamAlertEvent(alert)) return
+    toast.warning(alert.title, {
+      id: alert.id,
+      description: `${SEVERITY_LABELS[alert.severity]}, ${alert.matched_event_count} events`,
     })
+    void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.ALERTS.ALL })
+    void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.DASHBOARD.ALL })
+  })
+}
 
-    source.onerror = () => {
-      setAlertConnected(false)
-      source.close()
-      sourceRef.current = null
-      setTimeout(connect, SSE_RECONNECT_DELAY)
-    }
-  }, [token, setAlertConnected, pushAlertEvent])
+export function useLiveLogs(): void {
+  const queryClient = useQueryClient()
+  const setConnected = useStreamStore((s) => s.setLogConnected)
+  const refresh = useRef<ReturnType<typeof setTimeout>>(undefined)
 
-  useEffect(() => {
-    connect()
-    return () => {
-      sourceRef.current?.close()
-      sourceRef.current = null
-      setAlertConnected(false)
-    }
-  }, [connect, setAlertConnected])
+  useEventStream(API_ENDPOINTS.LOGS.STREAM, setConnected, () => {
+    refresh.current ??= setTimeout(() => {
+      refresh.current = undefined
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.LOGS.LISTS() })
+    }, LOG_REFRESH_INTERVAL)
+  })
+
+  useEffect(() => () => clearTimeout(refresh.current), [])
 }

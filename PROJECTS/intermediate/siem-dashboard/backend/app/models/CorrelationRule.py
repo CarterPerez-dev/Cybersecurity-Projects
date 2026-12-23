@@ -14,7 +14,7 @@ Key exports:
   RuleType - StrEnum of supported evaluation strategies
 
 Connects to:
-  models/Base.py - extends BaseDocument
+  models/Base.py - extends BaseDocument, uses JSONField
   models/LogEvent.py - imports Severity for field choices
   engine/correlation.py - calls get_enabled_rules, uses RuleType
   controllers/rule_ctrl.py - CRUD and test operations
@@ -26,11 +26,10 @@ from enum import StrEnum
 
 from mongoengine import (
     StringField,
-    DictField,
     BooleanField,
 )
 
-from app.models.Base import BaseDocument
+from app.models.Base import BaseDocument, JSONField
 from app.models.LogEvent import Severity
 
 
@@ -59,7 +58,7 @@ class CorrelationRule(BaseDocument):
         required = True,
         choices = [t.value for t in RuleType],
     )
-    conditions = DictField(required = True)
+    conditions = JSONField(required = True)
     severity = StringField(
         required = True,
         choices = [s.value for s in Severity],
