@@ -10,8 +10,12 @@ share one connection. Every API method creates a child context with
 an operation-specific timeout from config/constants.go. Provides
 ping, info, container list/inspect, and image list/inspect/history.
 
+Docker returns the mounts of a container, and images or containers of
+the same age, in random order. They are sorted here, so that two scans
+of an unchanged host give the same report.
+
 Key exports:
-  Client - wraps docker/client.Client with timeout-aware methods
+  Client - wraps the client.Client of the SDK with timeout-aware methods
   NewClient - singleton constructor reading DOCKER_HOST from environment
 
 Connects to:
@@ -26,14 +30,16 @@ DefaultTimeout
 package docker
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/system"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/system"
+	"github.com/moby/moby/client"
 
 	"github.com/CarterPerez-dev/docksec/internal/config"
 )
@@ -50,10 +56,7 @@ var (
 
 func NewClient() (*Client, error) {
 	once.Do(func() {
-		cli, err := client.NewClientWithOpts(
-			client.FromEnv,
-			client.WithAPIVersionNegotiation(),
-		)
+		cli, err := client.New(client.FromEnv)
 		if err != nil {
 			initErr = fmt.Errorf("creating docker client: %w", err)
 			return
@@ -78,7 +81,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	pingCtx, cancel := context.WithTimeout(ctx, config.ConnectionTimeout)
 	defer cancel()
 
-	_, err := c.api.Ping(pingCtx)
+	_, err := c.api.Ping(pingCtx, client.PingOptions{})
 	if err != nil {
 		return fmt.Errorf("pinging docker daemon: %w", err)
 	}
@@ -89,11 +92,11 @@ func (c *Client) Info(ctx context.Context) (system.Info, error) {
 	infoCtx, cancel := context.WithTimeout(ctx, config.DefaultTimeout)
 	defer cancel()
 
-	info, err := c.api.Info(infoCtx)
+	result, err := c.api.Info(infoCtx, client.InfoOptions{})
 	if err != nil {
 		return system.Info{}, fmt.Errorf("getting docker info: %w", err)
 	}
-	return info, nil
+	return result.Info, nil
 }
 
 func (c *Client) ListContainers(
@@ -103,14 +106,18 @@ func (c *Client) ListContainers(
 	listCtx, cancel := context.WithTimeout(ctx, config.DefaultTimeout)
 	defer cancel()
 
-	containers, err := c.api.ContainerList(
+	result, err := c.api.ContainerList(
 		listCtx,
-		container.ListOptions{All: all},
+		client.ContainerListOptions{All: all},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing containers: %w", err)
 	}
-	return containers, nil
+
+	slices.SortFunc(result.Items, func(a, b container.Summary) int {
+		return newestFirst(a.Created, b.Created, a.ID, b.ID)
+	})
+	return result.Items, nil
 }
 
 func (c *Client) InspectContainer(
@@ -120,7 +127,11 @@ func (c *Client) InspectContainer(
 	inspectCtx, cancel := context.WithTimeout(ctx, config.InspectTimeout)
 	defer cancel()
 
-	info, err := c.api.ContainerInspect(inspectCtx, containerID)
+	result, err := c.api.ContainerInspect(
+		inspectCtx,
+		containerID,
+		client.ContainerInspectOptions{},
+	)
 	if err != nil {
 		return container.InspectResponse{}, fmt.Errorf(
 			"inspecting container %s: %w",
@@ -128,18 +139,31 @@ func (c *Client) InspectContainer(
 			err,
 		)
 	}
-	return info, nil
+
+	mounts := result.Container.Mounts
+	slices.SortFunc(mounts, func(a, b container.MountPoint) int {
+		return cmp.Compare(a.Destination, b.Destination)
+	})
+	return result.Container, nil
 }
 
 func (c *Client) ListImages(ctx context.Context) ([]image.Summary, error) {
 	listCtx, cancel := context.WithTimeout(ctx, config.DefaultTimeout)
 	defer cancel()
 
-	images, err := c.api.ImageList(listCtx, image.ListOptions{All: false})
+	result, err := c.api.ImageList(listCtx, client.ImageListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("listing images: %w", err)
 	}
-	return images, nil
+
+	slices.SortFunc(result.Items, func(a, b image.Summary) int {
+		return newestFirst(a.Created, b.Created, a.ID, b.ID)
+	})
+	return result.Items, nil
+}
+
+func newestFirst(createdA, createdB int64, idA, idB string) int {
+	return cmp.Or(cmp.Compare(createdB, createdA), cmp.Compare(idA, idB))
 }
 
 func (c *Client) InspectImage(
@@ -149,7 +173,7 @@ func (c *Client) InspectImage(
 	inspectCtx, cancel := context.WithTimeout(ctx, config.InspectTimeout)
 	defer cancel()
 
-	info, err := c.api.ImageInspect(inspectCtx, imageID)
+	result, err := c.api.ImageInspect(inspectCtx, imageID)
 	if err != nil {
 		return image.InspectResponse{}, fmt.Errorf(
 			"inspecting image %s: %w",
@@ -157,7 +181,7 @@ func (c *Client) InspectImage(
 			err,
 		)
 	}
-	return info, nil
+	return result.InspectResponse, nil
 }
 
 func (c *Client) ImageHistory(
@@ -167,9 +191,9 @@ func (c *Client) ImageHistory(
 	historyCtx, cancel := context.WithTimeout(ctx, config.InspectTimeout)
 	defer cancel()
 
-	history, err := c.api.ImageHistory(historyCtx, imageID)
+	result, err := c.api.ImageHistory(historyCtx, imageID)
 	if err != nil {
 		return nil, fmt.Errorf("getting image history %s: %w", imageID, err)
 	}
-	return history, nil
+	return result.Items, nil
 }

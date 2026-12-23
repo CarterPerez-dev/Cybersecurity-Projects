@@ -48,9 +48,9 @@ import (
 	"strings"
 
 	"github.com/containerd/errdefs"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/mount"
-	"github.com/docker/docker/api/types/system"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client/pkg/security"
 
 	"github.com/CarterPerez-dev/docksec/internal/benchmark"
 	"github.com/CarterPerez-dev/docksec/internal/config"
@@ -145,11 +145,10 @@ func (a *ContainerAnalyzer) restrictsNewPrivileges(
 	if err != nil {
 		return false
 	}
-	opts, err := system.DecodeSecurityOptions(info.SecurityOptions)
-	if err != nil {
-		return false
-	}
-	_, isRestricted := findSecurityOption(opts, noNewPrivileges)
+	_, isRestricted := findSecurityOption(
+		security.DecodeOptions(info.SecurityOptions),
+		noNewPrivileges,
+	)
 	return isRestricted
 }
 

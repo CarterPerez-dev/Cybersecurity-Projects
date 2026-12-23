@@ -35,10 +35,7 @@ var (
 
 func NewClient() (*Client, error) {
     once.Do(func() {
-        cli, err := client.NewClientWithOpts(
-            client.FromEnv,
-            client.WithAPIVersionNegotiation(),
-        )
+        cli, err := client.New(client.FromEnv)
         // ...
         instance = &Client{api: cli}
     })
@@ -48,7 +45,7 @@ func NewClient() (*Client, error) {
 
 The `sync.Once` ensures only one client exists for the entire program. Every call to `NewClient()` returns the same instance. This is safe because the Docker SDK client is thread safe.
 
-The `WithAPIVersionNegotiation()` option is important. Docker daemons and clients can have different API versions. Without negotiation, a newer client talking to an older daemon would fail. Negotiation picks the highest version both sides support.
+Docker daemons and clients can have different API versions, and a daemon refuses requests for a version it does not know. The client therefore asks the daemon with its first request and uses the highest version both sides support. The oldest one it speaks is 1.40, which came with Docker 19.03 in 2019.
 
 ## Concurrency Model
 
@@ -386,7 +383,7 @@ func (c *Client) InspectContainer(ctx context.Context, containerID string) (cont
     inspectCtx, cancel := context.WithTimeout(ctx, config.InspectTimeout)
     defer cancel()
 
-    info, err := c.api.ContainerInspect(inspectCtx, containerID)
+    result, err := c.api.ContainerInspect(inspectCtx, containerID, client.ContainerInspectOptions{})
     // ...
 }
 ```

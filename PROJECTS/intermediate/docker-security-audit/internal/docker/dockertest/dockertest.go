@@ -26,19 +26,19 @@ package dockertest
 
 import (
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/docker/docker/api"
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/api/types/system"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/image"
+	"github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/api/types/system"
+	"github.com/moby/moby/client"
 )
 
 type Daemon struct {
@@ -90,9 +90,9 @@ func (d *Daemon) Reset() {
 			"name=cgroupns",
 		},
 		RegistryConfig: &registry.ServiceConfig{
-			InsecureRegistryCIDRs: []*registry.NetIPNet{
-				{IP: net.IPv6loopback, Mask: net.CIDRMask(128, 128)},
-				{IP: net.IPv4(127, 0, 0, 0).To4(), Mask: net.CIDRMask(8, 32)},
+			InsecureRegistryCIDRs: []netip.Prefix{
+				netip.MustParsePrefix("::1/128"),
+				netip.MustParsePrefix("127.0.0.0/8"),
 			},
 			IndexConfigs: map[string]*registry.IndexInfo{
 				"docker.io": {
@@ -178,7 +178,7 @@ func (d *Daemon) routes() http.Handler {
 	mux.HandleFunc(
 		"GET /_ping",
 		func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Api-Version", api.DefaultVersion)
+			w.Header().Set("Api-Version", client.MaxAPIVersion)
 			w.WriteHeader(http.StatusOK)
 		},
 	)
@@ -224,8 +224,9 @@ func (d *Daemon) listContainers(w http.ResponseWriter, _ *http.Request) {
 	summaries := make([]container.Summary, 0, len(d.containers))
 	for _, ctr := range d.containers {
 		summaries = append(summaries, container.Summary{
-			ID:    ctr.ID,
-			Names: []string{ctr.Name},
+			ID:      ctr.ID,
+			Names:   []string{ctr.Name},
+			Created: unixTime(ctr.Created),
 		})
 	}
 	reply(w, http.StatusOK, summaries)
@@ -240,6 +241,7 @@ func (d *Daemon) listImages(w http.ResponseWriter, _ *http.Request) {
 		summaries = append(summaries, image.Summary{
 			ID:       img.ID,
 			RepoTags: img.RepoTags,
+			Created:  unixTime(img.Created),
 		})
 	}
 	reply(w, http.StatusOK, summaries)
@@ -290,6 +292,14 @@ func (d *Daemon) find(id string) any {
 		}
 	}
 	return nil
+}
+
+func unixTime(created string) int64 {
+	at, err := time.Parse(time.RFC3339, created)
+	if err != nil {
+		return 0
+	}
+	return at.Unix()
 }
 
 func reply(w http.ResponseWriter, status int, body any) {

@@ -463,9 +463,9 @@ func (c *Client) InspectContainer(ctx context.Context, containerID string) (cont
     inspectCtx, cancel := context.WithTimeout(ctx, config.InspectTimeout)
     defer cancel()
 
-    info, err := c.api.ContainerInspect(inspectCtx, containerID)
+    result, err := c.api.ContainerInspect(inspectCtx, containerID, client.ContainerInspectOptions{})
     // ...
-    return info, nil
+    return result.Container, nil
 }
 ```
 
@@ -480,10 +480,7 @@ var (
 
 func NewClient() (*Client, error) {
     once.Do(func() {
-        cli, err := client.NewClientWithOpts(
-            client.FromEnv,
-            client.WithAPIVersionNegotiation(),
-        )
+        cli, err := client.New(client.FromEnv)
         // ...
         instance = &Client{api: cli}
     })
