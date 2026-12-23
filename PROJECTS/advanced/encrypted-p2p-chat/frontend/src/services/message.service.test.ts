@@ -22,6 +22,7 @@ const BOB = { id: 'bob', username: 'bob', display_name: 'Bob' }
 interface Outside {
   history: StoredCiphertext[]
   pagesRead: number
+  brokenPage: number
   sent: WSOutgoingMessage[]
   renewed: [peerId: string, refusedIdentity: string][]
   cannotEncrypt: boolean
@@ -39,6 +40,7 @@ vi.mock('../lib/api-client', () => ({
         { limit, before }: { limit: number; before?: string }
       ) => {
         outside.pagesRead++
+        if (outside.pagesRead === outside.brokenPage) throw new Error('offline')
         const older = outside.history
           .filter(({ created_at }) => before === undefined || created_at < before)
           .toReversed()
@@ -177,6 +179,7 @@ beforeEach(() => {
   Object.assign(outside, {
     history: [],
     pagesRead: 0,
+    brokenPage: Number.POSITIVE_INFINITY,
     sent: [],
     renewed: [],
     cannotEncrypt: false,
@@ -362,6 +365,42 @@ describe('the history', () => {
 
     for (let page = 0; page < 5; page++) await tab.loadOlderMessages(ROOM)
     expect(tab.texts()).toEqual(numbers(1, last).map((n) => `message ${n}`))
+  })
+
+  it('opens what arrives while it is still catching up', async () => {
+    const last = 4 * MESSAGE_PAGE_SIZE
+    const arriving = numbers(last + 1, last + 3)
+    outside.reach = 2 * MESSAGE_PAGE_SIZE
+    outside.history = numbers(1, last).map(fromBob)
+    const tab = await openTab()
+
+    const loading = tab.loadLatestMessages(ROOM)
+    outside.history.push(...arriving.map(fromBob))
+    await Promise.all(
+      arriving.map((number) => tab.receiveMessage(asDelivered(fromBob(number))))
+    )
+    await loading
+
+    expect(tab.texts().slice(-3)).toEqual(arriving.map((n) => `message ${n}`))
+    expect(outside.pagesRead).toBe(3 + 1)
+  })
+
+  it.each([
+    ['done', Number.POSITIVE_INFINITY],
+    ['interrupted', 3],
+  ])('says that it is catching up until it is %s', async (_how, brokenPage) => {
+    outside.brokenPage = brokenPage
+    outside.reach = 2 * MESSAGE_PAGE_SIZE
+    outside.history = numbers(1, 4 * MESSAGE_PAGE_SIZE).map(fromBob)
+    const tab = await openTab()
+    const said: boolean[] = []
+    tab.stores.$activeRoomCatchingUp.subscribe((value) => {
+      said.push(value)
+    })
+
+    await tab.loadLatestMessages(ROOM).catch(() => undefined)
+
+    expect(said).toEqual([false, true, false])
   })
 
   it('does not search the past for a message that is simply unreadable', async () => {

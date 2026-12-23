@@ -11,6 +11,7 @@ import type {
   OutgoingCiphertext,
   PeerRecord,
   PeerSession,
+  PublicIdentity,
   PublishedKeys,
   SignedPreKey,
   WireMessage,
@@ -78,6 +79,15 @@ type IdentityChangeListener = (peerId: string) => void
 
 function mostRecent(sessions: PeerSession[]): PeerSession[] {
   return sessions.slice(0, MAX_SESSIONS_PER_PEER)
+}
+
+function wasOnceCurrent(
+  { sessions }: PeerRecord,
+  identity: PublicIdentity
+): boolean {
+  return sessions.some(
+    (session) => session.was_current && isSameIdentity(session, identity)
+  )
 }
 
 class CryptoService {
@@ -164,7 +174,11 @@ class CryptoService {
   /**
    * Opens a received message once and returns the saved copy ever after.
    * The same message can reach every open tab and the history loader at
-   * once, but its key only works for the first of them
+   * once, but its key only works for the first of them.
+   *
+   * The server says who a message is from and when it was sent. Keys that
+   * never were the peer's current ones came with no warning and are in no
+   * safety number, so text sent with them could be anybody's and is marked
    */
   async open(sealed: Message, wire: WireMessage): Promise<Message> {
     const account = await this.requireAccount()
@@ -180,12 +194,16 @@ class CryptoService {
         peer?.sessions ?? [],
         wire
       )
-      const message = { ...sealed, content: opened.text }
       const updated = this.withOpenedSession(
         peer ?? { peer_id: peerId, sessions: [], identity_seen_at: 0 },
         opened.session,
         Date.parse(sealed.created_at)
       )
+      const message: Message = {
+        ...sealed,
+        content: opened.text,
+        from_unknown_keys: !wasOnceCurrent(updated, opened.session),
+      }
 
       await storeReceivedMessage(message, updated, opened.spentOneTimePreKey)
       this.reportIdentityChange(peer, updated)
@@ -213,12 +231,13 @@ class CryptoService {
       sentAt < peer.identity_seen_at
 
     if (isReplaced) {
+      const late = { ...opened, was_current: wasOnceCurrent(peer, opened) }
       const older = others.filter(({ id }) => id !== current.id)
-      return { ...peer, sessions: mostRecent([current, opened, ...older]) }
+      return { ...peer, sessions: mostRecent([current, late, ...older]) }
     }
     return {
       ...peer,
-      sessions: mostRecent([opened, ...others]),
+      sessions: mostRecent([{ ...opened, was_current: true }, ...others]),
       identity_seen_at: Math.max(peer.identity_seen_at, sentAt),
     }
   }
@@ -390,6 +409,7 @@ class CryptoService {
         signed_prekey: bundle.signed_prekey,
         one_time_prekey: bundle.one_time_prekey,
       },
+      was_current: true,
     }
     return {
       peer_id: peerId,
@@ -496,6 +516,7 @@ class CryptoService {
       identity_key_ed25519: handshake.identity_key_ed25519,
       ratchet: await serializeRatchetState(ratchet),
       handshake: null,
+      was_current: false,
     }
   }
 }

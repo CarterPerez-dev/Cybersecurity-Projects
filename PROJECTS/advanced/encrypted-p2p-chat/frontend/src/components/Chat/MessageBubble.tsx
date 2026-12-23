@@ -46,6 +46,13 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
           {props.message.content}
         </div>
 
+        <Show when={props.message.from_unknown_keys}>
+          <p class="font-pixel text-[8px] text-away mt-2" role="alert">
+            SENT WITH KEYS YOU HAVE NOT SEEN FROM THIS CONTACT. THE SAFETY NUMBER
+            DOES NOT COVER THIS MESSAGE
+          </p>
+        </Show>
+
         <div class="flex items-center justify-end gap-2 mt-2">
           <Show when={props.message.status === 'failed'}>
             <button

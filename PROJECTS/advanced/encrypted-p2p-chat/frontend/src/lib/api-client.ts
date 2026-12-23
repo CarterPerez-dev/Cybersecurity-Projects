@@ -33,17 +33,34 @@ export interface UploadKeysRequest {
   one_time_prekeys: string[]
 }
 
+/**
+ * After a long absence there is more to load than one address may ask for
+ * at once. Being told to slow down is not a failure, so this waits for the
+ * next allowance and asks again
+ */
+async function withPatience(ask: () => Promise<Response>): Promise<Response> {
+  for (let tries = 1; ; tries++) {
+    const response = await ask()
+    if (response.status !== TOO_MANY_REQUESTS || tries === RATE_LIMIT_TRIES) {
+      return response
+    }
+    await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_DELAY))
+  }
+}
+
 async function request<T>(
   method: 'GET' | 'POST' | 'DELETE',
   path: string,
   body?: unknown
 ): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    method,
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    credentials: 'include',
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+  const ask = (): Promise<Response> =>
+    fetch(`${API_URL}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      credentials: 'include',
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  const response = await (method === 'GET' ? withPatience(ask) : ask())
 
   if (!response.ok) {
     const data: unknown = await response.json().catch(() => null)
@@ -57,24 +74,6 @@ async function request<T>(
   return response.status === NO_CONTENT
     ? (undefined as T)
     : ((await response.json()) as T)
-}
-
-/**
- * After a long absence there are more pages to fetch than one address may
- * ask for at once. Being told to slow down is not a failure, so this waits
- * for the next allowance and asks again
- */
-async function withPatience<T>(attempt: () => Promise<T>): Promise<T> {
-  for (let tries = 1; ; tries++) {
-    try {
-      return await attempt()
-    } catch (error) {
-      const isTooFast =
-        error instanceof ApiError && error.status === TOO_MANY_REQUESTS
-      if (!isTooFast || tries === RATE_LIMIT_TRIES) throw error
-      await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_DELAY))
-    }
-  }
 }
 
 function roomPath(roomId: string): string {
@@ -124,8 +123,7 @@ export const api = {
     getMessages: (roomId: string, page: { limit: number; before?: string }) => {
       const query = new URLSearchParams({ limit: String(page.limit) })
       if (page.before !== undefined) query.set('before', page.before)
-      const path = `${roomPath(roomId)}/messages?${query}`
-      return withPatience(() => request<MessagePage>('GET', path))
+      return request<MessagePage>('GET', `${roomPath(roomId)}/messages?${query}`)
     },
   },
 }

@@ -6,7 +6,7 @@
 import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
 import { createEffect, createSignal, For, on, Show } from 'solid-js'
-import { $activeRoomMessages, $userId } from '../../stores'
+import { $activeRoomCatchingUp, $activeRoomMessages, $userId } from '../../stores'
 import type { Message } from '../../types'
 import { Spinner } from '../UI/Spinner'
 import { MessageBubble } from './MessageBubble'
@@ -39,6 +39,7 @@ export function MessageList(props: MessageListProps): JSX.Element {
   const [autoScroll, setAutoScroll] = createSignal(true)
 
   const messages = useStore($activeRoomMessages)
+  const isCatchingUp = useStore($activeRoomCatchingUp)
   const userId = useStore($userId)
 
   const handleScroll = (): void => {
@@ -96,7 +97,10 @@ export function MessageList(props: MessageListProps): JSX.Element {
         </div>
       </Show>
 
-      <Show when={messages().length > 0} fallback={<EmptyMessages />}>
+      <Show
+        when={messages().length > 0 || isCatchingUp()}
+        fallback={<EmptyMessages />}
+      >
         <For each={Array.from(groupMessagesByDate(messages()).entries())}>
           {([date, dateMessages]) => (
             <div class="mb-6">
@@ -123,6 +127,15 @@ export function MessageList(props: MessageListProps): JSX.Element {
             </div>
           )}
         </For>
+      </Show>
+
+      <Show when={isCatchingUp()}>
+        <div class="flex items-center justify-center gap-3 py-4">
+          <Spinner size="sm" />
+          <span class="font-pixel text-[8px] text-gray">
+            LOADING WHAT YOU MISSED
+          </span>
+        </div>
       </Show>
 
       <div class="h-6">

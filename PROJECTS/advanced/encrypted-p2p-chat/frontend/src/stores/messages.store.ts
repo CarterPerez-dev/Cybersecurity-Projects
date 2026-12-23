@@ -11,6 +11,8 @@ export const $messagesByRoom = map<Record<string, Message[]>>({})
 
 export const $hasMoreByRoom = map<Record<string, boolean>>({})
 
+export const $catchingUpByRoom = map<Record<string, boolean>>({})
+
 export const $activeRoomMessages = computed(
   [$messagesByRoom, $activeRoomId],
   (messages, roomId) => (roomId !== null ? (messages[roomId] ?? []) : [])
@@ -19,6 +21,11 @@ export const $activeRoomMessages = computed(
 export const $activeRoomHasMore = computed(
   [$hasMoreByRoom, $activeRoomId],
   (hasMore, roomId) => roomId !== null && (hasMore[roomId] ?? false)
+)
+
+export const $activeRoomCatchingUp = computed(
+  [$catchingUpByRoom, $activeRoomId],
+  (catchingUp, roomId) => roomId !== null && (catchingUp[roomId] ?? false)
 )
 
 export function getMessages(roomId: string): Message[] {
@@ -88,7 +95,12 @@ export function setHasMore(roomId: string, hasMore: boolean): void {
   $hasMoreByRoom.setKey(roomId, hasMore)
 }
 
+export function setCatchingUp(roomId: string, isCatchingUp: boolean): void {
+  $catchingUpByRoom.setKey(roomId, isCatchingUp)
+}
+
 export function clearMessages(): void {
   $messagesByRoom.set({})
   $hasMoreByRoom.set({})
+  $catchingUpByRoom.set({})
 }

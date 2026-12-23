@@ -11,7 +11,6 @@ import {
   type FullMessageHeader,
   MAX_SESSIONS_PER_PEER,
   MAX_SKIP_MESSAGE_KEYS,
-  type Message,
   type OutgoingCiphertext,
   type PreKeyBundle,
   type PublishedKeys,
@@ -125,18 +124,10 @@ async function launchTab(userId: string) {
     return await work()
   }
 
-  return {
-    userId,
-    identityChanges,
-    start: () => asUser(() => cryptoService.initialize(userId)),
-    send: (to: string, text: string): Promise<Sent> =>
-      asUser(async () => ({
-        ...(await cryptoService.encrypt(to, text)),
-        sent_at: serverTime(),
-      })),
-    open: (from: string, wire: Sent, id = `m${++received}`) =>
-      asUser(async () => {
-        const sealed: Message = {
+  const read = (from: string, wire: Sent, id = `m${++received}`) =>
+    asUser(() =>
+      cryptoService.open(
+        {
           id,
           room_id: 'room',
           sender_id: from,
@@ -144,9 +135,23 @@ async function launchTab(userId: string) {
           content: '',
           status: 'delivered',
           created_at: wire.sent_at,
-        }
-        return (await cryptoService.open(sealed, wire)).content
-      }),
+        },
+        wire
+      )
+    )
+
+  return {
+    userId,
+    identityChanges,
+    read,
+    start: () => asUser(() => cryptoService.initialize(userId)),
+    send: (to: string, text: string): Promise<Sent> =>
+      asUser(async () => ({
+        ...(await cryptoService.encrypt(to, text)),
+        sent_at: serverTime(),
+      })),
+    open: async (from: string, wire: Sent, id?: string) =>
+      (await read(from, wire, id)).content,
     renew: (peer: string, refused: OutgoingCiphertext) =>
       asUser(() => cryptoService.renewSession(peer, refused.recipient_identity)),
     maintain: () => asUser(() => cryptoService.maintainKeys()),
@@ -192,9 +197,15 @@ describe('a conversation', () => {
     const [alice, bob] = await people('alice', 'bob')
 
     const hello = await alice.send(bob.userId, 'hello')
-    expect(await bob.open(alice.userId, hello)).toBe('hello')
+    expect(await bob.read(alice.userId, hello)).toMatchObject({
+      content: 'hello',
+      from_unknown_keys: false,
+    })
     const reply = await bob.send(alice.userId, 'hi')
-    expect(await alice.open(bob.userId, reply)).toBe('hi')
+    expect(await alice.read(bob.userId, reply)).toMatchObject({
+      content: 'hi',
+      from_unknown_keys: false,
+    })
 
     await bob.close()
     const reloaded = await openTab(bob.userId)
@@ -463,15 +474,60 @@ describe('when a contact gets new keys', () => {
     const bobAgain = await openTab(bob.userId)
     await alice.open(bob.userId, await bobAgain.send(alice.userId, 'switched'))
 
-    expect(await alice.open(bob.userId, late)).toBe('sent just before the switch')
+    expect(await alice.read(bob.userId, late)).toMatchObject({
+      content: 'sent just before the switch',
+      from_unknown_keys: false,
+    })
 
     const reply = await alice.send(bob.userId, 'ok')
     expect(await bobAgain.open(alice.userId, reply)).toBe('ok')
     expect(alice.identityChanges).toEqual([bob.userId])
   })
 
+  it('knows the old keys as well when we were the first to write', async () => {
+    const [alice, bob] = await people('alice', 'bob')
+    await alice.send(bob.userId, 'are you there?')
+    const late = await bob.send(alice.userId, 'from the old laptop')
+    await bob.erase()
+    const bobAgain = await openTab(bob.userId)
+    await alice.open(bob.userId, await bobAgain.send(alice.userId, 'switched'))
+
+    expect(await alice.read(bob.userId, late)).toMatchObject({
+      content: 'from the old laptop',
+      from_unknown_keys: false,
+    })
+  })
+
+  it('marks what a stranger wrote and the server passes off as theirs', async () => {
+    const [alice, bob, mallory] = await people('alice', 'bob', 'mallory')
+    const earlier = serverTime()
+    await bob.open(alice.userId, await alice.send(bob.userId, 'hi'))
+    await alice.open(bob.userId, await bob.send(alice.userId, 'hi'))
+
+    for (const text of ['it is me, bob', 'send it here']) {
+      const forged = await mallory.send(alice.userId, text)
+      expect(
+        await alice.read(bob.userId, { ...forged, sent_at: earlier })
+      ).toMatchObject({ content: text, from_unknown_keys: true })
+    }
+
+    const honest = await bob.send(alice.userId, 'the real one')
+    expect(await alice.read(bob.userId, honest)).toMatchObject({
+      content: 'the real one',
+      from_unknown_keys: false,
+    })
+    expect(await alice.safetyNumber(bob.userId)).toBe(
+      await bob.safetyNumber(alice.userId)
+    )
+    expect(alice.identityChanges).toEqual([])
+
+    const later = await mallory.send(alice.userId, 'now with a later date')
+    await alice.open(bob.userId, later)
+    expect(alice.identityChanges).toEqual([bob.userId])
+  }, 20_000)
+
   it.each(['they wrote', 'we wrote'])(
-    'reads a first message from the old keys that turns up after %s',
+    'reads but marks a first message from the old keys that turns up after %s',
     async (who) => {
       const [alice, bob] = await people('alice', 'bob')
       const late = [
@@ -487,8 +543,12 @@ describe('when a contact gets new keys', () => {
         await alice.send(bob.userId, 'to the new laptop')
       }
 
-      expect(await alice.open(bob.userId, late[0])).toBe('old one')
-      expect(await alice.open(bob.userId, late[1])).toBe('old two')
+      for (const [index, content] of ['old one', 'old two'].entries()) {
+        expect(await alice.read(bob.userId, late[index])).toMatchObject({
+          content,
+          from_unknown_keys: true,
+        })
+      }
 
       expect(alice.identityChanges).toEqual([])
       const reply = await alice.send(bob.userId, 'ok')

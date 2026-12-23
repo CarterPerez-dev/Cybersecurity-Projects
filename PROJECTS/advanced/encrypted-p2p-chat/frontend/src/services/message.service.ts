@@ -26,6 +26,7 @@ import {
   mergeMessages,
   replaceMessage,
   restoreMessages,
+  setCatchingUp,
   setHasMore,
   setMessageStatus,
   showToast,
@@ -49,13 +50,27 @@ const BEGINNING = Number.NEGATIVE_INFINITY
 
 const oldestLoaded = new Map<string, string>()
 const sealedFor = new Map<string, string>()
+const loading = new Map<string, Promise<void>>()
+const queued = new Map<string, Promise<void>>()
 
-async function openOrMark(sealed: Message, wire: WireMessage): Promise<Message> {
+interface OpenAttempt {
+  message: Message
+  isTooFarAhead: boolean
+}
+
+async function openOrMark(
+  sealed: Message,
+  wire: WireMessage
+): Promise<OpenAttempt> {
   try {
-    return await cryptoService.open(sealed, wire)
+    const message = await cryptoService.open(sealed, wire)
+    return { message, isTooFarAhead: false }
   } catch (error) {
     console.warn('Could not decrypt a message', error)
-    return { ...sealed, content: UNREADABLE_TEXT, status: 'unreadable' }
+    return {
+      message: { ...sealed, content: UNREADABLE_TEXT, status: 'unreadable' },
+      isTooFarAhead: error instanceof TooFarAheadError,
+    }
   }
 }
 
@@ -68,13 +83,18 @@ async function setStatus(message: Message, status: MessageStatus): Promise<void>
   await storeMessage({ ...message, status })
 }
 
+/**
+ * After a long absence a new message can arrive before the ones it follows
+ * have been opened. Loading the open room again opens those first, and any
+ * other room does the same when it is opened
+ */
 export async function receiveMessage(
   incoming: EncryptedMessageWS
 ): Promise<void> {
   const roomId = incoming.room_id
   if ($rooms.get()[roomId] === undefined) await loadRooms()
 
-  const message = await openOrMark(
+  const { message, isTooFarAhead } = await openOrMark(
     {
       id: incoming.message_id,
       room_id: roomId,
@@ -94,6 +114,10 @@ export async function receiveMessage(
   markRoomActive(roomId, message.created_at)
   if (isReading(roomId)) await markRoomRead(roomId)
   else incrementUnreadCount(roomId)
+
+  if (isTooFarAhead && $activeRoomId.get() === roomId) {
+    await loadLatestMessages(roomId)
+  }
 }
 
 export async function markRoomRead(roomId: string): Promise<void> {
@@ -200,7 +224,35 @@ export async function acknowledgeRead(
   if (message !== null) await storeMessage({ ...message, status: 'read' })
 }
 
+/**
+ * Messages can arrive while a room is loading, so a request made in the
+ * meantime loads it once more afterwards. All further ones share that run
+ */
 export async function loadLatestMessages(roomId: string): Promise<void> {
+  const current = loading.get(roomId)
+  if (current === undefined) {
+    await startLoading(roomId)
+    return
+  }
+
+  let next = queued.get(roomId)
+  if (next === undefined) {
+    const start = async (): Promise<void> => {
+      if (queued.delete(roomId)) await startLoading(roomId)
+    }
+    next = current.then(start, start)
+    queued.set(roomId, next)
+  }
+  await next
+}
+
+function startLoading(roomId: string): Promise<void> {
+  const run = loadNewestPage(roomId).finally(() => loading.delete(roomId))
+  loading.set(roomId, run)
+  return run
+}
+
+async function loadNewestPage(roomId: string): Promise<void> {
   if (!oldestLoaded.has(roomId)) {
     restoreMessages(roomId, await getStoredMessages(roomId), BEGINNING)
   }
@@ -232,9 +284,13 @@ function reachesShownHistory(roomId: string, { messages }: MessagePage): boolean
 }
 
 async function absorb(roomId: string, page: MessagePage): Promise<void> {
-  await catchUp(roomId, page)
-  for (const ciphertext of page.messages.toReversed()) {
-    mergeMessages(roomId, [await settle(ciphertext)])
+  try {
+    await catchUp(roomId, page)
+    for (const ciphertext of page.messages.toReversed()) {
+      mergeMessages(roomId, [await settle(ciphertext)])
+    }
+  } finally {
+    setCatchingUp(roomId, false)
   }
 }
 
@@ -249,6 +305,7 @@ async function catchUp(roomId: string, page: MessagePage): Promise<void> {
   )
   if (!page.has_more || first === undefined || (await isInReach(first))) return
 
+  setCatchingUp(roomId, true)
   const earlier = await api.rooms.getMessages(roomId, {
     limit: MESSAGE_PAGE_SIZE,
     before: page.messages.at(-1)?.created_at,
@@ -306,7 +363,7 @@ function withoutText(ciphertext: StoredCiphertext): Message {
 async function settle(ciphertext: StoredCiphertext): Promise<Message> {
   const sealed = withoutText(ciphertext)
   if (ciphertext.sender_id !== $userId.get()) {
-    return await openOrMark(sealed, ciphertext)
+    return (await openOrMark(sealed, ciphertext)).message
   }
 
   const own =
@@ -329,4 +386,6 @@ async function settle(ciphertext: StoredCiphertext): Promise<Message> {
 export function forgetLoadedMessages(): void {
   oldestLoaded.clear()
   sealedFor.clear()
+  loading.clear()
+  queued.clear()
 }

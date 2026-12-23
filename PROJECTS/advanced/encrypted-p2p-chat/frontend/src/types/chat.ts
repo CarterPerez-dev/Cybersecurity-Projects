@@ -19,6 +19,7 @@ export interface Message {
   content: string
   status: MessageStatus
   created_at: string
+  from_unknown_keys?: boolean
 }
 
 export interface StoredCiphertext extends WireMessage {
