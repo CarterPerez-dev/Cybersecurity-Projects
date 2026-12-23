@@ -2,9 +2,9 @@
  * 8-bit styled toast notification component
  */
 
-import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
 import { For, Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
 import { $toasts, dismissToast } from '../../stores'
 import type { ToastProps } from '../../types'
 import { IconButton } from './IconButton'

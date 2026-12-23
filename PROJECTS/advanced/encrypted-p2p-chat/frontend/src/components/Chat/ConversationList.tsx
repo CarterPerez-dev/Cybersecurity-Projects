@@ -3,9 +3,9 @@
 // ConversationList.tsx
 // ===================
 
-import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
 import { For, Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
 import { $activeRoomId, $roomList, setActiveRoom } from '../../stores'
 import { Spinner } from '../UI/Spinner'
 import { ConversationItem } from './ConversationItem'

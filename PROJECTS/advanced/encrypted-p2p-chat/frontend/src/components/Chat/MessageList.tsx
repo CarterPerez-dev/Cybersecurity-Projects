@@ -3,9 +3,9 @@
 // MessageList.tsx
 // ===================
 
-import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
-import { createEffect, createSignal, For, on, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, on, Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
 import { $activeRoomCatchingUp, $activeRoomMessages, $userId } from '../../stores'
 import type { Message } from '../../types'
 import { Spinner } from '../UI/Spinner'
@@ -85,6 +85,8 @@ export function MessageList(props: MessageListProps): JSX.Element {
     return groups
   }
 
+  const messagesByDate = createMemo(() => groupMessagesByDate(messages()))
+
   return (
     <div
       ref={containerRef}
@@ -101,15 +103,15 @@ export function MessageList(props: MessageListProps): JSX.Element {
         when={messages().length > 0 || isCatchingUp()}
         fallback={<EmptyMessages />}
       >
-        <For each={Array.from(groupMessagesByDate(messages()).entries())}>
-          {([date, dateMessages]) => (
+        <For each={[...messagesByDate().keys()]}>
+          {(date) => (
             <div class="mb-6">
               <DateSeparator date={date} />
               <div class="space-y-3">
-                <For each={dateMessages}>
+                <For each={messagesByDate().get(date)}>
                   {(message, index) => {
                     const prevMessage = (): Message | undefined =>
-                      index() > 0 ? dateMessages[index() - 1] : undefined
+                      messagesByDate().get(date)?.[index() - 1]
                     const showSender = (): boolean =>
                       prevMessage()?.sender_id !== message.sender_id
 

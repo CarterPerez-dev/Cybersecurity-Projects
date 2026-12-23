@@ -2,11 +2,11 @@
  * Home page - landing or redirect to chat
  */
 
-import { useStore } from '@nanostores/solid'
 import { A } from '@solidjs/router'
 import type { JSX } from 'solid-js'
 import { Show } from 'solid-js'
 import { Button } from '../components/UI'
+import { useStore } from '../lib/use-store'
 import { $isAuthenticated } from '../stores'
 
 export default function Home(): JSX.Element {

@@ -3,7 +3,6 @@
 // Chat.tsx
 // ===================
 
-import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
 import {
@@ -14,6 +13,7 @@ import {
   SafetyNumber,
 } from '../components/Chat'
 import { AppShell, ConfirmLogout, ProtectedRoute } from '../components/Layout'
+import { useStore } from '../lib/use-store'
 import {
   loadLatestMessages,
   loadOlderMessages,

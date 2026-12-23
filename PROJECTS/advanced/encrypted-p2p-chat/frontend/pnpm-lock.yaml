@@ -20,9 +20,6 @@ importers:
       '@nanostores/persistent':
         specifier: ^1.3.5
         version: 1.3.5(nanostores@1.5.5)
-      '@nanostores/solid':
-        specifier: ^1.1.1
-        version: 1.1.1(nanostores@1.5.5)(solid-js@1.9.21)
       '@solidjs/router':
         specifier: ^0.15.4
         version: 0.15.4(solid-js@1.9.21)
@@ -490,12 +487,6 @@ packages:
     engines: {node: ^20.0.0 || >=22.0.0}
     peerDependencies:
       nanostores: ^0.9.0 || ^0.10.0 || ^0.11.0 || ^1.0.0
-
-  '@nanostores/solid@1.1.1':
-    resolution: {integrity: sha512-gF0Eat1/c3hOaklBMSVoEjcNzJc5zGk4VSg94H9LPmXYww1pxgr7zylpi3jjyxRu24c8+aYNkmRWzolAwzSA1A==}
-    peerDependencies:
-      nanostores: '>=0.9.0 <2.0.0'
-      solid-js: ^1.6.0
 
   '@rollup/rollup-android-arm-eabi@4.71.1':
     resolution: {integrity: sha512-fjrqCsxCK3mDnavo+hryrEbNpQFq2OzxPdYRPbJMnZ6462VKyv2Y+z8fWh/CZq+ET/vFmluDCRn8qkxt3ZpPUQ==}
@@ -2432,11 +2423,6 @@ snapshots:
   '@nanostores/persistent@1.3.5(nanostores@1.5.5)':
     dependencies:
       nanostores: 1.5.5
-
-  '@nanostores/solid@1.1.1(nanostores@1.5.5)(solid-js@1.9.21)':
-    dependencies:
-      nanostores: 1.5.5
-      solid-js: 1.9.21
 
   '@rollup/rollup-android-arm-eabi@4.71.1':
     optional: true

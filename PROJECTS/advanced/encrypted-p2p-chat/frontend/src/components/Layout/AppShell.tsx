@@ -3,9 +3,9 @@
 // AppShell.tsx
 // ===================
 
-import { useStore } from '@nanostores/solid'
 import type { JSX, ParentProps } from 'solid-js'
 import { createEffect, Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
 import { $activeRoomId, $sidebarOpen, closeSidebar } from '../../stores'
 import { Header } from './Header'
 import { Sidebar } from './Sidebar'

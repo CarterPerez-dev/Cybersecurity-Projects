@@ -3,9 +3,9 @@
 // ChatHeader.tsx
 // ===================
 
-import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
 import { Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
 import { $presenceByUser, getOtherParticipant } from '../../stores'
 import type { Participant, PresenceStatus, Room } from '../../types'
 import { IconButton } from '../UI/IconButton'

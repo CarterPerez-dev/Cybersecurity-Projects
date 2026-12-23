@@ -2,10 +2,10 @@
  * 8-bit styled header/navbar component
  */
 
-import { useStore } from '@nanostores/solid'
 import { A } from '@solidjs/router'
 import type { JSX } from 'solid-js'
 import { Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
 import {
   $currentUser,
   $isAuthenticated,
