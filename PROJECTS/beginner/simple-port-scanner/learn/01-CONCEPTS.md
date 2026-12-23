@@ -18,7 +18,7 @@ In the 2016 Mirai botnet attack that took down Dyn DNS, the malware scanned the 
 
 ### How It Works
 
-TCP port scanning exploits the three-way handshake mechanism:
+TCP port scanning exploits the three-way handshake mechanism. This is a **connect scan**, the kind our scanner performs:
 ```
 Scanner          Target
    |               |
@@ -26,7 +26,11 @@ Scanner          Target
    |               |
    |<--SYN-ACK-----|  (port is OPEN - service listening)
    |               |
-   |----RST------->|  (scanner aborts, doesn't complete handshake)
+   |----ACK------->|  (handshake complete)
+   |               |
+   |<---banner-----|  (only from services that speak first)
+   |               |
+   |----FIN------->|  (scanner closes the connection)
 ```
 
 or
@@ -47,7 +51,9 @@ Scanner          Target
    |   (silence)   |  (port is FILTERED - firewall dropped packet)
 ```
 
-Our scanner sends a SYN packet (connection request) and interprets the response. The Boost.Asio library handles the handshake details, but understanding what happens on the wire is crucial.
+Our scanner asks the operating system for a connection and interprets the result. The kernel sends the packets and Boost.Asio reports how the attempt ended, but understanding what happens on the wire is crucial.
+
+A connect scan completes the handshake on every open port, so the service sees a real connection and can log it. A **SYN scan** answers the SYN-ACK with a RST instead of an ACK, so the service never sees a connection. It needs raw sockets and root privileges, and it is Challenge 6 in [04-CHALLENGES.md](./04-CHALLENGES.md).
 
 ### Common Attacks
 
@@ -61,9 +67,9 @@ Our scanner sends a SYN packet (connection request) and interprets the response.
 
 **Minimize exposed ports:** Only open what you actually need. Default installations often enable unnecessary services. Run `netstat -tuln` on Linux or `netsh interface ipv4 show tcpconnections` on Windows to see what's listening. Every open port is potential attack surface.
 
-**Implement proper firewall rules:** Default-deny inbound traffic, explicitly allow only required services. Our scanner detects filtered ports through timeouts (`src/PortScanner.cpp:139-147`), so proper firewalling makes reconnaissance harder.
+**Implement proper firewall rules:** Default-deny inbound traffic, explicitly allow only required services. Our scanner can only recognize a dropped packet by waiting out the timeout, so proper firewalling makes reconnaissance slower as well as harder.
 
-**Monitor for scanning activity:** Multiple connection attempts to sequential ports from one source IP is scanning. IDS systems like Snort have specific rules for port scan detection. The pattern of SYN packets without completing handshakes stands out in logs.
+**Monitor for scanning activity:** Multiple connection attempts to sequential ports from one source IP is scanning. IDS systems like Snort have specific rules for port scan detection. A connect scan like ours shows up as a burst of refused connections, plus a short connection to every open port. A SYN scan shows up as handshakes that never complete.
 
 **Use port knocking or single packet authorization:** For SSH or other admin services, require a secret sequence of connection attempts before the port appears open. This hides critical services from casual scans.
 
@@ -85,38 +91,29 @@ The state reveals both the service configuration and the security posture:
 
 ### How It Works
 
-Our scanner implements state detection in `src/PortScanner.cpp:123-165`:
-
-**Open port detection** (`PortScanner.cpp:138-151`):
+Our scanner decides the state of a port in one place, the handler that `PortScanner::scan()` passes to `async_connect`:
 ```cpp
-socket->async_connect(endpoint, [](boost::system::error_code ec) {
-    if (!ec) {
-        // Connection succeeded = OPEN
-        // Try to grab banner
-    }
-});
-```
-If `async_connect` completes without error, the TCP handshake succeeded. Something accepted our connection.
-
-**Closed port detection** (`PortScanner.cpp:153-158`):
-```cpp
-else {
-    // Connection failed = CLOSED
-    printf("%i\t%sCLOSED%s\t%s\t%s\n", port, RED, RESET, ...);
+if (ec == boost::asio::error::connection_refused ||
+    connected_to_itself(probe->socket)) {
+    finish(*probe, closed_ports);
+} else if (!ec || ec == boost::asio::error::connection_reset ||
+           ec == boost::asio::error::broken_pipe) {
+    grab_banner(probe);
+} else if (ec == boost::asio::error::operation_aborted) {
+    finish(*probe, filtered_ports);
+} else {
+    finish(*probe, filtered_ports, ec.message());
 }
 ```
-If `async_connect` returns an error quickly (usually "connection refused"), the host sent us a RST packet. The port is closed.
 
-**Filtered port detection** (`PortScanner.cpp:128-137`):
-```cpp
-timer->async_wait([](boost::system::error_code ec) {
-    if (!ec && !*complete) {
-        // Timer expired before connection = FILTERED
-        printf("%i\t%s\t%s\t%s\n", port, "FILTERED", ...);
-    }
-});
-```
-If neither success nor error occurs within the timeout (default 2 seconds), we assume a firewall dropped our packets. The connection attempt just hangs until we give up.
+**Open port detection:** `ec` is empty when the TCP handshake succeeded. Something accepted our connection, so we try to grab a banner. `connection_reset` and `broken_pipe` mean open as well. Some services accept a connection and drop it at once, for example because they are overloaded or only serve certain addresses. The kernel reports these two errors only after a completed handshake, so something was listening.
+
+**Closed port detection:** `connection_refused` means the host answered our SYN with a RST packet. The port is closed. (`connected_to_itself` rules out a false positive that only happens on your own machine. [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) explains it.)
+
+**Filtered port detection:** There are two ways to get here:
+
+- Nothing came back within the timeout (default 2 seconds). A timer closes the socket, which ends the attempt with `operation_aborted`. We assume a firewall dropped our packets.
+- The attempt failed with any other error, such as "No route to host". A router or firewall answered with an ICMP error, or your own machine has no route to the target. Nobody accepted or refused the connection, so we can't tell whether the port is open or closed. The scanner prints the reason next to it.
 
 ### Common Pitfalls
 
@@ -132,16 +129,16 @@ if (error_code == "connection_refused") {
     state = "CLOSED";
 }
 ```
-Closed means the host actively rejected you. Filtered means your packets disappeared into a firewall. This distinction matters for understanding the network topology.
+Closed means the host actively rejected you. Filtered means nobody accepted or rejected the connection, so a service may still be listening there. This distinction matters for understanding the network topology.
 
 **Mistake 2: Not handling false positives**
-Some hosts have firewalls that send RST packets to look closed even when they're filtered. Advanced scanning needs multiple probe techniques (SYN, ACK, FIN scans) to distinguish these edge cases. Our simple scanner takes responses at face value.
+Some firewalls make a filtered port look closed. They answer with a RST packet, or with the ICMP "port unreachable" message that `iptables -j REJECT` sends by default. The kernel reports both as "connection refused". Advanced scanning needs multiple probe techniques (SYN, ACK, FIN scans) to distinguish these edge cases. Our simple scanner takes responses at face value.
 
 ## Banner Grabbing
 
 ### What It Is
 
-Banner grabbing means connecting to a service and reading whatever initial message it sends. Many protocols announce themselves immediately upon connection. SSH servers say "SSH-2.0-OpenSSH_8.2p1", web servers send HTTP headers with "Server: Apache/2.4.41", and so on.
+Banner grabbing means connecting to a service and reading whatever initial message it sends. Many protocols announce themselves immediately upon connection. SSH servers say "SSH-2.0-OpenSSH_8.2p1", mail servers say "220 mail.example.com ESMTP Postfix", and so on.
 
 ### Why It Matters
 
@@ -151,19 +148,19 @@ The 2021 Microsoft Exchange Server attacks (ProxyLogon) targeted specific Exchan
 
 ### How It Works
 
-After successfully connecting to an open port, we try to read initial data:
+After successfully connecting to an open port, `PortScanner::grab_banner()` tries to read initial data:
 ```cpp
-// src/PortScanner.cpp:143-149
-socket->async_read_some(boost::asio::buffer(*buf),
-    [](boost::system::error_code ec, std::size_t n) {
-        if (!ec && n > 0) {
-            banner->assign(buf->data(), n);
-        }
-        printf("%i\tOPEN\t%s\t%s\n", port, service.c_str(), banner->c_str());
-    });
+probe->socket.async_read_some(
+    boost::asio::buffer(probe->banner),
+    boost::asio::bind_executor(
+        strand, [this, probe](const boost::system::error_code&, std::size_t size) {
+            finish(*probe, open_ports, printable({probe->banner.data(), size}));
+        }));
 ```
 
-We allocate a 128-byte buffer and attempt a non-blocking read. If the service sends anything immediately, we capture it. If not (many services wait for client input first), we proceed without a banner. This is a passive grab - we don't send protocol-specific probes.
+Every probe has room for 128 bytes of banner. If the service sends anything before the timeout, we capture it. If not (many services wait for client input first), the timer closes the connection and the port is reported open without a banner. This is a passive grab - we don't send protocol-specific probes.
+
+A banner comes from a machine you don't control, so it is untrusted input. Printed as it arrived, it could contain terminal escape sequences that erase a row of the report or draw a fake one. `printable()` keeps printable ASCII characters and turns every other byte into text such as `\x1b`.
 
 Some services require you to speak their protocol first. HTTP servers need you to send "GET / HTTP/1.1" before they respond. Our scanner just listens, which works for chatty services like SSH, SMTP, and FTP that announce themselves.
 
@@ -262,7 +259,7 @@ Before moving to the architecture, make sure you can answer:
 
 1. **Why does our scanner use timeouts to detect filtered ports instead of just waiting for RST packets?** (Hint: what happens to packets that hit a firewall configured with DROP instead of REJECT?)
 
-2. **If you scan a web server on port 80 and grab the banner "Server: Apache/2.4.41 (Ubuntu)", what specific pieces of information did you learn that help an attacker?** (Think about OS, software version, and potential vulnerabilities.)
+2. **If you scan port 22 and grab the banner "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.5", what specific pieces of information did you learn that help an attacker?** (Think about OS, software version, and potential vulnerabilities.)
 
 3. **Explain why closed ports still provide useful reconnaissance information even though no service is running.** (What does a RST response tell you about the target?)
 
@@ -284,4 +281,4 @@ If these questions feel unclear, re-read the relevant sections. The implementati
 
 **Historical context:**
 
-- **Phrack Issue 49 (1996) - The Art of Port Scanning** - Fyodor's original article introducing stealth scanning techniques. While dated, it explains the fundamental theory that modern tools still use.
+- **Phrack Issue 51 (1997) - The Art of Port Scanning** - Fyodor's original article introducing stealth scanning techniques. While dated, it explains the fundamental theory that modern tools still use.

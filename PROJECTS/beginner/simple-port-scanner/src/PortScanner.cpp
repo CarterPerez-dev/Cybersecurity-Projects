@@ -1,4 +1,13 @@
 #include "PortScanner.hpp"
+#include <algorithm>
+#include <boost/algorithm/string/classification.hpp>
+#include <boost/algorithm/string/split.hpp>
+#include <charconv>
+#include <chrono>
+#include <cstdio>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
 
 const std::unordered_map<uint16_t, std::string> PortScanner::basicPorts{
     {21, "FTP"},         {22, "SSH"},         {23, "TelNet"},  {25, "SMTP"},   {53, "DNS"},
@@ -8,167 +17,175 @@ const std::unordered_map<uint16_t, std::string> PortScanner::basicPorts{
     {6379, "Redis"},
 };
 
-void PortScanner::parse_port(std::string& port) {
-    auto t = std::find(port.begin(), port.end(), '-');
-    if (t == port.end()) {
-        startPort = 1;
-        endPort = std::stoi(port);
-        return;
-    }
-    auto it = port.begin();
-    std::string s = "", e = "";
-    while (it != port.end()) {
-        if (*it == '-') {
-            break;
-        }
-        s += *it;
-        ++it;
-    }
-    ++it;
-    while (it != port.end()) {
-        e += *it;
-        ++it;
-    }
-
-    int start_port = std::stoi(s);
-    int end_port = std::stoi(e);
-    if (start_port == 0 || end_port > MAX_PORT || start_port > end_port) {
-        startPort = 1;
-        endPort = MAX_PORT;
-    } else {
-        startPort = static_cast<uint16_t>(start_port);
-        endPort = static_cast<uint16_t>(end_port);
-    }
+static bool connected_to_itself(const tcp::socket& socket) {
+    boost::system::error_code ec;
+    const tcp::endpoint local = socket.local_endpoint(ec);
+    const tcp::endpoint remote = socket.remote_endpoint(ec);
+    return !ec && local == remote;
 }
-PortScanner::PortScanner(std::string& domainName, std::string& port, int max_threads,
-                         std::uint8_t expiry_time) {
-    this->domainName = std::move(domainName);
-    this->MAX_THREADS = max_threads;
-    this->expiry_time = expiry_time;
 
-    parse_port(port);
-    auto result = resolver.resolve(this->domainName, "");
-    endpoint = *result.begin();
+static std::string printable(std::string_view bytes) {
+    std::string text;
+    for (const char c : bytes.substr(0, bytes.find_last_not_of("\r\n") + 1)) {
+        if (c >= ' ' && c <= '~') {
+            text += c;
+        } else {
+            char escaped[sizeof("\\xff")];
+            snprintf(escaped, sizeof(escaped), "\\x%02x", static_cast<unsigned char>(c));
+            text += escaped;
+        }
+    }
+    return text;
+}
 
-    setup_queue();
+std::uint16_t PortScanner::parse_port(const std::string& text) {
+    std::uint16_t port = 0;
+    const char* end = text.data() + text.size();
+    const auto [parsed, error] = std::from_chars(text.data(), end, port);
+    if (error != std::errc() || parsed != end || port == 0) {
+        throw std::invalid_argument("'" + text + "' is not a port from 1 to " +
+                                    std::to_string(MAX_PORT));
+    }
+    return port;
+}
+
+std::set<std::uint16_t> PortScanner::parse_ports(const std::string& list) {
+    std::set<std::uint16_t> ports;
+    std::vector<std::string> items;
+    boost::split(items, list, boost::is_any_of(","));
+    for (const std::string& item : items) {
+        const std::size_t dash = item.find('-');
+        const int first = parse_port(item.substr(0, dash));
+        const int last = dash == std::string::npos ? first : parse_port(item.substr(dash + 1));
+        if (first > last) {
+            throw std::invalid_argument("port range '" + item + "' ends before it starts");
+        }
+        for (int port = first; port <= last; ++port) {
+            ports.insert(static_cast<std::uint16_t>(port));
+        }
+    }
+    return ports;
 }
 
 void PortScanner::setup_queue() {
-    q = std::queue<uint16_t>();
-    for (int i = startPort; i <= endPort; i++) {
-        q.push(i);
+    q = std::queue<std::uint16_t>();
+    for (const std::uint16_t port : ports) {
+        q.push(port);
     }
 }
 
-void PortScanner::set_options(std::string& domainName, std::string& port, int max_threads,
-                              std::uint8_t expiry_time) {
-    this->domainName = std::move(domainName);
-    this->MAX_THREADS = max_threads;
+void PortScanner::set_options(const std::string& domainName, const std::string& port_list,
+                              int max_connections, int expiry_time) {
+    if (max_connections < 1) {
+        throw std::invalid_argument("the number of connections must be at least 1");
+    }
+    if (expiry_time < 1 || expiry_time > MAX_TIMEOUT) {
+        throw std::invalid_argument("the timeout must be from 1 to " + std::to_string(MAX_TIMEOUT) +
+                                    " seconds");
+    }
+    this->domainName = domainName;
+    this->max_connections = max_connections;
     this->expiry_time = expiry_time;
-    parse_port(port);
+    ports = parse_ports(port_list);
 
-    auto result = resolver.resolve(this->domainName, "");
-    endpoint = *result.begin();
-}
-
-void PortScanner::set_max_port(std::uint16_t port) {
-    endPort = port;
-}
-void PortScanner::set_max_threads(int value) {
-    MAX_THREADS = value;
-}
-
-void PortScanner::set_ip_address(std::string ip) {
-    domainName = std::move(ip);
-}
-
-void PortScanner::set_expiry_time(std::uint8_t value) {
-    expiry_time = value;
+    boost::system::error_code ec;
+    const auto results = resolver.resolve(domainName, "", ec);
+    if (ec) {
+        throw std::runtime_error("cannot resolve '" + domainName + "': " + ec.message());
+    }
+    const auto ipv4 = std::find_if(results.begin(), results.end(), [](const auto& result) {
+        return result.endpoint().address().is_v4();
+    });
+    endpoint = ipv4 == results.end() ? *results.begin() : *ipv4;
 }
 
 void PortScanner::start() {
+    io.restart();
+    cnt = open_ports.count = closed_ports.count = filtered_ports.count = 0;
     setup_queue();
-    for (int i = 0; i < MAX_THREADS; i++) {
+    const int workers = std::min(max_connections, static_cast<int>(q.size()));
+    for (int i = 0; i < workers; i++) {
         boost::asio::post(strand, [this]() { scan(); });
     }
 }
 
 void PortScanner::run() {
+    printf("Scanning %s (%s)\n", domainName.c_str(), endpoint.address().to_string().c_str());
     printf("PORT\tSTATE\tSERVICE\tBANNER\n");
     io.run();
     printf("\nResult:\n");
-    printf("  Open ports: %d\n", open_ports);
-    printf("  Closed ports: %d\n", closed_ports);
-    printf("  Filtered ports: %d\n", filtered_ports);
+    printf("  Open ports: %d\n", open_ports.count);
+    printf("  Closed ports: %d\n", closed_ports.count);
+    printf("  Filtered ports: %d\n", filtered_ports.count);
 }
 
 void PortScanner::scan() {
-    if (q.empty() || cnt >= MAX_THREADS)
+    if (q.empty() || cnt >= max_connections)
         return;
 
-    uint16_t port = q.front();
+    auto probe = std::make_shared<Probe>(io);
+    boost::system::error_code open_error;
+    probe->socket.open(endpoint.protocol(), open_error);
+    if (open_error) {
+        if (cnt == 0) {
+            throw std::runtime_error("cannot open a socket: " + open_error.message());
+        }
+        max_connections = cnt;
+        fprintf(stderr, "%s: concurrency reduced to %d\n", open_error.message().c_str(),
+                max_connections);
+        return;
+    }
+
+    probe->port = q.front();
     q.pop();
     ++cnt;
 
-    auto socket = std::make_shared<tcp::socket>(io);
-    auto timer = std::make_shared<boost::asio::steady_timer>(io);
-    auto complete = std::make_shared<bool>(false);
-
-    tcp::endpoint target_endpoint(this->endpoint.address(), port);
-
-    timer->expires_after(std::chrono::seconds(expiry_time));
-
-    timer->async_wait(boost::asio::bind_executor(
-        strand, [this, complete, socket, port](boost::system::error_code ec) {
-            if (!ec && !*complete) {
-                *complete = true;
-                socket->close();
-                printf("%i\t%s\t%s\t%s\n", port, "FILTERED", "NULL", "NULL");
-                ++filtered_ports;
-                --cnt;
-                scan();
+    probe->timer.expires_after(std::chrono::seconds(expiry_time));
+    probe->timer.async_wait(
+        boost::asio::bind_executor(strand, [probe](const boost::system::error_code& ec) {
+            if (!ec) {
+                boost::system::error_code ignored;
+                probe->socket.close(ignored);
             }
         }));
 
-    socket->async_connect(target_endpoint,
-                          boost::asio::bind_executor(strand, [this, socket, timer, port, complete](
-                                                                 boost::system::error_code ec) {
-                              if (*complete)
-                                  return;
-                              *complete = true;
-                              timer->cancel();
+    probe->socket.async_connect(
+        tcp::endpoint(endpoint.address(), probe->port),
+        boost::asio::bind_executor(strand, [this, probe](const boost::system::error_code& ec) {
+            if (ec == boost::asio::error::connection_refused ||
+                connected_to_itself(probe->socket)) {
+                finish(*probe, closed_ports);
+            } else if (!ec || ec == boost::asio::error::connection_reset ||
+                       ec == boost::asio::error::broken_pipe) {
+                grab_banner(probe);
+            } else if (ec == boost::asio::error::operation_aborted) {
+                finish(*probe, filtered_ports);
+            } else {
+                finish(*probe, filtered_ports, ec.message());
+            }
+        }));
+}
 
-                              std::string service = "---";
-                              auto banner = std::make_shared<std::string>("---");
-                              auto it = basicPorts.find(port);
-                              if (it != basicPorts.end()) {
-                                  service = it->second;
-                              }
+void PortScanner::grab_banner(const std::shared_ptr<Probe>& probe) {
+    probe->socket.async_read_some(
+        boost::asio::buffer(probe->banner),
+        boost::asio::bind_executor(
+            strand, [this, probe](const boost::system::error_code&, std::size_t size) {
+                finish(*probe, open_ports, printable({probe->banner.data(), size}));
+            }));
+}
 
-                              if (!ec) {
-                                  auto buf = std::make_shared<std::array<char, 128>>();
+void PortScanner::finish(Probe& probe, State& state, const std::string& detail) {
+    boost::system::error_code ignored;
+    probe.timer.cancel();
+    probe.socket.close(ignored);
 
-                                  socket->async_read_some(
-                                      boost::asio::buffer(*buf),
-                                      boost::asio::bind_executor(
-                                          strand, [this, port, buf, banner, service](
-                                                      boost::system::error_code ec, std::size_t n) {
-                                              if (!ec && n > 0) {
-                                                  banner->assign(buf->data(), n);
-                                              }
-                                              printf("%i\t%sOPEN%s\t%s\t%s\n", port, GREEN, RESET,
-                                                     service.c_str(), banner->c_str());
-                                              ++open_ports;
-                                              --cnt;
-                                              scan();
-                                          }));
-
-                              } else {
-                                  printf("%i\t%sCLOSED%s\t%s\t%s\n", port, RED, RESET,
-                                         service.c_str(), banner->c_str());
-                                  ++closed_ports;
-                                  --cnt;
-                                  scan();
-                              }
-                          }));
+    const auto service = basicPorts.find(probe.port);
+    printf("%i\t%s%s%s\t%s\t%s\n", probe.port, state.color, state.name,
+           *state.color == '\0' ? "" : RESET,
+           service == basicPorts.end() ? NO_VALUE : service->second.c_str(),
+           detail.empty() ? NO_VALUE : detail.c_str());
+    ++state.count;
+    --cnt;
+    scan();
 }
