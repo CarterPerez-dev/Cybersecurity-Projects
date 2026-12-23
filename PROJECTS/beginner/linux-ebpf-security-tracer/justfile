@@ -1,6 +1,8 @@
 # ©AngelaMos | 2026
 # justfile
 
+set positional-arguments
+
 default:
     @just --list
 
@@ -22,7 +24,7 @@ test-all:
     sudo .venv/bin/python -m pytest -p no:cacheprovider tests/
 
 run *ARGS:
-    sudo .venv/bin/ebpf-tracer {{ARGS}}
+    sudo .venv/bin/ebpf-tracer "$@"
 
 install:
     ./install.sh

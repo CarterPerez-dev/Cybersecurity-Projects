@@ -1022,6 +1022,40 @@ class TestRecipes:
         assert command[: 3] == ["uv", "run", "dnslookup"]
         assert run(*command[3 :]).exit_code == 0
 
+    @pytest.mark.skipif(os.name == "nt", reason = "uses a shell script for uv")
+    @pytest.mark.parametrize(
+        "recipe",
+        ["run",
+         "lookup",
+         "reverse",
+         "trace",
+         "batch",
+         "whois"]
+    )
+    def test_shell_does_not_read_what_was_typed(
+        self,
+        tmp_path: Path,
+        recipe: str
+    ) -> None:
+        """
+        A pasted name reaches the application whole, whatever characters are in it
+        """
+        name = "it's $HOME; echo ran\necho ran too #"
+        uv = tmp_path / "uv"
+        uv.write_text('#!/bin/sh\nprintf "%s\\0" "$@"\n')
+        uv.chmod(0o755)
+        result = subprocess.run(
+            ["just",
+             recipe,
+             name],
+            cwd = PROJECT_ROOT,
+            env = os.environ | {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+            capture_output = True,
+            text = True,
+            check = True,
+        )
+        assert result.stdout.split("\0")[-2 :] == [name, ""]
+
 
 class TestTraceView:
     """
