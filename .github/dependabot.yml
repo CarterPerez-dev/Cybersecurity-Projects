@@ -19,6 +19,7 @@ updates:
       - "/PROJECTS/beginner/linux-ebpf-security-tracer"
       - "/PROJECTS/beginner/network-traffic-analyzer/python"
       - "/PROJECTS/beginner/prompt-injection-firewall"
+      - "/PROJECTS/intermediate/api-security-scanner/backend"
       - "/PROJECTS/intermediate/dlp-scanner"
       - "/PROJECTS/intermediate/siem-dashboard/backend"
       - "/PROJECTS/advanced/ai-threat-detection/backend"
@@ -39,24 +40,6 @@ updates:
         update-types: ["minor", "patch"]
         patterns: ["*"]
     open-pull-requests-limit: 25
-    labels: ["dependencies", "python"]
-    commit-message:
-      prefix: "chore(deps)"
-
-  - package-ecosystem: "pip"
-    directory: "/PROJECTS/intermediate/api-security-scanner/backend"
-    schedule:
-      interval: "weekly"
-      day: "friday"
-      time: "12:00"
-      timezone: "America/New_York"
-    cooldown:
-      default-days: 3
-      semver-major-days: 14
-    groups:
-      python-minor-patch:
-        update-types: ["minor", "patch"]
-        patterns: ["*"]
     labels: ["dependencies", "python"]
     commit-message:
       prefix: "chore(deps)"
