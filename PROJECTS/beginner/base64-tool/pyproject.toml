@@ -30,7 +30,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "typer>=0.21.1,<0.22.0",
+    "typer>=0.21.1,<0.30.0",
     "rich>=14.3.2,<15.0.0",
 ]
 
@@ -40,7 +40,7 @@ dev = [
     "pytest-cov>=7.0.0,<8.0.0",
     "hypothesis>=6.130.0,<7.0.0",
     "mypy>=1.19.1,<2.0.0",
-    "ruff>=0.15.0,<0.16.0",
+    "ruff>=0.15.0,<0.18.0",
     "pylint>=4.0.4,<5.0.0",
     "pre-commit>=4.5.1,<5.0.0",
 ]
