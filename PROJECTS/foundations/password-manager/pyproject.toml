@@ -72,7 +72,7 @@ dependencies = [
 
     # typer: builds nice CLIs from regular Python functions.
     # Lets us write `add`, `get`, `list` commands with auto-generated help.
-    "typer>=0.25.1",
+    "typer>=0.29.5",
 
     # rich: pretty terminal output — colors, tables, panels, prompts.
     # Makes the CLI pleasant to use without writing a bunch of formatting.
@@ -87,7 +87,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     # pytest — runs our test suite (the test_*.py files in tests/).
-    "pytest>=9.0.3",
+    "pytest>=9.2.0",
 
     # pytest-cov — measures how much of our code the tests actually
     # exercise. "Coverage" — high coverage means well-tested code.
@@ -95,14 +95,14 @@ dev = [
 
     # ruff — extremely fast linter and formatter. Catches bugs, style
     # issues, dead imports. Modern replacement for flake8/black/isort.
-    "ruff>=0.15.12",
+    "ruff>=0.17.8",
 
     # mypy — static type checker. Reads our type hints and tells us if
     # we passed a string where an int was expected, BEFORE running the code.
-    "mypy>=2.1.0",
+    "mypy>=2.5.0",
 
     # pylint — second linter that catches deeper logic issues ruff misses.
-    "pylint>=4.0.5",
+    "pylint>=4.2.1",
 
     # yapf — code formatter (Google's). Keeps every file looking identical.
     "yapf>=0.43.0,<1.0.0",
