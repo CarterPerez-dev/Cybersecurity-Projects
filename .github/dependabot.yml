@@ -39,6 +39,13 @@ updates:
       python-minor-patch:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+      python-major:
+        update-types: ["major"]
+        patterns: ["*"]
+        group-by: dependency-name
+      python-security:
+        applies-to: security-updates
+        patterns: ["*"]
     open-pull-requests-limit: 25
     labels: ["dependencies", "python"]
     commit-message:
@@ -74,6 +81,13 @@ updates:
       npm-tooling:
         dependency-type: "development"
         update-types: ["minor", "patch"]
+      npm-major:
+        update-types: ["major"]
+        patterns: ["*"]
+        group-by: dependency-name
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
     open-pull-requests-limit: 25
     labels: ["dependencies", "javascript"]
     commit-message:
@@ -104,6 +118,13 @@ updates:
       go-minor-patch:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+      go-major:
+        update-types: ["major"]
+        patterns: ["*"]
+        group-by: dependency-name
+      go-security:
+        applies-to: security-updates
+        patterns: ["*"]
     open-pull-requests-limit: 15
     labels: ["dependencies", "go"]
     commit-message:
@@ -125,6 +146,13 @@ updates:
     groups:
       cargo-minor-patch:
         update-types: ["minor", "patch"]
+        patterns: ["*"]
+      cargo-major:
+        update-types: ["major"]
+        patterns: ["*"]
+        group-by: dependency-name
+      cargo-security:
+        applies-to: security-updates
         patterns: ["*"]
     labels: ["dependencies", "rust"]
     commit-message:
