@@ -126,13 +126,11 @@ services:
       VITE_API_TARGET: http://backend:8000
       API_KEY: ${API_KEY:-dev-test-key}
       CI: "true"
-      npm_config_store_dir: /pnpm-store
     ports:
       - "127.0.0.1:${FRONTEND_HOST_PORT:-46969}:5173"
     volumes:
       - ./frontend:/app
       - frontend_node_modules_dev:/app/node_modules
-      - frontend_pnpm_store_dev:/pnpm-store
     depends_on:
       backend:
         condition: service_healthy
@@ -151,4 +149,3 @@ volumes:
   nginx_logs_dev:
     name: vigil_dev_nginx_logs
   frontend_node_modules_dev:
-  frontend_pnpm_store_dev:

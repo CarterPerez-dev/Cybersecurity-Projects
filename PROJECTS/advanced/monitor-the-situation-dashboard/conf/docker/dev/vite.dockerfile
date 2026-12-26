@@ -7,8 +7,10 @@ RUN npm install -g pnpm@10.29.1
 
 WORKDIR /app
 
+# Without a store of its own, pnpm would put one into /app, the source folder
 ENV NODE_ENV=development \
-    CI=true
+    CI=true \
+    npm_config_store_dir=/pnpm-store
 
 EXPOSE 5173
 

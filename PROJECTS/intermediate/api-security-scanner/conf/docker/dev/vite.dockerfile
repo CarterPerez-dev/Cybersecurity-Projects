@@ -6,13 +6,15 @@ FROM node:26-slim
 
 RUN npm install -g pnpm@10.29.1
 
-ENV CI=true
+# Without a store of its own, pnpm would put one into /app, the source folder
+ENV CI=true \
+    npm_config_store_dir=/pnpm-store
 
 WORKDIR /app
 
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 
-RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
+RUN --mount=type=cache,target=/pnpm-store \
     pnpm install --frozen-lockfile
 
 COPY frontend/ .

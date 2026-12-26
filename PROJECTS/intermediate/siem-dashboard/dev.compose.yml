@@ -74,6 +74,7 @@ services:
       - "127.0.0.1:${FRONTEND_HOST_PORT:-3959}:5173"
     volumes:
       - ./frontend:/app
+      - frontend_modules:/app/node_modules
     environment:
       VITE_API_URL: /api
       VITE_API_TARGET: http://backend:5000
@@ -121,13 +122,14 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 10.201.71.0/24
+        - subnet: 10.202.71.0/24
   backend:
     driver: bridge
     ipam:
       config:
-        - subnet: 10.201.72.0/24
+        - subnet: 10.202.72.0/24
 
 volumes:
   mongo_data:
   redis_data:
+  frontend_modules:
