@@ -259,7 +259,7 @@ add_to_path_in() {
 }
 
 wire_path() {
-    case ":$PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
+    case ":$START_PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
     local login
     case "$(basename "${SHELL:-bash}")" in
         zsh)  add_to_path_in "$HOME/.zshrc" ;;

@@ -56,6 +56,30 @@ ART
 }
 
 # ============================================================================
+# Options
+# ============================================================================
+usage() {
+    cat >&2 <<USAGE
+install.sh: build, test, and load the PKCS#11 module in this folder
+
+  ./install.sh [options]
+
+options:
+  -h, --help     this help
+
+Missing system packages are installed, with sudo if you are not root.
+Zig ${ZIG_VERSION} goes to ${ZIG_CACHE}
+if yours is another version. The module stays in this folder.
+USAGE
+}
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown option: $1 (try --help)" ;;
+    esac
+done
+
+# ============================================================================
 # Privilege + package-manager fan
 # ============================================================================
 SUDO=""
@@ -200,4 +224,4 @@ FOOTER
     fi
 }
 
-main "$@" </dev/null
+main </dev/null

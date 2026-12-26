@@ -18,6 +18,21 @@ info() { echo -e "${GREEN}[+]${NC} $1"; }
 warn() { echo -e "${YELLOW}[!]${NC} $1"; }
 fail() { echo -e "${RED}[-]${NC} $1"; exit 1; }
 
+usage() {
+    cat <<USAGE
+install.sh: set up the eBPF security tracer in this folder
+
+  ./install.sh [options]
+
+Installs the BCC Python bindings and the headers for your kernel with the
+package manager of your distribution, using sudo. uv is downloaded if it is
+missing, and creates the project's environment in .venv.
+
+options:
+  -h, --help     this help
+USAGE
+}
+
 check_root() {
     if [[ $EUID -ne 0 ]]; then
         warn "Some steps require root. You may be prompted for sudo."
@@ -63,7 +78,8 @@ install_system_deps() {
     case "$(detect_family)" in
         debian)
             info "Detected Debian-based system"
-            sudo apt-get update -qq
+            sudo apt-get update -qq \
+                || warn "Not all package lists could be updated. Continuing with the ones that are there."
             sudo apt-get install -y -qq python3-bpfcc
             sudo apt-get install -y -qq "linux-headers-$kernel" \
                 || warn_headers "$kernel"
@@ -128,6 +144,13 @@ verify_install() {
 }
 
 main() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            *) fail "unknown option: $1 (try --help)" ;;
+        esac
+    done
+
     cd "$(dirname "${BASH_SOURCE[0]}")"
     info "eBPF Security Tracer - Installation"
     echo ""

@@ -97,6 +97,8 @@ class Machine:
         os_release: str = "ID=debian",
         missing_package: str = "nothing-is-missing",
         mount: str = "proc /proc proc rw 0 0",
+        options: tuple[str,
+                       ...] = (),
     ) -> subprocess.CompletedProcess[str]:
         """
         Run the installer the way a user does
@@ -104,7 +106,8 @@ class Machine:
         (self.root / "os-release").write_text(os_release)
         (self.root / "mounts").write_text(f"{mount}\n")
         return subprocess.run(
-            ["./install.sh"],
+            ["./install.sh",
+             *options],
             cwd = self.root,
             env = {
                 "PATH": f"{self.commands}:{os.defpath}",
@@ -122,7 +125,8 @@ class Machine:
         """
         List the package manager calls the installer made
         """
-        return (self.root / "commands.log").read_text().splitlines()
+        log = self.root / "commands.log"
+        return log.read_text().splitlines() if log.exists() else []
 
     def environment_imports_bcc(self) -> bool:
         """
@@ -197,6 +201,34 @@ class TestBindings:
         assert "Installation complete" not in result.stdout
 
 
+class TestOptions:
+    """
+    Tests for calls that must not install anything
+    """
+    @pytest.mark.parametrize("option", ["-h", "--help"])
+    def test_help_only_prints(self, machine, option):
+        """
+        Explains the installer without running it
+        """
+        result = machine.install(options = (option,
+                                            ))
+
+        assert result.returncode == 0
+        assert "./install.sh [options]" in result.stdout
+        assert machine.requested() == []
+
+    def test_unknown_option_is_an_error(self, machine):
+        """
+        Does not take a typo for permission to install
+        """
+        result = machine.install(options = ("--hlep",
+                                            ))
+
+        assert result.returncode == 1
+        assert "unknown option: --hlep" in result.stdout
+        assert machine.requested() == []
+
+
 class TestSystemPackages:
     """
     Tests for installing packages through the package manager
@@ -215,6 +247,18 @@ class TestSystemPackages:
         machine.install(os_release)
 
         assert command in machine.requested()
+
+    def test_failed_update_is_a_warning(self, machine):
+        """
+        Is not stopped by a broken package source of another program
+        """
+        machine.provide_bcc()
+
+        result = machine.install(missing_package = "apt-get update")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Not all package lists could be updated" in result.stdout
+        assert APT_BINDINGS in machine.requested()
 
     def test_missing_headers_are_a_warning(self, machine):
         """

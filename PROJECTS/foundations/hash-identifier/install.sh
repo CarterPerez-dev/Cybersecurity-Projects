@@ -61,6 +61,31 @@ STARTING_PATH="$PATH"
 export PATH="$PATH:$INSTALL_DIR"
 
 # -----------------------------------------------------------------------------
+# Options — the words after ./install.sh on the command line
+# -----------------------------------------------------------------------------
+# `$#` is how many there are, and `$1` is the first. This script knows one
+# option. Anything else is most likely a typo, and a typo should not install
+# things on your machine, so we stop.
+read_options() {
+    if [ $# -eq 0 ]; then
+        return 0
+    fi
+
+    case "$1" in
+        -h|--help)
+            echo "Usage: ./install.sh"
+            echo ""
+            echo "Installs uv and just into $INSTALL_DIR if they are missing,"
+            echo "sets up the project, runs its tests, and makes sure your"
+            echo "terminal finds both. It needs no sudo."
+            exit 0 ;;
+        *)
+            error "Unknown option: $1 (try --help)"
+            exit 1 ;;
+    esac
+}
+
+# -----------------------------------------------------------------------------
 # Step 1 — Confirm curl is on the system
 # -----------------------------------------------------------------------------
 check_curl() {
@@ -207,6 +232,8 @@ wire_path() {
 # Main — orchestrate the steps and print next instructions
 # -----------------------------------------------------------------------------
 main() {
+    read_options "$@"
+
     echo ""
     echo "================================================"
     echo "  hash-identifier — install"
@@ -232,7 +259,6 @@ main() {
     echo ""
 }
 
-# `"$@"` forwards every argument the script was called with into main.
-# We do not use any args today, but keeping this pattern means future
-# flags can be added without changing the bottom of the file.
+# `"$@"` forwards every argument the script was called with into main,
+# which hands them to read_options.
 main "$@"
