@@ -218,7 +218,7 @@ jobs:
 
     - name: Install uv
       if: matrix.type == 'ruff' || matrix.type == 'cpp'
-      uses: astral-sh/setup-uv@v10.4.0
+      uses: astral-sh/setup-uv@v10.4.2
 
     - name: Install ruff
       if: matrix.type == 'ruff'
