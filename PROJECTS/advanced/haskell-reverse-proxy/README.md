@@ -224,11 +224,11 @@ The `learn/` folder is the long version.
 
 | Doc | What it covers |
 |-----|----------------|
-| [`learn/00-OVERVIEW.md`](learn/00-OVERVIEW.md) | What a reverse proxy is, what this one adds, and a ten-minute demo |
-| [`learn/01-CONCEPTS.md`](learn/01-CONCEPTS.md) | TLS termination, JA4+, WAF paranoia levels, HTTP/2 Rapid Reset, and the real incidents behind each |
-| [`learn/02-ARCHITECTURE.md`](learn/02-ARCHITECTURE.md) | The module graph, the request path and the WAF pipeline, with diagrams |
-| [`learn/03-IMPLEMENTATION.md`](learn/03-IMPLEMENTATION.md) | A walkthrough of Proxy, Tunnel, LoadBalancer, WAF and the ML stack |
-| [`learn/04-CHALLENGES.md`](learn/04-CHALLENGES.md) | Extensions: HTTP/3, io_uring, eBPF/XDP, post-quantum TLS |
+| [`learn/00-OVERVIEW.md`](learn/00-OVERVIEW.md) | What a reverse proxy is good for, a quick start, ten more minutes with it, and common problems with their solution |
+| [`learn/01-CONCEPTS.md`](learn/01-CONCEPTS.md) | Request smuggling, TLS termination, streaming, WebSockets, load balancing, health checks and rate limits, each from zero, with real incidents and measurements |
+| [`learn/02-ARCHITECTURE.md`](learn/02-ARCHITECTURE.md) | The order of the checks, the shared state, what each decision costs, and how the design fails, with diagrams |
+| [`learn/03-IMPLEMENTATION.md`](learn/03-IMPLEMENTATION.md) | One request followed through the code, the mistakes that are easy to make there, and how the tests cover it |
+| [`learn/04-CHALLENGES.md`](learn/04-CHALLENGES.md) | Twenty exercises, from a `Via` header field and a graceful stop to HTTP/3, eBPF/XDP and post-quantum TLS |
 
 ## Project Structure
 
