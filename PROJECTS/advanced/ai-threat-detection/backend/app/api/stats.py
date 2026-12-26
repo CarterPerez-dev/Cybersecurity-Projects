@@ -6,12 +6,13 @@ Threat statistics endpoint returning aggregated metrics
 for a configurable time window
 
 GET /stats accepts a range query parameter (default
-"24h") and delegates to stats_service.get_stats for
-database aggregation, returning a StatsResponse
+"24h", 422 for a range that is not in TimeRange) and
+delegates to stats_service.get_stats for database
+aggregation, returning a StatsResponse. It needs the API key
 
 Connects to:
-  deps.py             - get_session dependency
-  schemas/stats       - StatsResponse model
+  deps.py             - get_session, require_api_key
+  schemas/stats       - StatsResponse model, TimeRange
   services/stats_
     service           - get_stats business logic
 """
@@ -19,19 +20,23 @@ Connects to:
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_session
-from app.schemas.stats import StatsResponse
+from app.api.deps import get_session, require_api_key
+from app.schemas.stats import StatsResponse, TimeRange
 from app.services import stats_service
 
 
-router = APIRouter(prefix = "/stats", tags = ["stats"])
+router = APIRouter(
+    prefix = "/stats",
+    tags = ["stats"],
+    dependencies = [Depends(require_api_key)],
+)
 
 
 @router.get("", response_model = StatsResponse)
 async def get_stats(
     session: AsyncSession = Depends(get_session),
-    time_range: str = Query("24h",
-                            alias = "range"),
+    time_range: TimeRange = Query("24h",
+                                  alias = "range"),
 ) -> StatsResponse:
     """
     Aggregate threat statistics for a given time window.

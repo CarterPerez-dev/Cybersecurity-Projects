@@ -161,7 +161,7 @@ def test_rate_anomaly() -> None:
     High request rate in the 1-minute window fires RATE_ANOMALY.
     """
     windowed = _empty_windowed()
-    windowed["req_count_1m"] = 150.0
+    windowed["req_count_1m"] = 400.0
     result = ENGINE.score_request(windowed, _make_entry())
     assert "RATE_ANOMALY" in result.matched_rules
     assert result.threat_score > 0.0
@@ -196,7 +196,8 @@ def test_score_clamped_to_unit_range() -> None:
         user_agent = "sqlmap/1.8",
     )
     windowed = _empty_windowed()
-    windowed["req_count_1m"] = 200.0
+    windowed["req_count_1m"] = 400.0
+    windowed["req_count_5m"] = 400.0
     windowed["error_rate_5m"] = 0.8
     result = ENGINE.score_request(windowed, entry)
     assert 0.0 <= result.threat_score <= 1.0

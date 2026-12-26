@@ -1,0 +1,41 @@
+// ===================
+// © AngelaMos | 2026
+// load-error.module.scss
+
+// CSS module for the message shown when data is missing
+
+// Styles a centered column with the message in the error
+// color and a retry button that looks like the pagination
+// buttons. Connects to components/load-error, styles/_index
+// ===================
+
+@use '@/styles' as *;
+
+.error {
+  @include flex-column-center;
+  gap: $space-4;
+  padding: $space-10 $space-4;
+}
+
+.message {
+  margin: 0;
+  color: $error-light;
+  font-size: $font-size-sm;
+  text-align: center;
+}
+
+.retryBtn {
+  padding: $space-2 $space-4;
+  background: $bg-surface-100;
+  border: 1px solid $border-default;
+  border-radius: $radius-md;
+  color: $text-light;
+  font-size: $font-size-sm;
+  cursor: pointer;
+  @include transition-fast;
+
+  @include hover {
+    background: $bg-surface-200;
+    color: $text-default;
+  }
+}

@@ -51,8 +51,8 @@ This document breaks down how AngelusVigil is designed and why each architectura
 
 **Log Tailer (tailer.py)**
 - Purpose: Watch the nginx access log file for new lines and feed them into the pipeline
-- Responsibilities: Handle log rotation (rename and create events), persist read position for crash recovery, push raw lines into the async queue without blocking the event loop
-- Interface: Pushes `str` lines into `Pipeline.raw_queue` via `call_soon_threadsafe`
+- Responsibilities: Follow log rotations, wait while the pipeline is busy, and save the read position, so that the next start continues where this one stopped
+- Interface: Puts `str` lines into `Pipeline.raw_queue`
 
 **4-Stage Pipeline (pipeline.py)**
 - Purpose: Transform raw log lines into scored threat candidates through four sequential stages
@@ -61,23 +61,23 @@ This document breaks down how AngelusVigil is designed and why each architectura
 
 **Rule Engine (rules.py)**
 - Purpose: Provide immediate pattern-based detection without ML models
-- Responsibilities: Evaluate 9 regex rules, 2 threshold rules, double-encoding and scanner detection against each request
+- Responsibilities: Evaluate 10 regex rules, 2 threshold rules, double-encoding and scanner detection against each request. The regexes are in `patterns.py`, and `matcher.py` runs them on the decoded forms of the request
 - Interface: `score_request(features, entry) -> RuleResult`
 
 **Inference Engine (inference.py)**
 - Purpose: Run the 3-model ONNX ensemble for ML-based scoring
-- Responsibilities: Load ONNX sessions, apply RobustScaler normalization, compute autoencoder reconstruction error, extract RF probabilities, return raw per-model scores
+- Responsibilities: Load ONNX sessions, scale the autoencoder's input with the `FeatureScaler` it was trained with, compute its reconstruction error, extract RF probabilities, return raw per-model scores
 - Interface: `predict(batch) -> dict[str, list[float]]`
 
 **Alert Dispatcher (dispatcher.py)**
 - Purpose: Route scored requests to storage, real-time alerts, and logging
-- Responsibilities: Persist MEDIUM+ events to PostgreSQL, publish JSON alerts to Redis pub/sub, log all events as structured JSON
+- Responsibilities: Log all events as structured JSON, persist MEDIUM+ events to PostgreSQL, publish JSON alerts to Redis pub/sub, hold back repeated alerts for the same scan or flood, keep a sample of LOW requests as training data
 - Interface: `dispatch(scored) -> None` (async callback)
 
-**Redis (sliding windows + pub/sub)**
-- Purpose: Dual role as windowed feature store and real-time message broker
-- Responsibilities: Store per-IP sorted sets for behavioral aggregation, relay alert messages from backend to WebSocket clients
-- Interface: Sorted sets for `WindowAggregator`, pub/sub for `AlertDispatcher` -> WebSocket relay
+**Redis (sliding windows + pub/sub + training samples)**
+- Purpose: Windowed feature store, real-time message broker, and home of the ordinary requests a retrain learns from
+- Responsibilities: Store per-IP sorted sets for behavioral aggregation, relay alert messages from backend to WebSocket clients, hold the newest 20,000 sampled feature vectors
+- Interface: Sorted sets for `WindowAggregator`, pub/sub for `AlertDispatcher` -> WebSocket relay, a list for `NormalSampler`
 
 **PostgreSQL (event storage)**
 - Purpose: Persistent storage for threat events and model metadata
@@ -99,12 +99,12 @@ Step by step walkthrough of what happens when nginx writes a log line:
 1. nginx writes to access.log
        │
        ▼
-2. Watchdog PollingObserver fires on_modified
-   _LogHandler._read_new_lines()
+2. LogTailer looks for new lines every 2 seconds
+   and reads them from where it stopped
        │
        ▼
-3. Raw line pushed to Pipeline.raw_queue (capacity: 1000)
-   via loop.call_soon_threadsafe
+3. Raw line put into Pipeline.raw_queue (capacity: 1000)
+   If the queue is full, the tailer waits
        │
        ▼
 4. Stage 1 (_parse_worker): parse_combined(line)
@@ -117,25 +117,31 @@ Step by step walkthrough of what happens when nginx writes a log line:
    5b. extract_request_features() → 23 per-request features
    5c. WindowAggregator.record_and_aggregate() → 12 windowed features
        (single Redis pipeline round-trip: 7 ZADD + 7 ZREMRANGEBYSCORE
-        + 5 ZCOUNT + 4 ZRANGEBYSCORE + 7 EXPIRE)
+        + 7 EXPIRE + 5 ZCOUNT + 5 ZREVRANGEBYSCORE with LIMIT 500)
    5d. encode_for_inference() → 35-dim float32 vector
    Result: EnrichedRequest
        │
        ▼
 6. Stage 3 (_detection_worker):
-   6a. RuleEngine.score_request() → RuleResult (score + matched rules)
+   6a. Take the requests waiting in the queue, up to BATCH_SIZE
    6b. If ML models loaded:
-       InferenceEngine.predict() → raw {ae, rf, if} scores
-       normalize + fuse + blend with rule score
-   Result: ScoredRequest (final_score, detection_mode, ml_scores)
+       InferenceEngine.predict(batch) → raw {ae, rf, if} scores
+       normalize_predictions() → scores in [0, 1] per request
+   6c. RuleEngine.score_request() → RuleResult (score + matched rules)
+   6d. fuse + blend with rule score, never below the rule score
+   Result: ScoredRequest (final_score, detection_mode, ml_scores,
+           model_version)
        |
        v
 7. Stage 4 (_dispatch_worker):
    AlertDispatcher.dispatch(scored)
    7a. Log structured event to stdout
-   7b. If severity >= MEDIUM:
-       7b-i.  create_threat_event() → INSERT into threat_events
-       7b-ii. Publish WebSocketAlert JSON to Redis "alerts" channel
+   7b. If LOW: offer the feature vector to NormalSampler, done
+   7c. If only behavioral rules matched, and they already raised an
+       alert for this client in the current 10 minutes: done
+   7d. create_threat_event() → INSERT into threat_events
+   7e. Publish WebSocketAlert JSON to Redis "alerts" channel,
+       even if the INSERT failed
        │
        ▼
 8. Redis pub/sub → WebSocket relay → React dashboard AlertFeed
@@ -145,34 +151,51 @@ Step by step walkthrough of what happens when nginx writes a log line:
 
 ```
 1. POST /models/retrain (API key required)
+   409 while another retrain is running
        │
        ▼
-2. Fetch stored ThreatEvents from PostgreSQL
-   Label via review_label or score thresholds
-   Supplement with synthetic data if < 200 samples
+2. load_live_vectors()
+   Attacks: newest 10,000 stored events, those with a matched
+            payload rule or a "true_positive" label
+   Normal:  sampled LOW requests from Redis, events labeled
+            "false_positive"
        │
        ▼
-3. TrainingOrchestrator.run(X, y)
-   3a. prepare_training_data() → stratified split + SMOTE
-   3b. train_autoencoder() on normal-only data (100 epochs)
-   3c. train_random_forest() on labeled data (200 estimators)
-   3d. train_isolation_forest() on normal-only data
+3. complete_with_synthetic()
+   Adds 1,000 generated attacks, and generated normal requests
+   until there are two for every attack (2,000 at least)
        │
        ▼
-4. Export to ONNX:
+4. TrainingOrchestrator.run(X, y) in a worker thread
+   4a. prepare_training_data() → stratified split + SMOTE
+   4b. train_autoencoder() on normal-only data (100 epochs)
+   4c. train_random_forest() on labeled data (200 estimators)
+   4d. train_isolation_forest() on normal-only data
+       │
+       ▼
+5. Export to a staging directory:
    ae.onnx, rf.onnx, if.onnx, scaler.json, threshold.json
        │
        ▼
-5. validate_ensemble() on test set
+6. validate_ensemble() on test set
    Quality gates: PR-AUC >= 0.85, F1 >= 0.80
        │
        ▼
-6. Log to MLflow (params, metrics, artifacts)
-       |
-       v
-7. Backend restart loads new ONNX models
+7. Log to MLflow (params, metrics, artifacts)
+       │
+       ▼
+8. Passed: move the files to MODEL_DIR, save their metadata
+   Failed: leave the models in use and their metadata alone
+       │
+       ▼
+9. GET /models/status reports how the retrain ended in last_retrain
+   Backend restart loads new ONNX models
    Switches detection_mode from "rules" to "hybrid"
 ```
+
+**Why the labels come from rules and not from the final score:** The database only holds requests that alerted, so its lowest score is 0.50. Labeling by score would call every row an attack, and the models would learn that anything from this site is one. An alert that only the models or a behavioral rule raised is left out as well, because training on it would teach the models their own guess.
+
+**Why ordinary requests are sampled over time:** `NormalSampler` keeps at most one LOW request every 30 seconds of log time, which gives a quiet night and a busy noon the same weight. 20,000 of them cover about a week. Requests scoring 0.3 or more are not kept, because they are not clearly ordinary.
 
 ## Design Patterns
 
@@ -195,10 +218,10 @@ Clean, deterministic shutdown. Every worker finishes its current item before exi
 ### Sidecar Deployment
 
 **What it is:**
-AngelusVigil runs alongside the target nginx server without modifying it. The backend reads nginx's access log file (read-only volume mount) and the frontend proxies API calls.
+AngelusVigil runs alongside the target nginx server without modifying it. The backend reads nginx's access log (read-only mount) and the frontend proxies API calls.
 
 **Why we chose it:**
-Zero code changes to the monitored application. You add AngelusVigil to your `compose.yml` and point it at the nginx log volume. The monitored application doesn't know it's being watched.
+Zero code changes to the monitored application. You set `NGINX_LOG_DIR` to the directory with the nginx logs and start the stack. The monitored application doesn't know it's being watched.
 
 **Trade-offs:**
 - Pros: Non-invasive, works with any nginx deployment, can be added and removed without affecting the target
@@ -210,7 +233,7 @@ Zero code changes to the monitored application. You add AngelusVigil to your `co
 The `create_app()` function constructs the FastAPI application, and the `lifespan` async context manager handles startup/shutdown of all subsystems.
 
 **Where we use it:**
-`factory.py` is the single entry point for the application. The lifespan creates the database engine, connects Redis, initializes GeoIP, builds the pipeline, starts the tailer, and tears everything down in reverse order on shutdown.
+`factory.py` is the single entry point for the application. The lifespan creates the database engine, applies pending migrations, connects Redis, initializes GeoIP, builds the pipeline, starts the tailer, and tears everything down in reverse order on shutdown.
 
 **Why we chose it:**
 Centralized resource management. Every connection, file handle, and background task is created in one place and cleaned up in one place. This prevents resource leaks and makes the startup/shutdown sequence explicit and testable.
@@ -258,8 +281,8 @@ Centralized resource management. Every connection, file handle, and background t
 - Forbidden: Direct database queries, Redis operations, ML inference
 
 **Service Layer (services/):**
-- Files: `threat_service.py`, `stats_service.py`
-- Imports from: `models/`, SQLAlchemy types
+- Files: `threat_service.py`, `stats_service.py`, `training_service.py`
+- Imports from: `models/`, SQLAlchemy types, Redis client (training samples)
 - Forbidden: HTTP request/response handling, WebSocket management
 
 **Core Layer (core/):**
@@ -268,7 +291,7 @@ Centralized resource management. Every connection, file handle, and background t
 - Forbidden: HTTP framework imports, direct database access (dispatcher uses the service layer)
 
 **Model Layer (models/):**
-- Files: `ThreatEvent.py`, `ModelMetadata.py`, `Base.py`
+- Files: `threat_event.py`, `model_metadata.py`, `base.py`
 - Imports from: `sqlmodel`, `uuid`, standard library
 - Forbidden: Business logic, framework dependencies
 
@@ -280,31 +303,38 @@ Centralized resource management. Every connection, file handle, and background t
 class ThreatEvent(TimestampedModel, table=True):
     __tablename__ = "threat_events"
 
-    source_ip: str              # INET type, indexed
-    method: str                 # HTTP method
-    path: str                   # Request path
+    requested_at: datetime      # Indexed, the time in the log line
+    source_ip: str              # Indexed
+    request_method: str
+    request_path: str
+    query_string: str           # Credentials masked
     status_code: int
     response_size: int
+    referer: str                # Credentials masked
     user_agent: str
     threat_score: float         # Indexed, 0.0-1.0
     severity: str               # HIGH/MEDIUM/LOW, indexed
     component_scores: dict      # JSON: per-rule and per-model scores
+    geo_country: str | None
+    geo_city: str | None
+    geo_lat: float | None
+    geo_lon: float | None
+    feature_vector: list[float] # JSON: full 35-dim vector for retraining
     matched_rules: list[str]    # JSON array of matched rule names
-    country: str | None
-    city: str | None
-    lat: float | None
-    lon: float | None
-    feature_vector: list[float] # JSON: full 35-dim vector for replay
-    model_version: str | None
-    ml_scores: dict | None      # JSON: {ae: 0.7, rf: 0.8, if: 0.3}
+    model_version: str | None   # Which models scored it, None for rules alone
     reviewed: bool = False      # Analyst review flag
     review_label: str | None    # "true_positive" or "false_positive"
 ```
 
 **Key design decisions:**
+- An event has two times. `requested_at` comes from the log line, `created_at` is when the event was stored. They are seconds apart in live traffic, but a backlog after a downtime or a replayed log can be hours or months old. The threats table, the filters, and the statistics use `requested_at`, so old attacks don't look like an ongoing one. nginx logs whole seconds, and `created_at` keeps the events of one second in order
+- `model_version` names the three models, for example `ae:3f1c0a9be2d4 rf:77ab01c2de35 if:09fd1e2a4b6c`. Each part is the `version` of a row in `model_metadata`, so you can still look up what an alert was scored with after a retrain has replaced the models
 - `feature_vector` is stored as JSON to enable model retraining from historical events without re-extracting features
 - `component_scores` stores both rule and ML per-model scores for explainability
-- `reviewed` and `review_label` support the active learning loop: analysts mark events, those labels become training data
+- An analyst has to see what was sent to judge an alert, so every text the rules inspect is stored: path, query string, referer, and user agent. The query string and the referer are stored as far as the rules inspect them, so padding can't push a payload out of the record
+- Query strings also carry the credentials of legitimate users. `redact_query` in `core/redaction.py` replaces the values of parameters such as `token`, `password`, and `code` with `***`, in the database, in live alerts, and in the log. A payload sent in one of these parameters is masked too. The name of the matched rule is still there, and the full request is in the nginx log
+- `reviewed` and `review_label` are the place for an analyst's verdict. A retrain already uses it, but no endpoint sets it yet (Challenge 4)
+- The client picks the method and influences the response size, so `create_threat_event` cuts both to what their columns hold (10 characters, 2,147,483,647 bytes). PostgreSQL refuses a longer value, and an attacker must not be able to keep an attack out of the database by choosing a long method name
 - Partial index on `reviewed=FALSE` for efficient querying of unreviewed events
 
 ### ModelMetadata
@@ -313,7 +343,7 @@ class ThreatEvent(TimestampedModel, table=True):
 class ModelMetadata(TimestampedModel, table=True):
     __tablename__ = "model_metadata"
 
-    model_type: str             # "autoencoder", "rf", "if"
+    model_type: str             # "autoencoder", "random_forest", "isolation_forest"
     version: str                # Content-addressable hash
     training_samples: int
     metrics: dict               # JSON: model-specific metrics
@@ -325,8 +355,16 @@ class ModelMetadata(TimestampedModel, table=True):
 ```
 
 **Key design decisions:**
-- `is_active` flag with a partial index on `(model_type, is_active=TRUE)` ensures only one version per model type is active at a time
+- `is_active` flag with a unique partial index on `(model_type, is_active=TRUE)` ensures only one version per model type is active at a time
 - `version` uses content-addressable hashing so identical model outputs produce the same version string
+
+### Schema Changes
+
+The tables are defined twice: as models, which the code uses, and as Alembic revisions in `backend/alembic/versions`, which build the database. `upgrade_database` in `core/migrations.py` applies the revisions a database doesn't have yet, and the backend calls it at every start. Deploying a new version therefore updates the database, and an empty one gets its tables the same way.
+
+`SQLModel.metadata.create_all` would be shorter, but it only creates what is missing. It never adds a column to a table that exists, so the first schema change would break every running installation.
+
+`tests/test_migrations.py` compares the result of the revisions with the models. If you change a model and forget the revision, it fails.
 
 ## Security Architecture
 
@@ -355,21 +393,24 @@ Layer 2: ML Ensemble (learned, probabilistic)
     Isolation forest outlier detection (unsupervised)
     ↓
 Layer 3: Score Blending + Severity Classification
-    30% rule weight + 70% ML weight
+    30% rule weight + 70% ML weight, never below the rule score
     HIGH/MEDIUM/LOW severity tiers
     ↓
 Layer 4: Alert Dispatch + Human Review
     Persistent storage for forensic analysis
     Real-time WebSocket alerts for immediate triage
-    Analyst review labels for active learning
+    Structured log of every request, including the ones below MEDIUM
 ```
 
 ### API Security
 
-- `X-API-Key` header validation on all mutation endpoints (batch ingest, retrain)
+- `/threats`, `/stats`, `/models`, and `/ingest` require the `X-API-Key` header. The routers declare it once with `dependencies = [Depends(require_api_key)]`, so an endpoint added to them is protected as well
 - Health and readiness probes are unauthenticated (required for Docker healthchecks)
 - WebSocket endpoint is unauthenticated (it only streams alerts, not raw data)
-- The backend container mounts the nginx log volume as read-only, preventing any write-back to the monitored system
+- The browser never gets the key. The proxy in front of the API adds it: nginx (`infra/nginx/vigil.conf`) in production, the Vite dev server (`frontend/vite.config.ts`) in development
+- The proxy adds the key only to requests that carry `X-Requested-With: vigil-dashboard`, which the dashboard sets on all of its requests. Otherwise any website could post a form to `/api/models/retrain` through the browser of someone who runs the dashboard, and the proxy would sign it. A form can't set that header, and a script on another site can't either without permission from a CORS preflight, which neither proxy grants
+- The production backend container mounts the nginx log directory as read-only, preventing any write-back to the monitored system
+- Every published port is bound to 127.0.0.1. Docker opens a port without an address on all interfaces, past the firewall of the host, and the development stack has a database with a well-known password and a Redis without one. To reach the dashboard from another machine, use an SSH tunnel or put a reverse proxy with authentication in front of it
 
 ## Storage Strategy
 
@@ -380,24 +421,26 @@ Layer 4: Alert Dispatch + Human Review
 - Model metadata and training metrics for version tracking
 
 **Why PostgreSQL:**
-ACID guarantees for threat event storage. You don't want to lose a detected attack because of a race condition. The JSON column support handles the variable-schema fields (component_scores, ml_scores, feature_vector) without requiring a document database. Async driver (asyncpg) integrates cleanly with the FastAPI async lifecycle.
+ACID guarantees for threat event storage. You don't want to lose a detected attack because of a race condition. The JSON column support handles the variable-schema fields (component_scores, matched_rules, feature_vector) without requiring a document database. Async driver (asyncpg) integrates cleanly with the FastAPI async lifecycle.
 
 **Storage estimate:**
-Each threat event row is roughly 2-4 KB including the 35-float feature vector and JSON fields. At a 1-5% detection rate on moderate traffic (10K requests/hour), that's 100-500 events/hour or roughly 10 GB/month of storage.
+A threat event takes 0.7 to 0.9 KB, including the 35-float feature vector, the JSON fields, and its share of the indexes. That was measured on PostgreSQL 18 with the attacks of `dev-log/simulate.py`. At a 1-5% detection rate on moderate traffic (10K requests/hour), 100-500 events arrive per hour, which is about 0.3 GB of storage per month at the upper end.
 
 ### Redis (Ephemeral State + Messaging)
 
 **What we store:**
 - Per-IP sliding window sorted sets (7 sets per tracked IP, 15-minute TTL)
 - Real-time alert pub/sub messages (ephemeral, no persistence needed)
+- One key per client, rule, and severity that marks a behavioral alert as raised (10-minute TTL)
+- Up to 20,000 feature vectors of ordinary requests for the next retrain, about 5 MB. These are the one thing here worth keeping, and both stacks run Redis with an append-only file
 
 **Why Redis:**
-Sorted sets with score-based range queries are perfect for sliding window aggregation. `ZCOUNT key <5min_ago> +inf` runs in O(log N) time. The pipeline feature batches all 7 ZADD + 7 ZREMRANGEBYSCORE + 5 ZCOUNT + 4 ZRANGEBYSCORE + 7 EXPIRE operations into a single round-trip.
+Sorted sets with score-based range queries are perfect for sliding window aggregation. `ZCOUNT key <5min_ago> +inf` runs in O(log N) time. The pipeline feature batches all 7 ZADD + 7 ZREMRANGEBYSCORE + 7 EXPIRE + 5 ZCOUNT + 5 ZREVRANGEBYSCORE operations into a single round-trip.
 
 Pub/sub provides the fan-out mechanism for WebSocket relay. When the backend publishes an alert, every connected WebSocket client receives it regardless of which backend worker processed the original request. This decouples producers (pipeline) from consumers (WebSocket connections).
 
 **Memory estimate:**
-Each tracked IP uses 7 sorted sets with a 15-minute TTL. At 10K unique IPs with 50 members per set, that's roughly 10 MB of Redis memory.
+Each tracked IP uses 7 sorted sets with a 15-minute TTL. With 50 members per set they take about 15 KB, so 10K unique IPs within 15 minutes need roughly 150 MB of Redis memory.
 
 ## Configuration
 
@@ -407,9 +450,8 @@ Each tracked IP uses 7 sorted sets with a 15-minute TTL. At 10K unique IPs with 
 # Server
 HOST=0.0.0.0               # Bind address
 PORT=8000                   # Backend port
-DEBUG=false                 # Debug mode (enables tracebacks in responses)
-LOG_LEVEL=INFO              # Python logging level
-API_KEY=                    # Required for mutation endpoints
+LOG_LEVEL=INFO              # DEBUG, INFO, WARNING, ERROR. INFO logs every scored request
+API_KEY=                    # Required by all endpoints but the probes and the WebSocket. Empty turns the check off
 
 # Database
 DATABASE_URL=postgresql+asyncpg://vigil:changeme@localhost:5432/angelusvigil
@@ -427,24 +469,25 @@ RAW_QUEUE_SIZE=1000         # Backpressure capacity for raw log lines
 PARSED_QUEUE_SIZE=500       # Capacity after parsing
 FEATURE_QUEUE_SIZE=200      # Capacity after feature extraction
 ALERT_QUEUE_SIZE=100        # Capacity for scored requests awaiting dispatch
-BATCH_SIZE=32               # ML inference batch size
-BATCH_TIMEOUT_MS=50         # Max wait before sending partial batch
+BATCH_SIZE=32               # Most requests scored in one model call
 
 # ML Ensemble
 ENSEMBLE_WEIGHT_AE=0.40     # Must sum to 1.0
 ENSEMBLE_WEIGHT_RF=0.40
 ENSEMBLE_WEIGHT_IF=0.20
-AE_THRESHOLD_PERCENTILE=99.5   # Autoencoder anomaly threshold calibration
-MLFLOW_TRACKING_URI=sqlite:///mlflow.db
+AE_THRESHOLD_PERCENTILE=99.5   # Autoencoder anomaly threshold, applies to the next training
+MLFLOW_TRACKING_URI=sqlite:///mlruns/mlflow.db
 ```
 
 ### Configuration Strategy
 
 Configuration is managed via Pydantic Settings (`config.py`) which loads from environment variables and `.env` files. A `model_validator` enforces that ensemble weights sum to 1.0 at startup, failing fast rather than silently producing wrong scores at runtime.
 
-**Development:** The `.env` file provides defaults. The dev compose mounts source code volumes for hot-reload and uses shorter healthcheck timeouts.
+Inside a container, only the variables listed in the compose file exist. Both files pass on everything under Pipeline Tuning and ML Ensemble from the project's `.env`, with the defaults of `config.py`. `tests/test_deployment.py` checks that, and also that some code reads every setting and that `.env.example` lists no variable without an effect.
 
-**Production:** All secrets (API_KEY, POSTGRES_PASSWORD, GEOIP_LICENSE_KEY) are required via `${VAR:?error}` syntax in `compose.yml`, forcing explicit configuration rather than falling through to insecure defaults.
+**Development:** The dev stack starts without a `.env`, because every variable has a default in `dev.compose.yml`. It mounts source code volumes for hot-reload and uses shorter healthcheck timeouts. The directories of the backend are mounted one by one. If `backend/` were mounted as a whole, Docker would create the mount points of the model and MLflow volumes inside it on the host, owned by root, and a training on the host couldn't write there.
+
+**Production:** All secrets (API_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD, GEOIP_LICENSE_KEY), the MaxMind account, and NGINX_LOG_DIR are required via `${VAR:?error}` syntax in `compose.yml`, forcing explicit configuration rather than falling through to insecure defaults. `just env` creates a `.env` with random values for the first three.
 
 ## Performance Considerations
 
@@ -452,23 +495,25 @@ Configuration is managed via Pydantic Settings (`config.py`) which loads from en
 
 Where this system gets slow under load:
 
-1. **ML inference** - ONNX inference takes 5-20ms per request unbatched. At 1000 req/s, this would create a backlog. The pipeline uses dynamic batching (collect up to 32 requests or wait 50ms, whichever comes first) to amortize the overhead.
+1. **Redis round-trips** - Each request needs 7 ZADD + 7 trim + 7 expire + 5 count + 5 range operations. Pipelining reduces this from 31 round-trips to 1, but the feature worker handles one request after another and waits for that round-trip each time. It sets the ceiling of the pipeline.
 
-2. **Redis round-trips** - Each request needs 7 ZADD + 7 trim + 5 count + 4 range + 7 expire operations. Pipelining reduces this from 30 round-trips to 1, but at very high request rates the Redis pipeline itself becomes a bottleneck.
+2. **ML inference** - One model call takes 1.4 ms for a single request and 2.7 ms for 32 of them. Scoring one request per call would cap the pipeline at about 520 req/s.
 
 3. **GeoIP lookups** - The MaxMind mmap'd database is fast (~100us) but blocks the thread. Wrapped with `asyncio.to_thread()` to avoid blocking the event loop.
 
 ### Optimizations
 
-- **Dynamic batching** in the detection worker: Collects feature vectors into batches of up to 32 before running ONNX inference. This improves throughput from ~35 req/s (unbatched) to ~640 req/s
-- **Single Redis pipeline** per request: All 30 windowed aggregation operations execute in a single pipeline round-trip (~1ms total vs. ~30ms sequential)
+- **Batching** in the detection worker: `_next_batch` takes the requests that are already waiting, up to `BATCH_SIZE`, and scores them in one call. It never waits for a batch to fill, so a lone request is scored at once and batches grow by themselves when traffic does. The call runs in a worker thread, which lets the earlier stages queue up the next batch meanwhile. This raises throughput from about 520 to about 1,900 req/s
+- **Single Redis pipeline** per request: All 31 windowed aggregation operations execute in a single pipeline round-trip
+- **Bounded reads**: Each of the 5 range operations returns the latest 500 members at most. A client that keeps up 100 req/s has 30,000 requests in its 5-minute window, and reading all of them would take 47 ms per request and hold up every other client. With the limit it takes 0.7 ms
 - **ONNX single-threaded execution**: `inter_op_num_threads=1` and `intra_op_num_threads=1` avoids thread contention in the async Python process. ONNX thread pools fight with asyncio's event loop for CPU time
-- **Fast parser path**: String-split parsing for standard nginx combined format, with regex fallback only for non-standard lines. The split path is 3-5x faster
+
+The numbers come from a Core i7-14700KF with Redis 8 on the same machine. Measure your own before relying on them.
 
 ### Scalability
 
 **Vertical scaling:**
-Single-process throughput ceiling is around 640 req/s with batching. Adding more CPU cores doesn't help because the pipeline is single-threaded by design (asyncio event loop). Memory usage scales linearly with tracked IPs in Redis.
+Single-process throughput ceiling is around 1,900 req/s on that machine. Adding more CPU cores doesn't help much, because everything except inference and GeoIP lookups runs in one asyncio event loop. Memory usage scales linearly with tracked IPs in Redis.
 
 **Horizontal scaling:**
 To handle higher throughput, run multiple backend instances each tailing a partition of the log stream (or use a shared log bus like Kafka). Redis pub/sub already fans out alerts to all WebSocket clients regardless of which backend processed the event. PostgreSQL handles concurrent writes from multiple backends without issue.
@@ -495,10 +540,10 @@ A hybrid system that blends rule-based and ML-based scores.
 
 **Alternatives considered:**
 - ML-only: Simpler architecture, but useless on day one with no training data
-- Rules-only: Proven approach (ModSecurity CRS), but can't detect novel attacks or behavioral anomalies
+- Rules-only: Proven approach (ModSecurity CRS), but every anomaly needs a rule somebody thought of
 
 **Trade-offs:**
-The hybrid approach provides immediate coverage (rules) that improves over time (ML). The 30/70 blend weight gives rules enough influence to catch high-confidence matches while letting ML dominate for nuanced scoring. The cost is architectural complexity: two scoring paths that must be normalized and blended.
+The hybrid approach provides immediate coverage (rules) that can be extended with models trained on your own traffic (ML). The rule score is a floor for the final score, so a match alerts whatever the models say, and the 30/70 blend lets the models raise it. The price of the floor is that the models can't correct a rule that is wrong, which is why the rules have to be precise. The other cost is architectural complexity: two scoring paths that must be normalized and blended.
 
 ### Why Redis Sorted Sets for Windowed Features
 
@@ -541,67 +586,76 @@ Redis sorted sets give us sub-millisecond windowed queries that survive backend 
 
 **Services:**
 - **postgres** (18-alpine): Persistent volume, healthcheck via `pg_isready`, 30s start period
-- **redis** (7.4-alpine): Custom `redis.conf` for tuning, AOF persistence, healthcheck via `redis-cli ping`
-- **backend**: Multi-stage Docker build with uv, reads nginx logs via read-only volume, 180s start period (allows initial model training)
-- **frontend**: Vite production build served by nginx, proxies `/api` and `/ws` to backend
-- **geoip-updater**: MaxMind sidecar, refreshes GeoLite2-City database every 168 hours
+- **redis** (8-alpine): Custom `redis.conf` for tuning, AOF persistence, protected mode with a password (`REDIS_PASSWORD`). Without a password, protected mode refuses every client outside the container. The healthcheck runs `redis-cli -h redis ping`, which takes the same way as the backend, and looks for `PONG`
+- **backend**: Multi-stage Docker build with uv, reads nginx logs via read-only mount, 180s start period (allows initial model training). The healthcheck asks `/ready`, which fails without Redis or PostgreSQL. The answer also says whether the nginx log can be read. That alone does not make the backend unhealthy, because it still answers the dashboard and scores what is sent to `/ingest/batch`
+- **frontend**: Vite production build served by nginx, proxies `/api` and `/ws` to backend and adds the API key to the dashboard's requests
+- **geoip-updater**: MaxMind sidecar, refreshes GeoLite2-City database every 168 hours. The backend looks at the file once a minute and loads it when it is new, also the first one, which may arrive after the backend has started
 
 **Networks:**
 - `vigil_network`: Internal bridge connecting all services
-- `certgames_net`: External network for integration with the monitored application (CertGames)
 
 **Volumes:**
 - `postgres_data`, `redis_data`: Persistent state
 - `geoip_data`: Shared between updater and backend
-- `model_data`: ONNX model artifacts
-- `nginx_logs`: External volume from the monitored nginx (read-only mount in backend)
+- `model_data`: ONNX model artifacts and the position in the nginx log. It starts empty, and an empty one makes the entrypoint train the first models. That is why `.dockerignore` keeps models out of the image: Docker fills a new volume with whatever the image has at the mount point
+- `mlflow_data`: MLflow's database and the files of every training run, which are both in `mlruns`
+
+**The nginx logs** come from the host. `NGINX_LOG_DIR` is the directory that holds `access.log`, mounted read-only. It has to be the directory and not the file: a mounted file stays the same file after nginx has moved on to a new one. The backend runs as uid 1000, but Debian and Ubuntu let only root, `www-data`, and the group `adm` read nginx logs. `NGINX_LOG_GID=4` gives the container that group.
+
+**A site in another Compose stack** often logs to a named volume and reaches the dashboard over its own network. Both can be added without touching `compose.yml`. `certgames.compose.yml` does it for CertGames, a site that runs this way: it declares the volume and the network of the other stack as external, and `NGINX_LOG_DIR` then holds the name of the volume.
 
 ## Error Handling Strategy
 
 ### Error Types
 
-1. **Parse errors** - Malformed log lines that don't match nginx combined format. Counted in `stats["parse_errors"]`, logged, and skipped. The pipeline continues processing the next line.
+A part that fails costs what it contributes to the score. The request itself goes on, because an attack during an outage is still an attack. `GET /health` returns a counter for each kind of failure in `pipeline_stats`, and the log names each kind once a minute with the number so far.
 
-2. **Feature extraction errors** - GeoIP lookup failures, Redis connection issues during windowed aggregation. Logged with the source IP for debugging. The request is dropped from the pipeline but doesn't crash the worker.
+1. **Parse errors** - Log lines that don't match nginx's combined format. Counted in `parse_errors` and skipped. If this number grows as fast as the traffic, nginx uses a `log_format` of its own, and nothing is being analyzed.
 
-3. **ML inference errors** - ONNX session failures, shape mismatches. The detection worker falls back to rules-only scoring for that request. If the inference engine fails consistently, it's marked as not loaded.
+2. **Missing context** - A failed GeoIP lookup leaves the request without a location (`geoip_errors`). A failed Redis command leaves it without the history of its client (`window_errors`): the windowed features then describe the request as if it were the client's first. A server that accepts commands and never answers costs a 2-second timeout per command, and an attack needs up to three of them: for the history of its client, for the search for repeated alerts, and for the live alert. The pipeline and the dispatcher therefore share a circuit breaker, `RedisBreaker` in `core/redis_manager.py`. After a command has failed, neither of them sends another one for 5 seconds. The outage costs a timeout every few seconds, and not several for every attack.
 
-4. **Dispatch errors** - PostgreSQL write failures, Redis pub/sub publish failures. Logged and counted. The event is lost but the pipeline continues. PostgreSQL write failures are rare with connection pooling; Redis pub/sub failures mean the WebSocket relay drops that alert but the next one works fine.
+3. **ML inference errors** - ONNX session failures, shape mismatches. The requests of that batch are scored by the rules alone, and the failure is counted in `inference_errors`.
+
+4. **Dispatch errors** - PostgreSQL write failures, Redis pub/sub publish failures. Counted in `dispatch_errors`. If the write fails, the event is missing from the database but the live alert still goes out. If publishing fails, or isn't tried because of the breaker, the live feed misses that alert but the event is in the database.
 
 ### Recovery Mechanisms
 
-**Log tailer crash recovery:**
-The tailer persists `(inode, offset)` to a JSON position file after each batch of reads. On restart, it resumes from the saved position if the inode matches (same file). If the inode changed (log was rotated), it starts from position 0 of the new file.
+**Continuing after a restart:**
+The tailer saves the inode of the file it reads and the offset behind the last line it put into the queue. The next start continues there. If the log was rotated in the meantime, the file with that inode has a new name. The tailer finds it next to the log, finishes it, and moves on to the new one. Only the very first start begins at the end of the log.
+
+Some lines can't be recovered:
+- If the file it stopped in was deleted or compressed, the lines after the offset are gone. The tailer logs a warning and reads the new log from its start. If the log was rotated more than once while the backend was down, the files in between are skipped
+- `copytruncate` empties the log in place. The tailer notices that the file is shorter than its offset and starts over. If the log has grown past the old offset again by then, there is nothing to notice, and the lines before the offset are lost. The same happens if the file it stopped in was deleted and a new log got the same inode. The usual rotation, which renames the file and tells nginx to open a new one, doesn't have this gap
+- A backend that is killed loses the lines in its queues, about 1,800 at most. A normal shutdown finishes them first
 
 **Pipeline backpressure:**
-Each queue has a max size (1000/500/200/100). If a downstream stage falls behind, the upstream queue fills up and the `await queue.put()` call blocks the upstream worker. This prevents memory exhaustion and propagates backpressure all the way to the log tailer, which drops lines when the raw queue is full (logged as warnings).
+Each queue has a max size (1000/500/200/100). If a downstream stage falls behind, the upstream queue fills up and the `await queue.put()` call blocks the upstream worker. This prevents memory exhaustion and propagates backpressure all the way to the log tailer, which waits as well. The lines are still in the file, so a burst or a slow database delays alerts but doesn't lose them.
 
 **Graceful degradation:**
-If ONNX models aren't available, the system runs in rules-only mode. If Redis is down, windowed features return zeros (feature extraction catches the exception). If GeoIP is unavailable, geographic enrichment is skipped. Each subsystem's failure is isolated from the others.
+If ONNX models aren't available, the system runs in rules-only mode. If Redis is down, payloads are still detected and stored, but RATE_ANOMALY and HIGH_ERROR_RATE can't fire, because they need the history of the client. The dashboard loses its live feed then and connects again by itself. If GeoIP is unavailable, geographic enrichment is skipped. If the nginx log can't be read, the tailer tries again every two seconds and the API stays up. Each subsystem's failure is isolated from the others.
 
 ## Extensibility
 
 ### Where to Add Features
 
 **Adding a new detection rule:**
-Add a `_PatternRule` entry to `_PATTERN_RULES` in `rules.py` with a compiled regex and a score. The rule engine will automatically evaluate it against every request. No registration or wiring needed.
+Add a `_rule(...)` entry to `PATTERN_RULES` in `core/features/patterns.py` with a name, a regex, and a score. The rule engine evaluates it against every decoded form of a request. No registration or wiring needed. Then add a payload that must match and a few ordinary requests that must not to `tests/test_rule_coverage.py`, and retrain, because the rule also counts for the `has_attack_pattern` feature.
 
 **Adding a new ML model to the ensemble:**
 1. Add a training function in `ml/`
 2. Add an export function in `ml/export_onnx.py`
 3. Load the new ONNX session in `inference.py`
-4. Add a normalization function in `ensemble.py`
-5. Add the model key and weight to the ensemble weights config
-6. Update the `_score_with_ml` method in `pipeline.py`
+4. Normalize its raw scores in `normalize_predictions` in `ensemble.py`
+5. Add its key and weight to `DEFAULT_ENSEMBLE_WEIGHTS` in `ensemble.py` and to `Settings.ensemble_weights` in `config.py`
 
 **Adding a new feature:**
-1. Compute the feature in `extractor.py` (per-request) or `aggregator.py` (windowed)
-2. Add the feature name to `FEATURE_ORDER` in `mappings.py`
+1. Compute the feature in `extractor.py` (per-request) or in `ClientWindow` in `aggregator.py` (windowed). Training rows go through the same code
+2. Add the feature name to `FEATURE_ORDER` in `mappings.py`, and to `UNBOUNDED_FEATURES` if it is a count, a size, or a duration
 3. Update `encode_for_inference` in `encoder.py` if the feature needs special encoding
 4. Retrain all models (the feature vector dimension changes)
 
 **Adding a new API endpoint:**
-Create a new router file in `api/`, add route handlers, and register it in `create_app()` in `factory.py`.
+Create a new router file in `api/` with `dependencies = [Depends(require_api_key)]`, add route handlers, and register it in `create_app()` in `factory.py`.
 
 ## Limitations
 
@@ -613,7 +667,7 @@ Current architectural limitations:
 
 3. **Retraining requires restart** - After training new models, the backend must restart to load the new ONNX sessions. Hot-reloading ONNX sessions without downtime would require a model registry and version-swap mechanism.
 
-4. **No distributed pipeline** - The 4-stage pipeline runs in a single Python process. For traffic above ~640 req/s, you need to partition the log stream. A Kafka-based architecture with consumer groups would remove this ceiling.
+4. **No distributed pipeline** - The 4-stage pipeline runs in a single Python process. For traffic above ~1,900 req/s, you need to partition the log stream. A Kafka-based architecture with consumer groups would remove this ceiling.
 
 These are conscious trade-offs. Fixing them adds operational complexity that isn't justified for the target deployment scale (sidecar for a single nginx instance).
 
@@ -644,12 +698,17 @@ Quick map of where to find things:
 - `backend/app/factory.py` - Application lifecycle (start/stop all subsystems)
 - `backend/app/config.py` - All configuration with defaults and validation
 - `backend/app/core/ingestion/pipeline.py` - The 4-stage async pipeline
-- `backend/app/core/ingestion/tailer.py` - Watchdog-based log file tailer
-- `backend/app/core/detection/rules.py` - Rule engine with 9 patterns + 2 thresholds
+- `backend/app/core/ingestion/tailer.py` - Log file tailer with rotation and restart handling
+- `backend/app/core/migrations.py` - Applies the Alembic revisions at startup
+- `backend/app/core/detection/rules.py` - Rule engine: pattern rules, behavioral rules, and how they add up
+- `backend/app/core/features/patterns.py` - The 10 pattern rules
+- `backend/app/core/features/matcher.py` - Matches them against the decoded request
 - `backend/app/core/detection/inference.py` - ONNX inference engine (3 models)
 - `backend/app/core/detection/ensemble.py` - Score normalization and fusion
 - `backend/app/core/features/extractor.py` - 23 per-request features
 - `backend/app/core/features/aggregator.py` - 12 Redis-backed windowed features
+- `backend/app/services/training_service.py` - Which live requests a retrain learns from
+- `backend/ml/sessions.py` - Gives generated and CSIC requests the context of live ones
 - `backend/ml/orchestrator.py` - End-to-end training pipeline
 - `frontend/src/pages/dashboard/index.tsx` - Dashboard with live alert feed
 - `frontend/src/api/hooks/useAlerts.ts` - WebSocket connection with Zustand
@@ -658,4 +717,4 @@ Quick map of where to find things:
 
 Now that you understand the architecture:
 1. Read [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) for a detailed code walkthrough
-2. Try modifying the ensemble weights in `.env` and observing how severity distribution changes on the dashboard
+2. Try modifying the ensemble weights in `.env` (they have to add up to 1.0), recreate the backend with `just dev-start backend`, and compare the scores of new requests in its log

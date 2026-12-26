@@ -12,14 +12,15 @@
 // SeverityBar with colored segments and a SeverityLegend,
 // a live AlertFeed capped at 360px, and two RankedList
 // panels for top source IPs and most attacked paths. Shows
-// a WebSocket connection error banner when present. Connects
-// to api/hooks/useStats, api/hooks/useModels,
+// a WebSocket connection error banner when present, and a
+// LoadError as long as there are no statistics to show.
+// Connects to api/hooks/useStats, api/hooks/useModels,
 // api/hooks/useAlerts, components/alert-feed,
-// components/stat-card
+// components/load-error, components/stat-card
 // ===================
 
 import { useAlerts, useModelStatus, useStats } from '@/api/hooks'
-import { AlertFeed, StatCard } from '@/components'
+import { AlertFeed, LoadError, StatCard } from '@/components'
 import styles from './dashboard.module.scss'
 
 function SeverityBar({
@@ -108,12 +109,16 @@ function RankedList({
 }
 
 export function Component(): React.ReactElement {
-  const { data: stats, isLoading: statsLoading } = useStats()
-  const { data: modelStatus } = useModelStatus()
+  const { data: stats, error: statsError, refetch } = useStats()
+  const { data: modelStatus, error: modelError } = useModelStatus()
   const { alerts, isConnected, connectionError } = useAlerts()
 
-  if (statsLoading || !stats) {
-    return <div className={styles.loading}>Loading dashboard...</div>
+  if (!stats) {
+    return statsError ? (
+      <LoadError subject="the statistics" error={statsError} onRetry={refetch} />
+    ) : (
+      <div className={styles.loading}>Loading dashboard...</div>
+    )
   }
 
   const { severity_breakdown: sb } = stats
@@ -130,8 +135,11 @@ export function Component(): React.ReactElement {
         />
         <StatCard
           label="Detection Mode"
-          value={modelStatus?.detection_mode ?? '...'}
-          sublabel={modelStatus?.models_loaded ? 'Models loaded' : 'Rules only'}
+          value={modelStatus?.detection_mode ?? (modelError ? 'unknown' : '...')}
+          sublabel={
+            modelStatus &&
+            (modelStatus.models_loaded ? 'Models loaded' : 'Rules only')
+          }
         />
       </div>
 

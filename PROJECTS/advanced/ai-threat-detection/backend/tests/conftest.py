@@ -2,73 +2,138 @@
 ©AngelaMos | 2026
 conftest.py
 
-Shared pytest fixtures for in-memory SQLite database and
-HTTPX async test client setup
+Shared pytest fixtures for an installation of its own per
+test, an in-memory SQLite database, and an HTTPX async client
 
-test_settings overrides Settings for the test environment
-with an in-memory SQLite URL and dummy paths. db_engine
-creates a StaticPool aiosqlite engine with all tables via
+scratch_installation runs every test in an empty directory,
+with the default settings and with a database and a Redis
+address that nothing else uses. Trained models, MLflow runs,
+and the .env file are found relative to the working
+directory. No test can therefore overwrite the models of the
+project or write to a database somebody has configured, and
+no result depends on the environment. mute_redis puts a server
+at the Redis address that never answers. db_engine creates a
+StaticPool aiosqlite engine with all tables via
 SQLModel.metadata.create_all. db_session yields an
 AsyncSession bound to the shared engine. db_client builds
 a full HTTPX AsyncClient with ASGITransport wrapping the
 FastAPI app, overriding get_session to use the in-memory
-database with auto-commit
+database with auto-commit. default_loggers undoes the
+logging setup of create_app after every test
 
 Connects to:
-  app/config   - Settings override
-  app/factory  - create_app for ASGI transport
-  app/api/deps - get_session dependency override
+  app/config          - Settings defaults, settings
+  app/factory         - create_app for ASGI transport
+  app/api/deps        - get_session dependency override
+  app/core/log_config - PACKAGE_LOGGERS
+  app/core/
+    redis_manager     - timeout and pause for mute_redis
 """
 
-from collections.abc import AsyncIterator
+import asyncio
+import logging
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
 
 from app.api.deps import get_session
 from app.config import Settings, settings
+from app.core import redis_manager as redis_manager_module
+from app.core.log_config import PACKAGE_LOGGERS
 from app.factory import create_app
+
+
+SCRATCH_SETTINGS = {
+    "database_url": "sqlite+aiosqlite:///vigil.db",
+    "redis_url": "redis://127.0.0.1:1",
+    "nginx_log_path": "nginx/access.log",
+    "geoip_db_path": "GeoLite2-City.mmdb",
+}
+
+
+@pytest.fixture(autouse = True)
+def scratch_installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Give each test an empty working directory and settings that lead nowhere
+    else, whatever the environment says
+    """
+    monkeypatch.chdir(tmp_path)
+    for name, field in Settings.model_fields.items():
+        value = SCRATCH_SETTINGS.get(name, field.default)
+        monkeypatch.setattr(settings, name, value)
+
+
+@pytest.fixture(autouse = True)
+def default_loggers() -> Iterator[None]:
+    """
+    Keep one test's logging setup, and its captured stdout, out of the next
+    """
+    yield
+    for name in PACKAGE_LOGGERS:
+        logger = logging.getLogger(name)
+        logger.handlers = []
+        logger.setLevel(logging.NOTSET)
+        logger.propagate = True
+
+
+@pytest.fixture
+async def mute_redis(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[list[asyncio.StreamWriter]]:
+    """
+    A server at REDIS_URL that accepts connections and never answers. Yields
+    the connections it got. Clients give up on it sooner than in production,
+    and leave it alone for longer than any test takes
+    """
+    monkeypatch.setattr(redis_manager_module, "REDIS_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(redis_manager_module, "REDIS_RETRY_SECONDS", 3600)
+    connections: list[asyncio.StreamWriter] = []
+
+    async def accept(
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        connections.append(writer)
+        await reader.read()
+
+    async with await asyncio.start_server(accept, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(settings, "redis_url", f"redis://127.0.0.1:{port}")
+        yield connections
+        for connection in connections:
+            connection.close()
 
 
 @pytest.fixture(scope = "session")
 def mlflow_uri(tmp_path_factory: pytest.TempPathFactory) -> str:
     """
-    One SQLite tracking store shared by every test that logs a run
+    One tracking store shared by every test that logs a run, because setting
+    one up takes seconds. A run with the default settings has created it
     """
-    return f"sqlite:///{tmp_path_factory.mktemp('mlflow')}/mlflow.db"
+    from ml.experiment import VigilExperiment
+
+    installation = tmp_path_factory.mktemp("mlflow")
+    default_uri = Settings.model_fields["mlflow_tracking_uri"].default
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(installation)
+        with VigilExperiment("first", tracking_uri = default_uri) as experiment:
+            experiment.log_artifact(__file__)
+    return f"sqlite:///{installation / make_url(default_uri).database}"
 
 
 @pytest.fixture
-def isolated_mlflow(
-    mlflow_uri: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> str:
+def isolated_mlflow(mlflow_uri: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """
-    Keep the configured tracking store and its artifacts out of the working tree
+    Log runs to the shared tracking store
     """
-    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(settings, "mlflow_tracking_uri", mlflow_uri)
     return mlflow_uri
-
-
-@pytest.fixture
-def test_settings() -> Settings:
-    """
-    Override settings for test environment.
-    """
-    return Settings(
-        env = "testing",
-        debug = False,
-        database_url = "sqlite+aiosqlite://",
-        redis_url = "redis://localhost:6379/1",
-        nginx_log_path = "/tmp/test-access.log",
-        geoip_db_path = "/tmp/nonexistent.mmdb",
-    )
 
 
 @pytest.fixture

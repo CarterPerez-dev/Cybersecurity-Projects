@@ -9,26 +9,31 @@ These challenges are ordered by difficulty. Start with the easier ones to build 
 ### Challenge 1: Add a New Detection Rule
 
 **What to build:**
-Add a detection rule for XML External Entity (XXE) injection attacks. XXE payloads contain strings like `<!ENTITY`, `<!DOCTYPE`, `SYSTEM "file:///`, and `xmlns:xi` in URL parameters or paths.
+Add a detection rule for NoSQL injection. MongoDB operators such as `$ne`, `$gt`, and `$where` show up in bracketed parameter names (`user[$ne]=x`) or as keys of a JSON value (`{"age":{"$gt":""}}`).
 
 **Why it's useful:**
-XXE (CWE-611) was in the OWASP Top 10 until 2021 when it was merged into A05:2021 Security Misconfiguration. The 2014 Facebook XXE vulnerability allowed reading arbitrary files from their servers. Any application that parses XML input from users is potentially vulnerable.
+NoSQL injection (CWE-943) turns a login check into "the password is not x". Frameworks that parse `user[$ne]=x` into an object pass the operator straight on to the database. The rule engine has no pattern for it: `/login?user[$ne]=x&pass[$ne]=x` scores 0.
 
 **What you'll learn:**
 - How the rule engine pattern matching works
-- Writing regex patterns that catch evasion variants
+- Writing a regex that catches an attack and leaves ordinary requests alone
 - Calibrating rule scores relative to existing rules
 
 **Hints:**
-- Add a compiled regex to `patterns.py` covering common XXE payloads
-- Add a `_PatternRule` entry to `_PATTERN_RULES` in `rules.py` with an appropriate score (think about where XXE falls between FILE_INCLUSION at 0.75 and COMMAND_INJECTION at 0.90)
-- Test with the dev-log simulator: modify `simulate.py` to generate XXE payloads
+- Add a `_rule("NOSQL_INJECTION", ...)` entry to `PATTERN_RULES` in `patterns.py` with an appropriate score (think about where it falls between FILE_INCLUSION at 0.75 and COMMAND_INJECTION at 0.90)
+- Patterns also run on the URL-decoded request, so write `[$ne]` and not `%5B%24ne%5D`
+- Don't look for a `$` alone. OData APIs use `$filter` and `$top` as parameter names
+- Read the header of `patterns.py` before you repeat anything in your regex
 
 **Test it works:**
+Add payloads to `OTHER_PAYLOADS` and look-alikes to `ORDINARY_TARGETS` in `tests/test_rule_coverage.py`. The tests encode each payload in four ways and check the look-alikes for you:
 ```bash
-curl "http://localhost:8000/api/test?xml=%3C!DOCTYPE%20foo%20%5B%3C!ENTITY%20xxe%20SYSTEM%20%22file%3A%2F%2F%2Fetc%2Fpasswd%22%3E%5D%3E"
+cd backend && uv run pytest tests/test_rule_coverage.py
 ```
-Check the dashboard for a new threat event with your rule name in the matched_rules field.
+Then, with the dev stack and `just devlog-up` running, send one and check the dashboard for a new threat event with your rule name in the matched_rules field:
+```bash
+curl -g 'http://localhost:58319/api/search?user[$ne]=x'
+```
 
 ### Challenge 2: Add Request Method Anomaly Detection
 
@@ -44,9 +49,9 @@ API enumeration attacks often use uncommon HTTP methods to discover endpoints th
 - The difference between pattern rules (regex on URI) and threshold rules (numeric conditions on features)
 
 **Hints:**
-- `method_entropy_5m` is already computed by the aggregator. An entropy above 1.5 (more than 3 distinct methods with roughly equal frequency) is suspicious for most web applications
-- Add a `_ThresholdRule` in `rules.py` targeting `method_entropy_5m`
-- Score it around 0.25-0.35 since this is a behavioral signal with potential for false positives on legitimate API clients
+- `method_entropy_5m` is already computed by the aggregator. An entropy above 1.5 (at least 3 distinct methods with roughly equal frequency) is suspicious for most web applications
+- Add a `_ThresholdRule` in `rules.py` targeting `method_entropy_5m`. Give it a `min_requests_5m`, because a few requests with different methods prove nothing
+- Decide whether it should raise an alert on its own. The other behavioral rules score 0.50, the lowest MEDIUM score, and `AlertDispatcher` raises them once per client and 10 minutes. With a lower score, the rule only adds to the other rules that match. Think about legitimate API clients
 
 **Test it works:**
 Use the dev-log simulator to send a mix of GET/POST/PUT/DELETE/OPTIONS from a single IP and verify the rule fires.
@@ -65,12 +70,12 @@ Geo-blocking is a common defense layer. The `country_code` feature already exist
 - The tension between geographic blocking and false positives (VPNs, CDNs, traveling employees)
 
 **Hints:**
-- Add a `blocked_countries` setting in `config.py` as a comma-separated string, parsed into a `set[str]`
+- Add a `blocked_countries` setting in `config.py` as a comma-separated string, parsed into a `set[str]`, and pass it to the backend in both compose files
 - Add a check in `RuleEngine.score_request` that matches the `country_code` feature against the blocklist
 - Score it around 0.20-0.30 since geographic origin alone isn't a strong indicator
 
 **Test it works:**
-Set `BLOCKED_COUNTRIES=CN,RU` in `.env`, restart, and verify that requests from those country codes get a score boost.
+Set `BLOCKED_COUNTRIES=CN,RU` in `.env`, recreate the backend with `just dev-start backend`, and verify that requests from those country codes get a score boost.
 
 ## Intermediate Challenges
 
@@ -91,19 +96,19 @@ Add API endpoints for analysts to mark threat events as true positives or false 
    - When the count exceeds a threshold (e.g., 50 new labels), trigger retraining automatically
    - Files to create: a background task that periodically checks label counts
 
-3. **Use labels as training data**
-   - Modify the retrain endpoint to use `review_label` as ground truth instead of score-based labeling
-   - `true_positive` events become attack samples, `false_positive` events become normal samples
-   - Files to modify: `models_api.py`
+3. **Make the most of the labels in training**
+   - `load_live_vectors` already treats `true_positive` events as attacks and `false_positive` events as ordinary requests, whatever the rules say
+   - It reads the newest 10,000 events, labeled or not. Make sure that a label an analyst set doesn't fall out of that window because of a noisy week
+   - Files to modify: `training_service.py`
 
 **What you'll learn:**
 - Active learning: using human feedback to iteratively improve ML models
-- The cold start problem: initial labels are scarce, so the system must work with weak labels (score thresholds) until analysts provide enough real labels
+- The cold start problem: initial labels are scarce, so the system must work with weak labels (the rules that matched) until analysts provide enough real labels
 - How false positive reduction directly impacts analyst trust and alert fatigue
 
 **Hints:**
-- The `reviewed` and `review_label` fields already exist on `ThreatEvent`. The infrastructure is there, you just need to wire it up
-- Consider adding a `labels_since_last_train` counter to `ModelMetadata`
+- The `reviewed` and `review_label` fields already exist on `ThreatEvent`, and the retrain already reads them. What is missing is a way to set them
+- Consider adding a `labels_since_last_train` counter to `ModelMetadata`. A new column needs a migration, see "Changing the Database Schema" in [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md)
 - Be careful with class balance: if analysts only label obvious true positives, the retraining data will be biased
 
 **Extra credit:**
@@ -126,8 +131,8 @@ Many injection attacks (SQL injection, XXE, deserialization) are delivered in PO
 **Implementation approach:**
 
 1. **Extend the tailer**
-   - Add a second `_LogHandler` instance watching the nginx error log
-   - Both handlers push to the same `raw_queue` with a line prefix indicating the source (`[access]` vs `[error]`)
+   - Start a second `LogTailer` in `factory.py` for the nginx error log, with a position file of its own
+   - Both put their lines into the same `raw_queue` with a line prefix indicating the source (`[access]` vs `[error]`)
 
 2. **Add an error log parser**
    - Parse the nginx error log format to extract timestamp, error level, client IP, and the error message (which often contains the request body)
@@ -276,7 +281,7 @@ Kafka changes the concurrency model fundamentally. Currently, one Python process
 2. **Exactly-once semantics** - If a detection worker crashes mid-processing, the message should be reprocessed, not lost. Use Kafka consumer offsets with manual commit after successful processing.
 
 **Success criteria:**
-- [ ] Pipeline handles 5000+ req/s sustained (10x current ceiling)
+- [ ] Pipeline handles 5000+ req/s sustained (more than twice the current ceiling)
 - [ ] Adding/removing workers doesn't cause data loss
 - [ ] Consumer lag stays under 1000 messages during normal operation
 - [ ] Partition affinity ensures windowed features are correct
@@ -423,14 +428,16 @@ Convert the Docker Compose stack to Kubernetes manifests and deploy to a cluster
 Make the single-process pipeline handle 5000 req/s without dropping logs.
 
 **Current bottleneck:**
-ML inference at ~640 req/s with batch size 32. The detection stage is the ceiling.
+The feature stage. It handles one request after another and waits for a Redis round trip each time, which caps the pipeline at ~1,900 req/s on a Core i7-14700KF with Redis on the same machine. Raising `BATCH_SIZE` changes nothing: under full load the detection worker finds about 9 requests in its queue, because inference is faster than the stage before it.
 
 **Optimization approaches:**
 
-**Approach 1: Increase batch size**
-- How: Set `BATCH_SIZE=128` and `BATCH_TIMEOUT_MS=100`
-- Gain: Larger batches amortize ONNX session overhead. Expected 2-3x throughput
-- Tradeoff: Higher latency (up to 100ms wait for a full batch vs. 50ms)
+**Approach 1: Aggregate several requests per round trip**
+- How: Take the requests waiting in the parsed queue together, the way `_next_batch` does for inference, and send their commands in one Redis pipeline
+- Gain: The round trip is shared by the whole batch instead of being paid by every request
+- Tradeoff: Two requests of the same client in one batch still have to see each other. Redis runs the commands of a pipeline in order, so keep the reads of each request right behind its writes. `tests/test_training_parity.py` tells you if you got it wrong
+
+Without that, the next two gain nothing. They help once inference is the slowest stage again:
 
 **Approach 2: Quantize the ONNX models**
 - How: Use ONNX Runtime's quantization tools to convert float32 models to int8
@@ -444,7 +451,7 @@ ML inference at ~640 req/s with batch size 32. The detection stage is the ceilin
 
 **Benchmark it:**
 ```bash
-just devlog-simulate normal 10000 -d 0.0001
+just devlog-simulate normal 10000 0.0001
 ```
 
 Target metrics:
@@ -556,7 +563,7 @@ Stuck on a challenge?
    - What's the smallest test case that reproduces it?
 
 2. **Read the existing code**
-   - The rule engine in `rules.py` shows the pattern for adding detection logic
+   - The pattern rules in `patterns.py` and the behavioral rules in `rules.py` show how to add detection logic
    - The pipeline in `pipeline.py` shows how stages communicate
    - The orchestrator in `orchestrator.py` shows the full training flow
 
@@ -574,7 +581,7 @@ Stuck on a challenge?
 
 Track your progress:
 
-- [ ] Easy 1: Add XXE detection rule
+- [ ] Easy 1: Add NoSQL injection rule
 - [ ] Easy 2: Add method anomaly detection
 - [ ] Easy 3: Add country blocklist
 - [ ] Intermediate 4: Build active learning feedback loop
