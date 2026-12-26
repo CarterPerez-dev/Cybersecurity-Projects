@@ -112,7 +112,7 @@ Three limits to know before you point it at something real:
 
 - A `.env` file has to belong to the user that `cre` runs as, and the application reads it through the group. [CONFIGURATION.md](CONFIGURATION.md#files-that-cre-replaces) has the commands. If `cre` cannot keep the owner, the rotation fails and the file stays as it is.
 - The AWS rotator replaces the value in Secrets Manager and nothing else. Use it for signing keys and shared tokens, not for a database password: the database would keep the old one.
-- GitHub has no API that creates or deletes personal access tokens, so that rotator only demonstrates the contract. Track real tokens with a `:notify_only` policy.
+- GitHub has no API that creates personal access tokens, so that rotator only demonstrates the contract. Track real tokens with a `:notify_only` policy.
 
 A fifth rotator is one new file in `src/cre/rotators/` and three small edits: its kind in `src/cre/domain/credential.cr`, a branch in `src/cre/engine/rotation_worker.cr`, and a `require` plus the wiring in `src/cre/cli/bootstrap.cr`. The orchestrator, the scheduler and the subscribers stay as they are. [Challenge 1](learn/04-CHALLENGES.md) walks through it.
 

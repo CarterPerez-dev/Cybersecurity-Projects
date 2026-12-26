@@ -163,7 +163,7 @@ Run your tool against those 1000 lines (challenge 2.1 taught it to read a file).
 
 Two existing tools do roughly what ours does:
 
-- [hashid](https://github.com/psypanda/hashID) — the classic, ~10 years old, written in pure Python.
+- [hashid](https://github.com/psypanda/hashID) — the classic, from 2013, written in pure Python.
 - [name-that-hash](https://github.com/HashPals/Name-That-Hash) — newer, more thorough, more aggressive about guessing.
 
 Run all three on the same inputs. Compare:

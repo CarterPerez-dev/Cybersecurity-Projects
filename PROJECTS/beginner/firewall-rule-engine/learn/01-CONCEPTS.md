@@ -141,7 +141,7 @@ Limitations worth knowing:
 ### nftables: The Replacement
 
 `nftables` replaced iptables starting with Linux 3.13 (2014). Debian 10+,
-RHEL 8+, Fedora 18+, and Ubuntu 20.10+ all default to it. The same ruleset
+RHEL 8+, Fedora 32+, and Ubuntu 20.10+ all default to it. The same ruleset
 in nftables syntax:
 
 ```
@@ -181,7 +181,7 @@ hash lookup instead of walking three rules sequentially.
 
 ### Why Both Still Exist
 
-nftables ships with a compatibility layer (`iptables-nft`) that translates
+iptables itself ships with a compatibility layer (`iptables-nft`) that translates
 iptables commands into nftables rules behind the scenes. Many distributions
 install this by default, so running `iptables` actually creates nftables rules
 without the user knowing. This is why you can run `iptables -L` on a modern
@@ -242,7 +242,11 @@ always generates `DROP` on INPUT and FORWARD, `ACCEPT` on OUTPUT.
 
 ### The Shadowing Problem
 
-Shadowing is the most common firewall misconfiguration. It happens when a
+Shadowing is rarer than plain redundancy and does more harm. When 12
+administrators wrote rules for the same policy in a
+[study from 2005](https://rboutaba.cs.uwaterloo.ca/Papers/Journals/2005/Ehab05.pdf),
+5 to 12% of the rules in a single firewall were redundant and at most 4% were
+shadowed, depending on their experience. Shadowing happens when a
 broad rule early in the chain silently prevents a more specific rule later
 from ever matching:
 
@@ -313,8 +317,10 @@ to port 80, you also need a separate rule to allow response packets going
 back out on ephemeral ports (1024-65535). That is a huge attack surface.
 
 Connection tracking solves this. The kernel maintains a table of every active
-connection (stored in `/proc/sys/net/netfilter/nf_conntrack_max`, typically
-65536 entries by default, each consuming about 300-400 bytes of kernel memory).
+connection, which root can read in `/proc/net/nf_conntrack`. The limit is in
+`/proc/sys/net/netfilter/nf_conntrack_max`. On a machine with more than 4 GB of
+memory it is 262144 entries by default, each consuming about 300-400 bytes of
+kernel memory.
 Each tracked flow gets classified into a state.
 
 ### The Four States
@@ -436,10 +442,11 @@ In March 2019, a former AWS employee exploited a Server-Side Request Forgery
 infrastructure. The WAF had an IAM role with excessive permissions, and the
 firewall rules allowed the compromised instance to reach the EC2 metadata
 service at 169.254.169.254. The attacker queried the metadata endpoint to
-obtain temporary IAM credentials, used them to list and download S3 buckets,
-and exfiltrated data because outbound traffic was unrestricted.
+obtain temporary IAM credentials, used them to list the S3 buckets through
+Tor, and copied the data straight from S3 through a VPN service.
 
-A single egress firewall rule would have stopped the exfiltration:
+No firewall on the WAF server could stop that last step. A single egress rule
+would have kept the credentials out of reach:
 
 ```
 -A OUTPUT -d 169.254.169.254/32 -j DROP
@@ -452,28 +459,29 @@ Thompson, Case No. CR19-159, W.D. Wash. 2019.)
 
 ### Imperva (2019)
 
-Imperva disclosed a security incident where an internal database instance
-had a misconfigured AWS security group that allowed unauthorized access. The
-exposed instance should have been network-isolated, but its security group
-rules permitted inbound connections they should not have. An attacker obtained
-API keys from the instance and used them to access customer data. The root
-cause was a security group that was too permissive on an instance that never
-needed external connectivity.
+In August 2019 Imperva disclosed that customer data of its Cloud WAF had been
+stolen, in October 2018 as it later turned out. An internal compute instance on
+AWS was reachable from the outside world, and it held an AWS API key. An
+attacker compromised the instance, took the key, and used it to read a database
+snapshot that had been made for testing. Imperva now puts new instances behind
+its VPN by default.
 
-This is the exact pattern `fwrule` flags as "overly permissive": a rule
+This is the kind of hole `fwrule` flags as "overly permissive": a rule
 matching source 0.0.0.0/0 on a port that should be restricted to an internal
 subnet.
 
-### NSA Advisory on IPsec VPN Firewalls (U/OO/179891-20)
+### NSA Guidance on IPsec VPN Gateways (U/OO/148259-20)
 
-The National Security Agency published guidance specifically about
-misconfigured firewall rules around VPN infrastructure. The advisory
-documented how adversaries exploit overly permissive rules on VPN gateways
-to gain initial access to a network, then use the same misconfigured
-segmentation to move laterally between network zones that should be isolated.
-The specific concern: firewall rules that allow VPN traffic to reach internal
-subnets without restricting which internal services are accessible, turning
-the VPN into a free pass past the perimeter.
+In July 2020 the National Security Agency published "Securing IPsec Virtual
+Private Networks". VPN gateways tend to be directly accessible from the
+internet, it says, and are prone to network scanning, brute force attacks, and
+zero-day vulnerabilities. The first recommendation is to reduce that attack
+surface with strict filter rules for ports, protocols, and addresses. The
+companion guide "Configuring IPsec Virtual Private Networks" (U/OO/148260-20)
+gets specific: let only UDP port 500, UDP port 4500, and ESP reach the gateway,
+and where the addresses of the peers are known, accept traffic from those only.
+A gateway that accepts everything on its public interface offers every service
+it runs to the whole internet.
 
 ### Equifax (2017, CVE-2017-5638)
 

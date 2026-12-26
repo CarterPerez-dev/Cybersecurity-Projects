@@ -451,7 +451,7 @@ Layer 2 is one budget for all clients. With a route limit of 10/minute and the d
 It is the only one that can say no without asking the storage. It is also the only one that counts a request which another layer then rejects, because it measures how much arrives, not how much is served.
 
 **Why multiple layers?**
-Each layer addresses different traffic. When Fortnite reached 3.4 million concurrent players in February 2018, the proxy in front of its account service was saturated and [signing in was mostly blocked](https://www.fortnite.com/news/postmortem-of-service-outage-at-3-4m-ccu). No attacker was involved, and a limit per user would not have changed anything, because every player just logged in. A limit for the endpoint as a whole makes some of them wait, so that it keeps working for the others.
+Each layer addresses different traffic. When Fortnite reached 3.4 million concurrent players in February 2018, the proxy in front of its account service was saturated and [signing in was mostly blocked](https://www.fortnite.com/news/postmortem-of-service-outage-at-3-4m-ccu). No attacker was involved, and a limit per user would not have changed anything, because no single player sent too much; there were simply too many players. A limit for the endpoint as a whole makes some of them wait, so that it keeps working for the others.
 
 ## Storage Strategy
 

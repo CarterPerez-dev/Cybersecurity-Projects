@@ -11,9 +11,9 @@ A credential is a fact in shared state: "this token authorizes this principal." 
 
 The post-2020 industry consensus has shifted significantly:
 
-- **NIST SP 800-63B-4** (final July 2025): *prohibits* periodic password rotation for human credentials, BUT continues to require rotation for service accounts, API keys, machine identities.
+- **NIST SP 800-63B-4** (final July 2025): *prohibits* periodic password rotation for human credentials. It says nothing about service accounts, API keys, or machine identities, because machine-to-machine authentication is outside its scope.
 - **NIST SP 800-57 Pt1 Rev5**: cryptoperiod-driven rotation per key type (DEKs, KEKs, signing keys, MACs).
-- **PCI DSS v4.0.1** (mandatory March 2025): the 90-day rule still defaults; the "Customized Approach" off-ramp lets you replace it with continuous monitoring + risk-based rotation.
+- **PCI DSS v4.0.1** (mandatory March 2025): the 90-day rule (8.3.9) only applies where a password is the sole factor, and dynamic analysis of the account's security posture can replace it. Passwords of application and system accounts have to change as often as the entity's own risk analysis says (8.6.3).
 - **CA/Browser Forum SC-081v3**: TLS certificate lifetimes shrink to 47 days by 2029.
 
 So the practical answer in 2026 is not "rotate everything every 90 days" - it's **risk-based rotation** for human credentials, **cryptoperiod-driven rotation** for keys, and **JIT / ephemeral / workload-identity** for the highest-risk service-to-service paths.
@@ -22,13 +22,13 @@ So the practical answer in 2026 is not "rotate everything every 90 days" - it's 
 
 | Year | Incident | Root credential failure |
 |---|---|---|
-| 2020 | SolarWinds Sunburst | Service account token reused for ~9 months across attacker dwell |
+| 2020 | SolarWinds Sunburst | Stolen SAML signing certificates: forged logins to the victims' cloud services worked until the certificates were replaced |
 | 2021 | Codecov bash uploader | One leaked GCS upload key, no rotation, 2 months of supply-chain access |
-| 2022 | Heroku/Travis OAuth | OAuth tokens for npm reuse - no rotation, no scope reduction |
-| 2023 | Storm-0558 (Microsoft) | MSA signing key generated 2016, never rotated, leaked via crash dump |
+| 2022 | Heroku/Travis OAuth | Stolen OAuth tokens that GitHub users had granted to both services opened the private repositories of dozens of organizations, npm among them |
+| 2023 | Storm-0558 (Microsoft) | MSA signing key from 2016 still worked, because Microsoft had stopped the manual rotation in 2021; how it was stolen is not known |
 | 2023 | Okta support breach | HAR files containing session tokens - no exfil-detection, no token binding |
 | 2024 | Snowflake / UNC5537 | Customer credentials leaked years prior, never rotated, no MFA |
-| 2024 | Microsoft Midnight Blizzard | Legacy non-prod tenant test creds, never rotated |
+| 2024 | Microsoft Midnight Blizzard | Password spray on a legacy test account without MFA, then a legacy test OAuth app with access to the corporate environment |
 | 2025 | tj-actions CVE-2025-30066 | GitHub Actions token theft via supply-chain action |
 
 The pattern repeats: **time** is the attacker's ally. Each row above had at least one credential that lived too long in shared state.
@@ -46,7 +46,7 @@ The pattern repeats: **time** is the attacker's ally. Each row above had at leas
 - Attacker who already exfiltrated a valid credential before rotation (rotate ASAP, but the fact already escaped)
 - Insider running `cre rotate <id>` legitimately but with malicious intent (audit log captures it, with the account that ran it; doesn't stop it)
 - Somebody changing a secret behind `cre`'s back (it looks at the age of a credential and never compares the value)
-- DNS hijack of api.telegram.org (use webhooks with mTLS for hardened deployments)
+- DNS hijack of api.telegram.org by somebody who also has a valid certificate for that name (TLS stops everybody else, and Telegram has no option for mTLS)
 
 ## The Four-Step Rotation Contract, Explained
 

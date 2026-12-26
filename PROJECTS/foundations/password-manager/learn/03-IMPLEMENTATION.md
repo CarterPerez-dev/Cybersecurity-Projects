@@ -523,7 +523,7 @@ This is the longest file (more than 1,100 lines, about two thirds of them docstr
 
 ### `from __future__ import annotations`
 
-The very first import. This is a [PEP 563](https://peps.python.org/pep-0563/) opt-in that makes type hints evaluate as strings instead of actual objects. The benefit: classes can refer to themselves in their own annotations (`def foo(self) -> UnlockedVault` from inside `UnlockedVault`) without needing to quote them. It also speeds up module load slightly. Default behavior in some future Python version, opt-in for now.
+The very first import. This is a [PEP 563](https://peps.python.org/pep-0563/) opt-in that makes type hints evaluate as strings instead of actual objects. The benefit: classes can refer to themselves in their own annotations (`def foo(self) -> UnlockedVault` from inside `UnlockedVault`) without needing to quote them. It also speeds up module load slightly. It was once planned as the default, but Python 3.14 solves the problem in another way ([PEP 649](https://peps.python.org/pep-0649/)), and this import will go away at some point.
 
 ### Imports — what they're for, briefly
 

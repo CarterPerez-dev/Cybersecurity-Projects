@@ -471,7 +471,7 @@ Boot output should show `rotators: env_file, ..., vault_dynamic`.
 
 ## 8. Try the GitHub rotator (emulator only)
 
-GitHub has no API that creates or deletes a personal access token. The [REST endpoints for them](https://docs.github.com/en/rest/orgs/personal-access-tokens) belong to organizations, accept calls from GitHub Apps only, and can list tokens or revoke their access, not issue one. The `github_pat` rotator therefore cannot rotate a real token. It is here to show the four-step contract against an HTTP API that issues tokens, and it runs against the emulator in `docker/fake-github`. `just demo-full` uses that emulator already. To use it with a database of your own, start it alone:
+GitHub has no API that creates a personal access token. [`POST /credentials/revoke`](https://docs.github.com/en/rest/credentials/revoke) can revoke one, but nothing can issue its successor. The [REST endpoints for them](https://docs.github.com/en/rest/orgs/personal-access-tokens) belong to organizations, accept calls from GitHub Apps only, and can list tokens or revoke their access, not issue one. The `github_pat` rotator therefore cannot rotate a real token. It is here to show the four-step contract against an HTTP API that issues tokens, and it runs against the emulator in `docker/fake-github`. `just demo-full` uses that emulator already. To use it with a database of your own, start it alone:
 
 ```bash
 docker compose -f docker/docker-compose.yml up -d fake-github

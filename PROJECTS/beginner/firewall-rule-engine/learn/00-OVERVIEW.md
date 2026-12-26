@@ -10,13 +10,13 @@ A CLI tool called `fwrule` that parses iptables and nftables rulesets, detects c
 
 Firewall misconfigurations are behind a significant percentage of cloud breaches, and the problem is almost always the same: someone wrote rules that look correct on paper but interact in ways they did not expect.
 
-The Capital One breach in 2019 happened because a WAF was misconfigured, allowing an attacker to perform SSRF against the EC2 metadata service and exfiltrate 100 million customer records from S3. The firewall rules were too permissive on the WAF role, and nobody caught it. The company paid $80 million in fines and $190 million in settlements.
+The Capital One breach in 2019 happened because a WAF was misconfigured, allowing an attacker to perform SSRF against the EC2 metadata service and exfiltrate 100 million customer records from S3. The IAM role of that WAF had far more permissions than it needed, and nobody caught it. The company paid $80 million in fines and $190 million in settlements.
 
-AWS publishes that security group misconfigurations are one of the top causes of S3 bucket exposures. The Imperva breach in 2019 traced back to an AWS API key exposed through a misconfigured internal instance that should have been firewalled off. The National Security Agency published a cybersecurity advisory (U/OO/179891-20) specifically about misconfigured IPsec VPN firewall rules allowing adversary lateral movement.
+Rules that are too open are common enough that AWS looks for them: its Trusted Advisor raises a red alert for every security group that opens SSH, MySQL, or PostgreSQL to 0.0.0.0/0. The Imperva breach disclosed in 2019 traced back to an AWS API key exposed through a misconfigured internal instance that should have been firewalled off. When the National Security Agency published its guidance on IPsec VPNs in 2020 (U/OO/148259-20), the first recommendation was to limit which ports, protocols, and addresses can reach the VPN gateway.
 
 Three concrete scenarios where this tool applies:
 
-1. **Shadowed rules**: You add `-A INPUT -p tcp --dport 80 -j ACCEPT` early in your chain, then later add a more specific rule to block a known malicious subnet on port 80. The specific rule never fires because the broad ACCEPT catches everything first. This is the single most common firewall misconfiguration.
+1. **Shadowed rules**: You add `-A INPUT -p tcp --dport 80 -j ACCEPT` early in your chain, then later add a more specific rule to block a known malicious subnet on port 80. The specific rule never fires because the broad ACCEPT catches everything first. Nothing warns you, because each of the two rules is valid on its own.
 
 2. **Missing connection tracking**: A ruleset allows SSH on port 22 but has no `ESTABLISHED,RELATED` rule near the top. Every packet in every existing TCP session has to traverse the entire chain instead of matching immediately. On a busy server, this means thousands of unnecessary rule evaluations per second.
 

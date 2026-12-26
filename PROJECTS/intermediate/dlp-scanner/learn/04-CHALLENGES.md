@@ -12,7 +12,7 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 
 **What to build:** A detection rule for dates of birth in common formats: `MM/DD/YYYY`, `YYYY-MM-DD`, `DD-Mon-YYYY`.
 
-**Why it matters:** Date of birth is classified as PHI under HIPAA's 18 identifiers and as personal data under GDPR. The 2015 Anthem breach exposed 78.8 million records including DOBs. A name is not even needed to find a person: date of birth, gender, and 5-digit ZIP code together are enough to uniquely identify 87% of the US population (Latanya Sweeney's research at Carnegie Mellon).
+**Why it matters:** Date of birth is classified as PHI under HIPAA's 18 identifiers and as personal data under GDPR. The 2015 Anthem breach exposed 78.8 million records including DOBs. A name is not even needed to find a person: date of birth, gender, and 5-digit ZIP code together are enough to uniquely identify most of the US population. Latanya Sweeney's research at Carnegie Mellon found 87%, and [a later recount](https://crypto.stanford.edu/~pgolle/papers/census.pdf) found 63%.
 
 **What you will learn:**
 - Writing regex patterns that match multiple date formats
@@ -75,7 +75,7 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 
 **What to build:** A scan cache that stores SHA-256 hashes of scanned files and skips unchanged files on subsequent scans.
 
-**Why it matters:** Large codebases and file shares contain millions of files. Re-scanning unchanged files wastes time. Symantec DLP and Microsoft Purview both use content hashing to skip unchanged files, reducing scan time by 60-90% on repeated scans.
+**Why it matters:** Large codebases and file shares contain millions of files. Re-scanning unchanged files wastes time. Symantec DLP and the [scanner of Microsoft Purview](https://learn.microsoft.com/en-us/purview/deploy-scanner-manage) both have incremental scans for this reason, which only read new and changed files.
 
 **What you will learn:**
 - Content-addressable caching strategies
@@ -110,7 +110,7 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 
 **What to build:** A config option that overrides severity based on compliance framework requirements. For example, any PCI-DSS finding should be at least "high" regardless of confidence score, because PCI-DSS does not have a concept of "low severity" unencrypted card data.
 
-**Why it matters:** Different compliance frameworks have different severity thresholds. GDPR treats unencrypted email addresses as medium priority for remediation, but PCI-DSS treats any unencrypted PAN as a blocking finding. Production DLP tools let compliance teams configure per-framework severity floors.
+**Why it matters:** Compliance frameworks leave different amounts of room. GDPR asks for security [appropriate to the risk](https://gdpr-info.eu/art-32-gdpr/) and names encryption as one example, but PCI-DSS wants [every stored PAN to be unreadable](https://www.pcisecuritystandards.org/faqs/1492/). Production DLP tools let compliance teams configure per-framework severity floors.
 
 **What you will learn:**
 - Adding config-driven behavior to the scoring pipeline
@@ -142,7 +142,7 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 
 The scanner already puts the column name in front of each value, so a column named `ssn` counts as a context keyword. That does not help if the name is missing from the keyword list of the rule, or if the values are stored in a form that no pattern matches.
 
-**Why it matters:** Database schema names are strong metadata signals. A column named `ssn` in a table named `employees` is almost certainly storing Social Security Numbers, even before you look at the data. The Capital One breach investigation found that the compromised S3 bucket contained CSV exports with column headers like `SSN` and `AccountNumber`, which would have been trivially detectable with column-name analysis.
+**Why it matters:** Database schema names are strong metadata signals. A column named `ssn` in a table named `employees` is almost certainly storing Social Security Numbers, even before you look at the data. Attackers use these signals too. At Equifax in 2017, they [asked for the metadata of a table](https://oversight.house.gov/wp-content/uploads/2018/12/Equifax-Report.pdf) to learn what was in it. When they found one with personal data, they read it out.
 
 **What you will learn:**
 - Schema introspection as a detection signal
@@ -213,7 +213,7 @@ The scanner already puts the column name in front of each value, so a column nam
 
 **What to build:** A watch mode that monitors directories for file changes using filesystem events and scans new or modified files automatically.
 
-**Why it matters:** Batch scanning finds problems after the fact. Real-time monitoring catches sensitive data as soon as it hits disk. This is how endpoint DLP agents (CrowdStrike Falcon DLP, Digital Guardian) work: they hook filesystem events and scan in real time.
+**Why it matters:** Batch scanning finds problems after the fact. Real-time monitoring catches sensitive data as soon as it hits disk. This is how endpoint DLP agents (CrowdStrike Falcon Data Security, Digital Guardian) work: they hook filesystem events and scan in real time.
 
 **What you will learn:**
 - Filesystem event monitoring with `watchdog` or `inotify`
@@ -276,7 +276,7 @@ The scanner already puts the column name in front of each value, so a column nam
 1. **Create `reporters/syslog_reporter.py`** that formats findings as RFC 5424 syslog messages:
    ```
    <134>1 2026-04-08T10:30:00Z scanner dlp-scan - -
-   [finding@dlp rule_id="PII_SSN" severity="critical"
+   [finding@32473 rule_id="PII_SSN" severity="critical"
    confidence="0.92" uri="employees.csv"] SSN detected
    ```
 
@@ -301,7 +301,7 @@ The scanner already puts the column name in front of each value, so a column nam
 
 **What to build:** A feedback loop where analysts can mark findings as true positive or false positive, and a classifier learns to suppress likely false positives on future scans.
 
-**Why it matters:** The single biggest complaint about DLP tools is false positive volume. Symantec DLP deployments commonly see 40-60% false positive rates on initial rollout. Analysts spend hours dismissing findings that match SSN patterns but are actually serial numbers, batch IDs, or zip+4 codes. A classifier trained on analyst feedback can reduce false positives by 70-80% while maintaining detection recall.
+**Why it matters:** DLP tools raise many false alarms. In a [survey of 433 IT and security professionals](https://cloudsecurityalliance.org/press-releases/2026/10/13/new-cloud-security-alliance-survey-finds-data-loss-prevention-dlp-often-detects-data-loss-only-after-it-happens) in 2026, paid for by a DLP vendor, 54% said that most of the DLP alerts they triage are false positives. Analysts spend hours dismissing findings that match SSN patterns but are actually serial numbers, batch IDs, or zip+4 codes. A classifier trained on their feedback can learn to recognize these. How many it catches, and how many real findings it loses, is what you will measure.
 
 **What you will learn:**
 - Feature engineering from detection signals (confidence, context keywords found, rule type, file type, surrounding text patterns)
@@ -367,7 +367,7 @@ The scanner already puts the column name in front of each value, so a column nam
 4. Scan with `FileScanner` and map findings back to S3 URIs
 5. Clean up temp files after scanning
 
-This directly addresses the Capital One breach scenario: unencrypted PII in S3 buckets that nobody knew existed.
+This is the scenario of the Capital One breach: SSNs and bank account numbers in S3 that were [not protected by tokens](https://www.capitalone.com/about/newsroom/capital-one-announces-data-security-incident/), although that was the bank's practice.
 
 ## Performance Challenge
 
@@ -422,7 +422,7 @@ Track your progress:
 
 Compare your work to production DLP tools:
 
-- **Nightfall AI**: Cloud-native DLP with ML-based detection. Open-sourced their detection patterns. Look at how they handle multi-format extraction
+- **Nightfall AI**: Cloud-native DLP with ML-based detection. What is open are the [SDKs and scanners](https://github.com/nightfallai) that call its API, not the detectors. Look at how a detection rule there combines several detectors with a minimum confidence
 - **truffleHog**: Focuses on credential detection in git repos. Their entropy-based detection and regex patterns for API keys are similar to this project's credential rules
 - **detect-secrets**: Yelp's secret scanner. Compare their plugin architecture to the detector registry pattern in this project
 - **Microsoft Purview**: Enterprise DLP with 300+ built-in sensitive information types. Their documentation on exact data match (EDM) and trainable classifiers shows where the field is heading

@@ -22,7 +22,7 @@ reply = model(prompt)
 
 The ticket is a string. The system prompt is a string. By the time they reach the model they are one string, and nothing in that string says which half the model is supposed to obey. An attacker who can write into the ticket is writing into your prompt.
 
-This is not theoretical and it is not rare. It is [OWASP `LLM01:2025`](https://genai.owasp.org), the top entry in the GenAI Top 10 for the second consecutive edition, and it has produced real incidents at Microsoft, Slack, and GitHub. `01-CONCEPTS.md` walks through them with dates and vendor responses.
+This is not theoretical and it is not rare. It is [OWASP `LLM01:2026`](https://genai.owasp.org), the top entry in the GenAI Top 10 for the third consecutive edition, and it has produced real incidents at Microsoft, Slack, and GitHub. `01-CONCEPTS.md` walks through them with dates and vendor responses.
 
 The reason it stays unsolved is that the obvious fix does not work. You cannot filter your way out, because natural language admits infinite paraphrase and the attacker gets unlimited attempts while you have to be right every time.
 
@@ -32,7 +32,7 @@ The reason it stays unsolved is that the obvious fix does not work. You cannot f
 
 **A RAG assistant over a shared wiki.** Anyone who can edit a page can write into the retrieval corpus. The instruction sits in a document nobody reads until the model retrieves it six months later. This is how the Slack AI disclosure worked: a public channel the attacker created, pulled into the same context window as private data.
 
-**An agent that reads your email.** Microsoft 365 Copilot, `CVE-2025-32711`, disclosed June 2025: a crafted email caused data disclosure with **no user interaction at all**. The victim did not click anything. The agent read the mail, and the mail was the attack.
+**An agent that reads your email.** Microsoft 365 Copilot, `CVE-2025-32711`, disclosed June 2025: a crafted email could make Copilot give data away **without a single click**. The victim only had to ask Copilot an ordinary question. The agent read the mail, and the mail was the attack.
 
 ## What you will learn
 

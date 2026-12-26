@@ -90,13 +90,13 @@ The dashes are evidence, so a dashed number is worth a look even without a label
 
 Regulatory frameworks define what data types require protection and what happens when they are exposed:
 
-**HIPAA (Health Insurance Portability and Accountability Act)**: Defines 18 types of Protected Health Information (PHI) including SSNs, medical record numbers, health plan beneficiary numbers, and biometric identifiers. A covered entity that fails to protect PHI faces fines from $100 to $50,000 per violation (up to $1.5 million per year per category). The 2015 Anthem breach exposed 78.8 million records and resulted in a $16 million settlement with HHS.
+**HIPAA (Health Insurance Portability and Accountability Act)**: Protects health data that can be tied to a person, called Protected Health Information (PHI). One way to take data out of its scope is to remove 18 listed identifiers, including SSNs, medical record numbers, health plan beneficiary numbers, and biometric identifiers. A covered entity that fails to protect PHI faces fines that start at $145 per violation and reach $2,190,294 per year for repeated violations of one rule ([amounts for 2026](https://www.govinfo.gov/content/pkg/FR-2026-01-28/html/2026-01688.htm)). The 2015 Anthem breach exposed 78.8 million records and resulted in a $16 million settlement with HHS.
 
-**PCI-DSS (Payment Card Industry Data Security Standard)**: Requires protection of cardholder data: primary account numbers (PAN), cardholder names, expiration dates, and service codes. PAN must be rendered unreadable (encrypted, hashed, truncated, or tokenized). The Heartland Payment Systems breach (2008) compromised 130 million credit card numbers and cost the company $140 million in compensation.
+**PCI-DSS (Payment Card Industry Data Security Standard)**: Requires protection of cardholder data: primary account numbers (PAN), cardholder names, expiration dates, and service codes. PAN must be rendered unreadable (encrypted, hashed, truncated, or tokenized). The Heartland Payment Systems breach (2008) compromised 130 million credit card numbers and cost the company [$148 million](https://www.sec.gov/Archives/edgar/data/1144354/000114435414000015/hpy1231201310k.htm) by the end of 2013, most of it for settlements.
 
-**GDPR (General Data Protection Regulation)**: Applies to personal data of EU residents including names, email addresses, phone numbers, IP addresses, and location data. Fines reach 4% of annual global revenue or 20 million euros, whichever is higher. Meta was fined 1.2 billion euros in 2023 for transferring EU user data to the US without adequate safeguards.
+**GDPR (General Data Protection Regulation)**: Applies to personal data of people in the EU, including names, email addresses, phone numbers, IP addresses, and location data. Fines reach 4% of annual global revenue or 20 million euros, whichever is higher. Meta was fined 1.2 billion euros in 2023 for transferring EU user data to the US without adequate safeguards.
 
-**CCPA (California Consumer Privacy Act)**: Covers personal information of California residents. Similar categories to GDPR but with different enforcement mechanisms. Consumers can sue directly for data breaches involving unencrypted personal information ($100-$750 per consumer per incident).
+**CCPA (California Consumer Privacy Act)**: Covers personal information of California residents. Similar categories to GDPR but with different enforcement mechanisms. Consumers can sue directly for data breaches involving unencrypted personal information ($107-$799 per consumer per incident in 2026, $114-$855 from January 2027).
 
 ## Network DLP Concepts
 
@@ -112,7 +112,7 @@ Detection signals:
 - **Subdomain entropy**: base64 and base32 text mixes letters and digits and has an entropy above 4.0 from about 30 characters on. Only the parts of a name that mix them are measured, because a long name made of words, like `the-quick-brown-fox-jumps`, uses just as many different letters. DNS allows any byte in a name, so a tunnel can also send bytes that are not text at all. Parts with such bytes are measured as well
 - **Hex digits**: hex has 16 different characters, so its entropy cannot exceed 4.0. More than 32 hex digits in a name are suspicious. Up to 32 are common, because that is the length of an MD5 hash and of a UUID
 - **QNAME length**: normal queries are under 50 characters. Exfiltration queries exceed 100+
-- **TXT query volume**: TXT records are used to receive exfiltrated data. A spike in TXT queries to a single domain is suspicious. A few are not, because mail servers and certificate checks use them all the time
+- **TXT query volume**: stolen data leaves in the name of a query, and TXT records bring something back to the infected machine, such as the next command, because they hold more than an address record. A spike in TXT queries to a single domain is suspicious. A few are not, because mail servers and certificate checks use them all the time
 - **Subdomain label length**: DNS labels above 50 characters are almost never legitimate
 
 These signals point at likely cases and prove nothing. Some cloud services put a random ID of 20 or more characters into their host names, which looks exactly like encoded data. In the other direction, 11 bytes like `hello world` become 15 characters of base64, and no rule can tell those from an ordinary host name.
@@ -158,4 +158,4 @@ Masking the detected value is only half of the job. A partial snippet also quote
 
 Encoded payloads in network traffic are not shown in part either, because the last quarter of a base64 string still decodes. They are reported as `[REDACTED]`, and a DNS tunneling query as `[REDACTED].evil.com`.
 
-Partial redaction is preferred for triage because analysts can identify the data type and approximate value without exposing the full sensitive content. The last 4 digits of an SSN or credit card are commonly used as verification tokens and are considered non-sensitive by PCI-DSS.
+Partial redaction is preferred for triage because analysts can identify the data type and approximate value without exposing the full sensitive content. PCI-DSS allows the last 4 digits of a card number [on screens and in reports](https://www.pcisecuritystandards.org/faqs/1492/). It has no rule for SSNs. The US Department of Homeland Security counts the last 4 digits of an SSN as [sensitive when they appear with other data about the person](https://dhs.gov/sites/default/files/2024-09/17_1204_priv_handbooksafeguardingsensitivepii.pdf), so a partly redacted SSN is still confidential.

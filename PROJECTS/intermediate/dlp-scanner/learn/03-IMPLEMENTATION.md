@@ -215,7 +215,7 @@ def _validate_npi(value: str) -> bool:
     return total % 10 == 0
 ```
 
-NPI (National Provider Identifier) validation is a Luhn variant. The trick is prepending `80840` (the healthcare industry prefix assigned by ANSI) before running the standard Luhn algorithm. This prefix is not part of the NPI itself, but the ISO standard requires it for check digit computation. A random 10-digit number has about a 10% chance of passing, making this check useful but not definitive. Unix timestamps have 10 digits as well, so one in ten of them is a valid NPI. The base score of 0.10 reflects that, and context keywords like "npi" or "provider number" are needed to push the score into actionable territory.
+NPI (National Provider Identifier) validation is a Luhn variant. The trick is prepending `80840` (80 stands for health applications, 840 for the United States) before running the standard Luhn algorithm. This prefix is not part of the NPI itself, but the [NPI specification](https://www.cms.gov/Regulations-and-Guidance/Administrative-Simplification/NationalProvIdentStand/Downloads/NPIcheckdigit.pdf) always calculates the check digit as if it were there. A random 10-digit number has about a 10% chance of passing, making this check useful but not definitive. Unix timestamps have 10 digits as well, so one in ten of them is a valid NPI. The base score of 0.10 reflects that, and context keywords like "npi" or "provider number" are needed to push the score into actionable territory.
 
 ### Pattern Detection
 
@@ -387,7 +387,7 @@ An SSN near a credit card number is stronger evidence than either alone. The boo
 
 Two cases do not get the boost. A witness has to match other characters, because the same nine digits fit an SSN and a UK passport number, and that is one number and not two pieces of evidence. And a number below the reporting threshold that is still waiting for its keyword stays there: an order number does not turn into an SSN because an email address stands next to it. The UK passport rule sets `boost_needs_context` for this reason alone. It has no validator, since any nine digits can be a UK passport number.
 
-This heuristic matters in practice. The Capital One breach data contained CSV exports where SSNs, credit card numbers, and addresses appeared in adjacent columns. Co-occurrence detection would have flagged these files as critical priority.
+This heuristic matters in practice. What attackers want are sets of data about the same person. From Equifax, they took [names, dates of birth, addresses, and SSNs](https://www.ftc.gov/news-events/news/press-releases/2019/07/equifax-pay-575-million-part-settlement-ftc-cfpb-states-related-2017-data-breach) in 2017. A file where such values stand side by side is the one to look at first.
 
 ### Shannon Entropy Detection
 
@@ -1199,7 +1199,7 @@ Rule IDs match actual detection rules rather than using generic categories. Cred
 
 SSNs trigger four frameworks because they are considered protected health information (HIPAA), personal information (CCPA), financial identifiers (GLBA), and personal data (GDPR). Every rule also has a corresponding entry in `RULE_REMEDIATION_MAP` with specific guidance text. Unknown rules fall back to a generic default.
 
-The mapping is intentionally conservative. An SSN could trigger SOX if it appears in financial reporting data, but without business context the scanner cannot determine that. The listed frameworks are the ones where the mere presence of the data type creates a compliance obligation.
+The mapping is intentionally conservative. An email address also falls under HIPAA if a clinic or an insurer stores it for a patient, but without business context the scanner cannot determine that. The listed frameworks are the ones where the mere presence of the data type creates a compliance obligation.
 
 ## Shared Scoring Module
 

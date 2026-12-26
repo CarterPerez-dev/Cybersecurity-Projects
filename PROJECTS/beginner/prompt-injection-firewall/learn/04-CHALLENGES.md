@@ -54,7 +54,7 @@ Two rules that apply to all of them:
 
 **Build:** a layer that validates model output against a schema before it reaches your application, so a model that was told to emit JSON emits JSON or the verdict is BLOCK.
 
-**Why:** a large fraction of real agent breakage is not exfiltration, it is the model being talked into emitting something the parser downstream was not expecting. This is `LLM05:2025 Improper Output Handling`.
+**Why:** a large fraction of real agent breakage is not exfiltration, it is the model being talked into emitting something the parser downstream was not expecting. This is `LLM10:2026 Improper Output Handling`.
 
 **You will learn:** where the boundary sits between a firewall concern and an application concern, which is a genuinely arguable line.
 

@@ -47,7 +47,7 @@ But here's the thing: a cracking tool has to know which algorithm to try. hashca
 
 **Tools you'll touch:**
 
-- [`uv`](https://github.com/astral-sh/uv) — the modern Python package manager. Like `pip` but ~100× faster.
+- [`uv`](https://github.com/astral-sh/uv) — the modern Python package manager. Like `pip` but 10 to 100 times faster.
 - [`just`](https://github.com/casey/just) — a command runner. Instead of memorizing long commands, you type `just test` or `just run`.
 - [`rich`](https://github.com/Textualize/rich) — the library that prints the pretty colored table at the end.
 - [`pytest`](https://pytest.org) — Python's test runner.

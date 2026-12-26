@@ -14,7 +14,7 @@ The concept is simple: track requests by some identifier (IP address, user ID, A
 
 ### Why It Matters
 
-Without rate limiting, a single attacker can take down your entire service. In 2016, the Mirai botnet launched a DDoS attack against Dyn's DNS service by flooding it with requests. Major sites like Twitter, Netflix, and Reddit went down because Dyn had no effective rate limiting at the DNS level.
+Without rate limiting, a single attacker can take down your entire service. In 2016, about 100,000 devices, most of them infected with the Mirai malware, flooded the DNS provider Dyn with traffic. For hours, many people could not reach major sites like Twitter, Netflix, and Reddit, because the names of these sites no longer resolved. A limit per client does not stop a flood from that many sources on its own, but without a limit, a single client can be enough.
 
 But it's not just about denial of service. Rate limiting also stops:
 - **Credential stuffing** - attackers trying thousands of stolen passwords against your login endpoint
@@ -22,7 +22,7 @@ But it's not just about denial of service. Rate limiting also stops:
 - **Brute force attacks** - trying every possible value to crack passwords, API keys, or find valid user IDs
 - **Cost attacks** - running up your AWS bill by triggering expensive operations repeatedly
 
-The 2020 Venmo scraping incident exposed transaction data for millions of users. Attackers made unlimited requests to Venmo's public API and collected data on who was paying whom. Rate limiting would have detected and blocked this pattern immediately.
+In 2019, a computer science student published seven million Venmo transactions to warn people that strangers can see who pays whom. He had collected them from a public API that asked for no login. Venmo did limit the requests, to two per minute for each IP address, with 20 transactions in each answer. That slowed him down, but it did not stop a script that he ran from two addresses, on and off, for months. A limit also needs somebody who notices when a client keeps hitting it.
 
 ### How It Works
 
@@ -42,7 +42,7 @@ with suppress(ScanInconclusiveError):    # out of requests or time
 
 `send_once` sends a request without spacing and hands back whatever comes back, a 429 included. The other tests use `make_request`, which spaces requests out and waits when the target says 429. That is polite, but a scanner that keeps under every limit never finds one.
 
-The headers follow patterns like `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`. They are a convention, not a standard. Early versions of an IETF draft (`draft-ietf-httpapi-ratelimit-headers`) used the same names without the `X-` prefix, and the scanner recognizes both spellings. The current version of the draft puts everything into one `RateLimit` header, which the scanner does not read yet.
+The headers follow patterns like `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`. They are a convention, not a standard. Early versions of an IETF draft (`draft-ietf-httpapi-ratelimit-headers`) used the same names without the `X-` prefix, and the scanner recognizes both spellings. The current version of the draft has two headers, `RateLimit-Policy` for the limit and `RateLimit` for what is left of it. The scanner reads neither of them yet.
 
 The scanner distinguishes between four outcomes:
 1. **Enforced** - a request got a 429. The limiter works, now the scanner tries to get around it
@@ -78,7 +78,7 @@ while rounds_won < BYPASS_ROUNDS:
 
 A round counts if the disguised request was the only one that got through. If the disguise does nothing, that takes luck: the one served request could have been any of the four, so the chance is 1 in 4 at most. Winning four rounds by luck happens less than once in 250 attempts.
 
-4. **Resource exhaustion without limits** - Even with rate limiting, if limits are too high (1000 requests/minute), an attacker can still cause damage. The Cloudflare outage in 2022 was caused by a regex pattern that consumed CPU - even rate-limited requests added up.
+4. **Resource exhaustion without limits** - Even with rate limiting, if limits are too high (1000 requests/minute), an attacker can still cause damage. In 2019, a single regex in one of Cloudflare's own firewall rules used up the CPU of its servers on normal traffic and took the service down for 27 minutes - what a request costs matters as much as how many there are.
 
 ### Defense Strategies
 
@@ -131,9 +131,9 @@ This project focuses on JWT because it's widely used and frequently misconfigure
 
 ### Why It Matters
 
-The 2020 SolarWinds attack used stolen authentication tokens to access customer networks. Once inside, attackers moved laterally because authentication wasn't properly verified at each service boundary.
+In the 2020 SolarWinds attack, a backdoored update let the attackers into customer networks. In some of them they then stole the key that signs SAML login tokens and made their own tokens for any user they wanted. Cloud services like Microsoft 365 accepted these, because the signature was valid.
 
-In 2018, a vulnerability in Facebook's "View As" feature let attackers steal access tokens for 50 million users. The tokens worked because Facebook didn't properly validate them when they were used.
+In 2018, a vulnerability in Facebook's "View As" feature let attackers steal access tokens for about 30 million users. The tokens worked because they were real: the feature shows you your own profile as somebody else sees it, and by mistake it handed out a token for that other person.
 
 Broken authentication is ranked #2 in OWASP's API Top 10 because it's both common and devastating. Bypass authentication and you often get full access to user data, admin functions, and internal systems.
 
@@ -357,9 +357,9 @@ The `--` comments out the rest, changing a lookup into a bypass.
 
 ### Why It Matters
 
-SQL injection has been in the OWASP Top 10 for two decades, yet it still causes breaches. The 2017 Equifax breach exposed 147 million records through a different vulnerability (Apache Struts), but once inside, attackers used SQL injection to extract data.
+SQL injection has been in the OWASP Top 10 for two decades, yet it still causes breaches. In 2023, a criminal group used a SQL injection in the file transfer software MOVEit (CVE-2023-34362) to steal data from more than 2,000 organizations.
 
-In 2019, a SQL injection in Canva exposed email addresses and passwords for 137 million users. The attackers manipulated input fields that were concatenated into queries.
+In 2015, a SQL injection in three old web pages of the British phone company TalkTalk exposed the personal data of more than 150,000 customers. The UK's data protection authority fined the company £400,000 and pointed out that this attack had been well understood for more than ten years.
 
 Modern frameworks have made SQLi less common, but it still shows up when developers:
 - Concatenate user input into queries
@@ -588,11 +588,11 @@ The API checks if you're authenticated (you have a valid token), but doesn't che
 IDOR is ranked #1 in OWASP API Security Top 10 2023 because it's everywhere and easy to exploit. No special tools needed, just change a number in the URL.
 
 Real breaches:
-- **USPS Informed Delivery (2018)** - Change email addresses in requests to view anyone's mail scans
-- **T-Mobile (2022)** - API endpoint leaked data on 37 million customers by allowing ID enumeration
+- **USPS (2018)** - Anyone logged in to usps.com could query an API for the account details of 60 million other users, such as email address, street address, and phone number
+- **T-Mobile (2022)** - Misconfigured permissions let an attacker query an API for the data of 37 million customer accounts
 - **Parler (2021)** - Sequential post IDs let researchers download the entire platform (70TB) by incrementing IDs
 
-The damage isn't just data exposure. In 2019, researchers found IDOR in a car sharing app that let them unlock and start any car in the fleet by changing the vehicle ID.
+The damage isn't just data exposure. In 2019, researchers found IDORs in the APIs of two makers of smart car alarms, Viper and Pandora. With another customer's ID in a request they could take over that account, then follow the car on a map and unlock it. Up to 3 million vehicles were affected.
 
 ### How It Works
 
@@ -809,7 +809,7 @@ SQL Injection Exploitation
 Complete Data Breach
 ```
 
-Real example: An API with weak rate limiting allows an attacker to:
+For example, an API with weak rate limiting allows an attacker to:
 1. Enumerate user IDs rapidly (IDOR)
 2. Try stolen passwords against each ID (broken auth)
 3. Once logged in, inject SQL to dump the entire database
@@ -855,7 +855,7 @@ How the attack worked:
 1. Parler used sequential post IDs
 2. No rate limiting on the API
 3. No authentication required to view public posts
-4. Researchers wrote a script that incremented post IDs from 1 to ~13 million
+4. Researchers wrote a script that counted through the IDs and collected the address of every public post
 5. They downloaded everything, including "deleted" posts that weren't actually deleted
 
 What defenses failed:
@@ -875,20 +875,20 @@ How this could have been prevented:
 What happened: Attackers exploited an API endpoint to access data on 37 million customers, including names, addresses, and phone numbers.
 
 How the attack worked:
-1. API endpoint accepted customer IDs as parameters
-2. No authorization check verified the requester owned that customer ID
-3. Attackers enumerated IDs to scrape customer records
-4. Rate limiting was insufficient to stop the attack
+1. A human error left the permissions of an API misconfigured
+2. An attacker could therefore send it queries and got customer data back
+3. This began around November 25, 2022, and T-Mobile noticed it on January 5, 2023
+
+The FCC, the US regulator that investigated the breach, does not say what the queries looked like or whether there was a rate limit.
 
 What defenses failed:
-- IDOR: No object-level authorization
-- Rate limiting: Present but set too high
-- Monitoring: Attack wasn't detected in real-time
+- Authorization: The API answered somebody who had no right to the data
+- Monitoring: It took six weeks to notice that the data of 37 million accounts was leaving
 
 How this could have been prevented:
 - Check authorization: `if customer.id != current_user.id: return 403`
 - Implement proper rate limiting (10 requests/minute per authenticated user)
-- Monitor for sequential ID access patterns
+- Raise an alarm when one client reads far more customer records than it needs
 - Require multi-factor authentication for sensitive data access
 - Use database row-level security as defense in depth
 
@@ -916,6 +916,6 @@ If these questions feel unclear, re-read the relevant sections. The implementati
 - Auth0 JWT Handbook - Comprehensive guide to JWT security
 
 **Historical context:**
-- "How I Hacked Facebook OAuth to Get Full Access" - Egor Homakov (2013)
+- "How we hacked Facebook with OAuth2 and Chrome bugs" - Egor Homakov (2013)
 - "Exploiting the Auth Token Length Oracle" - explains timing attacks on authentication
 - Original JWT RFC 7519 - Understand the standard and its security considerations

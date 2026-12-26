@@ -10,16 +10,16 @@ Secret sprawl is the uncontrolled spread of credentials, API keys, tokens, and o
 
 ### Why It Matters
 
-GitHub reported in 2023 that they detected over 12.8 million new secrets leaked in public repositories that year. That number only covers the secrets they actively scan for. The real number is significantly higher.
+GitGuardian detected 12.8 million new secrets in public commits on GitHub in 2023. That number only covers the secrets they actively scan for. The real number is significantly higher.
 
 **Uber, November 2016**
-Two engineers committed AWS access keys to a private GitHub repository. Six months later, attackers who had access to that repo used the keys to access an S3 bucket containing 57 million rider and driver records (names, email addresses, phone numbers, driver license numbers). Uber paid the attackers $100,000 to delete the data and keep quiet, then paid $148 million in a settlement with all 50 US state attorneys general. The keys matched the exact `AKIA` prefix pattern that Portia's `aws-access-key-id` rule detects (`internal/rules/builtin.go`).
+An engineer had posted an AWS access key to a private GitHub repository. Attackers got into that repo with passwords that had leaked in other breaches, found the key, and used it to access an S3 bucket containing 57 million rider and driver records (names, email addresses, phone numbers, and the license numbers of about 600,000 drivers). Uber paid the attackers $100,000 to delete the data and keep quiet, then paid $148 million in a settlement with all 50 US state attorneys general. The ID of a permanent AWS access key starts with `AKIA`, which Portia's `aws-access-key-id` rule detects (`internal/rules/builtin.go`).
 
 **Samsung, March 2022**
-The Lapsus$ group exfiltrated 190GB of Samsung source code from internal Git servers. Inside the code: hardcoded credentials for Samsung's SmartThings platform, private signing keys, and source code for bootloaders and TrustZone. The attack surface existed because secrets were embedded directly in application code rather than injected at runtime.
+The Lapsus$ group published 190GB of Samsung source code, including the code of bootloaders and TrustZone applets. GitGuardian scanned it and found 6,695 secrets, among them private keys and AWS credentials. About 90% were for Samsung's internal services, the rest for services such as AWS, GitHub, and Google. Everybody who downloaded the code got the secrets too, because they were embedded in it rather than injected at runtime.
 
-**Twitter, January 2023**
-A researcher discovered that Twitter's mobile apps contained embedded API keys that could be extracted through reverse engineering. Twitter acknowledged the issue and rotated the keys, but the incident highlighted a fundamental problem: mobile apps ship compiled code to millions of devices, and any secrets in that code are extractable.
+**Twitter API keys in mobile apps, August 2022**
+CloudSEK found 3,207 mobile apps that contained a valid key and secret for the Twitter API. 230 of them contained all four credentials, enough to take over the app's Twitter account. The report shows a fundamental problem: mobile apps ship compiled code to millions of devices, and any secrets in that code are extractable.
 
 ### How It Works
 
@@ -29,7 +29,7 @@ Secrets end up in code through three main paths:
 
 **Copy-paste from documentation**: Cloud providers often show example commands with placeholder keys like `AKIAIOSFODNN7EXAMPLE`. Developers replace the placeholder with their real key, forget to revert, and commit the file.
 
-**CI/CD configuration**: Secrets are set as environment variables in CI pipelines (GitHub Actions, CircleCI, Jenkins). When a developer copies a workflow file or exports a pipeline config, those values end up in version-controlled files. The CircleCI breach in January 2023 happened partly because customer secrets were stored as plaintext environment variables accessible to CI jobs.
+**CI/CD configuration**: Secrets are set as environment variables in CI pipelines (GitHub Actions, CircleCI, Jenkins). When a developer copies a workflow file or exports a pipeline config, those values end up in version-controlled files. The CI provider holds them as well: in the breach that CircleCI disclosed in January 2023, the attacker copied the environment variables of customers and took the keys to decrypt them from a running process.
 
 ### Defense Strategies
 
@@ -89,7 +89,7 @@ Most cloud providers and services use structured formats for their credentials. 
 
 ### Why It Matters
 
-Prefix-based detection works because cloud providers intentionally design their key formats to be identifiable. AWS uses the `AKIA` prefix specifically so that tools can detect leaked keys. GitHub changed their token format from random hex strings to prefixed tokens (`ghp_`, `gho_`, `ghs_`, `ghr_`) in 2021 to enable exactly this kind of scanning.
+Prefix-based detection works because cloud providers intentionally design their key formats to be identifiable. AWS uses prefixes such as `AKIA` to show what type of ID a value is, and tools can recognize leaked keys by them. GitHub changed their token format from random hex strings to prefixed tokens (`ghp_`, `gho_`, `ghs_`, `ghr_`) in 2021 to enable exactly this kind of scanning.
 
 ### How It Works
 
@@ -132,7 +132,7 @@ A naive regex scanner produces hundreds or thousands of false positives: placeho
 
 ### Why It Matters
 
-GitGuardian's 2023 State of Secrets Sprawl report found that teams using secrets scanners with high false positive rates had a 40% lower remediation rate than teams with low false positive scanners. Noise kills action. If every other finding is a false positive, developers stop reading findings.
+In 2023, researchers at North Carolina State University ran nine secret scanners against a benchmark of 818 repositories. For five of the nine, fewer than 7% of the alerts were real secrets. Noise kills action. If every other finding is a false positive, developers stop reading findings.
 
 ### How It Works
 
@@ -181,7 +181,7 @@ Have I Been Pwned (HIBP) is Troy Hunt's database of billions of passwords and cr
 
 If Portia finds `password = "P@ssw0rd123"` in your code, knowing that it turned up in known breaches adds urgency. A unique, randomly-generated password that hasn't been breached is less urgent than a commonly-used password that's in every credential stuffing wordlist.
 
-The 2019 Collection #1 breach dump contained 773 million unique email addresses and 21 million unique passwords. The 2021 RockYou2021 leak contained 8.4 billion passwords. If your detected secret appears in these datasets, attackers already have it.
+The 2019 Collection #1 breach dump contained 773 million unique email addresses and 21 million unique passwords. The RockYou2021 list, posted to a hacker forum in 2021, has 8.4 billion entries. It is a word list for cracking passwords, and most of its entries have never been anybody's password. If your detected secret appears in these datasets, attackers already have it.
 
 ### How It Works
 

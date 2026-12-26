@@ -8,7 +8,7 @@ A multi-protocol honeypot network that simulates six real services (SSH, HTTP, F
 
 Honeypots are one of the most effective ways to study real attacker behavior. Every connection to a honeypot is suspicious by definition since legitimate users have no reason to interact with fake services. Security teams at companies like Deutsche Telekom, Rapid7, and SANS use honeypot networks to detect compromised hosts, collect malware samples, and track attack campaigns.
 
-The 2023 Cowrie SSH honeypot data from SANS showed over 2.3 million brute force attempts per month against a single sensor. Organizations running honeypots routinely discover compromised internal hosts attempting lateral movement, catching what firewall logs miss.
+In 2019, Sophos put ten SSH honeypots online in ten AWS data centers. The first login attempt came after 52 seconds, and the busiest honeypot counted more than 950,000 in 30 days. Organizations running honeypots routinely discover compromised internal hosts attempting lateral movement, catching what firewall logs miss.
 
 **Real world scenarios where this applies:**
 - A SOC team deploys internal honeypots alongside production servers. When an attacker moves laterally after initial compromise, they hit the honeypot and trigger immediate alerting, catching what EDR missed

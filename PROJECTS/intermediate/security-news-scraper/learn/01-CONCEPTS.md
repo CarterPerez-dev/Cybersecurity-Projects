@@ -11,7 +11,7 @@ Publishers offer RSS and Atom feeds as a machine readable promise: here are my l
 
 This choice has an ethical edge. Fetching a feed a user configured is user directed retrieval, the same category as a browser loading a page or a feed reader polling for updates. Scraping arbitrary HTML across a site is crawler behavior, and robots.txt is written for crawlers. Several publishers, The Register among them, blanket disallow generic bots in robots.txt while serving a public feed for exactly this kind of reader. Respecting robots on the feed would mean refusing a document the publisher explicitly built for you, so nadezhda does not consult robots.txt. The check itself exists, as the `Allowed` method of the fetch client, for the day you add a path that does download pages. [04-CHALLENGES.md](./04-CHALLENGES.md) describes that exercise.
 
-The seven seed feeds (Krebs on Security, The Hacker News, BleepingComputer, SecurityWeek, Dark Reading, The Register, and CISA) were each verified live. A useful thing you learn immediately: only two of the seven ship the full article body in the feed. The other five are summary only. That bounds how many CVEs you can extract, because you can only find a CVE ID in text the feed actually gives you.
+The seven seed feeds (Krebs on Security, The Hacker News, BleepingComputer, SecurityWeek, Dark Reading, The Register, and CISA) were each verified live. A useful thing you learn immediately: only three of the seven (Krebs, The Register, and CISA) ship the full text in the feed. The other four are summary only. That bounds how many CVEs you can extract, because you can only find a CVE ID in text the feed actually gives you.
 
 ## The CVE intelligence stack
 
@@ -92,7 +92,7 @@ Because ranking is a pure function of stored inputs, the same corpus always prod
 ## Testing your understanding
 
 - Why does a CVSS 6.5 on the KEV catalog often outrank a CVSS 9.8 that is not? What would you change in the weights to make that happen or stop it?
-- The project extracts fewer CVEs from five of the seven feeds than from the other two. Why, and where in the pipeline is that limit imposed?
+- The project extracts fewer CVEs from four of the seven feeds than from the other three. Why, and where in the pipeline is that limit imposed?
 - If EPSS scores are parsed as zero because of the string typing bug, which ranking signal disappears, and would any test catch it?
 - Why is the title similarity condition restricted to cross outlet pairs? Construct an example where dropping that restriction produces a wrong cluster.
 - A CISA notice names four CVEs, and three outlets each cover a different one of them. How many clusters do you get, and how many would there be if one shared CVE were enough to join two items?

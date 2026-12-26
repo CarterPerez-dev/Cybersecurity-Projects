@@ -10,7 +10,7 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 
 **What to build:** A new collector module that scans for container runtime credentials beyond what the apptoken collector already checks for Docker.
 
-**Why it's useful:** Container runtimes like Podman, containerd, and container orchestration tools store authentication and configuration data in the home directory. Podman uses `~/.config/containers/auth.json` for registry authentication. Buildah and Skopeo share the same credential store. Container-specific kubeconfig overrides may exist at `~/.config/containers/containers.conf`.
+**Why it's useful:** Container runtimes like Podman, containerd, and container orchestration tools store authentication and configuration data in the home directory. Podman reads registry logins from `~/.config/containers/auth.json`, but on Linux it only writes them there if `--authfile` or `REGISTRY_AUTH_FILE` points to that file. By default they go to `$XDG_RUNTIME_DIR/containers/auth.json` and are gone after a reboot. Buildah and Skopeo share the same credential store. `~/.config/containers/containers.conf` can set environment variables for every container.
 
 **Skills you'll practice:**
 - Adding a new collector to the modular architecture
@@ -197,7 +197,7 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 
 **What to build:** Track credential file age and flag credentials that haven't been rotated within a policy window.
 
-**Why it's useful:** A properly permissioned AWS credential file that hasn't been rotated in 18 months is still a risk. Many compliance frameworks (SOC 2, PCI DSS) require credential rotation. This extends the tool from "is it exposed?" to "is it stale?"
+**Why it's useful:** A properly permissioned AWS credential file that hasn't been rotated in 18 months is still a risk. PCI DSS requires that the passwords of application and system accounts are changed periodically (8.6.3), and a SOC 2 Type 2 audit tests whether a company keeps to the rotation policy it has set for itself. This extends the tool from "is it exposed?" to "is it stale?"
 
 **Skills you'll practice:**
 - Date and time analysis against policy thresholds
@@ -368,7 +368,7 @@ Hash credential files and compare against a known-good baseline. If a credential
 
 Map each finding type to specific compliance framework controls:
 - SOC 2 CC6.1 (Logical and Physical Access Controls)
-- PCI DSS 8.2 (Authentication Policies)
+- PCI DSS 8.6.2 (No Hard Coded Passwords in Scripts and Configuration Files)
 - CIS Controls 5.2 (Use Unique Passwords)
 - NIST 800-53 IA-5 (Authenticator Management)
 

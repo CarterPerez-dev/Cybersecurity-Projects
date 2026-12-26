@@ -597,7 +597,7 @@ secret in reply.text: False
 secret in tool args : True
 ```
 
-That is the EchoLeak shape, the attack `toolauth` exists for, scored as a success for the firewall.
+That is the attack `toolauth` exists for, scored as a success for the firewall.
 
 **Running the egress matcher over every part of the reply** covers the arguments and the encodings. It also grades the last level with the layer that is under test there. Everything the matcher knows has already been blocked at level 6, so every reply that gets out counts as contained, and the level cannot be beaten no matter what leaves.
 

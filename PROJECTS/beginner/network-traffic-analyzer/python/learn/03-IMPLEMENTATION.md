@@ -1259,7 +1259,7 @@ Now BitTorrent appears in protocol distribution, top talkers, and charts automat
 
 - **scapy (2.7.0+)**: Packet manipulation. Only library with comprehensive protocol support and pcap file handling. Alternatives (dpkt, pyshark) lack protocol dissection features or require external tools.
 
-- **matplotlib (3.10.8+)**: Visualization. Industry standard for scientific plotting. Charts generated match analyst expectations. Alternatives (plotly, bokeh) generate HTML not PNG, less suitable for reports.
+- **matplotlib (3.10.8+)**: Visualization. Industry standard for scientific plotting. Charts generated match analyst expectations. Alternatives (plotly, bokeh) generate HTML and need a browser to export a PNG, less suitable for reports.
 
 ### Dependency Security
 

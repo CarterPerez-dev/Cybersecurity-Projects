@@ -156,7 +156,7 @@ An office building might have 500 employees sharing one public IP via NAT. If yo
 Users control entire /64 IPv6 prefixes (18 quintillion addresses). An attacker can rotate through millions of IPs without limitation. `IPExtractor._normalize_ip()` in `src/fastapi_420/fingerprinting/ip.py` cuts IPv6 addresses to their /64 prefix, treating all IPs in a block as one identity.
 
 **Problem 3: Mobile networks**
-Mobile carriers use carrier-grade NAT (CGNAT). Your IP changes every few minutes as you move between cell towers. IP-based rate limiting breaks legitimate mobile users.
+Mobile carriers use carrier-grade NAT (CGNAT), which puts many customers behind one public address. Cloudflare [found in 2025](https://blog.cloudflare.com/detecting-cgn-to-reduce-collateral-damage/) that such addresses are rate limited three times as often as others, although the requests from them are no more likely to come from bots.
 
 ### Why It Matters
 
@@ -398,7 +398,7 @@ On October 21, 2016, sites like Twitter, Netflix and Reddit could not be reached
 At first it looked like tens of millions of sources. [Dyn later corrected that](https://www.f5.com/company/blog/making-sense-of-the-last-month-of-ddos-attacks) to at most 100,000. The rest were ordinary DNS servers, which repeated their unanswered queries until Dyn saw 10 to 20 times its normal traffic. As with AWS above, the retries of innocent clients made it worse.
 
 What this means for a rate limiter:
-1. It would not have helped Dyn. The attack consisted of DNS packets, and no web application was involved. A flood like this has to be absorbed by the network in front of the application.
+1. It would not have helped Dyn. The attack flooded the DNS port, and no web application was involved. A flood like this has to be absorbed by the network in front of the application.
 2. The same botnet can also send HTTP requests to your login. 100,000 addresses with five attempts each are half a million attempts, and none of them exceeds a limit of 5/minute.
 
 The second case is what the upper layers of `LayeredDefense` in `src/fastapi_420/defense/layers.py` are for. Layer 1 (per-user) does not notice anything. Layer 2 (per-endpoint global) counts all clients together and stops at `ENDPOINT_LIMIT_MULTIPLIER` times the limit of one user (default 10x), so 50 attempts per minute get through instead of half a million. Layer 3 (circuit breaker) does the same for the whole API. The price is that real users have to wait as well, which is why both are something you switch on deliberately.

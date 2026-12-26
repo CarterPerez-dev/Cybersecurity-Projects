@@ -26,7 +26,7 @@ Once you have a Slack notifier, add `Slack` to `Channel` in `src/cre/policy/poli
 Add `src/cre/web/` with a Lucky/Kemal HTTP server that subscribes to the bus and pushes events as Server-Sent Events to an HTMX dashboard. Reuse `Tui::State` as the data model - it already has the right shape. The point of the event bus is that this is a *new subscriber*, not a rewrite.
 
 ### 5. ML-KEM hybrid wrap for KEK
-Add `algorithm_id = 0x03` to envelope encryption: hybrid Curve25519 + ML-KEM-768 (Kyber) for the DEK wrap. Provides forward secrecy against future quantum-attack on captured ciphertexts. Note: ML-KEM is in OpenSSL 3.x; you may need to update LibCrypto FFI bindings.
+Add `algorithm_id = 0x03` to envelope encryption: hybrid Curve25519 + ML-KEM-768 (Kyber) for the DEK wrap. Protects captured ciphertexts against a future quantum attack. Note: ML-KEM needs OpenSSL 3.5 or newer; you may need to update LibCrypto FFI bindings.
 
 ### 6. OpenTimestamps anchoring
 Anchor each `audit_batches` Merkle root to the Bitcoin blockchain via OpenTimestamps. Adds a fourth integrity layer: even if the entire DB and signing key are compromised, an offline auditor with a Bitcoin full node can verify when each batch existed. Update `src/cre/audit/batch_sealer.cr` to publish OTS proofs alongside Ed25519 signatures.
@@ -34,7 +34,7 @@ Anchor each `audit_batches` Merkle root to the Bitcoin blockchain via OpenTimest
 ## Advanced
 
 ### 7. SPIFFE/SPIRE workload identity rotator
-Add a rotator that *replaces* static credentials with SPIFFE SVIDs (X.509 + JWT). Demonstrates the post-2024 industry shift away from rotation entirely toward attestation-based ephemeral identity. Touch points: new client in `src/cre/spiffe/`, new rotator in `src/cre/rotators/spiffe.cr`, and the other steps for a new rotator as in challenge 1.
+Add a rotator that *replaces* static credentials with SPIFFE SVIDs (X.509 + JWT). Demonstrates the alternative to rotating a long-lived secret: a short-lived identity that a workload gets by attestation. SPIFFE and SPIRE have been graduated CNCF projects since 2022. Touch points: new client in `src/cre/spiffe/`, new rotator in `src/cre/rotators/spiffe.cr`, and the other steps for a new rotator as in challenge 1.
 
 ### 8. Crash recovery state machine
 When the daemon is killed between, say, a successful `apply` and the start of `verify`, the `rotations` row is left in `Verifying` state. Today `RotationOrchestrator#settle_earlier_rotation` takes the simple way out: the next rotation of that credential marks the row as `Inconsistent`, raises a critical alert and starts over, 15 minutes after the old one began at the earliest. A secret that the old rotation had already issued may stay valid, and nothing cleans it up.

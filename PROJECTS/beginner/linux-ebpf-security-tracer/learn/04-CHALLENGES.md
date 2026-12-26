@@ -186,7 +186,7 @@
 
 - **Wazuh**: Pipe JSON output to Wazuh's `ossec.log` or use the API for real-time event ingestion
 - **Elastic SIEM**: Send JSONL output to Filebeat, which ships it to Elasticsearch
-- **Grafana/Loki**: Use promtail to ship events, build dashboards for event rates and detection counts
+- **Grafana/Loki**: Use Grafana Alloy, the successor of Promtail, to ship events, build dashboards for event rates and detection counts
 - **Slack/PagerDuty**: Add a webhook renderer that sends CRITICAL detections to Slack or triggers PagerDuty incidents
 
 ## Performance Challenges

@@ -56,7 +56,7 @@ Start with the small databases in `internal/geo/testdata` and replace them with 
 A new API endpoint `GET /api/stats/credentials/trending` that tracks which username/password combinations are growing in frequency over time. Store credential attempt counts per hour in PostgreSQL and return the top 10 fastest-growing pairs over the last 24 hours.
 
 **Why it's useful:**
-When a new credential list hits the botnet ecosystem, honeypots see a sudden spike in specific username/password combinations. In 2023, the emergence of the Kaiten botnet variant brought a new default credential list targeting Hikvision DVRs (`admin/12345`, `admin/888888`). Trending credential analysis catches these shifts in real time.
+When a new credential list hits the botnet ecosystem, honeypots see a sudden spike in specific username/password combinations. In November 2017, the honeypots of 360 Netlab suddenly saw two new logins for ZyXEL modems, `admin/CenturyL1nk` and `admin/QwestM0dem`. They came from a new Mirai variant and peaked one day later. Trending credential analysis catches these shifts in real time.
 
 **What you'll learn:**
 - Time-series aggregation in PostgreSQL with `date_trunc`
@@ -152,7 +152,7 @@ Train a simple logistic regression model on labeled session data (manually tag 5
 A webhook notification system that sends POST requests to configured URLs when specific conditions are met: high-threat sessions, brute force detection, tool download attempts, or new MITRE techniques observed.
 
 **Real world application:**
-Production honeypots need to alert security teams in real time. Integrating with Slack, PagerDuty, or a SIEM via webhooks turns the honeypot from a passive data collector into an active detection system. Deutsche Telekom's T-Pot platform sends honeypot alerts directly to their SOC dashboard through a similar mechanism.
+Production honeypots need to alert security teams in real time. Integrating with Slack, PagerDuty, or a SIEM via webhooks turns the honeypot from a passive data collector into an active detection system. Deutsche Telekom's T-Pot platform does something similar: by default, it sends the captured data to a community backend that feeds the public dashboard Sicherheitstacho.
 
 **What you'll learn:**
 - Webhook delivery with retry logic and exponential backoff
@@ -296,12 +296,12 @@ Each SIEM has its own event schema, field naming conventions, and transport requ
 
 **Gotchas:**
 - ECS requires specific `event.kind` values: `event` for normal events, `alert` for MITRE detections
-- CEF has a 1023-byte limit per syslog message; truncate `serviceData` if needed
+- CEF limits the length of its text fields, for example to 1,023 for `msg` and to 4,000 for `cs1`; truncate `serviceData` if needed
 - Elasticsearch bulk API returns per-item status; handle partial failures
 
 **Resources:**
 - Elastic Common Schema reference documentation
-- ArcSight CEF Developer Guide (HPE/Micro Focus)
+- Implementing ArcSight Common Event Format (CEF) (OpenText)
 - RFC 5424 (The Syslog Protocol)
 
 ## Expert Challenges
@@ -456,7 +456,8 @@ Before you code, think through:
 
 **Phase 1: Playbook Definitions**
 - Define 5-10 known attack playbooks as ordered sequences of MITRE technique IDs
-- Mirai: T1110 → T1082 → T1105 → T1053.003 (brute force → discovery → download bot → cron persistence)
+- Mirai: T1110 → T1082 → T1105 (brute force → discovery → download bot, which lives in memory only and sets up no persistence)
+- Outlaw: T1110 → T1082 → T1105 → T1053.003 (brute force → discovery → download bot → cron persistence)
 - XMRig dropper: T1110 → T1105 → T1496 (brute force → download miner → resource hijacking)
 - Include branching paths: attackers may skip steps or perform them out of order
 
@@ -466,7 +467,7 @@ Before you code, think through:
 - Handle multiple partial matches (session might match 60% Mirai and 40% XMRig)
 
 **Phase 3: Narrative Generation**
-- Template-based report: "This session matches the [Mirai] playbook with [80%] confidence. The attacker performed brute force authentication (T1110), system discovery (T1082), and downloaded a payload from [url] (T1105). The session did not reach the persistence phase."
+- Template-based report: "This session matches the [Outlaw] playbook with [80%] confidence. The attacker performed brute force authentication (T1110), system discovery (T1082), and downloaded a payload from [url] (T1105). The session did not reach the persistence phase."
 - Include a timeline view: timestamp + command + MITRE technique + tactic
 
 **Phase 4: API and Dashboard**
@@ -542,7 +543,7 @@ Feed Hive's STIX bundles into an OpenCTI instance for threat intelligence correl
 4. Create OpenCTI labels for honeypot-sourced data
 
 **Watch out for:**
-- OpenCTI deduplicates by STIX ID. Hive generates random UUID v4 identifiers, so re-exporting the same IOC list produces a new bundle with different IDs — OpenCTI will create duplicate objects. For true idempotency, switch the STIX generator to UUID v5 with a fixed namespace seeded by `ioc.Type + ":" + ioc.Value`, giving the same ID for the same IOC on every export.
+- OpenCTI recognizes an indicator by its pattern, so importing the same IOC list twice updates the indicators and duplicates nothing. But Hive generates random UUID v4 identifiers, so every export has different IDs. OpenCTI collects them all in the field "Other STIX IDs", and a tool that only compares IDs stores every indicator again. For true idempotency, switch the STIX generator to UUID v5 with a fixed namespace seeded by `ioc.Type + ":" + ioc.Value`, giving the same ID for the same IOC on every export.
 - Large bundles (1000+ indicators) should be split into batches of 100 for OpenCTI's import API.
 - Rate limits on the OpenCTI API: add a 1-second delay between batch submissions.
 

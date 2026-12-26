@@ -9,7 +9,7 @@ Ways to take zingela further, ordered roughly from approachable to deep. Each na
 
 ### Add a probe payload
 
-`payloads.zig` holds a compile-time table of per-protocol UDP payloads (the bytes that make a DNS, NTP, or SNMP service answer). Add one for a protocol it does not cover yet, for example a memcached stats request or an IKE handshake. You will learn why UDP scanning needs a real payload: unlike TCP, a bare UDP probe to an open port usually gets no reply, so silence is honestly reported as open-or-filtered. A good payload turns some of those into definite opens. This is the same reason the 2003 SQL Slammer worm fit its whole exploit in one 376-byte UDP packet to port 1434: UDP services answer content, not connection attempts.
+`payloads.zig` holds a compile-time table of per-protocol UDP payloads (the bytes that make a DNS, NTP, or SNMP service answer). Add one for a protocol it does not cover yet, for example a memcached stats request or an IKE handshake. You will learn why UDP scanning needs a real payload: unlike TCP, a bare UDP probe to an open port usually gets no reply, so silence is honestly reported as open-or-filtered. A good payload turns some of those into definite opens. This is the same reason the 2003 SQL Slammer worm fit all of its 376 bytes in one UDP packet to port 1434: UDP services answer content, not connection attempts.
 
 ### Extend service detection
 
@@ -27,7 +27,7 @@ A raw scan stamps one next-hop MAC address into every frame, which is why it ref
 
 ### A hard gate on the rate
 
-Above one million packets per second zingela prints a warning, `warnIfFast` in `options.zig`, and then does as it was told. The design also calls for an explicit confirmation above ten million, so that nobody floods a link by a typing mistake. Add that gate for `scan` and `tx`. The code is short, and the questions are the interesting part: what counts as a confirmation when no terminal is attached, and which exit status does a script get when it is missing? The reason for all this is written in outages: masscan's aggressive defaults have gotten it null-routed by ISPs, and Slammer showed what an unpaced stateless sender does to a network. This teaches you where responsibility lives in a tool that can flood a link by accident.
+Above one million packets per second zingela prints a warning, `warnIfFast` in `options.zig`, and then does as it was told. The design also calls for an explicit confirmation above ten million, so that nobody floods a link by a typing mistake. Add that gate for `scan` and `tx`. The code is short, and the questions are the interesting part: what counts as a confirmation when no terminal is attached, and which exit status does a script get when it is missing? The reason for all this is written in outages: Slammer showed what an unpaced stateless sender does to a network, and masscan's README calls 1.6 million packets per second "fast enough to melt most networks". This teaches you where responsibility lives in a tool that can flood a link by accident.
 
 ### An atomic resume checkpoint
 
@@ -55,4 +55,4 @@ zingela emits NDJSON to standard output. Feed it into a store (SQLite, or a colu
 
 ### Detectability experiments
 
-The stealth suite (jitter, decoys, OS-realistic fingerprints, alternate scan types), gated behind `--authorized-scan`, exists so that authorized testers can study how a scan looks to an intrusion detection system. Stand up a lab with your own IDS, scan your own targets, and measure which techniques change the alert profile and which do not. The 2016 Mirai botnet was caught in part because its scanning was loud and uniform. Understanding detectability is defensive knowledge. Using it to scan systems you do not own is not, and the gating is there to keep that distinction sharp.
+The stealth suite (jitter, decoys, OS-realistic fingerprints, alternate scan types), gated behind `--authorized-scan`, exists so that authorized testers can study how a scan looks to an intrusion detection system. Stand up a lab with your own IDS, scan your own targets, and measure which techniques change the alert profile and which do not. The 2016 Mirai botnet wrote the address of its target into the TCP sequence number of every probe, and that one pattern let researchers pick its scans out of all other traffic. Understanding detectability is defensive knowledge. Using it to scan systems you do not own is not, and the gating is there to keep that distinction sharp.
