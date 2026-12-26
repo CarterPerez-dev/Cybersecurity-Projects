@@ -1,0 +1,20 @@
+// ©AngelaMos | 2026
+// geo-credit.module.scss
+
+@use "../styles/mixins" as *;
+
+.credits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-16);
+}
+
+.credit {
+  @include mono(11px);
+  color: var(--text-secondary);
+  transition: color var(--ease);
+
+  &:hover {
+    color: var(--accent);
+  }
+}

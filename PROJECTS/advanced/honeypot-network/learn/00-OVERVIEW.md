@@ -85,9 +85,9 @@ hive serve
 cd frontend && pnpm install && pnpm dev
 ```
 
-Now nothing remaps the ports. The SSH honeypot is on port 2222, the API on port 8000, and the dashboard at http://localhost:5173. Recordings and the SSH host keys go to `data/` in the project directory.
+Now nothing remaps the ports. The SSH honeypot is on port 2222, the API on port 8000, and the dashboard at http://localhost:5173. Recordings, the SSH host keys, and the GeoIP databases go to `data/` in the project directory.
 
-On both routes the backend creates or updates the database schema when it starts, so there is no separate setup step.
+On both routes the backend creates or updates the database schema when it starts, and downloads the GeoIP databases for the attack map (65 MB). There is no separate setup step. The map itself stays empty for now, because your own address is a private one and has no location.
 
 ## Project Structure
 

@@ -3,6 +3,7 @@
 
 import { Link, useParams } from 'react-router-dom'
 import { useAttacker } from '@/api/hooks'
+import { GeoCredit } from '@/components/geo-credit'
 import { LoadState } from '@/components/load-state'
 import styles from './attackers.module.scss'
 
@@ -72,6 +73,8 @@ export function AttackerDetailPage() {
           </div>
         )}
       </div>
+
+      <GeoCredit />
     </div>
   )
 }

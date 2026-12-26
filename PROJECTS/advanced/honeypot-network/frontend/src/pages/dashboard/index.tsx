@@ -18,6 +18,7 @@ import {
 import type { CredentialEntry } from '@/api/types'
 import { AttackMap } from '@/components/attack-map'
 import { EventFeed } from '@/components/event-feed'
+import { GeoCredit } from '@/components/geo-credit'
 import { LoadState } from '@/components/load-state'
 import { StatCard } from '@/components/stat-card'
 import { useWebSocketStore } from '@/core/lib/websocket.store'
@@ -119,6 +120,7 @@ export function DashboardPage() {
           ) : (
             <LoadState error={attackers.failureReason} />
           )}
+          <GeoCredit />
         </section>
 
         <section className={styles.panel}>

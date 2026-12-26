@@ -4,6 +4,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAttackers } from '@/api/hooks'
+import { GeoCredit } from '@/components/geo-credit'
 import { LoadState } from '@/components/load-state'
 import { Pagination } from '@/components/pagination'
 import { PAGINATION } from '@/config'
@@ -64,6 +65,8 @@ export function AttackersPage() {
       ) : (
         <LoadState error={failureReason} />
       )}
+
+      <GeoCredit />
     </div>
   )
 }

@@ -25,6 +25,7 @@
 - Captures every attacker interaction: credentials, commands, file uploads, scanning patterns, tool fingerprints
 - Maps behavior to 15 MITRE ATT&CK techniques across 8 tactics with single-event and sliding-window detection
 - Extracts IOCs (IPs, URLs, domains, user-agents) with confidence scoring and deduplication
+- Looks up the country, city, and network of each attacker in free databases that it downloads and renews itself
 - Exports threat intelligence as STIX 2.1 bundles and firewall blocklists (iptables, nginx deny, plain text, CSV)
 - Records SSH sessions in asciicast v2 format, replayable in the browser via xterm.js
 - Streams events in real time via WebSocket to a React dashboard with attack maps, MITRE heatmaps, and session replay
@@ -37,7 +38,7 @@ cd Cybersecurity-Projects/PROJECTS/advanced/honeypot-network
 docker compose -f dev.compose.yml up -d
 ```
 
-On the first start the backend compiles inside its container and creates the database schema. The dashboard then loads at `http://localhost:56722`, or try the live demo at [honeypot-network.carterperez-dev.com](https://honeypot-network.carterperez-dev.com/). Connect to the SSH honeypot to see your first captured session:
+On the first start the backend compiles inside its container, creates the database schema, and downloads the databases for the attack map (65 MB, no account needed). The dashboard then loads at `http://localhost:56722`, or try the live demo at [honeypot-network.carterperez-dev.com](https://honeypot-network.carterperez-dev.com/). Connect to the SSH honeypot to see your first captured session:
 
 ```bash
 ssh root@localhost -p 1262
@@ -145,6 +146,7 @@ There the dashboard is on port 7119, and everybody who can reach the host can re
 | `GET /api/sessions/{id}/events` | Everything captured in one session, paginated, oldest first |
 | `GET /api/sessions/{id}/replay` | Asciicast v2 recording for session replay |
 | `GET /api/attackers` | Paginated attacker list with geo and tool info |
+| `GET /api/geo/credits` | Text and link to credit each source of the stored locations |
 | `GET /api/mitre/techniques` | Techniques the detector can report |
 | `GET /api/mitre/heatmap` | Technique detection counts for heatmap |
 | `GET /api/iocs` | Paginated IOC list |
@@ -208,10 +210,9 @@ Settings come from a YAML file, `config.yaml` unless `--config` names another on
 | `HIVE_DATABASE_URL` | `postgres://hive:hive@localhost:53743/hive?sslmode=disable` | PostgreSQL connection string |
 | `HIVE_REDIS_URL` | `redis://localhost:16329` | Redis server for the event stream |
 | `HIVE_REDIS_PASSWORD` | | Password for that Redis server |
-| `HIVE_GEOIP_DB_PATH` | `/usr/share/GeoIP/GeoLite2-City.mmdb` | MaxMind database for countries and cities |
-| `HIVE_GEOIP_ASN_DB_PATH` | `/usr/share/GeoIP/GeoLite2-ASN.mmdb` | MaxMind database for networks |
 | `HIVE_SSH_HOSTKEY_PATH` | `data/hostkey_ed25519` | Ed25519 host key. The RSA and ECDSA keys are stored next to it |
 | `HIVE_REPLAY_DIR` | `data/replays` | Directory for SSH session recordings |
+| `HIVE_GEOIP_DIR` | `data/geoip` | Directory for the databases of [countries and networks](#countries-and-networks) |
 | `HIVE_LOG_LEVEL` | `info` | Log level (debug, info, warn, error) |
 
 Other settings exist only in the file, such as how long a client may stay silent and how hive uses its databases. These are the defaults:
@@ -237,17 +238,23 @@ Hive does not start if the file contains a setting it does not know, so a typing
 
 ### Countries and Networks
 
-To show where attackers come from, hive needs two databases from MaxMind: GeoLite2-City for the location of an address and GeoLite2-ASN for the network it belongs to. They are free, but you need a [MaxMind account](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/) to download them, so they are not included. Everything else works without them, and all events count under the country `unknown`.
+To show where attackers come from, hive needs two databases: one for the location of an address and one for the network it belongs to. It downloads the free ones from [DB-IP](https://db-ip.com/db/lite.php) when it starts (65 MB, 135 MB on the disk) and renews them when they are 30 days old, even if it runs for months. That needs no account and no setup.
 
-Download both in the `mmdb` format and copy them into the volume that the backend reads them from:
+The first start waits for the download, but for 30 seconds at most. If a download fails, the log says so, and hive tries again every hour. Until then it uses the files it has. Without any, everything else works, and all events count under the country `unknown`.
+
+An address from a private network has no location either. That includes your own when you try hive out on your machine, so the map stays empty until somebody connects from the internet.
+
+DB-IP publishes its data under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and wants a link on every page that shows it. The dashboard has one below the map and on the pages of the attackers.
+
+If you have a [MaxMind account](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data/), you can use GeoLite2-City and GeoLite2-ASN instead. Download them in the `mmdb` format and copy them into the same directory:
 
 ```bash
-docker compose cp GeoLite2-City.mmdb backend:/usr/share/GeoIP/
-docker compose cp GeoLite2-ASN.mmdb backend:/usr/share/GeoIP/
+docker compose cp GeoLite2-City.mmdb backend:/data/geoip/
+docker compose cp GeoLite2-ASN.mmdb backend:/data/geoip/
 docker compose restart backend
 ```
 
-For the development stack, write `docker compose -f dev.compose.yml` instead of `docker compose`. Outside Docker, set `HIVE_GEOIP_DB_PATH` and `HIVE_GEOIP_ASN_DB_PATH` to the paths of your files. When hive starts, it logs a warning for each database that it does not find.
+For the development stack, write `docker compose -f dev.compose.yml` instead of `docker compose`. Outside Docker, set `HIVE_GEOIP_DIR` to the directory that holds your files. Hive prefers a file from MaxMind to the one from DB-IP, but it does not update that file for you. From then on, the dashboard credits MaxMind. The link to DB-IP stays as well if hive has used its databases before, because the locations that are already stored come from there.
 
 ## Project Structure
 

@@ -10,6 +10,10 @@ processed events, instantiates each enabled honeypot service, wires
 them into an errgroup, and blocks until signal or error. Every service
 implements types.Service and runs in its own goroutine.
 
+An event keeps the location that was known when it arrived. The services
+therefore wait while missing GeoIP databases are downloaded, but only
+for a moment, as the network may be slow or not there at all.
+
 The services stop first. The workers behind them do not see the signal.
 They finish once their queues are closed and empty, so that the last
 events and the ends of open sessions are stored, and are abandoned when
@@ -58,7 +62,8 @@ func newServeCmd() *cobra.Command {
 		Long: `Start the honeypot network with all enabled services. Each
 protocol honeypot runs in its own goroutine, publishing events
 to a shared event bus for processing and storage. Pending
-database migrations are applied first.`,
+database migrations are applied and missing GeoIP databases
+downloaded first.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runServe(cmd.Context())
 		},
@@ -97,7 +102,7 @@ func runServe(ctx context.Context) error {
 	}
 	defer func() { _ = redisStreamer.Close() }()
 
-	geoLookup, err := geo.NewLookup(cfg.GeoIP, logger)
+	geoLookup, err := geo.NewLookup(ctx, cfg.GeoIP, pgStore, logger)
 	if err != nil {
 		return fmt.Errorf("loading geoip database: %w", err)
 	}
@@ -136,18 +141,20 @@ func runServe(ctx context.Context) error {
 	background, abandon := context.WithCancel(
 		context.WithoutCancel(ctx),
 	)
+	geoReady := make(chan struct{})
 	var upkeep sync.WaitGroup
 	defer upkeep.Wait()
 	defer abandon()
 	upkeep.Go(func() { bus.ReportDrops(background, logger) })
 	upkeep.Go(func() { keepPartitions(background, pgStore, logger) })
+	upkeep.Go(func() { geoLookup.KeepCurrent(background, geoReady) })
 
 	var storage, stream errgroup.Group
 	storage.Go(func() error { return proc.Start(background) })
 	storage.Go(func() error { return journal.Start(background) })
 	stream.Go(func() error { return forwarder.Start(background) })
 
-	err = runServices(ctx, services, &logger)
+	err = runServices(ctx, services, geoReady, &logger)
 
 	deadline := time.AfterFunc(
 		config.DefaultShutdownTimeout, abandon,
@@ -168,8 +175,17 @@ func runServe(ctx context.Context) error {
 func runServices(
 	ctx context.Context,
 	services []types.Service,
+	geoReady <-chan struct{},
 	logger *zerolog.Logger,
 ) error {
+	select {
+	case <-geoReady:
+	case <-ctx.Done():
+	case <-time.After(config.DefaultGeoIPStartupWait):
+		logger.Warn().
+			Msg("geoip download takes long, starting without it")
+	}
+
 	logger.Info().
 		Int("services", len(services)).
 		Msg("starting honeypot network")

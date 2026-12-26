@@ -23,6 +23,9 @@ export const API_ENDPOINTS = {
     LIST: '/attackers',
     BY_ID: (id: string | number) => `/attackers/${id}`,
   },
+  GEO: {
+    CREDITS: '/geo/credits',
+  },
   MITRE: {
     TECHNIQUES: '/mitre/techniques',
     HEATMAP: '/mitre/heatmap',
@@ -66,6 +69,10 @@ export const QUERY_KEYS = {
       [...QUERY_KEYS.ATTACKERS.ALL, 'list', { limit, offset, since }] as const,
     BY_ID: (id: string | number) =>
       [...QUERY_KEYS.ATTACKERS.ALL, 'detail', id] as const,
+  },
+  GEO: {
+    ALL: ['geo'] as const,
+    CREDITS: () => [...QUERY_KEYS.GEO.ALL, 'credits'] as const,
   },
   MITRE: {
     ALL: ['mitre'] as const,

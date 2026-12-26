@@ -29,7 +29,7 @@ linters:
     paths:
       - vendor
       - testdata
-      - data
+      - ^data/
     rules:
       - path: _test\.go
         linters:

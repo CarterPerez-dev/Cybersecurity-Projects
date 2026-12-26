@@ -88,7 +88,7 @@ This design means a slow WebSocket client or a backed-up database writer can nev
 
 A pool of worker goroutines consumes events from the bus and runs them through an enrichment pipeline:
 
-1. GeoIP lookup adds country, city, ASN, and coordinates to each event's source IP, if the MaxMind databases are installed
+1. GeoIP lookup adds country, city, ASN, and coordinates to each event's source IP, unless the address is a private one or the databases are missing
 2. MITRE technique detector evaluates both single-event rules (event types and command patterns) and multi-event sliding windows (brute force detection), returning fully populated `MITREDetection` objects with tactic, confidence, and evidence already filled in
 3. The enriched event is published on the feed, described below
 4. The IOC extractor finds indicators in the event and names the attacker's tool
@@ -119,6 +119,16 @@ Redis serves as the real-time streaming layer. Events are published to a Redis s
 The MITRE detector maintains per-IP state to detect multi-event patterns. It tracks authentication attempts in a sliding window (5 attempts in 5 minutes triggers brute force detection) and service connections (3 different services in 60 seconds triggers service scan detection, once per window). It forgets an address that has been silent for longer than these windows, so a scan from thousands of addresses does not fill the memory.
 
 The IOC extractor pulls IP addresses, URLs, domains, and user-agent strings from event data. Extracted IOCs are deduplicated by type and value, with confidence scores based on how they were observed (exploit attempts get 95%, passive connections get 50%).
+
+### GeoIP Databases (`internal/geo/`)
+
+One database knows the location of an address and another one the network it belongs to. `KeepCurrent` downloads both from DB-IP and renews them when they are 30 days old. Hive takes care of that itself, as it does of the migrations and the partitions. A deployment therefore needs no extra container and no scheduled job, and a sensor outside Docker has locations as well.
+
+Nothing depends on that download. The workers use the files that are there, and a new file takes the place of the old one between two lookups. Only a sensor that lacks one of the two files waits for it when it starts, for up to 30 seconds, because an event keeps the location that was known when it arrived.
+
+MaxMind publishes its databases in the same format, with the same fields. If the directory contains one of them, hive uses it for its part, the locations or the networks, and leaves out that download. The other part still comes from DB-IP.
+
+Both suppliers ask for a credit on every page that shows their data. The files in use cannot tell whose data a page shows, because it shows stored locations, and the owner of the sensor may have switched to other files since then. Before the first lookup in a database, hive therefore writes its source into the table `geo_sources`. The dashboard gets the credits for everybody in that table from `/api/geo/credits`. Rolling back the migration that creates the table leaves it in place, because the locations stay as well and still need their credit.
 
 ### Dashboard API (`internal/api/`)
 

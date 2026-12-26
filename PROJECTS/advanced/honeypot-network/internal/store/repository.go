@@ -6,10 +6,10 @@ Repository interfaces for all persistent data access
 
 Defines the contracts that the pgx implementation fulfills. Each
 interface is scoped to a single domain: sensors, events, sessions,
-attackers, credentials, captured files, IOCs, and MITRE detections.
-Consumers depend on interfaces, never on concrete implementations.
-Methods that return one page of a list also return the size of the
-whole list.
+attackers, sources of locations, credentials, captured files, IOCs, and
+MITRE detections. Consumers depend on interfaces, never on concrete
+implementations. Methods that return one page of a list also return the
+size of the whole list.
 */
 
 package store
@@ -79,6 +79,11 @@ type AttackerRepository interface {
 	) ([]*types.Attacker, int64, error)
 }
 
+type GeoSourceRepository interface {
+	AddGeoSource(ctx context.Context, name string) error
+	GeoSources(ctx context.Context) ([]string, error)
+}
+
 type CredentialRepository interface {
 	InsertCredential(
 		ctx context.Context, c *types.Credential,
@@ -144,6 +149,7 @@ type Store interface {
 	EventRepository
 	SessionRepository
 	AttackerRepository
+	GeoSourceRepository
 	CredentialRepository
 	FileRepository
 	IOCRepository

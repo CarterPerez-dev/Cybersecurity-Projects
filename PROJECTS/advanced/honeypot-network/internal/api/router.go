@@ -160,6 +160,8 @@ func (s *Server) buildRouter() *chi.Mux {
 			r.Get("/{id}", s.handleAttackerByID)
 		})
 
+		r.Get("/geo/credits", s.handleGeoCredits)
+
 		r.Route("/mitre", func(r chi.Router) {
 			r.Get(
 				"/techniques",

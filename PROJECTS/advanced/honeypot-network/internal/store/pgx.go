@@ -601,6 +601,32 @@ func (s *PgxStore) TopAttackers(
 	return attackers, total, rows.Err()
 }
 
+func (s *PgxStore) AddGeoSource(
+	ctx context.Context, name string,
+) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO geo_sources (name) VALUES ($1)
+		ON CONFLICT DO NOTHING`,
+		name,
+	)
+	if err != nil {
+		return fmt.Errorf("adding geo source: %w", err)
+	}
+	return nil
+}
+
+func (s *PgxStore) GeoSources(
+	ctx context.Context,
+) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT name FROM geo_sources ORDER BY name`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("querying geo sources: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func (s *PgxStore) InsertCredential(
 	ctx context.Context, c *types.Credential,
 ) error {

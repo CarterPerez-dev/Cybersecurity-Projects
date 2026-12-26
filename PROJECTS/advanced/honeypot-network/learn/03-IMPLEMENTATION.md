@@ -26,9 +26,9 @@ internal/
 ├── api/            # Chi REST router + WebSocket handler
 ├── config/         # YAML + env loading, all constants
 ├── session/        # Thread-safe tracker, journal, asciicast v2 recorder
-├── geo/            # MaxMind GeoIP lookup
+├── geo/            # GeoIP lookup, download and renewal of its databases
 ├── ratelimit/      # Per-IP token buckets for connections and events
-├── testkit/        # Runs one service or an empty database for a test
+├── testkit/        # Runs one service or an empty database for a test, holds small GeoIP databases
 └── ui/             # Terminal banner, colors, spinner, symbols
 ```
 
@@ -126,6 +126,20 @@ Replies need a limit too. A client can store one large value and then ask for it
 
 The imitated server has no password, and `handleAuth` answers what a real one without a password does. `AUTH <password>` gets an error that says so, and `AUTH <username> <password>` gets `WRONGPASS`, since no such user exists. Both are stored as failed logins. The user `default` does exist and needs no password, so `AUTH default` succeeds with any, and that is stored as a successful login. `INFO` shows a `run_id`, which a real server draws at random whenever it starts. `newIdentity` does the same, because a fixed value would give away every installation of Hive at once.
 
+## GeoIP Lookup
+
+`Lookup.Resolve` asks two databases about an address. One knows the country, the city, and the coordinates, the other one the number and the owner of the network. Both are files in the MaxMind format, a binary tree with one level for each bit of an address. A lookup is a walk of at most 128 steps, even in a file of 125 MB, and the reader maps that file into memory instead of loading it.
+
+`KeepCurrent` in download.go runs for as long as hive does. Every hour it checks whether a file is missing or older than 30 days, and if so, downloads it. DB-IP publishes new files at the start of a month, under names like `dbip-city-lite-2026-12.mmdb.gz`. For some hours the new one can be missing, and then `request` asks for that of the month before. It gets there by going back as many days as the month has had so far. Going back one month with `AddDate(0, -1, 0)` fails on March 31, because Go turns February 31 into a day in March.
+
+A server can also accept a connection and then send nothing. `download` gives up after 30 minutes, and neither the other file nor the next attempt should have to wait for that. `update` therefore downloads both files at the same time, and `KeepCurrent` creates its ticker before the first attempt. A ticker created afterwards would start the hour until the next attempt only when the failed one is over.
+
+A download that breaks off must not cost hive the file it already has. `download` therefore unpacks into a second file that ends in `.part`. Two checks follow. The archive ends with its checksum and length, which the gzip reader compares, and `maxminddb.Open` looks for the metadata that every database has. Only then does `os.Rename` put the new file in the place of the old one. A rename happens at once or not at all, so there is never half a database under the name that the next start reads.
+
+Neither check would notice if two processes wrote into the same `.part` file, for example because somebody started hive twice. The second one would empty the file, and the first one would go on where it was, with nothing but zeros in the gap between them. The checksum would still be right, because it belongs to what has arrived and not to what is in the file, and the metadata comes last and would be intact. `download` therefore puts random characters into the name, so every download has a file of its own. That has a price: a process that is killed leaves a file behind that no later download overwrites. `database.removeLeftovers` deletes such a file once it is older than any download can be.
+
+Four workers look up addresses all the time, and one of them could be busy in the old file. Closing the reader takes that file out of memory, and a worker that still reads there ends the whole process with a memory fault that no `recover` catches. `database.find` therefore holds a read lock during the lookup, and `database.replace` closes the old reader only when it has the write lock.
+
 ## MITRE Detection Engine
 
 The detector in `mitre/detector.go` combines two detection strategies.
@@ -210,15 +224,15 @@ The React frontend uses a layered architecture:
 
 **Core layer**: Axios HTTP client with a response interceptor that normalizes errors into typed `ApiError` objects. React Router v7 browser router. A Zustand WebSocket store that maintains a buffer of the 200 most recent live events and a running total event counter. The WebSocket store implements exponential backoff reconnection starting at 1 second and capping at 30 seconds, so the dashboard recovers automatically from backend restarts without a page refresh.
 
-**API layer**: TypeScript types that mirror the Go types, and TanStack Query v5 hooks for each endpoint. The types are derived from Zod v4 schemas in `api/types`. Responses are not checked against the schemas, so a change to the API has to be made on both sides. Hooks use the named query strategies in `core/api/query.config.ts`: `live` (refetched every 10s) for the event list and the overview numbers, `slow` (60s) for attackers, countries, credentials, and the heatmap, `standard` (whenever the page opens) for sessions and IOCs, and `static` (once) for the MITRE technique catalog.
+**API layer**: TypeScript types that mirror the Go types, and TanStack Query v5 hooks for each endpoint. The types are derived from Zod v4 schemas in `api/types`. Responses are not checked against the schemas, so a change to the API has to be made on both sides. Hooks use the named query strategies in `core/api/query.config.ts`: `live` (refetched every 10s) for the event list and the overview numbers, `slow` (60s) for attackers, countries, credentials, the heatmap, and the credits for the locations, `standard` (whenever the page opens) for sessions and IOCs, and `static` (once) for the MITRE technique catalog.
 
 A failed request must not look like a quiet day. When a first load fails, the `LoadState` component shows the reason where the data would be, and a number on the dashboard becomes a dash. When a refresh fails, the page keeps the data it has, and `handleQueryCacheError` raises a Sonner toast. `LoadState` gets the `failureReason` of the query and not its `error`. With no data to show, `error` is empty again while the next refresh and its retries are running, and an outage would read "LOADING ..." for much of the time.
 
-**Component layer**: Reusable UI components (StatCard, ServiceBadge, EventFeed, Pagination, LoadState, AttackMap, SessionPlayer) that compose into pages. The AttackMap uses react-leaflet, but the world behind the markers is a drawing that ships with the dashboard. A map service would want an API key sooner or later, and it would learn who watches the sensor and when. The SessionPlayer uses xterm.js to replay asciicast v2 recordings with play/pause/speed controls, in a terminal of the size that the attacker had.
+**Component layer**: Reusable UI components (StatCard, ServiceBadge, EventFeed, Pagination, LoadState, AttackMap, GeoCredit, SessionPlayer) that compose into pages. The AttackMap uses react-leaflet, but the world behind the markers is a drawing that ships with the dashboard. A map service would want an API key sooner or later, and it would learn who watches the sensor and when. The GeoCredit names the sources of the stored locations, which is a condition of their licenses. It belongs on every page that shows a location, and `locations.test.tsx` checks those pages. The SessionPlayer uses xterm.js to replay asciicast v2 recordings with play/pause/speed controls, in a terminal of the size that the attacker had.
 
 **Page layer**: Six pages (Dashboard, Events, Sessions, Attackers, MITRE, Intel) that combine components with data from hooks. A session has its own page with the replay and everything that was captured: commands, queries, requests, and passwords. React renders those values as text, so markup sent by an attacker is shown and never interpreted.
 
-**Tooling**: Biome handles both linting and formatting (replacing ESLint + Prettier with a single config). SCSS modules with OKLCH color tokens (`_tokens.scss`) provide the design system — OKLCH gives perceptually uniform color manipulation for the threat severity palette.
+**Tooling**: Biome handles both linting and formatting (replacing ESLint + Prettier with a single config). Vitest runs the tests of the pages, with an imitated browser and prepared API responses. SCSS modules with OKLCH color tokens (`_tokens.scss`) provide the design system — OKLCH gives perceptually uniform color manipulation for the threat severity palette.
 
 ## Build and Deploy
 
@@ -233,8 +247,9 @@ cd frontend && pnpm dev  # Start Vite dev server with proxy
 
 Tests:
 ```bash
-just test            # Everything that needs no database
+just test            # Everything in Go that needs no database
 just test-db         # Storage and end-to-end tests on a real PostgreSQL
+just test-frontend   # Pages of the dashboard
 ```
 
 `just test-db` starts a PostgreSQL container without network access, runs the tests inside it, and removes it again. Every test creates its own empty database, so the first start on a new server is covered as well.
@@ -244,4 +259,4 @@ Production:
 just up -d           # Multi-stage Docker build + nginx reverse proxy
 ```
 
-The production build compiles the Go binary with `CGO_ENABLED=0` into a `scratch` container (no OS, just the binary), and builds the React app into static files served by nginx. The migrations are embedded in the binary, so the image does not carry them separately. `compose.yml` limits the backend to one CPU and 512 MB of memory. `GOMEMLIMIT` is a little lower, so the garbage collector frees memory before the container reaches its limit. The nginx config proxies `/api/*` to the backend and `/ws/*` with WebSocket upgrade headers.
+The production build compiles the Go binary with `CGO_ENABLED=0` into a `scratch` container (no OS, just the binary and the root certificates that it needs for HTTPS), and builds the React app into static files served by nginx. The migrations are embedded in the binary, so the image does not carry them separately. `compose.yml` limits the backend to one CPU and 512 MB of memory. `GOMEMLIMIT` is a little lower, so the garbage collector frees memory before the container reaches its limit. The nginx config proxies `/api/*` to the backend and `/ws/*` with WebSocket upgrade headers.

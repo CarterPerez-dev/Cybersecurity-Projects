@@ -78,7 +78,7 @@ services:
     volumes:
       - replays:/data/replays
       - hostkeys:/data
-      - geoipdata:/usr/share/GeoIP
+      - geoipdata:/data/geoip
 
   frontend:
     build:

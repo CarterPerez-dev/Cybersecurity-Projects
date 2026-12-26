@@ -55,6 +55,7 @@ services:
       HIVE_SENSOR_ID: hive-dev
       HIVE_SSH_HOSTKEY_PATH: /data/hostkey_ed25519
       HIVE_REPLAY_DIR: /data/replays
+      HIVE_GEOIP_DIR: /data/geoip
       HIVE_LOG_LEVEL: debug
       HIVE_API_HOST: 0.0.0.0
       HIVE_CORS_ORIGINS: "http://localhost:5173,http://localhost:3000"
@@ -81,7 +82,7 @@ services:
       - dev-gocache:/root/.cache/go-build
       - dev-replays:/data/replays
       - dev-hostkeys:/data
-      - dev-geoipdata:/usr/share/GeoIP
+      - dev-geoipdata:/data/geoip
 
   frontend:
     build:
