@@ -152,7 +152,18 @@ needs_unix = pytest.mark.skipif(
 
 # The ordinary commands our scripts use. The pretend computer borrows
 # these from the real one
-SYSTEM_COMMANDS = ("basename", "bash", "cat", "chmod", "dirname", "grep", "mkdir", "sh")
+SYSTEM_COMMANDS = (
+    "basename",
+    "bash",
+    "cat",
+    "chmod",
+    "dirname",
+    "grep",
+    "mkdir",
+    "mktemp",
+    "rm",
+    "sh",
+)
 
 # A stand-in command that repeats what it was told to do
 ECHO = '#!/bin/sh\necho "$(basename "$0") $*"\n'
@@ -268,6 +279,22 @@ def test_installer_runs_the_tests_before_it_says_complete(computer: Path) -> Non
     add_command(computer, "just")
     output = run_on(computer, "bash", "install.sh").stdout
     assert output.index("\njust test\n") < output.index("Install complete!")
+
+
+@needs_unix
+def test_installer_keeps_out_of_tmp(computer: Path) -> None:
+    """
+    The tests get a folder in your home for their temporary files
+
+    Some computers do not let a program run from /tmp. The folder has to
+    be gone when the installer is done
+    """
+    # A stand-in for just that says which folder it was given
+    add_command(computer, "just", '#!/bin/sh\necho "$1 uses $(cd "$TMPDIR" && pwd)"\n')
+    lines = run_on(computer, "bash", "install.sh").stdout.splitlines()
+    [folder] = [line.split()[-1] for line in lines if line.startswith("test uses")]
+    assert folder.startswith(str(computer / "home"))
+    assert not Path(folder).exists()
 
 
 @needs_unix

@@ -174,7 +174,7 @@ Open a new terminal and try again. The install script puts both tools in `~/.loc
 Did the script say "Could not write to" and the name of a file? Then it was not allowed to change the file that sets up your PATH. Usually that file belongs to `root`, because it was created with `sudo`. `sudo chown "$USER" ~/.bashrc` gives it back to you (use the file name from the message). Then run `./install.sh` again. It is safe to repeat, and it only does what is not done yet.
 
 **Tests fail right after install**
-The last thing `./install.sh` checks is that every test passes. If one doesn't, a file has probably changed by accident: `git status` lists the files that differ from the original. (Downloaded a ZIP instead of using git? Unpack it again.) If nothing has changed, rebuild the virtual environment with `just clean` and then `just setup`.
+The last thing `./install.sh` checks is that every test passes. If one doesn't, a file has probably changed by accident: `git status` lists the files that differ from the original. (Downloaded a ZIP instead of using git? Unpack it again.) If nothing has changed, rebuild the virtual environment with `just clean` and then `just setup`. If `just test` fails with `Permission denied` although `./install.sh` ran through, your computer forbids programs in `/tmp`, and the tests start some there. `TMPDIR="$HOME/.cache" just test` puts them somewhere else.
 
 **`Request failed:` when scanning a real URL**
 The rest of the line says why. If you are behind a corporate firewall or VPN, some sites may refuse to respond, or they may block the scanner's default User-Agent. That is not a bug in the code, it is the world being annoying. Try a different URL like `https://example.com` first to confirm the basic plumbing works.

@@ -86,6 +86,22 @@ read_options() {
 }
 
 # -----------------------------------------------------------------------------
+# Temporary files — in your home folder instead of /tmp
+# -----------------------------------------------------------------------------
+# A program that needs a folder for a moment takes the one that TMPDIR
+# names, or else /tmp. The tests in step 5 start little programs from it,
+# and some computers forbid that in /tmp.
+make_temporary_folder() {
+    mkdir -p "$HOME/.cache"
+    # `mktemp -d` makes a new folder and replaces the X's with random letters.
+    TMPDIR="$(mktemp -d "$HOME/.cache/install.XXXXXX")"
+    export TMPDIR
+    # `trap ... EXIT` runs a command when this script ends, for whatever
+    # reason. So the folder never stays behind.
+    trap 'rm -rf "$TMPDIR"' EXIT
+}
+
+# -----------------------------------------------------------------------------
 # Step 1 — Confirm curl is on the system
 # -----------------------------------------------------------------------------
 check_curl() {
@@ -264,6 +280,7 @@ main() {
     echo ""
 
     check_curl
+    make_temporary_folder
     install_uv
     install_just
     project_setup
