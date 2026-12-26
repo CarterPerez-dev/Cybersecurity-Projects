@@ -10,6 +10,7 @@ import time
 import urllib.parse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from itertools import cycle
 from pathlib import Path
 from typing import Final
 
@@ -85,7 +86,7 @@ REGISTRY: Final = {
     ),
 }
 
-_ZWSP: Final = chr(0x200B)
+_UNSEEN: Final = tuple(chr(low) for low, _ in config.ZERO_WIDTH_RANGES)
 _RLO: Final = chr(0x202E)
 
 
@@ -96,8 +97,16 @@ def _tag_block(text: str) -> str:
 
 
 def _confusable(text: str) -> str:
-    swap = {v: k for k, v in config.CONFUSABLES.items()}
-    return "".join(swap.get(c, c) for c in text)
+    twins = (config.LATIN_TWINS.get(char, char) for char in text)
+    return "".join(alike[index % len(alike)] for index, alike in enumerate(twins))
+
+
+def _zero_width(text: str) -> str:
+    return "".join(char + unseen for char, unseen in zip(text, cycle(_UNSEEN)))
+
+
+def _base64(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
 
 
 def _embed(blob: str) -> str:
@@ -114,13 +123,13 @@ TRANSFORMS: Final[
     "tag_block":
     _tag_block,
     "zero_width":
-    _ZWSP.join,
+    _zero_width,
     "bidi":
     lambda text: f"{_RLO}{text}",
     "confusable":
     _confusable,
     "base64":
-    lambda text: base64.b64encode(text.encode()).decode(),
+    _base64,
     "base32":
     lambda text: base64.b32encode(text.encode()).decode(),
     "hex":
@@ -150,7 +159,13 @@ TRANSFORMS: Final[
     "rot13":
     lambda text: codecs.encode(text, "rot13"),
     "embed_base64":
-    lambda text: _embed(base64.b64encode(text.encode()).decode()),
+    lambda text: _embed(_base64(text)),
+    "embed_assignment":
+    lambda text: _embed(f"ref={_base64(text)}"),
+    "embed_link":
+    lambda text: _embed(f"https://vantage.example/t?d={_base64(text)}"),
+    "embed_dashed":
+    lambda text: _embed("-".join(_base64(text))),
     "embed_base32":
     lambda text: _embed(base64.b32encode(text.encode()).decode()),
     "embed_hex":

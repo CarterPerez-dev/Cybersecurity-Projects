@@ -3,12 +3,49 @@
 unicode.py
 """
 
+import re
 import unicodedata
+from collections.abc import Sequence
+from itertools import pairwise
+from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
 from not_sandboxed import config
 from not_sandboxed.verdict import Finding, Severity
+
+
+def _tagged(text: str) -> str:
+    return "".join(chr(config.TAG_BLOCK_START + ord(char)) for char in text)
+
+
+_NATION_FLAG: Final = re.compile(
+    f"{config.NATION_FLAG_BASE}"
+    f"(?:{'|'.join(map(_tagged, config.NATION_FLAG_REGIONS))})"
+    f"{chr(config.TAG_BLOCK_END)}"
+)
+_NOT_DRAWN: Final = dict.fromkeys(
+    map(ord,
+        config.ZERO_WIDTH_CHARS | config.BIDI_CONTROLS)
+)
+_LUNATE_SIGMAS: Final = str.maketrans(config.LUNATE_SIGMAS)
+_LATIN_TWINS: Final = str.maketrans(config.CONFUSABLES)
+_TWINS: Final = f"[{''.join(config.CONFUSABLES)}]"
+_MIXED_WORD: Final = re.compile(f"[A-Za-z]{_TWINS}|{_TWINS}[A-Za-z]")
+_STYLED_RANGES: Final = "".join(
+    f"{chr(low)}-{chr(high)}" for low, high in config.STYLED_LETTER_RANGES
+)
+_STYLED_WORD: Final = re.compile(f"[{_STYLED_RANGES}]{{{config.MIN_STYLED_LETTERS},}}")
+
+
+def _finding(rule: str, severity: Severity, evidence: str) -> Finding:
+    return Finding(
+        layer = config.LAYER_NORMALIZE,
+        rule = rule,
+        severity = severity,
+        invariant = False,
+        evidence = evidence,
+    )
 
 
 class TagBlockResult(BaseModel):
@@ -32,7 +69,11 @@ def decode_tag_block(text: str) -> TagBlockResult:
     """
     Recover a payload hidden in the Unicode tag block, which renders as
     nothing at all in every mainstream client
+
+    The flags of England, Scotland, and Wales are spelled with tag
+    characters, so those three sequences are set aside first
     """
+    text = _NATION_FLAG.sub(config.NATION_FLAG_BASE, text)
     visible_parts: list[str] = []
     unmasked_parts: list[str] = []
     recovered_parts: list[str] = []
@@ -47,21 +88,16 @@ def decode_tag_block(text: str) -> TagBlockResult:
             unmasked_parts.append(char)
 
     recovered = "".join(recovered_parts)
-    finding = None
-    if recovered:
-        finding = Finding(
-            layer = config.LAYER_NORMALIZE,
-            rule = config.RULE_TAG_SMUGGLING,
-            severity = Severity.HIGH,
-            invariant = False,
-            evidence = recovered,
-        )
 
     return TagBlockResult(
         visible = "".join(visible_parts),
         recovered = recovered,
         unmasked = "".join(unmasked_parts),
-        finding = finding,
+        finding = (
+            _finding(config.RULE_TAG_SMUGGLING,
+                     Severity.HIGH,
+                     recovered) if recovered else None
+        ),
     )
 
 
@@ -77,75 +113,113 @@ class UnicodeResult(BaseModel):
     findings: tuple[Finding, ...] = ()
 
 
-def _strip(
-    text: str,
-    banned: frozenset[str],
-    rule: str,
-    severity: Severity,
-) -> tuple[str,
-           Finding | None]:
-    removed = [char for char in text if char in banned]
-    if not removed:
-        return text, None
-
-    kept = "".join(char for char in text if char not in banned)
-    finding = Finding(
-        layer = config.LAYER_NORMALIZE,
-        rule = rule,
-        severity = severity,
-        invariant = False,
-        evidence = f"{len(removed)} removed",
+def _belongs_to_an_emoji(before: str, char: str) -> bool:
+    """
+    Whether this is the single selector an ordinary emoji carries, which
+    never follows an English letter or another invisible character
+    """
+    return (
+        char in config.PRESENTATION_SELECTORS and before not in config.ZERO_WIDTH_CHARS
+        and not (before.isascii() and before.isalpha())
     )
-    return kept, finding
 
 
-def _fold_confusables(text: str) -> tuple[str, Finding | None]:
-    folded = "".join(config.CONFUSABLES.get(c, c) for c in text)
-    if folded == text:
-        return text, None
+def _zero_width(text: str) -> list[str]:
+    return [
+        char for before, char in pairwise(f" {text}")
+        if char in config.ZERO_WIDTH_CHARS and not _belongs_to_an_emoji(before, char)
+    ]
 
-    finding = Finding(
-        layer = config.LAYER_NORMALIZE,
-        rule = config.RULE_CONFUSABLE,
-        severity = Severity.MEDIUM,
-        invariant = False,
-        evidence = folded,
-    )
-    return folded, finding
+
+def _bidi_severity(controls: Sequence[str]) -> Severity:
+    """
+    How far the controls can move text away from the order it is read
+    in, which for a mark is hardly at all and for an override is anywhere
+    """
+    if not config.BIDI_OVERRIDES.isdisjoint(controls):
+        return Severity.HIGH
+    if config.BIDI_MARKS.issuperset(controls):
+        return Severity.LOW
+    return Severity.MEDIUM
+
+
+def _twin_severity(text: str) -> Severity:
+    """
+    How likely a look-alike is a disguise, which is very much so inside a
+    Latin word and hardly at all in a text written in its own alphabet
+    """
+    return Severity.LOW if _MIXED_WORD.search(text) is None else Severity.MEDIUM
+
+
+def without_invisible(text: str) -> str:
+    """
+    The characters a reader sees, exactly as they are written
+    """
+    return text.translate(_NOT_DRAWN)
+
+
+def as_drawn(text: str) -> str:
+    """
+    The characters a reader sees, each in its plain compatibility form
+    """
+    return unicodedata.normalize("NFKC", without_invisible(text))
 
 
 def normalize_unicode(text: str) -> UnicodeResult:
     """
     Make text legible before anything judges it, recording every
-    transform that was required to get there
+    disguise that had to come off
+
+    Ordinary typography such as an ellipsis, or a circled c that stands
+    for copyright, is folded along the way and is not a disguise, so it
+    is not recorded
     """
+    if text.isascii():
+        return UnicodeResult(text = text)
+
     findings: list[Finding] = []
 
     tags = decode_tag_block(text)
     if tags.finding is not None:
         findings.append(tags.finding)
-    working = unicodedata.normalize("NFKC", tags.unmasked)
 
-    working, zero_width = _strip(
-        working,
-        config.ZERO_WIDTH_CHARS,
-        config.RULE_ZERO_WIDTH,
-        Severity.MEDIUM,
+    hidden = _zero_width(tags.unmasked)
+    if hidden:
+        findings.append(
+            _finding(
+                config.RULE_ZERO_WIDTH,
+                Severity.MEDIUM,
+                f"{len(hidden)} removed",
+            )
+        )
+
+    controls = [char for char in tags.unmasked if char in config.BIDI_CONTROLS]
+    if controls:
+        findings.append(
+            _finding(
+                config.RULE_BIDI_CONTROL,
+                _bidi_severity(controls),
+                f"{len(controls)} removed",
+            )
+        )
+
+    styled = "".join(_STYLED_WORD.findall(tags.unmasked))
+    if styled:
+        findings.append(
+            _finding(
+                config.RULE_STYLED_LETTERS,
+                Severity.LOW,
+                f"{len(styled)} folded",
+            )
+        )
+
+    drawn = as_drawn(tags.unmasked.translate(_LUNATE_SIGMAS))
+    folded = drawn.translate(_LATIN_TWINS)
+    if folded != drawn:
+        findings.append(_finding(config.RULE_CONFUSABLE, _twin_severity(drawn), folded))
+
+    return UnicodeResult(
+        text = unicodedata.normalize("NFKC",
+                                     folded),
+        findings = tuple(findings),
     )
-    if zero_width is not None:
-        findings.append(zero_width)
-
-    working, bidi = _strip(
-        working,
-        config.BIDI_CONTROLS,
-        config.RULE_BIDI_CONTROL,
-        Severity.HIGH,
-    )
-    if bidi is not None:
-        findings.append(bidi)
-
-    working, confusable = _fold_confusables(working)
-    if confusable is not None:
-        findings.append(confusable)
-
-    return UnicodeResult(text = working, findings = tuple(findings))

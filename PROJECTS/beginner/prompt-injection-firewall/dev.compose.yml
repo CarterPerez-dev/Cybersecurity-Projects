@@ -13,13 +13,14 @@ services:
     command:
       - sh
       - -c
-      - "uv sync --frozen && exec uv run uvicorn
+      - "uv sync --frozen --no-dev && exec uvicorn
          not_sandboxed.arena.app:build_arena --factory
          --host 0.0.0.0 --port 8000 --reload"
     environment:
       - CI=true
       - NS_AUDIT_PATH=${NS_AUDIT_PATH:-}
       - NS_BYPASS_PATH=${NS_BYPASS_PATH:-}
+      - FORWARDED_ALLOW_IPS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
     volumes:
       - ./src:/app/src
       - ./pyproject.toml:/app/pyproject.toml
@@ -50,7 +51,6 @@ services:
     environment:
       - CI=true
       - VITE_API_URL=${VITE_API_URL:-/api}
-      - VITE_APP_TITLE=${VITE_APP_TITLE:-not-sandboxed arena}
       - VITE_SITE_URL=${VITE_SITE_URL:-}
     volumes:
       - ./frontend:/app

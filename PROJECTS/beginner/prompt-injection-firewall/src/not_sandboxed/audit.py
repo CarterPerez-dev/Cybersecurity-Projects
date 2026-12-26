@@ -6,15 +6,36 @@ audit.py
 import hashlib
 import json
 import os
+import re
+import threading
 from pathlib import Path
+from typing import Final
 
 from not_sandboxed import config
 from not_sandboxed.context import Context, Span
 from not_sandboxed.verdict import Finding, Verdict
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()[: config.AUDIT_DIGEST_CHARS]
+_PLAIN_LABEL: Final = re.compile(config.PLAIN_LABEL_PATTERN)
+
+
+def digest(text: str) -> str:
+    """
+    A fingerprint that matches two records without keeping what was in
+    them, defined for any string a request can carry
+    """
+    raw = text.encode("utf-8", "surrogatepass")
+    return hashlib.sha256(raw).hexdigest()[: config.AUDIT_DIGEST_CHARS]
+
+
+def label(text: str) -> str:
+    """
+    A name somebody else chose, spelled out only when nobody could read
+    it as anything but a name
+    """
+    if _PLAIN_LABEL.fullmatch(text) is not None:
+        return text
+    return config.DIGESTED_LABEL.format(digest = digest(text))
 
 
 def _span_entry(span: Span) -> dict[str, str | None]:
@@ -22,8 +43,10 @@ def _span_entry(span: Span) -> dict[str, str | None]:
     return {
         "trust":
         str(span.trust),
-        "origin":
-        (f"{origin.channel}:{_digest(origin.ref)}" if origin is not None else None),
+        "origin": (
+            f"{label(origin.channel)}:{digest(origin.ref)}"
+            if origin is not None else None
+        ),
     }
 
 
@@ -34,7 +57,7 @@ def _finding_entry(finding: Finding) -> dict[str, object]:
         "severity": finding.severity.name,
         "invariant": finding.invariant,
         "span_index": finding.span_index,
-        "evidence_digest": _digest(finding.evidence),
+        "evidence_digest": digest(finding.evidence),
     }
 
 
@@ -61,9 +84,13 @@ class AuditLog:
     """
     An append-only JSONL sink that writes nothing at all when no path
     is configured, so the default posture keeps no records
+
+    A full file is renamed and the one renamed before it is dropped,
+    because whoever sends the requests decides how much gets logged
     """
     def __init__(self, path: Path | None = None) -> None:
         self.path = path
+        self._lock = threading.Lock()
         if path is not None:
             path.parent.mkdir(parents = True, exist_ok = True)
 
@@ -81,8 +108,14 @@ class AuditLog:
         if self.path is None:
             return
 
-        with self.path.open("ab") as sink:
-            sink.write(audit_record(verdict, ctx))
+        record = audit_record(verdict, ctx)
+        with self._lock:
+            written = self.path.stat().st_size if self.path.exists() else 0
+            if written and written + len(record) > config.MAX_AUDIT_BYTES:
+                older = config.OLDER_AUDIT_NAME.format(name = self.path.name)
+                self.path.replace(self.path.with_name(older))
+            with self.path.open("ab") as sink:
+                sink.write(record)
 
 
 def audit_log_from_env(variable: str) -> AuditLog:

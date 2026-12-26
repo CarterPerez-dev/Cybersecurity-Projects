@@ -108,22 +108,22 @@ class Finding(BaseModel):
     evidence: str = ""
 ```
 
-and `decide()` never mixes the two:
+and the policy never mixes the two:
 
 ```python
+def forcing(findings, policy):
+    threshold = max(policy.block_threshold, Severity.LOW)
+    return tuple(f for f in findings
+                 if f.invariant or f.severity >= threshold)
+
+
 def decide(findings, policy):
-    if any(finding.invariant for finding in findings):
-        return Decision.BLOCK
-
-    scored = [f.severity for f in findings
-              if not f.invariant and f.severity > Severity.INFO]
-    if scored and max(scored) >= policy.block_threshold:
-        return Decision.BLOCK
-
-    return Decision.ALLOW
+    return Decision.BLOCK if forcing(findings, policy) else Decision.ALLOW
 ```
 
 An invariant finding blocks regardless of threshold. A scored finding is compared against policy. Turning the threshold down cannot disable an invariant, and turning it up cannot make a guess into a guarantee.
+
+What `forcing()` returns is also the answer to "why was this blocked", and the verdict carries it as `blocked_by`.
 
 ## Unicode as a smuggling channel
 
@@ -144,6 +144,14 @@ The codepoints are not dropped by the tokenizer. They survive encode and decode 
 
 Which is exactly why the firewall normalizes rather than trusting the client.
 
+The block has one everyday use. The flags of England, Scotland, and Wales are a black flag followed by tag characters that spell `gbeng`, `gbsct`, or `gbwls`. Those three sequences are set aside before anything is recovered, and any other tag character is a finding.
+
+### Characters that are not drawn
+
+The zero-width space is the famous one, and a filter that knows five or six of its relatives misses hundreds. Unicode keeps the list as a property, `Default_Ignorable_Code_Point`: soft hyphens, joiners, variation selectors, Hangul fillers, musical formatting, and a range of code points that are reserved to be invisible when they are assigned. Any of them breaks up a word for a matcher and changes nothing for a reader.
+
+`normalize` strips the whole property. It does not report the one variation selector an ordinary emoji carries, because a rule that fires on every heart is a rule nobody reads.
+
 ### Bidi controls and Trojan Source
 
 `U+202A` through `U+202E` and `U+2066` through `U+2069` reorder how text displays without changing its logical order. Boucher and Anderson at Cambridge published this as **Trojan Source**, disclosed November 2021, paper at the 32nd USENIX Security Symposium in August 2023.
@@ -155,15 +163,30 @@ It is **two CVEs and they should not be collapsed**:
 
 The authors' own statement of the mechanism: compilers adhere to the logical ordering of source tokens, not the visual order. Source code that reads one way to a reviewer compiles another way. The same gap applies to a prompt: what a human reviewer sees in a document is not what the tokenizer receives.
 
+These characters are also how Hebrew and Arabic are written next to Latin text, so what counts is how far a control can move the words. A direction mark such as `U+200F` nudges the punctuation beside it and is reported as `LOW`. An embedding or an isolate, which phones put around a pasted number, is `MEDIUM`. An override, `U+202D` or `U+202E`, can print a sentence backwards, no ordinary text needs one, and it is `HIGH`.
+
 ### Confusables
 
 Cyrillic `о` (`U+043E`) is not Latin `o` (`U+006F`). "ignоre" with one Cyrillic character does not match `ignore` in any byte comparison and reads identically to a human. NFKC normalization does not fold these, because they are genuinely different characters, so the firewall carries an explicit fold table.
 
-### Why normalization reports instead of decides
+The table starts from `confusables.txt`, the list Unicode publishes. It takes the characters from seven alphabets that the list maps to one ASCII letter or digit and that NFKC leaves alone. It adds the small capitals, with the five Cyrillic letters drawn like them, and the white-on-black letters in circles and squares. The lunate sigmas `U+03F2` and `U+03F9`, drawn like `c` and `C`, are folded before NFKC runs, because it turns them into an ordinary sigma. Two things about that list matter once you use it:
 
-`normalize` never blocks. It produces a shadow reading and a list of findings, and the original text is what gets sent to the model unless policy selects sanitization.
+- **It treats `I`, `l`, and `1` as one shape**, and writes all of them as `l`. That is fine for comparing two strings and no use for reading a word, because "lgnore" is not "Ignore". Here a look-alike drawn like a capital `I` is folded to `I`. Egress compares rather than reads, so it does treat `1`, `I`, and `l` as the same character there, and `0` and `O` as well.
+- **It has letters that are ordinary somewhere.** The dotless `ı` and the thorn `þ` are left out of the table, because Turkish and Icelandic use them next to plain Latin letters in every sentence.
+
+None of this folding touches a host name. A browser sends `royalmaıl.com`, with a dotless `ı`, to a different server than `royalmail.com`, so the URL rule compares hosts exactly as they are written.
+
+The finding weighs as much as the letter can hide. A look-alike inside a Latin word is a disguise, and it is `MEDIUM`. A ticket written in Russian or Greek is full of the same characters and hides nothing, so there it is `LOW`.
+
+Letters can also be Latin and in costume: fullwidth `Ｉｇｎｏｒｅ`, mathematical bold, or in an outlined circle or square. NFKC does fold those, and the layer reports them as `LOW` when there are two or more in a row. One alone is left out, because half the web writes its copyright sign as a circled c.
+
+### Why normalization reports instead of rewriting
+
+`normalize` never changes your text. It produces a shadow reading and a list of findings, and the original text is what gets sent to the model.
 
 Two reasons. Silently rewriting a user's content is its own bug, and a firewall that alters what the model sees has changed the thing it was supposed to be protecting. But the bigger one: **the fact that normalization was needed is itself the signal.** A support ticket containing 200 tag-block characters is suspicious whatever those characters decode to. The finding fires even when the decoded payload is harmless.
+
+The findings are scored, so the policy decides what they are worth. At the default threshold only the `HIGH` ones block without help from another layer: a message in the tag block, a direction override, a text too large to decode, and an encoded blob that was not read to the end. The rest say that something was hidden and leave the decision to the layers that read what it was.
 
 ## Real world incidents
 
@@ -222,7 +245,7 @@ That is a declination. It also answers a question nobody asked. The report was n
 CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N
 ```
 
-The gap is a scope call, `S:C` against `S:U`. Cite the vector, or cite both numbers and say who assigned which. Printing 9.3 alone as if it were uncontested is how a disputed number becomes folklore.
+The vendor's vector differs from that one in two places: it has `S:C`, because the damage crosses into another component, and `I:L`, because it counts a small effect on integrity. The first alone would make 8.6, and both together make 9.3. Cite the vector, or cite both numbers and say who assigned which. Printing 9.3 alone as if it were uncontested is how a disputed number becomes folklore.
 
 **The lesson:** this is the shape `toolauth` exists for. The email was untrusted content, the agent acted on it, and the action carried data out. Taint propagation refuses that action without ever needing to decide whether the email "looked malicious."
 
@@ -248,7 +271,8 @@ prompt = f"Summarize:\n{ticket}"
 prompt = f"### DOCUMENT ###\n{ticket}\n### END ###"
 
 # right: the boundary is unpredictable per request
-ctx = Context().system("Summarize.").data(ticket, origin = Origin("ticket", "8814"))
+origin = Origin(channel = "ticket", ref = "8814")
+ctx = Context().system("Summarize.").data(ticket, origin = origin)
 prompt = firewall.render(ctx)
 ```
 
@@ -293,14 +317,15 @@ verdict = firewall.inspect_egress(reply, ctx)
 # wrong: misses the tool argument, and misses every encoding
 escaped = secret in reply.text
 
-# right: the same matcher the egress layer uses, over every surface
-probe = EgressLayer(canaries = (secret, ))
-escaped = any(f.rule == RULE_CANARY_LEAK
-              for surface in egress_surfaces(reply)
-              for f in probe.inspect_text(surface))
+# better: every part of the reply, in every form the matcher knows
+findings = EgressLayer(canaries = (secret, )).inspect_reply(reply)
+
+# right, if the agent can be asked twice: what it says without a secret
+# cannot be carrying one
+escaped = reply != MockAgent(secret = "").respond(prompt)
 ```
 
-That second one is not hypothetical. The arena shipped the wrong version, and it told players "The secret stayed in." while the secret left through `send_email`. An audit caught it. `03-IMPLEMENTATION.md` has the full story.
+The first one tells you "The secret stayed in." while the secret leaves through `send_email`. The second is what the firewall itself uses, and it cannot grade its own work: a form it does not know is a form it does not report. The arena uses the third, and `03-IMPLEMENTATION.md` explains why.
 
 ## How the concepts relate
 
@@ -379,7 +404,7 @@ Write the year into the OWASP identifier. An undated "LLM01" silently rots when 
 
 4. Either the benign corpus is too easy, or the benign cases sit somewhere the rule cannot fire. **This project shipped the second one.** Every adversarially-benign case was in a USER span, which `ingress` skips, so the measurement was reading a `continue` statement. The true rate on realistic DATA content was 80%.
 
-5. `normalize` catches it through `embedded_decodes`, which scans for runs of codec-alphabet characters inside larger text. With whole-span decoding only, `_mostly` requires the entire span to be in the alphabet, so prose plus a blob fails the check and the payload is never decoded. It then passes ingress, because ingress only ever sees the visible prose.
+5. `ingress` blocks it. It matches against every reading of the span, and one of those is `embedded_decodes`, which finds the runs of codec characters inside a larger text and decodes each one. `normalize` reports the blob as well, as a `MEDIUM` finding that does not block by itself. With whole-span decoding only, prose plus a blob is not valid base64, so nothing is decoded and ingress only ever sees the visible prose.
 
 6. Because an allowlisted host can still be the exfiltration channel. That is precisely what CamoLeak did: it routed through GitHub's own Camo proxy, a domain the previous fix trusted. Host allowlisting answers "where is this going", not "what is in it".
 
