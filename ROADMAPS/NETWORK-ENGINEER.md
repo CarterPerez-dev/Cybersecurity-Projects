@@ -19,8 +19,8 @@ Network Engineers with security focus build and maintain secure network infrastr
 | **Foundation** | **Network+** | CompTIA | [Website](https://www.comptia.org/certifications/network) |
 | **Foundation** | **Security+** | CompTIA | [Website](https://www.comptia.org/certifications/security) |
 | **Associate** | **CCNA** (Cisco Certified Network Associate) | Cisco | [Website](https://www.cisco.com/c/en/us/training-events/training-certifications/certifications/associate/ccna.html) |
-| **Advanced** | **CCNP Security** | Cisco | [Website](https://www.cisco.com/c/en/us/training-events/training-certifications/certifications/professional/ccnp-security.html) |
-| **Architect/Management** | **CISSP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CISSP) |
+| **Advanced** | **CCNP Security** | Cisco | [Website](https://www.cisco.com/site/us/en/learn/training-certifications/certifications/security/ccnp-security/index.html) |
+| **Architect/Management** | **CISSP** | ISC2 | [Website](https://www.isc2.org/Certifications/CISSP) |
 
 ---
 
@@ -73,7 +73,7 @@ Master enterprise networking:
 - Automation and programmability
 
 **CCNA covers:**
-- Routing protocols (OSPF, EIGRP, BGP)
+- Routing protocols (OSPF)
 - Switching and VLANs
 - Wireless networking
 - Network automation
@@ -100,17 +100,17 @@ Specialize in Cisco security:
 - **Core Exam (SCOR 350-701):**
   - Security concepts
   - Network security
-  - Securing the cloud
-  - Content security
+  - Cloud security
+  - Secure service edge
   - Endpoint protection and detection
   - Secure network access
   - Visibility and enforcement
 
 - **Concentration Exam (choose one):**
+  - SNCF (Cisco Firewalls)
   - SISE (Identity Services Engine)
-  - SVPN (Virtual Private Networks)
-  - SSFIPS (Firepower Threat Defense)
-  - SISE (Secure Workload)
+  - SSCA (Secure Cloud Access)
+  - SDSI (Cisco Security Infrastructure)
 
 **Resources:**
 - Cisco official training
@@ -144,7 +144,7 @@ Transition to security leadership:
 - Troubleshooting methodology
 
 **Network Security:**
-- Firewalls (ASA, Firepower, Palo Alto, Fortinet)
+- Firewalls (ASA, Cisco Secure Firewall, Palo Alto, Fortinet)
 - VPN technologies (IPsec, SSL VPN)
 - Intrusion Detection/Prevention Systems (IDS/IPS)
 - Network Access Control (NAC)
@@ -228,15 +228,15 @@ Total time to senior level: **5-7 years** with progressive network security expe
 
 **Cisco:**
 - ASA Firewalls
-- Firepower NGFW
+- Cisco Secure Firewall
 - Identity Services Engine (ISE)
 - Cisco Secure Email
-- Stealthwatch
+- Cisco Secure Network Analytics
 
 **Palo Alto:**
 - PA-Series Firewalls
 - Panorama (management)
-- Prisma Cloud
+- Cortex Cloud
 - Cortex XDR
 
 **Fortinet:**

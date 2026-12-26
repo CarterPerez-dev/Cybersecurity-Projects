@@ -18,10 +18,10 @@ Security Architects design the overall security infrastructure for organizations
 |-------|--------------|--------------|------|
 | **Foundation** | **Security+** | CompTIA | [Website](https://www.comptia.org/certifications/security) |
 | **Advanced** | **SecurityX** (formerly CASP+) | CompTIA | [Website](https://www.comptia.org/certifications/securityx) |
-| **Architect/Management** | **CISSP** (Required) | (ISC)² | [Website](https://www.isc2.org/Certifications/CISSP) |
-| **Cloud Architecture** | **CCSP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CCSP) |
-| **Security Architecture Framework** | **SABSA** | SABSA Institute | [Website](https://sabsa.org/sabsa-chartered-architect-programme/) |
-| **Enterprise Architecture** | **TOGAF** | The Open Group | [Website](https://www.opengroup.org/certifications/togaf-certifications) |
+| **Architect/Management** | **CISSP** (Required) | ISC2 | [Website](https://www.isc2.org/Certifications/CISSP) |
+| **Cloud Architecture** | **CCSP** | ISC2 | [Website](https://www.isc2.org/Certifications/CCSP) |
+| **Security Architecture Framework** | **SABSA** | SABSA Institute | [Website](https://sabsa.org/certification/) |
+| **Enterprise Architecture** | **TOGAF** | The Open Group | [Website](https://www.opengroup.org/certifications/togaf-certification-portfolio) |
 
 ---
 
@@ -78,7 +78,7 @@ Master security management and governance:
 - Security frameworks (NIST, ISO 27001)
 - Leadership and management training
 
-**Critical:** CISSP requires 5 years of paid work experience in 2 or more CISSP domains.
+**Critical:** CISSP requires 5 years of cumulative, full-time work experience in 2 or more CISSP domains. Part-time work and internships may also count.
 
 ### Phase 4: Cloud Architecture (Optional, 7+ years experience)
 **Target:** CCSP

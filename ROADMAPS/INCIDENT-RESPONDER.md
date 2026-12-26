@@ -93,8 +93,8 @@ Specialize in forensic investigation:
 - Expert witness testimony
 
 **Resources:**
-- SANS forensics course (FOR500)
-- Forensic tool training (EnCase, FTK, Autopsy)
+- SANS forensics course (FOR508)
+- Forensic tool training (FTK, Autopsy, and OpenText Forensic, formerly EnCase)
 - Case study analysis
 - Mock investigations
 
@@ -122,10 +122,10 @@ Master reverse engineering:
 ## Skills to Develop
 
 **Technical Skills:**
-- Forensic tools (EnCase, FTK, Volatility, Autopsy)
+- Forensic tools (FTK, Volatility, Autopsy, and OpenText Forensic, formerly EnCase)
 - Network analysis (Wireshark, tcpdump, NetworkMiner)
 - Malware analysis (IDA Pro, Ghidra, x64dbg)
-- Memory forensics (Volatility, Rekall)
+- Memory forensics (Volatility, WinPmem)
 - Log analysis (Splunk, ELK, grep mastery)
 - Scripting (Python for automation)
 - Operating system internals

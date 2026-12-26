@@ -16,9 +16,9 @@ SOC Analysts monitor, detect, investigate, and respond to cybersecurity threats.
 
 | Step | Certification | Organization | Approx. Cost | Link |
 |------|--------------|--------------|--------------|------|
-| **01 - Foundation** | **Security+** | CompTIA | ~$404 | [Website](https://www.comptia.org/certifications/security) |
-| **02 - Analyst** | **CySA+** | CompTIA | ~$404 | [Website](https://www.comptia.org/certifications/cybersecurity-analyst) |
-| **03 - Hands-On** | **Blue Team Level 1** | Security Blue Team | ~$399 | [Website](https://securityblue.team/certifications/blue-team-level-1) |
+| **01 - Foundation** | **Security+** | CompTIA | ~$439 | [Website](https://www.comptia.org/certifications/security) |
+| **02 - Analyst** | **CySA+** | CompTIA | ~$439 | [Website](https://www.comptia.org/certifications/cybersecurity-analyst) |
+| **03 - Hands-On** | **Blue Team Level 1** | Centri | ~$510 (£399) | [Website](https://www.centri.org/certifications/blue-team-level-1) |
 | **04 - SIEM Tool** | **Splunk Core Certified User** | Splunk | ~$130 | [Website](https://www.splunk.com/en_us/training/certification-track/splunk-core-certified-user.html) |
 | **05 - Cloud SOC** | **Microsoft SC-200** | Microsoft | ~$165 | [Website](https://learn.microsoft.com/en-us/credentials/certifications/security-operations-analyst/) |
 
@@ -29,7 +29,7 @@ SOC Analysts monitor, detect, investigate, and respond to cybersecurity threats.
 ## Recommended Learning Path
 
 ### Phase 1: Foundation (3-6 months)
-**Target:** Security+ (~$404, CompTIA)
+**Target:** Security+ (~$439, CompTIA)
 
 Build fundamental knowledge in:
 - Network security concepts
@@ -44,7 +44,7 @@ Build fundamental knowledge in:
 - Security fundamentals courses
 
 ### Phase 2: Analyst Skills (4-8 months)
-**Target:** CySA+ (~$404, CompTIA)
+**Target:** CySA+ (~$439, CompTIA)
 
 Develop analyst capabilities:
 - Security operations and monitoring
@@ -59,7 +59,7 @@ Develop analyst capabilities:
 - Hands-on lab environments (TryHackMe, HackTheBox)
 
 ### Phase 3: Hands-On Defense (3-6 months)
-**Target:** Blue Team Level 1 (~$399, Security Blue Team)
+**Target:** Blue Team Level 1 (~$510, Centri)
 
 Prove you can do the work in a live, graded investigation:
 - Practical SIEM and log analysis
@@ -69,7 +69,7 @@ Prove you can do the work in a live, graded investigation:
 - End-to-end incident response
 
 **Resources:**
-- Security Blue Team labs (included with the certification)
+- Centri labs (included with the certification)
 - Hands-on ranges (TryHackMe, HackTheBox)
 - Real investigation practice
 
@@ -83,7 +83,7 @@ Get fluent in the SIEM most SOCs run all day:
 - Alerts and scheduled searches
 
 **Resources:**
-- Splunk free official training (Intro to Splunk, Search Fundamentals)
+- Splunk free official training (Intro to Splunk, Using Fields)
 - Splunk Search Tutorial and sample data
 - Hands-on practice in a free Splunk instance
 
