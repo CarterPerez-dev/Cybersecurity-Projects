@@ -8,7 +8,7 @@ This document explains the security concepts you'll encounter while building thi
 
 Linux capabilities split the monolithic root privilege into 41 discrete permissions. Instead of checking "is this process root?", the kernel checks "does this process have CAP_NET_ADMIN?" before allowing network configuration changes.
 
-The capability model was introduced in kernel 2.2 (1999) to enable privilege separation. A web server binding to port 80 only needs `CAP_NET_BIND_SERVICE`, not full root access. A backup program only needs `CAP_DAC_READ_SEARCH` to read protected files.
+The capability model was introduced in kernel 2.2 (1999) to enable privilege separation. A web server on the host that binds to port 80 only needs `CAP_NET_BIND_SERVICE`, not full root access. A backup program only needs `CAP_DAC_READ_SEARCH` to read protected files.
 
 ### Why It Matters
 
@@ -66,7 +66,7 @@ for _, cap := range info.HostConfig.CapAdd {
 
 **Container escape via CAP_SYS_ADMIN**
 
-This capability enables mounting filesystems. An attacker can mount the host's root filesystem inside the container:
+This capability enables mounting filesystems. If the container also has the disk of the host, for example through `--device=/dev/sda1`, an attacker can mount the host's root filesystem inside the container:
 
 ```bash
 # Inside container with CAP_SYS_ADMIN
@@ -75,6 +75,8 @@ mount /dev/sda1 /host
 chroot /host
 # Now running on the host
 ```
+
+On hosts with AppArmor, Docker's default profile forbids every mount, whatever the capabilities say. `--privileged` grants the capability and the disk, and switches the profile off.
 
 The Shocker proof of concept from 2014 used `CAP_DAC_READ_SEARCH` in a similar way. With that capability a process may call `open_by_handle_at()`, which opens a file by its inode number instead of its path. A container only hides paths, so this reaches past it: the root directory of an ext4 file system always has inode 2, and from there the exploit walked to the host's `/etc/shadow`.
 
@@ -103,11 +105,16 @@ With `--net=host` that namespace is the host's, and all of this happens to the h
 
 ### Defense Strategies
 
-Drop all capabilities, then add back only what's needed:
+Drop all capabilities, then add back only what's needed. A program that does not run as root often needs none:
 
 ```bash
-docker run --cap-drop=ALL --cap-add=NET_BIND_SERVICE nginx
+docker run --cap-drop=ALL --user nginx \
+    --tmpfs /var/cache/nginx:uid=101 --tmpfs /run:uid=101 nginx:1.30-alpine
 ```
+
+The two directories nginx writes to belong to its user, 101, here. Started as root, the same image needs `CHOWN`, `SETGID`, and `SETUID`, because nginx then gives its cache directories to that user and switches its workers to it.
+
+Neither way needs `NET_BIND_SERVICE` for port 80. In a container with a network of its own, Docker lets every process open any port. Only with `--net=host` do the rules of the host apply.
 
 This project detects when containers add dangerous capabilities. The severity comes from the capability database, not hardcoded logic. Adding a new risky capability just requires updating `internal/rules/capabilities.go`.
 
@@ -115,15 +122,16 @@ This project detects when containers add dangerous capabilities. The severity co
 
 ### What It Is
 
-Linux namespaces provide separate views of system resources. Processes in different namespaces see different sets of PIDs, network interfaces, mount points, IPC objects, hostnames, users, and cgroups.
+Linux namespaces provide separate views of system resources. Processes in different namespaces see different sets of PIDs, network interfaces, mount points, IPC objects, hostnames, users, cgroups, and clocks.
 
-Docker creates 6 namespaces for each container by default:
+Docker creates 7 namespaces for each container by default:
 - **PID namespace** - isolates process IDs
 - **Network namespace** - isolates network interfaces
 - **Mount namespace** - isolates filesystem mount points
 - **IPC namespace** - isolates System V IPC and POSIX message queues
 - **UTS namespace** - isolates hostname and domain name
 - **Cgroup namespace** - hides the control groups of the host (on hosts with cgroup v2)
+- **Time namespace** - isolates the monotonic and the boot clock, but not the time of day (since Docker 29.5, on Linux 5.6 or newer)
 
 The **user namespace**, which isolates user and group IDs, is not among them. Unless the daemon is configured to remap users, root in a container is root on the host with fewer capabilities.
 
@@ -251,13 +259,15 @@ if seccompProfile == unconfinedProfile {
 }
 ```
 
-AppArmor profiles are text files in `/etc/apparmor.d/`:
+AppArmor profiles are text files, usually in `/etc/apparmor.d/`. Docker generates its own one, `docker-default`, and loads it straight into the kernel, so you will not find it there. It allows a lot and then takes some things back. These are a few of its lines:
 
 ```
 profile docker-default flags=(attach_disconnected,mediate_deleted) {
+  capability,
+  file,
   deny @{PROC}/* w,
+  deny mount,
   deny /sys/[^f]*/** wklx,
-  capability setuid,
 }
 ```
 
@@ -286,6 +296,8 @@ if seccompProfile == "" && !info.HostConfig.Privileged {
     // Creates MEDIUM severity finding
 }
 ```
+
+You don't have to write one for that. `--security-opt seccomp=builtin` names the profile that comes with Docker, whatever the daemon uses by default.
 
 `checkSeccompDefault` in `internal/analyzer/daemon.go` looks at the other side. A daemon whose default profile is `unconfined` gets a HIGH finding, because every container without its own profile runs unfiltered.
 
@@ -320,6 +332,8 @@ docker run --privileged -v /:/host -it ubuntu chroot /host /bin/bash
 ```
 
 Portainer, Traefik, and many CI runners are started with this mount. A vulnerability in one of them is then a way onto the host.
+
+The mount can go by another name. `docker run --use-api-socket`, and `use_api_socket: true` in a compose file, mount the same socket and add your registry credentials. docksec reports both.
 
 ### How It Works
 
@@ -408,7 +422,7 @@ The `/sys` filesystem exposes kernel parameters. Writing to `/sys/kernel/` can d
 
 ### Defense Strategies
 
-Never mount the Docker socket unless the container specifically provides Docker-as-a-Service (like CI/CD runners). Even then, use alternatives like Docker's rootless mode or Buildah for builds.
+Never mount the Docker socket unless the container specifically provides Docker-as-a-Service (like CI/CD runners). Even then, use alternatives like Docker's rootless mode, and for builds BuildKit's rootless mode or Buildah. For a tool that only reads, a proxy in front of the socket can let `GET` requests through and nothing else.
 
 The project's path database is comprehensive. Adding a new dangerous path just requires an entry in `internal/rules/paths.go`. Write `/run` there, not `/var/run`, because that is the name the lookup uses for both.
 
@@ -570,6 +584,8 @@ Each control has an ID (like "5.5"), title, description, and remediation steps. 
 
 The numbers depend on the version. "Ensure that privileged containers are not used" is 5.5 in v1.6.0 but 5.4 in v1.5.0, because v1.6.0 put the Swarm mode control first in section 5. Always quote the version next to the number.
 
+A benchmark also ages. Control 4.5 of v1.6.0 asks for Docker Content Trust, which Docker shut down in 2026. docksec keeps the numbers and titles of v1.6.0, but its texts describe Docker 29. `docksec benchmark show 4.5` tells you not to turn Content Trust on, and what does the job now.
+
 ### Why It Matters
 
 The benchmark represents industry best practices developed by security practitioners. Following it prevents common misconfigurations that lead to breaches.
@@ -590,7 +606,9 @@ Register(Control{
     Severity:    finding.SeverityCritical,
     Scored:      true,
     Level:       1,
-    References:  []string{"https://docs.docker.com/engine/reference/run/"},
+    References: []string{
+        "https://docs.docker.com/reference/cli/docker/container/run/#privileged",
+    },
 })
 ```
 

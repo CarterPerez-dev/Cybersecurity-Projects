@@ -2,11 +2,12 @@
 ©AngelaMos | 2026
 finding_test.go
 
-Tests: finding IDs and target names
+Tests: finding IDs, titles, and target names
 
 Tests:
   TestFinding_ID - the same issue keeps its ID, and two issues that differ
 only in what they name do not share one
+  TestNew_LongTitle - cut at the limit, but not within a character
   TestTarget_String - IDs as short as docker ps and docker images show them
 
 Connects to:
@@ -50,6 +51,21 @@ func TestFinding_ID(t *testing.T) {
 		added("SYS_ADMIN").WithLocation(at(4)).ID,
 		added("SYS_PTRACE").WithLocation(at(4)).ID,
 	)
+}
+
+func TestNew_LongTitle(t *testing.T) {
+	const twoBytes = "é"
+	longest := strings.Repeat("a", maxTitleLength)
+	accents := strings.Repeat(twoBytes, maxTitleLength/2-1)
+
+	for title, want := range map[string]string{
+		longest:                        longest,
+		longest + "b":                  longest + "...",
+		"a" + accents + twoBytes + "b": "a" + accents + "...",
+	} {
+		f := New("CIS-4.10", title, SeverityHigh, Target{})
+		assert.Equal(t, want, f.Title)
+	}
 }
 
 func TestTarget_String(t *testing.T) {

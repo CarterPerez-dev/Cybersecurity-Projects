@@ -5,7 +5,8 @@ dockerfile_test.go
 Tests: Dockerfile structure as BuildKit resolves it
 
 Expected bases, parents, and users were checked against dockerfile2llb,
-the converter docker build uses, without build arguments.
+the converter docker build uses, without build arguments. Where that build
+stops because a value is missing, an empty one was passed.
 
 Tests:
   TestDockerfileAST_Stages - names, resolved bases, and parent stages
@@ -248,10 +249,30 @@ func TestDockerfileAST_UserVariables(t *testing.T) {
 		}},
 
 		{"unknown variable", "${NB_UID}", []string{"USER ${NB_UID}"}},
+		{"unknown variable that has to be set", "${NB_UID?}", []string{
+			"USER ${NB_UID?}",
+		}},
 		{"unknown user of a known group", "$NB_UID:0", []string{
 			"USER $NB_UID:0",
 		}},
+
 		{"required argument", "${U:?}", []string{"ARG U", "USER ${U:?}"}},
+		{"required argument in a variable", "x-${U:?}", []string{
+			"ARG U", `ENV V="x-${U:?}"`, "USER $V",
+		}},
+		{"required argument in an argument", "x-${U:?}", []string{
+			"ARG U", "ARG V=x-${U:?}", "USER $V",
+		}},
+		{"argument that has to be set", "", []string{"ARG U", "USER ${U?}"}},
+		{"argument that has to be set, with a message", "", []string{
+			"ARG U", "USER ${U?pass --build-arg U=${GLOBAL}, not $GLOBAL}",
+		}},
+		{"argument that has to be set in a default", "", []string{
+			"ARG U V", "USER ${U:-${V?}}",
+		}},
+		{"argument that has to be set, and is", "app", []string{
+			"ARG U=app", "USER ${U?}",
+		}},
 	} {
 		lines := []string{"ARG GLOBAL=root", "FROM alpine:3.22 AS first"}
 		ast := parseDockerfile(t, slices.Concat(lines, tc.lines)...)

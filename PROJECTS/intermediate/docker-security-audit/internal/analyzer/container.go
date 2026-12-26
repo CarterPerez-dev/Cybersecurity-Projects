@@ -380,7 +380,7 @@ func (a *ContainerAnalyzer) checkSecurityOptions(
 	if seccompProfile == "" && !info.HostConfig.Privileged {
 		control, _ := benchmark.Get("5.22")
 		f := finding.New("CIS-5.22", "No seccomp profile set", finding.SeverityMedium, target).
-			WithDescription("Container is running without an explicit seccomp profile. While Docker applies a default profile, it's recommended to explicitly set one.").
+			WithDescription("The container runs with whatever profile the daemon has as its default. That is Docker's built-in one unless somebody changed it, and it can be none at all.").
 			WithCategory(string(CategoryContainerRuntime)).
 			WithRemediation(control.Remediation).
 			WithReferences(control.References...).

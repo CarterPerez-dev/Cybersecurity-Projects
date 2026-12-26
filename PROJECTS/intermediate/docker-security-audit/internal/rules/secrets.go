@@ -1398,7 +1398,7 @@ var (
 	)
 
 	switchValue = regexp.MustCompile(
-		`(?i)^(?:true|false|yes|no|on|off|0|1|none|null` +
+		`(?i)^(?:true|false|yes|no|on|off|0|1|none|null|~` +
 			`|enabled|disabled|basic|htpasswd)$`,
 	)
 	fileExtension = regexp.MustCompile(

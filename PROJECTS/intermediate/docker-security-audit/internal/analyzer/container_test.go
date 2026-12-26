@@ -22,6 +22,8 @@ reported as missing
   TestContainerAnalyzer_UnconfinedContainer - disabled profiles and all
 capabilities detected
   TestContainerAnalyzer_AppArmor - only an unconfined profile is a finding
+  TestContainerAnalyzer_Seccomp - a profile that is named, whichever it is,
+does not depend on the daemon
   TestContainerAnalyzer_NoNewPrivileges - every spelling Docker accepts
   TestContainerAnalyzer_DaemonWideNoNewPrivileges - the daemon's default
 applies until a container overrides it
@@ -484,6 +486,28 @@ func TestContainerAnalyzer_AppArmor(t *testing.T) {
 				describe(findings),
 			)
 		})
+	}
+}
+
+func TestContainerAnalyzer_Seccomp(t *testing.T) {
+	for option, want := range map[string]map[finding.Severity]int{
+		"seccomp=builtin":          {},
+		`seccomp={"syscalls": []}`: {},
+		"seccomp=unconfined":       {finding.SeverityHigh: 1},
+		"seccomp:unconfined":       {finding.SeverityHigh: 1},
+		"label=disable":            {finding.SeverityMedium: 1},
+	} {
+		ctr := loadContainerJSON(t, "secure-container.json")
+		ctr.HostConfig.SecurityOpt = []string{option}
+
+		profile := byRule(
+			(&ContainerAnalyzer{}).analyzeContainer(ctr),
+			"CIS-5.22",
+		)
+		assert.Equal(t, want, profile.CountBySeverity(), option)
+		for _, f := range profile {
+			assert.Contains(t, f.Remediation, "seccomp=builtin", option)
+		}
 	}
 }
 

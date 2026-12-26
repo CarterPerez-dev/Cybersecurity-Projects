@@ -60,11 +60,17 @@ docksec benchmark show 5.5                               # explain one CIS contr
 | 1 | A finding reached `--fail-on` |
 | 2 | The scan did not run or could not read every target |
 
-The report lists every target that could not be read, in all four formats. That includes the files a compose file brings in with `include` or `extends`, because docksec does not follow either. Scan the merged file that `docker compose config --no-interpolate` prints instead.
+The report lists every target that could not be read, in all four formats. That includes the files a compose file brings in with `include` or `extends`, because docksec does not follow either. Scan the merged file that `docker compose config --no-interpolate --no-path-resolution` prints instead. Do the same if you use override files, because docksec checks every file on its own. A password that an override file replaces or removes is not in the merged file, but it is still in the file it came from. Scan the single files with `--cis 4.10` to find those.
+
+In a compose file, docksec checks services, their init containers (`pre_start`) and hooks (`post_start`, `pre_stop`, and `exec` in `develop.watch`, which older files call `x-develop.watch`), and jobs. A setting that an init container takes over from its service is reported once, for the service. Services with a `provider` count as well, because `docker compose run` starts a container with their settings. If such a service has none of `image`, `build`, and `extends`, there is nothing to start, and docksec does not ask for limits, a user, or a read-only file system.
+
+A compose file with more than 100,000 values is not scanned, and the report says so. An alias counts with everything behind it, because a file of 40 KB can use aliases to describe a million containers. A text counts once more for every 64 characters. 500 services with 150 short settings each stay below the limit.
 
 `--severity` only changes what the report shows. `--fail-on` still sees every finding. `--cis` changes what the scan is about, so it narrows both. A control that nothing in the scan checks is an error, because it would otherwise look like a pass. So is an `--include-container` pattern that no container matches, and an empty value, which `--file "$COMPOSE_FILE"` passes when the variable is not set.
 
 Hardcoded secrets are rated HIGH, so `--fail-on critical` lets them pass. `docksec benchmark show 4.10` prints the highest severity a finding of that control can have.
+
+The benchmark is older than Docker 29. docksec keeps its numbers and titles, but the advice is for Docker as it is now. Control 4.5, for example, asks for Docker Content Trust, which Docker has shut down. `docksec benchmark show 4.5` says so, and names what does the job today.
 
 ## Learn
 

@@ -281,6 +281,8 @@ This keeps the rule metadata in one place. If CIS rewords a control, you change 
 
 The numbers are the weak spot, because CIS renumbers controls between versions and a wrong number still finds some control. `controls_test.go` therefore compares the registry with the published v1.6.0 list, and the analyzer tests check that the rule ID and the control on a finding agree.
 
+The other weak spot is the advice, because it ages without anybody touching it. Docker removes commands and options, and a user who follows an old remediation gets an error, or a false sense of security. So the texts describe Docker 29, not the Docker the benchmark was written for. `controls_test.go` takes every `docker` and `dockerd` command out of the remediations and looks it up in `internal/benchmark/testdata/docker-29.txt`, a list of the options that Docker 29 has.
+
 ## Reporter Abstraction
 
 Output formats vary wildly (terminal colors vs JSON vs JUnit XML), but they all do the same thing: take findings and produce output.

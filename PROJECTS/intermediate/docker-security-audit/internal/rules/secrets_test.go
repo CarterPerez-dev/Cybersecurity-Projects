@@ -267,7 +267,7 @@ func TestIsSensitiveEnvName_Settings(t *testing.T) {
 func TestMayBeSecret(t *testing.T) {
 	for _, value := range []string{
 		"", "true", "True", "yes", "no", "on", "off", "0", "1", "none",
-		"enabled", "htpasswd", "/run/secrets/db_password",
+		"null", "~", "enabled", "htpasswd", "/run/secrets/db_password",
 		"/certs/server.key", "./certs/tls.key", "~/.ssh/id_rsa",
 		"/key.json", "certs/es01/es01.key", "/etc/ssl/private/",
 		"/opt/jdk-21.0.5+11/conf/server.key",

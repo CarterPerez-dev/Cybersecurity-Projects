@@ -96,9 +96,9 @@ There are five implementations:
 |------|--------|----------------|
 | container.go | Containers | Privileged mode, capabilities, bind mounts, sharing the host's network, PID, IPC, or UTS namespace, AppArmor, seccomp, no-new-privileges, memory, CPU, and PIDs limits, read-only root filesystem |
 | image.go | Local images | User, HEALTHCHECK, secrets in variables and in the build history, exposed privileged ports |
-| daemon.go | Docker daemon | Insecure registries, default seccomp profile, user namespace remapping, live restore, experimental features, logging driver, cgroup driver |
-| dockerfile.go | Dockerfiles | USER, HEALTHCHECK, ADD where COPY would do, secrets, unpinned base images, downloads that go straight to a shell, sudo |
-| compose.go | Compose files | The same settings as for containers, except no-new-privileges and a seccomp profile that was never set, and also the user, hardcoded secrets, and published ports |
+| daemon.go | Docker daemon | Insecure registries, default seccomp profile, user namespace remapping, live restore, experimental features, logging driver, and whether it can limit the resources of containers at all |
+| dockerfile.go | Dockerfiles | USER, HEALTHCHECK, ADD where COPY would do or without a checksum for a download, secrets, unpinned base images, downloads that go straight to a shell, sudo |
+| compose.go | Compose files | Services, their init containers, and jobs. The same settings as for containers, except no-new-privileges and a seccomp profile that was never set, and also the user, `use_api_socket`, hardcoded secrets, and published ports. A service with a `provider` and none of `image`, `build`, and `extends` is not asked for limits, a user, or a read-only root filesystem. Of the hooks `post_start`, `pre_stop`, and `exec` in `develop.watch`: privileged mode, root, and hardcoded secrets |
 
 What is not in the table is not checked. The daemon analyzer does not look at traffic between containers on the default bridge, for example. That setting is not in `docker info`, and [Challenge 2.1](./04-CHALLENGES.md) shows where to find it.
 
@@ -192,6 +192,14 @@ This keeps rule metadata in one place. If CIS rewords a control, you change the 
 
 CIS does not rate its controls, so `Severity` is this project's own. For a control that an analyzer checks, it is the highest severity a finding can get. `docksec benchmark show 5.6` therefore prints CRITICAL, although a mount of `/var/log` is only MEDIUM. `TestAnalyzers_SeverityMatchesControl` keeps the registry and the analyzers together.
 
+The remediations contain commands, and Docker changes its commands. `testdata/docker-29.txt` has one line for each command the texts use, with all of its options, short and long:
+
+```
+docker swarm leave: -f --force
+```
+
+`TestControls_CommandsExistInDocker29` looks up every command and option of a remediation there. If your text uses a new command, add its line with the options that `docker <command> --help` prints.
+
 ## internal/finding
 
 The Finding struct carries everything about a discovered issue:
@@ -238,7 +246,7 @@ func (f *Finding) generateID() string {
 
 Same issue on same target produces same ID. Useful for tracking remediation over time.
 
-The title is part of the hash because one rule can fire several times on one container. Two dangerous mounts are both CIS-5.6 and differ only in the path, so the path has to be in the title.
+The title is part of the hash because one rule can fire several times on one container. Two dangerous mounts are both CIS-5.6 and differ only in the path, so the path has to be in the title. `New` cuts a title after 1,000 bytes, because names and paths come from the scanned files, and those can be hostile.
 
 `ShortID` cuts an ID to the 12 digits `docker ps` and `docker images` show. An image ID starts with `sha256:`, which is the same for every image, so that part goes first.
 
@@ -414,7 +422,7 @@ ast.FinalStage()                     // For multi-stage builds
 
 `EffectiveCommands` follows `FROM <stage>` back to the stage it names, because an image inherits `USER` and `HEALTHCHECK` from the one it is built on. It returns several results if the platform decides which stage that is, as in `FROM base-${TARGETARCH}`, and `nil` for an image without the instruction.
 
-`buildargs.go` keeps track of `ARG` and `ENV`. With it, each `Stage` has its `Base` image with the defaults of build arguments filled in, so `FROM ${BASE}` is checked like any other image, and `USER ${APP_USER}` is checked like any other user.
+`buildargs.go` keeps track of `ARG` and `ENV`. With it, each `Stage` has its `Base` image with the defaults of build arguments filled in, so `FROM ${BASE}` is checked like any other image. `USER ${APP_USER}` is checked like any other user, and `ADD ${SOURCE} /` like any other source. `ADD --checksum=$SUM` counts as a checksum only if `SUM` has a value.
 
 ### composetree.go and interpolate.go
 
@@ -430,9 +438,13 @@ services:
     image: nginx:1.29
 ```
 
-`ParseComposeTree` resolves all of that and returns a plain `yaml.Node` tree, so a check for `privileged` only has to look at the service. Every node keeps the line it was written on, so the finding for `web` points at the `privileged` line under `x-base`.
+`ParseComposeTree` resolves all of that and returns plain `yaml.Node` trees, so a check for `privileged` only has to look at the service. Every node keeps the line it was written on, so the finding for `web` points at the `privileged` line under `x-base`.
+
+It returns two trees, because an override file can remove a setting with the tag `!reset`. `Used` does not have the value behind the tag, and the checks run on this one. `Written` has it. The search for secrets needs both, because a password that was removed is still in the file.
 
 A file with several YAML documents, separated by `---`, is an error. Compose merges them, the later ones over the earlier ones, so reading only the first would miss whatever the others change.
+
+A file with more than `maxValues` values is an error too. `countValues` counts everything behind an alias again for each alias, because that is how often the checks come across it. [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) shows what a small file could do otherwise.
 
 `include` and `extends: {file: ...}` name other files, and docksec does not read those. `includedFiles` and `extendedFiles` in `internal/analyzer/compose.go` collect the names. The analyzer returns an error for each one, next to the findings for the services it can see. `MergeAdvice` is the text that tells the user what to scan instead.
 
@@ -448,7 +460,7 @@ ports:
     host_ip: 127.0.0.1
 ```
 
-`ParsePorts` turns both into the same `PortMapping`, so the checks for privileged ports and for `0.0.0.0` exist once. Volumes have two forms as well. `bindSource` in `internal/analyzer/compose.go` reads them, because the checks only need the host path.
+`ParsePorts` turns both into the same `PortMapping`, so the checks for privileged ports and for `0.0.0.0` exist once. Volumes have two forms as well. `bindSource` in `internal/analyzer/compose.go` reads them, because the checks only need the host path. It does not look at the `type` of a mount. In the merged file that `docker compose config --no-interpolate --no-path-resolution` prints, `$HOME/.ssh:/root/.ssh` has the type `volume`, because Compose has not filled in `$HOME`.
 
 ## internal/docker
 

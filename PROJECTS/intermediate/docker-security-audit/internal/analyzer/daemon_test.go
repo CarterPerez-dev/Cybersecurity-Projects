@@ -14,6 +14,7 @@ Tests:
   TestDaemon_UserNamespaces - remapped and rootless daemons
   TestDaemon_InsecureRegistries - one finding for each, and none for those
 Docker itself allows on the same host
+  TestDaemon_CgroupDriver - a daemon without one cannot limit containers
   TestDaemon_ControlsDescribeTheSetting - each finding carries its own
 control and fix
 
@@ -205,6 +206,29 @@ func TestDaemon_InsecureRegistries(t *testing.T) {
 			assert.Equal(t, "CIS-2.5", findings[i].RuleID)
 			assert.Equal(t, finding.SeverityHigh, findings[i].Severity)
 			assert.Contains(t, findings[i].Title, ": "+registry)
+		}
+	}
+}
+
+func TestDaemon_CgroupDriver(t *testing.T) {
+	const onWindows = ""
+
+	for driver, want := range map[string]int{
+		"systemd":  0,
+		"cgroupfs": 0,
+		onWindows:  0,
+		"none":     1,
+	} {
+		findings, err := analyzeDaemon(t, func(info *system.Info) {
+			info.CgroupDriver = driver
+		})
+		require.NoError(t, err)
+		require.Len(t, findings, want, "%q\n%s", driver, describe(findings))
+
+		for _, f := range findings {
+			assert.Equal(t, "DS-CGROUP-001", f.RuleID)
+			assert.Equal(t, finding.SeverityMedium, f.Severity)
+			assert.Contains(t, f.Remediation, "cgroup v2 and systemd")
 		}
 	}
 }

@@ -20,6 +20,11 @@ variables that hold a switch, a file name, an address, or nothing
   TestDockerfile_UnsetVariablesAreNotSecrets - ENV --unset lists names
   TestDockerfile_AddSources - each source of an ADD is judged by what COPY
 could do with it
+  TestDockerfile_AddGitSources - which addresses BuildKit clones, and which
+of those name a complete commit
+  TestDockerfile_AddFromVariable - the source a plain docker build adds
+  TestDockerfile_AddChecksumFromVariable - an empty checksum verifies
+nothing, and one that the build requires cannot be empty
   TestDockerfile_RandomValues - entropy check for ENV and ARG values
   TestDockerfile_OrdinaryValuesAreNotRandom - paths, URLs, and options
   TestDockerfile_SecretRemediation - the same advice however a secret was
@@ -32,6 +37,8 @@ stage
   TestDockerfile_FinalHealthcheck - the last one of the final stage counts
   TestDockerfile_DownloadsRunByAShell - every script a RUN can hold
   TestDockerfile_HeredocSecrets - RUN, COPY, and ADD heredoc bodies
+  TestDockerfile_Locations - a finding points at its instruction, and one
+about a missing USER at the final stage
   TestDockerfile_FileWithoutStages - nothing to analyze is an error
 
 Connects to:
@@ -42,6 +49,7 @@ Connects to:
 package analyzer
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -87,6 +95,7 @@ func TestDockerfile_UserFromVariable(t *testing.T) {
 		"FROM alpine:3.20\nARG UID=0 GID=1000\nUSER ${UID}:${GID}",
 		"FROM alpine:3.20\nUSER ${APP_USER:-root}",
 		"FROM alpine:3.20\nARG APP_USER\nUSER ${APP_USER}",
+		"FROM alpine:3.20\nARG APP_USER\nUSER ${APP_USER?is not set}",
 		"ARG APP_USER=app\nFROM alpine:3.20\nUSER ${APP_USER}",
 		"FROM alpine:3.20 AS base\nENV APP_USER=root\n" +
 			"FROM base\nUSER ${APP_USER}",
@@ -101,7 +110,10 @@ func TestDockerfile_UserFromVariable(t *testing.T) {
 		"FROM alpine:3.20\nARG APP_USER=app\nUSER ${APP_USER}",
 		"FROM alpine:3.20\nARG APP_USER\nUSER ${APP_USER:-app}",
 		"FROM alpine:3.20\nARG APP_USER\nUSER ${APP_USER:?is not set}",
+		"FROM alpine:3.20\nARG APP_USER\nENV RUN_AS=${APP_USER:?}\n" +
+			"USER ${RUN_AS}",
 		"FROM jupyter/base-notebook:x86_64-python-3.11.6\nUSER ${NB_UID}",
+		"FROM jupyter/base-notebook:x86_64-python-3.11.6\nUSER ${NB_UID?}",
 	} {
 		findings := analyzeDockerfile(t, file+rest)
 		assert.Empty(t, findings, "%s\n%s", file, describe(findings))
@@ -196,6 +208,8 @@ func TestDockerfile_AddSources(t *testing.T) {
 		"ADD rootfs.tar.zst /":                          nil,
 		"ADD one.tar.gz two.tar.xz /":                   nil,
 		`ADD ["root fs.tar.xz", "/"]`:                   nil,
+		`ADD "rootfs.tar.xz" /`:                         nil,
+		`ADD "https://e.com/x" /`:                       {remote},
 		"ADD app.js /app/":                              {file},
 		"ADD app.js app.tar.gz /app/":                   {file},
 		"ADD app.tar.gz config.json /app/":              {file},
@@ -204,9 +218,18 @@ func TestDockerfile_AddSources(t *testing.T) {
 		"ADD app.tar.gz https://example.com/x /app/":    {remote},
 		"ADD config.json https://example.com/x /app/":   {file, remote},
 		"ADD git@github.com:moby/buildkit.git /src":     {remote},
+		"ADD git@example.com/app.txt /src":              {file},
+		"ADD icon@2x.png /src":                          {file},
 		"ADD --chown=1:1 https://example.com/x /":       {remote},
 		"ADD --checksum=" + sum + " https://e.com/x /":  nil,
-		"ADD --checksum=$SUM https://e.com/x.tar.gz /x": nil,
+		"ADD --checksum= https://e.com/x /":             {remote},
+		`ADD --checksum="" https://e.com/x /`:           {remote},
+		"ADD --checksum=$SUM https://e.com/x.tar.gz /x": {remote},
+		"ADD --unpack rootfs.tar.gz /":                  nil,
+		"ADD --unpack=true rootfs.tar.gz /":             nil,
+		"ADD --unpack=false rootfs.tar.gz /":            {file},
+		"ADD --unpack=False rootfs.tar.gz /":            {file},
+		"ADD --unpack=true https://e.com/x.tar.gz /x":   {remote},
 	} {
 		findings := analyzeDockerfile(t, buildSteps(step))
 		var ruleIDs []string
@@ -214,6 +237,155 @@ func TestDockerfile_AddSources(t *testing.T) {
 			ruleIDs = append(ruleIDs, f.RuleID)
 		}
 		assert.Equal(t, want, ruleIDs, step)
+	}
+}
+
+func TestDockerfile_AddGitSources(t *testing.T) {
+	const (
+		commit       = "bb41e835b6c3523c7c45b248cf4b45e7f862bc42"
+		sha256Commit = "24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b" +
+			"2945d1036d1dc68d"
+	)
+
+	for _, source := range []string{
+		"https://example.com/app.git?commit=" + commit,
+		"https://example.com/app.git?commit=" + sha256Commit,
+		"https://example.com/app.git?tag=v1&checksum=" + commit,
+		"'https://example.com/app.git?tag=v1&checksum=" + commit + "'",
+		"https://example.com/app.git?ref=" + commit,
+		"https://example.com/app.git#" + commit,
+		"https://example.com/app.git#" + sha256Commit,
+		"https://example.com/app.git#" + commit + ":docs",
+		"https://example.com/app.git?subdir=docs#" + commit,
+		"https://example.com/app.git?checksum=bb41e83#" + commit,
+		"ssh://git@example.com/app?commit=" + commit,
+		"git://example.com/app#" + commit,
+		"git@example.com:app#" + commit,
+		"gitlab@gitlab.example.com:team/app.git#" + commit,
+		"ci_user-1@example.com:app?commit=" + commit,
+		"HTTPS://example.com/app.git#" + commit,
+		"--checksum=" + commit + " https://example.com/app.git?tag=v1",
+		"--checksum=" + commit + " git@example.com:app.git",
+		"--checksum=bb41e83 https://example.com/app.git#" + commit,
+	} {
+		findings := analyzeDockerfile(t, buildSteps("ADD "+source+" /src"))
+		assert.Empty(t, findings, source)
+	}
+
+	for _, source := range []string{
+		"https://example.com/app.git",
+		"https://example.com/app.git?tag=v1",
+		"https://example.com/app.git?tag=" + commit,
+		"https://example.com/app.git?ref=v1",
+		"https://example.com/app.git?ref=bb41e83",
+		"https://example.com/app.git?commit=b",
+		"https://example.com/app.git?commit=" + commit[1:],
+		"https://example.com/app.git?tag=v1&checksum=bb41e83",
+		"https://example.com/app.git?commit=b&checksum=" + commit,
+		"https://example.com/app.git?checksum=b&commit=" + commit,
+		"https://example.com/app.git?checksum=b&commit=" + commit[1:],
+		"https://example.com/app.git#v1",
+		"https://example.com/app.git#bb41e83",
+		"https://example.com/app.git#" + commit + "-x",
+		"https://example.com/app.git#v1:" + commit,
+		"https://example.com/app.git/#" + commit,
+		"https://example.com/app.tar?checksum=" + commit,
+		"https://example.com/get?repo=app.git#" + commit,
+		"https://example.com/get?repo=app.git?commit=" + commit,
+		"https://example.git#" + commit,
+		"git@example.com:app.git",
+		"deploy@example.com:app.git",
+		"gitlab@gitlab.example.com:team/app.git#v1",
+		"--checksum= https://example.com/app.git?tag=v1",
+		"--checksum=bb41e83 https://example.com/app.git?tag=v1",
+		"--checksum=bb41e83 git@example.com:app.git",
+	} {
+		findings := analyzeDockerfile(t, buildSteps("ADD "+source+" /src"))
+		if assert.Len(t, findings, 1, source) {
+			assert.Equal(t, "DS-ADD-URL", findings[0].RuleID, source)
+		}
+	}
+}
+
+func TestDockerfile_AddFromVariable(t *testing.T) {
+	const (
+		file   = "CIS-4.9"
+		remote = "DS-ADD-URL"
+		commit = "bb41e835b6c3523c7c45b248cf4b45e7f862bc42"
+		add    = "ADD https://example.com/app.git#${COMMIT} /src"
+	)
+	longPath := strings.Repeat("a", 1000)
+
+	for steps, want := range map[string][]string{
+		"ARG COMMIT=" + commit + "\n" + add: nil,
+		"ENV COMMIT=" + commit + "\n" + add: nil,
+		"ARG COMMIT=v1.2.0\n" + add:         {remote},
+		"ARG COMMIT\n" + add:                {remote},
+		add:                                 {remote},
+		`ADD "https://example.com/` + longPath + `" /`: {remote},
+		"ARG FILE=https://example.com/x\nADD $FILE /":  {remote},
+		"ARG VERSION\nARG FILE=https://example.com/${VERSION:?}.tar.gz\n" +
+			"ADD $FILE /": {remote},
+		"ARG FILE=rootfs.tar.xz\nADD \"$FILE\" /": nil,
+		"ADD ${FILE:-rootfs.tar.xz} /":            nil,
+		"ARG FILE=app.js\nADD ${FILE} /":          {file},
+		"ADD ${FILE} /":                           {file},
+	} {
+		findings := analyzeDockerfile(t, buildSteps(steps))
+		var ruleIDs []string
+		for _, f := range findings {
+			ruleIDs = append(ruleIDs, f.RuleID)
+		}
+		assert.Equal(t, want, ruleIDs, steps)
+	}
+}
+
+func TestDockerfile_AddChecksumFromVariable(t *testing.T) {
+	const (
+		commit = "bb41e835b6c3523c7c45b248cf4b45e7f862bc42"
+		sum    = "sha256:24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2" +
+			"945d1036d1dc68d"
+		file       = " https://example.com/x.tar.gz /x.tar.gz"
+		repository = " https://example.com/app.git?tag=v1 /src"
+	)
+
+	for _, steps := range []string{
+		"ARG SUM=" + sum + "\nADD --checksum=$SUM" + file,
+		"ENV SUM=" + sum + "\nADD --checksum=\"${SUM}\"" + file,
+		"ADD --checksum=${SUM:-" + sum + "}" + file,
+		"ARG SUM\nADD --checksum=${SUM:?}" + file,
+		"ARG SUM\nADD --checksum=sha256:${SUM?}" + file,
+		"ARG SUM\nENV CHECKSUM=${SUM:?}\nADD --checksum=$CHECKSUM" + file,
+		"ARG SUM=" + commit + "\nADD --checksum=$SUM" + repository,
+		"ARG SUM\nADD --checksum=\"${SUM:?is not set}\"" + repository,
+		"ARG SUM\nADD https://example.com/app.git?checksum=${SUM:?} /src",
+	} {
+		findings := analyzeDockerfile(t, buildSteps(steps))
+		assert.Empty(t, findings, "%s\n%s", steps, describe(findings))
+	}
+
+	for _, steps := range []string{
+		"ARG SUM\nADD --checksum=$SUM" + file,
+		"ARG SUM\nADD --checksum=${SUM?}" + file,
+		"ARG SUM\nADD --checksum=\"${SUM?is not set}\"" + file,
+		"ARG SUM=\nADD --checksum=${SUM?}" + file,
+		"ARG SUM\nADD --checksum=${SUM:+" + sum + "}" + file,
+		"ARG SUM VERIFY\nADD --checksum=${VERIFY:+${SUM:?}}" + file,
+		"ARG SUM=" + sum + "\nFROM alpine:3.20\nADD --checksum=$SUM" + file,
+		"ARG SUM\nADD --checksum=$SUM" + repository,
+		"ARG SUM\nADD --checksum=${SUM?}" + repository,
+		"ARG SUM\nADD --checksum=${SUM?${A:-${B:-missing}}}" + repository,
+		"ARG SUM=bb41e83\nADD --checksum=$SUM" + repository,
+		"ARG SUM=bb41e83\nADD --checksum=${SUM:?}" + repository,
+		"ARG SUM\nADD https://example.com/app.git#${SUM:?} /src",
+		"ARG SUM\nADD https://example.com/app.git" +
+			"?commit=b&checksum=${SUM:?} /src",
+	} {
+		findings := analyzeDockerfile(t, buildSteps(steps))
+		if assert.Len(t, findings, 1, "%s\n%s", steps, describe(findings)) {
+			assert.Equal(t, "DS-ADD-URL", findings[0].RuleID, steps)
+			assert.Contains(t, findings[0].Remediation, "write ${SUM:?}")
+		}
 	}
 }
 
@@ -486,10 +658,38 @@ func TestDockerfile_HeredocSecrets(t *testing.T) {
 	assert.Len(t, byRule(findings, "DS-SUDO"), 1, describe(findings))
 }
 
+func TestDockerfile_Locations(t *testing.T) {
+	const file = `FROM golang:1.26 AS build
+ADD https://example.com/app.tar.gz /src/
+ADD main.go /src/
+RUN sudo make
+RUN curl -fsSL https://example.com/install.sh | sh
+ENV DB_PASSWORD=hunter2
+ENV BLOB=` + randomToken + `
+USER root
+
+FROM nginx
+HEALTHCHECK NONE
+`
+	assert.Equal(t, []string{
+		"DS-USER-ROOT USER root",
+		"CIS-4.1 FROM nginx",
+		"CIS-4.6 HEALTHCHECK NONE",
+		"DS-ADD-URL ADD https://example.com/app.tar.gz /src/",
+		"CIS-4.9 ADD main.go /src/",
+		"CIS-4.10 ENV DB_PASSWORD=hunter2",
+		"DS-HIGH-ENTROPY ENV BLOB=" + randomToken,
+		"DS-LATEST-TAG FROM nginx",
+		"DS-CURL-PIPE RUN curl -fsSL https://example.com/install.sh | sh",
+		"DS-SUDO RUN sudo make",
+	}, locate(file, analyzeDockerfile(t, file)))
+}
+
 func TestDockerfile_FileWithoutStages(t *testing.T) {
 	for name, content := range map[string]string{
 		"empty file":       "",
 		"arguments only":   "ARG VERSION=1\n",
+		"steps only":       "ADD app.tar.gz /app\nUSER app\n",
 		"not a Dockerfile": "services:\n  web:\n    image: nginx\n",
 	} {
 		t.Run(name, func(t *testing.T) {

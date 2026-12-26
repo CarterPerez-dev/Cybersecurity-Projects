@@ -18,9 +18,10 @@ the stage it starts from unless FROM --reset clears them. It returns one
 command for each stage the search ends in, and nil for a platform whose
 image does not have the instruction.
 
-The argument of USER has its variables filled in. Buildkit keeps an ENV
-entry as three arguments (name, value, separator), except in ENV --unset,
-which lists bare names.
+The arguments of USER and ADD, and the options of ADD, come without quotes
+and with their variables filled in. Buildkit keeps an ENV entry as three
+arguments (name, value, separator), except in ENV --unset, which lists bare
+names.
 
 Key exports:
   DockerfileAST - parsed Dockerfile with Stages and Commands
@@ -125,6 +126,9 @@ func (d *DockerfileAST) extractStructure() {
 			d.Stages = append(d.Stages, stage)
 		case cmd.Instruction == "USER" && len(cmd.Arguments) > 0:
 			cmd.Arguments[0] = scopes.user(cmd.Arguments[0])
+		case cmd.Instruction == "ADD":
+			scopes.fillIn(cmd.Flags)
+			scopes.fillIn(cmd.Arguments)
 		default:
 			scopes.apply(cmd)
 		}
@@ -143,7 +147,7 @@ func (d *DockerfileAST) extractStructure() {
 func newCommand(node *parser.Node) Command {
 	cmd := Command{
 		Instruction: strings.ToUpper(node.Value),
-		Flags:       node.Flags,
+		Flags:       slices.Clone(node.Flags),
 		Original:    node.Original,
 		StartLine:   node.StartLine,
 		EndLine:     node.EndLine,

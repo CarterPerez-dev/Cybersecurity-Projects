@@ -13,9 +13,12 @@ Tests:
   TestScan_EmptyValueNamesItsFlag - what an unset variable leads to
   TestScan_HelpShowsOnlyRealDefaults - an empty list is not one
   TestReadme_CommandsWork - every docksec command in the README runs
+  TestDocs_MergeCommand - README, lessons, and error messages name the same
+one, which leaves variables and relative paths alone
 
 Connects to:
   main.go - under test
+  parser/composetree.go - MergeAdvice in the error messages
   docker/dockertest - fake daemon behind the real SDK client
 */
 
@@ -34,6 +37,7 @@ import (
 
 	"github.com/CarterPerez-dev/docksec/internal/config"
 	"github.com/CarterPerez-dev/docksec/internal/docker/dockertest"
+	"github.com/CarterPerez-dev/docksec/internal/parser"
 )
 
 const (
@@ -205,5 +209,23 @@ func TestReadme_CommandsWork(t *testing.T) {
 		enterProject(t)
 		args := strings.Fields(strings.ReplaceAll(command[1], "'", ""))
 		assert.Zero(t, run(args), command[1])
+	}
+}
+
+func TestDocs_MergeCommand(t *testing.T) {
+	const merge = "docker compose config --no-interpolate --no-path-resolution"
+	assert.Contains(t, parser.MergeAdvice, merge)
+
+	lessons, err := filepath.Glob(filepath.Join("..", "..", "learn", "*.md"))
+	require.NoError(t, err)
+	require.NotEmpty(t, lessons)
+	mentioned := regexp.MustCompile("docker compose config[^`\n]*")
+
+	for _, file := range append(lessons, filepath.Join("..", "..", "README.md")) {
+		text, err := os.ReadFile(file)
+		require.NoError(t, err)
+		for _, command := range mentioned.FindAllString(string(text), -1) {
+			assert.Equal(t, merge, command, file)
+		}
 	}
 }

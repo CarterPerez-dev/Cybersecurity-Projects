@@ -90,9 +90,9 @@ func (a *ContainerAnalyzer) checkExposedPorts(
     target finding.Target,
     info container.InspectResponse,
 ) finding.Collection {
-    // info.HostConfig.PortBindings is a map[nat.Port][]nat.PortBinding.
-    // For the port "5432/tcp", port.Int() returns 5432.
-    // A binding has a HostIP and a HostPort.
+    // info.HostConfig.PortBindings is a map[network.Port][]network.PortBinding.
+    // For the port "5432/tcp", port.Num() returns 5432.
+    // A binding has a HostIP, which is a netip.Addr, and a HostPort.
     return nil
 }
 ```
@@ -114,15 +114,15 @@ func (a *ContainerAnalyzer) checkExposedPorts(
 1. Create `internal/rules/ports.go` with sensitive ports map:
 ```go
 // internal/rules/ports.go
-var SensitivePorts = map[int]string{
+var SensitivePorts = map[uint16]string{
     22: "SSH",
     23: "Telnet",
     // ... rest
 }
 ```
 
-2. Iterate over `info.HostConfig.PortBindings` and look up `port.Int()`
-3. Report every binding with an empty `HostIP`, `0.0.0.0`, or `::`. All three mean all interfaces. `checkPorts` in `compose.go` shows how to recognize the last two
+2. Iterate over `info.HostConfig.PortBindings` and look up `port.Num()`
+3. Report every binding that is open on all interfaces. That is the case if `HostIP` is `0.0.0.0` or `::`, so that `binding.HostIP.IsUnspecified()` is true, and also if nobody named an address. Then the field is empty, and `binding.HostIP.IsValid()` is false
 4. Use CIS control 5.14, and add it to `Controls()`
 5. The registry rates 5.14 as MEDIUM. If you want your findings to be HIGH, change it in `internal/benchmark/controls.go` as well
 
@@ -312,8 +312,9 @@ func (a *NetworkAnalyzer) Analyze(ctx context.Context) (finding.Collection, erro
            Target: network:bridge (7d1c5a2f9e4b)
            These containers can reach every port of each other: db, web
            Fix: Run the Docker daemon with --icc=false flag: dockerd
-                --icc=false. Use docker network or links for explicit
-                container communication.
+                --icc=false or set icc: false in daemon.json. Put
+                containers that have to reach each other on a network
+                of their own: docker network create mynet
            CIS: 2.2 - Ensure network traffic is restricted between containers on the default bridge
 ```
 

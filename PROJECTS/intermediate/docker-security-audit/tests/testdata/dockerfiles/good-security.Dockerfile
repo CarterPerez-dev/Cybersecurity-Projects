@@ -1,4 +1,4 @@
-FROM node:18.19.0-alpine3.19
+FROM node:24.11.1-alpine3.22
 
 # Best practices Dockerfile with all security features
 
@@ -18,7 +18,7 @@ WORKDIR /app
 COPY --chown=nodejs:nodejs package*.json ./
 
 # Install production dependencies only
-RUN npm ci --only=production && \
+RUN npm ci --omit=dev && \
     npm cache clean --force
 
 # Copy application code

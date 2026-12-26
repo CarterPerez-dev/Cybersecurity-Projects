@@ -590,7 +590,7 @@ var SensitiveHostPaths = map[string]PathInfo{
 	// Docker data directories
 	"/var/lib/docker": {
 		Severity:    finding.SeverityCritical,
-		Description: "Docker data directory. Access to all container data.",
+		Description: "Docker data directory. Access to the volumes, configuration, and logs of all containers.",
 	},
 	"/var/lib/docker/volumes": {
 		Severity:    finding.SeverityCritical,
@@ -616,7 +616,7 @@ var SensitiveHostPaths = map[string]PathInfo{
 	// Container runtime data
 	"/var/lib/containerd": {
 		Severity:    finding.SeverityCritical,
-		Description: "Containerd data directory.",
+		Description: "Containerd data directory. New installations of Docker 29 keep images and the files of containers here.",
 	},
 	"/var/lib/crio": {
 		Severity:    finding.SeverityCritical,

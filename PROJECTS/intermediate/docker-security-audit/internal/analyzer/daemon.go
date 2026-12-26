@@ -7,14 +7,19 @@ violations
 
 Calls the Docker daemon Info endpoint and checks for insecure registries,
 the default seccomp profile, user namespace remapping, live restore,
-experimental mode, logging driver, and cgroup driver. Each check maps to
-a specific CIS Section 2 control and produces a finding with remediation
+experimental mode, and logging driver. Each of these checks maps to a
+specific CIS Section 2 control and produces a finding with remediation
 guidance. A rootless daemon already runs in a user namespace, so it is
 not asked to remap one.
 
-Every daemon accepts insecure registries on its own loopback addresses,
-and Docker Desktop adds one under docker.internal. Nobody configured
-those and their traffic stays on the machine, so they are not reported.
+A rootless daemon needs cgroup v2 and systemd to limit containers. Without
+them it reports none as its cgroup driver and ignores every limit, which
+no control covers.
+
+Unless insecure-registries is set, a daemon accepts insecure registries on
+its own loopback addresses, and Docker Desktop adds one under
+docker.internal. The traffic to those stays on the machine, so they are
+not reported.
 
 Key exports:
   DaemonAnalyzer - implements Analyzer for the Docker daemon
@@ -44,7 +49,11 @@ import (
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
 
-const dockerDesktopDomain = ".docker.internal"
+const (
+	dockerDesktopDomain = ".docker.internal"
+	noCgroupDriver      = "none"
+	rootlessLimitsPage  = "https://docs.docker.com/engine/security/rootless/tips/#limiting-resources"
+)
 
 type DaemonAnalyzer struct {
 	client *docker.Client
@@ -300,11 +309,12 @@ func (a *DaemonAnalyzer) checkCgroupDriver(
 ) finding.Collection {
 	var findings finding.Collection
 
-	if driver == "" {
-		f := finding.New("DS-CGROUP-001", "No cgroup driver configured", finding.SeverityInfo, target).
-			WithDescription("Docker daemon has no explicit cgroup driver configured. This is informational.").
+	if driver == noCgroupDriver {
+		f := finding.New("DS-CGROUP-001", "Daemon cannot limit the resources of containers", finding.SeverityMedium, target).
+			WithDescription("This rootless daemon has no cgroup driver, so it ignores the memory, CPU, and PIDs limits of every container.").
 			WithCategory(string(CategoryDaemon)).
-			WithRemediation("Consider explicitly configuring cgroup driver for consistency.")
+			WithRemediation("Run the rootless daemon on a host with cgroup v2 and systemd.").
+			WithReferences(rootlessLimitsPage)
 		findings = append(findings, f)
 	}
 

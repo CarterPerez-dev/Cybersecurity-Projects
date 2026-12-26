@@ -229,7 +229,7 @@ func (a *ImageAnalyzer) checkExposedPorts(
 
 	if len(privilegedPorts) > 0 {
 		f := finding.New("DS-IMG-PRIVPORT", "Image exposes privileged ports: "+strings.Join(privilegedPorts, ", "), finding.SeverityInfo, target).
-			WithDescription("Image exposes ports below 1024 which typically require root privileges.").
+			WithDescription("Image exposes ports below 1024. A container with a network of its own needs no privileges for them. With --network host, only root or a program with NET_BIND_SERVICE can use them.").
 			WithCategory(string(CategoryImage)).
 			WithRemediation("Consider using non-privileged ports (>1024) and mapping them at runtime if needed.")
 		findings = append(findings, f)

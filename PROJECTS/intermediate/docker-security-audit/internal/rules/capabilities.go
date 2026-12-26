@@ -98,7 +98,7 @@ var Capabilities = map[string]CapabilityInfo{
 	// CAP 10 - Bind Privileged Ports
 	"CAP_NET_BIND_SERVICE": {
 		Severity:    finding.SeverityLow,
-		Description: "Bind to privileged ports (below 1024). Required for most server applications.",
+		Description: "Bind to privileged ports (below 1024). Containers only need it on the network of the host.",
 	},
 
 	// CAP 11 - Network Broadcast

@@ -19,8 +19,15 @@ stage in BuildKit. Here it clears both.
 
 The values are those of a docker build without --build-arg. An ARG that
 has no default is empty then. A variable that no line of the file sets is
-different: the base image can set it, so its value is unknown, and the
-reference stays the way it is written.
+different: the base image can set it, so its value is unknown. A USER with
+such a variable stays the way it is written. In an ADD the variable is left
+out. The rest of a source still tells what kind it is, and a checksum that
+may be empty is not one to rely on.
+
+${NAME:?} stops the build if the value is missing or empty, so a word with
+that in it stays the way it is written. ${NAME?} accepts an empty value,
+and --build-arg NAME="$NAME" passes one if the shell does not have the
+variable. It therefore counts like $NAME.
 
 TARGETARCH and the variables like it change from build to build. FROM is
 therefore resolved once for every Linux platform that Docker has official
@@ -28,16 +35,16 @@ images for. If that leads to several stages, the variables come from the
 first of them.
 
 A line like ENV A=$A$A doubles a value, so a few dozen of them would fill
-the memory. A value that needs more than maxValueLength is dropped, and
-limitedValues stops handing out text before it is put together. An image
-name with a tag and a digest stays below that limit.
+the memory. A word that needs more than maxValueLength also stays the way
+it is written, and limitedValues stops handing out text before it is put
+together. An image name with a tag and a digest stays below that limit.
 
 Thousands of variables in thousands of stages would fill it as well, so a
 stage points to the variables it inherits and does not copy them. Each
 lookup follows these links for maxStagesBack stages at most.
 
 Connects to:
-  dockerfile.go - links stages and fills in USER
+  dockerfile.go - links stages and fills in USER and ADD
 */
 
 package parser
@@ -45,6 +52,7 @@ package parser
 import (
 	"errors"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -63,6 +71,9 @@ var (
 		"linux/arm/v5", "linux/386", "linux/ppc64le", "linux/s390x",
 		"linux/riscv64", "linux/mips64le", "linux/loong64",
 	}
+	mayBeEmpty = regexp.MustCompile(
+		`\$\{(\w+)\?(?:[^{}]|\{[^{}]*\})*\}`,
+	)
 	errValueTooLong = errors.New("value too long")
 )
 
@@ -132,6 +143,17 @@ func (b *buildScopes) user(word string) string {
 		}
 	}
 	return ""
+}
+
+func (b *buildScopes) fillIn(words []string) {
+	if len(b.stages) == 0 {
+		return
+	}
+
+	stage := b.stages[len(b.stages)-1]
+	for i, word := range words {
+		words[i] = stage.fill(word)
+	}
 }
 
 type scope struct {
@@ -211,7 +233,7 @@ func (s *scope) get(name string) (string, bool) {
 func (s *scope) fill(word string) string {
 	filled, err := s.expand(word)
 	if err != nil {
-		return ""
+		return strings.Trim(word, `"'`)
 	}
 	return filled.Result
 }
@@ -222,6 +244,7 @@ func (s *scope) expand(word string) (shell.ProcessWordResult, error) {
 		return shell.ProcessWordResult{}, errValueTooLong
 	}
 
+	word = mayBeEmpty.ReplaceAllString(word, "$${$1}")
 	filled, err := shell.NewLex(parser.DefaultEscapeToken).
 		ProcessWordWithMatches(word, values)
 	if values.left < 0 {

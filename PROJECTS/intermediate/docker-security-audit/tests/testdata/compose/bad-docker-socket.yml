@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # Each of the first three settings alone gives the host away
   dangerous-app:

@@ -427,7 +427,9 @@ FROM base-${TARGETARCH}
 | `ARG APP_USER` without a default | root, unless the build command passes a value |
 | nothing in this file | unknown, because the base image can set it |
 
-docksec reports the first three. The second is an easy mistake to make: `USER` gets an empty name, and Docker runs the container as root without a warning. In the third case, give the argument a default, or write `${APP_USER:?}`, which stops the build when the value is missing.
+docksec reports the first three. The second is an easy mistake to make: `USER` gets an empty name, and Docker runs the container as root without a warning. In the third case, give the argument a default, or write `${APP_USER:?}`, which stops the build when the value is missing or empty.
+
+The colon matters. `${APP_USER?}` stops the build only if nobody passes a value, and an empty one is a value. `docker build --build-arg APP_USER="$APP_USER" .` passes that when the shell does not have the variable, for example in a CI job where somebody forgot to set it. So docksec treats `${APP_USER?}` like `$APP_USER`.
 
 `checkLatestTag` relies on the same model. `FROM base` names a stage and `FROM scratch` is an empty image, so neither can have a tag. For everything else it reads the base image with the defaults of build arguments filled in: `ARG BASE=node:latest` followed by `FROM ${BASE}` is reported.
 
@@ -441,6 +443,20 @@ ADD --checksum=sha256:<digest> https://example.com/app.tar.gz /src/
 ```
 
 The first unpacks an archive. The second stops the build if the download is not the file you expected. What remains is an ADD that only copies (CIS-4.9, LOW) and one that accepts whatever a URL returns (DS-ADD-URL, MEDIUM).
+
+Options and URLs can turn one into the other. `ADD --unpack=false rootfs.tar.xz /` leaves the archive packed, so it only copies. For a Git repository the checksum is a commit, and BuildKit also takes it from the URL:
+
+```dockerfile
+ADD https://github.com/moby/buildkit.git?tag=v0.26.2&checksum=be1f38efe73c6a93cc429a0488ad6e1db663398c /src/
+ADD https://github.com/moby/buildkit.git?ref=<full hash of the commit> /src/
+ADD https://github.com/moby/buildkit.git#<full hash of the commit> /src/
+```
+
+A tag alone is no checksum, because somebody can move it. A shortened hash is none either, although the [Docker documentation](https://docs.docker.com/reference/dockerfile/#add---checksum) has an example with `--checksum=be1f38e`. BuildKit then compares seven digits, and whoever can move the tag can also make a commit that starts with them. A desktop computer finds one in less than a minute.
+
+The checksum can come from a build argument, as in `ARG SUM=sha256:<digest>` and `ADD --checksum=$SUM`. Without a default, `$SUM` is empty, and BuildKit downloads the file without comparing it with anything. docksec reports that line. It also reports `--checksum=${SUM?}`, because an empty value gets through there as well. `${SUM:?}` is fine, because it stops the build when the value is missing or empty.
+
+`isVerified` takes the URL apart like BuildKit does. A web address is a Git repository only if its path ends in `.git`. `https://example.com/get?repo=app.git#<hash>` is an ordinary download, and nothing compares it with the hash. The short form for SSH is always a repository, whatever the user is called: `git@github.com:moby/buildkit.git` as well as `deploy@git.example.com:app`.
 
 **Secret detection with entropy** (`checkSecrets`):
 ```go
@@ -579,7 +595,7 @@ Under `services` there is no `privileged` key and no `volumes` key, only a merge
 
 ### The Solution
 
-Resolve everything first, then run simple checks. `ParseComposeTree` in `internal/parser/composetree.go` returns a tree in which aliases are followed, merge keys are expanded, and variables are replaced. The analyzer can then ask for a key:
+Resolve everything first, then run simple checks. `ParseComposeTree` in `internal/parser/composetree.go` builds a tree in which aliases are followed, merge keys are expanded, and variables are replaced. The analyzer can then ask for a key:
 
 ```go
 privNode := findNode(node, "privileged")
@@ -589,11 +605,12 @@ if parser.IsTrue(privNode) {
 }
 ```
 
-Three rules decide what the tree contains:
+Four rules decide what the tree contains:
 
 - **A key in the service wins over a merged one**, and with several sources the first one wins. This is how YAML defines merge keys.
 - **A variable with a default becomes the default.** That is what Compose uses when the variable is not set, so it is what most people run.
 - **A variable without a default stays `${NAME}`.** Its value is not in the file, so nothing can be said about it.
+- **A value with the tag `!reset` is left out**, and its key with it. An override file [removes a setting of another file](https://docs.docker.com/reference/compose-file/merge/#reset-value) that way, and Compose ignores the value behind the tag. `privileged: !reset true` does not make a service privileged. There is one exception: Compose does not look for `!reset` inside a value tagged [`!override`](https://docs.docker.com/reference/compose-file/merge/#replace-value), so a setting in there stays in effect.
 
 The third rule is also what tells a secret from a reference to one. `LiteralParts` in `internal/parser/interpolate.go` returns the text around the unknown variables:
 
@@ -604,17 +621,129 @@ The third rule is also what tells a secret from a reference to one. `LiteralPart
 | `DB_PASSWORD: ${DB_PASSWORD}` | nothing | no |
 | `DATABASE_URL: postgres://app:${DB_PASSWORD}@db/app` | a URL without its password | no |
 
-A file without any services is an error, for the same reason as a Dockerfile without FROM. It is usually the wrong file, and "no issues" would be the wrong answer.
+For secrets, the fourth rule would be wrong. `DB_PASSWORD: !reset hunter2` sets nothing in the container, but everybody who can read the file can read the password. `ParseComposeTree` therefore returns two trees. `Used` follows all four rules, and every check runs on it. `Written` still has the values behind `!reset`, and `checkRemovedVariables` looks for secrets among the variables that are only in there.
 
-A file with more than one YAML document is an error too. Compose merges the documents, and `privileged: true` in the second one changes a service in the first. docksec does not repeat that merge. The error message names the command that does it, `docker compose config --no-interpolate`, and you scan what it prints.
+A file without any services or jobs is an error, for the same reason as a Dockerfile without FROM. It is usually the wrong file, and "no issues" would be the wrong answer. An override file that only removes services with `!reset` is not the wrong file, so it is no error.
+
+A file with more than one YAML document is an error too. Compose merges the documents, and `privileged: true` in the second one changes a service in the first. docksec does not repeat that merge. The error message names the command that does it, and you scan what it prints:
+
+```bash
+docker compose config --no-interpolate --no-path-resolution
+```
+
+You need both options. Without the first one, Compose fills in your variables, and the password from your `.env` file is in the output. Without the second one, it turns `./html` into an absolute path. If the project is in your home directory, that is a path below `/home`, which docksec rates as sensitive.
 
 A compose file can also bring in other files: `include` adds their services, and `extends: {file: ...}` takes over the settings of one. docksec does not open those files. It checks the services it can see and returns an error for every file it has not read, so the scan ends with exit code 2 even without a finding. The merged file from the command above has everything in it.
 
-`extends` without a `file` is no gap, because docksec checks both services. It checks each of them the way it is written, though, so a limit that a service only inherits is reported as missing. In the merged file it is there.
+`extends` without a `file` is no gap, because docksec checks both services, each of them the way it is written. A dangerous setting is reported for the service that declares it, and not again for the one that takes it over. A limit that a service only inherits is reported as missing. In the merged file it is there. The same goes for a file like `compose.override.yml`: docksec checks it on its own, without what the base file sets. With secrets it is the other way round. A password that an override file replaces is not in the merged file, only in the file it came from.
+
+**More containers than services** (`initContainers`):
+
+A service is not always one container. Since Compose 5.3 it can have `pre_start` steps, and each of them runs in a container of its own before the service starts:
+
+```yaml
+services:
+  web:
+    image: shop:2.1
+    user: "1000:1000"
+    pre_start:
+      - command: ./migrate.sh
+        user: root
+        volumes:
+          - /var/run/docker.sock:/var/run/docker.sock
+```
+
+`web` runs as an ordinary user, but its init container runs as root and controls Docker. docksec checks every step like a service, and the findings are about `Init container 1 of service 'web'`.
+
+An init container also has the settings of its service that it does not declare itself. `setting` looks in both places:
+
+```go
+func (p composeProcess) setting(key string) *yaml.Node {
+    return cmp.Or(findNode(p.settings, key), findNode(p.service, key))
+}
+```
+
+Only the checks for something missing use it. If `web` has a `mem_limit`, its init containers have one too, and docksec does not ask for it. A limit under `deploy.resources.limits` is different: Compose does not pass `deploy` on, so the init containers have none.
+
+What is set is reported where it is declared. With `privileged: true` in `web`, its init containers are privileged as well, but that is one line to change, so it is one finding. In the merged file, Compose has written the setting into every step, and docksec reports each of them.
+
+`jobs` is a section next to `services`, for containers that run once or on a schedule. It came with Compose 5.8 and is still experimental. docksec checks jobs like services.
+
+**Commands in a running container** (`hooks` and `analyzeHook`):
+
+A service can also have [lifecycle hooks](https://docs.docker.com/compose/how-tos/lifecycle/). These commands get no container of their own. Compose runs them in the container of the service:
+
+```yaml
+services:
+  web:
+    image: shop:2.1
+    user: "1000:1000"
+    post_start:
+      - command: ./setup.sh
+        user: root
+        privileged: true
+```
+
+The container runs as an ordinary user without extra privileges, and `docker inspect` says so. `setup.sh` runs in it as root and with every capability, because Compose starts the command like `docker exec --privileged --user=root`. The benchmark has controls for exactly that, 5.23 and 5.24, and docksec reports the hook with them. It does the same for `pre_stop`, and for [`exec` in `develop.watch`](https://docs.docker.com/reference/compose-file/develop/#exec), which `docker compose watch` runs when a file changes. Compose does that only if the action of the entry is `sync+exec`. With `rebuild` or `restart`, an `exec` that somebody left behind never starts, so docksec only searches its variables for secrets.
+
+Older files have the `watch` list in `x-develop`. The section had that name before it was part of the Compose specification, and Compose 5.8 still reads it. If a service has both sections, both lists count, first the one in `x-develop` and then the one in `develop`. `hooks` reads them in the same order.
+
+A hook without a `user` runs as the user of the container, so nothing can be missing there. The variables of a hook are searched for secrets like all others.
+
+**Services without a container** (`analyzeContainer`):
+
+`docker compose up` leaves a service with a `provider` to another program, which can run it as a database in the cloud, for example. Its settings still matter:
+
+```yaml
+services:
+  database:
+    provider:
+      type: awesomecloud
+    volumes:
+      - /var/run/docker.sock:/docker.sock
+
+  database-local:
+    extends: database
+    provider: !reset null
+    image: mysql:8
+```
+
+`database-local` is an ordinary container that controls Docker, and the mount is written in `database`. A second way needs no second service. [`docker compose run`](https://docs.docker.com/reference/cli/docker/compose/run/) starts a container with the settings of a service, whether it has a provider or not. docksec therefore reports every dangerous setting, no matter who runs the service.
+
+What is missing is a different question. `database` has no image, so there is no container that could lack a memory limit or a user. `analyzeContainer` skips those checks if a service has a provider and none of the keys `image`, `build`, and `extends`. The last one counts because the other service can have the image. docksec does not check whether it does, so it also asks for limits if neither of them has one. The merged file does not have this problem, because `extends` is already resolved there.
 
 **Limits that limit nothing** (`setsLimit`):
 
 The value of a key matters as much as the key. Docker reads `mem_limit: 0` and `pids_limit: -1` as "no limit", so a service with both of them gets the same findings as a service with neither.
+
+**Files that are larger than they look** (`countValues`):
+
+Aliases save you from writing the same thing twice. They can also be used against a program that reads the file:
+
+```yaml
+x-steps: &steps [{}, {}, {}]           # and so on, 1,000 times
+services:
+  s0: {image: a, pre_start: *steps}
+  s1: {image: a, pre_start: *steps}    # and so on, 1,000 times
+```
+
+Written out, these 37 KB have a million init containers, and each of them lacks five settings. Five million findings need 3 GB of memory. With XML, the same trick is known as the [billion laughs attack](https://en.wikipedia.org/wiki/Billion_laughs_attack).
+
+The tree is not the problem, because a shared node is in memory only once. The checks are, because they come across it once for every alias. So `ParseComposeTree` first counts the values the way a check meets them, and more than 100,000 are an error. Compose stops at the same number if a file has no aliases.
+
+```go
+counts[node] = maxValues + 1
+
+count := weigh(node.Value)
+// ... plus everything below the node
+counts[node] = min(count, maxValues+1)
+```
+
+`counts` remembers the result for every node. Without it, the count itself would never finish: 30 lists that each contain the previous one nine times describe more values than any computer could visit. The first line is for an anchor that contains itself. While `countValues` is still below such a node, it meets the node again and finds a number that is too large. That is the right answer, because the node has no end.
+
+A small number of values can be expensive as well. Every finding about a service repeats its name, and one text can contain more than a hundred kinds of secrets. A long text therefore counts as several values, a long key multiplies what is below it, and `finding.New` cuts a title after 1,000 bytes.
+
+If you write a program that reads YAML from strangers, check whether your parser has such a limit. `yaml.v3` has one, but it applies only when you decode into maps, slices, or structs. A tree of `yaml.Node` comes back unchecked, no matter how large it is when written out.
 
 ## Security Implementation
 
@@ -1146,7 +1275,7 @@ This makes finding specific code easy. Looking for container checks? Open contai
 ### Naming Conventions
 
 - `check*` functions return findings: `checkPrivileged()`, `checkCapabilities()`
-- `analyze*` functions orchestrate checks: `analyzeContainer()`, `analyzeService()`
+- `analyze*` functions orchestrate checks: `analyzeContainer()`, `analyzeImage()`
 - `*Analyzer` structs implement Analyzer interface: `ContainerAnalyzer`, `DaemonAnalyzer`
 - `*Reporter` structs implement Reporter interface: `TerminalReporter`, `JSONReporter`
 

@@ -13,6 +13,10 @@ A finding's ID is a hash of its rule, title, target, and location. One
 rule can report several things on one target, so a title has to name
 what it found, and has to be the same on every scan.
 
+The names in a title come from the scanned files, and a hostile file can
+have one name in thousands of titles. New therefore cuts a title that is
+longer than maxTitleLength.
+
 Key exports:
   Finding - single security issue with rule ID, severity, target, and
 location
@@ -41,7 +45,10 @@ import (
 	"time"
 )
 
-const shortIDLength = 12
+const (
+	shortIDLength  = 12
+	maxTitleLength = 1000
+)
 
 type Severity int
 
@@ -164,13 +171,20 @@ func New(
 ) *Finding {
 	f := &Finding{
 		RuleID:    ruleID,
-		Title:     title,
+		Title:     shorten(title),
 		Severity:  severity,
 		Target:    target,
 		Timestamp: time.Now(),
 	}
 	f.ID = f.generateID()
 	return f
+}
+
+func shorten(title string) string {
+	if len(title) <= maxTitleLength {
+		return title
+	}
+	return strings.ToValidUTF8(title[:maxTitleLength], "") + "..."
 }
 
 func (f *Finding) generateID() string {

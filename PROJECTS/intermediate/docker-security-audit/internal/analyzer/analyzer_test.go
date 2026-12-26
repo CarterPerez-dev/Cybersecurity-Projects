@@ -112,6 +112,11 @@ func violateEveryControl(t *testing.T) map[string]finding.Collection {
 		t,
 		"FROM alpine:3.20\nHEALTHCHECK NONE\n",
 	)
+	scans["hook"] = analyzeCompose(
+		t,
+		hardenedService+
+			"    post_start: [{command: a, privileged: true, user: root}]\n",
+	)
 
 	daemon.Reset()
 	daemon.AddHistory("sha256:web", "ENV KEY=AKIAIOSFODNN7EXAMPLE")
@@ -189,7 +194,10 @@ func TestAnalyzers_FindingIDsAreUnique(t *testing.T) {
     volumes: ["/etc:/a", "/root:/b", "/run/docker.sock:/c", "/run:/d"],
     environment: {A: "`+key+`-${X}-`+key+`", B: "`+key+`"},
     ports: ["53:53/tcp", "53:53/udp", "0.0.0.0:80:80", "0.0.0.0:81:81",
-      "0.0.0.0:8080:80", "127.0.0.1:80:80", "[::1]:80:80"]},
+      "0.0.0.0:8080:80", "127.0.0.1:80:80", "[::1]:80:80"],
+    use_api_socket: true, pre_start: [{command: a}, {command: b}],
+    post_start: [{command: a, user: root}, {command: b, user: root}],
+    pre_stop: [{command: a, user: root}]},
   api: {privileged: true, environment: [A=`+key+`, API_KEY=`+key+`]}}
 `)
 	scans["Dockerfile on one line"] = analyzeDockerfile(

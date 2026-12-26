@@ -6,7 +6,8 @@ Shared setup for the analyzer tests
 
 Points the Docker SDK at a fake daemon for the whole package and turns
 inline compose files and Dockerfiles into findings through the public
-Analyze() method.
+Analyze() method. locate looks up the text of the line each finding points
+at.
 
 Connects to:
   docker/dockertest - fake daemon used by the daemon and image tests
@@ -87,4 +88,15 @@ func describe(findings finding.Collection) string {
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func locate(content string, findings finding.Collection) []string {
+	lines := strings.Split(content, "\n")
+
+	var located []string
+	for _, f := range findings {
+		text := strings.TrimSpace(lines[f.Location.Line-1])
+		located = append(located, f.RuleID+" "+text)
+	}
+	return located
 }

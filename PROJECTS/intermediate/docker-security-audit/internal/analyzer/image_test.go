@@ -126,6 +126,7 @@ func TestImage_PrivilegedPorts(t *testing.T) {
 			"Image exposes privileged ports: 22, 80, 443",
 			findings[0].Title,
 		)
+		require.Contains(t, findings[0].Description, "--network host")
 	}
 }
 

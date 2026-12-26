@@ -180,7 +180,7 @@ docker-security-audit/
 
 **Docker daemon not accessible**
 ```
-Error: docker daemon not accessible: pinging docker daemon: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?
+Error: docker daemon not accessible: pinging docker daemon: failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory
 ```
 Solution: Check that Docker is running (`docker ps` works), your user is in the `docker` group, or set `DOCKER_HOST` if using remote Docker. If `docker ps` works and docksec still fails, the `docker` command uses a context that docksec does not read. `docker context inspect --format '{{.Endpoints.docker.Host}}'` prints the address for `DOCKER_HOST`.
 

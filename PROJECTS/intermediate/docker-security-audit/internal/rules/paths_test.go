@@ -11,6 +11,8 @@ Tests:
   TestIsDockerSocket_OtherPaths - names that only start like a socket
   TestGetPathInfo_NearestEntry - the most specific listed directory decides
   TestGetPathInfo_TimeZoneFiles - not every file in /etc is a secret
+  TestGetPathInfo_ImageStore - Docker keeps images in the directory of
+containerd
   TestGetPathInfo_ExposedRuntime - a directory is as dangerous as the
 runtime inside it
   TestGetPathInfo_RunDirectoryNames - /var/run and /run are one directory
@@ -117,6 +119,18 @@ func TestGetPathInfo_TimeZoneFiles(t *testing.T) {
 		assert.NotEmpty(t, info.Description, path)
 	}
 	assert.Equal(t, finding.SeverityCritical, GetPathSeverity("/etc"))
+}
+
+func TestGetPathInfo_ImageStore(t *testing.T) {
+	for _, path := range []string{
+		"/var/lib/containerd",
+		"/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs",
+	} {
+		info, isSensitive := GetPathInfo(path)
+		assert.True(t, isSensitive, path)
+		assert.Equal(t, finding.SeverityCritical, info.Severity, path)
+		assert.Contains(t, info.Description, "Docker 29", path)
+	}
 }
 
 func TestGetPathInfo_ExposedRuntime(t *testing.T) {

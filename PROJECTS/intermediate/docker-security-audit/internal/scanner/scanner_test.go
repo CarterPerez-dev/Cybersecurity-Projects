@@ -147,6 +147,7 @@ func TestRun_UnreadableFileIsNotClean(t *testing.T) {
 		"missing compose":    filepath.Join(t.TempDir(), "compose.yml"),
 		"broken YAML":        writeFile(t, "compose.yml", "services: [web"),
 		"no services":        writeFile(t, "values.yml", "replicas: 3\n"),
+		"endless alias":      writeFile(t, "loop.yml", "services: &s {web: *s}\n"),
 		"no stages":          writeFile(t, "Dockerfile", "ARG TAG=1\n"),
 	} {
 		report, err := scan(t, func(cfg *config.Config) {
