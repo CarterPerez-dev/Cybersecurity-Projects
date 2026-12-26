@@ -94,9 +94,8 @@ describe CRE::Engine::RotationWorker do
 
     cred = persist.credentials.all.first
     bus.publish CRE::Events::RotationScheduled.new(cred.id, "env_file")
-    sleep 0.15.seconds
 
-    rotator.generate_count.should eq 1
+    DaemonSpec.wait_until { rotator.generate_count == 1 }
   ensure
     worker.try(&.stop)
     bus.try(&.stop)
@@ -139,9 +138,8 @@ describe CRE::Engine::RotationWorker do
 
     persist.db.exec("UPDATE credentials SET tags = ?", undelivered.tags.merge({"deliver_to" => target.path}).to_json)
     bus.publish CRE::Events::RotationScheduled.new(undelivered.id, "vault_dynamic")
-    sleep 0.1.seconds
+    DaemonSpec.wait_until { vault.revoked == ["in-use"] }
     File.read(target.path).should contain "v-app-1"
-    vault.revoked.should eq ["in-use"]
   ensure
     ENV.delete("TEST_KEK_WORKER")
     target.try(&.delete)
@@ -159,10 +157,9 @@ describe CRE::Engine::RotationWorker do
 
     cred = persist.credentials.all.first
     bus.publish CRE::Events::RotationScheduled.new(cred.id, "env_file")
-    sleep 0.1.seconds
 
+    DaemonSpec.wait_until { rotator.declined_credentials.includes?(cred.id) }
     rotator.generate_count.should eq 0
-    rotator.declined_credentials.should contain(cred.id)
   ensure
     worker.try(&.stop)
     bus.try(&.stop)

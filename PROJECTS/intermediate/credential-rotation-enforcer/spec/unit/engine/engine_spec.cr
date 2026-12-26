@@ -23,9 +23,8 @@ describe CRE::Engine::Engine do
     cred_id = UUID.random
     rot_id = UUID.random
     engine.bus.publish(CRE::Events::RotationCompleted.new(cred_id, rot_id))
-    sleep 0.1.seconds
 
-    persist.audit.latest_seq.should eq 1_i64
+    DaemonSpec.wait_until { persist.audit.latest_seq == 1 }
     engine.audit_log.verify_chain.should be_true
 
     engine.stop
