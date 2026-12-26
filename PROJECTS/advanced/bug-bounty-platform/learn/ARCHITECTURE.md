@@ -406,7 +406,7 @@ RUN pnpm install --frozen-lockfile
 COPY frontend/ .
 RUN pnpm build
 
-FROM nginx:1.30-alpine AS production
+FROM nginx:1.31-alpine AS production
 COPY --from=builder /app/dist /usr/share/nginx/html
 USER nginx
 ```
