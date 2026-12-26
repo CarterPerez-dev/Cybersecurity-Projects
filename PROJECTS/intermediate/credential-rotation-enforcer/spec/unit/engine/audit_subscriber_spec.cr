@@ -4,6 +4,7 @@
 # ===================
 
 require "../../spec_helper"
+require "../../support/daemon"
 require "../../../src/cre/engine/event_bus"
 require "../../../src/cre/engine/subscribers/audit_subscriber"
 require "../../../src/cre/audit/audit_log"
@@ -98,9 +99,8 @@ describe CRE::Engine::Subscribers::AuditSubscriber do
     cred_id = UUID.random
     rot_id = UUID.random
     bus.publish(CRE::Events::RotationCompleted.new(cred_id, rot_id))
-    sleep 0.1.seconds
 
-    persist.audit.latest_seq.should eq 1_i64
+    DaemonSpec.wait_until { persist.audit.latest_seq == 1 }
     entry = persist.audit.range(1_i64, 1_i64).first
     entry.event_type.should eq "rotation.completed"
     entry.target_id.should eq cred_id
@@ -122,9 +122,8 @@ describe CRE::Engine::Subscribers::AuditSubscriber do
     cred_id = UUID.random
     bus.publish(CRE::Events::PolicyViolation.new(cred_id, "test-policy", "stale"))
     bus.publish(CRE::Events::RotationFailed.new(cred_id, UUID.random, "denied"))
-    sleep 0.1.seconds
 
-    persist.audit.latest_seq.should eq 2_i64
+    DaemonSpec.wait_until { persist.audit.latest_seq == 2 }
     entries = persist.audit.range(1_i64, 2_i64)
     entries.map(&.event_type).should eq ["policy.violation", "rotation.failed"]
     log.verify_chain.should be_true
