@@ -180,31 +180,37 @@ def test_install_finishes_on_a_machine_without_docker(machine: Machine):
 
 
 @pytest.mark.parametrize(
-    "manager, packages, services, at_boot",
+    "manager, packages, tools, commands",
     [
         (
             "pacman",
             ["docker",
              "docker-buildx",
              "docker-compose"],
-            ["systemctl"],
-            "systemctl enable docker"
+            ["systemctl",
+             "usermod"],
+            ["systemctl enable docker",
+             "usermod -aG docker learner"]
         ),
         (
             "zypper",
             ["docker",
              "docker-buildx",
              "docker-compose"],
-            ["systemctl"],
-            "systemctl enable docker"
+            ["systemctl",
+             "usermod"],
+            ["systemctl enable docker",
+             "usermod -aG docker learner"]
         ),
         (
             "apk",
             ["docker",
              "docker-cli-compose"],
             ["rc-service",
-             "rc-update"],
-            "rc-update add docker default"
+             "rc-update",
+             "addgroup"],
+            ["rc-update add docker default",
+             "addgroup learner docker"]
         ),
     ]
 )
@@ -212,18 +218,19 @@ def test_install_gets_docker_where_the_script_of_docker_does_not_run(
     machine: Machine,
     manager: str,
     packages: list[str],
-    services: list[str],
-    at_boot: str
+    tools: list[str],
+    commands: list[str]
 ):
     machine.remove("docker")
-    machine.add(manager, *services)
+    machine.add(manager, *tools)
     machine.set("compose", "missing")
     machine.set("compose-package", packages[-1])
     result = machine.pipe("install.sh")
     assert result.returncode == 0, result.stderr
     assert machine.requested_packages() == packages
     assert machine.compose_calls() == _up("root", machine.clone)
-    assert [call for call in machine.calls() if call.endswith(at_boot)]
+    for command in commands:
+        assert [call for call in machine.calls() if call.endswith(command)], command
     assert not [call for call in machine.calls() if "get.docker.com" in call]
 
 

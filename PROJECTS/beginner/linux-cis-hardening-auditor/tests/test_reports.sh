@@ -5,20 +5,21 @@
 # Tests for what the terminal, JSON, and HTML reports have in common
 #
 # Verifies that every rationale reaches the JSON and HTML reports, that
-# all three show the number of the matching CIS recommendation and mark
-# the controls that do not count toward the score, and that evidence
-# taken from a scanned file survives in JSON exactly as it was while the
-# other two replace the characters a terminal would act on. Python reads
-# the JSON back, so these tests do not rely on json_escape being right.
-# The score box and the progress bars of the terminal report have to stay
-# aligned whatever the length of a score.
+# all three name the audited machine, show the number of the matching CIS
+# recommendation and mark the controls that do not count toward the score,
+# and that evidence taken from a scanned file survives in JSON exactly as
+# it was while the other two replace the characters a terminal would act
+# on. Python reads the JSON back, so these tests do not rely on
+# json_escape being right. The score box and the progress bars of the
+# terminal report have to stay aligned whatever the length of a score.
 #
 # Connects to:
 #   lib/report_json.sh     - emit_json_report, json_escape
 #   lib/report_html.sh     - emit_html_report, html_escape
 #   lib/report_terminal.sh - emit_terminal_report
 #   lib/registry.sh        - record_result, CTRL_DESCRIPTION
-#   tests/test_helpers.sh  - setup_test, assert_equals, assert_contains,
+#   tests/test_helpers.sh  - setup_test, setup_test_root, stub_command,
+#                             assert_equals, assert_contains,
 #                             assert_json_valid
 
 _json_evidence_matches() {
@@ -59,6 +60,17 @@ test_reports_explain_every_control() {
         [[ "$html" != *"$(html_escape "${CTRL_DESCRIPTION[$id]}")"* ]] || ((++in_html))
     done
     assert_equals "rationales in HTML" "${#REGISTERED_IDS[@]}" "$in_html"
+}
+
+test_reports_name_the_machine() {
+    CURRENT_TEST="test_reports_name_the_machine"
+    setup_test_root
+    stub_command uname "echo audited-machine"
+    compute_scores
+
+    assert_contains "JSON" '"hostname": "audited-machine"' "$(emit_json_report)"
+    assert_contains "HTML" "audited-machine" "$(emit_html_report)"
+    assert_contains "terminal" "audited-machine" "$(emit_terminal_report)"
 }
 
 test_reports_show_the_cis_number() {

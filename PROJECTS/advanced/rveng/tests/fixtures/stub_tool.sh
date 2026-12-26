@@ -23,8 +23,11 @@ done
 printf '%s|%s|%s%s %s\n' "$user" "$PWD" "$settings" "$tool" "$*" >> "$STUB_DIR/log"
 
 ask_daemon() {
-    case "$(cat "$STUB_DIR/daemon")" in
-        stopped)
+    local state
+    state="$(cat "$STUB_DIR/daemon")"
+    if [ "$state" = starting ]; then echo root-only > "$STUB_DIR/daemon"; fi
+    case "$state" in
+        stopped|starting)
             echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2
             exit 1 ;;
         root-only)
@@ -59,8 +62,8 @@ case "$tool $*" in
     "docker "*) ask_daemon ;;
     "id -u") echo 1000 ;;
     "id "*) echo learner ;;
-    "systemctl start docker"|"rc-service docker start")
-        echo root-only > "$STUB_DIR/daemon" ;;
+    "systemctl start docker") echo root-only > "$STUB_DIR/daemon" ;;
+    "rc-service docker start") echo starting > "$STUB_DIR/daemon" ;;
     "git clone "*)
         mkdir -p "${!#}/.git" "${!#}/PROJECTS/advanced"
         cp -R "$STUB_DIR/rveng" "${!#}/PROJECTS/advanced/rveng" ;;

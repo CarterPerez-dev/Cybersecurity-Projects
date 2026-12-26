@@ -123,6 +123,19 @@ suite "install.sh":
     check "install failed" in output
     check not dirExists(home / ".credenum")
 
+  test "a new terminal and a new login find it in a home without .bashrc":
+    let home = newHome()
+    home.plant("tools/nim", StandInCompiler, 0o755)
+    let (output, exitCode) = install(newSources(home), home / "tools")
+    checkpoint output
+    check exitCode == 0
+    let env = newStringTable({"HOME": home, "PATH": "/usr/bin:/bin"})
+    for shell in ["-ic", "-lc"]:
+      let found = execProcess(
+        "bash", args = [shell, "command -v credenum"], env = env, options = {poUsePath}
+      )
+      check found.strip() == home / ".credenum/bin/credenum"
+
   test "an account without .bashrc keeps its .profile in effect":
     let home = newHome()
     home.plant("tools/nim", StandInCompiler, 0o755)

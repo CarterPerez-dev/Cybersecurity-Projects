@@ -53,12 +53,15 @@ private CURL = <<-SH
 
 private class Machine
   getter home : String
+  getter temporary : String
 
   def initialize(@directory : String, *, crystal : String? = "1.20.0", with_git : Bool = true, with_pkg_config : Bool = true,
-                 with_libraries : Bool = true, checksum : String = PINNED_CHECKSUM, shards : String = SHARDS)
-    @tools, @home = "#{@directory}/tools", "#{@directory}/home"
+                 with_libraries : Bool = true, with_shards : Bool = true, package_manager : String = "apt-get",
+                 checksum : String = PINNED_CHECKSUM, shards : String = SHARDS)
+    @tools, @home, @temporary = "#{@directory}/tools", "#{@directory}/home", "#{@directory}/temporary"
     Dir.mkdir_p(@home)
-    ShellSpec.install("#{@tools}/apt-get", APT_GET)
+    Dir.mkdir_p(@temporary)
+    ShellSpec.install("#{@tools}/#{package_manager}", APT_GET)
     ShellSpec.install("#{@tools}/cc", CC)
     ShellSpec.install("#{@tools}/curl", CURL)
     ShellSpec.install("#{@tools}/sha256sum", %(echo "#{checksum}  $1"))
@@ -66,8 +69,15 @@ private class Machine
     ShellSpec.install(with_pkg_config ? "#{@tools}/pkg-config" : "#{@directory}/pkg-config", "exit 0")
     File.touch("#{@directory}/libraries") if with_libraries
     install_crystal(@tools, crystal, shards) if crystal
+    File.delete("#{@tools}/shards") unless with_shards
     pack_crystal(shards)
     SYSTEM_TOOLS.each { |tool| File.symlink(Process.find_executable(tool).not_nil!, "#{@tools}/#{tool}") }
+  end
+
+  def unpack_project : Nil
+    Dir.mkdir_p("#{@home}/src")
+    File.touch("#{@home}/shard.yml")
+    File.touch("#{@home}/src/cre.cr")
   end
 
   def install(arguments = [] of String, shell : String = "bash") : ShellSpec::Result
@@ -102,7 +112,7 @@ private class Machine
   end
 
   private def bash(arguments : Array(String), shell : String = "bash", input : String = "") : ShellSpec::Result
-    environment = {"PATH" => @tools, "HOME" => @home, "SHELL" => "/bin/#{shell}"}
+    environment = {"PATH" => @tools, "HOME" => @home, "TMPDIR" => @temporary, "SHELL" => "/bin/#{shell}"}
     ShellSpec.run(["#{@tools}/bash"] + arguments, env: environment, input: input, chdir: @home)
   end
 end
@@ -123,6 +133,16 @@ describe "scripts/install.sh, piped into bash" do
     end
   end
 
+  it "brings git along for shards when it is started in a folder that was downloaded without it" do
+    on_a_machine(with_git: false, shards: "command -v git > /dev/null || exit 1\n#{SHARDS}") do |machine|
+      machine.unpack_project
+      result = machine.install
+      result.errors.should_not contain "cloning"
+      result.errors.should contain "cre is ready"
+      result.code.should eq 0
+    end
+  end
+
   it "builds with the Crystal that is there" do
     on_a_machine(crystal: "1.21.0") do |machine|
       result = machine.install
@@ -140,6 +160,30 @@ describe "scripts/install.sh, piped into bash" do
         result.errors.should contain "cre is ready"
         result.code.should eq 0
       end
+    end
+  end
+
+  it "downloads Crystal when the one that is there comes without shards" do
+    on_a_machine(crystal: "1.21.0", with_shards: false) do |machine|
+      result = machine.install
+      result.errors.should contain "downloading Crystal #{PINNED_CRYSTAL} for this build only"
+      result.code.should eq 0
+    end
+  end
+
+  it "links the libraries of Alpine and not those of the download" do
+    linked = %([ "$1" = install ] || [ "$CRYSTAL_LIBRARY_PATH" = /usr/lib ] || exit 1\n#{SHARDS})
+    on_a_machine(crystal: nil, package_manager: "apk", shards: linked) do |machine|
+      result = machine.install
+      result.errors.should contain "cre is ready"
+      result.code.should eq 0
+    end
+  end
+
+  it "leaves nothing of the download behind" do
+    on_a_machine(crystal: nil) do |machine|
+      machine.install.code.should eq 0
+      Dir.children(machine.temporary).should be_empty
     end
   end
 
@@ -200,6 +244,17 @@ describe "scripts/install.sh, piped into bash" do
       2.times { machine.install.code.should eq 0 }
 
       File.read_lines(bashrc).count(%(export PATH="#{machine.home}/.local/bin:$PATH")).should eq 1
+    end
+  end
+
+  it "names the line to add when it cannot write to .bashrc" do
+    on_a_machine do |machine|
+      Dir.mkdir("#{machine.home}/.bashrc")
+      result = machine.install
+      result.code.should eq 0
+      result.errors.should contain "cannot write to #{machine.home}/.bashrc"
+      result.errors.should contain %(export PATH="#{machine.home}/.local/bin:$PATH")
+      machine.ask_login_shell("command -v cre").should eq ["#{machine.home}/.local/bin/cre"]
     end
   end
 

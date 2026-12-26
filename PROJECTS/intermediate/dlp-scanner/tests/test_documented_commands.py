@@ -36,22 +36,34 @@ def test_every_shown_command_exists(name: str) -> None:
     _assert_exist(COMMAND.findall((PROJECT_ROOT / name).read_text(encoding = "utf-8")))
 
 
-def _install(home: Path, installed: Path) -> subprocess.CompletedProcess[str]:
+def _install(
+    home: Path,
+    installed: Path,
+    has_uv: bool = True,
+) -> subprocess.CompletedProcess[str]:
     """
     Run the installer with a uv that puts a link to a command in place
     """
-    uv = home / "tools" / "uv"
-    uv.parent.mkdir(exist_ok = True)
+    tools = home / "tools"
+    tools.mkdir(exist_ok = True)
+    uv = tools / ("uv" if has_uv else "uv-on-the-web")
+    curl = tools / "curl"
     uv.write_text(
         '#!/bin/sh\n[ "$1 $2" != "tool install" ] '
         f'|| ln -sf "{installed}" "$UV_TOOL_BIN_DIR/dlp-scan"\n'
     )
-    uv.chmod(0o755)
+    curl.write_text(
+        "#!/bin/sh\n"
+        """echo 'mkdir -p "$HOME/.local/bin"'\n"""
+        f"""echo 'cp "{uv}" "$HOME/.local/bin/uv"'\n"""
+    )
+    for tool in (uv, curl):
+        tool.chmod(0o755)
     return subprocess.run(
         [PROJECT_ROOT / "install.sh"],
         env = {
             "HOME": str(home),
-            "PATH": f"{uv.parent}:/usr/bin:/bin",
+            "PATH": f"{tools}:/usr/bin:/bin",
             "SHELL": "/bin/bash",
         },
         capture_output = True,
@@ -60,16 +72,38 @@ def _install(home: Path, installed: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_installer_provides_the_bare_command(tmp_path: Path) -> None:
+def _find_in_a_new(shell: str, home: Path) -> str:
+    """
+    Ask a bash that has just started where the command is
+    """
+    return subprocess.run(
+        ["/bin/bash",
+         shell,
+         "command -v dlp-scan"],
+        env = {
+            "HOME": str(home),
+            "PATH": "/usr/bin:/bin"
+        },
+        capture_output = True,
+        text = True,
+        check = False,
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize("has_uv", [True, False])
+def test_installer_provides_the_bare_command(tmp_path: Path, has_uv: bool) -> None:
     command = Path(sys.executable).with_name("dlp-scan")
-    done = _install(tmp_path, command)
+    done = _install(tmp_path, command, has_uv)
     assert done.returncode == 0, done.stderr
     assert done.stdout == ""
     _assert_exist(INSTALLER_COMMAND.findall(done.stderr))
+    for shell in ("-ic", "-lc"):
+        assert _find_in_a_new(shell, tmp_path) == f"{tmp_path}/.local/bin/dlp-scan"
 
-    _install(tmp_path, command)
+    _install(tmp_path, command, has_uv)
     line = f'export PATH="{tmp_path}/.local/bin:$PATH"'
-    assert (tmp_path / ".profile").read_text().splitlines().count(line) == 1
+    for name in (".bashrc", ".profile"):
+        assert (tmp_path / name).read_text().splitlines().count(line) == 1
 
 
 def test_installer_notices_a_command_that_finds_nothing(tmp_path: Path) -> None:

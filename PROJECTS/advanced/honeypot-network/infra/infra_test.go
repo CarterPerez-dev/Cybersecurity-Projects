@@ -487,9 +487,6 @@ func newMachine(t *testing.T) machine {
 		require.NoError(t, err)
 		require.NoError(t, os.Symlink(tool, filepath.Join(m.tools, name)))
 	}
-	require.NoError(t, os.WriteFile(
-		filepath.Join(m.home, ".bashrc"), nil, 0o600,
-	))
 	return m
 }
 
@@ -516,11 +513,15 @@ func TestInstallerMakesHiveRunnableByItsBareName(t *testing.T) {
 		require.NoError(t, err, output)
 	}
 
-	output, err := m.run(
-		exec.Command("bash", "-c", `. "$HOME/.bashrc" && hive`),
-	)
-	require.NoError(t, err, output)
-	assert.Equal(t, "installed\n", output)
+	for _, cmd := range []*exec.Cmd{
+		exec.Command("bash", "-ic", "hive"),
+		exec.Command("bash", "-lc", "hive"),
+	} {
+		cmd.Env = []string{"HOME=" + m.home, "PATH=" + m.tools}
+		output, err := cmd.Output()
+		require.NoError(t, err, cmd)
+		assert.Equal(t, "installed\n", string(output), cmd)
+	}
 
 	profile, err := os.ReadFile(filepath.Join(m.home, ".bashrc"))
 	require.NoError(t, err)
