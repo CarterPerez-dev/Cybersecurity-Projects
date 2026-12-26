@@ -343,11 +343,11 @@ class ThreatEvent(TimestampedModel, table=True):
 class ModelMetadata(TimestampedModel, table=True):
     __tablename__ = "model_metadata"
 
-    model_type: str             # "autoencoder", "random_forest", "isolation_forest"
+    model_type: str             # "ensemble", "autoencoder", "random_forest", "isolation_forest"
     version: str                # Content-addressable hash
     training_samples: int
-    metrics: dict               # JSON: model-specific metrics
-    artifact_path: str          # Path to ONNX file
+    metrics: dict               # JSON: measured for this model alone
+    artifact_path: str          # Path to ONNX file, for the ensemble their folder
     is_active: bool             # One active per model_type
     mlflow_run_id: str | None
     threshold: float | None     # AE anomaly threshold
@@ -357,6 +357,7 @@ class ModelMetadata(TimestampedModel, table=True):
 **Key design decisions:**
 - `is_active` flag with a unique partial index on `(model_type, is_active=TRUE)` ensures only one version per model type is active at a time
 - `version` uses content-addressable hashing so identical model outputs produce the same version string
+- The ensemble has a row of its own. Its metrics decide whether a retrain passes the quality gates, and next to them you see what each model would achieve alone, which is the reason to combine them
 
 ### Schema Changes
 

@@ -86,7 +86,7 @@ just devlog-simulate mixed 200
 
 Expected output: Open `http://localhost:46969` in your browser. You should see the dashboard with stat cards showing detected threats, a severity distribution bar, a live alert feed receiving WebSocket events, and ranked lists of top attacker IPs and most targeted paths.
 
-The first start trains the models on generated traffic before the backend comes up, which takes a minute or two. From then on the Models page shows hybrid mode and the metrics of the three models. The models are in a Docker volume, so later starts skip the training.
+The first start trains the models on generated traffic before the backend comes up, which takes a minute or two. From then on the Models page shows hybrid mode and how the ensemble and each of its three models did on requests that were kept out of the training. Generated traffic is easier to tell apart than real traffic, so do not expect numbers this good from your own logs. The models are in a Docker volume, so later starts skip the training.
 
 To see what the rules catch on their own, start with an empty model volume and without training. Stop the stack first:
 

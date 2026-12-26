@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api.deps import require_api_key
 from app.config import settings
 from app.core.redis_manager import redis_manager
-from app.models.model_metadata import ModelMetadata
+from app.models.model_metadata import ENSEMBLE, ModelMetadata
 from app.services.training_service import load_live_vectors
 
 
@@ -170,10 +170,9 @@ async def _train_from_live_data(
             session,
             model_dir,
             training_samples = len(X),
-            metrics = asdict(result.ensemble_metrics)
-            if result.ensemble_metrics else {},
+            validation = result.ensemble_metrics,
             mlflow_run_id = result.mlflow_run_id,
-            threshold = result.ae_metrics["ae_threshold"],
+            ae_threshold = result.ae_metrics["ae_threshold"],
         )
     return True
 
@@ -183,12 +182,15 @@ async def _get_active_models(
 ) -> list[dict[str,
                object]]:
     """
-    Query all active model metadata records
+    Query all active model metadata records, the ensemble first
     """
     query = select(ModelMetadata).where(
         ModelMetadata.is_active == True  # type: ignore[arg-type]  # noqa: E712
     )
-    rows = (await session.execute(query)).scalars().all()
+    rows = sorted(
+        (await session.execute(query)).scalars(),
+        key = lambda row: (row.model_type != ENSEMBLE, row.model_type),
+    )
     return [
         {
             "model_type": row.model_type,

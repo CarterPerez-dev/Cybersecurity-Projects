@@ -37,13 +37,16 @@ Connects to:
 """
 
 import asyncio
-import dataclasses
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 
 from app.core.redaction import redact_url
+
+if TYPE_CHECKING:
+    from ml.validation import ValidationResult
 
 
 app = typer.Typer(
@@ -64,10 +67,9 @@ REPLAY_MAX_REFUSALS = 30
 async def _write_metadata(
     model_dir: Path,
     training_samples: int,
-    metrics: dict[str,
-                  object],
+    validation: ValidationResult | None,
     mlflow_run_id: str | None,
-    threshold: float | None,
+    ae_threshold: float | None,
 ) -> None:
     """
     Persist training metadata to the database
@@ -95,9 +97,9 @@ async def _write_metadata(
                 session,
                 model_dir = model_dir,
                 training_samples = training_samples,
-                metrics = metrics,
+                validation = validation,
                 mlflow_run_id = mlflow_run_id,
-                threshold = threshold,
+                ae_threshold = ae_threshold,
             )
     finally:
         await engine.dispose()
@@ -263,16 +265,11 @@ def train(
         return
 
     try:
-        metrics: dict[str,
-                      object] = (
-                          dataclasses.asdict(result.ensemble_metrics)
-                          if result.ensemble_metrics else {}
-                      )
         asyncio.run(
             _write_metadata(
                 model_dir,
                 int(len(X)),
-                metrics,
+                result.ensemble_metrics,
                 result.mlflow_run_id,
                 result.ae_metrics.get("ae_threshold"),
             )
