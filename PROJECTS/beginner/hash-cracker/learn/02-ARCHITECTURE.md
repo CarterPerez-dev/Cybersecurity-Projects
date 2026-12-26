@@ -301,4 +301,4 @@ Both extension points require zero changes to the Engine itself.
 - No bcrypt/scrypt/argon2 support. These require different libraries and fundamentally different cracking strategies (the intentional slowness changes the economics)
 - No distributed cracking. Each run uses one machine
 - The `--chain-rules` flag generates a large number of candidates per word, which can make rule attacks slow on large wordlists
-- Linux/macOS only (mmap is POSIX). Windows would need `CreateFileMapping` instead
+- POSIX only, because of mmap. Windows would need `CreateFileMapping` instead

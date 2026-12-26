@@ -9,6 +9,8 @@
 #   curl -fsSL https://angelamos.com/hashcracker/install.sh | bash
 
 set -euo pipefail
+# With CDPATH set, cd prints where it went, which would end up in a path below
+unset CDPATH
 
 # ============================================================================
 # Config
@@ -22,6 +24,8 @@ REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 DEFAULT_BRANCH="main"
 
 START_PATH="$PATH"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
 INSTALL_DIR="${HASHCRACKER_INSTALL_DIR:-$HOME/.local/bin}"
 WORDLIST_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/hashcracker/wordlists"
 DEMO_WORDLIST="$WORDLIST_DIR/10k-most-common.txt"
@@ -45,11 +49,21 @@ die()  { printf '%s\n' "  ${RED}x $*${RESET}" >&2; exit 1; }
 header(){ printf '\n%s\n\n' "${BOLD}${CYAN}--- $* ---${RESET}" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+TMP_DIR=""
 finish() {
     local status=$?
+    if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
 }
 trap finish EXIT
+
+# Not in /tmp, which some systems keep in memory, too small for a build, and
+# where others do not let a program run
+make_tmp_dir() {
+    mkdir -p "$CACHE_DIR"
+    TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"
+    export TMPDIR="$TMP_DIR"
+}
 
 banner() {
     printf '%s' "${CYAN}${BOLD}" >&2
@@ -69,20 +83,32 @@ ART
 # Privilege + package-manager fan
 # ============================================================================
 SUDO=""
-if [ "$(id -u)" -ne 0 ] && have sudo; then
-    SUDO="sudo"
+if [ "$(id -u)" -ne 0 ]; then
+    if   have sudo; then SUDO="sudo"
+    elif have doas; then SUDO="doas"; fi
 fi
 
 pkg_install() {
     if   have apt-get; then $SUDO apt-get update -y || warn "apt update had errors; continuing"
                             $SUDO apt-get install -y --no-install-recommends "$@"
     elif have dnf;     then $SUDO dnf install -y "$@"
-    elif have pacman;  then $SUDO pacman -S --needed --noconfirm "$@"
+    elif have pacman;  then pacman_install "$@"
     elif have zypper;  then $SUDO zypper install -y "$@"
     elif have apk;     then $SUDO apk add "$@"
-    elif have brew;    then brew install "$@"
     else die "no known package manager. Install manually: $*"; fi
 } >&2
+
+# The mirrors of Arch only keep the newest packages, so old lists name files
+# that are gone. New lists alone would leave a half updated system, and to
+# update all of it is up to its user. Only a container has no lists at all.
+pacman_install() {
+    if ! compgen -G "/var/lib/pacman/sync/*.db" >/dev/null; then
+        $SUDO pacman -Syu --needed --noconfirm "$@"
+    elif ! $SUDO pacman -S --needed --noconfirm "$@"; then
+        warn "if the package lists are too old, update your system first: ${SUDO:+$SUDO }pacman -Syu"
+        return 1
+    fi
+}
 
 # ============================================================================
 # Args
@@ -101,16 +127,23 @@ USAGE
 }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --prefix) INSTALL_DIR="${2:?--prefix needs a directory}"; shift 2 ;;
+        --prefix) [ $# -ge 2 ] || die "--prefix needs a directory"
+                  INSTALL_DIR="$2"; shift 2 ;;
         --prefix=*) INSTALL_DIR="${1#*=}"; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (try --help)" ;;
     esac
 done
-case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
+case "$INSTALL_DIR" in
+    "")   die "--prefix needs a directory" ;;
+    /*)   ;;
+    \~/*) INSTALL_DIR="$HOME/${INSTALL_DIR#\~/}" ;; # no shell expands it behind --prefix=
+    *)    INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+esac
 
 case "$(uname -s)" in
-    Linux|Darwin) ;;
+    Linux) ;;
+    Darwin) die "macOS is not supported: Apple's compiler lacks std::generator, and Homebrew's Boost does not link with GCC" ;;
     MINGW*|MSYS*|CYGWIN*) die "Windows unsupported. Use WSL." ;;
     *) die "unsupported OS: $(uname -s)" ;;
 esac
@@ -139,13 +172,18 @@ resolve_project() {
 
     have git || { warn "git missing, installing it"; pkg_install git ca-certificates; }
     have git || die "could not install git; install it then re-run"
-    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/${BINARY}-src"
-    if [ -d "$cache/.git" ]; then
+    local cache="$CACHE_DIR/$BINARY-src"
+    if is_project "$cache/$SUBDIR"; then
         info "updating cached clone at $cache"
         git -C "$cache" pull --ff-only --quiet 2>/dev/null || warn "pull failed; using existing clone"
     else
+        # It gets its name when it is complete, because git takes the rest of
+        # one that was interrupted for an up to date clone without files
         info "cloning ${REPO_URL} (only ${SUBDIR})"
-        clone_repo "$cache" || die "clone failed from ${REPO_URL}"
+        rm -rf "$cache" "$cache.part"
+        clone_repo "$cache.part" || die "clone failed from ${REPO_URL}"
+        is_project "$cache.part/$SUBDIR" || die "${REPO_URL} has no ${SUBDIR}"
+        mv "$cache.part" "$cache"
     fi
     printf '%s\n' "$cache/$SUBDIR"
 }
@@ -167,13 +205,16 @@ choose_compiler() {
     return 1
 }
 
-has_libraries() {
-    printf '#include <boost/program_options.hpp>\n#include <openssl/evp.h>\n' \
-        | "$CXX" -std=c++23 -fsyntax-only -x c++ - 2>/dev/null
+# Has to link, because most systems package the headers of Boost apart from its
+# libraries
+links_libraries() {
+    printf '%s\n' '#include <boost/program_options.hpp>' '#include <openssl/evp.h>' \
+        'int main() { boost::program_options::options_description all("all"); return EVP_md5() == nullptr; }' \
+        | "$CXX" -std=c++23 -x c++ - -o "$TMP_DIR/check" -lboost_program_options -lcrypto 2>/dev/null
 }
 
 need_toolchain() {
-    if ! choose_compiler || ! has_libraries || ! have cmake || ! have ninja; then
+    if ! choose_compiler || ! links_libraries || ! have cmake || ! have ninja; then
         info "installing a C++ compiler, CMake, Ninja, OpenSSL, and Boost"
         if   have apt-get; then pkg_install g++ cmake ninja-build libssl-dev libboost-program-options-dev
         elif have dnf;     then pkg_install gcc-c++ cmake ninja-build openssl-devel boost-devel
@@ -217,6 +258,17 @@ add_to_path_in() {
         ok "added $INSTALL_DIR to PATH in $1"
     else
         warn "cannot write to $1. Add this line to it yourself:  $line"
+        NEW_SHELL="add that line and open a new one"
+    fi
+}
+
+add_to_path_of_fish() {
+    local folder="$CONFIG_DIR/fish/conf.d" line="fish_add_path \"$INSTALL_DIR\""
+    if { mkdir -p "$folder" && printf '%s\n' "$line" > "$folder/$BINARY.fish"; } 2>/dev/null; then
+        ok "added $INSTALL_DIR to PATH in $folder/$BINARY.fish"
+    else
+        warn "cannot write to $folder. Run this in fish yourself:  $line"
+        NEW_SHELL="run that line in fish"
     fi
 }
 
@@ -224,10 +276,8 @@ wire_path() {
     case ":$START_PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
     local login
     case "$(basename "${SHELL:-bash}")" in
-        zsh)  add_to_path_in "$HOME/.zshrc" ;;
-        fish) mkdir -p "$HOME/.config/fish/conf.d"
-              echo "fish_add_path \"$INSTALL_DIR\"" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
-              ok "added to fish conf.d" ;;
+        zsh)  add_to_path_in "${ZDOTDIR:-$HOME}/.zshrc" ;;
+        fish) add_to_path_of_fish ;;
         bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
               # else. One on macOS and a login over ssh read the first of the
               # others, which often reads .bashrc in turn. Creating .bash_profile
@@ -271,9 +321,10 @@ main() {
         info "existing install at $(command -v "$BINARY"), updating"
     fi
 
-    local project
+    local project wordlist
     project="$(resolve_project)"
     cd "$project"
+    make_tmp_dir
     need_toolchain
     build_and_install
     wire_path
@@ -283,16 +334,17 @@ main() {
 
     printf '\n%s\n\n' "  ${GREEN}${BOLD}${BINARY} is ready.${RESET}" >&2
     path_hint
+    wordlist="$(printf '%q' "$DEMO_WORDLIST")"
     cat >&2 <<FOOTER
   ${DIM}crack one now:${RESET}
-    ${CYAN}${BINARY} --hash ${DEMO_HASH} --wordlist ${DEMO_WORDLIST}${RESET}
+    ${CYAN}${BINARY} --hash ${DEMO_HASH} --wordlist ${wordlist}${RESET}
 
-  ${DIM}with rules:${RESET}      ${CYAN}${BINARY} --hash <hash> --wordlist ${DEMO_WORDLIST} --rules${RESET}
+  ${DIM}with rules:${RESET}      ${CYAN}${BINARY} --hash <hash> --wordlist ${wordlist} --rules${RESET}
   ${DIM}brute force:${RESET}     ${CYAN}${BINARY} --hash <hash> --bruteforce --charset lower,digits${RESET}
   ${DIM}every option:${RESET}    ${CYAN}${BINARY} --help${RESET}
 FOOTER
     if have just; then
-        printf '%s\n' "  ${DIM}dev commands:${RESET}    cd ${project} && just" >&2
+        printf '%s\n' "  ${DIM}dev commands:${RESET}    cd $(printf '%q' "$project") && just" >&2
     fi
     printf '\n%s\n' "  ${DIM}docs: https://github.com/${REPO_OWNER}/${REPO_NAME}/tree/${DEFAULT_BRANCH}/${SUBDIR}${RESET}" >&2
 }
