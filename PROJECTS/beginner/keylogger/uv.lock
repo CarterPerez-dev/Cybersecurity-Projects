@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -283,16 +283,16 @@ windows = [
 [package.metadata]
 requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.4.1" },
-    { name = "psutil", marker = "extra == 'windows'", specifier = "==7.2.1" },
-    { name = "pylint", marker = "extra == 'dev'", specifier = "==4.0.9" },
-    { name = "pynput", specifier = "==1.8.1" },
+    { name = "psutil", marker = "extra == 'windows'", specifier = "==7.2.2" },
+    { name = "pylint", marker = "extra == 'dev'", specifier = "==4.2.1" },
+    { name = "pynput", specifier = "==1.8.2" },
     { name = "pyobjc-framework-cocoa", marker = "extra == 'macos'", specifier = "==12.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = "==9.2.0" },
     { name = "pywin32", marker = "extra == 'windows'", specifier = "==311" },
-    { name = "requests", specifier = "==2.33.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.14.14" },
-    { name = "types-requests", marker = "extra == 'dev'", specifier = "==2.32.4.20260107" },
-    { name = "yang-fmt", marker = "extra == 'dev'", git = "https://github.com/CarterPerez-dev/yang?tag=v1.0.0" },
+    { name = "requests", specifier = "==2.34.2" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.8" },
+    { name = "types-requests", marker = "extra == 'dev'", specifier = "==2.33.0.20261030" },
+    { name = "yang-fmt", marker = "extra == 'dev'", url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" },
 ]
 provides-extras = ["windows", "macos", "dev"]
 
@@ -526,7 +526,7 @@ wheels = [
 
 [[package]]
 name = "pylint"
-version = "4.0.9"
+version = "4.2.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astroid" },
@@ -537,9 +537,9 @@ dependencies = [
     { name = "platformdirs" },
     { name = "tomlkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e0/5e/d5ec2c861010cf8577a3e5baaf2405fdf1004f1657d9245c4efb006c1dfd/pylint-4.0.9.tar.gz", hash = "sha256:6f1305780229ae720e89b8aff2b3ff857cbb268fbab98c8b586960267667ad34", size = 1604187, upload-time = "2026-09-23T15:26:43.144Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a4/9c/9514cdeb4390fc6b7a681117a6bf31b8ea45b6fe5a44c99d5c46e72dc9ee/pylint-4.2.1.tar.gz", hash = "sha256:a3ef6a6e0d8028dcc89ca7226e4e52dafd3d1c9fd713142be9e8aeaa1e54bd0f", size = 1842875, upload-time = "2026-12-20T22:26:56.467Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/66/46/12e94ae1f9db89152223bdb17920b12c79e94ac51e19dce1da9fb63627b0/pylint-4.0.9-py3-none-any.whl", hash = "sha256:c4ba5bbaf1e70ecf05f08cd7d6091ea04824b79a2b2d9f5b10dc25fc34cb1124", size = 542068, upload-time = "2026-09-23T15:26:41.626Z" },
+    { url = "https://files.pythonhosted.org/packages/11/47/bd7d28ddca4a1ffcf1f78eac161678f50f69bae2a84d77aa1ae30d1e99ef/pylint-4.2.1-py3-none-any.whl", hash = "sha256:fe86f1ba4647f6b43bd541f19029c2d3cf0ee96104eff96949dc46626c5da983", size = 604989, upload-time = "2026-12-20T22:26:54.551Z" },
 ]
 
 [[package]]
@@ -770,7 +770,14 @@ wheels = [
 [[package]]
 name = "yang-fmt"
 version = "1.0.0"
-source = { git = "https://github.com/CarterPerez-dev/yang?tag=v1.0.0#51408e47d8226b0f5599726ebd415e0bce0b535f" }
+source = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 dependencies = [
     { name = "platformdirs" },
+]
+sdist = { hash = "sha256:90ff306797540bd291ba3b4aab9e7a96bbb2949b8f9ccd21d11c7d658f567433" }
+
+[package.metadata]
+requires-dist = [
+    { name = "platformdirs", specifier = ">=3.5.1" },
+    { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.1" },
 ]
