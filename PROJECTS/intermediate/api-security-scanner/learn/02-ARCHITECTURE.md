@@ -1164,10 +1164,12 @@ Current limits with single server:
 - Scanners are the real limit - each scan occupies one of those threads for as long as it runs. A worker therefore runs 10 scans at the same time at most and answers 503 to the next one, which leaves 30 threads for everything else
 
 **Horizontal scaling** (more servers):
+Solved already:
+- Scanners are stateless, can run on any backend instance
+- JWT is stateless, so no shared session state (Redis) is needed
+
 Challenges:
-- Scanners are stateless, can run on any backend instance ✓
 - Database requires connection pooling strategy (PgBouncer)
-- Shared session state needed (Redis) or stick to JWT (stateless) ✓
 - Load balancer required (nginx, AWS ALB)
 
 What needs to change:

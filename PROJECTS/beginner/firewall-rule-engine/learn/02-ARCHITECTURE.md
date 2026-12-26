@@ -559,8 +559,8 @@ Same prefix after shift → 10.0.0.0/8 contains 10.1.2.0/24
 ```
 outer = 1024:65535     inner = 8080:8443
 
-outer.start (1024) <= inner.start (8080)  ✓
-outer.end (65535)  >= inner.end (8443)    ✓
+outer.start (1024) <= inner.start (8080)  true
+outer.end (65535)  >= inner.end (8443)    true
 
 → outer contains inner
 ```

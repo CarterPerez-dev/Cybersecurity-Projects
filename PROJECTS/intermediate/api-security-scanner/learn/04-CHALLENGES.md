@@ -1139,7 +1139,7 @@ class SlackNotifier:
                 "type": "header",
                 "text": {
                     "type": "plain_text",
-                    "text": "🔒 Security Scan Complete"
+                    "text": "Security Scan Complete"
                 }
             },
             {
@@ -1164,7 +1164,7 @@ class SlackNotifier:
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": "⚠️ *Critical vulnerabilities found!* Review immediately."
+                    "text": "*Critical vulnerabilities found!* Review immediately."
                 }
             })
 
@@ -1458,11 +1458,11 @@ if not signer.verify(payload_json, received_signature):
 Make this project compliant with OWASP Top 10 2021.
 
 **Current gaps:**
-- A01:2021-Broken Access Control: IDOR checks implemented ✓
-- A02:2021-Cryptographic Failures: Bcrypt for passwords ✓, but no HTTPS enforcement
-- A03:2021-Injection: SQL injection detection ✓, but could add command injection
-- A07:2021-Identification and Authentication Failures: JWT validation ✓
-- A09:2021-Security Logging and Monitoring Failures: No audit logging ❌
+- A01:2021-Broken Access Control: covered, IDOR checks implemented
+- A02:2021-Cryptographic Failures: Bcrypt for passwords, but no HTTPS enforcement
+- A03:2021-Injection: SQL injection detection, but could add command injection
+- A07:2021-Identification and Authentication Failures: covered, JWT validation
+- A09:2021-Security Logging and Monitoring Failures: missing, no audit logging
 
 **Remediation:**
 
