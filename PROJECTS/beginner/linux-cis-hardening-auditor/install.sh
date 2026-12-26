@@ -19,6 +19,7 @@ fail()    { echo -e "${RED}[FAIL]${NC} $1"; exit 1; }
 PROJECT="cisaudit"
 MIN_BASH_VERSION="4.2"
 PREFIX="${PREFIX:-/usr/local}"
+[[ "$PREFIX" == /* ]] || PREFIX="${PWD}/${PREFIX}"
 INSTALL_DIR="${PREFIX}/bin"
 LIB_DIR="${PREFIX}/lib/${PROJECT}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,19 +65,59 @@ check_bash_version() {
     success "Bash ${BASH_VERSION}"
 }
 
-check_dependencies() {
-    local deps=(grep awk sed stat date uname)
-    local missing=()
+as_root() {
+    if (( EUID == 0 )); then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
 
-    for dep in "${deps[@]}"; do
-        if ! command -v "$dep" &> /dev/null; then
-            missing+=("$dep")
-        fi
+install_packages() {
+    if command -v apt-get &> /dev/null; then
+        as_root apt-get update -qq || warn "apt-get update had errors, going on"
+        as_root apt-get install -y "$@"
+    elif command -v dnf &> /dev/null; then
+        as_root dnf install -y "$@"
+    elif command -v pacman &> /dev/null; then
+        as_root pacman -S --needed --noconfirm "$@"
+    elif command -v zypper &> /dev/null; then
+        as_root zypper --non-interactive install "$@"
+    elif command -v apk &> /dev/null; then
+        as_root apk add "$@"
+    elif command -v brew &> /dev/null; then
+        brew install "$@"
+    else
+        return 1
+    fi
+}
+
+missing_tools() {
+    local tool
+    for tool in grep awk sed stat date uname; do
+        command -v "$tool" &> /dev/null || echo "$tool"
+    done
+}
+
+need_dependencies() {
+    local tool missing
+    local packages=()
+
+    for tool in $(missing_tools); do
+        case "$tool" in
+            awk)      packages+=(gawk) ;;
+            grep|sed) packages+=("$tool") ;;
+            *)        packages+=(coreutils) ;;
+        esac
     done
 
-    if [[ ${#missing[@]} -gt 0 ]]; then
-        fail "Missing required tools: ${missing[*]}"
+    if [[ ${#packages[@]} -gt 0 ]]; then
+        info "Installing ${packages[*]}"
+        install_packages "${packages[@]}" || true
+        hash -r
     fi
+    missing=$(missing_tools)
+    [[ -z "$missing" ]] || fail "Missing required tools: ${missing//$'\n'/ }"
     success "All dependencies found"
 }
 
@@ -95,19 +136,15 @@ install_shellcheck() {
         return
     fi
 
-    if command -v apt-get &> /dev/null; then
-        sudo apt-get install -y shellcheck
-    elif command -v dnf &> /dev/null; then
-        sudo dnf install -y ShellCheck
-    elif command -v pacman &> /dev/null; then
-        sudo pacman -S --noconfirm shellcheck
-    elif command -v brew &> /dev/null; then
-        brew install shellcheck
-    else
-        warn "Could not detect package manager — install shellcheck manually"
-        return
+    local package="shellcheck"
+    if command -v dnf &> /dev/null || command -v zypper &> /dev/null; then
+        package="ShellCheck"
     fi
-    success "shellcheck installed"
+    if install_packages "$package"; then
+        success "shellcheck installed"
+    else
+        warn "Could not install shellcheck, install it manually"
+    fi
 }
 
 prefix_is_writable() {
@@ -159,22 +196,38 @@ verify_install() {
     fi
 }
 
+# sudo searches a list of folders of its own, which has no place in a home
+# directory and on openSUSE not even /usr/local/bin
+as_root_command() {
+    if (( EUID == 0 )); then
+        echo "${PROJECT}"
+    elif [[ "$USE_SUDO" == "true" ]] && sudo sh -c "command -v ${PROJECT}" > /dev/null; then
+        echo "sudo ${PROJECT}"
+    else
+        echo "sudo \"\$(command -v ${PROJECT})\""
+    fi
+}
+
 check_bash_version
-check_dependencies
+need_dependencies
 install_files
 verify_install
 install_shellcheck
+
+AUDIT=$(as_root_command)
+TESTS="bash tests/test_runner.sh"
+if command -v just > /dev/null; then TESTS="just test"; fi
 
 echo ""
 echo -e "${GREEN}${BOLD}Installation complete!${NC}"
 echo ""
 echo -e "${BOLD}Usage:${NC}"
-echo "  sudo cisaudit"
-echo "  sudo cisaudit -l 1 -f json -o report.json"
-echo "  sudo cisaudit -f html -o report.html"
+echo "  ${AUDIT}"
+echo "  ${AUDIT} -l 1 -f json -o report.json"
+echo "  ${AUDIT} -f html -o report.html"
 echo "  cisaudit -t testdata/fixtures -f terminal"
 echo "  cisaudit --list-controls"
 echo ""
 echo -e "${BOLD}Run tests:${NC}"
-echo "  just test"
+echo "  ${TESTS}"
 echo ""
