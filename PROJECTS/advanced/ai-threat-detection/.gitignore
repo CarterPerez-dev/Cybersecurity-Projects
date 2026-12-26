@@ -63,7 +63,8 @@ docker-compose.override.yml
 .DS_Store
 
 # Runtime data
-data/models/
+backend/data/models/
+backend/data/datasets/
 data/geoip/
 data/sample-logs/*.log
 !data/sample-logs/sample-access.log

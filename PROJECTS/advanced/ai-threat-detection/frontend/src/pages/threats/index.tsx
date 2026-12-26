@@ -9,22 +9,27 @@
 // that manages offset, severity filter (ALL/HIGH/MEDIUM/
 // LOW), and source IP text filter as local state. The IP
 // filter uses useDeferredValue to avoid per-keystroke API
-// calls. Passes these as ThreatParams to useThreats with PAGINATION
-// defaults. Renders a responsive table with time, source
-// IP, MethodBadge, path, score to 3 decimals,
-// SeverityBadge, and status code columns. Rows are
-// clickable to open ThreatDetail in a modal. Previous/Next
-// pagination controls show the current range and total.
+// calls. Passes these as ThreatParams to useThreats with
+// PAGINATION defaults. Renders a responsive table with the
+// time of the request, source IP, MethodBadge, path with
+// query string, score to 3 decimals, SeverityBadge, and
+// status code columns. Rows are clickable to open
+// ThreatDetail in a modal. Previous/Next pagination controls
+// show the current range and total. Says that there are no
+// threats only once the API has said so, and shows a
+// LoadError if it cannot be asked.
 // Connects to api/hooks/useThreats, api/types/threats.types,
-// components/method-badge, components/severity-badge,
-// components/threat-detail, config
+// components/load-error, components/method-badge,
+// components/severity-badge, components/threat-detail,
+// config
 // ===================
 
 import { useDeferredValue, useState } from 'react'
 import { useThreats } from '@/api/hooks'
 import type { ThreatEvent } from '@/api/types'
-import { MethodBadge, SeverityBadge, ThreatDetail } from '@/components'
+import { LoadError, MethodBadge, SeverityBadge, ThreatDetail } from '@/components'
 import { PAGINATION } from '@/config'
+import { requestTarget } from '@/core/lib'
 import styles from './threats.module.scss'
 
 type SeverityFilter = 'ALL' | 'HIGH' | 'MEDIUM' | 'LOW'
@@ -47,10 +52,9 @@ export function Component(): React.ReactElement {
     ...(deferredIp && { source_ip: deferredIp }),
   }
 
-  const { data, isLoading } = useThreats(params)
+  const { data, error, refetch } = useThreats(params)
 
   const total = data?.total ?? 0
-  const items = data?.items ?? []
   const showing = Math.min(offset + PAGINATION.DEFAULT_LIMIT, total)
   const hasPrev = offset > 0
   const hasNext = offset + PAGINATION.DEFAULT_LIMIT < total
@@ -98,33 +102,43 @@ export function Component(): React.ReactElement {
             </tr>
           </thead>
           <tbody>
-            {isLoading ? (
+            {!data ? (
               <tr>
                 <td colSpan={7} className={styles.loadingCell}>
-                  Loading threats...
+                  {error ? (
+                    <LoadError
+                      subject="the threats"
+                      error={error}
+                      onRetry={refetch}
+                    />
+                  ) : (
+                    'Loading threats...'
+                  )}
                 </td>
               </tr>
-            ) : items.length === 0 ? (
+            ) : data.items.length === 0 ? (
               <tr>
                 <td colSpan={7} className={styles.emptyCell}>
                   No threats found matching your filters
                 </td>
               </tr>
             ) : (
-              items.map((threat) => (
+              data.items.map((threat) => (
                 <tr
                   key={threat.id}
                   className={styles.row}
                   onClick={() => setSelectedThreat(threat)}
                 >
                   <td className={styles.timeCell}>
-                    {formatTime(threat.created_at)}
+                    {formatTime(threat.requested_at)}
                   </td>
                   <td className={styles.monoCell}>{threat.source_ip}</td>
                   <td>
                     <MethodBadge method={threat.request_method} />
                   </td>
-                  <td className={styles.pathCell}>{threat.request_path}</td>
+                  <td className={styles.pathCell}>
+                    {requestTarget(threat.request_path, threat.query_string)}
+                  </td>
                   <td className={styles.scoreCell}>
                     {threat.threat_score.toFixed(3)}
                   </td>
@@ -141,7 +155,8 @@ export function Component(): React.ReactElement {
 
       <div className={styles.pagination}>
         <span className={styles.paginationInfo}>
-          {total === 0 ? 'No results' : `${offset + 1}–${showing} of ${total}`}
+          {data &&
+            (total === 0 ? 'No results' : `${offset + 1}–${showing} of ${total}`)}
         </span>
         <div className={styles.paginationButtons}>
           <button

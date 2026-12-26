@@ -8,13 +8,25 @@ sorted sets
 WindowAggregator.record_and_aggregate records each request
 into 7 Redis sorted sets (requests, paths, statuses, UAs,
 sizes, methods, depths) keyed by IP, trims entries older
-than KEY_TTL (900s), and computes 12 windowed features in
-a single pipelined round-trip: req_count at 1m/5m/10m
-windows, error_rate_5m (4xx/5xx ratio), unique_paths_5m,
-unique_uas_10m, method_entropy_5m (Shannon), avg_response
-_size_5m, status_diversity_5m (distinct codes), path_depth
-_variance_5m, and inter_request_time mean/std in ms.
-Members are MD5-hashed for deduplication where needed
+than KEY_TTL (900s), and reads the client's window back in a
+single pipelined round-trip. Members are MD5-hashed for
+deduplication where needed
+
+ClientWindow turns what was read into the 12 windowed
+features: req_count at 1m/5m/10m windows, error_rate_5m
+(4xx/5xx ratio), unique_paths_5m, unique_uas_10m, method_
+entropy_5m (Shannon), avg_response_size_5m, status_diversity_
+5m (distinct codes), path_depth_variance_5m, and inter_
+request_time mean/std in ms. Counts are exact. Everything
+else is computed from the latest MAX_WINDOW_MEMBERS requests,
+so one busy client cannot make its own requests, and with them
+the whole pipeline, slower and slower. Training data goes
+through the same class, which keeps its features identical to
+the ones the pipeline produces. of_one_request stands in for
+the window while Redis cannot be read. Zeros would not do: no
+request in the training data has them, and a retrain on
+attacks stored during an outage would teach the models that
+zeros mean an attack
 
 Connects to:
   core/ingestion/
@@ -22,11 +34,15 @@ Connects to:
   core/features/
     mappings         - WINDOWED_FEATURE_NAMES defines the
                         12 windowed feature keys
+  ml/sessions        - ClientWindow for training rows
 """
 
 import hashlib
 import math
 from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from itertools import pairwise
 
 import redis.asyncio as aioredis
 
@@ -35,13 +51,75 @@ WINDOW_1M = 60
 WINDOW_5M = 300
 WINDOW_10M = 600
 KEY_TTL = 900
+MAX_WINDOW_MEMBERS = 500
+
+_READS_PER_REQUEST = 10
 
 
-def _hash_member(value: str) -> str:
+@dataclass(frozen = True, slots = True)
+class ClientWindow:
     """
-    Produce a compact 16-char hex digest for sorted set deduplication.
+    What one client did recently, ending with its current request
     """
-    return hashlib.md5(value.encode(), usedforsecurity = False).hexdigest()[: 16]
+
+    req_count_1m: int
+    req_count_5m: int
+    req_count_10m: int
+    unique_paths_5m: int
+    unique_uas_10m: int
+    statuses_5m: Sequence[int]
+    sizes_5m: Sequence[int]
+    methods_5m: Sequence[str]
+    depths_5m: Sequence[int]
+    timestamps_10m: Sequence[float]
+
+    @classmethod
+    def of_one_request(
+        cls,
+        path_depth: int,
+        method: str,
+        status_code: int,
+        response_size: int,
+        timestamp: float,
+    ) -> ClientWindow:
+        """
+        The window of a client that has sent nothing else
+        """
+        return cls(
+            req_count_1m = 1,
+            req_count_5m = 1,
+            req_count_10m = 1,
+            unique_paths_5m = 1,
+            unique_uas_10m = 1,
+            statuses_5m = [status_code],
+            sizes_5m = [response_size],
+            methods_5m = [method],
+            depths_5m = [path_depth],
+            timestamps_10m = [timestamp],
+        )
+
+    def features(self) -> dict[str, float]:
+        """
+        Compute the 12 windowed features
+        """
+        gaps_ms = [
+            (later - earlier) * 1000
+            for earlier, later in pairwise(sorted(self.timestamps_10m))
+        ]
+        return {
+            "req_count_1m": float(self.req_count_1m),
+            "req_count_5m": float(self.req_count_5m),
+            "req_count_10m": float(self.req_count_10m),
+            "error_rate_5m": _mean([status >= 400 for status in self.statuses_5m]),
+            "unique_paths_5m": float(self.unique_paths_5m),
+            "unique_uas_10m": float(self.unique_uas_10m),
+            "method_entropy_5m": _entropy(self.methods_5m),
+            "avg_response_size_5m": _mean(self.sizes_5m),
+            "status_diversity_5m": float(len(set(self.statuses_5m))),
+            "path_depth_variance_5m": _variance(self.depths_5m),
+            "inter_request_time_mean": _mean(gaps_ms),
+            "inter_request_time_std": math.sqrt(_variance(gaps_ms)),
+        }
 
 
 class WindowAggregator:
@@ -68,172 +146,97 @@ class WindowAggregator:
         Record a request into Redis sorted sets and return all 12
         per-IP windowed features.
         """
-        prefix = f"ip:{ip}"
-        keys = {
-            "requests": f"{prefix}:requests",
-            "paths": f"{prefix}:paths",
-            "statuses": f"{prefix}:statuses",
-            "uas": f"{prefix}:uas",
-            "sizes": f"{prefix}:sizes",
-            "methods": f"{prefix}:methods",
-            "depths": f"{prefix}:depths",
+        members = {
+            "requests": request_id,
+            "paths": _hash_member(path),
+            "statuses": f"{status_code}:{request_id}",
+            "uas": _hash_member(user_agent),
+            "sizes": f"{response_size}:{request_id}",
+            "methods": f"{method}:{request_id}",
+            "depths": f"{path_depth}:{request_id}",
         }
-
-        trim_boundary = timestamp - KEY_TTL
-        w1m = timestamp - WINDOW_1M
-        w5m = timestamp - WINDOW_5M
-        w10m = timestamp - WINDOW_10M
+        keys = {name: f"ip:{ip}:{name}" for name in members}
 
         pipe = self._redis.pipeline()
+        for name, member in members.items():
+            pipe.zadd(keys[name], {member: timestamp})
+            pipe.zremrangebyscore(keys[name], "-inf", timestamp - KEY_TTL)
+            pipe.expire(keys[name], KEY_TTL)
 
-        pipe.zadd(keys["requests"], {request_id: timestamp})
-        pipe.zadd(keys["paths"], {_hash_member(path): timestamp})
-        pipe.zadd(keys["statuses"], {f"{status_code}:{request_id}": timestamp})
-        pipe.zadd(keys["uas"], {_hash_member(user_agent): timestamp})
-        pipe.zadd(keys["sizes"], {f"{response_size}:{request_id}": timestamp})
-        pipe.zadd(keys["methods"], {f"{method}:{request_id}": timestamp})
-        pipe.zadd(keys["depths"], {f"{path_depth}:{request_id}": timestamp})
+        since_5m = timestamp - WINDOW_5M
+        since_10m = timestamp - WINDOW_10M
+        pipe.zcount(keys["requests"], timestamp - WINDOW_1M, "+inf")
+        pipe.zcount(keys["requests"], since_5m, "+inf")
+        pipe.zcount(keys["requests"], since_10m, "+inf")
+        pipe.zcount(keys["paths"], since_5m, "+inf")
+        pipe.zcount(keys["uas"], since_10m, "+inf")
+        for name in ("statuses", "sizes", "methods", "depths"):
+            pipe.zrevrangebyscore(
+                keys[name],
+                "+inf",
+                since_5m,
+                start = 0,
+                num = MAX_WINDOW_MEMBERS,
+            )
+        pipe.zrevrangebyscore(
+            keys["requests"],
+            "+inf",
+            since_10m,
+            start = 0,
+            num = MAX_WINDOW_MEMBERS,
+            withscores = True,
+        )
 
-        for key in keys.values():
-            pipe.zremrangebyscore(key, "-inf", trim_boundary)
+        replies = (await pipe.execute())[-_READS_PER_REQUEST :]
+        count_1m, count_5m, count_10m, paths_5m, uas_10m = replies[: 5]
+        statuses, sizes, methods, depths, requests = replies[5 :]
 
-        pipe.zcount(keys["requests"], w1m, "+inf")
-        pipe.zcount(keys["requests"], w5m, "+inf")
-        pipe.zcount(keys["requests"], w10m, "+inf")
-        pipe.zcount(keys["paths"], w5m, "+inf")
-        pipe.zcount(keys["uas"], w10m, "+inf")
-        pipe.zrangebyscore(keys["statuses"], w5m, "+inf")
-        pipe.zrangebyscore(keys["sizes"], w5m, "+inf")
-        pipe.zrangebyscore(keys["methods"], w5m, "+inf")
-        pipe.zrangebyscore(keys["depths"], w5m, "+inf")
-        pipe.zrangebyscore(keys["requests"], w10m, "+inf", withscores = True)
-
-        for key in keys.values():
-            pipe.expire(key, KEY_TTL)
-
-        results = await pipe.execute()
-
-        (
-            _zadd_req,
-            _zadd_paths,
-            _zadd_statuses,
-            _zadd_uas,
-            _zadd_sizes,
-            _zadd_methods,
-            _zadd_depths,
-            _trim_req,
-            _trim_paths,
-            _trim_statuses,
-            _trim_uas,
-            _trim_sizes,
-            _trim_methods,
-            _trim_depths,
-            req_count_1m,
-            req_count_5m,
-            req_count_10m,
-            unique_paths_5m,
-            unique_uas_10m,
-            statuses_5m,
-            sizes_5m,
-            methods_5m,
-            depths_5m,
-            requests_with_scores,
-            _exp_req,
-            _exp_paths,
-            _exp_statuses,
-            _exp_uas,
-            _exp_sizes,
-            _exp_methods,
-            _exp_depths,
-        ) = results
-
-        irt_mean, irt_std = _inter_request_time_stats(requests_with_scores)
-
-        return {
-            "req_count_1m": float(req_count_1m),
-            "req_count_5m": float(req_count_5m),
-            "req_count_10m": float(req_count_10m),
-            "error_rate_5m": _error_rate(statuses_5m),
-            "unique_paths_5m": float(unique_paths_5m),
-            "unique_uas_10m": float(unique_uas_10m),
-            "method_entropy_5m": _method_entropy(methods_5m),
-            "avg_response_size_5m": _avg_response_size(sizes_5m),
-            "status_diversity_5m": _status_diversity(statuses_5m),
-            "path_depth_variance_5m": _path_depth_variance(depths_5m),
-            "inter_request_time_mean": irt_mean,
-            "inter_request_time_std": irt_std,
-        }
+        return ClientWindow(
+            req_count_1m = count_1m,
+            req_count_5m = count_5m,
+            req_count_10m = count_10m,
+            unique_paths_5m = paths_5m,
+            unique_uas_10m = uas_10m,
+            statuses_5m = [int(value) for value in _values(statuses)],
+            sizes_5m = [int(value) for value in _values(sizes)],
+            methods_5m = _values(methods),
+            depths_5m = [int(value) for value in _values(depths)],
+            timestamps_10m = [score for _, score in requests],
+        ).features()
 
 
-def _error_rate(status_members: list[str]) -> float:
+def _hash_member(value: str) -> str:
     """
-    Ratio of 4xx/5xx responses to total responses.
+    Produce a compact 16-char hex digest for sorted set deduplication.
     """
-    if not status_members:
-        return 0.0
-    errors = sum(1 for m in status_members if int(m.split(":")[0]) >= 400)
-    return errors / len(status_members)
+    return hashlib.md5(value.encode(), usedforsecurity = False).hexdigest()[: 16]
 
 
-def _avg_response_size(size_members: list[str]) -> float:
+def _values(members: list[str]) -> list[str]:
     """
-    Mean response body size from size:request_id members.
+    The value part of value:request_id members
     """
-    if not size_members:
-        return 0.0
-    sizes = [int(m.split(":")[0]) for m in size_members]
-    return sum(sizes) / len(sizes)
+    return [member.rpartition(":")[0] for member in members]
 
 
-def _method_entropy(method_members: list[str]) -> float:
+def _mean(values: Sequence[float]) -> float:
     """
-    Shannon entropy of HTTP method distribution.
+    Arithmetic mean, or 0 without values
     """
-    if not method_members:
-        return 0.0
-    methods = [m.split(":")[0] for m in method_members]
-    counts = Counter(methods)
-    total = len(methods)
-    return -sum((c / total) * math.log2(c / total) for c in counts.values())
+    return sum(values) / len(values) if values else 0.0
 
 
-def _status_diversity(status_members: list[str]) -> float:
+def _variance(values: Sequence[float]) -> float:
     """
-    Count of distinct HTTP status codes.
+    Population variance, or 0 without values
     """
-    if not status_members:
-        return 0.0
-    codes = {m.split(":")[0] for m in status_members}
-    return float(len(codes))
+    mean = _mean(values)
+    return _mean([(value - mean)**2 for value in values])
 
 
-def _path_depth_variance(depth_members: list[str]) -> float:
+def _entropy(values: Sequence[str]) -> float:
     """
-    Population variance of path depth values.
+    Shannon entropy of the distribution of values
     """
-    if len(depth_members) < 2:
-        return 0.0
-    depths = [int(m.split(":")[0]) for m in depth_members]
-    mean = sum(depths) / len(depths)
-    return sum((d - mean)**2 for d in depths) / len(depths)
-
-
-def _inter_request_time_stats(
-    entries: list[tuple[str,
-                        float]],
-) -> tuple[float,
-           float]:
-    """
-    Mean and standard deviation of inter-request intervals in milliseconds.
-    """
-    if len(entries) < 2:
-        return 0.0, 0.0
-    timestamps = sorted(score for _, score in entries)
-    deltas = [
-        (timestamps[i + 1] - timestamps[i]) * 1000 for i in range(len(timestamps) - 1)
-    ]
-    mean = sum(deltas) / len(deltas)
-    if len(deltas) < 2:
-        return mean, 0.0
-    variance = sum((d - mean)**2 for d in deltas) / len(deltas)
-    return mean, math.sqrt(variance)
+    total = len(values)
+    return -sum((n / total) * math.log2(n / total) for n in Counter(values).values())

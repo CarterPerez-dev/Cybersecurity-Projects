@@ -7,11 +7,13 @@
 // Renders a click-to-dismiss overlay (also dismissable via
 // Escape key) with a detail panel
 // displaying four sections: Overview (severity badge,
-// threat score to 4 decimals, detection timestamp, review
-// status), Request (source IP, method, path, status code,
-// response size, user agent), Component Scores (per-model
-// score bars with percentage fill widths), and conditionally
-// Geolocation (country, city) and Matched Rules (tag list).
+// threat score to 4 decimals, when the request was sent and
+// when it was detected, review status), Request (source IP,
+// method, path, status code, response size, user agent, and
+// query string and referer if the request had them),
+// Component Scores (per-model score bars with percentage
+// fill widths), and conditionally Geolocation (country,
+// city) and Matched Rules (tag list).
 // Returns null when threat prop is null. Connects to
 // api/types/threats.types, components/severity-badge,
 // pages/threats
@@ -88,6 +90,12 @@ export function ThreatDetail({
                 </span>
               </div>
               <div className={styles.field}>
+                <span className={styles.fieldLabel}>Requested</span>
+                <span className={styles.fieldValue}>
+                  {formatDate(threat.requested_at)}
+                </span>
+              </div>
+              <div className={styles.field}>
                 <span className={styles.fieldLabel}>Detected</span>
                 <span className={styles.fieldValue}>
                   {formatDate(threat.created_at)}
@@ -131,6 +139,18 @@ export function ThreatDetail({
                 <span className={styles.fieldLabel}>User Agent</span>
                 <span className={styles.mono}>{threat.user_agent}</span>
               </div>
+              {threat.query_string && (
+                <div className={`${styles.field} ${styles.payload}`}>
+                  <span className={styles.fieldLabel}>Query</span>
+                  <span className={styles.mono}>{threat.query_string}</span>
+                </div>
+              )}
+              {threat.referer && (
+                <div className={`${styles.field} ${styles.payload}`}>
+                  <span className={styles.fieldLabel}>Referer</span>
+                  <span className={styles.mono}>{threat.referer}</span>
+                </div>
+              )}
             </div>
           </section>
 

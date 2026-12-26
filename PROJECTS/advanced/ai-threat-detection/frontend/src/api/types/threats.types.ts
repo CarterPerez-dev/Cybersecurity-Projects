@@ -6,14 +6,15 @@
 //
 // Defines GeoInfoSchema with nullable country, city, lat,
 // and lon fields. ThreatEventSchema captures the full
-// threat record: uuid id, timestamps, source_ip, HTTP
-// request details, threat_score, severity enum (HIGH,
-// MEDIUM, LOW), per-model component_scores record, geo
-// info, nullable matched_rules array, model_version,
-// reviewed flag, and review_label. ThreatListSchema wraps
-// paginated results with total, limit, offset, and items
-// array. Connects to api/hooks/useThreats, pages/threats,
-// components/threat-detail
+// threat record: uuid id, the time of the request
+// (requested_at) and of its detection (created_at),
+// source_ip, HTTP request details, threat_score, severity
+// enum (HIGH, MEDIUM, LOW), per-model component_scores
+// record, geo info, nullable matched_rules array,
+// model_version, reviewed flag, and review_label.
+// ThreatListSchema wraps paginated results with total, limit,
+// offset, and items array. Connects to api/hooks/useThreats,
+// pages/threats, components/threat-detail
 // ===================
 
 import { z } from 'zod'
@@ -28,11 +29,14 @@ export const GeoInfoSchema = z.object({
 export const ThreatEventSchema = z.object({
   id: z.string().uuid(),
   created_at: z.string(),
+  requested_at: z.string(),
   source_ip: z.string(),
   request_method: z.string(),
   request_path: z.string(),
+  query_string: z.string(),
   status_code: z.number().int(),
   response_size: z.number().int(),
+  referer: z.string(),
   user_agent: z.string(),
   threat_score: z.number(),
   severity: z.enum(['HIGH', 'MEDIUM', 'LOW']),

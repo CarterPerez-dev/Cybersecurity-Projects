@@ -13,8 +13,13 @@ migrations_online creates an async engine with NullPool and
 executes migrations via run_sync. Mode is selected based on
 context.is_offline_mode()
 
+The backend runs migrations at startup and passes its own
+connection in config.attributes. In that case the logging
+setup is left alone, because it belongs to the backend
+
 Connects to:
   app/config              - settings.database_url
+  app/core/migrations     - passes a connection
   app/models              - SQLModel table registrations
 """
 
@@ -33,7 +38,9 @@ _ = (ModelMetadata, ThreatEvent)
 
 target_metadata = SQLModel.metadata
 config = context.config
-fileConfig(config.config_file_name)
+shared_connection = config.attributes.get("connection")
+if shared_connection is None:
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 
 def run_migrations_offline() -> None:
@@ -81,5 +88,7 @@ async def run_migrations_online() -> None:
 
 if context.is_offline_mode():
     run_migrations_offline()
+elif shared_connection is not None:
+    do_run_migrations(shared_connection)
 else:
     asyncio.run(run_migrations_online())

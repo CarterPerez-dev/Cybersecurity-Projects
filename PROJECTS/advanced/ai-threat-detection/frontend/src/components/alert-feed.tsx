@@ -9,17 +9,18 @@
 // connection status indicator dot (green connected, red
 // disconnected). Each row displays formatted timestamp,
 // source IP, HTTP method with color-coded SCSS class
-// (GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS), request path,
-// SeverityBadge, and threat score. Auto-scrolls to the top
-// on new alerts via a useEffect keyed on alert count. Shows
-// an empty-state message when no alerts are present.
-// Connects to api/types/websocket.types,
+// (GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS), request path with
+// query string, SeverityBadge, and threat score. Auto-scrolls
+// to the top on new alerts via a useEffect keyed on alert
+// count. Shows an empty-state message when no alerts are
+// present. Connects to api/types/websocket.types,
 // components/severity-badge, api/hooks/useAlerts,
-// pages/dashboard
+// core/lib/request-target, pages/dashboard
 // ===================
 
 import { useEffect, useRef } from 'react'
 import type { WebSocketAlert } from '@/api/types'
+import { requestTarget } from '@/core/lib'
 import styles from './alert-feed.module.scss'
 import { SeverityBadge } from './severity-badge'
 
@@ -87,7 +88,9 @@ export function AlertFeed({
               >
                 {alert.request_method}
               </span>
-              <span className={styles.path}>{alert.request_path}</span>
+              <span className={styles.path}>
+                {requestTarget(alert.request_path, alert.query_string)}
+              </span>
               <SeverityBadge
                 severity={alert.severity as 'HIGH' | 'MEDIUM' | 'LOW'}
               />

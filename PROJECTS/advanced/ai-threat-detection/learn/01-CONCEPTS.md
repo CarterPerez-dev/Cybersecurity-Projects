@@ -12,7 +12,7 @@ This is fundamentally different from signature-based detection (like traditional
 
 ### Why It Matters
 
-In December 2021, the Log4Shell vulnerability (CVE-2021-44228) was disclosed. Within hours, attackers were sending requests containing `${jndi:ldap://...}` payloads to millions of servers. WAF vendors scrambled to push rule updates, but many organizations were exposed for days before rules were available. An anomaly detection system trained on normal traffic would have flagged these requests immediately. The `${jndi:` substring has high entropy, unusual character distribution, and doesn't match any legitimate path or query pattern.
+In December 2021, the Log4Shell vulnerability (CVE-2021-44228) was disclosed. Within hours, attackers were sending requests containing `${jndi:ldap://...}` payloads to millions of servers. WAF vendors scrambled to push rule updates, but many organizations were exposed for days before rules were available. An anomaly detector doesn't need to know the exploit. It can flag a request like this the first time it sees one, as long as its features measure what is unusual about it.
 
 The 2020 SolarWinds attack (SUNBURST) is another example. The attackers used legitimate-looking HTTP requests to blend in with normal Orion platform traffic. But their request timing, path patterns, and behavioral fingerprints were subtly different from real management traffic. A well-tuned anomaly detector monitoring those signals could have raised early warnings.
 
@@ -37,21 +37,27 @@ The autoencoder architecture in this project:
 
 The bottleneck forces the network to learn a compressed representation of normal traffic. Attack requests contain patterns the autoencoder never saw during training, so they reconstruct poorly. The reconstruction error (mean squared error between input and output) becomes the anomaly score.
 
-During training, only normal (benign) traffic is used. The model learns to compress and reconstruct legitimate requests. During inference, the reconstruction error is compared against a calibrated threshold (set at the 99.5th percentile of validation set errors). Requests exceeding this threshold are flagged as anomalous.
+During training, only normal (benign) traffic is used. The model learns to compress and reconstruct legitimate requests. During inference, the reconstruction error is compared against a calibrated threshold (set at the 99.5th percentile of validation set errors). An error at the threshold becomes an anomaly score of 0.5, and twice the threshold or more becomes 1.0.
 
-### Common Attacks That Anomaly Detection Catches
+### Normal Has to Include the Context
 
-1. **Zero-day exploits** - Novel attack payloads that don't match any known signatures. The Log4Shell example above is a perfect case: the request structure is so unusual that anomaly detection flags it even without a specific rule.
+A model only knows the normal it was shown. A live request never comes alone: it has a client that did something in the last ten minutes, a weekday, an hour, a country. A generated request, or one from a public dataset, has none of that. Train on it as it is, and every windowed feature is 0 in every training row. The first real request, with a request count of 1, then looks like nothing the model has ever seen, and so does everything after it.
 
-2. **Slow-and-low attacks** - Attackers who spread requests across time to evade rate limits. The windowed aggregation features (unique paths, method entropy, inter-request timing) capture behavioral patterns that per-request rules miss.
+`as_sessions` in `ml/sessions.py` fixes this by turning bare requests into the traffic of clients, each with an address, a user agent, a pace, and a start within the last 28 days. `vectorize` then replays them through the extractor, window code, and encoder that live requests go through. Attacks and normal requests get their clients from the same function. If attacks came from faster clients or got more 404s, the random forest would learn that instead of the attack.
 
-3. **Application-layer DDoS** - Requests that are individually valid but collectively abnormal. A legitimate user doesn't hit 200 unique paths in 5 minutes with perfectly uniform 100ms spacing between requests. The per-IP windowed features expose this.
+Scale matters as well. The reconstruction error is a mean over 35 features, and a response of 9,400,000 bytes would drown the other 34. `FeatureScaler` in `ml/scaler.py` takes the logarithm of counts, lengths, sizes, and durations, then subtracts the mean of every feature and divides by its standard deviation.
 
-4. **Credential stuffing** - Repeated POST requests to login endpoints from a single IP or a distributed botnet. Per-IP features like `req_count_1m`, `error_rate_5m`, and `unique_paths_5m` build a behavioral profile that catches this even when individual requests look normal.
+### What Anomaly Detection Sees Here
+
+1. **Application-layer DDoS** - Requests that are individually valid but collectively abnormal. A client sending 1,200 requests in a minute drives the autoencoder score to about 1.0 through the per-IP windowed features.
+
+2. **Credential stuffing** - Repeated POST requests to a login endpoint. `req_count_1m` and `error_rate_5m` build a behavioral profile that stands out even though each request looks normal. 600 failed logins in a minute also reach about 1.0.
+
+3. **Zero-day exploits** - Only as far as the features reach. Little of a payload arrives in the 35 numbers: how long the query is, how many parameters it has, whether it is encoded, and `has_attack_pattern`, which is set by a rule. No feature measures the characters of the query string. With the rules switched off, a Log4Shell string scores like an ordinary search, and it's the rule engine that catches it.
 
 ### Limitations
 
-Anomaly detection produces false positives. A legitimate user doing something unusual (bulk API calls, automated testing) will trigger alerts. That's why AngelusVigil uses an ensemble approach rather than relying on the autoencoder alone, and why it supports analyst review labels for active learning.
+Anomaly detection produces false positives. A legitimate user doing something unusual (bulk API calls, automated testing) looks anomalous too. That's why AngelusVigil uses an ensemble approach rather than relying on the autoencoder alone. With the default weights, no single model can raise an alert by itself: an autoencoder score of 1.0 is worth 0.28 of the final score, and the lowest alert is at 0.50. The flood and the failed logins above raise an alert because a behavioral rule matches them as well.
 
 It also can't tell you *what* an attack is. The autoencoder says "this is weird" but doesn't say "this is SQL injection." That's what the rule engine and random forest classifier add.
 
@@ -130,7 +136,7 @@ def fuse_scores(scores: dict[str, float], weights: dict[str, float]) -> float:
     return total / weight_sum
 ```
 
-The fusion function gracefully handles missing models. If only the autoencoder and random forest are loaded, the isolation forest weight is excluded and the remaining weights are renormalized. This supports partial model availability during retraining.
+The fusion function gracefully handles missing models. If only the autoencoder and random forest are loaded, the isolation forest weight is excluded and the remaining weights are renormalized. That makes it easy to try an ensemble without one of them. The backend itself loads all three models or none, and a retrain replaces them together.
 
 Finally, the ML ensemble score is blended with the rule engine score:
 
@@ -139,16 +145,23 @@ def blend_scores(ml_score: float, rule_score: float, ml_weight: float = 0.7) -> 
     return min(ml_score * ml_weight + rule_score * (1.0 - ml_weight), 1.0)
 ```
 
-ML gets 70% influence, rules get 30%. This means a high-confidence rule match (like a Log4Shell pattern) still contributes significantly to the final score even if the ML models are uncertain.
+ML gets 70% influence, rules get 30%. On its own, that blend would let calm models talk down a certain match: a Log4Shell payload with a rule score of 0.95 and an ML score of 0.10 blends to 0.355, which is LOW. So `Pipeline._score_request` uses the rule score as a floor:
+
+```python
+fused = fuse_scores(per_model, self._ensemble_weights)
+final_score = max(final_score, blend_scores(fused, final_score))
+```
+
+`final_score` starts out as the rule score. The models can raise the score of a match, and they can raise an alert for a request that no rule matches if they agree, but they can't hide a match.
 
 ### Severity Classification
 
-The blended score maps to three severity tiers:
+The final score maps to three severity tiers:
 
 | Score Range | Severity | Action |
 |---|---|---|
-| 0.70 - 1.00 | HIGH | Store + publish alert + WebSocket broadcast |
-| 0.50 - 0.69 | MEDIUM | Store + publish alert |
+| 0.70 - 1.00 | HIGH | Log + store + publish to the dashboard |
+| 0.50 - 0.69 | MEDIUM | Log + store + publish to the dashboard |
 | 0.00 - 0.49 | LOW | Log only |
 
 ## Feature Engineering for HTTP Traffic
@@ -192,8 +205,8 @@ AngelusVigil extracts two types of features that are concatenated into a single 
 | `ua_length` | numeric | User-Agent string length |
 | `ua_entropy` | numeric | Shannon entropy of the UA string |
 | `is_known_bot` | boolean | Matches known bot signatures (Googlebot, etc.) |
-| `is_known_scanner` | boolean | Matches scanner signatures (sqlmap, nikto, etc.) |
-| `has_attack_pattern` | boolean | Matches combined attack regex |
+| `is_known_scanner` | boolean | Names a scanner as a whole word (sqlmap, nikto, etc.), so `ZAP/2.14.0` counts and `Zapier` does not |
+| `has_attack_pattern` | boolean | At least one attack pattern rule matches |
 | `special_char_ratio` | numeric | Ratio of non-alphanumeric characters in the path |
 | `file_extension` | categorical | `.php`, `.asp`, `.env`, etc. |
 | `country_code` | categorical | GeoIP country code |
@@ -216,6 +229,8 @@ AngelusVigil extracts two types of features that are concatenated into a single 
 | `inter_request_time_mean` | 10 min | Average time between requests in ms |
 | `inter_request_time_std` | 10 min | Standard deviation of request intervals |
 
+The counts cover every request in the window. Ratios, averages, variances, and intervals are computed from the client's latest 500 requests in it, so that a client with 30,000 requests in the window costs no more to judge than one with 500.
+
 ### Shannon Entropy
 
 Shannon entropy measures the randomness of a string. The formula:
@@ -237,7 +252,7 @@ def _shannon_entropy(s: str) -> float:
     return -sum((c / length) * math.log2(c / length) for c in counts.values())
 ```
 
-This is applied to both the request path and the User-Agent string. Legitimate User-Agents like `Mozilla/5.0 (Windows NT 10.0; Win64; x64)` have predictable entropy ranges. Scanner tools like `sqlmap/1.5.2#stable` or randomized UAs used by botnets tend to fall outside those ranges.
+This is applied to the request path, without the query string, and to the User-Agent string. Legitimate User-Agents like `Mozilla/5.0 (Windows NT 10.0; Win64; x64)` have predictable entropy ranges. Scanner tools like `sqlmap/1.5.2#stable` or randomized UAs used by botnets tend to fall outside those ranges.
 
 ### Why Windowed Features Need Redis
 
@@ -268,28 +283,45 @@ Even after ML models are trained, rules remain valuable. They catch well-known a
 
 ### Attack Pattern Rules
 
-The rule engine evaluates 9 regex-based patterns against each request URI:
+The rule engine evaluates 10 regex-based patterns against each request:
 
 | Rule | Score | What It Catches |
 |---|---|---|
 | LOG4SHELL | 0.95 | `${jndi:ldap://...}` and variations (CVE-2021-44228) |
-| COMMAND_INJECTION | 0.90 | Shell metacharacters, backtick execution, pipe chains |
-| SQL_INJECTION | 0.85 | `UNION SELECT`, `OR 1=1`, comment sequences, `SLEEP()` |
+| COMMAND_INJECTION | 0.90 | A shell command after `;`, a pipe, `&&`, or a line break, or inside `$()` and backticks |
+| SQL_INJECTION | 0.85 | `UNION SELECT`, `' OR 1=1`, comments that cut off a statement, `SLEEP(5)` |
+| XXE_INJECTION | 0.82 | `<!ENTITY`, `<!DOCTYPE`, `xmlns:xi=` |
 | XSS | 0.80 | `<script>`, `javascript:`, event handlers (`onerror=`) |
 | FILE_INCLUSION | 0.75 | `php://filter`, `data://`, `expect://` wrappers |
-| SSRF | 0.70 | Internal IP ranges (`169.254.169.254`), cloud metadata endpoints |
-| CRLF_INJECTION | 0.65 | `%0d%0a` sequences for header injection |
-| PATH_TRAVERSAL | 0.60 | `../`, `..%2f`, encoded traversal sequences |
-| OPEN_REDIRECT | 0.55 | `//evil.com`, URL manipulation in redirect parameters |
+| SSRF | 0.70 | Cloud metadata endpoints (`169.254.169.254`), parameters holding an internal URL |
+| CRLF_INJECTION | 0.65 | A line break followed by a response header such as `Set-Cookie:` |
+| PATH_TRAVERSAL | 0.60 | `../`, sensitive files such as `/etc/passwd` and `/.env` |
+| OPEN_REDIRECT | 0.55 | `next=//evil.com`, an unencoded URL in a redirect parameter |
 
-### Behavioral Threshold Rules
+### Matching What the Client Sent
 
-Two rules use windowed features rather than pattern matching:
+nginx logs the request line the way it arrived, so it's percent-encoded, and it writes quotes and backslashes as `\x22` and `\x5C`. A log line that says `q=%3Cscript%3E` doesn't contain `<script>`, and a pattern run on it finds nothing.
 
-| Rule | Threshold | Score |
+`matching_rules` in `core/features/matcher.py` therefore undoes nginx's escaping, then tries every pattern on the URI as sent and on up to two URL-decoded versions of it. The second round catches `%253Cscript%253E`, which some applications decode twice. Two rules differ:
+
+- OPEN_REDIRECT only sees the URI as sent. A properly encoded `redirect_uri=https%3A%2F%2Fapp.example.com` is part of every OAuth login
+- LOG4SHELL also inspects the User-Agent and the Referer, because Log4j evaluates a lookup in anything the application logs
+
+The rule engine and the `has_attack_pattern` feature both call `matching_rules`, so the models learn from the same definition of an attack that the rules score.
+
+### Behavioral Rules
+
+Three rules judge the client rather than the request:
+
+| Rule | Fires When | Score |
 |---|---|---|
-| RATE_ANOMALY | > 100 requests/minute | 0.30 |
-| HIGH_ERROR_RATE | > 50% 4xx/5xx in 5 minutes | 0.25 |
+| SCANNER_UA | The User-Agent names a security scanner | 0.50 |
+| RATE_ANOMALY | The client sent more than 300 requests in the last minute | 0.50 |
+| HIGH_ERROR_RATE | More than 50% of at least 20 requests in 5 minutes were answered with 4xx or 5xx | 0.50 |
+
+0.50 is the lowest MEDIUM score, so each of them raises an alert on its own. The limits leave room for ordinary visitors: opening a few pages made of many files takes over 200 requests in a minute, and a visitor whose first request is a 404 has an error rate of 100%.
+
+Once such a rule matches, it matches for every further request of that client. Storing each of them would bury the dashboard, and behind a proxy, where all visitors share one address, it would do so with normal traffic. `AlertDispatcher` lets one alert through per client, rule, and severity in each 10-minute window. Requests with a payload are never held back.
 
 ### Scoring Logic
 
@@ -318,11 +350,24 @@ r"UNION\s+SELECT"
 # 0x554e494f4e2053454c454354 (hex-encoded)
 ```
 
-That's why the rule engine is layered with double-encoding detection and combined with ML. The autoencoder catches obfuscated variants because the high entropy and unusual character distribution of encoded payloads still diverge from normal traffic patterns.
+Decoding the request closes the largest gap, but both of these variants still get through AngelusVigil. The models don't help either, because no feature shows them what is odd about the query string. Catching such a variant takes another normalization step, such as removing inline comments before matching, or a feature that measures it.
+
+**Mistake: Matching keywords without their context**
+
+`order by`, `select`, an apostrophe, and `--` all appear in what people type into a search box. "O'Brien & Sons" and "how to create table in word" are not attacks. A pattern has to ask for the part that only an injection needs: a comparison after the quote, a comment that cuts off the rest of the statement, a function call with a number in it. Shell commands have the same problem. `;cat flag.txt` reads a file and "cats; cat food" is a search, so COMMAND_INJECTION asks for an option, a path, or a file name behind most commands. The price is that `;cat flag` gets through. `tests/test_rule_coverage.py` holds a list of ordinary URLs and searches that must match no rule. Add to it whenever you add a pattern.
+
+**Mistake: Letting a pattern repeat without a bound**
+
+```
+# Every <svg starts a scan to the end of the text, and .*? and \w+ overlap
+r"<\s*svg\b.*?on\w+\s*="
+```
+
+The rules run on text that an attacker writes, in the same event loop that serves the API and the health check. This pattern needs 0.06 seconds for 1 KB of repeated `<svg/` and `on`, and eight times as long each time the text doubles. At 8 KB, the longest request line nginx accepts by default, that is half a minute during which nothing else happens. The patterns in `patterns.py` bound every repetition that can start in many places, and `matcher.py` reduces runs of whitespace to one character so that no pattern has to repeat `\s`.
 
 **Mistake: Setting rule scores too high**
 
-Giving every rule a score of 0.90+ makes the severity system useless. AngelusVigil calibrates scores so that only the most dangerous patterns (Log4Shell, command injection) score above 0.90. Lower-confidence matches like open redirect (0.55) appropriately reflect that these patterns have higher false positive rates.
+Giving every rule a score of 0.90+ makes the severity system useless. AngelusVigil calibrates scores so that only the most dangerous patterns (Log4Shell, command injection) score 0.90 or more. Lower-confidence matches like open redirect (0.55) appropriately reflect that these patterns have higher false positive rates.
 
 ## How These Concepts Relate
 
@@ -339,7 +384,8 @@ Rule Engine            ML Ensemble
     │                      │
     └──────┬───────────────┘
            ▼
-    Score Blending (0.3 rules + 0.7 ML)
+    Score Blending
+    max(rules, 0.3 rules + 0.7 ML)
            │
            ▼
     Severity Classification
@@ -352,7 +398,7 @@ Rule Engine            ML Ensemble
 
 Feature engineering feeds both detection paths. The rule engine uses the raw features (path, query string, user agent) and windowed aggregates (request rate, error rate). The ML ensemble uses the encoded 35-dimensional float vector. Both paths produce scores in [0, 1] that get blended for the final decision.
 
-The active learning loop closes the cycle: analysts review alerts, label them as true/false positives, and those labels become training data for the next round of ML model training.
+Retraining closes the cycle: stored attacks and a sample of ordinary requests become training data for the next round of models. An event that carries a review label is used the way the label says. Building the endpoint that sets it is Challenge 4 in [04-CHALLENGES.md](./04-CHALLENGES.md).
 
 ## Industry Standards and Frameworks
 
@@ -360,7 +406,7 @@ The active learning loop closes the cycle: analysts review alerts, label them as
 
 This project detects attacks from most of the OWASP Top 10 (2021):
 
-- **A03:2021 Injection** - SQL injection, command injection, and LDAP injection patterns are directly matched by the rule engine and captured by the ML models through feature engineering (high entropy, encoded characters, attack pattern flags)
+- **A03:2021 Injection** - SQL injection, command injection, and cross-site scripting patterns are directly matched by the rule engine and captured by the ML models through feature engineering (high entropy, encoded characters, attack pattern flags)
 - **A07:2021 Identification and Authentication Failures** - Credential stuffing detection via windowed request rates and error rates against login endpoints
 - **A10:2021 Server-Side Request Forgery (SSRF)** - Rule engine matches internal IP ranges and cloud metadata endpoints like `169.254.169.254`
 - **A01:2021 Broken Access Control** - Path traversal detection via both rules (`../` patterns) and features (unusual path depth, high special character ratio)
@@ -395,22 +441,22 @@ On December 9, 2021, a critical vulnerability in Apache Log4j was publicly discl
 
 Within 72 hours, mass scanning was detected across the internet. Cloudflare reported blocking 1.3 million Log4Shell exploit attempts per hour at peak. WAF vendors pushed rules, but organizations running unpatched software without WAFs were wide open.
 
-AngelusVigil's approach would have caught this in multiple ways:
-- The rule engine has a dedicated LOG4SHELL pattern (score 0.95) matching `${jndi:` and common evasion variants like `${${lower:j}ndi:}`
-- The autoencoder would flag the unusual entropy and character distribution of JNDI strings even without a specific rule
-- The per-IP windowed features would detect the scanning behavior: hundreds of unique paths probed in rapid succession from the same source
+What AngelusVigil makes of such an attack:
+- The rule engine has a dedicated LOG4SHELL pattern (score 0.95) matching `${jndi:` and common evasion variants like `${${lower:j}ndi:}` in the URI, the User-Agent, and the Referer, percent-encoded or not
+- The behavioral rules report the mass scanning itself: more than 300 requests in a minute, or mostly errors, from one address
+- The models raise the score of the match, but they would not have found the payload before the rule existed. No feature measures the characters of a query string. Adding one is a good exercise in what anomaly detection depends on
 
 ### Case Study 2: Capital One Breach (2019)
 
 In 2019, a former AWS employee exploited a misconfigured WAF on Capital One's AWS infrastructure to perform SSRF attacks against the EC2 metadata service at `169.254.169.254`. She retrieved IAM credentials and used them to exfiltrate data from S3 buckets containing 100 million credit applications.
 
-The attack involved HTTP requests to internal IP addresses through the public-facing web application. AngelusVigil's rule engine specifically matches requests targeting `169.254.169.254` and other internal IP ranges (SSRF rule, score 0.70). The feature extractor also flags requests to private IP addresses via the `is_private_ip` feature.
+The attack involved HTTP requests to internal IP addresses through the public-facing web application. AngelusVigil's rule engine specifically matches requests that name `169.254.169.254` or pass an internal URL in a parameter (SSRF rule, score 0.70).
 
 ### Case Study 3: Equifax Breach via Apache Struts (2017)
 
 The Equifax breach exposed 147 million records through CVE-2017-5638, a remote code execution vulnerability in Apache Struts. Attackers exploited it for months before detection. The exploit payload was delivered in the `Content-Type` HTTP header, bypassing path-based WAF rules.
 
-While AngelusVigil monitors path and query string patterns rather than headers (it analyzes nginx access logs, not full request bodies), the behavioral anomaly detection would have flagged the post-exploitation activity: unusual paths accessed, atypical response sizes from data exfiltration, and abnormal request patterns from the attacker's tools.
+AngelusVigil only sees what nginx writes to the access log: the request line, the status, the response size, the Referer, and the User-Agent. The `Content-Type` header is not in there, so this payload would have been invisible. What the log does show is the activity after the break-in: unusual paths, atypical response sizes from data exfiltration, and the request patterns of the attacker's tools.
 
 ## Testing Your Understanding
 

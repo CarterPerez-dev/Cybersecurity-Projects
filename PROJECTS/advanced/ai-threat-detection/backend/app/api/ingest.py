@@ -8,8 +8,8 @@ into the detection pipeline
 POST /ingest/batch accepts a BatchIngestRequest (list of
 raw log line strings), pushes each into the pipeline's
 raw_queue via put_nowait, stops on QueueFull, and returns
-the count of successfully queued lines. Protected by
-require_api_key dependency
+the count of successfully queued lines. It needs the API
+key
 
 Connects to:
   deps.py              - require_api_key
@@ -26,7 +26,11 @@ from pydantic import BaseModel
 from app.api.deps import require_api_key
 
 
-router = APIRouter(prefix = "/ingest", tags = ["ingest"])
+router = APIRouter(
+    prefix = "/ingest",
+    tags = ["ingest"],
+    dependencies = [Depends(require_api_key)],
+)
 
 
 class BatchIngestRequest(BaseModel):
@@ -37,7 +41,7 @@ class BatchIngestRequest(BaseModel):
     lines: list[str]
 
 
-@router.post("/batch", status_code = 200, dependencies = [Depends(require_api_key)])
+@router.post("/batch", status_code = 200)
 async def ingest_batch(
     body: BatchIngestRequest,
     request: Request,

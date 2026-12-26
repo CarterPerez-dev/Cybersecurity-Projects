@@ -1,18 +1,28 @@
 # ©AngelaMos | 2026
 # dev.compose.yml
 #
-# Development Docker Compose stack with exposed ports and
-# hot reload
+# Development Docker Compose stack with hot reload and every
+# service on a host port, reachable from this host only
 #
 # Orchestrates 4 services on the vigil_dev bridge: postgres
 # (18-alpine on host port 16969 with default devpassword),
-# redis (7.4-alpine on host port 26969 with appendonly),
-# backend (FastAPI dev build on host port 36969 with debug
-# enabled, quiet gitpython, and SKIP_AUTO_TRAIN toggle),
-# and frontend (Vite dev server on host port 46969 with
-# source bind-mount for HMR and API proxy to the backend).
+# redis (8-alpine on host port 26969 with appendonly),
+# backend (FastAPI dev build on host port 36969 with quiet
+# gitpython, SKIP_AUTO_TRAIN toggle, and rotated container
+# logs because it writes a line per monitored request), and
+# frontend (Vite dev server on host port 46969 with source
+# bind-mount for HMR and an API proxy that adds the API key to
+# the dashboard's own requests)
+#
+# The backend's source directories are mounted one by one, and
+# not backend/ as a whole. Its models and training runs are on
+# volumes in /app, and with all of /app mounted Docker would
+# create their mount points in backend/ on the host, as root.
+# A training on the host needs the same two directories.
 # Connects to infra/docker/fastapi.dev.dockerfile,
 # infra/docker/vite.dev.dockerfile
+
+name: ai-threat-detection-dev
 
 services:
   postgres:
@@ -23,7 +33,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-vigil}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devpassword}
     ports:
-      - "${POSTGRES_HOST_PORT:-16969}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-16969}:5432"
     volumes:
       - postgres_dev:/var/lib/postgresql
     networks:
@@ -36,11 +46,11 @@ services:
       start_period: 10s
 
   redis:
-    image: redis:8.0-alpine
+    image: redis:8-alpine
     container_name: vigil-redis-dev
     command: redis-server --appendonly yes
     ports:
-      - "${REDIS_HOST_PORT:-26969}:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-26969}:6379"
     volumes:
       - redis_dev:/data
     networks:
@@ -58,9 +68,7 @@ services:
       dockerfile: infra/docker/fastapi.dev.dockerfile
     container_name: vigil-backend-dev
     environment:
-      ENV: development
-      DEBUG: "true"
-      LOG_LEVEL: INFO
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       API_KEY: ${API_KEY:-dev-test-key}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vigil}:${POSTGRES_PASSWORD:-devpassword}@postgres:5432/${POSTGRES_DB:-angelusvigil}
       REDIS_URL: redis://redis:6379
@@ -69,11 +77,31 @@ services:
       GIT_PYTHON_REFRESH: quiet
       MODEL_DIR: /app/data/models
       SKIP_AUTO_TRAIN: ${SKIP_AUTO_TRAIN:-false}
+      RAW_QUEUE_SIZE: ${RAW_QUEUE_SIZE:-1000}
+      PARSED_QUEUE_SIZE: ${PARSED_QUEUE_SIZE:-500}
+      FEATURE_QUEUE_SIZE: ${FEATURE_QUEUE_SIZE:-200}
+      ALERT_QUEUE_SIZE: ${ALERT_QUEUE_SIZE:-100}
+      BATCH_SIZE: ${BATCH_SIZE:-32}
+      ENSEMBLE_WEIGHT_AE: ${ENSEMBLE_WEIGHT_AE:-0.40}
+      ENSEMBLE_WEIGHT_RF: ${ENSEMBLE_WEIGHT_RF:-0.40}
+      ENSEMBLE_WEIGHT_IF: ${ENSEMBLE_WEIGHT_IF:-0.20}
+      AE_THRESHOLD_PERCENTILE: ${AE_THRESHOLD_PERCENTILE:-99.5}
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-sqlite:///mlruns/mlflow.db}
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     ports:
-      - "${BACKEND_HOST_PORT:-36969}:8000"
+      - "127.0.0.1:${BACKEND_HOST_PORT:-36969}:8000"
     volumes:
-      - ./backend:/app
+      - ./backend/app:/app/app
+      - ./backend/cli:/app/cli
+      - ./backend/ml:/app/ml
+      - ./backend/alembic:/app/alembic
+      - ./backend/tests:/app/tests
       - model_data_dev:/app/data/models
+      - mlflow_data_dev:/app/mlruns
       - nginx_logs_dev:/var/log/nginx
     depends_on:
       postgres:
@@ -83,7 +111,7 @@ services:
     networks:
       - vigil_dev
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/ready"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -96,12 +124,15 @@ services:
     container_name: vigil-frontend-dev
     environment:
       VITE_API_TARGET: http://backend:8000
+      API_KEY: ${API_KEY:-dev-test-key}
       CI: "true"
+      npm_config_store_dir: /pnpm-store
     ports:
-      - "${FRONTEND_HOST_PORT:-46969}:5173"
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-46969}:5173"
     volumes:
       - ./frontend:/app
       - frontend_node_modules_dev:/app/node_modules
+      - frontend_pnpm_store_dev:/pnpm-store
     depends_on:
       backend:
         condition: service_healthy
@@ -116,6 +147,8 @@ volumes:
   postgres_dev:
   redis_dev:
   model_data_dev:
+  mlflow_data_dev:
   nginx_logs_dev:
     name: vigil_dev_nginx_logs
   frontend_node_modules_dev:
+  frontend_pnpm_store_dev:

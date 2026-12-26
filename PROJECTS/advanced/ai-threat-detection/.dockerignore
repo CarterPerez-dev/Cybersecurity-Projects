@@ -10,6 +10,7 @@
 .angelusvigil/
 docs/
 
+backend/.env
 backend/.venv/
 backend/.pytest_cache/
 backend/.mypy_cache/
@@ -19,6 +20,9 @@ backend/**/__pycache__/
 backend/htmlcov/
 backend/.coverage
 backend/*.egg-info/
+backend/data/models/
+backend/data/datasets/
+backend/mlruns/
 
 *.log
 *.swp

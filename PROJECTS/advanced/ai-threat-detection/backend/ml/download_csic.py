@@ -14,6 +14,13 @@ Shows download progress (percentage or MB), computes
 SHA-256 via _compute_sha256, and warns on suspiciously
 small downloads
 
+A file is written under another name and gets its own once
+all of it has arrived, because a part of it would look like
+the whole dataset to the next run and to the training. httpx
+raises an error if a response ends early. The return value,
+and the exit code of the script, say whether every file is
+there
+
 Connects to:
   ml/data_loader  - downloaded files consumed by
                      parse_csic_file
@@ -57,18 +64,25 @@ def _compute_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _is_present(path: Path) -> bool:
+    """
+    Whether there is a file of a size the dataset can have
+    """
+    return path.exists() and path.stat().st_size > MIN_FILE_BYTES
+
+
 def download_csic(
     output_dir: Path = DATASET_DIR,
-) -> None:
+) -> bool:
     """
-    Download CSIC 2010 dataset files
+    Download CSIC 2010 dataset files, and return whether all of them are there
     """
     output_dir.mkdir(parents = True, exist_ok = True)
 
     for filename in FILES:
         dest = output_dir / filename
 
-        if dest.exists() and dest.stat().st_size > MIN_FILE_BYTES:
+        if _is_present(dest):
             logger.info("Skipping %s (already exists)", filename)
             continue
 
@@ -76,26 +90,26 @@ def download_csic(
         logger.info("Downloading %s", url)
         print(f"Downloading {filename}...")
 
+        part = dest.with_suffix(".part")
         try:
-            with httpx.stream(
-                    "GET",
-                    url,
-                    follow_redirects = True,
-            ) as response:
+            with (
+                    httpx.stream("GET",
+                                 url,
+                                 follow_redirects = True) as response,
+                    open(part,
+                         "wb") as f,
+            ):
                 response.raise_for_status()
                 total = int(response.headers.get("content-length", 0))
-                downloaded = 0
-                with open(dest, "wb") as f:
-                    for chunk in response.iter_bytes(chunk_size = 65536):
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        if total > 0:
-                            pct = min(downloaded * 100 / total, 100)
-                            sys.stdout.write(f"\r  {pct:.0f}%")
-                        else:
-                            mb = downloaded / 1_048_576
-                            sys.stdout.write(f"\r  {mb:.1f} MB")
-                        sys.stdout.flush()
+                for chunk in response.iter_bytes(chunk_size = 65536):
+                    f.write(chunk)
+                    downloaded = response.num_bytes_downloaded
+                    if total > 0:
+                        sys.stdout.write(f"\r  {downloaded * 100 / total:.0f}%")
+                    else:
+                        sys.stdout.write(f"\r  {downloaded / 1_048_576:.1f} MB")
+                    sys.stdout.flush()
+            part.replace(dest)
             print()
         except Exception as exc:
             logger.error(
@@ -105,6 +119,8 @@ def download_csic(
             )
             print(f"\nError downloading {filename}: {exc}")
             continue
+        finally:
+            part.unlink(missing_ok = True)
 
         size = dest.stat().st_size
         sha = _compute_sha256(dest)
@@ -116,8 +132,9 @@ def download_csic(
                   f" small ({size:,} bytes)")
 
     print(f"\nDataset directory: {output_dir.resolve()}")
+    return all(_is_present(output_dir / filename) for filename in FILES)
 
 
 if __name__ == "__main__":
     logging.basicConfig(level = logging.INFO)
-    download_csic()
+    sys.exit(0 if download_csic() else 1)

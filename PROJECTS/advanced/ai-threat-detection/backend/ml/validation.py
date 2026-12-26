@@ -18,8 +18,8 @@ dataclass with all metrics, confusion matrix, and
 per-gate pass/fail details
 
 Connects to:
-  core/detection/ensemble  - normalize_ae_score,
-                             normalize_if_score, fuse_scores
+  core/detection/ensemble  - normalize_predictions,
+                             fuse_scores, default weights
   core/detection/inference - InferenceEngine ONNX runtime
   ml/orchestrator          - called after training to gate
                              deployment
@@ -40,21 +40,14 @@ from sklearn.metrics import (
 )
 
 from app.core.detection.ensemble import (
+    DEFAULT_ENSEMBLE_WEIGHTS,
     fuse_scores,
-    normalize_ae_score,
-    normalize_if_score,
+    normalize_predictions,
 )
 from app.core.detection.inference import InferenceEngine
 
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_ENSEMBLE_WEIGHTS: dict[str,
-                               float] = {
-                                   "ae": 0.4,
-                                   "rf": 0.4,
-                                   "if": 0.2,
-                               }
 
 BINARY_THRESHOLD = 0.5
 
@@ -99,7 +92,13 @@ def validate_ensemble(
     if raw_scores is None:
         raise RuntimeError("Inference returned None")
 
-    fused = _compute_fused_scores(raw_scores, engine.threshold, weights)
+    fused = np.array(
+        [
+            fuse_scores(scores,
+                        weights)
+            for scores in normalize_predictions(raw_scores, engine.threshold)
+        ]
+    )
 
     y_pred = (fused >= BINARY_THRESHOLD).astype(np.int32)
 
@@ -138,28 +137,3 @@ def validate_ensemble(
         passed_gates = pr_auc_passed and f1_passed,
         gate_details = gate_details,
     )
-
-
-def _compute_fused_scores(
-    raw_scores: dict[str,
-                     list[float]],
-    threshold: float,
-    weights: dict[str,
-                  float],
-) -> np.ndarray:
-    """
-    Normalize and fuse per-model raw scores into a single score array
-    """
-    n_samples = len(raw_scores["ae"])
-    fused = np.zeros(n_samples, dtype = np.float64)
-
-    for i in range(n_samples):
-        per_model: dict[str, float] = {}
-
-        per_model["ae"] = normalize_ae_score(raw_scores["ae"][i], threshold)
-        per_model["rf"] = raw_scores["rf"][i]
-        per_model["if"] = normalize_if_score(raw_scores["if"][i])
-
-        fused[i] = fuse_scores(per_model, weights)
-
-    return fused
