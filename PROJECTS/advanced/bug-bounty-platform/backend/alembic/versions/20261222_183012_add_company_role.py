@@ -1,4 +1,6 @@
-"""add company role
+"""
+©AngelaMos | 2026
+add company role
 
 Revision ID: e545fc706f26
 Revises: de05481ca143

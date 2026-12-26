@@ -1,4 +1,6 @@
-"""store emails in lowercase
+"""
+©AngelaMos | 2026
+store emails in lowercase
 
 Revision ID: 9a49dcc85ce6
 Revises: e545fc706f26

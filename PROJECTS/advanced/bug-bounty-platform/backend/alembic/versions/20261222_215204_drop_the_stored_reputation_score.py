@@ -1,4 +1,6 @@
-"""drop the stored reputation score
+"""
+©AngelaMos | 2026
+drop the stored reputation score
 
 Revision ID: 69d39f7c655d
 Revises: cdbc697830c5

@@ -1,4 +1,6 @@
-"""allow one reward tier per severity
+"""
+©AngelaMos | 2026
+allow one reward tier per severity
 
 Revision ID: cdbc697830c5
 Revises: 9a49dcc85ce6
