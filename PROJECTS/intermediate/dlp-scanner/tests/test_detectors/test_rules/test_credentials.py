@@ -5,6 +5,7 @@ test_credentials.py
 
 import pytest
 
+from dlp_scanner.detectors.registry import DetectorRegistry
 from dlp_scanner.detectors.rules.credentials import (
     AWS_ACCESS_KEY_PATTERN,
     GITHUB_CLASSIC_PAT_PATTERN,
@@ -15,6 +16,21 @@ from dlp_scanner.detectors.rules.credentials import (
     PRIVATE_KEY_PATTERN,
     GENERIC_API_KEY_PATTERN,
 )
+
+
+TOKEN = "Zk3v9QmT7xLr2Wd8Bn5YcH1p"
+AWS_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+
+
+def _api_key_values(text: str) -> list[str]:
+    """
+    Values the generic API key rule reports in a text
+    """
+    return [
+        m.matched_text
+        for m in DetectorRegistry().detect(text)
+        if m.rule_id == "CRED_GENERIC_API_KEY"
+    ]
 
 
 class TestAWSAccessKey:
@@ -81,6 +97,19 @@ class TestSlackToken:
     def test_slack_tokens_match(self, token: str) -> None:
         assert (SLACK_TOKEN_PATTERN.search(token) is not None)
 
+    @pytest.mark.parametrize(
+        "token",
+        [
+            "xoxb-" + "1" * 11 + "-" + "2" * 11 + "-" + TOKEN,
+            "xoxb-" + "1" * 12 + "-" + "2" * 13 + "-" + TOKEN,
+            "xoxp-" + ("3" * 12 + "-") * 3 + "0123456789abcdef" * 2,
+        ],
+    )
+    def test_match_covers_the_whole_token(self, token: str) -> None:
+        match = SLACK_TOKEN_PATTERN.search(f"slack = {token}\n")
+        assert match is not None
+        assert match.group() == token
+
 
 class TestPrivateKey:
     @pytest.mark.parametrize(
@@ -90,10 +119,23 @@ class TestPrivateKey:
             "-----BEGIN EC PRIVATE KEY-----",
             "-----BEGIN PRIVATE KEY-----",
             "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----",
         ],
     )
     def test_private_key_headers_match(self, header: str) -> None:
         assert (PRIVATE_KEY_PATTERN.search(header) is not None)
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "-----BEGIN PUBLIC KEY-----",
+            "-----BEGIN PGP PUBLIC KEY BLOCK-----",
+            "-----BEGIN CERTIFICATE-----",
+        ],
+    )
+    def test_public_material_rejected(self, header: str) -> None:
+        assert (PRIVATE_KEY_PATTERN.search(header) is None)
 
 
 class TestGenericAPIKey:
@@ -108,3 +150,59 @@ class TestGenericAPIKey:
     )
     def test_generic_api_keys_match(self, text: str) -> None:
         assert (GENERIC_API_KEY_PATTERN.search(text) is not None)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f"CONFIG = {{'api_key': '{TOKEN}'}}",
+            f'{{"level":"info","api_key": "{TOKEN}"}}',
+            f"'api_key' => '{TOKEN}',",
+            f'apiKey := "{TOKEN}"',
+            f"api-token={TOKEN}&page=2",
+            f"API Key: {TOKEN}",
+        ],
+    )
+    def test_value_is_found_in_every_assignment_syntax(self, text: str) -> None:
+        assert _api_key_values(text) == [TOKEN]
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "aws_secret_access_key = ",
+            "AWS_SECRET_ACCESS_KEY=",
+            '"SecretAccessKey": "',
+            "Secret access key: ",
+        ],
+    )
+    def test_aws_secret_with_slashes_is_matched_whole(self, name: str) -> None:
+        assert _api_key_values(name + AWS_SECRET) == [AWS_SECRET]
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "A" * 64 + "SECRETTAIL",
+            "wJalrXUtnFEMIaK7MDENGbPxRfiC/YEXAMPLEKEY",
+            "c2VjcmV0L2tleSt3aXRoL3BhZGRpbmc/YQ==",
+            "c2VjcmV0LWtleS13aXRoLXBhZGRpbmcteQ==",
+            "JBSWY3DPEHPK3PXPJBSWY3DPEI======",
+        ],
+    )
+    def test_no_part_of_a_long_value_is_left_out(self, value: str) -> None:
+        assert _api_key_values(f"secret_key = {value}\n") == [value]
+
+    def test_value_that_goes_on_behind_an_equals_sign_is_found(self) -> None:
+        assert _api_key_values(f"api_key={TOKEN}=more/of/it") == [TOKEN]
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/etc/myapp/secrets/api_key_production",
+            "./config/secrets/production.key",
+            "../shared/secrets/production.key",
+            "config/secrets/production/api.key",
+            "prod/payments/database/password",
+            "/Users/Shared/Keys2/production",
+        ],
+    )
+    def test_file_paths_are_not_keys(self, path: str) -> None:
+        assert _api_key_values(f"secret_key: {path}\n") == []

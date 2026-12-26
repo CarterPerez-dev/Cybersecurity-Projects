@@ -4,7 +4,7 @@
 
 ## What This Is
 
-A command-line Data Loss Prevention scanner that detects sensitive data across three surfaces: files (PDF, DOCX, XLSX, CSV, JSON, XML, YAML, Parquet, Avro, archives, emails), databases (PostgreSQL, MySQL, MongoDB, SQLite), and network captures (PCAP/PCAPNG with protocol parsing and TCP reassembly). It uses a confidence scoring pipeline combining regex matching, checksum validation (Luhn for credit cards, Mod-97 for IBANs, Mod-11 for NHS numbers), keyword proximity analysis, and Shannon entropy detection. Findings are classified by severity and mapped to compliance frameworks (HIPAA, PCI-DSS, GDPR, CCPA, SOX, GLBA, FERPA). Output supports console Rich tables, JSON, SARIF 2.1.0 for CI/CD, and CSV for compliance teams.
+A command-line Data Loss Prevention scanner that detects sensitive data across three surfaces: files (PDF, DOCX, XLSX, CSV, JSON, XML, YAML, Parquet, Avro, archives, emails), databases (PostgreSQL, MySQL, MongoDB, SQLite), and network captures (PCAP/PCAPNG with protocol parsing and TCP reassembly). It uses a confidence scoring pipeline combining regex matching, checksum validation (Luhn for credit cards, Mod-97 for IBANs, Mod-11 for NHS numbers), and keyword proximity analysis. Shannon entropy finds encrypted data in network streams. Findings are classified by severity and mapped to compliance frameworks (HIPAA, PCI-DSS, GDPR, CCPA, GLBA). Output supports console Rich tables, JSON, SARIF 2.1.0 for CI/CD, and CSV for compliance teams.
 
 ## Why This Matters
 
@@ -41,9 +41,8 @@ This project builds a DLP engine from scratch, teaching you the same detection t
 - Typer CLI with Annotated-style parameters and global option propagation through Click context
 - Pydantic 2.x for configuration validation with YAML loading
 - structlog with stdlib integration for structured JSON logging
-- orjson for high-performance JSON serialization
 - asyncpg, aiomysql, pymongo async, aiosqlite for async database access
-- dpkt for fast PCAP parsing (100x faster than Scapy)
+- dpkt for fast PCAP parsing (about ten times as fast as Scapy)
 - pytest with hypothesis for property-based testing of detection rules
 
 ## Prerequisites
@@ -55,7 +54,7 @@ This project builds a DLP engine from scratch, teaching you the same detection t
 - Security basics: what PII is, why SSNs and credit card numbers need protection, what compliance frameworks exist
 
 **Tools you'll need:**
-- Python 3.12+ (uses modern generic syntax and `from __future__ import annotations`)
+- Python 3.12+ (older versions have no `Path.walk`)
 - uv package manager (install: `curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - A terminal with UTF-8 support (for Rich console output)
 

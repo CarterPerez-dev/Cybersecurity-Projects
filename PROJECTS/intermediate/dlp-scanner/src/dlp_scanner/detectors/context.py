@@ -3,13 +3,78 @@
 context.py
 """
 
+import re
+from bisect import bisect_left, bisect_right
+from dataclasses import replace
+from functools import cache
+
 from dlp_scanner.constants import (
     CONTEXT_BOOST_MAX,
+    CONTEXT_BOOST_MIN,
     CONTEXT_BOOST_MIN_FLOOR,
     COOCCURRENCE_BOOST,
+    COOCCURRENCE_DISTANCE_CHARS,
     DEFAULT_CONTEXT_WINDOW_TOKENS,
+    DEFAULT_MIN_CONFIDENCE,
 )
 from dlp_scanner.detectors.base import DetectorMatch
+
+
+TOKEN = re.compile(r"[^\s,;&<>]+")
+KEYWORD_SEPARATOR = re.compile(r"[\s_\-]+")
+
+LETTER: str = r"[^\W\d_]"
+WORD_EDGE: str = (
+    rf"(?:(?<!{LETTER})|(?!{LETTER})"
+    r"|(?<=[a-z])(?=[A-Z])"
+    r"|(?<=[A-Z])(?=[A-Z][a-z]))"
+)
+
+
+class KeywordIndex:
+    """
+    Tells how far the nearest context keyword is from a match in one text
+
+    The distance is counted in tokens. Compact JSON, form data and XML have
+    no spaces, so a token also ends where one of their fields does.
+    """
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._token_starts = [m.start() for m in TOKEN.finditer(text)]
+        self._found: dict[tuple[str, ...], tuple[list[int], list[int]]] = {}
+
+    def distance(self, match: DetectorMatch) -> int | None:
+        """
+        Count the tokens from a match to the nearest keyword outside it
+        """
+        starts, ends = self._find(tuple(match.context_keywords))
+        before = bisect_right(ends, match.start) - 1
+        after = bisect_left(starts, match.end)
+
+        distances: list[int] = []
+        if before >= 0:
+            distances.append(self._token(match.start) - self._token(ends[before] - 1))
+        if after < len(starts):
+            distances.append(self._token(starts[after]) - self._token(match.end - 1))
+        return min(distances, default = None)
+
+    def _find(self, keywords: tuple[str, ...]) -> tuple[list[int], list[int]]:
+        """
+        Locate every occurrence of a set of keywords once per text
+        """
+        if keywords not in self._found:
+            spans = [m.span() for m in _keyword_pattern(keywords).finditer(self._text)]
+            self._found[keywords] = (
+                [start for start, _ in spans],
+                [end for _, end in spans],
+            )
+        return self._found[keywords]
+
+    def _token(self, offset: int) -> int:
+        """
+        Number the token that covers a character offset
+        """
+        return bisect_right(self._token_starts, offset)
 
 
 def apply_context_boost(
@@ -23,70 +88,54 @@ def apply_context_boost(
     if not matches:
         return matches
 
-    tokens = text.lower().split()
+    index = KeywordIndex(text)
     boosted: list[DetectorMatch] = []
 
     for match in matches:
-        if not match.context_keywords:
+        boost = (
+            _keyword_boost(index.distance(match),
+                           window_tokens) if match.context_keywords else 0.0
+        )
+        if boost == 0:
             boosted.append(match)
             continue
 
-        char_to_token = _char_offset_to_token_index(text, match.start)
-        window_start = max(0, char_to_token - window_tokens)
-        window_end = min(len(tokens), char_to_token + window_tokens)
-        window_text = " ".join(tokens[window_start : window_end])
-
-        boost = _compute_keyword_boost(
-            window_text,
-            match.context_keywords,
-            window_tokens,
-        )
-
-        new_score = min(1.0, match.score + boost)
-        if boost > 0 and new_score < CONTEXT_BOOST_MIN_FLOOR:
-            new_score = CONTEXT_BOOST_MIN_FLOOR
-
+        new_score = min(1.0, match.score + match.pending_boost + boost)
         boosted.append(
-            DetectorMatch(
-                rule_id = match.rule_id,
-                rule_name = match.rule_name,
-                start = match.start,
-                end = match.end,
-                matched_text = match.matched_text,
-                score = new_score,
-                context_keywords = match.context_keywords,
-                compliance_frameworks = match.compliance_frameworks,
+            replace(
+                match,
+                score = max(new_score,
+                            CONTEXT_BOOST_MIN_FLOOR),
+                pending_boost = 0.0,
             )
         )
 
     return _apply_cooccurrence_boost(boosted)
 
 
-def _compute_keyword_boost(
-    window_text: str,
-    keywords: list[str],
-    window_tokens: int,
-) -> float:
+@cache
+def _keyword_pattern(keywords: tuple[str, ...]) -> re.Pattern[str]:
     """
-    Compute score boost based on keyword proximity
+    Compile keywords to match as whole words in any label spelling
     """
-    best_boost = 0.0
+    spellings = {
+        r"[\s_\-]*".join(re.escape(part)
+                         for part in KEYWORD_SEPARATOR.split(keyword))
+        for keyword in keywords
+    }
+    longest_first = "|".join(sorted(spellings, key = len, reverse = True))
+    return re.compile(rf"{WORD_EDGE}(?i:(?:{longest_first})s?){WORD_EDGE}")
 
-    for keyword in keywords:
-        kw_lower = keyword.lower()
-        pos = window_text.find(kw_lower)
-        if pos < 0:
-            continue
 
-        center = len(window_text) // 2
-        distance = abs(pos - center)
-        max_distance = window_tokens * 5
+def _keyword_boost(distance: int | None, window_tokens: int) -> float:
+    """
+    Fade the boost from its maximum to its minimum across the window
+    """
+    if distance is None or distance > window_tokens:
+        return 0.0
 
-        proximity_factor = 1.0 - min(1.0, distance / max(1, max_distance))
-        boost = CONTEXT_BOOST_MAX * proximity_factor
-        best_boost = max(best_boost, boost)
-
-    return best_boost
+    fade = distance / max(1, window_tokens)
+    return CONTEXT_BOOST_MAX - (CONTEXT_BOOST_MAX - CONTEXT_BOOST_MIN) * fade
 
 
 def _apply_cooccurrence_boost(
@@ -94,48 +143,42 @@ def _apply_cooccurrence_boost(
 ) -> list[DetectorMatch]:
     """
     Boost scores when multiple PII types appear near each other
+
+    Only a match that would be reported by itself counts as evidence for
+    its neighbors, and a number still waiting for a keyword stays unreported
+    whatever is beside it.
     """
-    if len(matches) < 2:
-        return matches
+    witnesses = sorted(
+        (m for m in matches if m.score >= DEFAULT_MIN_CONFIDENCE),
+        key = lambda m: m.start,
+    )
+    starts = [witness.start for witness in witnesses]
 
-    proximity_threshold = 500
-    boosted: list[DetectorMatch] = []
-
-    for i, match in enumerate(matches):
-        has_neighbor = False
-        for j, other in enumerate(matches):
-            if i == j:
-                continue
-            if other.rule_id == match.rule_id:
-                continue
-            distance = abs(match.start - other.start)
-            if distance < proximity_threshold:
-                has_neighbor = True
-                break
-
-        if has_neighbor:
-            new_score = min(1.0, match.score + COOCCURRENCE_BOOST)
-            boosted.append(
-                DetectorMatch(
-                    rule_id = match.rule_id,
-                    rule_name = match.rule_name,
-                    start = match.start,
-                    end = match.end,
-                    matched_text = match.matched_text,
-                    score = new_score,
-                    context_keywords = match.context_keywords,
-                    compliance_frameworks = match.compliance_frameworks,
-                )
-            )
-        else:
-            boosted.append(match)
-
-    return boosted
+    return [
+        replace(match,
+                score = min(1.0,
+                            match.score + COOCCURRENCE_BOOST))
+        if _has_witness(match,
+                        witnesses,
+                        starts) else match for match in matches
+    ]
 
 
-def _char_offset_to_token_index(text: str, char_offset: int) -> int:
+def _has_witness(
+    match: DetectorMatch,
+    witnesses: list[DetectorMatch],
+    starts: list[int],
+) -> bool:
     """
-    Convert a character offset to an approximate token index
+    Look for a different rule that matched other characters nearby
     """
-    prefix = text[: char_offset]
-    return len(prefix.split())
+    if match.boost_needs_context and match.score < DEFAULT_MIN_CONFIDENCE:
+        return False
+
+    low = bisect_right(starts, match.start - COOCCURRENCE_DISTANCE_CHARS)
+    high = bisect_left(starts, match.start + COOCCURRENCE_DISTANCE_CHARS)
+    return any(
+        witness.rule_id != match.rule_id and
+        (witness.end <= match.start or witness.start >= match.end)
+        for witness in witnesses[low : high]
+    )

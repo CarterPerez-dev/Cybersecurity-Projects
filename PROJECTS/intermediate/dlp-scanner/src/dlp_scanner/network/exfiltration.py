@@ -16,22 +16,37 @@ from dlp_scanner.detectors.entropy import (
     shannon_entropy_str,
 )
 from dlp_scanner.network.protocols import DnsQuery
+from dlp_scanner.redaction import REDACTED_LABEL
 
 
 log = structlog.get_logger()
 
 DNS_LABEL_MAX_NORMAL: int = 50
 DNS_QNAME_MAX_NORMAL: int = 100
+DNS_HEX_DIGITS_MAX_NORMAL: int = 32
 TXT_VOLUME_THRESHOLD: float = 0.05
+TXT_VOLUME_MIN_QUERIES: int = 10
 
+NAME_SEPARATOR = re.compile(r"[._-]")
+HEX_PART = re.compile(r"[0-9A-Fa-f]{8,}")
+ENCODED_PART = re.compile(r"[A-Za-z][0-9]|[0-9][A-Za-z]|[\udc80-\udcff]")
 BASE64_PATTERN = re.compile(rb"[A-Za-z0-9+/]{40,}={0,2}")
-HEX_PATTERN = re.compile(rb"[0-9A-Fa-f]{64,}")
+HEX_NUMBER = re.compile(rb"(?=[A-Fa-f]*[0-9])(?:0x)?[0-9A-Fa-f]+")
+HEX_PAYLOAD_MIN_LENGTH: int = 64
+REPEATED_LETTER = re.compile(rb"([A-Za-z/])\1{3}")
+CHANGE_OF_KIND = re.compile(
+    rb"(?<=[a-z])(?=[A-Z0-9])|(?<=[A-Z])(?=[a-z0-9])|(?<=[0-9])(?=[A-Za-z])"
+)
+PATH_MAX_CHANGES: float = 0.25
 
 
 @dataclass(frozen = True, slots = True)
 class ExfilIndicator:
     """
     An indicator of potential data exfiltration
+
+    The evidence can be the stolen data itself, and part of an encoded value
+    still decodes. The redacted evidence is what a report may show.
     """
 
     indicator_type: str
@@ -40,6 +55,7 @@ class ExfilIndicator:
     source_ip: str
     dest_ip: str
     evidence: str
+    redacted_evidence: str
 
 
 class DnsExfilDetector:
@@ -71,20 +87,16 @@ class DnsExfilDetector:
         if query.query_type == "TXT":
             self._domain_txt_counts[domain] += 1
 
-        indicator = self._check_label_length(name, src_ip, dst_ip)
-        if indicator is not None:
-            self._indicators.append(indicator)
-            return indicator
-
-        indicator = self._check_subdomain_entropy(name, src_ip, dst_ip)
-        if indicator is not None:
-            self._indicators.append(indicator)
-            return indicator
-
-        indicator = self._check_qname_length(name, src_ip, dst_ip)
-        if indicator is not None:
-            self._indicators.append(indicator)
-            return indicator
+        for check in (
+                self._check_label_length,
+                self._check_subdomain_entropy,
+                self._check_qname_length,
+                self._check_hex_digits,
+        ):
+            indicator = check(name, src_ip, dst_ip)
+            if indicator is not None:
+                self._indicators.append(indicator)
+                return indicator
 
         return None
 
@@ -93,16 +105,20 @@ class DnsExfilDetector:
     ) -> list[ExfilIndicator]:
         """
         Check for suspicious TXT query volume ratios
+
+        Mail servers and certificate checks look up single TXT records, so a
+        few of them say nothing.
         """
         indicators: list[ExfilIndicator] = []
 
         for domain, txt_count in (self._domain_txt_counts.items()):
-            total = self._domain_total_counts.get(domain, 0)
-            if total == 0:
+            if txt_count < TXT_VOLUME_MIN_QUERIES:
                 continue
 
+            total = self._domain_total_counts[domain]
             ratio = txt_count / total
             if ratio > TXT_VOLUME_THRESHOLD:
+                counts = f"{txt_count} TXT / {total} total"
                 indicator = ExfilIndicator(
                     indicator_type = "dns_txt_volume",
                     description = (
@@ -114,8 +130,8 @@ class DnsExfilDetector:
                                      0.50 + ratio),
                     source_ip = "",
                     dest_ip = "",
-                    evidence = (f"{txt_count} TXT / "
-                                f"{total} total"),
+                    evidence = counts,
+                    redacted_evidence = counts,
                 )
                 indicators.append(indicator)
 
@@ -152,6 +168,7 @@ class DnsExfilDetector:
                     source_ip = src_ip,
                     dest_ip = dst_ip,
                     evidence = name,
+                    redacted_evidence = _redact_name(name),
                 )
         return None
 
@@ -163,16 +180,16 @@ class DnsExfilDetector:
     ) -> ExfilIndicator | None:
         """
         Flag high-entropy subdomains suggesting tunneling
+
+        Only the parts are measured that mix letters and digits or are not even
+        text. Encoded data nearly always is like that, while a long name made
+        of words is not.
         """
-        parts = name.split(".")
-        if len(parts) < 3:
-            return None
-
-        subdomain = ".".join(parts[:-2])
-        if not subdomain:
-            return None
-
-        entropy = shannon_entropy_str(subdomain)
+        encoded = "".join(
+            part for part in _split_subdomain(name)
+            if ENCODED_PART.search(part) and not HEX_PART.fullmatch(part)
+        )
+        entropy = shannon_entropy_str(encoded)
         if entropy > self._entropy_threshold:
             return ExfilIndicator(
                 indicator_type = ("dns_high_entropy"),
@@ -188,6 +205,7 @@ class DnsExfilDetector:
                 source_ip = src_ip,
                 dest_ip = dst_ip,
                 evidence = name,
+                redacted_evidence = _redact_name(name),
             )
         return None
 
@@ -211,6 +229,35 @@ class DnsExfilDetector:
                 source_ip = src_ip,
                 dest_ip = dst_ip,
                 evidence = name,
+                redacted_evidence = _redact_name(name),
+            )
+        return None
+
+    def _check_hex_digits(
+        self,
+        name: str,
+        src_ip: str,
+        dst_ip: str,
+    ) -> ExfilIndicator | None:
+        """
+        Flag subdomains with more hex digits than a hash or a UUID has
+
+        Hex cannot exceed an entropy of 4.0, because it has 16 digits.
+        """
+        hex_parts = filter(HEX_PART.fullmatch, _split_subdomain(name))
+        digit_count = sum(map(len, hex_parts))
+        if digit_count > DNS_HEX_DIGITS_MAX_NORMAL:
+            return ExfilIndicator(
+                indicator_type = "dns_high_entropy",
+                description = (
+                    f"{digit_count} hex digits in the subdomain "
+                    f"suggesting DNS tunneling"
+                ),
+                confidence = 0.65,
+                source_ip = src_ip,
+                dest_ip = dst_ip,
+                evidence = name,
+                redacted_evidence = _redact_name(name),
             )
         return None
 
@@ -222,46 +269,55 @@ def detect_base64_payload(
 ) -> list[ExfilIndicator]:
     """
     Detect base64 or hex-encoded data in payloads
+
+    Hex numbers and paths are written with characters of base64 too. A number
+    is reported if it is longer than most IDs, and a path is not.
     """
+    def report(encoding: str, content: bytes, confidence: float) -> ExfilIndicator:
+        return ExfilIndicator(
+            indicator_type = f"{encoding.lower()}_payload",
+            description = (
+                f"{encoding}-encoded data ({len(content)} bytes) in network payload"
+            ),
+            confidence = confidence,
+            source_ip = src_ip,
+            dest_ip = dst_ip,
+            evidence = content[: 80].decode("ascii"),
+            redacted_evidence = REDACTED_LABEL,
+        )
+
     indicators: list[ExfilIndicator] = []
 
     for m in BASE64_PATTERN.finditer(data):
         matched = m.group()
-        indicators.append(
-            ExfilIndicator(
-                indicator_type = "base64_payload",
-                description = (
-                    f"Base64-encoded data "
-                    f"({len(matched)} bytes) "
-                    f"in network payload"
-                ),
-                confidence = 0.55,
-                source_ip = src_ip,
-                dest_ip = dst_ip,
-                evidence = matched[: 80].decode("ascii",
-                                                errors = "replace"),
-            )
-        )
+        parts = matched.split(b"/")
+        others = [part for part in parts if not HEX_NUMBER.fullmatch(part)]
 
-    for m in HEX_PATTERN.finditer(data):
-        matched = m.group()
-        indicators.append(
-            ExfilIndicator(
-                indicator_type = "hex_payload",
-                description = (
-                    f"Hex-encoded data "
-                    f"({len(matched)} bytes) "
-                    f"in network payload"
-                ),
-                confidence = 0.45,
-                source_ip = src_ip,
-                dest_ip = dst_ip,
-                evidence = matched[: 80].decode("ascii",
-                                                errors = "replace"),
-            )
+        if others and not _is_path(matched, others):
+            indicators.append(report("Base64", matched, 0.55))
+        indicators.extend(
+            report("Hex",
+                   part,
+                   0.45)
+            for part in parts
+            if len(part) >= HEX_PAYLOAD_MIN_LENGTH and HEX_NUMBER.fullmatch(part)
         )
 
     return indicators
+
+
+def _is_path(matched: bytes, parts: list[bytes]) -> bool:
+    """
+    Tell a path from base64 that contains slashes
+
+    In base64, small letters, capitals and digits take turns all the time. The
+    words of a path rarely change between them, and never repeat a letter as
+    often as base64 does for a run of equal bytes.
+    """
+    if b"/" not in matched or REPEATED_LETTER.search(matched):
+        return False
+    changes = sum(len(CHANGE_OF_KIND.findall(part)) for part in parts)
+    return changes <= PATH_MAX_CHANGES * sum(map(len, parts))
 
 
 def _extract_base_domain(name: str) -> str:
@@ -272,3 +328,20 @@ def _extract_base_domain(name: str) -> str:
     if len(parts) >= 2:
         return ".".join(parts[-2 :])
     return name
+
+
+def _split_subdomain(name: str) -> list[str]:
+    """
+    Split what is below the registerable domain into its words and codes
+    """
+    return NAME_SEPARATOR.split(".".join(name.split(".")[:-2]))
+
+
+def _redact_name(name: str) -> str:
+    """
+    Hide the labels that carry data and keep the domain they were sent to
+    """
+    domain = _extract_base_domain(name)
+    if domain == name.rstrip("."):
+        return REDACTED_LABEL
+    return f"{REDACTED_LABEL}.{domain}"

@@ -3,14 +3,37 @@
 conftest.py
 """
 
+import logging
 import tempfile
 from pathlib import Path
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 
 import pytest
 
 from dlp_scanner.config import ScanConfig
 from dlp_scanner.models import Finding, Location
+
+
+@pytest.fixture(autouse = True)
+def isolated_environment(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[None]:
+    """
+    Keep config files, log settings and terminal settings away from every test
+    """
+    monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+    monkeypatch.setenv("COLUMNS", "120")
+    monkeypatch.delenv("FORCE_COLOR", raising = False)
+    monkeypatch.delenv("TTY_COMPATIBLE", raising = False)
+
+    root, package = logging.getLogger(), logging.getLogger("dlp_scanner")
+    handlers, levels = root.handlers[:], (root.level, package.level)
+    yield
+    root.handlers[:] = handlers
+    root.setLevel(levels[0])
+    package.setLevel(levels[1])
 
 
 @pytest.fixture
@@ -71,8 +94,8 @@ def temp_dir_with_pii(
     csv_path = temp_dir / "employees.csv"
     csv_path.write_text(
         "name,ssn,email\n"
-        "John Doe,123-45-6789,john@example.com\n"
-        "Jane Smith,987-65-4321,jane@example.com\n"
+        "John Doe,456-78-9012,john@example.com\n"
+        "Jane Smith,234-56-7890,jane@example.com\n"
     )
 
     txt_path = temp_dir / "clean.txt"
