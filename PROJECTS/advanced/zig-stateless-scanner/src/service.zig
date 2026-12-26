@@ -2,14 +2,19 @@
 // service.zig
 
 const std = @import("std");
-const linux = std.os.linux;
 const packet = @import("packet");
 const cookie = @import("cookie");
 const segment = @import("segment");
 const probe = @import("probe");
+const rawsock = @import("rawsock");
 
 pub const default_capacity: u16 = 8192;
-pub const default_banner_wait_ns: u64 = 4 * std.time.ns_per_s;
+const default_banner_wait_ns: u64 = 4 * std.time.ns_per_s;
+
+comptime {
+    std.debug.assert(probe.http_get.len <= segment.max_payload);
+    std.debug.assert(probe.tls_client_hello.len <= segment.max_payload);
+}
 
 const ETH_HDR_LEN: usize = 14;
 const ETH_OFF_TYPE: usize = 12;
@@ -101,9 +106,10 @@ pub fn ConnTable(comptime cap: u16) type {
     return struct {
         const Self = @This();
 
-        const Node = struct {
+        pub const Node = struct {
             key: u64 = 0,
             our_port: u16 = 0,
+            sent_len: u16 = 0,
             server_isn: u32 = 0,
             deadline: u64 = 0,
             next: u16 = nil,
@@ -172,21 +178,20 @@ pub fn ConnTable(comptime cap: u16) type {
             return false;
         }
 
-        pub fn sweepExpired(self: *Self, now: u64, ctx: anytype) void {
+        pub fn retain(self: *Self, ctx: anytype) void {
             var b: usize = 0;
             while (b < cap) : (b += 1) {
                 var idx = self.buckets[b];
                 var prev: u16 = nil;
                 while (idx != nil) {
                     const nx = self.pool[idx].next;
-                    if (self.pool[idx].deadline <= now) {
-                        ctx.onExpired(self.pool[idx].key, self.pool[idx].our_port);
+                    if (ctx.keep(&self.pool[idx])) {
+                        prev = idx;
+                    } else {
                         if (prev == nil) self.buckets[b] = nx else self.pool[prev].next = nx;
                         self.pool[idx].next = self.free_head;
                         self.free_head = idx;
                         self.count -= 1;
-                    } else {
-                        prev = idx;
                     }
                     idx = nx;
                 }
@@ -232,6 +237,7 @@ pub const Config = struct {
     our_ip: u32,
     src_mac: [6]u8,
     gw_mac: [6]u8,
+    ttl: u8,
     banner_wait_ns: u64 = default_banner_wait_ns,
 };
 
@@ -246,6 +252,7 @@ pub const Engine = struct {
 
     cfg: Config,
     table: Table,
+    accepting: bool = true,
     banners: std.atomic.Value(u64) = .{ .raw = 0 },
     probed: std.atomic.Value(u64) = .{ .raw = 0 },
     drops: std.atomic.Value(u64) = .{ .raw = 0 },
@@ -267,6 +274,7 @@ pub const Engine = struct {
             .seq = seq,
             .ack = ack,
             .flags = flags,
+            .ttl = self.cfg.ttl,
             .payload = payload,
         });
         sender.send(buf[0..n]);
@@ -277,15 +285,17 @@ pub const Engine = struct {
         const c = self.cfg.cookie.seq(v.ip_src, v.sport, self.cfg.our_ip, our_port);
         if (v.ack != c +% 1) return;
 
+        const payload = probe.probeFor(v.sport);
         if (self.table.get(key) == null) {
+            if (!self.accepting) return;
             if (!self.table.insert(key, our_port, v.seq, now_ns +% self.cfg.banner_wait_ns)) {
                 _ = self.drops.fetchAdd(1, .monotonic);
                 return;
             }
+            self.table.get(key).?.sent_len = @intCast(payload.len);
             _ = self.probed.fetchAdd(1, .monotonic);
         }
 
-        const payload = probe.probeFor(v.sport);
         const flags: u8 = if (payload.len > 0) F_PSH | F_ACK else F_ACK;
         self.sendSegment(sender, v.ip_src, v.sport, our_port, c +% 1, v.seq +% 1, flags, payload);
     }
@@ -302,8 +312,7 @@ pub const Engine = struct {
         _ = self.banners.fetchAdd(1, .monotonic);
 
         const c = self.cfg.cookie.seq(v.ip_src, v.sport, self.cfg.our_ip, our_port);
-        const probe_len: u32 = @intCast(probe.probeFor(v.sport).len);
-        const our_seq = c +% 1 +% probe_len;
+        const our_seq = c +% 1 +% node.sent_len;
         const their_next = v.seq +% @as(u32, @intCast(v.payload.len));
         self.sendSegment(sender, v.ip_src, v.sport, our_port, our_seq, their_next, F_RST | F_ACK, "");
         _ = self.table.remove(key);
@@ -328,23 +337,31 @@ pub const Engine = struct {
         }
     }
 
-    const SweepCtx = struct {
+    const Sweep = struct {
         engine: *Engine,
         sender: Sender,
+        now_ns: u64,
 
-        fn onExpired(self: *SweepCtx, key: u64, our_port: u16) void {
-            const eng = self.engine;
-            const ip = keyIp(key);
-            const port = keyPort(key);
-            const c = eng.cfg.cookie.seq(ip, port, eng.cfg.our_ip, our_port);
-            const probe_len: u32 = @intCast(probe.probeFor(port).len);
-            eng.sendSegment(self.sender, ip, port, our_port, c +% 1 +% probe_len, 0, F_RST, "");
+        fn keep(self: *const Sweep, node: *Table.Node) bool {
+            const cfg = &self.engine.cfg;
+            const ip = keyIp(node.key);
+            const port = keyPort(node.key);
+            const next_seq = cfg.cookie.seq(ip, port, cfg.our_ip, node.our_port) +% 1 +% node.sent_len;
+            if (node.deadline <= self.now_ns) {
+                self.engine.sendSegment(self.sender, ip, port, node.our_port, next_seq, 0, F_RST, "");
+                return false;
+            }
+            const follow_up = probe.followUpFor(port);
+            if (follow_up.len > 0 and node.sent_len == 0 and node.deadline <= self.now_ns + cfg.banner_wait_ns / 2) {
+                self.engine.sendSegment(self.sender, ip, port, node.our_port, next_seq, node.server_isn +% 1, F_PSH | F_ACK, follow_up);
+                node.sent_len = @intCast(follow_up.len);
+            }
+            return true;
         }
     };
 
     pub fn sweep(self: *Engine, now_ns: u64, sender: Sender) void {
-        var ctx = SweepCtx{ .engine = self, .sender = sender };
-        self.table.sweepExpired(now_ns, &ctx);
+        self.table.retain(&Sweep{ .engine = self, .sender = sender, .now_ns = now_ns });
     }
 
     pub fn flushAll(self: *Engine, sender: Sender) void {
@@ -356,122 +373,46 @@ pub const Engine = struct {
     }
 };
 
-pub const OpenError = error{
-    NeedCapNetRaw,
-    SocketFailed,
-    IfIndexFailed,
-    BindFailed,
-};
-
 const POLL_TICK_MS: i32 = 100;
 
-pub const Socket = struct {
-    fd: i32,
-    sll: linux.sockaddr.ll,
+fn sendRaw(ctx: *anyopaque, frame: []const u8) void {
+    const socket: *rawsock.Socket = @ptrCast(@alignCast(ctx));
+    socket.send(frame);
+}
 
-    pub fn open(ifname: []const u8) OpenError!Socket {
-        const rc_sock = linux.socket(
-            linux.AF.PACKET,
-            linux.SOCK.RAW,
-            std.mem.nativeToBig(u16, @as(u16, linux.ETH.P.IP)),
-        );
-        switch (linux.errno(rc_sock)) {
-            .SUCCESS => {},
-            .PERM, .ACCES => return error.NeedCapNetRaw,
-            else => return error.SocketFailed,
-        }
-        const fd: i32 = @intCast(rc_sock);
-        errdefer _ = linux.close(fd);
+const raw_vtable = Sender.Vtable{ .send = sendRaw };
 
-        var ifr = std.mem.zeroes(linux.ifreq);
-        if (ifname.len >= ifr.ifrn.name.len) return error.IfIndexFailed;
-        @memcpy(ifr.ifrn.name[0..ifname.len], ifname);
-        if (linux.errno(linux.ioctl(fd, linux.SIOCGIFINDEX, @intFromPtr(&ifr))) != .SUCCESS)
-            return error.IfIndexFailed;
-        const ifindex: i32 = ifr.ifru.ivalue;
-
-        var ignore_outgoing: u32 = 1;
-        _ = linux.setsockopt(fd, linux.SOL.PACKET, linux.PACKET.IGNORE_OUTGOING, std.mem.asBytes(&ignore_outgoing), @sizeOf(u32));
-
-        var sll = std.mem.zeroes(linux.sockaddr.ll);
-        sll.family = linux.AF.PACKET;
-        sll.protocol = std.mem.nativeToBig(u16, @as(u16, linux.ETH.P.IP));
-        sll.ifindex = ifindex;
-        if (linux.errno(linux.bind(fd, @ptrCast(&sll), @sizeOf(linux.sockaddr.ll))) != .SUCCESS)
-            return error.BindFailed;
-
-        return .{ .fd = fd, .sll = sll };
-    }
-
-    pub fn recv(self: *Socket, buf: []u8, timeout_ms: i32) ?usize {
-        var pfd = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
-        const pr = linux.poll(&pfd, 1, timeout_ms);
-        switch (linux.errno(pr)) {
-            .SUCCESS => {},
-            else => return null,
-        }
-        if (pr == 0) return null;
-        const rc = linux.recvfrom(self.fd, buf.ptr, buf.len, 0, null, null);
-        switch (linux.errno(rc)) {
-            .SUCCESS => return @intCast(rc),
-            else => return null,
-        }
-    }
-
-    fn sendImpl(ctx: *anyopaque, frame: []const u8) void {
-        const self: *Socket = @ptrCast(@alignCast(ctx));
-        _ = linux.sendto(self.fd, frame.ptr, frame.len, 0, @ptrCast(&self.sll), @sizeOf(linux.sockaddr.ll));
-    }
-
-    const send_vtable = Sender.Vtable{ .send = sendImpl };
-
-    pub fn sender(self: *Socket) Sender {
-        return .{ .ctx = self, .vtable = &send_vtable };
-    }
-
-    pub fn close(self: *Socket) void {
-        _ = linux.close(self.fd);
-    }
-};
-
-fn monoNow() u64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
-    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+pub fn rawSender(socket: *rawsock.Socket) Sender {
+    return .{ .ctx = socket, .vtable = &raw_vtable };
 }
 
 const RECV_BUF_LEN: usize = 2048;
 
 pub fn run(
     engine: *Engine,
-    socket: *Socket,
+    source: anytype,
+    sender: Sender,
     sink: Sink,
-    tx_done: *std.atomic.Value(bool),
+    clock: anytype,
+    tx_done: *const std.atomic.Value(bool),
+    stopped: *const std.atomic.Value(bool),
     drain_window_ns: u64,
-    hard_cap_ns: u64,
 ) void {
-    const sender = socket.sender();
     var buf: [RECV_BUF_LEN]u8 = undefined;
-    const start = monoNow();
-    const hard_deadline = start +| hard_cap_ns;
     var drain_anchor: ?u64 = null;
-    var last_sweep: u64 = start;
+    var last_sweep: u64 = clock.now();
     const sweep_interval_ns: u64 = 50 * std.time.ns_per_ms;
 
-    while (true) {
-        var now = monoNow();
-        if (now >= hard_deadline) break;
+    while (!stopped.load(.monotonic)) {
         if (tx_done.load(.acquire)) {
+            const now = clock.now();
             if (drain_anchor == null) drain_anchor = now;
-            const past_window = now >= drain_anchor.? + drain_window_ns;
-            if (past_window and engine.inFlight() == 0) break;
+            engine.accepting = now < drain_anchor.? + drain_window_ns;
+            if (!engine.accepting and engine.inFlight() == 0) break;
         }
 
-        if (socket.recv(&buf, POLL_TICK_MS)) |n| {
-            now = monoNow();
-            engine.onFrame(buf[0..n], now, sender, sink);
-        }
-        const sweep_now = monoNow();
+        if (source.recv(&buf, POLL_TICK_MS)) |n| engine.onFrame(buf[0..n], clock.now(), sender, sink);
+        const sweep_now = clock.now();
         if (sweep_now -| last_sweep >= sweep_interval_ns) {
             engine.sweep(sweep_now, sender);
             last_sweep = sweep_now;
@@ -493,8 +434,10 @@ const our_mac = [6]u8{ 0x02, 0, 0, 0, 0, 0x01 };
 const gw_mac = [6]u8{ 0x02, 0, 0, 0, 0, 0x02 };
 const server_ip: u32 = 0xac200002;
 
+const test_ttl: u8 = 128;
+
 fn testCfg() Config {
-    return .{ .cookie = cookie.Cookie.init(test_key), .our_ip = our_ip, .src_mac = our_mac, .gw_mac = gw_mac };
+    return .{ .cookie = cookie.Cookie.init(test_key), .our_ip = our_ip, .src_mac = our_mac, .gw_mac = gw_mac, .ttl = test_ttl };
 }
 
 const FakeSender = struct {
@@ -547,11 +490,11 @@ const FakeSink = struct {
     }
 };
 
-fn buildServerFrame(buf: *[segment.max_len]u8, sport: u16, dport: u16, seq: u32, ack: u32, flags: u8, payload: []const u8) []const u8 {
+fn frameFrom(ip: u32, buf: *[segment.max_len]u8, sport: u16, dport: u16, seq: u32, ack: u32, flags: u8, payload: []const u8) []const u8 {
     const n = segment.build(buf, .{
         .src_mac = gw_mac,
         .dst_mac = our_mac,
-        .src_ip = server_ip,
+        .src_ip = ip,
         .dst_ip = our_ip,
         .src_port = sport,
         .dst_port = dport,
@@ -561,6 +504,10 @@ fn buildServerFrame(buf: *[segment.max_len]u8, sport: u16, dport: u16, seq: u32,
         .payload = payload,
     });
     return buf[0..n];
+}
+
+fn buildServerFrame(buf: *[segment.max_len]u8, sport: u16, dport: u16, seq: u32, ack: u32, flags: u8, payload: []const u8) []const u8 {
+    return frameFrom(server_ip, buf, sport, dport, seq, ack, flags, payload);
 }
 
 test "ConnTable inserts, finds, removes, and reports full" {
@@ -579,23 +526,19 @@ test "ConnTable inserts, finds, removes, and reports full" {
     try std.testing.expectEqual(@as(u16, 4), t.count);
 }
 
-const CountCtx = struct {
-    n: usize = 0,
-    fn onExpired(self: *CountCtx, key: u64, our_port: u16) void {
-        _ = key;
-        _ = our_port;
-        self.n += 1;
+const After = struct {
+    now: u64,
+    fn keep(self: *const After, node: *ConnTable(8).Node) bool {
+        return node.deadline > self.now;
     }
 };
 
-test "ConnTable sweepExpired removes only entries past their deadline" {
+test "ConnTable retain removes only the entries it is told to drop" {
     var t = ConnTable(8).init(0);
     _ = t.insert(connKey(1, 10), 40000, 0x1000, 100);
     _ = t.insert(connKey(2, 20), 40001, 0x2000, 500);
     _ = t.insert(connKey(3, 30), 40002, 0x3000, 100);
-    var ctx = CountCtx{};
-    t.sweepExpired(300, &ctx);
-    try std.testing.expectEqual(@as(usize, 2), ctx.n);
+    t.retain(&After{ .now = 300 });
     try std.testing.expectEqual(@as(u16, 1), t.count);
     try std.testing.expect(t.get(connKey(2, 20)) != null);
     try std.testing.expect(t.get(connKey(1, 10)) == null);
@@ -735,7 +678,129 @@ test "an HTTP port sends a GET probe on the completing ACK" {
     try std.testing.expect(std.mem.indexOf(u8, ackv.payload, "GET /") != null);
 }
 
-test "an expired connection is swept with a RST and the drop counter tracks backpressure" {
+test "a port that stays silent is asked for a web page before its connection expires" {
+    var fs = FakeSender.init(std.testing.allocator);
+    defer fs.deinit();
+    var fk = FakeSink.init(std.testing.allocator);
+    defer fk.deinit();
+
+    var eng = Engine.init(testCfg());
+    const c = cookie.Cookie.init(test_key).seq(server_ip, 9090, our_ip, 40000);
+    var buf: [segment.max_len]u8 = undefined;
+    eng.onFrame(buildServerFrame(&buf, 9090, 40000, 0x1000, c +% 1, F_SYN | F_ACK, ""), 0, fs.sender(), fk.sink());
+
+    eng.sweep(default_banner_wait_ns / 2 - 1, fs.sender());
+    try std.testing.expectEqual(@as(usize, 1), fs.frames.items.len);
+    eng.sweep(default_banner_wait_ns / 2, fs.sender());
+    eng.sweep(default_banner_wait_ns / 2 + 1, fs.sender());
+    try std.testing.expectEqual(@as(usize, 2), fs.frames.items.len);
+    const get = parse(fs.frames.items[1]).?;
+    try std.testing.expectEqualStrings(probe.http_get, get.payload);
+    try std.testing.expectEqual(c +% 1, get.seq);
+    try std.testing.expectEqual(@as(u32, 0x1001), get.ack);
+
+    eng.onFrame(buildServerFrame(&buf, 9090, 40000, 0x1001, c +% 1, F_PSH | F_ACK, "HTTP/1.0 200 OK\r\n"), default_banner_wait_ns - 1, fs.sender(), fk.sink());
+    try std.testing.expectEqualStrings("http", fk.findings.items[0].info.service);
+    const rst = parse(fs.frames.items[2]).?;
+    try std.testing.expect((rst.flags & F_RST) != 0);
+    try std.testing.expectEqual(c +% 1 +% @as(u32, probe.http_get.len), rst.seq);
+}
+
+test "a port where a printer may listen is sent no data" {
+    var fs = FakeSender.init(std.testing.allocator);
+    defer fs.deinit();
+    var fk = FakeSink.init(std.testing.allocator);
+    defer fk.deinit();
+
+    var eng = Engine.init(testCfg());
+    const c = cookie.Cookie.init(test_key).seq(server_ip, 9100, our_ip, 40000);
+    var buf: [segment.max_len]u8 = undefined;
+    eng.onFrame(buildServerFrame(&buf, 9100, 40000, 0x1000, c +% 1, F_SYN | F_ACK, ""), 0, fs.sender(), fk.sink());
+    eng.sweep(default_banner_wait_ns / 2, fs.sender());
+    eng.sweep(default_banner_wait_ns, fs.sender());
+
+    try std.testing.expectEqual(@as(usize, 2), fs.frames.items.len);
+    for (fs.frames.items, [_]u8{ F_ACK, F_RST }) |frame, flags| {
+        const sent = parse(frame).?;
+        try std.testing.expectEqual(flags, sent.flags);
+        try std.testing.expectEqualStrings("", sent.payload);
+    }
+}
+
+test "every segment of the banner phase carries the configured TTL" {
+    var fs = FakeSender.init(std.testing.allocator);
+    defer fs.deinit();
+    var fk = FakeSink.init(std.testing.allocator);
+    defer fk.deinit();
+
+    var eng = Engine.init(testCfg());
+    var buf: [segment.max_len]u8 = undefined;
+    for ([_]u16{ 22, 9090 }) |port| {
+        const c = cookie.Cookie.init(test_key).seq(server_ip, port, our_ip, 40000);
+        eng.onFrame(buildServerFrame(&buf, port, 40000, 0x1000, c +% 1, F_SYN | F_ACK, ""), 0, fs.sender(), fk.sink());
+    }
+    const c = cookie.Cookie.init(test_key).seq(server_ip, 22, our_ip, 40000);
+    eng.onFrame(buildServerFrame(&buf, 22, 40000, 0x1001, c +% 1, F_PSH | F_ACK, "SSH-2.0-x\r\n"), 1, fs.sender(), fk.sink());
+    eng.sweep(default_banner_wait_ns / 2, fs.sender());
+    eng.flushAll(fs.sender());
+
+    try std.testing.expectEqual(@as(usize, 5), fs.frames.items.len);
+    for (fs.frames.items) |frame| try std.testing.expectEqual(test_ttl, frame[ETH_HDR_LEN + 8]);
+}
+
+test "a port that was sent a probe is not asked twice" {
+    var fs = FakeSender.init(std.testing.allocator);
+    defer fs.deinit();
+    var fk = FakeSink.init(std.testing.allocator);
+    defer fk.deinit();
+
+    var eng = Engine.init(testCfg());
+    const c = cookie.Cookie.init(test_key).seq(server_ip, 443, our_ip, 40000);
+    var buf: [segment.max_len]u8 = undefined;
+    eng.onFrame(buildServerFrame(&buf, 443, 40000, 0x1000, c +% 1, F_SYN | F_ACK, ""), 0, fs.sender(), fk.sink());
+    try std.testing.expect(probe.isTls(parse(fs.frames.items[0]).?.payload));
+    eng.sweep(default_banner_wait_ns / 2, fs.sender());
+    try std.testing.expectEqual(@as(usize, 1), fs.frames.items.len);
+}
+
+test "the handshake completes when the cookie is 0xFFFFFFFF" {
+    var fs = FakeSender.init(std.testing.allocator);
+    defer fs.deinit();
+    var fk = FakeSink.init(std.testing.allocator);
+    defer fk.deinit();
+
+    const ip: u32 = 0x0882cee2;
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), cookie.Cookie.init(test_key).seq(ip, 8, our_ip, 40000));
+    var eng = Engine.init(testCfg());
+    var buf: [segment.max_len]u8 = undefined;
+    eng.onFrame(frameFrom(ip, &buf, 8, 40000, 0xFFFFFFFF, 0, F_SYN | F_ACK, ""), 0, fs.sender(), fk.sink());
+    eng.onFrame(frameFrom(ip, &buf, 8, 40000, 0, 0, F_PSH | F_ACK, "SSH-2.0-x\r\n"), 1, fs.sender(), fk.sink());
+    try std.testing.expectEqual(@as(usize, 1), fk.findings.items.len);
+    const ack = parse(fs.frames.items[0]).?;
+    try std.testing.expectEqual(@as(u32, 0), ack.seq);
+    try std.testing.expectEqual(@as(u32, 0), ack.ack);
+}
+
+test "connections beyond the table's capacity are dropped and counted" {
+    var fs = FakeSender.init(std.testing.allocator);
+    defer fs.deinit();
+    var fk = FakeSink.init(std.testing.allocator);
+    defer fk.deinit();
+
+    const ck = cookie.Cookie.init(test_key);
+    var eng = Engine.init(testCfg());
+    var buf: [segment.max_len]u8 = undefined;
+    for (0..@as(usize, default_capacity) + 3) |i| {
+        const ip = server_ip + @as(u32, @intCast(i));
+        const ack = ck.seq(ip, 22, our_ip, 40000) +% 1;
+        eng.onFrame(frameFrom(ip, &buf, 22, 40000, 0x1000, ack, F_SYN | F_ACK, ""), 0, fs.sender(), fk.sink());
+    }
+    try std.testing.expectEqual(default_capacity, eng.inFlight());
+    try std.testing.expectEqual(@as(u64, 3), eng.drops.load(.monotonic));
+    try std.testing.expectEqual(@as(usize, default_capacity), fs.frames.items.len);
+}
+
+test "an expired connection is swept with a RST" {
     var fs = FakeSender.init(std.testing.allocator);
     defer fs.deinit();
 
@@ -753,6 +818,50 @@ test "an expired connection is swept with a RST and the drop counter tracks back
     try std.testing.expectEqual(@as(u16, 0), eng.inFlight());
     const rstv = parse(fs.frames.items[fs.frames.items.len - 1]).?;
     try std.testing.expect((rstv.flags & F_RST) != 0);
+}
+
+const Tarpit = struct {
+    const first_port: u16 = 80;
+    const answers_from = [_]u64{ 0, 1300 * std.time.ns_per_ms, 2600 * std.time.ns_per_ms };
+    const repeat_ns: u64 = std.time.ns_per_s;
+    const patience_ns: u64 = std.time.ns_per_min;
+
+    now_ns: u64 = 0,
+    due_ns: [answers_from.len]u64 = answers_from,
+    stopped: std.atomic.Value(bool) = .init(false),
+
+    fn now(self: *const Tarpit) u64 {
+        return self.now_ns;
+    }
+
+    fn recv(self: *Tarpit, buf: []u8, timeout_ms: i32) ?usize {
+        if (self.now_ns > patience_ns) self.stopped.store(true, .monotonic);
+        const next = std.mem.indexOfMin(u64, &self.due_ns);
+        const timeout_ns = self.now_ns + @as(u64, @intCast(timeout_ms)) * std.time.ns_per_ms;
+        self.now_ns = @min(timeout_ns, @max(self.now_ns, self.due_ns[next]));
+        if (self.due_ns[next] > self.now_ns) return null;
+        self.due_ns[next] += repeat_ns;
+        const port = first_port + @as(u16, @intCast(next));
+        const ack = cookie.Cookie.init(test_key).seq(server_ip, port, our_ip, 40000) +% 1;
+        return buildServerFrame(buf[0..segment.max_len], port, 40000, 0x1000, ack, F_SYN | F_ACK, "").len;
+    }
+};
+
+test "a target that repeats its SYN-ACK forever does not keep the banner phase running" {
+    var fs = FakeSender.init(std.testing.allocator);
+    defer fs.deinit();
+    var fk = FakeSink.init(std.testing.allocator);
+    defer fk.deinit();
+
+    var eng = Engine.init(testCfg());
+    var pit = Tarpit{};
+    const tx_done = std.atomic.Value(bool).init(true);
+    run(&eng, &pit, fs.sender(), fk.sink(), &pit, &tx_done, &pit.stopped, 2 * std.time.ns_per_s);
+
+    const last_deadline = Tarpit.answers_from[1] + default_banner_wait_ns;
+    try std.testing.expectEqual(@as(u64, 2), eng.probed.load(.monotonic));
+    try std.testing.expect(pit.now_ns >= last_deadline);
+    try std.testing.expect(pit.now_ns < last_deadline + std.time.ns_per_s);
 }
 
 test "parse strips ethernet padding using the IP total-length field" {

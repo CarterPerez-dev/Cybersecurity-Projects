@@ -2,10 +2,9 @@
 // ndp.zig
 
 const std = @import("std");
-const linux = std.os.linux;
 const packet = @import("packet");
+const rawsock = @import("rawsock");
 
-const ETH_P_ALL: u16 = 0x0003;
 const ethertype_ipv6: u16 = 0x86dd;
 const ip6_version_tc_flow: u32 = 0x60000000;
 const ip6_next_icmpv6: u8 = 58;
@@ -23,9 +22,6 @@ pub const solicit_frame_len: usize = eth_len + ip6_len + ns_len + opt_len;
 
 const icmp6_off: usize = eth_len + ip6_len;
 const na_target_off: usize = icmp6_off + 8;
-
-const NS_PER_MS: u64 = 1_000_000;
-const NS_PER_SEC: u64 = 1_000_000_000;
 
 fn solicitedNodeMulticast(target: [16]u8) [16]u8 {
     return [16]u8{ 0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, target[13], target[14], target[15] };
@@ -80,74 +76,21 @@ pub fn matchNa(frame: []const u8, target: [16]u8) ?[6]u8 {
     return frame[6..12].*;
 }
 
-const OpenError = error{ NeedCapNetRaw, Failed };
+pub const ResolveError = rawsock.OpenError || error{NoNeighbor};
 
-fn openBound(ifname: []const u8) OpenError!struct { fd: i32, sll: linux.sockaddr.ll } {
-    const rc_sock = linux.socket(linux.AF.PACKET, linux.SOCK.RAW, std.mem.nativeToBig(u16, ETH_P_ALL));
-    switch (linux.errno(rc_sock)) {
-        .SUCCESS => {},
-        .PERM, .ACCES => return error.NeedCapNetRaw,
-        else => return error.Failed,
+const Answer = struct {
+    target: [16]u8,
+
+    pub fn match(self: Answer, frame: []const u8) ?[6]u8 {
+        return matchNa(frame, self.target);
     }
-    const fd: i32 = @intCast(rc_sock);
-    errdefer _ = linux.close(fd);
+};
 
-    var ifr = std.mem.zeroes(linux.ifreq);
-    if (ifname.len >= ifr.ifrn.name.len) return error.Failed;
-    @memcpy(ifr.ifrn.name[0..ifname.len], ifname);
-    if (linux.errno(linux.ioctl(fd, linux.SIOCGIFINDEX, @intFromPtr(&ifr))) != .SUCCESS) return error.Failed;
-
-    var sll = std.mem.zeroes(linux.sockaddr.ll);
-    sll.family = linux.AF.PACKET;
-    sll.protocol = std.mem.nativeToBig(u16, ETH_P_ALL);
-    sll.ifindex = ifr.ifru.ivalue;
-    if (linux.errno(linux.bind(fd, @ptrCast(&sll), @sizeOf(linux.sockaddr.ll))) != .SUCCESS) return error.Failed;
-    return .{ .fd = fd, .sll = sll };
-}
-
-fn monoMs() i64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
-    return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), NS_PER_MS);
-}
-
-pub const ResolveError = error{ NeedCapNetRaw, SocketFailed, NoNeighbor };
-
-pub fn resolve(ifname: []const u8, our_ip6: [16]u8, our_mac: [6]u8, target: [16]u8, timeout_ms: i64) ResolveError![6]u8 {
-    const s = openBound(ifname) catch |e| return switch (e) {
-        error.NeedCapNetRaw => error.NeedCapNetRaw,
-        error.Failed => error.SocketFailed,
-    };
-    defer _ = linux.close(s.fd);
-    var sll = s.sll;
-
-    const frame = buildSolicit(our_ip6, our_mac, target);
-    var send_round: usize = 0;
-    while (send_round < 3) : (send_round += 1) {
-        _ = linux.sendto(s.fd, &frame, frame.len, 0, @ptrCast(&sll), @sizeOf(linux.sockaddr.ll));
-    }
-
-    var buf: [2048]u8 = undefined;
-    const deadline = monoMs() + timeout_ms;
-    while (monoMs() < deadline) {
-        var pfd = [_]linux.pollfd{.{ .fd = s.fd, .events = linux.POLL.IN, .revents = 0 }};
-        const pr = linux.poll(&pfd, 1, 50);
-        switch (linux.errno(pr)) {
-            .SUCCESS => {},
-            .INTR => continue,
-            else => return error.NoNeighbor,
-        }
-        if (pr == 0) continue;
-        const rc = linux.recvfrom(s.fd, &buf, buf.len, 0, null, null);
-        switch (linux.errno(rc)) {
-            .SUCCESS => {},
-            .INTR, .AGAIN => continue,
-            else => return error.NoNeighbor,
-        }
-        const n: usize = @intCast(rc);
-        if (matchNa(buf[0..n], target)) |mac| return mac;
-    }
-    return error.NoNeighbor;
+pub fn resolve(ifname: []const u8, our_ip6: [16]u8, our_mac: [6]u8, target: [16]u8) ResolveError![6]u8 {
+    var sock = try rawsock.Socket.open(ifname, ethertype_ipv6);
+    defer sock.close();
+    const solicit = buildSolicit(our_ip6, our_mac, target);
+    return sock.ask(&solicit, Answer{ .target = target }) orelse error.NoNeighbor;
 }
 
 // ---- tests ----

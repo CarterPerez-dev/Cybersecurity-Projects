@@ -4,6 +4,7 @@
 const std = @import("std");
 const numtheory = @import("numtheory");
 const netutil = @import("netutil");
+const packet = @import("packet");
 
 pub const Range = struct {
     start: u32,
@@ -31,6 +32,8 @@ const reserved = [_]Range{
     .{ .start = 0xe0000000, .end = 0xefffffff },
     .{ .start = 0xf0000000, .end = 0xffffffff },
 };
+
+pub const nothing_to_scan = "every address in {s} is in a reserved range that is never scanned (RFC 6890)";
 
 pub fn parseCidr(text: []const u8) !Range {
     const slash = std.mem.indexOfScalar(u8, text, '/') orelse return error.InvalidCidr;
@@ -147,6 +150,7 @@ pub const Engine = struct {
     picker: IpPicker,
     ports: []u16,
     num_ports: u64,
+    hosts: u64,
     total: u64,
     prime: u64,
     generator: u64,
@@ -191,6 +195,7 @@ pub const Engine = struct {
             .picker = picker,
             .ports = ports_copy,
             .num_ports = num_ports,
+            .hosts = picker.count,
             .total = total,
             .prime = prime,
             .generator = generator,
@@ -203,6 +208,10 @@ pub const Engine = struct {
         const allocator = self.picker.allocator;
         self.picker.deinit();
         allocator.free(self.ports);
+    }
+
+    pub fn first(self: *const Engine) packet.Addr {
+        return .{ .v4 = self.picker.at(0) };
     }
 
     pub fn next(self: *Engine) ?Target {
@@ -232,16 +241,35 @@ const Reserved6 = struct { prefix: [16]u8, bits: u8 };
 
 const zeros: [16]u8 = @splat(0);
 
+const nat64_prefix = [_]u8{ 0x00, 0x64, 0xff, 0x9b } ++ zeros[0..8].*;
+const nat64_bits: u8 = 96;
+
+// A NAT64 gateway forwards to the IPv4 address in the last four bytes, so the IPv4 floor has to
+// hold there too.
+const behind_nat64 = blk: {
+    var blocks: [reserved.len]Reserved6 = undefined;
+    for (&blocks, reserved) |*block, range| {
+        const start = std.mem.toBytes(std.mem.nativeToBig(u32, range.start));
+        block.* = .{ .prefix = nat64_prefix ++ start, .bits = nat64_bits + @clz(range.start ^ range.end) };
+    }
+    break :blk blocks;
+};
+
 const reserved6 = [_]Reserved6{
     .{ .prefix = zeros, .bits = 128 },
     .{ .prefix = zeros[0..15].* ++ [_]u8{1}, .bits = 128 },
     .{ .prefix = zeros[0..10].* ++ [_]u8{ 0xff, 0xff } ++ zeros[0..4].*, .bits = 96 },
+    .{ .prefix = [_]u8{ 0x00, 0x64, 0xff, 0x9b, 0x00, 0x01 } ++ zeros[0..10].*, .bits = 48 },
     .{ .prefix = [_]u8{ 0x01, 0x00 } ++ zeros[0..14].*, .bits = 8 },
+    .{ .prefix = [_]u8{ 0x20, 0x01 } ++ zeros[0..14].*, .bits = 23 },
     .{ .prefix = [_]u8{ 0x20, 0x01, 0x0d, 0xb8 } ++ zeros[0..12].*, .bits = 32 },
+    .{ .prefix = [_]u8{ 0x20, 0x02 } ++ zeros[0..14].*, .bits = 16 },
+    .{ .prefix = [_]u8{ 0x3f, 0xff } ++ zeros[0..14].*, .bits = 20 },
+    .{ .prefix = [_]u8{ 0x5f, 0x00 } ++ zeros[0..14].*, .bits = 16 },
     .{ .prefix = [_]u8{ 0xfc, 0x00 } ++ zeros[0..14].*, .bits = 7 },
     .{ .prefix = [_]u8{ 0xfe, 0x80 } ++ zeros[0..14].*, .bits = 10 },
     .{ .prefix = [_]u8{ 0xff, 0x00 } ++ zeros[0..14].*, .bits = 8 },
-};
+} ++ behind_nat64;
 
 fn inPrefix6(addr: [16]u8, prefix: [16]u8, bits: u8) bool {
     const full = bits / 8;
@@ -259,6 +287,18 @@ pub fn isReserved6(addr: [16]u8) bool {
         if (inPrefix6(addr, res.prefix, res.bits)) return true;
     }
     return false;
+}
+
+fn scannableHosts6(cidr: Cidr6, host_count: u64) u64 {
+    var left = host_count;
+    for (reserved6) |res| {
+        if (res.bits <= cidr.prefix) {
+            if (inPrefix6(cidr.base, res.prefix, res.bits)) return 0;
+        } else if (inPrefix6(res.prefix, cidr.base, cidr.prefix)) {
+            left -= @as(u64, 1) << @intCast(128 - res.bits);
+        }
+    }
+    return left;
 }
 
 fn maskAddr6(addr: [16]u8, prefix: u8) [16]u8 {
@@ -282,7 +322,7 @@ pub fn parseCidr6(text: []const u8) !Cidr6 {
 }
 
 pub const Target6 = struct {
-    addr: [16]u8,
+    ip: [16]u8,
     port: u16,
 };
 
@@ -290,8 +330,9 @@ pub const Engine6 = struct {
     base: [16]u8,
     ports: []u16,
     num_ports: u64,
-    host_count: u64,
+    hosts: u64,
     total: u64,
+    space: u64,
     prime: u64,
     generator: u64,
     current: u64,
@@ -308,8 +349,9 @@ pub const Engine6 = struct {
         errdefer allocator.free(ports_copy);
         const num_ports: u64 = @intCast(ports.len);
         if (num_ports == 0 or host_count > std.math.maxInt(u64) / num_ports) return error.PrefixTooLarge;
-        const total = host_count * num_ports;
-        const prime = numtheory.smallestPrimeAbove(total);
+        const space = host_count * num_ports;
+        const prime = numtheory.smallestPrimeAbove(space);
+        const hosts = scannableHosts6(cidr, host_count);
 
         var prng = std.Random.DefaultPrng.init(seed);
         const rand = prng.random();
@@ -320,8 +362,9 @@ pub const Engine6 = struct {
             .base = cidr.base,
             .ports = ports_copy,
             .num_ports = num_ports,
-            .host_count = host_count,
-            .total = total,
+            .hosts = hosts,
+            .total = hosts * num_ports,
+            .space = space,
             .prime = prime,
             .generator = generator,
             .current = start,
@@ -341,18 +384,25 @@ pub const Engine6 = struct {
         return addr;
     }
 
+    pub fn first(self: *const Engine6) packet.Addr {
+        std.debug.assert(self.hosts > 0);
+        var index: u64 = 0;
+        while (isReserved6(self.addrAt(index))) index += 1;
+        return .{ .v6 = self.addrAt(index) };
+    }
+
     pub fn next(self: *Engine6) ?Target6 {
         while (self.steps_left > 0) {
             self.current = numtheory.mulMod(self.current, self.generator, self.prime);
             self.steps_left -= 1;
             const idx = self.current;
-            if (idx >= 1 and idx <= self.total) {
+            if (idx >= 1 and idx <= self.space) {
                 const idx0 = idx - 1;
                 const host_pos = idx0 / self.num_ports;
                 const port_pos = idx0 % self.num_ports;
                 const addr = self.addrAt(host_pos);
                 if (isReserved6(addr)) continue;
-                return .{ .addr = addr, .port = self.ports[@intCast(port_pos)] };
+                return .{ .ip = addr, .port = self.ports[@intCast(port_pos)] };
             }
         }
         return null;
@@ -479,16 +529,38 @@ test "parseCidr6 masks host bits, rejects ::/0 and bad prefixes" {
     try std.testing.expectError(error.InvalidCidr, parseCidr6("2001:db8::"));
 }
 
+fn expectReserved6(want: bool, addresses: []const []const u8) !void {
+    for (addresses) |text| {
+        errdefer std.debug.print("wrong for {s}\n", .{text});
+        try std.testing.expectEqual(want, isReserved6(try netutil.parseIpv6(text)));
+    }
+}
+
 test "isReserved6 flags special-use IPv6 blocks and passes global space" {
-    try std.testing.expect(isReserved6(try netutil.parseIpv6("::1")));
-    try std.testing.expect(isReserved6(try netutil.parseIpv6("::")));
-    try std.testing.expect(isReserved6(try netutil.parseIpv6("fe80::1")));
-    try std.testing.expect(isReserved6(try netutil.parseIpv6("fc00::1")));
-    try std.testing.expect(isReserved6(try netutil.parseIpv6("ff02::1")));
-    try std.testing.expect(isReserved6(try netutil.parseIpv6("2001:db8::1")));
-    try std.testing.expect(isReserved6(try netutil.parseIpv6("::ffff:c0a8:1")));
-    try std.testing.expect(!isReserved6(try netutil.parseIpv6("2001:470:1:2::5")));
-    try std.testing.expect(!isReserved6(try netutil.parseIpv6("2606:4700:4700::1111")));
+    try expectReserved6(true, &.{
+        "::",           "::1",       "::ffff:c0a8:1", "64:ff9b:1::1", "100::1",
+        "2001::1",      "2001:2::1", "2001:10::1",    "2001:1ff::1",  "2001:db8::1",
+        "2002:a00:1::", "3fff::1",   "3fff:fff::1",   "5f00::1",      "fc00::1",
+        "fdff::1",      "fe80::1",   "ff02::1",
+    });
+    try expectReserved6(false, &.{
+        "2001:200::1",          "2001:470:1:2::5", "2001:db9::1", "2003::1", "2606:4700:4700::1111",
+        "2620:4f:8000::1",      "3fff:1000::1",    "5f01::1",     "64::1",   "64:ff9b:2::1",
+        "2a00:1450:4001::200e",
+    });
+}
+
+test "an IPv4 address behind the NAT64 prefix is reserved exactly when it is reserved by itself" {
+    try expectReserved6(true, &.{ "64:ff9b::a00:1", "64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::ffff:ffff", "64:ff9b::" });
+    try expectReserved6(false, &.{ "64:ff9b::808:808", "64:ff9b::b00:0", "64:ff9b::ac20:1" });
+
+    var prng = std.Random.DefaultPrng.init(0x64FF9B);
+    for (0..20_000) |_| {
+        const ip = prng.random().int(u32);
+        var addr = try netutil.parseIpv6("64:ff9b::");
+        std.mem.writeInt(u32, addr[12..16], ip, .big);
+        try std.testing.expectEqual(isReserved(ip), isReserved6(addr));
+    }
 }
 
 test "Engine6 is a bijection over a bounded prefix, every addr:port once, none reserved" {
@@ -502,8 +574,8 @@ test "Engine6 is a bijection over a bounded prefix, every addr:port once, none r
     defer seen.deinit();
     var n: u64 = 0;
     while (eng.next()) |t| {
-        try std.testing.expect(!isReserved6(t.addr));
-        const key = u160Key{ .addr = t.addr, .port = t.port };
+        try std.testing.expect(!isReserved6(t.ip));
+        const key = u160Key{ .addr = t.ip, .port = t.port };
         try std.testing.expect(!seen.contains(key));
         try seen.put(key, {});
         n += 1;
@@ -512,6 +584,37 @@ test "Engine6 is a bijection over a bounded prefix, every addr:port once, none r
 }
 
 const u160Key = struct { addr: [16]u8, port: u16 };
+
+test "Engine6.total is the number of targets it hands out, reserved addresses left out" {
+    const ports = [_]u16{ 80, 443 };
+    for ([_]struct { []const u8, u64 }{
+        .{ "::/126", 2 * 2 },
+        .{ "2001:db8::/120", 0 },
+        .{ "2001:470:1:2::/124", 16 * 2 },
+        .{ "2002::/120", 0 },
+        .{ "64:ff9b::a00:0/120", 0 },
+        .{ "64:ff9b::808:800/120", 256 * 2 },
+        .{ "64:ff9b::c000:0/118", 512 * 2 },
+    }) |case| {
+        var eng = try Engine6.init(std.testing.allocator, try parseCidr6(case[0]), &ports, 3, default_max_hosts6);
+        defer eng.deinit();
+        var handed_out: u64 = 0;
+        while (eng.next()) |_| handed_out += 1;
+        try std.testing.expectEqual(case[1], handed_out);
+        try std.testing.expectEqual(case[1], eng.total);
+    }
+}
+
+test "first is the lowest address an engine will probe" {
+    const cidrs = [_]Range{ try parseCidr("11.1.1.0/24"), try parseCidr("10.0.0.0/7") };
+    var eng = try Engine.init(std.testing.allocator, &cidrs, &.{80}, 1);
+    defer eng.deinit();
+    try std.testing.expect(eng.first().eql(.{ .v4 = 0x0b000000 }));
+
+    var eng6 = try Engine6.init(std.testing.allocator, try parseCidr6("::/126"), &.{80}, 1, default_max_hosts6);
+    defer eng6.deinit();
+    try std.testing.expect(eng6.first().eql(.{ .v6 = try netutil.parseIpv6("::2") }));
+}
 
 test "Engine6 rejects prefixes whose host space is too large" {
     const ports = [_]u16{80};

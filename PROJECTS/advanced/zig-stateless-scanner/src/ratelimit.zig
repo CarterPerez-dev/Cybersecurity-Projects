@@ -34,7 +34,7 @@ pub const TokenBucket = struct {
         const safe_step = if (step == 0) 1 else step;
         return .{
             .step_ns = safe_step,
-            .cap_ns = safe_step * capacity,
+            .cap_ns = safe_step * @max(capacity, 1),
             .bank_ns = 0,
             .last_ns = 0,
         };
@@ -93,10 +93,11 @@ test "non-monotonic now does not over-credit" {
     try std.testing.expectEqual(@as(u64, 0), tb.takeBatch(500_000, 5));
 }
 
-test "zero rate degrades to one-token-per-second, never divides by zero" {
-    var tb = TokenBucket.init(0, 4);
+test "a rate and capacity of zero still grant one token per second" {
+    var tb = TokenBucket.init(0, 0);
     try std.testing.expectEqual(@as(u64, 1), tb.takeBatch(NS_PER_SEC, 10));
-    try std.testing.expectEqual(@as(u64, 4), tb.takeBatch(NS_PER_SEC * 10, 10));
+    try std.testing.expectEqual(@as(u64, 0), tb.takeBatch(NS_PER_SEC, 10));
+    try std.testing.expectEqual(@as(u64, 1), tb.takeBatch(NS_PER_SEC * 2, 10));
 }
 
 test "cold prime starts the bank empty so a low-rate scan does not front-load a burst" {

@@ -51,17 +51,58 @@ pub const Ipv6Hdr = extern struct {
     dst: [16]u8,
 };
 
+pub const ArpHdr = extern struct {
+    hardware_type: u16,
+    protocol_type: u16,
+    hardware_len: u8,
+    protocol_len: u8,
+    operation: u16,
+    sender_mac: [6]u8,
+    sender_ip: [4]u8,
+    target_mac: [6]u8,
+    target_ip: [4]u8,
+};
+
 comptime {
     std.debug.assert(@sizeOf(EthHdr) == 14);
     std.debug.assert(@sizeOf(Ipv4Hdr) == 20);
     std.debug.assert(@sizeOf(TcpHdr) == 20);
     std.debug.assert(@sizeOf(UdpHdr) == 8);
     std.debug.assert(@sizeOf(Ipv6Hdr) == 40);
+    std.debug.assert(@sizeOf(ArpHdr) == 28);
 }
 
 pub const Addr = union(enum) {
     v4: u32,
     v6: [16]u8,
+
+    pub fn fromBytes(bytes: []const u8) ?Addr {
+        return switch (bytes.len) {
+            4 => .{ .v4 = std.mem.readInt(u32, bytes[0..4], .big) },
+            16 => .{ .v6 = bytes[0..16].* },
+            else => null,
+        };
+    }
+
+    pub fn toBytes(self: Addr, buf: *[16]u8) []const u8 {
+        switch (self) {
+            .v4 => |ip| {
+                std.mem.writeInt(u32, buf[0..4], ip, .big);
+                return buf[0..4];
+            },
+            .v6 => |ip| {
+                buf.* = ip;
+                return buf;
+            },
+        }
+    }
+
+    pub fn isUnspecified(self: Addr) bool {
+        return switch (self) {
+            .v4 => |ip| ip == 0,
+            .v6 => |ip| std.mem.allEqual(u8, &ip, 0),
+        };
+    }
 
     pub fn eql(a: Addr, b: Addr) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
@@ -106,7 +147,8 @@ pub fn checksumSimd(bytes: []const u8) u16 {
     var acc: @Vector(lanes, u32) = @splat(0);
     var i: usize = 0;
     while (i + stride <= bytes.len) : (i += stride) {
-        const block: [stride]u8 = bytes[i..][0..stride].*;
+        // Loaded as a vector, because Zig 0.17.1 turns a @bitCast from an array into scalar shifts.
+        const block: @Vector(stride, u8) = bytes[i..][0..stride].*;
         var words: @Vector(lanes, u16) = @bitCast(block);
         if (native_le) words = @byteSwap(words);
         acc += @as(@Vector(lanes, u32), words);
@@ -219,17 +261,36 @@ pub const TcpFlag = struct {
 pub const ScanType = enum {
     syn,
     fin,
-    null_scan,
+    null,
     xmas,
     maimon,
     ack,
     window,
 
+    pub fn label(self: ScanType) []const u8 {
+        return switch (self) {
+            .syn => "SYN",
+            .fin => "FIN",
+            .null => "NULL",
+            .xmas => "XMAS",
+            .maimon => "MAIMON",
+            .ack => "ACK",
+            .window => "WINDOW",
+        };
+    }
+
+    pub fn openPortsAnswer(self: ScanType) bool {
+        return switch (self) {
+            .syn, .ack, .window => true,
+            .fin, .null, .xmas, .maimon => false,
+        };
+    }
+
     pub fn probeFlags(self: ScanType) u8 {
         return switch (self) {
             .syn => TcpFlag.syn,
             .fin => TcpFlag.fin,
-            .null_scan => 0,
+            .null => 0,
             .xmas => TcpFlag.fin | TcpFlag.psh | TcpFlag.urg,
             .maimon => TcpFlag.fin | TcpFlag.ack,
             .ack, .window => TcpFlag.ack,
@@ -251,19 +312,7 @@ pub const ScanType = enum {
     }
 
     pub fn parse(text: []const u8) ?ScanType {
-        const map = .{
-            .{ "syn", ScanType.syn },
-            .{ "fin", ScanType.fin },
-            .{ "null", ScanType.null_scan },
-            .{ "xmas", ScanType.xmas },
-            .{ "maimon", ScanType.maimon },
-            .{ "ack", ScanType.ack },
-            .{ "window", ScanType.window },
-        };
-        inline for (map) |entry| {
-            if (std.mem.eql(u8, text, entry[0])) return entry[1];
-        }
-        return null;
+        return std.meta.stringToEnum(ScanType, text);
     }
 };
 
@@ -289,6 +338,9 @@ const window_minimal: u16 = 1024;
 const window_linux: u16 = 64240;
 const window_windows: u16 = 64240;
 const window_macos: u16 = 65535;
+
+const ttl_default: u8 = 64;
+const ttl_windows: u8 = 128;
 
 const syn_opts_masscan = [_]u8{ opt_mss, opt_mss_len, mss_ethernet_hi, mss_ethernet_lo };
 
@@ -343,6 +395,10 @@ pub const OsProfile = enum {
         };
     }
 
+    pub fn ttl(self: OsProfile) u8 {
+        return if (self == .windows) ttl_windows else ttl_default;
+    }
+
     pub fn tsValOffset(self: OsProfile) ?usize {
         return switch (self) {
             .linux => 8,
@@ -353,8 +409,8 @@ pub const OsProfile = enum {
 
     pub fn variesIpId(self: OsProfile) bool {
         return switch (self) {
-            .windows, .macos => true,
-            else => false,
+            .linux, .windows, .macos => true,
+            .none, .masscan => false,
         };
     }
 
@@ -596,7 +652,7 @@ test "the timestamp offset points at four zero bytes inside the option chain" {
 test "scan-type probe flags match the RFC 793 flag combinations" {
     try std.testing.expectEqual(TcpFlag.syn, ScanType.syn.probeFlags());
     try std.testing.expectEqual(TcpFlag.fin, ScanType.fin.probeFlags());
-    try std.testing.expectEqual(@as(u8, 0), ScanType.null_scan.probeFlags());
+    try std.testing.expectEqual(@as(u8, 0), ScanType.null.probeFlags());
     try std.testing.expectEqual(TcpFlag.fin | TcpFlag.psh | TcpFlag.urg, ScanType.xmas.probeFlags());
     try std.testing.expectEqual(TcpFlag.fin | TcpFlag.ack, ScanType.maimon.probeFlags());
     try std.testing.expectEqual(TcpFlag.ack, ScanType.ack.probeFlags());
@@ -605,16 +661,16 @@ test "scan-type probe flags match the RFC 793 flag combinations" {
 
 test "ack-flag scans carry the cookie in the ack field, seq-scans in the seq field" {
     for ([_]ScanType{ .maimon, .ack, .window }) |st| try std.testing.expect(st.cookieInAck());
-    for ([_]ScanType{ .syn, .fin, .null_scan, .xmas }) |st| try std.testing.expect(!st.cookieInAck());
+    for ([_]ScanType{ .syn, .fin, .null, .xmas }) |st| try std.testing.expect(!st.cookieInAck());
 }
 
 test "seqConsumed reflects whether the probe advances the sequence space" {
     for ([_]ScanType{ .syn, .fin, .xmas }) |st| try std.testing.expectEqual(@as(u32, 1), st.seqConsumed());
-    for ([_]ScanType{ .null_scan, .maimon, .ack, .window }) |st| try std.testing.expectEqual(@as(u32, 0), st.seqConsumed());
+    for ([_]ScanType{ .null, .maimon, .ack, .window }) |st| try std.testing.expectEqual(@as(u32, 0), st.seqConsumed());
 }
 
 test "scan-type and OS-profile parsers round-trip the CLI spellings" {
-    try std.testing.expectEqual(ScanType.null_scan, ScanType.parse("null").?);
+    try std.testing.expectEqual(ScanType.null, ScanType.parse("null").?);
     try std.testing.expectEqual(ScanType.window, ScanType.parse("window").?);
     try std.testing.expect(ScanType.parse("bogus") == null);
     try std.testing.expectEqual(OsProfile.macos, OsProfile.parse("macos").?);
@@ -634,6 +690,16 @@ test "Addr.eql distinguishes families and values" {
     try std.testing.expect(v6a.eql(v6b));
     try std.testing.expect(!v6a.eql(v6c));
     try std.testing.expect(!a.eql(v6a));
+}
+
+test "Addr survives the trip through network byte order" {
+    var buf: [16]u8 = undefined;
+    const v4 = Addr{ .v4 = 0x0a000001 };
+    try std.testing.expectEqualSlices(u8, &.{ 10, 0, 0, 1 }, v4.toBytes(&buf));
+    try std.testing.expect(v4.eql(Addr.fromBytes(v4.toBytes(&buf)).?));
+    const v6 = Addr{ .v6 = @as([15]u8, @splat(0x20)) ++ [_]u8{1} };
+    try std.testing.expect(v6.eql(Addr.fromBytes(v6.toBytes(&buf)).?));
+    try std.testing.expect(Addr.fromBytes(buf[0..5]) == null);
 }
 
 test "Addr.order sorts v4 before v6, then by value" {

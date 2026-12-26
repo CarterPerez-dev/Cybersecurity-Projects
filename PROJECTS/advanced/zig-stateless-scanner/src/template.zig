@@ -9,8 +9,6 @@ const ethertype_ipv4: u16 = 0x0800;
 const ipv4_version_ihl: u8 = 0x45;
 const ip_proto_tcp: u8 = 6;
 const ip_flag_dont_fragment: u16 = 0x4000;
-const default_ttl: u8 = 64;
-const ip_id_mix: u32 = 0x9e3779b1;
 
 const eth_len: usize = 14;
 const ip_len: usize = 20;
@@ -31,6 +29,10 @@ const tcp_flags_off: usize = l4_off + 13;
 const tcp_window_off: usize = l4_off + 14;
 const tcp_checksum_off: usize = l4_off + 16;
 
+fn nonZero(comptime T: type, hash: u64) T {
+    return @max(1, @as(T, @truncate(hash)));
+}
+
 pub const SynTemplate = struct {
     pub const max_frame_len: usize = opts_off + packet.max_syn_options_len;
 
@@ -42,6 +44,7 @@ pub const SynTemplate = struct {
     cookie: cookie.Cookie,
     scan: packet.ScanType,
     vary_ip_id: bool,
+    ts_val_off: ?usize,
     rotate: bool,
     rotate_base: u16,
     rotate_span: u16,
@@ -81,7 +84,7 @@ pub const SynTemplate = struct {
             .total_len = std.mem.nativeToBig(u16, @intCast(ip_len + tcp_total)),
             .id = 0,
             .flags_frag = std.mem.nativeToBig(u16, ip_flag_dont_fragment),
-            .ttl = default_ttl,
+            .ttl = cfg.profile.ttl(),
             .protocol = ip_proto_tcp,
             .checksum = 0,
             .src = std.mem.nativeToBig(u32, cfg.src_ip),
@@ -113,6 +116,7 @@ pub const SynTemplate = struct {
             .cookie = cfg.cookie,
             .scan = cfg.scan,
             .vary_ip_id = cfg.profile.variesIpId(),
+            .ts_val_off = if (cfg.profile.tsValOffset()) |off| opts_off + off else null,
             .rotate = cfg.rotate,
             .rotate_base = cfg.rotate_base,
             .rotate_span = cfg.rotate_span,
@@ -135,26 +139,24 @@ pub const SynTemplate = struct {
         const n = self.frame_len;
         @memcpy(out[0..n], self.base[0..n]);
 
-        if (self.vary_ip_id) {
-            const id: u16 = @truncate((dst_ip *% ip_id_mix) ^ @as(u32, dst_port));
-            std.mem.writeInt(u16, out[ip_id_off..][0..2], id, .big);
-        }
+        const src_port = self.srcPortFor(dst_ip, dst_port);
+        const hash = self.cookie.generate(dst_ip, dst_port, self.src_ip, src_port);
+
+        if (self.vary_ip_id) std.mem.writeInt(u16, out[ip_id_off..][0..2], nonZero(u16, hash >> 32), .big);
         std.mem.writeInt(u32, out[ip_dst_off..][0..4], dst_ip, .big);
         std.mem.writeInt(u16, out[ip_checksum_off..][0..2], 0, .big);
         const ip_ck = packet.checksum(out[eth_len..l4_off]);
         std.mem.writeInt(u16, out[ip_checksum_off..][0..2], ip_ck, .big);
 
-        const src_port = self.srcPortFor(dst_ip, dst_port);
         std.mem.writeInt(u16, out[tcp_src_off..][0..2], src_port, .big);
         std.mem.writeInt(u16, out[tcp_dst_off..][0..2], dst_port, .big);
 
-        const ck = self.cookie.seq(dst_ip, dst_port, self.src_ip, src_port);
-        if (self.scan.cookieInAck()) {
-            std.mem.writeInt(u32, out[tcp_seq_off..][0..4], 0, .big);
-            std.mem.writeInt(u32, out[tcp_ack_off..][0..4], ck, .big);
-        } else {
-            std.mem.writeInt(u32, out[tcp_seq_off..][0..4], ck, .big);
-            std.mem.writeInt(u32, out[tcp_ack_off..][0..4], 0, .big);
+        const ck: u32 = @truncate(hash);
+        std.mem.writeInt(u32, out[tcp_seq_off..][0..4], ck, .big);
+        std.mem.writeInt(u32, out[tcp_ack_off..][0..4], if (self.scan.cookieInAck()) ck else 0, .big);
+        if (self.ts_val_off) |off| {
+            const ts_val = nonZero(u32, self.cookie.generate(dst_ip, 0, self.src_ip, 0));
+            std.mem.writeInt(u32, out[off..][0..4], ts_val, .big);
         }
 
         std.mem.writeInt(u16, out[tcp_checksum_off..][0..2], 0, .big);
@@ -186,7 +188,6 @@ pub const SynTemplate = struct {
 const ethertype_ipv6: u16 = 0x86dd;
 const ip6_version_tc_flow: u32 = 0x60000000;
 const ip6_next_tcp: u8 = 6;
-const default_hop_limit: u8 = 64;
 
 const ip6_len: usize = 40;
 const l4_off6: usize = eth_len + ip6_len;
@@ -209,6 +210,7 @@ pub const SynTemplate6 = struct {
     src_port: u16,
     cookie: cookie.Cookie,
     scan: packet.ScanType,
+    ts_val_off: ?usize,
 
     pub const Config = struct {
         src_mac: [6]u8,
@@ -238,7 +240,7 @@ pub const SynTemplate6 = struct {
             .version_tc_flow = std.mem.nativeToBig(u32, ip6_version_tc_flow),
             .payload_len = std.mem.nativeToBig(u16, @intCast(tcp_total)),
             .next_header = ip6_next_tcp,
-            .hop_limit = default_hop_limit,
+            .hop_limit = cfg.profile.ttl(),
             .src = cfg.src_ip,
             .dst = @splat(0),
         };
@@ -265,7 +267,17 @@ pub const SynTemplate6 = struct {
             .src_port = cfg.src_port,
             .cookie = cfg.cookie,
             .scan = cfg.scan,
+            .ts_val_off = if (cfg.profile.tsValOffset()) |off| opts_off6 + off else null,
         };
+    }
+
+    pub fn variantCount(_: *const SynTemplate6) usize {
+        return 1;
+    }
+
+    pub fn stampVariant(self: *const SynTemplate6, out: *[max_frame_len]u8, dst_ip: [16]u8, dst_port: u16, variant: usize) usize {
+        _ = variant;
+        return self.stamp(out, dst_ip, dst_port);
     }
 
     pub fn stamp(self: *const SynTemplate6, out: *[max_frame_len]u8, dst_ip: [16]u8, dst_port: u16) usize {
@@ -276,12 +288,11 @@ pub const SynTemplate6 = struct {
         std.mem.writeInt(u16, out[tcp6_dst_off..][0..2], dst_port, .big);
 
         const ck = self.cookie.seq6(dst_ip, dst_port, self.src_ip, self.src_port);
-        if (self.scan.cookieInAck()) {
-            std.mem.writeInt(u32, out[tcp6_seq_off..][0..4], 0, .big);
-            std.mem.writeInt(u32, out[tcp6_ack_off..][0..4], ck, .big);
-        } else {
-            std.mem.writeInt(u32, out[tcp6_seq_off..][0..4], ck, .big);
-            std.mem.writeInt(u32, out[tcp6_ack_off..][0..4], 0, .big);
+        std.mem.writeInt(u32, out[tcp6_seq_off..][0..4], ck, .big);
+        std.mem.writeInt(u32, out[tcp6_ack_off..][0..4], if (self.scan.cookieInAck()) ck else 0, .big);
+        if (self.ts_val_off) |off| {
+            const ts_val = nonZero(u32, self.cookie.generate6(dst_ip, 0, self.src_ip, 0));
+            std.mem.writeInt(u32, out[off..][0..4], ts_val, .big);
         }
 
         std.mem.writeInt(u16, out[tcp6_checksum_off..][0..2], 0, .big);
@@ -310,6 +321,13 @@ fn testTemplate6(profile: packet.OsProfile) SynTemplate6 {
     });
 }
 
+fn expectOptionsAroundTsVal(profile: packet.OsProfile, chain: []const u8) !void {
+    const want = profile.options();
+    const ts_val = profile.tsValOffset().?;
+    try std.testing.expectEqualSlices(u8, want[0..ts_val], chain[0..ts_val]);
+    try std.testing.expectEqualSlices(u8, want[ts_val + 4 ..], chain[ts_val + 4 ..]);
+}
+
 test "the bare IPv6 SYN template stamps an 74-byte frame with a self-verifying TCP checksum" {
     const tmpl = testTemplate6(.none);
     var frame: [SynTemplate6.max_frame_len]u8 = undefined;
@@ -334,7 +352,7 @@ test "the IPv6 SYN carries the SipHash6 seq and the Linux option chain self-veri
     const want_seq = ck.seq6(v6_dst, 22, v6_src, 40000);
     try std.testing.expectEqual(want_seq, std.mem.readInt(u32, frame[tcp6_seq_off..][0..4], .big));
     try std.testing.expectEqual(@as(u16, 40), std.mem.readInt(u16, frame[ip6_payload_len_off..][0..2], .big));
-    try std.testing.expectEqualSlices(u8, packet.OsProfile.linux.options(), frame[opts_off6..len]);
+    try expectOptionsAroundTsVal(.linux, frame[opts_off6..len]);
     try std.testing.expectEqual(@as(u16, 0), packet.tcpChecksum6(v6_src, v6_dst, frame[l4_off6..len]));
 }
 
@@ -403,7 +421,7 @@ test "the Linux profile stamps a 74-byte frame carrying the option chain, checks
     try std.testing.expectEqual(@as(u8, 0xa0), frame[tcp_data_off_off]);
     try std.testing.expectEqual(@as(u16, 60), std.mem.readInt(u16, frame[16..18], .big));
     try std.testing.expectEqual(@as(u16, 64240), std.mem.readInt(u16, frame[tcp_window_off..][0..2], .big));
-    try std.testing.expectEqualSlices(u8, packet.OsProfile.linux.options(), frame[54..len]);
+    try expectOptionsAroundTsVal(.linux, frame[54..len]);
 
     try std.testing.expectEqual(@as(u16, 0), packet.checksum(frame[14..34]));
     const ip_src = std.mem.nativeToBig(u32, 0x0a000001);
@@ -436,18 +454,19 @@ test "the SYN flag byte follows the scan type" {
     try std.testing.expectEqual(packet.TcpFlag.fin, frame[flags_off]);
     _ = testTemplate(.none, .xmas).stamp(&frame, 0x08080808, 80);
     try std.testing.expectEqual(packet.TcpFlag.fin | packet.TcpFlag.psh | packet.TcpFlag.urg, frame[flags_off]);
-    _ = testTemplate(.none, .null_scan).stamp(&frame, 0x08080808, 80);
+    _ = testTemplate(.none, .null).stamp(&frame, 0x08080808, 80);
     try std.testing.expectEqual(@as(u8, 0), frame[flags_off]);
 }
 
-test "an ack-flag scan carries the cookie in the ack field and leaves seq zero" {
-    const tmpl = testTemplate(.none, .ack);
-    var frame: [SynTemplate.max_frame_len]u8 = undefined;
-    _ = tmpl.stamp(&frame, 0x08080808, 80);
-    const ck = cookie.Cookie.init(test_key);
-    const want = ck.seq(0x08080808, 80, 0x0a000001, 40000);
-    try std.testing.expectEqual(want, std.mem.readInt(u32, frame[42..46], .big));
-    try std.testing.expectEqual(@as(u32, 0), std.mem.readInt(u32, frame[38..42], .big));
+test "every scan type carries the cookie in the seq field, ack-flag scans in the ack field too" {
+    const want = cookie.Cookie.init(test_key).seq(0x08080808, 80, 0x0a000001, 40000);
+    for (std.enums.values(packet.ScanType)) |scan| {
+        var frame: [SynTemplate.max_frame_len]u8 = undefined;
+        _ = testTemplate(.none, scan).stamp(&frame, 0x08080808, 80);
+        const want_ack: u32 = if (scan.cookieInAck()) want else 0;
+        try std.testing.expectEqual(want, std.mem.readInt(u32, frame[38..42], .big));
+        try std.testing.expectEqual(want_ack, std.mem.readInt(u32, frame[42..46], .big));
+    }
 }
 
 test "source-port rotation stays in range and keeps the seq cookie consistent with the written port" {
@@ -534,22 +553,83 @@ test "decoy variants carry a spoofed source with self-verifying IP and TCP check
     try std.testing.expectEqualSlices(u8, real[30..34], decoy[30..34]);
 }
 
-test "windows and macos profiles vary the IP id per target while linux and bare keep it zero" {
-    var a: [SynTemplate.max_frame_len]u8 = undefined;
-    var b: [SynTemplate.max_frame_len]u8 = undefined;
+const os_templates = [_]packet.OsProfile{ .linux, .windows, .macos };
 
-    inline for (.{ packet.OsProfile.windows, packet.OsProfile.macos }) |p| {
-        const tmpl = testTemplate(p, .syn);
-        _ = tmpl.stamp(&a, 0x08080808, 443);
-        _ = tmpl.stamp(&b, 0x09090909, 443);
-        const id_a = std.mem.readInt(u16, a[18..20], .big);
-        const id_b = std.mem.readInt(u16, b[18..20], .big);
-        try std.testing.expect(id_a != id_b);
-        try std.testing.expectEqual(@as(u16, 0), packet.checksum(a[14..34]));
+fn stampedId(profile: packet.OsProfile, dst_ip: u32) u16 {
+    var frame: [SynTemplate.max_frame_len]u8 = undefined;
+    _ = testTemplate(profile, .syn).stamp(&frame, dst_ip, 443);
+    return std.mem.readInt(u16, frame[ip_id_off..][0..2], .big);
+}
+
+test "an OS template sends the TTL of its system over IPv4 and IPv6" {
+    for (os_templates) |profile| {
+        const want: u8 = if (profile == .windows) 128 else 64;
+        var v4: [SynTemplate.max_frame_len]u8 = undefined;
+        _ = testTemplate(profile, .syn).stamp(&v4, 0x08080808, 443);
+        try std.testing.expectEqual(want, v4[eth_len + 8]);
+        var v6: [SynTemplate6.max_frame_len]u8 = undefined;
+        _ = testTemplate6(profile).stamp(&v6, v6_dst, 443);
+        try std.testing.expectEqual(want, v6[eth_len + 7]);
+    }
+}
+
+test "OS templates give every target its own IP ID and never send zero" {
+    const zero_id_target: u32 = 0x08082b81;
+    const hash = cookie.Cookie.init(test_key).generate(zero_id_target, 443, 0x0a000001, 40000);
+    try std.testing.expectEqual(@as(u16, 0), @as(u16, @truncate(hash >> 32)));
+    for (os_templates) |profile| {
+        try std.testing.expect(stampedId(profile, zero_id_target) != 0);
+        try std.testing.expect(stampedId(profile, 0x08080808) != stampedId(profile, 0x09090909));
+    }
+    for ([_]packet.OsProfile{ .none, .masscan }) |profile| {
+        try std.testing.expectEqual(@as(u16, 0), stampedId(profile, 0x08080808));
+    }
+}
+
+fn stampedTsVal(profile: packet.OsProfile, src_ip: u32, dst_ip: u32, dst_port: u16) u32 {
+    const tmpl = SynTemplate.init(.{
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
+        .src_ip = src_ip,
+        .src_port = 40000,
+        .cookie = cookie.Cookie.init(test_key),
+        .profile = profile,
+    });
+    var frame: [SynTemplate.max_frame_len]u8 = undefined;
+    _ = tmpl.stamp(&frame, dst_ip, dst_port);
+    return std.mem.readInt(u32, frame[opts_off + profile.tsValOffset().? ..][0..4], .big);
+}
+
+fn stampedTsVal6(src_ip: [16]u8, dst_ip: [16]u8) u32 {
+    const tmpl = SynTemplate6.init(.{
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
+        .src_ip = src_ip,
+        .src_port = 40000,
+        .cookie = cookie.Cookie.init(test_key),
+        .profile = .linux,
+    });
+    var frame: [SynTemplate6.max_frame_len]u8 = undefined;
+    _ = tmpl.stamp(&frame, dst_ip, 443);
+    return std.mem.readInt(u32, frame[opts_off6 + packet.OsProfile.linux.tsValOffset().? ..][0..4], .big);
+}
+
+test "a template's timestamp belongs to the target's address and is never zero" {
+    const ck = cookie.Cookie.init(test_key);
+    const zero_src: u32 = 0x0a000002;
+    const zero_dst: u32 = 0x005dfc3c;
+    try std.testing.expectEqual(@as(u32, 0), ck.seq(zero_dst, 0, zero_src, 0));
+    for ([_]packet.OsProfile{ .linux, .macos }) |profile| {
+        const web = stampedTsVal(profile, 0x0a000001, 0x08080808, 80);
+        try std.testing.expect(web != 0);
+        try std.testing.expectEqual(web, stampedTsVal(profile, 0x0a000001, 0x08080808, 443));
+        try std.testing.expect(web != stampedTsVal(profile, 0x0a000001, 0x09090909, 80));
+        try std.testing.expect(stampedTsVal(profile, zero_src, zero_dst, 80) != 0);
     }
 
-    _ = testTemplate(.linux, .syn).stamp(&a, 0x08080808, 443);
-    try std.testing.expectEqual(@as(u16, 0), std.mem.readInt(u16, a[18..20], .big));
-    _ = testTemplate(.none, .syn).stamp(&a, 0x08080808, 443);
-    try std.testing.expectEqual(@as(u16, 0), std.mem.readInt(u16, a[18..20], .big));
+    const zero_src6 = v6_src[0..15].* ++ [_]u8{2};
+    const zero_dst6 = v6_dst[0..12].* ++ [_]u8{ 0x20, 0xd9, 0xdc, 0x23 };
+    try std.testing.expectEqual(@as(u32, 0), ck.seq6(zero_dst6, 0, zero_src6, 0));
+    try std.testing.expect(stampedTsVal6(zero_src6, zero_dst6) != 0);
+    try std.testing.expect(stampedTsVal6(v6_src, v6_dst) != stampedTsVal6(v6_src, zero_dst6));
 }
