@@ -12,17 +12,6 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-const (
-	history1hLimit = 60
-)
-
-type Tick struct {
-	Symbol    string          `db:"symbol"`
-	TS        time.Time       `db:"ts"`
-	Price     decimal.Decimal `db:"price"`
-	Volume24h decimal.Decimal `db:"volume_24h"`
-}
-
 // MinuteBar holds a per-minute OHLC for a symbol plus the rolling 24h
 // volume sampled at the minute's close. The Coinbase ticker channel only
 // publishes 24h volume, not per-trade size, so true per-minute volume
@@ -43,19 +32,6 @@ type Repo struct {
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
-func (r *Repo) InsertTick(ctx context.Context, t Tick) error {
-	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO btc_eth_ticks (symbol, ts, price, volume_24h)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (symbol, ts) DO NOTHING`,
-		t.Symbol, t.TS, t.Price, t.Volume24h,
-	)
-	if err != nil {
-		return fmt.Errorf("insert tick %s @ %s: %w", t.Symbol, t.TS, err)
-	}
-	return nil
-}
-
 func (r *Repo) UpsertMinute(ctx context.Context, b MinuteBar) error {
 	_, err := r.db.ExecContext(ctx, `
 		INSERT INTO btc_eth_minute (symbol, minute, open, high, low, close, volume_24h_at_close)
@@ -74,35 +50,19 @@ func (r *Repo) UpsertMinute(ctx context.Context, b MinuteBar) error {
 	return nil
 }
 
-func (r *Repo) LatestTick(ctx context.Context, symbol string) (Tick, error) {
-	var t Tick
-	err := r.db.GetContext(ctx, &t, `
-		SELECT symbol, ts, price, volume_24h
-		  FROM btc_eth_ticks
-		 WHERE symbol = $1
-		 ORDER BY ts DESC LIMIT 1`, symbol)
-	if err != nil {
-		return Tick{}, err
-	}
-	return t, nil
-}
-
-func (r *Repo) History1h(
+func (r *Repo) MinutesSince(
 	ctx context.Context,
 	symbol string,
+	since time.Time,
 ) ([]MinuteBar, error) {
-	var rows []MinuteBar
-	err := r.db.SelectContext(ctx, &rows, `
+	var bars []MinuteBar
+	err := r.db.SelectContext(ctx, &bars, `
 		SELECT symbol, minute, open, high, low, close, volume_24h_at_close
 		  FROM btc_eth_minute
-		 WHERE symbol = $1
-		 ORDER BY minute DESC LIMIT $2`, symbol, history1hLimit,
-	)
+		 WHERE symbol = $1 AND minute >= $2
+		 ORDER BY minute`, symbol, since)
 	if err != nil {
-		return nil, fmt.Errorf("history1h %s: %w", symbol, err)
+		return nil, fmt.Errorf("minutes of %s: %w", symbol, err)
 	}
-	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
-		rows[i], rows[j] = rows[j], rows[i]
-	}
-	return rows, nil
+	return bars, nil
 }

@@ -28,7 +28,7 @@ func TestClient_FetchThemeDecodesBuckets(t *testing.T) {
 				"theme:NATURAL_DISASTER",
 				r.URL.Query().Get("query"),
 			)
-			require.Equal(t, "timelinevol", r.URL.Query().Get("mode"))
+			require.Equal(t, "timelinevolraw", r.URL.Query().Get("mode"))
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(body)
 		}),
@@ -41,10 +41,10 @@ func TestClient_FetchThemeDecodesBuckets(t *testing.T) {
 
 	buckets, err := c.FetchTheme(ctx, "NATURAL_DISASTER")
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(buckets), 1)
-	for _, b := range buckets {
-		require.False(t, b.Time.IsZero())
-		require.Positive(t, b.Count)
-		require.Equal(t, "NATURAL_DISASTER", b.Theme)
-	}
+	require.Len(t, buckets, 8)
+	require.Equal(t, gdelt.ThemeBucket{
+		Theme: "NATURAL_DISASTER",
+		Time:  time.Date(2026, 5, 1, 13, 0, 0, 0, time.UTC),
+		Count: 112,
+	}, buckets[4])
 }

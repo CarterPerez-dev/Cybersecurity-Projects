@@ -14,17 +14,11 @@ const STALE_AFTER_MS = 60_000
 const PRICE_THROTTLE_MS = 1_500
 
 export function BTCPanel(): React.ReactElement {
-  const { latest, history } = useCoinbasePrices(SYMBOL)
+  const latest = useCoinbasePrices(SYMBOL)
 
   const rawPriceNum = latest ? Number(latest.price) : null
   const priceNum = useThrottledValue(rawPriceNum, PRICE_THROTTLE_MS)
-  const closes = history.map((b) => Number(b.close))
-  const pct1h = computeChangePct(closes)
   const { dir: flashDir, key: flashKey } = usePriceFlash(priceNum)
-
-  const lastTickAt = latest?.ts
-  const isStale =
-    latest === undefined ? undefined : Date.now() - latest.ts > STALE_AFTER_MS
 
   const priceClass = [
     styles.price,
@@ -45,8 +39,8 @@ export function BTCPanel(): React.ReactElement {
       accent="btc"
       rawHref="https://www.coinbase.com/price/bitcoin"
       rawLabel="Coinbase BTC"
-      isStale={isStale}
-      lastTickAt={lastTickAt}
+      lastTickAt={latest && Date.parse(latest.ts)}
+      staleAfterMs={STALE_AFTER_MS}
     >
       <div className={styles.hero}>
         <span key={flashKey} className={priceClass}>
@@ -55,7 +49,7 @@ export function BTCPanel(): React.ReactElement {
         <span className={styles.unit}>USD</span>
       </div>
       <div className={styles.changes}>
-        <ChangeRow label="1H" pct={pct1h} />
+        <ChangeRow label="1H" pct={latest?.change_pct_1h ?? null} />
       </div>
     </Panel>
   )
@@ -88,22 +82,6 @@ function ChangeRow({
       </span>
     </div>
   )
-}
-
-function computeChangePct(closes: number[]): number | null {
-  if (closes.length < 2) return null
-  const first = closes[0]
-  const last = closes[closes.length - 1]
-  if (
-    first === undefined ||
-    last === undefined ||
-    !Number.isFinite(first) ||
-    !Number.isFinite(last) ||
-    first === 0
-  ) {
-    return null
-  }
-  return ((last - first) / first) * 100
 }
 
 function fmtPrice(n: number | null): string {

@@ -6,7 +6,8 @@ package gdelt
 import "math"
 
 const (
-	minStdDev = 1.0
+	minStdDev        = 1.0
+	minBaselineShare = 0.9
 )
 
 type Bucket struct {
@@ -57,7 +58,13 @@ func (s *ThemeState) Stats() (mean, stddev float64) {
 	return mean, stddev
 }
 
+// News follows the time of day, so next to a baseline of one night every morning
+// is a spike. The score stays 0 until the baseline covers almost all of its
+// span.
 func (s *ThemeState) ZScore(count int) float64 {
+	if float64(len(s.buckets)) < minBaselineShare*float64(s.capN) {
+		return 0
+	}
 	mean, stddev := s.Stats()
 	if stddev < minStdDev {
 		return 0

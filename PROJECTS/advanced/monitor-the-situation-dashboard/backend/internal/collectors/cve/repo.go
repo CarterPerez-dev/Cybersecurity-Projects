@@ -10,6 +10,16 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
+)
+
+const (
+	velocityHours = 24
+
+	rowColumns = `
+		c.cve_id, c.published, c.last_modified, c.severity, c.cvss_score,
+		c.epss_score, c.epss_percentile, c.payload,
+		EXISTS (SELECT 1 FROM kev_entries k WHERE k.cve_id = c.cve_id) AS in_kev`
 )
 
 type Row struct {
@@ -24,64 +34,159 @@ type Row struct {
 	Payload        json.RawMessage `db:"payload"`
 }
 
+type Rating struct {
+	CVSS           float64
+	EPSSPercentile *float64
+}
+
 type Repo struct {
 	db *sqlx.DB
 }
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
-func (r *Repo) Upsert(ctx context.Context, row Row) error {
-	_, err := r.db.ExecContext(
+func (r *Repo) NewestChange(
+	ctx context.Context,
+	fallback time.Time,
+) (time.Time, error) {
+	var newest time.Time
+	if err := r.db.GetContext(ctx, &newest,
+		`SELECT COALESCE(max(last_modified), $1) FROM cve_events`,
+		fallback,
+	); err != nil {
+		return time.Time{}, fmt.Errorf("newest cve change: %w", err)
+	}
+	return newest, nil
+}
+
+// FIRST does not return a score for every CVE every time, so a row without one
+// must not erase the score that is stored.
+func (r *Repo) Upsert(ctx context.Context, row Row) (Row, *Rating, error) {
+	var stored struct {
+		Row
+		CVSSBefore       *float64 `db:"cvss_before"`
+		PercentileBefore *float64 `db:"percentile_before"`
+	}
+	err := r.db.GetContext(
 		ctx,
+		&stored,
 		`
-		INSERT INTO cve_events (cve_id, published, last_modified, severity, cvss_score, payload)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		WITH previous AS (
+			SELECT COALESCE(cvss_score, 0) AS cvss, epss_percentile AS percentile
+			  FROM cve_events WHERE cve_id = $1
+		)
+		INSERT INTO cve_events AS c
+			(cve_id, published, last_modified, severity, cvss_score,
+			 epss_score, epss_percentile, payload)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (cve_id) DO UPDATE SET
-			last_modified = EXCLUDED.last_modified,
-			severity      = EXCLUDED.severity,
-			cvss_score    = EXCLUDED.cvss_score,
-			payload       = EXCLUDED.payload`,
+			last_modified   = EXCLUDED.last_modified,
+			severity        = EXCLUDED.severity,
+			cvss_score      = EXCLUDED.cvss_score,
+			epss_score      = COALESCE(EXCLUDED.epss_score, c.epss_score),
+			epss_percentile = COALESCE(EXCLUDED.epss_percentile, c.epss_percentile),
+			payload         = EXCLUDED.payload
+		RETURNING`+rowColumns+`,
+			(SELECT cvss FROM previous) AS cvss_before,
+			(SELECT percentile FROM previous) AS percentile_before`,
 		row.CveID,
 		row.Published,
 		row.LastModified,
 		row.Severity,
 		row.CVSS,
+		row.EPSSScore,
+		row.EPSSPercentile,
 		[]byte(row.Payload),
 	)
 	if err != nil {
-		return fmt.Errorf("upsert cve %s: %w", row.CveID, err)
+		return Row{}, nil, fmt.Errorf("upsert cve %s: %w", row.CveID, err)
 	}
-	return nil
+	if stored.CVSSBefore == nil {
+		return stored.Row, nil, nil
+	}
+	return stored.Row, &Rating{
+		CVSS:           *stored.CVSSBefore,
+		EPSSPercentile: stored.PercentileBefore,
+	}, nil
 }
 
 func (r *Repo) UpdateEPSS(
 	ctx context.Context,
-	cveID string,
-	score, percentile float64,
-) error {
-	_, err := r.db.ExecContext(
-		ctx,
-		`UPDATE cve_events SET epss_score = $2, epss_percentile = $3 WHERE cve_id = $1`,
-		cveID,
-		score,
-		percentile,
+	scores map[string]EPSSScore,
+	threshold float64,
+) ([]Row, error) {
+	ids := make([]string, 0, len(scores))
+	values := make([]float64, 0, len(scores))
+	percentiles := make([]float64, 0, len(scores))
+	for id, s := range scores {
+		ids = append(ids, id)
+		values = append(values, s.Score)
+		percentiles = append(percentiles, s.Percentile)
+	}
+
+	var risen []Row
+	err := r.db.SelectContext(ctx, &risen, `
+		WITH updated AS (
+			UPDATE cve_events e
+			   SET epss_score = s.score, epss_percentile = s.percentile
+			  FROM unnest($1::text[], $2::float8[], $3::float8[])
+			       AS s (cve_id, score, percentile),
+			       cve_events before
+			 WHERE e.cve_id = s.cve_id AND before.cve_id = s.cve_id
+			RETURNING e.*, before.epss_percentile AS percentile_before
+		)
+		SELECT`+rowColumns+`
+		  FROM updated c
+		 WHERE c.epss_percentile >= $4
+		   AND COALESCE(c.percentile_before, 0) < $4`,
+		pq.Array(ids),
+		pq.Array(values),
+		pq.Array(percentiles),
+		threshold,
 	)
 	if err != nil {
-		return fmt.Errorf("update epss %s: %w", cveID, err)
+		return nil, fmt.Errorf("update epss: %w", err)
 	}
-	return nil
+	return risen, nil
 }
 
-func (r *Repo) Get(ctx context.Context, cveID string) (Row, error) {
-	var row Row
-	err := r.db.GetContext(ctx, &row, `
-		SELECT cve_id, published, last_modified, severity, cvss_score,
-		       epss_score, epss_percentile, in_kev, payload
-		  FROM cve_events WHERE cve_id = $1`, cveID)
-	if err != nil {
-		return Row{}, fmt.Errorf("get cve %s: %w", cveID, err)
+func (r *Repo) PublishedSince(
+	ctx context.Context,
+	since time.Time,
+) ([]string, error) {
+	var ids []string
+	if err := r.db.SelectContext(ctx, &ids,
+		`SELECT cve_id FROM cve_events WHERE published >= $1`,
+		since,
+	); err != nil {
+		return nil, fmt.Errorf("published since: %w", err)
 	}
-	return row, nil
+	return ids, nil
+}
+
+func (r *Repo) PublishedPerHour(
+	ctx context.Context,
+	now time.Time,
+) ([]int, error) {
+	var rows []struct {
+		HoursAgo int `db:"hours_ago"`
+		Count    int `db:"count"`
+	}
+	if err := r.db.SelectContext(ctx, &rows, `
+		SELECT floor(extract(epoch FROM $1::timestamptz - published) / 3600)::int
+		           AS hours_ago,
+		       count(*) AS count
+		  FROM cve_events
+		 WHERE published > $1::timestamptz - make_interval(hours => $2)
+		   AND published <= $1
+		 GROUP BY hours_ago`, now, velocityHours); err != nil {
+		return nil, fmt.Errorf("published per hour: %w", err)
+	}
+	hourly := make([]int, velocityHours)
+	for _, row := range rows {
+		hourly[velocityHours-1-row.HoursAgo] = row.Count
+	}
+	return hourly, nil
 }
 
 func (r *Repo) RecentByLastModified(
@@ -90,10 +195,9 @@ func (r *Repo) RecentByLastModified(
 ) ([]Row, error) {
 	var rows []Row
 	err := r.db.SelectContext(ctx, &rows, `
-		SELECT cve_id, published, last_modified, severity, cvss_score,
-		       epss_score, epss_percentile, in_kev, payload
-		  FROM cve_events
-		 ORDER BY last_modified DESC LIMIT $1`, limit)
+		SELECT`+rowColumns+`
+		  FROM cve_events c
+		 ORDER BY c.last_modified DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("recent cves: %w", err)
 	}

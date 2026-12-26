@@ -26,7 +26,6 @@ export const userResponseSchema = z.object({
 
 export const tokenResponseSchema = z.object({
   access_token: z.string(),
-  refresh_token: z.string(),
   token_type: z.string(),
   expires_in: z.number(),
   expires_at: z.string().datetime(),
@@ -116,7 +115,6 @@ export class AuthResponseError extends Error {
 export const AUTH_ERROR_MESSAGES = {
   INVALID_USER_RESPONSE: 'Invalid user data from server',
   INVALID_LOGIN_RESPONSE: 'Invalid login response from server',
-  INVALID_TOKEN_RESPONSE: 'Invalid token response from server',
   INVALID_LOGOUT_RESPONSE: 'Invalid logout response from server',
   NO_REFRESH_TOKEN: 'No refresh token available',
   SESSION_EXPIRED: 'Session expired',

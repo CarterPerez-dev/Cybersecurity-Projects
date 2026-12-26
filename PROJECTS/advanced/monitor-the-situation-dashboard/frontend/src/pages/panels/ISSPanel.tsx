@@ -15,10 +15,6 @@ export function ISSPanel(): React.ReactElement {
   const lastTickAt = iss?.fetched_at
     ? new Date(iss.fetched_at).getTime()
     : undefined
-  const isStale =
-    lastTickAt !== undefined
-      ? Date.now() - lastTickAt > STALE_AFTER_MS
-      : undefined
 
   return (
     <Panel
@@ -28,8 +24,8 @@ export function ISSPanel(): React.ReactElement {
       accent="iss"
       rawHref="https://wheretheiss.at/"
       rawLabel="wheretheiss.at"
-      isStale={isStale}
       lastTickAt={lastTickAt}
+      staleAfterMs={STALE_AFTER_MS}
     >
       <div className={styles.row}>
         <span className={styles.label}>Lat, Lon</span>
@@ -50,10 +46,6 @@ export function ISSPanel(): React.ReactElement {
         <span className={styles.value}>
           {iss ? `${Math.round(iss.velocity).toLocaleString()} km/h` : '—'}
         </span>
-      </div>
-      <div className={styles.row}>
-        <span className={styles.label}>Next Pass</span>
-        <span className={styles.muted}>—</span>
       </div>
     </Panel>
   )

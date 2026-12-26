@@ -3,20 +3,7 @@
 
 import { create } from 'zustand'
 
-export type SourceKey =
-  | 'bgp'
-  | 'outage'
-  | 'kev'
-  | 'ransomware'
-  | 'dshield'
-  | 'cve'
-  | 'spacewx'
-  | 'iss'
-  | 'quake'
-  | 'btc'
-  | 'eth'
-  | 'wiki'
-  | 'ws'
+export type SourceKey = 'ws' | 'btc' | 'eth' | 'iss'
 
 interface FreshnessStore {
   ts: Partial<Record<SourceKey, number>>

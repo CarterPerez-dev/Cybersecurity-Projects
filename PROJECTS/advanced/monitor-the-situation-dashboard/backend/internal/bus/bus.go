@@ -92,19 +92,16 @@ func (b *Bus) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case ev := <-b.ch:
+			payload, err := json.Marshal(ev.Payload)
+			if err != nil {
+				b.logger.Error("marshal payload failed",
+					"err", err, "topic", ev.Topic)
+				continue
+			}
 			if b.persister != nil {
-				if err := b.persister.Save(ctx, ev); err != nil {
-					b.logger.Error("persist event failed",
-						"err", err, "topic", ev.Topic)
-				}
+				b.persister.Save(ev.Topic, payload)
 			}
 			if b.broadcaster != nil {
-				payload, err := json.Marshal(ev.Payload)
-				if err != nil {
-					b.logger.Error("marshal payload failed",
-						"err", err, "topic", ev.Topic)
-					continue
-				}
 				b.broadcaster.Broadcast(string(ev.Topic), payload)
 			}
 			b.fanout(ev)

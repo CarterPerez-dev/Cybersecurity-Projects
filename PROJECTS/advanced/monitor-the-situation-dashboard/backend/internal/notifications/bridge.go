@@ -5,109 +5,80 @@ package notifications
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 
+	"github.com/cenkalti/backoff/v4"
+
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/alerts"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
 
-// Bridge wires the notifications module into the alerts engine. It loads
-// a user's configured channels (decrypting webhook URLs / Telegram bot
-// tokens on demand) and routes outbound alerts to the right transport.
-//
-// Without this seam, the alerts engine would have to know about
-// encryption/repo specifics; with it, alerts.Engine treats every
-// destination as the same interface (alerts.Channel + Notifier).
+// Bridge wires the notifications module into the alerts engine. The engine
+// only knows which channels a user has. The webhook URL or bot token behind a
+// channel is decrypted here, for the moment it takes to send a message.
 type Bridge struct {
-	repo   Repository
-	enc    *Encryptor
-	sender *Sender
-	logger *slog.Logger
+	service *Service
+	logger  *slog.Logger
 }
 
-func NewBridge(
-	repo Repository,
-	enc *Encryptor,
-	sender *Sender,
-	logger *slog.Logger,
-) *Bridge {
+func NewBridge(service *Service, logger *slog.Logger) *Bridge {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Bridge{repo: repo, enc: enc, sender: sender, logger: logger}
+	return &Bridge{service: service, logger: logger}
 }
 
-// LoadChannels implements alerts.ChannelLoader. Returns every linked
-// destination for the user — Slack/Discord webhook channels plus the
-// Telegram bot if it's been linked. Decryption errors mark the channel
-// invalid and skip it.
+// LoadChannels implements alerts.ChannelLoader. A channel that is marked as
+// invalid must not get any alerts.
 func (b *Bridge) LoadChannels(
 	ctx context.Context,
 	userID string,
 ) ([]alerts.Channel, error) {
-	out := []alerts.Channel{}
-
-	channels, err := b.repo.ListChannels(ctx, userID)
+	stored, err := b.service.repo.ListChannels(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("load webhook channels: %w", err)
 	}
-	for _, ch := range channels {
-		if ch.Invalid {
-			continue
-		}
-		raw, decErr := b.enc.Decrypt(ch.ConfigEnc, ch.Nonce)
-		if decErr != nil {
-			b.logger.Warn("alerts: channel decrypt failed",
-				"channel_id", ch.ID, "type", ch.Type, "err", decErr)
-			continue
-		}
-		var cfg webhookChannelConfig
-		if jErr := json.Unmarshal(raw, &cfg); jErr != nil {
-			b.logger.Warn("alerts: channel config unmarshal failed",
-				"channel_id", ch.ID, "type", ch.Type, "err", jErr)
-			continue
-		}
-		out = append(out, alerts.Channel{
-			ID:         ch.ID,
-			Type:       ch.Type,
-			Label:      ch.Label,
-			WebhookURL: cfg.WebhookURL,
-		})
-	}
-
-	tw, err := b.repo.GetTelegramWebhook(ctx, userID)
-	if err == nil && tw != nil && tw.IsLinked() {
-		botToken, derr := b.enc.Decrypt(tw.BotTokenEnc, tw.BotTokenNonce)
-		if derr == nil && tw.ChatID != nil {
-			out = append(out, alerts.Channel{
-				ID:       "telegram:" + userID,
-				Type:     ChannelTypeTelegram,
-				Label:    "Telegram",
-				BotToken: string(botToken),
-				ChatID:   *tw.ChatID,
+	channels := make([]alerts.Channel, 0, len(stored)+1)
+	for _, ch := range stored {
+		if !ch.Invalid {
+			channels = append(channels, alerts.Channel{
+				ID: ch.ID, UserID: userID, Type: ch.Type,
 			})
 		}
 	}
 
-	return out, nil
+	tw, err := b.service.repo.GetTelegramWebhook(ctx, userID)
+	switch {
+	case errors.Is(err, core.ErrNotFound):
+	case err != nil:
+		b.logger.Warn("alerts: load telegram channel failed",
+			"user_id", userID, "err", err)
+	case tw.IsLinked() && !tw.Invalid:
+		channels = append(channels, alerts.Channel{
+			ID:     ChannelTypeTelegram + ":" + userID,
+			UserID: userID,
+			Type:   ChannelTypeTelegram,
+		})
+	}
+	return channels, nil
 }
 
-// SendAlert implements alerts.Notifier. Routes by channel type to the
-// matching transport on the Sender.
+// SendAlert implements alerts.Notifier.
 func (b *Bridge) SendAlert(
 	ctx context.Context,
 	ch alerts.Channel,
 	message string,
 ) error {
-	switch ch.Type {
-	case ChannelTypeSlack:
-		return b.sender.SendSlack(ctx, ch.WebhookURL, message)
-	case ChannelTypeDiscord:
-		return b.sender.SendDiscord(ctx, ch.WebhookURL, message)
-	case ChannelTypeTelegram:
-		return b.sender.SendTelegram(ctx, ch.BotToken, ch.ChatID, message)
-	default:
-		return fmt.Errorf("unsupported channel type: %s", ch.Type)
+	var err error
+	if ch.Type == ChannelTypeTelegram {
+		err = b.service.sendToTelegram(ctx, ch.UserID, message)
+	} else {
+		err = b.service.sendToChannel(ctx, ch.ID, ch.UserID, message)
 	}
+	if err == nil || isTemporary(err) {
+		return err
+	}
+	return backoff.Permanent(err)
 }

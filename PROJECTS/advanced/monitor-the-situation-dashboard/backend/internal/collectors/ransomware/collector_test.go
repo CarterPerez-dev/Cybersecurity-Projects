@@ -5,6 +5,7 @@ package ransomware_test
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -13,126 +14,142 @@ import (
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ransomware"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
 type stubFetcher struct {
-	victims []ransomware.Victim
+	mu    sync.Mutex
+	lists [][]ransomware.Victim
+	polls int
 }
 
 func (s *stubFetcher) FetchRecent(
 	context.Context,
 ) ([]ransomware.Victim, error) {
-	return s.victims, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := min(s.polls, len(s.lists)-1)
+	s.polls++
+	return s.lists[current], nil
 }
 
-type stubRansomRepo struct {
-	mu       sync.Mutex
-	inserted []string
-	known    map[string]bool
+func (s *stubFetcher) Polls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.polls
 }
 
-func (r *stubRansomRepo) Insert(_ context.Context, row ransomware.Row) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.inserted = append(r.inserted, row.ID)
-	if r.known == nil {
-		r.known = map[string]bool{}
-	}
-	r.known[row.ID] = true
-	return nil
-}
-
-func (r *stubRansomRepo) KnownIDs(
-	_ context.Context,
-	ids []string,
-) (map[string]bool, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make(map[string]bool)
-	for _, id := range ids {
-		if r.known[id] {
-			out[id] = true
-		}
-	}
-	return out, nil
-}
-
-func (r *stubRansomRepo) Inserted() []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]string, len(r.inserted))
-	copy(out, r.inserted)
-	return out
-}
-
-type stubRansomEmitter struct {
+type stubEmitter struct {
 	mu     sync.Mutex
 	events []events.Event
 }
 
-func (e *stubRansomEmitter) Emit(ev events.Event) {
+func (e *stubEmitter) Emit(ev events.Event) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.events = append(e.events, ev)
 }
 
-func (e *stubRansomEmitter) Events() []events.Event {
+func (e *stubEmitter) Titles(t *testing.T) []string {
+	t.Helper()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]events.Event, len(e.events))
-	copy(out, e.events)
-	return out
-}
-
-type stubRansomState struct{}
-
-func (stubRansomState) RecordSuccess(context.Context, string, int64) {}
-func (stubRansomState) RecordError(context.Context, string, string)  {}
-
-func TestCollector_OnlyEmitsNewVictims(t *testing.T) {
-	now := time.Now().UTC()
-	known := ransomware.Victim{
-		PostTitle:  "Old",
-		GroupName:  "lockbit",
-		Discovered: now.Add(-time.Hour),
-	}
-	new1 := ransomware.Victim{
-		PostTitle:  "Acme",
-		GroupName:  "blackcat",
-		Discovered: now,
-	}
-	new2 := ransomware.Victim{
-		PostTitle:  "Banco",
-		GroupName:  "play",
-		Discovered: now,
-	}
-
-	ftch := &stubFetcher{victims: []ransomware.Victim{known, new1, new2}}
-	repo := &stubRansomRepo{known: map[string]bool{known.ID(): true}}
-	emt := &stubRansomEmitter{}
-
-	c := ransomware.NewCollector(ransomware.CollectorConfig{
-		Interval: 30 * time.Millisecond,
-		Fetcher:  ftch,
-		Repo:     repo,
-		Emitter:  emt,
-		State:    stubRansomState{},
-	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		50*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-
-	inserted := repo.Inserted()
-	require.Len(t, inserted, 2)
-
-	evs := emt.Events()
-	require.Len(t, evs, 2)
-	for _, ev := range evs {
+	titles := []string{}
+	for _, ev := range e.events {
 		require.Equal(t, events.TopicRansomwareVictim, ev.Topic)
 		require.Equal(t, ransomware.Name, ev.Source)
+		raw, ok := ev.Payload.(json.RawMessage)
+		require.True(t, ok)
+		var victim ransomware.Victim
+		require.NoError(t, json.Unmarshal(raw, &victim))
+		titles = append(titles, victim.PostTitle)
 	}
+	return titles
+}
+
+type stubState struct {
+	mu        sync.Mutex
+	successes int
+	failures  []string
+}
+
+func (s *stubState) RecordSuccess(context.Context, string, int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.successes++
+}
+
+func (s *stubState) RecordError(_ context.Context, _, msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failures = append(s.failures, msg)
+}
+
+func runUntil(
+	t *testing.T,
+	cfg ransomware.CollectorConfig,
+	done func() bool,
+) {
+	t.Helper()
+	cfg.Interval = 5 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- ransomware.NewCollector(cfg).Run(ctx) }()
+
+	require.Eventually(t, done, 10*time.Second, 5*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-stopped, context.Canceled)
+}
+
+func TestCollector_AnnouncesAVictimOnceAndStoresChanges(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	acme := ransomware.Victim{
+		PostTitle: "Acme", GroupName: "lockbit", Discovered: now,
+	}
+	located := acme
+	located.Country, located.Activity = "US", "Healthcare"
+	banco := ransomware.Victim{
+		PostTitle: "Banco", GroupName: "play", Discovered: now.Add(time.Hour),
+	}
+
+	repo := ransomware.NewRepo(testdb.New(t))
+	fetcher := &stubFetcher{lists: [][]ransomware.Victim{
+		{acme}, {banco, located},
+	}}
+	emitter, state := &stubEmitter{}, &stubState{}
+	runUntil(t, ransomware.CollectorConfig{
+		Fetcher: fetcher, Repo: repo, Emitter: emitter, State: state,
+	}, func() bool { return fetcher.Polls() > 3 })
+
+	require.Positive(t, state.successes)
+	require.Equal(t, []string{"Acme", "Banco"}, emitter.Titles(t))
+	stored, err := repo.Recent(context.Background(), 10)
+	require.NoError(t, err)
+	require.Len(t, stored, 2)
+	require.Equal(t, "Banco", stored[0].PostTitle)
+	require.Equal(t, "US", stored[1].Country)
+	require.Equal(t, "Healthcare", stored[1].Sector)
+	require.Contains(t, string(stored[1].Payload), `"US"`)
+}
+
+func TestCollector_StoreErrorRecordsState(t *testing.T) {
+	db := testdb.New(t)
+	_, err := db.Exec(`ALTER TABLE ransomware_victims ADD CHECK (false)`)
+	require.NoError(t, err)
+	fetcher := &stubFetcher{lists: [][]ransomware.Victim{
+		{{PostTitle: "Acme", GroupName: "lockbit"}},
+	}}
+	emitter, state := &stubEmitter{}, &stubState{}
+
+	runUntil(t, ransomware.CollectorConfig{
+		Fetcher: fetcher,
+		Repo:    ransomware.NewRepo(db),
+		Emitter: emitter,
+		State:   state,
+	}, func() bool { return fetcher.Polls() > 1 })
+
+	require.Zero(t, state.successes)
+	require.NotEmpty(t, state.failures)
+	require.Empty(t, emitter.Titles(t))
 }

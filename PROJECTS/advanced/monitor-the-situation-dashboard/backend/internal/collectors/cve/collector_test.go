@@ -6,6 +6,8 @@ package cve_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -14,183 +16,442 @@ import (
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cve"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
+const nvdMaxRange = 120 * 24 * time.Hour
+
 type stubNVD struct {
-	resp cve.NVDResponse
-	err  error
+	mu       sync.Mutex
+	cves     []cve.NVDVulnRoot
+	failures int
 }
 
 func (s *stubNVD) Fetch(
-	context.Context,
-	time.Time,
-	time.Time,
+	_ context.Context,
+	start, end time.Time,
 ) (cve.NVDResponse, error) {
-	return s.resp, s.err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failures > 0 {
+		s.failures--
+		return cve.NVDResponse{}, errors.New("nvd is down")
+	}
+	if end.Sub(start) > nvdMaxRange {
+		return cve.NVDResponse{}, errors.New("the range is too long")
+	}
+	var resp cve.NVDResponse
+	for _, v := range s.cves {
+		modified := v.CVE.LastModified.Time
+		if !modified.Before(start) && !modified.After(end) {
+			resp.Vulnerabilities = append(resp.Vulnerabilities, v)
+		}
+	}
+	return resp, nil
+}
+
+func (s *stubNVD) Publish(
+	id string,
+	published, modified time.Time,
+	score float64,
+) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cves = slices.DeleteFunc(s.cves, func(v cve.NVDVulnRoot) bool {
+		return v.CVE.ID == id
+	})
+	v := cve.NVDVulnRoot{CVE: cve.NVDCVE{
+		ID:           id,
+		Published:    cve.NVDTime{Time: published},
+		LastModified: cve.NVDTime{Time: modified},
+	}}
+	if score > 0 {
+		v.CVE.Metrics.CVSSv31 = []cve.NVDMetricEntry{{
+			CVSSData: cve.NVDCVSSData{
+				BaseScore: score, BaseSeverity: "CRITICAL",
+			},
+		}}
+	}
+	s.cves = append([]cve.NVDVulnRoot{v}, s.cves...)
 }
 
 type stubEPSS struct {
+	failures int
+
+	mu     sync.Mutex
 	scores map[string]cve.EPSSScore
-	err    error
+	asked  []string
 }
 
 func (s *stubEPSS) LookupBatch(
-	context.Context,
-	[]string,
-) (map[string]cve.EPSSScore, error) {
-	return s.scores, s.err
-}
-
-type stubCVERepo struct {
-	mu      sync.Mutex
-	upserts map[string]cve.Row
-	patches map[string][2]float64
-}
-
-func newStubCVERepo() *stubCVERepo {
-	return &stubCVERepo{
-		upserts: map[string]cve.Row{},
-		patches: map[string][2]float64{},
-	}
-}
-
-func (r *stubCVERepo) Upsert(_ context.Context, row cve.Row) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.upserts[row.CveID] = row
-	return nil
-}
-
-func (r *stubCVERepo) UpdateEPSS(
 	_ context.Context,
-	id string,
-	score, pct float64,
-) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.patches[id] = [2]float64{score, pct}
-	return nil
+	ids []string,
+) (map[string]cve.EPSSScore, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if s.failures > 0 {
+		s.failures--
+		return nil, errors.New("first.org is down")
+	}
+	s.asked = append(s.asked, ids...)
+	return s.scores, nil
 }
 
-func (r *stubCVERepo) Upserts() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.upserts)
+func (s *stubEPSS) Publish(percentiles map[string]float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scores = scores(percentiles)
 }
 
-func (r *stubCVERepo) Patches() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.patches)
-}
-
-type stubCVEEmitter struct {
+type stubEmitter struct {
 	mu     sync.Mutex
 	events []events.Event
 }
 
-func (e *stubCVEEmitter) Emit(ev events.Event) {
+func (e *stubEmitter) Emit(ev events.Event) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.events = append(e.events, ev)
 }
 
-func (e *stubCVEEmitter) Events() []events.Event {
+func (e *stubEmitter) Rows(t *testing.T) []cve.Row {
+	t.Helper()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]events.Event, len(e.events))
-	copy(out, e.events)
-	return out
-}
-
-type stubCVEState struct{}
-
-func (stubCVEState) RecordSuccess(context.Context, string, int64) {}
-func (stubCVEState) RecordError(context.Context, string, string)  {}
-
-func TestCVECollector_FetchesEnrichesAndEmits(t *testing.T) {
-	now := time.Now().UTC()
-	nvd := &stubNVD{resp: cve.NVDResponse{
-		Vulnerabilities: []cve.NVDVulnRoot{
-			{CVE: cve.NVDCVE{
-				ID:           "CVE-2026-0001",
-				Published:    cve.NVDTime{Time: now.Add(-time.Hour)},
-				LastModified: cve.NVDTime{Time: now},
-				Metrics: cve.NVDMetrics{CVSSv31: []cve.NVDMetricEntry{
-					{
-						CVSSData: cve.NVDCVSSData{
-							BaseScore:    9.8,
-							BaseSeverity: "CRITICAL",
-						},
-					},
-				}},
-			}},
-			{CVE: cve.NVDCVE{
-				ID:           "CVE-2026-0002",
-				Published:    cve.NVDTime{Time: now.Add(-time.Hour)},
-				LastModified: cve.NVDTime{Time: now},
-			}},
-		},
-	}}
-	epss := &stubEPSS{scores: map[string]cve.EPSSScore{
-		"CVE-2026-0001": {CveID: "CVE-2026-0001", Score: 0.9, Percentile: 0.99},
-		"CVE-2026-0002": {CveID: "CVE-2026-0002", Score: 0.1, Percentile: 0.5},
-	}}
-	repo := newStubCVERepo()
-	emt := &stubCVEEmitter{}
-
-	c := cve.NewCollector(cve.CollectorConfig{
-		Interval: 30 * time.Millisecond,
-		NVD:      nvd,
-		EPSS:     epss,
-		Repo:     repo,
-		Emitter:  emt,
-		State:    stubCVEState{},
-	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		50*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-
-	require.GreaterOrEqual(t, repo.Upserts(), 2)
-	require.GreaterOrEqual(t, repo.Patches(), 2)
-
-	evs := emt.Events()
-	require.GreaterOrEqual(t, len(evs), 2)
-	for _, ev := range evs {
+	rows := make([]cve.Row, 0, len(e.events))
+	for _, ev := range e.events {
 		require.Equal(t, events.TopicCVENew, ev.Topic)
 		require.Equal(t, cve.Name, ev.Source)
 		raw, ok := ev.Payload.(json.RawMessage)
 		require.True(t, ok)
-		require.Contains(t, string(raw), "CVE-2026-")
+		var row cve.Row
+		require.NoError(t, json.Unmarshal(raw, &row))
+		rows = append(rows, row)
 	}
+	return rows
 }
 
-func TestCVECollector_NVDFetchErrorRecordsState(t *testing.T) {
-	nvd := &stubNVD{err: context.DeadlineExceeded}
-	repo := newStubCVERepo()
-	emt := &stubCVEEmitter{}
+func (e *stubEmitter) IDs(t *testing.T) []string {
+	t.Helper()
+	return ids(e.Rows(t))
+}
 
-	c := cve.NewCollector(cve.CollectorConfig{
-		Interval: 20 * time.Millisecond,
+func ids(rows []cve.Row) []string {
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.CveID)
+	}
+	return out
+}
+
+type stubState struct {
+	mu        sync.Mutex
+	successes int
+	failures  []string
+}
+
+func (s *stubState) RecordSuccess(context.Context, string, int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.successes++
+}
+
+func (s *stubState) RecordError(_ context.Context, _, errMsg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failures = append(s.failures, errMsg)
+}
+
+func (s *stubState) Polls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.successes + len(s.failures)
+}
+
+func runUntil(t *testing.T, cfg cve.CollectorConfig, done func() bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- cve.NewCollector(cfg).Run(ctx) }()
+
+	require.Eventually(t, done, 10*time.Second, 5*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-stopped, context.Canceled)
+}
+
+func TestCollector_StoresAndEmitsWithScoreAndKEVFlag(t *testing.T) {
+	db := testdb.New(t)
+	addToKEV(t, db, "CVE-2026-0001")
+	now := time.Now().UTC()
+	nvd := &stubNVD{}
+	nvd.Publish(
+		"CVE-2026-0001", now.Add(-time.Hour), now.Add(-time.Minute), 9.8)
+	nvd.Publish(
+		"CVE-2026-0002", now.Add(-time.Hour), now.Add(-time.Second), 0)
+	emitter, state := &stubEmitter{}, &stubState{}
+
+	runUntil(t, cve.CollectorConfig{
+		Interval: time.Hour,
+		NVD:      nvd,
+		EPSS: &stubEPSS{scores: scores(map[string]float64{
+			"CVE-2026-0001": 0.99,
+		})},
+		Repo:    cve.NewRepo(db),
+		Emitter: emitter,
+		State:   state,
+	}, func() bool { return state.Polls() == 1 })
+
+	emitted := emitter.Rows(t)
+	require.Len(t, emitted, 2)
+	require.Equal(t, "CVE-2026-0001", emitted[0].CveID)
+	require.InDelta(t, 9.8, emitted[0].CVSS, 0.0001)
+	require.InDelta(t, 0.99, *emitted[0].EPSSPercentile, 0.0001)
+	require.True(t, emitted[0].InKEV)
+	require.Equal(t, "CVE-2026-0002", emitted[1].CveID)
+	require.Nil(t, emitted[1].EPSSPercentile)
+	require.False(t, emitted[1].InKEV)
+
+	stored, err := cve.NewRepo(db).RecentByLastModified(t.Context(), 5)
+	require.NoError(t, err)
+	require.Len(t, stored, 2)
+	require.InDelta(t, 0.99, *stored[1].EPSSPercentile, 0.0001)
+}
+
+func TestCollector_AnOutageLosesNoCVE(t *testing.T) {
+	repo := cve.NewRepo(testdb.New(t))
+	now := time.Now().UTC()
+	nvd := &stubNVD{}
+	runUntilStored := func(want ...string) {
+		runUntil(t, cve.CollectorConfig{
+			Interval: 10 * time.Millisecond,
+			NVD:      nvd,
+			EPSS:     &stubEPSS{},
+			Repo:     repo,
+			Emitter:  &stubEmitter{},
+			State:    &stubState{},
+		}, func() bool {
+			rows, err := repo.RecentByLastModified(t.Context(), 10)
+			return err == nil && slices.Equal(ids(rows), want)
+		})
+	}
+
+	published := now.AddDate(-1, 0, 0)
+	nvd.Publish("CVE-2026-0001", published, now.Add(-23*time.Hour), 0)
+	runUntilStored("CVE-2026-0001")
+
+	nvd.Publish("CVE-2026-0002", published, now.Add(-22*time.Hour), 0)
+	nvd.failures = 1
+	runUntilStored("CVE-2026-0002", "CVE-2026-0001")
+}
+
+func TestCollector_CatchesUpAfterMonths(t *testing.T) {
+	repo := cve.NewRepo(testdb.New(t))
+	now := time.Now().UTC()
+	store(t, repo, "CVE-2025-0001", now.AddDate(0, 0, -300))
+	nvd := &stubNVD{}
+	for id, days := range map[string]int{
+		"CVE-2025-0002": 290, "CVE-2025-0003": 100, "CVE-2026-0001": 1,
+	} {
+		modified := now.AddDate(0, 0, -days)
+		nvd.Publish(id, modified, modified, 0)
+	}
+
+	state := &stubState{}
+	runUntil(t, cve.CollectorConfig{
+		Interval: time.Hour,
 		NVD:      nvd,
 		EPSS:     &stubEPSS{},
 		Repo:     repo,
-		Emitter:  emt,
-		State:    stubCVEState{},
+		Emitter:  &stubEmitter{},
+		State:    state,
+	}, func() bool { return state.Polls() == 1 })
+
+	stored, err := repo.RecentByLastModified(t.Context(), 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"CVE-2026-0001", "CVE-2025-0003", "CVE-2025-0002", "CVE-2025-0001",
+	}, ids(stored))
+}
+
+type failingRepo struct {
+	*cve.Repo
+	failures map[string]int
+}
+
+func (r failingRepo) Upsert(
+	ctx context.Context,
+	row cve.Row,
+) (cve.Row, *cve.Rating, error) {
+	if r.failures[row.CveID] > 0 {
+		r.failures[row.CveID]--
+		return cve.Row{}, nil, errors.New("connection reset")
+	}
+	return r.Repo.Upsert(ctx, row)
+}
+
+func TestCollector_RepeatsTheCVEsItCouldNotStore(t *testing.T) {
+	repo := cve.NewRepo(testdb.New(t))
+	now := time.Now().UTC()
+	nvd := &stubNVD{}
+	for i, id := range []string{
+		"CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003",
+	} {
+		modified := now.Add(time.Duration(i-10) * time.Hour)
+		nvd.Publish(id, modified, modified, 0)
+	}
+	emitter, state := &stubEmitter{}, &stubState{}
+
+	runUntil(t, cve.CollectorConfig{
+		Interval: 10 * time.Millisecond,
+		NVD:      nvd,
+		EPSS:     &stubEPSS{},
+		Repo: failingRepo{
+			Repo: repo, failures: map[string]int{"CVE-2026-0002": 1},
+		},
+		Emitter: emitter,
+		State:   state,
+	}, func() bool { return len(emitter.Rows(t)) == 3 })
+
+	require.Equal(t, []string{"connection reset"}, state.failures)
+	require.Equal(t, []string{
+		"CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003",
+	}, emitter.IDs(t))
+}
+
+func TestCollector_EmitsNewCVEsAndNewRatingsOnly(t *testing.T) {
+	db := testdb.New(t)
+	now := time.Now().UTC()
+	yesterday := now.AddDate(0, 0, -1)
+	nvd, epss := &stubNVD{}, &stubEPSS{}
+	nvd.Publish(
+		"CVE-2017-0001", now.AddDate(-9, 0, 0), now.Add(-time.Hour), 9.8)
+	nvd.Publish("CVE-2026-0001", yesterday, now.Add(-time.Hour), 0)
+	emitter := &stubEmitter{}
+
+	poll := func(want ...string) {
+		t.Helper()
+		before := len(emitter.Rows(t))
+		state := &stubState{}
+		runUntil(t, cve.CollectorConfig{
+			Interval: 10 * time.Millisecond,
+			NVD:      nvd,
+			EPSS:     epss,
+			Repo:     cve.NewRepo(db),
+			Emitter:  emitter,
+			State:    state,
+		}, func() bool { return state.Polls() >= 3 })
+		require.Equal(t, append([]string{}, want...),
+			emitter.IDs(t)[before:])
+	}
+
+	poll("CVE-2026-0001")
+
+	nvd.Publish("CVE-2026-0001", yesterday, now.Add(-time.Minute), 0)
+	poll()
+
+	nvd.Publish("CVE-2026-0001", yesterday, now.Add(-time.Second), 9.1)
+	poll("CVE-2026-0001")
+
+	epss.Publish(map[string]float64{"CVE-2026-0001": 0.96})
+	poll("CVE-2026-0001")
+}
+
+func TestCollector_AnnouncesARiseOnceIfPollAndRefreshSeeIt(t *testing.T) {
+	db := testdb.New(t)
+	yesterday := time.Now().UTC().AddDate(0, 0, -1)
+	store(t, cve.NewRepo(db), "CVE-2026-0001", yesterday)
+	nvd := &stubNVD{}
+	nvd.Publish("CVE-2026-0001", yesterday, yesterday, 5.0)
+	emitter, state := &stubEmitter{}, &stubState{}
+
+	// A statement that waits for this row has already read the old score.
+	row, err := db.Beginx()
+	require.NoError(t, err)
+	_, err = row.Exec(`SELECT FROM cve_events FOR UPDATE`)
+	require.NoError(t, err)
+	isLocked := true
+	isWaiting := func() (waits bool) {
+		require.NoError(t, db.Get(&waits, `
+			SELECT count(*) > 0 FROM pg_stat_activity
+			 WHERE datname = current_database() AND wait_event_type = 'Lock'`))
+		return waits
+	}
+
+	runUntil(t, cve.CollectorConfig{
+		Interval: time.Hour,
+		NVD:      nvd,
+		EPSS: &stubEPSS{scores: scores(map[string]float64{
+			"CVE-2026-0001": 0.96,
+		})},
+		Repo:    cve.NewRepo(db),
+		Emitter: emitter,
+		State:   state,
+	}, func() bool {
+		if isLocked && isWaiting() {
+			time.Sleep(100 * time.Millisecond)
+			require.NoError(t, row.Commit())
+			isLocked = false
+		}
+		return state.Polls() == 1 && !isWaiting()
 	})
 
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		30*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
+	require.Equal(t, []string{"CVE-2026-0001"}, emitter.IDs(t))
+}
 
-	require.Zero(t, repo.Upserts())
-	require.Zero(t, repo.Patches())
-	require.Empty(t, emt.Events())
+func TestCollector_RefreshesTheScoresOfRecentCVEs(t *testing.T) {
+	repo := cve.NewRepo(testdb.New(t))
+	store(t, repo, "CVE-2026-0001", time.Now().AddDate(0, 0, -2))
+	store(t, repo, "CVE-2026-0002", time.Now().AddDate(0, 0, -29))
+	store(t, repo, "CVE-2025-0001", time.Now().AddDate(0, 0, -31))
+	emitter := &stubEmitter{}
+	epss := &stubEPSS{failures: 1, scores: scores(map[string]float64{
+		"CVE-2026-0001": 0.97, "CVE-2026-0002": 0.4,
+	})}
+
+	runUntil(t, cve.CollectorConfig{
+		Interval: 10 * time.Millisecond,
+		NVD:      &stubNVD{},
+		EPSS:     epss,
+		Repo:     repo,
+		Emitter:  emitter,
+		State:    &stubState{},
+	}, func() bool { return len(emitter.Rows(t)) > 0 })
+
+	slices.Sort(epss.asked)
+	require.Equal(t, []string{"CVE-2026-0001", "CVE-2026-0002"}, epss.asked)
+
+	emitted := emitter.Rows(t)
+	require.Len(t, emitted, 1)
+	require.Equal(t, "CVE-2026-0001", emitted[0].CveID)
+	require.InDelta(t, 0.97, *emitted[0].EPSSPercentile, 0.0001)
+
+	stored, err := repo.RecentByLastModified(t.Context(), 5)
+	require.NoError(t, err)
+	require.Len(t, stored, 3)
+	require.InDelta(t, 0.4, *stored[1].EPSSPercentile, 0.0001)
+	require.Nil(t, stored[2].EPSSPercentile)
+}
+
+func TestCollector_NVDFetchErrorRecordsState(t *testing.T) {
+	repo := cve.NewRepo(testdb.New(t))
+	emitter, state := &stubEmitter{}, &stubState{}
+
+	runUntil(t, cve.CollectorConfig{
+		Interval: time.Hour,
+		NVD:      &stubNVD{failures: 1},
+		EPSS:     &stubEPSS{},
+		Repo:     repo,
+		Emitter:  emitter,
+		State:    state,
+	}, func() bool { return state.Polls() == 1 })
+
+	require.Equal(t, []string{"nvd is down"}, state.failures)
+	require.Empty(t, emitter.Rows(t))
+	stored, err := repo.RecentByLastModified(t.Context(), 5)
+	require.NoError(t, err)
+	require.Empty(t, stored)
 }

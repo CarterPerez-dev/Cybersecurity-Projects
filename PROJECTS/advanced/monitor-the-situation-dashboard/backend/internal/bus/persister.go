@@ -3,14 +3,12 @@
 
 package bus
 
-import (
-	"context"
-
-	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
-)
+import "github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 
 type Persister interface {
-	Save(ctx context.Context, ev events.Event) error
+	// Save must not wait for a database. The bus delivers nothing until it
+	// returns.
+	Save(topic events.Topic, payload []byte)
 }
 
 type Broadcaster interface {
