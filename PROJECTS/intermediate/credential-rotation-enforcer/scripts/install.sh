@@ -19,6 +19,8 @@ BINARY="cre"
 REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 DEFAULT_BRANCH="main"
 MIN_CRYSTAL="1.20.0"
+CRYSTAL_VERSION="1.22.3"
+CRYSTAL_DOWNLOADS="https://github.com/crystal-lang/crystal/releases/download/${CRYSTAL_VERSION}"
 
 START_PATH="$PATH"
 INSTALL_DIR="${CRE_INSTALL_DIR:-$HOME/.local/bin}"
@@ -40,8 +42,10 @@ die()  { printf '%s\n' "  ${RED}x $*${RESET}" >&2; exit 1; }
 header(){ printf '\n%s\n\n' "${BOLD}${CYAN}--- $* ---${RESET}" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+TMP_DIR=""
 finish() {
     local status=$?
+    if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
 }
 trap finish EXIT
@@ -79,6 +83,12 @@ pkg_install() {
     else return 1; fi
 } >&2
 
+download() {
+    if   have curl; then curl -fsSL "$1" -o "$2" || return 1
+    elif have wget; then wget -qO "$2" "$1" || return 1
+    else die "need curl or wget"; fi
+}
+
 # ============================================================================
 # Args
 # ============================================================================
@@ -115,8 +125,12 @@ case "$OS" in
     *) die "unsupported OS: $OS" ;;
 esac
 case "$ARCH" in
-    x86_64|amd64) ARCH="amd64" ;;
-    aarch64|arm64) ARCH="arm64" ;;
+    x86_64|amd64)
+        CRYSTAL_ARCHIVE="crystal-${CRYSTAL_VERSION}-1-linux-x86_64-bundled.tar.gz"
+        CRYSTAL_SHA256="140302ecb6316b6202895caf3a4764810a0d60b0ca2d81c8156891171dc2ff60" ;;
+    aarch64|arm64)
+        CRYSTAL_ARCHIVE="crystal-${CRYSTAL_VERSION}-1-linux-aarch64-bundled.tar.gz"
+        CRYSTAL_SHA256="cb6656dd631517e376a068c4567d59c07a88dc3b41e42d2e03e7c20be290e112" ;;
     *) die "unsupported architecture: $ARCH" ;;
 esac
 
@@ -148,48 +162,70 @@ resolve_project() {
 # ============================================================================
 # Crystal toolchain
 # ============================================================================
-install_crystal() {
-    info "installing Crystal"
-    if have apt-get || have dnf || have zypper; then
-        if   have curl; then curl -fsSL https://crystal-lang.org/install.sh | $SUDO bash >&2
-        elif have wget; then wget -qO- https://crystal-lang.org/install.sh | $SUDO bash >&2
-        else die "need curl or wget to install Crystal (or see https://crystal-lang.org/install/)"; fi
-    elif have pacman; then pkg_install crystal shards
-    elif have brew;   then pkg_install crystal
-    else die "could not auto-install Crystal; see https://crystal-lang.org/install/"; fi
+crystal_version() {
+    crystal --version 2>/dev/null | sed -nE 's/^Crystal ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p'
 }
 
-ensure_crystal() {
-    if have crystal; then
-        local ver; ver="$(crystal version 2>/dev/null | head -1 | awk '{print $2}')"
-        if [ -n "$ver" ] && [ "$(printf '%s\n%s\n' "$MIN_CRYSTAL" "$ver" | sort -V | head -1)" != "$MIN_CRYSTAL" ]; then
-            warn "Crystal $ver is older than $MIN_CRYSTAL, upgrading"
-            install_crystal
-        else
-            ok "Crystal ${ver:-detected}"
-        fi
-    else
-        install_crystal
-    fi
-    have crystal || die "Crystal still not on PATH after install; open a new shell and re-run"
-    have shards  || die "shards (Crystal's dependency manager) not found after install"
+at_least() {
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
 }
 
-# ============================================================================
-# System build libraries (sqlite3 + Crystal's compile/runtime libs)
-# ============================================================================
-ensure_build_deps() {
-    if [ -e /usr/include/sqlite3.h ] || [ -e /opt/homebrew/include/sqlite3.h ] || [ -e /usr/local/include/sqlite3.h ]; then
+fetch_crystal() {
+    if [ "$OS" = darwin ]; then
+        info "installing Crystal"
+        pkg_install crystal || die "could not install Crystal; see https://crystal-lang.org/install/"
         return
     fi
-    info "installing build libraries (sqlite3 + ssl/pcre2/gmp/event)"
-    if   have apt-get; then pkg_install libsqlite3-dev libssl-dev libpcre2-dev libgmp-dev libevent-dev zlib1g-dev libyaml-dev pkg-config build-essential
-    elif have dnf;     then pkg_install sqlite-devel openssl-devel pcre2-devel gmp-devel libevent-devel zlib-devel libyaml-devel gcc make
-    elif have pacman;  then pkg_install sqlite openssl pcre2 gmp libevent libyaml pkgconf
-    elif have zypper;  then pkg_install sqlite3-devel libopenssl-devel pcre2-devel gmp-devel libevent-devel zlib-devel libyaml-devel gcc make
-    elif have apk;     then pkg_install sqlite-dev openssl-dev pcre2-dev gmp-dev libevent-dev zlib-dev yaml-dev build-base
-    elif have brew;    then pkg_install sqlite
-    else warn "unknown package manager; make sure that sqlite3 and Crystal's build libraries are installed"; fi
+    info "downloading Crystal ${CRYSTAL_VERSION} for this build only"
+    download "${CRYSTAL_DOWNLOADS}/${CRYSTAL_ARCHIVE}" "$TMP_DIR/crystal.tar.gz" \
+        || die "failed to download ${CRYSTAL_ARCHIVE} from github.com/crystal-lang/crystal"
+    [ "$(sha256sum "$TMP_DIR/crystal.tar.gz" | cut -d' ' -f1)" = "$CRYSTAL_SHA256" ] \
+        || die "${CRYSTAL_ARCHIVE} does not match its checksum"
+    tar -C "$TMP_DIR" -xzf "$TMP_DIR/crystal.tar.gz" || die "failed to unpack Crystal"
+    export PATH="$TMP_DIR/crystal-${CRYSTAL_VERSION}-1/bin:$PATH"
+    # The archive brings libraries that only link against glibc, so Alpine has
+    # to use its own
+    if have apk; then export CRYSTAL_LIBRARY_PATH="/usr/lib"; fi
+}
+
+need_crystal() {
+    local current=""
+    if have crystal && have shards; then
+        current="$(crystal_version)" || current=""
+        if [ -n "$current" ] && at_least "$MIN_CRYSTAL" "$current"; then ok "Crystal $current"; return; fi
+        warn "$(command -v crystal) is not Crystal ${MIN_CRYSTAL} or newer and cannot build this"
+    fi
+    fetch_crystal
+    hash -r
+    current="$(crystal_version)" || current=""
+    if [ -z "$current" ] || ! have shards; then die "Crystal does not run on this machine"; fi
+    ok "Crystal $current"
+}
+
+# ============================================================================
+# C compiler and libraries that cre is linked with
+# ============================================================================
+# Crystal learns from pkg-config which OpenSSL this is. Without an answer it
+# calls functions that OpenSSL 3 no longer has.
+links_libraries() {
+    local libraries=(-lsqlite3 -lssl -lcrypto -lz -lgmp)
+    if have apk; then libraries+=(-lgc -lpcre2-8); fi
+    if ! pkg-config --exists libssl libcrypto 2>/dev/null; then return 1; fi
+    printf 'int main(void) { return 0; }\n' \
+        | cc -x c - -o "$TMP_DIR/check" "${libraries[@]}" 2>/dev/null
+}
+
+need_libraries() {
+    if links_libraries; then return; fi
+    info "installing a C compiler, pkg-config, SQLite, OpenSSL, zlib, and GMP"
+    if   have apt-get; then pkg_install gcc libc6-dev pkg-config libsqlite3-dev libssl-dev zlib1g-dev libgmp-dev
+    elif have dnf;     then pkg_install gcc pkgconf-pkg-config sqlite-devel openssl-devel zlib-devel gmp-devel
+    elif have pacman;  then pkg_install gcc pkgconf sqlite openssl zlib gmp
+    elif have zypper;  then pkg_install gcc pkgconf-pkg-config sqlite3-devel libopenssl-devel zlib-devel gmp-devel
+    elif have apk;     then pkg_install gcc musl-dev pkgconf sqlite-dev openssl-dev zlib-dev gmp-dev gc-dev pcre2-dev
+    elif have brew;    then pkg_install sqlite; return
+    else die "no known package manager; install a C compiler, pkg-config, and the headers of SQLite, OpenSSL, zlib, and GMP, then re-run"; fi
+    links_libraries || die "cannot link SQLite, OpenSSL, zlib, and GMP; install their headers and pkg-config, then re-run"
 }
 
 # ============================================================================
@@ -197,6 +233,7 @@ ensure_build_deps() {
 # ============================================================================
 build_and_install() {
     header "Building cre (release)"
+    have git || { info "installing git, which shards fetches the dependencies with"; pkg_install git ca-certificates; }
     info "resolving shard dependencies"
     shards install --production >&2
     info "compiling the release binary"
@@ -208,34 +245,48 @@ build_and_install() {
     ok "installed cre -> ${INSTALL_DIR}/cre ($(du -h "$INSTALL_DIR/cre" | cut -f1))"
 }
 
+# How the user gets a shell that has read the files changed below
+NEW_SHELL="open a new one"
+
+add_to_path_in() {
+    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
+    if grep -qxF "$line" "$1" 2>/dev/null; then return; fi
+    if printf '\n%s\n' "$line" 2>/dev/null >> "$1"; then
+        ok "added $INSTALL_DIR to PATH in $1"
+    else
+        warn "cannot write to $1. Add this line to it yourself:  $line"
+    fi
+}
+
 wire_path() {
     case ":$PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
-    local shell rc=""
-    shell="$(basename "${SHELL:-bash}")"
-    case "$shell" in
-        zsh)  rc="$HOME/.zshrc" ;;
+    local login
+    case "$(basename "${SHELL:-bash}")" in
+        zsh)  add_to_path_in "$HOME/.zshrc" ;;
         fish) mkdir -p "$HOME/.config/fish/conf.d"
               echo "fish_add_path \"$INSTALL_DIR\"" > "$HOME/.config/fish/conf.d/cre.fish"
               ok "added $INSTALL_DIR to PATH (fish)" ;;
-        bash) # A login bash reads only the first of the last three, so creating
-              # .bash_profile would switch off the user's .bash_login or .profile.
-              for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
-                  [ -f "$rc" ] && break
-              done ;;
-        *)    rc="$HOME/.profile" ;;
+        bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
+              # else. One on macOS and a login over ssh read the first of the
+              # others, which often reads .bashrc in turn. Creating .bash_profile
+              # would switch off the user's .bash_login or .profile.
+              add_to_path_in "$HOME/.bashrc"
+              for login in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  [ -f "$login" ] && break
+              done
+              grep -qs '^[^#]*bashrc' "$login" || add_to_path_in "$login" ;;
+        *)    # What other shells read in a new terminal is up to each of them.
+              # All of them read this at a login.
+              add_to_path_in "$HOME/.profile"
+              NEW_SHELL="log in again" ;;
     esac
-    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
-    if [ -n "$rc" ] && ! grep -qxF "$line" "$rc" 2>/dev/null; then
-        printf '\n%s\n' "$line" >> "$rc"
-        ok "added $INSTALL_DIR to PATH in $rc"
-    fi
 }
 
 path_hint() {
     local found
     found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
     if [ -z "$found" ]; then
-        warn "this terminal does not find $BINARY yet; open a new one, or run:"
+        warn "this terminal does not find $BINARY yet; ${NEW_SHELL}, or run:"
         printf '\n%s\n\n' "      export PATH=\"$INSTALL_DIR:\$PATH\"" >&2
     elif ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then
         warn "$found comes first on your PATH, so typing $BINARY still runs that one"
@@ -252,8 +303,9 @@ main() {
     local project version
     project="$(resolve_project)"
     cd "$project"
-    ensure_crystal
-    ensure_build_deps
+    TMP_DIR="$(mktemp -d)"
+    need_crystal
+    need_libraries
     build_and_install
 
     header "Verify"
