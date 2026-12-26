@@ -4,7 +4,7 @@
 const std = @import("std");
 
 const EMPTY: u64 = std.math.maxInt(u64);
-const LOAD_NUM: usize = 7;
+const LOAD_NUM: usize = 8;
 const LOAD_DEN: usize = 10;
 const FMIX64_MUL: u64 = 0xff51afd7ed558ccd;
 const FMIX64_SHIFT: u6 = 33;
@@ -35,47 +35,41 @@ pub const Dedup = struct {
         return x;
     }
 
-    const PlaceResult = enum { inserted, duplicate, full };
-
-    fn place(slots: []u64, mask: usize, k: u64) PlaceResult {
-        var i: usize = @intCast(mix(k) & mask);
-        var probes: usize = 0;
-        while (probes <= mask) : (probes += 1) {
-            if (slots[i] == EMPTY) {
-                slots[i] = k;
-                return .inserted;
-            }
-            if (slots[i] == k) return .duplicate;
-            i = (i + 1) & mask;
-        }
-        return .full;
+    fn find(self: *const Dedup, k: u64) usize {
+        var i: usize = @intCast(mix(k) & self.mask);
+        while (self.slots[i] != EMPTY and self.slots[i] != k) i = (i + 1) & self.mask;
+        return i;
     }
 
     fn grow(self: *Dedup) !void {
-        const new_cap = (self.mask + 1) * 2;
-        const new_slots = try self.allocator.alloc(u64, new_cap);
-        @memset(new_slots, EMPTY);
-        const new_mask = new_cap - 1;
-        for (self.slots) |s| {
-            if (s != EMPTY) _ = place(new_slots, new_mask, s);
+        const old_len = self.slots.len;
+        self.slots = try self.allocator.realloc(self.slots, old_len * 2);
+        self.mask = self.slots.len - 1;
+        @memset(self.slots[old_len..], EMPTY);
+
+        // Moving the keys in probe order, starting behind an empty slot, never puts one behind a
+        // slot that has yet to be emptied. A gap there would hide the key from find().
+        const gap = std.mem.indexOfScalar(u64, self.slots, EMPTY).?;
+        for (1..old_len) |step| {
+            const at = (gap + step) & (old_len - 1);
+            const k = self.slots[at];
+            self.slots[at] = EMPTY;
+            if (k != EMPTY) self.slots[self.find(k)] = k;
         }
-        self.allocator.free(self.slots);
-        self.slots = new_slots;
-        self.mask = new_mask;
     }
 
     pub fn insert(self: *Dedup, k: u64) bool {
-        if ((self.len + 1) * LOAD_DEN > (self.mask + 1) * LOAD_NUM) {
+        if ((self.len + 1) * LOAD_DEN > self.slots.len * LOAD_NUM) {
             self.grow() catch {};
         }
-        return switch (place(self.slots, self.mask, k)) {
-            .inserted => blk: {
-                self.len += 1;
-                break :blk true;
-            },
-            .duplicate => false,
-            .full => true,
-        };
+        const slot = self.find(k);
+        if (self.slots[slot] == k) return false;
+        // Without memory to grow, the last empty slot stays empty, because it is what ends find().
+        if (self.len < self.mask) {
+            self.slots[slot] = k;
+            self.len += 1;
+        }
+        return true;
     }
 };
 
@@ -113,6 +107,42 @@ test "distinct keys are all retained across growth" {
         try std.testing.expect(!d.insert(key(0x08080000 + i, 80)));
     }
     try std.testing.expectEqual(@as(usize, 1000), d.len);
+}
+
+test "the table grows in place, without room for a second copy" {
+    var room: [1024]u64 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(std.mem.asBytes(&room));
+    var d = try Dedup.init(fixed.allocator(), 2);
+    for ([_]bool{ true, false }) |is_new| {
+        for (0..800) |port| try std.testing.expectEqual(is_new, d.insert(key(0x08080808, @intCast(port))));
+    }
+    try std.testing.expectEqual(@as(usize, 1024), d.slots.len);
+}
+
+test "insert agrees with a hash map on which keys are new, through every growth" {
+    var prng = std.Random.DefaultPrng.init(0xDED0);
+    const rand = prng.random();
+    for (0..200) |_| {
+        var d = try Dedup.init(std.testing.allocator, 2);
+        defer d.deinit();
+        var known = std.AutoHashMap(u64, void).init(std.testing.allocator);
+        defer known.deinit();
+        for (0..600) |_| {
+            const k = rand.uintLessThan(u64, 900);
+            const is_new = !(try known.getOrPut(k)).found_existing;
+            try std.testing.expectEqual(is_new, d.insert(k));
+        }
+        try std.testing.expectEqual(@as(usize, known.count()), d.len);
+    }
+}
+
+test "a table that cannot grow keeps what it knows and lets every other key through" {
+    var room: [8]u64 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(std.mem.asBytes(&room));
+    var d = try Dedup.init(fixed.allocator(), 8);
+    for (0..7) |port| try std.testing.expect(d.insert(key(0x08080808, @intCast(port))));
+    for (0..7) |port| try std.testing.expect(!d.insert(key(0x08080808, @intCast(port))));
+    for (7..20) |port| try std.testing.expect(d.insert(key(0x08080808, @intCast(port))));
 }
 
 test "the all-ones sentinel cannot collide with a real key" {

@@ -2,7 +2,7 @@
 // afpacket.zig
 
 const std = @import("std");
-const packet = @import("packet");
+const netutil = @import("netutil");
 
 const TPACKET_ALIGNMENT: usize = 16;
 
@@ -25,6 +25,8 @@ pub const tpacket2_hdr = extern struct {
 
 const TP_STATUS_AVAILABLE: u32 = 0;
 const TP_STATUS_SEND_REQUEST: u32 = 1;
+const TP_STATUS_SENDING: u32 = 2;
+const TP_STATUS_WRONG_FORMAT: u32 = 4;
 const DATA_OFFSET: usize = 32;
 
 comptime {
@@ -62,6 +64,14 @@ pub const Ring = struct {
         hdr.tp_len = @intCast(frame.len);
         @atomicStore(u32, &hdr.tp_status, TP_STATUS_SEND_REQUEST, .monotonic);
     }
+
+    pub fn pending(self: Ring) u64 {
+        var count: u64 = 0;
+        for (0..self.frame_nr) |idx| {
+            if (@atomicLoad(u32, &self.header(idx).tp_status, .monotonic) != TP_STATUS_AVAILABLE) count += 1;
+        }
+        return count;
+    }
 };
 
 const linux = std.os.linux;
@@ -86,13 +96,12 @@ pub const Backend = struct {
     ring: Ring,
     map: []align(std.heap.page_size_min) u8,
     sll: linux.sockaddr.ll,
+    link_down: bool = false,
 
     pub fn open(ifname: []const u8, cfg: RingConfig) OpenError!Backend {
-        const rc_sock = linux.socket(
-            linux.AF.PACKET,
-            linux.SOCK.RAW,
-            std.mem.nativeToBig(u16, @as(u16, linux.ETH.P.IP)),
-        );
+        // Protocol 0, here and in bind(), means this socket sends and never receives. Nobody reads
+        // from it, so with a protocol the kernel would fill its buffer with a copy of all traffic.
+        const rc_sock = linux.socket(linux.AF.PACKET, linux.SOCK.RAW | linux.SOCK.CLOEXEC, 0);
         switch (linux.errno(rc_sock)) {
             .SUCCESS => {},
             .PERM, .ACCES => return error.NeedCapNetRaw,
@@ -100,13 +109,7 @@ pub const Backend = struct {
         }
         const fd: i32 = @intCast(rc_sock);
         errdefer _ = linux.close(fd);
-
-        var ifr = std.mem.zeroes(linux.ifreq);
-        if (ifname.len >= ifr.ifrn.name.len) return error.IfIndexFailed;
-        @memcpy(ifr.ifrn.name[0..ifname.len], ifname);
-        if (linux.errno(linux.ioctl(fd, linux.SIOCGIFINDEX, @intFromPtr(&ifr))) != .SUCCESS)
-            return error.IfIndexFailed;
-        const ifindex: i32 = ifr.ifru.ivalue;
+        const ifindex = netutil.ifaceIndex(ifname) catch return error.IfIndexFailed;
 
         var ver: u32 = @backingInt(linux.tpacket_versions.V2);
         if (linux.errno(linux.setsockopt(fd, linux.SOL.PACKET, linux.PACKET.VERSION, std.mem.asBytes(&ver), @sizeOf(u32))) != .SUCCESS)
@@ -137,7 +140,6 @@ pub const Backend = struct {
 
         var sll = std.mem.zeroes(linux.sockaddr.ll);
         sll.family = linux.AF.PACKET;
-        sll.protocol = std.mem.nativeToBig(u16, @as(u16, linux.ETH.P.IP));
         sll.ifindex = ifindex;
         if (linux.errno(linux.bind(fd, @ptrCast(&sll), @sizeOf(linux.sockaddr.ll))) != .SUCCESS)
             return error.BindFailed;
@@ -151,6 +153,7 @@ pub const Backend = struct {
     }
 
     pub fn submit(self: *Backend, frame: []const u8) bool {
+        if (self.link_down) return false;
         const idx = self.ring.reserve() orelse return false;
         self.ring.fill(idx, frame);
         return true;
@@ -158,7 +161,19 @@ pub const Backend = struct {
 
     pub fn kick(self: *Backend) void {
         var dummy: u8 = 0;
-        _ = linux.sendto(self.fd, @ptrCast(&dummy), 0, 0, @ptrCast(&self.sll), @sizeOf(linux.sockaddr.ll));
+        const rc = linux.sendto(self.fd, @ptrCast(&dummy), 0, 0, @ptrCast(&self.sll), @sizeOf(linux.sockaddr.ll));
+        self.link_down = switch (linux.errno(rc)) {
+            .NETDOWN, .NXIO => true,
+            else => false,
+        };
+    }
+
+    pub fn pending(self: *const Backend) u64 {
+        return self.ring.pending();
+    }
+
+    pub fn lost(_: *const Backend) u64 {
+        return 0;
     }
 
     pub fn close(self: *Backend) void {
@@ -202,6 +217,24 @@ test "fill writes len, SEND_REQUEST status, and the frame bytes at the data offs
     try std.testing.expectEqual(@as(u32, payload.len), hdr.tp_len);
     try std.testing.expectEqual(TP_STATUS_SEND_REQUEST, @atomicLoad(u32, &hdr.tp_status, .monotonic));
     try std.testing.expectEqualSlices(u8, &payload, buf[DATA_OFFSET .. DATA_OFFSET + payload.len]);
+}
+
+test "pending counts every slot the kernel has not given back" {
+    const frame_size: usize = 2048;
+    const frame_nr: usize = 4;
+    const buf = try std.testing.allocator.alloc(u8, frame_size * frame_nr);
+    defer std.testing.allocator.free(buf);
+    @memset(buf, 0);
+    var ring = Ring.init(buf, frame_size, frame_nr);
+    try std.testing.expectEqual(@as(u64, 0), ring.pending());
+
+    for (0..3) |_| ring.fill(ring.reserve().?, &[_]u8{0x01});
+    try std.testing.expectEqual(@as(u64, 3), ring.pending());
+    @atomicStore(u32, &ring.header(0).tp_status, TP_STATUS_SENDING, .monotonic);
+    @atomicStore(u32, &ring.header(1).tp_status, TP_STATUS_WRONG_FORMAT, .monotonic);
+    try std.testing.expectEqual(@as(u64, 3), ring.pending());
+    @atomicStore(u32, &ring.header(0).tp_status, TP_STATUS_AVAILABLE, .monotonic);
+    try std.testing.expectEqual(@as(u64, 2), ring.pending());
 }
 
 test "a kernel-drained slot (status reset to AVAILABLE) is reusable" {

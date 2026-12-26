@@ -8,6 +8,9 @@ const ratelimit = @import("ratelimit");
 const cookie = @import("cookie");
 const packet = @import("packet");
 
+pub const default_stall_ns: u64 = 5 * std.time.ns_per_s;
+const drain_poll_ns: u64 = 100 * std.time.ns_per_us;
+
 fn submitFrame(sink: anytype, frame: []const u8) bool {
     if (!sink.submit(frame)) {
         @branchHint(.unlikely);
@@ -17,40 +20,69 @@ fn submitFrame(sink: anytype, frame: []const u8) bool {
     return true;
 }
 
+const Stall = struct {
+    limit_ns: u64,
+    since_ns: ?u64 = null,
+
+    fn moved(self: *Stall) void {
+        self.since_ns = null;
+    }
+
+    fn expired(self: *Stall, now_ns: u64) bool {
+        const since_ns = self.since_ns orelse now_ns;
+        self.since_ns = since_ns;
+        return now_ns - since_ns >= self.limit_ns;
+    }
+};
+
 pub fn run(
-    engine: *targets.Engine,
+    engine: anytype,
     tmpl: anytype,
     bucket: *ratelimit.TokenBucket,
     sink: anytype,
     clock: anytype,
-    max_packets: u64,
-    deadline_ns: u64,
+    max_targets: u64,
+    stall_ns: u64,
 ) u64 {
-    if (bucket.jitter != null) return runJittered(engine, tmpl, bucket, sink, clock, max_packets, deadline_ns);
+    var stall = Stall{ .limit_ns = stall_ns };
+    const queued = if (bucket.jitter == null)
+        queuePaced(engine, tmpl, bucket, sink, clock, max_targets, &stall)
+    else
+        queueJittered(engine, tmpl, bucket, sink, clock, max_targets, &stall);
+    const never_left = drain(sink, clock, &stall);
+    return queued -| never_left -| sink.lost();
+}
 
+fn queuePaced(
+    engine: anytype,
+    tmpl: anytype,
+    bucket: *ratelimit.TokenBucket,
+    sink: anytype,
+    clock: anytype,
+    max_targets: u64,
+    stall: *Stall,
+) u64 {
     bucket.prime(clock.now());
-    var sent: u64 = 0;
+    var queued: u64 = 0;
     var probes: u64 = 0;
     var cursor: usize = 0;
     var frame: [@TypeOf(tmpl.*).max_frame_len]u8 = undefined;
     const vc = tmpl.variantCount();
 
-    var pending: ?targets.Target = engine.next();
-    while (pending != null and probes < max_packets) {
+    var pending = engine.next();
+    while (pending != null and probes < max_targets) {
         const now_ns = clock.now();
-        if (now_ns >= deadline_ns) break;
-        const granted = bucket.takeBatch(now_ns, (max_packets - probes) *| vc);
+        const granted = bucket.takeBatch(now_ns, (max_targets - probes) *| vc);
         if (granted == 0) {
             clock.sleepNs(bucket.step_ns);
             continue;
         }
         var used: u64 = 0;
-        while (used < granted and probes < max_packets) {
+        while (used < granted and probes < max_targets) {
             const t = pending orelse break;
             const len = tmpl.stampVariant(&frame, t.ip, t.port, cursor);
             if (!submitFrame(sink, frame[0..len])) break;
             used += 1;
-            sent += 1;
             cursor += 1;
             if (cursor == vc) {
                 cursor = 0;
@@ -58,38 +90,46 @@ pub fn run(
                 pending = engine.next();
             }
         }
+        queued += used;
         if (used < granted) bucket.refund(granted - used);
         sink.kick();
+        if (used > 0) {
+            stall.moved();
+        } else {
+            if (stall.expired(now_ns)) break;
+            clock.sleepNs(bucket.step_ns);
+        }
     }
-    sink.kick();
-    return sent;
+    return queued;
 }
 
-fn runJittered(
-    engine: *targets.Engine,
+fn queueJittered(
+    engine: anytype,
     tmpl: anytype,
     bucket: *ratelimit.TokenBucket,
     sink: anytype,
     clock: anytype,
-    max_packets: u64,
-    deadline_ns: u64,
+    max_targets: u64,
+    stall: *Stall,
 ) u64 {
-    var sent: u64 = 0;
+    var queued: u64 = 0;
     var probes: u64 = 0;
     var cursor: usize = 0;
     var frame: [@TypeOf(tmpl.*).max_frame_len]u8 = undefined;
     const vc = tmpl.variantCount();
 
-    var pending: ?targets.Target = engine.next();
-    while (pending != null and probes < max_packets) {
-        if (clock.now() >= deadline_ns) break;
+    var due_ns = clock.now();
+    var pending = engine.next();
+    while (pending != null and probes < max_targets) {
         const t = pending.?;
         const len = tmpl.stampVariant(&frame, t.ip, t.port, cursor);
         if (!submitFrame(sink, frame[0..len])) {
+            if (stall.expired(clock.now())) break;
             clock.sleepNs(bucket.step_ns);
             continue;
         }
-        sent += 1;
+        stall.moved();
+        queued += 1;
         cursor += 1;
         sink.kick();
         if (cursor < vc) continue;
@@ -97,48 +137,27 @@ fn runJittered(
         probes += 1;
         pending = engine.next();
         if (pending == null) break;
-        clock.sleepNs(bucket.jitter.?.nextGapNs() *| vc);
+        const now_ns = clock.now();
+        due_ns = @max(due_ns +| bucket.jitter.?.nextGapNs() *| vc, now_ns -| bucket.cap_ns);
+        if (due_ns > now_ns) clock.sleepNs(due_ns - now_ns);
     }
-    sink.kick();
-    return sent;
+    return queued;
 }
 
-pub fn runV6(
-    engine: *targets.Engine6,
-    tmpl: anytype,
-    bucket: *ratelimit.TokenBucket,
-    sink: anytype,
-    clock: anytype,
-    max_packets: u64,
-    deadline_ns: u64,
-) u64 {
-    bucket.prime(clock.now());
-    var sent: u64 = 0;
-    var frame: [@TypeOf(tmpl.*).max_frame_len]u8 = undefined;
-
-    var pending: ?targets.Target6 = engine.next();
-    while (pending != null and sent < max_packets) {
-        const now_ns = clock.now();
-        if (now_ns >= deadline_ns) break;
-        const granted = bucket.takeBatch(now_ns, max_packets - sent);
-        if (granted == 0) {
-            clock.sleepNs(bucket.step_ns);
-            continue;
-        }
-        var used: u64 = 0;
-        while (used < granted and sent < max_packets) {
-            const t = pending orelse break;
-            const len = tmpl.stamp(&frame, t.addr, t.port);
-            if (!submitFrame(sink, frame[0..len])) break;
-            used += 1;
-            sent += 1;
-            pending = engine.next();
-        }
-        if (used < granted) bucket.refund(granted - used);
+fn drain(sink: anytype, clock: anytype, stall: *Stall) u64 {
+    var left: u64 = sink.pending();
+    while (left > 0) {
         sink.kick();
+        const still: u64 = sink.pending();
+        if (still < left) {
+            stall.moved();
+        } else {
+            if (stall.expired(clock.now())) break;
+            clock.sleepNs(drain_poll_ns);
+        }
+        left = still;
     }
-    sink.kick();
-    return sent;
+    return left;
 }
 
 const FakeClock = struct {
@@ -152,16 +171,68 @@ const FakeClock = struct {
     }
 };
 
-const FakeSink = struct {
-    frames: std.ArrayList([54]u8) = .empty,
-    kicks: usize = 0,
-    allocator: std.mem.Allocator,
-    fn submit(self: *FakeSink, frame: []const u8) bool {
-        self.frames.append(self.allocator, frame[0..54].*) catch return false;
+fn FrameSink(comptime frame_len: usize) type {
+    return struct {
+        const Self = @This();
+
+        allocator: std.mem.Allocator,
+        frames: std.ArrayList([frame_len]u8) = .empty,
+        cap: usize = std.math.maxInt(usize),
+        held: usize = 0,
+        kicks: usize = 0,
+
+        fn submit(self: *Self, frame: []const u8) bool {
+            if (self.held == self.cap) return false;
+            self.frames.append(self.allocator, frame[0..frame_len].*) catch return false;
+            self.held += 1;
+            return true;
+        }
+        fn kick(self: *Self) void {
+            self.held = 0;
+            self.kicks += 1;
+        }
+        fn pending(self: *const Self) u64 {
+            return self.held;
+        }
+        fn lost(_: *const Self) u64 {
+            return 0;
+        }
+    };
+}
+
+const FakeSink = FrameSink(54);
+
+const Device = struct {
+    ring: u64 = 8192,
+    per_kick: u64 = 8192,
+    idle_kicks: u64 = 0,
+    takes: u64 = std.math.maxInt(u64),
+    drops: u64 = 0,
+    kicks: u64 = 0,
+    refused: u64 = 0,
+    queued: u64 = 0,
+    left: u64 = 0,
+
+    fn submit(self: *Device, _: []const u8) bool {
+        if (self.queued == self.ring) {
+            self.refused += 1;
+            return false;
+        }
+        self.queued += 1;
         return true;
     }
-    fn kick(self: *FakeSink) void {
+    fn kick(self: *Device) void {
         self.kicks += 1;
+        if (self.kicks % (self.idle_kicks + 1) != 0) return;
+        const taken = @min(self.queued, self.per_kick, self.takes - self.left);
+        self.queued -= taken;
+        self.left += taken;
+    }
+    fn pending(self: *const Device) u64 {
+        return self.queued;
+    }
+    fn lost(self: *const Device) u64 {
+        return self.drops;
     }
 };
 
@@ -206,7 +277,7 @@ test "the TX engine drives the M2 bijection through stamp + ratelimit + submit" 
     try std.testing.expectEqual(@as(usize, 8), seen.count());
 }
 
-test "max_packets caps the send count below the target total" {
+test "max_targets caps the send count below the target total" {
     const test_key: [16]u8 = @splat(0);
     const cidrs = [_]targets.Range{try targets.parseCidr("8.8.8.0/28")};
     const ports = [_]u16{ 80, 443, 22 };
@@ -230,37 +301,67 @@ test "max_packets caps the send count below the target total" {
     try std.testing.expectEqual(@as(usize, 5), sink.frames.items.len);
 }
 
-const StuckSink = struct {
-    kicks: usize = 0,
-    fn submit(_: *StuckSink, _: []const u8) bool {
-        return false;
-    }
-    fn kick(self: *StuckSink) void {
-        self.kicks += 1;
-    }
-};
-
-test "run bails at the deadline when the sink never drains (stall watchdog)" {
-    const test_key: [16]u8 = @splat(0);
-    const cidrs = [_]targets.Range{try targets.parseCidr("8.8.8.0/28")};
-    const ports = [_]u16{80};
-    var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &ports, 0x1234);
-    defer eng.deinit();
-
-    const tmpl = template.SynTemplate.init(.{
+fn countTemplate(decoys: []const u32) template.SynTemplate {
+    return template.SynTemplate.init(.{
         .src_mac = @splat(0),
         .dst_mac = @splat(0),
         .src_ip = 0x0a000001,
         .src_port = 40000,
-        .cookie = cookie.Cookie.init(test_key),
+        .cookie = cookie.Cookie.init(@splat(0)),
+        .decoys = decoys,
     });
-    var tb = ratelimit.TokenBucket.init(1000, 64);
-    var clock = FakeClock{};
-    var sink = StuckSink{};
+}
 
-    const sent = run(&eng, &tmpl, &tb, &sink, &clock, 1_000_000, 5_000_000_000);
-    try std.testing.expectEqual(@as(u64, 0), sent);
-    try std.testing.expect(sink.kicks >= 1);
+fn runInto(device: *Device, clock: *SlowClock, jittered: bool) !struct { sent: u64, total: u64 } {
+    const cidrs = [_]targets.Range{try targets.parseCidr("8.8.0.0/20")};
+    var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &.{80}, 11);
+    defer eng.deinit();
+    const tmpl = countTemplate(&.{});
+    var tb = ratelimit.TokenBucket.init(1000, 1000);
+    if (jittered) tb = tb.withJitter(0xC0FFEE);
+    const sent = run(&eng, &tmpl, &tb, device, clock, eng.total, std.time.ns_per_s);
+    return .{ .sent = sent, .total = eng.total };
+}
+
+test "a scan that keeps moving is never cut short, however long it takes" {
+    for ([_]bool{ false, true }) |jittered| {
+        var clock = SlowClock{};
+        var device = Device{ .ring = 64, .idle_kicks = 99 };
+        const ran = try runInto(&device, &clock, jittered);
+        try std.testing.expectEqual(ran.total, ran.sent);
+        try std.testing.expect(device.refused > ran.total / device.ring);
+        try std.testing.expect(clock.t > 3 * std.time.ns_per_s);
+    }
+}
+
+test "frames still queued after the last target are waited for" {
+    for ([_]bool{ false, true }) |jittered| {
+        var clock = SlowClock{};
+        var device = Device{ .per_kick = 1, .idle_kicks = 7, .ring = 4096 };
+        const ran = try runInto(&device, &clock, jittered);
+        try std.testing.expectEqual(ran.total, ran.sent);
+        try std.testing.expectEqual(ran.total, device.left);
+        try std.testing.expect(clock.t > 6 * std.time.ns_per_s);
+    }
+}
+
+test "a device that stops taking frames ends the run, and only what left is counted" {
+    for ([_]bool{ false, true }) |jittered| {
+        for ([_]u64{ 0, 100, 4090 }) |takes| {
+            var clock = SlowClock{};
+            var device = Device{ .takes = takes, .ring = 64 };
+            const ran = try runInto(&device, &clock, jittered);
+            try std.testing.expectEqual(takes, ran.sent);
+            try std.testing.expect(clock.t > std.time.ns_per_s);
+        }
+    }
+}
+
+test "frames the device threw away are not counted as sent" {
+    var clock = SlowClock{};
+    var device = Device{ .drops = 7 };
+    const ran = try runInto(&device, &clock, false);
+    try std.testing.expectEqual(ran.total - 7, ran.sent);
 }
 
 test "decoys emit the real probe plus every spoofed source for each target" {
@@ -296,30 +397,37 @@ test "decoys emit the real probe plus every spoofed source for each target" {
     try std.testing.expectEqual(@as(usize, @intCast(total)), real_count);
 }
 
-test "jittered pacing covers every target and advances the clock by the sleeps" {
-    const test_key: [16]u8 = @splat(0);
-    const cidrs = [_]targets.Range{try targets.parseCidr("8.8.8.0/29")};
-    const ports = [_]u16{80};
-    var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &ports, 4);
+const SleepClock = struct {
+    t: u64 = 0,
+    sleeps: u64 = 0,
+    fn now(self: *SleepClock) u64 {
+        return self.t;
+    }
+    fn sleepNs(self: *SleepClock, ns: u64) void {
+        self.t += ns;
+        self.sleeps += 1;
+    }
+};
+
+test "jittered pacing covers every target and sleeps one random gap between two probes" {
+    const seed: u64 = 0xC0FFEE;
+    const cidrs = [_]targets.Range{try targets.parseCidr("8.8.8.0/27")};
+    var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &.{80}, 4);
     defer eng.deinit();
     const total = eng.total;
 
-    const tmpl = template.SynTemplate.init(.{
-        .src_mac = @splat(0),
-        .dst_mac = @splat(0),
-        .src_ip = 0x0a000001,
-        .src_port = 40000,
-        .cookie = cookie.Cookie.init(test_key),
-    });
-    var tb = ratelimit.TokenBucket.init(1000, 1000).withJitter(0xC0FFEE);
-    var clock = FakeClock{};
-    var sink = FakeSink{ .allocator = std.testing.allocator };
-    defer sink.frames.deinit(std.testing.allocator);
+    const tmpl = countTemplate(&.{});
+    var tb = ratelimit.TokenBucket.init(1000, 1000).withJitter(seed);
+    var gaps = ratelimit.Jitter.init(seed, tb.step_ns);
+    var expected_ns: u64 = 0;
+    for (1..total) |_| expected_ns += gaps.nextGapNs();
 
-    const before = clock.t;
-    const sent = run(&eng, &tmpl, &tb, &sink, &clock, total, std.math.maxInt(u64));
+    var clock = SleepClock{};
+    var device = Device{};
+    const sent = run(&eng, &tmpl, &tb, &device, &clock, total, std.math.maxInt(u64));
     try std.testing.expectEqual(total, sent);
-    try std.testing.expect(clock.t > before);
+    try std.testing.expectEqual(total - 1, clock.sleeps);
+    try std.testing.expectEqual(expected_ns, clock.t);
 }
 
 const SlowClock = struct {
@@ -333,14 +441,31 @@ const SlowClock = struct {
     }
 };
 
-const CountSink = struct {
-    count: u64 = 0,
-    fn submit(self: *CountSink, _: []const u8) bool {
-        self.count += 1;
-        return true;
+const OversleepingClock = struct {
+    const overshoot_ns: u64 = 60_000;
+    t: u64 = 0,
+    fn now(self: *OversleepingClock) u64 {
+        self.t += 1_000;
+        return self.t;
     }
-    fn kick(_: *CountSink) void {}
+    fn sleepNs(self: *OversleepingClock, ns: u64) void {
+        self.t += ns + overshoot_ns;
+    }
 };
+
+test "jitter keeps the average rate on a clock that oversleeps" {
+    const cidrs = [_]targets.Range{try targets.parseCidr("8.8.0.0/18")};
+    var eng = try targets.Engine.init(std.testing.allocator, &cidrs, &.{80}, 11);
+    defer eng.deinit();
+    const rate: u64 = 100_000;
+    const tmpl = countTemplate(&.{});
+    var tb = ratelimit.TokenBucket.init(rate, rate).withJitter(0xC0FFEE);
+    var clock = OversleepingClock{};
+    var device = Device{};
+    const sent = run(&eng, &tmpl, &tb, &device, &clock, eng.total, std.math.maxInt(u64));
+    const pps = sent * std.time.ns_per_s / clock.t;
+    try std.testing.expect(pps > rate * 9 / 10 and pps < rate * 11 / 10);
+}
 
 test "decoy scans keep making progress past the initial token burst (no livelock)" {
     const test_key: [16]u8 = @splat(0);
@@ -361,38 +486,12 @@ test "decoy scans keep making progress past the initial token burst (no livelock
     });
     var tb = ratelimit.TokenBucket.init(1000, 1000);
     var clock = SlowClock{};
-    var sink = CountSink{};
+    var device = Device{};
 
-    const sent = run(&eng, &tmpl, &tb, &sink, &clock, total, 6_000_000_000);
-    try std.testing.expectEqual(sink.count, sent);
-    try std.testing.expect(sent > 3000);
+    const sent = run(&eng, &tmpl, &tb, &device, &clock, total, 6_000_000_000);
+    try std.testing.expectEqual(device.left, sent);
+    try std.testing.expectEqual(total * 3, sent);
 }
-
-const BoundedSink = struct {
-    frames: std.ArrayList([54]u8) = .empty,
-    allocator: std.mem.Allocator,
-    held: usize = 0,
-    cap: usize,
-    fn submit(self: *BoundedSink, frame: []const u8) bool {
-        if (self.held >= self.cap) return false;
-        self.frames.append(self.allocator, frame[0..54].*) catch return false;
-        self.held += 1;
-        return true;
-    }
-    fn kick(self: *BoundedSink) void {
-        self.held = 0;
-    }
-};
-
-const V6Sink = struct {
-    frames: std.ArrayList([74]u8) = .empty,
-    allocator: std.mem.Allocator,
-    fn submit(self: *V6Sink, frame: []const u8) bool {
-        self.frames.append(self.allocator, frame[0..74].*) catch return false;
-        return true;
-    }
-    fn kick(_: *V6Sink) void {}
-};
 
 test "the IPv6 TX engine drives Engine6 through stamp6 with self-verifying checksums and a bijection" {
     const test_key: [16]u8 = @splat(0);
@@ -412,10 +511,10 @@ test "the IPv6 TX engine drives Engine6 through stamp6 with self-verifying check
     });
     var tb = ratelimit.TokenBucket.init(1000, 1000);
     var clock = FakeClock{};
-    var sink = V6Sink{ .allocator = std.testing.allocator };
+    var sink = FrameSink(74){ .allocator = std.testing.allocator };
     defer sink.frames.deinit(std.testing.allocator);
 
-    const sent = runV6(&eng, &tmpl, &tb, &sink, &clock, total, std.math.maxInt(u64));
+    const sent = run(&eng, &tmpl, &tb, &sink, &clock, total, std.math.maxInt(u64));
     try std.testing.expectEqual(total, sent);
     try std.testing.expectEqual(@as(usize, @intCast(total)), sink.frames.items.len);
 
@@ -455,7 +554,7 @@ test "decoy groups resume across backpressure without re-sending the real probe"
     });
     var tb = ratelimit.TokenBucket.init(1000, 1000);
     var clock = FakeClock{};
-    var sink = BoundedSink{ .allocator = std.testing.allocator, .cap = 2 };
+    var sink = FakeSink{ .allocator = std.testing.allocator, .cap = 2 };
     defer sink.frames.deinit(std.testing.allocator);
 
     const sent = run(&eng, &tmpl, &tb, &sink, &clock, total, std.math.maxInt(u64));

@@ -4,6 +4,7 @@
 const std = @import("std");
 const packet = @import("packet");
 const cookie = @import("cookie");
+const template = @import("template");
 
 pub const State = enum { open, closed, filtered, unfiltered };
 
@@ -70,16 +71,13 @@ const IPPROTO_ICMPV6: u8 = 58;
 const ICMP6_TYPE_DEST_UNREACH: u8 = 1;
 const ICMP6_ERR_HDR_LEN: usize = 8;
 
-fn icmpCodeIsFilteredForSyn(code: u8) bool {
-    return switch (code) {
-        1, 2, 3, 9, 10, 13 => true,
-        else => false,
-    };
+fn icmpCodeIsFilteredForTcp(code: u8) bool {
+    return code == ICMP_CODE_PORT_UNREACH or icmpCodeIsFilteredForUdp(code);
 }
 
 fn icmpCodeIsFilteredForUdp(code: u8) bool {
     return switch (code) {
-        1, 2, 9, 10, 13 => true,
+        0, 1, 2, 9, 10, 13 => true,
         else => false,
     };
 }
@@ -126,7 +124,7 @@ pub fn classifyTcp(frame: []const u8, ck: cookie.Cookie, scan: packet.ScanType) 
                     return Result.v4(ip_src, sport, .closed);
                 return null;
             },
-            .fin, .null_scan, .xmas => {
+            .fin, .null, .xmas => {
                 if (has_rst and ackno == cookie_val +% scan.seqConsumed())
                     return Result.v4(ip_src, sport, .closed);
                 return null;
@@ -153,7 +151,7 @@ pub fn classifyTcp(frame: []const u8, ck: cookie.Cookie, scan: packet.ScanType) 
         const icmp = ip + ihl;
         if (frame.len < icmp + ICMP_HDR_LEN) return null;
         if (frame[icmp + ICMP_OFF_TYPE] != ICMP_TYPE_DEST_UNREACH) return null;
-        if (!icmpCodeIsFilteredForSyn(frame[icmp + ICMP_OFF_CODE])) return null;
+        if (!icmpCodeIsFilteredForTcp(frame[icmp + ICMP_OFF_CODE])) return null;
 
         const inner = icmp + ICMP_HDR_LEN;
         if (frame.len < inner + IP_MIN_IHL) return null;
@@ -263,7 +261,7 @@ pub fn classifyTcp6(frame: []const u8, ck: cookie.Cookie, scan: packet.ScanType)
                     return Result.v6(src, sport, .closed);
                 return null;
             },
-            .fin, .null_scan, .xmas => {
+            .fin, .null, .xmas => {
                 if (has_rst and ackno == cookie_val +% scan.seqConsumed())
                     return Result.v6(src, sport, .closed);
                 return null;
@@ -462,6 +460,53 @@ test "ICMP with a non-filtered code is ignored" {
     try std.testing.expect(classify(f[0..len], ck) == null);
 }
 
+const all_scans = std.enums.values(packet.ScanType);
+const shortest_quote: usize = IP_MIN_IHL + INNER_TCP_MIN_LEN;
+
+fn stampProbe(out: *[template.SynTemplate.max_frame_len]u8, ck: cookie.Cookie, scan: packet.ScanType) void {
+    const tmpl = template.SynTemplate.init(.{
+        .src_mac = @splat(0),
+        .dst_mac = @splat(0),
+        .src_ip = our_ip,
+        .src_port = our_port,
+        .cookie = ck,
+        .scan = scan,
+    });
+    _ = tmpl.stamp(out, their_ip, their_port);
+}
+
+fn quoteInIcmp(buf: *[128]u8, code: u8, probe: []const u8) []const u8 {
+    const len = buildIcmpUnreach(buf, code, our_ip, their_ip, 0, 0, 0);
+    const quote = buf[len - shortest_quote .. len];
+    @memcpy(quote, probe[ETH_HDR_LEN..][0..shortest_quote]);
+    return buf[0..len];
+}
+
+test "an ICMP error that quotes our probe is filtered for every scan type and unreachable code" {
+    const ck = cookie.Cookie.init(test_key);
+    for (all_scans) |scan| {
+        var probe: [template.SynTemplate.max_frame_len]u8 = undefined;
+        stampProbe(&probe, ck, scan);
+        for ([_]u8{ 0, 1, 2, 3, 9, 10, 13 }) |code| {
+            var f: [128]u8 = undefined;
+            const r = classifyTcp(quoteInIcmp(&f, code, &probe), ck, scan) orelse return error.Dropped;
+            try std.testing.expectEqual(State.filtered, r.state);
+            try std.testing.expectEqual(their_ip, r.addr.v4);
+            try std.testing.expectEqual(their_port, r.port);
+        }
+    }
+}
+
+test "an ICMP error that quotes somebody else's probe is rejected for every scan type" {
+    const ck = cookie.Cookie.init(test_key);
+    for (all_scans) |scan| {
+        var probe: [template.SynTemplate.max_frame_len]u8 = undefined;
+        stampProbe(&probe, cookie.Cookie.init(@splat(0x77)), scan);
+        var f: [128]u8 = undefined;
+        try std.testing.expect(classifyTcp(quoteInIcmp(&f, 13, &probe), ck, scan) == null);
+    }
+}
+
 test "non-IPv4 ethertype is ignored" {
     const ck = cookie.Cookie.init(test_key);
     var f: [54]u8 = undefined;
@@ -544,15 +589,17 @@ test "validated ICMP port-unreachable (type 3 code 3) classifies as closed for U
     try std.testing.expectEqual(udp_port, r.port);
 }
 
-test "validated ICMP type 3 code 1 classifies as filtered for UDP" {
+test "validated ICMP unreachable codes other than port classify as filtered for UDP" {
     const ck = cookie.Cookie.init(test_key);
     const our_src = ck.udpSrcPort(their_ip, udp_port, our_ip, udp_base, udp_span);
-    var f: [128]u8 = undefined;
-    const len = buildIcmpUdpUnreach(&f, 1, our_ip, their_ip, our_src, udp_port);
-    const r = classifyUdp(f[0..len], ck, udp_base, udp_span).?;
-    try std.testing.expectEqual(State.filtered, r.state);
-    try std.testing.expectEqual(their_ip, r.addr.v4);
-    try std.testing.expectEqual(udp_port, r.port);
+    for ([_]u8{ 0, 1, 2, 9, 10, 13 }) |code| {
+        var f: [128]u8 = undefined;
+        const len = buildIcmpUdpUnreach(&f, code, our_ip, their_ip, our_src, udp_port);
+        const r = classifyUdp(f[0..len], ck, udp_base, udp_span) orelse return error.Dropped;
+        try std.testing.expectEqual(State.filtered, r.state);
+        try std.testing.expectEqual(their_ip, r.addr.v4);
+        try std.testing.expectEqual(udp_port, r.port);
+    }
 }
 
 test "ICMP UDP-unreachable with a mismatched inner source port is rejected" {
@@ -587,7 +634,7 @@ test "the same ICMP code 3 is closed for UDP but filtered for a TCP SYN scan" {
     var f: [128]u8 = undefined;
     const len = buildIcmpUdpUnreach(&f, 3, our_ip, their_ip, our_src, udp_port);
     try std.testing.expectEqual(State.closed, classifyUdp(f[0..len], ck, udp_base, udp_span).?.state);
-    try std.testing.expect(icmpCodeIsFilteredForSyn(3));
+    try std.testing.expect(icmpCodeIsFilteredForTcp(3));
     try std.testing.expect(!icmpCodeIsFilteredForUdp(3));
 }
 
@@ -630,9 +677,9 @@ test "NULL scan expects the RST ack to equal the cookie exactly (no sequence con
     const cv = ck.seq(their_ip, their_port, our_ip, our_port);
     var f: [54]u8 = undefined;
     flagScanReply(&f, 0, cv, TCP_FLAG_RST | TCP_FLAG_ACK);
-    try std.testing.expectEqual(State.closed, classifyTcp(&f, ck, .null_scan).?.state);
+    try std.testing.expectEqual(State.closed, classifyTcp(&f, ck, .null).?.state);
     flagScanReply(&f, 0, cv +% 1, TCP_FLAG_RST | TCP_FLAG_ACK);
-    try std.testing.expect(classifyTcp(&f, ck, .null_scan) == null);
+    try std.testing.expect(classifyTcp(&f, ck, .null) == null);
 }
 
 test "a FIN scan does not classify a SYN-ACK (open ports stay silent)" {
@@ -763,6 +810,55 @@ test "validated ICMPv6 destination-unreachable classifies as filtered for the pr
 
     const bad = buildIcmp6Unreach(&f, 4, our_ip6, their_ip6, our_port6, their_port6, 0x99999999);
     try std.testing.expect(classifyTcp6(f[0..bad], ck, .syn) == null);
+}
+
+test "an ICMPv6 error that quotes our probe is filtered for every scan type" {
+    const ck = cookie.Cookie.init(test_key);
+    const quote = IP6_HDR_LEN + INNER_TCP_MIN_LEN;
+    for (all_scans) |scan| {
+        const tmpl = template.SynTemplate6.init(.{
+            .src_mac = @splat(0),
+            .dst_mac = @splat(0),
+            .src_ip = our_ip6,
+            .src_port = our_port6,
+            .cookie = ck,
+            .scan = scan,
+        });
+        var probe: [template.SynTemplate6.max_frame_len]u8 = undefined;
+        _ = tmpl.stamp(&probe, their_ip6, their_port6);
+        var f: [122]u8 = undefined;
+        const len = buildIcmp6Unreach(&f, 1, our_ip6, their_ip6, 0, 0, 0);
+        @memcpy(f[len - quote .. len], probe[ETH_HDR_LEN..][0..quote]);
+        const r = classifyTcp6(f[0..len], ck, scan) orelse return error.Dropped;
+        try std.testing.expectEqual(State.filtered, r.state);
+        try std.testing.expectEqualSlices(u8, &their_ip6, &r.addr.v6);
+    }
+}
+
+test "answers to a cookie of 0xFFFFFFFF classify like any other" {
+    const ck = cookie.Cookie.init(test_key);
+    const ip: u32 = 0x0882cee2;
+    const port: u16 = 8;
+    const ip6 = [16]u8{ 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x26, 0xcd, 0x36 };
+    const port6: u16 = 144;
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), ck.seq(ip, port, our_ip, our_port));
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), ck.seq6(ip6, port6, our_ip6, our_port6));
+
+    const syn_ack = TCP_FLAG_SYN | TCP_FLAG_ACK;
+    const rst_ack = TCP_FLAG_RST | TCP_FLAG_ACK;
+    for ([_]struct { packet.ScanType, u8, State }{
+        .{ .syn, syn_ack, .open },
+        .{ .syn, rst_ack, .closed },
+        .{ .fin, rst_ack, .closed },
+        .{ .xmas, rst_ack, .closed },
+    }) |case| {
+        var f: [54]u8 = undefined;
+        buildTcpReply(&f, ip, our_ip, port, our_port, 0, 0, case[1]);
+        try std.testing.expectEqual(case[2], classifyTcp(&f, ck, case[0]).?.state);
+        var f6: [74]u8 = undefined;
+        buildTcp6Reply(&f6, ip6, our_ip6, port6, our_port6, 0, 0, case[1]);
+        try std.testing.expectEqual(case[2], classifyTcp6(&f6, ck, case[0]).?.state);
+    }
 }
 
 test "classifyTcp6 ignores IPv4 frames and runt frames" {

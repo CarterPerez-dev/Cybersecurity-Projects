@@ -91,9 +91,15 @@ test "validateSynAck accepts ack == seq + 1 and rejects others" {
     try std.testing.expect(!c.validateSynAck(s +% 2, 0x0a000001, 443, 0xc0a80002, 51000));
 }
 
-test "validateSynAck wraps at the u32 boundary" {
-    const seq_max: u32 = 0xFFFFFFFF;
-    try std.testing.expectEqual(@as(u32, 0), seq_max +% 1);
+test "a cookie of 0xFFFFFFFF is acknowledged by zero" {
+    const c = Cookie.init(test_key);
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), c.seq(0x0882cee2, 8, 0x0a000001, 40000));
+    try std.testing.expect(c.validateSynAck(0, 0x0882cee2, 8, 0x0a000001, 40000));
+
+    const them = [16]u8{ 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x26, 0xcd, 0x36 };
+    const me = [16]u8{ 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), c.seq6(them, 144, me, 40000));
+    try std.testing.expect(c.validateSynAck6(0, them, 144, me, 40000));
 }
 
 test "udpSrcPort is deterministic and stays inside [base, base+span)" {

@@ -29,12 +29,17 @@ USAGE
 }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --prefix) INSTALL_DIR="$2"; shift 2 ;;
+        --prefix) shift; INSTALL_DIR="${1:-}"; shift || true ;;
         --prefix=*) INSTALL_DIR="${1#*=}"; shift ;;
         -h|--help) usage; exit 0 ;;
         *) warn "unknown option: $1"; shift ;;
     esac
 done
+case "$INSTALL_DIR" in
+    "") warn "--prefix needs a directory"; exit 1 ;;
+    /*) ;;
+    *)  INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+esac
 
 main() {
     printf '\n%s\n\n' "${BOLD}${VIOLET}--- removing ${BINARY} ---${RESET}" >&2

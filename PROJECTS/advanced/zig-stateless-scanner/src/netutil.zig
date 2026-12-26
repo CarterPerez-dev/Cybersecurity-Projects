@@ -4,10 +4,18 @@
 const std = @import("std");
 const linux = std.os.linux;
 
+const ARPHRD_ETHER: u16 = 1;
+const ARPHRD_LOOPBACK: u16 = 772;
+
 pub fn getFlag(args: []const []const u8, name: []const u8) ?[]const u8 {
-    var i: usize = 0;
-    while (i + 1 < args.len) : (i += 1) {
-        if (std.mem.eql(u8, args[i], name)) return args[i + 1];
+    for (args, 1..) |arg, next| {
+        if (!std.mem.startsWith(u8, arg, name)) continue;
+        if (arg.len > name.len) {
+            if (arg[name.len] == '=') return arg[name.len + 1 ..];
+            continue;
+        }
+        if (next == args.len or std.mem.startsWith(u8, args[next], "--")) return null;
+        return args[next];
     }
     return null;
 }
@@ -86,37 +94,94 @@ pub fn parseMac(text: []const u8) ![6]u8 {
 pub fn parsePorts(allocator: std.mem.Allocator, text: []const u8) ![]u16 {
     var list: std.ArrayList(u16) = .empty;
     errdefer list.deinit(allocator);
+    var listed = std.StaticBitSet(std.math.maxInt(u16) + 1).empty;
     var it = std.mem.splitScalar(u8, text, ',');
     while (it.next()) |part| {
         if (part.len == 0) continue;
         const port = std.fmt.parseInt(u16, part, 10) catch return error.InvalidPort;
+        if (listed.isSet(port)) continue;
+        listed.set(port);
         try list.append(allocator, port);
     }
     if (list.items.len == 0) return error.InvalidPort;
     return list.toOwnedSlice(allocator);
 }
 
-fn ifaceQuery(ifname: []const u8, request: u32) !linux.sockaddr {
-    const rc_sock = linux.socket(linux.AF.INET, linux.SOCK.DGRAM, 0);
-    if (linux.errno(rc_sock) != .SUCCESS) return error.ResolveSocketFailed;
+pub const LinkError = error{ NoSuchInterface, InterfaceDown, NotEthernet };
+
+pub const LinkProblem = struct {
+    ifname: []const u8,
+    err: LinkError,
+
+    pub fn format(self: LinkProblem, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (self.err) {
+            error.NoSuchInterface => try out.print("there is no interface named {s}", .{self.ifname}),
+            error.InterfaceDown => try out.print("the interface {s} is down", .{self.ifname}),
+            error.NotEthernet => try out.print("{s} is not Ethernet, so raw frames cannot go through it; a connect scan (--connect) can", .{self.ifname}),
+        }
+    }
+};
+
+pub const Link = struct {
+    name_buf: [linux.IFNAMESIZE]u8,
+    index: i32,
+    mac: [6]u8,
+    loopback: bool,
+
+    pub fn name(self: *const Link) []const u8 {
+        return std.mem.sliceTo(&self.name_buf, 0);
+    }
+};
+
+fn ifaceRequest(ifname: []const u8) LinkError!linux.ifreq {
+    var ifr = std.mem.zeroes(linux.ifreq);
+    if (ifname.len >= ifr.ifrn.name.len) return error.NoSuchInterface;
+    @memcpy(ifr.ifrn.name[0..ifname.len], ifname);
+    return ifr;
+}
+
+fn ifaceQuery(ifr: *linux.ifreq, request: u32) LinkError!void {
+    const rc_sock = linux.socket(linux.AF.INET, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0);
+    if (linux.errno(rc_sock) != .SUCCESS) return error.NoSuchInterface;
     const fd: i32 = @intCast(rc_sock);
     defer _ = linux.close(fd);
+    if (linux.errno(linux.ioctl(fd, request, @intFromPtr(ifr))) != .SUCCESS) return error.NoSuchInterface;
+}
 
+pub fn ifaceIndex(ifname: []const u8) LinkError!i32 {
+    var ifr = try ifaceRequest(ifname);
+    try ifaceQuery(&ifr, linux.SIOCGIFINDEX);
+    return ifr.ifru.ivalue;
+}
+
+pub fn linkNamed(ifname: []const u8) LinkError!Link {
+    const index = try ifaceIndex(ifname);
+    var ifr = try ifaceRequest(ifname);
+    try ifaceQuery(&ifr, linux.SIOCGIFFLAGS);
+    if (!ifr.ifru.flags.UP or !ifr.ifru.flags.RUNNING) return error.InterfaceDown;
+    try ifaceQuery(&ifr, linux.SIOCGIFHWADDR);
+    const hardware = ifr.ifru.hwaddr;
+    if (hardware.family != ARPHRD_ETHER and hardware.family != ARPHRD_LOOPBACK) return error.NotEthernet;
+    return .{
+        .name_buf = ifr.ifrn.name,
+        .index = index,
+        .mac = hardware.data[0..6].*,
+        .loopback = hardware.family == ARPHRD_LOOPBACK,
+    };
+}
+
+pub fn ifaceName(index: i32, buf: *[linux.IFNAMESIZE]u8) LinkError![]const u8 {
     var ifr = std.mem.zeroes(linux.ifreq);
-    if (ifname.len >= ifr.ifrn.name.len) return error.IfNameTooLong;
-    @memcpy(ifr.ifrn.name[0..ifname.len], ifname);
-    if (linux.errno(linux.ioctl(fd, request, @intFromPtr(&ifr))) != .SUCCESS) return error.IfQueryFailed;
-    return ifr.ifru.addr;
+    ifr.ifru.ivalue = index;
+    try ifaceQuery(&ifr, linux.SIOCGIFNAME);
+    buf.* = ifr.ifrn.name;
+    return std.mem.sliceTo(buf, 0);
 }
 
-pub fn resolveSrcIp(ifname: []const u8) !u32 {
-    const sa = try ifaceQuery(ifname, linux.SIOCGIFADDR);
-    return std.mem.readInt(u32, sa.data[2..6], .big);
-}
-
-pub fn resolveSrcMac(ifname: []const u8) ![6]u8 {
-    const sa = try ifaceQuery(ifname, linux.SIOCGIFHWADDR);
-    return sa.data[0..6].*;
+pub fn resolveSrcIp(ifname: []const u8) LinkError!u32 {
+    var ifr = try ifaceRequest(ifname);
+    try ifaceQuery(&ifr, linux.SIOCGIFADDR);
+    return std.mem.readInt(u32, ifr.ifru.addr.data[2..6], .big);
 }
 
 fn parseIfInet6(contents: []const u8, ifname: []const u8) ?[16]u8 {
@@ -160,50 +225,6 @@ pub fn resolveSrcIp6(ifname: []const u8) ![16]u8 {
         total += n;
     }
     return parseIfInet6(buf[0..total], ifname) orelse error.NoV6Address;
-}
-
-fn parseIpv6Route(contents: []const u8, ifname: []const u8) ?[16]u8 {
-    var lines = std.mem.splitScalar(u8, contents, '\n');
-    while (lines.next()) |line| {
-        var it = std.mem.tokenizeAny(u8, line, " \t");
-        const dest = it.next() orelse continue;
-        const dest_plen = it.next() orelse continue;
-        _ = it.next() orelse continue;
-        _ = it.next() orelse continue;
-        const nexthop = it.next() orelse continue;
-        var i: usize = 0;
-        while (i < 4) : (i += 1) _ = it.next() orelse break;
-        const dev = it.next() orelse continue;
-        if (!std.mem.eql(u8, dev, ifname)) continue;
-        if (!std.mem.eql(u8, dest_plen, "00")) continue;
-        if (dest.len != 32 or nexthop.len != 32) continue;
-        var addr: [16]u8 = undefined;
-        _ = std.fmt.hexToBytes(&addr, nexthop) catch continue;
-        if (std.mem.allEqual(u8, &addr, 0)) continue;
-        return addr;
-    }
-    return null;
-}
-
-pub fn defaultGateway6(ifname: []const u8) ?[16]u8 {
-    const rc = linux.openat(linux.AT.FDCWD, "/proc/net/ipv6_route", .{}, 0);
-    if (linux.errno(rc) != .SUCCESS) return null;
-    const fd: i32 = @intCast(rc);
-    defer _ = linux.close(fd);
-    var buf: [65536]u8 = undefined;
-    var total: usize = 0;
-    while (total < buf.len) {
-        const n_rc = linux.read(fd, buf[total..].ptr, buf.len - total);
-        switch (linux.errno(n_rc)) {
-            .SUCCESS => {},
-            .INTR => continue,
-            else => return null,
-        }
-        const n: usize = @intCast(n_rc);
-        if (n == 0) break;
-        total += n;
-    }
-    return parseIpv6Route(buf[0..total], ifname);
 }
 
 pub const RealClock = struct {
@@ -268,15 +289,6 @@ test "parseIfInet6 prefers a global-scope address and falls back to link-local" 
     try std.testing.expect(parseIfInet6(contents, "eth0") == null);
 }
 
-test "parseIpv6Route returns the default-route nexthop for the matching iface" {
-    const contents =
-        "20010db8000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000000 00000000 00000001 veth0\n" ++
-        "00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000000 00000000 00000003 veth0\n";
-    const gw = parseIpv6Route(contents, "veth0").?;
-    try std.testing.expectEqual([16]u8{ 0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, gw);
-    try std.testing.expect(parseIpv6Route(contents, "eth9") == null);
-}
-
 test "parseMac parses colon-separated hex" {
     try std.testing.expectEqual([6]u8{ 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff }, try parseMac("aa:bb:cc:dd:ee:ff"));
     try std.testing.expectEqual(@as([6]u8, @splat(0)), try parseMac("00:00:00:00:00:00"));
@@ -290,11 +302,42 @@ test "parsePorts parses a comma list and rejects empty" {
     try std.testing.expectError(error.InvalidPort, parsePorts(std.testing.allocator, ""));
 }
 
+test "parsePorts keeps the first of several equal ports" {
+    const ports = try parsePorts(std.testing.allocator, "65535,0,80,65535,80,22,0");
+    defer std.testing.allocator.free(ports);
+    try std.testing.expectEqualSlices(u16, &.{ 65535, 0, 80, 22 }, ports);
+}
+
 test "getFlag finds values and tolerates missing" {
     const args = [_][]const u8{ "tx", "--iface", "eth0", "--rate", "5000" };
     try std.testing.expectEqualStrings("eth0", getFlag(&args, "--iface").?);
     try std.testing.expectEqualStrings("5000", getFlag(&args, "--rate").?);
     try std.testing.expect(getFlag(&args, "--target") == null);
+}
+
+test "getFlag reads a value after an equals sign" {
+    const args = [_][]const u8{ "tx", "--rate=100", "--iface=", "--ports=80,443" };
+    try std.testing.expectEqualStrings("100", getFlag(&args, "--rate").?);
+    try std.testing.expectEqualStrings("80,443", getFlag(&args, "--ports").?);
+    try std.testing.expectEqualStrings("", getFlag(&args, "--iface").?);
+    try std.testing.expect(getFlag(&args, "--rat") == null);
+}
+
+test "getFlag never takes the next option as a value" {
+    const args = [_][]const u8{ "scan", "--target", "--ports", "80", "--iface" };
+    try std.testing.expect(getFlag(&args, "--target") == null);
+    try std.testing.expect(getFlag(&args, "--iface") == null);
+    try std.testing.expectEqualStrings("80", getFlag(&args, "--ports").?);
+}
+
+test "linkNamed describes the loopback interface and rejects names that do not exist" {
+    const lo = try linkNamed("lo");
+    var buf: [linux.IFNAMESIZE]u8 = undefined;
+    try std.testing.expectEqualStrings("lo", lo.name());
+    try std.testing.expectEqualStrings("lo", try ifaceName(lo.index, &buf));
+    try std.testing.expect(lo.loopback);
+    try std.testing.expectError(error.NoSuchInterface, linkNamed("zingela-none"));
+    try std.testing.expectError(error.NoSuchInterface, linkNamed("a-name-longer-than-the-kernel-allows"));
 }
 
 test "hasFlag detects a valueless boolean flag in any position" {

@@ -4,7 +4,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_config = @import("build_config");
+const options = @import("options");
 const output = @import("output");
+const rawsock = @import("rawsock");
 
 const banner_art =
     \\  ____  _                 _
@@ -16,7 +18,7 @@ const banner_art =
 
 pub fn printBanner(io: std.Io, env: *std.process.Environ.Map) !void {
     var buf: [1024]u8 = undefined;
-    var fw = std.Io.File.stdout().writer(io, &buf);
+    var fw = std.Io.File.stdout().writerStreaming(io, &buf);
     const out = &fw.interface;
     const level = output.envLevel(io, std.Io.File.stdout(), env, .auto);
     try output.bannerWordmark(out, level, banner_art);
@@ -26,16 +28,25 @@ pub fn printBanner(io: std.Io, env: *std.process.Environ.Map) !void {
 
 pub fn printVersion(io: std.Io) !void {
     var buf: [64]u8 = undefined;
-    var fw = std.Io.File.stdout().writer(io, &buf);
+    var fw = std.Io.File.stdout().writerStreaming(io, &buf);
     const out = &fw.interface;
     try out.print("zingela {s}\n", .{build_config.version});
     try out.flush();
 }
 
+pub fn refuseCommand(io: std.Io, cmd: []const u8) !u8 {
+    var buf: [256]u8 = undefined;
+    var fw = std.Io.File.stderr().writerStreaming(io, &buf);
+    const out = &fw.interface;
+    try out.print("zingela: unknown command '{s}'; see zingela --help\n", .{cmd});
+    try out.flush();
+    return options.exit_usage;
+}
+
 pub fn printHelp(io: std.Io, env: *std.process.Environ.Map) !void {
     try printBanner(io, env);
     var buf: [512]u8 = undefined;
-    var fw = std.Io.File.stdout().writer(io, &buf);
+    var fw = std.Io.File.stdout().writerStreaming(io, &buf);
     const out = &fw.interface;
     try out.writeAll(
         \\usage: zingela <command> [options]
@@ -47,15 +58,16 @@ pub fn printHelp(io: std.Io, env: *std.process.Environ.Map) !void {
         \\  --version, -V    print version
         \\  --help, -h       print this help
         \\
-        \\tx / scan options:
-        \\  --target <cidr>  target range, required (e.g. 10.0.0.0/24)
+        \\tx / scan options (--name value or --name=value):
+        \\  --target <cidr>  target range, required: <address>/<prefix length>, /32 for one host
         \\  --ports <list>   comma-separated dst ports (default 80; --udp: 53,123,161)
         \\  --rate <pps>     token-bucket rate, packets per second (default 10000)
-        \\  --count <n>      stop after n packets (default: every target once)
-        \\  --iface <name>   egress interface (default lo)
-        \\  --src-ip <addr>  source IPv4 (default: resolved from --iface)
+        \\  --count <n>      stop after n targets (default: every target once)
+        \\  --iface <name>   egress interface (default: the one the route to the target uses)
+        \\  --src-ip <addr>  source IPv4 (default: the one the route to the target uses);
+        \\                   one that this machine does not own needs --authorized-scan
         \\  --src-port <n>   source port; UDP uses it as the cookie-range base (default 40000)
-        \\  --gw-mac <mac>   gateway/dst MAC aa:bb:cc:dd:ee:ff (default 00:..:00)
+        \\  --gw-mac <mac>   next-hop MAC aa:bb:cc:dd:ee:ff (default: ask the next hop with ARP)
         \\  --seed <n>       permutation seed (default: per-scan CSPRNG)
         \\  --backend <b>    TX path: auto | xdp | afpacket | connect (default auto;
         \\                   xdp needs a -Dxdp build; connect = unprivileged TCP connect scan)
@@ -64,7 +76,9 @@ pub fn printHelp(io: std.Io, env: *std.process.Environ.Map) !void {
         \\  --udp            UDP scan: per-protocol payloads, ICMP type3/code3 = closed,
         \\                   silent ports reported honestly as open|filtered
         \\  --banners        SYN-scan only: phase-2 service/banner grab on open ports
-        \\                   (NULL probe + HTTP GET, TLS detected not decrypted, no JA4);
+        \\                   (ClientHello on TLS ports, HTTP GET on web ports and on ports that
+        \\                   stay silent, nothing on printer ports 9100 to 9107, TLS detected
+        \\                   not decrypted, no JA4);
         \\                   auto-installs a scoped RST-drop so the grab survives the kernel
         \\  --wait <ms>      receive drain window after transmit (default 2000)
         \\  --json           emit NDJSON results to stdout (visuals go to stderr)
@@ -72,13 +86,16 @@ pub fn printHelp(io: std.Io, env: *std.process.Environ.Map) !void {
         \\
         \\connect-scan options (--backend connect / --connect; no CAP_NET_RAW needed):
         \\  --connect              TCP connect() scan via the OS stack (open/closed/filtered)
-        \\  --concurrency <n>      concurrent connect workers (default 128)
+        \\  --concurrency <n>      concurrent connect workers (default 128, at most 1024)
         \\  --connect-timeout <ms> per-connect timeout, filtered on no reply (default 3000)
+        \\  With --backend auto a scan falls back to connect() when raw frames cannot be sent,
+        \\  but only if every option it was given also applies to a connect scan.
         \\
         \\IPv6 scan (a --target with ':' is IPv6; raw stateless SYN, or add --connect):
-        \\  --target <cidr6>       bounded IPv6 prefix, e.g. 2001:db8::/112 (::/0 is refused)
-        \\  --src-ip6 <addr>       source IPv6 (default: resolved from --iface via /proc/net/if_inet6)
-        \\  --gw-ip6 <addr>        next-hop IPv6 to resolve via NDP (default: the iface v6 default route)
+        \\  --target <cidr6>       bounded IPv6 prefix, /128 for one host (::/0 is refused)
+        \\  --src-ip6 <addr>       source IPv6 (default: the one the route to the target uses);
+        \\                         one that this machine does not own needs --authorized-scan
+        \\  --gw-ip6 <addr>        next hop to ask with NDP (default: from the route to the target)
         \\  --gw-mac <mac>         skip NDP and stamp this next-hop MAC directly
         \\  --max-hosts <n>        host-address cap per IPv6 prefix (default 1048576)
         \\
@@ -90,13 +107,18 @@ pub fn printHelp(io: std.Io, env: *std.process.Environ.Map) !void {
         \\  --source-port-rotation     vary the source port per probe (cookie still matches)
         \\  --decoys <list>            spoofed decoys ip1,ip2,RND:N (real probe always sent)
         \\  --suppress-rst             drop our own kernel RSTs on the scan port range
+        \\                             (nf_tables, Linux 5.12 or newer)
         \\  (idle-scan, fragmentation, TTL, and MAC/source-route spoofing are deliberately
-        \\   omitted as obsolete in 2026; run with --authorized-scan for the rationale)
+        \\   omitted as obsolete in 2026; use one of these flags without --authorized-scan
+        \\   to read the rationale)
         \\
-        \\authorized use only. responsible default rate; needs CAP_NET_RAW
-        \\(grant once: sudo setcap cap_net_raw,cap_net_admin=eip ./zig-out/bin/zingela)
+        \\exit status: 0 the scan ran to the end, 1 it did not run, is incomplete or could not
+        \\write its results, 2 the command line is wrong
+        \\
+        \\authorized use only. responsible default rate
         \\
     );
+    try out.print("{f}\n", .{rawsock.need_cap_hint});
     try out.flush();
 }
 

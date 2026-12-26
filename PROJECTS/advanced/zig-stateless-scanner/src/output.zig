@@ -250,7 +250,7 @@ fn writeIp6(out: *std.Io.Writer, b: [16]u8) !void {
     }
 }
 
-fn writeAddr(out: *std.Io.Writer, addr: packet.Addr) !void {
+pub fn writeAddr(out: *std.Io.Writer, addr: packet.Addr) std.Io.Writer.Error!void {
     switch (addr) {
         .v4 => |ip| try writeIp(out, ip),
         .v6 => |b| try writeIp6(out, b),
@@ -408,6 +408,50 @@ pub fn emitJson(out: *std.Io.Writer, r: Result, proto: []const u8) !void {
     try out.print("{{\"ip\":\"", .{});
     try writeAddr(out, r.addr);
     try out.print("\",\"port\":{d},\"proto\":\"{s}\",\"state\":\"{s}\"}}\n", .{ r.port, proto, stateName(r.state) });
+}
+
+pub const Results = struct {
+    gpa: std.mem.Allocator,
+    stats: *Stats,
+    proto: []const u8,
+    json: ?*std.Io.Writer,
+    kept: std.ArrayList(Result) = .empty,
+    failure: ?anyerror = null,
+
+    pub fn deinit(self: *Results) void {
+        self.kept.deinit(self.gpa);
+    }
+
+    pub fn add(self: *Results, r: Result) void {
+        self.stats.record(r.state);
+        if (self.failure != null) return;
+        self.note(if (self.json) |out| emitJson(out, r, self.proto) else self.kept.append(self.gpa, r));
+    }
+
+    pub fn flush(self: *Results) void {
+        if (self.failure != null) return;
+        if (self.json) |out| self.note(out.flush());
+    }
+
+    pub fn print(self: *Results, out: *std.Io.Writer, level: ColorLevel) !void {
+        if (self.kept.items.len == 0) return;
+        std.mem.sort(Result, self.kept.items, {}, ipPortLess);
+        try out.writeByte('\n');
+        try renderTable(out, level, self.kept.items);
+        try out.flush();
+    }
+
+    pub fn note(self: *Results, outcome: anyerror!void) void {
+        outcome catch |e| {
+            if (self.failure == null) self.failure = e;
+        };
+    }
+};
+
+pub const cannot_record = "  scan failed: the results cannot be recorded ({t})";
+
+pub fn cause(e: anyerror, file: *const std.Io.File.Writer) anyerror {
+    return if (e == error.WriteFailed) file.err orelse e else e;
 }
 
 const w_host: usize = 17;
@@ -610,39 +654,39 @@ pub fn emitServiceJson(out: *std.Io.Writer, row: ServiceRow) !void {
 pub fn renderSummary(
     out: *std.Io.Writer,
     level: ColorLevel,
-    sent: u64,
     probe: []const u8,
-    ifname: []const u8,
+    ifname: ?[]const u8,
     elapsed_s: f64,
-    open: u64,
-    closed: u64,
-    filtered: u64,
-    unfiltered: u64,
-    banners: u64,
+    stats: *const Stats,
 ) !void {
+    const unfiltered = stats.unfiltered.v.load(.monotonic);
+    const banners = stats.banners.v.load(.monotonic);
     try out.writeAll("  ");
     try span(out, level, violet_mid, gutter_bar);
     try out.writeByte(' ');
     try span(out, level, chrome_gray, "sent ");
     try setFg(out, level, bright_white);
-    try writeThousands(out, sent);
+    try writeThousands(out, stats.sent.v.load(.monotonic));
     try setFg(out, level, chrome_gray);
-    try out.print(" {s} on ", .{probe});
-    try resetFg(out, level);
-    try setFg(out, level, bright_white);
-    try out.writeAll(ifname);
+    try out.print(" {s}", .{probe});
+    if (ifname) |name| {
+        try out.writeAll(" on ");
+        try resetFg(out, level);
+        try setFg(out, level, bright_white);
+        try out.writeAll(name);
+    }
     try span(out, level, chrome_gray, " in ");
     try setFg(out, level, bright_white);
     try out.print("{d:.3}s", .{elapsed_s});
     try span(out, level, chrome_gray, "  \u{2192}  ");
     try setFg(out, level, neon_green);
-    try writeThousands(out, open);
+    try writeThousands(out, stats.open.v.load(.monotonic));
     try span(out, level, chrome_gray, " open  ");
     try setFg(out, level, chrome_gray);
-    try writeThousands(out, closed);
+    try writeThousands(out, stats.closed.v.load(.monotonic));
     try span(out, level, chrome_gray, " closed  ");
     try setFg(out, level, soft_amber);
-    try writeThousands(out, filtered);
+    try writeThousands(out, stats.filtered.v.load(.monotonic));
     try span(out, level, chrome_gray, " filtered");
     if (unfiltered > 0) {
         try span(out, level, chrome_gray, "  ");
@@ -660,11 +704,12 @@ pub fn renderSummary(
     try out.writeByte('\n');
 }
 
-pub fn renderUnanswered(out: *std.Io.Writer, level: ColorLevel, count: u64) !void {
+pub fn renderUnanswered(out: *std.Io.Writer, level: ColorLevel, meaning: []const u8, count: u64) !void {
     try out.writeAll("  ");
     try span(out, level, violet_mid, gutter_bar);
     try out.writeByte(' ');
-    try span(out, level, chrome_gray, "open|filtered (no response) ");
+    try span(out, level, chrome_gray, meaning);
+    try span(out, level, chrome_gray, " (no response) ");
     try setFg(out, level, soft_amber);
     try writeThousands(out, count);
     try resetFg(out, level);
@@ -674,10 +719,24 @@ pub fn renderUnanswered(out: *std.Io.Writer, level: ColorLevel, count: u64) !voi
 test "renderUnanswered reports the silent-port count in plain mode" {
     var buf: [128]u8 = undefined;
     var w = std.Io.Writer.fixed(&buf);
-    try renderUnanswered(&w, .none, 4094);
-    const text = buf[0..w.end];
-    try std.testing.expect(std.mem.indexOf(u8, text, "open|filtered (no response)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "4,094") != null);
+    try renderUnanswered(&w, .none, "open|filtered", 4094);
+    try std.testing.expect(std.mem.endsWith(u8, w.buffered(), " open|filtered (no response) 4,094\n"));
+}
+
+test "renderSummary counts every state and names the interface only when the scan chose one" {
+    var buf: [256]u8 = undefined;
+    var stats: Stats = .{};
+    stats.sent.v.store(1234, .monotonic);
+    for ([_]State{ .open, .closed, .closed, .filtered, .filtered, .filtered }) |state| stats.record(state);
+    for ([_]struct { ?[]const u8, []const u8 }{
+        .{ "eth0", "sent 1,234 SYN on eth0 in 0.500s" },
+        .{ null, "sent 1,234 SYN in 0.500s" },
+    }) |case| {
+        var w = std.Io.Writer.fixed(&buf);
+        try renderSummary(&w, .none, "SYN", case[0], 0.5, &stats);
+        try std.testing.expect(std.mem.indexOf(u8, w.buffered(), case[1]) != null);
+        try std.testing.expect(std.mem.endsWith(u8, w.buffered(), " 1 open  2 closed  3 filtered\n"));
+    }
 }
 
 test "resolveLevel honors choice, tty state, and truecolor" {
@@ -740,6 +799,52 @@ test "emitJson writes one greppable NDJSON object per result with its proto" {
         "{\"ip\":\"8.8.8.8\",\"port\":53,\"proto\":\"udp\",\"state\":\"closed\"}\n",
         buf[0..w.end],
     );
+}
+
+const three_results = [_]Result{
+    Result.v4(0x0a000005, 80, .open),
+    Result.v4(0x0a000005, 81, .closed),
+    Result.v4(0x0a000005, 82, .filtered),
+};
+const one_line = "{\"ip\":\"10.0.0.5\",\"port\":80,\"proto\":\"tcp\",\"state\":\"open\"}\n";
+
+test "JSON results are written and not kept, other results are kept and not written" {
+    var buf: [256]u8 = undefined;
+    var out = std.Io.Writer.fixed(&buf);
+    for ([_]bool{ true, false }) |json| {
+        var stats: Stats = .{};
+        var results = Results{ .gpa = std.testing.allocator, .stats = &stats, .proto = "tcp", .json = if (json) &out else null };
+        defer results.deinit();
+        for (three_results) |r| results.add(r);
+        try std.testing.expectEqual(@as(usize, if (json) 0 else 3), results.kept.items.len);
+        try std.testing.expectEqual(@as(u64, 3), stats.found.v.load(.monotonic));
+        try std.testing.expect(results.failure == null);
+    }
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, out.buffered(), "\n"));
+}
+
+test "the first result that cannot be written is remembered and ends the output" {
+    var buf: [one_line.len + 10]u8 = undefined;
+    var out = std.Io.Writer.fixed(&buf);
+    var stats: Stats = .{};
+    var results = Results{ .gpa = std.testing.failing_allocator, .stats = &stats, .proto = "tcp", .json = &out };
+    defer results.deinit();
+    for (three_results) |r| results.add(r);
+    try std.testing.expectEqual(@as(?anyerror, error.WriteFailed), results.failure);
+    try std.testing.expect(std.mem.startsWith(u8, out.buffered(), one_line));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out.buffered(), "\n"));
+
+    _ = out.consumeAll();
+    results.add(three_results[0]);
+    try std.testing.expectEqual(@as(usize, 0), out.buffered().len);
+}
+
+test "a result that cannot be kept is a failure too" {
+    var stats: Stats = .{};
+    var results = Results{ .gpa = std.testing.failing_allocator, .stats = &stats, .proto = "tcp", .json = null };
+    defer results.deinit();
+    results.add(three_results[0]);
+    try std.testing.expectEqual(@as(?anyerror, error.OutOfMemory), results.failure);
 }
 
 test "writeThousands groups digits and leaves small numbers intact" {

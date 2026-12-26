@@ -5,6 +5,8 @@ const std = @import("std");
 const build_config = @import("build_config");
 const afpacket = @import("afpacket");
 const afxdp = @import("afxdp");
+const rawsock = @import("rawsock");
+const linux = std.os.linux;
 
 pub const Kind = enum { afpacket, afxdp_copy, afxdp_zerocopy };
 pub const Choice = enum { auto, xdp, afpacket };
@@ -25,6 +27,26 @@ pub const Backend = union(enum) {
         }
     }
 
+    pub fn pending(self: *const Backend) u64 {
+        return switch (self.*) {
+            inline else => |*b| b.pending(),
+        };
+    }
+
+    pub fn lost(self: *const Backend) u64 {
+        return switch (self.*) {
+            inline else => |*b| b.lost(),
+        };
+    }
+
+    pub fn whyIncomplete(self: *const Backend) []const u8 {
+        const down = switch (self.*) {
+            inline else => |*b| b.link_down,
+        };
+        if (down) return "the interface went down";
+        return if (self.lost() > 0) "the device could not keep up; lower --rate" else "the device stopped taking frames";
+    }
+
     pub fn close(self: *Backend) void {
         switch (self.*) {
             inline else => |*b| b.close(),
@@ -34,12 +56,26 @@ pub const Backend = union(enum) {
     pub fn kind(self: *const Backend) Kind {
         return switch (self.*) {
             .afpacket => .afpacket,
-            .afxdp => |*b| if (b.zerocopy()) .afxdp_zerocopy else .afxdp_copy,
+            .afxdp => |*b| if (b.zerocopy) .afxdp_zerocopy else .afxdp_copy,
         };
     }
 };
 
 pub const SelectError = error{XdpNotCompiledIn} || afxdp.OpenError || afpacket.OpenError;
+
+pub const Reason = struct {
+    err: SelectError,
+
+    pub fn format(self: Reason, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (self.err) {
+            error.NeedCapNetRaw => try out.print("{f}", .{rawsock.need_cap_hint}),
+            error.XdpNotCompiledIn => try out.writeAll("--backend xdp needs a build with -Dxdp"),
+            error.UmemRegFailed => try out.writeAll("the locked memory limit (ulimit -l) has no room for the AF_XDP frames"),
+            error.WakeupFailed => try out.writeAll("the driver does not send in AF_XDP mode"),
+            else => |e| try out.print("{t}", .{e}),
+        }
+    }
+};
 
 pub fn parseChoice(text: ?[]const u8) ?Choice {
     const t = text orelse return .auto;
@@ -75,19 +111,27 @@ pub fn select(
 
     const want_xdp = build_config.xdp and choice != .afpacket;
     if (want_xdp) {
-        if (afxdp.Backend.open(allocator, ifname, .zerocopy, xdp_cfg)) |b| {
-            return .{ .afxdp = b };
-        } else |err| {
-            note(diag, "AF_XDP zero-copy unavailable ({s})", .{@errorName(err)});
-        }
-        if (afxdp.Backend.open(allocator, ifname, .copy, xdp_cfg)) |b| {
+        if (openXdp(allocator, ifname, xdp_cfg, diag)) |b| {
             return .{ .afxdp = b };
         } else |err| {
             if (choice == .xdp) return err;
-            note(diag, "AF_XDP copy mode unavailable ({s}); using AF_PACKET", .{@errorName(err)});
+            note(diag, "AF_XDP unavailable, {f}; using AF_PACKET", .{Reason{ .err = err }});
         }
     }
     return .{ .afpacket = try afpacket.Backend.open(ifname, afp_cfg) };
+}
+
+fn openXdp(
+    allocator: std.mem.Allocator,
+    ifname: []const u8,
+    cfg: afxdp.Config,
+    diag: ?*std.Io.Writer,
+) afxdp.OpenError!afxdp.Backend {
+    return afxdp.Backend.open(allocator, ifname, .fastest, cfg) catch |err| {
+        if (err != error.WakeupFailed) return err;
+        note(diag, "the driver does not send in AF_XDP zero-copy mode; using copy mode", .{});
+        return afxdp.Backend.open(allocator, ifname, .copy, cfg);
+    };
 }
 
 test "parseChoice maps flag text, defaults to auto, and rejects unknown values" {
@@ -103,6 +147,45 @@ test "forcing --backend xdp without a -Dxdp build is rejected up front" {
         const r = select(std.testing.allocator, "lo", .xdp, .{}, .{}, null);
         try std.testing.expectError(error.XdpNotCompiledIn, r);
     }
+}
+
+const no_namespace: i32 = 2;
+
+fn bringLoopbackUp(_: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+    var request = std.mem.zeroes(linux.ifreq);
+    request.ifrn.name[0..2].* = "lo".*;
+    request.ifru.flags.UP = true;
+    const fd: i32 = @intCast(linux.socket(linux.AF.INET, linux.SOCK.DGRAM, 0));
+    defer _ = linux.close(fd);
+    if (linux.errno(linux.ioctl(fd, linux.SIOCSIFFLAGS, @intFromPtr(&request))) != .SUCCESS) return error.WriteFailed;
+    return std.Io.Writer.countSplat(data, splat);
+}
+
+// An interface that is down takes an AF_XDP socket and refuses every send, like a driver that has
+// no XDP program. Here the note about it brings the interface up, so only a second try can succeed.
+fn openInNewNamespace() !void {
+    if (linux.errno(linux.unshare(linux.CLONE.NEWUSER | linux.CLONE.NEWNET)) != .SUCCESS) return error.NeedCapNetRaw;
+    var diag = std.Io.Writer{ .vtable = &.{ .drain = bringLoopbackUp }, .buffer = &.{} };
+    var backend = try openXdp(std.testing.allocator, "lo", .{}, &diag);
+    defer backend.close();
+    backend.kick();
+    try std.testing.expect(!backend.link_down);
+}
+
+test "a driver that takes the socket but refuses to send is tried again in copy mode" {
+    const child = linux.fork();
+    if (child == 0) {
+        openInNewNamespace() catch |e| {
+            if (e == error.NeedCapNetRaw) linux.exit_group(no_namespace);
+            std.debug.print("{t}\n", .{e});
+            linux.exit_group(1);
+        };
+        linux.exit_group(0);
+    }
+    var status: i32 = undefined;
+    try std.testing.expectEqual(child, linux.waitpid(@intCast(child), &status, 0));
+    if (linux.W.EXITSTATUS(@bitCast(status)) == no_namespace) return error.SkipZigTest;
+    try std.testing.expectEqual(0, status);
 }
 
 test "kindLabel covers every backend kind" {

@@ -14,10 +14,13 @@ REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 INSTALL_DIR="${ZINGELA_INSTALL_DIR:-$HOME/.local/bin}"
 DEFAULT_BRANCH="main"
 ZIG_VER="0.17.1"
-ZIG_MIN="0.17.1"
 ZIG_SHA256_X86_64="3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a"
 ZIG_SHA256_AARCH64="a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795"
 DO_SETCAP=1
+
+# Debian installs setcap into /usr/sbin, which is not on the PATH of ordinary users.
+USER_PATH="$PATH"
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
 
 # --- colors (gated so `| bash`, logs and CI stay clean) -------------------
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -66,15 +69,13 @@ pkg_install() {
     elif have zypper;  then $SUDO zypper install -y "$@"
     elif have apk;     then $SUDO apk add "$@"
     else die "no known package manager. Install manually: $*"; fi
-}
+} >&2
 
 download() {
     if   have curl; then curl -fsSL "$1" -o "$2" || return 1
     elif have wget; then wget -qO "$2" "$1" || return 1
     else die "need curl or wget"; fi
 }
-
-version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }
 
 # --- args -----------------------------------------------------------------
 usage() {
@@ -92,13 +93,18 @@ USAGE
 }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --prefix) INSTALL_DIR="$2"; shift 2 ;;
+        --prefix) shift; INSTALL_DIR="${1:-}"; shift || true ;;
         --prefix=*) INSTALL_DIR="${1#*=}"; shift ;;
         --no-setcap) DO_SETCAP=0; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (try --help)" ;;
     esac
 done
+case "$INSTALL_DIR" in
+    "") die "--prefix needs a directory" ;;
+    /*) ;;
+    *)  INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+esac
 
 # --- OS / arch (Linux only: raw AF_PACKET + std.os.linux) -----------------
 OS="$(uname -s)"; ARCH="$(uname -m)"
@@ -125,11 +131,13 @@ clone_repo() {
     git clone --depth 1 --branch "$DEFAULT_BRANCH" --quiet "$REPO_URL" "$cache"
 }
 
+is_project() { grep -q "^ *\.name = \.${BINARY},\$" "$1/build.zig.zon" 2>/dev/null; }
+
 resolve_project_dir() {
-    if [ -f "./build.zig" ] && [ -d "./src" ]; then pwd; return; fi
-    if [ -f "./${PROJECT_SUBDIR}/build.zig" ]; then printf '%s\n' "$(pwd)/${PROJECT_SUBDIR}"; return; fi
+    if is_project .; then pwd; return; fi
+    if is_project "./${PROJECT_SUBDIR}"; then printf '%s\n' "$(pwd)/${PROJECT_SUBDIR}"; return; fi
     local self="${BASH_SOURCE[0]:-}"
-    if [ -n "$self" ] && [ -f "$(dirname "$self")/build.zig" ]; then (cd "$(dirname "$self")" && pwd); return; fi
+    if [ -n "$self" ] && is_project "$(dirname "$self")"; then (cd "$(dirname "$self")" && pwd); return; fi
     if ! have git; then warn "git missing - installing it"; pkg_install git; fi
     have git || die "could not install git; install it then re-run"
     local cache="${XDG_CACHE_HOME:-$HOME/.cache}/${BINARY}-src"
@@ -143,12 +151,22 @@ resolve_project_dir() {
     printf '%s\n' "$cache/${PROJECT_SUBDIR}"
 }
 
-# --- toolchain: Zig, auto-fetched if missing/too old ----------------------
+# --- toolchain: Zig, auto-fetched unless a compatible one is installed ----
+# Every 0.x release changes the language and its standard library, so only ZIG_VER itself or a
+# later patch release of it builds this project.
+can_build() {
+    case "$1" in
+        *-*) return 1 ;;
+        "${ZIG_VER%.*}".*) [ "$(printf '%s\n' "$1" "$ZIG_VER" | sort -V | head -1)" = "$ZIG_VER" ] ;;
+        *) return 1 ;;
+    esac
+}
+
 need_toolchain() {
     if have zig; then
-        local v; v="$(zig version 2>/dev/null | head -1)"
-        if version_ge "$v" "$ZIG_MIN"; then ok "zig $v"; return; fi
-        warn "zig $v is older than ${ZIG_MIN}; fetching a private ${ZIG_VER}"
+        local v; v="$(zig version 2>/dev/null | head -1)" || v=""
+        if can_build "$v"; then ok "zig $v"; return; fi
+        warn "zig ${v:-on this machine} cannot build ${BINARY}, which needs ${ZIG_VER%.*}.x from ${ZIG_VER} on; fetching a private ${ZIG_VER}"
     else
         info "zig not found; fetching ${ZIG_VER}"
     fi
@@ -163,6 +181,7 @@ need_toolchain() {
         printf '%s  %s\n' "$ZIG_SHA256" "$TMP_DIR/zig.tar.xz" | sha256sum -c - >/dev/null 2>&1 \
             || die "the Zig download does not match its published checksum; not running it"
         if ! tar -xf "$TMP_DIR/zig.tar.xz" -C "$zdir" 2>/dev/null; then
+            warn "could not extract Zig - installing xz"
             pkg_install xz-utils 2>/dev/null || pkg_install xz 2>/dev/null || true
             tar -xf "$TMP_DIR/zig.tar.xz" -C "$zdir" || die "could not extract Zig (need tar + xz)"
         fi
@@ -199,19 +218,24 @@ try_prebuilt() {
 
 # --- PATH wiring ----------------------------------------------------------
 wire_path() {
-    case ":$PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
+    case ":$USER_PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
     local shell rc=""
     shell="$(basename "${SHELL:-bash}")"
     case "$shell" in
         zsh)  rc="$HOME/.zshrc" ;;
         fish) mkdir -p "$HOME/.config/fish/conf.d"
-              echo "fish_add_path $INSTALL_DIR" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
+              echo "fish_add_path \"$INSTALL_DIR\"" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
               ok "added to fish conf.d" ;;
-        bash) rc="$HOME/.bashrc"; [ -f "$rc" ] || rc="$HOME/.bash_profile" ;;
+        bash) # A login bash reads only the first of the last three, so creating
+              # .bash_profile would switch off the user's .bash_login or .profile.
+              for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  [ -f "$rc" ] && break
+              done ;;
         *)    rc="$HOME/.profile" ;;
     esac
-    if [ -n "$rc" ] && ! grep -q "$INSTALL_DIR" "$rc" 2>/dev/null; then
-        printf '\nexport PATH="%s:$PATH"\n' "$INSTALL_DIR" >> "$rc"
+    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
+    if [ -n "$rc" ] && ! grep -qxF "$line" "$rc" 2>/dev/null; then
+        printf '\n%s\n' "$line" >> "$rc"
         ok "added $INSTALL_DIR to PATH in $rc"
     fi
     export PATH="$INSTALL_DIR:$PATH"
@@ -275,7 +299,7 @@ main() {
     ${VIOLET}${BINARY} scan --connect --target 192.0.2.0/24 --ports 22${RESET}   ${DIM}(no caps needed)${RESET}
 
   ${DIM}the example target 192.0.2.0/24 is a reserved documentation range that ${BINARY}
-        skips by design; replace it with a range you are authorized to scan.${RESET}
+        refuses to scan; replace it with a range you are authorized to scan.${RESET}
   ${DIM}note: capabilities are cleared whenever the binary is replaced, so re-run this
         installer (or the setcap line) after every upgrade.${RESET}
   ${DIM}docs: https://github.com/${REPO_OWNER}/${REPO_NAME}/tree/main/${PROJECT_SUBDIR}${RESET}

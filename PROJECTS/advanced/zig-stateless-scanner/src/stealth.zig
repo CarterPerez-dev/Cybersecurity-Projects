@@ -2,9 +2,10 @@
 // stealth.zig
 
 const std = @import("std");
-const linux = std.os.linux;
 const packet = @import("packet");
 const netutil = @import("netutil");
+const route = @import("route");
+const targets = @import("targets");
 
 pub const default_rotate_span: u16 = 8192;
 pub const max_decoys: usize = 16;
@@ -14,6 +15,7 @@ const routable_fallback_ip: u32 = 0x01010101;
 
 pub const ParseError = error{
     AuthorizationRequired,
+    ForgedSource,
     BadOsTemplate,
     BadScanType,
     BadJitterMode,
@@ -22,11 +24,28 @@ pub const ParseError = error{
     OutOfMemory,
 };
 
-pub const RstError = error{
-    IptablesSpawnFailed,
-    IptablesFailed,
-    OutOfMemory,
-};
+const authorized_use =
+    "\nUse that ONLY on systems you own or are contractually authorized to test. Unauthorized\n" ++
+    "scanning is a crime under the CFAA and equivalent statutes worldwide.";
+
+const authorization_notice =
+    "stealth and evasion options need --authorized-scan." ++ authorized_use ++ "\n\n" ++ omitted_help;
+
+const forged_source_notice =
+    "the source is not an address of this machine, and forging it needs --authorized-scan." ++ authorized_use;
+
+pub fn explain(e: ParseError) []const u8 {
+    return switch (e) {
+        error.AuthorizationRequired => authorization_notice,
+        error.ForgedSource => forged_source_notice,
+        error.BadOsTemplate => "--os-template must be none, masscan, linux, windows, or macos",
+        error.BadScanType => "--scan-type must be syn, fin, null, xmas, maimon, ack, or window",
+        error.BadJitterMode => "--jitter must be poisson or none",
+        error.BadDecoySpec => "--decoys must be comma-separated IPv4 addresses and/or RND:N",
+        error.TooManyDecoys => std.fmt.comptimePrint("at most {d} decoys allowed", .{max_decoys}),
+        error.OutOfMemory => "out of memory",
+    };
+}
 
 pub const Config = struct {
     authorized: bool = false,
@@ -54,11 +73,11 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8)
 
     const requested = os_flag != null or scan_flag != null or jitter_flag != null or
         rotate_flag or decoy_flag != null or suppress_flag;
+    const authorized = netutil.hasFlag(args, "--authorized-scan");
+    if (requested and !authorized) return error.AuthorizationRequired;
+    if (!authorized and forgesSource(args)) return error.ForgedSource;
 
-    if (!requested) return .{};
-    if (!netutil.hasFlag(args, "--authorized-scan")) return error.AuthorizationRequired;
-
-    var cfg = Config{ .authorized = true, .rotate = rotate_flag, .suppress_rst = suppress_flag };
+    var cfg = Config{ .authorized = authorized, .rotate = rotate_flag, .suppress_rst = suppress_flag };
     errdefer cfg.deinit(allocator);
 
     if (os_flag) |t| cfg.profile = packet.OsProfile.parse(t) orelse return error.BadOsTemplate;
@@ -73,6 +92,18 @@ pub fn parse(allocator: std.mem.Allocator, io: std.Io, args: []const []const u8)
     if (decoy_flag) |spec| cfg.decoys = try parseDecoys(allocator, io, spec);
 
     return cfg;
+}
+
+fn forgesSource(args: []const []const u8) bool {
+    const source: packet.Addr = if (netutil.getFlag(args, "--src-ip")) |text|
+        .{ .v4 = netutil.parseIpv4(text) catch return true }
+    else if (netutil.getFlag(args, "--src-ip6")) |text|
+        .{ .v6 = netutil.parseIpv6(text) catch return true }
+    else
+        return false;
+    if (source.isUnspecified()) return true;
+    const found = route.lookup(source, null) catch return true;
+    return !found.local;
 }
 
 fn parseDecoys(allocator: std.mem.Allocator, io: std.Io, spec: []const u8) ParseError![]const u32 {
@@ -105,111 +136,12 @@ fn randomNonBogon(io: std.Io) u32 {
         var b: [4]u8 = undefined;
         io.randomSecure(&b) catch continue;
         const ip = std.mem.readInt(u32, &b, .big);
-        if (!isBogonV4(ip)) return ip;
+        if (!targets.isReserved(ip)) return ip;
     }
     return routable_fallback_ip;
 }
 
-fn inNet(ip: u32, net: u32, bits: u5) bool {
-    const sh: u5 = @intCast(32 - @as(u32, bits));
-    const mask: u32 = ~@as(u32, 0) << sh;
-    return (ip & mask) == (net & mask);
-}
-
-pub fn isBogonV4(ip: u32) bool {
-    if (ip >> 28 == 0xE) return true;
-    if (ip >> 28 == 0xF) return true;
-    return inNet(ip, 0x00000000, 8) or
-        inNet(ip, 0x0A000000, 8) or
-        inNet(ip, 0x64400000, 10) or
-        inNet(ip, 0x7F000000, 8) or
-        inNet(ip, 0xA9FE0000, 16) or
-        inNet(ip, 0xAC100000, 12) or
-        inNet(ip, 0xC0000000, 24) or
-        inNet(ip, 0xC0000200, 24) or
-        inNet(ip, 0xC0586300, 24) or
-        inNet(ip, 0xC0A80000, 16) or
-        inNet(ip, 0xC6120000, 15) or
-        inNet(ip, 0xC6336400, 24) or
-        inNet(ip, 0xCB007100, 24);
-}
-
-const pr_cap_ambient: i32 = 47;
-const pr_cap_ambient_raise: usize = 2;
-const cap_net_admin: usize = 12;
-
-fn raiseAmbientNetAdmin() void {
-    _ = linux.prctl(pr_cap_ambient, pr_cap_ambient_raise, cap_net_admin, 0, 0);
-}
-
-pub fn ipToStr(buf: *[15]u8, ip: u32) []const u8 {
-    return std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{
-        (ip >> 24) & 0xff,
-        (ip >> 16) & 0xff,
-        (ip >> 8) & 0xff,
-        ip & 0xff,
-    }) catch unreachable;
-}
-
-pub const RstSuppressor = struct {
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    ip_str: []u8,
-    range_str: []u8,
-    installed: bool,
-
-    pub fn install(allocator: std.mem.Allocator, io: std.Io, src_ip: u32, lo: u16, hi: u16) RstError!RstSuppressor {
-        var ipbuf: [15]u8 = undefined;
-        const ip_str = try allocator.dupe(u8, ipToStr(&ipbuf, src_ip));
-        errdefer allocator.free(ip_str);
-        const range_str = try std.fmt.allocPrint(allocator, "{d}:{d}", .{ lo, hi });
-        errdefer allocator.free(range_str);
-
-        var self = RstSuppressor{
-            .allocator = allocator,
-            .io = io,
-            .ip_str = ip_str,
-            .range_str = range_str,
-            .installed = false,
-        };
-
-        raiseAmbientNetAdmin();
-        self.runIptables("-D") catch {};
-        try self.runIptables("-I");
-        self.installed = true;
-        return self;
-    }
-
-    fn runIptables(self: *RstSuppressor, action: []const u8) RstError!void {
-        const args = [_][]const u8{
-            "iptables", action,      "OUTPUT",  "-p",           "tcp",
-            "-s",       self.ip_str, "--sport", self.range_str, "--tcp-flags",
-            "RST",      "RST",       "-j",      "DROP",
-        };
-        const res = std.process.run(self.allocator, self.io, .{ .argv = &args }) catch return error.IptablesSpawnFailed;
-        defer self.allocator.free(res.stdout);
-        defer self.allocator.free(res.stderr);
-        switch (res.term) {
-            .exited => |code| if (code != 0) return error.IptablesFailed,
-            else => return error.IptablesFailed,
-        }
-    }
-
-    pub fn cleanupHint(self: *const RstSuppressor, buf: []u8) []const u8 {
-        return std.fmt.bufPrint(buf, "iptables -D OUTPUT -p tcp -s {s} --sport {s} --tcp-flags RST RST -j DROP", .{ self.ip_str, self.range_str }) catch "";
-    }
-
-    pub fn teardown(self: *RstSuppressor) void {
-        if (self.installed) {
-            self.runIptables("-D") catch {};
-            self.installed = false;
-        }
-        self.allocator.free(self.ip_str);
-        self.allocator.free(self.range_str);
-    }
-};
-
-pub const omitted_help =
+const omitted_help =
     \\  deliberately omitted (obsolete in 2026; rationale + citations)
     \\    idle/zombie scan      modern OSes randomize IP-ID; the side channel is dead
     \\    fragmentation         Snort 3.x and Suricata fully reassemble before matching
@@ -254,6 +186,19 @@ test "any stealth flag without --authorized-scan is refused" {
     }
 }
 
+test "a source address of another machine needs --authorized-scan, one of our own does not" {
+    var threaded = testIo();
+    defer threaded.deinit();
+    const io = threaded.io();
+    for ([_][]const u8{ "--src-ip=198.51.100.7", "--src-ip=0.0.0.0", "--src-ip6=2001:db8::7", "--src-ip6=::" }) |forged| {
+        try std.testing.expectError(error.ForgedSource, parse(std.testing.allocator, io, &.{forged}));
+        const cfg = try parse(std.testing.allocator, io, &.{ forged, "--authorized-scan" });
+        try std.testing.expect(cfg.authorized);
+    }
+    const own = try parse(std.testing.allocator, io, &.{"--src-ip=127.0.0.1"});
+    try std.testing.expect(!own.authorized);
+}
+
 test "authorized stealth parses every knob" {
     var threaded = testIo();
     defer threaded.deinit();
@@ -289,53 +234,14 @@ test "explicit decoys parse to their addresses" {
     try std.testing.expectEqualSlices(u32, &.{ 0x08080808, 0x01010101 }, cfg.decoys);
 }
 
-test "RND decoys are non-bogon and bounded" {
+test "RND decoys are public addresses and bounded" {
     var threaded = testIo();
     defer threaded.deinit();
     const args = [_][]const u8{ "scan", "--authorized-scan", "--decoys", "RND:8" };
     var cfg = try parse(std.testing.allocator, threaded.io(), &args);
     defer cfg.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 8), cfg.decoys.len);
-    for (cfg.decoys) |ip| try std.testing.expect(!isBogonV4(ip));
+    for (cfg.decoys) |ip| try std.testing.expect(!targets.isReserved(ip));
 
     try std.testing.expectError(error.TooManyDecoys, parse(std.testing.allocator, threaded.io(), &[_][]const u8{ "scan", "--authorized-scan", "--decoys", "RND:99" }));
-}
-
-test "isBogonV4 flags reserved space and passes public addresses" {
-    try std.testing.expect(isBogonV4(0x00000001));
-    try std.testing.expect(isBogonV4(0x0A000001));
-    try std.testing.expect(isBogonV4(0x7F000001));
-    try std.testing.expect(isBogonV4(0xC0A80001));
-    try std.testing.expect(isBogonV4(0xAC100001));
-    try std.testing.expect(isBogonV4(0xA9FE0001));
-    try std.testing.expect(isBogonV4(0x64400001));
-    try std.testing.expect(isBogonV4(0xE0000001));
-    try std.testing.expect(isBogonV4(0xFFFFFFFF));
-    try std.testing.expect(isBogonV4(0xC0586301));
-    try std.testing.expect(!isBogonV4(0x08080808));
-    try std.testing.expect(!isBogonV4(0x01010101));
-    try std.testing.expect(!isBogonV4(0x2D2D2D2D));
-}
-
-test "ipToStr renders dotted quads" {
-    var buf: [15]u8 = undefined;
-    try std.testing.expectEqualStrings("10.0.0.1", ipToStr(&buf, 0x0A000001));
-    try std.testing.expectEqualStrings("255.255.255.255", ipToStr(&buf, 0xFFFFFFFF));
-}
-
-test "the RST cleanup hint is an exact iptables delete line" {
-    var buf: [15]u8 = undefined;
-    var rbuf: [16]u8 = undefined;
-    const ip_str = std.testing.allocator.dupe(u8, ipToStr(&buf, 0x0A000001)) catch unreachable;
-    defer std.testing.allocator.free(ip_str);
-    const range_str = std.fmt.bufPrint(&rbuf, "{d}:{d}", .{ 40000, 48191 }) catch unreachable;
-    const owned_range = std.testing.allocator.dupe(u8, range_str) catch unreachable;
-    defer std.testing.allocator.free(owned_range);
-    var supp = RstSuppressor{ .allocator = std.testing.allocator, .io = undefined, .ip_str = ip_str, .range_str = owned_range, .installed = false };
-    var hintbuf: [128]u8 = undefined;
-    const hint = supp.cleanupHint(&hintbuf);
-    try std.testing.expect(std.mem.indexOf(u8, hint, "iptables -D OUTPUT") != null);
-    try std.testing.expect(std.mem.indexOf(u8, hint, "10.0.0.1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, hint, "40000:48191") != null);
-    try std.testing.expect(std.mem.indexOf(u8, hint, "--tcp-flags RST RST -j DROP") != null);
 }
