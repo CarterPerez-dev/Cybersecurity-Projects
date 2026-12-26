@@ -8,6 +8,9 @@ Captures SSH session I/O (input and output bytes) with precise
 timestamps relative to session start. The resulting .cast file
 can be replayed in the web dashboard using xterm.js or via the
 asciinema CLI tool. Format specification: https://docs.asciinema.org/manual/asciicast/v2/
+
+Frames stay in memory until the session ends, so a recording stops at
+a fixed size and closes with a notice that it was cut short.
 */
 
 package session
@@ -19,6 +22,13 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/CarterPerez-dev/hive/internal/config"
+)
+
+const (
+	frameOverhead    = 64
+	truncationNotice = "\r\n[recording truncated]\r\n"
 )
 
 type castHeader struct {
@@ -50,6 +60,7 @@ type Recorder struct {
 	startTime time.Time
 	header    castHeader
 	events    []castEvent
+	size      int
 }
 
 func NewRecorder(
@@ -85,35 +96,39 @@ func NewRecorder(
 }
 
 func (r *Recorder) WriteOutput(data []byte) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.events = append(r.events, castEvent{
-		Time: r.elapsed(),
-		Type: "o",
-		Data: string(data),
-	})
+	r.record("o", string(data))
 }
 
 func (r *Recorder) WriteInput(data []byte) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.events = append(r.events, castEvent{
-		Time: r.elapsed(),
-		Type: "i",
-		Data: string(data),
-	})
+	r.record("i", string(data))
 }
 
 func (r *Recorder) Resize(cols, rows int) {
 	r.mu.Lock()
+	if len(r.events) == 0 {
+		r.header.Width, r.header.Height = cols, rows
+	}
+	r.mu.Unlock()
+
+	r.record("r", fmt.Sprintf("%dx%d", cols, rows))
+}
+
+func (r *Recorder) record(kind, data string) {
+	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	if r.size >= config.DefaultMaxRecordingSize {
+		return
+	}
+	r.size += frameOverhead + len(data)
+	if r.size >= config.DefaultMaxRecordingSize {
+		kind, data = "o", truncationNotice
+	}
 
 	r.events = append(r.events, castEvent{
 		Time: r.elapsed(),
-		Type: "r",
-		Data: fmt.Sprintf("%dx%d", cols, rows),
+		Type: kind,
+		Data: data,
 	})
 }
 

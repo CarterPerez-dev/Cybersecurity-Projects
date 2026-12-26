@@ -1,0 +1,11 @@
+# ©AngelaMos | 2026
+# .dockerignore
+
+.env
+.env.*
+data/
+
+bin/
+tmp/
+frontend/dist/
+frontend/node_modules/

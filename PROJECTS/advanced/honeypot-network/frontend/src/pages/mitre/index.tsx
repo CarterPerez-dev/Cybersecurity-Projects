@@ -2,6 +2,7 @@
 // index.tsx
 
 import { useMitreHeatmap, useMitreTechniques } from '@/api/hooks'
+import { LoadState } from '@/components/load-state'
 import styles from './mitre.module.scss'
 
 const TACTIC_ORDER = [
@@ -26,13 +27,13 @@ function heatLevel(count: number): number {
 }
 
 export function MitrePage() {
-  const { data: techniques } = useMitreTechniques()
-  const { data: heatmap } = useMitreHeatmap()
+  const techniques = useMitreTechniques()
+  const heatmap = useMitreHeatmap()
 
-  const countMap = new Map(heatmap?.map((h) => [h.technique_id, h.count]))
+  const countMap = new Map(heatmap.data?.map((h) => [h.technique_id, h.count]))
 
-  const byTactic = new Map<string, typeof techniques>()
-  for (const t of techniques ?? []) {
+  const byTactic = new Map<string, typeof techniques.data>()
+  for (const t of techniques.data ?? []) {
     const existing = byTactic.get(t.tactic) ?? []
     existing.push(t)
     byTactic.set(t.tactic, existing)
@@ -55,38 +56,44 @@ export function MitrePage() {
         ))}
       </div>
 
-      <div className={styles.matrix}>
-        {TACTIC_ORDER.map((tactic) => {
-          const techs = byTactic.get(tactic)
-          if (!techs) return null
+      {techniques.data && heatmap.data ? (
+        <div className={styles.matrix}>
+          {TACTIC_ORDER.map((tactic) => {
+            const techs = byTactic.get(tactic)
+            if (!techs) return null
 
-          return (
-            <div key={tactic} className={styles.tacticColumn}>
-              <h3 className={styles.tacticLabel}>{tactic.replace(/-/g, ' ')}</h3>
-              <div className={styles.techniques}>
-                {techs.map((t) => {
-                  const count = countMap.get(t.id) ?? 0
-                  const level = heatLevel(count)
+            return (
+              <div key={tactic} className={styles.tacticColumn}>
+                <h3 className={styles.tacticLabel}>
+                  {tactic.replace(/-/g, ' ')}
+                </h3>
+                <div className={styles.techniques}>
+                  {techs.map((t) => {
+                    const count = countMap.get(t.id) ?? 0
+                    const level = heatLevel(count)
 
-                  return (
-                    <div
-                      key={t.id}
-                      className={`${styles.technique} ${styles[`heat${level}`]}`}
-                      title={`${t.id}: ${t.name} (${count} detections)`}
-                    >
-                      <span className={styles.techId}>{t.id}</span>
-                      <span className={styles.techName}>{t.name}</span>
-                      {count > 0 && (
-                        <span className={styles.techCount}>{count}</span>
-                      )}
-                    </div>
-                  )
-                })}
+                    return (
+                      <div
+                        key={t.id}
+                        className={`${styles.technique} ${styles[`heat${level}`]}`}
+                        title={`${t.id}: ${t.name} (${count} detections)`}
+                      >
+                        <span className={styles.techId}>{t.id}</span>
+                        <span className={styles.techName}>{t.name}</span>
+                        {count > 0 && (
+                          <span className={styles.techCount}>{count}</span>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
-            </div>
-          )
-        })}
-      </div>
+            )
+          })}
+        </div>
+      ) : (
+        <LoadState error={techniques.failureReason ?? heatmap.failureReason} />
+      )}
     </div>
   )
 }

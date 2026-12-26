@@ -1,6 +1,8 @@
 // ©AngelaMos | 2026
 // shell.module.scss
 
+@use "../../styles/mixins" as *;
+
 .layout {
   min-height: 100vh;
   display: flex;
@@ -17,6 +19,13 @@
   position: sticky;
   top: 0;
   z-index: 100;
+
+  @include narrow {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    height: auto;
+    padding: var(--space-12) var(--space-16) 0;
+  }
 }
 
 .brand {
@@ -46,6 +55,10 @@
   background: var(--border-hard);
   margin: 0 var(--space-24);
   flex-shrink: 0;
+
+  @include narrow {
+    display: none;
+  }
 }
 
 .nav {
@@ -53,6 +66,12 @@
   align-items: center;
   gap: var(--space-24);
   flex: 1;
+
+  @include narrow {
+    order: 1;
+    flex-basis: 100%;
+    overflow-x: auto;
+  }
 }
 
 .navLink {
@@ -68,6 +87,10 @@
 
   &:hover {
     color: var(--text-primary);
+  }
+
+  @include narrow {
+    padding: var(--space-12) 0;
   }
 }
 
@@ -114,9 +137,17 @@
   letter-spacing: 1px;
   color: var(--text-muted);
   text-transform: uppercase;
+
+  @include narrow {
+    padding: var(--space-4) var(--space-16);
+  }
 }
 
 .main {
   flex: 1;
   padding: var(--space-48);
+
+  @include narrow {
+    padding: var(--space-24) var(--space-16);
+  }
 }

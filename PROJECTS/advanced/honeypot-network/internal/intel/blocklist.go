@@ -7,7 +7,8 @@ Blocklist export in multiple firewall and proxy formats
 Generates IP blocklists from honeypot IOC data in plain text,
 iptables rules, nginx deny directives, and CSV formats. Each
 format is directly consumable by the target system without
-additional processing.
+additional processing. iptables rejects IPv6 addresses, so their rules
+call ip6tables.
 */
 
 package intel
@@ -86,9 +87,13 @@ func generateIPTables(
 	))
 
 	for _, ioc := range iocs {
+		tool := "iptables"
+		if ioc.Type == types.IOCIPv6 {
+			tool = "ip6tables"
+		}
 		b.WriteString(fmt.Sprintf(
-			"iptables -A INPUT -s %s -j DROP\n",
-			ioc.Value,
+			"%s -A INPUT -s %s -j DROP\n",
+			tool, ioc.Value,
 		))
 	}
 

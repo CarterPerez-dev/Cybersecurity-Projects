@@ -62,11 +62,7 @@ const pmaErrorHTML = `<!DOCTYPE html>
 </body></html>`
 
 func handlePMA(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set(
-		"Content-Type", "text/html; charset=UTF-8",
-	)
-	w.Header().Set("X-Powered-By", "PHP/8.1.2-1ubuntu2.19")
-
+	startPHP(w)
 	if r.Method == http.MethodPost {
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, pmaErrorHTML)

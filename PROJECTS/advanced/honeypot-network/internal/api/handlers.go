@@ -14,8 +14,11 @@ firewall blocklists as downloadable files.
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -104,6 +107,23 @@ func (s *Server) writeError(
 	s.writeJSON(w, status, apiError{Error: msg})
 }
 
+func (s *Server) writeFailure(
+	w http.ResponseWriter, err error, msg string,
+) {
+	s.logger.Error().Err(err).Msg(msg)
+	s.writeError(w, http.StatusInternalServerError, msg)
+}
+
+func (s *Server) writeReadError(
+	w http.ResponseWriter, err error, record string,
+) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, fs.ErrNotExist) {
+		s.writeError(w, http.StatusNotFound, record+" not found")
+		return
+	}
+	s.writeFailure(w, err, "failed to read "+record)
+}
+
 func (s *Server) handleHealth(
 	w http.ResponseWriter, _ *http.Request,
 ) {
@@ -126,19 +146,13 @@ func (s *Server) handleStatsOverview(
 
 	totalEvents, err := s.store.TotalCount(ctx)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to count events",
-		)
+		s.writeFailure(w, err, "failed to count events")
 		return
 	}
 
 	byService, err := s.store.CountByService(ctx, since)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to count by service",
-		)
+		s.writeFailure(w, err, "failed to count by service")
 		return
 	}
 
@@ -166,10 +180,7 @@ func (s *Server) handleStatsCountries(
 
 	countries, err := s.store.CountByCountry(ctx, since)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to count by country",
-		)
+		s.writeFailure(w, err, "failed to count by country")
 		return
 	}
 
@@ -187,10 +198,7 @@ func (s *Server) handleStatsCredentials(
 		ctx, defaultCredentialTop,
 	)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query usernames",
-		)
+		s.writeFailure(w, err, "failed to query usernames")
 		return
 	}
 
@@ -198,10 +206,7 @@ func (s *Server) handleStatsCredentials(
 		ctx, defaultCredentialTop,
 	)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query passwords",
-		)
+		s.writeFailure(w, err, "failed to query passwords")
 		return
 	}
 
@@ -209,10 +214,7 @@ func (s *Server) handleStatsCredentials(
 		ctx, defaultCredentialTop,
 	)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query credential pairs",
-		)
+		s.writeFailure(w, err, "failed to query credential pairs")
 		return
 	}
 
@@ -251,40 +253,22 @@ func (s *Server) handleStatsCredentials(
 func (s *Server) handleEvents(
 	w http.ResponseWriter, r *http.Request,
 ) {
-	ctx := r.Context()
 	limit, offset := parsePagination(r)
-	ip := r.URL.Query().Get("ip")
 
-	if ip != "" {
-		events, err := s.store.FindByIP(
-			ctx, ip, limit, offset,
-		)
-		if err != nil {
-			s.writeError(
-				w, http.StatusInternalServerError,
-				"failed to query events",
-			)
-			return
-		}
-		s.writeJSON(
-			w, http.StatusOK,
-			apiResponse{Data: events},
-		)
-		return
-	}
-
-	events, err := s.store.RecentEvents(ctx, limit)
-	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query events",
-		)
-		return
-	}
-
-	s.writeJSON(
-		w, http.StatusOK, apiResponse{Data: events},
+	events, total, err := s.store.ListEvents(
+		r.Context(), r.URL.Query().Get("ip"), limit, offset,
 	)
+	if err != nil {
+		s.writeFailure(w, err, "failed to query events")
+		return
+	}
+
+	s.writeJSON(w, http.StatusOK, paginatedResponse{
+		Data:   events,
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+	})
 }
 
 func (s *Server) handleSessions(
@@ -298,10 +282,7 @@ func (s *Server) handleSessions(
 		ctx, service, limit, offset,
 	)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query sessions",
-		)
+		s.writeFailure(w, err, "failed to query sessions")
 		return
 	}
 
@@ -320,15 +301,34 @@ func (s *Server) handleSessionByID(
 
 	sess, err := s.store.GetSession(r.Context(), id)
 	if err != nil {
-		s.writeError(
-			w, http.StatusNotFound, "session not found",
-		)
+		s.writeReadError(w, err, "session")
 		return
 	}
 
 	s.writeJSON(
 		w, http.StatusOK, apiResponse{Data: sess},
 	)
+}
+
+func (s *Server) handleSessionEvents(
+	w http.ResponseWriter, r *http.Request,
+) {
+	limit, offset := parsePagination(r)
+
+	events, total, err := s.store.ListSessionEvents(
+		r.Context(), chi.URLParam(r, "id"), limit, offset,
+	)
+	if err != nil {
+		s.writeFailure(w, err, "failed to query session events")
+		return
+	}
+
+	s.writeJSON(w, http.StatusOK, paginatedResponse{
+		Data:   events,
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+	})
 }
 
 func isValidSessionID(id string) bool {
@@ -362,9 +362,7 @@ func (s *Server) handleSessionReplay(
 
 	data, err := os.ReadFile(castPath)
 	if err != nil {
-		s.writeError(
-			w, http.StatusNotFound, "replay not found",
-		)
+		s.writeReadError(w, err, "replay")
 		return
 	}
 
@@ -390,20 +388,20 @@ func (s *Server) handleAttackers(
 	)
 	limit, offset := parsePagination(r)
 
-	attackers, err := s.store.TopAttackers(
+	attackers, total, err := s.store.TopAttackers(
 		ctx, since, limit, offset,
 	)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query attackers",
-		)
+		s.writeFailure(w, err, "failed to query attackers")
 		return
 	}
 
-	s.writeJSON(
-		w, http.StatusOK, apiResponse{Data: attackers},
-	)
+	s.writeJSON(w, http.StatusOK, paginatedResponse{
+		Data:   attackers,
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+	})
 }
 
 func (s *Server) handleAttackerByID(
@@ -423,10 +421,7 @@ func (s *Server) handleAttackerByID(
 		r.Context(), id,
 	)
 	if err != nil {
-		s.writeError(
-			w, http.StatusNotFound,
-			"attacker not found",
-		)
+		s.writeReadError(w, err, "attacker")
 		return
 	}
 
@@ -464,10 +459,7 @@ func (s *Server) handleMITREHeatmap(
 
 	counts, err := s.store.TechniqueHeatmap(ctx, since)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query heatmap",
-		)
+		s.writeFailure(w, err, "failed to query heatmap")
 		return
 	}
 
@@ -500,10 +492,7 @@ func (s *Server) handleIOCs(
 		ctx, limit, offset,
 	)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query iocs",
-		)
+		s.writeFailure(w, err, "failed to query iocs")
 		return
 	}
 
@@ -518,25 +507,9 @@ func (s *Server) handleIOCs(
 func (s *Server) handleIOCExportSTIX(
 	w http.ResponseWriter, r *http.Request,
 ) {
-	ctx := r.Context()
-
-	iocs, _, err := s.store.ListIOCs(
-		ctx, maxPageLimit, 0,
-	)
+	iocs, err := s.store.ExportIOCs(r.Context())
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query iocs",
-		)
-		return
-	}
-
-	bundle, err := intel.GenerateSTIXBundle(iocs)
-	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to generate stix bundle",
-		)
+		s.writeFailure(w, err, "failed to query iocs")
 		return
 	}
 
@@ -546,26 +519,24 @@ func (s *Server) handleIOCExportSTIX(
 		"attachment; filename=\"hive-iocs.stix.json\"",
 	)
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(bundle)
+	if err := intel.WriteSTIXBundle(w, iocs); err != nil {
+		s.logger.Error().Err(err).Msg("stix export was cut short")
+	}
 }
 
 func (s *Server) handleIOCExportBlocklist(
 	w http.ResponseWriter, r *http.Request,
 ) {
-	ctx := r.Context()
 	format := r.URL.Query().Get("format")
 	if format == "" {
 		format = intel.FormatPlain
 	}
 
-	iocs, _, err := s.store.ListIOCs(
-		ctx, maxPageLimit, 0,
+	iocs, err := s.store.ExportIOCs(
+		r.Context(), types.IOCIPv4, types.IOCIPv6,
 	)
 	if err != nil {
-		s.writeError(
-			w, http.StatusInternalServerError,
-			"failed to query iocs",
-		)
+		s.writeFailure(w, err, "failed to query iocs")
 		return
 	}
 
@@ -593,33 +564,13 @@ func (s *Server) handleIOCExportBlocklist(
 func (s *Server) handleSensors(
 	w http.ResponseWriter, _ *http.Request,
 ) {
-	var services []string
-	if s.cfg.SSH.Enabled {
-		services = append(services, "ssh")
-	}
-	if s.cfg.HTTP.Enabled {
-		services = append(services, "http")
-	}
-	if s.cfg.FTP.Enabled {
-		services = append(services, "ftp")
-	}
-	if s.cfg.SMB.Enabled {
-		services = append(services, "smb")
-	}
-	if s.cfg.MySQL.Enabled {
-		services = append(services, "mysql")
-	}
-	if s.cfg.Redis.Enabled {
-		services = append(services, "redis")
-	}
-
 	sensor := sensorInfo{
 		ID:        s.cfg.Sensor.ID,
 		Hostname:  s.cfg.Sensor.Hostname,
 		Region:    s.cfg.Sensor.Region,
-		Services:  services,
+		Services:  s.cfg.EnabledServices(),
 		StartedAt: s.startedAt,
-		Status:    "active",
+		Status:    types.SensorActive,
 	}
 
 	s.writeJSON(w, http.StatusOK, apiResponse{

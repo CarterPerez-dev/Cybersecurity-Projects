@@ -27,6 +27,7 @@
 .legend {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-16);
   padding: var(--space-12) var(--space-16);
   border: 1px solid var(--border-hard);

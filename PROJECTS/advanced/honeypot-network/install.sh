@@ -1,148 +1,295 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # install.sh
+#
+# One-shot installer for hive. Takes a fresh machine to `hive` runnable by its
+# bare name, with zero further steps, whether run from a clone or piped from a
+# domain via curl. Go is only needed for the build. If it is missing or too
+# old, a verified copy is used from a temporary directory and removed again.
 
 set -euo pipefail
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-CYAN='\033[0;36m'
-DIM='\033[2m'
-NC='\033[0m'
+# ============================================================================
+# CONFIG
+# ============================================================================
+REPO_OWNER="CarterPerez-dev"
+REPO_NAME="Cybersecurity-Projects"
+SUBDIR="PROJECTS/advanced/honeypot-network"
+MODULE="github.com/CarterPerez-dev/hive"
+BINARY="hive"
+TAGLINE="Six fake services that record everything an attacker tries."
+REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
+INSTALL_DIR="${HIVE_INSTALL_DIR:-$HOME/.local/bin}"
+START_PATH="$PATH"
+DEFAULT_BRANCH="main"
+# The oldest Go that fetches the version go.mod asks for by itself
+GO_MIN="1.21"
 
-info()  { printf "${CYAN}▸${NC} %s\n" "$1"; }
-ok()    { printf "${GREEN}✓${NC} %s\n" "$1"; }
-fail()  { printf "${RED}✗${NC} %s\n" "$1"; exit 1; }
+# ============================================================================
+# Colors
+# ============================================================================
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+    BOLD=$'\033[1m'; DIM=$'\033[2m'; RED=$'\033[31m'; GREEN=$'\033[32m'
+    YELLOW=$'\033[33m'; CYAN=$'\033[36m'; RESET=$'\033[0m'
+else
+    BOLD=""; DIM=""; RED=""; GREEN=""; YELLOW=""; CYAN=""; RESET=""
+fi
 
-MIN_GO="1.25"
-MIN_NODE="20"
+info() { printf '%s\n' "  ${CYAN}+${RESET} $*" >&2; }
+ok()   { printf '%s\n' "  ${GREEN}+${RESET} $*" >&2; }
+warn() { printf '%s\n' "  ${YELLOW}!${RESET} $*" >&2; }
+die()  { printf '%s\n' "  ${RED}x $*${RESET}" >&2; exit 1; }
+header(){ printf '\n%s\n\n' "${BOLD}${CYAN}--- $* ---${RESET}" >&2; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+TMP_DIR=""
+finish() {
+    local status=$?
+    if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
+    if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
+}
+trap finish EXIT
 
 banner() {
-    printf "\n"
-    printf "${CYAN}"
-    cat <<'EOF'
+    printf '%s' "${CYAN}${BOLD}" >&2
+    cat >&2 <<'ART'
+
   ██╗  ██╗██╗██╗   ██╗███████╗
   ██║  ██║██║██║   ██║██╔════╝
   ███████║██║██║   ██║█████╗
   ██╔══██║██║╚██╗ ██╔╝██╔══╝
   ██║  ██║██║ ╚████╔╝ ███████╗
   ╚═╝  ╚═╝╚═╝  ╚═══╝  ╚══════╝
-EOF
-    printf "${NC}"
-    printf "  ${DIM}honeypot network installer${NC}\n"
-    printf "\n"
+ART
+    printf '%s\n' "${RESET}" >&2
+    printf '%s\n\n' "  ${DIM}${TAGLINE}${RESET}" >&2
 }
 
-check_go() {
-    if ! command -v go &>/dev/null; then
-        fail "Go is not installed. Get it at https://go.dev/dl/"
-    fi
+# ============================================================================
+# Privilege + package-manager fan
+# ============================================================================
+SUDO=""
+if [ "$(id -u)" -ne 0 ] && have sudo; then
+    SUDO="sudo"
+fi
 
-    local ver
-    ver=$(go version | grep -oP 'go\K[0-9]+\.[0-9]+')
-
-    if ! printf '%s\n%s\n' "$MIN_GO" "$ver" \
-        | sort -V | head -n1 | grep -qx "$MIN_GO"; then
-        fail "Go $MIN_GO+ required (found $ver)"
-    fi
-
-    ok "Go $ver"
+pkg_install() {
+    if   have apt-get; then $SUDO apt-get update -y || warn "apt update had errors; continuing"
+                            $SUDO apt-get install -y --no-install-recommends "$@"
+    elif have dnf;     then $SUDO dnf install -y "$@"
+    elif have pacman;  then $SUDO pacman -S --needed --noconfirm "$@"
+    elif have zypper;  then $SUDO zypper install -y "$@"
+    elif have apk;     then $SUDO apk add "$@"
+    elif have brew;    then brew install "$@"
+    else die "no known package manager. Install manually: $*"; fi
 }
 
-check_node() {
-    if ! command -v node &>/dev/null; then
-        fail "Node.js is not installed. Get it at https://nodejs.org/"
-    fi
-
-    local ver
-    ver=$(node -v | sed 's/^v//' | cut -d. -f1)
-
-    if [ "$ver" -lt "$MIN_NODE" ]; then
-        fail "Node $MIN_NODE+ required (found v$ver)"
-    fi
-
-    ok "Node $(node -v)"
+download() {
+    if   have curl; then curl -fsSL "$1" -o "$2" || return 1
+    elif have wget; then wget -qO "$2" "$1" || return 1
+    else die "need curl or wget"; fi
 }
 
-check_pnpm() {
-    if ! command -v pnpm &>/dev/null; then
-        info "pnpm not found. Installing via corepack..."
-        corepack enable
-        corepack prepare pnpm@10.29.1 --activate
-    fi
-    ok "pnpm $(pnpm -v 2>/dev/null)"
+sha256_of() {
+    if have sha256sum; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
 
-check_docker() {
-    if command -v docker &>/dev/null; then
-        ok "Docker $(docker --version 2>/dev/null | grep -oP '[0-9]+\.[0-9]+\.[0-9]+')"
+# ============================================================================
+# Args
+# ============================================================================
+usage() {
+    cat >&2 <<USAGE
+install.sh: install ${BINARY}
+
+  ./install.sh [options]
+  curl -fsSL https://angelamos.com/${BINARY}/install.sh | bash
+
+options:
+  --prefix DIR   install dir (default: ${INSTALL_DIR})
+  -h, --help     this help
+USAGE
+}
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --prefix) INSTALL_DIR="${2:?--prefix needs a directory}"; shift 2 ;;
+        --prefix=*) INSTALL_DIR="${1#*=}"; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown option: $1 (try --help)" ;;
+    esac
+done
+case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
+
+# ============================================================================
+# OS / arch
+# ============================================================================
+OS="$(uname -s)"; ARCH="$(uname -m)"
+case "$OS" in
+    Linux) OS="linux" ;;
+    Darwin) OS="darwin" ;;
+    MINGW*|MSYS*|CYGWIN*) die "Windows unsupported. Use WSL." ;;
+    *) die "unsupported OS: $OS" ;;
+esac
+case "$ARCH" in
+    x86_64|amd64) ARCH="amd64" ;;
+    aarch64|arm64) ARCH="arm64" ;;
+    *) die "unsupported arch: $ARCH" ;;
+esac
+
+# ============================================================================
+# Bootstrap
+# ============================================================================
+is_project() { grep -qxF "module ${MODULE}" "$1/go.mod" 2>/dev/null; }
+
+resolve_project() {
+    local here
+    here="$(dirname "${BASH_SOURCE[0]:-.}")"
+    if is_project "$here"; then (cd "$here" && pwd); return; fi
+
+    have git || { warn "git missing, installing it"; pkg_install git ca-certificates >&2; }
+    have git || die "could not install git; install it then re-run"
+    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/${BINARY}"
+    if [ -d "$cache/.git" ]; then
+        info "updating cached clone at $cache"
+        git -C "$cache" pull --ff-only --quiet 2>/dev/null || warn "pull failed; using existing clone"
     else
-        info "Docker not found (optional). Install: https://docs.docker.com/get-docker/"
+        info "fetching ${SUBDIR} from ${REPO_URL}"
+        git clone --depth 1 --filter=blob:none --sparse --branch "$DEFAULT_BRANCH" --quiet \
+            "$REPO_URL" "$cache" || die "clone failed from ${REPO_URL}"
+    fi
+    git -C "$cache" sparse-checkout set "$SUBDIR" || die "could not check out ${SUBDIR}"
+    is_project "$cache/$SUBDIR" || die "${REPO_URL} has no ${SUBDIR}"
+    printf '%s\n' "$cache/$SUBDIR"
+}
+
+# ============================================================================
+# Toolchain (Go) + build from source
+# ============================================================================
+fetch_go() {
+    local latest archive wanted
+    have curl || have wget || pkg_install curl ca-certificates >&2
+    TMP_DIR="$(mktemp -d)"
+    download "https://go.dev/VERSION?m=text" "$TMP_DIR/version" \
+        || die "cannot reach go.dev to download Go"
+    latest="$(head -n1 "$TMP_DIR/version")"
+    archive="${latest}.${OS}-${ARCH}.tar.gz"
+
+    info "downloading ${latest} for this build only"
+    download "https://dl.google.com/go/${archive}" "$TMP_DIR/go.tgz" \
+        || die "failed to download ${archive}"
+    download "https://dl.google.com/go/${archive}.sha256" "$TMP_DIR/go.sha256" \
+        || die "failed to download the checksum of ${archive}"
+    wanted="$(cut -d' ' -f1 "$TMP_DIR/go.sha256")"
+    [ "$(sha256_of "$TMP_DIR/go.tgz")" = "$wanted" ] \
+        || die "${archive} does not match its checksum"
+
+    tar -C "$TMP_DIR" -xzf "$TMP_DIR/go.tgz" || die "failed to extract Go"
+    export PATH="$TMP_DIR/go/bin:$PATH"
+    export GOPATH="$TMP_DIR/gopath" GOCACHE="$TMP_DIR/gocache" GOFLAGS="-modcacherw"
+    export XDG_CONFIG_HOME="$TMP_DIR/config"
+    ok "$(go env GOVERSION), checksum verified"
+}
+
+need_toolchain() {
+    export GOTOOLCHAIN=auto
+    local current=""
+    if have go; then
+        current="$(cd / && go env GOVERSION 2>/dev/null | sed 's/^go//')" || current=""
+    fi
+    if [ -n "$current" ] \
+        && [ "$(printf '%s\n%s\n' "$GO_MIN" "$current" | sort -V | head -n1)" = "$GO_MIN" ]; then
+        ok "go $current"
+        return
+    fi
+    if [ -n "$current" ]; then
+        warn "go $current is older than ${GO_MIN} and cannot build this"
+    fi
+    fetch_go
+}
+
+build_from_source() {
+    info "building ${BINARY}"
+    mkdir -p "$INSTALL_DIR"
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+        -o "$INSTALL_DIR/$BINARY" "./cmd/${BINARY}" || die "the build failed"
+    ok "installed ${INSTALL_DIR}/${BINARY} ($(du -h "$INSTALL_DIR/$BINARY" | cut -f1))"
+}
+
+# ============================================================================
+# PATH wiring
+# ============================================================================
+wire_path() {
+    case ":$PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
+    local shell rc=""
+    shell="$(basename "${SHELL:-bash}")"
+    case "$shell" in
+        zsh)  rc="$HOME/.zshrc" ;;
+        fish) mkdir -p "$HOME/.config/fish/conf.d"
+              echo "fish_add_path \"$INSTALL_DIR\"" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
+              ok "added to fish conf.d" ;;
+        bash) # A login bash reads only the first of the last three, so creating
+              # .bash_profile would switch off the user's .bash_login or .profile.
+              for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  [ -f "$rc" ] && break
+              done ;;
+        *)    rc="$HOME/.profile" ;;
+    esac
+    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
+    if [ -n "$rc" ] && ! grep -qxF "$line" "$rc" 2>/dev/null; then
+        printf '\n%s\n' "$line" >> "$rc"
+        ok "added $INSTALL_DIR to PATH in $rc"
+    fi
+    export PATH="$INSTALL_DIR:$PATH"
+}
+
+path_hint() {
+    local found
+    found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
+    if [ -z "$found" ]; then
+        warn "this terminal does not find $BINARY yet; open a new one, or run:"
+        printf '\n%s\n\n' "      export PATH=\"$INSTALL_DIR:\$PATH\"" >&2
+    elif ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then
+        warn "$found comes first on your PATH, so typing $BINARY still runs that one"
     fi
 }
 
-check_just() {
-    if command -v just &>/dev/null; then
-        ok "just $(just --version 2>/dev/null | head -1)"
-    else
-        info "just not found (optional). Install: curl -sSf https://just.systems/install.sh | bash -s -- --to ~/.local/bin"
-    fi
-}
-
-build_and_install() {
-    info "Building hive binary..."
-    go mod tidy
-    go build -ldflags="-s -w" -o bin/hive ./cmd/hive
-    local size
-    size=$(du -h bin/hive | cut -f1)
-    ok "Built bin/hive ($size)"
-
-    info "Installing hive to GOPATH..."
-    go install -ldflags="-s -w" ./cmd/hive
-    ok "Installed hive → $(go env GOPATH)/bin/hive"
-}
-
-install_frontend() {
-    info "Installing frontend dependencies..."
-    cd frontend
-    pnpm install --frozen-lockfile 2>/dev/null || pnpm install
-    ok "Frontend dependencies installed"
-    cd ..
-}
-
-run_tests() {
-    info "Running Go tests..."
-    if go test -race ./... >/dev/null 2>&1; then
-        ok "All Go tests passed"
-    else
-        fail "Tests failed. Run 'go test -v ./...' for details."
-    fi
-}
-
+# ============================================================================
+# Main
+# ============================================================================
 main() {
     banner
+    if have "$BINARY"; then
+        info "existing install at $(command -v "$BINARY"), updating"
+    fi
 
-    info "Checking dependencies..."
-    check_go
-    check_node
-    check_pnpm
-    check_docker
-    check_just
+    local project
+    project="$(resolve_project)"
+    cd "$project"
+    need_toolchain
+    build_from_source
+    wire_path
 
-    printf "\n"
+    header "Verify"
+    "$INSTALL_DIR/$BINARY" version >/dev/null || die "${BINARY} does not start"
+    ok "$BINARY -> $(command -v "$BINARY")"
 
-    build_and_install
-    install_frontend
-    run_tests
+    printf '\n%s\n\n' "  ${GREEN}${BOLD}${BINARY} is ready.${RESET}" >&2
+    path_hint
+    if have just; then
+        printf '%s\n' "  ${DIM}dev commands:${RESET}  just" >&2
+    fi
+    cat >&2 <<FOOTER
+  ${DIM}quick start:${RESET}
+    ${CYAN}${BINARY} serve${RESET}     all six honeypots, needs PostgreSQL and Redis
+    ${CYAN}${BINARY} --help${RESET}    everything else
 
-    printf "\n"
-    ok "Setup complete"
-    printf "\n"
-    printf "  ${DIM}Verify:${NC}            hive version\n"
-    printf "  ${DIM}Run with Docker:${NC}   just dev-up\n"
-    printf "  ${DIM}Run locally:${NC}       just dev-serve\n"
-    printf "  ${DIM}Run frontend:${NC}      cd frontend && pnpm dev\n"
-    printf "\n"
+  ${DIM}PostgreSQL and Redis for it, in Docker:${RESET}
+    ${CYAN}docker compose -f "${project}/dev.compose.yml" up -d postgres redis${RESET}
+
+  ${DIM}or everything in Docker, with the dashboard on http://localhost:56722:${RESET}
+    ${CYAN}docker compose -f "${project}/dev.compose.yml" up -d${RESET}
+
+  ${DIM}docs: https://github.com/${REPO_OWNER}/${REPO_NAME}/tree/${DEFAULT_BRANCH}/${SUBDIR}${RESET}
+FOOTER
 }
 
-main "$@"
+main "$@" </dev/null

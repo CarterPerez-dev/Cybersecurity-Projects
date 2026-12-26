@@ -8,9 +8,13 @@ Tests for the event bus fan-out pub/sub system
 package event
 
 import (
+	"bytes"
+	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -112,6 +116,85 @@ func TestSlowSubscriberDrop(t *testing.T) {
 		t.Fatal("expected channel to be empty after buffer")
 	case <-time.After(50 * time.Millisecond):
 	}
+}
+
+func TestQueueIsBoundedByPayloadSize(t *testing.T) {
+	const (
+		payload = 1 << 20
+		fits    = config.DefaultMaxQueuedBytes / payload
+	)
+	tests := map[string]func(ev *types.Event){
+		"service data": func(ev *types.Event) {
+			ev.ServiceData = make([]byte, payload)
+		},
+		"captured file": func(ev *types.Event) {
+			ev.File = &types.CapturedFile{Content: make([]byte, payload)}
+		},
+	}
+
+	for name, fill := range tests {
+		t.Run(name, func(t *testing.T) {
+			bus := NewBus()
+			defer bus.Shutdown()
+			ch := bus.Subscribe(
+				config.DefaultEventBusBuffer, config.TopicAuth,
+			)
+			publish := func(count int) {
+				for range count {
+					ev := testEvent(config.TopicAuth)
+					fill(ev)
+					bus.Publish(config.TopicAuth, ev)
+				}
+			}
+
+			publish(3 * fits)
+			require.Len(t, ch, fits)
+			assert.EqualValues(t, 2*fits, bus.Dropped())
+
+			bus.Publish(config.TopicAuth, testEvent(config.TopicAuth))
+			require.Len(t, ch, fits+1, "small events still fit")
+
+			for range 5 {
+				<-ch
+			}
+			publish(3 * fits)
+			assert.Len(t, ch, fits+1, "consumed events free their share")
+		})
+	}
+}
+
+func TestDroppedEventsAreReported(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bus := NewBus()
+		defer bus.Shutdown()
+		bus.Subscribe(1, config.TopicAll)
+		var log bytes.Buffer
+		ctx, cancel := context.WithCancel(t.Context())
+		go bus.ReportDrops(ctx, zerolog.New(&log))
+		publish := func(count int) {
+			for range count {
+				bus.Publish(config.TopicAuth, testEvent(config.TopicAuth))
+			}
+			time.Sleep(config.DefaultDropReportInterval)
+			synctest.Wait()
+		}
+
+		publish(1)
+		assert.Empty(t, log.String())
+		publish(9)
+		assert.Contains(t, log.String(), `"events":9`)
+		log.Reset()
+		publish(0)
+		assert.Empty(t, log.String(), "reported once")
+		publish(4)
+		assert.Contains(t, log.String(), `"events":4`)
+
+		bus.Publish(config.TopicAuth, testEvent(config.TopicAuth))
+		cancel()
+		synctest.Wait()
+		assert.Contains(t, log.String(), `"events":1`)
+		assert.EqualValues(t, 14, bus.Dropped())
+	})
 }
 
 func TestTopicIsolation(t *testing.T) {

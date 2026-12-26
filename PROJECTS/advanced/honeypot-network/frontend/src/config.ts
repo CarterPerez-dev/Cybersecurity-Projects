@@ -16,6 +16,7 @@ export const API_ENDPOINTS = {
   SESSIONS: {
     LIST: '/sessions',
     BY_ID: (id: string) => `/sessions/${id}`,
+    EVENTS: (id: string) => `/sessions/${id}/events`,
     REPLAY: (id: string) => `/sessions/${id}/replay`,
   },
   ATTACKERS: {
@@ -47,20 +48,22 @@ export const QUERY_KEYS = {
   },
   EVENTS: {
     ALL: ['events'] as const,
-    LIST: (limit: number, ip?: string) =>
-      [...QUERY_KEYS.EVENTS.ALL, 'list', { limit, ip }] as const,
+    LIST: (limit: number, offset: number, ip?: string) =>
+      [...QUERY_KEYS.EVENTS.ALL, 'list', { limit, offset, ip }] as const,
   },
   SESSIONS: {
     ALL: ['sessions'] as const,
     LIST: (limit: number, offset: number, service?: string) =>
       [...QUERY_KEYS.SESSIONS.ALL, 'list', { limit, offset, service }] as const,
     BY_ID: (id: string) => [...QUERY_KEYS.SESSIONS.ALL, 'detail', id] as const,
+    EVENTS: (id: string, limit: number, offset: number) =>
+      [...QUERY_KEYS.SESSIONS.ALL, 'events', id, { limit, offset }] as const,
     REPLAY: (id: string) => [...QUERY_KEYS.SESSIONS.ALL, 'replay', id] as const,
   },
   ATTACKERS: {
     ALL: ['attackers'] as const,
-    LIST: (limit: number, since: string) =>
-      [...QUERY_KEYS.ATTACKERS.ALL, 'list', { limit, since }] as const,
+    LIST: (limit: number, offset: number, since: string) =>
+      [...QUERY_KEYS.ATTACKERS.ALL, 'list', { limit, offset, since }] as const,
     BY_ID: (id: string | number) =>
       [...QUERY_KEYS.ATTACKERS.ALL, 'detail', id] as const,
   },

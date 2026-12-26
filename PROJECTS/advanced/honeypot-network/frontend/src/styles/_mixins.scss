@@ -1,6 +1,12 @@
 // ©AngelaMos | 2026
 // _mixins.scss
 
+@mixin narrow {
+  @media (width <= 800px) {
+    @content;
+  }
+}
+
 @mixin mono($size: 13px) {
   font-family: var(--font-mono);
   font-size: $size;
@@ -17,7 +23,7 @@
 
 @mixin display($size: 48px) {
   font-family: var(--font-sans);
-  font-size: $size;
+  font-size: min($size, 9vw);
   font-weight: 800;
   letter-spacing: 4px;
   text-transform: uppercase;
@@ -34,6 +40,11 @@
 
 @mixin table-base {
   width: 100%;
+
+  @include narrow {
+    display: block;
+    overflow-x: auto;
+  }
 
   th {
     @include label;

@@ -3,41 +3,23 @@
 
 import { useState } from 'react'
 import { useIOCs } from '@/api/hooks'
+import { LoadState } from '@/components/load-state'
+import { Pagination } from '@/components/pagination'
 import { API_ENDPOINTS, BLOCKLIST_FORMATS, PAGINATION } from '@/config'
-import { apiClient } from '@/core/api'
+import { getBaseURL } from '@/core/api'
 import styles from './intel.module.scss'
 
-function downloadBlob(data: string, filename: string, mime: string) {
-  const blob = new Blob([data], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
+const EXPORTS = [
+  { label: 'STIX 2.1', path: API_ENDPOINTS.IOCS.EXPORT_STIX },
+  ...BLOCKLIST_FORMATS.map((format) => ({
+    label: format.toUpperCase(),
+    path: `${API_ENDPOINTS.IOCS.EXPORT_BLOCKLIST}?format=${format}`,
+  })),
+]
 
 export function IntelPage() {
   const [offset, setOffset] = useState(0)
-  const { data, isLoading } = useIOCs(PAGINATION.DEFAULT_LIMIT, offset)
-  const iocs = data?.data ?? []
-  const total = data?.total ?? 0
-
-  async function exportSTIX() {
-    const res = await apiClient.get(API_ENDPOINTS.IOCS.EXPORT_STIX, {
-      responseType: 'text',
-    })
-    downloadBlob(res.data as string, 'hive-iocs.stix.json', 'application/json')
-  }
-
-  async function exportBlocklist(format: string) {
-    const res = await apiClient.get(API_ENDPOINTS.IOCS.EXPORT_BLOCKLIST, {
-      params: { format },
-      responseType: 'text',
-    })
-    const ext = format === 'csv' ? '.csv' : '.txt'
-    downloadBlob(res.data as string, `hive-blocklist${ext}`, 'text/plain')
-  }
+  const { data, failureReason } = useIOCs(PAGINATION.DEFAULT_LIMIT, offset)
 
   return (
     <div className={styles.page}>
@@ -49,25 +31,20 @@ export function IntelPage() {
 
         <div className={styles.exports}>
           <span className={styles.exportLabel}>EXPORT</span>
-          <button type="button" className={styles.exportBtn} onClick={exportSTIX}>
-            STIX 2.1
-          </button>
-          {BLOCKLIST_FORMATS.map((fmt) => (
-            <button
-              key={fmt}
-              type="button"
+          {EXPORTS.map(({ label, path }) => (
+            <a
+              key={label}
               className={styles.exportBtn}
-              onClick={() => exportBlocklist(fmt)}
+              href={`${getBaseURL()}${path}`}
+              download
             >
-              {fmt.toUpperCase()}
-            </button>
+              {label}
+            </a>
           ))}
         </div>
       </header>
 
-      {isLoading ? (
-        <div className={styles.loading}>LOADING ...</div>
-      ) : (
+      {data ? (
         <>
           <table className={styles.table}>
             <thead>
@@ -82,7 +59,7 @@ export function IntelPage() {
               </tr>
             </thead>
             <tbody>
-              {iocs.map((ioc) => (
+              {data.data.map((ioc) => (
                 <tr key={ioc.id}>
                   <td className={styles.iocType}>{ioc.type}</td>
                   <td>{ioc.value}</td>
@@ -96,31 +73,15 @@ export function IntelPage() {
             </tbody>
           </table>
 
-          <div className={styles.pagination}>
-            <button
-              type="button"
-              className={styles.pageBtn}
-              disabled={offset === 0}
-              onClick={() =>
-                setOffset(Math.max(0, offset - PAGINATION.DEFAULT_LIMIT))
-              }
-            >
-              &#9664; PREV
-            </button>
-            <span className={styles.pageInfo}>
-              {offset + 1}&ndash;
-              {Math.min(offset + PAGINATION.DEFAULT_LIMIT, total)} OF {total}
-            </span>
-            <button
-              type="button"
-              className={styles.pageBtn}
-              disabled={offset + PAGINATION.DEFAULT_LIMIT >= total}
-              onClick={() => setOffset(offset + PAGINATION.DEFAULT_LIMIT)}
-            >
-              NEXT &#9654;
-            </button>
-          </div>
+          <Pagination
+            offset={offset}
+            limit={PAGINATION.DEFAULT_LIMIT}
+            total={data.total}
+            onChange={setOffset}
+          />
         </>
+      ) : (
+        <LoadState error={failureReason} />
       )}
     </div>
   )

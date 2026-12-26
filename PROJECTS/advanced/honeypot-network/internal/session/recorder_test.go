@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/CarterPerez-dev/hive/internal/config"
 )
 
 func TestNewRecorderInitialState(t *testing.T) {
@@ -80,6 +82,58 @@ func TestResizeEvent(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, string(data), "120x40")
+}
+
+func TestHeaderHoldsTheSizeAtTheStart(t *testing.T) {
+	rec := NewRecorder("sess-001", "10.0.0.1", "sensor-01", 80, 24)
+	rec.Resize(120, 40)
+	rec.WriteOutput([]byte("$ "))
+	rec.Resize(100, 30)
+
+	data, err := rec.Bytes()
+	require.NoError(t, err)
+
+	header, frames, _ := strings.Cut(string(data), "\n")
+	assert.Contains(t, header, `"width":120,"height":40`)
+	assert.Contains(t, frames, `"r","120x40"`)
+	assert.Contains(t, frames, `"r","100x30"`)
+}
+
+func TestRecordingStopsAtTheSizeLimit(t *testing.T) {
+	line := []byte(strings.Repeat("x", 1023) + "\n")
+	tests := []struct {
+		name   string
+		record func(rec *Recorder)
+	}{
+		{"output", func(rec *Recorder) { rec.WriteOutput(line) }},
+		{"input", func(rec *Recorder) { rec.WriteInput(line) }},
+		{"tiny frames", func(rec *Recorder) { rec.WriteOutput(line[:1]) }},
+		{"resizes", func(rec *Recorder) { rec.Resize(80, 24) }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := NewRecorder("sess-001", "10.0.0.1", "sensor-01", 80, 24)
+			for range 2 * config.DefaultMaxRecordingSize / frameOverhead {
+				tt.record(rec)
+			}
+
+			data, err := rec.Bytes()
+			require.NoError(t, err)
+			assert.Less(t, len(data), config.DefaultMaxRecordingSize)
+
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			var last []any
+			require.NoError(t, json.Unmarshal(
+				[]byte(lines[len(lines)-1]), &last,
+			))
+			assert.Equal(t, "o", last[1])
+			assert.Contains(t, last[2], "recording truncated")
+			assert.Equal(t, 1, strings.Count(
+				string(data), "recording truncated",
+			))
+		})
+	}
 }
 
 func TestEventOrdering(t *testing.T) {

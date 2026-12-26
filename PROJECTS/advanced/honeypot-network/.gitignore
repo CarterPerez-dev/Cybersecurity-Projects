@@ -14,6 +14,7 @@ tmp/
 data/
 *.cast
 *.mmdb
+!internal/geo/testdata/*.mmdb
 
 # Frontend
 frontend/node_modules/

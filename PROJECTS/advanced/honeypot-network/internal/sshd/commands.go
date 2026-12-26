@@ -8,34 +8,73 @@ Dispatches typed commands to handlers that return realistic output
 matching what an Ubuntu 22.04 server would produce. Unknown commands
 return the standard bash error format. Commands like wget and curl
 are logged but produce simulated network errors to prevent the
-honeypot from making real outbound connections.
+honeypot from making real outbound connections. Handlers leave the exit
+code of a command in the context, because scripts check it.
+
+A line can repeat a short command with a long answer many thousand
+times. It ends once it has produced more output than any real one, so
+that it does not cost far more memory than it takes to send.
 */
 
 package sshd
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
+
+const (
+	maxLineOutput = 64 << 10
+
+	exitFailure         = 1
+	exitListMissing     = 2
+	exitCommandNotFound = 127
+	exitCodeMask        = 0xff
+
+	kernelName    = "Linux"
+	kernelRelease = "5.15.0-105-generic"
+	kernelBuild   = "#115-Ubuntu SMP Mon Apr 15 09:52:04 UTC 2024"
+	machine       = "x86_64"
+)
+
+var downloadExitCodes = map[string]struct {
+	missingURL  int
+	unknownHost int
+}{
+	cmdWget: {missingURL: 1, unknownHost: 4},
+	cmdCurl: {missingURL: 2, unknownHost: 6},
+}
 
 type CommandContext struct {
 	FS       *FakeFS
 	Hostname string
 	Username string
 	CWD      string
+	ExitCode int
+	Exited   bool
 }
 
 func DispatchCommand(
-	input string, ctx *CommandContext,
+	line string, ctx *CommandContext,
 ) string {
-	parts := strings.Fields(input)
-	if len(parts) == 0 {
-		return ""
+	var output strings.Builder
+	for _, command := range splitLine(line) {
+		if ctx.Exited || output.Len() > maxLineOutput {
+			break
+		}
+		if command.runsAfter(ctx.ExitCode) {
+			output.WriteString(run(command.words, ctx))
+		}
 	}
+	return output.String()
+}
 
-	cmd := parts[0]
-	args := parts[1:]
+func run(words []string, ctx *CommandContext) string {
+	cmd, args := words[0], words[1:]
+	previous := ctx.ExitCode
+	ctx.ExitCode = 0
 
 	switch cmd {
 	case "id":
@@ -43,7 +82,7 @@ func DispatchCommand(
 	case "whoami":
 		return cmdWhoami(ctx)
 	case "uname":
-		return cmdUname(args)
+		return cmdUname(args, ctx)
 	case cmdHostname:
 		return ctx.Hostname + "\n"
 	case "pwd":
@@ -70,8 +109,8 @@ func DispatchCommand(
 		return cmdIP(args)
 	case "netstat":
 		return cmdNetstat()
-	case cmdWget, "curl":
-		return cmdDownload(cmd, args)
+	case cmdWget, cmdCurl:
+		return cmdDownload(cmd, args, ctx)
 	case "cd":
 		return cmdCD(args, ctx)
 	case "history":
@@ -83,20 +122,26 @@ func DispatchCommand(
 	case "env":
 		return cmdEnv(ctx)
 	case "which":
-		return cmdWhich(args)
+		return cmdWhich(args, ctx)
 	case "type":
-		return cmdType(args)
+		return cmdType(args, ctx)
 	case "nproc":
 		return "2\n"
 	case "arch":
-		return "x86_64\n"
+		return machine + "\n"
 	case "date":
-		return time.Now().UTC().Format(
-			"Mon Jan  2 15:04:05 UTC 2006",
-		) + "\n"
+		return time.Now().UTC().Format(dateTime) + "\n"
 	case cmdExit, "logout", "quit":
+		ctx.Exited = true
+		ctx.ExitCode = previous
+		if len(args) > 0 {
+			if code, err := strconv.Atoi(args[0]); err == nil {
+				ctx.ExitCode = code & exitCodeMask
+			}
+		}
 		return ""
 	default:
+		ctx.ExitCode = exitCommandNotFound
 		return fmt.Sprintf(
 			"bash: %s: command not found\n", cmd,
 		)
@@ -107,40 +152,44 @@ func cmdID(ctx *CommandContext) string {
 	if ctx.Username == "root" {
 		return "uid=0(root) gid=0(root) groups=0(root)\n"
 	}
-	return "uid=1000(admin) gid=1000(admin) groups=1000(admin),27(sudo)\n"
+	return fmt.Sprintf(
+		"uid=1000(%[1]s) gid=1000(%[1]s) groups=1000(%[1]s),27(sudo)\n",
+		ctx.Username,
+	)
 }
 
 func cmdWhoami(ctx *CommandContext) string {
 	return ctx.Username + "\n"
 }
 
-func cmdUname(args []string) string {
-	if len(args) == 0 {
-		return "Linux\n"
+func cmdUname(args []string, ctx *CommandContext) string {
+	options := strings.Join(args, "")
+	all := strings.Contains(options, "a")
+
+	var values []string
+	for _, field := range []struct{ option, value string }{
+		{"s", kernelName},
+		{"n", ctx.Hostname},
+		{"r", kernelRelease},
+		{"v", kernelBuild},
+		{"m", machine},
+		{"p", machine},
+		{"i", machine},
+		{"o", "GNU/Linux"},
+	} {
+		if all || strings.Contains(options, field.option) {
+			values = append(values, field.value)
+		}
 	}
 
-	for _, a := range args {
-		if a == "-a" || a == "--all" {
-			return "Linux ubuntu-server 5.15.0-105-generic " +
-				"#115-Ubuntu SMP Mon Apr 15 09:52:04 UTC 2024 " +
-				"x86_64 x86_64 x86_64 GNU/Linux\n"
-		}
-		if a == "-r" {
-			return "5.15.0-105-generic\n"
-		}
-		if a == "-n" {
-			return "ubuntu-server\n"
-		}
-		if a == "-m" {
-			return "x86_64\n"
-		}
+	if len(values) == 0 {
+		return kernelName + "\n"
 	}
-
-	return "Linux\n"
+	return strings.Join(values, " ") + "\n"
 }
 
 func cmdLS(args []string, ctx *CommandContext) string {
-	path := ctx.CWD
+	target := ctx.CWD
 	long := false
 
 	for _, a := range args {
@@ -150,43 +199,29 @@ func cmdLS(args []string, ctx *CommandContext) string {
 			}
 			continue
 		}
-		path = resolvePath(a, ctx.CWD)
+		target = a
 	}
 
-	if !ctx.FS.IsDir(path) {
-		if ctx.FS.Exists(path) {
-			parts := strings.Split(path, "/")
-			name := parts[len(parts)-1]
-			if long {
-				return fmt.Sprintf(
-					"-rw-r--r-- 1 root root 0 %s %s\n",
-					time.Now().AddDate(0, 0, -7).Format("Jan  2 15:04"),
-					name,
-				)
-			}
-			return name + "\n"
-		}
+	path := resolvePath(target, ctx.CWD)
+	entry, exists := ctx.FS.files[path]
+	switch {
+	case !exists:
+		ctx.ExitCode = exitListMissing
 		return fmt.Sprintf(
 			"ls: cannot access '%s': No such file or directory\n",
-			path,
+			target,
 		)
-	}
-
-	if long {
+	case !entry.isDir && long:
+		return entry.describe(target)
+	case !entry.isDir:
+		return target + "\n"
+	case long:
 		return ctx.FS.ListDir(path)
 	}
 
-	listing := ctx.FS.ListDir(path)
-	if listing == "" {
+	names := ctx.FS.Names(path)
+	if len(names) == 0 {
 		return ""
-	}
-
-	var names []string
-	for _, line := range strings.Split(listing, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) > 0 {
-			names = append(names, fields[len(fields)-1])
-		}
 	}
 	return strings.Join(names, "  ") + "\n"
 }
@@ -199,6 +234,7 @@ func cmdCat(args []string, ctx *CommandContext) string {
 	path := resolvePath(args[0], ctx.CWD)
 	content, exists := ctx.FS.ReadFile(path)
 	if !exists {
+		ctx.ExitCode = exitFailure
 		return fmt.Sprintf(
 			"cat: %s: No such file or directory\n", args[0],
 		)
@@ -295,8 +331,11 @@ func cmdNetstat() string {
 		"tcp6       0      0 :::22                   :::*                    LISTEN\n"
 }
 
-func cmdDownload(cmd string, args []string) string {
+func cmdDownload(
+	cmd string, args []string, ctx *CommandContext,
+) string {
 	if len(args) == 0 {
+		ctx.ExitCode = downloadExitCodes[cmd].missingURL
 		return fmt.Sprintf(
 			"%s: missing URL\nUsage: %s [OPTION]... [URL]...\n",
 			cmd, cmd,
@@ -311,6 +350,7 @@ func cmdDownload(cmd string, args []string) string {
 		}
 	}
 
+	ctx.ExitCode = downloadExitCodes[cmd].unknownHost
 	if cmd == cmdWget {
 		return fmt.Sprintf(
 			"--%s--  %s\nResolving failed: Temporary failure in name resolution.\n"+
@@ -341,6 +381,7 @@ func cmdCD(args []string, ctx *CommandContext) string {
 		return ""
 	}
 
+	ctx.ExitCode = exitFailure
 	return fmt.Sprintf(
 		"bash: cd: %s: No such file or directory\n", args[0],
 	)
@@ -363,30 +404,31 @@ func cmdEnv(ctx *CommandContext) string {
 	)
 }
 
-func cmdWhich(args []string) string {
+var programPaths = map[string]string{
+	"ls": "/usr/bin/ls", "cat": "/usr/bin/cat",
+	"grep": "/usr/bin/grep", "ps": "/usr/bin/ps",
+	"bash": "/usr/bin/bash", "ssh": "/usr/bin/ssh",
+	cmdWget: "/usr/bin/wget", cmdCurl: "/usr/bin/curl",
+	"python3": "/usr/bin/python3", "perl": "/usr/bin/perl",
+	"awk": "/usr/bin/awk", "sed": "/usr/bin/sed",
+}
+
+func cmdWhich(args []string, ctx *CommandContext) string {
 	if len(args) == 0 {
 		return ""
 	}
 
-	known := map[string]string{
-		"ls": "/usr/bin/ls", "cat": "/usr/bin/cat",
-		"grep": "/usr/bin/grep", "ps": "/usr/bin/ps",
-		"bash": "/usr/bin/bash", "ssh": "/usr/bin/ssh",
-		cmdWget: "/usr/bin/wget", "curl": "/usr/bin/curl",
-		"python3": "/usr/bin/python3", "perl": "/usr/bin/perl",
-		"awk": "/usr/bin/awk", "sed": "/usr/bin/sed",
-	}
-
-	if path, ok := known[args[0]]; ok {
+	if path, ok := programPaths[args[0]]; ok {
 		return path + "\n"
 	}
+	ctx.ExitCode = exitFailure
 	return fmt.Sprintf(
 		"which: no %s in (/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin)\n",
 		args[0],
 	)
 }
 
-func cmdType(args []string) string {
+func cmdType(args []string, ctx *CommandContext) string {
 	if len(args) == 0 {
 		return ""
 	}
@@ -402,13 +444,10 @@ func cmdType(args []string) string {
 		)
 	}
 
-	result := cmdWhich(args)
-	if strings.HasPrefix(result, "/") {
-		return fmt.Sprintf(
-			"%s is %s",
-			args[0], strings.TrimSpace(result),
-		) + "\n"
+	if path, ok := programPaths[args[0]]; ok {
+		return fmt.Sprintf("%s is %s\n", args[0], path)
 	}
+	ctx.ExitCode = exitFailure
 	return fmt.Sprintf(
 		"bash: type: %s: not found\n", args[0],
 	)

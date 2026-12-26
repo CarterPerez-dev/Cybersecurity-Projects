@@ -4,7 +4,9 @@ limiter.go
 
 Per-IP token bucket rate limiter with automatic cleanup
 
-Each unique IP gets its own rate.Limiter. A background goroutine
+Each unique IP gets its own rate.Limiter. Allow refuses what comes too
+fast, and Wait delays it. A cancelled Wait still spends tokens that are
+left, and fails only when it would have to wait. A background goroutine
 periodically evicts entries that have not been seen recently to
 prevent unbounded memory growth from scanning traffic.
 */
@@ -12,6 +14,7 @@ prevent unbounded memory growth from scanning traffic.
 package ratelimit
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -48,7 +51,7 @@ func NewIPLimiter(
 	return l
 }
 
-func (l *IPLimiter) Allow(ip string) bool {
+func (l *IPLimiter) bucket(ip string) *rate.Limiter {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -61,7 +64,22 @@ func (l *IPLimiter) Allow(ip string) bool {
 	}
 
 	e.lastSeen = time.Now()
-	return e.limiter.Allow()
+	return e.limiter
+}
+
+func (l *IPLimiter) Allow(ip string) bool {
+	return l.bucket(ip).Allow()
+}
+
+func (l *IPLimiter) Wait(
+	ctx context.Context, ip string, tokens int,
+) error {
+	bucket := l.bucket(ip)
+	tokens = min(tokens, l.burst)
+	if bucket.AllowN(time.Now(), tokens) {
+		return nil
+	}
+	return bucket.WaitN(ctx, tokens)
 }
 
 func (l *IPLimiter) Stop() {

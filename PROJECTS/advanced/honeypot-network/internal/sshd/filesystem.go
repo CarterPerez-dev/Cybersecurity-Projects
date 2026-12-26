@@ -14,7 +14,8 @@ package sshd
 
 import (
 	"fmt"
-	"sort"
+	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -55,7 +56,7 @@ func (fs *FakeFS) populate() {
 
 	for _, d := range dirs {
 		fs.files[d] = &fileEntry{
-			name:  d,
+			name:  path.Base(d),
 			isDir: true,
 			mode:  "drwxr-xr-x",
 		}
@@ -188,78 +189,53 @@ func (fs *FakeFS) Exists(path string) bool {
 	return exists
 }
 
-func (fs *FakeFS) ListDir(path string) string {
-	if !fs.IsDir(path) {
+func (fs *FakeFS) Names(dir string) []string {
+	entries := fs.readDir(dir)
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.name
+	}
+	return names
+}
+
+func (fs *FakeFS) ListDir(dir string) string {
+	entries := fs.readDir(dir)
+	if len(entries) == 0 {
 		return ""
 	}
 
-	prefix := path
-	if prefix != "/" {
-		prefix += "/"
+	var listing strings.Builder
+	fmt.Fprintf(&listing, "total %d\n", len(entries)*4)
+	for _, entry := range entries {
+		listing.WriteString(entry.describe(entry.name))
+	}
+	return listing.String()
+}
+
+func (fs *FakeFS) readDir(dir string) []*fileEntry {
+	var entries []*fileEntry
+	for file, entry := range fs.files {
+		if file != dir && path.Dir(file) == dir {
+			entries = append(entries, entry)
+		}
 	}
 
-	type namedEntry struct {
-		name      string
-		formatted string
-	}
-
-	var collected []namedEntry
-	seen := make(map[string]bool)
-
-	for p, entry := range fs.files {
-		if p == path {
-			continue
-		}
-
-		if !strings.HasPrefix(p, prefix) {
-			continue
-		}
-
-		rest := strings.TrimPrefix(p, prefix)
-		parts := strings.SplitN(rest, "/", 2)
-		name := parts[0]
-
-		if seen[name] || len(parts) != 1 {
-			continue
-		}
-		seen[name] = true
-
-		var line string
-		if entry.isDir {
-			line = fmt.Sprintf(
-				"%s 2 root root 4096 %s %s",
-				entry.mode,
-				time.Now().AddDate(0, -1, 0).Format("Jan  2 15:04"),
-				name,
-			)
-		} else {
-			line = fmt.Sprintf(
-				"%s 1 root root %4d %s %s",
-				entry.mode,
-				len(entry.content),
-				time.Now().AddDate(0, 0, -7).Format("Jan  2 15:04"),
-				name,
-			)
-		}
-		collected = append(collected, namedEntry{name: name, formatted: line})
-	}
-
-	if len(collected) == 0 {
-		return ""
-	}
-
-	sort.Slice(collected, func(i, j int) bool {
-		return collected[i].name < collected[j].name
+	slices.SortFunc(entries, func(a, b *fileEntry) int {
+		return strings.Compare(a.name, b.name)
 	})
+	return entries
+}
 
-	entries := make([]string, len(collected))
-	for i, ne := range collected {
-		entries[i] = ne.formatted
+func (e *fileEntry) describe(name string) string {
+	links, size := 1, len(e.content)
+	modified := time.Now().AddDate(0, 0, -7)
+	if e.isDir {
+		links, size = 2, 4096
+		modified = time.Now().AddDate(0, -1, 0)
 	}
 
 	return fmt.Sprintf(
-		"total %d\n%s\n",
-		len(entries)*4,
-		strings.Join(entries, "\n"),
+		"%s %d root root %4d %s %s\n",
+		e.mode, links, size, modified.Format(listingTime), name,
 	)
 }

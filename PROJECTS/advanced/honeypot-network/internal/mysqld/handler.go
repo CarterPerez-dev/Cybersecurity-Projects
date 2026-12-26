@@ -9,16 +9,24 @@ greeting handshake, authentication parsing, and query response
 generation. Builds valid MySQL packets without external dependencies
 to give full control over what gets logged and how the honeypot
 responds to automated exploitation tools.
+
+A client does not send its password, only a response computed from the
+password and the salt of the greeting. Both are kept in the format that
+hashcat (mode 11200) and John the Ripper (mysqlna) crack. The salt
+follows the rules of a real server, because clients read it as text that
+ends at the first NUL. A blank password has an empty response, but so
+has a client that waits to be asked for another kind of login.
 */
 
 package mysqld
 
 import (
+	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
-	"strings"
 )
 
 const (
@@ -38,8 +46,13 @@ const (
 const statusAutocommit uint16 = 0x0002
 
 const (
-	serviceName    = "mysql"
-	systemDatabase = "mysql"
+	serviceName = "mysql"
+	authPlugin  = "mysql_native_password"
+
+	loginHeaderSize = 32
+	responseSize    = 20
+	saltSize        = 20
+	saltFirstPart   = 8
 )
 
 func writePacket(
@@ -86,19 +99,21 @@ func readPacket(
 	return seq, payload, nil
 }
 
-func buildGreeting(
-	version string, connID uint32,
-) []byte {
-	salt1 := []byte{
-		0x52, 0x42, 0x33, 0x76,
-		0x7a, 0x26, 0x47, 0x72,
+func newSalt() []byte {
+	salt := make([]byte, saltSize)
+	_, _ = rand.Read(salt)
+	for i := range salt {
+		salt[i] &= 0x7f
+		if salt[i] == 0 || salt[i] == '$' {
+			salt[i]++
+		}
 	}
-	salt2 := []byte{
-		0x2b, 0x5a, 0x28, 0x40, 0x22, 0x37,
-		0x71, 0x41, 0x2d, 0x64, 0x34, 0x62, 0x00,
-	}
-	pluginName := "mysql_native_password"
+	return salt
+}
 
+func buildGreeting(
+	version string, connID uint32, salt []byte,
+) []byte {
 	caps := clientProtocol41 |
 		clientSecureConn |
 		clientPluginAuth
@@ -112,7 +127,7 @@ func buildGreeting(
 	binary.LittleEndian.PutUint32(id, connID)
 	buf = append(buf, id...)
 
-	buf = append(buf, salt1...)
+	buf = append(buf, salt[:saltFirstPart]...)
 	buf = append(buf, 0)
 
 	lo := make([]byte, 2)
@@ -133,27 +148,52 @@ func buildGreeting(
 	)
 	buf = append(buf, hi...)
 
-	buf = append(buf, 21)
+	buf = append(buf, saltSize+1)
 	buf = append(buf, make([]byte, 10)...)
-	buf = append(buf, salt2...)
-	buf = append(buf, pluginName...)
+	buf = append(buf, salt[saltFirstPart:]...)
+	buf = append(buf, 0)
+	buf = append(buf, authPlugin...)
 	buf = append(buf, 0)
 
 	return buf
 }
 
-func parseAuthUsername(data []byte) string {
-	if len(data) < 32 {
-		return ""
+type clientLogin struct {
+	username string
+	response []byte
+	blank    bool
+}
+
+func parseLogin(data []byte) clientLogin {
+	if len(data) < loginHeaderSize {
+		return clientLogin{}
 	}
 
-	rest := data[32:]
-	for i, b := range rest {
-		if b == 0 {
-			return string(rest[:i])
-		}
+	username, rest, _ := bytes.Cut(data[loginHeaderSize:], []byte{0})
+	login := clientLogin{username: string(username)}
+	if len(rest) == 0 || int(rest[0]) >= len(rest) {
+		return login
 	}
-	return string(rest)
+
+	end := 1 + int(rest[0])
+	login.response = rest[1:end]
+	login.blank = end == 1 &&
+		(end == len(rest) || bytes.Contains(rest, []byte(authPlugin)))
+	return login
+}
+
+func (l clientLogin) captured(salt []byte) map[string]string {
+	fields := map[string]string{
+		"username":    l.username,
+		"auth_method": authPlugin,
+	}
+	if l.blank {
+		fields["password"] = ""
+	}
+	if len(l.response) == responseSize {
+		fields["hash"] = fmt.Sprintf("$mysqlna$%x*%x", salt, l.response)
+	}
+	return fields
 }
 
 func okPacket() []byte {
@@ -235,91 +275,26 @@ func columnDef(name string) []byte {
 	return buf
 }
 
-type queryResult struct {
-	columns []string
-	rows    [][]string
-}
+func answer(
+	conn net.Conn, seq byte, data []byte, known map[string]string,
+) error {
+	switch data[0] {
+	case comPing, comInitDB:
+		return writePacket(conn, seq+1, okPacket())
 
-func handleQuery(query string) *queryResult {
-	upper := strings.ToUpper(strings.TrimSpace(query))
-
-	switch {
-	case strings.HasPrefix(upper, "SELECT @@VERSION"):
-		return &queryResult{
-			columns: []string{"@@version_comment"},
-			rows:    [][]string{{"(Ubuntu)"}},
+	case comQuery:
+		result := handleQuery(string(data[1:]), known)
+		if result == nil {
+			return writePacket(conn, seq+1, okPacket())
 		}
+		return writeResultSet(conn, seq, result)
 
-	case strings.HasPrefix(upper, "SELECT DATABASE"):
-		return &queryResult{
-			columns: []string{"database()"},
-			rows:    [][]string{{systemDatabase}},
-		}
-
-	case strings.HasPrefix(upper, "SELECT USER"):
-		return &queryResult{
-			columns: []string{"user()"},
-			rows:    [][]string{{"root@localhost"}},
-		}
-
-	case upper == "SHOW DATABASES":
-		return &queryResult{
-			columns: []string{"Database"},
-			rows: [][]string{
-				{"information_schema"},
-				{systemDatabase},
-				{"performance_schema"},
-				{"sys"},
-			},
-		}
-
-	case upper == "SHOW TABLES":
-		return &queryResult{
-			columns: []string{"Tables_in_mysql"},
-			rows: [][]string{
-				{"columns_priv"},
-				{"db"},
-				{"event"},
-				{"func"},
-				{"general_log"},
-				{"help_category"},
-				{"user"},
-			},
-		}
-
-	case strings.Contains(upper, "INFORMATION_SCHEMA"):
-		return &queryResult{
-			columns: []string{"TABLE_NAME"},
-			rows:    [][]string{},
-		}
-
-	case strings.HasPrefix(upper, "SELECT @@DATADIR"):
-		return &queryResult{
-			columns: []string{"@@datadir"},
-			rows:    [][]string{{"/var/lib/mysql/"}},
-		}
-
-	case strings.HasPrefix(upper, "SELECT @@HOSTNAME"):
-		return &queryResult{
-			columns: []string{"@@hostname"},
-			rows:    [][]string{{"ubuntu-server"}},
-		}
-
-	case strings.HasPrefix(upper, "SHOW VARIABLES"):
-		return &queryResult{
-			columns: []string{
-				"Variable_name", "Value",
-			},
-			rows: [][]string{
-				{"version", "5.7.42-0ubuntu0.18.04.1"},
-				{"datadir", "/var/lib/mysql/"},
-				{"hostname", "ubuntu-server"},
-				{"port", "3306"},
-			},
-		}
+	default:
+		return writePacket(
+			conn, seq+1,
+			errPacket(1047, "08S01", "Unknown command"),
+		)
 	}
-
-	return nil
 }
 
 func writeResultSet(
