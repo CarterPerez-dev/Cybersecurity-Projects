@@ -5,9 +5,8 @@ package geoip
 
 import (
 	"errors"
-	"io/fs"
 	"net/netip"
-	"path/filepath"
+	"os"
 	"testing"
 
 	"github.com/oschwald/geoip2-golang/v2"
@@ -15,6 +14,7 @@ import (
 )
 
 type fakeCityReader struct {
+	reader
 	rec        *geoip2.City
 	err        error
 	calls      int
@@ -33,6 +33,7 @@ func (f *fakeCityReader) Close() error {
 }
 
 type fakeASNReader struct {
+	reader
 	rec        *geoip2.ASN
 	err        error
 	closeCalls int
@@ -48,8 +49,15 @@ func (f *fakeASNReader) Close() error {
 	return f.closeErr
 }
 
+func newServiceWithFakes(city, asn reader) *Service {
+	return &Service{sources: []*source{{
+		city: database{reader: city, path: "city"},
+		asn:  database{reader: asn, path: "asn"},
+	}}}
+}
+
 func newServiceWithFake(r *fakeCityReader) *Service {
-	return &Service{city: r}
+	return newServiceWithFakes(r, nil)
 }
 
 func TestServiceImplementsLookuper(t *testing.T) {
@@ -59,17 +67,21 @@ func TestServiceImplementsLookuper(t *testing.T) {
 
 func TestOpen_WorksWithoutTheCityDatabase(t *testing.T) {
 	t.Parallel()
-	missing := filepath.Join(t.TempDir(), "GeoLite2-City.mmdb")
+	dir := t.TempDir()
+	networks, err := os.ReadFile("testdata/GeoLite2-ASN-Test.mmdb")
+	require.NoError(t, err)
+	store(t, dir, "dbip-asn-lite-2026-12.mmdb", networks)
 
-	s, err := Open(missing, "testdata/GeoLite2-ASN-Test.mmdb")
+	s, _ := openWith(t, Config{Dir: dir})
 
-	require.ErrorIs(t, err, fs.ErrNotExist)
-	require.ErrorContains(t, err, missing)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	for ip, want := range map[string]Lookup{
-		"1.128.0.9":     {ASN: 1221, ASNOrg: "Telstra Pty Ltd"},
-		"2600:6000::1":  {ASN: 237, ASNOrg: "Merit Network Inc."},
-		"12.81.96.1":    {ASN: 7018},
+		"1.128.0.9": {
+			ASN: 1221, ASNOrg: "Telstra Pty Ltd", Source: SourceDBIP,
+		},
+		"2600:6000::1": {
+			ASN: 237, ASNOrg: "Merit Network Inc.", Source: SourceDBIP,
+		},
+		"12.81.96.1":    {ASN: 7018, Source: SourceDBIP},
 		"203.0.113.200": {},
 	} {
 		require.Equal(t, want, s.Lookup(ip), ip)
@@ -78,16 +90,8 @@ func TestOpen_WorksWithoutTheCityDatabase(t *testing.T) {
 
 func TestOpen_WithoutAnyDatabaseEveryLookupIsEmpty(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	city := filepath.Join(dir, "GeoLite2-City.mmdb")
-	asn := filepath.Join(dir, "GeoLite2-ASN.mmdb")
-
-	s, err := Open(city, asn)
-
-	require.ErrorContains(t, err, city)
-	require.ErrorContains(t, err, asn)
+	s, _ := openWith(t, Config{Dir: t.TempDir()})
 	require.Equal(t, Lookup{}, s.Lookup("1.128.0.9"))
-	require.NoError(t, s.Close())
 }
 
 func TestService_Lookup_NilReceiverReturnsEmpty(t *testing.T) {
@@ -113,31 +117,28 @@ func TestService_Lookup_CombinesBothDatabases(t *testing.T) {
 
 	cases := []struct {
 		name string
-		svc  Service
+		svc  *Service
 		want Lookup
 	}{
 		{
 			"both answer",
-			Service{
-				city: &fakeCityReader{rec: city},
-				asn:  &fakeASNReader{rec: asn},
-			},
+			newServiceWithFakes(
+				&fakeCityReader{rec: city}, &fakeASNReader{rec: asn},
+			),
 			both,
 		},
 		{
 			"city record is unreadable",
-			Service{
-				city: &fakeCityReader{err: unreadable},
-				asn:  &fakeASNReader{rec: asn},
-			},
+			newServiceWithFakes(
+				&fakeCityReader{err: unreadable}, &fakeASNReader{rec: asn},
+			),
 			owned,
 		},
 		{
 			"ASN record is unreadable",
-			Service{
-				city: &fakeCityReader{rec: city},
-				asn:  &fakeASNReader{err: unreadable},
-			},
+			newServiceWithFakes(
+				&fakeCityReader{rec: city}, &fakeASNReader{err: unreadable},
+			),
 			located,
 		},
 	}
@@ -266,18 +267,23 @@ func TestService_Close_NilReaderIsNoOp(t *testing.T) {
 	require.NoError(t, (&Service{}).Close())
 }
 
-func TestService_Close_ClosesBothDatabases(t *testing.T) {
+func TestService_Close_ClosesTheDatabasesOfEverySource(t *testing.T) {
 	t.Parallel()
 	cityErr, asnErr := errors.New("city"), errors.New("asn")
 	city := &fakeCityReader{closeErr: cityErr}
 	asn := &fakeASNReader{closeErr: asnErr}
+	other := &fakeCityReader{}
 
-	err := (&Service{city: city, asn: asn}).Close()
+	s := newServiceWithFakes(city, asn)
+	s.sources = append(s.sources, &source{city: database{reader: other}})
+	err := s.Close()
 
 	require.ErrorIs(t, err, cityErr)
 	require.ErrorIs(t, err, asnErr)
 	require.Equal(t, 1, city.closeCalls)
 	require.Equal(t, 1, asn.closeCalls)
+	require.Equal(t, 1, other.closeCalls)
+	require.Equal(t, Lookup{}, s.Lookup("203.0.113.1"))
 }
 
 func TestFirstSubdivisionName_EmptySliceReturnsEmpty(t *testing.T) {

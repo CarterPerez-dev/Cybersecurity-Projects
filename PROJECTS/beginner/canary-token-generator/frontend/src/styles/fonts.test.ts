@@ -1,0 +1,62 @@
+// ===================
+// ©AngelaMos | 2026
+// fonts.test.ts
+// ===================
+
+import { describe, expect, it } from 'vitest'
+import html from '../../index.html?raw'
+import globalStyles from '../styles.scss?inline'
+
+const moduleStyles = import.meta.glob<string>('../**/*.module.scss', {
+  query: '?inline',
+  import: 'default',
+  eager: true,
+})
+
+const shipped = Object.keys(import.meta.glob('/public/fonts/*'))
+
+const matches = (text: string, pattern: RegExp): string[] =>
+  [...text.matchAll(pattern)].map((match) => match[1] ?? '')
+
+const nameIn = (family: string): string => family.replace(/["']/g, '').trim()
+
+const firstChoices = new Set(
+  [globalStyles, ...Object.values(moduleStyles)]
+    .flatMap((css) => matches(css, /font-family:\s*([^,;}]+),/g))
+    .map(nameIn)
+)
+
+const faces = matches(globalStyles, /@font-face\s*{([^}]*)}/g).map((rule) => ({
+  rule,
+  family: nameIn(matches(rule, /font-family:\s*([^;]+)/g)[0] ?? ''),
+  file: matches(rule, /url\(["']?([^"')]+)/g)[0],
+}))
+
+describe('the fonts', () => {
+  it('are declared for the first choice of every rule', () => {
+    expect(firstChoices.size).toBeGreaterThan(0)
+    expect(faces.map(({ family }) => family).sort()).toEqual(
+      [...firstChoices].sort()
+    )
+  })
+
+  it.each([...firstChoices])('ship %s with its license', (name) => {
+    const face = faces.find(({ family }) => family === name)
+    const stem = name.toLowerCase().replaceAll(' ', '-')
+
+    expect(shipped).toContain(`/public${face?.file}`)
+    expect(shipped).toContain(`/public/fonts/${stem}-license.txt`)
+  })
+
+  it('do not hold back the text while they load', () => {
+    for (const { rule } of faces) {
+      expect(rule).toContain('font-display: swap')
+    }
+  })
+})
+
+describe('the page', () => {
+  it('loads nothing from another host', () => {
+    expect(matches(html, /(?:href|src)="(\w*:?\/\/[^"]*)"/g)).toEqual([])
+  })
+})

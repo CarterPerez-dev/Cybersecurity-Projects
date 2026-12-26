@@ -14,6 +14,7 @@ type GeoView struct {
 	City    *string `json:"city"`
 	ASN     *int    `json:"asn"`
 	ASNOrg  *string `json:"asn_org"`
+	Source  *string `json:"source"`
 }
 
 type Response struct {
@@ -41,6 +42,7 @@ func (e *Event) ToResponse() Response {
 			City:    e.GeoCity,
 			ASN:     e.GeoASN,
 			ASNOrg:  e.GeoASNOrg,
+			Source:  e.GeoSource,
 		},
 		Extra:        e.Extra,
 		NotifyStatus: e.NotifyStatus,

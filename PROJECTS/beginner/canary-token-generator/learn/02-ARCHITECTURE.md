@@ -43,6 +43,7 @@ The point is not to recap the code — that's [03 - Implementation](03-IMPLEMENT
 │   Background goroutines:                                            │
 │     MySQL TCP listener  (bound to MYSQL_FAKE_ADDR, accepts conns)   │
 │     Retention loop      (prunes events to a per-token limit)        │
+│     GeoIP update loop   (gets the databases of a new month)         │
 └──────┬───────────────────────────────────────┬──────────────────────┘
        │                                       │
        ▼                                       ▼
@@ -58,6 +59,7 @@ The point is not to recap the code — that's [03 - Implementation](03-IMPLEMENT
                                        │ External destinations │
                                        │  - Telegram Bot API   │
                                        │  - Webhook receivers  │
+                                       │  - DB-IP (databases)  │
                                        │  - Jaeger (OTLP/gRPC) │
                                        └───────────────────────┘
 ```
@@ -449,6 +451,7 @@ CREATE TABLE events (
   geo_city        TEXT,
   geo_asn         INT,
   geo_asn_org     TEXT,
+  geo_source      TEXT,
   extra           JSONB NOT NULL DEFAULT '{}'::jsonb,
   notify_status   VARCHAR(16) NOT NULL DEFAULT 'pending',
   notified_at     TIMESTAMPTZ
@@ -457,6 +460,7 @@ CREATE TABLE events (
 
 - **`id` is BIGSERIAL.** Monotonic, dense, and ideal for cursor pagination. The manage page paginates with `WHERE id < cursor ORDER BY id DESC LIMIT N`.
 - **`source_ip`, `user_agent` and `referer` hold only what Postgres can store.** An INET column rejects anything that is not an address, and a TEXT column rejects NUL and bytes that are not UTF-8. The attacker chooses most of those bytes, and a rejected row would be a hit nobody can look up. So `RealIP` only returns parsed addresses, and `OptionalHeader` swaps the bad bytes for U+FFFD and cuts each header at 1024 bytes. The three GeoIP names are plain TEXT for the same reason: a long region name must not cost you the event.
+- **`geo_source` says who knew the location,** `dbip` or `maxmind`. Both ask for credit wherever their data is shown. A deployment can switch from one to the other, so each event remembers its own source, and the manage page credits the sources of the events it shows.
 - **`extra` is JSONB.** Three uses: (a) `slowredirect` token fingerprints get stored here as the JSON object the script sent; (b) envfile and kubeconfig events keep the method, path and query string of the request; (c) MySQL events carry the username and what the client said about itself (`mysql_client_capabilities`, a string like `"0x19bfa28d"`, and `mysql_client_charset`, a number), so investigators can profile the attacking client. Anyone can call the fingerprint endpoint, so its UPDATE accepts nothing but a JSON object, never overwrites a key the server recorded, and stops merging once `extra` has reached 4 KB.
 - **`notify_status` ∈ {pending, sent, failed, deduped, muted}.** The state machine: the row is inserted as `pending`, `deduped` (a repeat inside the silence window) or `muted` (the token is disabled) → only a `pending` row goes to a worker → the worker writes `sent` or `failed` on completion. The status is what the manage UI uses to badge each row in the table.
 
@@ -522,7 +526,9 @@ nginx is published on `127.0.0.1:22784`. That line lives in `compose.override.ym
 
 Security headers come from whoever writes the response. The backend sets them on everything it answers, nginx on the files of the frontend, in each `location` block that serves some. A single list at the top of the server block looks tidier, but a `location` inherits `add_header` lines only if it has none of its own. The blocks for the frontend set `Cache-Control`, so they would silently lose the whole list, and another site could put the manage page with its delete button into a frame.
 
-The backend gets the directory `data/` as `/data`, read-only. `just init` creates it and, once `.env` has a MaxMind account ID and license key, downloads the GeoLite2 City and ASN databases into it. The dev stack mounts the same directory.
+The locations need two databases that are in none of the images, because they take 135 MB and there is a new version every month. The backend downloads them itself, in the background, into the volume `geoip` at `/data`. The dev stack does the same with a volume of its own. The other ways to get them there each cost something. A folder of the host is empty when you deploy to another machine through a Docker context. A container that fetches the files before the backend starts would hold up the start on a slow line, and a stack that runs for months would never renew them. The backend is running anyway, and it can open a file to see whether it is any good before it relies on it. [03 - Implementation](03-IMPLEMENTATION.md#geoip-backendinternalgeoip) shows how.
+
+One detail in `canary.prod.dockerfile` belongs to this: the image has an empty `/data` that is owned by `nonroot`. Docker gives a new volume the owner of the directory it is mounted on. Without that directory it would belong to root, and a backend that doesn't run as root could not write to it.
 
 Two settings are there because of what an attacker or a restart can do to the stack:
 
@@ -588,7 +594,8 @@ The interesting env vars:
 | `TURNSTILE_SECRET` | Cloudflare Turnstile server-side secret. Unset → Turnstile middleware is a no-op. |
 | `WEBHOOK_HMAC_SECRET` | Used to sign outbound webhooks with HMAC-SHA256 in `X-Canary-Signature`. `just init` generates one. Unset → webhooks go out unsigned. |
 | `WEBHOOK_ALLOW_PRIVATE_HOSTS` | Boolean. If true, webhook URLs may point at private, loopback and link-local addresses. Default false. |
-| `GEOLITE_PATH` / `GEOLITE_ASN_PATH` | Paths to the GeoLite2 City and ASN databases. The defaults, `/data/GeoLite2-City.mmdb` and `/data/GeoLite2-ASN.mmdb`, are where the Compose files mount `data/`, so those don't pass the two on. If a file is missing, only its own fields stay empty. |
+| `MAXMIND_ACCOUNT_ID` / `MAXMIND_LICENSE_KEY` | Optional. With both set, the locations come from MaxMind's GeoLite2 databases instead of DB-IP's Lite ones, once MaxMind has delivered them. |
+| `GEOIP_DIR` | Where the backend keeps the databases. The default, `/data`, is where the Compose files mount the volume, so they don't pass this one on. |
 | `MYSQL_FAKE_ENABLED` | Boolean. If false, the listener doesn't spawn, `/api/tokens/types` lists the MySQL token type as disabled, and minting one is refused. |
 | `MYSQL_FAKE_ADDR` | TCP listener bind address, by default `0.0.0.0:3306`. The Compose files publish that port and don't pass the variable on. |
 | `MYSQL_BIND_ADDR` / `MYSQL_HOST_PORT` | Read by Compose, not by the backend: where the listener is published on the host. `dev.compose.yml` always uses `127.0.0.1` and takes only the port. |

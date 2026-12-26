@@ -49,8 +49,9 @@ type OperatorConfig struct {
 }
 
 type GeoIPConfig struct {
-	Path    string `koanf:"path"`
-	ASNPath string `koanf:"asn_path"`
+	Dir               string `koanf:"dir"`
+	MaxMindAccountID  string `koanf:"maxmind_account_id"`
+	MaxMindLicenseKey string `koanf:"maxmind_license_key"`
 }
 
 type NotifyConfig struct {
@@ -295,8 +296,9 @@ func loadDefaults(k *koanf.Koanf) error {
 
 		"operator.token": "",
 
-		"geoip.path":     "/data/GeoLite2-City.mmdb",
-		"geoip.asn_path": "/data/GeoLite2-ASN.mmdb",
+		"geoip.dir":                 "/data",
+		"geoip.maxmind_account_id":  "",
+		"geoip.maxmind_license_key": "",
 	}
 
 	for key, value := range defaults {
@@ -353,8 +355,9 @@ var envKeyMap = map[string]string{
 	"NOTIFY_TELEGRAM_API_BASE":     "notify.telegram_api_base",
 	"NOTIFY_FINGERPRINT_WINDOW":    "notify.fingerprint_window",
 	"OPERATOR_TOKEN":               "operator.token",
-	"GEOLITE_PATH":                 "geoip.path",
-	"GEOLITE_ASN_PATH":             "geoip.asn_path",
+	"GEOIP_DIR":                    "geoip.dir",
+	"MAXMIND_ACCOUNT_ID":           "geoip.maxmind_account_id",
+	"MAXMIND_LICENSE_KEY":          "geoip.maxmind_license_key",
 }
 
 var envSliceKeys = map[string]struct{}{

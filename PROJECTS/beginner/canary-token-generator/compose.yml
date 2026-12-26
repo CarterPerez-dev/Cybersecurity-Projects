@@ -64,6 +64,8 @@ services:
       - MYSQL_PUBLIC_HOST=${MYSQL_PUBLIC_HOST:-localhost}
       - MYSQL_PUBLIC_PORT=${MYSQL_PUBLIC_PORT:-${MYSQL_HOST_PORT:-33606}}
       - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-}
+      - MAXMIND_ACCOUNT_ID=${MAXMIND_ACCOUNT_ID:-}
+      - MAXMIND_LICENSE_KEY=${MAXMIND_LICENSE_KEY:-}
       - NOTIFY_DEDUP_TTL=${NOTIFY_DEDUP_TTL:-}
       - NOTIFY_SEND_TIMEOUT=${NOTIFY_SEND_TIMEOUT:-}
       - NOTIFY_RETENTION_LIMIT=${NOTIFY_RETENTION_LIMIT:-}
@@ -76,7 +78,7 @@ services:
       - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       - OTEL_SAMPLE_RATE=${OTEL_SAMPLE_RATE:-}
     volumes:
-      - ./data:/data:ro
+      - geoip:/data
     networks:
       - app
     depends_on:
@@ -154,3 +156,4 @@ networks:
 volumes:
   pgdata:
   redisdata:
+  geoip:

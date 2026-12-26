@@ -638,6 +638,7 @@ func TestIntegration_GeoEnrichmentPopulatesColumns(t *testing.T) {
 		City:    "Mountain View",
 		ASN:     15169,
 		ASNOrg:  "Google LLC",
+		Source:  geoip.SourceDBIP,
 	}}
 
 	eventSvc := event.NewService(
@@ -689,6 +690,8 @@ func TestIntegration_GeoEnrichmentPopulatesColumns(t *testing.T) {
 	require.Equal(t, 15169, *row.GeoASN)
 	require.NotNil(t, row.GeoASNOrg)
 	require.Equal(t, "Google LLC", *row.GeoASNOrg)
+	require.NotNil(t, row.GeoSource)
+	require.Equal(t, geoip.SourceDBIP, *row.GeoSource)
 }
 
 func TestIntegration_GeoEnrichmentLeavesColumnsNullWhenLookupEmpty(
@@ -750,4 +753,5 @@ func TestIntegration_GeoEnrichmentLeavesColumnsNullWhenLookupEmpty(
 	require.Nil(t, row.GeoCity)
 	require.Nil(t, row.GeoASN)
 	require.Nil(t, row.GeoASNOrg)
+	require.Nil(t, row.GeoSource)
 }

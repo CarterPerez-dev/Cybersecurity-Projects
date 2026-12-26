@@ -44,10 +44,7 @@ func submatches(pattern, text string) []string {
 
 func TestEverySettingInTheExampleIsUsed(t *testing.T) {
 	const composeReference = `\$\{([A-Z0-9_]+)`
-	used := submatches(
-		`read_var "\$ENV_FILE" ([A-Z0-9_]+)`,
-		readProjectFile(t, "scripts/init.sh"),
-	)
+	used := []string{}
 	for _, name := range []string{
 		"compose.yml", "compose.override.yml", "cloudflared.compose.yml",
 	} {
@@ -96,6 +93,44 @@ func TestComposePassesOnlySettingsTheBackendReads(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBackendStoresGeoIPDatabasesOnAVolume(t *testing.T) {
+	dir := withDefaults(t, nil).GeoIP.Dir
+	for _, name := range []string{"compose.yml", "dev.compose.yml"} {
+		t.Run(name, func(t *testing.T) {
+			var stack struct {
+				Services struct {
+					Canary struct {
+						Volumes []string `yaml:"volumes"`
+					} `yaml:"canary"`
+				} `yaml:"services"`
+				Volumes map[string]any `yaml:"volumes"`
+			}
+			if err := yaml.Unmarshal(
+				[]byte(readProjectFile(t, name)), &stack,
+			); err != nil {
+				t.Fatal(err)
+			}
+			mounts := stack.Services.Canary.Volumes
+			if !slices.ContainsFunc(mounts, func(mount string) bool {
+				volume, target, _ := strings.Cut(mount, ":")
+				_, declared := stack.Volumes[volume]
+				return declared && target == dir
+			}) {
+				t.Errorf("no writable volume at %s: %q", dir, mounts)
+			}
+		})
+	}
+}
+
+func TestProductionImageLetsTheBackendWriteItsGeoIPDirectory(t *testing.T) {
+	dir := withDefaults(t, nil).GeoIP.Dir
+	image := readProjectFile(t, "infra/docker/canary.prod.dockerfile")
+	owned := submatches(`(?m)^COPY .*--chown=nonroot:nonroot \S+ (\S+)$`, image)
+	if !slices.Contains(owned, dir) {
+		t.Errorf("a new volume at %s would belong to root", dir)
 	}
 }
 

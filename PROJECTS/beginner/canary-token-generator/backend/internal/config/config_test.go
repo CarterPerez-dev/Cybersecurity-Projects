@@ -150,11 +150,18 @@ func TestEnvCallbackScalarAndAliases(t *testing.T) {
 			"true",
 		},
 		{
-			"ASN database",
-			"GEOLITE_ASN_PATH",
-			"/srv/geoip/asn.mmdb",
-			"geoip.asn_path",
-			"/srv/geoip/asn.mmdb",
+			"geoip directory",
+			"GEOIP_DIR",
+			"/srv/geoip",
+			"geoip.dir",
+			"/srv/geoip",
+		},
+		{
+			"MaxMind license key",
+			"MAXMIND_LICENSE_KEY",
+			"k_e=y",
+			"geoip.maxmind_license_key",
+			"k_e=y",
 		},
 		{"unmapped key dropped", "SOME_RANDOM_VAR", "x", "", nil},
 		{

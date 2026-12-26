@@ -53,7 +53,7 @@ services:
       - "127.0.0.1:${MYSQL_HOST_PORT:-43306}:3306"
     volumes:
       - ./backend:/app
-      - ./data:/data:ro
+      - geoip_dev:/data
       - canary_gocache:/root/.cache/go-build
       - canary_gomodcache:/go/pkg/mod
     environment:
@@ -69,6 +69,8 @@ services:
       - MYSQL_PUBLIC_HOST=${MYSQL_PUBLIC_HOST:-localhost}
       - MYSQL_PUBLIC_PORT=${MYSQL_PUBLIC_PORT:-${MYSQL_HOST_PORT:-43306}}
       - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-}
+      - MAXMIND_ACCOUNT_ID=${MAXMIND_ACCOUNT_ID:-}
+      - MAXMIND_LICENSE_KEY=${MAXMIND_LICENSE_KEY:-}
       - NOTIFY_DEDUP_TTL=${NOTIFY_DEDUP_TTL:-}
       - NOTIFY_SEND_TIMEOUT=${NOTIFY_SEND_TIMEOUT:-}
       - NOTIFY_RETENTION_LIMIT=${NOTIFY_RETENTION_LIMIT:-}
@@ -152,5 +154,6 @@ volumes:
   frontend_modules:
   pgdata_dev:
   redisdata_dev:
+  geoip_dev:
   canary_gocache:
   canary_gomodcache:
