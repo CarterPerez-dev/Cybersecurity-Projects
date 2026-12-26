@@ -170,8 +170,11 @@ def _tail(
     Yield SSE frames until the connection reaches its maximum age
 
     The browser reconnects by itself, which is when a session that has
-    expired or was deactivated in the meantime gets turned away
+    expired or was deactivated in the meantime gets turned away. The
+    first frame says nothing, but the headers are sent with it, and the
+    browser takes the stream for connected once it has those
     """
+    yield ": connected\n\n"
     deadline = time.monotonic() + settings.SSE_MAX_SECONDS
     while time.monotonic() < deadline:
         try:

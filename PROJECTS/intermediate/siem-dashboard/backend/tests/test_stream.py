@@ -46,6 +46,18 @@ def test_a_stream_needs_a_session(client) -> None:
     assert client.get("/v1/alerts/stream").status_code == 401
 
 
+def test_a_stream_answers_before_anything_happens(client, analyst, monkeypatch) -> None:
+    polls = []
+    monkeypatch.setattr(
+        streaming.get_redis(),
+        "xread",
+        lambda *_args, **options: polls.append(options),
+    )
+    response = client.get("/v1/logs/stream", headers = analyst)
+    assert next(iter(response.response)).startswith(b":")
+    assert polls == []
+
+
 def test_a_stream_starts_with_what_happens_after_it_was_opened(frames) -> None:
     publish(1)
     stream = frames()

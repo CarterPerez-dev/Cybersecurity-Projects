@@ -265,7 +265,7 @@ class LogEvent(BaseDocument):
     @classmethod
     def severity_breakdown(cls) -> list[dict[str, Any]]:
         """
-        Count events grouped by severity level
+        Count events grouped by severity level, the most severe first
         """
         pipeline = [
             {
@@ -276,15 +276,17 @@ class LogEvent(BaseDocument):
                     },
                 }
             },
-            {
-                "$project": {
-                    "_id": 0,
-                    "severity": "$_id",
-                    "count": 1,
-                }
-            },
         ]
-        return list(cls.objects.aggregate(pipeline))  # type: ignore[no-untyped-call]
+        counts = {
+            group["_id"]: group["count"]
+            for group in cls.objects.aggregate(pipeline)  # type: ignore[no-untyped-call]
+        }
+        return [
+            {
+                "severity": severity,
+                "count": counts[severity]
+            } for severity in Severity if severity in counts
+        ]
 
     @classmethod
     def top_sources(cls,
