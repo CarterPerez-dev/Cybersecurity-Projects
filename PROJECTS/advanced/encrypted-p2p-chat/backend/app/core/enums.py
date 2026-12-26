@@ -1,20 +1,9 @@
 """
-ⒸAngelaMos | 2025
-Application enums for type safety
+©AngelaMos | 2026
+enums.py
 """
 
 from enum import StrEnum
-
-
-class MessageStatus(StrEnum):
-    """
-    Message delivery status
-    """
-    SENDING = "sending"
-    SENT = "sent"
-    DELIVERED = "delivered"
-    READ = "read"
-    FAILED = "failed"
 
 
 class PresenceStatus(StrEnum):
@@ -31,5 +20,11 @@ class RoomType(StrEnum):
     Chat room types
     """
     DIRECT = "direct"
-    GROUP = "group"
-    EPHEMERAL = "ephemeral"
+
+
+class ParticipantRole(StrEnum):
+    """
+    What a member may do in a room
+    """
+    OWNER = "owner"
+    MEMBER = "member"

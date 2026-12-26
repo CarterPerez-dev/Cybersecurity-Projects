@@ -3,12 +3,7 @@
 __init__.py
 """
 
-from app.models.Base import (
-    BaseDBModel,
-    engine,
-    get_session,
-    init_db,
-)
+from app.models.Base import BaseDBModel
 from app.models.Credential import Credential
 from app.models.IdentityKey import IdentityKey
 from app.models.OneTimePrekey import OneTimePrekey
@@ -23,7 +18,4 @@ __all__ = [
     "OneTimePrekey",
     "SignedPrekey",
     "User",
-    "engine",
-    "get_session",
-    "init_db",
 ]

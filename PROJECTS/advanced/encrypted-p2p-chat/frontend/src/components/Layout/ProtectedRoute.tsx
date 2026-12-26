@@ -2,10 +2,10 @@
  * Protected route wrapper that redirects unauthenticated users
  */
 
-import { useStore } from '@nanostores/solid'
 import { useLocation, useNavigate } from '@solidjs/router'
 import type { JSX, ParentProps } from 'solid-js'
 import { createEffect, Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
 import { $isAuthenticated } from '../../stores'
 import { Spinner } from '../UI/Spinner'
 

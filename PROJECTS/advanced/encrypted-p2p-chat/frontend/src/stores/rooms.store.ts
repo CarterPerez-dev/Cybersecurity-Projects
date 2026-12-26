@@ -1,30 +1,34 @@
-/**
- * Rooms/Conversations store
- * Manages chat rooms and active conversation state
- */
+// ===================
+// © AngelaMos | 2026
+// rooms.store.ts
+// ===================
 
 import { atom, computed, map } from 'nanostores'
-import type { Room } from '../types'
+import type { Participant, Room } from '../types'
+import { $userId } from './auth.store'
 
 export const $rooms = map<Record<string, Room>>({})
 
 export const $activeRoomId = atom<string | null>(null)
 
 export const $activeRoom = computed([$rooms, $activeRoomId], (rooms, activeId) =>
-  activeId ? (rooms[activeId] ?? null) : null
+  activeId !== null ? (rooms[activeId] ?? null) : null
 )
 
 export const $roomList = computed($rooms, (rooms) =>
-  Object.values(rooms).sort((a, b) => {
-    const aTime = a.last_message?.created_at ?? a.updated_at
-    const bTime = b.last_message?.created_at ?? b.updated_at
-    return new Date(bTime).getTime() - new Date(aTime).getTime()
-  })
+  Object.values(rooms).sort(
+    (a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)
+  )
 )
 
 export const $totalUnreadCount = computed($rooms, (rooms) =>
   Object.values(rooms).reduce((sum, room) => sum + room.unread_count, 0)
 )
+
+export function getOtherParticipant(room: Room | null): Participant | null {
+  const userId = $userId.get()
+  return room?.participants.find((p) => p.user_id !== userId) ?? null
+}
 
 export function setActiveRoom(roomId: string | null): void {
   $activeRoomId.set(roomId)
@@ -34,28 +38,19 @@ export function addRoom(room: Room): void {
   $rooms.setKey(room.id, room)
 }
 
-export function updateRoom(roomId: string, updates: Partial<Room>): void {
+export function setRooms(rooms: Room[]): void {
+  $rooms.set(Object.fromEntries(rooms.map((room) => [room.id, room])))
+}
+
+function updateRoom(roomId: string, updates: Partial<Room>): void {
   const room = $rooms.get()[roomId]
   if (room !== undefined) {
     $rooms.setKey(roomId, { ...room, ...updates })
   }
 }
 
-export function removeRoom(roomId: string): void {
-  const { [roomId]: _, ...rest } = $rooms.get()
-  $rooms.set(rest)
-
-  if ($activeRoomId.get() === roomId) {
-    $activeRoomId.set(null)
-  }
-}
-
-export function setRooms(rooms: Room[]): void {
-  const roomMap: Record<string, Room> = {}
-  for (const room of rooms) {
-    roomMap[room.id] = room
-  }
-  $rooms.set(roomMap)
+export function markRoomActive(roomId: string, at: string): void {
+  updateRoom(roomId, { updated_at: at })
 }
 
 export function clearUnreadCount(roomId: string): void {
@@ -67,10 +62,6 @@ export function incrementUnreadCount(roomId: string): void {
   if (room !== undefined) {
     updateRoom(roomId, { unread_count: room.unread_count + 1 })
   }
-}
-
-export function getRoomById(roomId: string): Room | null {
-  return $rooms.get()[roomId] ?? null
 }
 
 export function clearRooms(): void {

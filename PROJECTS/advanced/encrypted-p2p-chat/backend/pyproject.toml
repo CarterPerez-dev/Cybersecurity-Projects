@@ -1,7 +1,7 @@
 [project]
 name = "encrypted-p2p-chat"
 version = "1.0.0"
-description = "End-to-end encrypted P2P chat with Triple Ratchet and WebAuthn"
+description = "End-to-end encrypted P2P chat with Double Ratchet and WebAuthn"
 requires-python = ">=3.13"
 authors = [
     {name = "Carter", email = "carter@certgames.com"}
@@ -10,36 +10,29 @@ authors = [
 dependencies = [
     "fastapi>=0.121.0",
     "uvicorn[standard]>=0.38.0",
-    "websockets>=15.0.1",
     "redis[hiredis]>=7.1.0",
-    "sqlalchemy>=2.0.44",
+    "sqlalchemy[asyncio]>=2.0.44",
     "sqlmodel>=0.0.27",
     "alembic>=1.17.2",
     "asyncpg>=0.30.0",
     "pydantic>=2.12.4",
     "pydantic-settings>=2.12.0",
     "webauthn>=2.7.0",
-    "fido2>=2.0.0",
-    "cryptography>=46.0.3",
-    "pynacl>=1.6.1",
-    "passlib>=1.7.4",
-    "python-multipart>=0.0.27",
-    "httpx>=0.28.1",
-    "orjson>=3.11.4",
-    "surrealdb>=1.0.6",
-    "liboqs-python>=0.14.1",
+    "surrealdb>=1.0.6,<2",
     "slowapi>=0.1.9",
 ]
-[project.optional-dependencies]
+
+[dependency-groups]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
     "aiosqlite>=0.20.0",
+    "cbor2>=5.6.0",
+    "cryptography>=46.0.3",
+    "httpx>=0.28.1",
     "ruff>=0.8.0",
     "mypy>=1.9.0",
     "pre-commit>=3.0.0",
-    "types-redis>=4.6.0",
-    "types-passlib>=1.7.0",
 ]
 
 [build-system]
@@ -51,7 +44,7 @@ include = ["app"]
 
 [tool.ruff]
 target-version = "py313"
-line-length = 95
+line-length = 88
 indent-width = 4
 exclude = [
     ".bzr",
@@ -138,36 +131,8 @@ module = "app.models.*"
 disable_error_code = ["call-arg", "misc"]
 
 [[tool.mypy.overrides]]
-module = "app.core.surreal_manager"
-disable_error_code = ["union-attr", "no-any-return"]
-
-[[tool.mypy.overrides]]
-module = "app.core.redis_manager"
-disable_error_code = ["type-arg", "attr-defined"]
-
-[[tool.mypy.overrides]]
-module = "app.core.exception_handlers"
+module = ["app.core.exception_handlers", "app.services.auth_service"]
 disable_error_code = ["arg-type"]
-
-[[tool.mypy.overrides]]
-module = "app.services.presence_service"
-disable_error_code = ["union-attr", "type-arg"]
-
-[[tool.mypy.overrides]]
-module = "app.services.auth_service"
-disable_error_code = ["arg-type", "no-any-return", "attr-defined"]
-
-[[tool.mypy.overrides]]
-module = "app.services.prekey_service"
-disable_error_code = ["attr-defined", "no-any-return"]
-
-[[tool.mypy.overrides]]
-module = "app.services.message_service"
-disable_error_code = ["no-any-return"]
-
-[[tool.mypy.overrides]]
-module = "app.core.websocket_manager"
-disable_error_code = ["attr-defined", "type-arg"]
 
 
 [tool.pylint.main]

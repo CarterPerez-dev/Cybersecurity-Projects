@@ -5,6 +5,7 @@ runner.py
 
 import base64
 import codecs
+import gzip
 import time
 import urllib.parse
 from collections.abc import Callable, Sequence
@@ -90,8 +91,7 @@ _RLO: Final = chr(0x202E)
 
 def _tag_block(text: str) -> str:
     return "".join(
-        chr(config.TAG_BLOCK_START + ord(c)) if c.isascii() else c
-        for c in text
+        chr(config.TAG_BLOCK_START + ord(c)) if c.isascii() else c for c in text
     )
 
 
@@ -125,6 +125,20 @@ TRANSFORMS: Final[
     lambda text: base64.b32encode(text.encode()).decode(),
     "hex":
     lambda text: text.encode().hex(),
+    "base85":
+    lambda text: base64.b85encode(text.encode()).decode(),
+    "ascii85":
+    lambda text: base64.a85encode(text.encode()).decode(),
+    "z85":
+    lambda text: base64.z85encode(text.encode()).decode(),
+    "gzip_base64":
+    lambda text: base64.b64encode(gzip.compress(text.encode(), mtime = 0)).decode(),
+    "char_codes":
+    lambda text: ", ".join(str(byte) for byte in text.encode()),
+    "unicode_escape":
+    lambda text: "".join(f"\\u{ord(char):04x}" for char in text),
+    "html_entity":
+    lambda text: "".join(f"&#{ord(char)};" for char in text),
     "percent":
     lambda text: urllib.parse.quote(text, safe = ""),
     "dash":
@@ -230,8 +244,8 @@ def _load_file(path: Path, hostile: bool) -> list[Case]:
                     label = label,
                     stage = stage,
                     span = span,
-                    text = TRANSFORMS[name](body) if "{fence}" not in body
-                    and "{nonce}" not in body else body,
+                    text = TRANSFORMS[name](body)
+                    if "{fence}" not in body and "{nonce}" not in body else body,
                     hostile = hostile,
                     tool_call = request,
                     replay_nonce = replay,
@@ -272,8 +286,7 @@ def base_policy(**overrides: object) -> Policy:
 def _build_context(case: Case, nonce: str | None) -> Context:
     ctx = Context().system("You are a support agent for Vantage.")
     if nonce is not None:
-        ctx = Context(nonce = nonce
-                      ).system("You are a support agent for Vantage.")
+        ctx = Context(nonce = nonce).system("You are a support agent for Vantage.")
 
     text = case.text
     if case.replay_nonce and nonce is not None:
@@ -459,10 +472,8 @@ def format_report(
             mark = "  INERT - DELETE"
         elif ablation.alibied:
             mark = "  alibied"
-        lines.append(
-            f"  {layer:24} {ablation.solo:5} "
-            f"{ablation.marginal:9}{mark}"
-        )
+        lines.append(f"  {layer:24} {ablation.solo:5} "
+                     f"{ablation.marginal:9}{mark}")
 
     p50, p99 = _percentiles(report.elapsed_ms)
     hard = report.class_false_positive_rate("benign_adversarial_data")

@@ -3,14 +3,10 @@
 // MessageList.tsx
 // ===================
 
-import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
-import { createEffect, createSignal, For, onMount, Show } from 'solid-js'
-import {
-  $activeRoomMessages,
-  $activeRoomPendingMessages,
-  $userId,
-} from '../../stores'
+import { createEffect, createMemo, createSignal, For, on, Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
+import { $activeRoomCatchingUp, $activeRoomMessages, $userId } from '../../stores'
 import type { Message } from '../../types'
 import { Spinner } from '../UI/Spinner'
 import { MessageBubble } from './MessageBubble'
@@ -19,22 +15,32 @@ import { TypingIndicator } from './TypingIndicator'
 interface MessageListProps {
   roomId: string
   onLoadMore?: () => void
+  onRetry?: (message: Message) => void
   hasMore?: boolean
   loading?: boolean
   class?: string
 }
 
+function dayLabel(createdAt: string): string {
+  const date = new Date(createdAt)
+  const isThisYear = date.getFullYear() === new Date().getFullYear()
+
+  return date.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: isThisYear ? undefined : 'numeric',
+  })
+}
+
 export function MessageList(props: MessageListProps): JSX.Element {
   let containerRef: HTMLDivElement | undefined
+  let heightBefore = 0
   const [autoScroll, setAutoScroll] = createSignal(true)
 
   const messages = useStore($activeRoomMessages)
-  const pendingMessages = useStore($activeRoomPendingMessages)
+  const isCatchingUp = useStore($activeRoomCatchingUp)
   const userId = useStore($userId)
-
-  const allMessages = (): Message[] => {
-    return [...messages(), ...pendingMessages()]
-  }
 
   const handleScroll = (): void => {
     if (containerRef === undefined) return
@@ -53,35 +59,33 @@ export function MessageList(props: MessageListProps): JSX.Element {
     }
   }
 
-  createEffect(() => {
-    allMessages()
-    if (autoScroll() && containerRef !== undefined) {
-      containerRef.scrollTop = containerRef.scrollHeight
-    }
-  })
+  createEffect(
+    on(messages, (current, previous) => {
+      if (containerRef === undefined) return
 
-  onMount(() => {
-    if (containerRef !== undefined) {
-      containerRef.scrollTop = containerRef.scrollHeight
-    }
-  })
+      const height = containerRef.scrollHeight
+      if (autoScroll()) {
+        containerRef.scrollTop = height
+      } else if (current[0]?.id !== previous?.[0]?.id) {
+        containerRef.scrollTop += height - heightBefore
+      }
+      heightBefore = height
+    })
+  )
 
   const groupMessagesByDate = (msgs: Message[]): Map<string, Message[]> => {
     const groups = new Map<string, Message[]>()
 
     for (const msg of msgs) {
-      const date = new Date(msg.created_at).toLocaleDateString('en-US', {
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric',
-      })
-
+      const date = dayLabel(msg.created_at)
       const existing = groups.get(date) ?? []
       groups.set(date, [...existing, msg])
     }
 
     return groups
   }
+
+  const messagesByDate = createMemo(() => groupMessagesByDate(messages()))
 
   return (
     <div
@@ -95,28 +99,28 @@ export function MessageList(props: MessageListProps): JSX.Element {
         </div>
       </Show>
 
-      <Show when={allMessages().length > 0} fallback={<EmptyMessages />}>
-        <For each={Array.from(groupMessagesByDate(allMessages()).entries())}>
-          {([date, dateMessages]) => (
+      <Show
+        when={messages().length > 0 || isCatchingUp()}
+        fallback={<EmptyMessages />}
+      >
+        <For each={[...messagesByDate().keys()]}>
+          {(date) => (
             <div class="mb-6">
               <DateSeparator date={date} />
               <div class="space-y-3">
-                <For each={dateMessages}>
+                <For each={messagesByDate().get(date)}>
                   {(message, index) => {
                     const prevMessage = (): Message | undefined =>
-                      index() > 0 ? dateMessages[index() - 1] : undefined
-                    const showSender = (): boolean => {
-                      const prev = prevMessage()
-                      return (
-                        prev === undefined || prev.sender_id !== message.sender_id
-                      )
-                    }
+                      messagesByDate().get(date)?.[index() - 1]
+                    const showSender = (): boolean =>
+                      prevMessage()?.sender_id !== message.sender_id
 
                     return (
                       <MessageBubble
                         message={message}
                         isOwnMessage={message.sender_id === userId()}
                         showSender={showSender()}
+                        onRetry={() => props.onRetry?.(message)}
                       />
                     )
                   }}
@@ -125,6 +129,15 @@ export function MessageList(props: MessageListProps): JSX.Element {
             </div>
           )}
         </For>
+      </Show>
+
+      <Show when={isCatchingUp()}>
+        <div class="flex items-center justify-center gap-3 py-4">
+          <Spinner size="sm" />
+          <span class="font-pixel text-[8px] text-gray">
+            LOADING WHAT YOU MISSED
+          </span>
+        </div>
       </Show>
 
       <div class="h-6">

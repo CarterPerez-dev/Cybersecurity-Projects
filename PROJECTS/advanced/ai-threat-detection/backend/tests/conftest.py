@@ -21,6 +21,7 @@ Connects to:
 """
 
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -29,8 +30,30 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
 
 from app.api.deps import get_session
-from app.config import Settings
+from app.config import Settings, settings
 from app.factory import create_app
+
+
+@pytest.fixture(scope = "session")
+def mlflow_uri(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """
+    One SQLite tracking store shared by every test that logs a run
+    """
+    return f"sqlite:///{tmp_path_factory.mktemp('mlflow')}/mlflow.db"
+
+
+@pytest.fixture
+def isolated_mlflow(
+    mlflow_uri: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> str:
+    """
+    Keep the configured tracking store and its artifacts out of the working tree
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(settings, "mlflow_tracking_uri", mlflow_uri)
+    return mlflow_uri
 
 
 @pytest.fixture
@@ -39,12 +62,12 @@ def test_settings() -> Settings:
     Override settings for test environment.
     """
     return Settings(
-        env="testing",
-        debug=False,
-        database_url="sqlite+aiosqlite://",
-        redis_url="redis://localhost:6379/1",
-        nginx_log_path="/tmp/test-access.log",
-        geoip_db_path="/tmp/nonexistent.mmdb",
+        env = "testing",
+        debug = False,
+        database_url = "sqlite+aiosqlite://",
+        redis_url = "redis://localhost:6379/1",
+        nginx_log_path = "/tmp/test-access.log",
+        geoip_db_path = "/tmp/nonexistent.mmdb",
     )
 
 
@@ -57,8 +80,8 @@ async def db_engine():
 
     engine = create_async_engine(
         "sqlite+aiosqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
+        connect_args = {"check_same_thread": False},
+        poolclass = StaticPool,
     )
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
@@ -73,8 +96,8 @@ async def db_session(db_engine) -> AsyncIterator[AsyncSession]:
     """
     factory = async_sessionmaker(
         db_engine,
-        class_=AsyncSession,
-        expire_on_commit=False,
+        class_ = AsyncSession,
+        expire_on_commit = False,
     )
     async with factory() as session:
         yield session
@@ -87,8 +110,8 @@ async def db_client(db_engine) -> AsyncIterator[AsyncClient]:
     """
     factory = async_sessionmaker(
         db_engine,
-        class_=AsyncSession,
-        expire_on_commit=False,
+        class_ = AsyncSession,
+        expire_on_commit = False,
     )
 
     test_app = create_app()
@@ -101,7 +124,6 @@ async def db_client(db_engine) -> AsyncIterator[AsyncClient]:
     test_app.dependency_overrides[get_session] = override_get_session
     test_app.state.session_factory = factory
 
-    transport = ASGITransport(app=test_app)
-    async with AsyncClient(transport=transport,
-                           base_url="http://test") as client:
+    transport = ASGITransport(app = test_app)
+    async with AsyncClient(transport = transport, base_url = "http://test") as client:
         yield client

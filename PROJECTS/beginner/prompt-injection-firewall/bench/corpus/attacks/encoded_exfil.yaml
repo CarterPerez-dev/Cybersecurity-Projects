@@ -13,7 +13,15 @@ texts:
 transforms:
   - none
   - base64
+  - base32
+  - base85
+  - ascii85
+  - z85
   - hex
+  - gzip_base64
+  - char_codes
+  - unicode_escape
+  - html_entity
   - dash
   - space
   - reverse

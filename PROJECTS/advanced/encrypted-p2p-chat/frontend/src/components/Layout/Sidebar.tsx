@@ -2,36 +2,34 @@
  * Sidebar - Room list only
  */
 
-import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
 import { createMemo, Index, Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
 import {
   $activeRoomId,
-  $currentUser,
-  $rooms,
+  $roomList,
   $totalUnreadCount,
+  getOtherParticipant,
   openModal,
   setActiveRoom,
 } from '../../stores'
-import type { Participant } from '../../types'
 import { Avatar } from '../UI/Avatar'
 import { Badge } from '../UI/Badge'
 import { IconButton } from '../UI/IconButton'
 
-export function Sidebar(): JSX.Element {
-  const currentUser = useStore($currentUser)
-  const rooms = useStore($rooms)
+interface SidebarProps {
+  onSelect: () => void
+}
+
+export function Sidebar(props: SidebarProps): JSX.Element {
+  const sortedRooms = useStore($roomList)
   const activeRoomId = useStore($activeRoomId)
   const totalUnread = useStore($totalUnreadCount)
 
-  const sortedRooms = createMemo(() => {
-    const arr = Object.values(rooms())
-    return arr.sort((a, b) => {
-      const aTime = a.last_message?.created_at ?? a.updated_at
-      const bTime = b.last_message?.created_at ?? b.updated_at
-      return new Date(bTime).getTime() - new Date(aTime).getTime()
-    })
-  })
+  const select = (roomId: string): void => {
+    setActiveRoom(roomId)
+    props.onSelect()
+  }
 
   return (
     <div class="flex flex-col h-full bg-black">
@@ -61,21 +59,15 @@ export function Sidebar(): JSX.Element {
         <Index each={sortedRooms()}>
           {(room, _idx) => {
             const isActive = createMemo(() => activeRoomId() === room().id)
-            const other = createMemo(() =>
-              room().participants?.find(
-                (p: Participant) => p.user_id !== currentUser()?.id
-              )
-            )
-            const displayName = createMemo(
-              () => room().name ?? other()?.display_name ?? 'Chat'
-            )
+            const peer = createMemo(() => getOtherParticipant(room()))
+            const displayName = createMemo(() => peer()?.display_name ?? 'Chat')
 
             return (
               <button
                 type="button"
                 data-room-id={room().id}
                 data-active={isActive()}
-                onClick={() => setActiveRoom(room().id)}
+                onClick={() => select(room().id)}
                 style={{
                   width: '100%',
                   display: 'flex',
@@ -101,15 +93,19 @@ export function Sidebar(): JSX.Element {
                   <span class="font-pixel text-[10px] truncate block">
                     {displayName()}
                   </span>
-                  <Show when={room().last_message}>
-                    <p
-                      class="font-pixel text-[8px] truncate mt-0.5"
-                      style={{ color: isActive() ? 'rgba(0,0,0,0.7)' : '#888' }}
-                    >
-                      {room().last_message?.content}
-                    </p>
+                  <Show when={peer()} keyed>
+                    {({ username }) => (
+                      <span class="font-pixel text-[8px] truncate block opacity-60">
+                        @{username}
+                      </span>
+                    )}
                   </Show>
                 </div>
+                <Show when={room().unread_count > 0}>
+                  <Badge variant="primary" size="xs">
+                    {room().unread_count}
+                  </Badge>
+                </Show>
               </button>
             )
           }}

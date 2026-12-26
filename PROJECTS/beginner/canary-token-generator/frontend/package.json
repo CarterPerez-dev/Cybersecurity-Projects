@@ -16,37 +16,32 @@
     "lint:scss:fix": "stylelint '**/*.scss' --fix"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.105.3",
-    "axios": "^1.21.0",
+    "@tanstack/react-query": "^5.108.7",
+    "axios": "^1.22.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-error-boundary": "^6.1.6",
-    "react-icon": "^1.0.0",
-    "react-icons": "^5.7.0",
-    "react-router-dom": "^7.18.5",
+    "react-error-boundary": "^6.1.7",
+    "react-router-dom": "^7.18.7",
     "sonner": "^2.0.8",
     "zod": "^4.6.7",
-    "zustand": "^5.0.16"
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.3.8",
-    "@tanstack/react-query-devtools": "^5.105.3",
-    "@types/node": "^24.10.2",
-    "@types/react": "^19.3.0",
+    "@biomejs/biome": "^2.6.9",
+    "@tanstack/react-query-devtools": "^5.108.7",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^5.1.1",
-    "sass": "^1.95.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "sass": "^1.108.2",
     "stylelint": "^16.26.1",
     "stylelint-config-prettier-scss": "^1.0.0",
     "stylelint-config-standard-scss": "^16.0.0",
     "typescript": "~5.9.3",
-    "vite": "npm:rolldown-vite@7.2.5",
-    "vite-tsconfig-paths": "^5.1.0"
+    "vite": "^8.4.4",
+    "vite-tsconfig-paths": "^6.1.1"
   },
   "pnpm": {
-    "overrides": {
-      "vite": "npm:rolldown-vite@7.2.5"
-    },
     "onlyBuiltDependencies": [
       "@parcel/watcher",
       "core-js",

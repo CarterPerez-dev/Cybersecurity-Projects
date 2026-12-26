@@ -16,7 +16,7 @@ export interface ValidationResult {
 }
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_-]+$/
-const DISPLAY_NAME_PATTERN = /^[\p{L}\p{N}\s\-_.]+$/u
+const DISPLAY_NAME_PATTERN = /^[\p{L}\p{M}\p{N} '._-]+$/u
 
 export function validateUsername(username: string): ValidationResult {
   const trimmed = username.trim()

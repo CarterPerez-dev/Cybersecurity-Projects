@@ -12,7 +12,9 @@ fields, and severity filter returns only matching items.
 Tests /stats returns zeroed counts on empty window.
 Tests /models/status returns detection_mode and
 active_models list, and POST /models/retrain returns 202
-with a 32-char job ID
+with a 32-char job ID and launches the synthetic trainer
+when no stored events exist. The trainer itself is never
+started here because it writes to the shipped model_dir
 
 Connects to:
   api/health     - liveness endpoint
@@ -23,9 +25,11 @@ Connects to:
 
 import uuid
 from datetime import datetime, UTC
+from types import SimpleNamespace
 
 import pytest
 
+from app.api import models_api
 from app.models.threat_event import ThreatEvent
 
 
@@ -77,19 +81,19 @@ async def test_get_threat_by_id(db_session, db_client) -> None:
     """
     event_id = uuid.uuid4()
     event = ThreatEvent(
-        id=event_id,
-        created_at=datetime.now(UTC),
-        source_ip="10.0.0.1",
-        request_method="GET",
-        request_path="/admin",
-        status_code=200,
-        response_size=512,
-        user_agent="TestBot/1.0",
-        threat_score=0.85,
-        severity="HIGH",
-        component_scores={"SQL_INJECTION": 0.85},
-        feature_vector=[0.0] * 35,
-        matched_rules=["SQL_INJECTION"],
+        id = event_id,
+        created_at = datetime.now(UTC),
+        source_ip = "10.0.0.1",
+        request_method = "GET",
+        request_path = "/admin",
+        status_code = 200,
+        response_size = 512,
+        user_agent = "TestBot/1.0",
+        threat_score = 0.85,
+        severity = "HIGH",
+        component_scores = {"SQL_INJECTION": 0.85},
+        feature_vector = [0.0] * 35,
+        matched_rules = ["SQL_INJECTION"],
     )
     db_session.add(event)
     await db_session.commit()
@@ -114,23 +118,23 @@ async def test_list_threats_severity_filter(db_session, db_client) -> None:
     now = datetime.now(UTC)
     for severity, score in [("HIGH", 0.9), ("MEDIUM", 0.6), ("LOW", 0.3)]:
         event = ThreatEvent(
-            id=uuid.uuid4(),
-            created_at=now,
-            source_ip="192.168.1.1",
-            request_method="GET",
-            request_path="/test",
-            status_code=200,
-            response_size=100,
-            user_agent="Mozilla/5.0",
-            threat_score=score,
-            severity=severity,
-            component_scores={},
-            feature_vector=[0.0] * 35,
+            id = uuid.uuid4(),
+            created_at = now,
+            source_ip = "192.168.1.1",
+            request_method = "GET",
+            request_path = "/test",
+            status_code = 200,
+            response_size = 100,
+            user_agent = "Mozilla/5.0",
+            threat_score = score,
+            severity = severity,
+            component_scores = {},
+            feature_vector = [0.0] * 35,
         )
         db_session.add(event)
     await db_session.commit()
 
-    response = await db_client.get("/threats", params={"severity": "HIGH"})
+    response = await db_client.get("/threats", params = {"severity": "HIGH"})
 
     assert response.status_code == 200
     data = response.json()
@@ -172,13 +176,31 @@ async def test_model_status(db_client) -> None:
 
 
 @pytest.mark.asyncio
-async def test_retrain_returns_202(db_client) -> None:
+async def test_retrain_without_events_starts_synthetic_training(
+    db_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
-    POST /models/retrain returns 202 Accepted with a job ID.
+    POST /models/retrain on an empty database returns 202 and launches one trainer.
     """
+    launched: list[list[str]] = []
+
+    def record_launch(args: list[str], **_kwargs: object) -> SimpleNamespace:
+        launched.append(args)
+        return SimpleNamespace(pid = 0, returncode = 0, poll = lambda: 0)
+
+    monkeypatch.setattr(models_api, "_synthetic_process", None)
+    monkeypatch.setattr(
+        models_api,
+        "subprocess",
+        SimpleNamespace(Popen = record_launch),
+    )
+
     response = await db_client.post("/models/retrain")
 
     assert response.status_code == 202
     data = response.json()
     assert data["status"] == "accepted"
     assert len(data["job_id"]) == 32
+    assert len(launched) == 1
+    assert launched[0][1 : 4] == ["-m", "cli.main", "train"]

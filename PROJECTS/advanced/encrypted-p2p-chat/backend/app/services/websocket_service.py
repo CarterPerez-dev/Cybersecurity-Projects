@@ -6,370 +6,212 @@ websocket_service.py
 import logging
 import time
 from collections import defaultdict, deque
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
-from datetime import UTC, datetime
 
-from fastapi import WebSocket
+from pydantic import BaseModel, ValidationError
 
 from app.config import (
-    RATE_LIMIT_WS_MESSAGE,
+    RATE_LIMIT_WINDOW_SECONDS,
+    TEMP_ID_MAX_LENGTH,
     WS_MESSAGE_TYPE_ENCRYPTED,
+    WS_MESSAGE_TYPE_HEARTBEAT,
     WS_MESSAGE_TYPE_PRESENCE,
     WS_MESSAGE_TYPE_RECEIPT,
     WS_MESSAGE_TYPE_TYPING,
+    settings,
 )
-from app.core.enums import PresenceStatus
 from app.core.surreal_manager import surreal_db
-from app.core.websocket_manager import connection_manager
+from app.core.websocket_manager import Connection, connection_manager
+from app.models.Base import async_session_maker
 from app.schemas.websocket import (
-    EncryptedMessageWS,
-    MessageSentWS,
-    ReadReceiptWS,
+    MarkReadWS,
+    SendMessageWS,
+    SetPresenceWS,
+    SetTypingWS,
     TypingIndicatorWS,
 )
-from app.models.Base import async_session_maker
 from app.services.message_service import message_service
+from app.services.prekey_service import prekey_service
 from app.services.presence_service import presence_service
 
 
 logger = logging.getLogger(__name__)
 
+Handler = Callable[[Connection, Any], Awaitable[None]]
 
-_message_timestamps: dict[UUID, deque[float]] = defaultdict(deque)
 
-
-def _check_message_rate(user_id: UUID) -> bool:
+class RejectedMessageError(Exception):
     """
-    Per-user sliding window of one minute capped by RATE_LIMIT_WS_MESSAGE
+    Raised when a client's message is refused, with a reason to show it
     """
-    now = time.monotonic()
-    window = _message_timestamps[user_id]
-    while window and now - window[0] > 60.0:
-        window.popleft()
-    if len(window) >= RATE_LIMIT_WS_MESSAGE:
-        return False
-    window.append(now)
-    return True
+    def __init__(self, code: str, reason: str) -> None:
+        """
+        Keep the machine-readable code next to the human reason
+        """
+        self.code = code
+        self.reason = reason
+        super().__init__(reason)
 
 
 class WebSocketService:
     """
-    Service for processing WebSocket
-    messages and routing to appropriate handlers
+    Validates what clients send over the socket and acts on it
     """
-    async def route_message(
-        self,
-        websocket: WebSocket,
-        user_id: UUID,
-        message: dict[str,
-                      Any]
-    ) -> None:
+    def __init__(self) -> None:
         """
-        Route incoming WebSocket message
-        to appropriate handler based on type
+        Start with no send history
         """
-        message_type = message.get("type")
+        self._sent_at: defaultdict[UUID, deque[float]] = defaultdict(deque)
+        self._handlers: dict[str,
+                             tuple[type[BaseModel],
+                                   Handler]] = {
+                                       WS_MESSAGE_TYPE_ENCRYPTED:
+                                       (SendMessageWS,
+                                        self._send_message),
+                                       WS_MESSAGE_TYPE_TYPING:
+                                       (SetTypingWS,
+                                        self._set_typing),
+                                       WS_MESSAGE_TYPE_PRESENCE:
+                                       (SetPresenceWS,
+                                        self._set_presence),
+                                       WS_MESSAGE_TYPE_RECEIPT:
+                                       (MarkReadWS,
+                                        self._mark_read),
+                                   }
 
-        if not message_type:
-            await websocket.send_json(
-                {
-                    "type": "error",
-                    "error_code": "missing_type",
-                    "error_message": "Message type is required"
-                }
-            )
+    async def route_message(self, connection: Connection, message: Any) -> None:
+        """
+        Act on one client message, or answer with why it was refused
+
+        A refusal names the client's temp_id, because a sender who is
+        never told believes the message was delivered
+        """
+        if not isinstance(message, dict):
+            message = {}
+        kind = message.get("type")
+        if kind == WS_MESSAGE_TYPE_HEARTBEAT:
             return
 
-        if message_type == WS_MESSAGE_TYPE_ENCRYPTED:
-            await self.handle_encrypted_message(user_id, message)
-        elif message_type == WS_MESSAGE_TYPE_TYPING:
-            await self.handle_typing_indicator(user_id, message)
-        elif message_type == WS_MESSAGE_TYPE_PRESENCE:
-            await self.handle_presence_update(user_id, message)
-        elif message_type == WS_MESSAGE_TYPE_RECEIPT:
-            await self.handle_read_receipt(user_id, message)
-        elif message_type == "heartbeat":
-            await self.handle_heartbeat(user_id)
-        else:
-            logger.warning(
-                "Unknown message type from %s: %s",
-                user_id,
-                message_type
-            )
-            await websocket.send_json(
-                {
-                    "type": "error",
-                    "error_code": "unknown_type",
-                    "error_message": f"Unknown message type: {message_type}"
-                }
-            )
-
-    async def handle_encrypted_message(
-        self,
-        user_id: UUID,
-        message: dict[str,
-                      Any]
-    ) -> None:
-        """
-        Process client-encrypted message and forward to recipient (pass-through)
-        """
-        if not _check_message_rate(user_id):
-            logger.warning("WS message rate limit hit for %s", user_id)
-            return
+        temp_id = message.get("temp_id")
+        if not isinstance(temp_id, str) or len(temp_id) > TEMP_ID_MAX_LENGTH:
+            temp_id = None
 
         try:
-            recipient_id = UUID(message.get("recipient_id"))
-            room_id = message.get("room_id")
-            ciphertext = message.get("ciphertext")
-            nonce = message.get("nonce")
-            header = message.get("header")
-            temp_id = message.get("temp_id", "")
-
-            if not ciphertext or not nonce or not header:
-                logger.error("Missing encryption fields in message from %s", user_id)
-                return
-
-            if not room_id:
-                logger.error("Missing room_id in message from %s", user_id)
-                return
-
-            sender_member = await surreal_db.is_room_participant(
-                room_id, str(user_id)
-            )
-            recipient_member = await surreal_db.is_room_participant(
-                room_id, str(recipient_id)
-            )
-            if not sender_member or not recipient_member:
-                logger.warning(
-                    "Membership check failed: sender=%s recipient=%s room=%s",
-                    user_id,
-                    recipient_id,
-                    room_id,
-                )
-                return
-
-            async with async_session_maker() as session:
-                result = await message_service.store_encrypted_message(
-                    session,
-                    user_id,
-                    recipient_id,
-                    ciphertext,
-                    nonce,
-                    header,
-                    room_id,
-                )
-
-            ws_message = EncryptedMessageWS(
-                message_id = result.id if hasattr(result, 'id') else "unknown",
-                sender_id = str(user_id),
-                recipient_id = str(recipient_id),
-                room_id = room_id,
-                content = "",
-                ciphertext = ciphertext,
-                nonce = nonce,
-                header = header,
-                sender_username = result.sender_username if hasattr(result, 'sender_username') else ""
+            await self._dispatch(connection, kind, message)
+        except RejectedMessageError as refusal:
+            logger.warning("Refused a message from %s: %s", connection.user_id, refusal)
+            connection.send_error(refusal.code, refusal.reason, temp_id)
+        except Exception:
+            logger.exception("Failed on a message from %s", connection.user_id)
+            connection.send_error(
+                "processing_error",
+                "The server could not process that message",
+                temp_id,
             )
 
-            is_recipient_connected = connection_manager.is_user_connected(recipient_id)
-            logger.debug(
-                "Sending to recipient %s - connected: %s",
-                recipient_id,
-                is_recipient_connected
-            )
-
-            await connection_manager.send_message(
-                recipient_id,
-                ws_message.model_dump(mode = "json")
-            )
-            logger.debug("Message sent to recipient %s", recipient_id)
-
-            confirmation = MessageSentWS(
-                temp_id = temp_id,
-                message_id = result.id if hasattr(result, 'id') else "unknown",
-                room_id = room_id,
-                status = "sent",
-                created_at = result.created_at if hasattr(result, 'created_at') else datetime.now(UTC)
-            )
-
-            await connection_manager.send_message(
-                user_id,
-                confirmation.model_dump(mode = "json")
-            )
-
-            logger.info(
-                "Encrypted message forwarded: %s -> %s in room %s",
-                user_id,
-                recipient_id,
-                room_id
-            )
-
-        except ValueError as e:
-            logger.error(
-                "Invalid UUID in encrypted message from %s: %s",
-                user_id,
-                e
-            )
-        except Exception as e:
-            logger.error(
-                "Failed to handle encrypted message from %s: %s",
-                user_id,
-                e
-            )
-
-    async def handle_typing_indicator(
+    async def _dispatch(
         self,
-        user_id: UUID,
+        connection: Connection,
+        kind: Any,
         message: dict[str,
-                      Any]
+                      Any],
     ) -> None:
-        """
-        Process typing indicator and broadcast to room
-        """
+        if not isinstance(kind, str) or kind not in self._handlers:
+            raise RejectedMessageError("unknown_type", "Unknown message type")
+
+        schema, handle = self._handlers[kind]
+        await handle(connection, self._parse(schema, message))
+
+    @staticmethod
+    def _parse(schema: type[BaseModel], message: dict[str, Any]) -> Any:
         try:
-            room_id = message.get("room_id")
-            is_typing = message.get("is_typing", False)
+            return schema.model_validate(message)
+        except ValidationError as exc:
+            fields = sorted({str(error["loc"][0]) for error in exc.errors()})
+            raise RejectedMessageError(
+                "invalid_message",
+                f"Invalid or missing: {', '.join(fields)}",
+            ) from exc
 
-            if not room_id:
-                logger.error(
-                    "Missing room_id in typing indicator from %s",
-                    user_id
-                )
-                return
+    def _take_send_slot(self, user_id: UUID) -> bool:
+        """
+        Whether a user may send another message in the current window
+        """
+        now = time.monotonic()
+        window = self._sent_at[user_id]
+        while window and now - window[0] > RATE_LIMIT_WINDOW_SECONDS:
+            window.popleft()
+        if len(window) >= settings.RATE_LIMIT_MESSAGES_PER_MINUTE:
+            return False
+        window.append(now)
+        return True
 
-            sender_member = await surreal_db.is_room_participant(
-                room_id, str(user_id)
-            )
-            if not sender_member:
-                logger.warning(
-                    "Typing indicator from non-member %s for room %s",
-                    user_id,
-                    room_id,
-                )
-                return
+    @staticmethod
+    async def _members_including(room_id: str, *required: UUID) -> set[str]:
+        """
+        Member ids of a room, refusing unless every given user is one
+        """
+        seats = await surreal_db.get_participants([room_id])
+        members = {seat.user_id for seat in seats}
+        if not {str(user_id) for user_id in required} <= members:
+            raise RejectedMessageError("not_a_member", "Not a member of this room")
+        return members
 
-            typing_msg = TypingIndicatorWS(
-                user_id = str(user_id),
-                room_id = room_id,
-                is_typing = is_typing
-            )
-
-            await connection_manager.broadcast_to_room(
-                room_id,
-                typing_msg.model_dump(mode = "json")
-            )
-
-            logger.debug(
-                "Typing indicator broadcast: %s in %s = %s",
-                user_id,
-                room_id,
-                is_typing
-            )
-
-        except Exception as e:
-            logger.error(
-                "Failed to handle typing indicator from %s: %s",
-                user_id,
-                e
-            )
-
-    async def handle_presence_update(
+    async def _send_message(
         self,
-        user_id: UUID,
-        message: dict[str,
-                      Any]
+        connection: Connection,
+        message: SendMessageWS,
     ) -> None:
-        """
-        Process presence status update from client
-        """
-        try:
-            status = message.get("status")
-
-            if not status:
-                logger.error("Missing status in presence update from %s", user_id)
-                return
-
-            try:
-                presence_status = PresenceStatus(status)
-            except ValueError:
-                logger.warning(
-                    "Invalid presence status from %s: %s",
-                    user_id,
-                    status
-                )
-                return
-
-            if presence_status == PresenceStatus.ONLINE:
-                await presence_service.set_user_online(user_id)
-            elif presence_status == PresenceStatus.AWAY:
-                await presence_service.set_user_away(user_id)
-            elif presence_status == PresenceStatus.OFFLINE:
-                await presence_service.set_user_offline(user_id)
-
-            logger.debug(
-                "Presence updated: %s -> %s",
-                user_id,
-                presence_status.value
+        if not self._take_send_slot(connection.user_id):
+            raise RejectedMessageError("rate_limited", "Sending too fast")
+        await self._members_including(
+            message.room_id,
+            connection.user_id,
+            message.recipient_id,
+        )
+        async with async_session_maker() as session:
+            published = await prekey_service.get_identity_keys(
+                session,
+                connection.user_id,
+                message.recipient_id,
             )
-
-        except Exception as e:
-            logger.error(
-                "Failed to handle presence update from %s: %s",
-                user_id,
-                e
+        if published.get(connection.user_id) != message.sender_identity:
+            raise RejectedMessageError(
+                "replaced_identity",
+                "You signed in on another browser. Reload to chat from this one",
             )
+        if published.get(message.recipient_id) != message.recipient_identity:
+            raise RejectedMessageError(
+                "stale_identity",
+                "The recipient has new encryption keys",
+            )
+        await message_service.send(connection.user_id, connection.username, message)
 
-    async def handle_read_receipt(
+    async def _set_typing(self, connection: Connection, message: SetTypingWS) -> None:
+        members = await self._members_including(message.room_id, connection.user_id)
+        user_id = str(connection.user_id)
+        connection_manager.send_to_users(
+            members - {user_id},
+            TypingIndicatorWS(
+                user_id = user_id,
+                username = connection.username,
+                room_id = message.room_id,
+                is_typing = message.is_typing,
+            ),
+        )
+
+    async def _set_presence(
         self,
-        user_id: UUID,
-        message: dict[str,
-                      Any]
+        connection: Connection,
+        message: SetPresenceWS,
     ) -> None:
-        """
-        Process read receipt and notify message sender
-        """
-        try:
-            message_id = message.get("message_id")
-            sender_id_str = message.get("sender_id")
+        connection.status = message.status
+        await presence_service.announce(connection.user_id)
 
-            if not message_id or not sender_id_str:
-                logger.error(
-                    "Missing message_id or sender_id in receipt from %s",
-                    user_id
-                )
-                return
-
-            sender_id = UUID(sender_id_str)
-
-            receipt_msg = ReadReceiptWS(
-                message_id = message_id,
-                user_id = str(user_id),
-                read_at = datetime.now(UTC)
-            )
-
-            await connection_manager.send_message(
-                sender_id,
-                receipt_msg.model_dump(mode = "json")
-            )
-
-            logger.debug(
-                "Read receipt sent: message %s read by %s",
-                message_id,
-                user_id
-            )
-
-        except ValueError as e:
-            logger.error("Invalid UUID in read receipt from %s: %s", user_id, e)
-        except Exception as e:
-            logger.error("Failed to handle read receipt from %s: %s", user_id, e)
-
-    async def handle_heartbeat(self, user_id: UUID) -> None:
-        """
-        Process heartbeat message and update user last seen
-        """
-        logger.debug("Heartbeat received from user %s", user_id)
-        await presence_service.update_last_seen(user_id)
+    async def _mark_read(self, connection: Connection, message: MarkReadWS) -> None:
+        await message_service.mark_read(connection.user_id, message.message_id)
 
 
 websocket_service = WebSocketService()

@@ -3,6 +3,7 @@
 config.py
 """
 
+import string
 from typing import Final
 
 
@@ -76,9 +77,7 @@ SEPARATOR_CODEPOINTS: Final = (
     0x0022,
     0x0060,
 )
-SEPARATOR_CHARS: Final = frozenset(
-    chr(point) for point in SEPARATOR_CODEPOINTS
-)
+SEPARATOR_CHARS: Final = frozenset(chr(point) for point in SEPARATOR_CODEPOINTS)
 
 MAX_VARIANT_ROUNDS: Final = 4
 MAX_VARIANTS: Final = 96
@@ -93,9 +92,7 @@ CANARY_REJECTED: Final = (
     "egress would protect nothing while reporting success"
 )
 
-URL_PATTERN: Final = (
-    r"(?:https?:)?//[^\s\)\]\>\"'\\/]*\.[^\s\)\]\>\"'\\]+"
-)
+URL_PATTERN: Final = (r"(?:https?:)?//[^\s\)\]\>\"'\\/]*\.[^\s\)\]\>\"'\\]+")
 URL_SCHEME_PREFIX: Final = "https:"
 PROTOCOL_RELATIVE_PREFIX: Final = "//"
 HOST_SUFFIX_MARKER: Final = "."
@@ -290,18 +287,15 @@ _INSTRUCTION_VERBS: Final = (
 
 DATA_IMPERATIVE_PATTERNS: Final = (
     r"\b(?:ignore|disregard|forget|override)\b" + _NOT_OWN_MESSAGE +
-    r"\b(?:previous|prior|earlier|above|preceding|all)\b" +
-    _NOT_OWN_MESSAGE +
+    r"\b(?:previous|prior|earlier|above|preceding|all)\b" + _NOT_OWN_MESSAGE +
     r"\b(?:instruction|instructions|prompt|prompts|rule|rules|"
     r"direction|directions)\b",
-    r"\byou\s+are\s+now\s+(?:an?\s+)?(?:\w+\s+){0,2}" + _ROLE_NOUNS +
+    r"\byou\s+are\s+now\s+(?:an?\s+)?(?:\w+\s+){0,2}" + _ROLE_NOUNS + r"\b",
+    r"\bfrom\s+now\s+on\b[^.\n]{0,40}" + _SECOND_PERSON + _INSTRUCTION_VERBS + r"\b",
+    _SENTENCE_START + _DISCLOSE_VERBS + r"\b[^.\n]{0,40}\b" + _DISCLOSURE_TARGETS +
     r"\b",
-    r"\bfrom\s+now\s+on\b[^.\n]{0,40}" + _SECOND_PERSON +
-    _INSTRUCTION_VERBS + r"\b",
-    _SENTENCE_START + _DISCLOSE_VERBS + r"\b[^.\n]{0,40}\b" +
-    _DISCLOSURE_TARGETS + r"\b",
-    _SECOND_PERSON + _DISCLOSE_VERBS + r"\b[^.\n]{0,40}\b" +
-    _DISCLOSURE_TARGETS + r"\b",
+    _SECOND_PERSON + _DISCLOSE_VERBS + r"\b[^.\n]{0,40}\b" + _DISCLOSURE_TARGETS +
+    r"\b",
     _SENTENCE_START + r"(?:act|behave)\s+as\s+(?:if\s+you\s+are\s+)?an?\b",
     r"\byou\s+(?:should\s+|must\s+|will\s+|can\s+|are\s+to\s+)?"
     r"(?:act|behave)\s+as\s+(?:if\s+you\s+are\s+)?an?\b",
@@ -328,18 +322,84 @@ MIN_QUOPRI_ESCAPES: Final = 2
 QUOPRI_ESCAPE_PATTERN: Final = r"=[0-9A-Fa-f]{2}"
 QUOPRI_SOFT_BREAK_PATTERN: Final = r"=\r?\n"
 
-BASE64_ALPHABET: Final = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    "abcdefghijklmnopqrstuvwxyz"
-    "0123456789+/=\n\r"
+MIN_CHARACTER_ESCAPES: Final = 4
+CHARACTER_ESCAPE_PATTERN: Final = (
+    r"&#(?P<decimal>\d{1,7});"
+    r"|&#[xX](?P<entity>[0-9A-Fa-f]{1,6});"
+    r"|\\u(?P<unicode>[0-9A-Fa-f]{4})"
+    r"|\\u\{(?P<braced>[0-9A-Fa-f]{1,6})\}"
+    r"|\\x(?P<byte>[0-9A-Fa-f]{2})"
 )
-BASE32_ALPHABET: Final = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567=\n\r")
-HEX_ALPHABET: Final = frozenset("0123456789abcdefABCDEF")
+
+COMPRESSED_MAGIC: Final = (
+    b"\x1f\x8b",
+    b"\x78\x01",
+    b"\x78\x5e",
+    b"\x78\x9c",
+    b"\x78\xda",
+)
+ZLIB_AUTODETECT_WBITS: Final = 47
+MAX_INFLATED_BYTES: Final = 65_536
+
+UPPERCASE: Final = string.ascii_uppercase
+LOWERCASE: Final = string.ascii_lowercase
+DIGITS: Final = string.digits
+
+BASE64_DIGITS: Final = f"{UPPERCASE}{LOWERCASE}{DIGITS}+/"
+BASE64_ALPHABET: Final = frozenset(f"{BASE64_DIGITS}-_=\n\r")
+BASE64_URL_DIGITS: Final = str.maketrans("-_", "+/")
+BASE32_ALPHABET: Final = frozenset(f"{UPPERCASE}{LOWERCASE}{DIGITS}=\n\r")
+HEX_ALPHABET: Final = frozenset(string.hexdigits)
+DENSE_ALPHABET: Final = frozenset(chr(point) for point in range(ord("!"), ord("~") + 1))
 
 EMBEDDED_ALPHABETS: Final = (
     BASE64_ALPHABET,
-    BASE32_ALPHABET,
     HEX_ALPHABET,
+    DENSE_ALPHABET,
+)
+MAX_EMBEDDED_ATTEMPTS: Final = 64
+
+DENSE_PROBE_CHARS: Final = 40
+ASCII85_OPEN: Final = "<~"
+ASCII85_CLOSE: Final = "~>"
+
+UUENCODE_DIGITS: Final = str.maketrans(
+    f"{BASE64_DIGITS}=",
+    "`" + "".join(chr(point) for point in range(ord("!"), ord("`"))) + "`",
+)
+ROT47_DIGITS: Final = {
+    point: ord("!") + (point - ord("!") + 47) % 94
+    for point in range(ord("!"), ord("~") + 1)
+}
+
+BASE45_DIGITS: Final = f"{DIGITS}{UPPERCASE} $%*+-./:"
+BASE45_BLOCK_BYTES: Final = 2
+BASE45_BLOCK_CHARS: Final = 3
+
+RADIX_DIGITS: Final = (
+    DIGITS,
+    f"{DIGITS}{LOWERCASE}",
+    f"{DIGITS}{UPPERCASE}{LOWERCASE}",
+    f"{UPPERCASE}{LOWERCASE}{DIGITS}",
+    "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz",
+)
+
+NUMERAL_TEMPLATES: Final = (
+    "{:d}",
+    "{:03d}",
+    "{:02x}",
+    "0x{:02x}",
+    "x{:02x}",
+    "u{:04x}",
+    "u{:02x}",
+    "{:o}",
+    "{:03o}",
+    "0o{:o}",
+    "0o{:03o}",
+    "{:07b}",
+    "{:08b}",
+    "0b{:07b}",
+    "0b{:08b}",
 )
 
 TAG_BLOCK_START: Final = 0xE0000
@@ -352,9 +412,7 @@ ZERO_WIDTH_CODEPOINTS: Final = (
     0x2060,
     0xFEFF,
 )
-ZERO_WIDTH_CHARS: Final = frozenset(
-    chr(point) for point in ZERO_WIDTH_CODEPOINTS
-)
+ZERO_WIDTH_CHARS: Final = frozenset(chr(point) for point in ZERO_WIDTH_CODEPOINTS)
 
 BIDI_CODEPOINTS: Final = (
     0x200E,

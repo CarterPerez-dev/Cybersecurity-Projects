@@ -1,16 +1,24 @@
 // ===================
-// © AngelaMos | 2025
+// © AngelaMos | 2026
 // x3dh.ts
 // ===================
 import type {
   IdentityKeyPair,
   OneTimePreKey,
   PreKeyBundle,
+  PublicIdentity,
   SignedPreKey,
   X3DHHeader,
+  X3DHNames,
   X3DHResult,
+  X3DHSecret,
 } from '../types'
-import { DEFAULT_ONE_TIME_PREKEY_COUNT, HKDF_OUTPUT_SIZE } from '../types'
+import {
+  DEFAULT_ONE_TIME_PREKEY_COUNT,
+  HKDF_OUTPUT_SIZE,
+  SIGNED_PREKEY_ROTATION_HOURS,
+} from '../types'
+import { identityBytes, publicIdentityOf } from './identity'
 import {
   base64ToBytes,
   bytesToBase64,
@@ -20,7 +28,6 @@ import {
   exportPrivateKey,
   exportPublicKey,
   generateEd25519KeyPair,
-  generateRandomBytes,
   generateX25519KeyPair,
   hkdfDerive,
   importEd25519PrivateKey,
@@ -33,21 +40,17 @@ import {
 const X3DH_INFO = new TextEncoder().encode('X3DH')
 const EMPTY_SALT = new Uint8Array(HKDF_OUTPUT_SIZE)
 const X3DH_F_PREFIX = new Uint8Array(32).fill(0xff)
+const MS_PER_HOUR = 60 * 60 * 1000
 
 export async function generateIdentityKeyPair(): Promise<IdentityKeyPair> {
-  const x25519KeyPair = await generateX25519KeyPair()
-  const ed25519KeyPair = await generateEd25519KeyPair()
-
-  const x25519Public = await exportPublicKey(x25519KeyPair.publicKey)
-  const x25519Private = await exportPrivateKey(x25519KeyPair.privateKey)
-  const ed25519Public = await exportPublicKey(ed25519KeyPair.publicKey)
-  const ed25519Private = await exportPrivateKey(ed25519KeyPair.privateKey)
+  const x25519 = await generateX25519KeyPair()
+  const ed25519 = await generateEd25519KeyPair()
 
   return {
-    x25519_public: bytesToBase64(x25519Public),
-    x25519_private: bytesToBase64(x25519Private),
-    ed25519_public: bytesToBase64(ed25519Public),
-    ed25519_private: bytesToBase64(ed25519Private),
+    x25519_public: bytesToBase64(await exportPublicKey(x25519.publicKey)),
+    x25519_private: bytesToBase64(await exportPrivateKey(x25519.privateKey)),
+    ed25519_public: bytesToBase64(await exportPublicKey(ed25519.publicKey)),
+    ed25519_private: bytesToBase64(await exportPrivateKey(ed25519.privateKey)),
   }
 }
 
@@ -56,47 +59,34 @@ export async function generateSignedPreKey(
 ): Promise<SignedPreKey> {
   const keyPair = await generateX25519KeyPair()
   const publicKey = await exportPublicKey(keyPair.publicKey)
-  const privateKey = await exportPrivateKey(keyPair.privateKey)
-
   const signingKey = await importEd25519PrivateKey(
     base64ToBytes(identityPrivateKey)
   )
-  const signature = await ed25519Sign(signingKey, publicKey)
-
-  const id = bytesToBase64(generateRandomBytes(16))
-  const now = new Date()
-  const expiresAt = new Date(now.getTime() + 48 * 60 * 60 * 1000)
+  const now = Date.now()
 
   return {
-    id,
     public_key: bytesToBase64(publicKey),
-    private_key: bytesToBase64(privateKey),
-    signature: bytesToBase64(signature),
-    created_at: now.toISOString(),
-    expires_at: expiresAt.toISOString(),
+    private_key: bytesToBase64(await exportPrivateKey(keyPair.privateKey)),
+    signature: bytesToBase64(await ed25519Sign(signingKey, publicKey)),
+    created_at: new Date(now).toISOString(),
+    expires_at: new Date(
+      now + SIGNED_PREKEY_ROTATION_HOURS * MS_PER_HOUR
+    ).toISOString(),
   }
 }
 
 export async function generateOneTimePreKeys(
   count: number = DEFAULT_ONE_TIME_PREKEY_COUNT
 ): Promise<OneTimePreKey[]> {
-  const preKeys: OneTimePreKey[] = []
-
-  for (let i = 0; i < count; i++) {
-    const keyPair = await generateX25519KeyPair()
-    const publicKey = await exportPublicKey(keyPair.publicKey)
-    const privateKey = await exportPrivateKey(keyPair.privateKey)
-
-    preKeys.push({
-      id: bytesToBase64(generateRandomBytes(16)),
-      public_key: bytesToBase64(publicKey),
-      private_key: bytesToBase64(privateKey),
-      is_used: false,
-      created_at: new Date().toISOString(),
+  return await Promise.all(
+    Array.from({ length: count }, async () => {
+      const keyPair = await generateX25519KeyPair()
+      return {
+        public_key: bytesToBase64(await exportPublicKey(keyPair.publicKey)),
+        private_key: bytesToBase64(await exportPrivateKey(keyPair.privateKey)),
+      }
     })
-  }
-
-  return preKeys
+  )
 }
 
 export async function verifySignedPreKey(
@@ -108,157 +98,140 @@ export async function verifySignedPreKey(
     const verifyKey = await importEd25519PublicKey(
       base64ToBytes(identityPublicKey)
     )
-    const publicKeyBytes = base64ToBytes(signedPreKeyPublic)
-    const signatureBytes = base64ToBytes(signature)
-
-    return await ed25519Verify(verifyKey, signatureBytes, publicKeyBytes)
+    return await ed25519Verify(
+      verifyKey,
+      base64ToBytes(signature),
+      base64ToBytes(signedPreKeyPublic)
+    )
   } catch {
     return false
   }
 }
 
+/**
+ * Different public keys can lead to the same secrets, and every key can be
+ * spelled in several ways. The handshake is part of the associated data as it
+ * was written, so a copy with any other spelling opens nothing, and one with
+ * the same spelling is recognized by its ephemeral key.
+ *
+ * The usernames are what both people see. The server says which keys go with
+ * a name, and because the names are included, words that were meant for one
+ * person open for nobody else
+ */
+async function deriveSecret(
+  dhResults: Uint8Array[],
+  handshake: X3DHHeader,
+  responder: PublicIdentity,
+  names: X3DHNames
+): Promise<X3DHSecret> {
+  const written = [
+    names.initiator,
+    names.responder,
+    handshake.identity_key,
+    handshake.identity_key_ed25519,
+    handshake.ephemeral_key,
+    handshake.signed_prekey,
+    handshake.one_time_prekey,
+  ]
+  return {
+    shared_key: await hkdfDerive(
+      concatBytes(X3DH_F_PREFIX, ...dhResults),
+      EMPTY_SALT,
+      X3DH_INFO,
+      HKDF_OUTPUT_SIZE
+    ),
+    associated_data: concatBytes(
+      identityBytes(handshake),
+      identityBytes(responder),
+      new TextEncoder().encode(JSON.stringify(written))
+    ),
+  }
+}
+
 export async function initiateX3DH(
-  identityKeyPair: IdentityKeyPair,
-  recipientBundle: PreKeyBundle
+  identity: IdentityKeyPair,
+  bundle: PreKeyBundle,
+  names: X3DHNames
 ): Promise<X3DHResult> {
   const signatureValid = await verifySignedPreKey(
-    recipientBundle.identity_key_ed25519,
-    recipientBundle.signed_prekey,
-    recipientBundle.signed_prekey_signature
+    bundle.identity_key_ed25519,
+    bundle.signed_prekey,
+    bundle.signed_prekey_signature
   )
-
   if (!signatureValid) {
     throw new Error('Invalid signed prekey signature')
   }
 
-  const ephemeralKeyPair = await generateX25519KeyPair()
-  const ephemeralPublic = await exportPublicKey(ephemeralKeyPair.publicKey)
-
-  const senderIdentityPrivate = await importX25519PrivateKey(
-    base64ToBytes(identityKeyPair.x25519_private)
+  const ephemeral = await generateX25519KeyPair()
+  const identityPrivate = await importX25519PrivateKey(
+    base64ToBytes(identity.x25519_private)
   )
-  const recipientIdentityPublic = await importX25519PublicKey(
-    base64ToBytes(recipientBundle.identity_key)
-  )
-  const recipientSignedPreKeyPublic = await importX25519PublicKey(
-    base64ToBytes(recipientBundle.signed_prekey)
-  )
-
-  const dh1 = await x25519DeriveSharedSecret(
-    senderIdentityPrivate,
-    recipientSignedPreKeyPublic
-  )
-  const dh2 = await x25519DeriveSharedSecret(
-    ephemeralKeyPair.privateKey,
-    recipientIdentityPublic
-  )
-  const dh3 = await x25519DeriveSharedSecret(
-    ephemeralKeyPair.privateKey,
-    recipientSignedPreKeyPublic
-  )
-
-  let dhResults: Uint8Array[]
-  let usedOneTimePreKey = false
-
-  if (recipientBundle.one_time_prekey) {
-    const recipientOneTimePreKeyPublic = await importX25519PublicKey(
-      base64ToBytes(recipientBundle.one_time_prekey)
+  const [peerIdentity, peerSignedPreKey] = await Promise.all(
+    [bundle.identity_key, bundle.signed_prekey].map((key) =>
+      importX25519PublicKey(base64ToBytes(key))
     )
-    const dh4 = await x25519DeriveSharedSecret(
-      ephemeralKeyPair.privateKey,
-      recipientOneTimePreKeyPublic
+  )
+
+  const dhResults = [
+    await x25519DeriveSharedSecret(identityPrivate, peerSignedPreKey),
+    await x25519DeriveSharedSecret(ephemeral.privateKey, peerIdentity),
+    await x25519DeriveSharedSecret(ephemeral.privateKey, peerSignedPreKey),
+  ]
+  if (bundle.one_time_prekey !== null) {
+    dhResults.push(
+      await x25519DeriveSharedSecret(
+        ephemeral.privateKey,
+        await importX25519PublicKey(base64ToBytes(bundle.one_time_prekey))
+      )
     )
-    dhResults = [dh1, dh2, dh3, dh4]
-    usedOneTimePreKey = true
-  } else {
-    dhResults = [dh1, dh2, dh3]
   }
 
-  const concatenated = concatBytes(X3DH_F_PREFIX, ...dhResults)
-  const sharedKey = await hkdfDerive(concatenated, EMPTY_SALT, X3DH_INFO, 32)
-
-  const senderIdentityPublic = base64ToBytes(identityKeyPair.x25519_public)
-  const recipientIdentityBytes = base64ToBytes(recipientBundle.identity_key)
-  const associatedData = concatBytes(senderIdentityPublic, recipientIdentityBytes)
-
-  return {
-    shared_key: sharedKey,
-    associated_data: associatedData,
-    ephemeral_public_key: bytesToBase64(ephemeralPublic),
-    used_one_time_prekey: usedOneTimePreKey,
+  const handshake: X3DHHeader = {
+    ...publicIdentityOf(identity),
+    ephemeral_key: bytesToBase64(await exportPublicKey(ephemeral.publicKey)),
+    signed_prekey: bundle.signed_prekey,
+    one_time_prekey: bundle.one_time_prekey,
   }
+  const secret = await deriveSecret(dhResults, handshake, bundle, names)
+  return { ...secret, handshake }
 }
 
 export async function receiveX3DH(
-  identityKeyPair: IdentityKeyPair,
+  identity: IdentityKeyPair,
   signedPreKey: SignedPreKey,
   oneTimePreKey: OneTimePreKey | null,
-  senderIdentityKey: string,
-  senderEphemeralKey: string
-): Promise<Uint8Array> {
-  const recipientIdentityPrivate = await importX25519PrivateKey(
-    base64ToBytes(identityKeyPair.x25519_private)
+  handshake: X3DHHeader,
+  names: X3DHNames
+): Promise<X3DHSecret> {
+  const [identityPrivate, signedPreKeyPrivate] = await Promise.all(
+    [identity.x25519_private, signedPreKey.private_key].map((key) =>
+      importX25519PrivateKey(base64ToBytes(key))
+    )
   )
-  const recipientSignedPreKeyPrivate = await importX25519PrivateKey(
-    base64ToBytes(signedPreKey.private_key)
-  )
-  const senderIdentityPublic = await importX25519PublicKey(
-    base64ToBytes(senderIdentityKey)
-  )
-  const senderEphemeralPublic = await importX25519PublicKey(
-    base64ToBytes(senderEphemeralKey)
+  const [senderIdentity, senderEphemeral] = await Promise.all(
+    [handshake.identity_key, handshake.ephemeral_key].map((key) =>
+      importX25519PublicKey(base64ToBytes(key))
+    )
   )
 
-  const dh1 = await x25519DeriveSharedSecret(
-    recipientSignedPreKeyPrivate,
-    senderIdentityPublic
-  )
-  const dh2 = await x25519DeriveSharedSecret(
-    recipientIdentityPrivate,
-    senderEphemeralPublic
-  )
-  const dh3 = await x25519DeriveSharedSecret(
-    recipientSignedPreKeyPrivate,
-    senderEphemeralPublic
-  )
-
-  let dhResults: Uint8Array[]
-
+  const dhResults = [
+    await x25519DeriveSharedSecret(signedPreKeyPrivate, senderIdentity),
+    await x25519DeriveSharedSecret(identityPrivate, senderEphemeral),
+    await x25519DeriveSharedSecret(signedPreKeyPrivate, senderEphemeral),
+  ]
   if (oneTimePreKey !== null) {
-    const recipientOneTimePreKeyPrivate = await importX25519PrivateKey(
-      base64ToBytes(oneTimePreKey.private_key)
+    dhResults.push(
+      await x25519DeriveSharedSecret(
+        await importX25519PrivateKey(base64ToBytes(oneTimePreKey.private_key)),
+        senderEphemeral
+      )
     )
-    const dh4 = await x25519DeriveSharedSecret(
-      recipientOneTimePreKeyPrivate,
-      senderEphemeralPublic
-    )
-    dhResults = [dh1, dh2, dh3, dh4]
-  } else {
-    dhResults = [dh1, dh2, dh3]
   }
 
-  const concatenated = concatBytes(X3DH_F_PREFIX, ...dhResults)
-  const sharedKey = await hkdfDerive(concatenated, EMPTY_SALT, X3DH_INFO, 32)
-
-  return sharedKey
-}
-
-export function createX3DHHeader(
-  identityKey: string,
-  ephemeralKey: string,
-  oneTimePreKeyId: string | null
-): X3DHHeader {
-  return {
-    identity_key: identityKey,
-    ephemeral_key: ephemeralKey,
-    one_time_prekey_id: oneTimePreKeyId,
-  }
-}
-
-export function serializeX3DHHeader(header: X3DHHeader): string {
-  return JSON.stringify(header)
-}
-
-export function deserializeX3DHHeader(serialized: string): X3DHHeader {
-  return JSON.parse(serialized) as X3DHHeader
+  return await deriveSecret(
+    dhResults,
+    handshake,
+    publicIdentityOf(identity),
+    names
+  )
 }

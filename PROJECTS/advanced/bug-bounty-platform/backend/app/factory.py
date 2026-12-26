@@ -88,7 +88,6 @@ def create_app() -> FastAPI:
             "url": settings.APP_LICENSE_URL,
         },
         openapi_tags = OPENAPI_TAGS,
-        openapi_version = "3.1.0",
         lifespan = lifespan,
         root_path = "/api",
         openapi_url = "/openapi.json",
@@ -106,10 +105,7 @@ def create_app() -> FastAPI:
     )
 
     app.state.limiter = limiter
-    app.add_exception_handler(
-        RateLimitExceeded,
-        _rate_limit_exceeded_handler
-    )
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
     @app.exception_handler(BaseAppException)
     async def app_exception_handler(

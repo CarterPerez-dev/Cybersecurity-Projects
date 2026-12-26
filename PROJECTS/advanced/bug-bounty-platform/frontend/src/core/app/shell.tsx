@@ -4,7 +4,7 @@
  */
 
 import { Suspense } from 'react'
-import { ErrorBoundary } from 'react-error-boundary'
+import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'
 import {
   LuBuilding2,
   LuChartNetwork,
@@ -44,11 +44,12 @@ const ADMIN_NAV_ITEMS = [
   { path: ROUTES.ADMIN.REPORTS, label: 'Reports', icon: LuFileText },
 ]
 
-function ShellErrorFallback({ error }: { error: Error }): React.ReactElement {
+function ShellErrorFallback({ error }: FallbackProps): React.ReactElement {
+  const message = error instanceof Error ? error.message : String(error)
   return (
     <div className={styles.error}>
       <h2>Something went wrong</h2>
-      <pre>{error.message}</pre>
+      <pre>{message}</pre>
     </div>
   )
 }

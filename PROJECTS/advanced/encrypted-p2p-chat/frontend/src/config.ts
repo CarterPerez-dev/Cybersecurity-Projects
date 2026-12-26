@@ -1,29 +1,28 @@
 // ===================
-// © AngelaMos | 2025
+// © AngelaMos | 2026
 // config.ts
 // ===================
-const envApiUrl: string | undefined = import.meta.env.VITE_API_URL as
-  | string
-  | undefined
-const envWsUrl: string | undefined = import.meta.env.VITE_WS_URL as
-  | string
-  | undefined
-const envRpId: string | undefined = import.meta.env.VITE_RP_ID as
-  | string
-  | undefined
 
-export const API_URL =
-  envApiUrl !== undefined && envApiUrl !== ''
-    ? envApiUrl
-    : 'http://localhost:8000'
-export const WS_URL =
-  envWsUrl !== undefined && envWsUrl !== '' ? envWsUrl : 'ws://localhost:8000'
-export const RP_ID =
-  envRpId !== undefined && envRpId !== '' ? envRpId : 'localhost'
+export const API_URL = import.meta.env.VITE_API_URL ?? '/api'
 
-export const WS_HEARTBEAT_INTERVAL = 30000
-export const WS_RECONNECT_DELAY = 5000
-export const MESSAGE_MAX_LENGTH = 50000
+export function webSocketUrl(): string {
+  const url = new URL('/ws', window.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.href
+}
+
+export const WS_HEARTBEAT_INTERVAL = 30_000
+export const WS_RECONNECT_DELAY = 1_000
+export const WS_MAX_RECONNECT_DELAY = 30_000
+
+export const RATE_LIMIT_DELAY = 1_000
+export const RATE_LIMIT_TRIES = 10
+
+export const KEY_UPKEEP_INTERVAL = 60 * 60 * 1_000
+
+export const MESSAGE_MAX_LENGTH = 12_000
+export const MESSAGE_PAGE_SIZE = 50
+
 export const USERNAME_MIN_LENGTH = 3
 export const USERNAME_MAX_LENGTH = 50
 export const DISPLAY_NAME_MIN_LENGTH = 1

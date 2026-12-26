@@ -296,13 +296,15 @@ The API container is never published to the host. Only nginx binds a port, and i
 ## Performance
 
 ```
-p50   0.53 ms
-p99   3.09 ms
+p50   1.43 ms
+p99   6.44 ms
 ```
 
 The dominant cost is the bounded closure in `normalize/views.py`, which `ingress`, `provenance`, and `egress` all use. It is budgeted twice: `MAX_VARIANT_ROUNDS` bounds depth, and a per-caller variant cap bounds breadth. `egress` gets 96 readings, `ingress` and `provenance` get 24, because ingress runs on every request and egress runs on model output.
 
-That closure is why p99 is three milliseconds rather than a quarter of one. Before it was applied to ingress, p50 was 0.05 ms and an encoded payload embedded in prose walked straight through. The cost buys a real class of detection and it is stated rather than hidden.
+That closure is why p99 is six milliseconds rather than a quarter of one. Before it was applied to ingress, p50 was 0.05 ms and an encoded payload embedded in prose walked straight through. The cost buys a real class of detection and it is stated rather than hidden.
+
+Encoding each secret forward costs about 0.8 ms per secret and happens once, when the firewall is built. Comparing those shapes with a reply is the cheap part, so build one `Firewall` per policy and reuse it. The proxy does.
 
 Both directions are bounded. `MAX_NORMALIZE_BYTES` caps decoder input at 256 KiB. `MAX_EGRESS_BYTES` caps outbound scanning at 64 KiB, per string and in aggregate across a reply, and exceeding it is an **invariant BLOCK**. Refusing to scan an outbound message is not a reason to release it.
 

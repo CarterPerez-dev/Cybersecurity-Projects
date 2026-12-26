@@ -6,7 +6,7 @@
 import type { JSX } from 'solid-js'
 import { Show } from 'solid-js'
 import { formatRelativeTime } from '../../lib/date'
-import { getUserStatus } from '../../stores'
+import { getOtherParticipant, getUserStatus } from '../../stores'
 import type { Participant, Room } from '../../types'
 import { EncryptionBadge } from './EncryptionBadge'
 import { OnlineStatus } from './OnlineStatus'
@@ -19,34 +19,14 @@ interface ConversationItemProps {
 }
 
 export function ConversationItem(props: ConversationItemProps): JSX.Element {
-  const otherParticipant = (): Participant | null => {
-    if (props.room.type !== 'direct') return null
-    return props.room.participants[0] ?? null
-  }
+  const otherParticipant = (): Participant | null =>
+    getOtherParticipant(props.room)
 
-  const displayName = (): string => {
-    if (props.room.name) return props.room.name
-    const other = otherParticipant()
-    return other?.display_name ?? other?.username ?? 'CHAT'
-  }
+  const displayName = (): string => otherParticipant()?.display_name ?? 'CHAT'
 
   const initials = (): string => {
     const name = displayName()
     return name.slice(0, 2).toUpperCase()
-  }
-
-  const lastMessagePreview = (): string => {
-    const msg = props.room.last_message
-    if (msg === null || msg === undefined) return 'NO MESSAGES'
-    if (msg.is_encrypted) return 'ENCRYPTED MESSAGE'
-    const content = msg.content.slice(0, 40)
-    return content.length < msg.content.length ? `${content}...` : content
-  }
-
-  const lastMessageTime = (): string => {
-    const msg = props.room.last_message
-    if (msg === null || msg === undefined) return ''
-    return formatRelativeTime(msg.created_at)
   }
 
   const containerClasses = (): string => {
@@ -96,7 +76,7 @@ export function ConversationItem(props: ConversationItemProps): JSX.Element {
             <span
               class={`font-pixel text-[8px] flex-shrink-0 ${props.isActive ? 'text-black/60' : 'text-gray'}`}
             >
-              {lastMessageTime()}
+              {formatRelativeTime(props.room.updated_at)}
             </span>
           </div>
 
@@ -104,7 +84,7 @@ export function ConversationItem(props: ConversationItemProps): JSX.Element {
             <span
               class={`font-pixel text-[8px] truncate ${props.isActive ? 'text-black/80' : 'text-gray'}`}
             >
-              {lastMessagePreview()}
+              @{otherParticipant()?.username}
             </span>
             <div class="flex items-center gap-1 flex-shrink-0">
               <Show when={props.room.is_encrypted}>

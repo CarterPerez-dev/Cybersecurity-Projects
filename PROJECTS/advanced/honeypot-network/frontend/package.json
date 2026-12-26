@@ -15,32 +15,33 @@
     "lint:scss:fix": "stylelint '**/*.scss' --fix"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.105.3",
+    "@tanstack/react-query": "^5.108.7",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^5.5.0",
-    "axios": "^1.21.0",
+    "axios": "^1.22.0",
     "leaflet": "^1.9.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-leaflet": "^5.0.0",
-    "react-router-dom": "^7.18.5",
+    "react-router-dom": "^7.18.7",
     "recharts": "^2.15.3",
     "sonner": "^2.0.8",
     "zod": "^4.6.7",
-    "zustand": "^5.0.16"
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.4.2",
-    "@types/leaflet": "^1.9.16",
-    "@types/node": "^25.6.0",
-    "@types/react": "^19.3.0",
+    "@biomejs/biome": "^2.6.9",
+    "@types/leaflet": "^1.9.23",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^4.4.1",
-    "sass": "^1.88.0",
-    "stylelint": "^17.0.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "sass": "^1.108.2",
+    "stylelint": "^17.16.0",
     "stylelint-config-prettier-scss": "^1.0.0",
     "stylelint-config-standard-scss": "^17.0.0",
-    "typescript": "^5.8.3",
-    "vite": "^6.3.4"
-  }
+    "typescript": "^7.0.2",
+    "vite": "^6.4.6"
+  },
+  "packageManager": "pnpm@10.29.1"
 }

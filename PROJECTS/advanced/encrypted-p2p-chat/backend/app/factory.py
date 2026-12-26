@@ -3,17 +3,16 @@
 factory.py
 """
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
-from fastapi.responses import ORJSONResponse
+from fastapi import FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from slowapi.errors import RateLimitExceeded
 
-from app.api.auth import limiter as auth_limiter
 from app.api.auth import router as auth_router
 from app.api.encryption import router as encryption_router
 from app.api.rooms import router as rooms_router
@@ -25,17 +24,16 @@ from app.config import (
     GZIP_MINIMUM_SIZE,
     settings,
 )
-from app.core.exception_handlers import (
-    rate_limit_exceeded_handler,
-    register_exception_handlers,
-)
+from app.core.exception_handlers import register_exception_handlers
+from app.core.rate_limit import limiter
 from app.core.redis_manager import redis_manager
 from app.core.surreal_manager import surreal_db
-from app.models.Base import init_db
+from app.models.Base import engine, is_database_healthy
 from app.schemas.common import (
     HealthResponse,
     RootResponse,
 )
+from app.services.message_service import message_service
 
 
 logger = logging.getLogger(__name__)
@@ -44,25 +42,22 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """
-    Application lifespan manager for startup and shutdown events
+    Connect to every store, then deliver messages until shutdown
     """
     logger.info("Starting %s in %s mode", settings.APP_NAME, settings.ENV)
-
-    await init_db()
-    logger.info("PostgreSQL database initialized")
-
     await redis_manager.connect()
-    logger.info("Redis connected")
-
     await surreal_db.connect()
-    logger.info("SurrealDB connected")
+    await surreal_db.clear_presence()
+    delivery = asyncio.create_task(message_service.deliver_forever())
 
     yield
 
-    logger.info("Shutting down application")
-
+    delivery.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await delivery
     await redis_manager.disconnect()
     await surreal_db.disconnect()
+    await engine.dispose()
 
 
 def create_app() -> FastAPI:
@@ -73,15 +68,12 @@ def create_app() -> FastAPI:
         title = settings.APP_NAME,
         description = APP_DESCRIPTION,
         version = APP_VERSION,
-        openapi_version = "3.1.0",
         docs_url = "/docs" if settings.is_development else None,
         redoc_url = "/redoc" if settings.is_development else None,
-        default_response_class = ORJSONResponse,
         lifespan = lifespan,
     )
 
-    app.state.limiter = auth_limiter
-    app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+    app.state.limiter = limiter
 
     app.add_middleware(
         CORSMiddleware,
@@ -109,11 +101,22 @@ def create_app() -> FastAPI:
         )
 
     @app.get("/health", tags = ["health"])
-    async def health() -> HealthResponse:
+    async def health(response: Response) -> HealthResponse:
         """
-        Health check endpoint for monitoring
+        Report on each database, failing when any of them is unreachable
         """
-        return HealthResponse(status = "healthy")
+        services = {
+            "postgres": await is_database_healthy(),
+            "redis": await redis_manager.is_healthy(),
+            "surrealdb": await surreal_db.is_healthy(),
+        }
+        healthy = all(services.values())
+        if not healthy:
+            response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return HealthResponse(
+            status = "healthy" if healthy else "unhealthy",
+            services = services,
+        )
 
     app.include_router(auth_router)
     app.include_router(rooms_router)

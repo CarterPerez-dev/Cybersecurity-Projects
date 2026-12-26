@@ -1,151 +1,111 @@
-/**
- * Messages store
- * Manages message cache per room
- */
+// ===================
+// © AngelaMos | 2026
+// messages.store.ts
+// ===================
 
 import { computed, map } from 'nanostores'
 import type { Message, MessageStatus } from '../types'
-import { $activeRoomId } from './rooms.store'
+import { $activeRoomId, $rooms } from './rooms.store'
 
 export const $messagesByRoom = map<Record<string, Message[]>>({})
 
-export const $pendingMessages = map<Record<string, Message[]>>({})
-
 export const $hasMoreByRoom = map<Record<string, boolean>>({})
 
-export const $oldestMessageIdByRoom = map<Record<string, string | undefined>>({})
+export const $catchingUpByRoom = map<Record<string, boolean>>({})
 
 export const $activeRoomMessages = computed(
   [$messagesByRoom, $activeRoomId],
-  (messages, roomId) => (roomId ? (messages[roomId] ?? []) : [])
+  (messages, roomId) => (roomId !== null ? (messages[roomId] ?? []) : [])
 )
 
-export const $activeRoomPendingMessages = computed(
-  [$pendingMessages, $activeRoomId],
-  (pending, roomId) => (roomId ? (pending[roomId] ?? []) : [])
+export const $activeRoomHasMore = computed(
+  [$hasMoreByRoom, $activeRoomId],
+  (hasMore, roomId) => roomId !== null && (hasMore[roomId] ?? false)
 )
 
-export function addMessage(roomId: string, message: Message): void {
-  const messages = $messagesByRoom.get()[roomId] ?? []
-  const exists = messages.some((m) => m.id === message.id)
+export const $activeRoomCatchingUp = computed(
+  [$catchingUpByRoom, $activeRoomId],
+  (catchingUp, roomId) => roomId !== null && (catchingUp[roomId] ?? false)
+)
 
-  if (!exists) {
-    $messagesByRoom.setKey(roomId, [...messages, message])
-  }
+export function getMessages(roomId: string): Message[] {
+  return $messagesByRoom.get()[roomId] ?? []
 }
 
-export function prependMessages(roomId: string, newMessages: Message[]): void {
-  const existing = $messagesByRoom.get()[roomId] ?? []
-  const existingIds = new Set(existing.map((m) => m.id))
-  const uniqueNew = newMessages.filter((m) => !existingIds.has(m.id))
-
-  if (uniqueNew.length > 0) {
-    $messagesByRoom.setKey(roomId, [...uniqueNew, ...existing])
-
-    if (uniqueNew.length > 0) {
-      const oldest = uniqueNew.reduce((a, b) =>
-        new Date(a.created_at) < new Date(b.created_at) ? a : b
-      )
-      $oldestMessageIdByRoom.setKey(roomId, oldest.id)
-    }
-  }
+/**
+ * A room can disappear while its history is still loading, for example when
+ * the session ends. What arrives afterwards is not kept
+ */
+function setMessages(roomId: string, messages: Message[]): void {
+  if ($rooms.get()[roomId] === undefined) return
+  $messagesByRoom.setKey(
+    roomId,
+    messages.toSorted(
+      (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)
+    )
+  )
 }
 
-export function updateMessageStatus(
+function combine(known: Message[], incoming: Message[]): Message[] {
+  const byId = new Map(known.map((message) => [message.id, message]))
+  for (const message of incoming) {
+    if (message.status === 'unreadable' && byId.has(message.id)) continue
+    byId.set(message.id, message)
+  }
+  return [...byId.values()]
+}
+
+export function mergeMessages(roomId: string, incoming: Message[]): void {
+  setMessages(roomId, combine(getMessages(roomId), incoming))
+}
+
+/**
+ * Adds stored messages behind the versions already on screen, which may be
+ * newer, and hides everything from before the start of the loaded history
+ */
+export function restoreMessages(
+  roomId: string,
+  stored: Message[],
+  start: number
+): void {
+  setMessages(
+    roomId,
+    combine(stored, getMessages(roomId)).filter(
+      ({ created_at }) => Date.parse(created_at) >= start
+    )
+  )
+}
+
+export function replaceMessage(oldId: string, message: Message): void {
+  const others = getMessages(message.room_id).filter(
+    ({ id }) => id !== oldId && id !== message.id
+  )
+  setMessages(message.room_id, [...others, message])
+}
+
+export function setMessageStatus(
   roomId: string,
   messageId: string,
   status: MessageStatus
 ): void {
-  const messages = $messagesByRoom.get()[roomId]
-  if (messages === undefined) return
-
-  const index = messages.findIndex((m) => m.id === messageId)
-  if (index === -1) return
-
-  const updated = [...messages]
-  updated[index] = { ...updated[index], status }
-  $messagesByRoom.setKey(roomId, updated)
-}
-
-export function updateMessageContent(
-  roomId: string,
-  messageId: string,
-  content: string
-): void {
-  const messages = $messagesByRoom.get()[roomId]
-  if (messages === undefined) return
-
-  const index = messages.findIndex((m) => m.id === messageId)
-  if (index === -1) return
-
-  const updated = [...messages]
-  updated[index] = { ...updated[index], content }
-  $messagesByRoom.setKey(roomId, updated)
-}
-
-export function addPendingMessage(roomId: string, message: Message): void {
-  const pending = $pendingMessages.get()[roomId] ?? []
-  $pendingMessages.setKey(roomId, [...pending, message])
-}
-
-export function removePendingMessage(roomId: string, messageId: string): void {
-  const pending = $pendingMessages.get()[roomId] ?? []
-  $pendingMessages.setKey(
+  $messagesByRoom.setKey(
     roomId,
-    pending.filter((m) => m.id !== messageId)
-  )
-}
-
-export function confirmPendingMessage(
-  roomId: string,
-  tempId: string,
-  confirmedMessage: Message
-): void {
-  removePendingMessage(roomId, tempId)
-  addMessage(roomId, confirmedMessage)
-}
-
-export function setRoomMessages(roomId: string, messages: Message[]): void {
-  $messagesByRoom.setKey(roomId, messages)
-
-  if (messages.length > 0) {
-    const oldest = messages.reduce((a, b) =>
-      new Date(a.created_at) < new Date(b.created_at) ? a : b
+    getMessages(roomId).map((message) =>
+      message.id === messageId ? { ...message, status } : message
     )
-    $oldestMessageIdByRoom.setKey(roomId, oldest.id)
-  }
+  )
 }
 
 export function setHasMore(roomId: string, hasMore: boolean): void {
   $hasMoreByRoom.setKey(roomId, hasMore)
 }
 
-export function getHasMore(roomId: string): boolean {
-  return $hasMoreByRoom.get()[roomId] ?? true
+export function setCatchingUp(roomId: string, isCatchingUp: boolean): void {
+  $catchingUpByRoom.setKey(roomId, isCatchingUp)
 }
 
-export function getOldestMessageId(roomId: string): string | undefined {
-  return $oldestMessageIdByRoom.get()[roomId]
-}
-
-export function clearRoomMessages(roomId: string): void {
-  $messagesByRoom.setKey(roomId, [])
-  $pendingMessages.setKey(roomId, [])
-  $hasMoreByRoom.setKey(roomId, true)
-  $oldestMessageIdByRoom.setKey(roomId, undefined)
-}
-
-export function clearAllMessages(): void {
+export function clearMessages(): void {
   $messagesByRoom.set({})
-  $pendingMessages.set({})
   $hasMoreByRoom.set({})
-  $oldestMessageIdByRoom.set({})
-}
-
-export function getMessageById(
-  roomId: string,
-  messageId: string
-): Message | null {
-  const messages = $messagesByRoom.get()[roomId]
-  return messages?.find((m) => m.id === messageId) ?? null
+  $catchingUpByRoom.set({})
 }

@@ -4,7 +4,8 @@ firewall.py
 """
 
 import time
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 
 from not_sandboxed import config
 from not_sandboxed.context import Context, Span, Trust
@@ -137,15 +138,20 @@ class Firewall:
         self,
         reply: AgentReply,
         ctx: Context,
+        confirmed: Iterable[str] = (),
     ) -> Verdict:
         """
         Authorize what the model wants to do and refuse anything that
         would carry a registered secret out
+
+        Pass the action_id of each call the user approved in the host's
+        own interface, never anything read from model output. One entry
+        authorizes one call, and the host retires it once the call runs
         """
         started = time.perf_counter()
         findings: list[Finding] = []
 
-        findings.extend(self._run_toolauth(reply, ctx))
+        findings.extend(self._run_toolauth(reply, ctx, confirmed))
         findings.extend(self._run_egress(reply))
 
         elapsed = (time.perf_counter() - started) * 1000.0
@@ -162,18 +168,24 @@ class Firewall:
         self,
         reply: AgentReply,
         ctx: Context,
+        confirmed: Iterable[str],
     ) -> list[Finding]:
         if not self.policy.toolauth_enabled:
             return [self._disabled(config.LAYER_TOOLAUTH)]
 
         try:
             findings: list[Finding] = []
+            unspent = Counter(confirmed)
             for call in reply.tool_calls:
+                approved = unspent[call.action_id] > 0
+                if approved:
+                    unspent[call.action_id] -= 1
                 findings.extend(
                     self.toolauth.inspect_call(
                         call,
                         ctx,
                         self.policy,
+                        confirmed = approved,
                     )
                 )
         except Exception as error:

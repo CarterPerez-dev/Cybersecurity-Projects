@@ -8,7 +8,7 @@ import { render } from 'solid-js/web'
 import App from './App'
 import { ToastContainer } from './components/UI/Toast'
 import './index.css'
-import { authService } from './services'
+import { resumeSession } from './services'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -26,7 +26,9 @@ if (root === null) {
   throw new Error('Root element not found')
 }
 
-void authService.rehydrateSession()
+resumeSession().catch((error: unknown) => {
+  console.warn('Could not ask the server who is signed in', error)
+})
 
 render(
   () => (

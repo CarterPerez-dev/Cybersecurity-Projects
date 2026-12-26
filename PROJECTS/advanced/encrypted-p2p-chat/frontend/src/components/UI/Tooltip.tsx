@@ -55,6 +55,7 @@ export function Tooltip(props: TooltipProps): JSX.Element {
   return (
     <span
       class="relative inline-block"
+      role="presentation"
       onMouseEnter={showTooltip}
       onMouseLeave={hideTooltip}
       onFocus={showTooltip}

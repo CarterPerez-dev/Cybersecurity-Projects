@@ -2,19 +2,21 @@
 
 ## What This Is
 
-This is a production-grade end-to-end encrypted peer-to-peer messaging application built on the Signal Protocol. It implements X3DH (Extended Triple Diffie-Hellman) for asynchronous key exchange, the Double Ratchet algorithm for forward-secret message encryption, and WebAuthn/Passkeys for phishing-resistant authentication. The server orchestrates message delivery and stores encrypted blobs, but it never sees plaintext messages or private keys. If someone compromises the server, they get ciphertext and public keys. That is it.
+This is an end-to-end encrypted chat application for two people, built on the design of the Signal Protocol. It implements X3DH (Extended Triple Diffie-Hellman) for asynchronous key exchange, the Double Ratchet algorithm for forward-secret message encryption, and WebAuthn passkeys for phishing-resistant sign-in. All of the cryptography for messages runs in the browser. The server stores and delivers encrypted blobs and hands out public keys, but it never sees plaintext messages or private chat keys. If someone steals the databases, they get ciphertext, public keys, and a record of who wrote to whom and when. They do not get a single readable message.
+
+The "P2P" in the name means person to person. The two browsers never connect to each other directly. Every message goes through the server as ciphertext, and that is what lets you write to someone who is offline.
 
 ## Why This Matters
 
-On January 22, 2020, the United Nations confirmed that Jeff Bezos's phone had been compromised through a WhatsApp message. The forensic analysis by FTI Consulting traced the infection to a video file sent from the personal WhatsApp account of Saudi Crown Prince Mohammed bin Salman. Within hours of receiving that message, data exfiltration from the phone increased by approximately 29,000 percent. The attackers used a zero-day exploit in the WhatsApp video rendering stack to deliver spyware, likely NSO Group's Pegasus. What made this attack especially instructive is what it was not: it was not a failure of end-to-end encryption. The E2E encryption in WhatsApp (which uses the Signal Protocol) worked correctly. The message content was encrypted in transit. But the exploit happened on the device itself, after decryption. This distinction matters because it shows exactly where E2E encryption draws its line. It protects data in transit and at rest on the server. It does not protect against compromised endpoints. Understanding this boundary is critical to building and reasoning about encrypted messaging systems.
+On January 22, 2020, two independent UN human rights experts called for an investigation into the hacking of Jeff Bezos's phone. They relied on a forensic analysis from 2019, done by FTI Consulting, which concluded with "medium to high confidence" that the phone had been compromised on May 1, 2018 by a video file sent from the WhatsApp account of Saudi Crown Prince Mohammed bin Salman. According to that analysis, the amount of data leaving the phone rose by about 29,000 percent within hours of the message arriving. The analysts found no malware on the phone and could not say for certain which spyware was used, and Saudi Arabia denied any involvement, so treat this as a serious allegation and not as settled fact. What makes it instructive is what it was not: nobody claimed that WhatsApp's end-to-end encryption (which uses the Signal Protocol) had failed. A message arrives, the phone decrypts it, and whatever happens next happens on the device. This distinction matters because it shows exactly where E2E encryption draws its line. It protects data in transit and at rest on the server. It does not protect against compromised endpoints. Understanding this boundary is critical to building and reasoning about encrypted messaging systems.
 
-Facebook Messenger, by contrast, showed what happens when encryption is not the default. In September 2019, a server containing phone numbers linked to hundreds of millions of Facebook accounts was found exposed online without password protection. The dataset included 419 million records spanning users in the US, UK, and Vietnam. While this particular leak was about phone numbers rather than message content, the core problem was structural: Facebook Messenger did not enable end-to-end encryption by default. "Secret Conversations" existed as an opt-in feature, but the vast majority of messages flowed through Facebook's servers in a form the company could read. This meant that any server compromise, government subpoena, or rogue employee could access message content directly. Facebook did not roll out default E2E encryption for Messenger until late 2023. For years, billions of messages were protected only by transport-layer encryption (TLS), which encrypts data between the client and the server but leaves the server itself as a trusted party with full access to plaintext.
+Facebook Messenger, by contrast, showed what happens when encryption is not the default. In September 2019, a server containing phone numbers linked to hundreds of millions of Facebook accounts was found exposed online without password protection. The dataset included 419 million records spanning users in the US, UK, and Vietnam. While this particular leak was about phone numbers rather than message content, the core problem was structural: Facebook Messenger did not enable end-to-end encryption by default. "Secret Conversations" existed as an opt-in feature, but the vast majority of messages flowed through Facebook's servers in a form the company could read. This meant that any server compromise, government subpoena, or rogue employee could access message content directly. Facebook did not roll out default E2E encryption for Messenger until December 2023. For years, billions of messages were protected only by transport-layer encryption (TLS), which encrypts data between the client and the server but leaves the server itself as a trusted party with full access to plaintext.
 
-The 2020 Zoom encryption controversy demonstrated how the gap between marketing claims and cryptographic reality can erode user trust. Zoom's marketing materials and security white paper stated that the platform supported "end-to-end encryption." The Citizen Lab at the University of Toronto investigated and found that Zoom was actually using TLS for transport encryption, with AES-128 keys generated by Zoom's own servers. This meant Zoom had the ability to decrypt any meeting. The keys were sometimes routed through servers in China, even for meetings where all participants were in North America. Zoom eventually settled an FTC complaint and committed to implementing actual E2E encryption, but the incident highlighted a critical point: the phrase "end-to-end encrypted" is meaningless without verifiable implementation. In a real E2E system, key generation happens on client devices, the server relays ciphertext, and at no point does the server have access to decryption keys. That is exactly what this project implements.
+The 2020 Zoom encryption controversy demonstrated how the gap between marketing claims and cryptographic reality can erode user trust. Zoom's website and security white paper stated that the platform supported "end-to-end encryption." In March 2020 The Intercept reported that it did not: Zoom used transport encryption, which left Zoom itself able to access meeting content. Days later the Citizen Lab at the University of Toronto looked at the encryption and found that each meeting used a single AES-128 key, in ECB mode, that appeared to be generated by Zoom's own servers. In one of their test meetings, between a user in the United States and one in Canada, the key was delivered by a server apparently located in Beijing. Zoom settled an FTC complaint that November, promised to stop misrepresenting its security, and by then had started offering a real E2E mode as an option. The incident highlighted a critical point: the phrase "end-to-end encrypted" is meaningless without verifiable implementation. In a real E2E system, key generation happens on client devices, the server relays ciphertext, and at no point does the server have access to decryption keys. That is what this project implements.
 
-The Cambridge Analytica scandal of 2018, while primarily about data harvesting through Facebook's Graph API rather than message interception, drives home a broader principle: any data a server can access, a server can leak, sell, or be compelled to hand over. Cambridge Analytica harvested personal data from approximately 87 million Facebook profiles through a personality quiz app that exploited Facebook's permissive data-sharing policies. The data was used for political advertising targeting during the 2016 US presidential election and the Brexit referendum. The lesson for messaging applications is straightforward. If your server can read messages, your server is a liability. Every employee with database access, every government with a court order, every attacker who breaches your infrastructure becomes a threat to user privacy. A zero-knowledge server design, where the server handles routing and storage of ciphertext but never possesses decryption keys, eliminates this entire category of risk. That is the architecture this project uses.
+The Cambridge Analytica scandal of 2018, while primarily about data harvesting through Facebook's Graph API rather than message interception, drives home a broader principle: any data a server can access, a server can leak, sell, or be compelled to hand over. Personal data from up to 87 million Facebook profiles was harvested through a personality quiz app that took advantage of Facebook's permissive data-sharing policies, and Cambridge Analytica used it for voter profiling and ad targeting in the United States. The lesson for messaging applications is straightforward. If your server can read messages, your server is a liability. Every employee with database access, every government with a court order, every attacker who breaches your infrastructure becomes a threat to user privacy. A server that handles routing and storage of ciphertext but never possesses decryption keys takes message content off that list. This design is often marketed as "zero-knowledge", which has nothing to do with zero-knowledge proofs. That is the architecture this project uses.
 
-The Signal Protocol is now the gold standard for encrypted messaging. Signal (the application) pioneered it. WhatsApp adopted it in 2016, bringing end-to-end encryption to over 2 billion users. Google Messages uses it for RCS chats. Meta's Messenger migration to default E2E encryption in December 2023 also drew on Signal Protocol concepts. The protocol's core innovations, X3DH for asynchronous key establishment and the Double Ratchet for per-message forward secrecy, solve problems that earlier encrypted messaging systems (like PGP-encrypted email) left open for decades. This project implements both protocols from scratch, giving you direct experience with the same cryptographic machinery that protects billions of real conversations. And by pairing it with WebAuthn/Passkey authentication, it eliminates the number one attack vector for account compromise: password phishing. Phishing accounts for approximately 36% of all data breaches according to the 2023 Verizon Data Breach Investigations Report. WebAuthn makes phishing structurally impossible because the authenticator is bound to the origin domain. A fake login page on a different domain simply cannot trigger the correct credential.
+The Signal Protocol is now the reference design for encrypted messaging. Signal (the application) pioneered it. WhatsApp finished rolling it out in April 2016, to more than a billion people at the time and over 2 billion since. Google Messages uses it for RCS chats between its own users, and the default encryption that Messenger got in December 2023 is built on it too. The protocol's core innovations, X3DH for asynchronous key establishment and the Double Ratchet for per-message forward secrecy, solve problems that earlier encrypted messaging systems (like PGP-encrypted email) left open for decades. This project writes both protocols out in TypeScript, giving you direct experience with the same design that protects billions of real conversations. And by pairing it with WebAuthn passkeys, it removes one of the most common ways into an account: a phished password. Phishing was present in 36% of the breaches in the 2021 Verizon Data Breach Investigations Report. A passkey cannot be typed into the wrong page, because the browser only offers it to the site it was created for.
 
 ## What You'll Learn
 
@@ -22,43 +24,43 @@ The Signal Protocol is now the gold standard for encrypted messaging. Signal (th
 
 - **X3DH key exchange for asynchronous session establishment.** The fundamental problem with Diffie-Hellman key exchange is that both parties need to be online at the same time. If Alice wants to send a message to Bob, but Bob is offline, classic DH cannot work. X3DH (Extended Triple Diffie-Hellman) solves this by having Bob pre-publish a bundle of public keys to the server: a long-term identity key, a medium-term signed prekey, and a set of single-use one-time prekeys. When Alice wants to start a conversation, she downloads Bob's bundle and performs three (or four, if a one-time prekey is available) DH computations to derive a shared secret. Bob can complete his half of the exchange when he comes back online. **All X3DH math runs in the browser** in `frontend/src/crypto/x3dh.ts` (`initiateX3DH` and `receiveX3DH`); the backend only stores and serves the public bundle in `backend/app/services/prekey_service.py`. X25519 is used for Diffie-Hellman, Ed25519 for prekey signatures.
 
-- **Double Ratchet algorithm for forward secrecy and post-compromise security.** Once X3DH establishes an initial shared secret, the Double Ratchet takes over for ongoing message encryption. It combines two ratcheting mechanisms: a symmetric-key ratchet (HMAC-based) that advances with every message, and a Diffie-Hellman ratchet that advances every time the conversation "turn" changes. The symmetric ratchet provides forward secrecy: if an attacker steals your current keys, they cannot decrypt past messages because each message key is derived from and then discarded after the previous chain key. The DH ratchet provides post-compromise security (also called "future secrecy" or "self-healing"): even if an attacker compromises your current state completely, once you send a new message with a fresh DH key pair, the attacker loses access because they do not know the new private key. **The Double Ratchet runs entirely in the browser** in `frontend/src/crypto/double-ratchet.ts` (`encryptMessage` / `decryptMessage`); the backend only relays the resulting ciphertext.
+- **Double Ratchet algorithm for forward secrecy and post-compromise security.** Once X3DH establishes an initial shared secret, the Double Ratchet takes over for ongoing message encryption. It combines two ratcheting mechanisms: a symmetric-key ratchet (HMAC-based) that advances with every message, and a Diffie-Hellman ratchet that advances every time the conversation "turn" changes. The symmetric ratchet provides forward secrecy: every message key is used once and forgotten, and the chain key behind it is replaced through a one-way function, so an attacker who steals your current keys cannot work backwards to past messages. The DH ratchet provides post-compromise security (also called "future secrecy" or "self-healing"): even if an attacker copies your current state completely, they are locked out again once the conversation has gone back and forth with key pairs they never saw. **The Double Ratchet runs entirely in the browser** in `frontend/src/crypto/double-ratchet.ts` (`encryptMessage` / `decryptMessage`); the backend only relays the resulting ciphertext.
 
-- **AES-256-GCM authenticated encryption.** Each message is encrypted using AES-256-GCM (Galois/Counter Mode), which provides both confidentiality and integrity. GCM is an AEAD (Authenticated Encryption with Associated Data) cipher, meaning it produces a ciphertext and an authentication tag. If anyone tampers with the ciphertext, the tag verification fails and decryption is rejected. The "associated data" in this project is the serialized message header (DH public key, message number, previous chain length), binding each ciphertext to the ratchet state that produced it. The implementation uses 12-byte random nonces and 32-byte keys derived from the Double Ratchet chain. You'll see it in `aesGcmEncrypt` / `aesGcmDecrypt` in `frontend/src/crypto/primitives.ts`, called from inside `encryptMessage` / `decryptMessage`.
+- **AES-256-GCM authenticated encryption.** Each message is encrypted using AES-256-GCM (Galois/Counter Mode), which provides both confidentiality and integrity. GCM is an AEAD (Authenticated Encryption with Associated Data) cipher, meaning it produces a ciphertext and an authentication tag. If anyone tampers with the ciphertext, the tag verification fails and decryption is rejected. The "associated data" in this project is the public identity keys of both people, X25519 and Ed25519, their usernames, the handshake that started their session, and the message header (DH public key, message number, previous chain length). The tag covers all of it, so a message only opens between the two people it was written for, in the session it belongs to, and with the header it was sent with. The implementation uses 12-byte random nonces and 32-byte keys derived from the Double Ratchet chain. You'll see it in `aesGcmEncrypt` / `aesGcmDecrypt` in `frontend/src/crypto/primitives.ts`, called from inside `encryptMessage` / `decryptMessage`.
 
-- **HKDF-SHA256 key derivation.** Raw Diffie-Hellman outputs are not suitable for direct use as encryption keys. They have non-uniform distribution and may contain structural biases. HKDF (HMAC-based Key Derivation Function) extracts entropy from DH outputs and expands it into keys of the required length. This project uses HKDF-SHA256 throughout: in X3DH to derive the initial shared secret from concatenated DH outputs (with the spec-mandated `0xFF * 32` F prefix and `b'X3DH'` info), and in the Double Ratchet's KDF_RK (root-key derivation) which uses the previous root key as HKDF salt and the new DH output as input keying material. The chain-key step (KDF_CK) uses HMAC-SHA256 with single-byte tags `0x01` (message key) and `0x02` (next chain key) per the Signal spec.
+- **HKDF-SHA256 key derivation.** Raw Diffie-Hellman outputs are not suitable for direct use as encryption keys, because they are points on a curve and not uniformly random strings. HKDF (HMAC-based Key Derivation Function) extracts the entropy from DH outputs and expands it into keys of the required length. This project uses HKDF-SHA256 in two places. X3DH derives the shared secret from the concatenated DH outputs, with the prefix of 32 `0xFF` bytes that the spec calls F, a salt of 32 zero bytes, and the info string `X3DH`. The Double Ratchet's KDF_RK (root-key derivation) uses the previous root key as HKDF salt, the new DH output as input keying material, and the info string `DoubleRatchet`. The chain-key step (KDF_CK) uses HMAC-SHA256 with single-byte inputs `0x01` (message key) and `0x02` (next chain key), as the Signal spec suggests.
 
-- **Ed25519 digital signatures and X25519 Diffie-Hellman.** The project uses two related but distinct elliptic curve operations on Curve25519. X25519 is used for Diffie-Hellman key exchange: two parties each generate a key pair, exchange public keys, and compute a shared secret. Ed25519 is used for digital signatures: the identity key owner signs their signed prekey so that other users can verify it was genuinely published by that identity, not substituted by a malicious server. The mathematical operations are different (X25519 operates on the Montgomery form of the curve, Ed25519 on the Edwards form), but they share the same underlying curve. Each user generates separate X25519 and Ed25519 identity key pairs in `generateIdentityKeyPair` (`frontend/src/crypto/x3dh.ts`); only the public halves ever leave the device.
+- **Ed25519 digital signatures and X25519 Diffie-Hellman.** The project uses two related but distinct elliptic curve operations on Curve25519. X25519 is used for Diffie-Hellman key exchange: two parties each generate a key pair, exchange public keys, and compute a shared secret. Ed25519 is used for digital signatures: each user signs their own signed prekey, so that a prekey swapped on its own is caught before it is used. The signature cannot prove whose signing key it is, because that key arrives from the same server. That is why the safety number covers the signing key as well. The mathematical operations are different (X25519 operates on the Montgomery form of the curve, Ed25519 on the Edwards form), but they share the same underlying curve. Each user generates separate X25519 and Ed25519 identity key pairs in `generateIdentityKeyPair` (`frontend/src/crypto/x3dh.ts`); only the public halves ever leave the device.
 
 ### Authentication and Identity
 
-- **WebAuthn/FIDO2 passkey registration and authentication.** WebAuthn is a W3C standard that allows users to authenticate using public key cryptography instead of passwords. During registration, the browser creates a new key pair on a hardware or platform authenticator (a YubiKey, a fingerprint reader, a phone's secure enclave). The public key is sent to the server. The private key never leaves the authenticator. During login, the server sends a random challenge, the authenticator signs it with the private key, and the server verifies the signature against the stored public key. No shared secret ever crosses the network. The implementation uses the `py_webauthn` library on the server (`backend/app/core/passkey/passkey_manager.py`) and the browser's native `navigator.credentials` API on the client. Registration options require resident keys (enabling usernameless login) and **require** user verification (PIN/biometric), since this is an E2EE chat app and unattended-device access shouldn't unlock the conversation. The WebAuthn `user.id` is a 64-byte random `webauthn_user_handle` per spec, stored on the User row and never exposed to clients.
+- **WebAuthn/FIDO2 passkey registration and authentication.** WebAuthn is a W3C standard that allows users to authenticate using public key cryptography instead of passwords. During registration, the browser asks an authenticator (a YubiKey, a fingerprint reader, a phone, a password manager) to create a new key pair. The public key is sent to the server. The website never sees the private key. During login, the server sends a random challenge, the authenticator signs it with the private key, and the server verifies the signature against the stored public key. No shared secret ever crosses the network. The implementation uses the `webauthn` package (py_webauthn) on the server (`backend/app/core/passkey/passkey_manager.py`) and the browser's native `navigator.credentials` API on the client. Registration requires resident keys (enabling usernameless login), and both registration and login **require** user verification (PIN or biometric): the server checks the signed flag and refuses a passkey that was used without it. The WebAuthn `user.id` is a random 64-byte `webauthn_user_handle`, stored on the User row, so the authenticator never has to store anything personal in that field.
 
-- **Public key cryptography for identity verification.** Each user in the system has two types of public keys: WebAuthn credentials (for authentication with the server) and Signal Protocol identity keys (for end-to-end encryption with other users). The WebAuthn credential proves to the server that you are who you claim to be. The Signal Protocol identity key lets other users verify your encryption keys. These are separate key pairs serving separate purposes. The identity key is an Ed25519 key pair that signs the user's medium-term signed prekeys, letting recipients verify that the prekey bundle they downloaded was genuinely published by that user and not substituted by a compromised server.
+- **Public key cryptography for identity.** Each user in the system has two types of public keys: WebAuthn credentials (for signing in to the server) and chat identity keys (for end-to-end encryption with other users). The WebAuthn credential proves to the server that you are the owner of the account. The chat identity key is what your contacts encrypt to. These are separate key pairs serving separate purposes, and neither can stand in for the other. The X25519 identity key takes part in the key agreement, and the Ed25519 one signs the medium-term prekeys. To rule out that the server swapped any of these keys, two people compare the safety number that `computeSafetyNumber` in `frontend/src/crypto/safety-number.ts` derives from the identity keys of both. When a contact's keys change, the app shows a warning, and a message that was on its way does not go to the new keys by itself.
 
-- **Authenticator clone detection via signature counters.** Every WebAuthn authenticator maintains a signature counter that increments with each authentication ceremony. The server stores the last-seen counter value. If the counter ever goes backward or stays the same (when both the server and authenticator track non-zero counters), it indicates that the authenticator may have been cloned. This is a known FIDO2 security mechanism. The `verify_authentication` method in `passkey_manager.py` explicitly checks for this: if `new_sign_count <= credential_current_sign_count`, it raises a `ValueError` with a message about potential cloned authenticator detection. This catches scenarios where an attacker has physically duplicated a hardware security key.
+- **Authenticator clone detection via signature counters.** Many WebAuthn authenticators maintain a signature counter that increments with each authentication ceremony. The server stores the last-seen counter value. If the counter ever stays the same or goes backward, the authenticator may have been cloned. The `verify_authentication` method in `passkey_manager.py` hands the stored value to the WebAuthn library, which refuses a counter that did not go up, unless both values are zero. Zero means the authenticator does not count, which is normal for passkeys that are synced between devices. This catches scenarios where an attacker has duplicated a hardware security key.
 
 ### Fullstack Architecture
 
-- **FastAPI async backend with SQLModel ORM.** The backend is built with FastAPI, using its native async support with `asyncio` and `async/await` throughout. Database models use SQLModel, which merges SQLAlchemy's ORM capabilities with Pydantic's data validation. The app factory pattern in `factory.py` creates the FastAPI instance with a lifespan context manager that handles startup (initializing PostgreSQL, connecting to Redis, connecting to SurrealDB) and shutdown (disconnecting cleanly). API routes are organized into four routers: `auth` (WebAuthn registration / login / `/auth/me` / `/auth/logout`), `encryption` (public prekey bundle upload and lookup), `rooms` (chat room CRUD with membership-gated access), and `websocket` (real-time message transport, authenticated via the same session cookie). All non-auth endpoints depend on `current_user` from `app/core/dependencies.py`, which resolves the session cookie against Redis. Rate limits are applied via `slowapi`. The backend uses `ORJSONResponse` as the default response class for faster JSON serialization.
+- **FastAPI async backend with SQLModel ORM.** The backend is built with FastAPI, using its native async support with `asyncio` and `async/await` throughout. Database models use SQLModel, which merges SQLAlchemy's ORM capabilities with Pydantic's data validation. The app factory pattern in `factory.py` creates the FastAPI instance with a lifespan context manager that connects to Redis and SurrealDB, marks everybody offline, and starts the task that delivers messages, then undoes all of it on shutdown. The PostgreSQL tables come from Alembic migrations, which run before the server starts. API routes are organized into four routers: `auth` (WebAuthn registration / login / `/auth/me` / `/auth/logout` / user search), `encryption` (publishing your own public keys and fetching someone's prekey bundle), `rooms` (conversations and their encrypted history, for members only), and `websocket` (real-time message transport, authenticated via the same session cookie). Everything private depends on `current_user` from `app/core/dependencies.py`, which resolves the session cookie against Redis. Rate limits on sign-in, search, and prekey bundles are applied via `slowapi`.
 
-- **SolidJS reactive frontend with TypeScript.** The frontend uses SolidJS, a reactive UI framework with fine-grained reactivity (no virtual DOM). State management uses Nanostores with the `@nanostores/solid` binding and `@nanostores/persistent` for localStorage persistence. Routing uses `@solidjs/router`. Server state management uses `@tanstack/solid-query` for data fetching, caching, and synchronization. The component structure is organized into domain folders: `Auth` (AuthCard, AuthForm, PasskeyButton), `Chat` (ChatInput, ChatHeader, ConversationList, MessageBubble, MessageList, EncryptionBadge, OnlineStatus, TypingIndicator, UserSearch), `Layout` (AppShell, Header, Sidebar, ProtectedRoute), and `UI` (Avatar, Badge, Button, Dropdown, Input, Modal, Spinner, Toast, Tooltip). Styling uses Tailwind CSS v4 via the Vite plugin.
+- **SolidJS reactive frontend with TypeScript.** The frontend uses SolidJS, a reactive UI framework with fine-grained reactivity (no virtual DOM). State management uses Nanostores, with `@nanostores/persistent` for localStorage persistence and a small hook, `useStore` in `lib/use-store.ts`, that brings the stores to the screen. Routing uses `@solidjs/router`. REST calls go through a small fetch wrapper in `lib/api-client.ts`, and the results land in the stores. A `@tanstack/solid-query` provider is mounted in `index.tsx`, but no component uses it yet. The component structure is organized into domain folders: `Auth` (AuthCard, AuthForm, PasskeyButton), `Chat` (ChatHeader, ChatInput, MessageList, MessageBubble, NewConversation, UserSearch, SafetyNumber, TypingIndicator, OnlineStatus, EncryptionBadge, and others), `Layout` (AppShell, Header, Sidebar, ProtectedRoute, ConfirmLogout), and `UI` (Avatar, Badge, Button, Input, Modal, Spinner, Toast, and others). Styling uses Tailwind CSS v4 via the Vite plugin.
 
-- **WebSocket real-time messaging.** Messages are delivered in real time over WebSocket connections. The backend's `websocket_manager.py` maintains a connection pool and handles broadcasting. The frontend's `websocket/websocket-manager.ts` manages connection lifecycle, reconnection, and heartbeats. Message types include encrypted messages, typing indicators, presence updates, read receipts, and error notifications. The WebSocket protocol carries ciphertext between clients; the server routes messages without decrypting them. Heartbeat interval is configurable (default 30 seconds), and each user can have up to 5 concurrent connections (for multiple devices or tabs).
+- **WebSocket real-time messaging.** Messages are delivered in real time over WebSocket connections. The backend's `websocket_manager.py` keeps every user's open sockets in memory. The frontend's `websocket/websocket-manager.ts` manages connection lifecycle, reconnection with growing pauses, and heartbeats. Message types include encrypted messages, confirmations, typing indicators, presence updates, read receipts, new rooms, and errors. The WebSocket carries ciphertext between each browser and the server; the server stores and forwards it without being able to decrypt it. The server sends a heartbeat on every connection (default every 30 seconds) and uses it to check that the session is still valid. Each user can have up to 5 concurrent connections (for multiple tabs), and each connection has a queue of its own, so a client that stops reading holds up nobody else. One that never stops talking is slowed down.
 
-- **Multi-database architecture: PostgreSQL, SurrealDB, Redis.** The project uses three databases, each chosen for a specific access pattern. PostgreSQL (via `asyncpg` and SQLModel) stores authentication data, user profiles, WebAuthn credentials, and **public** prekey material (identity public keys, signed prekey publics + signatures, unused one-time prekey publics). No private key ever lives server-side. SurrealDB stores real-time chat data: messages (ciphertext only), room membership, and presence. Its live query feature enables real-time push notifications without polling. Redis stores ephemeral state: WebAuthn registration context (challenge + user handle + display name), authentication challenges (keyed by challenge bytes for replay-safety), session tokens (`session:<token> -> user_id` with 24h TTL), and `slowapi` rate-limit counters. Each database has its own manager class (`Base.py` for PostgreSQL, `surreal_manager.py` for SurrealDB, `redis_manager.py` for Redis).
+- **Multi-database architecture: PostgreSQL, SurrealDB, Redis.** The project uses three databases, each chosen for a specific access pattern. PostgreSQL (via `asyncpg` and SQLModel) stores user profiles, WebAuthn credentials, and **public** key material (identity public keys, signed prekeys with their signatures, one-time prekeys). No private key ever lives server-side. SurrealDB stores real-time chat data: messages (ciphertext only), rooms, who is in them, and presence. Its live query feature pushes each new message to the server the moment it is stored, without polling. Redis stores short-lived state: pending registrations and sign-in challenges (10 minutes) and session tokens (`session:<token>` holding a user id, 24 hours). Each database has its own module (`models/Base.py` for PostgreSQL, `surreal_manager.py` for SurrealDB, `redis_manager.py` for Redis).
 
-- **Docker containerization with Nginx reverse proxy.** The entire application runs in Docker containers orchestrated by Docker Compose. The development compose file (`dev.compose.yml`) defines six services: PostgreSQL 16 Alpine, SurrealDB (latest), Redis 8 Alpine, the FastAPI backend, the Vite dev server for the frontend, and Nginx Alpine as a reverse proxy. Each database has health checks to ensure the backend only starts after its dependencies are ready. The Nginx configuration routes HTTP traffic and proxies WebSocket connections. There are separate Dockerfiles for development (with hot-reload via volume mounts) and production (with optimized builds) in `conf/docker/dev/` and `conf/docker/prod/`.
+- **Docker containerization with nginx reverse proxy.** The entire application runs in Docker containers orchestrated by Docker Compose. The development compose file (`dev.compose.yml`) defines six services: PostgreSQL 18 Alpine, SurrealDB 4, Redis 8 Alpine, the FastAPI backend, the Vite dev server for the frontend, and nginx as a reverse proxy. The production file (`compose.yml`) has five, because there the site is built once and served by nginx itself. Each database has health checks to ensure the backend only starts after its dependencies are ready. nginx puts everything on one origin: `/api` goes to the backend, `/ws` is the WebSocket, and everything else is the site. Every page of an origin can read what the browser has stored for it, so the production nginx sandboxes whatever comes from the backend. There are separate Dockerfiles for development (with hot-reload via volume mounts) and production (with optimized builds) in `conf/docker/dev/` and `conf/docker/prod/`.
 
 ### Security Engineering
 
-- **Zero-knowledge server design.** The server in this application is designed so that it cannot read messages even if it wanted to. Private keys are generated on client devices (`generateIdentityKeyPair` in `frontend/src/crypto/x3dh.ts`) and stored in the browser's IndexedDB (`frontend/src/crypto/key-store.ts`). The server stores only public keys (`backend/app/services/prekey_service.py:store_client_keys` writes only the public halves; the schema columns for private keys were dropped) and ciphertext blobs in SurrealDB. When Alice sends a message to Bob, `crypto-service.ts:encrypt` runs the Double Ratchet locally, hands the ciphertext to the WebSocket, and the server's `message_service.store_encrypted_message` does a pure pass-through write — there is no `decrypt` code path on the backend. The header serialization that becomes the AES-GCM associated data binds each ciphertext to the ratchet state that produced it, so a compromised server cannot redirect ciphertext between sessions without breaking authentication.
+- **A server that cannot read what it stores.** The server in this application could not read messages even if it wanted to. Private keys are generated on client devices (`generateIdentityKeyPair` in `frontend/src/crypto/x3dh.ts`) and stored in the browser's IndexedDB (`frontend/src/crypto/key-store.ts`). The server stores only public keys (`store_client_keys` in `backend/app/services/prekey_service.py`, whose tables have no column for a private key) and ciphertext in SurrealDB. When Alice sends a message to Bob, `encrypt` in `crypto-service.ts` runs the Double Ratchet locally and hands the ciphertext to the WebSocket. On the server, `send` in `message_service.py` stores it as it came. There is no decryption code on the backend at all. The associated data ties each ciphertext to the two people, their keys, and its header, so a compromised server cannot move a message into another conversation, or give it another number in this one, without breaking authentication. The date is not part of that. The server can still hold a message back or deliver it with a different time.
 
-- **Key rotation and lifecycle management.** Cryptographic keys in this system have defined lifecycles, all driven by the client. One-time prekeys are single-use: when a sender fetches Bob's bundle, the chosen OPK is marked `is_used=True` server-side (so it can't be handed out twice), but the private OPK lives only in Bob's IndexedDB. The client maintains a pool of 100 OPKs and replenishes (and re-uploads the new public OPKs) when the unused count drops below half (`crypto-service.ts:replenishOneTimePreKeys`). Signed prekeys rotate every 48 hours; the client generates a new SPK locally and re-runs `uploadKeys` to publish the new public + signature. Identity keys are long-term and intentionally don't rotate — they're the trust anchor that signs the SPK. Ratchet state is per-conversation, advances with every message, and is serialized into the IndexedDB ratchet store after every encrypt/decrypt. Skipped message keys (for out-of-order delivery) live in the in-memory ratchet state, capped at `MAX_SKIP_MESSAGE_KEYS`.
+- **Key rotation and lifecycle management.** Cryptographic keys in this system have defined lifecycles, all driven by the client. `publishKeys` in `crypto-service.ts` checks them when the app loads and once an hour while it stays open. One-time prekeys are single-use: when a sender fetches Bob's bundle, the chosen one is marked `is_used` on the server (so it is never handed out twice), and its private half is deleted from Bob's browser in the same transaction that saves the first message opened with it. The client keeps the server's supply topped up to 100 and refills it when fewer than 50 are left. Signed prekeys rotate after 48 hours, and the private half of an old one is kept for 30 more days so that a delayed first message can still be opened. Identity keys do not rotate. They last until the browser's copy is gone, for example because you signed out. Ratchet state exists once per session with a contact, advances with every message, and is saved to IndexedDB with every encrypt and decrypt. Keys for messages that were skipped (out-of-order delivery) are part of that saved state, capped at `MAX_CACHED_MESSAGE_KEYS`.
 
-- **Threat modeling for messaging applications.** Building this project exposes you to the specific threat model that the Signal Protocol is designed to address. The primary threats include: a compromised server attempting to read or modify messages (mitigated by E2E encryption and associated data binding), an attacker who steals a user's current session keys (mitigated by forward secrecy from the symmetric ratchet), an attacker who fully compromises a device and then loses access (mitigated by post-compromise security from the DH ratchet), a man-in-the-middle attempting to substitute public keys (mitigated by identity key signing and optional safety number verification), and an attacker who intercepts one-time prekeys (mitigated by the three base DH computations that provide security even without the one-time prekey). Understanding which threats each mechanism addresses is the core of cryptographic protocol design.
+- **Threat modeling for messaging applications.** Building this project exposes you to the specific threat model that the Signal Protocol is designed to address. The primary threats include: a compromised server attempting to read or modify messages (mitigated by E2E encryption and associated data binding), an attacker who steals a user's current session keys (mitigated by forward secrecy from the symmetric ratchet), an attacker who fully compromises a device and then loses access (mitigated by post-compromise security from the DH ratchet), a man-in-the-middle attempting to substitute public keys (detected by comparing safety numbers), a server that hands out one contact's keys as another's (both usernames are part of the associated data), a server that puts somebody else behind a chat you know, or turns you into somebody else (the browser remembers who it was, and closes the chat or ends the session), and a server that has run out of one-time prekeys or withholds them (the three base DH computations still protect the session). Understanding which threats each mechanism addresses is the core of cryptographic protocol design.
 
-- **Client-side cryptography with WebCrypto API and IndexedDB key storage.** All encryption and decryption happens in the browser using the WebCrypto API (`window.crypto.subtle`). The `primitives.ts` file wraps the WebCrypto API into functions for X25519 key generation and DH, Ed25519 signing and verification, HKDF key derivation, AES-256-GCM encryption/decryption, HMAC-SHA256, and utility functions like constant-time comparison. Private keys are stored in IndexedDB (`key-store.ts`) in a database called `encrypted-chat-keys` with separate object stores for identity keys, signed prekeys, one-time prekeys, and ratchet states. IndexedDB was chosen over localStorage because it can store structured data (including `CryptoKey` objects in browsers that support it) and has no size limits comparable to localStorage's typical 5-10MB cap.
+- **Client-side cryptography with WebCrypto API and IndexedDB key storage.** All encryption and decryption happens in the browser using the WebCrypto API (`crypto.subtle`). The `primitives.ts` file wraps the WebCrypto API into functions for X25519 key generation and DH, Ed25519 signing and verification, HKDF key derivation, AES-256-GCM encryption/decryption, HMAC-SHA256, and hashing. Keys are stored in IndexedDB, in one database per account named `encrypted-chat:<user id>` (`database.ts`), with separate object stores for the identity, signed prekeys, one-time prekeys, answered handshakes, contacts with their ratchet sessions, the people behind each chat and name, and messages. IndexedDB was chosen over localStorage because it can store structured data without localStorage's typical 5-10MB cap, and because it has transactions: a message you received is saved together with the key change that opened it, or not at all. Two people who share a browser never share keys or message text, and signing out deletes that account's database.
 
 ## Prerequisites
 
@@ -67,60 +69,62 @@ The Signal Protocol is now the gold standard for encrypted messaging. Signal (th
 - **Python async programming (asyncio, async/await).** The entire backend is async. Route handlers are `async def`, database queries use `await`, and the application lifespan is managed by an `asynccontextmanager`. You need to understand coroutines, event loops, and how `await` yields control.
 - **TypeScript and reactive UI frameworks.** The frontend is written in TypeScript with SolidJS. You should be comfortable with TypeScript's type system (generics, discriminated unions, type guards) and the concept of reactive state (signals, effects, derived state). Prior experience with React or Vue is transferable.
 - **Basic understanding of public key cryptography.** You need to know what a key pair is (private key stays secret, public key is shared), what signing and verification mean, and the general concept of Diffie-Hellman (two parties derive a shared secret from their public/private key pairs). You do not need to know the math behind elliptic curves.
-- **Docker and Docker Compose.** The development environment runs six containers. You need to know how to read a compose file, run `docker compose up`, check logs, and debug container startup issues.
+- **Docker and Docker Compose.** The development environment runs six containers. You need to know how to read a compose file, check logs, and debug container startup issues.
 - **SQL and database fundamentals.** The PostgreSQL models use SQLModel (SQLAlchemy under the hood). You should be able to read an ORM model definition and understand concepts like foreign keys, indexes, and migrations.
 
 ### Required Tools
 
-- **Docker and Docker Compose.** For running the multi-service development environment. Docker Desktop or Docker Engine with the Compose plugin.
-- **Python 3.13+.** The project requires Python 3.13 or higher as specified in `pyproject.toml` with `requires-python = ">=3.13"`. The type annotations and language features used throughout the codebase depend on this version.
-- **Node.js 20+.** For the SolidJS/Vite frontend build toolchain.
-- **uv (Python package manager).** This project uses `uv` for Python dependency management. Never use pip directly. Install with `curl -LsSf https://astral.sh/uv/install.sh | sh` or `brew install uv`.
-- **pnpm (Node package manager).** This project uses `pnpm` for Node dependency management. Never use npm directly. Install with `corepack enable && corepack prepare pnpm@10.29.1 --activate` (the version pinned in `frontend/package.json`).
-- **just (command runner).** The project uses a `justfile` for build automation, linting, testing, database migrations, and Docker orchestration. Install with `cargo install just`, `brew install just`, or your system's package manager.
+To run the application:
+
+- **Docker and Docker Compose.** Docker Desktop or Docker Engine with the Compose plugin. The application only runs in Docker.
+- **just (command runner).** The project uses a `justfile` for everything: starting and stopping, linting, testing, and database migrations. Install with `cargo install just`, `brew install just`, or your system's package manager.
+- **openssl.** `just start` uses it once to generate the passwords. Linux and macOS come with it.
+- **A current browser.** The page needs X25519 and Ed25519 in WebCrypto: Chrome or Edge 137, Firefox 130, Safari 17, or newer.
+
+To run the tests and linters on your own machine as well:
+
+- **uv (Python package manager).** This project uses `uv` for Python dependency management. Never use pip directly. Install with `curl -LsSf https://astral.sh/uv/install.sh | sh` or `brew install uv`. The project needs Python 3.13 or higher (`requires-python = ">=3.13"` in `pyproject.toml`), and uv downloads it if you do not have it.
+- **Node.js 26.** The version the Docker images use.
+- **pnpm (Node package manager).** This project uses `pnpm` for Node dependency management. Install with `curl -fsSL https://get.pnpm.io/install.sh | sh -`. The exact version is pinned in `frontend/package.json`, and pnpm switches to it by itself.
 
 ### Helpful But Optional
 
-- **Prior exposure to WebSocket programming.** The real-time messaging layer uses WebSockets. Familiarity with the WebSocket lifecycle (connect, send, receive, close) and concepts like heartbeats and reconnection will help, but the code is self-documenting.
-- **Understanding of Diffie-Hellman key exchange.** Knowing the basic DH protocol (Alice and Bob each generate key pairs, exchange public keys, compute the same shared secret) will make the X3DH implementation much easier to follow. The X3DH protocol is essentially four DH computations combined.
+- **Prior exposure to WebSocket programming.** The real-time messaging layer uses WebSockets. Familiarity with the WebSocket lifecycle (connect, send, receive, close) and concepts like heartbeats and reconnection will help.
+- **Understanding of Diffie-Hellman key exchange.** Knowing the basic DH protocol (Alice and Bob each generate key pairs, exchange public keys, compute the same shared secret) will make the X3DH implementation much easier to follow. The X3DH protocol is essentially three or four DH computations combined.
 - **Familiarity with FastAPI or Flask.** The backend uses FastAPI patterns: route decorators, dependency injection, Pydantic schemas for request/response validation, and middleware. If you have used any Python web framework, the structure will be familiar.
-- **Knowledge of browser IndexedDB API.** The client-side key storage uses IndexedDB directly (no wrapper library). IndexedDB is an asynchronous, transactional, key-value database built into every modern browser. Understanding its callback-based API (which this project wraps in Promises) will help you follow the `key-store.ts` implementation.
+- **Knowledge of browser IndexedDB API.** The client-side storage uses IndexedDB directly (no wrapper library). IndexedDB is an asynchronous, transactional, key-value database built into every modern browser. Understanding its event-based API (which `database.ts` wraps in Promises) will help you follow `key-store.ts` and `message-store.ts`.
 
 ## Quick Start
 
-### Docker (Recommended)
+### Production
 
 ```bash
-# Clone and enter the project
+# Enter the project
 cd PROJECTS/advanced/encrypted-p2p-chat
 
-# Copy environment file and update passwords
-cp .env.example .env
+# Build and start everything in the background
+just start
 
-# Start all services (PostgreSQL, SurrealDB, Redis, backend, frontend, nginx)
-docker compose -f dev.compose.yml up
-
-# Backend API:      http://localhost:8000
-# Frontend dev:     http://localhost:5173
-# API docs:         http://localhost:8000/docs
-# Nginx proxy:      http://localhost:80
+# Open http://localhost:38180
 ```
 
-### Manual Setup (Without Docker)
+The first start creates `.env` from `.env.example` and fills in two random passwords. `just up` does the same in the foreground, `just logs` follows the output, and `just down` stops it.
+
+### Development
 
 ```bash
-# Backend
-cd backend
-uv sync
-uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+just dev-up
 
-# Frontend (separate terminal)
-cd frontend
-pnpm install
-pnpm dev
+# App:         http://localhost:38181
+# API docs:    http://localhost:30200/docs
+# PostgreSQL:  localhost:54332
+# SurrealDB:   localhost:47781
+# Redis:       localhost:43434
 ```
 
-For manual setup, you need PostgreSQL, SurrealDB, and Redis running locally. Update the connection strings in `.env` to point to `localhost` instead of the Docker service names.
+The development stack reads `.env.development`, reloads the backend and the frontend when you save a file, and keeps its own containers and data, so it can run next to the production stack. Always open the app on port 38181. Passkeys and the WebSocket are tied to that exact address and refuse others. If you do run both stacks, use a different browser for each. Cookies ignore the port, so signing in to one signs you out of the other.
+
+To hold a conversation with yourself, register the second person in another browser or a private window. Two tabs of one browser share one sign-in. No fingerprint reader or security key at hand? Chrome's DevTools have a WebAuthn panel that adds a virtual authenticator. Turn on resident keys and user verification for it.
 
 ### Using the justfile
 
@@ -128,20 +132,24 @@ For manual setup, you need PostgreSQL, SurrealDB, and Redis running locally. Upd
 # See all available commands
 just
 
-# Full setup (backend deps, frontend deps, env file)
+# Install dependencies for tests and linters, and create the env files
 just setup
 
-# Start dev environment
-just dev-up
-
-# Run linters
+# Run linters and type checks
 just lint
 
-# Run tests
+# Run all tests
 just test
 
-# Database migrations
-just migrate-local head
+# Run the backend tests against the databases of the running dev stack
+just test-databases
+
+# After changing a model: write a migration, then apply it (dev stack)
+just migration "add a column"
+just migrate
+
+# Throw away the dev databases
+just dev-reset
 ```
 
 ## Project Structure
@@ -152,72 +160,90 @@ encrypted-p2p-chat/
 |-- backend/
 |   |-- app/
 |   |   |-- api/                              # HTTP and WebSocket route handlers
-|   |   |   |-- auth.py                       # WebAuthn registration and login endpoints
-|   |   |   |-- encryption.py                 # X3DH prekey bundle upload and retrieval
-|   |   |   |-- rooms.py                      # Chat room creation, listing, membership
-|   |   |   +-- websocket.py                  # WebSocket connection and message routing
+|   |   |   |-- auth.py                       # Passkey registration and login, session, user search
+|   |   |   |-- encryption.py                 # Your own public keys, and prekey bundles of others
+|   |   |   |-- rooms.py                      # Conversations and their encrypted history
+|   |   |   +-- websocket.py                  # The socket: origin check, session check, receive loop
 |   |   |
 |   |   |-- core/
 |   |   |   |-- passkey/
-|   |   |   |   +-- passkey_manager.py        # WebAuthn credential registration and verification
+|   |   |   |   +-- passkey_manager.py        # WebAuthn options and verification
 |   |   |   |-- dependencies.py               # current_user, issue_session, revoke_session
-|   |   |   |-- websocket_manager.py          # Connection pool, broadcasting, heartbeat management
-|   |   |   |-- surreal_manager.py            # SurrealDB client: connect, query, live subscriptions
-|   |   |   |-- redis_manager.py              # Redis client: sessions, challenges, ephemeral cache
-|   |   |   |-- enums.py                      # Shared enumerations (message types, status codes)
+|   |   |   |-- websocket_manager.py          # Open sockets per user, heartbeat, session recheck
+|   |   |   |-- surreal_manager.py            # SurrealDB connection, every query, the live feed
+|   |   |   |-- redis_manager.py              # Redis client: sessions and challenges
+|   |   |   |-- rate_limit.py                 # The slowapi limiter
+|   |   |   |-- throttle.py                   # Slows down a socket that talks too much
+|   |   |   |-- enums.py                      # Presence, room types, roles
 |   |   |   |-- exceptions.py                 # Domain-specific exception classes
-|   |   |   +-- exception_handlers.py         # FastAPI exception handler registration
+|   |   |   +-- exception_handlers.py         # Maps exceptions to HTTP responses
 |   |   |
 |   |   |-- models/                           # SQLModel database models (PostgreSQL)
-|   |   |   |-- Base.py                       # SQLAlchemy engine, session factory, init_db
-|   |   |   |-- User.py                       # User account + 64-byte WebAuthn user_handle
-|   |   |   |-- Credential.py                 # WebAuthn credential storage (public key, counter, BE/BS flags)
-|   |   |   |-- IdentityKey.py                # Long-term X25519 + Ed25519 identity public keys (no privates)
-|   |   |   |-- SignedPrekey.py               # Client-uploaded signed prekey publics + signatures
-|   |   |   +-- OneTimePrekey.py              # Single-use prekey publics (consumed via is_used flag)
+|   |   |   |-- Base.py                       # Engine, session factory, health check
+|   |   |   |-- User.py                       # User account + 64-byte WebAuthn user handle
+|   |   |   |-- Credential.py                 # Passkey public key, counter, backup flags
+|   |   |   |-- IdentityKey.py                # Long-term X25519 + Ed25519 public keys
+|   |   |   |-- SignedPrekey.py               # Signed prekey publics + signatures
+|   |   |   +-- OneTimePrekey.py              # Single-use prekey publics (consumed via is_used)
 |   |   |
 |   |   |-- services/                         # Business logic layer
-|   |   |   |-- auth_service.py               # Registration / authentication / search (no key gen)
-|   |   |   |-- prekey_service.py             # Public-only prekey bundle storage + lookup
-|   |   |   |-- message_service.py            # Pass-through ciphertext writer (server never decrypts)
-|   |   |   |-- presence_service.py           # Online/offline status tracking via SurrealDB
-|   |   |   +-- websocket_service.py          # WebSocket message routing + membership check + per-user rate cap
+|   |   |   |-- auth_service.py               # Registration, sign-in, search
+|   |   |   |-- prekey_service.py             # Publishing keys and handing out bundles
+|   |   |   |-- message_service.py            # Stores ciphertext, delivers it, read receipts
+|   |   |   |-- presence_service.py           # Tells contacts who is online
+|   |   |   +-- websocket_service.py          # Validates and routes what clients send
 |   |   |
 |   |   |-- schemas/                          # Pydantic request/response models
-|   |   |   |-- auth.py                       # Registration/login options and verification schemas
-|   |   |   |-- rooms.py                      # Room creation and listing schemas
-|   |   |   |-- websocket.py                  # WebSocket message payload schemas
+|   |   |   |-- auth.py                       # Registration, login, and user search
+|   |   |   |-- rooms.py                      # Room creation and listing
+|   |   |   |-- websocket.py                  # Everything that travels over the socket
 |   |   |   |-- surreal.py                    # SurrealDB record schemas
-|   |   |   +-- common.py                     # Shared schemas (health, root, pagination)
+|   |   |   +-- common.py                     # Root and health responses
 |   |   |
-|   |   |-- config.py                         # Centralized settings, constants, environment loading
-|   |   |-- factory.py                        # FastAPI app factory with lifespan context manager
+|   |   |-- config.py                         # Settings, constants, environment loading
+|   |   |-- factory.py                        # FastAPI app factory with lifespan
 |   |   +-- main.py                           # Uvicorn entry point
 |   |
 |   |-- tests/                                # pytest test suite
-|   |   |-- conftest.py                       # Shared fixtures (in-memory async SQLite, test users)
-|   |   |-- test_auth_service.py              # User CRUD and lookup
-|   |   |-- test_prekey_service.py            # Bundle/upload regression tests (incl. broken-filter regression)
-|   |   +-- test_session_auth.py              # Protected endpoints return 401 without session cookie
+|   |   |-- conftest.py                       # The whole app on in-memory stores
+|   |   |-- authenticator.py                  # A software passkey with real signatures
+|   |   |-- test_api.py                       # REST routes and who may use them
+|   |   |-- test_auth_service.py              # User creation and lookup
+|   |   |-- test_config.py                    # What production refuses to start with
+|   |   |-- test_migrations.py                # Migrations match the models
+|   |   |-- test_passkeys.py                  # Origin, user verification, counter, backup flags
+|   |   |-- test_prekey_locking.py            # Prekeys under concurrent requests (PostgreSQL)
+|   |   |-- test_prekey_service.py            # Prekeys are handed out once
+|   |   |-- test_session_auth.py              # Private routes need a valid session
+|   |   |-- test_surreal_manager.py           # Rooms, history, unread counts, the feed
+|   |   |-- test_throttle.py                  # A burst is free, then the rate is steady
+|   |   +-- test_websocket.py                 # The socket, driven through the real endpoint
 |   |
-|   |-- alembic/                              # Database migration scripts
-|   |   +-- env.py                            # Alembic environment configuration
+|   |-- alembic/                              # Database migrations
+|   |   |-- env.py                            # Alembic environment configuration
+|   |   +-- versions/
+|   |       +-- 0001_initial.py               # Users, passkeys, public keys
 |   +-- pyproject.toml                        # uv dependencies and tool configuration
 |
 |-- frontend/
 |   |-- src/
 |   |   |-- crypto/                           # Client-side Signal Protocol implementation
-|   |   |   |-- primitives.ts                 # WebCrypto API wrappers (X25519, Ed25519, AES-GCM, HKDF)
-|   |   |   |-- x3dh.ts                       # X3DH key exchange (client-side sender/receiver)
-|   |   |   |-- double-ratchet.ts             # Double Ratchet state machine (client-side)
-|   |   |   |-- crypto-service.ts             # Encryption orchestrator (ties X3DH + Ratchet together)
-|   |   |   |-- key-store.ts                  # IndexedDB private key storage (identity, prekeys, ratchet)
-|   |   |   +-- message-store.ts              # Encrypted message serialization and deserialization
+|   |   |   |-- primitives.ts                 # WebCrypto wrappers (X25519, Ed25519, AES-GCM, HKDF)
+|   |   |   |-- identity.ts                   # A person's two public keys, treated as one identity
+|   |   |   |-- x3dh.ts                       # X3DH key exchange, both sides
+|   |   |   |-- double-ratchet.ts             # Double Ratchet state machine
+|   |   |   |-- crypto-service.ts             # Accounts, sessions per contact, key upkeep
+|   |   |   |-- safety-number.ts              # The number two people compare
+|   |   |   |-- database.ts                   # One IndexedDB database per account
+|   |   |   |-- key-store.ts                  # Identity, prekeys, contacts with their sessions
+|   |   |   |-- message-store.ts              # Message text, saved with the ratchet that opened it
+|   |   |   |-- people-store.ts               # Who belongs to a room, a username, and an account
+|   |   |   +-- *.test.ts                     # X3DH, ratchet, stored messages, whole conversations
 |   |   |
 |   |   |-- pages/                            # Route-level page components
 |   |   |   |-- Home.tsx                      # Landing page
-|   |   |   |-- Login.tsx                     # WebAuthn login flow
-|   |   |   |-- Register.tsx                  # WebAuthn registration flow
+|   |   |   |-- Login.tsx                     # Passkey login
+|   |   |   |-- Register.tsx                  # Passkey registration
 |   |   |   |-- Chat.tsx                      # Main chat interface
 |   |   |   +-- NotFound.tsx                  # 404 page
 |   |   |
@@ -225,98 +251,119 @@ encrypted-p2p-chat/
 |   |   |   |-- Auth/                         # Authentication components
 |   |   |   |   |-- AuthCard.tsx              # Card container for auth forms
 |   |   |   |   |-- AuthForm.tsx              # Username/display name input form
-|   |   |   |   +-- PasskeyButton.tsx         # WebAuthn credential creation trigger
+|   |   |   |   +-- PasskeyButton.tsx         # Starts the passkey ceremony
 |   |   |   |-- Chat/                         # Chat interface components
-|   |   |   |   |-- ChatHeader.tsx            # Conversation header with user info
-|   |   |   |   |-- ChatInput.tsx             # Message composition and send
-|   |   |   |   |-- ConversationList.tsx      # Sidebar list of active conversations
-|   |   |   |   |-- ConversationItem.tsx      # Single conversation preview
-|   |   |   |   |-- MessageBubble.tsx         # Individual message display
+|   |   |   |   |-- ChatHeader.tsx            # Contact name and username, presence, verify button
+|   |   |   |   |-- ChatInput.tsx             # Message composition, typing events
 |   |   |   |   |-- MessageList.tsx           # Scrollable message history
-|   |   |   |   |-- EncryptionBadge.tsx       # Visual indicator of encryption status
-|   |   |   |   |-- OnlineStatus.tsx          # User online/offline indicator
-|   |   |   |   |-- TypingIndicator.tsx       # "User is typing..." display
+|   |   |   |   |-- MessageBubble.tsx         # One message with its status
+|   |   |   |   |-- SafetyNumber.tsx          # The safety number dialog
+|   |   |   |   |-- NewConversation.tsx       # New conversation dialog
 |   |   |   |   |-- UserSearch.tsx            # Search for users to start conversations
-|   |   |   |   +-- NewConversation.tsx       # New conversation creation flow
+|   |   |   |   |-- TypingIndicator.tsx       # "alice IS TYPING"
+|   |   |   |   |-- OnlineStatus.tsx          # Online/away/offline indicator
+|   |   |   |   |-- EncryptionBadge.tsx       # The lock label
+|   |   |   |   |-- ConversationList.tsx      # A richer room list, not mounted yet
+|   |   |   |   +-- ConversationItem.tsx      # Its rows
 |   |   |   |-- Layout/                       # Page layout components
 |   |   |   |   |-- AppShell.tsx              # Main app layout wrapper
-|   |   |   |   |-- Header.tsx               # Top navigation bar
-|   |   |   |   |-- Sidebar.tsx              # Side navigation panel
-|   |   |   |   +-- ProtectedRoute.tsx       # Auth-gated route wrapper
+|   |   |   |   |-- Header.tsx                # Top bar: menu, search, who you are, sign out
+|   |   |   |   |-- Sidebar.tsx               # Room list with unread counts
+|   |   |   |   |-- ConfirmLogout.tsx         # Says what signing out erases
+|   |   |   |   +-- ProtectedRoute.tsx        # Auth-gated route wrappers
 |   |   |   +-- UI/                           # Reusable UI primitives
-|   |   |       |-- Avatar.tsx               # User avatar display
-|   |   |       |-- Badge.tsx                # Status badge component
-|   |   |       |-- Button.tsx               # Button with variants
-|   |   |       |-- Dropdown.tsx             # Dropdown menu
-|   |   |       |-- IconButton.tsx           # Icon-only button
-|   |   |       |-- Input.tsx               # Text input field
-|   |   |       |-- Modal.tsx               # Dialog overlay
-|   |   |       |-- Skeleton.tsx            # Loading placeholder
-|   |   |       |-- Spinner.tsx             # Loading spinner
-|   |   |       |-- TextArea.tsx            # Multiline text input
-|   |   |       |-- Toast.tsx              # Notification toast
-|   |   |       +-- Tooltip.tsx            # Hover tooltip
+|   |   |       |-- Avatar.tsx                # User avatar display
+|   |   |       |-- Badge.tsx                 # Status badge component
+|   |   |       |-- Button.tsx                # Button with variants
+|   |   |       |-- Dropdown.tsx              # Dropdown menu
+|   |   |       |-- IconButton.tsx            # Icon-only button
+|   |   |       |-- Input.tsx                 # Text input field
+|   |   |       |-- Modal.tsx                 # Dialog overlay
+|   |   |       |-- Skeleton.tsx              # Loading placeholder
+|   |   |       |-- Spinner.tsx               # Loading spinner
+|   |   |       |-- TextArea.tsx              # Multiline text input
+|   |   |       |-- Toast.tsx                 # Notification toast
+|   |   |       +-- Tooltip.tsx               # Hover tooltip
 |   |   |
-|   |   |-- services/                         # API client layer
-|   |   |   |-- auth.service.ts               # Authentication API calls
-|   |   |   +-- room.service.ts               # Room and message API calls
+|   |   |-- services/                         # What the app does, between UI, crypto, and server
+|   |   |   |-- auth.service.ts               # Register, sign in, sign out and erase
+|   |   |   |-- chat.service.ts               # Starts and stops everything a chat needs
+|   |   |   |-- message.service.ts            # Send, receive, confirm, retry, history
+|   |   |   |-- message.service.test.ts       # What happens to a message, step by step
+|   |   |   |-- room.service.ts               # Load rooms, open a conversation, check who is in it
+|   |   |   |-- room.service.test.ts          # A chat that is given to somebody else
+|   |   |   |-- session.service.ts            # Who is signed in, clears the memory when that ends
+|   |   |   +-- session.service.test.ts       # Signing in, coming back, and the end of a session
 |   |   |
 |   |   |-- stores/                           # Nanostores state management
-|   |   |   |-- auth.store.ts                 # Current user + persistent userId hint
-|   |   |   |-- rooms.store.ts                # Room list and active room state
-|   |   |   |-- messages.store.ts             # Message history per conversation
-|   |   |   |-- presence.store.ts             # User online status tracking
-|   |   |   |-- typing.store.ts               # Typing indicator state
-|   |   |   |-- settings.store.ts             # User preferences
-|   |   |   +-- ui.store.ts                   # UI state (modals, sidebars, loading)
+|   |   |   |-- auth.store.ts                 # Current user, and which passkey opened which account
+|   |   |   |-- rooms.store.ts                # Room list, active room, unread counts
+|   |   |   |-- messages.store.ts             # Messages per room, sorted by time
+|   |   |   |-- presence.store.ts             # Who is online
+|   |   |   |-- typing.store.ts               # Who is typing, with a timeout
+|   |   |   |-- settings.store.ts             # User preferences (no screen uses them yet)
+|   |   |   +-- ui.store.ts                   # UI state (modals, sidebar, toasts)
 |   |   |
 |   |   |-- websocket/                        # WebSocket client
-|   |   |   |-- websocket-manager.ts          # Connection lifecycle and reconnection
+|   |   |   |-- websocket-manager.ts          # Connection lifecycle, reconnection, send queue
 |   |   |   +-- message-handlers.ts           # Incoming message type dispatch
 |   |   |
 |   |   |-- lib/                              # Shared utilities
 |   |   |   |-- api-client.ts                 # HTTP client wrapper (fetch-based)
-|   |   |   |-- base64.ts                     # Base64/Base64URL encoding helpers
+|   |   |   |-- api-client.test.ts            # Waiting when the server says to slow down
+|   |   |   |-- base64.ts                     # Base64url encoding helpers
+|   |   |   |-- people.ts                     # Comparing people, possible usernames, names for the screen
+|   |   |   |-- use-store.ts                  # Shows a store on the screen
+|   |   |   |-- use-store.test.ts             # Every chat keeps its own person
 |   |   |   |-- validators.ts                 # Input validation functions
+|   |   |   |-- validators.test.ts            # What a display name can be
 |   |   |   +-- date.ts                       # Date formatting utilities
 |   |   |
 |   |   |-- types/                            # TypeScript type definitions
-|   |   |   |-- encryption.ts                 # Crypto-related types and interfaces
+|   |   |   |-- encryption.ts                 # Crypto types and the protocol constants
 |   |   |   |-- auth.ts                       # Authentication types
-|   |   |   |-- chat.ts                       # Chat message and room types
+|   |   |   |-- chat.ts                       # Message and room types
 |   |   |   |-- websocket.ts                  # WebSocket message types
-|   |   |   |-- api.ts                        # API response types
+|   |   |   |-- api.ts                        # API error type
 |   |   |   |-- components.ts                 # Component prop types
-|   |   |   +-- guards.ts                     # Type guard functions
+|   |   |   +-- guards.ts                     # Runtime checks for incoming messages
 |   |   |
-|   |   |-- App.tsx                           # Root component with router
-|   |   |-- config.ts                         # Environment configuration
+|   |   |-- App.tsx                           # Routes
+|   |   |-- config.ts                         # URLs, limits, timeouts
 |   |   |-- index.tsx                         # Application entry point
 |   |   +-- index.css                         # Global styles and Tailwind imports
 |   |
-|   |-- vite.config.ts                        # Vite build configuration
+|   |-- vite.config.ts                        # Vite and Vitest configuration
 |   |-- tsconfig.json                         # TypeScript compiler options
-|   |-- eslint.config.js                      # ESLint configuration
+|   |-- biome.json                            # Formatter and linter
+|   |-- eslint.config.js                      # Type-aware lint rules
 |   +-- package.json                          # pnpm dependencies
 |
 |-- conf/
 |   |-- docker/
 |   |   |-- dev/
-|   |   |   |-- fastapi.dockerfile            # Dev Dockerfile for backend (hot reload)
-|   |   |   +-- vite.dockerfile               # Dev Dockerfile for frontend (HMR)
+|   |   |   |-- fastapi.dockerfile            # Dev backend (hot reload)
+|   |   |   +-- vite.dockerfile               # Dev frontend (HMR)
 |   |   +-- prod/
-|   |       |-- fastapi.dockerfile            # Production Dockerfile for backend
-|   |       +-- vite.dockerfile               # Production Dockerfile for frontend (static build)
+|   |       |-- fastapi.dockerfile            # Production backend
+|   |       +-- vite.dockerfile               # Production site, built and served by nginx
 |   +-- nginx/
-|       |-- dev.nginx                         # Development Nginx config
-|       |-- prod.nginx                        # Production Nginx config
-|       +-- http.conf                         # Shared HTTP settings
+|       |-- dev.nginx                         # Development nginx config
+|       |-- prod.nginx                        # Production nginx config, sandboxes the backend
+|       |-- http.conf                         # Shared: upstream, client address, limit zones
+|       |-- proxy.conf                        # Shared: headers to the backend, and one it may not send
+|       |-- trust-own-network.sh              # Who may tell nginx the visitor's address
+|       +-- security.conf                     # Content security policy and friends
 |
 |-- learn/                                    # Educational documentation (you are here)
-|-- .env.example                              # Template environment variables
+|-- assets/images/                            # Screenshots for DEMO.md
+|-- .dockerignore                             # What stays out of the images
+|-- .env.example                              # Production settings template
+|-- .env.development.example                  # Development settings template
 |-- compose.yml                               # Production Docker Compose
 |-- dev.compose.yml                           # Development Docker Compose
 |-- justfile                                  # Command runner recipes
+|-- DEMO.md                                   # Screenshots
 +-- LICENSE
 ```
 
@@ -332,7 +379,9 @@ The following diagram shows how data flows through the system during an encrypte
 |  +------------+  |                                    |  +------------+  |
 |  | IndexedDB  |  |                                    |  | IndexedDB  |  |
 |  | (private   |  |                                    |  | (private   |  |
-|  |  keys)     |  |                                    |  |  keys)     |  |
+|  |  keys,     |  |                                    |  |  keys,     |  |
+|  |  sessions, |  |                                    |  |  sessions, |  |
+|  |  messages) |  |                                    |  |  messages) |  |
 |  +-----+------+  |                                    |  +-----+------+  |
 |        |         |                                    |        |         |
 |  +-----v------+  |                                    |  +-----v------+  |
@@ -346,15 +395,17 @@ The following diagram shows how data flows through the system during an encrypte
 |  ciphertext      |                                    |  ciphertext      |
 |        |         |                                    |        |         |
 |  +-----v------+  |         +----------------+         |  +-----+------+  |
-|  | WebSocket  +--+-------->|    Server      +-------->+--+ WebSocket  |  |
+|  | WebSocket  +--+-------->|    Server      +---------+->| WebSocket  |  |
 |  | Client     |  |         |                |         |  | Client     |  |
 |  +------------+  |         | +------------+ |         |  +------------+  |
 |                  |         | | FastAPI    | |         |                  |
 +------------------+         | | WebSocket  | |         +------------------+
                              | | Router     | |
                              | +-----+------+ |
-                             |       |        |
-                             | +-----v------+ |
+                             |       |  ^     |
+                             | store |  | live|
+                             |       v  | feed|
+                             | +--------+---+ |
                              | | SurrealDB  | |
                              | | (encrypted | |
                              | |  blobs)    | |
@@ -362,7 +413,8 @@ The following diagram shows how data flows through the system during an encrypte
                              |                |
                              | +------------+ |
                              | | PostgreSQL | |
-                             | | (auth,     | |
+                             | | (accounts, | |
+                             | |  public    | |
                              | |  keys)     | |
                              | +------------+ |
                              |                |
@@ -376,47 +428,76 @@ The following diagram shows how data flows through the system during an encrypte
 
 Key points:
 
-1. **Plaintext never leaves the browser.** Encryption happens in the WebCrypto API before the message hits the WebSocket.
+1. **Plaintext never leaves the browser.** Encryption happens before the message reaches the WebSocket. The readable copy of your history lives in your own browser's IndexedDB.
 2. **The server sees only ciphertext.** It stores and forwards encrypted blobs. It cannot decrypt them.
 3. **Private keys live in IndexedDB.** They are generated by the WebCrypto API and stored client-side. The server stores only public keys.
-4. **Three databases serve distinct purposes.** PostgreSQL handles relational auth data, SurrealDB handles real-time message storage, and Redis handles ephemeral state like challenge tokens.
+4. **Three databases serve distinct purposes.** PostgreSQL handles accounts and public keys, SurrealDB stores messages and announces new ones, and Redis handles short-lived state like challenges and sessions.
+
+One consequence is worth knowing before you start. Because the keys live in one browser, an account is active in one browser at a time. Several tabs of that browser share the keys and stay in step. A second browser creates its own identity and takes over the account: new messages are encrypted for it, and the server refuses whatever the first one tries to send. When the first one loads the app again, it takes the account back, but what was sent in between stays unreadable there. Your contacts see a changed safety number each time.
 
 ## Next Steps
 
 The remaining documents in this learn folder walk through the project layer by layer:
 
-- **01-CONCEPTS.md** -- Signal Protocol theory, X3DH mathematics, Double Ratchet mechanics, WebAuthn internals, and the real-world breaches that motivated these protocols. This is where you build the mental model for why each cryptographic decision was made.
+- **01-CONCEPTS.md**: Signal Protocol theory, X3DH mathematics, Double Ratchet mechanics, WebAuthn internals, and the real-world breaches that motivated these protocols. This is where you build the mental model for why each cryptographic decision was made.
 
-- **02-ARCHITECTURE.md** -- System design, database schemas, data flow diagrams, security architecture, and the reasoning behind each technology choice. Covers the three-database split, the WebSocket message protocol, and the zero-knowledge server design.
+- **02-ARCHITECTURE.md**: System design, database schemas, data flow diagrams, security architecture, and the reasoning behind each technology choice. Covers the three-database split, the WebSocket message protocol, and how the server stays unable to read anything.
 
-- **03-IMPLEMENTATION.md** -- Line-by-line walkthrough of the cryptographic implementations, authentication flows, WebSocket messaging, and key lifecycle management. Follows the code through a complete message exchange from registration through key upload, session establishment, message encryption, delivery, and decryption.
+- **03-IMPLEMENTATION.md**: Function-by-function walkthrough of the cryptographic implementations, authentication flows, WebSocket messaging, and key lifecycle management. Follows the code through a complete message exchange, from Alice's keypress to Bob's screen.
 
-- **04-CHALLENGES.md** -- Extension projects ranging from adding read receipts and typing indicators to implementing group encryption (Sender Keys), multi-device support, disappearing messages, and post-quantum key exchange using the `liboqs-python` library already included in the project dependencies.
+- **04-CHALLENGES.md**: Extension projects ranging from privacy settings and verified contacts to file sharing, multi-device support, group encryption (Sender Keys), disappearing messages, and post-quantum key exchange.
 
 ## Common Issues
 
 **Docker services will not start:**
-Check that ports 5432, 8001, 6379, 8000, 5173, and 80 are not already in use. Note that SurrealDB maps to host port 8001 (not 8000, which is used by the FastAPI backend). Run `docker compose -f dev.compose.yml down -v` to remove stale containers and volumes, then restart. If a specific service fails, check its logs with `just dev-logs postgres` (or whichever service name).
+Look at what failed with `just ps` or `just dev-ps`, then read its log with `just logs backend` or `just dev-logs postgres` (or whichever service name). The production stack publishes only port 38180. The development stack publishes 38181, 30200, 34343, 54332, 47781, and 43434, all on 127.0.0.1. If one of them is taken, change it in `.env` or `.env.development`. If you change `NGINX_HTTP_PORT`, change the port in `RP_ORIGIN` with it. To start over with empty development databases, run `just dev-reset`.
 
-**WebAuthn registration fails in development:**
-WebAuthn requires either `localhost` or a valid HTTPS origin. The default configuration uses `RP_ID=localhost` and `RP_ORIGIN=http://localhost` in `.env.example`. Make sure your `.env` file has these values set correctly. If you are accessing the frontend at `http://localhost:5173`, then `RP_ORIGIN` must match that exact origin (scheme + host + port). If you are testing from a LAN IP address or a non-localhost hostname, you will need a TLS certificate because WebAuthn will refuse to create credentials on non-secure origins other than localhost.
+**The production backend refuses to start:**
+It checks its own settings first and exits with a reason, which you can read in `just logs backend`. Both passwords must be at least 16 characters and must not be the example values from `.env.example`. Outside localhost, `RP_ORIGIN` must use https, and `RP_ID` must be its host name or a parent of it. PostgreSQL and SurrealDB set their passwords when their data volume is first created, so changing one in `.env` later locks the backend out until you change it in the database too.
 
-**"No identity key" error when starting a chat:**
-After WebAuthn registration, the client must generate and upload **public** encryption keys (identity key pair publics, signed prekey + signature, one-time prekey publics) to the server. This happens in `crypto-service.ts:initialize`, which then calls `uploadPublicKeys` → `POST /encryption/upload-keys/{user_id}`. If this step fails silently, the user will have an account but no published prekey bundle, and other users will get a 400 "User has not uploaded keys yet" when trying to initiate an X3DH session. Check the browser console for errors during the key generation step. Common causes include IndexedDB access being blocked (private browsing mode in some browsers restricts IndexedDB), WebCrypto API not being available (requires a secure context), or the session cookie not being sent (verify the request has `credentials: 'include'`, which the shared `api-client.ts` already sets).
+**Registration or login fails with an origin error:**
+WebAuthn requires either `localhost` or a valid HTTPS origin, and the server accepts exactly one: the value of `RP_ORIGIN`, compared as a whole (scheme + host + port). Open the app at `http://localhost:38180` in production or `http://localhost:38181` in development. `http://127.0.0.1:38181` and the Vite port `http://localhost:34343` are different origins, and there both the passkey and the WebSocket are refused. To use the app from another device, put it behind an https proxy or tunnel and set `RP_ID` and `RP_ORIGIN` to that address. Safari does not send the production session cookie to plain `http://localhost`, so use the development stack or another browser there.
+
+**"THE MESSAGE COULD NOT BE ENCRYPTED" when writing to someone:**
+A new account has no encryption keys until the chat page has loaded once: `initialize` in `crypto-service.ts` creates them and publishes the public halves with `POST /encryption/keys`. Until then, asking for that person's prekey bundle returns a 400 "User has not uploaded keys yet". Ask them to open the chat. If it happens to an account that is open right now, check its browser console. Common causes include IndexedDB being blocked, or a browser too old for X25519 and Ed25519 in WebCrypto. The upload is tried again every time the connection comes back until it has worked once.
+
+**"THIS MESSAGE CANNOT BE READ ON THIS DEVICE":**
+The keys for that message are not in this browser. That is expected after you sign out (which erases them), after you clear site data, or when the message was sent to another browser you used. A browser can also clear a site's data by itself. The app asks it not to, but the browser decides. One that says no may do it when the disk is nearly full, and Safari also when you have not used the site for seven days of browsing. The server cannot help, because it only has ciphertext. The chat may also show up as unread again after every start. Such a message is never acknowledged, because a read receipt would tell the sender that you have read it.
+
+**"CHAT CLOSED. THE SERVER SAYS THAT ... IS SOMEONE ELSE NOW":**
+The server names somebody else as the other person of a chat, or as the owner of a username, than it did the first time, or it gives a contact another username. The warning says who was there before. Accounts are never renamed or deleted here, so an honest server does not do that. The chat is not listed for as long as this lasts, and nothing can be sent there by accident. Reach the person some other way and find out what is going on. When the server names the right person again, the chat is back with its history.
+
+**"CHAT CLOSED. IT IS WITH A NAME THAT NO ACCOUNT CAN HAVE":**
+Usernames are made of lower case letters, digits, `_`, and `-`. The server names somebody whose username contains something else, such as a capital letter, a letter from another alphabet, or a character you cannot see. An honest server has no such account. The name was probably chosen to look like somebody you know, so the chat does not open.
+
+**"SIGNED OUT. THE SERVER SAYS THAT YOU ARE SOMEONE ELSE NOW":**
+This browser remembers which account you opened with your passkey, and the server now names a different one. If it happens while you sign in, it reads "LOGIN FAILED. THE SERVER SAYS THIS PASSKEY BELONGS TO SOMEONE ELSE". An honest server does not do that either. Your keys and messages are still in this browser. Do not register a new account just to get in. It would start without any of them, and the browser would have to believe everything the server says once more.
+
+**"LOGIN FAILED. THE SERVER CALLS YOU ..., NOT ...":**
+The passkey you picked belongs to another username than the one you typed. Most likely the name has a typo. The server does not say so when it knows nobody by that name, and your authenticator then offers every passkey it has for this site. Check the spelling, or leave the field blank.
+
+**"NEW ACCOUNT. THIS BROWSER KNEW ANOTHER ...":**
+You registered again under a username this browser knows from before. That happens when the server has lost its accounts, for example after `just dev-reset`. The new account has nothing from the old one, neither keys nor chats nor contacts, so compare safety numbers again. If you did not expect the old account to be gone, find out why first. A dishonest server could ask you to register again just to make your browser start over.
+
+**"SAFETY NUMBER CHANGED":**
+Your contact has new identity keys. Usually they signed out and in again, or switched browsers. It is also exactly what an attack by the server would look like, so compare the new number before you send anything sensitive. If a message of yours was on its way at that moment, it is marked as not sent and stays with you. It goes to the new keys when you press TRY AGAIN, and not before.
+
+**"SENT WITH OTHER KEYS THAN THIS CONTACT WAS USING. ASK THEM IN PERSON IF THEY WROTE THIS":**
+Your browser compares the keys of every message with the ones your contact was using until then. There are three ordinary reasons for a difference. They have just signed in on another browser, and this is the first message from there. Or they wrote it in a browser they have left since, and it arrived after you had heard from the new one. Or you were away while they changed browsers, and you are scrolling up to what they wrote before. The newest page is opened first, so everything before the change comes late, and all of it is marked. A message that the server made up would look the same, and the app cannot tell them apart. Comparing safety numbers only answers the first case, because the number covers the keys your contact is using now. For the others, ask them.
+
+**"YOU SIGNED IN ON ANOTHER BROWSER. RELOAD TO CHAT FROM THIS ONE":**
+An account is active in one browser, the one that loaded the chat last. This browser still has its own keys, but the server gives your contacts those of the other one, so an answer would go there. Reload the page to make this browser the active one again, then press TRY AGAIN on your message. The other browser will show the same notice when you next write from there.
 
 **Database migration errors:**
-If you see schema mismatch errors on startup, run migrations first. For Docker: `just migrate head`. For local development: `just migrate-local head`. If you need to start fresh, `just dev-down` followed by removing the Docker volumes will give you a clean database.
-
-**SurrealDB connection refused:**
-SurrealDB runs on port 8000 inside the container but is mapped to port 8001 on the host. The backend connects to `ws://surrealdb:8000` (the internal Docker network address). If you are running the backend outside Docker, update `SURREAL_URL` in `.env` to `ws://localhost:8001`.
+The backend container applies migrations every time it starts, before it accepts requests. After changing a model, write a migration with `just migration "what changed"` and apply it with `just migrate`. `just migration-check` tells you whether the models and the migrations disagree. If you need to start fresh, `just dev-reset` will give you a clean database.
 
 **Frontend WebSocket disconnects:**
-The WebSocket client has automatic reconnection built in, but if the backend is not running or the connection URL is wrong, you will see repeated disconnection/reconnection attempts in the browser console. Verify that `VITE_WS_URL` in the frontend `.env` matches the actual backend WebSocket endpoint. The default is `ws://localhost:8000`.
+The WebSocket client has automatic reconnection built in, waiting 1 second at first and up to 30 seconds after repeated failures. If it never connects, look at the `/ws` request in the browser's network tab. A 403 means the page's origin is not the one in `RP_ORIGIN`. A 429 means that your address already has 20 connections open, which is the most the production nginx allows. A connection that opens and closes with code 4401 means the session has ended, and the app sends you to the login page. Messages you write while the connection is down wait in the tab and go out when it returns. If the tab closes first, they are shown as not sent, with a button to try again. The very first message to someone cannot wait, because it needs their keys from the server.
 
 ## Related Projects
 
-- **API Rate Limiter** (advanced) -- Implements Redis-based sliding window and token bucket rate limiting. The same Redis patterns (TTL-based key expiration, atomic increment operations) are used in this project for WebAuthn challenge storage and message rate limiting at 60 messages per minute per user.
+- **API Rate Limiter** (advanced): Sliding window, token bucket, and fixed window rate limiting for FastAPI, with Redis or in-memory storage. This project limits each user to 60 messages per minute with a simple sliding window (`_take_send_slot` in `websocket_service.py`) and paces each socket with something close to a token bucket (`Throttle` in `core/throttle.py`). Both live in memory, so that project shows what the same ideas look like when they have to work across several processes.
 
-- **Bug Bounty Platform** (advanced) -- Another fullstack project combining authentication, real-time features, and multi-database architecture. Shares architectural patterns like the FastAPI app factory, service layer abstraction, and Docker Compose orchestration.
+- **Bug Bounty Platform** (advanced): Another fullstack FastAPI project, with PostgreSQL and Redis, role-based access, and JWT sessions. A good comparison for the session cookie and the service layer used here.
 
-- **Simple Port Scanner** (beginner) -- Introduces TCP networking fundamentals including socket programming, port states, and connection handshakes. These network-layer concepts underpin the WebSocket transport used for real-time message delivery in this project.
+- **Simple Port Scanner** (beginner): Introduces TCP networking fundamentals including socket programming, port states, and connection handshakes. These network-layer concepts underpin the WebSocket transport used for real-time message delivery in this project.

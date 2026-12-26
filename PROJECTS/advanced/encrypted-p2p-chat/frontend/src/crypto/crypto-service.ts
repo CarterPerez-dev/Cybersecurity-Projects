@@ -1,20 +1,29 @@
 // ===================
-// © AngelaMos | 2025
+// © AngelaMos | 2026
 // crypto-service.ts
 // ===================
 
 import { api } from '../lib/api-client'
 import type {
-  DoubleRatchetState,
-  EncryptedMessage,
   FullMessageHeader,
   IdentityKeyPair,
-  MessageHeader,
-  OneTimePreKey,
+  Message,
+  OutgoingCiphertext,
+  PeerRecord,
+  PeerSession,
+  Person,
+  PublishedKeys,
   SignedPreKey,
+  WireMessage,
   X3DHHeader,
 } from '../types'
-import { DEFAULT_ONE_TIME_PREKEY_COUNT } from '../types'
+import {
+  DEFAULT_ONE_TIME_PREKEY_COUNT,
+  MAX_SESSIONS_PER_PEER,
+  MIN_ONE_TIME_PREKEY_COUNT,
+  SIGNED_PREKEY_RETENTION_DAYS,
+} from '../types'
+import { closeAccount, eraseAccount, openAccount } from './database'
 import {
   decryptMessage,
   deserializeRatchetState,
@@ -22,27 +31,29 @@ import {
   initializeRatchetReceiver,
   initializeRatchetSender,
   serializeRatchetState,
+  TooFarAheadError,
 } from './double-ratchet'
+import { isSameIdentity, publicIdentityOf } from './identity'
 import {
-  clearAllKeys,
-  deleteRatchetState,
+  deleteSignedPreKeys,
   getIdentityKey,
-  getLatestSignedPreKey,
-  getOneTimePreKeyByPublicKey,
-  getRatchetState,
-  getUnusedOneTimePreKeys,
-  markOneTimePreKeyUsed,
+  getOneTimePreKey,
+  getPeer,
+  getSignedPreKey,
+  getSignedPreKeys,
   saveIdentityKey,
   saveOneTimePreKeys,
-  saveRatchetState,
+  savePeer,
   saveSignedPreKey,
 } from './key-store'
+import { getStoredMessage, storeReceivedMessage } from './message-store'
 import {
   base64ToBytes,
   bytesToBase64,
   importX25519PrivateKey,
   importX25519PublicKey,
 } from './primitives'
+import { computeSafetyNumber } from './safety-number'
 import {
   generateIdentityKeyPair,
   generateOneTimePreKeys,
@@ -51,328 +62,461 @@ import {
   receiveX3DH,
 } from './x3dh'
 
+const MS_PER_DAY = 24 * 60 * 60 * 1000
+
+interface Account {
+  userId: string
+  username: string
+  identity: IdentityKeyPair
+}
+
+interface OpenedMessage {
+  text: string
+  session: PeerSession
+  answered: X3DHHeader | null
+}
+
+type IdentityChangeListener = (peerId: string) => void
+
+function mostRecent(sessions: PeerSession[]): PeerSession[] {
+  return sessions.slice(0, MAX_SESSIONS_PER_PEER)
+}
+
 class CryptoService {
   private userId: string | null = null
-  private identityKeyPair: IdentityKeyPair | null = null
-  private signedPreKey: SignedPreKey | null = null
-  private ratchetStates = new Map<string, DoubleRatchetState>()
-  private pendingX3DHHeaders = new Map<string, X3DHHeader>()
-  private initialized = false
+  private account: Promise<Account> | null = null
+  private otherTabs: BroadcastChannel | null = null
+  private identityChanged: IdentityChangeListener = () => undefined
 
-  async initialize(userId: string): Promise<void> {
-    if (this.initialized && this.userId === userId) return
+  onIdentityChange(listener: IdentityChangeListener): void {
+    this.identityChanged = listener
+  }
 
-    this.userId = userId
-    this.ratchetStates.clear()
-
-    this.identityKeyPair = await getIdentityKey(userId)
-
-    if (this.identityKeyPair === null) {
-      await this.generateAndStoreKeys()
+  async initialize(user: Person): Promise<void> {
+    const userId = user.user_id
+    if (this.account === null || this.userId !== userId) {
+      this.userId = userId
+      this.listenToOtherTabs(userId)
+      this.account = this.loadAccount(user)
+      this.account.catch(() => {
+        if (this.userId === userId) this.account = null
+      })
     }
-
-    this.signedPreKey = await getLatestSignedPreKey(userId)
-
-    if (
-      this.signedPreKey === null ||
-      this.isSignedPreKeyExpired(this.signedPreKey)
-    ) {
-      await this.rotateSignedPreKey()
-    }
-
-    const unusedOTPs = await getUnusedOneTimePreKeys(userId)
-    if (unusedOTPs.length < DEFAULT_ONE_TIME_PREKEY_COUNT / 2) {
-      await this.replenishOneTimePreKeys()
-    }
-
-    this.initialized = true
+    await this.account
   }
 
-  private isSignedPreKeyExpired(preKey: SignedPreKey): boolean {
-    return new Date(preKey.expires_at) < new Date()
+  /**
+   * Only the tab that opens a message first notices new keys in it, and it
+   * may be a hidden one. The warning has to show wherever the user is
+   */
+  private listenToOtherTabs(userId: string): void {
+    this.otherTabs?.close()
+    this.otherTabs = new BroadcastChannel(`chat:${userId}`)
+    this.otherTabs.onmessage = ({ data }: MessageEvent<string>) =>
+      this.identityChanged(data)
   }
 
-  private async generateAndStoreKeys(): Promise<void> {
-    if (!this.userId) throw new Error('User ID not set')
-
-    this.identityKeyPair = await generateIdentityKeyPair()
-    await saveIdentityKey(this.userId, this.identityKeyPair)
-
-    this.signedPreKey = await generateSignedPreKey(
-      this.identityKeyPair.ed25519_private
-    )
-    await saveSignedPreKey(this.userId, this.signedPreKey)
-
-    const oneTimePreKeys = await generateOneTimePreKeys(
-      DEFAULT_ONE_TIME_PREKEY_COUNT
-    )
-    await saveOneTimePreKeys(this.userId, oneTimePreKeys)
-
-    await this.uploadPublicKeys(oneTimePreKeys)
+  async close(): Promise<void> {
+    this.userId = null
+    this.account = null
+    this.otherTabs?.close()
+    this.otherTabs = null
+    await closeAccount()
   }
 
-  private async rotateSignedPreKey(): Promise<void> {
-    if (this.userId === null || this.identityKeyPair === null)
-      throw new Error('Not initialized')
-
-    this.signedPreKey = await generateSignedPreKey(
-      this.identityKeyPair.ed25519_private
-    )
-    await saveSignedPreKey(this.userId, this.signedPreKey)
-
-    const unusedOTPs = await getUnusedOneTimePreKeys(this.userId)
-    await this.uploadPublicKeys(unusedOTPs)
+  async erase(userId: string): Promise<void> {
+    await this.close()
+    await eraseAccount(userId)
   }
 
-  private async replenishOneTimePreKeys(): Promise<void> {
-    if (!this.userId) throw new Error('User ID not set')
+  async encrypt(to: Person, text: string): Promise<OutgoingCiphertext> {
+    const account = await this.requireAccount()
 
-    const newPreKeys = await generateOneTimePreKeys(
-      DEFAULT_ONE_TIME_PREKEY_COUNT / 2
-    )
-    await saveOneTimePreKeys(this.userId, newPreKeys)
-    await this.uploadPublicKeys(newPreKeys)
-  }
+    return await this.exclusively(account, to.user_id, async () => {
+      const peer =
+        (await getPeer(to.user_id)) ?? (await this.meetPeer(account, to))
+      const [session, ...older] = peer.sessions
+      const ratchet = await deserializeRatchetState(session.ratchet)
+      const { ciphertext, nonce, header } = await encryptMessage(
+        ratchet,
+        new TextEncoder().encode(text)
+      )
 
-  private async uploadPublicKeys(oneTimePreKeys: OneTimePreKey[]): Promise<void> {
-    if (!this.userId) throw new Error('User ID not set')
-    if (!this.identityKeyPair || !this.signedPreKey) {
-      throw new Error('Keys not generated')
-    }
+      await savePeer({
+        ...peer,
+        sessions: [
+          { ...session, ratchet: await serializeRatchetState(ratchet) },
+          ...older,
+        ],
+      })
 
-    await api.encryption.uploadKeys(this.userId, {
-      identity_key: this.identityKeyPair.x25519_public,
-      identity_key_ed25519: this.identityKeyPair.ed25519_public,
-      signed_prekey: this.signedPreKey.public_key,
-      signed_prekey_signature: this.signedPreKey.signature,
-      one_time_prekeys: oneTimePreKeys.map((k) => k.public_key),
+      const fullHeader: FullMessageHeader = {
+        ratchet: header,
+        x3dh: session.handshake ?? undefined,
+      }
+      return {
+        ciphertext: bytesToBase64(ciphertext),
+        nonce: bytesToBase64(nonce),
+        header: JSON.stringify(fullHeader),
+        sender_identity: account.identity.x25519_public,
+        recipient_identity: session.identity_key,
+      }
     })
   }
 
-  async establishSession(peerId: string): Promise<void> {
-    if (this.identityKeyPair === null)
-      throw new Error('Identity keys not initialized')
+  /**
+   * Opens a received message once and returns the saved copy ever after.
+   * The same message can reach every open tab and the history loader at
+   * once, but its key only works for the first of them.
+   *
+   * The server says who a message is from and when it was sent, so it can
+   * put a stranger's text into this chat with any date. Only the keys can
+   * tell, and a message from others than the peer was using is marked
+   */
+  async open(sealed: Message, wire: WireMessage): Promise<Message> {
+    const account = await this.requireAccount()
+    const peerId = sealed.sender_id
 
-    const existingState = await this.getRatchetState(peerId)
-    if (existingState !== null) return
+    return await this.exclusively(account, peerId, async () => {
+      const known = await getStoredMessage(sealed.id)
+      if (known !== null) {
+        const { sender_id, room_id } = known
+        if (sender_id === peerId && room_id === sealed.room_id) return known
+        throw new Error('This id belongs to another message')
+      }
 
-    const peerBundle = await api.encryption.getPrekeyBundle(peerId)
+      const peer = await getPeer(peerId)
+      const opened = await this.openWithAnySession(
+        account,
+        sealed.sender_username,
+        peer?.sessions ?? [],
+        wire
+      )
+      const updated = this.withOpenedSession(
+        peer ?? { peer_id: peerId, sessions: [], identity_seen_at: 0 },
+        opened.session,
+        Date.parse(sealed.created_at)
+      )
+      const message: Message = {
+        ...sealed,
+        content: opened.text,
+        from_other_keys:
+          peer !== null && !isSameIdentity(peer.sessions[0], opened.session),
+      }
 
-    const x3dhResult = await initiateX3DH(this.identityKeyPair, peerBundle)
-
-    const peerSignedPrekey = base64ToBytes(peerBundle.signed_prekey)
-
-    const ratchetState = await initializeRatchetSender(
-      peerId,
-      x3dhResult.shared_key,
-      peerSignedPrekey
-    )
-
-    this.ratchetStates.set(peerId, ratchetState)
-
-    const x3dhHeader: X3DHHeader = {
-      identity_key: this.identityKeyPair.x25519_public,
-      ephemeral_key: x3dhResult.ephemeral_public_key,
-      one_time_prekey_id: x3dhResult.used_one_time_prekey
-        ? peerBundle.one_time_prekey
-        : null,
-    }
-    this.pendingX3DHHeaders.set(peerId, x3dhHeader)
-
-    const serialized = await serializeRatchetState(ratchetState)
-    await saveRatchetState(serialized)
+      await storeReceivedMessage(message, updated, opened.answered)
+      this.reportIdentityChange(peer, updated)
+      return message
+    })
   }
 
-  async handleIncomingSession(
-    peerId: string,
-    senderIdentityKey: string,
-    ephemeralKey: string,
-    oneTimePreKeyPublic: string | null
+  /**
+   * The session a peer last used goes first and is the one we answer with.
+   * Messages also arrive late or out of order, so one from before the peer
+   * was seen with other keys is readable but does not bring its keys back.
+   * A later one does, because the server only takes messages from the
+   * browser whose keys it is publishing
+   */
+  private withOpenedSession(
+    peer: PeerRecord,
+    opened: PeerSession,
+    sentAt: number
+  ): PeerRecord {
+    const [current] = peer.sessions
+    const others = peer.sessions.filter(({ id }) => id !== opened.id)
+    const isReplaced =
+      current !== undefined &&
+      !isSameIdentity(current, opened) &&
+      sentAt < peer.identity_seen_at
+
+    if (isReplaced) {
+      const older = others.filter(({ id }) => id !== current.id)
+      return { ...peer, sessions: mostRecent([current, opened, ...older]) }
+    }
+    return {
+      ...peer,
+      sessions: mostRecent([opened, ...others]),
+      identity_seen_at: Math.max(peer.identity_seen_at, sentAt),
+    }
+  }
+
+  private reportIdentityChange(
+    before: PeerRecord | null,
+    after: PeerRecord
+  ): void {
+    if (
+      before !== null &&
+      !isSameIdentity(before.sessions[0], after.sessions[0])
+    ) {
+      this.identityChanged(after.peer_id)
+      this.otherTabs?.postMessage(after.peer_id)
+    }
+  }
+
+  /**
+   * Starts over with a peer who no longer publishes the identity a message
+   * was encrypted for. Several messages can be refused for one change, and
+   * only the first of them starts a session. Older sessions are kept to
+   * read what the peer already sent
+   */
+  async renewSession(peer: Person, refusedIdentity: string): Promise<void> {
+    const account = await this.requireAccount()
+
+    await this.exclusively(account, peer.user_id, async () => {
+      const previous = await getPeer(peer.user_id)
+      if (previous?.sessions[0].identity_key !== refusedIdentity) return
+
+      const renewed = await this.meetPeer(account, peer, previous.sessions)
+      await savePeer(renewed)
+      this.reportIdentityChange(previous, renewed)
+    })
+  }
+
+  async getSafetyNumber(peerId: string): Promise<string | null> {
+    const { userId, identity } = await this.requireAccount()
+    const peer = await getPeer(peerId)
+    if (peer === null) return null
+
+    return await computeSafetyNumber(
+      { userId, identity: publicIdentityOf(identity) },
+      { userId: peerId, identity: peer.sessions[0] }
+    )
+  }
+
+  /**
+   * Rotates the signed prekey and refills the one-time prekeys while a tab
+   * stays open. A browser whose identity was replaced by a newer sign-in
+   * must leave the published keys alone
+   */
+  async maintainKeys(): Promise<void> {
+    const account = await this.requireAccount()
+
+    await this.exclusively(account, 'account', async () => {
+      const published = await api.encryption.getPublishedKeys()
+      if (published.identity_key === account.identity.x25519_public) {
+        await this.publishKeys(account.identity, published)
+      }
+    })
+  }
+
+  private async requireAccount(): Promise<Account> {
+    if (this.account === null) throw new Error('Encryption keys are not loaded')
+    return await this.account
+  }
+
+  /**
+   * A ratchet step is a read, a computation and a write. Two of them at once
+   * for the same peer, even in two tabs, would use one message key twice
+   */
+  private async exclusively<T>(
+    { userId }: { userId: string },
+    resource: string,
+    task: () => Promise<T>
+  ): Promise<T> {
+    return await navigator.locks.request(`chat:${userId}:${resource}`, task)
+  }
+
+  private async loadAccount({
+    user_id: userId,
+    username,
+  }: Person): Promise<Account> {
+    await openAccount(userId)
+
+    return await this.exclusively({ userId }, 'account', async () => {
+      let identity = await getIdentityKey()
+      if (identity === null) {
+        identity = await generateIdentityKeyPair()
+        await saveIdentityKey(identity)
+      }
+      await this.publishKeys(identity, await api.encryption.getPublishedKeys())
+      return { userId, username, identity }
+    })
+  }
+
+  private async currentSignedPreKey(
+    identity: IdentityKeyPair
+  ): Promise<SignedPreKey> {
+    const preKeys = await getSignedPreKeys()
+    const retiredBefore = new Date(
+      Date.now() - SIGNED_PREKEY_RETENTION_DAYS * MS_PER_DAY
+    ).toISOString()
+    await deleteSignedPreKeys(
+      preKeys.filter(({ expires_at }) => expires_at < retiredBefore)
+    )
+
+    if (preKeys.length > 0 && preKeys[0].expires_at > new Date().toISOString()) {
+      return preKeys[0]
+    }
+    const fresh = await generateSignedPreKey(identity.ed25519_private)
+    await saveSignedPreKey(fresh)
+    return fresh
+  }
+
+  private async publishKeys(
+    identity: IdentityKeyPair,
+    published: PublishedKeys
   ): Promise<void> {
-    if (this.identityKeyPair === null || this.signedPreKey === null) {
-      throw new Error('Keys not initialized')
+    const signedPreKey = await this.currentSignedPreKey(identity)
+    const upload = {
+      ...publicIdentityOf(identity),
+      signed_prekey: signedPreKey.public_key,
+      signed_prekey_signature: signedPreKey.signature,
     }
 
-    let oneTimePreKey: OneTimePreKey | null = null
-    if (oneTimePreKeyPublic !== null) {
-      oneTimePreKey = await getOneTimePreKeyByPublicKey(oneTimePreKeyPublic)
-      if (oneTimePreKey !== null) {
-        await markOneTimePreKeyUsed(oneTimePreKey.id)
+    let current = published
+    if (
+      current.identity_key !== upload.identity_key ||
+      current.signed_prekey !== upload.signed_prekey
+    ) {
+      current = await api.encryption.uploadKeys({
+        ...upload,
+        one_time_prekeys: [],
+      })
+    }
+
+    if (current.one_time_prekeys_left < MIN_ONE_TIME_PREKEY_COUNT) {
+      const fresh = await generateOneTimePreKeys(
+        DEFAULT_ONE_TIME_PREKEY_COUNT - current.one_time_prekeys_left
+      )
+      await saveOneTimePreKeys(fresh)
+      await api.encryption.uploadKeys({
+        ...upload,
+        one_time_prekeys: fresh.map(({ public_key }) => public_key),
+      })
+    }
+  }
+
+  private async meetPeer(
+    { identity, username }: Account,
+    peer: Person,
+    olderSessions: PeerSession[] = []
+  ): Promise<PeerRecord> {
+    const bundle = await api.encryption.getPrekeyBundle(peer.user_id)
+    const { handshake, ...secret } = await initiateX3DH(identity, bundle, {
+      initiator: username,
+      responder: peer.username,
+    })
+    const ratchet = await initializeRatchetSender(
+      secret.shared_key,
+      base64ToBytes(bundle.signed_prekey),
+      secret.associated_data
+    )
+
+    const session: PeerSession = {
+      id: handshake.ephemeral_key,
+      identity_key: bundle.identity_key,
+      identity_key_ed25519: bundle.identity_key_ed25519,
+      ratchet: await serializeRatchetState(ratchet),
+      handshake,
+    }
+    return {
+      peer_id: peer.user_id,
+      sessions: mostRecent([session, ...olderSessions]),
+      identity_seen_at: Date.parse(bundle.issued_at),
+    }
+  }
+
+  private async openWithAnySession(
+    account: Account,
+    sender: string,
+    sessions: PeerSession[],
+    wire: WireMessage
+  ): Promise<OpenedMessage> {
+    const header = JSON.parse(wire.header) as FullMessageHeader
+
+    if (header.x3dh !== undefined) {
+      const { ephemeral_key: id } = header.x3dh
+      const started = sessions.find((session) => session.id === id)
+      const session =
+        started ?? (await this.answerHandshake(account, sender, header.x3dh))
+      return {
+        ...(await this.openWithSession(session, wire, header)),
+        answered: started === undefined ? header.x3dh : null,
       }
     }
 
-    const sharedKey = await receiveX3DH(
-      this.identityKeyPair,
-      this.signedPreKey,
-      oneTimePreKey,
-      senderIdentityKey,
-      ephemeralKey
-    )
-
-    const signedPreKeyPrivate = await importX25519PrivateKey(
-      base64ToBytes(this.signedPreKey.private_key)
-    )
-    const signedPreKeyPublic = await importX25519PublicKey(
-      base64ToBytes(this.signedPreKey.public_key)
-    )
-    const signedPreKeyPair: CryptoKeyPair = {
-      privateKey: signedPreKeyPrivate,
-      publicKey: signedPreKeyPublic,
+    let failure = new Error('No session can read this message')
+    for (const session of sessions) {
+      try {
+        return {
+          ...(await this.openWithSession(session, wire, header)),
+          answered: null,
+        }
+      } catch (error) {
+        if (error instanceof TooFarAheadError) failure = error
+      }
     }
-
-    const ratchetState = await initializeRatchetReceiver(
-      peerId,
-      sharedKey,
-      signedPreKeyPair
-    )
-
-    this.ratchetStates.set(peerId, ratchetState)
-
-    const serialized = await serializeRatchetState(ratchetState)
-    await saveRatchetState(serialized)
+    throw failure
   }
 
-  async encrypt(
-    peerId: string,
-    plaintext: string
-  ): Promise<{
-    ciphertext: string
-    nonce: string
-    header: string
-  }> {
-    const state = await this.getRatchetState(peerId)
-    if (state === null) {
-      await this.establishSession(peerId)
-      return await this.encrypt(peerId, plaintext)
-    }
-
-    const plaintextBytes = new TextEncoder().encode(plaintext)
-    const encrypted = await encryptMessage(state, plaintextBytes)
-
-    const serialized = await serializeRatchetState(state)
-    await saveRatchetState(serialized)
-
-    const pendingX3DH = this.pendingX3DHHeaders.get(peerId)
-    const fullHeader: FullMessageHeader = {
-      ratchet: encrypted.header,
-      x3dh: pendingX3DH ?? undefined,
-    }
-
-    if (pendingX3DH) {
-      this.pendingX3DHHeaders.delete(peerId)
-    }
+  private async openWithSession(
+    session: PeerSession,
+    wire: WireMessage,
+    header: FullMessageHeader
+  ): Promise<{ text: string; session: PeerSession }> {
+    const ratchet = await deserializeRatchetState(session.ratchet)
+    const plaintext = await decryptMessage(ratchet, {
+      ciphertext: base64ToBytes(wire.ciphertext),
+      nonce: base64ToBytes(wire.nonce),
+      header: header.ratchet,
+    })
 
     return {
-      ciphertext: bytesToBase64(encrypted.ciphertext),
-      nonce: bytesToBase64(encrypted.nonce),
-      header: JSON.stringify(fullHeader),
+      text: new TextDecoder().decode(plaintext),
+      session: {
+        ...session,
+        ratchet: await serializeRatchetState(ratchet),
+        handshake: null,
+      },
     }
   }
 
-  async decrypt(
-    peerId: string,
-    ciphertext: string,
-    nonce: string,
-    header: string
-  ): Promise<string> {
-    let state = await this.getRatchetState(peerId)
-
-    const parsedHeader = JSON.parse(header) as FullMessageHeader | MessageHeader
-
-    let ratchetHeader: MessageHeader
-    let x3dhHeader: X3DHHeader | undefined
-
-    if ('ratchet' in parsedHeader) {
-      ratchetHeader = parsedHeader.ratchet
-      x3dhHeader = parsedHeader.x3dh
-    } else {
-      ratchetHeader = parsedHeader
+  private async answerHandshake(
+    { identity, username }: Account,
+    sender: string,
+    handshake: X3DHHeader
+  ): Promise<PeerSession> {
+    const signedPreKey = await getSignedPreKey(handshake.signed_prekey)
+    if (signedPreKey === null) {
+      throw new Error('This device does not have the key it was sent to')
     }
 
-    const encryptedMessage: EncryptedMessage = {
-      ciphertext: base64ToBytes(ciphertext),
-      nonce: base64ToBytes(nonce),
-      header: ratchetHeader,
+    const oneTimePreKey =
+      handshake.one_time_prekey === null
+        ? null
+        : await getOneTimePreKey(handshake.one_time_prekey)
+    if (handshake.one_time_prekey !== null && oneTimePreKey === null) {
+      throw new Error('One-time prekey was already used')
     }
 
-    if (state === null) {
-      if (!x3dhHeader) {
-        throw new Error('Cannot establish session: missing X3DH header')
-      }
+    const secret = await receiveX3DH(
+      identity,
+      signedPreKey,
+      oneTimePreKey,
+      handshake,
+      { initiator: sender, responder: username }
+    )
+    const ratchet = await initializeRatchetReceiver(
+      secret.shared_key,
+      {
+        privateKey: await importX25519PrivateKey(
+          base64ToBytes(signedPreKey.private_key)
+        ),
+        publicKey: await importX25519PublicKey(
+          base64ToBytes(signedPreKey.public_key)
+        ),
+      },
+      secret.associated_data
+    )
 
-      await this.handleIncomingSession(
-        peerId,
-        x3dhHeader.identity_key,
-        x3dhHeader.ephemeral_key,
-        x3dhHeader.one_time_prekey_id
-      )
-      state = await this.getRatchetState(peerId)
-    }
-
-    if (state === null) {
-      throw new Error('Failed to establish session')
-    }
-
-    const plaintextBytes = await decryptMessage(state, encryptedMessage)
-
-    const serialized = await serializeRatchetState(state)
-    await saveRatchetState(serialized)
-
-    return new TextDecoder().decode(plaintextBytes)
-  }
-
-  private async getRatchetState(
-    peerId: string
-  ): Promise<DoubleRatchetState | null> {
-    let state = this.ratchetStates.get(peerId)
-
-    if (state === undefined) {
-      const serialized = await getRatchetState(peerId)
-      if (serialized !== null && serialized !== undefined) {
-        state = await deserializeRatchetState(serialized)
-        this.ratchetStates.set(peerId, state)
-      }
-    }
-
-    return state ?? null
-  }
-
-  async endSession(peerId: string): Promise<void> {
-    this.ratchetStates.delete(peerId)
-    await deleteRatchetState(peerId)
-  }
-
-  async clearAllSessions(): Promise<void> {
-    this.ratchetStates.clear()
-    await clearAllKeys()
-    this.initialized = false
-  }
-
-  getPublicIdentityKey(): string | null {
-    return this.identityKeyPair?.x25519_public ?? null
-  }
-
-  isInitialized(): boolean {
-    return this.initialized
-  }
-
-  async resetAllSessions(): Promise<void> {
-    this.ratchetStates.clear()
-    this.pendingX3DHHeaders.clear()
-
-    const database = indexedDB.open('encrypted-chat-keys', 1)
-    database.onsuccess = () => {
-      const db = database.result
-      const tx = db.transaction('ratchet_states', 'readwrite')
-      tx.objectStore('ratchet_states').clear()
+    return {
+      id: handshake.ephemeral_key,
+      identity_key: handshake.identity_key,
+      identity_key_ed25519: handshake.identity_key_ed25519,
+      ratchet: await serializeRatchetState(ratchet),
+      handshake: null,
     }
   }
 }
 
 export const cryptoService = new CryptoService()
-
-if (typeof window !== 'undefined') {
-  ;(
-    window as unknown as { resetCryptoSessions: () => Promise<void> }
-  ).resetCryptoSessions = () => cryptoService.resetAllSessions()
-}

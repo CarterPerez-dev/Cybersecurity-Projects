@@ -95,7 +95,7 @@ services:
       POSTGRES_PASSWORD: canary
       POSTGRES_DB: canary
     volumes:
-      - pgdata_dev:/var/lib/postgresql/data
+      - pgdata_dev:/var/lib/postgresql
     networks:
       - app
     healthcheck:

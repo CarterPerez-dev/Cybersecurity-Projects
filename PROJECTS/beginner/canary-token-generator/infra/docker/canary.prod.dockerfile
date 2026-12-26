@@ -3,14 +3,14 @@
 # canary.prod.dockerfile
 # =============================================================================
 # Multi-stage build:
-#   Stage 1 (builder)   golang:1.25-alpine, CGO_ENABLED=0, trimpath, ldflags
+#   Stage 1 (builder)   golang:1.26-alpine, CGO_ENABLED=0, trimpath, ldflags
 #   Stage 2 (final)     gcr.io/distroless/static:nonroot — no shell, non-root
 #
 # Build context: ./backend (set by compose.yml)
 # Result: /canary single static binary, runs as nonroot user.
 # =============================================================================
 
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 RUN apk add --no-cache ca-certificates git
 

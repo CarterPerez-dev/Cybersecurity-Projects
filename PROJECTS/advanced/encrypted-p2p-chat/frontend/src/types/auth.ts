@@ -53,20 +53,13 @@ export interface PublicKeyCredentialJSON {
   response: {
     clientDataJSON: string
     attestationObject?: string
+    transports?: string[]
     authenticatorData?: string
     signature?: string
     userHandle?: string
   }
   authenticatorAttachment?: 'platform' | 'cross-platform'
   clientExtensionResults: Record<string, unknown>
-}
-
-export interface Session {
-  userId: string
-  username: string
-  displayName: string
-  isActive: boolean
-  authenticatedAt: string
 }
 
 export const USERNAME_MIN_LENGTH = 3

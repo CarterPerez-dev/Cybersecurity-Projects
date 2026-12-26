@@ -118,7 +118,7 @@ func makePDFCover(t *testing.T, dir string) string {
 	defer func() { _ = f.Close() }()
 	conf := model.NewDefaultConfiguration()
 	conf.ValidationMode = model.ValidationRelaxed
-	if err := api.Create(nil, strings.NewReader(`{"pages":{"1":{"content":{}}}}`), f, conf); err != nil {
+	if err := api.Create(t.Context(), nil, strings.NewReader(`{"pages":{"1":{"content":{}}}}`), f, conf); err != nil {
 		t.Fatalf("create pdf content: %v", err)
 	}
 	return path

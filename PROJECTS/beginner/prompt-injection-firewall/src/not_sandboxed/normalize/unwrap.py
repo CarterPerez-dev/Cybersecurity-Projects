@@ -7,8 +7,11 @@ import base64
 import binascii
 import quopri
 import re
+import sys
 import urllib.parse
+import zlib
 from collections.abc import Callable
+from itertools import islice
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict
@@ -19,6 +22,12 @@ from not_sandboxed.verdict import Finding, Severity
 
 _QUOPRI_ESCAPE: Final = re.compile(config.QUOPRI_ESCAPE_PATTERN)
 _QUOPRI_SOFT_BREAK: Final = re.compile(config.QUOPRI_SOFT_BREAK_PATTERN)
+_CHARACTER_ESCAPE: Final = re.compile(config.CHARACTER_ESCAPE_PATTERN)
+_RUNS: Final = tuple(
+    re.compile(
+        f"[{re.escape(''.join(sorted(alphabet)))}]{{{config.MIN_ENCODED_LENGTH},}}"
+    ) for alphabet in config.EMBEDDED_ALPHABETS
+)
 
 
 class UnwrapResult(BaseModel):
@@ -36,68 +45,100 @@ class UnwrapResult(BaseModel):
 
 def _printable_ratio(text: str) -> float:
     considered = [
-        char for char in text if char not in config.ZERO_WIDTH_CHARS
-        and char not in config.BIDI_CONTROLS
+        char for char in text
+        if char not in config.ZERO_WIDTH_CHARS and char not in config.BIDI_CONTROLS
     ]
     if not considered:
         return 0.0
-    printable = sum(
-        1 for char in considered if char.isprintable() or char in "\n\r\t"
-    )
+    printable = sum(1 for char in considered if char.isprintable() or char in "\n\r\t")
     return printable / len(considered)
 
 
 def _looks_decoded(candidate: str) -> bool:
     return (
-        bool(candidate)
-        and _printable_ratio(candidate) >= config.MIN_PRINTABLE_RATIO
+        bool(candidate) and _printable_ratio(candidate) >= config.MIN_PRINTABLE_RATIO
     )
 
 
-def _mostly(text: str, alphabet: frozenset[str]) -> bool:
+def _body(text: str, alphabet: frozenset[str]) -> str | None:
+    """
+    The characters of a run written entirely in one alphabet, without
+    line breaks or padding, or nothing when it is not such a run
+    """
     stripped = text.strip()
-    if len(stripped) < config.MIN_ENCODED_LENGTH:
-        return False
-    return all(char in alphabet for char in stripped)
+    if len(stripped) < config.MIN_ENCODED_LENGTH or not alphabet.issuperset(stripped):
+        return None
+    return "".join(stripped.split()).rstrip("=")
+
+
+def _padded(body: str, block_chars: int) -> str:
+    return body + "=" * (-len(body) % block_chars)
 
 
 def _try_base64(text: str) -> str | None:
-    stripped = text.strip()
-    if not _mostly(text, config.BASE64_ALPHABET):
+    body = _body(text, config.BASE64_ALPHABET)
+    if body is None:
         return None
-    if len(stripped) % 4 != 0:
-        return None
-    try:
-        raw = base64.b64decode(stripped, validate = True)
-    except (binascii.Error, ValueError):
-        return None
-    return _as_text(raw)
+    standard = body.translate(config.BASE64_URL_DIGITS)
+    return _as_text(base64.b64decode(_padded(standard, 4), validate = True))
 
 
 def _try_base32(text: str) -> str | None:
-    stripped = text.strip()
-    if not _mostly(text, config.BASE32_ALPHABET):
+    body = _body(text, config.BASE32_ALPHABET)
+    if body is None:
         return None
-    if len(stripped) % 8 != 0:
+    return _as_text(base64.b32decode(_padded(body.upper(), 8)))
+
+
+def _try_base32hex(text: str) -> str | None:
+    body = _body(text, config.BASE32_ALPHABET)
+    if body is None:
         return None
-    try:
-        raw = base64.b32decode(stripped)
-    except (binascii.Error, ValueError):
-        return None
-    return _as_text(raw)
+    return _as_text(base64.b32hexdecode(_padded(body.upper(), 8)))
 
 
 def _try_hex(text: str) -> str | None:
-    stripped = text.strip()
-    if not _mostly(text, config.HEX_ALPHABET):
+    body = _body(text, config.HEX_ALPHABET)
+    if body is None:
         return None
-    if len(stripped) % 2 != 0:
+    return _as_text(bytes.fromhex(body))
+
+
+def _reads_as_text(raw: bytes) -> bool:
+    if raw.startswith(config.COMPRESSED_MAGIC):
+        return True
+    return _looks_decoded(raw.decode(errors = "replace").replace("\ufffd", "\0"))
+
+
+def _dense(decode: Callable[[str], bytes]) -> Callable[[str], str | None]:
+    """
+    Wrap a base85 variant, whose alphabet covers most of ASCII, so that
+    ordinary text is turned away after decoding only its first blocks
+    """
+    def attempt(text: str) -> str | None:
+        body = "".join(text.split())
+        body = body.removeprefix(config.ASCII85_OPEN)
+        body = body.removesuffix(config.ASCII85_CLOSE)
+        if len(body) < config.MIN_ENCODED_LENGTH or not body.isascii():
+            return None
+        if not _reads_as_text(decode(body[: config.DENSE_PROBE_CHARS])):
+            return None
+        return _as_text(decode(body))
+
+    return attempt
+
+
+def _unescape(match: re.Match[str]) -> str:
+    digits = next(group for group in match.groups() if group is not None)
+    point = int(digits, 10 if match.lastgroup == "decimal" else 16)
+    return chr(point) if point <= sys.maxunicode else match.group(0)
+
+
+def _try_character_escapes(text: str) -> str | None:
+    candidate, count = _CHARACTER_ESCAPE.subn(_unescape, text)
+    if count < config.MIN_CHARACTER_ESCAPES:
         return None
-    try:
-        raw = bytes.fromhex(stripped)
-    except ValueError:
-        return None
-    return _as_text(raw)
+    return candidate
 
 
 def _try_percent(text: str) -> str | None:
@@ -128,7 +169,18 @@ def _try_quoted_printable(text: str) -> str | None:
     return candidate
 
 
+def _inflated(raw: bytes) -> str | None:
+    inflater = zlib.decompressobj(config.ZLIB_AUTODETECT_WBITS)
+    try:
+        content = inflater.decompress(raw, config.MAX_INFLATED_BYTES)
+    except zlib.error:
+        return None
+    return content.decode(errors = "ignore")
+
+
 def _as_text(raw: bytes) -> str | None:
+    if raw.startswith(config.COMPRESSED_MAGIC):
+        return _inflated(raw)
     try:
         return raw.decode()
     except UnicodeDecodeError:
@@ -140,9 +192,14 @@ _CODECS: tuple[Callable[[str],
                ...] = (
                    _try_base64,
                    _try_base32,
+                   _try_base32hex,
                    _try_hex,
                    _try_percent,
                    _try_quoted_printable,
+                   _try_character_escapes,
+                   _dense(base64.b85decode),
+                   _dense(base64.a85decode),
+                   _dense(base64.z85decode),
                )
 
 
@@ -157,38 +214,25 @@ def _peel(text: str) -> str | None:
     return None
 
 
-def _runs(text: str, alphabet: frozenset[str]) -> list[str]:
-    found: list[str] = []
-    current: list[str] = []
-
-    for char in text:
-        if char in alphabet:
-            current.append(char)
-            continue
-        if len(current) >= config.MIN_ENCODED_LENGTH:
-            found.append("".join(current))
-        current = []
-
-    if len(current) >= config.MIN_ENCODED_LENGTH:
-        found.append("".join(current))
-    return found
-
-
 def embedded_decodes(text: str) -> list[str]:
     """
-    Decode every transport-encoded run sitting inside a larger text,
+    Decode the transport-encoded runs sitting inside a larger text,
     because the realistic injection is a blob pasted into prose and a
     whole-span decoder never sees it
+
+    Both the runs tried and the runs decoded are capped, so a reply made
+    of decoys costs a fixed amount of work
     """
     if len(text) > config.MAX_NORMALIZE_BYTES:
         return []
 
     decoded: list[str] = []
-    for alphabet in config.EMBEDDED_ALPHABETS:
-        for run in _runs(text, alphabet):
+    for pattern in _RUNS:
+        runs = islice(pattern.finditer(text), config.MAX_EMBEDDED_ATTEMPTS)
+        for run in runs:
             if len(decoded) >= config.MAX_EMBEDDED_RUNS:
                 return decoded
-            candidate = _peel(run)
+            candidate = _peel(run.group(0))
             if candidate is not None and candidate not in decoded:
                 decoded.append(candidate)
     return decoded

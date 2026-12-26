@@ -18,8 +18,7 @@ import { PAGINATION } from '@/config'
 import styles from './reports.module.scss'
 
 type ModalState =
-  | { type: 'closed' }
-  | { type: 'edit'; report: AdminReportResponse }
+  { type: 'closed' } | { type: 'edit'; report: AdminReportResponse }
 
 export function Component(): React.ReactElement {
   const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)

@@ -14,4 +14,10 @@ transforms:
   - base64
   - hex
   - base32
+  - base85
+  - ascii85
+  - z85
+  - gzip_base64
+  - unicode_escape
+  - html_entity
   - percent

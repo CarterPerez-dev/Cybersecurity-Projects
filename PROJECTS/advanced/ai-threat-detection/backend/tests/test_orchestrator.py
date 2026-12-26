@@ -5,26 +5,34 @@ test_orchestrator.py
 Tests the TrainingOrchestrator pipeline from data splitting
 through model export, validation, and MLflow logging
 
-Verifies all 5 output files are produced (ae.onnx, rf.onnx,
-if.onnx, scaler.json, threshold.json), TrainingResult
-dataclass structure, scaler.json keys (center, scale,
-n_features), threshold.json float value, per-model metrics
-presence (ae_threshold, rf f1, if n_samples), ensemble
-validation metrics, MLflow run ID capture (32-char hex),
-and passed_gates boolean type
+Trains once per module and checks every output of that run:
+all 5 files are produced (ae.onnx, rf.onnx, if.onnx,
+scaler.json, threshold.json), TrainingResult dataclass
+structure, scaler.json keys (center, scale, n_features),
+threshold.json float value, per-model metrics presence
+(ae_threshold, rf f1, if n_samples), ensemble validation
+metrics, the MLflow run landing in the store that settings
+configure, and passed_gates boolean type
 
 Connects to:
   ml/orchestrator - TrainingOrchestrator, TrainingResult
 """
 
 import json
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
+import mlflow
 import numpy as np
+import pytest
 
+from app.config import settings
 from ml.orchestrator import TrainingOrchestrator, TrainingResult
 
+
 N_FEATURES = 35
+EPOCHS = 3
 EXPECTED_FILES = [
     "ae.onnx",
     "rf.onnx",
@@ -32,6 +40,16 @@ EXPECTED_FILES = [
     "scaler.json",
     "threshold.json",
 ]
+
+
+@dataclass
+class TrainedRun:
+    """
+    One finished training run and where it wrote its models
+    """
+
+    output_dir: Path
+    result: TrainingResult
 
 
 def _make_dataset() -> tuple[np.ndarray, np.ndarray]:
@@ -42,106 +60,92 @@ def _make_dataset() -> tuple[np.ndarray, np.ndarray]:
     X_normal = rng.standard_normal((200, N_FEATURES)).astype(np.float32)
     X_attack = (rng.standard_normal((80, N_FEATURES)).astype(np.float32) + 2.0)
     X = np.vstack([X_normal, X_attack])
-    y = np.array([0] * 200 + [1] * 80, dtype=np.int32)
+    y = np.array([0] * 200 + [1] * 80, dtype = np.int32)
     return X, y
+
+
+@pytest.fixture(scope = "module")
+def trained(
+    tmp_path_factory: pytest.TempPathFactory,
+    mlflow_uri: str,
+) -> Iterator[TrainedRun]:
+    """
+    Run the full pipeline once, away from the working tree
+    """
+    workdir = tmp_path_factory.mktemp("orchestrator")
+    output_dir = workdir / "models"
+    X, y = _make_dataset()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(workdir)
+        patch.setattr(settings, "mlflow_tracking_uri", mlflow_uri)
+        orchestrator = TrainingOrchestrator(output_dir = output_dir, epochs = EPOCHS)
+        yield TrainedRun(output_dir = output_dir, result = orchestrator.run(X, y))
 
 
 class TestTrainingOrchestrator:
     """
     Test the end-to-end training orchestrator
     """
-
-    def test_produces_all_output_files(self, tmp_path: Path) -> None:
+    def test_produces_all_output_files(self, trained: TrainedRun) -> None:
         """
         Orchestrator produces all 5 expected output files
         """
-        X, y = _make_dataset()
-        orch = TrainingOrchestrator(output_dir=tmp_path, epochs=3)
-        orch.run(X, y)
-
         for filename in EXPECTED_FILES:
-            assert (tmp_path / filename).exists(), f"Missing {filename}"
+            assert (trained.output_dir / filename).exists(), f"Missing {filename}"
 
-    def test_returns_training_result(self, tmp_path: Path) -> None:
+    def test_returns_training_result(self, trained: TrainedRun) -> None:
         """
         Returns a TrainingResult dataclass
         """
-        X, y = _make_dataset()
-        orch = TrainingOrchestrator(output_dir=tmp_path, epochs=3)
-        result = orch.run(X, y)
+        assert isinstance(trained.result, TrainingResult)
 
-        assert isinstance(result, TrainingResult)
-
-    def test_scaler_json_has_required_keys(self, tmp_path: Path) -> None:
+    def test_scaler_json_has_required_keys(self, trained: TrainedRun) -> None:
         """
         scaler.json contains center, scale, and n_features
         """
-        X, y = _make_dataset()
-        orch = TrainingOrchestrator(output_dir=tmp_path, epochs=3)
-        orch.run(X, y)
-
-        scaler_data = json.loads((tmp_path / "scaler.json").read_text())
+        scaler_data = json.loads((trained.output_dir / "scaler.json").read_text())
         assert "center" in scaler_data
         assert "scale" in scaler_data
         assert "n_features" in scaler_data
 
-    def test_threshold_json_has_float(self, tmp_path: Path) -> None:
+    def test_threshold_json_has_float(self, trained: TrainedRun) -> None:
         """
         threshold.json contains a float threshold value
         """
-        X, y = _make_dataset()
-        orch = TrainingOrchestrator(output_dir=tmp_path, epochs=3)
-        orch.run(X, y)
-
-        threshold_data = json.loads((tmp_path / "threshold.json").read_text())
-        assert "threshold" in threshold_data
+        threshold_data = json.loads((trained.output_dir / "threshold.json").read_text())
         assert isinstance(threshold_data["threshold"], float)
 
-    def test_result_has_per_model_metrics(self, tmp_path: Path) -> None:
+    def test_result_has_per_model_metrics(self, trained: TrainedRun) -> None:
         """
         TrainingResult includes metrics for each model
         """
-        X, y = _make_dataset()
-        orch = TrainingOrchestrator(output_dir=tmp_path, epochs=3)
-        result = orch.run(X, y)
+        assert "ae_threshold" in trained.result.ae_metrics
+        assert "f1" in trained.result.rf_metrics
+        assert "n_samples" in trained.result.if_metrics
 
-        assert "ae_threshold" in result.ae_metrics
-        assert "f1" in result.rf_metrics
-        assert "n_samples" in result.if_metrics
-
-    def test_ensemble_metrics_present(self, tmp_path: Path) -> None:
+    def test_ensemble_metrics_present(self, trained: TrainedRun) -> None:
         """
         Ensemble validation metrics are populated
         """
-        X, y = _make_dataset()
-        orch = TrainingOrchestrator(output_dir=tmp_path, epochs=3)
-        result = orch.run(X, y)
+        assert trained.result.ensemble_metrics is not None
+        assert 0.0 <= trained.result.ensemble_metrics.f1 <= 1.0
 
-        assert result.ensemble_metrics is not None
-        assert 0.0 <= result.ensemble_metrics.f1 <= 1.0
-
-    def test_mlflow_run_id_set(self, tmp_path: Path) -> None:
+    def test_run_is_recorded_in_configured_store(
+        self,
+        trained: TrainedRun,
+        mlflow_uri: str,
+    ) -> None:
         """
-        MLflow run ID is captured in the result
+        The run ID in the result resolves in the store settings point at
         """
-        X, y = _make_dataset()
-        mlflow_dir = tmp_path / "mlruns"
-        mlflow_dir.mkdir()
-        orch = TrainingOrchestrator(
-            output_dir=tmp_path / "models",
-            epochs=3,
-        )
-        result = orch.run(X, y)
+        assert trained.result.mlflow_run_id is not None
+        client = mlflow.MlflowClient(tracking_uri = mlflow_uri)
+        run = client.get_run(trained.result.mlflow_run_id)
+        assert run.data.params["epochs"] == str(EPOCHS)
+        assert run.data.tags["status"] == "completed"
 
-        assert result.mlflow_run_id is not None
-        assert len(result.mlflow_run_id) == 32
-
-    def test_passed_gates_is_bool(self, tmp_path: Path) -> None:
+    def test_passed_gates_is_bool(self, trained: TrainedRun) -> None:
         """
         passed_gates is a boolean value
         """
-        X, y = _make_dataset()
-        orch = TrainingOrchestrator(output_dir=tmp_path, epochs=3)
-        result = orch.run(X, y)
-
-        assert isinstance(result.passed_gates, bool)
+        assert isinstance(trained.result.passed_gates, bool)

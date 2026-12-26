@@ -277,37 +277,33 @@ fn build_macho_info(macho: &MachO, is_universal: bool) -> MachOInfo {
                     ver.sdk & 0xFF,
                 ));
             }
-            CommandVariant::VersionMinIphoneos(ver) => {
-                if min_os_version.is_none() {
-                    min_os_version = Some(format!(
-                        "iOS {}.{}.{}",
-                        ver.version >> 16,
-                        (ver.version >> 8) & 0xFF,
-                        ver.version & 0xFF,
-                    ));
-                    sdk_version = Some(format!(
-                        "{}.{}.{}",
-                        ver.sdk >> 16,
-                        (ver.sdk >> 8) & 0xFF,
-                        ver.sdk & 0xFF,
-                    ));
-                }
+            CommandVariant::VersionMinIphoneos(ver) if min_os_version.is_none() => {
+                min_os_version = Some(format!(
+                    "iOS {}.{}.{}",
+                    ver.version >> 16,
+                    (ver.version >> 8) & 0xFF,
+                    ver.version & 0xFF,
+                ));
+                sdk_version = Some(format!(
+                    "{}.{}.{}",
+                    ver.sdk >> 16,
+                    (ver.sdk >> 8) & 0xFF,
+                    ver.sdk & 0xFF,
+                ));
             }
-            CommandVariant::BuildVersion(bv) => {
-                if min_os_version.is_none() {
-                    min_os_version = Some(format!(
-                        "{}.{}.{}",
-                        bv.minos >> 16,
-                        (bv.minos >> 8) & 0xFF,
-                        bv.minos & 0xFF,
-                    ));
-                    sdk_version = Some(format!(
-                        "{}.{}.{}",
-                        bv.sdk >> 16,
-                        (bv.sdk >> 8) & 0xFF,
-                        bv.sdk & 0xFF,
-                    ));
-                }
+            CommandVariant::BuildVersion(bv) if min_os_version.is_none() => {
+                min_os_version = Some(format!(
+                    "{}.{}.{}",
+                    bv.minos >> 16,
+                    (bv.minos >> 8) & 0xFF,
+                    bv.minos & 0xFF,
+                ));
+                sdk_version = Some(format!(
+                    "{}.{}.{}",
+                    bv.sdk >> 16,
+                    (bv.sdk >> 8) & 0xFF,
+                    bv.sdk & 0xFF,
+                ));
             }
             _ => {}
         }

@@ -3,116 +3,74 @@
 // primitives.ts
 // ===================
 import { base64UrlDecode, base64UrlEncode } from '../lib/base64'
-import {
-  AES_GCM_KEY_SIZE,
-  AES_GCM_NONCE_SIZE,
-  HKDF_OUTPUT_SIZE,
-  X25519_KEY_SIZE,
-} from '../types'
+import { AES_GCM_NONCE_SIZE, HKDF_OUTPUT_SIZE, X25519_KEY_SIZE } from '../types'
 
-const crypto = globalThis.crypto
-const subtle = crypto.subtle
+const { subtle } = globalThis.crypto
+
+const X25519 = { name: 'X25519' }
+const ED25519 = { name: 'Ed25519' }
+const HMAC_SHA256 = { name: 'HMAC', hash: 'SHA-256' }
+const AES_GCM = 'AES-GCM'
+const BITS_PER_BYTE = 8
+
+/**
+ * A view can cover part of its buffer, so WebCrypto gets the view and never
+ * the buffer behind it. The cast only rules out shared memory
+ */
+function source(bytes: Uint8Array): BufferSource {
+  return bytes as Uint8Array<ArrayBuffer>
+}
 
 export async function generateX25519KeyPair(): Promise<CryptoKeyPair> {
-  const keyPair = (await subtle.generateKey(
-    {
-      name: 'X25519',
-    },
-    true,
-    ['deriveBits']
-  )) as CryptoKeyPair
-  return keyPair
+  return (await subtle.generateKey(X25519, true, ['deriveBits'])) as CryptoKeyPair
 }
 
 export async function x25519DeriveSharedSecret(
   privateKey: CryptoKey,
   publicKey: CryptoKey
 ): Promise<Uint8Array> {
-  const sharedBits = await subtle.deriveBits(
-    {
-      name: 'X25519',
-      public: publicKey,
-    },
+  const shared = await subtle.deriveBits(
+    { ...X25519, public: publicKey },
     privateKey,
-    X25519_KEY_SIZE * 8
+    X25519_KEY_SIZE * BITS_PER_BYTE
   )
-  return new Uint8Array(sharedBits)
+  return new Uint8Array(shared)
 }
 
 export async function importX25519PublicKey(
   keyBytes: Uint8Array
 ): Promise<CryptoKey> {
-  if (keyBytes.length === 32) {
-    return await subtle.importKey(
-      'raw',
-      keyBytes.buffer as ArrayBuffer,
-      { name: 'X25519' },
-      true,
-      []
-    )
-  }
-  return await subtle.importKey(
-    'spki',
-    keyBytes.buffer as ArrayBuffer,
-    { name: 'X25519' },
-    true,
-    []
-  )
+  return await subtle.importKey('spki', source(keyBytes), X25519, true, [])
 }
 
 export async function importX25519PrivateKey(
   keyBytes: Uint8Array
 ): Promise<CryptoKey> {
-  if (keyBytes.length === 32) {
-    return await subtle.importKey(
-      'raw',
-      keyBytes.buffer as ArrayBuffer,
-      { name: 'X25519' },
-      true,
-      ['deriveBits']
-    )
-  }
-  return await subtle.importKey(
-    'pkcs8',
-    keyBytes.buffer as ArrayBuffer,
-    { name: 'X25519' },
-    true,
-    ['deriveBits']
-  )
+  return await subtle.importKey('pkcs8', source(keyBytes), X25519, true, [
+    'deriveBits',
+  ])
 }
 
 export async function exportPublicKey(key: CryptoKey): Promise<Uint8Array> {
-  const exported = await subtle.exportKey('spki', key)
-  return new Uint8Array(exported)
+  return new Uint8Array(await subtle.exportKey('spki', key))
 }
 
 export async function exportPrivateKey(key: CryptoKey): Promise<Uint8Array> {
-  const exported = await subtle.exportKey('pkcs8', key)
-  return new Uint8Array(exported)
+  return new Uint8Array(await subtle.exportKey('pkcs8', key))
 }
 
 export async function generateEd25519KeyPair(): Promise<CryptoKeyPair> {
-  return await subtle.generateKey(
-    {
-      name: 'Ed25519',
-    },
-    true,
-    ['sign', 'verify']
-  )
+  return (await subtle.generateKey(ED25519, true, [
+    'sign',
+    'verify',
+  ])) as CryptoKeyPair
 }
 
 export async function ed25519Sign(
   privateKey: CryptoKey,
   data: Uint8Array
 ): Promise<Uint8Array> {
-  const signature = await subtle.sign(
-    {
-      name: 'Ed25519',
-    },
-    privateKey,
-    data.buffer as ArrayBuffer
-  )
-  return new Uint8Array(signature)
+  return new Uint8Array(await subtle.sign(ED25519, privateKey, source(data)))
 }
 
 export async function ed25519Verify(
@@ -120,56 +78,23 @@ export async function ed25519Verify(
   signature: Uint8Array,
   data: Uint8Array
 ): Promise<boolean> {
-  return await subtle.verify(
-    {
-      name: 'Ed25519',
-    },
-    publicKey,
-    signature.buffer as ArrayBuffer,
-    data.buffer as ArrayBuffer
-  )
+  return await subtle.verify(ED25519, publicKey, source(signature), source(data))
 }
 
 export async function importEd25519PublicKey(
   keyBytes: Uint8Array
 ): Promise<CryptoKey> {
-  if (keyBytes.length === 32) {
-    return await subtle.importKey(
-      'raw',
-      keyBytes.buffer as ArrayBuffer,
-      { name: 'Ed25519' },
-      true,
-      ['verify']
-    )
-  }
-  return await subtle.importKey(
-    'spki',
-    keyBytes.buffer as ArrayBuffer,
-    { name: 'Ed25519' },
-    true,
-    ['verify']
-  )
+  return await subtle.importKey('spki', source(keyBytes), ED25519, true, [
+    'verify',
+  ])
 }
 
 export async function importEd25519PrivateKey(
   keyBytes: Uint8Array
 ): Promise<CryptoKey> {
-  if (keyBytes.length === 32) {
-    return await subtle.importKey(
-      'raw',
-      keyBytes.buffer as ArrayBuffer,
-      { name: 'Ed25519' },
-      true,
-      ['sign']
-    )
-  }
-  return await subtle.importKey(
-    'pkcs8',
-    keyBytes.buffer as ArrayBuffer,
-    { name: 'Ed25519' },
-    true,
-    ['sign']
-  )
+  return await subtle.importKey('pkcs8', source(keyBytes), ED25519, true, [
+    'sign',
+  ])
 }
 
 export async function hkdfDerive(
@@ -180,199 +105,73 @@ export async function hkdfDerive(
 ): Promise<Uint8Array> {
   const baseKey = await subtle.importKey(
     'raw',
-    inputKeyMaterial.buffer as ArrayBuffer,
-    { name: 'HKDF' },
+    source(inputKeyMaterial),
+    'HKDF',
     false,
     ['deriveBits']
   )
-
-  const derivedBits = await subtle.deriveBits(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: salt.buffer as ArrayBuffer,
-      info: info.buffer as ArrayBuffer,
-    },
+  const derived = await subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt: source(salt), info: source(info) },
     baseKey,
-    outputLength * 8
+    outputLength * BITS_PER_BYTE
   )
-
-  return new Uint8Array(derivedBits)
-}
-
-export async function hkdfDeriveKey(
-  inputKeyMaterial: Uint8Array,
-  salt: Uint8Array,
-  info: Uint8Array
-): Promise<CryptoKey> {
-  const keyMaterial = await subtle.importKey(
-    'raw',
-    inputKeyMaterial.buffer as ArrayBuffer,
-    { name: 'HKDF' },
-    false,
-    ['deriveKey']
-  )
-
-  return await subtle.deriveKey(
-    {
-      name: 'HKDF',
-      hash: 'SHA-256',
-      salt: salt.buffer as ArrayBuffer,
-      info: info.buffer as ArrayBuffer,
-    },
-    keyMaterial,
-    {
-      name: 'AES-GCM',
-      length: AES_GCM_KEY_SIZE * 8,
-    },
-    true,
-    ['encrypt', 'decrypt']
-  )
+  return new Uint8Array(derived)
 }
 
 export async function aesGcmEncrypt(
-  key: CryptoKey | Uint8Array,
+  key: Uint8Array,
   plaintext: Uint8Array,
-  associatedData?: Uint8Array
+  associatedData: Uint8Array
 ): Promise<{ ciphertext: Uint8Array; nonce: Uint8Array }> {
-  let cryptoKey: CryptoKey
-
-  if (key instanceof Uint8Array) {
-    cryptoKey = await subtle.importKey(
-      'raw',
-      key.buffer as ArrayBuffer,
-      { name: 'AES-GCM', length: AES_GCM_KEY_SIZE * 8 },
-      false,
-      ['encrypt']
-    )
-  } else {
-    cryptoKey = key
-  }
-
-  const nonce = generateRandomBytes(AES_GCM_NONCE_SIZE)
-
-  const ciphertext = await subtle.encrypt(
-    {
-      name: 'AES-GCM',
-      iv: nonce.buffer as ArrayBuffer,
-      additionalData: associatedData?.buffer as ArrayBuffer | undefined,
-    },
-    cryptoKey,
-    plaintext.buffer as ArrayBuffer
+  const nonce = globalThis.crypto.getRandomValues(
+    new Uint8Array(AES_GCM_NONCE_SIZE)
   )
-
-  return {
-    ciphertext: new Uint8Array(ciphertext),
-    nonce,
-  }
+  const ciphertext = await subtle.encrypt(
+    { name: AES_GCM, iv: nonce, additionalData: source(associatedData) },
+    await subtle.importKey('raw', source(key), AES_GCM, false, ['encrypt']),
+    source(plaintext)
+  )
+  return { ciphertext: new Uint8Array(ciphertext), nonce }
 }
 
 export async function aesGcmDecrypt(
-  key: CryptoKey | Uint8Array,
+  key: Uint8Array,
   ciphertext: Uint8Array,
   nonce: Uint8Array,
-  associatedData?: Uint8Array
+  associatedData: Uint8Array
 ): Promise<Uint8Array> {
-  let cryptoKey: CryptoKey
-
-  if (key instanceof Uint8Array) {
-    cryptoKey = await subtle.importKey(
-      'raw',
-      key.buffer as ArrayBuffer,
-      { name: 'AES-GCM', length: AES_GCM_KEY_SIZE * 8 },
-      false,
-      ['decrypt']
-    )
-  } else {
-    cryptoKey = key
-  }
-
   const plaintext = await subtle.decrypt(
-    {
-      name: 'AES-GCM',
-      iv: nonce.buffer as ArrayBuffer,
-      additionalData: associatedData?.buffer as ArrayBuffer | undefined,
-    },
-    cryptoKey,
-    ciphertext.buffer as ArrayBuffer
+    { name: AES_GCM, iv: source(nonce), additionalData: source(associatedData) },
+    await subtle.importKey('raw', source(key), AES_GCM, false, ['decrypt']),
+    source(ciphertext)
   )
-
   return new Uint8Array(plaintext)
 }
 
-export function generateRandomBytes(length: number): Uint8Array {
-  const bytes = new Uint8Array(length)
-  crypto.getRandomValues(bytes)
-  return bytes
-}
-
-export async function sha256(data: Uint8Array): Promise<Uint8Array> {
-  const hash = await subtle.digest('SHA-256', data.buffer as ArrayBuffer)
-  return new Uint8Array(hash)
-}
-
 export async function sha512(data: Uint8Array): Promise<Uint8Array> {
-  const hash = await subtle.digest('SHA-512', data.buffer as ArrayBuffer)
-  return new Uint8Array(hash)
+  return new Uint8Array(await subtle.digest('SHA-512', source(data)))
 }
 
 export async function hmacSha256(
   key: Uint8Array,
   data: Uint8Array
 ): Promise<Uint8Array> {
-  const cryptoKey = await subtle.importKey(
-    'raw',
-    key.buffer as ArrayBuffer,
-    {
-      name: 'HMAC',
-      hash: 'SHA-256',
-    },
-    false,
-    ['sign']
-  )
-
   const signature = await subtle.sign(
     'HMAC',
-    cryptoKey,
-    data.buffer as ArrayBuffer
+    await subtle.importKey('raw', source(key), HMAC_SHA256, false, ['sign']),
+    source(data)
   )
   return new Uint8Array(signature)
 }
 
-export async function hmacSha256Verify(
-  key: Uint8Array,
-  signature: Uint8Array,
-  data: Uint8Array
-): Promise<boolean> {
-  const cryptoKey = await subtle.importKey(
-    'raw',
-    key.buffer as ArrayBuffer,
-    {
-      name: 'HMAC',
-      hash: 'SHA-256',
-    },
-    false,
-    ['verify']
-  )
-
-  return await subtle.verify(
-    'HMAC',
-    cryptoKey,
-    signature.buffer as ArrayBuffer,
-    data.buffer as ArrayBuffer
-  )
-}
-
 export function concatBytes(...arrays: Uint8Array[]): Uint8Array {
-  const totalLength = arrays.reduce((sum, arr) => sum + arr.length, 0)
-  const result = new Uint8Array(totalLength)
+  const total = arrays.reduce((sum, { length }) => sum + length, 0)
+  const result = new Uint8Array(total)
   let offset = 0
-
-  for (const arr of arrays) {
-    result.set(arr, offset)
-    offset += arr.length
+  for (const array of arrays) {
+    result.set(array, offset)
+    offset += array.length
   }
-
   return result
 }
 
@@ -382,29 +181,4 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 export function base64ToBytes(base64: string): Uint8Array {
   return base64UrlDecode(base64)
-}
-
-export function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-}
-
-export function hexToBytes(hex: string): Uint8Array {
-  const bytes = new Uint8Array(hex.length / 2)
-  for (let i = 0; i < hex.length; i += 2) {
-    bytes[i / 2] = parseInt(hex.substring(i, i + 2), 16)
-  }
-  return bytes
-}
-
-export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-
-  let result = 0
-  for (let i = 0; i < a.length; i++) {
-    result |= a[i] ^ b[i]
-  }
-
-  return result === 0
 }

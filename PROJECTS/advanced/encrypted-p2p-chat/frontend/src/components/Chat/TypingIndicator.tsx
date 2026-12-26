@@ -3,9 +3,9 @@
 // TypingIndicator.tsx
 // ===================
 
-import { useStore } from '@nanostores/solid'
 import type { JSX } from 'solid-js'
 import { For, Show } from 'solid-js'
+import { useStore } from '../../lib/use-store'
 import { $activeRoomTypingUsernames } from '../../stores'
 
 interface TypingIndicatorProps {

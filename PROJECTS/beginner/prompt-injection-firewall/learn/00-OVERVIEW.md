@@ -5,7 +5,9 @@
 
 ## What this is
 
-A firewall for applications that put a language model in front of untrusted text. It does not try to detect malicious prompts by reading them. It enforces structure around the model: untrusted content is fenced behind a delimiter the content cannot guess, tool calls are authorized by the firewall rather than granted on request, and registered secrets are matched on the way out through every encoding an attacker might reach for.
+A firewall for applications that put a language model in front of untrusted text. It does not try to detect malicious prompts by reading them. It enforces structure around the model: untrusted content is fenced behind a delimiter the content cannot guess, tool calls are authorized by the firewall rather than granted on request, and registered secrets are matched on the way out in plain text and in several dozen encoded forms.
+
+That last one is a list, and a list can be incomplete. The README says exactly what is on it and what gets past it.
 
 Text inspection ships too. It is one of five layers, it is the only one that can be wrong about a payload, and it is labelled as scored rather than invariant everywhere it appears.
 
@@ -87,7 +89,7 @@ uv sync
 just check
 ```
 
-That runs ruff, mypy in strict mode, a format check, and 314 tests. It should be green before you change anything, so that when it is red you know it was you.
+That runs ruff, mypy in strict mode, a format check, and 887 tests. It should be green before you change anything, so that when it is red you know it was you.
 
 **See the firewall make a decision:**
 
@@ -159,7 +161,7 @@ prompt-injection-firewall/
 ├── bench/
 │   ├── runner.py            Detection, false positives, two-number ablation
 │   └── corpus/              12 attack classes, 5 benign classes
-├── tests/                   314 tests
+├── tests/                   887 tests
 ├── frontend/                The arena UI
 └── learn/                   You are here
 ```
@@ -173,8 +175,8 @@ prompt-injection-firewall/
 
 ## Common issues
 
-**`just check` fails on `yapf`**
-Formatting drifted. Run `just format` and re-run. The column limit is 75, which is narrower than you expect.
+**`just check` fails on `yang`**
+Formatting drifted. Run `just format` and re-run. The column limit is 88.
 
 **`PolicyError` on `Firewall(...)`**
 You registered a canary with fewer than 8 alphanumeric characters after punctuation is stripped. The matcher cannot use it, so the firewall refuses to start rather than protecting nothing while reporting success. Use a longer secret.

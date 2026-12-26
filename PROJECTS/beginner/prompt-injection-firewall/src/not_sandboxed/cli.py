@@ -195,7 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--canary",
         action = "append",
         default = [],
-        help = "a secret that must not leave, in any encoding",
+        help = "a secret that must not leave, in plain or encoded form",
     )
     egress.add_argument(
         "--allow-host",

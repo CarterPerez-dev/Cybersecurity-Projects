@@ -9,6 +9,11 @@ from uuid import UUID
 
 from sqlalchemy import DateTime
 from sqlmodel import Field, Relationship
+from webauthn.helpers import base64url_to_bytes
+from webauthn.helpers.structs import (
+    AuthenticatorTransport,
+    PublicKeyCredentialDescriptor,
+)
 
 from app.config import (
     AAGUID_MAX_LENGTH,
@@ -48,17 +53,10 @@ class Credential(BaseDBModel, table = True):
         default = None,
         max_length = ATTESTATION_TYPE_MAX_LENGTH
     )
-    transports: str | None = Field(
-        default = None,
-        max_length = TRANSPORT_MAX_LENGTH
-    )
+    transports: str | None = Field(default = None, max_length = TRANSPORT_MAX_LENGTH)
 
     # User relationship
-    user_id: UUID = Field(
-        foreign_key = "users.id",
-        nullable = False,
-        index = True
-    )
+    user_id: UUID = Field(foreign_key = "users.id", nullable = False, index = True)
     user: "User" = Relationship(back_populates = "credentials")
 
     # Device metadata
@@ -70,6 +68,20 @@ class Credential(BaseDBModel, table = True):
         default = None,
         sa_type = DateTime(timezone = True),
     )
+
+    def to_descriptor(self) -> PublicKeyCredentialDescriptor:
+        """
+        How sign-in options name this passkey
+
+        The transports tell the browser which ways of reaching it are
+        worth offering
+        """
+        return PublicKeyCredentialDescriptor(
+            id = base64url_to_bytes(self.credential_id),
+            transports = [
+                AuthenticatorTransport(name) for name in self.transports.split(",")
+            ] if self.transports else None,
+        )
 
     def __repr__(self) -> str:
         """

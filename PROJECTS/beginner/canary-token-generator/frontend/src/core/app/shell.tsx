@@ -4,11 +4,12 @@
 // ===================
 
 import { Suspense } from 'react'
-import { ErrorBoundary } from 'react-error-boundary'
+import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'
 import { Outlet } from 'react-router-dom'
 
-function ShellErrorFallback({ error }: { error: Error }): React.ReactElement {
-  return <pre>{error.message}</pre>
+function ShellErrorFallback({ error }: FallbackProps): React.ReactElement {
+  const message = error instanceof Error ? error.message : String(error)
+  return <pre>{message}</pre>
 }
 
 export function Shell(): React.ReactElement {

@@ -9,6 +9,7 @@ package pdf
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -138,8 +139,9 @@ func (pdfCarrier) Sniff(stego io.ReadSeeker) bool {
 }
 
 func hideAttachment(cover, payload []byte, out io.Writer) error {
+	ctx := context.Background()
 	conf := newConfig()
-	ctx, err := api.ReadValidateAndOptimize(bytes.NewReader(cover), conf)
+	doc, err := api.ReadValidateAndOptimize(ctx, bytes.NewReader(cover), conf, nil)
 	if err != nil {
 		return fmt.Errorf("crypha/pdf: read cover: %w", err)
 	}
@@ -150,10 +152,10 @@ func hideAttachment(cover, payload []byte, out io.Writer) error {
 		Desc:     attachmentDesc,
 		ModTime:  &epoch,
 	}
-	if err := ctx.AddAttachment(att, false); err != nil {
+	if err := doc.AddAttachment(ctx, att, false); err != nil {
 		return fmt.Errorf("crypha/pdf: attach payload: %w", err)
 	}
-	if err := api.Write(ctx, out, conf); err != nil {
+	if err := api.Write(ctx, doc, out, conf); err != nil {
 		return fmt.Errorf("crypha/pdf: write pdf: %w", err)
 	}
 	return nil
@@ -161,7 +163,13 @@ func hideAttachment(cover, payload []byte, out io.Writer) error {
 
 func revealAttachment(stego []byte) ([]byte, bool) {
 	conf := newConfig()
-	attachments, err := api.ExtractAttachmentsRaw(bytes.NewReader(stego), "", nil, conf)
+	attachments, err := api.ExtractAttachmentsRaw(
+		context.Background(),
+		bytes.NewReader(stego),
+		"",
+		nil,
+		conf,
+	)
 	if err != nil {
 		return nil, false
 	}
@@ -192,14 +200,20 @@ func hideMetadata(cover, payload []byte, out io.Writer) error {
 	}
 	props[metaCountKey] = strconv.Itoa(count)
 
-	if err := api.AddProperties(bytes.NewReader(cover), out, props, newConfig()); err != nil {
+	if err := api.AddProperties(
+		context.Background(),
+		bytes.NewReader(cover),
+		out,
+		props,
+		newConfig(),
+	); err != nil {
 		return fmt.Errorf("crypha/pdf: write metadata: %w", err)
 	}
 	return nil
 }
 
 func revealMetadata(stego []byte) ([]byte, bool) {
-	props, err := api.Properties(bytes.NewReader(stego), newConfig())
+	props, err := api.Properties(context.Background(), bytes.NewReader(stego), newConfig())
 	if err != nil {
 		return nil, false
 	}

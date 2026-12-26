@@ -135,7 +135,7 @@ export const RegisterForm = (): React.ReactElement => {
     return true
   }
 
-  const handleSubmit = (e: React.FormEvent<HTMLFormElement>): void => {
+  const handleSubmit = (e: React.SubmitEvent<HTMLFormElement>): void => {
     e.preventDefault()
 
     if (!validateForm()) {

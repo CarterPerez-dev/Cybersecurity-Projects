@@ -13,6 +13,7 @@ interface MessageBubbleProps {
   message: Message
   isOwnMessage: boolean
   showSender?: boolean
+  onRetry?: () => void
   class?: string
 }
 
@@ -28,6 +29,7 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
   return (
     <div
       class={`flex px-4 ${props.isOwnMessage ? 'justify-end' : 'justify-start'} ${props.class ?? ''}`}
+      data-message-status={props.message.status}
     >
       <div class={bubbleClasses()}>
         <Show when={props.showSender === true && !props.isOwnMessage}>
@@ -38,15 +40,30 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
 
         <div
           class="font-placeholder break-words whitespace-pre-wrap"
-          style="font-size: 32px; line-height: 1.4;"
+          classList={{ 'opacity-60': props.message.status === 'unreadable' }}
+          style={{ 'font-size': '32px', 'line-height': '1.4' }}
         >
           {props.message.content}
         </div>
 
+        <Show when={props.message.from_other_keys}>
+          <p class="font-pixel text-[8px] text-away mt-2" role="alert">
+            SENT WITH OTHER KEYS THAN THIS CONTACT WAS USING. ASK THEM IN PERSON
+            IF THEY WROTE THIS
+          </p>
+        </Show>
+
         <div class="flex items-center justify-end gap-2 mt-2">
-          <Show when={props.message.is_encrypted}>
-            <EncryptionBadge isEncrypted size="sm" />
+          <Show when={props.message.status === 'failed'}>
+            <button
+              type="button"
+              class="font-pixel text-[8px] underline"
+              onClick={() => props.onRetry?.()}
+            >
+              NOT SENT. TRY AGAIN
+            </button>
           </Show>
+          <EncryptionBadge isEncrypted size="sm" />
           <span
             class={`font-pixel text-[8px] ${props.isOwnMessage ? 'text-black/60' : 'text-gray'}`}
           >

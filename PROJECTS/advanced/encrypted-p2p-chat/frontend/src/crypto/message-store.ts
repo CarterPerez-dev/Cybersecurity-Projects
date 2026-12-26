@@ -1,228 +1,127 @@
 // ===================
-// © AngelaMos | 2025
+// © AngelaMos | 2026
 // message-store.ts
 // ===================
-import type { Message } from '../types'
+import type { Message, PeerRecord, X3DHHeader } from '../types'
+import { ROOM_HISTORY_INDEX, STORES, transact } from './database'
 
-const DB_NAME = 'encrypted-chat-messages'
-const DB_VERSION = 1
+const AFTER_ANY_TIMESTAMP = '\uffff'
 
-const STORES = {
-  MESSAGES: 'decrypted_messages',
-} as const
-
-let db: IDBDatabase | null = null
-
-async function openDatabase(): Promise<IDBDatabase> {
-  if (db !== null) return db
-
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION)
-
-    request.onerror = () => {
-      reject(new Error('Failed to open message database'))
-    }
-
-    request.onsuccess = () => {
-      db = request.result
-      resolve(db)
-    }
-
-    request.onupgradeneeded = (event) => {
-      const database = (event.target as IDBOpenDBRequest).result
-
-      if (!database.objectStoreNames.contains(STORES.MESSAGES)) {
-        const messageStore = database.createObjectStore(STORES.MESSAGES, {
-          keyPath: 'id',
-        })
-        messageStore.createIndex('room_id', 'room_id', { unique: false })
-        messageStore.createIndex('created_at', 'created_at', { unique: false })
-        messageStore.createIndex('room_created', ['room_id', 'created_at'], {
-          unique: false,
-        })
-      }
-    }
-  })
-}
-
-async function performTransaction<T>(
-  storeName: string,
-  mode: IDBTransactionMode,
-  operation: (store: IDBObjectStore) => IDBRequest<T>
-): Promise<T> {
-  const database = await openDatabase()
-
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(storeName, mode)
-    const store = transaction.objectStore(storeName)
-    const request = operation(store)
-
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () =>
-      reject(new Error(request.error?.message ?? 'Database operation failed'))
-  })
-}
-
-export async function saveDecryptedMessage(message: Message): Promise<void> {
-  await performTransaction(STORES.MESSAGES, 'readwrite', (store) =>
-    store.put(message)
-  )
-}
-
-export async function saveDecryptedMessages(messages: Message[]): Promise<void> {
-  const database = await openDatabase()
-
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(STORES.MESSAGES, 'readwrite')
-    const store = transaction.objectStore(STORES.MESSAGES)
-
-    transaction.oncomplete = () => resolve()
-    transaction.onerror = () =>
-      reject(new Error(transaction.error?.message ?? 'Failed to save messages'))
-
-    for (const message of messages) {
-      store.put(message)
-    }
-  })
-}
-
-export async function getDecryptedMessage(
-  messageId: string
-): Promise<Message | null> {
-  const result = await performTransaction<Message | undefined>(
-    STORES.MESSAGES,
+export async function getStoredMessage(id: string): Promise<Message | null> {
+  const message = await transact<Message | undefined>(
+    [STORES.MESSAGES],
     'readonly',
-    (store) => store.get(messageId) as IDBRequest<Message | undefined>
+    (tx) => tx.objectStore(STORES.MESSAGES).get(id)
   )
-
-  return result ?? null
+  return message ?? null
 }
 
-export async function getDecryptedMessages(
-  roomId: string,
-  limit?: number
-): Promise<Message[]> {
-  const database = await openDatabase()
-
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(STORES.MESSAGES, 'readonly')
-    const store = transaction.objectStore(STORES.MESSAGES)
-    const index = store.index('room_id')
-    const request = index.getAll(roomId)
-
-    request.onsuccess = () => {
-      let results = request.result as Message[]
-      results = results.sort(
-        (a, b) =>
-          new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-      )
-
-      if (limit !== undefined && limit > 0) {
-        results = results.slice(-limit)
-      }
-
-      resolve(results)
-    }
-
-    request.onerror = () =>
-      reject(new Error(request.error?.message ?? 'Failed to get messages'))
-  })
+export async function getStoredMessages(roomId: string): Promise<Message[]> {
+  const messages = await transact<Message[]>(
+    [STORES.MESSAGES],
+    'readonly',
+    (tx) =>
+      tx
+        .objectStore(STORES.MESSAGES)
+        .index(ROOM_HISTORY_INDEX)
+        .getAll(IDBKeyRange.bound([roomId, ''], [roomId, AFTER_ANY_TIMESTAMP]))
+  )
+  return messages ?? []
 }
 
-export async function getLatestMessageTimestamp(
-  roomId: string
-): Promise<string | null> {
-  const database = await openDatabase()
-
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(STORES.MESSAGES, 'readonly')
-    const store = transaction.objectStore(STORES.MESSAGES)
-    const index = store.index('room_created')
-    const range = IDBKeyRange.bound([roomId, ''], [roomId, '\uffff'])
-    const request = index.openCursor(range, 'prev')
-
-    request.onsuccess = () => {
-      const cursor = request.result
-      if (cursor !== null) {
-        const message = cursor.value as Message
-        resolve(message.created_at)
-      } else {
-        resolve(null)
-      }
-    }
-
-    request.onerror = () =>
-      reject(
-        new Error(request.error?.message ?? 'Failed to get latest timestamp')
-      )
-  })
-}
-
-export async function deleteMessage(messageId: string): Promise<void> {
-  await performTransaction(STORES.MESSAGES, 'readwrite', (store) =>
-    store.delete(messageId)
+export async function storeMessage(message: Message): Promise<void> {
+  await transact([STORES.MESSAGES], 'readwrite', (tx) =>
+    tx.objectStore(STORES.MESSAGES).put(message)
   )
 }
 
-export async function updateMessageId(
-  oldId: string,
-  newId: string
+/**
+ * Another tab may have read the message in the meantime, and its text must
+ * not be lost
+ */
+export async function storeUnlessKnown(message: Message): Promise<void> {
+  await transact([STORES.MESSAGES], 'readwrite', (tx) => {
+    const messages = tx.objectStore(STORES.MESSAGES)
+    const known = messages.count(message.id)
+    known.onsuccess = () => {
+      if (known.result === 0) messages.put(message)
+    }
+    return known
+  })
+}
+
+/**
+ * What the server says about a message is handled while other news about the
+ * same one may be on the way. Reading, deciding and writing happen in one
+ * transaction, so no answer is based on something that has changed since.
+ * A message never takes an id that another one has
+ */
+export async function updateStoredMessage(
+  id: string,
+  change: (stored: Message) => Message | null
+): Promise<Message | null> {
+  let updated: Message | null = null
+
+  await transact([STORES.MESSAGES], 'readwrite', (tx) => {
+    const messages = tx.objectStore(STORES.MESSAGES)
+    const save = (message: Message): void => {
+      messages.put(message)
+      updated = message
+    }
+
+    const read = messages.get(id) as IDBRequest<Message | undefined>
+    read.onsuccess = () => {
+      const changed = read.result === undefined ? null : change(read.result)
+      if (changed === null) return
+      if (changed.id === id) {
+        save(changed)
+        return
+      }
+      const taken = messages.count(changed.id)
+      taken.onsuccess = () => {
+        if (taken.result > 0) return
+        messages.delete(id)
+        save(changed)
+      }
+    }
+    return read
+  })
+  return updated
+}
+
+/**
+ * Reading a message destroys the key that opened it. Saving the plaintext
+ * separately from the new ratchet state would lose the message for good if
+ * the tab closed in between, so both go in one transaction.
+ *
+ * A handshake is answered once, and an id belongs to one message. Adding
+ * either of them again fails and undoes the rest, so a first message that is
+ * delivered a second time stays closed, even when the server names someone
+ * else as its sender, and nothing that was stored is written over
+ */
+export async function storeReceivedMessage(
+  message: Message,
+  peer: PeerRecord,
+  answered: X3DHHeader | null
 ): Promise<void> {
-  const message = await getDecryptedMessage(oldId)
-  if (message) {
-    await deleteMessage(oldId)
-    message.id = newId
-    await saveDecryptedMessage(message)
-  }
-}
-
-export async function clearRoomMessages(roomId: string): Promise<void> {
-  const database = await openDatabase()
-
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(STORES.MESSAGES, 'readwrite')
-    const store = transaction.objectStore(STORES.MESSAGES)
-    const index = store.index('room_id')
-    const request = index.openCursor(IDBKeyRange.only(roomId))
-
-    request.onsuccess = () => {
-      const cursor = request.result
-      if (cursor !== null) {
-        cursor.delete()
-        cursor.continue()
+  await transact(
+    [
+      STORES.MESSAGES,
+      STORES.PEERS,
+      STORES.ONE_TIME_PREKEYS,
+      STORES.ANSWERED_HANDSHAKES,
+    ],
+    'readwrite',
+    (tx) => {
+      if (answered !== null) {
+        const { ephemeral_key, one_time_prekey } = answered
+        tx.objectStore(STORES.ANSWERED_HANDSHAKES).add({ ephemeral_key })
+        if (one_time_prekey !== null) {
+          tx.objectStore(STORES.ONE_TIME_PREKEYS).delete(one_time_prekey)
+        }
       }
+      tx.objectStore(STORES.PEERS).put(peer)
+      return tx.objectStore(STORES.MESSAGES).add(message)
     }
-
-    transaction.oncomplete = () => resolve()
-    transaction.onerror = () =>
-      reject(
-        new Error(transaction.error?.message ?? 'Failed to clear room messages')
-      )
-  })
-}
-
-export async function clearAllMessages(): Promise<void> {
-  await performTransaction(STORES.MESSAGES, 'readwrite', (store) => store.clear())
-}
-
-export async function getMessageCount(roomId: string): Promise<number> {
-  const database = await openDatabase()
-
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(STORES.MESSAGES, 'readonly')
-    const store = transaction.objectStore(STORES.MESSAGES)
-    const index = store.index('room_id')
-    const request = index.count(IDBKeyRange.only(roomId))
-
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () =>
-      reject(new Error(request.error?.message ?? 'Failed to count messages'))
-  })
-}
-
-export function closeDatabase(): void {
-  if (db !== null) {
-    db.close()
-    db = null
-  }
+  )
 }

@@ -5,17 +5,18 @@
 
 import type { JSX } from 'solid-js'
 import { createSignal, onCleanup, Show } from 'solid-js'
-import { MESSAGE_MAX_LENGTH } from '../../types'
+import { MESSAGE_MAX_LENGTH } from '../../config'
 import { wsManager } from '../../websocket'
 import { Button } from '../UI/Button'
 
 interface ChatInputProps {
   roomId: string
-  recipientId: string
   disabled?: boolean
   onSend?: (content: string) => void
   class?: string
 }
+
+const TYPING_PAUSE_MS = 2000
 
 export function ChatInput(props: ChatInputProps): JSX.Element {
   const [message, setMessage] = createSignal('')
@@ -28,23 +29,22 @@ export function ChatInput(props: ChatInputProps): JSX.Element {
   const canSend = (): boolean =>
     message().trim().length > 0 && !isOverLimit() && props.disabled !== true
 
+  const reportTyping = (typing: boolean): void => {
+    if (isTyping() === typing) return
+    setIsTyping(typing)
+    wsManager.send({
+      type: 'typing',
+      room_id: props.roomId,
+      is_typing: typing,
+    })
+  }
+
   const handleInput = (e: Event): void => {
     const target = e.target as HTMLInputElement
     setMessage(target.value)
-
-    if (!isTyping()) {
-      setIsTyping(true)
-      wsManager.sendTypingIndicator(props.roomId, true)
-    }
-
-    if (typingTimeout !== undefined) {
-      clearTimeout(typingTimeout)
-    }
-
-    typingTimeout = setTimeout(() => {
-      setIsTyping(false)
-      wsManager.sendTypingIndicator(props.roomId, false)
-    }, 2000)
+    reportTyping(true)
+    clearTimeout(typingTimeout)
+    typingTimeout = setTimeout(() => reportTyping(false), TYPING_PAUSE_MS)
   }
 
   const handleSend = (): void => {
@@ -53,12 +53,7 @@ export function ChatInput(props: ChatInputProps): JSX.Element {
     const content = message().trim()
     props.onSend?.(content)
     setMessage('')
-
-    if (isTyping()) {
-      setIsTyping(false)
-      wsManager.sendTypingIndicator(props.roomId, false)
-    }
-
+    reportTyping(false)
     inputRef?.focus()
   }
 
@@ -70,12 +65,8 @@ export function ChatInput(props: ChatInputProps): JSX.Element {
   }
 
   onCleanup(() => {
-    if (typingTimeout !== undefined) {
-      clearTimeout(typingTimeout)
-    }
-    if (isTyping()) {
-      wsManager.sendTypingIndicator(props.roomId, false)
-    }
+    clearTimeout(typingTimeout)
+    reportTyping(false)
   })
 
   return (

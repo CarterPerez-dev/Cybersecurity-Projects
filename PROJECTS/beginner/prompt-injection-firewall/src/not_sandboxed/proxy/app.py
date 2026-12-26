@@ -110,6 +110,7 @@ def build_app(
         secret = policy.canaries[0] if policy.canaries else ""
     )
     log = audit or audit_log_from_env(config.PROXY_AUDIT_PATH_VAR)
+    firewall = Firewall(policy, registry = registry or {})
 
     @app.get("/healthz")
     def healthz() -> dict[str, str | bool]:
@@ -121,7 +122,6 @@ def build_app(
 
     @app.post("/v1/chat/completions")
     def completions(request: ChatRequest) -> dict[str, Any]:
-        firewall = Firewall(policy, registry = registry or {})
         ctx = infer_context(request.messages)
 
         inbound = firewall.inspect(ctx)

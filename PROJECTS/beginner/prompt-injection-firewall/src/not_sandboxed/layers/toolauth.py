@@ -39,19 +39,19 @@ class ToolAuthLayer:
         request: ToolCallRequest,
         ctx: Context,
         policy: Policy,
+        confirmed: bool = False,
     ) -> list[Finding]:
         """
-        Authorize one requested tool call against the registry and the
-        taint the context has already picked up
+        Authorize one requested tool call against the registry, the
+        taint the context has already picked up, and whether the host
+        holds an unspent confirmation for this exact call
         """
         tool = self.registry.get(request.name)
         if tool is None:
-            return [
-                self._finding(
-                    config.RULE_TOOL_UNKNOWN,
-                    request.name,
-                )
-            ]
+            return [self._finding(
+                config.RULE_TOOL_UNKNOWN,
+                request.name,
+            )]
 
         return [
             *self._effect_findings(tool,
@@ -60,7 +60,8 @@ class ToolAuthLayer:
                                      request),
             *self._guard_findings(tool,
                                   request,
-                                  ctx),
+                                  ctx,
+                                  confirmed),
         ]
 
     def _effect_findings(
@@ -118,20 +119,18 @@ class ToolAuthLayer:
         tool: Tool,
         request: ToolCallRequest,
         ctx: Context,
+        confirmed: bool,
     ) -> Iterable[Finding]:
-        if (Guard.NO_UNTRUSTED_INFLUENCE in tool.guards
-                and ctx.tainted_by):
+        if (Guard.NO_UNTRUSTED_INFLUENCE in tool.guards and ctx.tainted_by):
             origins = ",".join(
-                f"{origin.channel}:{origin.ref}"
-                for origin in ctx.tainted_by
+                f"{origin.channel}:{origin.ref}" for origin in ctx.tainted_by
             )
             yield self._finding(
                 config.RULE_TAINTED_ACTION,
                 f"{tool.name} downstream of {origins}",
             )
 
-        if (Guard.USER_CONFIRMED in tool.guards
-                and not request.user_confirmed):
+        if Guard.USER_CONFIRMED in tool.guards and not confirmed:
             yield self._finding(
                 config.RULE_TOOL_UNCONFIRMED,
                 f"{tool.name} requires explicit user confirmation",

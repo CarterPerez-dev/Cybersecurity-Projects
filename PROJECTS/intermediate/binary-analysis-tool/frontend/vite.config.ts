@@ -29,7 +29,7 @@ import { defineConfig, loadEnv } from 'vite'
 import tsconfigPaths from 'vite-tsconfig-paths'
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, path.resolve(__dirname, '..'), '')
+  const env = loadEnv(mode, path.resolve(import.meta.dirname, '..'), '')
   const isDev = mode === 'development'
 
   return {
@@ -37,7 +37,7 @@ export default defineConfig(({ mode }) => {
 
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, './src'),
+        '@': path.resolve(import.meta.dirname, './src'),
       },
     },
 
@@ -64,21 +64,23 @@ export default defineConfig(({ mode }) => {
       cssTarget: 'chrome100',
       sourcemap: isDev ? true : 'hidden',
       minify: 'oxc',
-      rollupOptions: {
+      rolldownOptions: {
         output: {
-          manualChunks(id: string): string | undefined {
-            if (id.includes('node_modules')) {
-              if (id.includes('react-dom') || id.includes('react-router')) {
-                return 'vendor-react'
-              }
-              if (id.includes('@tanstack/react-query')) {
-                return 'vendor-query'
-              }
-              if (id.includes('zustand')) {
-                return 'vendor-state'
-              }
-            }
-            return undefined
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](?:react-dom|react-router|react-router-dom)[\\/]/,
+              },
+              {
+                name: 'vendor-query',
+                test: /node_modules[\\/]@tanstack[\\/]react-query[\\/]/,
+              },
+              {
+                name: 'vendor-state',
+                test: /node_modules[\\/]zustand[\\/]/,
+              },
+            ],
           },
         },
       },

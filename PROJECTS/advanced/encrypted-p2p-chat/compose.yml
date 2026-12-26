@@ -1,5 +1,7 @@
-# ©AngelaMos | 2025
-# Production Docker Compose
+# ©AngelaMos | 2026
+# compose.yml
+
+name: encrypted-p2p-chat
 
 services:
   postgres:
@@ -8,32 +10,34 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-chat_auth}
       POSTGRES_USER: ${POSTGRES_USER:-chat_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and fill it in}
       POSTGRES_INITDB_ARGS: "-E UTF8 --locale=C"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql
     networks:
       - chat_network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-chat_user}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-chat_user} -d ${POSTGRES_DB:-chat_auth}"]
       interval: 10s
       timeout: 5s
       retries: 5
     restart: always
 
   surrealdb:
-    image: surrealdb/surrealdb:v3.3.5
+    image: surrealdb/surrealdb:v4.0.2
     container_name: chat-surrealdb
-    command: start --log trace --user root --pass ${SURREAL_PASSWORD:?SURREAL_PASSWORD required} rocksdb:/data/database.db
+    # The image runs as a user that cannot write to a new named volume
+    user: "0:0"
+    command: start --log warn rocksdb:/data/database.db
     environment:
-      - SURREAL_USER=root
-      - SURREAL_PASS=${SURREAL_PASSWORD}
+      SURREAL_USER: root
+      SURREAL_PASS: ${SURREAL_PASSWORD:?copy .env.example to .env and fill it in}
     volumes:
       - surreal_data:/data
     networks:
       - chat_network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "/surreal", "isready", "--endpoint", "http://localhost:8000"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -42,13 +46,7 @@ services:
   redis:
     image: redis:8-alpine
     container_name: chat-redis
-    command: >
-      redis-server
-      --appendonly yes
-      --maxmemory 2gb
-      --maxmemory-policy allkeys-lru
-      --save 60 1000
-      --loglevel warning
+    command: redis-server --appendonly yes --loglevel warning
     volumes:
       - redis_data:/data
     networks:
@@ -64,18 +62,20 @@ services:
     build:
       context: .
       dockerfile: conf/docker/prod/fastapi.dockerfile
+    image: encrypted-p2p-chat-backend:latest
     container_name: chat-backend
     environment:
-      ENV: ${ENV:-production}
-      DEBUG: ${DEBUG:-false}
-      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY required}
+      ENV: production
+      DEBUG: "false"
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-chat_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-chat_auth}
       SURREAL_URL: ws://surrealdb:8000
       SURREAL_PASSWORD: ${SURREAL_PASSWORD}
       REDIS_URL: redis://redis:6379
       RP_ID: ${RP_ID:-localhost}
       RP_NAME: ${RP_NAME:-Encrypted P2P Chat}
-      RP_ORIGIN: ${RP_ORIGIN:-https://localhost}
+      RP_ORIGIN: ${RP_ORIGIN:-http://localhost:38180}
+      # Only nginx can reach this container, and it reports the real client
+      FORWARDED_ALLOW_IPS: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     expose:
       - "8000"
     depends_on:
@@ -93,12 +93,13 @@ services:
     build:
       context: .
       dockerfile: conf/docker/prod/vite.dockerfile
+    image: encrypted-p2p-chat-frontend:latest
     container_name: chat-nginx
     ports:
       - "127.0.0.1:${NGINX_HTTP_PORT:-38180}:80"
-      - "127.0.0.1:${NGINX_HTTPS_PORT:-38443}:443"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     networks:
       - chat_network
     restart: always
@@ -106,12 +107,8 @@ services:
 networks:
   chat_network:
     driver: bridge
-    name: chat_network
 
 volumes:
   postgres_data:
-    name: chat_postgres_data
   surreal_data:
-    name: chat_surreal_data
   redis_data:
-    name: chat_redis_data

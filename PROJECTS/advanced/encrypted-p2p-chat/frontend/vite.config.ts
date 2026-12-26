@@ -5,35 +5,34 @@
 
 import path from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
-import { defineConfig } from 'vite'
 import solid from 'vite-plugin-solid'
+import { defineConfig } from 'vitest/config'
+
+const BACKEND = 'http://backend:8000'
 
 export default defineConfig({
   plugins: [solid(), tailwindcss()],
-  envDir: '../',
   resolve: {
     alias: {
-      '~': path.resolve(__dirname, './src'),
+      '~': path.resolve(import.meta.dirname, './src'),
     },
   },
   server: {
     port: 5173,
     host: true,
+    allowedHosts: true,
     proxy: {
       '/api': {
-        target: 'http://backend:8000',
+        target: BACKEND,
         changeOrigin: true,
+        rewrite: (url) => url.replace(/^\/api/, ''),
       },
-      '/ws': {
-        target: 'ws://backend:8000',
-        ws: true,
-      },
+      '/ws': { target: BACKEND, ws: true },
     },
   },
   build: {
     target: 'esnext',
     outDir: 'dist',
-    sourcemap: true,
     rollupOptions: {
       output: {
         manualChunks: {

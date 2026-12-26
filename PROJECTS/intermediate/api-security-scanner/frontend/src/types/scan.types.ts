@@ -5,7 +5,7 @@
 
 import type { ScanStatus, ScanTestType, Severity } from '@/config/constants'
 
-export type { ScanTestType, ScanStatus, Severity }
+export type { ScanStatus, ScanTestType, Severity }
 
 export interface TestResult {
   id: number

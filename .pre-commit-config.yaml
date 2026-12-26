@@ -4,7 +4,7 @@ repos:
   # .github/workflows/lint.yml reads it from this file so CI and the
   # local hook can never lint with two different rule sets.
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.3
+    rev: v0.17.6
     hooks:
       # Beginner projects
       - id: ruff
@@ -23,12 +23,6 @@ repos:
         name: ruff check (dns-lookup)
         args: [--fix, --exit-non-zero-on-fix]
         files: ^PROJECTS/beginner/dns-lookup/
-        exclude: (\.venv|__pycache__|\.pytest_cache)/
-
-      - id: ruff
-        name: ruff check (metadata-scrubber-tool)
-        args: [--fix, --exit-non-zero-on-fix]
-        files: ^PROJECTS/beginner/metadata-scrubber-tool/
         exclude: (\.venv|__pycache__|\.pytest_cache)/
 
       - id: ruff

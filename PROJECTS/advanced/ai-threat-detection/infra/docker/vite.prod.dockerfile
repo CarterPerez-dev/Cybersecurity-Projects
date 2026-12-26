@@ -3,16 +3,16 @@
 #
 # Multi-stage production Dockerfile for the Vite frontend
 #
-# Builder stage: node:24-alpine with corepack pnpm, runs
+# Builder stage: node:26-alpine with a pinned pnpm, runs
 # frozen-lockfile install and pnpm build to produce the
 # dist output. Runtime stage: nginx:alpine, removes the
 # default config, copies vigil.conf and the built assets
 # to the nginx html root. Includes a HEALTHCHECK on /health.
 # Connects to compose.yml, infra/nginx/vigil.conf
 
-FROM node:25-alpine AS builder
+FROM node:26-alpine AS builder
 
-RUN corepack enable && corepack prepare pnpm@10.29.1 --activate
+RUN npm install -g pnpm@10.29.1
 
 WORKDIR /app
 

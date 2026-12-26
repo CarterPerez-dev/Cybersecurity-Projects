@@ -83,7 +83,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-monitor}
       POSTGRES_DB: ${POSTGRES_DB:-monitor}
     volumes:
-      - pgdata-dev:/var/lib/postgresql/data
+      - pgdata-dev:/var/lib/postgresql
     networks:
       - backend
     healthcheck:

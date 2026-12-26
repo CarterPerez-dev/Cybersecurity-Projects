@@ -5,8 +5,9 @@
 
 import type { JSX } from 'solid-js'
 import { Show } from 'solid-js'
-import { getUserStatus } from '../../stores'
-import type { Participant, Room } from '../../types'
+import { useStore } from '../../lib/use-store'
+import { $presenceByUser, getOtherParticipant } from '../../stores'
+import type { Participant, PresenceStatus, Room } from '../../types'
 import { IconButton } from '../UI/IconButton'
 import { EncryptionBadge } from './EncryptionBadge'
 import { OnlineStatus } from './OnlineStatus'
@@ -19,18 +20,15 @@ interface ChatHeaderProps {
 }
 
 export function ChatHeader(props: ChatHeaderProps): JSX.Element {
-  const otherParticipant = (): Participant | null => {
-    if (props.room?.type !== 'direct') return null
-    return props.room.participants[0] ?? null
-  }
+  const presence = useStore($presenceByUser)
 
-  const displayName = (): string => {
-    const room = props.room
-    if (room === null) return 'CHAT'
-    if (room.name !== undefined && room.name !== null) return room.name
-    const other = otherParticipant()
-    return other?.display_name ?? other?.username ?? 'CHAT'
-  }
+  const otherParticipant = (): Participant | null =>
+    getOtherParticipant(props.room)
+
+  const status = (userId: string): PresenceStatus =>
+    presence()[userId]?.status ?? 'offline'
+
+  const displayName = (): string => otherParticipant()?.display_name ?? 'CHAT'
 
   const initials = (): string => {
     const name = displayName()
@@ -50,30 +48,34 @@ export function ChatHeader(props: ChatHeaderProps): JSX.Element {
             <Show when={otherParticipant()} keyed>
               {(participant) => (
                 <div class="absolute -bottom-1 -right-1">
-                  <OnlineStatus
-                    status={getUserStatus(participant.user_id)}
-                    size="sm"
-                  />
+                  <OnlineStatus status={status(participant.user_id)} size="sm" />
                 </div>
               )}
             </Show>
           </div>
 
           <div>
-            <h2 class="font-pixel text-xs text-white">{displayName()}</h2>
+            <h2 class="font-pixel text-xs text-white break-all">
+              {displayName()}{' '}
+              <Show when={otherParticipant()} keyed>
+                {(participant) => (
+                  <span class="text-[8px] text-gray">
+                    @{participant.username}
+                  </span>
+                )}
+              </Show>
+            </h2>
             <div class="flex items-center gap-2 mt-0.5">
               <Show when={props.room?.is_encrypted}>
                 <EncryptionBadge isEncrypted showLabel size="sm" />
               </Show>
-              <Show when={props.room?.type === 'group'}>
-                <span class="font-pixel text-[8px] text-gray">
-                  {props.room?.participants.length ?? 0} MEMBERS
-                </span>
-              </Show>
               <Show when={otherParticipant()} keyed>
                 {(participant) => (
-                  <span class="font-pixel text-[8px] text-gray uppercase">
-                    {getUserStatus(participant.user_id)}
+                  <span
+                    class="font-pixel text-[8px] text-gray uppercase"
+                    data-presence={status(participant.user_id)}
+                  >
+                    {status(participant.user_id)}
                   </span>
                 )}
               </Show>
@@ -86,7 +88,7 @@ export function ChatHeader(props: ChatHeaderProps): JSX.Element {
             <IconButton
               icon={<InfoIcon />}
               onClick={props.onInfoClick}
-              ariaLabel="Room info"
+              ariaLabel="Verify encryption"
               size="sm"
             />
           </Show>

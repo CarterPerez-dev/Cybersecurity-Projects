@@ -1,74 +1,70 @@
 # System Architecture
 
-This document describes the full architecture of the encrypted P2P chat application. It implements a subset of the Signal Protocol (X3DH + Double Ratchet) for end-to-end encryption, with WebAuthn/Passkeys for passwordless authentication. The server is a relay that stores ciphertext blobs and never sees plaintext message content.
+This document describes the full architecture of the encrypted P2P chat application. It implements Signal's X3DH and Double Ratchet for end-to-end encryption, with WebAuthn passkeys for passwordless authentication. The server is a relay that stores ciphertext blobs and never sees plaintext message content.
 
-Everything that follows is grounded in the actual source code. File references use the format `filename.py:line-range` relative to the backend `app/` or frontend `src/` directory.
+Everything that follows is grounded in the actual source code. File references name the file and, where it helps, the function in it.
 
 ---
 
 ## High-Level Architecture
 
 ```
- HTTPS (TLS)
- ┌────────────────────────────────────────────────────────────┐
- │ Client Browser │
- │ ┌──────────────────────────────────────────────────────┐ │
- │ │ SolidJS 1.9 + TypeScript 5.9 │ │
- │ │ ┌──────────────┐ ┌──────────────┐ ┌────────────┐ │ │
- │ │ │ WebCrypto │ │ IndexedDB │ │ nanostores │ │ │
- │ │ │ X25519 │ │ Private │ │ Reactive │ │ │
- │ │ │ Ed25519 │ │ Keys │ │ State │ │ │
- │ │ │ AES-256-GCM │ │ Ratchet │ │ │ │ │
- │ │ │ HKDF-SHA256 │ │ States │ │ │ │ │
- │ │ └──────────────┘ └──────────────┘ └────────────┘ │ │
- │ └──────────────────────────┬───────────────────────────┘ │
- │ │ │
- └──────────────────────────────┼──────────────────────────────┘
- │
- HTTPS + WSS │
- │
- ┌──────────────────────────────┼──────────────────────────────┐
- │ Nginx Reverse Proxy │ │
- │ ┌───────────────────────────┴──────────────────────────┐ │
- │ │ /api/* ──────► HTTP ──────► FastAPI :8000 │ │
- │ │ /ws ──────► WS ──────► FastAPI :8000 │ │
- │ │ /* ──────► Static files (SolidJS build) │ │
- │ └──────────────────────────────────────────────────────┘ │
- └──────────────────────────────┬──────────────────────────────┘
- │
- ┌──────────────────────────────┼──────────────────────────────┐
- │ FastAPI Backend │ │
- │ (Python 3.13, ORJSONResponse, async/await throughout) │
- │ ┌──────────────────────────────────────────────────────┐ │
- │ │ Routers: auth, rooms, encryption, websocket │ │
- │ │ Services: auth, prekey, message, presence, websocket│ │
- │ │ Core: x3dh, double_ratchet, passkey, surreal, redis │ │
- │ └────────┬──────────────┬──────────────┬───────────────┘ │
- │ │ │ │ │
- └───────────┼──────────────┼──────────────┼───────────────────┘
- │ │ │
- asyncpg │ WebSocket │ redis. │
- (TCP 5432) │ (WS 8000) │ asyncio │
- │ │ (TCP 6379) │
- ┌───────────┴──┐ ┌───────┴──────┐ ┌───┴────────────┐
- │ PostgreSQL │ │ SurrealDB │ │ Redis 8 │
- │ 16-alpine │ │ (latest) │ │ (alpine) │
- │ │ │ │ │ │
- │ Auth data │ │ Messages │ │ Challenges │
- │ Credentials │ │ Presence │ │ Rate limits │
- │ X3DH keys │ │ Rooms │ │ │
- │ Ratchet │ │ Live │ │ TTL-based │
- │ states │ │ queries │ │ auto-expiry │
- └──────────────┘ └──────────────┘ └────────────────┘
+┌────────────────────────────────────────────────────────────────────┐
+│ Client Browser (SolidJS 1.9 + TypeScript 5.9)                      │
+│                                                                    │
+│ ┌────────────────┐ ┌────────────────┐ ┌────────────────┐           │
+│ │ WebCrypto      │ │ IndexedDB      │ │ nanostores     │           │
+│ │                │ │                │ │                │           │
+│ │ X25519         │ │ Private keys   │ │ Rooms          │           │
+│ │ Ed25519        │ │ Ratchet        │ │ Messages       │           │
+│ │ AES-256-GCM    │ │ sessions       │ │ Presence       │           │
+│ │ HKDF, HMAC     │ │ Message text   │ │ Typing         │           │
+│ │ SHA-256, 512   │ │                │ │                │           │
+│ └────────────────┘ └────────────────┘ └────────────────┘           │
+└────────────────────────────────────────────────────────────────────┘
+                                  │
+                                  │  HTTPS + WSS (plain HTTP on localhost)
+                                  │
+┌────────────────────────────────────────────────────────────────────┐
+│ nginx (one origin for everything)                                  │
+│                                                                    │
+│ /api/*  -->  HTTP       -->  FastAPI :8000, with /api removed      │
+│ /ws     -->  WebSocket  -->  FastAPI :8000                         │
+│ /*      -->  static files (the SolidJS build)                      │
+└────────────────────────────────────────────────────────────────────┘
+                                  │
+                                  │
+                                  │
+┌────────────────────────────────────────────────────────────────────┐
+│ FastAPI backend (Python 3.13, async, one process)                  │
+│                                                                    │
+│ Routers:   auth, rooms, encryption, websocket                      │
+│ Services:  auth, prekey, message, presence, websocket              │
+│ Core:      passkey, sessions, sockets, surreal, redis              │
+└────────────────────────────────────────────────────────────────────┘
+           │                       │                       │
+   asyncpg │             WebSocket │         redis.asyncio │
+           │                       │                       │
+┌────────────────────┐  ┌────────────────────┐  ┌────────────────────┐
+│ PostgreSQL 18      │  │ SurrealDB 4        │  │ Redis 8            │
+│                    │  │                    │  │                    │
+│ Users              │  │ Ciphertext         │  │ Sign-in challenges │
+│ Passkeys           │  │ Rooms              │  │ Sessions           │
+│ (public half)      │  │ Presence           │  │                    │
+│ Chat keys          │  │ Live query feeds   │  │ Keys expire        │
+│ (public half)      │  │ new messages       │  │ on their own       │
+└────────────────────┘  └────────────────────┘  └────────────────────┘
 ```
 
 A few things worth noting about this diagram:
 
-1. All three databases serve distinct purposes. PostgreSQL handles relational data that requires ACID transactions (users, credentials, cryptographic keys). SurrealDB handles real-time data that benefits from live query push notifications (messages, presence). Redis handles ephemeral data that needs automatic expiry (WebAuthn challenges, rate limit counters).
+1. All three databases serve distinct purposes. PostgreSQL handles relational data that requires ACID transactions (users, credentials, public keys). SurrealDB handles chat data that benefits from live query push notifications (messages, rooms, presence). Redis handles short-lived data that needs automatic expiry (WebAuthn challenges, sessions).
 
-2. The WebSocket connection between client and FastAPI is the primary channel for real-time messaging. HTTP is used only for auth flows and key management.
+2. The WebSocket connection between client and FastAPI is the primary channel for real-time messaging. HTTP is used for sign-in, public keys, the list of conversations, and message history.
 
 3. The client does all encryption and decryption. The server receives ciphertext and stores it as-is. This is the central design constraint that everything else follows from.
+
+4. There is a fourth place where data lives, and it holds the most valuable part. Private keys, ratchet sessions, and the readable history exist only in the browser's IndexedDB.
 
 ---
 
@@ -76,54 +72,64 @@ A few things worth noting about this diagram:
 
 ### FastAPI Backend
 
-**Purpose:** API server that handles authentication, key management, message relay, and WebSocket connections.
+**Purpose:** API server that handles authentication, public keys, message relay, and WebSocket connections.
 
-**Key File:** `factory.py`
+**Key File:** `backend/app/factory.py`
 
 The application uses the factory pattern. `create_app` builds the FastAPI instance:
 
 ```
 create_app (factory.py)
- ├── FastAPI(
- │ title = settings.APP_NAME,
- │ default_response_class = ORJSONResponse,
- │ lifespan = lifespan,
- │ )
- ├── CORSMiddleware (factory.py)
- ├── GZipMiddleware, minimum_size=1000 (factory.py)
- ├── register_exception_handlers (factory.py)
- ├── Root endpoint "/" (factory.py)
- ├── Health endpoint "/health" (factory.py)
- └── Routers:
- ├── auth_router → /auth/*
- ├── rooms_router → /rooms/*
- ├── encryption_router → /encryption/*
- └── websocket_router → /ws
+  ├── FastAPI(
+  │     title    = settings.APP_NAME,
+  │     docs_url = "/docs" in development, otherwise None,
+  │     lifespan = lifespan,
+  │   )
+  ├── app.state.limiter (slowapi)
+  ├── CORSMiddleware
+  ├── GZipMiddleware, minimum_size = 1000
+  ├── register_exception_handlers
+  ├── Root endpoint "/"
+  ├── Health endpoint "/health"
+  └── Routers:
+      ├── auth_router        /auth/*
+      ├── rooms_router       /rooms/*
+      ├── encryption_router  /encryption/*
+      └── websocket_router   /ws
 ```
 
-The lifespan manager runs database connections on startup and disconnections on shutdown:
+The lifespan manager connects to the stores on startup and disconnects on shutdown:
 
 ```
 lifespan(app) (factory.py)
- Startup:
- 1. await init_db → PostgreSQL tables via SQLModel
- 2. await redis_manager.connect → Redis connection pool
- 3. await surreal_db.connect → SurrealDB WebSocket connection
- Shutdown:
- 1. await redis_manager.disconnect
- 2. await surreal_db.disconnect
+  Startup:
+    1. redis_manager.connect()         Redis pool, checked with a ping
+    2. surreal_db.connect()            WebSocket to SurrealDB, tables, indexes
+    3. surreal_db.clear_presence()     Nobody is online before they connect
+    4. message_service.deliver_forever() as a background task
+  Shutdown:
+    1. Cancel the background task
+    2. redis_manager.disconnect()
+    3. surreal_db.disconnect()
+    4. engine.dispose()                Close the PostgreSQL pool
 ```
 
-The startup order matters. PostgreSQL is initialized first because the auth tables must exist before any request processing. Redis and SurrealDB follow because they depend on having a running application context. If any of these fail, the application does not start.
+If Redis or SurrealDB cannot be reached, the application does not start. PostgreSQL is not opened here. SQLAlchemy connects when the first query runs, and by then the tables exist, because the container runs `alembic upgrade head` before it starts uvicorn.
+
+`/health` asks each of the three databases for an answer right now and returns 503 if any of them is unreachable. In production, Docker uses it to decide whether the backend is ready.
 
 **Interfaces:**
 
 | Route Prefix | Purpose | Key Endpoints |
 |---|---|---|
-| `/auth` | WebAuthn registration + login + session | `register/begin`, `register/complete`, `authenticate/begin`, `authenticate/complete`, `me`, `logout`, `users/search` |
-| `/encryption` | Public prekey bundle storage and lookup | `prekey-bundle/{id}`, `upload-keys/{id}` |
-| `/rooms` | Chat room CRUD (membership-gated) | List, create, get, delete, get messages |
+| `/auth` | WebAuthn registration + login + session | `POST register/begin`, `POST register/complete`, `POST authenticate/begin`, `POST authenticate/complete`, `GET me`, `POST logout`, `POST users/search` |
+| `/encryption` | Your own public keys, and prekey bundles of others | `GET keys`, `POST keys`, `GET prekey-bundle/{user_id}` |
+| `/rooms` | Conversations (members only) | `POST` open one, `GET` list, `GET {room_id}`, `GET {room_id}/messages`, `DELETE {room_id}` (owner only) |
 | `/ws` | WebSocket endpoint (session-cookie authenticated) | Real-time messaging, typing, presence, receipts |
+
+From the browser, the first three are reached under `/api`, for example `/api/rooms`. nginx removes the prefix.
+
+Two of these deserve a comment. `GET keys` and `POST keys` take no user id. They act on the user the session belongs to, because whoever can publish keys for an account can read everything sent to it. And `prekey-bundle/{user_id}` needs a session and is rate limited, because each call uses up one of the target's one-time prekeys.
 
 ---
 
@@ -131,158 +137,203 @@ The startup order matters. PostgreSQL is initialized first because the auth tabl
 
 **Purpose:** Real-time bidirectional communication for messaging, typing indicators, presence updates, and read receipts.
 
-**Key Files:** `core/websocket_manager.py`, `api/websocket.py`, `services/websocket_service.py`
+**Key Files:** `core/websocket_manager.py`, `api/websocket.py`, `services/websocket_service.py`, `services/message_service.py`
 
-The `ConnectionManager` class (`websocket_manager.py`) is the center of the real-time system. It maintains three dictionaries:
+The `ConnectionManager` class (`websocket_manager.py`) is the center of the real-time system. It holds one dictionary, from user ids to their open sockets:
 
 ```python
-self.active_connections: dict[UUID, list[WebSocket]] = {}
-self.live_query_ids: dict[UUID, str] = {}
-self.heartbeat_tasks: dict[UUID, asyncio.Task] = {}
+        self.connections: dict[UUID, list[Connection]] = {}
 ```
 
-The first maps user IDs to lists of WebSocket connections. Each user can have up to 5 simultaneous connections (`WS_MAX_CONNECTIONS_PER_USER = 5`, `config.py`). This supports multi-device usage without exhausting server resources. When a sixth connection attempt arrives, the manager sends an error and closes the socket (`websocket_manager.py`).
+A `Connection` keeps the socket together with the user, the session token that opened it, whether its tab is visible, a queue of messages that are waiting to go out (`outbox`), and a `throttle` for the ones that come in. Each user can have up to 5 simultaneous connections (`WS_MAX_CONNECTIONS_PER_USER`). This supports several open tabs without letting one account exhaust server resources. A sixth connection is answered with a `max_connections` error and closed.
 
 **Connection lifecycle:**
 
 ```
-connect(websocket, user_id) (websocket_manager.py)
- 1. Accept WebSocket
- 2. Check connection limit (max 5 per user)
- 3. Add to active_connections pool
- 4. Set user online via presence_service
- 5. Start heartbeat loop (30s interval)
- 6. Subscribe to SurrealDB live query for user's messages
- 7. Return True
-
-disconnect(websocket, user_id) (websocket_manager.py)
- 1. Remove WebSocket from user's connection list
- 2. If last connection:
- a. Set user offline via presence_service
- b. Kill SurrealDB live query
- c. Cancel heartbeat task
+websocket_endpoint(websocket) (api/websocket.py)
+  1. Origin not in settings.allowed_origins?   Refuse (4403), never accept
+  2. Accept
+  3. No valid session for the cookie?          Close with 4401
+  4. connection_manager.connect
+       Already 5 sockets?                      Error max_connections, close
+  5. _serve starts two tasks for this socket:
+       transmit                                Sends what is in the outbox
+       keep_alive                              Heartbeat and session check
+     and introduces the user:
+       announce                                Tells contacts they are here
+       send_contacts_to                        Tells them who else is here
+     then _listen reads a message, hands it to
+     websocket_service.route_message, waits if pace says so, and
+     starts over, until the client is gone or transmit has given
+     it up
+  6. Always, at the end:
+       connection_manager.disconnect           Forget the socket
+       announce                                Tell contacts what is left:
+                                               another tab, or nobody
 ```
 
-**Heartbeat:** The `_heartbeat_loop` method (`websocket_manager.py`) sends a ping every `WS_HEARTBEAT_INTERVAL` seconds (30s, from `config.py`). If the send fails, the connection is marked dead and disconnected. This catches silently dropped connections that TCP keepalive alone would miss.
+The Origin check comes first for a reason. Browsers attach cookies to a WebSocket opened by any page, and CORS does not apply to WebSockets. Without the check, a malicious website could open a socket with the visitor's session and receive their messages. The session check comes after accepting, because a browser only learns the close code of a connection that was accepted. 4401 is what tells the client to show the login page instead of reconnecting forever.
 
-**Live query subscription:** When a user connects, `_subscribe_to_messages` (`websocket_manager.py`) registers a SurrealDB live query that watches for new messages where the user is the recipient. SurrealDB pushes new messages to the server in real-time through this subscription. The callback wraps updates and dispatches them through `_handle_live_message` (`websocket_manager.py`), which forwards the encrypted payload to all of the user's active WebSocket connections.
+**Heartbeat:** The `keep_alive` method (`websocket_manager.py`) runs once per connection and wakes up every `WS_HEARTBEAT_INTERVAL` seconds (30 by default). It looks the session up again. If the session has expired, was signed out, or belongs to a deactivated account, the socket is closed with 4401. Otherwise a `heartbeat` message goes out, which also keeps proxies from dropping an idle connection.
 
-**Message routing:** The WebSocket endpoint (`websocket.py`) is thin. It accepts connections, delegates to `connection_manager.connect`, and then sits in a loop reading JSON messages. Each message gets routed by `websocket_service.route_message`, which dispatches based on the `type` field:
+**Delivery:** One background task per process, `deliver_forever` in `message_service.py`, delivers every message to its recipient. It reads from `new_messages` in `surreal_manager.py`, which runs a single SurrealDB live query for all messages:
 
-```
-route_message(websocket, user_id, message) (backend/app/services/websocket_service.py)
- ├── "encrypted_message" → handle_encrypted_message
- ├── "typing" → handle_typing_indicator
- ├── "presence" → handle_presence_update
- ├── "receipt" → handle_read_receipt
- ├── "heartbeat" → handle_heartbeat
- └── unknown → send error response
+```python
+NEW_MESSAGES = "LIVE SELECT * FROM messages WHERE $event = 'CREATE'"
 ```
 
-**Dead connection cleanup:** When `send_message` (`websocket_manager.py`) fails to send to a connection, it collects the dead connection and calls `disconnect` on it. This prevents stale connections from accumulating.
+The condition matters, because marking a message as read updates its record, and without it every read receipt would deliver the message a second time. For each new record, `_deliver` queues an `encrypted_message` for every socket the recipient has open. If they have none, nothing is sent, and they load the message from the history later.
+
+If the connection to SurrealDB drops, the task waits two seconds, reconnects, and asks for what was stored in the meantime. It starts five seconds before the date of the last message it delivered (`SURREAL_REPLAY_OVERLAP`). The overlap is needed because a message gets its date before it is stored. Of two messages sent at almost the same moment, the one with the later date can show up first, and without the overlap the other one would be skipped. The task remembers the ids of the last 1,000 messages it delivered, so the overlap does not deliver anything twice.
+
+**One queue per socket:** Writing to a socket can block. When a client stops reading, because its laptop went to sleep or because it wants to cause trouble, the buffers on the way fill up, and the next write waits until there is room again. That may be never. The delivery task serves everybody, so it must not be the one that waits. That is why `Connection.send` only puts the message into the `outbox`, which never takes time, and the `transmit` task of that connection does the writing. Each socket can hold up nobody but itself.
+
+Every message in the outbox has a deadline, 30 seconds after it was queued (`WS_SEND_TIMEOUT_SECONDS`). If it is waiting for room in the buffer when the time is up, the connection is given up: its endpoint ends, and its place among the user's five is free again. The clock starts when the message is queued and not when its turn comes, and that makes a difference. A client that reads slowly, but never slowly enough to block a single write for 30 seconds, could otherwise fall behind without end. This way the outbox holds about 30 seconds of messages at most.
+
+In a measurement with one stalled client, the slowest delivery to another user took 1 ms.
+
+**Who ends a stalled connection:** Three parties could, and they are not equally quick.
+
+- **nginx in production** cuts off a client that has accepted nothing for 10 seconds (`send_timeout` in `conf/nginx/prod.nginx`). In a measurement with a client that never reads, that released the backend after 10.3 seconds.
+- **The backend** gives up after 30 seconds. In development this comes first, because `dev.nginx` leaves nginx at its default of 60 seconds.
+- **uvicorn** does not do it, although one might expect it to. It pings every client and closes the connection when no answer comes. But closing waits for the buffer to drain first, and it is the same buffer that does not move. For the same reason the TCP connection outlives the backend's decision, until nginx or the client closes it.
+
+**One pace per socket:** The other direction needs a limit as well. Almost every message a client sends makes the server query a database, so a client that never stops talking could keep it busy. `Throttle` in `core/throttle.py` lets each connection send 100 messages at once (`WS_BURST`) and 20 per second after that (`WS_MESSAGES_PER_SECOND`). Nothing is refused. The server reads the next message a little later, and what the client sends in the meantime waits on the client's side. That matters for read receipts, which come in bursts when somebody opens a chat with many unread messages, and none of which may get lost. The limit of 60 encrypted messages per minute is separate, and that one does refuse.
+
+**Message routing:** The WebSocket endpoint is thin. It sits in a loop reading JSON messages, and `route_message` in `websocket_service.py` acts on them based on the `type` field. Each type has a Pydantic schema that is checked before the handler runs:
+
+```
+route_message(connection, message) (services/websocket_service.py)
+  ├── "encrypted_message"  SendMessageWS   _send_message
+  ├── "typing"             SetTypingWS     _set_typing
+  ├── "presence"           SetPresenceWS   _set_presence
+  ├── "receipt"            MarkReadWS      _mark_read
+  ├── "heartbeat"          ignored
+  └── anything else        error unknown_type
+```
+
+A refused message is always answered, and the answer names the client's `temp_id`. A sender who is never told would believe the message was delivered.
+
+**Dead connection cleanup:** Nobody who sends has to deal with a socket that is already gone. `transmit` ends when the socket is closed, gone, or stalled. `_listen` ends when the client hangs up, or when `transmit` has ended. Either way the endpoint reaches its `finally` block, which does the cleanup. There is one place where a connection ends, and it always runs.
+
+**Presence:** Each tab reports whether it is visible, and the server keeps that per connection. `presence_of` in `websocket_manager.py` turns it into one answer per user: online if any of their tabs is in front of them, away if all of them are hidden, offline if there are none.
+
+**What lives in memory:** Open sockets do, and with them everything that is passed along without being stored: typing, presence changes, and read receipts travel straight from one socket to another inside the process. That is why production runs exactly one backend process. A second one would deliver messages just fine, because it would run its own live query, but a typing event that arrives in one process could never reach a socket in the other.
 
 ---
 
 ### Encryption Engine
 
-**Purpose:** Implements the Signal Protocol cryptographic primitives for end-to-end encryption.
+**Purpose:** Implements the Signal Protocol for end-to-end encryption, entirely in the browser.
 
-**Key Files:** `frontend/src/crypto/frontend/src/crypto/x3dh.ts`, `frontend/src/crypto/frontend/src/crypto/double-ratchet.ts`, `frontend/src/crypto/primitives.ts`
+**Key Files:** `frontend/src/crypto/x3dh.ts`, `frontend/src/crypto/double-ratchet.ts`, `frontend/src/crypto/identity.ts`, `frontend/src/crypto/primitives.ts`, `frontend/src/crypto/crypto-service.ts`
 
-The encryption system has two layers:
+The encryption system has three layers:
 
 1. **X3DH (Extended Triple Diffie-Hellman):** Establishes a shared secret between two users who have never communicated before, even if one of them is offline.
 
 2. **Double Ratchet:** Uses the X3DH shared secret to derive per-message encryption keys with forward secrecy. Every message gets a unique key, and compromising one key does not reveal past or future messages.
 
-**X3DHManager** (`frontend/src/crypto/x3dh.ts`) handles:
-- Key generation for identity keys (X25519 for DH, Ed25519 for signing)
-- Signed prekey generation with Ed25519 signatures (`frontend/src/crypto/x3dh.ts`)
-- One-time prekey generation (`frontend/src/crypto/x3dh.ts`)
-- Signed prekey verification (`frontend/src/crypto/x3dh.ts`)
-- Sender-side X3DH exchange (`frontend/src/crypto/x3dh.ts`)
-- Receiver-side X3DH exchange (`frontend/src/crypto/x3dh.ts`)
+3. **Crypto service:** Decides which session to use with which contact, keeps the keys on the server up to date, saves every change, and makes sure two tabs never do any of this at the same time.
 
-The X3DH exchange on the sender side (`perform_x3dh_sender`, lines 208-281) works like this:
+**X3DH** (`x3dh.ts`) handles:
+- Key generation for identity keys (`generateIdentityKeyPair`: X25519 for DH, Ed25519 for signing)
+- Signed prekey generation with Ed25519 signatures (`generateSignedPreKey`)
+- One-time prekey generation (`generateOneTimePreKeys`)
+- Signed prekey verification (`verifySignedPreKey`)
+- Sender-side X3DH exchange (`initiateX3DH`)
+- Receiver-side X3DH exchange (`receiveX3DH`)
+
+The exchange on the sender side works like this:
 
 ```
 Alice wants to message Bob (who might be offline):
 
 1. Alice fetches Bob's prekey bundle from server:
- - Bob's identity key (IK_B)
- - Bob's signed prekey (SPK_B) + signature
- - Bob's one-time prekey (OPK_B), if available
+   - Bob's identity key (IK_B) and his Ed25519 signing key
+   - Bob's signed prekey (SPK_B) + signature
+   - Bob's one-time prekey (OPK_B), if available
 
-2. Alice verifies SPK_B signature using Bob's Ed25519 identity key
+2. Alice verifies the SPK_B signature with Bob's Ed25519 key
 
 3. Alice generates ephemeral keypair (EK_A)
 
-4. Four DH operations:
- DH1 = X25519(IK_A_private, SPK_B) # Alice identity x Bob signed prekey
- DH2 = X25519(EK_A_private, IK_B) # Alice ephemeral x Bob identity
- DH3 = X25519(EK_A_private, SPK_B) # Alice ephemeral x Bob signed prekey
- DH4 = X25519(EK_A_private, OPK_B) # Alice ephemeral x Bob one-time prekey
- # (only if OPK available)
+4. Three or four DH operations:
+   DH1 = X25519(IK_A_private, SPK_B)     # Alice identity x Bob signed prekey
+   DH2 = X25519(EK_A_private, IK_B)      # Alice ephemeral x Bob identity
+   DH3 = X25519(EK_A_private, SPK_B)     # Alice ephemeral x Bob signed prekey
+   DH4 = X25519(EK_A_private, OPK_B)     # Alice ephemeral x Bob one-time prekey
+                                         # (only if OPK available)
 
 5. Concatenate: key_material = DH1 || DH2 || DH3 [|| DH4]
 
 6. Derive shared key via HKDF-SHA256:
- shared_key = HKDF(
- salt = 0x00 * 32,
- ikm = 0xFF * 32 || key_material,
- info = "X3DH",
- length = 32
- )
+   shared_key = HKDF(
+     salt   = 0x00 * 32,
+     ikm    = 0xFF * 32 || key_material,
+     info   = "X3DH",
+     length = 32
+   )
 
-7. Return: shared_key, associated_data (IK_A_pub || IK_B_pub), EK_A_pub
+7. Return: shared_key, associated_data, handshake
+   handshake       = Alice's X25519 and Ed25519 public keys,
+                     EK_A public key, SPK_B, and OPK_B if there was one
+   associated_data = Alice's X25519 and Ed25519 public keys
+                     || Bob's X25519 and Ed25519 public keys
+                     || both usernames and the handshake, as text
 ```
 
-The `0xFF * 32` prefix before the key material is a domain separator. This matches the Signal specification and prevents potential cross-protocol attacks.
+The `0xFF * 32` prefix before the key material is the F value of the X3DH specification. No properly encoded key looks like that, so this input can never be confused with one that belongs to Signal's signature scheme.
 
-**DoubleRatchet** (`frontend/src/crypto/double-ratchet.ts`) handles:
-- Sender initialization from X3DH shared secret (`frontend/src/crypto/double-ratchet.ts`)
-- Receiver initialization (`frontend/src/crypto/double-ratchet.ts`)
-- Message encryption with chain key advancement (`frontend/src/crypto/double-ratchet.ts`)
-- Message decryption with out-of-order support (`frontend/src/crypto/double-ratchet.ts`)
-- DH ratchet steps for forward secrecy (`frontend/src/crypto/double-ratchet.ts`)
-- Skipped message key storage for out-of-order delivery (`frontend/src/crypto/double-ratchet.ts`)
+The associated data is not used here. It is handed to the ratchet, which authenticates it with every message. It contains both keys of both people, because in this project a person's identity is two keys. `identity.ts` is the one place that knows this: `identityBytes` puts the two keys together for the associated data and for the safety number, and `isSameIdentity` compares two identities by both.
 
-The ratchet uses two KDF chains:
+The handshake follows exactly as it was written. Several public keys can lead to the same shared secret, and each of them can be spelled in more than one way. With the text in the associated data, a handshake that was changed in any of these ways opens nothing.
+
+The usernames are there because it is the server that says which keys go with which name. Each side adds the name it sees for the other one and the name of its own account. If the server hands out Bob's keys as Mallory's, what Alice writes to Mallory opens neither in Bob's browser nor in Mallory's.
+
+**Double Ratchet** (`double-ratchet.ts`) handles:
+- Sender initialization from the X3DH shared secret (`initializeRatchetSender`)
+- Receiver initialization (`initializeRatchetReceiver`)
+- Message encryption with chain key advancement (`encryptMessage`)
+- Message decryption with out-of-order support (`decryptMessage`)
+- DH ratchet steps (`performDHRatchet`)
+- Keys for skipped messages (`skipMessageKeys`, `takeMessageKey`)
+- Turning the state into something IndexedDB can store, and back (`serializeRatchetState`, `deserializeRatchetState`)
+
+The ratchet uses two key derivation functions:
 
 ```
-Root Key Chain:
- _kdf_rk(root_key, dh_output) → (new_root_key, new_chain_key)
- Uses HKDF-SHA256 with root_key as salt (frontend/src/crypto/double-ratchet.ts)
+Root chain:
+  deriveRootAndChain(keyPair, peerPublicKey, rootKey) -> [new root, new chain]
+  HKDF-SHA256, root key as salt, DH output as input, info "DoubleRatchet"
 
-Symmetric Key Chain:
- _kdf_ck(chain_key) → (next_chain_key, message_key)
- Uses HMAC-SHA256 with 0x01 for chain key, 0x02 for message key
- (frontend/src/crypto/double-ratchet.ts)
+Sending and receiving chains:
+  deriveMessageKey(chainKey) -> { messageKey, nextChainKey }
+  HMAC-SHA256, 0x01 for the message key, 0x02 for the next chain key
 ```
 
-Each message is encrypted with AES-256-GCM using a 12-byte random nonce (`frontend/src/crypto/double-ratchet.ts`). The message key is derived from the sending chain and used exactly once. After encryption, the sending chain advances, and the old message key is discarded.
+Each message is encrypted with AES-256-GCM using a 12-byte random nonce. The message key is derived from the sending chain and used exactly once. The tag covers the ciphertext, the message header, and the associated data from X3DH.
 
-**Security limits from `config.py`:**
-- `MAX_SKIP_MESSAGE_KEYS = 1000` : Maximum messages that can arrive out of order before the protocol rejects them
-- `MAX_CACHED_MESSAGE_KEYS = 2000` : Maximum stored skipped keys before eviction
-- `AES_GCM_NONCE_SIZE = 12` : 96-bit nonces for AES-GCM
-- `HKDF_OUTPUT_SIZE = 32` : 256-bit derived keys
+On the receiving side, `decryptMessage` works on a copy of the state. Which key to use is decided by the header, and the header is only proven genuine when the tag verifies. Until then nothing real has changed, so a forged or damaged message cannot disturb the conversation.
 
-**Client-side crypto:** The frontend `primitives.ts` mirrors the backend crypto using the WebCrypto API. It provides:
-- `generateX25519KeyPair`
-- `x25519DeriveSharedSecret`
-- `generateEd25519KeyPair`
-- `ed25519Sign` / `ed25519Verify` (lines 99, 113)
-- `hkdfDerive` / `hkdfDeriveKey` (lines 166, 194)
-- `aesGcmEncrypt` / `aesGcmDecrypt` (lines 224, 261)
-- `hmacSha256` / `hmacSha256Verify` (lines 310, 329)
-- `constantTimeEqual` : Constant-time comparison to prevent timing side channels
+**Limits** (`frontend/src/types/encryption.ts`):
+- `MAX_SKIP_MESSAGE_KEYS = 1000`: Maximum gap a single message may skip in a chain. Anything further ahead is refused with a `TooFarAheadError` until earlier messages have been opened
+- `MAX_CACHED_MESSAGE_KEYS = 2000`: Maximum stored skipped keys, after which the oldest are dropped
+- `MAX_SESSIONS_PER_PEER = 5`: Sessions remembered per contact
+- `AES_GCM_NONCE_SIZE = 12`: 96-bit nonces for AES-GCM
+- `HKDF_OUTPUT_SIZE = 32`: 256-bit derived keys
 
-The client also has `crypto-service.ts`, `double-ratchet.ts`, `x3dh.ts`, `key-store.ts`, and `message-store.ts` which orchestrate these primitives into the full protocol flows.
+**Primitives** (`primitives.ts`) wrap the WebCrypto API:
+- `generateX25519KeyPair`, `x25519DeriveSharedSecret`
+- `generateEd25519KeyPair`, `ed25519Sign`, `ed25519Verify`
+- `hkdfDerive`
+- `aesGcmEncrypt`, `aesGcmDecrypt`
+- `hmacSha256`, `sha512`
+- Importing and exporting keys, always as SPKI (public) or PKCS#8 (private)
 
-**One encryption path: client-side, server is opaque.**
+**The crypto service** (`crypto-service.ts`) is what the rest of the app talks to. `encrypt` and `open` are the two everyday operations. A contact's record holds a list of sessions, and each session has its own ratchet, the identity it belongs to, and, until the other side has answered, the handshake data that goes out with every message. Why a list and not a single session? Because two people can write to each other for the first time at the same moment and create two sessions, and because a contact can get new keys while messages from the old ones are still on their way. The session a contact used last is the one used to answer. A late message from an identity they have since replaced is the exception. It can be read, but it does not change where the answer goes. Every message that was sent with other keys than the contact was using when it was opened carries a mark.
 
-`MessageService` (`backend/app/services/message_service.py`) exposes a single method, `store_encrypted_message`, which receives `ciphertext`, `nonce`, and `header` as opaque strings and writes them straight into SurrealDB. The server has no decryption helper and no ratchet state — it literally cannot read messages because it never has the keys.
+**The server is opaque by design.** `MessageService` (`backend/app/services/message_service.py`) receives `ciphertext`, `nonce`, and `header` as strings and stores them. The server has no decryption helper and no ratchet state. It cannot read messages because it never has the keys.
 
 ---
 
@@ -290,75 +341,88 @@ The client also has `crypto-service.ts`, `double-ratchet.ts`, `x3dh.ts`, `key-st
 
 **Purpose:** Passwordless authentication using WebAuthn/FIDO2 passkeys.
 
-**Key Files:** `core/passkey/passkey_manager.py`, `api/auth.py`, `services/auth_service.py`, `core/redis_manager.py`
+**Key Files:** `core/passkey/passkey_manager.py`, `api/auth.py`, `services/auth_service.py`, `core/redis_manager.py`, `core/dependencies.py`
 
-The `PasskeyManager` (`backend/app/core/passkey/passkey_manager.py`) wraps the `py_webauthn` library. It is configured with the Relying Party (RP) settings from `config.py`:
+The `PasskeyManager` (`passkey_manager.py`) wraps the `webauthn` library (py_webauthn). It is configured with the Relying Party (RP) settings from `config.py`:
 
 ```python
-self.rp_id = settings.RP_ID # e.g., "localhost" or "chat.example.com"
-self.rp_name = settings.RP_NAME # "Encrypted P2P Chat"
-self.rp_origin = settings.RP_ORIGIN # "https://chat.example.com"
+        self.rp_id = settings.RP_ID
+        self.rp_name = settings.RP_NAME
+        self.rp_origin = settings.RP_ORIGIN
 ```
+
+`RP_ID` is the domain the passkeys belong to (`localhost` or `chat.example.com`), and `RP_ORIGIN` is the exact address of the site (`https://chat.example.com`).
 
 **Registration flow:**
 
 ```
-Client Server Redis
- │ │ │
- │ POST /auth/register/begin│ │
- │ { username, display_name }│ │
- │ ─────────────────────────►│ │
- │ │ │
- │ PasskeyManager.generate_registration_options
- │ (backend/app/core/passkey/passkey_manager.py) │
- │ │ │
- │ │ SET webauthn:reg_challenge:{username}
- │ │ challenge_bytes, TTL=600s│
- │ │ ──────────────────────────►
- │ │ │
- │ ◄─── registration options (publicKey config) ────────│
- │ │ │
- │ Browser WebAuthn API │ │
- │ navigator.credentials │ │
- │ .create(options) │ │
- │ User touches │ │
- │ authenticator │ │
- │ │ │
- │ POST /auth/register/complete │
- │ { credential, username } │ │
- │ ─────────────────────────►│ │
- │ │ │
- │ │ GET+DEL webauthn:reg_challenge:{username}
- │ │ ──────────────────────────►
- │ │ ◄── challenge_bytes ──────│
- │ │ │
- │ PasskeyManager.verify_registration │
- │ (backend/app/core/passkey/passkey_manager.py) │
- │ │ │
- │ Create User in PostgreSQL │
- │ Store Credential in PostgreSQL │
- │ Initialize X3DH keys │
- │ (backend/app/services/prekey_service.py) │
- │ │ │
- │ ◄─── UserResponse (id, username, etc.) ──────────────│
+ Browser                             Server                             Redis
+    │                                   │                                 │
+    │ POST /auth/register/begin         │                                 │
+    │ { username, display_name }        │                                 │
+    │──────────────────────────────────>│                                 │
+    │                                   │                                 │
+    │     generate_registration_options │                                 │
+    │        32-byte challenge, 64-byte │                                 │
+    │                       user handle │                                 │
+    │                                   │                                 │
+    │                                   │ SETEX webauthn:reg_ctx:         │
+    │                                   │ {challenge}, 600 s              │
+    │                                   │────────────────────────────────>│
+    │                                   │                                 │
+    │ creation options                  │                                 │
+    │<──────────────────────────────────│                                 │
+    │                                   │                                 │
+    │ navigator.credentials.create()    │                                 │
+    │ User gives a fingerprint,         │                                 │
+    │ face, or PIN                      │                                 │
+    │                                   │                                 │
+    │ POST /auth/register/complete      │                                 │
+    │ { username, credential }          │                                 │
+    │──────────────────────────────────>│                                 │
+    │                                   │                                 │
+    │                                   │ GETDEL webauthn:reg_ctx:        │
+    │                                   │ {challenge}                     │
+    │                                   │────────────────────────────────>│
+    │                                   │ what it was issued for          │
+    │                                   │<────────────────────────────────│
+    │                                   │                                 │
+    │               verify_registration │                                 │
+    │          Save User and Credential │                                 │
+    │                in one transaction │                                 │
+    │                                   │                                 │
+    │                                   │ SETEX session:{token},          │
+    │                                   │ 24 hours                        │
+    │                                   │────────────────────────────────>│
+    │                                   │                                 │
+    │ 201, the user, and the            │                                 │
+    │ chat_session cookie               │                                 │
+    │<──────────────────────────────────│                                 │
+    │                                   │                                 │
 ```
+
+The pending registration is stored under its challenge and not under the username. Somebody else who starts registering the same name cannot disturb yours. Whoever completes first gets the name, and the unique constraint in PostgreSQL decides ties. The user and their passkey are saved in one transaction, because an account without a passkey could never be signed in to.
+
+No chat keys are involved so far. They are created in the browser once the chat page opens (see below).
 
 **Authentication flow:**
 
-The authentication flow is similar but uses `generate_authentication_options` and `verify_authentication`. A critical detail is the signature counter check (`backend/app/core/passkey/passkey_manager.py`): if the new counter is not greater than the stored counter, it raises a `ValueError` indicating a potentially cloned authenticator. This is the WebAuthn clone detection mechanism.
+The authentication flow is similar but uses `generate_authentication_options` and `verify_authentication`. The username is optional: without one, the authenticator offers the passkeys it has for this site. With one, the options name the account's passkey and the transports the browser reported at registration, such as `usb`, `internal` (built into the device), or `hybrid` (a phone), so that the browser asks for the right thing (`to_descriptor` in `Credential.py`). A critical detail is the signature counter. The library compares the new counter with the stored one and refuses a sign-in when it did not increase, unless both are 0. This is the WebAuthn clone detection mechanism.
 
-**Challenge storage:** Redis stores challenges with a 600-second TTL (`WEBAUTHN_CHALLENGE_TTL_SECONDS = 600`, `config.py`). The `get_registration_challenge` and `get_authentication_challenge` methods use Redis pipelines to atomically GET and DELETE the challenge (`redis_manager.py`). This ensures each challenge is used exactly once.
+**Challenge storage:** Challenges are 32 random bytes (`WEBAUTHN_CHALLENGE_BYTES`) and live in Redis for 600 seconds (`WEBAUTHN_CHALLENGE_TTL_SECONDS`). `take_registration_context` reads and deletes in one Redis command (GETDEL), and `take_authentication_challenge` deletes and checks whether there was something to delete. Both are atomic, so each challenge is used at most once.
 
-The challenge itself is 32 random bytes (`WEBAUTHN_CHALLENGE_BYTES = 32`, `config.py`), stored as hex in Redis.
+**Sessions:** After either flow, `issue_session` (`dependencies.py`) creates a random token, stores `session:{token}` in Redis for 24 hours, and sets it as the `chat_session` cookie. The cookie is HttpOnly, SameSite=Lax, and Secure in production. `current_user` turns the cookie back into a user for every private endpoint, or answers 401. Signing out deletes the token and closes every socket that session had opened (`end_session` in `websocket_manager.py`).
 
 **Auth endpoints** (`auth.py`):
 
 | Endpoint | Method | Status | Description |
 |---|---|---|---|
 | `/auth/register/begin` | POST | 200 | Generate WebAuthn registration options |
-| `/auth/register/complete` | POST | 201 | Verify credential, create user + keys |
+| `/auth/register/complete` | POST | 201 | Verify credential, create user, start session |
 | `/auth/authenticate/begin` | POST | 200 | Generate WebAuthn authentication options |
-| `/auth/authenticate/complete` | POST | 200 | Verify credential, update counter |
+| `/auth/authenticate/complete` | POST | 200 | Verify credential, update counter, start session |
+| `/auth/me` | GET | 200 | The signed-in user |
+| `/auth/logout` | POST | 204 | End the session and close its sockets |
 | `/auth/users/search` | POST | 200 | Search users by username/display name |
 
 ---
@@ -373,19 +437,21 @@ The engine is configured in `models/Base.py`:
 
 ```python
 engine = create_async_engine(
- str(settings.DATABASE_URL), # postgresql+asyncpg://...
- echo = settings.DEBUG, # SQL logging in development
- pool_size = settings.DB_POOL_SIZE, # 20 (config.py)
- max_overflow = settings.DB_MAX_OVERFLOW, # 40 (config.py)
- pool_pre_ping = True, # Detect stale connections
+    str(settings.DATABASE_URL),
+    echo = settings.DEBUG,
+    pool_size = settings.DB_POOL_SIZE,
+    max_overflow = settings.DB_MAX_OVERFLOW,
+    pool_pre_ping = True,
 )
 ```
 
-The session factory (`Base.py`) creates `AsyncSession` instances with `expire_on_commit=False` so that objects remain usable after commit without requiring a refresh.
+`echo` logs every SQL statement in development. `pool_pre_ping` tests a pooled connection before using it, so a restarted database does not cause failed requests. The session factory in the same file creates `AsyncSession` instances with `expire_on_commit = False` so that objects remain usable after commit without requiring a refresh.
 
-**SurrealDB via AsyncSurreal:** Handles real-time messaging data. The `SurrealDBManager` (`surreal_manager.py`) connects over WebSocket to SurrealDB and provides methods for message CRUD, room management, presence tracking, and live query subscriptions. The live query feature is the primary reason SurrealDB was chosen: it pushes new records to subscribers in real-time, eliminating the need for polling.
+The schema is managed by Alembic (`backend/alembic/versions/`). A test compares the migrations with the models and fails if they disagree.
 
-**Redis via redis.asyncio:** Handles ephemeral data. The `RedisManager` (`redis_manager.py`) uses a connection pool of 50 connections (`redis_manager.py`) and stores challenges as hex-encoded bytes with TTL-based expiry.
+**SurrealDB via AsyncSurreal:** Handles real-time messaging data. `SurrealDBManager` (`surreal_manager.py`) owns the connection and every query the application runs: messages, rooms, participants, presence, unread counts, and the live query. The live query feature is the primary reason SurrealDB was chosen: it pushes new records to subscribers in real-time, eliminating the need for polling. Two details of the SDK shape this file. It returns a failed statement as if it were data, so `_run` checks the status of every statement and raises. And it keeps a dead socket around, so `is_connected` looks at the task that reads from it, and `connect` replaces a connection that was lost.
+
+**Redis via redis.asyncio:** Handles short-lived data. The `RedisManager` (`redis_manager.py`) uses a connection pool of 50 connections (`REDIS_MAX_CONNECTIONS`) and stores everything with an expiry time.
 
 ---
 
@@ -393,226 +459,363 @@ The session factory (`Base.py`) creates `AsyncSession` instances with `expire_on
 
 ### Primary Flow: Sending an Encrypted Message
 
-This is the most important flow in the system. Here is what happens step by step when Alice sends a message to Bob, assuming they already have an established Double Ratchet session:
+This is the most important flow in the system. Here is what happens step by step when Alice sends a message to Bob, assuming they already have an established session:
 
 ```
-Alice's Browser Server Bob's Browser
- │ │ │
- ┌────┴────────────────┐ │ │
- │ 1. User types msg │ │ │
- │ in ChatInput.tsx │ │ │
- └────┬────────────────┘ │ │
- │ │ │
- ┌────┴────────────────┐ │ │
- │ 2. crypto-service.ts│ │ │
- │ encrypts: │ │ │
- │ a. Advance send │ │ │
- │ chain via │ │ │
- │ HMAC-SHA256 │ │ │
- │ b. Derive unique │ │ │
- │ message key │ │ │
- │ c. AES-256-GCM │ │ │
- │ encrypt with │ │ │
- │ random nonce │ │ │
- │ d. Build header: │ │ │
- │ {dh_pub_key, │ │ │
- │ msg_number, │ │ │
- │ prev_chain} │ │ │
- └────┬────────────────┘ │ │
- │ │ │
- │ 3. WebSocket send: │ │
- │ { │ │
- │ type: "encrypted_message", │
- │ recipient_id: bob_uuid, │ │
- │ room_id: room_uuid, │ │
- │ ciphertext: "base64...",│ │
- │ nonce: "base64...", │ │
- │ header: "{...json...}", │ │
- │ temp_id: "client_123" │ │
- │ } │ │
- │ ───────────────────────────► │
- │ │ │
- │ ┌────────────┴───────────────┐ │
- │ │ 4. websocket.py │ │
- │ │ receives JSON, parses │ │
- │ │ routes via │ │
- │ │ websocket_service │ │
- │ └────────────┬───────────────┘ │
- │ │ │
- │ ┌────────────┴───────────────┐ │
- │ │ 5. websocket_service.py: │ │
- │ │ handle_encrypted_message│ │
- │ │ │ │
- │ │ Extracts fields, │ │
- │ │ opens DB session │ │
- │ └────────────┬───────────────┘ │
- │ │ │
- │ ┌────────────┴───────────────┐ │
- │ │ 6. message_service.py: │ │
- │ │ store_encrypted_message │ │
- │ │ │ │
- │ │ Looks up sender user │ │
- │ │ for username. │ │
- │ │ Stores ciphertext, │ │
- │ │ nonce, header AS-IS in │ │
- │ │ SurrealDB. │ │
- │ │ NO DECRYPTION. │ │
- │ └────────────┬───────────────┘ │
- │ │ │
- │ ┌────────────┴───────────────┐ │
- │ │ 7. SurrealDB live query │ │
- │ │ fires for Bob because │ │
- │ │ recipient_id matches │ │
- │ └────────────┬───────────────┘ │
- │ │ │
- │ ┌────────────┴───────────────┐ │
- │ │ 8. websocket_manager.py: │ │
- │ │ _handle_live_message │ │
- │ │ │ │
- │ │ Wraps as EncryptedMsgWS │ │
- │ └────────────┬───────────────┘ │
- │ │ │
- │ ┌────────────┴───────────────┐ │
- │ │ 9. send_message(bob_uuid) │ │
- │ │ │ │
- │ │ Sends to ALL of Bob's │ │
- │ │ active WebSockets │ │
- │ └────────────┬───────────────┘ │
- │ │ ─────────────────────────────►
- │ │ │
- │ │ ┌────────────────┴──┐
- │ │ │ 10. Bob's crypto- │
- │ │ │ service.ts │
- │ │ │ decrypts: │
- │ │ │ a. Check for │
- │ │ │ skipped │
- │ │ │ msg keys │
- │ │ │ b. If new DH │
- │ │ │ pub key, │
- │ │ │ DH ratchet │
- │ │ │ step │
- │ │ │ c. Advance │
- │ │ │ recv chain │
- │ │ │ d. Derive msg │
- │ │ │ key │
- │ │ │ e. AES-256-GCM│
- │ │ │ decrypt │
- │ │ └────────┬─────────┘
- │ │ │
- │ │ ┌────────┴─────────┐
- │ │ │ 11. Plaintext │
- │ │ │ rendered in │
- │ │ │ MessageList │
- │ │ └──────────────────┘
- │ │ │
- │ ◄── confirmation ─────────│ │
- │ { type: "message_sent", │ │
- │ temp_id: "client_123", │ │
- │ status: "sent" } │ │
+      Alice's Browser                       Server                        Bob's Browser
+             │                                 │                                │
+┌────────────┴───────────┐                     │                                │
+│ 1. ChatInput.tsx       │                     │                                │
+│    Alice presses Enter │                     │                                │
+└────────────┬───────────┘                     │                                │
+             │                                 │                                │
+┌────────────┴───────────┐                     │                                │
+│ 2. message.service.ts  │                     │                                │
+│    sendMessage         │                     │                                │
+│    Saves the text as   │                     │                                │
+│    'sending' and shows │                     │                                │
+│    it right away       │                     │                                │
+└────────────┬───────────┘                     │                                │
+             │                                 │                                │
+┌────────────┴─────────────┐                   │                                │
+│ 3. crypto-service.ts     │                   │                                │
+│    encrypt, under a lock │                   │                                │
+│    a. HMAC the chain key │                   │                                │
+│       into a message key │                   │                                │
+│    b. AES-256-GCM with   │                   │                                │
+│       a random nonce     │                   │                                │
+│    c. Save the advanced  │                   │                                │
+│       ratchet            │                   │                                │
+└────────────┬─────────────┘                   │                                │
+             │                                 │                                │
+             │ 4. WebSocket frame              │                                │
+             │ encrypted_message with          │                                │
+             │ recipient_id, room_id, temp_id, │                                │
+             │ ciphertext, nonce, header,      │                                │
+             │ sender_identity,                │                                │
+             │ recipient_identity              │                                │
+             │────────────────────────────────>│                                │
+             │                                 │                                │
+             │                ┌────────────────┴───────────────┐                │
+             │                │ 5. websocket_service.py        │                │
+             │                │    _send_message               │                │
+             │                │    Rate limit. Both people in  │                │
+             │                │    the room? Both identities   │                │
+             │                │    still the published ones?   │                │
+             │                └────────────────┬───────────────┘                │
+             │                                 │                                │
+             │                ┌────────────────┴───────────────┐                │
+             │                │ 6. message_service.py          │                │
+             │                │    send                        │                │
+             │                │    create_message writes the   │                │
+             │                │    ciphertext to SurrealDB     │                │
+             │                │    exactly as it arrived       │                │
+             │                └────────────────┬───────────────┘                │
+             │                                 │                                │
+             │ 7. message_sent with temp_id    │                                │
+             │ and message_id                  │                                │
+             │<────────────────────────────────│                                │
+             │                                 │                                │
+             │                ┌────────────────┴───────────────┐                │
+             │                │ 8. SurrealDB live query        │                │
+             │                │    One feed per process sees   │                │
+             │                │    every new message           │                │
+             │                └────────────────┬───────────────┘                │
+             │                                 │                                │
+             │                ┌────────────────┴───────────────┐                │
+             │                │ 9. message_service.py          │                │
+             │                │    deliver_forever, _deliver   │                │
+             │                │    Queues it for every socket  │                │
+             │                │    Bob has open                │                │
+             │                └────────────────┬───────────────┘                │
+             │                                 │                                │
+             │                                 │ 10. encrypted_message          │
+             │                                 │───────────────────────────────>│
+             │                                 │                                │
+             │                                 │                  ┌─────────────┴─────────────┐
+             │                                 │                  │ 11. crypto-service.ts     │
+             │                                 │                  │     open, under a lock    │
+             │                                 │                  │     a. Copy the ratchet   │
+             │                                 │                  │     b. Find the key       │
+             │                                 │                  │     c. AES-256-GCM checks │
+             │                                 │                  │        the tag            │
+             │                                 │                  │     d. Save text and      │
+             │                                 │                  │        ratchet together   │
+             │                                 │                  └─────────────┬─────────────┘
+             │                                 │                                │
+             │                                 │                  ┌─────────────┴─────────────┐
+             │                                 │                  │ 12. MessageList.tsx       │
+             │                                 │                  │     shows the text        │
+             │                                 │                  └─────────────┬─────────────┘
+             │                                 │                                │
+             │                                 │ 13. receipt, once Bob          │
+             │                                 │ looks at the room              │
+             │                                 │<───────────────────────────────│
+             │ 14. receipt                     │                                │
+             │<────────────────────────────────│                                │
+             │                                 │                                │
 ```
 
-The server never sees the plaintext. It acts purely as a relay that stores and forwards ciphertext blobs. The `store_encrypted_message` method (`backend/app/services/message_service.py`) literally just wraps the received fields into a dict and calls `surreal_db.create_message`.
+The server never sees the plaintext. It acts purely as a relay that stores and forwards ciphertext blobs. The confirmation (7) and the delivery (8 to 10) are independent of each other: the first says the message is stored, and the second happens whenever Bob has a socket open.
 
-The confirmation message sent back to Alice (`backend/app/services/websocket_service.py`) includes the `temp_id` so the client can match it to the optimistically rendered message in the UI.
+The confirmation includes the `temp_id`, so the client can match it to the message it is already showing and swap the temporary id for the real one. The same id makes sending repeatable. If Alice's client never saw the confirmation and sends the message again, `create_message` finds the stored one by sender and `temp_id` and returns it instead of storing a second.
+
+Both ids reach the client from the server, so it does not take them at face value. `confirm` in `message.service.ts` only accepts them for a message of Alice's own that is still waiting in this room, and only if the new id does not belong to a stored message already. Checking and writing happen in one transaction, so two answers at the same moment cannot both succeed. A message is confirmed once, keeps its id and its date from then on, and never replaces another one. In the same way, `open` returns a stored message only for the room and the sender it was stored with.
+
+If Bob is offline, nothing happens at step 10. The message waits in SurrealDB. When he connects, the list of conversations comes with unread counts, and opening one loads its newest page through `GET /rooms/{room_id}/messages`. Older pages are requested with `before`, the time of the oldest message he has loaded, which keeps pages stable while new messages arrive. If he missed more than a page, the messages his browser saved from before stay hidden until he scrolls back to them, so the chat never shows a gap as if it were complete.
+
+If he missed more than 1,000 messages in a row, his ratchet refuses to jump that far ahead (`MAX_SKIP_MESSAGE_KEYS`), and the newest page cannot be decrypted yet. `catchUp` in `message.service.ts` then goes back page by page. After each page it tries everything that is still waiting again, from the oldest message to the newest, until nothing is waiting anymore. What it opens on the way is stored, and only then does the newest page appear. The rest appears as he scrolls back. While this is going on, the chat says LOADING WHAT YOU MISSED.
+
+If a message is still too far ahead when there are no earlier pages left, nobody could have reached its number, and it is stored as unreadable. That also shows later searches how far this one got. Everything before such a message has been tried, so they can stop at its page.
+
+A message that arrives live in the meantime is too far ahead as well. `receiveMessage` then has the open room loaded again. `loadLatestMessages` runs only once per room at a time, and everything that asks for it during a run shares a single run afterwards.
+
+All of this can take more requests than nginx allows in production. It answers 429 when they come too fast, and `withPatience` in `frontend/src/lib/api-client.ts` takes that for what it is, a request to slow down. It waits a second and asks again, and gives up after 10 tries. That goes for every request that only reads (`GET`). A request that changes something is not repeated and fails at once.
 
 ---
 
 ### Secondary Flow: New User Registration + Key Setup
 
-This flow happens once per user.
-
 ```
 Step 1: POST /auth/register/begin
- backend/app/services/auth_service.py
- → PasskeyManager generates challenge
- → Challenge stored in Redis with 600s TTL
- → Registration options returned to client
+        begin_registration (backend/app/services/auth_service.py)
+        -> 409 if the username is taken
+        -> PasskeyManager generates challenge and options
+        -> Name and user handle stored in Redis under the challenge, 600s
+        -> Registration options returned to client
 
 Step 2: Browser WebAuthn API (navigator.credentials.create)
- → User interacts with authenticator (Touch ID, YubiKey, etc.)
- → Browser creates credential bound to RP origin
+        -> User interacts with authenticator (Touch ID, YubiKey, etc.)
+        -> Browser creates credential bound to the site
 
 Step 3: POST /auth/register/complete
- backend/app/services/auth_service.py
- → Challenge retrieved from Redis (GET+DEL atomic)
- → PasskeyManager verifies credential against challenge
- → User record created in PostgreSQL
- → Credential record created in PostgreSQL
- → prekey_service.initialize_user_keys called
- (backend/app/services/prekey_service.py)
+        complete_registration (backend/app/services/auth_service.py)
+        -> Pending registration taken out of Redis (atomic, works once)
+        -> PasskeyManager verifies credential against challenge
+        -> User and Credential saved in one PostgreSQL transaction
+        -> issue_session sets the session cookie
 
-Step 4: Server-side key initialization (backend/app/services/prekey_service.py)
- → Generate X25519 identity keypair (IK)
- → Generate Ed25519 signing keypair
- → Store both public+private in PostgreSQL identity_keys table
- → Generate signed prekey (SPK) signed with Ed25519 IK
- → Generate 100 one-time prekeys (OPKs)
- → Store all in PostgreSQL
+Step 4: The chat page opens
+        startChat (frontend/src/services/chat.service.ts)
+        -> Connects the WebSocket
+        -> Calls cryptoService.initialize with the user id and the
+           username of the account that is signed in
 
-Step 5: (Client-side, post-registration)
- Client generates its own X3DH keys using WebCrypto:
- → X25519 identity keypair
- → Ed25519 signing keypair
- → Signed prekey with signature
- → 100 one-time prekeys
+Step 5: Keys are created in the browser
+        loadAccount (frontend/src/crypto/crypto-service.ts)
+        -> Opens the IndexedDB database of this account
+        -> X25519 and Ed25519 identity keypairs
+        -> Signed prekey with signature
+        -> 100 one-time prekeys
+        -> Private halves stay in IndexedDB
 
-Step 6: POST /encryption/upload-keys/{user_id}
- backend/app/api/encryption.py
- → prekey_service.store_client_keys
- (backend/app/services/prekey_service.py)
- → Only PUBLIC keys stored on server
- → Private keys remain in browser IndexedDB
+Step 6: GET /encryption/keys, then POST /encryption/keys
+        publishKeys (frontend/src/crypto/crypto-service.ts)
+        upload_client_keys (backend/app/api/encryption.py)
+        -> Client asks what the server has, and uploads what is missing
+        -> Only PUBLIC keys are sent, for the user the session belongs to
+        -> store_client_keys (backend/app/services/prekey_service.py)
 ```
 
-Note there is a dual path here. Step 4 is the server-side key generation (used as a fallback and for backwards compatibility). Step 5-6 is the client-side key generation path (the preferred production path). In the client-side path, the server never sees private keys.
+Steps 4 to 6 run every time the app loads, and not only after registration. On later visits the keys already exist, so step 5 only replaces a signed prekey that has expired, and step 6 only uploads what the server does not have: a new signed prekey, or more one-time prekeys when fewer than 50 are left. An upload that got lost is repaired the same way, because the client compares and does not assume.
+
+If the identity in this browser is not the one the server has, the client publishes its own. The server then stops handing out the one-time prekeys of the old identity. This is how a second browser takes over an account. From that moment on, messages from the first one are refused (see "The Same Person in Two Browsers" below).
+
+A tab can stay open for weeks, so step 6 also runs once an hour (`maintainKeys` in `crypto-service.ts`, `KEY_UPKEEP_INTERVAL` in `frontend/src/config.ts`), with one difference. If the server has a different identity by now, a newer sign-in has replaced this browser, and it leaves the published keys alone. Otherwise two open browsers would take the account away from each other every hour.
 
 ---
 
-### Secondary Flow: Establishing a New Chat Session (X3DH)
+### Secondary Flow: Establishing a New Session (X3DH)
 
-When Alice wants to message Bob for the first time:
+When Alice sends Bob the first message:
 
 ```
 Step 1: Alice's client requests Bob's prekey bundle
- GET /encryption/prekey-bundle/{bob_id}
- backend/app/api/encryption.py
+        meetPeer (frontend/src/crypto/crypto-service.ts)
+        GET /encryption/prekey-bundle/{bob_id}
 
-Step 2: prekey_service.get_prekey_bundle(session, bob_id)
- backend/app/services/prekey_service.py
- → Fetch Bob's identity key (IK)
- → Fetch Bob's active signed prekey (SPK)
- → If no active SPK, auto-rotate (backend/app/services/prekey_service.py)
- → Fetch one unused one-time prekey (OPK)
- → Mark OPK as used (single-use guarantee,)
- → If unused OPK count < 20, auto-replenish 100 more
- (backend/app/api/encryption.py)
- → Return PreKeyBundle{IK, IK_ed25519, SPK, SPK_sig, OPK}
+Step 2: get_prekey_bundle (backend/app/services/prekey_service.py)
+        -> Fetch Bob's identity keys
+        -> Fetch Bob's active signed prekey and its signature
+        -> Take one unused one-time prekey (OPK), if there is one
+        -> Mark it as used, so nobody else gets it
+        -> Return PreKeyBundle, dated by the server (issued_at)
 
-Step 3: Alice performs X3DH sender-side locally
- Using the prekey bundle and her own identity key:
- a. Verify SPK signature with Bob's Ed25519 IK
- b. Generate ephemeral keypair (EK)
- c. Compute DH1..DH4
- d. Derive shared_key via HKDF
+Step 3: Alice performs X3DH locally (initiateX3DH)
+        a. Verify SPK signature with Bob's Ed25519 key
+        b. Generate ephemeral keypair (EK)
+        c. Compute DH1..DH4
+        d. Derive shared_key via HKDF, build associated_data
+           with both usernames in it
 
-Step 4: Initialize Double Ratchet with shared_key
- Alice's client calls double_ratchet.initialize_sender
- with the shared key and Bob's SPK as the initial peer key
+Step 4: Initialize Double Ratchet (initializeRatchetSender)
+        with the shared key, Bob's SPK as his first ratchet key,
+        and the associated data
 
-Step 5: First message includes X3DH header
- The header contains Alice's ephemeral public key and
- identity key reference so Bob can derive the same
- shared secret when he comes online
+Step 5: Every message carries the handshake until Bob answers
+        Alice's two public identity keys, her ephemeral key, and
+        which of Bob's prekeys she used. If the first message is lost
+        or late, any later one can start the session just as well
 
-Step 6: Bob receives the message
- Bob's client uses the X3DH header + his own private keys
- to perform the receiver-side X3DH exchange
- (frontend/src/crypto/x3dh.ts)
- Both parties now share the same root key for the
- Double Ratchet
+Step 6: Bob opens the first message that reaches him
+        answerHandshake (frontend/src/crypto/crypto-service.ts)
+        -> Load the private halves of the prekeys the handshake names
+        -> receiveX3DH computes the same shared key
+        -> initializeRatchetReceiver
+        -> The message authenticates, and only then is the session saved,
+           together with the text. The same transaction deletes the
+           one-time prekey and records the handshake as answered
+
+Step 7: Bob answers
+        His message authenticates against Alice's session, which
+        proves he has it, and she stops sending the handshake
 ```
 
-The OPK single-use guarantee is enforced at the database level. When `get_prekey_bundle` fetches an OPK, it immediately marks `is_used = True` and commits (`backend/app/services/prekey_service.py`). If someone else requests the same OPK concurrently, they will get a different one or none.
+The OPK single-use guarantee is enforced at the database level. `_spend_one_time_prekey` selects one unused row with `FOR UPDATE SKIP LOCKED`, marks it used, and commits. If someone else asks at the same moment, they skip the locked row and get a different one, or none. A key that was handed out stays used even if its owner uploads it again.
+
+When there is none left, Alice's first message comes without one. The record from step 6 is then what keeps the server from delivering it a second time. It is an object store of its own (`answered_handshakes`), and adding the same ephemeral key again fails, which undoes the whole transaction. A copy in which the key is written differently does not even get that far, because the handshake is part of the associated data and the tag no longer matches.
+
+---
+
+### Secondary Flow: A Contact Has New Keys
+
+Bob signed out and in again, or opened his account in another browser. Alice does not know yet and writes to him:
+
+```
+Step 1: Alice's client encrypts for the identity it knows
+        and names it in the message (recipient_identity)
+
+Step 2: _send_message (backend/app/services/websocket_service.py)
+        -> Bob's published identity key is a different one
+        -> Error stale_identity with her temp_id, nothing is stored
+
+Step 3: rejectMessage (frontend/src/services/message.service.ts)
+        -> The message is marked as not sent and stays with Alice
+        -> renewSession fetches Bob's new bundle and runs X3DH again,
+           once, however many messages were refused
+        -> The old sessions are kept, to read what they already sent
+
+Step 4: The app warns Alice that Bob's safety number changed,
+        in every tab she has open
+
+Step 5: Alice presses TRY AGAIN
+        -> retryMessage encrypts the text for the new identity
+           and sends it
+```
+
+Without step 2, Alice's message would be stored, delivered, and unreadable, and neither of them would know why. Step 5 waits for Alice because the new keys were named by the server. If the client sent the text again by itself, a malicious server could name keys of its own and receive it before Alice has seen the warning.
+
+A late message from the old identity does not undo any of this. Alice's client can read it, but keeps answering the new one. It compares the date of the message with the time it last saw the new identity in use (`identity_seen_at` in the contact's record). Both dates, and the one on the prekey bundle, come from the server.
+
+The late message carries a mark: SENT WITH OTHER KEYS THAN THIS CONTACT WAS USING. ASK THEM IN PERSON IF THEY WROTE THIS (`from_other_keys`, set by `open`). Bob did write it. But a message that the server made up and dated back would look the same, and the client cannot tell them apart. When Bob writes first from his new browser, before Alice's client has fetched his new keys, that first message is marked too, together with the warning.
+
+---
+
+### Secondary Flow: The Same Person in Two Browsers
+
+Bob has the chat open at his desk. Then he signs in on his laptop and chats from there for a while. Later he comes back to his desk and writes:
+
+```
+Step 1: The laptop loads the app
+        -> loadAccount creates a new identity and publishes it
+        -> The identity at the desk is no longer the published one
+
+Step 2: Bob writes at his desk
+        -> The message names the key it was sent with (sender_identity)
+        -> _send_message sees that Bob publishes a different one
+        -> Error replaced_identity, nothing is stored
+
+Step 3: The desk browser says so
+        -> YOU SIGNED IN ON ANOTHER BROWSER.
+           RELOAD TO CHAT FROM THIS ONE
+        -> The message is marked as not sent
+
+Step 4: Bob reloads the page
+        -> loadAccount publishes the identity of the desk again
+        -> TRY AGAIN sends the message
+        -> From here on it is the laptop that is refused
+
+Step 5: Alice reads it
+        -> Her client knows this identity from before. The message is
+           newer than anything from the laptop, so it becomes the
+           current one again. She is warned about the change, and the
+           message is marked, because she had last heard from other keys
+```
+
+The check in step 2 protects Bob from a conversation that only works in one direction. Without it his message would arrive, and Alice's answer would be encrypted for the laptop. It also gives everybody else something to rely on. The server never takes messages from two identities of one person at the same time, so the latest message settles which of them is the current one.
+
+---
+
+### Secondary Flow: Somebody Else in a Known Chat
+
+Who the other person in a room is, is something the client hears from the server. It remembers the first answer:
+
+```
+Step 1: Alice's client learns about a room
+        -> loadRooms, openRoomWith, or the room_created event
+
+Step 2: isTrusted (frontend/src/services/room.service.ts)
+        isUsername (frontend/src/lib/people.ts)
+        -> The username has to be one that an account can have:
+           lower case letters, digits, _ and -
+        findReplaced (frontend/src/crypto/people-store.ts)
+        -> Looks up room:<room id>, username:<username>, and
+           account:<user id> in the people store
+        -> Each one that is known has to lead to the person the
+           server names now, with the same user id and username
+        -> If all of them do, the new ones are remembered
+
+Step 3: If one of these checks fails
+        -> The room is not listed, and if it was open, it is left
+        -> CHAT CLOSED, a warning that stays until it is dismissed.
+           It names the person who was there before, or says that no
+           account can have this name
+        -> Nothing is remembered from this answer
+        -> Nothing can be sent there, and what arrives is ignored
+
+Step 4: If the server names the right person again
+        -> The room is listed as before, with its history
+```
+
+A new user id has no record with keys in this browser, so without step 2 it would count as a first contact, and there would be no warning about new keys. The same goes for a "Bob" with a capital letter, who would simply be somebody new next to the "bob" Alice knows. Accounts are never renamed or deleted here, and usernames are always stored in lower case. That is why the client does not ask Alice what to do. An honest server has no way to get into step 3.
+
+---
+
+### Secondary Flow: Who Is Signed In
+
+Everything in the browser is stored per account, and which account is signed in comes from the server as well. The client remembers that, too:
+
+```
+Step 1: Alice signs in with a passkey, or registers one
+        beginSession (frontend/src/services/session.service.ts)
+        -> If she typed a username, the server has to answer with it
+        -> If this browser has seen the passkey before, the server has
+           to name the same user id and username as the first time
+        -> A different answer is refused with LOGIN FAILED or
+           REGISTRATION FAILED, and nobody is signed in
+        -> If the passkey is new here, the answer is remembered with
+           it. If this browser knows another account with the same
+           username, a warning says NEW ACCOUNT
+
+Step 2: The app starts again, on the next visit or after a reload
+        resumeSession (same file)
+        -> GET /auth/me
+        -> A 401 ends the session quietly, it has run out
+        -> No connection changes nothing, and startChat asks again
+           once it is there
+        -> A different user id or username ends the session, and
+           SIGNED OUT stays on the screen until it is dismissed
+
+Step 3: A session ends, for whatever reason, in this tab or another
+        A listener on $userId (same file)
+        -> Rooms, messages, presence, typing, and keys leave the
+           memory of the tab
+        -> History that was still loading is not kept when it arrives
+```
+
+Without step 1, the server could turn Alice into a new account at any time. Her browser would open an empty database for it, and nothing in there would know any of her contacts. A new passkey for a username the browser knows leads to the same place, and still it is let in. A server can lose its database, and then everybody has to register again. That is why there is a warning and not a refusal. It appears once and stays until it is dismissed. The top bar shows Alice her own username next to her name (`Header.tsx`), so she can see who she is signed in as. Small screens have no room for it.
+
+Step 3 is for people who share a computer. If a session runs out, the keys and messages stay in IndexedDB for the next sign-in, but whoever signs in next does not find them on the screen.
 
 ---
 
@@ -620,316 +823,349 @@ The OPK single-use guarantee is enforced at the database level. When `get_prekey
 
 ### Application Factory Pattern
 
-**Where:** `factory.py`
+**Where:** `backend/app/factory.py`
 
-**Why:** The `create_app` function builds and returns a fully configured FastAPI instance. This separates app creation from app execution (`main.py` just calls `create_app`). The practical benefit is testability: you can call `create_app` with different configurations in tests without starting a server. The lifespan manager (`factory.py`) ensures all databases are connected before the first request and properly disconnected on shutdown.
+**Why:** The `create_app` function builds and returns a fully configured FastAPI instance. This separates app creation from app execution: the containers run `uvicorn app.factory:create_app --factory`, and `main.py` does the same from Python. The practical benefit is testability. The test suite calls `create_app` for every test that needs the application and replaces the databases with in-memory ones (`backend/tests/conftest.py`), without starting a server.
 
 ### Service Layer Pattern
 
-**Where:** `services/` directory (auth_service.py, prekey_service.py, message_service.py, presence_service.py, websocket_service.py)
+**Where:** `backend/app/services/` (auth_service.py, prekey_service.py, message_service.py, presence_service.py, websocket_service.py)
 
-**Why:** Business logic lives in service classes, not in API endpoint functions. The API layer (`api/`) is thin: it handles request validation and response formatting, then delegates to services. Services are stateless singletons instantiated at module level:
+**Why:** Business logic lives in service classes, not in API endpoint functions. The API layer (`api/`) is thin: it handles request validation and response formatting, then delegates to services. Each service is a single instance created at module level:
 
 ```python
-message_service = MessageService # backend/app/services/message_service.py
-prekey_service = PrekeyService # backend/app/services/prekey_service.py
-auth_service = AuthService # backend/app/services/auth_service.py
-websocket_service = WebSocketService # backend/app/services/websocket_service.py
+message_service = MessageService()       # services/message_service.py
+prekey_service = PrekeyService()         # services/prekey_service.py
+auth_service = AuthService()             # services/auth_service.py
+presence_service = PresenceService()     # services/presence_service.py
+websocket_service = WebSocketService()   # services/websocket_service.py
 ```
 
-This means any endpoint can import and call any service without worrying about instantiation or dependency injection. The tradeoff is that services cannot be easily swapped at runtime, but for this application that is not needed.
+This means any endpoint can import and call any service without worrying about instantiation or dependency injection. Database sessions are passed in as parameters. The tradeoff is that services cannot be easily swapped at runtime, but for this application that is not needed.
 
 ### Connection Pool Pattern
 
-**Where:** `websocket_manager.py`
+**Where:** `backend/app/core/websocket_manager.py`
 
-**Why:** The `ConnectionManager` maps user IDs to lists of WebSocket connections. This supports multiple simultaneous devices per user (up to 5, enforced at `websocket_manager.py`). When a message needs to be delivered, `send_message` iterates over all connections for that user. Dead connections are detected during send attempts and cleaned up immediately.
+**Why:** The `ConnectionManager` maps user IDs to lists of open connections. This supports several tabs per user (up to 5). When something needs to reach a user, `send_to_user` puts it into the outbox of each of their connections. It never waits for any of them, and a socket that is already gone is cleaned up by the endpoint that owns it.
 
 ### Observer Pattern (Live Queries)
 
-**Where:** `websocket_manager.py`, `surreal_manager.py`
+**Where:** `new_messages` in `backend/app/core/surreal_manager.py`, `deliver_forever` in `backend/app/services/message_service.py`
 
-**Why:** SurrealDB live queries implement a push-based notification system. When a new message is created in SurrealDB with `recipient_id = bob`, SurrealDB pushes that record to the server through the live query callback. The server then forwards it to Bob's WebSocket connections. This eliminates polling entirely. The alternative would be the server polling SurrealDB for new messages, which would add latency proportional to the polling interval and waste resources when no messages are pending.
+**Why:** SurrealDB live queries implement a push-based notification system. When a new message is created, SurrealDB pushes that record to the server, which forwards it to the recipient's sockets. This eliminates polling entirely. The alternative would be the server polling SurrealDB for new messages, which would add latency proportional to the polling interval and waste resources when no messages are pending.
 
-The subscription is per-user, not per-room. `live_messages_for_user` (`surreal_manager.py`) watches `WHERE recipient_id = '{user_id}'`, so the server receives all messages destined for that user regardless of room.
+There is one subscription for all users, not one per user. The server already knows which sockets belong to whom, so one feed plus a dictionary lookup does the job, and no subscription has to be opened or closed when somebody connects or leaves.
+
+Storing a message is also the only thing that delivers it. There is no second path that sends directly to the recipient, so what Bob sees and what is stored can never differ.
 
 ### Singleton Pattern
 
 **Where:** Module-level instances at the bottom of each manager file:
 
 ```python
-passkey_manager = PasskeyManager # backend/app/core/passkey/passkey_manager.py
-connection_manager = ConnectionManager # backend/app/core/websocket_manager.py
-surreal_db = SurrealDBManager # backend/app/core/surreal_manager.py
-redis_manager = RedisManager # backend/app/core/redis_manager.py
+passkey_manager = PasskeyManager()        # core/passkey/passkey_manager.py
+connection_manager = ConnectionManager()  # core/websocket_manager.py
+surreal_db = SurrealDBManager()           # core/surreal_manager.py
+redis_manager = RedisManager()            # core/redis_manager.py
 ```
 
-**Why:** These managers either hold no per-request state (`PasskeyManager` holds only the RP configuration) or manage shared connection pools (`surreal_db`, `redis_manager`, `connection_manager`). A single instance per process is the correct model. The X3DH and Double Ratchet implementations live in the browser as plain TypeScript modules — there is no server-side counterpart that needs a singleton.
+**Why:** These managers either hold no per-request state (`PasskeyManager` holds only the RP configuration) or manage shared connections (`surreal_db`, `redis_manager`, `connection_manager`). A single instance per process is the correct model. The frontend follows the same idea with `cryptoService` and `wsManager`.
 
 ---
 
 ## Layer Separation
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│ API Layer (api/) │
-│ ┌───────────┐ ┌──────────────┐ ┌─────────┐ ┌──────────────┐ │
-│ │ auth.py │ │ encryption.py│ │ rooms.py│ │ websocket.py │ │
-│ │ lines │ │ lines 1-127 │ │ │ │ lines 1-85 │ │
-│ │ 1-104 │ │ │ │ │ │ │ │
-│ └───────────┘ └──────────────┘ └─────────┘ └──────────────┘ │
-│ HTTP/WS endpoints. Request validation. Response formatting. │
-│ Thin wrappers that delegate to services. │
-├─────────────────────────────────────────────────────────────────┤
-│ Service Layer (services/) │
-│ ┌──────────────┐ ┌───────────────┐ ┌─────────────────────┐ │
-│ │ auth_service │ │ prekey_service│ │ message_service │ │
-│ │ lines 1-601 │ │ lines 1-468 │ │ lines 1-469 │ │
-│ └──────────────┘ └───────────────┘ └─────────────────────┘ │
-│ ┌──────────────────┐ ┌──────────────────┐ │
-│ │ presence_service │ │ websocket_service│ │
-│ └──────────────────┘ └──────────────────┘ │
-│ Business logic. Orchestration. Error handling. │
-│ Stateless singletons. Import Core + Models. │
-├─────────────────────────────────────────────────────────────────┤
-│ Core Layer (core/) │
-│ ┌─────────────────────┐ ┌─────────────────┐ │
-│ │ passkey_manager │ │ dependencies │ │
-│ │ (WebAuthn ceremony) │ │ (current_user) │ │
-│ └─────────────────────┘ └─────────────────┘ │
-│ ┌──────────────────┐ ┌──────────────┐ ┌──────────────────┐ │
-│ │ websocket_manager│ │ surreal_mgr │ │ redis_manager │ │
-│ │ (connection pool)│ │ (live query) │ │ (sessions+chal.) │ │
-│ └──────────────────┘ └──────────────┘ └──────────────────┘ │
-│ ┌──────────────────┐ ┌──────────────────────────────────┐ │
-│ │ exceptions.py │ │ exception_handlers.py │ │
-│ └──────────────────┘ └──────────────────────────────────┘ │
-│ Database clients. WebSocket pool. Auth dependencies. │
-│ No server-side cryptography lives here — that's the client. │
-│ No imports from API or Services. │
-├─────────────────────────────────────────────────────────────────┤
-│ Model Layer (models/) │
-│ ┌──────┐ ┌────────────┐ ┌─────────────┐ ┌──────────────┐ │
-│ │ User │ │ Credential │ │ IdentityKey │ │ SignedPrekey │ │
-│ └──────┘ └────────────┘ └─────────────┘ └──────────────┘ │
-│ ┌──────────────┐ │
-│ │ OneTimePrekey│ Public-only prekey material — no privates. │
-│ └──────────────┘ │
-│ SQLModel ORM classes. Data structures. Validation. │
-│ Import only config constants and Base. │
-├─────────────────────────────────────────────────────────────────┤
-│ Schema Layer (schemas/) │
-│ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────────────┐ │
-│ │ auth.py │ │ common.py│ │ rooms.py │ │ websocket.py │ │
-│ └──────────┘ └──────────┘ └──────────┘ └──────────────────┘ │
-│ ┌──────────────┐ │
-│ │ surreal.py │ │
-│ └──────────────┘ │
-│ Pydantic request/response models. API contracts. │
-│ Serialization. No business logic. │
-└─────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────┐
+│ API Layer (api/)                                                   │
+│ ┌─────────┐ ┌───────────────┐ ┌──────────┐ ┌──────────────┐        │
+│ │ auth.py │ │ encryption.py │ │ rooms.py │ │ websocket.py │        │
+│ └─────────┘ └───────────────┘ └──────────┘ └──────────────┘        │
+│ HTTP and WebSocket endpoints. Validation and response shapes.      │
+│ Thin wrappers that hand the work to services.                      │
+├────────────────────────────────────────────────────────────────────┤
+│ Service Layer (services/)                                          │
+│ ┌──────────────┐ ┌────────────────┐ ┌─────────────────┐            │
+│ │ auth_service │ │ prekey_service │ │ message_service │            │
+│ └──────────────┘ └────────────────┘ └─────────────────┘            │
+│ ┌──────────────────┐ ┌───────────────────┐                         │
+│ │ presence_service │ │ websocket_service │                         │
+│ └──────────────────┘ └───────────────────┘                         │
+│ The rules: who may do what, and in which order.                    │
+│ One shared instance of each. Uses Core, Models and Schemas.        │
+├────────────────────────────────────────────────────────────────────┤
+│ Core Layer (core/)                                                 │
+│ ┌─────────────────┐ ┌──────────────┐ ┌────────────┐                │
+│ │ passkey_manager │ │ dependencies │ │ rate_limit │                │
+│ └─────────────────┘ └──────────────┘ └────────────┘                │
+│ ┌───────────────────┐ ┌─────────────────┐ ┌───────────────┐        │
+│ │ websocket_manager │ │ surreal_manager │ │ redis_manager │        │
+│ └───────────────────┘ └─────────────────┘ └───────────────┘        │
+│ ┌────────────┐ ┌────────────────────┐ ┌───────┐ ┌──────────┐       │
+│ │ exceptions │ │ exception_handlers │ │ enums │ │ throttle │       │
+│ └────────────┘ └────────────────────┘ └───────┘ └──────────┘       │
+│ Database clients, open sockets, sign-in ceremony, sessions.        │
+│ No message cryptography lives here. That is the browser's job.     │
+├────────────────────────────────────────────────────────────────────┤
+│ Model Layer (models/)                                              │
+│ ┌──────┐ ┌────────────┐ ┌─────────────┐ ┌──────────────┐           │
+│ │ User │ │ Credential │ │ IdentityKey │ │ SignedPrekey │           │
+│ └──────┘ └────────────┘ └─────────────┘ └──────────────┘           │
+│ ┌───────────────┐                                                  │
+│ │ OneTimePrekey │                                                  │
+│ └───────────────┘                                                  │
+│ SQLModel classes for PostgreSQL. Public keys only.                 │
+│ Import nothing but config and Base.                                │
+├────────────────────────────────────────────────────────────────────┤
+│ Schema Layer (schemas/)                                            │
+│ ┌─────────┐ ┌───────────┐ ┌──────────┐ ┌────────────┐              │
+│ │ auth.py │ │ common.py │ │ rooms.py │ │ surreal.py │              │
+│ └─────────┘ └───────────┘ └──────────┘ └────────────┘              │
+│ ┌──────────────┐                                                   │
+│ │ websocket.py │                                                   │
+│ └──────────────┘                                                   │
+│ Pydantic models for everything that crosses a boundary.            │
+│ No business logic.                                                 │
+└────────────────────────────────────────────────────────────────────┘
 ```
 
-**Import rules:** API imports Services. Services import Core + Models. Core imports nothing from API or Services. Models import nothing except config constants and the Base class. Schemas import nothing except config constants.
+**Import rules:** API imports Services, Core, Models, and Schemas. Services import Core, Models, and Schemas. Core imports Models and Schemas. Models import nothing except config and the Base class. Schemas import nothing except config and the shared enums.
 
-The only exception is `websocket_service.py`, which imports `connection_manager` from Core and `message_service` from Services. This is acceptable because WebSocket message handling straddles both layers.
+There is one exception. `core/dependencies.py` imports `auth_service`, because turning a session into a user needs a user lookup, and `websocket_manager.py` uses that same function to recheck sessions. It is the only place where a lower layer reaches up.
+
+`websocket_service.py` also stands out, because it calls three other services (`message_service`, `prekey_service`, `presence_service`). That is its job: it is the switchboard for everything that arrives over the socket.
 
 ---
 
 ## Data Models
 
-### PostgreSQL Schema (Auth + Keys)
+### PostgreSQL Schema (Accounts + Public Keys)
 
 All PostgreSQL models inherit from `BaseDBModel` (`models/Base.py`), which provides `created_at` and `updated_at` timestamp fields with timezone awareness.
 
 **users** (`models/User.py`)
 
 ```
-┌────────────────────────────────────────────────────────────┐
-│ users │
-├──────────────────────┬──────────────────┬──────────────────┤
-│ Column │ Type │ Constraints │
-├──────────────────────┼──────────────────┼──────────────────┤
-│ id │ UUID │ PK, default uuid4│
-│ username │ VARCHAR(50) │ UNIQUE, INDEX │
-│ display_name │ VARCHAR(100) │ NOT NULL │
-│ is_active │ BOOLEAN │ default True │
-│ is_verified │ BOOLEAN │ default False │
-│ identity_key │ VARCHAR(500) │ nullable │
-│ signed_prekey │ VARCHAR(500) │ nullable │
-│ signed_prekey_sig │ VARCHAR(500) │ nullable │
-│ one_time_prekeys │ TEXT │ nullable │
-│ created_at │ TIMESTAMP(tz) │ NOT NULL │
-│ updated_at │ TIMESTAMP(tz) │ NOT NULL │
-├──────────────────────┴──────────────────┴──────────────────┤
-│ Relationships: credentials (1:many → Credential) │
-└────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│ users                                                          │
+├────────────────────────┬──────────────────┬────────────────────┤
+│ Column                 │ Type             │ Constraints        │
+├────────────────────────┼──────────────────┼────────────────────┤
+│ id                     │ UUID             │ PK, default uuid4  │
+│ username               │ VARCHAR(50)      │ UNIQUE, INDEX      │
+│ display_name           │ VARCHAR(100)     │ NOT NULL           │
+│ is_active              │ BOOLEAN          │ default True       │
+│ is_verified            │ BOOLEAN          │ default False      │
+│ webauthn_user_handle   │ BYTEA            │ NOT NULL           │
+│ created_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+│ updated_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+├────────────────────────┴──────────────────┴────────────────────┤
+│ Relationships: credentials (1:many -> Credential)              │
+└────────────────────────────────────────────────────────────────┘
 ```
+
+Usernames are stored in lower case, so "Alice" and "alice" are the same name. Display names may contain letters and numbers from any language, combining marks, spaces, and `'`, `.`, `_`, or `-` (`DISPLAY_NAME_PATTERN` in `config.py`). So nobody can register as "Bob (@bob)".
 
 **credentials** (`models/Credential.py`)
 
 ```
-┌────────────────────────────────────────────────────────────┐
-│ credentials │
-├──────────────────────┬──────────────────┬──────────────────┤
-│ Column │ Type │ Constraints │
-├──────────────────────┼──────────────────┼──────────────────┤
-│ id │ INTEGER │ PK, autoincrement│
-│ credential_id │ VARCHAR(512) │ UNIQUE, INDEX │
-│ public_key │ VARCHAR(1024) │ NOT NULL │
-│ sign_count │ INTEGER │ default 0 │
-│ aaguid │ VARCHAR(64) │ nullable │
-│ backup_eligible │ BOOLEAN │ default False │
-│ backup_state │ BOOLEAN │ default False │
-│ attestation_type │ VARCHAR(50) │ nullable │
-│ transports │ VARCHAR(200) │ nullable │
-│ user_id │ UUID │ FK → users.id │
-│ device_name │ VARCHAR(100) │ nullable │
-│ last_used_at │ TIMESTAMP(tz) │ nullable │
-│ created_at │ TIMESTAMP(tz) │ NOT NULL │
-│ updated_at │ TIMESTAMP(tz) │ NOT NULL │
-├──────────────────────┴──────────────────┴──────────────────┤
-│ Relationships: user (many:1 → User) │
-└────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│ credentials                                                    │
+├────────────────────────┬──────────────────┬────────────────────┤
+│ Column                 │ Type             │ Constraints        │
+├────────────────────────┼──────────────────┼────────────────────┤
+│ id                     │ INTEGER          │ PK, autoincrement  │
+│ user_id                │ UUID             │ FK users.id, INDEX │
+│ credential_id          │ VARCHAR(512)     │ UNIQUE, INDEX      │
+│ public_key             │ VARCHAR(1024)    │ NOT NULL           │
+│ sign_count             │ INTEGER          │ default 0          │
+│ aaguid                 │ VARCHAR(64)      │ nullable           │
+│ backup_eligible        │ BOOLEAN          │ default False      │
+│ backup_state           │ BOOLEAN          │ default False      │
+│ attestation_type       │ VARCHAR(50)      │ nullable           │
+│ transports             │ VARCHAR(200)     │ nullable           │
+│ device_name            │ VARCHAR(100)     │ nullable           │
+│ last_used_at           │ TIMESTAMP(tz)    │ nullable           │
+│ created_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+│ updated_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+├────────────────────────┴──────────────────┴────────────────────┤
+│ Relationships: user (many:1 -> User)                           │
+└────────────────────────────────────────────────────────────────┘
 ```
 
-**identity_keys** (`backend/app/models/IdentityKey.py`)
+`backup_eligible` and `backup_state` say whether the passkey can be synced to other devices, and whether it is right now. `transports` holds the ways to reach the authenticator that the browser reported at registration, as text like `hybrid,internal`.
+
+**identity_keys** (`models/IdentityKey.py`)
 
 ```
-┌────────────────────────────────────────────────────────────┐
-│ identity_keys │
-├──────────────────────┬──────────────────┬──────────────────┤
-│ Column │ Type │ Constraints │
-├──────────────────────┼──────────────────┼──────────────────┤
-│ id │ INTEGER │ PK, autoincrement│
-│ user_id │ UUID │ FK → users.id │
-│ │ │ UNIQUE, INDEX │
-│ public_key │ VARCHAR(64) │ NOT NULL (X25519)│
-│ public_key_ed25519 │ VARCHAR(64) │ NOT NULL │
-│ created_at │ TIMESTAMP(tz) │ NOT NULL │
-│ updated_at │ TIMESTAMP(tz) │ NOT NULL │
-└────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│ identity_keys                                                  │
+├────────────────────────┬──────────────────┬────────────────────┤
+│ Column                 │ Type             │ Constraints        │
+├────────────────────────┼──────────────────┼────────────────────┤
+│ id                     │ INTEGER          │ PK, autoincrement  │
+│ user_id                │ UUID             │ FK users.id        │
+│                        │                  │ UNIQUE, INDEX      │
+│ public_key             │ VARCHAR(64)      │ NOT NULL (X25519)  │
+│ public_key_ed25519     │ VARCHAR(64)      │ NOT NULL (Ed25519) │
+│ created_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+│ updated_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+└────────────────────────┴──────────────────┴────────────────────┘
 ```
 
-Public-only. The server never stores identity private keys — those live exclusively in the client's IndexedDB.
+Public keys only. The server never stores identity private keys. Those live exclusively in the client's IndexedDB. The unique constraint on `user_id` means one identity per account. Together with `_send_message`, which only takes messages from the browser that holds this identity, that is what limits an account to one browser at a time.
 
-**signed_prekeys** (`backend/app/models/SignedPrekey.py`)
-
-```
-┌────────────────────────────────────────────────────────────┐
-│ signed_prekeys │
-├──────────────────────┬──────────────────┬──────────────────┤
-│ Column │ Type │ Constraints │
-├──────────────────────┼──────────────────┼──────────────────┤
-│ id │ INTEGER │ PK, autoincrement│
-│ user_id │ UUID │ FK → users.id │
-│ key_id │ INTEGER │ INDEX │
-│ public_key │ VARCHAR(64) │ NOT NULL (X25519)│
-│ signature │ VARCHAR(128) │ NOT NULL (Ed25519)│
-│ is_active │ BOOLEAN │ default True │
-│ expires_at │ TIMESTAMP(tz) │ nullable │
-│ created_at │ TIMESTAMP(tz) │ NOT NULL │
-│ updated_at │ TIMESTAMP(tz) │ NOT NULL │
-└────────────────────────────────────────────────────────────┘
-```
-
-Rotation: the client generates a new signed prekey roughly every 48 hours (`SIGNED_PREKEY_ROTATION_HOURS`) and re-runs `uploadKeys` to publish the new public + signature. The previous active SPK is marked `is_active=False` by `store_client_keys` so the bundle endpoint always serves the latest.
-
-**one_time_prekeys** (`backend/app/models/OneTimePrekey.py`)
+**signed_prekeys** (`models/SignedPrekey.py`)
 
 ```
-┌────────────────────────────────────────────────────────────┐
-│ one_time_prekeys │
-├──────────────────────┬──────────────────┬──────────────────┤
-│ Column │ Type │ Constraints │
-├──────────────────────┼──────────────────┼──────────────────┤
-│ id │ INTEGER │ PK, autoincrement│
-│ user_id │ UUID │ FK → users.id │
-│ key_id │ INTEGER │ INDEX │
-│ public_key │ VARCHAR(64) │ NOT NULL (X25519)│
-│ is_used │ BOOLEAN │ default False │
-│ │ │ INDEX │
-│ created_at │ TIMESTAMP(tz) │ NOT NULL │
-│ updated_at │ TIMESTAMP(tz) │ NOT NULL │
-└────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│ signed_prekeys                                                 │
+├────────────────────────┬──────────────────┬────────────────────┤
+│ Column                 │ Type             │ Constraints        │
+├────────────────────────┼──────────────────┼────────────────────┤
+│ id                     │ INTEGER          │ PK, autoincrement  │
+│ user_id                │ UUID             │ FK users.id, INDEX │
+│ key_id                 │ INTEGER          │ INDEX              │
+│ public_key             │ VARCHAR(64)      │ NOT NULL (X25519)  │
+│ signature              │ VARCHAR(128)     │ NOT NULL (Ed25519) │
+│ is_active              │ BOOLEAN          │ default True       │
+│ expires_at             │ TIMESTAMP(tz)    │ nullable           │
+│ created_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+│ updated_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+└────────────────────────┴──────────────────┴────────────────────┘
 ```
 
-The client uploads OPK publics in batches of 100 (`DEFAULT_ONE_TIME_PREKEY_COUNT` in `frontend/src/types/encryption.ts`) and re-uploads when its local unused-OPK count drops below half. When `get_prekey_bundle` hands one out, it sets `is_used=True` so the same OPK is never offered to two senders.
+Rotation: the client looks at the current signed prekey when it loads and every hour after that. When the key is older than 48 hours (`SIGNED_PREKEY_ROTATION_HOURS`), it generates a new one and publishes the new public key and signature. `store_client_keys` marks the previous one `is_active = False`, so the bundle endpoint always serves the latest. If the owner has not opened the app for a while, the server keeps handing out the last one it has. An expired prekey is better than nobody being able to write to them.
 
-> Note: there are no `ratchet_states` or `skipped_message_keys` tables. The Double Ratchet — including its skipped-key cache — runs entirely in the browser and is persisted in IndexedDB by `frontend/src/crypto/key-store.ts:saveRatchetState`. Putting that state on the server would mean the server held the symmetric keys, defeating E2EE.
-│ created_at │ TIMESTAMP(tz) │ NOT NULL │
-│ updated_at │ TIMESTAMP(tz) │ NOT NULL │
-└────────────────────────────────────────────────────────────┘
+**one_time_prekeys** (`models/OneTimePrekey.py`)
+
+```
+┌────────────────────────────────────────────────────────────────┐
+│ one_time_prekeys                                               │
+├────────────────────────┬──────────────────┬────────────────────┤
+│ Column                 │ Type             │ Constraints        │
+├────────────────────────┼──────────────────┼────────────────────┤
+│ id                     │ INTEGER          │ PK, autoincrement  │
+│ user_id                │ UUID             │ FK users.id, INDEX │
+│ key_id                 │ INTEGER          │ INDEX              │
+│ public_key             │ VARCHAR(64)      │ NOT NULL (X25519)  │
+│ is_used                │ BOOLEAN          │ default False      │
+│                        │                  │ INDEX              │
+│ created_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+│ updated_at             │ TIMESTAMP(tz)    │ NOT NULL           │
+└────────────────────────┴──────────────────┴────────────────────┘
 ```
 
-These store message keys for out-of-order delivery. When the receiving ratchet advances past a message number that has not been received yet, the key for that message is computed and stored here. When the skipped message eventually arrives, its key is looked up and consumed.
+The client keeps 100 of these on the server (`DEFAULT_ONE_TIME_PREKEY_COUNT` in `frontend/src/types/encryption.ts`) and fills the supply up again when fewer than 50 are left. When `get_prekey_bundle` hands one out, it sets `is_used = True` so the same OPK is never offered to two senders. Used rows stay in the table, because they are how the server recognizes a spent key that is uploaded again.
+
+> Note: there is no table for ratchet states or skipped message keys. The Double Ratchet, including its skipped-key cache, runs entirely in the browser and is saved in IndexedDB. Putting that state on the server would mean the server held the message keys, defeating E2EE.
 
 ### SurrealDB Schema (Messages + Presence)
 
-SurrealDB is schemaless, but these are the document structures the application creates:
+The tables are schemaless, and these are the documents the application creates. `SCHEMA` at the top of `surreal_manager.py` defines the tables and their indexes, and runs on every connect. Three of the indexes are rules and not just speed: two people share at most one room, a user has at most one seat per room, and a sender stores at most one message per `temp_id`. Timestamps are ISO 8601 strings in UTC, set by the server.
 
-**messages** (created via `surreal_manager.py`)
-
-```
-{
- id: "messages:ulid_here", // SurrealDB auto-generated
- sender_id: "uuid_string",
- recipient_id: "uuid_string",
- room_id: "rooms:ulid_here" | null,
- ciphertext: "base64url_encoded_bytes",
- nonce: "base64url_encoded_bytes",
- header: "{\"dh_public_key\":\"...\",\"message_number\":0,...}",
- sender_username: "alice",
- created_at: "2026-01-15T10:30:00Z",
- updated_at: "2026-01-15T10:30:00Z"
-}
-```
-
-**presence** (created via `surreal_manager.py`)
+**messages** (`create_message`)
 
 ```
 {
- id: "presence:`user_uuid`", // user-specific record ID
- user_id: "uuid_string",
- status: "online" | "away" | "offline",
- last_seen: "2026-01-15T10:30:00Z",
- updated_at: "time::now"
+  id:               "messages:m3f9c...",       // "m" and a random UUID
+  temp_id:          "temp-5b1e...",            // chosen by the sender's client
+  room_id:          "rooms:r81ad...",
+  sender_id:        "uuid_string",
+  sender_username:  "alice",
+  recipient_id:     "uuid_string",
+  ciphertext:       "base64url",
+  nonce:            "base64url",
+  header:           "{\"ratchet\":{...},\"x3dh\":{...}}",
+  created_at:       "2026-01-15T10:30:00.123456+00:00",
+  read_at:          "2026-01-15T10:31:12.654321+00:00"   // once it was read
 }
 ```
 
-**rooms** (created via `surreal_manager.py`)
+`header` is stored as the text it arrived in. `x3dh` is only in there until the recipient has answered. The two identities that a message names are checked when it arrives and are not stored with it.
+
+**presence** (`set_presence`)
 
 ```
 {
- id: "rooms:ulid_here",
- name: "Room Name",
- type: "direct" | "group",
- members: ["uuid1", "uuid2"],
- created_at: "2026-01-15T10:30:00Z",
- updated_at: "2026-01-15T10:30:00Z"
+  id:          presence:`user_uuid`,      // one record per user
+  user_id:     "uuid_string",
+  status:      "online" | "away" | "offline",
+  last_seen:   "2026-01-15T10:30:00.123456Z"
 }
 ```
 
-**room_participants** (created via `surreal_manager.py`)
+**rooms** (`create_room`)
 
 ```
 {
- id: "room_participants:ulid_here",
- room_id: "rooms:ulid_here",
- user_id: "uuid_string",
- role: "member" | "admin",
- joined_at: "2026-01-15T10:30:00Z"
+  id:          "rooms:r81ad...",
+  room_type:   "direct",
+  pair:        "uuid_string:uuid_string",   // both members, sorted
+  created_by:  "uuid_string",
+  created_at:  "2026-01-15T10:30:00.123456+00:00",
+  updated_at:  "2026-01-15T10:30:00.123456+00:00"   // time of the last message
 }
 ```
+
+A room has no name of its own. Each person sees the other one's display name and username.
+
+**room_participants** (`create_room`)
+
+```
+{
+  room_id:     "rooms:r81ad...",
+  user_id:     "uuid_string",
+  role:        "owner" | "member",
+  joined_at:   "2026-01-15T10:30:00.123456+00:00"
+}
+```
+
+The room and both seats are created in one transaction, or not at all. Whoever opened the conversation is its owner, and only the owner may delete it.
+
+Two people can open a conversation with each other at the same moment. `open_direct_room` lets such requests take turns: the second one finds the room the first one made and returns it. The lock behind that lives in one process. The unique index on `pair` holds even without it, but would answer the slower request with an error.
 
 ### Redis Keys
 
 ```
-webauthn:reg_challenge:{username} → 32 bytes (hex-encoded), TTL 600s
-webauthn:auth_challenge:{username} → 32 bytes (hex-encoded), TTL 600s
+webauthn:reg_ctx:{challenge}         {username, display_name, user_handle}   600 s
+webauthn:auth_challenge:{challenge}  1                                       600 s
+session:{token}                      user id                                 24 h
 ```
 
-These are the only two key patterns currently in use. Both use the Redis pipeline GET+DELETE pattern (`redis_manager.py`) for atomic one-time consumption. The TTL ensures stale challenges are automatically cleaned up even if the client never completes the flow.
+The first two exist between the "begin" and "complete" half of a passkey ceremony and are removed the moment they are used. The TTL ensures stale entries are cleaned up even if the client never completes the flow. Rate limits are not in Redis. They are counted in the memory of the backend process.
+
+### IndexedDB Schema (In the Browser)
+
+`frontend/src/crypto/database.ts` creates one database per account, named `encrypted-chat:<user id>`, with seven object stores:
+
+```
+identity            both identity keypairs, public and private
+signed_prekeys      the current keypair and retired ones, by public key
+one_time_prekeys    keypairs nobody has used yet, by public key
+answered_handshakes the ephemeral key of every handshake this browser has
+                    answered, so that none is answered twice
+peers               one record per contact: up to 5 sessions, each with its
+                    ratchet state, the contact's public identity, and the
+                    handshake to repeat until they answer, plus the time
+                    the current identity was last seen in use
+people              the person behind every room, every username, and
+                    every account, as user id and username, the way the
+                    server named them the first time
+messages            readable text, by message id, with the mark for other
+                    keys, and an index on room + time
+```
+
+The records in `answered_handshakes` are never removed. They are a few dozen bytes each, and the messages they belong to stay as well.
+
+`transact` in the same file runs a piece of work as one transaction: everything in it is saved together or not at all. `storeReceivedMessage` in `message-store.ts` depends on that. Reading a message destroys the key that opened it, so the text, the new ratchet state, the deletion of a used one-time prekey, and the record of an answered handshake go into a single transaction. If the tab closes in the middle, either all of it happened, or none of it did and the message can be opened again. `updateStoredMessage`, also in `message-store.ts`, uses a transaction for another reason. Several answers about one message can arrive side by side, and each of them has to see what the one before it did.
+
+This database holds the only copy of the keys and of the readable history, and a browser that runs out of space may delete what a site has stored. So `openAccount` asks it for persistent storage (`askToKeepStorage`). Nothing waits for the answer. Some browsers ask the user first, others decide by themselves, and the app works the same if the answer is no.
+
+A few things have to be known before an account is open, so they are in localStorage: the user id of the session (`chat:user_id`), and for each passkey the account it opened first (`chat:passkey:<credential id>`). The settings are there as well (`settings.store.ts`).
+
+Signing out deletes the whole database of that account and forgets its passkeys. Keys, readable history, and the remembered people are gone from this browser. The ciphertext is still on the server, and nothing can open it anymore. The databases listed as `UNUSED_DATABASES` are deleted along with it. Nothing opens them, but if they exist, they hold keys and readable messages that are not separated by account.
 
 ---
 
@@ -941,96 +1177,140 @@ These are the only two key patterns currently in use. Both use the Redis pipelin
 
 | Threat | Protection | How |
 |---|---|---|
-| Compromised server | E2E encryption | Server stores ciphertext, never has keys |
+| Compromised server reads messages | E2E encryption | Server stores ciphertext, never has keys |
+| Compromised server swaps identity keys | Safety numbers | The numbers on the two screens stop matching, whether the X25519 or the Ed25519 key was swapped. Detection only works if people compare them. |
+| Compromised server writes in a contact's name | Mark and warning | It needs keys of its own for that. The first message sent with them is marked, whatever date the server gives it. If the date makes them the contact's current keys, there is a warning as well. "Limitations" says where the mark ends. |
+| Compromised server asks for a message again, for keys it names | Held-back messages | A refused message is never encrypted for new keys by itself. The sender sees the warning and decides. |
+| Compromised server hands out one contact's keys as another's | Usernames in the associated data | Each side adds the names it sees. What was written to one person does not open for another. |
+| Compromised server puts somebody else behind a chat | Remembered people | The browser knows which person belongs to each room, each username, and each account. If the server names another one, or a username that no account can have, the chat is closed with a warning. |
+| Compromised server turns you into somebody else | Remembered passkeys | The browser knows which account a passkey opened first. A different answer is refused at sign-in, and so is another username than the one you typed. During a session, a different answer signs you out with a warning. A new account under a username the browser knows is let in, but with a warning as well. |
+| Compromised backend sends a page that reads the keys | Sandbox | Every page of the site can read what the browser has stored for it. In production, nginx adds `Content-Security-Policy: sandbox` to everything the backend sends, under `/api/` and at `/ws`. A page from there runs no scripts and has no access to the storage. |
+| Compromised backend makes the browser forget | Removed header | `Clear-Site-Data` would tell the browser to delete the keys, the history, and everyone it knows. nginx removes it from the backend's answers. |
+| Compromised server reuses message ids | Origin checks | A stored message only counts for the room and the sender it was stored with, so nothing from another chat shows up. A confirmation only counts for a message that is still waiting, only once, and not for an id that is taken. |
 | Network eavesdropper | TLS + E2E | Even without TLS, messages are AES-256-GCM encrypted |
-| Stolen database dump | Key separation | PostgreSQL has public keys only (client-side path). Private keys live in browser IndexedDB. OPKs are single-use. |
-| Phishing / credential theft | WebAuthn | Credentials are origin-bound. Cannot be replayed on a different domain. |
-| Replay attacks | Nonces + counters | AES-GCM nonces are random. Message numbers are sequential. WebAuthn challenges have TTL. |
-| Authenticator cloning | Signature counter | `backend/app/core/passkey/passkey_manager.py` checks that the counter strictly increases. If it does not, authentication fails with a clone detection error. |
-| Message tampering | AEAD | AES-256-GCM provides authenticated encryption. Tampered ciphertext fails the GCM tag check (`frontend/src/crypto/double-ratchet.ts`). |
-| Key compromise (single key) | Forward secrecy | Double Ratchet generates new DH keys regularly. Compromising one chain key reveals only future messages in that chain, not past messages. |
+| Stolen database dump | Key separation | The dump holds public keys, ciphertext, and metadata. Private keys live in browser IndexedDB. |
+| Someone publishes keys for your account | Session-bound endpoints | `/encryption/keys` acts on the session's user and accepts no user id |
+| Phishing / credential theft | WebAuthn | Credentials are bound to the site. Cannot be used on a different domain. |
+| Stolen, unlocked security key | User verification | The server refuses a passkey used without PIN or biometric |
+| Another website uses your session | Origin check, SameSite cookie | `websocket_endpoint` only accepts the site's own origin |
+| Replay attacks | Single-use keys, recorded handshakes | A message key opens one message, and a one-time prekey starts one session. A handshake is answered once, even if it came without a one-time prekey, and a copy with any key in it written differently does not open. A WebAuthn challenge works once. |
+| Authenticator cloning | Signature counter | The counter must increase. If it does not, authentication fails. |
+| Message tampering | AEAD | AES-256-GCM covers the text, the ratchet header, the identity and username of both people, and the handshake that started the session. A changed message fails the tag check and changes nothing. |
+| Key compromise (single key) | Forward secrecy | Compromising one chain key reveals only the following messages in that chain, not past messages, and the next DH ratchet step ends it. |
+| One client blocks the server for others | A queue and a pace per socket | Nobody who sends waits for a socket. One that falls 30 seconds behind is given up, and one that never stops talking is read more slowly. |
 
 **What is out of scope:**
 
 | Threat | Why |
 |---|---|
-| Compromised client device | If the attacker has access to the browser, they have access to IndexedDB (private keys) and can read plaintext. There is no defense against a fully compromised endpoint. |
-| Side-channel attacks on crypto | The `constantTimeEqual` function in `frontend/src/crypto/primitives.ts` is the extent of timing attack mitigation. Comprehensive side-channel resistance would require constant-time implementations of all crypto primitives, which the WebCrypto API generally provides but does not guarantee. |
+| Compromised client device | If the attacker has access to the browser, they have access to IndexedDB (private keys and readable history). There is no defense against a fully compromised endpoint. |
+| A server that sends you different JavaScript | The code that encrypts comes from the same server. Whoever controls the files of the site or nginx controls everything: whom a message is encrypted for, what the screen shows, and what the browser remembers. The content security policy keeps other scripts out, but it cannot protect you from the site itself. This is a limit of every web application. |
+| A server that withholds or reorders messages | The server decides which messages it delivers and which date each one gets the first time, and the client sorts by that date. The encryption covers neither, and the app does not show when something is missing. A message that was opened once keeps its date. |
+| A server that fakes signals | Check marks, read receipts, typing notices, and who is online are neither encrypted nor authenticated. The server can show any of them. |
+| Side-channel attacks on crypto | All primitives come from the WebCrypto API, whose implementations are generally constant-time, but the specification does not guarantee it. |
 | Metadata analysis | The server knows who messages whom, when, how often, and message sizes. Only content is protected, not metadata. Protecting metadata would require something like mixnets or onion routing, which is not implemented. |
-| Quantum computing | X25519 and Ed25519 are not post-quantum. A sufficiently powerful quantum computer could break them. Post-quantum key exchange (e.g., ML-KEM/Kyber) is not implemented. |
+| Quantum computing | X25519 and Ed25519 are not post-quantum. A sufficiently powerful quantum computer could break them. Post-quantum key exchange (e.g., ML-KEM) is not implemented. |
 | Compromised authenticator supply chain | If the authenticator hardware itself is backdoored, WebAuthn cannot detect this. The AAGUID field can identify the authenticator model but not verify its integrity. |
 
 ### Defense in Depth
 
 ```
-Layer 1: Transport Security (TLS/HTTPS via Nginx)
- │
- │ Protects: Data in transit between client and server
- │ Mechanism: TLS certificate, HTTPS enforcement
- │ Configuration: Nginx reverse proxy with SSL termination
- │
- ▼
+Layer 1: Transport Security (TLS)
+   │
+   │  Protects: Data in transit between client and server
+   │  Where: An https proxy or tunnel in front of nginx. nginx itself
+   │         listens on plain HTTP, on localhost only
+   │  Enforced: Outside localhost, production refuses to start unless
+   │            RP_ORIGIN is https
+   │
+   v
 Layer 2: Authentication (WebAuthn/Passkeys)
- │
- │ Protects: Identity verification, prevents impersonation
- │ Mechanism: Public-key cryptography, hardware-bound keys
- │ Key files: backend/app/core/passkey/passkey_manager.py, backend/app/services/auth_service.py
- │ Redis: Challenge storage with 600s TTL, one-time consumption
- │
- ▼
+   │
+   │  Protects: Identity verification, prevents impersonation
+   │  Mechanism: Public-key signatures, PIN or biometric required
+   │  Key files: backend/app/core/passkey/passkey_manager.py
+   │             backend/app/services/auth_service.py
+   │  Redis: Challenges with 600s TTL, each used once
+   │
+   v
 Layer 3: Key Exchange (X3DH Protocol)
- │
- │ Protects: Initial shared secret establishment
- │ Mechanism: 3-4 Diffie-Hellman operations + HKDF
- │ Key files: frontend/src/crypto/x3dh.ts, backend/app/services/prekey_service.py
- │ Properties: Asynchronous (works even if recipient offline)
- │ Deniable (either party could have forged the exchange)
- │
- ▼
+   │
+   │  Protects: Initial shared secret establishment
+   │  Mechanism: 3-4 Diffie-Hellman operations + HKDF
+   │  Key files: frontend/src/crypto/x3dh.ts
+   │             backend/app/services/prekey_service.py
+   │  Properties: Asynchronous (works even if recipient offline)
+   │              Deniable (either party could have forged the exchange)
+   │
+   v
 Layer 4: Message Encryption (Double Ratchet + AES-256-GCM)
- │
- │ Protects: Message confidentiality and integrity
- │ Mechanism: Symmetric ratchet (HMAC chains) + DH ratchet
- │ Key files: frontend/src/crypto/double-ratchet.ts, frontend/src/crypto/primitives.ts
- │ Properties: Forward secrecy per-message
- │ Future secrecy (self-healing after compromise)
- │
- ▼
+   │
+   │  Protects: Message confidentiality and integrity
+   │  Mechanism: Symmetric ratchet (HMAC chains) + DH ratchet
+   │  Key files: frontend/src/crypto/double-ratchet.ts
+   │             frontend/src/crypto/primitives.ts
+   │  Properties: Forward secrecy per message
+   │              Future secrecy (self-healing after compromise)
+   │              A message that fails to authenticate changes nothing
+   │
+   v
 Layer 5: Key Lifecycle Management
- │
- │ Protects: Limits blast radius of any single key compromise
- │ Mechanism: SPK rotation every 48h, OPK single-use, old SPK cleanup
- │ Key files: backend/app/services/prekey_service.py (rotation),
- │ backend/app/services/prekey_service.py (cleanup),
- │ backend/app/services/prekey_service.py (replenishment)
- │ Constants: SIGNED_PREKEY_ROTATION_HOURS=48 (config.py)
- │ SIGNED_PREKEY_RETENTION_DAYS=7 (config.py)
- │ DEFAULT_ONE_TIME_PREKEY_COUNT=100 (config.py)
- │
- ▼
+   │
+   │  Protects: Limits blast radius of any single key compromise
+   │  Mechanism: SPK rotation every 48h, OPK single-use, old keys deleted
+   │  Key files: frontend/src/crypto/crypto-service.ts
+   │             (currentSignedPreKey, publishKeys, maintainKeys)
+   │  Constants: SIGNED_PREKEY_ROTATION_HOURS  = 48
+   │             SIGNED_PREKEY_RETENTION_DAYS  = 30
+   │             DEFAULT_ONE_TIME_PREKEY_COUNT = 100
+   │             (frontend/src/types/encryption.ts)
+   │
+   v
 Layer 6: Rate Limiting and Abuse Prevention
- │
- Protects: Against brute force and DoS
- Mechanism: Per-user message rate limits, auth attempt limits
- Constants: RATE_LIMIT_MESSAGES_PER_MINUTE=60 (config.py)
- RATE_LIMIT_AUTH_ATTEMPTS=5 (config.py)
- WS_MAX_CONNECTIONS_PER_USER=5 (config.py)
+      │
+      Protects: Against flooding and draining one-time prekeys
+      Mechanism: Limits per user for messages, per address for the rest
+      Constants: RATE_LIMIT_MESSAGES_PER_MINUTE = 60
+                 RATE_LIMIT_AUTH_BEGIN          = "10/minute"
+                 RATE_LIMIT_PREKEY_BUNDLE       = "30/minute"
+                 WS_MAX_CONNECTIONS_PER_USER    = 5
+                 (backend/app/config.py)
+                 and request limits in conf/nginx/prod.nginx
 ```
 
 ---
 
 ## Configuration
 
-All configuration lives in `config.py`. The `Settings` class inherits from `pydantic_settings.BaseSettings` and loads values from environment variables and the `.env` file.
+All backend configuration lives in `backend/app/config.py`. The `Settings` class inherits from `pydantic_settings.BaseSettings` and loads values from environment variables. In Docker those come from the `environment` section of the compose file, which fills them in from `.env` (production) or `.env.development` (development).
+
+### Values You Set
+
+These are the variables in `.env.example`:
+
+| Variable | Default | Description |
+|---|---|---|
+| `POSTGRES_DB`, `POSTGRES_USER` | `chat_auth`, `chat_user` | Database name and user |
+| `POSTGRES_PASSWORD` | (required) | `just start` generates one |
+| `SURREAL_PASSWORD` | (required) | `just start` generates one |
+| `NGINX_HTTP_PORT` | `38180` | The port the site is published on, on 127.0.0.1 |
+| `RP_ID` | `localhost` | Domain the passkeys belong to |
+| `RP_ORIGIN` | `http://localhost:38180` | Exact address of the site |
+| `RP_NAME` | `Encrypted P2P Chat` | Name shown in the passkey dialog |
+
+`.env.development.example` has the same ones with port 38181, plus the host ports of the individual services. The two files are never mixed: each `just` recipe passes exactly one of them to Docker Compose.
+
+Any other setting below keeps its default unless you add it to the `environment` of the backend in the compose file.
 
 ### Application Settings
 
 | Variable | Default | Description |
 |---|---|---|
 | `ENV` | `"development"` | `development`, `production`, or `testing` |
-| `DEBUG` | `True` | Enables SQL echo logging, docs endpoints |
+| `DEBUG` | `False` | Logs every SQL statement. The dev stack turns it on. |
 | `APP_NAME` | `"encrypted-p2p-chat"` | Application name in metadata |
-| `SECRET_KEY` | (required) | Application secret, no default |
+
+In production, `refuse_unsafe_production` stops the application from starting when either password is shorter than 16 characters or still contains `change-this`, when `DEBUG` is on, when `RP_ORIGIN` is not https outside localhost, or when `RP_ID` does not belong to `RP_ORIGIN`.
 
 ### PostgreSQL Settings
 
@@ -1045,7 +1325,7 @@ All configuration lives in `config.py`. The `Settings` class inherits from `pyda
 | `DB_POOL_SIZE` | `20` | SQLAlchemy connection pool size |
 | `DB_MAX_OVERFLOW` | `40` | Pool overflow connections |
 
-The `assemble_db_connection` validator (`config.py`) builds the URL from components if `DATABASE_URL` is not explicitly set. The URL uses the `postgresql+asyncpg://` scheme for async connections.
+The `assemble_db_connection` validator builds the URL from components if `DATABASE_URL` is not explicitly set. The compose files do set it. The URL uses the `postgresql+asyncpg://` scheme for async connections.
 
 ### SurrealDB Settings
 
@@ -1057,7 +1337,7 @@ The `assemble_db_connection` validator (`config.py`) builds the URL from compone
 | `SURREAL_PASSWORD` | (required) | SurrealDB password |
 | `SURREAL_NAMESPACE` | `"chat"` | SurrealDB namespace |
 | `SURREAL_DATABASE` | `"production"` | SurrealDB database |
-| `SURREAL_URL` | (auto-built) | WebSocket URL, assembled |
+| `SURREAL_URL` | (auto-built) | Must start with `ws://` or `wss://`, because live queries need it |
 
 ### Redis Settings
 
@@ -1074,21 +1354,20 @@ The `assemble_db_connection` validator (`config.py`) builds the URL from compone
 |---|---|---|
 | `RP_ID` | `"localhost"` | Relying Party ID (domain) |
 | `RP_NAME` | `"Encrypted P2P Chat"` | Relying Party display name |
-| `RP_ORIGIN` | `"http://localhost:3000"` | Expected origin for credential verification |
+| `RP_ORIGIN` | `"http://localhost:38180"` | Expected origin for passkeys and for WebSocket connections |
 
-The `RP_ID` must match the domain the browser sees. In production, this would be `"chat.example.com"`. If it does not match, WebAuthn verification fails.
+The `RP_ID` must match the domain the browser sees. For a real deployment this would be `"chat.example.com"`. If it does not match, WebAuthn verification fails. Changing it later makes every existing passkey unusable, because passkeys belong to the domain they were created for.
 
 ### WebSocket and Security Settings
 
 | Variable | Default | Description |
 |---|---|---|
-| `WS_HEARTBEAT_INTERVAL` | `30` | Seconds between heartbeat pings |
+| `WS_HEARTBEAT_INTERVAL` | `30` | Seconds between heartbeats and session checks |
 | `WS_MAX_CONNECTIONS_PER_USER` | `5` | Max simultaneous WebSocket connections |
-| `KEY_ROTATION_DAYS` | `90` | General key rotation period |
-| `MAX_SKIPPED_MESSAGE_KEYS` | `1000` | Max out-of-order messages per ratchet |
 | `RATE_LIMIT_MESSAGES_PER_MINUTE` | `60` | Per-user message rate limit |
-| `RATE_LIMIT_AUTH_ATTEMPTS` | `5` | Max auth attempts before lockout |
-| `CORS_ORIGINS` | `["http://localhost:3000", "http://localhost:5173"]` | Allowed CORS origins |
+| `CORS_ORIGINS` | `[]` | Additional origins that may call the API and open sockets |
+
+`CORS_ORIGINS` is empty because the site and the API share one origin. The limits on sign-in, search, and prekey bundles are constants in `config.py`, not settings: 5 registrations started per minute, 10 sign-ins, 30 searches, and 30 prekey bundles, each counted per client address. So are the limits of a single socket: how far it may fall behind (`WS_SEND_TIMEOUT_SECONDS`, 30 seconds), and how fast it may talk (`WS_BURST`, 100 messages, then `WS_MESSAGES_PER_SECOND`, 20).
 
 ---
 
@@ -1096,42 +1375,51 @@ The `RP_ID` must match the domain the browser sees. In production, this would be
 
 ### Database Connection Pooling
 
-PostgreSQL pool: 20 base connections + 40 overflow = 60 max simultaneous connections (`config.py`). The engine uses `pool_pre_ping=True` (`models/Base.py`) to detect and replace stale connections before queries fail.
+PostgreSQL pool: 20 base connections + 40 overflow = 60 max simultaneous connections. The engine uses `pool_pre_ping = True` (`models/Base.py`) to detect and replace stale connections before queries fail.
 
-SQLAlchemy async sessions are created per-request via the `get_session` dependency (`models/Base.py`). Sessions are recycled automatically after each request.
+SQLAlchemy async sessions are created per-request via the `get_session` dependency (`models/Base.py`). The WebSocket endpoint does not hold one open. It takes a session when it needs one and returns it right away, because a socket can stay open for hours.
 
-Redis pool: 50 connections (`redis_manager.py`). Connection pooling is handled by `redis.asyncio.ConnectionPool`.
+Redis pool: 50 connections. Connection pooling is handled by `redis.asyncio.ConnectionPool`.
 
-SurrealDB: Single persistent WebSocket connection per application instance (`surreal_manager.py`). The `ensure_connected` method (`surreal_manager.py`) lazily reconnects if the connection drops.
+SurrealDB: Single persistent WebSocket connection per application instance (`surreal_manager.py`). `connect` returns the live connection, or replaces one that was lost, before every query.
 
 ### Message Throughput
 
-60 messages per minute per user rate limit (`config.py`). This translates to one message per second sustained, which is reasonable for a chat application.
+60 messages per minute per user (`_take_send_slot` in `websocket_service.py`). This is a sliding window: the server remembers when each of the last messages was sent and refuses the next one while 60 of them are less than a minute old. The refusal is reported to the sender, and the message shows a button to try again.
 
-WebSocket heartbeat every 30 seconds (`config.py`). This is frequent enough to detect dead connections quickly but not so frequent as to waste bandwidth on idle connections.
+This limit is about what reaches other people. How fast a socket may talk to the server at all, including typing events and receipts, is up to its `Throttle`, which slows down and never refuses.
 
-SurrealDB live queries are push-based (`surreal_manager.py`). When a new message is created, SurrealDB pushes it to the subscribed callback immediately. There is no polling interval, so latency is limited to network round-trip plus SurrealDB processing time.
+The heartbeat every 30 seconds is frequent enough to end an expired session quickly but not so frequent as to waste bandwidth on idle connections.
+
+SurrealDB live queries are push-based. When a new message is created, SurrealDB pushes it to the subscriber immediately. There is no polling interval, so latency is limited to network round-trip plus SurrealDB processing time.
 
 ### Encryption Overhead
 
-Approximate per-message encryption cost (based on typical X25519/AES-256-GCM performance):
+Approximate costs, measured with this project's own functions in Node.js on a desktop machine:
 
 ```
-X25519 DH exchange: ~0.1ms
-HMAC-SHA256 chain step: ~0.01ms
-AES-256-GCM encrypt: ~0.001ms per KB (for typical chat messages)
-HKDF derivation: ~0.01ms
+X25519 DH exchange:              ~0.05 ms
+HMAC-SHA256 chain step:          ~0.02 ms
+HKDF derivation:                 ~0.03 ms
+AES-256-GCM encrypt, 1 KB:       ~0.02 ms
 
-Total per-message: < 1ms
+encryptMessage, 1 KB:            ~0.1 ms
+decryptMessage, 1 KB:            ~0.1 ms, or ~0.5 ms with a DH ratchet step
+initiateX3DH, once per session:  ~0.6 ms
+Safety number, on request:       ~70 ms (10,400 rounds of SHA-512)
 ```
 
 This is negligible compared to network latency (typically 10-100ms). Encryption overhead is not a bottleneck for this application.
 
 ### Connection Limits
 
-5 WebSocket connections per user (`config.py`). This supports a reasonable number of devices (phone, laptop, tablet, desktop, secondary browser) without allowing a single user to exhaust server WebSocket capacity.
+5 WebSocket connections per user. This leaves room for a handful of tabs without allowing a single user to exhaust server WebSocket capacity.
 
-The `ConnectionManager` delivers each message to all of a user's connections (`websocket_manager.py`), so the cost of multi-device scales linearly with the number of connections per user.
+In production, nginx adds two limits per client address: 20 connections at a time, sockets and API requests counted together, and 10 API requests per second with a burst of 20 on top (`limit_conn` and `limit_req` in `conf/nginx/prod.nginx`). It answers both with 429. When 60 requests were sent to it at once, 22 got through and 38 were told to slow down.
+
+The server sends each message to all of a user's connections, so the cost scales linearly with the number of open tabs. In the browser it does not: the first tab to get the lock decrypts the message, and the others read the saved text.
+
+A connection that is slow costs memory and not time. Its messages wait in its own outbox while everybody else is served as before. Since the connection is given up when a message has waited for 30 seconds, no more can pile up there than arrives in that time.
 
 ---
 
@@ -1141,33 +1429,37 @@ The `ConnectionManager` delivers each message to all of a user's connections (`w
 
 This is the most obvious question about the architecture, so it deserves a direct answer.
 
-**PostgreSQL** stores relational data that requires ACID transactions: users with unique usernames, credentials with foreign keys to users, identity keys with unique constraints per user, ratchet states that must be updated atomically. This data has complex relationships (user has many credentials, ratchet state references two users, etc.) and benefits from SQL's referential integrity.
+**PostgreSQL** stores relational data that requires ACID transactions: users with unique usernames, credentials with foreign keys to users, identity keys with unique constraints per user, one-time prekeys that must be handed out exactly once even when many people ask at the same time. This data benefits from SQL's referential integrity and row locks.
 
-**SurrealDB** stores messages and presence data. The key feature is live queries: when a message is created, SurrealDB pushes it to subscribers in real-time without polling. This is the core of the chat experience. You could do this with PostgreSQL LISTEN/NOTIFY, but SurrealDB's live queries are more natural for this pattern and the schema is document-oriented, which fits the variable structure of encrypted messages better.
+**SurrealDB** stores messages, rooms, and presence data. The key feature is live queries: when a message is created, SurrealDB pushes it to subscribers in real-time without polling. This is the core of the chat experience. You could do this with PostgreSQL LISTEN/NOTIFY, but SurrealDB's live queries are more natural for this pattern: the notification is the whole record, and there is no trigger to write.
 
-**Redis** stores ephemeral data that should auto-expire: WebAuthn challenges (600s TTL), rate limit counters. You would not want to poll PostgreSQL to clean up expired challenges. Redis handles this natively with key TTL.
+**Redis** stores short-lived data that should auto-expire: WebAuthn challenges (600s TTL) and sessions (24h TTL). You would not want to poll PostgreSQL to clean up expired challenges. Redis handles this natively with key TTL.
 
 The tradeoff is operational complexity. Running three databases means three things that can fail, three things to back up, three things to monitor. The justification is that each database is doing what it does best, and trying to make one database do all three jobs would create worse tradeoffs (e.g., polling for real-time updates, manual expiry jobs for challenges).
 
 ### Why WebAuthn Instead of JWT + Password?
 
-WebAuthn passkeys are phishing-resistant by design. The credential is bound to the RP origin, so it cannot be used on a fake domain. There are no passwords to steal from a database breach. The private key never leaves the authenticator hardware.
+WebAuthn passkeys are phishing-resistant by design. The credential is bound to the site, so it cannot be used on a fake domain. There are no passwords to steal from a database breach. The website never sees the private key.
 
-The tradeoff is browser and device support. WebAuthn requires a modern browser and an authenticator (Touch ID, Windows Hello, YubiKey, etc.). Account recovery is harder: if you lose your only authenticator, you lose access. This can be mitigated by registering multiple authenticators.
+After sign-in, a random token in an HttpOnly cookie identifies the session, and Redis knows which user it belongs to. A JWT would work without that lookup, but it could not be taken back. Here, signing out ends the session at once, and deactivating an account takes effect on its next request, or within 30 seconds on an open socket.
+
+The tradeoff is browser and device support. WebAuthn requires a modern browser and an authenticator (Touch ID, Windows Hello, YubiKey, etc.). Account recovery is harder: an account has one passkey here, and if you lose it, you lose access. Synced passkeys soften that.
 
 ### Why SolidJS Instead of React?
 
-SolidJS uses fine-grained reactivity. When a message arrives, only the specific DOM elements that depend on that message are updated. React would diff the entire virtual DOM tree for the message list. For a real-time chat application where messages arrive frequently, this difference matters.
+SolidJS uses fine-grained reactivity. When a message arrives, only the specific DOM elements that depend on that message are updated. React would diff the virtual DOM tree for the message list. For a real-time chat application where messages arrive frequently, this difference matters.
 
-SolidJS also has a smaller bundle size than React, which helps with initial load time. The nanostores library provides a framework-agnostic reactive store that integrates naturally with SolidJS's reactivity model.
+SolidJS also has a smaller bundle size than React, which helps with initial load time. The nanostores library provides a framework-agnostic reactive store. `useStore` in `frontend/src/lib/use-store.ts` connects it to SolidJS's signals in a few lines, and hands every value on as it is.
 
 The tradeoff is ecosystem size. React has far more libraries, tutorials, and Stack Overflow answers. SolidJS is smaller and you occasionally need to build something that React would have a library for.
 
-### Why Only a Client-Side Encryption Path?
+### Why Is There No Cryptography on the Server?
 
-An earlier draft of this project carried two encryption paths — a server-side one that loaded ratchet state from PostgreSQL and encrypted on the backend, and a client-side passthrough that stored opaque ciphertext. The audit (see `docs/plans/`) deleted the server-side path entirely, including its `RatchetState` and `SkippedMessageKey` tables and the entire `app/core/encryption/` Python module.
+It would be convenient to have some. The server could offer an endpoint that encrypts on behalf of a client without keys, or keep a copy of the ratchet state so that a second browser could pick it up.
 
-Why? Because as long as a server-side X3DH/Double Ratchet implementation exists, the schema columns it needs (private keys, ratchet roots) exist, and any caller can hit it — the server has the technical capability to read user messages. "Marked deprecated" is a comment, not a defense. The only way to honestly claim end-to-end encryption is to make it physically impossible for the server to participate. So now `message_service.py` has exactly one method, `store_encrypted_message`, and it does nothing but pass `ciphertext` / `nonce` / `header` through to SurrealDB.
+The problem is that any such feature needs the private keys, or the ratchet state, in a place the server can read. From that moment on the server has the technical capability to read messages, and whether it does is only a matter of promises. The one honest way to claim end-to-end encryption is to make it impossible for the server to take part. So the tables have no column for a private key, the backend has no code that encrypts or decrypts a message, and the message service passes `ciphertext`, `nonce`, and `header` through to SurrealDB.
+
+The price is real, and you can see it in the limitations below: no history on a new device, one browser at a time, and no way to recover anything once the browser's data is gone.
 
 ---
 
@@ -1175,79 +1467,78 @@ Why? Because as long as a server-side X3DH/Double Ratchet implementation exists,
 
 ### Development
 
-```
-docker compose -f dev.compose.yml up
+`just dev-up` starts it in the foreground, `just dev-start` in the background.
 
-┌───────────────────────────────────────────────────────────────┐
-│ Docker Network (chat_network_dev) │
-│ │
-│ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ │
-│ │ PostgreSQL │ │ SurrealDB │ │ Redis │ │
-│ │ 16-alpine │ │ latest │ │ 8-alpine │ │
-│ │ :5432→5432 │ │ :8000→8001 │ │ :6379→6379 │ │
-│ │ │ │ file://data│ │ appendonly │ │
-│ └─────────────┘ └─────────────┘ └─────────────┘ │
-│ │
-│ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐ │
-│ │ FastAPI │ │ Vite Dev │ │ Nginx │ │
-│ │ :8000→8000 │ │ :5173→5173 │ │ :80→80 │ │
-│ │ uvicorn │ │ HMR enabled│ │ reverse │ │
-│ │ --reload │ │ hot module │ │ proxy │ │
-│ │ vol: ./back │ │ vol: ./fro │ │ dev.nginx │ │
-│ │ end │ │ ntend │ │ config │ │
-│ └─────────────┘ └─────────────┘ └─────────────┘ │
-│ │
-│ Source: dev.compose.yml │
-└───────────────────────────────────────────────────────────────┘
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│ Compose project encrypted-p2p-chat-dev (dev.compose.yml)               │
+│                                                                        │
+│ ┌────────────────────┐  ┌────────────────────┐  ┌────────────────────┐ │
+│ │ postgres           │  │ surrealdb          │  │ redis              │ │
+│ │                    │  │                    │  │                    │ │
+│ │ 18-alpine          │  │ v4.0.2             │  │ 8-alpine           │ │
+│ │ host 54332         │  │ host 47781         │  │ host 43434         │ │
+│ │ volume: data       │  │ volume: data       │  │ volume: data       │ │
+│ └────────────────────┘  └────────────────────┘  └────────────────────┘ │
+│                                                                        │
+│ ┌────────────────────┐  ┌────────────────────┐  ┌────────────────────┐ │
+│ │ backend            │  │ frontend           │  │ nginx              │ │
+│ │                    │  │                    │  │                    │ │
+│ │ uvicorn            │  │ Vite dev server    │  │ 1.30-alpine        │ │
+│ │ --reload           │  │ hot reload         │  │ reverse proxy      │ │
+│ │ host 30200         │  │ host 34343         │  │ host 38181         │ │
+│ │ mounts ./backend   │  │ mounts ./frontend  │  │ the one to open    │ │
+│ └────────────────────┘  └────────────────────┘  └────────────────────┘ │
+│                                                                        │
+│ Every host port is bound to 127.0.0.1                                  │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
-In development, all services expose ports to the host for direct access and debugging. The backend volume-mounts the `./backend` directory and runs with uvicorn `--reload` for live reloading. The frontend volume-mounts `./frontend` and runs Vite's dev server with HMR (Hot Module Replacement). Nginx sits in front as a reverse proxy matching the production topology.
+In development, all services publish a port on localhost for direct access and debugging. The backend volume-mounts the `./backend` directory and runs with uvicorn `--reload` for live reloading. The frontend volume-mounts `./frontend` and runs Vite's dev server with HMR (Hot Module Replacement). Both install their dependencies when they start, so adding a package on the host only takes a restart. nginx sits in front as a reverse proxy matching the production topology, and http://localhost:38181 is the address to open.
 
 ### Production
 
-```
-docker compose up
+`just up` starts it in the foreground, `just start` in the background.
 
-┌───────────────────────────────────────────────────────────────┐
-│ Docker Network (chat_network) │
-│ │
-│ ┌──────────────────────────────────────────────────────────┐ │
-│ │ Nginx (:80, :443) │ │
-│ │ │ │
-│ │ /api/* ────────► upstream: backend:8000 (HTTP) │ │
-│ │ /ws ────────► upstream: backend:8000 (WebSocket) │ │
-│ │ /* ────────► Static SolidJS build (from image) │ │
-│ │ │ │
-│ └──────────────────────────┬───────────────────────────────┘ │
-│ │ │
-│ ┌──────────────────────────┼──────────────────────────────┐ │
-│ │ │ │ │
-│ │ ┌─────────────┐ ┌─────┴─────┐ ┌─────────────┐ │ │
-│ │ │ PostgreSQL │ │ FastAPI │ │ SurrealDB │ │ │
-│ │ │ 16-alpine │ │ gunicorn │ │ latest │ │ │
-│ │ │ vol: data │ │ workers │ │ vol: data │ │ │
-│ │ │ healthcheck │ │ no ports │ │ healthcheck│ │ │
-│ │ │ restart: │ │ exposed │ │ restart: │ │ │
-│ │ │ always │ │ to host │ │ always │ │ │
-│ │ └─────────────┘ └───────────┘ └─────────────┘ │ │
-│ │ │ │
-│ │ ┌─────────────┐ │ │
-│ │ │ Redis │ │ │
-│ │ │ 8-alpine │ │ │
-│ │ │ vol: data │ │ │
-│ │ │ maxmem 2gb │ │ │
-│ │ │ LRU evict │ │ │
-│ │ └─────────────┘ │ │
-│ │ │ │
-│ └─────────────────────────────────────────────────────────┘ │
-│ │
-│ Source: compose.yml │
-└───────────────────────────────────────────────────────────────┘
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│ Compose project encrypted-p2p-chat (compose.yml)                       │
+│                                                                        │
+│ host 127.0.0.1:38180  -->  port 80                                     │
+│                                                                        │
+│ ┌────────────────────────────────────────────────────────────────────┐ │
+│ │ frontend container: nginx with the built site inside               │ │
+│ │                                                                    │ │
+│ │ /api/*    -->  backend:8000 (HTTP), with /api removed, sandboxed   │ │
+│ │ /ws       -->  backend:8000 (WebSocket), sandboxed                 │ │
+│ │ /healthz  -->  answered by nginx itself                            │ │
+│ │ /*        -->  static files and the security headers               │ │
+│ └────────────────────────────────────────────────────────────────────┘ │
+│                                   │                                    │
+│                                   │                                    │
+│                                   │                                    │
+│ ┌────────────────────────────────────────────────────────────────────┐ │
+│ │ backend: one uvicorn process, no host port                         │ │
+│ │ Runs alembic upgrade head, then starts                             │ │
+│ └────────────────────────────────────────────────────────────────────┘ │
+│             │                     │                      │             │
+│ ┌────────────────────┐  ┌────────────────────┐  ┌────────────────────┐ │
+│ │ postgres           │  │ surrealdb          │  │ redis              │ │
+│ │                    │  │                    │  │                    │ │
+│ │ 18-alpine          │  │ v4.0.2             │  │ 8-alpine           │ │
+│ │ volume: data       │  │ volume: data       │  │ append-only file   │ │
+│ │ healthcheck        │  │ healthcheck        │  │ healthcheck        │ │
+│ └────────────────────┘  └────────────────────┘  └────────────────────┘ │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
-In production, the FastAPI backend does not expose any ports to the host. It is only accessible through the Nginx container on the internal Docker network. Databases use named volumes for persistence and `restart: always` for automatic recovery. The frontend container serves the pre-built SolidJS static files through Nginx.
+In production, only nginx is reachable from the host. The backend and the databases are only accessible on the internal Docker network. Databases use named volumes for persistence, and everything has `restart: always` for automatic recovery. The frontend container serves the pre-built SolidJS static files through nginx, with a strict content security policy: scripts may only be loaded from the site itself, inline scripts do not run, and the page cannot connect to any other host.
 
-The compose file (`compose.yml`) uses `depends_on` with `condition: service_healthy` to ensure databases are ready before the backend starts. Each database has a healthcheck command (PostgreSQL: `pg_isready`, SurrealDB: `/health`, Redis: `redis-cli ping`).
+For the browser, "the site itself" includes the backend, because everything has one origin. A page under `/api/` could read the keys in IndexedDB just like the app does. The backend only has to send data, never pages, so nginx adds a second policy to its answers, `sandbox` (`conf/nginx/prod.nginx`). If somebody follows a link to a page there, it runs no scripts and has no access to what the site has stored. nginx also takes `Clear-Site-Data` out of the backend's answers (`conf/nginx/proxy.conf`), a header that makes a browser delete all of a site's data. The development nginx removes the header as well, but sends neither of the two policies.
+
+nginx speaks plain HTTP and only listens on localhost. To put the site on the internet, run an https reverse proxy or a tunnel in front of it, and set `RP_ID` and `RP_ORIGIN` to the public address. Rate limits should apply to people and not to that proxy, so nginx reads the visitor's address from the `X-Forwarded-For` header. It only believes the header when the request reaches it over its own Docker network, which is how a proxy or tunnel arrives (`conf/nginx/trust-own-network.sh`). Anyone else could write whatever they like into it.
+
+The compose file uses `depends_on` with `condition: service_healthy` to ensure databases are ready before the backend starts, and the site only starts once the backend is healthy. Each database has a healthcheck command (PostgreSQL: `pg_isready`, SurrealDB: `/surreal isready`, Redis: `redis-cli ping`), and the backend's asks `/health`.
 
 ---
 
@@ -1259,18 +1550,18 @@ Defined in `backend/app/core/exceptions.py`:
 
 ```
 AppException (base)
- ├── UserExistsError → 409 Conflict
- ├── UserNotFoundError → 404 Not Found
- ├── UserInactiveError → 403 Forbidden
- ├── CredentialNotFoundError → 404 Not Found
- ├── CredentialVerificationError → 401 Unauthorized
- ├── ChallengeExpiredError → 400 Bad Request
- ├── DatabaseError → 500 Internal Server Error
- ├── AuthenticationError → 401 Unauthorized
- └── InvalidDataError → 400 Bad Request
+  ├── UserExistsError              409 Conflict
+  ├── UserNotFoundError            404 Not Found
+  ├── UserInactiveError            403 Forbidden
+  ├── CredentialNotFoundError      404 Not Found
+  ├── CredentialVerificationError  401 Unauthorized
+  ├── ChallengeExpiredError        400 Bad Request
+  ├── DatabaseError                500 Internal Server Error
+  ├── AuthenticationError          401 Unauthorized
+  └── InvalidDataError             400 Bad Request
 ```
 
-`slowapi.errors.RateLimitExceeded` is also handled here and maps to 429 Too Many Requests.
+`slowapi.errors.RateLimitExceeded` is also handled here and maps to 429 Too Many Requests. nginx uses the same status for its own limits, so "too fast" looks the same to the client wherever it comes from.
 
 ### Exception Handlers
 
@@ -1278,19 +1569,36 @@ Registered in `backend/app/core/exception_handlers.py` via `register_exception_h
 
 For security-sensitive errors (`DatabaseError`), the response body contains a generic message ("Internal server error") rather than the actual error detail. The detail is logged server-side but not exposed to the client.
 
+A room that does not exist and a room you are not a member of give the same 404 (`_room_for_member` in `rooms.py`). A different answer would tell an outsider which room ids are real.
+
 ### WebSocket Error Format
 
 WebSocket errors are sent as JSON to the client:
 
 ```json
 {
- "type": "error",
- "error_code": "invalid_json",
- "error_message": "Invalid JSON format"
+  "type": "error",
+  "timestamp": "2026-01-15T10:30:00.123456Z",
+  "error_code": "stale_identity",
+  "error_message": "The recipient has new encryption keys",
+  "details": { "temp_id": "temp-5b1e..." }
 }
 ```
 
-Error codes include: `max_connections`, `database_error`, `invalid_json`, `missing_type`, `unknown_type`, `processing_error`. These are defined inline in `websocket.py` and `websocket_manager.py` .
+`details` is `null` when the refused message had no `temp_id`. The error codes are:
+
+| Code | Meaning |
+|---|---|
+| `invalid_message` | A field is missing or malformed. The message names the fields. |
+| `unknown_type` | No such message type, or not a JSON object at all |
+| `not_a_member` | The sender or the recipient is not in that room |
+| `rate_limited` | More than 60 messages in a minute |
+| `replaced_identity` | The sender has opened the account in another browser since. This one has to be reloaded before it can send again. |
+| `stale_identity` | The recipient has published a new identity key. The client fetches it and warns, but does not send the text again by itself. |
+| `processing_error` | Something failed on the server, for example the database |
+| `max_connections` | This account already has 5 sockets open |
+
+Two close codes from the range reserved for applications complete the picture: 4401 when there is no valid session, and 4403 when the page's origin is not allowed. The second is decided before the connection is accepted, so the browser only sees its request answered with HTTP 403.
 
 ---
 
@@ -1300,11 +1608,12 @@ Where to add new features:
 
 | What | Where | Steps |
 |---|---|---|
-| New API endpoint | `api/` directory | 1. Create router in `api/new_feature.py` 2. Create service in `services/new_feature_service.py` 3. Register router in `factory.py` (after) |
-| New database model | `models/` directory | 1. Create model class inheriting `BaseDBModel` 2. Import it somewhere that loads at startup (e.g., `models/__init__.py`) 3. `init_db` auto-creates the table via `SQLModel.metadata.create_all` |
-| New encryption algorithm | `frontend/src/crypto/` | 1. Add implementation in `frontend/src/crypto/` 2. Add config constants in `config.py` 3. Wire into `message_service.py` or `crypto-service.ts` |
-| New WebSocket message type | `websocket_service.py` | 1. Add constant in `config.py` (WS_MESSAGE_TYPE_*) 2. Add handler method in `WebSocketService` 3. Add routing case in `route_message` |
-| New SurrealDB collection | `surreal_manager.py` | 1. Add CRUD methods in `SurrealDBManager` 2. Add response schema in `schemas/surreal.py` |
+| New API endpoint | `backend/app/api/` | 1. Create router in `api/new_feature.py`, with `current_user` as a dependency 2. Create service in `services/new_feature_service.py` 3. Register router in `factory.py` 4. Add the call to `frontend/src/lib/api-client.ts` |
+| New database model | `backend/app/models/` | 1. Create model class inheriting `BaseDBModel` 2. Import it in `models/__init__.py`, which is where Alembic looks 3. `just migration "add my table"`, read the generated file, then `just migrate` |
+| New kind of key or cipher | `frontend/src/crypto/` | 1. Wrap the primitive in `primitives.ts` 2. Put constants in `types/encryption.ts` 3. Use it from `x3dh.ts`, `double-ratchet.ts`, or `crypto-service.ts` |
+| New data in the browser | `frontend/src/crypto/database.ts` | 1. Add the object store to `STORES` 2. Raise `DB_VERSION` and create the store in `onupgradeneeded` for existing databases too 3. Read and write through `transact` |
+| New WebSocket message type | `backend/app/services/websocket_service.py` | 1. Add constant in `config.py` (WS_MESSAGE_TYPE_*) 2. Add a schema in `schemas/websocket.py` 3. Add a handler method and list it in `_handlers` 4. In the frontend, add the type to `types/websocket.ts`, its shape to `types/guards.ts`, and a case to `message-handlers.ts` |
+| New SurrealDB table | `backend/app/core/surreal_manager.py` | 1. Add the table and its indexes to `SCHEMA` 2. Add query methods in `SurrealDBManager` 3. Add a response schema in `schemas/surreal.py` |
 
 ---
 
@@ -1312,17 +1621,27 @@ Where to add new features:
 
 These are known architectural limitations, not bugs:
 
-1. **No group chat encryption.** The Double Ratchet is a two-party protocol. Group chat encryption would require either Sender Keys (what Signal uses for groups, where each member maintains a separate ratchet with every other member) or the MLS (Messaging Layer Security) protocol. Neither is implemented.
+1. **One browser per account.** Each account has a single identity. A second browser creates its own and replaces the published one. New messages are then encrypted for it, and the server refuses anything the first browser tries to send. When the first one loads the app again, it takes over in turn, but whatever was sent in between stays unreadable there. Contacts see a changed safety number each time. Real multi-device support needs an identity per device and a copy of every message for each of them.
 
-2. **No post-quantum key exchange.** X25519 is vulnerable to Shor's algorithm on a sufficiently powerful quantum computer. Migrating to a hybrid scheme (X25519 + ML-KEM) would future-proof the key exchange, but this adds complexity and the quantum threat timeline is debated.
+2. **No group chat.** The Double Ratchet is a two-party protocol. Group chat encryption would require either Sender Keys (what Signal and WhatsApp use for groups, where each member hands the others a key for their own messages) or the MLS (Messaging Layer Security) protocol. Neither is implemented.
 
-3. **Metadata not protected.** The server knows who sends messages to whom, when, how frequently, and the approximate size of each message. Only the content is encrypted. Metadata protection would require techniques like onion routing, padding, or dummy traffic, all of which add significant complexity and performance cost.
+3. **No post-quantum key exchange.** X25519 is vulnerable to Shor's algorithm on a sufficiently powerful quantum computer. Migrating to a hybrid scheme (X25519 + ML-KEM) would future-proof the key exchange, at the cost of larger keys and more complexity.
 
-4. **No message deletion or expiry.** Once a message is stored in SurrealDB, it stays there indefinitely. There is no TTL on messages and no "delete for everyone" feature. SurrealDB does support the `_schedule_room_deletion` method for ephemeral rooms (`surreal_manager.py`), but this is room-level, not message-level.
+4. **Metadata not protected.** The server knows who sends messages to whom, when, how frequently, and the approximate size of each message. Only the content is encrypted. Metadata protection would require techniques like onion routing, padding, or dummy traffic, all of which add significant complexity and performance cost.
 
-5. **Single-region deployment.** The Docker Compose setup assumes all services run on one machine or one cluster. There is no geo-distribution, no CDN for the frontend, and no database replication. For a production deployment serving users across regions, you would need to add these.
+5. **Messages do not expire.** Once a message is stored in SurrealDB, it stays there. There is no TTL and no "delete for everyone" feature. The owner of a conversation can delete it as a whole with `DELETE /rooms/{room_id}`, which removes its ciphertext from the server, but there is no button for it yet, and the copies in both browsers stay.
 
-6. **No offline message queue.** If a recipient is offline when a message is sent, the message is stored in SurrealDB but only delivered when the recipient connects and the live query fires. There is no explicit mechanism for fetching missed messages on reconnect beyond the live query catching up. The `get_room_messages` method (`surreal_manager.py`) exists for fetching message history, but the client must explicitly call it.
+6. **Trust on first use.** The first identity the server hands out for a contact is accepted. So is the first person it names for a room, a username, or an account, and the first account it names for a passkey. If the keys change later, there is a warning, and a message that was on its way is held back, but nobody has to compare numbers before going on. If the person changes later, the chat is closed. If the account of the user changes, the session ends. But nothing checks the first time. There is one for every new contact and every new passkey, and for everybody again after signing out, in another browser, and in a browser that cleared the site's data. The app asks for persistent storage, but the browser decides. One that says no may clear it when the disk is nearly full, and Safari also when a site was not used for seven days of browsing. The history is gone then, too, but there is no warning. Comparing safety numbers is the only way to rule out that the first answer was already wrong.
+
+7. **Honest messages can carry the mark, too.** Every message sent with other keys than the contact was using when it was opened is marked, because the client cannot tell a late one from a forged one. People will notice it in one case. They were away for more than one page of messages (50), and the contact changed browsers in that time. The newest page is opened first, so everything from before the change is marked when they scroll up to it. In the other direction, only the first message after a change is marked. Those that follow with the same keys are not, and whether these keys are right is for the warning and the safety number to settle.
+
+8. **Names are not proof.** Everybody can choose any display name, so the client shows the username next to it. A stranger can open a new chat as "Bob", but the username beside it is theirs. The client refuses usernames that no account can have, such as "Bob" with a capital letter or one with a letter from another alphabet. Look-alikes made of allowed characters are up to the reader. "b0b" and "bobb" are proper usernames, and anybody can register them. The safety number is the check. It is made of user ids and keys, and no name goes into it.
+
+9. **Signals are the server's word.** The check marks for stored and read, typing notices, and who is online come from the server, and nothing proves them. A dishonest server can claim that Bob has read a message he never got.
+
+10. **Unreadable messages stay unread.** A message that cannot be opened is never acknowledged, because a read receipt would tell the sender something that is not true. It keeps counting on the server, so the unread badge is back after every start until the chat is opened.
+
+11. **One process, one machine.** Open sockets live in the memory of a single backend process, and the Docker Compose setup assumes all services run on one host. Scaling out means passing typing, presence, and receipts between processes first, for example through Redis.
 
 ---
 
@@ -1331,35 +1650,50 @@ These are known architectural limitations, not bugs:
 | What | Where |
 |---|---|
 | App factory | `backend/app/factory.py` |
-| Lifespan (DB init) | `backend/app/factory.py` (`lifespan`) |
-| Settings + crypto constants | `backend/app/config.py` |
+| Lifespan (connections, delivery task) | `backend/app/factory.py` (`lifespan`) |
+| Settings + server constants | `backend/app/config.py` |
 | Auth dependency | `backend/app/core/dependencies.py` (`current_user`) |
-| Session helpers | `backend/app/core/dependencies.py` (`issue_session`, `revoke_session`) |
+| Session helpers | `backend/app/core/dependencies.py` (`issue_session`, `revoke_session`, `user_for_session`) |
 | WebAuthn manager | `backend/app/core/passkey/passkey_manager.py` |
-| Clone detection | `passkey_manager.PasskeyManager.verify_authentication` |
-| WebSocket pool | `backend/app/core/websocket_manager.py` |
+| Clone detection, user verification | `backend/app/core/passkey/passkey_manager.py` (`verify_authentication`) |
+| Open sockets, outbox, heartbeat, presence per user | `backend/app/core/websocket_manager.py` |
 | SurrealDB client | `backend/app/core/surreal_manager.py` |
 | Redis client (sessions, challenges) | `backend/app/core/redis_manager.py` |
+| Rate limiter (HTTP) | `backend/app/core/rate_limit.py` |
+| Pace of a single socket | `backend/app/core/throttle.py` |
 | Exception types | `backend/app/core/exceptions.py` |
 | Exception handlers | `backend/app/core/exception_handlers.py` |
-| Pass-through message storage | `backend/app/services/message_service.py` (`store_encrypted_message`) |
+| Storing and delivering messages | `backend/app/services/message_service.py` (`send`, `deliver_forever`) |
 | Public prekey storage + bundle lookup | `backend/app/services/prekey_service.py` |
 | Auth service | `backend/app/services/auth_service.py` |
-| WS message router (membership-checked) | `backend/app/services/websocket_service.py` |
+| Presence | `backend/app/services/presence_service.py` |
+| WS message router | `backend/app/services/websocket_service.py` |
 | Auth endpoints (incl. `/auth/me`, `/auth/logout`) | `backend/app/api/auth.py` |
-| Encryption endpoints (bundle + upload) | `backend/app/api/encryption.py` |
-| Rooms (membership-gated CRUD) | `backend/app/api/rooms.py` |
-| WebSocket endpoint (cookie-authenticated) | `backend/app/api/websocket.py` |
+| Encryption endpoints (own keys, bundles) | `backend/app/api/encryption.py` |
+| Rooms and history | `backend/app/api/rooms.py` |
+| WebSocket endpoint | `backend/app/api/websocket.py` |
 | User model (with `webauthn_user_handle`) | `backend/app/models/User.py` |
 | Credential model | `backend/app/models/Credential.py` |
 | Identity public keys | `backend/app/models/IdentityKey.py` |
 | Signed prekey publics | `backend/app/models/SignedPrekey.py` |
 | One-time prekey publics | `backend/app/models/OneTimePrekey.py` |
 | DB engine + sessions | `backend/app/models/Base.py` |
+| Migrations | `backend/alembic/versions/` |
 | Client crypto primitives | `frontend/src/crypto/primitives.ts` |
-| Client crypto orchestration | `frontend/src/crypto/crypto-service.ts` |
-| Client Double Ratchet | `frontend/src/crypto/double-ratchet.ts` |
+| What counts as one identity | `frontend/src/crypto/identity.ts` |
 | Client X3DH | `frontend/src/crypto/x3dh.ts` |
-| Client IndexedDB key store | `frontend/src/crypto/key-store.ts` |
+| Client Double Ratchet | `frontend/src/crypto/double-ratchet.ts` |
+| Client crypto orchestration | `frontend/src/crypto/crypto-service.ts` |
+| Safety numbers | `frontend/src/crypto/safety-number.ts` |
+| Client database | `frontend/src/crypto/database.ts` |
+| Client key and session storage | `frontend/src/crypto/key-store.ts` |
+| Client message storage | `frontend/src/crypto/message-store.ts` |
+| Who belongs to a room, a username, and an account | `frontend/src/crypto/people-store.ts` |
+| Who is signed in, and what leaves the memory with them | `frontend/src/services/session.service.ts` |
+| Stores on the screen | `frontend/src/lib/use-store.ts` |
+| Protocol constants | `frontend/src/types/encryption.ts` |
+| Sending, receiving, history | `frontend/src/services/message.service.ts` |
+| Client WebSocket | `frontend/src/websocket/websocket-manager.ts` |
+| nginx | `conf/nginx/` |
 | Production compose | `compose.yml` |
 | Development compose | `dev.compose.yml` |

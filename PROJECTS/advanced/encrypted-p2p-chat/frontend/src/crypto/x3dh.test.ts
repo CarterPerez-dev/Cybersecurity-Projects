@@ -4,7 +4,14 @@
 // ===================
 
 import { describe, expect, it } from 'vitest'
-import type { PreKeyBundle } from '../types'
+import type {
+  IdentityKeyPair,
+  OneTimePreKey,
+  PreKeyBundle,
+  SignedPreKey,
+} from '../types'
+import { publicIdentityOf } from './identity'
+import { base64ToBytes, concatBytes } from './primitives'
 import {
   generateIdentityKeyPair,
   generateOneTimePreKeys,
@@ -14,120 +21,161 @@ import {
   verifySignedPreKey,
 } from './x3dh'
 
+const NAMES = { initiator: 'alice', responder: 'bob' }
+
+interface Responder {
+  identity: IdentityKeyPair
+  signedPreKey: SignedPreKey
+  oneTimePreKey: OneTimePreKey
+  bundle: PreKeyBundle
+}
+
+async function publishKeys(): Promise<Responder> {
+  const identity = await generateIdentityKeyPair()
+  const signedPreKey = await generateSignedPreKey(identity.ed25519_private)
+  const [oneTimePreKey] = await generateOneTimePreKeys(1)
+  return {
+    identity,
+    signedPreKey,
+    oneTimePreKey,
+    bundle: {
+      ...publicIdentityOf(identity),
+      signed_prekey: signedPreKey.public_key,
+      signed_prekey_signature: signedPreKey.signature,
+      one_time_prekey: oneTimePreKey.public_key,
+      issued_at: new Date().toISOString(),
+    },
+  }
+}
+
 describe('X3DH', () => {
-  it('produces the same shared key on both sides with one-time prekey', async () => {
-    const aliceIdentity = await generateIdentityKeyPair()
-    const bobIdentity = await generateIdentityKeyPair()
+  it.each([true, false])(
+    'gives both sides the same secret, one-time prekey: %s',
+    async (hasOneTimePreKey) => {
+      const alice = await generateIdentityKeyPair()
+      const bob = await publishKeys()
 
-    const bobSignedPreKey = await generateSignedPreKey(
-      bobIdentity.ed25519_private
-    )
-    const [bobOPK] = await generateOneTimePreKeys(1)
+      const one_time_prekey = hasOneTimePreKey ? bob.bundle.one_time_prekey : null
+      const sent = await initiateX3DH(
+        alice,
+        { ...bob.bundle, one_time_prekey },
+        NAMES
+      )
+      const received = await receiveX3DH(
+        bob.identity,
+        bob.signedPreKey,
+        hasOneTimePreKey ? bob.oneTimePreKey : null,
+        sent.handshake,
+        NAMES
+      )
 
-    const bobBundle: PreKeyBundle = {
-      identity_key: bobIdentity.x25519_public,
-      identity_key_ed25519: bobIdentity.ed25519_public,
-      signed_prekey: bobSignedPreKey.public_key,
-      signed_prekey_signature: bobSignedPreKey.signature,
-      one_time_prekey: bobOPK.public_key,
+      expect(sent.shared_key).toEqual(received.shared_key)
+      expect(sent.shared_key.length).toBe(32)
     }
+  )
 
-    const aliceResult = await initiateX3DH(aliceIdentity, bobBundle)
+  it('ties the session to every key of both people, initiator first', async () => {
+    const alice = await generateIdentityKeyPair()
+    const bob = await publishKeys()
 
-    const bobSharedKey = await receiveX3DH(
-      bobIdentity,
-      bobSignedPreKey,
-      bobOPK,
-      aliceIdentity.x25519_public,
-      aliceResult.ephemeral_public_key
+    const sent = await initiateX3DH(alice, bob.bundle, NAMES)
+    const received = await receiveX3DH(
+      bob.identity,
+      bob.signedPreKey,
+      bob.oneTimePreKey,
+      sent.handshake,
+      NAMES
     )
 
-    expect(aliceResult.shared_key).toEqual(bobSharedKey)
-    expect(aliceResult.shared_key.length).toBe(32)
-    expect(aliceResult.used_one_time_prekey).toBe(true)
+    const identities = concatBytes(
+      base64ToBytes(alice.x25519_public),
+      base64ToBytes(alice.ed25519_public),
+      base64ToBytes(bob.identity.x25519_public),
+      base64ToBytes(bob.identity.ed25519_public)
+    )
+    expect(sent.associated_data.slice(0, identities.length)).toEqual(identities)
+    expect(received.associated_data).toEqual(sent.associated_data)
   })
 
-  it('produces the same shared key on both sides without OPK', async () => {
-    const aliceIdentity = await generateIdentityKeyPair()
-    const bobIdentity = await generateIdentityKeyPair()
+  it('ties the session to the handshake as it was written', async () => {
+    const alice = await generateIdentityKeyPair()
+    const bob = await publishKeys()
+    const { handshake, ...sent } = await initiateX3DH(alice, bob.bundle, NAMES)
 
-    const bobSignedPreKey = await generateSignedPreKey(
-      bobIdentity.ed25519_private
-    )
+    for (const [name, key] of Object.entries(handshake)) {
+      const received = await receiveX3DH(
+        bob.identity,
+        bob.signedPreKey,
+        bob.oneTimePreKey,
+        { ...handshake, [name]: `${key}=` },
+        NAMES
+      )
 
-    const bobBundle: PreKeyBundle = {
-      identity_key: bobIdentity.x25519_public,
-      identity_key_ed25519: bobIdentity.ed25519_public,
-      signed_prekey: bobSignedPreKey.public_key,
-      signed_prekey_signature: bobSignedPreKey.signature,
-      one_time_prekey: null,
+      expect(received.shared_key).toEqual(sent.shared_key)
+      expect(received.associated_data).not.toEqual(sent.associated_data)
     }
-
-    const aliceResult = await initiateX3DH(aliceIdentity, bobBundle)
-
-    const bobSharedKey = await receiveX3DH(
-      bobIdentity,
-      bobSignedPreKey,
-      null,
-      aliceIdentity.x25519_public,
-      aliceResult.ephemeral_public_key
-    )
-
-    expect(aliceResult.shared_key).toEqual(bobSharedKey)
-    expect(aliceResult.used_one_time_prekey).toBe(false)
   })
 
-  it('verifies a valid signed prekey signature', async () => {
-    const identity = await generateIdentityKeyPair()
-    const signedPreKey = await generateSignedPreKey(identity.ed25519_private)
+  it.each([
+    ['sender', { ...NAMES, initiator: 'mallory' }],
+    ['recipient', { ...NAMES, responder: 'mallory' }],
+    ['direction', { initiator: 'bob', responder: 'alice' }],
+  ])('ties the session to the names, not to another %s', async (_who, names) => {
+    const alice = await generateIdentityKeyPair()
+    const bob = await publishKeys()
+    const { handshake, ...sent } = await initiateX3DH(alice, bob.bundle, NAMES)
 
-    const valid = await verifySignedPreKey(
-      identity.ed25519_public,
-      signedPreKey.public_key,
-      signedPreKey.signature
+    const received = await receiveX3DH(
+      bob.identity,
+      bob.signedPreKey,
+      bob.oneTimePreKey,
+      handshake,
+      names
     )
-    expect(valid).toBe(true)
+
+    expect(received.shared_key).toEqual(sent.shared_key)
+    expect(received.associated_data).not.toEqual(sent.associated_data)
   })
 
-  it('rejects a tampered signed prekey signature', async () => {
-    const identity = await generateIdentityKeyPair()
-    const signedPreKey = await generateSignedPreKey(identity.ed25519_private)
+  it('does not agree when someone else claims to be the sender', async () => {
+    const alice = await generateIdentityKeyPair()
+    const mallory = await generateIdentityKeyPair()
+    const bob = await publishKeys()
 
-    const otherIdentity = await generateIdentityKeyPair()
-    const otherSignedPreKey = await generateSignedPreKey(
-      otherIdentity.ed25519_private
+    const sent = await initiateX3DH(mallory, bob.bundle, NAMES)
+    const received = await receiveX3DH(
+      bob.identity,
+      bob.signedPreKey,
+      bob.oneTimePreKey,
+      { ...sent.handshake, ...publicIdentityOf(alice) },
+      NAMES
     )
 
-    const valid = await verifySignedPreKey(
-      identity.ed25519_public,
-      signedPreKey.public_key,
-      otherSignedPreKey.signature
-    )
-    expect(valid).toBe(false)
+    expect(received.shared_key).not.toEqual(sent.shared_key)
   })
 
-  it('rejects an X3DH bundle with a forged signature', async () => {
-    const aliceIdentity = await generateIdentityKeyPair()
-    const bobIdentity = await generateIdentityKeyPair()
-    const bobSignedPreKey = await generateSignedPreKey(
-      bobIdentity.ed25519_private
-    )
+  it('refuses a bundle whose signed prekey was swapped', async () => {
+    const alice = await generateIdentityKeyPair()
+    const bob = await publishKeys()
+    const mallory = await publishKeys()
 
-    const malloryIdentity = await generateIdentityKeyPair()
-    const malloryForgedSpk = await generateSignedPreKey(
-      malloryIdentity.ed25519_private
-    )
-
-    const tamperedBundle: PreKeyBundle = {
-      identity_key: bobIdentity.x25519_public,
-      identity_key_ed25519: bobIdentity.ed25519_public,
-      signed_prekey: bobSignedPreKey.public_key,
-      signed_prekey_signature: malloryForgedSpk.signature,
-      one_time_prekey: null,
+    const { signed_prekey, signed_prekey_signature } = mallory.bundle
+    for (const swapped of [{ signed_prekey }, { signed_prekey_signature }]) {
+      await expect(
+        initiateX3DH(alice, { ...bob.bundle, ...swapped }, NAMES)
+      ).rejects.toThrow(/Invalid signed prekey signature/)
     }
+  })
 
-    await expect(initiateX3DH(aliceIdentity, tamperedBundle)).rejects.toThrow(
-      /Invalid signed prekey signature/
-    )
+  it('treats a signature it cannot parse as invalid', async () => {
+    const { bundle } = await publishKeys()
+
+    expect(
+      await verifySignedPreKey(
+        bundle.identity_key_ed25519,
+        bundle.signed_prekey,
+        'not a signature'
+      )
+    ).toBe(false)
   })
 })
