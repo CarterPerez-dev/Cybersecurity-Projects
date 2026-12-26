@@ -10,7 +10,7 @@ Network visibility is the foundation of security monitoring. If you can't see wh
 
 **Real world scenarios where this applies:**
 
-- **Incident response:** During the 2013 Target breach, network monitoring could have detected unusual connections between POS systems and external servers. Packet-level analysis shows what data is leaving your network and where it's going.
+- **Incident response:** In the 2013 Target breach, malware on the cash registers collected 40 million card numbers. A compromised server inside the network then uploaded them to servers outside, for two weeks and in plain text over FTP. Packet-level analysis shows what data is leaving your network and where it's going.
 
 - **Performance troubleshooting:** When applications slow down, packet captures reveal if the issue is network latency, retransmissions, or application-level problems. Network teams use these tools daily to diagnose connectivity issues.
 
@@ -30,7 +30,7 @@ This project teaches you how network packet capture works at the system level. B
 
 **Technical Skills:**
 
-- **Producer-consumer threading patterns** - Implementing thread-safe packet processing where one thread captures packets at wire speed while another analyzes them without dropping data. You'll use Python's Queue and threading.Lock for synchronization.
+- **Producer-consumer threading patterns** - Implementing thread-safe packet processing where one thread receives packets while another analyzes them, so that a slow analysis does not hold up the capture. You'll use Python's Queue and threading.Lock for synchronization.
 
 - **Kernel-level packet filtering** - Writing BPF filters that run in the kernel to efficiently drop unwanted packets before they reach userspace. This is how production monitoring systems handle gigabits of traffic without overwhelming the CPU.
 
@@ -40,7 +40,7 @@ This project teaches you how network packet capture works at the system level. B
 
 - **Scapy packet manipulation** - Using Python's most powerful packet crafting library to capture and dissect network traffic. You'll work with Scapy's layer system to extract IP addresses, ports, protocol types, and payload data from raw packets.
 
-- **Rich terminal interfaces** - Building real-time dashboards that update during packet capture, showing protocol distributions, top talkers, and bandwidth usage with colored tables and progress indicators.
+- **Rich terminal output** - Printing packets line by line while a capture runs, and colored tables with the protocol distribution, top talkers, and bandwidth when it ends.
 
 - **Matplotlib visualization** - Generating protocol distribution pie charts, bandwidth timelines, and top talker bar graphs from packet capture data. The same visualizations SOC analysts use to present network behavior.
 
@@ -62,7 +62,7 @@ Before starting, you should understand:
 
 - **Root/admin access** - Packet capture requires raw socket permissions. On Linux you need root or CAP_NET_RAW capability. On macOS you need root or access to /dev/bpf devices. On Windows you need Administrator privileges and Npcap installed.
 
-- **Scapy, Rich, Matplotlib** - Install via pip. Scapy does the packet capture, Rich makes the terminal output pretty, Matplotlib generates charts.
+- **uv** - Installs everything else. `uv sync` creates `.venv` with Scapy, which does the packet capture, Rich, which makes the terminal output pretty, and Matplotlib, which generates charts.
 
 **Helpful but not required:**
 
@@ -75,31 +75,39 @@ Before starting, you should understand:
 Get the project running locally:
 
 ```bash
-# Navigate to the project directory
-cd network-traffic-analyzer
+# Get the code and go to the Python version
+git clone https://github.com/CarterPerez-dev/Cybersecurity-Projects.git
+cd Cybersecurity-Projects/PROJECTS/beginner/network-traffic-analyzer/python
 
-# Install dependencies
-pip install -e .
+# Install the tool, its dependencies, and the test tools into .venv
+uv sync
 
 # List available network interfaces
-sudo netanal interfaces
+uv run netanal interfaces
 
 # Capture 50 packets on your loopback interface
-sudo netanal capture -i lo -c 50 --verbose
+sudo .venv/bin/netanal capture -i lo -c 50 --verbose
 
-# Analyze an existing pcap file
-netanal analyze traffic.pcap --top-talkers 20
+# Record a pcap file for the next two commands, or save one in Wireshark
+sudo tcpdump -i any -c 500 -w traffic.pcap
 
-# Generate charts from captured data
-netanal chart traffic.pcap --type all -d ./charts/
+# Analyze a pcap file
+uv run netanal analyze traffic.pcap --top-talkers 20
+
+# Generate charts from a pcap file
+uv run netanal chart traffic.pcap --type all -d ./charts/
 ```
 
-Expected output: You'll see a real-time packet stream showing source/destination IPs, protocols, and packet sizes. When capture completes, you get summary statistics showing protocol distribution, top talkers by traffic volume, and bandwidth graphs.
+Only `capture` needs root. `sudo` searches its own `PATH` for commands, and `.venv/bin` is not in it, so `sudo netanal` ends in "command not found". Naming the path works. Without `-c` or `-t` a capture runs until you press Ctrl+C, and the results are printed then.
+
+A capture watches one interface. Without `-i` that is the one with the default route, usually the one that leads to the internet, and its name is in the first line of the output. Traffic on the loopback interface or between containers goes through other interfaces and is not in the results.
+
+Expected output: With `--verbose` you'll see every packet as it arrives, with its source and destination IPs, protocol, and size. Without it nothing follows the first two lines until the capture ends. Then you get a summary, the protocol distribution, and the top talkers by traffic volume. If the capture lasted at least a second, a table with the bandwidth of its busiest and its quietest second follows. `netanal chart` draws the bandwidth over time.
 
 ## Project Structure
 
 ```
-network-traffic-analyzer/
+network-traffic-analyzer/python/
 ├── src/netanal/
 │   ├── capture.py        # Producer-consumer packet capture engine
 │   ├── analyzer.py       # Protocol identification and packet parsing
@@ -113,8 +121,19 @@ network-traffic-analyzer/
 │   ├── constants.py      # Configuration values
 │   └── exceptions.py     # Custom exception hierarchy
 ├── tests/
-│   ├── test_filters.py   # BPF filter builder tests
-│   └── test_models.py    # Data model tests
+│   ├── replay.py              # Capture socket that delivers prepared frames
+│   ├── conftest.py            # Fixtures that capture from it and run commands without root
+│   ├── test_capture.py        # Capture engine and signal handling tests
+│   ├── test_loopback.py       # Tests on the real loopback interface, skipped without root
+│   ├── test_analyzer.py       # Protocol identification and pcap tests
+│   ├── test_statistics.py     # Capture time and bandwidth sample tests
+│   ├── test_cli.py            # Command output and error message tests
+│   ├── test_output.py         # Tests for tables in narrow terminals and names with brackets
+│   ├── test_visualization.py  # Bandwidth chart test
+│   ├── test_export.py         # Tests for reading exports back and for files that fail
+│   ├── test_filters.py        # BPF filter builder and validation tests
+│   ├── test_justfile.py       # Tests that recipes pass their arguments on, skipped without just
+│   └── test_models.py         # Data model tests
 └── pyproject.toml        # Project dependencies and metadata
 ```
 
@@ -122,20 +141,32 @@ network-traffic-analyzer/
 
 1. **Understand the concepts** - Read [01-CONCEPTS.md](./01-CONCEPTS.md) to learn about packet capture, protocol analysis, and network monitoring fundamentals
 2. **Study the architecture** - Read [02-ARCHITECTURE.md](./02-ARCHITECTURE.md) to see the producer-consumer pattern and thread-safe design
-3. **Walk through the code** - Read [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) for detailed code explanations with line numbers
+3. **Walk through the code** - Read [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) for detailed code explanations
 4. **Extend the project** - Read [04-CHALLENGES.md](./04-CHALLENGES.md) for ideas like adding TCP stream reassembly or anomaly detection
 
 ## Common Issues
 
 **Permission denied when capturing packets**
 ```
-PermissionError: [Errno 1] Operation not permitted
+Error: Cannot capture packets: Requires root or CAP_NET_RAW capability
 ```
-Solution: Packet capture requires root privileges. Run with `sudo netanal capture` or add CAP_NET_RAW capability to your Python binary on Linux: `sudo setcap cap_net_raw+ep $(which python3)`
+Solution: Packet capture requires root privileges. Run `sudo .venv/bin/netanal capture`, or on Linux give the CAP_NET_RAW capability to the Python interpreter behind `.venv`:
+
+```bash
+sudo setcap cap_net_raw+ep "$(readlink -f .venv/bin/python)"
+```
+
+`.venv/bin/python` is a symlink and `setcap` only accepts a regular file, which is why the path is resolved first. The capability belongs to the interpreter, not to this tool: every script run with that interpreter can then open raw sockets. `sudo setcap -r` with the same path takes it away again.
+
+**Interface not found**
+```
+Error: Network interface not found: eth0
+```
+Solution: Interface names differ between machines, and many Linux distributions use names such as `enp3s0` or `wlp2s0`. `uv run netanal interfaces` lists yours.
 
 **Npcap not installed (Windows only)**
 ```
-NpcapNotFoundError: Npcap is not installed
+Error: Cannot capture packets: Npcap is not installed (download from npcap.com)
 ```
 Solution: Download and install Npcap from https://npcap.com. This is Windows's packet capture driver. WinPcap is deprecated and won't work with modern Scapy.
 

@@ -61,7 +61,7 @@ This document breaks down how the system is designed and why certain architectur
 
 **Capture Engine (capture.py)**
 - Purpose: Real-time packet capture with producer-consumer threading
-- Responsibilities: Raw socket management, privilege checking, graceful shutdown
+- Responsibilities: Raw socket management, privilege checking, graceful shutdown, counting lost packets
 - Interfaces: AsyncSniffer from Scapy, Queue for threading, StatisticsCollector for metrics
 
 **Analyzer (analyzer.py)**
@@ -77,7 +77,7 @@ This document breaks down how the system is designed and why certain architectur
 **Filter Builder (filters.py)**
 - Purpose: Type-safe BPF filter expression construction
 - Responsibilities: Input validation, expression combination, BPF syntax generation
-- Interfaces: Fluent API for chaining filters, build() produces BPF string
+- Interfaces: Fluent API for chaining filters, build() produces BPF string, validate_bpf_filter() compiles any BPF string for an interface
 
 **Visualization (visualization.py)**
 - Purpose: Generate charts from capture statistics
@@ -85,14 +85,14 @@ This document breaks down how the system is designed and why certain architectur
 - Interfaces: Accepts CaptureStatistics, produces Figure objects
 
 **Export (export.py)**
-- Purpose: Serialize capture data to disk formats
+- Purpose: Serialize capture data to disk formats, and read a JSON export back
 - Responsibilities: JSON/CSV formatting, data structure conversion
-- Interfaces: Takes CaptureStatistics and PacketInfo lists, writes files
+- Interfaces: Takes CaptureStatistics and PacketInfo lists, writes files, load_from_json() returns the same objects
 
 **Output (output.py)**
 - Purpose: Rich console formatting for terminal display
-- Responsibilities: Table generation, progress bars, colored output
-- Interfaces: Console singleton, print_* functions for different data types
+- Responsibilities: Table generation, colored output, keeping file names and filters free from Rich's markup
+- Interfaces: One console for results and one on stderr for warnings and errors, print_* functions for different data types
 
 ## Data Flow
 
@@ -101,46 +101,53 @@ This document breaks down how the system is designed and why certain architectur
 Step by step walkthrough of what happens during live capture:
 
 ```
-1. User runs command → main.py:capture() (line 110)
+1. User runs command → capture() in main.py
    Parses arguments (interface, filter, count, timeout)
-   Creates CaptureConfig dataclass
+   Creates CaptureConfig dataclass, which refuses a count or timeout of 0 or less
 
-2. Config → CaptureEngine.__init__() (line 46)
+2. Config → CaptureEngine.__init__() in capture.py
+   Resolves the interface, without a name the one with the default route
+   Compiles the BPF filter for that interface
    Initializes Queue(maxsize=10000)
    Creates StatisticsCollector
-   Sets up threading.Event for shutdown coordination
 
-3. CaptureEngine.start() → AsyncSniffer.start() (line 112)
-   Scapy starts producer thread
+3. CaptureEngine.start() → AsyncSniffer.start()
+   Opens the capture socket, with the filter and in promiscuous mode
+   Scapy starts producer thread on that socket
    Calls _enqueue_packet callback for each packet
    Producer: packet → Queue.put_nowait()
 
-4. Consumer thread _process_packets() runs in parallel (line 72)
+4. Consumer thread _process_packets() runs in parallel
    Loop: Queue.get() → extract_packet_info() → record_packet()
-   Packet → analyzer.py:extract_packet_info() (line 51)
-   PacketInfo → statistics.py:record_packet() (line 47)
+   Packet → extract_packet_info() in analyzer.py
+   PacketInfo → record_packet() in statistics.py
 
-5. Statistics update (thread-safe with lock) (line 48-67)
+5. Statistics update (thread-safe with lock)
+   Take a bandwidth sample if the packet belongs to a later second
    Increment counters (total_packets, total_bytes)
    Update protocol_distribution dict
    Update endpoint statistics
-   Check if bandwidth sample interval elapsed
 
-6. User presses Ctrl+C → GracefulCapture handles signal
-   Sets stop_event → consumer thread exits
-   Calls sniffer.stop() → producer thread exits
+6. The capture ends: packet count, timeout, Ctrl+C, or SIGTERM
+   Ctrl+C: GracefulCapture calls request_stop(), which sets a flag
+   CaptureEngine.wait() sees it and stops the sniffer → producer thread exits
+   wait() asks the kernel how many packets it dropped and closes the socket
+   wait() queues an end marker → consumer finishes the queue, then exits
+   Second Ctrl+C: consumer counts the rest of the queue as dropped
    Returns final CaptureStatistics snapshot
 
-7. Statistics → output.py:print_*() functions (line 84-170)
-   Formats Rich tables for protocols, top talkers
-   Displays bandwidth graphs
+7. Statistics → print_*() functions in output.py
    Shows capture summary panel
+   Formats Rich tables for protocols, top talkers
+   Adds one for the bandwidth if the capture lasted at least a second
+
+8. GracefulCapture restores the signal handlers when the report is written
 ```
 
-Example with code references:
+The same flow in code, shortened:
 
 ```python
-# Entry point: main.py:159
+# main.py
 def capture(interface, filter_expr, count, timeout, output, verbose):
     config = CaptureConfig(
         interface = interface,
@@ -148,16 +155,15 @@ def capture(interface, filter_expr, count, timeout, output, verbose):
         packet_count = count,
         timeout_seconds = timeout,
     )
-    
-    # Producer-consumer setup: capture.py:112-131
-    engine = CaptureEngine(config=config)
-    engine.start()  # Spawns threads
-    
-    # Processing loop: capture.py:72-90
-    while not self._stop_event.is_set():
-        packet = self._queue.get()
-        info = extract_packet_info(packet)  # analyzer.py:51
-        self._stats.record_packet(info)     # statistics.py:47
+    engine = CaptureEngine(config = config)
+    with GracefulCapture(engine) as cap:  # start() spawns the threads
+        stats = cap.wait()
+        print_capture_summary(stats)
+
+# capture.py, in the consumer thread
+while (packet := self._queue.get()) is not None:
+    info = extract_packet_info(packet)
+    self._stats.record_packet(info)
 ```
 
 ### PCAP File Analysis Flow
@@ -165,21 +171,44 @@ def capture(interface, filter_expr, count, timeout, output, verbose):
 ```
 1. User: netanal analyze traffic.pcap
    ↓
-2. main.py:analyze() (line 237)
-   Validates file exists
+2. analyze() in main.py
+   Calls _analyze_pcap_to_stats(), as stats, export, and chart do
    ↓
-3. analyzer.py:analyze_pcap_file() (line 162)
+3. analyze_pcap_file() in analyzer.py
    Opens PcapReader (memory efficient iteration)
+   extract_packet_info() → PacketInfo for each packet
    ↓
-4. For each packet in file:
-   extract_packet_info() → PacketInfo
-   StatisticsCollector.record_packet()
+4. is_truncated() in analyzer.py
+   Warns if the file ends in the middle of a packet
    ↓
-5. Returns CaptureStatistics
+5. StatisticsCollector in statistics.py
+   start() with the timestamp of the first packet
+   record_packet() for each packet, sorted by timestamp
+   finish() with the timestamp of the last packet
    ↓
-6. output.py formats and displays
+6. Returns CaptureStatistics
+   ↓
+7. output.py formats and displays
    Protocol table, top talkers, summary
 ```
+
+The timestamps in step 5 are what makes duration and bandwidth true. A file is read in a fraction of the time it covers, so a collector that looked at the clock would report the speed of your computer and not that of the network.
+
+Step 4 exists because a pcap file does not say how many packets it holds. When a capture is killed or a copy is interrupted, the file just stops, often inside a packet, and a reader that treats this as the normal end reports half the traffic as if it were all of it. `is_truncated()` follows the length stored in front of every record and compares the end it arrives at with the real size of the file. The packets before the cut are still worth reporting, so the result is a warning on stderr and not an error.
+
+### Error Flow
+
+```
+capture.py, analyzer.py, filters.py, export.py, visualization.py
+   Raise a subclass of NetAnalError with a message for the user
+   ↓
+_report_errors() in main.py, a decorator on every command that can fail
+   Prints "Error: ..." to stderr and exits with code 1
+```
+
+A mistyped interface or a file that is not a capture is an everyday mistake, and a traceback is no help with it. The modules translate what Scapy, libpcap, and the operating system raise into the few exception types in `exceptions.py`, all of them subclasses of `NetAnalError`. A script that imports the package can handle every failure with one `except NetAnalError`, or tell them apart. Any other exception is a bug, in the package or in your own callback, and keeps its traceback.
+
+A capture cannot be repeated, so whatever makes it impossible has to come up before it starts. The interface and the filter are checked when the engine is created, the output file after that, and the socket is opened by `start()` itself and not in a thread later. A typo in `-o` costs a second and not an hour of traffic.
 
 ## Design Patterns
 
@@ -189,38 +218,53 @@ def capture(interface, filter_expr, count, timeout, output, verbose):
 Separates data generation from data processing using a queue buffer. Producer threads add items to queue, consumer threads remove and process items. Decouples rate of production from rate of consumption.
 
 **Where we use it:**
-`capture.py:46-90` implements the full pattern. AsyncSniffer is the producer, _process_packets loop is the consumer.
+`CaptureEngine` in `capture.py` implements the full pattern. AsyncSniffer is the producer, _process_packets loop is the consumer.
 
 **Why we chose it:**
-Packet capture must run at wire speed without dropping packets. Processing (protocol identification, statistics updates, optional callbacks) is slower. Buffering in a queue prevents packet loss when processing lags.
+Packets keep arriving while the previous ones are processed (protocol identification, statistics updates, optional callbacks). If the thread that receives them had to wait for a slow callback, the kernel's small buffer would be full in no time. A queue bridges such moments.
 
 **Trade-offs:**
-- Pros: Prevents packet loss, decouples concerns, enables parallelism
-- Cons: Uses memory for queue buffer, adds latency (packets delayed in queue), requires thread synchronization
+- Pros: Prevents packet loss when processing lags for a while, decouples concerns
+- Cons: Uses memory for queue buffer, adds latency (packets delayed in queue), requires thread synchronization, does not make anything faster (see [Performance Considerations](#performance-considerations))
 
 Example implementation:
 ```python
-# capture.py:64-70 - Producer callback
+# Producer callback
 def _enqueue_packet(self, packet: Packet) -> None:
+    if self._is_over():
+        return
+
     try:
         self._queue.put_nowait(packet)
     except Full:
-        with self._count_lock:
-            self._dropped_packets += 1
+        self._count_dropped_packet()
 
-# capture.py:72-90 - Consumer loop
+# Consumer loop
 def _process_packets(self) -> None:
-    while not self._stop_event.is_set():
-        try:
-            packet = self._queue.get(timeout=0.1)
-        except Empty:
-            continue
-        
-        info = extract_packet_info(packet)
-        self._stats.record_packet(info)
+    try:
+        while (packet := self._queue.get()) is not None:
+            if self._backlog_skipped:
+                self._count_dropped_packet()
+                continue
+
+            info = extract_packet_info(packet)
+            self._stats.record_packet(info)
+            if self._on_packet:
+                self._on_packet(info)
+    except BaseException as e:
+        self._processing_error = e
+        self.request_stop()
+        self._discard_packets()
 ```
 
 The producer never blocks on slow processing. The consumer processes at its own pace. If queue fills, packets drop with counter increment rather than crashing.
+
+**How the consumer stops:**
+The obvious way to end the consumer is a flag that it checks on every turn. That loses data: when the flag goes up, everything still in the queue has been captured but not counted. Here the end is an item in the queue itself. Once the producer has finished, `wait()` puts `None` behind the last packet and joins the thread. The consumer reaches the marker only after it has processed everything in front of it.
+
+This only works while somebody reads the queue. If the consumer died on an error, `wait()` would block forever putting the marker into a full queue. So on an error it stores the exception, asks for a stop, and keeps emptying the queue. `wait()` then raises the stored exception in the caller's thread, where it can be handled.
+
+There is a flag as well, but it does not end the consumer. A slow callback can need minutes for a full queue, and the user may not want to wait for that. When `_backlog_skipped` is set, the consumer still takes every packet out of the queue up to the marker, but only counts it as dropped. So the summary says how many packets are missing from it.
 
 ### Builder Pattern
 
@@ -228,7 +272,7 @@ The producer never blocks on slow processing. The consumer processes at its own 
 Constructs complex objects step by step through a fluent interface. Each method returns self, enabling method chaining. Final build() call produces the result.
 
 **Where we use it:**
-`filters.py:48-175` implements FilterBuilder for BPF expressions.
+`filters.py` implements FilterBuilder for BPF expressions.
 
 **Why we chose it:**
 BPF syntax is error-prone. Users can build type-safe filters with validation at each step rather than error-prone string concatenation.
@@ -239,7 +283,6 @@ BPF syntax is error-prone. Users can build type-safe filters with validation at 
 
 Example:
 ```python
-# filters.py:48-175
 filter_expr = (
     FilterBuilder()
     .protocol(Protocol.TCP)
@@ -250,7 +293,6 @@ filter_expr = (
 # Result: "(tcp) and port 443 and host 192.168.1.1"
 
 # Validates each input:
-# filters.py:30-37
 def _validate_port(port_number: int) -> None:
     if not PortRange.MIN <= port_number <= PortRange.MAX:
         raise ValidationError(f"Port must be 0-65535, got {port_number}")
@@ -262,10 +304,10 @@ def _validate_port(port_number: int) -> None:
 Python dataclasses with `slots=True` reduce memory usage by storing attributes in fixed slots instead of a dict. Frozen dataclasses are immutable.
 
 **Where we use it:**
-All models in `models.py:11-159` use dataclasses with slots.
+All models in `models.py` use dataclasses with slots.
 
 **Why we chose it:**
-Packet captures generate thousands to millions of PacketInfo objects. Slots reduce per-object memory by ~40%. Immutability prevents accidental modification.
+Packet captures generate thousands to millions of PacketInfo objects. With slots an object takes 104 bytes instead of 152, about 30% less. Immutability prevents accidental modification.
 
 **Trade-offs:**
 - Pros: Lower memory usage, immutability safety, clear schema
@@ -273,7 +315,6 @@ Packet captures generate thousands to millions of PacketInfo objects. Slots redu
 
 Example:
 ```python
-# models.py:22-35
 @dataclass(frozen = True, slots = True)
 class PacketInfo:
     timestamp: float
@@ -287,7 +328,7 @@ class PacketInfo:
     dst_mac: str | None = None
 ```
 
-With 1 million packets, slots save ~40MB compared to dict-based attributes.
+With 1 million packets, slots save 48 MB compared to dict-based attributes. The values an object refers to need more than the object itself: with its address strings and numbers, a PacketInfo from a real capture takes about 640 bytes, so a million of them take about 640 MB.
 
 ### Context Manager Pattern
 
@@ -295,33 +336,51 @@ With 1 million packets, slots save ~40MB compared to dict-based attributes.
 Objects implementing `__enter__` and `__exit__` for resource setup and cleanup. Used with `with` statements to ensure cleanup even on exceptions.
 
 **Where we use it:**
-`capture.py:197-230` implements GracefulCapture context manager.
+`capture.py` implements the GracefulCapture context manager.
 
 **Why we chose it:**
 Ensures graceful shutdown even if user Ctrl+C's or exceptions occur. Signal handlers restore properly and capture stops cleanly.
+
+The handler itself does almost nothing: it sets a flag that asks the engine to stop. A handler runs at any point of the main thread, so waiting for other threads inside it can deadlock. Exiting from it would throw away the results, and would end the whole program when `capture_packets()` is called as a library function. The main thread is already inside `wait()`, which notices the request within a tenth of a second and returns the statistics as after any other capture.
+
+**One signal can arrive twice:**
+A second signal does not always mean that somebody has pressed Ctrl+C again. When the time in `timeout 60 uv run netanal capture` is up, `timeout` sends SIGTERM to its whole process group, which includes `uv` and `netanal`. `uv` then forwards the one that it received, so `netanal` gets another. If the handler were gone by then, the second signal would end the program in the middle of the report.
+
+So the handler stays until the `with` block is left, and `main.py` prints and exports the results inside of the block. A repeated signal still has a meaning: it skips the packets that are waiting in the queue and counts them as dropped. For somebody who presses Ctrl+C again because a slow terminal has not caught up, the results follow at once. After a copy of the first signal, the summary says what is missing.
+
+A callback that hangs cannot be ended this way, because nothing in Python can stop a thread from outside. On Linux and macOS, `Ctrl+\` sends SIGQUIT, which `netanal` does not handle. It ends the program at once and without results.
 
 **Trade-offs:**
 - Pros: Guaranteed cleanup, clean syntax, exception safe
 - Cons: Additional boilerplate, understanding `__enter__/__exit__` protocol
 
-Example:
+Example, shortened to one signal:
 ```python
-# capture.py:197-230
 class GracefulCapture:
     def __enter__(self) -> CaptureEngine:
         # Setup: Install signal handlers
+        self._interrupted = False
         self._original_sigint = signal.signal(signal.SIGINT, self._handle_signal)
         self._engine.start()
         return self._engine
-    
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        # Cleanup: Restore handlers, stop capture
-        signal.signal(signal.SIGINT, self._original_sigint)
-        self._engine.stop()
 
-# Usage: main.py:159-167
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        # Cleanup: Stop capture, restore handlers
+        try:
+            if self._engine.is_running:
+                self._engine.stop()
+        finally:
+            self._restore_handlers()
+
+    def _handle_signal(self, _signum, _frame):
+        is_repeated = self._interrupted
+        self._interrupted = True
+        self._engine.request_stop(skip_backlog = is_repeated)
+
+# Usage in main.py
 with GracefulCapture(engine) as cap:
     stats = cap.wait()
+    print_capture_summary(stats)
 ```
 
 ## Layer Separation
@@ -387,7 +446,7 @@ Separation of concerns prevents tight coupling. CLI commands don't know about Sc
 ### PacketInfo
 
 ```python
-# models.py:22-35
+# models.py
 @dataclass(frozen = True, slots = True)
 class PacketInfo:
     timestamp: float
@@ -403,9 +462,9 @@ class PacketInfo:
 
 **Fields explained:**
 - `timestamp`: Unix epoch time from packet capture. Float for microsecond precision. Used for bandwidth calculations and time-series analysis.
-- `src_ip/dst_ip`: String IP addresses (IPv4 or IPv6). Not validated at model level (analyzer validates). Used for endpoint tracking.
-- `protocol`: Protocol enum (TCP, UDP, ICMP, etc). Determined by analyzer.identify_protocol(). Used for distribution statistics.
-- `size`: Total packet size in bytes including all headers. Used for bandwidth and traffic volume calculations.
+- `src_ip/dst_ip`: String IP addresses (IPv4 or IPv6). Not validated at model level (analyzer validates). Used for endpoint tracking. Frames without an IP or ARP header, such as LLDP, get 0.0.0.0 for both. So does an ARP frame about something other than IP addresses: its sender chooses the type and length of the addresses, and Scapy returns raw bytes for whatever is neither IPv4 nor IPv6.
+- `protocol`: Protocol enum (TCP, UDP, ICMP, etc). Determined by analyzer.identify_protocol(). Used for distribution statistics. ICMP covers ICMPv6 as well.
+- `size`: Packet size in bytes on the wire, including all headers. A capture made with `tcpdump -s 96` holds only the first 96 bytes of each packet, but its file also states the full length, and that is what counts for bandwidth and traffic volume.
 - `src_port/dst_port`: Optional because ICMP/ARP don't have ports. None means not applicable or not extracted.
 - `src_mac/dst_mac`: Optional Layer 2 addresses. Useful for local network analysis, less relevant for routed traffic.
 
@@ -413,12 +472,12 @@ class PacketInfo:
 - Frozen dataclass prevents accidental modification after creation
 - Created by analyzer.extract_packet_info() from Scapy Packet objects
 - Consumed by statistics.StatisticsCollector.record_packet()
-- Stored in lists for export but not kept in memory during live capture (only statistics)
+- Kept in a list when a pcap file is read and by `capture --output`, which writes every packet at the end. A capture without `--output` keeps only the statistics
 
 ### EndpointStats
 
 ```python
-# models.py:38-61
+# models.py
 @dataclass(slots = True)
 class EndpointStats:
     ip_address: str
@@ -426,11 +485,11 @@ class EndpointStats:
     packets_received: int = 0
     bytes_sent: int = 0
     bytes_received: int = 0
-    
+
     @property
     def total_packets(self) -> int:
         return self.packets_sent + self.packets_received
-    
+
     @property
     def total_bytes(self) -> int:
         return self.bytes_sent + self.bytes_received
@@ -466,13 +525,13 @@ What we're NOT protecting against (out of scope):
 
 ```
 Layer 1: Privilege Validation
-    ↓ (capture.py:341-375)
+    ↓ (check_capture_permissions() in capture.py)
 Layer 2: Input Validation
-    ↓ (filters.py:30-66, main.py)
+    ↓ (FilterBuilder and validate_bpf_filter() in filters.py)
 Layer 3: Resource Limits
-    ↓ (capture.py:46, constants.py)
+    ↓ (CaptureEngine in capture.py, constants.py)
 Layer 4: Error Handling
-    ↓ (exceptions.py, try/except throughout)
+    ↓ (exceptions.py, _report_errors() in main.py)
 ```
 
 **Why multiple layers?**
@@ -484,29 +543,37 @@ Defense in depth. If input validation has a bug, resource limits prevent DoS. If
 ### In-Memory Statistics
 
 **What we store:**
-- Aggregate counters (total packets, bytes)
+- Aggregate counters (total packets, bytes, dropped packets)
 - Per-protocol distributions
-- Per-endpoint statistics  
+- Per-endpoint statistics
 - Bandwidth samples (time-series)
 
 **Why in-memory:**
-Performance. Disk I/O during high-speed capture drops packets. Statistics update on every packet, requiring nanosecond latency. RAM provides this, disk does not.
+Performance. The statistics change with every packet, and updating them in memory takes less than a microsecond. Writing them to disk each time would take much longer, and the next packets would have to wait for it.
 
 **Memory management:**
 ```python
-# constants.py:36-41
+# constants.py
 class CaptureDefaults:
     QUEUE_SIZE: Final[int] = 10_000
     BANDWIDTH_SAMPLE_INTERVAL_SECONDS: Final[float] = 1.0
 ```
 
-Queue size limits memory to ~10K packets × ~1.5KB = 15MB max. Bandwidth samples at 1/second means 3600 samples/hour = ~100KB/hour. Endpoint stats depend on unique IPs seen.
+The queue holds up to 10,000 packets. In there a packet is not a string of bytes but a chain of Scapy objects, which takes several times as much memory as the packet had bytes on the wire:
+
+| Frame | One queued packet | Full queue |
+|-------|-------------------|------------|
+| 60 bytes | 4.4 KB | 44 MB |
+| 1,514 bytes, a full Ethernet frame | 8.8 KB | 87 MB |
+| 65,454 bytes, possible on loopback | 200 KB | 2 GB |
+
+Bandwidth samples add 0.5 MB per hour, one of 136 bytes every second. Endpoint stats take about 200 bytes for each IP address seen.
 
 ### Disk Export
 
 Optional export to JSON/CSV for persistence:
 ```python
-# export.py:80-107
+# export.py
 def export_to_json(
     stats: CaptureStatistics,
     filepath: Path,
@@ -538,41 +605,47 @@ CaptureDefaults.QUEUE_SIZE = 10_000  # Balance memory vs packet loss
 ```
 
 **Production:**
-Adjust queue size based on available memory and expected packet rate. 10K queue handles ~1-2 Gbps sustained traffic.
+Adjust queue size to the bursts you expect and the memory you have. A larger queue bridges a longer burst. It does not raise the rate that the program can sustain, because no packet gets processed any faster (see below).
 
 ## Performance Considerations
+
+All numbers here were measured with the code of this project, Python 3.14, and Scapy 2.8 on a Core i7-14700K. [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) shows how to repeat it on your machine.
 
 ### Bottlenecks
 
 Where this system gets slow under load:
 
-1. **Queue contention** - Producer and consumer both access queue. At extreme rates (10+ Gbps), queue operations become serialization point. Mitigate with multiple queues and worker threads.
+1. **Dissection** - Scapy creates Python objects for every layer and every field of a packet. That takes 50 to 75 microseconds per packet, five to seven times as long as everything this project does with it afterwards (about 11 microseconds, nearly all of it to extract the PacketInfo).
 
-2. **Statistics lock** - Every packet acquisition requires lock in record_packet(). At millions of packets/second, lock contention dominates. Mitigate with lock-free counters or per-thread statistics with periodic merging.
+2. **One interpreter lock** - Producer and consumer are two threads, but Python executes only one of them at a time. Their times add up, and a second CPU core does not help.
+
+That leaves 12,000 to 16,000 packets per second in theory. A live capture on loopback recorded between 7,000 and 9,500, because receiving packets and switching between the threads takes time as well. With full-size Ethernet frames this is about 0.1 Gbit/s. Small frames are no faster to dissect than large ones, so for the same number of bytes they are much worse. The kernel drops what arrives beyond that rate, and on Linux the report says how much it was.
+
+The queue and the statistics lock are not on the list. Taking a lock that nobody holds costs 45 nanoseconds, and the consumer is the only thread that takes it for every packet.
 
 ### Optimizations
 
 What we did to make it faster:
 
-- **BPF filtering in kernel**: Drops ~99% of irrelevant packets before userspace sees them. Moving from userspace to BPF filter reduced CPU usage from 80% to 5% in testing with port 80 filter on busy network.
+- **BPF filtering in kernel**: The kernel drops what does not match before it copies anything, so those packets cost this program nothing. At 1,000 packets per second, of which 50 matched, a capture without a filter used 23% of a CPU core and one with a filter 2%. This is the CPU time of the process over 10 seconds, minus that of a capture without traffic.
 
 - **Bounded queue with non-blocking put**: Using `put_nowait()` with explicit dropped counter prevents producer blocking. Capture thread never waits on slow consumer.
 
-- **Dataclass slots**: Reduces memory per packet by 40%. With 10K queue, saves 6MB. Allows larger queues in same memory budget.
+- **Dataclass slots**: Reduces the memory of a PacketInfo object by 30%. That matters for `--output` and for pcap files, where all of them are kept. It has no effect on the queue, which holds Scapy packets.
 
 - **Minimal string formatting**: Only format output when displaying, not during capture. `print_packet()` only called if `--verbose` flag set.
 
 ### Scalability
 
 **Vertical scaling:**
-Add more CPU/RAM to single machine. Packet capture is CPU-bound (protocol parsing) and memory-bound (queue storage). 8-core system with 32GB RAM can handle ~5-10 Gbps depending on traffic mix.
+A faster CPU core helps. More cores do not, because of the interpreter lock, and more memory only allows a longer queue.
 
 **Horizontal scaling:**
-Requires architectural changes:
-- Mirror traffic to multiple capture hosts
-- Use distributed queue (Kafka/RabbitMQ) instead of in-memory Queue
-- Aggregate statistics from multiple collectors
-- Current code doesn't support this without modification
+Separate processes do run in parallel. Several captures with different filters, one per subnet for example, each get a core of their own. What is missing for that:
+- Something that starts the processes and splits the traffic between them
+- Adding up their statistics, for which `load_from_json()` can read the exports back
+
+For a link with gigabits of traffic, let a program written in C do the capturing. `tcpdump -w` or `dumpcap` write a pcap file, and `netanal analyze` reads it afterwards, when there is no hurry.
 
 ## Design Decisions
 
@@ -582,12 +655,12 @@ Requires architectural changes:
 AsyncSniffer with background thread
 
 **Alternatives considered:**
-- `sniff(prn=callback)` - Rejected because blocks the main thread, preventing graceful shutdown and progress display
+- `sniff(prn=callback)` - Rejected because blocks the main thread, preventing graceful shutdown
 - `sniff(timeout=1)` in loop - Rejected because introduces gaps where packets can be lost between timeout and restart
 
 **Trade-offs:**
 Gained: Responsive UI, graceful shutdown, concurrent processing
-Lost: Slightly more complex threading logic, need for queue management
+Lost: Slightly more complex threading logic, need for queue management, and a timeout of our own. `sniff()` takes one, but since Scapy 2.8 `AsyncSniffer` raises an error for it. `start()` stores the deadline and `wait()` stops the sniffer once it has passed.
 
 ### Decision 2: Thread locks vs lock-free algorithms
 
@@ -600,7 +673,7 @@ Lost: Slightly more complex threading logic, need for queue management
 
 **Trade-offs:**
 Gained: Correctness, simplicity, standard patterns
-Lost: Some performance at extreme packet rates (millions/sec), potential for lock contention
+Lost: Next to nothing. The lock costs 45 nanoseconds per packet, and Python never reaches the rates at which threads would queue up for it
 
 ### Decision 3: Dataclasses vs named tuples
 

@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-enum filter_type { PROTOCOL, PORT, IP_TYPE, IP_SRC, IP_DEST, NONE };
+enum filter_type { PROTOCOL, PORT, IP_TYPE, IP_SRC, IP_DEST, BPF };
 
 struct filter {
 	filter_type type;

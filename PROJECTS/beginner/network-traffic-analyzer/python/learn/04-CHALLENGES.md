@@ -16,14 +16,14 @@ IPv6 adoption is growing. Network monitoring tools need to track IPv4 vs IPv6 tr
 
 **What you'll learn:**
 - Working with Scapy's IPv6 layer
-- Extending the Protocol enum
+- Extending the PacketInfo model
 - Modifying analyzer logic
 
 **Hints:**
-- Look at `analyzer.py:51-103` where extract_packet_info() handles IP layer
-- Add check for `packet.haslayer(IPv6)` alongside IP check
-- May want to add Protocol.IPv6 to enum or track as metadata
-- Don't forget to handle cases where both IPv4 and IPv6 are present (tunnels)
+- `_find_ip_header()` in `analyzer.py` already returns the outermost header of either version
+- `isinstance(ip_header, IPv6)` tells you which one it is, so `extract_packet_info()` can store it
+- A protocol per version (Protocol.IPv6) would hide whether a packet is TCP or UDP, so track the version as metadata in PacketInfo
+- Decide what a tunnel counts as: an IPv6 packet inside an IPv4 packet contains both
 
 **Test it works:**
 ```bash
@@ -31,7 +31,7 @@ IPv6 adoption is growing. Network monitoring tools need to track IPv4 vs IPv6 tr
 ping6 ::1
 
 # Capture and verify IPv6 shows separately
-sudo netanal capture -i lo -c 10 --verbose
+sudo .venv/bin/netanal capture -i lo -c 10 --verbose
 ```
 
 You should see IPv6 addresses in output and statistics tracking both protocol versions.
@@ -83,15 +83,15 @@ Real-time alerting during capture lets operators react immediately to traffic sp
 - Threshold comparisons in streaming data
 
 **Hints:**
-- Add to CaptureConfig in `models.py:135-145`
-- Check threshold in `statistics.py:112-127` when recording bandwidth samples
-- Use `output.py:print_warning()` or print_error() for alerts
+- Add to CaptureConfig in `models.py`
+- Check threshold in `_close_interval()` in `statistics.py`, which records every bandwidth sample
+- Use `print_warning()` or `print_error()` in `output.py` for alerts
 - Consider using Rich's Panel for prominent alerts
 
 **Test it works:**
 ```bash
 # Alert on >1 MB/s
-sudo netanal capture -i eth0 --alert-threshold 1.0
+sudo .venv/bin/netanal capture -i eth0 --alert-threshold 1.0
 
 # Generate traffic to trigger
 curl -O https://speed.hetzner.de/100MB.bin
@@ -127,11 +127,11 @@ SYN flood DDoS attacks send SYN packets without completing handshake. Detecting 
        state: str  # SYN_SENT, ESTABLISHED, FIN_WAIT, etc.
        start_time: float
        last_seen: float
-   
+
    class TCPTracker:
        def __init__(self):
            self._connections: dict[tuple, TCPConnection] = {}
-       
+
        def process_packet(self, packet: PacketInfo):
            # Extract TCP flags
            # Update connection state based on flags
@@ -149,7 +149,7 @@ SYN flood DDoS attacks send SYN packets without completing handshake. Detecting 
 
 **Gotchas:**
 - TCP flags in Scapy: `packet[TCP].flags` is bitmask, check specific flags
-- Connection direction matters: (A→B) is different from (B→A) 
+- Connection direction matters: (A→B) is different from (B→A)
 - Timeout old connections to prevent memory leak
 
 **Extra credit:**
@@ -173,18 +173,23 @@ DNS is often the first indicator of compromise. Tracking query patterns detects 
 1. **Enhance DNS extraction** in `analyzer.py`
    ```python
    def extract_dns_info(packet: Packet) -> dict | None:
-       if not packet.haslayer(DNS):
-           return None
-       
-       dns = packet[DNS]
+       # The checks that find dns_layer stay as they are
+
+       domain = None
+       question = next(iter(dns_layer.qd), None)
+       if isinstance(question, DNSQR):
+           domain = question.qname.decode(errors = "backslashreplace")
+
        return {
-           "transaction_id": dns.id,
-           "query": dns.qr == 0,  # 0 = query, 1 = response
-           "domain": dns.qd.qname.decode() if dns.qd else None,
-           "response_code": dns.rcode if dns.qr == 1 else None,
-           "answers": [str(rr.rdata) for rr in dns.an] if dns.an else []
+           "transaction_id": dns_layer.id,
+           "query": dns_layer.qr == 0,  # 0 = query, 1 = response
+           "domain": domain,
+           "response_code": dns_layer.rcode if dns_layer.qr == 1 else None,
+           "answers": [str(rr.rdata) for rr in dns_layer.an if hasattr(rr, "rdata")],
        }
    ```
+
+   Keep in mind that anybody can send such a packet. A name can contain bytes that are not text, and a question or an answer can be missing or damaged. Scapy returns what it cannot dissect as raw bytes, without the fields you expect.
 
 2. **Track queries** in new DNSTracker class
    - Store pending queries keyed by transaction ID
@@ -205,7 +210,7 @@ nslookup google.com
 nslookup nonexistent-domain-12345.com
 
 # Capture and analyze
-sudo netanal capture -i lo -c 20
+sudo .venv/bin/netanal capture -i lo -c 20
 ```
 
 Should show both successful and failed queries with latency measurements.
@@ -232,7 +237,7 @@ Packet size distributions reveal application types. VoIP has consistent small pa
        # ... existing init
        self._size_buckets: dict[int, int] = defaultdict(int)
        self._size_bins = [64, 128, 256, 512, 1024, 1500, 9000]
-   
+
    def _get_size_bucket(self, size: int) -> int:
        for bin_size in self._size_bins:
            if size <= bin_size:
@@ -257,15 +262,17 @@ Packet size distributions reveal application types. VoIP has consistent small pa
 **Test it works:**
 Mix traffic types and observe distribution differences:
 ```bash
-# HTTP traffic (varied sizes)
+# Record a pcap file, which netanal itself does not write
+sudo tcpdump -i any -c 100 -w captured.pcap
+
+# Meanwhile in a second terminal: HTTP traffic (varied sizes)
 curl http://example.com
 
-# DNS traffic (small consistent sizes)  
+# DNS traffic (small consistent sizes)
 for i in {1..10}; do nslookup google.com; done
 
-# Analyze
-sudo netanal capture -i lo -c 100
-netanal chart captured.pcap --type size-histogram
+# When tcpdump is done
+uv run netanal chart captured.pcap --type size-histogram
 ```
 
 ## Advanced Challenges
@@ -357,7 +364,7 @@ from scapy.layers.tls.handshake import TLSServerHello, TLSCertificate
 def extract_tls_info(packet: Packet) -> dict | None:
     if not packet.haslayer(TLS):
         return None
-    
+
     # Extract certificates from TLS handshake
     # Parse X.509 certificate fields
     # Return dict with subject, issuer, dates
@@ -386,7 +393,7 @@ curl https://google.com
 curl https://expired.badssl.com  # Test expired cert
 
 # Capture and analyze
-sudo netanal capture -i eth0 --filter "tcp port 443" -c 50
+sudo .venv/bin/netanal capture -i eth0 --filter "tcp port 443" -c 50
 ```
 
 **Known challenges:**
@@ -396,8 +403,8 @@ sudo netanal capture -i eth0 --filter "tcp port 443" -c 50
    - Hint: May need TCP stream reassembly (Challenge 4 helps)
 
 2. **TLS versions**
-   - Problem: TLS 1.0, 1.1, 1.2, 1.3 have different structures
-   - Hint: Use Scapy's TLS layer which abstracts versions
+   - Problem: TLS 1.0, 1.1, 1.2, 1.3 have different structures, and TLS 1.3 encrypts the certificate
+   - Hint: Use Scapy's TLS layer which abstracts versions, and test certificates with `curl --tls-max 1.2`
 
 **Success criteria:**
 Your implementation should:
@@ -406,7 +413,7 @@ Your implementation should:
 - [ ] Handle certificate chains
 - [ ] Display SNI hostname
 - [ ] Flag expired certificates
-- [ ] Work with TLS 1.2 and 1.3
+- [ ] Work with TLS 1.2, and show the SNI hostname of TLS 1.3 connections
 
 ### Challenge 9: Real-Time Anomaly Detection
 
@@ -421,7 +428,7 @@ Complete Challenge 4 (TCP tracking) and Challenge 6 (size distribution) first, a
 
 **What you'll learn:**
 - Statistical process control
-- Z-score calculations for outlier detection  
+- Z-score calculations for outlier detection
 - Moving averages and standard deviations
 - Real-time alert generation
 - Baseline learning vs anomaly detection modes
@@ -478,18 +485,18 @@ class BaselineMetrics:
     protocol_ratios: dict[Protocol, float]
     connection_rate_mean: float
     connection_rate_stddev: float
-    
+
 class AnomalyDetector:
     def __init__(self, learning_period: int = 300):  # 5 minutes
         self._learning_mode = True
         self._samples: list[float] = []
         # ... more init
-    
+
     def learn(self, stats: CaptureStatistics):
         # Collect samples during learning period
         # Calculate statistics
         pass
-    
+
     def detect(self, stats: CaptureStatistics) -> list[Anomaly]:
         # Compare against baseline
         # Return list of detected anomalies
@@ -587,23 +594,23 @@ Your implementation should:
 Optimize the capture engine to handle 10 gigabit per second traffic without dropping packets.
 
 **Current bottleneck:**
-At 10 Gbps, you're processing ~10 million packets/second. Current code drops packets because:
-- Queue fills (10K buffer is too small)
-- Statistics lock contention (millions of lock acquisitions/sec)
-- Python GIL limits parallelism
-- Memory allocations slow garbage collection
+At 10 Gbps, between 0.8 million packets/second (full-size Ethernet frames) and 14.9 million (the smallest ones) arrive. The current code manages about 10,000. [02-ARCHITECTURE.md](./02-ARCHITECTURE.md) has the measurements. It drops the others because:
+- Scapy needs 50 to 75 microseconds to dissect one packet, and the kernel buffer fills in the meantime
+- Producer and consumer share one interpreter lock, so both together get a single CPU core
+
+A larger queue, more threads, or statistics without a lock change neither of these.
 
 **Optimization approaches:**
 
-**Approach 1: Multiple Processing Threads**
-- How: Use thread pool with N workers pulling from queue
-- Gain: N× processing throughput
-- Tradeoff: Need lock-free statistics or per-thread aggregation
+**Approach 1: Less Dissection**
+- How: Take addresses, protocol, and ports out of the raw bytes with `struct.unpack` instead of letting Scapy build objects for every field
+- Gain: Attacks more than 80% of the work per packet
+- Tradeoff: You write the parser yourself, and have to check every length in it
 
-**Approach 2: Lock-Free Statistics**
-- How: Use per-thread counters, periodic aggregation
-- Gain: Eliminates lock contention bottleneck
-- Tradeoff: More complex code, eventual consistency
+**Approach 2: Multiple Processes**
+- How: Start N captures with `multiprocessing` and let Linux split the packets between their sockets (`PACKET_FANOUT`)
+- Gain: Up to N× throughput with N CPU cores. Threads would not get you there
+- Tradeoff: Every process has its own statistics, which you have to add up
 
 **Approach 3: Sampling**
 - How: Process 1 out of every N packets
@@ -612,22 +619,22 @@ At 10 Gbps, you're processing ~10 million packets/second. Current code drops pac
 
 **Approach 4: BPF Aggregation**
 - How: Use eBPF to aggregate in kernel before userspace
-- Gain: Massive performance improvement
+- Gain: Python only reads finished counters, however many packets there were
 - Tradeoff: Requires Linux, eBPF programming skills
 
 **Benchmark it:**
 ```bash
-# Generate high-speed traffic with iperf3
+# Start the capture first and let the timeout end it: Ctrl+C would end grep as well
+sudo .venv/bin/netanal capture -i lo -t 20 | grep "Dropped"
+
+# Meanwhile in a second terminal, generate high-speed traffic with iperf3
 iperf3 -s &  # Server
 iperf3 -c localhost -b 10G  # Client
-
-# Monitor dropped packets
-sudo netanal capture -i lo --verbose | grep "Dropped"
 ```
 
 Target metrics:
-- Dropped packets: <1% at 10 Gbps
-- CPU usage: <80% on 8-core system
+- Approaches 1 and 2: ten times as many packets per second as before, with less than 1% dropped
+- Approach 4: less than 1% dropped at 10 Gbps
 - Memory: <4 GB
 
 ## Security Challenges
@@ -685,7 +692,7 @@ Make this project compliant with relevant CIS (Center for Internet Security) con
 - Remediation: Log all elevated operations
 
 **Gap 5: No secure defaults**
-- Missing: Defaults allow promiscuous mode, any interface
+- Missing: Captures are promiscuous, and without `-i` they start on the interface with the default route
 - Remediation: Require explicit interface specification
 
 Each gap maps to specific CIS controls. Implement fixes and document compliance.
