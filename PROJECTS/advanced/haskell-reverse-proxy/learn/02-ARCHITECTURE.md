@@ -180,8 +180,7 @@ Most errors name the place and, where that helps, the choices. The one about a p
 | What happens | What the visitor gets | What the log says |
 |---|---|---|
 | a server refuses the connection | `502` | `ERROR: 127.0.0.1:8000: ConnectionFailure ...` |
-| a server says nothing for 30 seconds, and the visitor uses HTTP/1.1 | `504` | `ERROR: 127.0.0.1:8000: ResponseTimeout` |
-| the same, and the visitor uses HTTP/2 | a connection that ends without an answer | usually nothing |
+| a server says nothing for 30 seconds | `504` | `ERROR: 127.0.0.1:8000: ResponseTimeout` |
 | a server dies in the middle of an answer | a transfer that breaks off | `ERROR: 127.0.0.1:8000 broke off a response: ...` |
 | all servers of an upstream fail their checks | `503` | `ERROR: No healthy backends available` |
 | the heap passes 70 percent of its budget | `503` with `Retry-After: 1` | `[SHED] live heap is ... bytes, refusing requests` |
@@ -189,9 +188,9 @@ Most errors name the place and, where that helps, the choices. The one about a p
 
 Three of these deserve a second look.
 
-**The silent server.** Browsers and `curl` speak HTTP/2 to a TLS listener, so most visitors belong in the second of its two rows. Two clocks run at the same time, and both are set to 30 seconds. One gives the server its time. The other belongs to Warp, and it ends an HTTP/2 connection on which no byte has moved. Warp's clock started a few milliseconds earlier, so the connection is gone before the `504` can go out. `curl` reports `(16) Error in the HTTP2 framing layer`. Of 80 such requests, none got an answer, and only 15 left a line in the log.
+**The silent server.** Browsers and `curl` speak HTTP/2 to a TLS listener, and there two clocks run at the same time. One gives the server its 30 seconds. The other belongs to Warp, and it ends an HTTP/2 connection on which no byte has moved. Warp's clock starts a few milliseconds earlier. With 30 seconds on both, the connection would be gone before the `504` could go out: of 80 requests in a test, none got an answer, `curl` reported `(16) Error in the HTTP2 framing layer`, and only 15 left a line in the log.
 
-The `504` gets through if other requests keep the same connection busy, or if Warp's clock is the longer one. `slowloris_seconds: 35` in the `ddos` section of the file is enough for that.
+So Warp's clock is set to 35 seconds, and every visitor gets the `504`. If `slowloris_seconds` in the file is 30 or less, the proxy turns HTTP/2 off and says so when it starts.
 
 **The dead server.** Another one may be alive, and Aenebris does not try it. Until the third failed check, a part of the visitors gets errors.
 
@@ -204,7 +203,6 @@ Know these before you rely on the proxy. Each is a door that the design leaves o
 - **The visitor's address ends here.** Servers see the proxy as their client. A field such as `X-Forwarded-For` arrives as the client wrote it, so it may be a lie.
 - **Behind another proxy, the limits count that proxy.** Rate limit, jail and connection limit use the address of the TCP connection.
 - **Paths are compared as they are written.** `/%6cogin` is not `/login` to the proxy, and it is to most servers. And `/login` as a route also covers `/loginhelp`, because a route is a prefix.
-- **The connection limit leaks.** Warp runs the close hook for refused connections too, and the hook gives back a slot that was never taken. With a limit of 2, five of eight connections were open at the same time. Treat the number as a brake.
 - **The header limit is for HTTP/1.1 only.** Warp does not apply `ddos.max_header_bytes` to HTTP/2. There the library has a fixed limit, 64 KB for all fields of a request together, and the file cannot lower it.
 - **The firewall reads the path and the query.** Bodies and other fields go through unread.
 - **Servers in several upstreams are counted several times.** Each upstream has its own list, its own checks and its own count of open requests.

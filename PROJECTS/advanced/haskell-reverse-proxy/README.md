@@ -157,12 +157,12 @@ A library for now. `src/Aenebris/ML/` holds the whole way from a request to a ve
 | The next piece of a response that has a `Content-Length` | 30 s, then the response is cut off |
 | The next event or chunk of a stream | 1 hour, then the stream is cut off |
 | The next byte on a WebSocket, from either side | 1 hour, then the connection is closed |
-| A client to send or accept the next piece of a body | 60 s, then the connection is closed |
-| Any traffic on an HTTP/2 connection | 30 to 60 s, then the connection is closed |
+| A client to send or accept the next piece of a body | 35 s, then the connection is closed |
+| Any traffic on an HTTP/2 connection | 35 s, then the connection is closed |
 
-There is no limit on how long a transfer takes as a whole. The first five are `defaultTimeoutConfig` in `src/Aenebris/Connection.hs`.
+There is no limit on how long a transfer takes as a whole. All of these are in `defaultTimeoutConfig` in `src/Aenebris/Connection.hs`.
 
-The last one is `ddos.slowloris_seconds`, 30 unless you set it, and takes effect after one to two times that value. A lower value also shortens the limit on a client. Below 30 the proxy turns HTTP/2 off and says so at startup, because the connection could close while the backend still has time to answer.
+`ddos.slowloris_seconds` replaces the 35 seconds of the last two, but no client gets more than 60 seconds for a piece. With 30 or less the proxy turns HTTP/2 off and says so at startup, because the connection could close while the backend still has time to answer.
 
 An event source should send a comment line (`:`) every 20 seconds or so. It keeps an HTTP/2 connection open, and the proxy may not notice that a client has left a stream until it next writes to it.
 

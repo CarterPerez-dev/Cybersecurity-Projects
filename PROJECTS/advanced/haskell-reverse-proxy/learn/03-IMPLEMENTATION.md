@@ -172,7 +172,20 @@ A listener with several names (`createSNISettings`) checks every pair in the sam
 
 `listenerSettings` in `Proxy.hs` hands the limits for connections and header sizes to Warp. Plain and TLS listeners use the same function, so both get the same limits. The version of HTTP still makes a difference. Warp applies `max_header_bytes` to HTTP/1.1 only, and over HTTP/2 the library's own limit of 64 KB counts, whatever the file says.
 
-One setting has a side effect. Warp ends an HTTP/2 connection that has been quiet for `slowloris_seconds`, even if a server is still thinking about the answer. A server may take 30 seconds, so `http2Enabled` switches HTTP/2 off when the setting is lower. The default is 30 as well, and then Warp's clock runs out just before the server's. [02-ARCHITECTURE.md](./02-ARCHITECTURE.md#how-it-fails) shows what the visitor gets.
+One setting has a side effect. Warp ends an HTTP/2 connection that has been quiet for `slowloris_seconds`, even if a server is still thinking about the answer. A server may take 30 seconds, so the default is 35, and `http2Enabled` switches HTTP/2 off when the file sets 30 or less. [02-ARCHITECTURE.md](./02-ARCHITECTURE.md#how-it-fails) shows what the visitor would get otherwise.
+
+The limit for connections has a trap of its own. Warp tells the proxy when a connection opens and when it closes, and it reports the end of a refused connection as well. A plain counter would go down for a visitor who was never let in, and with a limit of 2, five of eight connections stayed open in a test. `ConnLimit.hs` therefore keeps a set of the connections that it let in:
+
+```haskell
+release ConnLimiter{..} slot =
+  modifyTVar' clHeld (Map.update without (slotIP slot))
+  where
+    without slots =
+      let left = Set.delete slot slots
+      in if Set.null left then Nothing else Just left
+```
+
+Taking something out of a set in which it never was changes nothing. An address without connections disappears from the map, so the map does not grow forever.
 
 The plain listener on port 8080 has only one answer, a redirect. `redirectPortFor` finds the port to name in it: `redirect_port` if the file has one, and the first TLS listener otherwise.
 
@@ -337,7 +350,7 @@ forwardRequest managers timeouts address req respond = do
         } (managerFor managers req)
 ```
 
-- `pauseTimeout` stops Warp's own clock for this request while the proxy waits for the server. The clock runs again while Warp reads a body from the client and while it writes a piece to it. There the proxy has a limit of 60 seconds as well, and the shorter one counts. By default that is Warp's, with 30.
+- `pauseTimeout` stops Warp's own clock for this request while the proxy waits for the server. The clock runs again while Warp reads a body from the client and while it writes a piece to it. There the proxy has a limit of 60 seconds as well, and the shorter one counts. By default that is Warp's, with 35.
 - `responseOpen` sends the request and reads only the head of the answer. The body stays in the socket.
 - `tryJust upstreamFailure` turns the failures of the network into a value, a `Left`. Other errors are bugs and are not caught.
 - `bracket` closes the answer at the end, however the end comes about.
@@ -403,7 +416,7 @@ The server has answered `200`. `relayResponse` copies the body to the client:
 
 `copy` is the heart of the proxy: take a piece, stop if it is empty, write it, start again. The `flush` before it sends the head while there is no body yet, so that the client of a live stream sees at once that it has been accepted. `upstream` is the server's answer here, and `onException` closes it if something in the block fails. `endReset` ends the thread of an HTTP/2 stream that was reset in the middle.
 
-Both sides have a clock. A client that takes no more pieces is cut off after 30 seconds. That is Warp's clock, which runs during every write. `toClient` has a limit of its own, 60 seconds, and it counts only if `slowloris_seconds` is above 60. `nextChunk` gives the server its time:
+Both sides have a clock. A client that takes no more pieces is cut off after 35 seconds. That is Warp's clock, which runs during every write. `toClient` has a limit of its own, 60 seconds, and it counts only if `slowloris_seconds` is above 60. `nextChunk` gives the server its time:
 
 ```haskell
     idleSeconds
@@ -546,7 +559,7 @@ decisionFromScore hasBlock score threshold matches
 
 1. **Adding your own field too early.** Put it in front of `endToEnd`, and a client can remove it with `Connection`.
 2. **Answering twice.** `respond` may be called once. When the first piece is out, a late error must break the transfer. A second answer would land in the middle of the first.
-3. **Forgetting the second clock of HTTP/2.** `pauseTimeout` works for one request. The connection around it has a clock that nobody can pause. It ends the connection after 30 seconds without a byte, even while a server is still thinking. An event stream that may be quiet for longer has to send a comment line (`:`) now and then. Over HTTP/1.1 it may be quiet for an hour.
+3. **Forgetting the second clock of HTTP/2.** `pauseTimeout` works for one request. The connection around it has a clock that nobody can pause. It ends the connection after 35 seconds without a byte, even while a server is still thinking. An event stream that may be quiet for longer has to send a comment line (`:`) now and then. Over HTTP/1.1 it may be quiet for an hour.
 4. **Turning bytes into text.** Paths and host names from strangers need not be valid UTF-8.
 5. **One large transaction.** `purgeRefilled` cleans up client by client. A single transaction over all of them would start again whenever a request comes in, so a busy limiter would never be cleaned.
 6. **A second policy beside the first.** A browser applies every `Content-Security-Policy` that it receives. Adding a stricter one to a page that has its own breaks the page.
@@ -561,7 +574,7 @@ just test
 
 ```
 Finished in 10.9055 seconds
-540 examples, 0 failures
+543 examples, 0 failures
 ```
 
 `test/Spec.hs` tests functions alone: the parser, the bucket, every firewall rule with one attack each, the model against the scores of the original library. The more interesting part tests the whole proxy from outside. `test/Harness.hs` contains a server that records what it receives, and clients that write raw bytes, because no decent HTTP library would send what an attacker sends. A test reads like a story, for example this one in `ProxySpec.hs`:
@@ -599,7 +612,6 @@ The test sends an upgrade that the server refuses with `403`, and right behind i
 ## When something goes wrong
 
 - **`502` or `504`?** `502` means that there was no usable answer, `504` that there was none in time. The line beginning with `ERROR:` names the server and the cause. If there is no such line, the server itself has sent the status.
-- **No status at all, after 30 seconds?** `curl` says `Error in the HTTP2 framing layer`, and the log usually says nothing. The server was silent, as with a `504`, and the HTTP/2 connection ended before the proxy could answer. Ask again with `curl --http1.1`, and you see the `504` and its line in the log.
 - **What does the server really receive?** Use the listener from [The run](#the-run).
 - **HTTP/2 or HTTP/1.1?** Compare `curl --http1.1` with plain `curl`. On a port without TLS, `curl --http2-prior-knowledge` speaks HTTP/2 as well.
 - **A line without a tag** comes from a library. `HandshakeFailed (Error_Protocol "TLS1.1 is not supported" ProtocolVersion)` is a client that is too old. `InsecureConnectionDenied` is a client that spoke plain HTTP to the TLS port. `ClientClosedConnectionPrematurely` is one that connected and said nothing.

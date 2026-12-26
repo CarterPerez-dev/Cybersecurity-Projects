@@ -21,6 +21,7 @@ import Aenebris.Connection
   ( TimeoutConfig
   , isWebSocketUpgrade
   , microsPerSecond
+  , tcConnectionIdle
   , tcRateLimitSweep
   , tcUpstreamReadSeconds
   )
@@ -294,7 +295,7 @@ startProxy state@ProxyState{..} = do
       when (isJust psMemoryShed) $ putStrLn "Memory shedding enabled"
       putStrLn $ if http2Enabled state
         then "HTTP/2 enabled"
-        else "HTTP/2 disabled: slowloris_seconds is below the "
+        else "HTTP/2 disabled: slowloris_seconds is not above the "
           ++ show (tcUpstreamReadSeconds psTimeouts)
           ++ " s a backend may take to answer"
 
@@ -407,24 +408,24 @@ listenerSettings state@ProxyState{..} listenConfig =
         & setServerName (announcedServer preset)
         & reportingRefusals secured
       s0 = if http2Enabled state then named else setHTTP2Disabled named
-      s1 = case ddosSlowlorisSeconds ddos of
-        Just n  -> setTimeout n s0
-        Nothing -> s0
+      s1 = setTimeout (connectionIdle state) s0
       s2 = case ddosMaxHeaderBytes ddos of
         Just n  -> setMaxTotalHeaderLength n s1
         Nothing -> s1
       s3 = case psConnLimiter of
-        Just cl -> setOnClose (connLimitOnClose cl)
-                     (setOnOpen (connLimitOnOpen cl) s2)
+        Just cl -> setOnClose (connLimitOnClose cl (listenPort listenConfig))
+                     (setOnOpen (connLimitOnOpen cl (listenPort listenConfig)) s2)
         Nothing -> s2
   in s3
 
--- Warp closes an HTTP/2 connection that carried no bytes for its timeout,
--- even while a request on it is waiting for the backend.
-http2Enabled :: ProxyState -> Bool
-http2Enabled ProxyState{..} =
-  maybe True (>= tcUpstreamReadSeconds psTimeouts)
+connectionIdle :: ProxyState -> Int
+connectionIdle ProxyState{..} =
+  fromMaybe (tcConnectionIdle psTimeouts)
     (configDDoS psConfig >>= ddosSlowlorisSeconds)
+
+http2Enabled :: ProxyState -> Bool
+http2Enabled state =
+  connectionIdle state > tcUpstreamReadSeconds (psTimeouts state)
 
 launchHTTPS :: Settings -> TLSConfig -> Application -> IO ()
 launchHTTPS warpSettings tlsConfig app =

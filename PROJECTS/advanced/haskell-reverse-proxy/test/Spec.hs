@@ -38,7 +38,8 @@ import Aenebris.Config
   , validateConfig
   )
 import Aenebris.DDoS.ConnLimit
-  ( currentCount
+  ( ConnLimitConfig(..)
+  , currentCount
   , defaultConnLimitConfig
   , defaultPerIPLimit
   , ipBytesFromSockAddr
@@ -1111,25 +1112,33 @@ connLimitSpec = describe "ConnLimit" $ do
     let addr = ipv4Addr (10, 0, 0, 1) 1234
     ipBytesFromSockAddr addr `shouldBe` "10.0.0.1"
 
-  it "tryAcquire succeeds under limit" $ do
-    cl <- newConnLimiter defaultConnLimitConfig
-    ok <- atomically (tryAcquire cl "1.2.3.4")
-    ok `shouldBe` True
+  it "lets an address have as many connections as the limit says" $ do
+    limiter <- newConnLimiter defaultConnLimitConfig
+    let ports = [1 .. defaultPerIPLimit + 1]
+    forM ports (atomically . tryAcquire limiter . connection)
+      `shouldReturn` map (<= defaultPerIPLimit) ports
+    atomically (tryAcquire limiter (listener, ipv4Addr (9, 9, 9, 9) 1))
+      `shouldReturn` True
 
-  it "tryAcquire fails after limit" $ do
-    cl <- newConnLimiter defaultConnLimitConfig
-    let go 0 = pure ()
-        go n = atomically (tryAcquire cl "9.9.9.9") >> go (n - 1)
-    go defaultPerIPLimit
-    res <- atomically (tryAcquire cl "9.9.9.9")
-    res `shouldBe` False
+  it "takes back a slot only from a connection that has one" $ do
+    limiter <- newConnLimiter (ConnLimitConfig 1)
+    let held = atomically (currentCount limiter "1.2.3.4")
+    forM [1, 2] (atomically . tryAcquire limiter . connection)
+      `shouldReturn` [True, False]
+    atomically (release limiter (connection 2))
+    held `shouldReturn` 1
+    atomically (release limiter (connection 1))
+    held `shouldReturn` 0
 
-  it "release decrements counter back to 0" $ do
-    cl <- newConnLimiter defaultConnLimitConfig
-    _ <- atomically (tryAcquire cl "1.2.3.4")
-    atomically (currentCount cl "1.2.3.4") `shouldReturn` 1
-    atomically (release cl "1.2.3.4")
-    atomically (currentCount cl "1.2.3.4") `shouldReturn` 0
+  it "tells two listeners apart that a client reaches from one port" $ do
+    limiter <- newConnLimiter defaultConnLimitConfig
+    let (_, client) = connection 40000
+    forM_ [80, 443] $ \port -> atomically (tryAcquire limiter (port, client))
+    atomically (currentCount limiter "1.2.3.4") `shouldReturn` 2
+  where
+    listener = 8081
+
+    connection port = (listener, ipv4Addr (1, 2, 3, 4) port)
 
 ja4hSpec :: Spec
 ja4hSpec = describe "JA4H fingerprint" $ do

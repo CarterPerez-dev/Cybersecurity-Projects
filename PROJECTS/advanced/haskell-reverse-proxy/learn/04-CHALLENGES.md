@@ -44,12 +44,13 @@ Mozilla's documentation marks two fields of the default set as deprecated, [`X-X
 
 ## Intermediate: a weekend each
 
-### 5. Make the connection limit exact
+### 5. Say when the connection limit refuses somebody
 
-Warp calls the close hook for refused connections too, and `connLimitOnClose` gives back a slot that was never taken. With a limit of 2, more than two connections stay open.
+The rate limit, the firewall and the jail write a line when they refuse a request. The limit on connections only hangs up. The visitor does not know why, and neither do you, so you cannot tell an attack from a limit that is too low.
 
-- **Start** with `connLimitOnOpen` and `connLimitOnClose` in `DDoS/ConnLimit.hs`. Both receive the address *and* the port of the client.
-- **It works** when six connections are held open with `per_ip_connections: 2` and exactly two are answered. Close them, and the next two get in. The present tests of `tryAcquire` and `release` cannot see the problem, so yours has to open real connections.
+- **Start** with `connLimitOnOpen` in `DDoS/ConnLimit.hs`. It knows the answer before Warp does.
+- **It works** when an address that is refused a hundred times within a minute leaves one line, and the line says how often. A second address gets a line of its own.
+- **The trap:** one line per refused connection lets an attacker fill your disk, and a table of everybody who was ever refused fills your memory. The sweeper in `DDoS/IPJail.hs` shows how to forget old entries.
 
 ### 6. Try the next server
 
