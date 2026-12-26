@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -41,7 +41,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.2,<10.0.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.0.0,<8.0.0" },
     { name = "rich", specifier = ">=14.2.0,<15.0.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.14.8,<0.15.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.14.8,<0.18.0" },
     { name = "ty", marker = "extra == 'dev'", specifier = ">=0.0.1a32,<0.1.0" },
     { name = "typer", specifier = ">=0.26.0,<0.29.0" },
 ]
