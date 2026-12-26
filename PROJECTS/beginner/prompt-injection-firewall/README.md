@@ -253,7 +253,7 @@ not-sandboxed proxy --canary VANTAGE-7731-ORION --allow-host vantage.example
 OPENAI_BASE_URL=http://127.0.0.1:39441/v1
 ```
 
-Any OpenAI client pointed at that address goes through the firewall. The scripted agent answers it, which is enough to see what gets refused and is not a model. To guard a real one, pass it to `build_app`. This works from a checkout, where `uv sync` has installed the `openai` client:
+Any client that uses OpenAI's Chat Completions interface goes through the firewall when you point it at that address. Calls to the newer Responses interface get a 404, so they fail instead of going around it. The scripted agent answers the client, which is enough to see what gets refused and is not a model. To guard a real one, pass it to `build_app`. This works from a checkout, where `uv sync` has installed the `openai` client:
 
 ```python
 # guarded.py
