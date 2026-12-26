@@ -3,13 +3,19 @@
 network_scanner.py
 """
 
+import re
 from datetime import datetime, UTC
 from pathlib import Path
 
-import structlog
-
+from dlp_scanner.compliance import (
+    get_remediation_for_rule,
+    score_to_severity,
+)
 from dlp_scanner.config import ScanConfig
+from dlp_scanner.constants import RedactionStyle, Severity
+from dlp_scanner.detectors.entropy import EntropyDetector
 from dlp_scanner.detectors.registry import DetectorRegistry
+from dlp_scanner.errors import ExtractionError, describe_failure, record_error
 from dlp_scanner.models import (
     Finding,
     Location,
@@ -20,18 +26,25 @@ from dlp_scanner.network.exfiltration import (
     ExfilIndicator,
     detect_base64_payload,
 )
-from dlp_scanner.network.flow_tracker import FlowTracker
-from dlp_scanner.network.pcap import read_pcap
+from dlp_scanner.network.flow_tracker import (
+    FlowTracker,
+    describe_direction,
+    reassemble_sides,
+)
+from dlp_scanner.network.pcap import PacketInfo, read_pcap
 from dlp_scanner.network.protocols import (
     DNS_PORT,
+    HttpMessage,
+    contains_tls,
     identify_protocol,
     parse_dns,
-    parse_http,
+    split_http,
 )
-from dlp_scanner.scoring import match_to_finding
+from dlp_scanner.scoring import ReportPolicy, matches_to_findings
 
 
-log = structlog.get_logger()
+ENCRYPTED_PROTOCOLS: frozenset[str] = frozenset({"ssh", "tls"})
+CREDENTIAL_HEADER = re.compile(r"auth|cookie|key|password|secret|token")
 
 EXFIL_RULE_MAP: dict[str,
                      tuple[str,
@@ -73,9 +86,11 @@ class NetworkScanner:
         registry: DetectorRegistry,
     ) -> None:
         self._net_config = config.network
-        self._detection_config = config.detection
-        self._redaction_style = config.output.redaction_style
+        self._policy = ReportPolicy.from_config(config)
         self._registry = registry
+        self._entropy_detector = EntropyDetector(
+            threshold = config.network.entropy_threshold,
+        )
 
     def scan(self, target: str) -> ScanResult:
         """
@@ -84,20 +99,10 @@ class NetworkScanner:
         result = ScanResult()
         target_path = Path(target)
 
-        if not target_path.exists():
-            result.errors.append(f"PCAP file not found: {target}")
-            result.scan_completed_at = datetime.now(UTC)
-            return result
-
-        try:
+        if target_path.exists():
             self._scan_pcap(target_path, result)
-        except Exception as exc:
-            log.warning(
-                "pcap_scan_failed",
-                path = str(target_path),
-                error = str(exc),
-            )
-            result.errors.append(f"PCAP scan failed: {exc}")
+        else:
+            record_error(result, f"PCAP file not found: {target}")
 
         result.scan_completed_at = datetime.now(UTC)
         return result
@@ -109,92 +114,94 @@ class NetworkScanner:
     ) -> None:
         """
         Read packets, reassemble flows, and run detection
+
+        A capture that cannot be read to its end is scanned as far as it goes.
         """
         tracker = FlowTracker()
         dns_detector = DnsExfilDetector(
             entropy_threshold = (self._net_config.dns_label_entropy_threshold),
         )
-        packet_count = 0
 
-        for packet in read_pcap(
-                path,
-                max_packets = self._net_config.max_packets,
-        ):
-            packet_count += 1
-            tracker.add_packet(packet)
-
-            if (packet.protocol == "udp" and (DNS_PORT in (
-                    packet.src_port,
-                    packet.dst_port,
-            ))):
-                self._process_dns_packet(
-                    packet.payload,
-                    packet.src_ip,
-                    packet.dst_ip,
-                    path = path,
-                    packet_num = packet_count,
-                    dns_detector = dns_detector,
-                    result = result,
-                )
-
-            if packet.payload:
-                exfil_indicators = detect_base64_payload(
-                    packet.payload,
-                    src_ip = packet.src_ip,
-                    dst_ip = packet.dst_ip,
-                )
-                for indicator in exfil_indicators:
-                    finding = _indicator_to_finding(
-                        indicator,
-                        str(path),
-                        packet_count,
+        try:
+            for packet in read_pcap(path, self._net_config.max_packets):
+                result.targets_scanned += 1
+                tracker.add_packet(packet)
+                try:
+                    self._check_packet(packet, path, dns_detector, result)
+                except Exception as exc:
+                    reason = describe_failure(exc)
+                    record_error(
+                        result,
+                        f"Packet {packet.number} not fully scanned ({reason})",
                     )
-                    result.findings.append(finding)
+        except Exception as exc:
+            reason = describe_failure(exc)
+            record_error(result, f"Not fully scanned: {path} ({reason})")
 
-        txt_indicators = dns_detector.check_txt_volume()
-        for indicator in txt_indicators:
-            finding = _indicator_to_finding(
-                indicator,
-                str(path),
-                packet_count,
-            )
-            result.findings.append(finding)
-
+        capture = Location(source_type = "network", uri = str(path))
+        self._report_indicators(dns_detector.check_txt_volume(), capture, result)
         self._scan_reassembled_flows(tracker, path, result)
 
-        result.targets_scanned = packet_count
-
-    def _process_dns_packet(
+    def _check_packet(
         self,
-        payload: bytes,
-        src_ip: str,
-        dst_ip: str,
-        *,
+        packet: PacketInfo,
         path: Path,
-        packet_num: int,
         dns_detector: DnsExfilDetector,
         result: ScanResult,
     ) -> None:
         """
-        Parse DNS and check for exfiltration patterns
+        Look for signs of exfiltration in a single packet
         """
-        dns_record = parse_dns(payload)
-        if dns_record is None:
+        indicators: list[ExfilIndicator] = []
+        if packet.protocol == "udp" and DNS_PORT in (packet.src_port, packet.dst_port):
+            indicators += _check_dns(packet, dns_detector)
+        indicators += detect_base64_payload(
+            packet.payload,
+            src_ip = packet.src_ip,
+            dst_ip = packet.dst_ip,
+        )
+        if not indicators:
             return
 
-        for query in dns_record.queries:
-            indicator = dns_detector.analyze_query(
-                query,
-                src_ip,
-                dst_ip,
+        location = Location(
+            source_type = "network",
+            uri = str(path),
+            packet = packet.number,
+            flow = describe_direction(
+                (packet.src_ip,
+                 packet.src_port),
+                (packet.dst_ip,
+                 packet.dst_port),
+            ),
+        )
+        self._report_indicators(indicators, location, result)
+
+    def _report_indicators(
+        self,
+        indicators: list[ExfilIndicator],
+        location: Location,
+        result: ScanResult,
+    ) -> None:
+        """
+        Report exfiltration indicators under the same settings as matches
+        """
+        for indicator in indicators:
+            finding = _indicator_to_finding(
+                indicator,
+                location,
+                self._policy.redaction_style,
             )
-            if indicator is not None:
-                finding = _indicator_to_finding(
-                    indicator,
-                    str(path),
-                    packet_num,
-                )
-                result.findings.append(finding)
+            self._report(finding, result)
+
+    def _report(self, finding: Finding, result: ScanResult) -> None:
+        """
+        Keep a finding if its rule is enabled and it clears the report floors
+        """
+        if self._registry.is_enabled(finding.rule_id) and self._policy.reports(
+                finding.confidence,
+                finding.severity,
+        ):
+            result.findings.append(finding)
 
     def _scan_reassembled_flows(
         self,
@@ -203,105 +210,139 @@ class NetworkScanner:
         result: ScanResult,
     ) -> None:
         """
-        Reassemble TCP streams and scan for sensitive data
+        Reassemble both sides of every flow and scan them for sensitive data
         """
-        min_confidence = self._detection_config.min_confidence
-
         for flow in tracker.get_flows():
-            key = (
-                flow.src_ip,
-                flow.dst_ip,
-                flow.src_port,
-                flow.dst_port,
-            )
-            stream = tracker.reassemble_stream(key)
-            if not stream:
-                continue
-
-            protocol = identify_protocol(stream)
-            text = self._extract_scannable_text(
-                stream,
-                protocol,
-            )
-
-            if not text or not text.strip():
-                continue
-
-            matches = self._registry.detect(text)
-
-            location = Location(
-                source_type = "network",
-                uri = str(path),
-            )
-
-            for match in matches:
-                if match.score < min_confidence:
-                    continue
-
-                finding = match_to_finding(
-                    match,
-                    text,
-                    location,
-                    self._redaction_style,
+            streams = reassemble_sides(flow)
+            for sender, stream in zip(flow.segments, streams, strict = True):
+                direction = flow.describe_from(sender)
+                location = Location(
+                    source_type = "network",
+                    uri = str(path),
+                    flow = direction,
                 )
-                result.findings.append(finding)
+                try:
+                    self._scan_stream(stream, flow.protocol, location, result)
+                except Exception as exc:
+                    reason = describe_failure(exc)
+                    record_error(
+                        result,
+                        f"Flow {direction} not fully scanned ({reason})",
+                    )
 
-    def _extract_scannable_text(
+    def _scan_stream(
         self,
         stream: bytes,
-        protocol: str,
-    ) -> str:
+        transport: str,
+        location: Location,
+        result: ScanResult,
+    ) -> None:
         """
-        Extract text content from a reassembled stream
+        Scan what one side of a flow sent, and raise if some of it is unreadable
         """
-        if protocol == "http":
-            return self._extract_http_text(stream)
+        if transport == "udp":
+            self._scan_payload(stream, location, result)
+            return
 
-        if protocol in ("tls", "ssh"):
-            return ""
+        protocol = identify_protocol(stream)
+        if protocol in ENCRYPTED_PROTOCOLS:
+            return
+        if protocol == "unknown" and not contains_tls(stream):
+            self._check_entropy(stream, location, result)
 
-        try:
-            return stream.decode("utf-8", errors = "replace")
-        except Exception:
-            return ""
+        gaps: list[str] = []
+        for part in split_http(stream):
+            if isinstance(part, HttpMessage):
+                gaps.append(part.gap)
+            elif identify_protocol(part) in ENCRYPTED_PROTOCOLS:
+                continue
+            self._scan_payload(part, location, result)
 
-    def _extract_http_text(
+        if reasons := ", ".join(dict.fromkeys(filter(None, gaps))):
+            raise ExtractionError(reasons)
+
+    def _scan_payload(
+        self,
+        payload: HttpMessage | bytes,
+        location: Location,
+        result: ScanResult,
+    ) -> None:
+        """
+        Run detection on the text of a payload
+        """
+        if isinstance(payload, HttpMessage):
+            text = _extract_http_text(payload)
+        else:
+            text = payload.decode("utf-8", errors = "replace")
+        findings = matches_to_findings(
+            self._registry.detect(text),
+            text,
+            location,
+            self._policy,
+        )
+        result.findings.extend(findings)
+
+    def _check_entropy(
         self,
         stream: bytes,
-    ) -> str:
+        location: Location,
+        result: ScanResult,
+    ) -> None:
         """
-        Extract scannable text from HTTP messages
+        Report the parts of an unrecognized stream that look encrypted
         """
-        http_msg = parse_http(stream)
-        if http_msg is None:
-            try:
-                return stream.decode(
-                    "utf-8",
-                    errors = "replace",
-                )
-            except Exception:
-                return ""
+        for match in self._entropy_detector.detect(stream):
+            finding = Finding(
+                rule_id = match.rule_id,
+                rule_name = match.rule_name,
+                severity = score_to_severity(match.score),
+                confidence = match.score,
+                location = location,
+                redacted_snippet = match.matched_text,
+                remediation = get_remediation_for_rule(match.rule_id),
+            )
+            self._report(finding, result)
 
-        parts: list[str] = []
 
-        if http_msg.is_request and http_msg.uri:
-            parts.append(http_msg.uri)
+def _check_dns(
+    packet: PacketInfo,
+    dns_detector: DnsExfilDetector,
+) -> list[ExfilIndicator]:
+    """
+    Check the names in a DNS query for exfiltration patterns
 
-        for header_name in ("cookie", "authorization", "set-cookie"):
-            val = http_msg.headers.get(header_name, "")
-            if val:
-                parts.append(val)
+    A response repeats the names, so it is not checked again.
+    """
+    record = parse_dns(packet.payload)
+    if record is None or record.is_response:
+        return []
 
-        if http_msg.body:
-            parts.append(http_msg.body)
+    indicators = [
+        dns_detector.analyze_query(query,
+                                   packet.src_ip,
+                                   packet.dst_ip) for query in record.queries
+    ]
+    return [indicator for indicator in indicators if indicator is not None]
 
-        return "\n".join(parts)
+
+def _extract_http_text(message: HttpMessage) -> str:
+    """
+    Extract scannable text from an HTTP message
+
+    A header keeps its name, which can be all that tells what its value is. One
+    with several lines may be something else, so it is not left out.
+    """
+    headers = [
+        f"{name}: {value}" for name, value in message.headers.items()
+        if CREDENTIAL_HEADER.search(name) or "\n" in value
+    ]
+    return "\n".join([message.uri, *headers, message.body])
 
 
 def _indicator_to_finding(
     indicator: ExfilIndicator,
-    uri: str,
-    packet_num: int,
+    location: Location,
+    redaction_style: RedactionStyle,
 ) -> Finding:
     """
     Convert an exfiltration indicator to a Finding
@@ -311,12 +352,9 @@ def _indicator_to_finding(
         ("NET_EXFIL_UNKNOWN", "Network Exfiltration Indicator"),
     )
 
-    severity = "high" if indicator.confidence >= 0.70 else "medium"
-
-    location = Location(
-        source_type = "network",
-        uri = uri,
-        byte_offset = packet_num,
+    severity: Severity = "high" if indicator.confidence >= 0.70 else "medium"
+    evidence = (
+        indicator.evidence if redaction_style == "none" else indicator.redacted_evidence
     )
 
     return Finding(
@@ -325,7 +363,7 @@ def _indicator_to_finding(
         severity = severity,
         confidence = indicator.confidence,
         location = location,
-        redacted_snippet = indicator.evidence[: 120],
+        redacted_snippet = evidence[: 120],
         compliance_frameworks = [],
         remediation = indicator.description,
     )

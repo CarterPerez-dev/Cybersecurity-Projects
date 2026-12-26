@@ -3,33 +3,78 @@
 redaction.py
 """
 
+import re
+from collections.abc import Iterable
+
 from dlp_scanner.constants import RedactionStyle
 
 
 REDACTED_LABEL: str = "[REDACTED]"
 MASK_CHAR: str = "*"
 SNIPPET_CONTEXT_CHARS: int = 20
+OPAQUE_TOKEN_LENGTH: int = 16
+
+SENSITIVE_TOKEN = re.compile(rf"\S*[\d@]\S*|\S{{{OPAQUE_TOKEN_LENGTH},}}")
+
+Span = tuple[int, int]
 
 
-def redact(
-    text: str,
-    start: int,
-    end: int,
-    style: RedactionStyle = "partial",
-) -> str:
+class Redactor:
     """
-    Redact matched text according to the chosen strategy
+    Writes report snippets for the matches found in one text
     """
-    matched = text[start : end]
+    def __init__(
+        self,
+        text: str,
+        spans: Iterable[Span],
+        style: RedactionStyle,
+    ) -> None:
+        self._text = text
+        self._style = style
+        self._context = _mask_values(text, spans) if style == "partial" else text
 
-    if style == "none":
-        return _build_snippet(text, start, end, matched)
+    def snippet(self, start: int, end: int) -> str:
+        """
+        Quote one match and its surroundings as far as the style allows
+        """
+        if self._style == "full":
+            return REDACTED_LABEL
 
-    if style == "full":
-        return _build_snippet(text, start, end, REDACTED_LABEL)
+        value = self._text[start : end]
+        if self._style == "partial":
+            value = _partial_redact(value)
 
-    redacted = _partial_redact(matched)
-    return _build_snippet(text, start, end, redacted)
+        context_start = max(0, start - SNIPPET_CONTEXT_CHARS)
+        context_end = min(len(self._text), end + SNIPPET_CONTEXT_CHARS)
+        prefix = self._context[context_start : start].replace("\n", " ").lstrip()
+        suffix = self._context[end : context_end].replace("\n", " ").rstrip()
+
+        before = "..." if context_start > 0 else ""
+        after = "..." if context_end < len(self._text) else ""
+        return f"{before}{prefix}{value}{suffix}{after}"
+
+
+def _mask_values(text: str, spans: Iterable[Span]) -> str:
+    """
+    Blank out every match and every other word that could be a value
+
+    A word counts as a possible value when it holds a digit or an @, or is
+    too long for an ordinary label.
+    """
+    masked = SENSITIVE_TOKEN.sub(lambda word: MASK_CHAR * len(word.group()), text)
+
+    parts: list[str] = []
+    position = 0
+    for start, end in sorted(spans):
+        if end <= position:
+            continue
+        hidden_from = max(start, position)
+        parts.append(masked[position : hidden_from])
+        parts.append(MASK_CHAR * (end - hidden_from))
+        position = end
+    parts.append(masked[position :])
+
+    return "".join(parts)
 
 
 def _partial_redact(value: str) -> str:
@@ -43,41 +88,11 @@ def _partial_redact(value: str) -> str:
 
     if "@" in value:
         local, domain = value.rsplit("@", maxsplit = 1)
-        masked_local = local[0] + MASK_CHAR * (len(local) - 1)
-        return f"{masked_local}@{domain}"
+        shown = local[0] if len(local) > 1 else ""
+        return f"{shown.ljust(len(local), MASK_CHAR)}@{domain}"
 
     if len(value) > 8:
         visible = max(4, len(value) // 4)
         return (MASK_CHAR * (len(value) - visible) + value[-visible :])
 
     return MASK_CHAR * len(value)
-
-
-def _build_snippet(
-    text: str,
-    start: int,
-    end: int,
-    replacement: str,
-) -> str:
-    """
-    Build a snippet with context around the redacted match
-    """
-    context_start = max(0, start - SNIPPET_CONTEXT_CHARS)
-    context_end = min(len(text), end + SNIPPET_CONTEXT_CHARS)
-
-    prefix = text[context_start : start]
-    suffix = text[end : context_end]
-
-    prefix = prefix.replace("\n", " ").strip()
-    suffix = suffix.replace("\n", " ").strip()
-
-    parts: list[str] = []
-    if context_start > 0:
-        parts.append("...")
-    parts.append(prefix)
-    parts.append(replacement)
-    parts.append(suffix)
-    if context_end < len(text):
-        parts.append("...")
-
-    return "".join(parts)

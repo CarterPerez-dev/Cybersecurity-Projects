@@ -3,8 +3,13 @@
 test_health.py
 """
 
-import pytest
+import string
 
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from dlp_scanner.detectors.rules.financial import luhn_check
 from dlp_scanner.detectors.rules.health import (
     MEDICAL_RECORD_PATTERN,
     DEA_NUMBER_PATTERN,
@@ -75,13 +80,15 @@ class TestNPIPattern:
     def test_nine_digit_rejected(self) -> None:
         assert NPI_PATTERN.search("123456789") is None
 
-    def test_eleven_digit_no_exact_match(self) -> None:
-        match = NPI_PATTERN.search("12345678901")
-        if match is not None:
-            assert len(match.group()) == 10
+    def test_eleven_digit_rejected(self) -> None:
+        assert NPI_PATTERN.search("12345678901") is None
 
 
 class TestNPIValidation:
+    @given(st.text(string.digits, min_size = 10, max_size = 10))
+    def test_is_the_luhn_check_of_the_number_with_its_prefix(self, number: str) -> None:
+        assert _validate_npi(number) == luhn_check(f"80840{number}")
+
     def test_valid_npi(self) -> None:
         assert _validate_npi("1234567893") is True
 

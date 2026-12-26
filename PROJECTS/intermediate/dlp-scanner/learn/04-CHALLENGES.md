@@ -12,7 +12,7 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 
 **What to build:** A detection rule for dates of birth in common formats: `MM/DD/YYYY`, `YYYY-MM-DD`, `DD-Mon-YYYY`.
 
-**Why it matters:** Date of birth is classified as PHI under HIPAA's 18 identifiers and as personal data under GDPR. The 2015 Anthem breach exposed 78.8 million records including DOBs, and the combination of DOB + name + zip code is enough to uniquely identify 87% of the US population (Latanya Sweeney's research at Carnegie Mellon).
+**Why it matters:** Date of birth is classified as PHI under HIPAA's 18 identifiers and as personal data under GDPR. The 2015 Anthem breach exposed 78.8 million records including DOBs. A name is not even needed to find a person: date of birth, gender, and 5-digit ZIP code together are enough to uniquely identify 87% of the US population (Latanya Sweeney's research at Carnegie Mellon).
 
 **What you will learn:**
 - Writing regex patterns that match multiple date formats
@@ -24,9 +24,10 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 - Use a low base_score (0.10-0.15) because date strings are extremely common
 - Context keywords like "date of birth", "dob", "birthday", "born on" should provide the majority of the signal
 - The validator should parse the matched string into a real date and reject invalid ones
+- Set `boost_needs_context=True`. Nearly every date in a document is a real one, and without this flag each of them would get the +0.30 checksum boost and be reported
 - Add the rule to `RULE_FRAMEWORK_MAP` in `compliance.py` with HIPAA and GDPR
 
-**Test it works:** Create a text file with "Patient DOB: 03/15/1987" and "Order date: 03/15/1987". The first should score higher than the second due to context keywords.
+**Test it works:** Create two text files, one with "Patient DOB: 03/15/1987" and one with "Order date: 03/15/1987". The first should be reported and the second should not, because it has no context keyword.
 
 ### Challenge 2: HTML Report Output
 
@@ -41,7 +42,8 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 
 **Hints:**
 - Create `reporters/html_report.py` with a `HtmlReporter` class
-- Add `"html"` to `REPORTER_MAP` in `engine.py` and `VALID_FORMATS` in `commands/scan.py`
+- Add `"html"` to `OutputFormat` in `constants.py`, where the CLI and the config file get the valid formats from, and to `REPORTER_MAP` in `engine.py`
+- Pass every value through `html.escape`. File names and snippets come from the scanned data and can contain markup
 - Use inline CSS so the report is a single self-contained HTML file with no external dependencies
 - Color severity levels using the same scheme as the console reporter (red for critical, yellow for medium, green for low)
 - Include a summary section at the top with counts by severity and framework
@@ -125,7 +127,7 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
        HIPAA: "medium"
    ```
 
-2. **Apply after scoring:** In the `_match_to_finding` function (or equivalent), after computing severity from confidence, check if any of the finding's compliance frameworks have a severity floor, and upgrade if necessary
+2. **Apply after scoring:** In `matches_to_findings` in `scoring.py`, after computing severity from confidence, check if any of the finding's compliance frameworks have a severity floor, and upgrade if necessary. Do it before the call to `policy.reports`, which compares the severity with `severity_threshold`
 
 3. **Preserve original confidence:** The confidence score should not change. Only the severity classification changes. This lets analysts see that a finding scored 0.35 (normally "low") but was elevated to "high" because of PCI-DSS policy
 
@@ -136,7 +138,9 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 
 ### Challenge 6: Database Column Name Heuristic Scoring
 
-**What to build:** A pre-scan heuristic that boosts detection confidence for columns whose names suggest sensitive data (e.g., `ssn`, `credit_card_number`, `patient_dob`).
+**What to build:** A pre-scan heuristic that judges columns by name alone and flags the ones that suggest sensitive data (e.g., `soc_sec_no`, `cc_num`, `patient_dob`), even if no value in them matches a rule.
+
+The scanner already puts the column name in front of each value, so a column named `ssn` counts as a context keyword. That does not help if the name is missing from the keyword list of the rule, or if the values are stored in a form that no pattern matches.
 
 **Why it matters:** Database schema names are strong metadata signals. A column named `ssn` in a table named `employees` is almost certainly storing Social Security Numbers, even before you look at the data. The Capital One breach investigation found that the compromised S3 bucket contained CSV exports with column headers like `SSN` and `AccountNumber`, which would have been trivially detectable with column-name analysis.
 
@@ -155,12 +159,14 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
    *dob*, *date_of_birth*, *birthday* -> PII_DOB
    ```
 
-2. **Apply as a context boost** in the database scanner: when a column name matches a pattern, add a pre-boost to the base score before running the normal detection pipeline
+2. **Apply as a score boost** in the database scanner: when a column name matches a pattern, raise the score of the matches of that rule in the column
 
-3. **Carry through to findings:** Add the column name match as additional evidence in the finding's metadata
+3. **Report the column itself** when its name matches a pattern but none of its values matches the rule
+
+4. **Carry through to findings:** Add the column name match as additional evidence in the finding's metadata
 
 **Hints:**
-- Implement this in `scanners/db_scanner.py` before the detection loop
+- Implement this in `DatabaseScanner._scan_rows` in `scanners/db_scanner.py`, which gets every row as a mapping of column names to values
 - Use `fnmatch` for column name pattern matching (same as rule filtering)
 - A modest boost (+0.15 to +0.25) is appropriate. Column names are strong signals but not definitive (a column named `ssn_backup_old` might be empty or encrypted)
 
@@ -201,6 +207,7 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 - Regex compilation must be safe: a user-provided pattern like `(a+)+b` causes catastrophic backtracking. Consider using the `regex` library with timeout, or validate patterns against known ReDoS patterns
 - Custom rules should not be able to override or shadow built-in rules. Use ID prefixes (`CUSTOM_`) to namespace them
 - Validator functions referenced by name need a registry of their own
+- `_frameworks` in `scoring.py` only keeps frameworks that are enabled in the config, and the config only accepts the names in `ComplianceFramework` in `constants.py`. A custom rule tagged with LGPD needs a way past both
 
 ### Challenge 8: Real-Time File Monitoring
 
@@ -339,7 +346,7 @@ Ordered by difficulty. The easy ones take an hour or two. The advanced ones are 
 **Steps:**
 
 1. Create a GitHub Actions workflow that runs `dlp-scan file . -f sarif -o results.sarif` on pull requests
-2. Upload the SARIF file using the `github/codeql-action/upload-sarif` action
+2. Upload the SARIF file using the `github/codeql-action/upload-sarif` action. Give that step `if: always()`, because the scan exits with 1 when a file could not be read
 3. Configure `on: pull_request` to scan only changed files (use `git diff --name-only` to get the list)
 4. Set severity filtering so only high/critical findings block the PR
 
@@ -368,23 +375,22 @@ This directly addresses the Capital One breach scenario: unencrypted PII in S3 b
 
 **The goal:** Make the file scanner handle a directory with 1 million files without running out of memory or taking more than an hour.
 
-**Current bottleneck:** `Path.rglob("*")` generates a list of all files before scanning starts. With 1 million files, this consumes significant memory and delays the first scan result.
+**Current bottleneck:** Everything runs on one CPU core, and most of the time goes into matching the rules. The directory walk is not the problem, because `FileScanner._walk` yields one file at a time. Memory becomes one if there is a lot to find: `ScanResult.findings` keeps every finding until the report is written, and 300,000 of them take about 170 MB.
 
 **Optimization approaches:**
 
-**Approach 1: Streaming directory walk**
-- Replace `rglob` with `os.scandir` recursive walk that yields files one at a time
-- Process and discard each file before reading the next
-- Memory stays constant regardless of directory size
+**Approach 1: Parallel detection**
+- Use `concurrent.futures.ProcessPoolExecutor` and hand each worker process a batch of files. Threads do not help, because Python's `re` module holds the GIL while it matches
+- Build the `DetectorRegistry` once per worker (`initializer`) and not once per file
+- Tune the pool and batch sizes based on profiling
 
-**Approach 2: Parallel extraction**
-- Use `concurrent.futures.ThreadPoolExecutor` for I/O-bound extraction (file reads, PDF parsing)
-- Use `concurrent.futures.ProcessPoolExecutor` for CPU-bound detection (regex matching on large texts)
-- Tune pool sizes based on profiling
+**Approach 2: Streaming results**
+- Write findings to the report as they are discovered instead of collecting them for the end
+- CSV and JSON Lines can be written one finding at a time. A JSON or SARIF document needs its closing brackets, even if the scan is interrupted
+- Memory stays constant regardless of the number of findings
 
 **Approach 3: Prioritized scanning**
-- Scan high-risk extensions first (`.csv`, `.xlsx`, `.sql`) before low-risk ones (`.log`, `.txt`)
-- Report findings as they are discovered (streaming output) instead of waiting for the full scan to complete
+- Scan high-risk extensions first (`.csv`, `.xlsx`, `.json`) before low-risk ones (`.log`, `.txt`)
 
 **Benchmark it:**
 

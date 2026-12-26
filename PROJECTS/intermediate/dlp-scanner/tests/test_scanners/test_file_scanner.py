@@ -116,18 +116,23 @@ class TestFileScanner:
         temp_dir_with_pii: Path,
     ) -> None:
         result = file_scanner.scan(str(temp_dir_with_pii))
-        ssn_findings = [f for f in result.findings if f.rule_id == "PII_SSN"]
-        for finding in ssn_findings:
-            assert len(finding.compliance_frameworks) > 0
+        frameworks = [
+            f.compliance_frameworks for f in result.findings if f.rule_id == "PII_SSN"
+        ]
+        assert frameworks == [["CCPA", "GDPR", "GLBA", "HIPAA"]] * 2
 
-    def test_findings_have_redacted_snippets(
+    def test_snippets_do_not_show_the_values(
         self,
         file_scanner: FileScanner,
         temp_dir_with_pii: Path,
     ) -> None:
         result = file_scanner.scan(str(temp_dir_with_pii))
-        for finding in result.findings:
-            assert finding.redacted_snippet
+        snippets = [f.redacted_snippet for f in result.findings]
+        assert len(snippets) == 6
+        for snippet in snippets:
+            assert "*" in snippet
+            for value in ("456-78-9012", "234-56-7890", "john@", "jane@", "abc123def"):
+                assert value not in snippet
 
     def test_findings_have_severity(
         self,
@@ -135,14 +140,13 @@ class TestFileScanner:
         temp_dir_with_pii: Path,
     ) -> None:
         result = file_scanner.scan(str(temp_dir_with_pii))
-        valid_severities = {
-            "critical",
-            "high",
-            "medium",
-            "low",
+        severities = {f.rule_id: f.severity for f in result.findings}
+        assert severities == {
+            "PII_SSN": "critical",
+            "PII_EMAIL": "high",
+            "CRED_GENERIC_API_KEY": "high",
+            "CRED_STRIPE_KEY": "critical",
         }
-        for finding in result.findings:
-            assert finding.severity in valid_severities
 
     def test_scan_json_finds_api_key(
         self,
@@ -203,3 +207,22 @@ class TestGetFullSuffix:
     def test_dotfile(self) -> None:
         result = _get_full_suffix(Path(".gitignore"))
         assert result == ""
+
+    @pytest.mark.parametrize(
+        ("name",
+         "suffix"),
+        [
+            (".env",
+             ".env"),
+            (".env.local",
+             ".env"),
+            ("prod.env",
+             ".env"),
+            (".env.zip",
+             ".zip"),
+            (".envrc",
+             ""),
+        ],
+    )
+    def test_env_file(self, name: str, suffix: str) -> None:
+        assert _get_full_suffix(Path(name)) == suffix

@@ -5,6 +5,7 @@ registry.py
 
 import fnmatch
 
+from dlp_scanner.constants import DEFAULT_CONTEXT_WINDOW_TOKENS
 from dlp_scanner.detectors.base import (
     DetectionRule,
     DetectorMatch,
@@ -12,7 +13,6 @@ from dlp_scanner.detectors.base import (
 from dlp_scanner.detectors.context import (
     apply_context_boost,
 )
-from dlp_scanner.detectors.entropy import EntropyDetector
 from dlp_scanner.detectors.pattern import PatternDetector
 from dlp_scanner.detectors.rules.credentials import (
     CREDENTIAL_RULES,
@@ -34,7 +34,7 @@ ALL_RULES: list[DetectionRule] = [
 
 class DetectorRegistry:
     """
-    Central registry that loads, filters, and runs all detectors
+    Central registry that loads and filters the rules and scores their matches
     """
     def __init__(
         self,
@@ -42,41 +42,33 @@ class DetectorRegistry:
         enable_patterns: list[str] | None = None,
         disable_patterns: list[str] | None = None,
         allowlist_values: frozenset[str] | None = None,
-        context_window_tokens: int = 10,
-        entropy_threshold: float = 7.2,
-        enable_entropy: bool = True,
+        context_window_tokens: int = DEFAULT_CONTEXT_WINDOW_TOKENS,
     ) -> None:
-        active_rules = _filter_rules(
-            ALL_RULES,
-            enable_patterns or ["*"],
-            disable_patterns or [],
-        )
-
+        self._enable_patterns = enable_patterns or ["*"]
+        self._disable_patterns = disable_patterns or []
         self._pattern_detector = PatternDetector(
-            rules = active_rules,
+            rules = [rule for rule in ALL_RULES if self.is_enabled(rule.rule_id)],
             allowlist_values = allowlist_values,
-        )
-        self._entropy_detector = (
-            EntropyDetector(threshold = entropy_threshold) if enable_entropy else None
         )
         self._context_window = context_window_tokens
 
+    def is_enabled(self, rule_id: str) -> bool:
+        """
+        Check a rule ID against the enable and disable glob patterns
+        """
+        enabled = any(fnmatch.fnmatch(rule_id, pat) for pat in self._enable_patterns)
+        disabled = any(fnmatch.fnmatch(rule_id, pat) for pat in self._disable_patterns)
+        return enabled and not disabled
+
     def detect(self, text: str) -> list[DetectorMatch]:
         """
-        Run all detectors against text and return scored matches
+        Match every enabled rule against text and score the matches
         """
-        matches = self._pattern_detector.detect(text)
-        matches = apply_context_boost(
+        return apply_context_boost(
             text,
-            matches,
+            self._pattern_detector.detect(text),
             window_tokens = self._context_window,
         )
-
-        if self._entropy_detector is not None:
-            entropy_matches = (self._entropy_detector.detect(text))
-            matches.extend(entropy_matches)
-
-        return matches
 
     @property
     def rule_count(self) -> int:
@@ -84,22 +76,3 @@ class DetectorRegistry:
         Return the number of active pattern rules
         """
         return len(self._pattern_detector._rules)
-
-
-def _filter_rules(
-    rules: list[DetectionRule],
-    enable_patterns: list[str],
-    disable_patterns: list[str],
-) -> list[DetectionRule]:
-    """
-    Filter rules by enable/disable glob patterns
-    """
-    filtered: list[DetectionRule] = []
-
-    for rule in rules:
-        enabled = any(fnmatch.fnmatch(rule.rule_id, pat) for pat in enable_patterns)
-        disabled = any(fnmatch.fnmatch(rule.rule_id, pat) for pat in disable_patterns)
-        if enabled and not disabled:
-            filtered.append(rule)
-
-    return filtered

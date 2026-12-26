@@ -11,24 +11,53 @@ scan:
       - ".git"
       - "node_modules"
       - ".venv"
+      - "*.egg-info"
     include_extensions:
-      - ".pdf"
-      - ".docx"
-      - ".xlsx"
-      - ".xls"
+      - ".avro"
+      - ".bat"
+      - ".c"
+      - ".cfg"
+      - ".conf"
+      - ".cpp"
       - ".csv"
+      - ".docx"
+      - ".eml"
+      - ".env"
+      - ".go"
+      - ".h"
+      - ".hcl"
+      - ".hpp"
+      - ".htm"
+      - ".html"
+      - ".ini"
+      - ".java"
+      - ".js"
       - ".json"
+      - ".log"
+      - ".md"
+      - ".msg"
+      - ".parquet"
+      - ".pdf"
+      - ".ps1"
+      - ".py"
+      - ".rb"
+      - ".rs"
+      - ".rst"
+      - ".sh"
+      - ".tar"
+      - ".tar.bz2"
+      - ".tar.gz"
+      - ".tf"
+      - ".tgz"
+      - ".toml"
+      - ".ts"
+      - ".tsv"
+      - ".txt"
+      - ".xls"
+      - ".xlsx"
       - ".xml"
       - ".yaml"
       - ".yml"
-      - ".txt"
-      - ".log"
-      - ".eml"
-      - ".msg"
-      - ".parquet"
-      - ".avro"
-      - ".tar.gz"
-      - ".tar.bz2"
       - ".zip"
 
   database:
@@ -39,7 +68,6 @@ scan:
     include_tables: []
 
   network:
-    bpf_filter: ""
     entropy_threshold: 7.2
     dns_label_entropy_threshold: 4.0
     max_packets: 0
@@ -53,16 +81,20 @@ detection:
   disable_rules: []
   allowlists:
     values:
-      - "123-45-6789"
       - "000-00-0000"
+      - "078-05-1120"
+      - "123-45-6789"
+      - "219-09-9999"
+      - "340000000000009"
       - "4111111111111111"
+      - "5500000000000004"
+      - "6011000000000004"
+      - "test@example.com"
+      - "user@test.com"
     domains:
       - "example.com"
       - "test.com"
-    file_patterns:
-      - "test_*"
-      - "*_fixture*"
-      - "mock_*"
+    file_patterns: []
 
 compliance:
   frameworks:
@@ -70,7 +102,6 @@ compliance:
     - "PCI_DSS"
     - "GDPR"
     - "CCPA"
-    - "SOX"
     - "GLBA"
 
 output:
@@ -81,6 +112,6 @@ output:
   color: true
 
 logging:
-  level: "INFO"
+  level: null
   json_output: false
   log_file: ""

@@ -3,13 +3,17 @@
 constants.py
 """
 
-from typing import Literal
+from typing import Literal, get_args
 
 
 Severity = Literal["critical", "high", "medium", "low"]
 OutputFormat = Literal["console", "json", "sarif", "csv"]
 RedactionStyle = Literal["partial", "full", "none"]
-ScanTargetType = Literal["file", "database", "network"]
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+ComplianceFramework = Literal["HIPAA", "PCI_DSS", "GDPR", "CCPA", "GLBA"]
+
+VALID_FORMATS: frozenset[str] = frozenset(get_args(OutputFormat))
+COMPLIANCE_FRAMEWORKS: list[ComplianceFramework] = list(get_args(ComplianceFramework))
 
 SEVERITY_ORDER: dict[Severity,
                      int] = {
@@ -31,16 +35,6 @@ SEVERITY_SCORE_THRESHOLDS: list[tuple[float,
                                            "low"),
                                       ]
 
-COMPLIANCE_FRAMEWORKS: list[str] = [
-    "HIPAA",
-    "PCI_DSS",
-    "GDPR",
-    "CCPA",
-    "SOX",
-    "GLBA",
-    "FERPA",
-]
-
 DEFAULT_CONTEXT_WINDOW_TOKENS: int = 10
 DEFAULT_MIN_CONFIDENCE: float = 0.20
 DEFAULT_ENTROPY_THRESHOLD: float = 7.2
@@ -49,11 +43,14 @@ DEFAULT_MAX_FILE_SIZE_MB: int = 100
 DEFAULT_DB_SAMPLE_PERCENTAGE: int = 5
 DEFAULT_DB_MAX_ROWS: int = 10000
 DEFAULT_DB_TIMEOUT_SECONDS: int = 30
+MIN_DB_SAMPLE_ROWS: int = 100
 
 CHECKSUM_BOOST: float = 0.30
+CONTEXT_BOOST_MIN: float = 0.05
 CONTEXT_BOOST_MAX: float = 0.35
 CONTEXT_BOOST_MIN_FLOOR: float = 0.40
 COOCCURRENCE_BOOST: float = 0.15
+COOCCURRENCE_DISTANCE_CHARS: int = 500
 
 KNOWN_TEST_VALUES: frozenset[str] = frozenset(
     {
@@ -76,11 +73,20 @@ DEFAULT_EXCLUDE_PATTERNS: list[str] = [
     ".git",
     "node_modules",
     ".venv",
-    ".env",
     "*.egg-info",
 ]
 
-SCANNABLE_EXTENSIONS: frozenset[str] = frozenset(
+ARCHIVE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".zip",
+        ".tar",
+        ".tar.gz",
+        ".tgz",
+        ".tar.bz2",
+    }
+)
+
+SCANNABLE_EXTENSIONS: frozenset[str] = ARCHIVE_EXTENSIONS | frozenset(
     {
         ".pdf",
         ".docx",
@@ -126,26 +132,51 @@ SCANNABLE_EXTENSIONS: frozenset[str] = frozenset(
     }
 )
 
-TEXT_DB_COLUMN_TYPES_PG: frozenset[str] = frozenset(
+SKIPPED_DB_COLUMN_TYPES_PG: frozenset[str] = frozenset(
     {
-        "text",
-        "character varying",
-        "character",
-        "json",
-        "jsonb",
-        "varchar",
+        "bool",
+        "bytea",
+        "date",
+        "geography",
+        "geometry",
+        "halfvec",
+        "interval",
+        "raster",
+        "sparsevec",
+        "time",
+        "timestamp",
+        "timestamptz",
+        "timetz",
+        "tsvector",
+        "uuid",
+        "vector",
     }
 )
 
-TEXT_DB_COLUMN_TYPES_MYSQL: frozenset[str] = frozenset(
+SKIPPED_DB_COLUMN_TYPES_MYSQL: frozenset[str] = frozenset(
     {
-        "varchar",
-        "text",
-        "mediumtext",
-        "longtext",
-        "json",
-        "char",
-        "tinytext",
+        "binary",
+        "bit",
+        "blob",
+        "date",
+        "datetime",
+        "geomcollection",
+        "geometry",
+        "geometrycollection",
+        "linestring",
+        "longblob",
+        "mediumblob",
+        "multilinestring",
+        "multipoint",
+        "multipolygon",
+        "point",
+        "polygon",
+        "time",
+        "timestamp",
+        "tinyblob",
+        "varbinary",
+        "vector",
+        "year",
     }
 )
 
@@ -165,6 +196,9 @@ SARIF_SEVERITY_MAP: dict[Severity,
                              "low": "note",
                          }
 
+MB_BYTES: int = 1024 * 1024
+
 MAX_ARCHIVE_DEPTH: int = 3
 MAX_ARCHIVE_MEMBER_SIZE_MB: int = 50
+MAX_ARCHIVE_TOTAL_SIZE_MB: int = 200
 ZIP_BOMB_RATIO_THRESHOLD: int = 100

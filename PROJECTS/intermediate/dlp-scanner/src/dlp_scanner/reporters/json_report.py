@@ -3,11 +3,11 @@
 json_report.py
 """
 
+from dataclasses import asdict
 from typing import Any
 
-import orjson
-
 from dlp_scanner.models import ScanResult
+from dlp_scanner.reporters.base import to_json
 
 
 class JsonReporter:
@@ -18,12 +18,7 @@ class JsonReporter:
         """
         Generate JSON report as a formatted string
         """
-        report = _build_report(result)
-        return orjson.dumps(
-            report,
-            option = (orjson.OPT_INDENT_2
-                      | orjson.OPT_NON_STR_KEYS),
-        ).decode("utf-8")
+        return to_json(_build_report(result))
 
 
 def _build_report(
@@ -78,14 +73,7 @@ def _serialize_finding(
         "severity": finding.severity,
         "confidence": round(finding.confidence,
                             4),
-        "location": {
-            "source_type": (finding.location.source_type),
-            "uri": finding.location.uri,
-            "line": finding.location.line,
-            "column": finding.location.column,
-            "table_name": (finding.location.table_name),
-            "column_name": (finding.location.column_name),
-        },
+        "location": asdict(finding.location),
         "redacted_snippet": (finding.redacted_snippet),
         "compliance_frameworks": (finding.compliance_frameworks),
         "remediation": finding.remediation,

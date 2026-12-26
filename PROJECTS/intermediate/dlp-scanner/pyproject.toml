@@ -11,14 +11,12 @@ dependencies = [
     "rich>=14.0.0",
     "structlog>=25.0.0",
     "pydantic>=2.10.0",
-    "orjson>=3.10.0",
     "ruamel.yaml>=0.18.0",
     "pymupdf>=1.25.0",
     "python-docx>=1.1.0",
     "openpyxl>=3.1.0",
     "xlrd>=2.0.0",
     "defusedxml>=0.7.0",
-    "lxml>=6.1.0",
     "pyarrow>=16.0.0",
     "fastavro>=1.9.0",
     "extract-msg>=0.50.0",
@@ -36,8 +34,12 @@ dlp-scan = "dlp_scanner.cli:app"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# python-docx parses with lxml and would accept a version with CVE-2026-41066
+[tool.uv]
+constraint-dependencies = ["lxml>=6.1.0"]
+
 [tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dlp_scanner"]
@@ -48,7 +50,6 @@ dev = [
     "mypy>=1.15.0",
     "yang-fmt>=1.0.0",
     "pytest>=8.3.0",
-    "pytest-asyncio>=0.25.0",
     "pytest-cov>=6.0.0",
     "hypothesis>=6.130.0",
 ]
@@ -91,7 +92,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101", "PLR2004", "S104", "S105", "S106"]
+"tests/**/*.py" = ["S101", "PLR2004", "S104", "S105", "S106", "S311", "S603", "S608"]
 "src/dlp_scanner/detectors/rules/**/*.py" = ["E501"]
 "src/dlp_scanner/scanners/db_scanner.py" = ["S608"]
 "src/dlp_scanner/network/protocols.py" = ["S110"]
@@ -118,9 +119,8 @@ module = [
     "xlrd.*",
     "docx.*",
     "openpyxl.*",
-    "fitz.*",
+    "pymupdf.*",
     "defusedxml.*",
-    "lxml.*",
     "aiomysql.*",
     "pymongo.*",
     "asyncpg.*",
@@ -130,17 +130,12 @@ module = [
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = [
-    "dlp_scanner.extractors.email",
-    "dlp_scanner.extractors.office",
-    "dlp_scanner.extractors.structured",
-    "dlp_scanner.scanners.db_scanner",
-    "dlp_scanner.scanners.network_scanner",
-    "dlp_scanner.network.pcap",
-]
-disallow_any_expr = false
-warn_return_any = false
-disable_error_code = ["attr-defined", "unused-coroutine", "no-untyped-call", "import-untyped"]
+module = "dlp_scanner.extractors.email"
+disable_error_code = ["attr-defined", "no-untyped-call"]
+
+[[tool.mypy.overrides]]
+module = "dlp_scanner.extractors.pdf"
+disable_error_code = ["no-untyped-call"]
 
 [[tool.mypy.overrides]]
 module = "tests.*"
@@ -148,37 +143,19 @@ disallow_untyped_defs = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-asyncio_mode = "auto"
 addopts = [
     "--strict-markers",
     "--tb=short",
-]
-markers = [
-    "unit: fast unit tests with no I/O",
-    "integration: tests requiring real file system or DB",
-    "slow: long-running tests",
 ]
 
 [tool.coverage.run]
 source = ["src"]
 branch = true
-omit = [
-    "*/tests/*",
-    "src/dlp_scanner/extractors/pdf.py",
-    "src/dlp_scanner/extractors/office.py",
-    "src/dlp_scanner/extractors/archive.py",
-    "src/dlp_scanner/extractors/email.py",
-    "src/dlp_scanner/network/pcap.py",
-    "src/dlp_scanner/scanners/network_scanner.py",
-    "src/dlp_scanner/scanners/db_scanner.py",
-    "src/dlp_scanner/reporters/base.py",
-    "src/dlp_scanner/scanners/base.py",
-]
 
 [tool.coverage.report]
 exclude_lines = [
     "pragma: no cover",
     "if TYPE_CHECKING:",
     "raise NotImplementedError",
-    "\\.\\.\\.",
+    "^\\s*\\.\\.\\.$",
 ]
