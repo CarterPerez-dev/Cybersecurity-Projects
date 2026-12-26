@@ -17,7 +17,7 @@ type Repository interface {
 	GetChannel(ctx context.Context, id, userID string) (*Channel, error)
 	CreateChannel(ctx context.Context, ch *Channel) error
 	DeleteChannel(ctx context.Context, id, userID string) error
-	MarkChannelInvalid(ctx context.Context, id string) error
+	SetChannelInvalid(ctx context.Context, id string, invalid bool) error
 
 	GetTelegramWebhook(
 		ctx context.Context,
@@ -28,7 +28,12 @@ type Repository interface {
 		uuid string,
 	) (*TelegramWebhook, error)
 	UpsertTelegramWebhook(ctx context.Context, tw *TelegramWebhook) error
-	UpdateTelegramChatID(ctx context.Context, uuid string, chatID int64) error
+	LinkTelegramChat(
+		ctx context.Context,
+		uuid, linkCode string,
+		chatID int64,
+	) error
+	SetTelegramInvalid(ctx context.Context, uuid string, invalid bool) error
 	DeleteTelegramWebhook(ctx context.Context, userID string) error
 }
 
@@ -121,15 +126,18 @@ func (r *repository) DeleteChannel(
 	return nil
 }
 
-func (r *repository) MarkChannelInvalid(ctx context.Context, id string) error {
+func (r *repository) SetChannelInvalid(
+	ctx context.Context,
+	id string,
+	invalid bool,
+) error {
 	query := `
 		UPDATE alert_channels
-		SET invalid = true, updated_at = NOW()
+		SET invalid = $2, updated_at = NOW()
 		WHERE id = $1`
 
-	_, err := r.db.ExecContext(ctx, query, id)
-	if err != nil {
-		return fmt.Errorf("mark channel invalid: %w", err)
+	if _, err := r.db.ExecContext(ctx, query, id, invalid); err != nil {
+		return fmt.Errorf("set channel invalid: %w", err)
 	}
 	return nil
 }
@@ -140,7 +148,8 @@ func (r *repository) GetTelegramWebhook(
 ) (*TelegramWebhook, error) {
 	query := `
 		SELECT user_id, webhook_uuid, secret_token, bot_token_enc,
-		       bot_token_nonce, chat_id, pending_link, created_at
+		       bot_token_nonce, chat_id, pending_link, link_code,
+		       invalid, created_at
 		FROM telegram_webhooks
 		WHERE user_id = $1`
 
@@ -161,7 +170,8 @@ func (r *repository) GetTelegramWebhookByUUID(
 ) (*TelegramWebhook, error) {
 	query := `
 		SELECT user_id, webhook_uuid, secret_token, bot_token_enc,
-		       bot_token_nonce, chat_id, pending_link, created_at
+		       bot_token_nonce, chat_id, pending_link, link_code,
+		       invalid, created_at
 		FROM telegram_webhooks
 		WHERE webhook_uuid = $1`
 
@@ -186,8 +196,8 @@ func (r *repository) UpsertTelegramWebhook(
 	query := `
 		INSERT INTO telegram_webhooks
 		    (user_id, webhook_uuid, secret_token,
-		     bot_token_enc, bot_token_nonce, pending_link)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		     bot_token_enc, bot_token_nonce, pending_link, link_code)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (user_id) DO UPDATE
 		    SET webhook_uuid    = EXCLUDED.webhook_uuid,
 		        secret_token    = EXCLUDED.secret_token,
@@ -195,6 +205,8 @@ func (r *repository) UpsertTelegramWebhook(
 		        bot_token_nonce = EXCLUDED.bot_token_nonce,
 		        chat_id         = NULL,
 		        pending_link    = true,
+		        link_code       = EXCLUDED.link_code,
+		        invalid         = false,
 		        created_at      = now()
 		RETURNING created_at`
 
@@ -205,6 +217,7 @@ func (r *repository) UpsertTelegramWebhook(
 		tw.BotTokenEnc,
 		tw.BotTokenNonce,
 		tw.PendingLink,
+		tw.LinkCode,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert telegram webhook: %w", err)
@@ -212,27 +225,35 @@ func (r *repository) UpsertTelegramWebhook(
 	return nil
 }
 
-func (r *repository) UpdateTelegramChatID(
+// A link code must not work a second time.
+func (r *repository) LinkTelegramChat(
 	ctx context.Context,
-	uuid string,
+	uuid, linkCode string,
 	chatID int64,
 ) error {
 	query := `
 		UPDATE telegram_webhooks
-		SET chat_id = $2, pending_link = false
-		WHERE webhook_uuid = $1`
+		SET chat_id = $3, pending_link = false, link_code = NULL
+		WHERE webhook_uuid = $1 AND link_code = $2`
 
-	result, err := r.db.ExecContext(ctx, query, uuid, chatID)
-	if err != nil {
-		return fmt.Errorf("update telegram chat_id: %w", err)
+	if _, err := r.db.ExecContext(
+		ctx, query, uuid, linkCode, chatID,
+	); err != nil {
+		return fmt.Errorf("link telegram chat: %w", err)
 	}
+	return nil
+}
 
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("update telegram chat_id: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("update telegram chat_id: %w", core.ErrNotFound)
+func (r *repository) SetTelegramInvalid(
+	ctx context.Context,
+	uuid string,
+	invalid bool,
+) error {
+	query := `
+		UPDATE telegram_webhooks SET invalid = $2 WHERE webhook_uuid = $1`
+
+	if _, err := r.db.ExecContext(ctx, query, uuid, invalid); err != nil {
+		return fmt.Errorf("set telegram invalid: %w", err)
 	}
 	return nil
 }

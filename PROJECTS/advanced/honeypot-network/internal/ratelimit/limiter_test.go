@@ -6,12 +6,15 @@ limiter_test.go
 package ratelimit
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 )
 
@@ -72,6 +75,57 @@ func TestAllowConcurrent(t *testing.T) {
 	wg.Wait()
 
 	assert.Equal(t, 50, l.Count())
+}
+
+func TestWaitSlowsOneAddressDownToItsRate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := NewIPLimiter(10, 20)
+		defer l.Stop()
+
+		start := time.Now()
+		for range 20 {
+			require.NoError(t, l.Wait(t.Context(), "10.0.0.1", 1))
+		}
+		assert.Zero(t, time.Since(start), "the burst is free")
+
+		for range 30 {
+			require.NoError(t, l.Wait(t.Context(), "10.0.0.1", 1))
+		}
+		assert.InDelta(t, 3, time.Since(start).Seconds(), 0.01)
+
+		start = time.Now()
+		require.NoError(t, l.Wait(t.Context(), "10.0.0.2", 20))
+		assert.Zero(t, time.Since(start), "others do not wait")
+	})
+}
+
+func TestWaitAcceptsMoreThanTheBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := NewIPLimiter(10, 20)
+		defer l.Stop()
+
+		start := time.Now()
+		for range 3 {
+			require.NoError(t, l.Wait(t.Context(), "10.0.0.1", 1000))
+		}
+		assert.InDelta(t, 4, time.Since(start).Seconds(), 0.01)
+	})
+}
+
+func TestCancelledWaitStillUsesWhatIsLeft(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := NewIPLimiter(10, 3)
+		defer l.Stop()
+		gone, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		for range 3 {
+			require.NoError(t, l.Wait(gone, "10.0.0.1", 1))
+		}
+		require.ErrorIs(t,
+			l.Wait(gone, "10.0.0.1", 1), context.Canceled,
+		)
+	})
 }
 
 func TestStopLifecycle(t *testing.T) {

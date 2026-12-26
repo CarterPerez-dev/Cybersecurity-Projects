@@ -24,6 +24,8 @@ COPY backend/ .
 
 RUN uv pip install --no-deps -e .
 
+ENV FLASK_APP=wsgi:app
+
 EXPOSE 5000
 
 CMD ["flask", "run", "--host", "0.0.0.0", "--port", "5000", "--reload"]

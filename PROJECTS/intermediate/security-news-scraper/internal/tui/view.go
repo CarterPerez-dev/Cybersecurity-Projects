@@ -69,14 +69,36 @@ func (m Model) spread(left, right string) string {
 	return left + strings.Repeat(" ", gap) + right
 }
 
-func (m Model) keyHints(bindings ...key.Binding) string {
+func (m Model) footer(bindings []key.Binding) string {
+	hints := m.keyHints(bindings)
+	legend := m.severityLegend()
+	right := m.statusText()
+	if right == "" && (m.showKeys || lipgloss.Width(hints)+lipgloss.Width(legend) < m.width) {
+		right = legend
+	}
+	if m.showKeys {
+		return hints + "\n" + right
+	}
+	return m.spread(hints, right)
+}
+
+func (m Model) keyHints(bindings []key.Binding) string {
 	t := m.theme
-	parts := make([]string, 0, len(bindings))
+	separator := t.Dim.Render(" · ")
+	var full, line string
 	for _, b := range bindings {
 		h := b.Help()
-		parts = append(parts, t.KeyGlyph.Render(h.Key)+" "+t.KeyDesc.Render(h.Desc))
+		hint := t.KeyGlyph.Render(h.Key) + " " + t.KeyDesc.Render(h.Desc)
+		switch {
+		case line == "":
+			line = hint
+		case lipgloss.Width(line+separator+hint) <= m.width:
+			line += separator + hint
+		default:
+			full, line = full+line+"\n", hint
+		}
 	}
-	return strings.Join(parts, t.Dim.Render(" · "))
+	return full + line
 }
 
 func (m Model) severityLegend() string {
@@ -134,29 +156,37 @@ func (m Model) detailView() string {
 	left := t.PanelTitle.Render(markOpen+"DOSSIER"+markClose) + " " +
 		t.Muted.Render(fmt.Sprintf("story %d of %d", m.cursor+1, len(m.scored)))
 	head := m.spread(left, t.Meta.Render(scroll))
-	foot := m.spread(
-		m.keyHints(m.keys.Back, m.keys.Browser, m.keys.Ideate, m.keys.Down, m.keys.Up, m.keys.Quit),
-		m.statusText(),
-	)
 	return lipgloss.JoinVertical(lipgloss.Left,
 		head,
 		t.rule(m.width),
 		m.viewport.View(),
 		t.rule(m.width),
-		foot,
+		m.footer(m.detailKeys()),
 	)
 }
 
-func (m Model) statusText() string {
-	if m.generating {
-		return m.spinner.View() + " " + m.theme.fg(colorCyan).Render(m.status)
+func (m Model) detailKeys() []key.Binding {
+	k, page := m.keys, m.viewport.KeyMap
+	if m.showKeys {
+		return []key.Binding{
+			k.Back, k.Up, k.Down, page.PageUp, page.PageDown, page.HalfPageUp, page.HalfPageDown,
+			k.Browser, k.Ideate, k.Quit, k.Help,
+		}
 	}
-	if m.status == "" {
+	return []key.Binding{k.Back, k.Browser, k.Ideate, k.Quit, k.Help}
+}
+
+func (m Model) statusText() string {
+	status := truncate(m.status, m.width)
+	if m.generating {
+		return m.spinner.View() + " " + m.theme.fg(colorCyan).Render(status)
+	}
+	if status == "" {
 		return ""
 	}
 	color := colorCyan
 	if m.statusErr {
 		color = colorMagenta
 	}
-	return m.theme.fg(color).Render(m.status)
+	return m.theme.fg(color).Render(status)
 }

@@ -8,19 +8,18 @@ These challenges build on the existing `fwrule` codebase. Each one references sp
 
 ## Easy (1-2 hours each)
 
-### 1. Add IPv6 Support to NetworkAddr
+### 1. Compare IPv6 Networks
 
-`ip_to_u32` in `src/models/models.v` converts dotted-quad strings to `u32`. IPv6 addresses are 128 bits, so this path fails entirely.
+`fwrule` parses, prints, and exports IPv6 addresses, but it cannot compare them. `ip_to_u32` in `src/models/models.v` converts dotted-quad strings to `u32`, and IPv6 addresses are 128 bits. `addr_relation` in `src/analyzer/conflict.v` therefore returns `none` for two different IPv6 addresses, and a rule for `2001:db8::/32` is never reported as shadowing one for `2001:db8:1::/48`.
 
 **What to do:**
 
 - Add `ip_to_u128` in `models.v`. V has no native u128, so use two `u64` fields (upper and lower halves).
 - Add `cidr_contains_v6` with the same shift-and-compare logic on the u64 pair. Shifts under 64 only touch the upper half. Shifts 64-128 need both.
-- Update `cidr_contains` to check for `:` (IPv6) vs `.` (IPv4) and dispatch accordingly.
-- In `parse_network_addr` (`common.v`), detect `:` and default `cidr` to 128 instead of 32. Constants `cidr_max_v4` and `cidr_max_v6` already exist in `config.v`.
-- Update `NetworkAddr.str()` to omit the prefix when it equals the default for that address family.
+- Update `cidr_contains` to dispatch on `NetworkAddr.is_v6()`. An IPv4 network and an IPv6 network never contain each other.
+- Remove the case that returns `none` from `addr_relation`.
 
-**Files to modify:** `src/models/models.v`, `src/parser/common.v`, `src/analyzer/conflict.v`
+**Files to modify:** `src/models/models.v`, `src/analyzer/conflict.v`
 
 **Verify with:**
 
@@ -43,6 +42,8 @@ Add a `stats` command to the CLI that reads a ruleset and prints: total rule cou
 
 - Add `'stats'` to the subcommand match in `main.v`, pointing to a new `cmd_stats` function.
 - Load the ruleset via `load_ruleset(args[0])`, iterate `rs.rules`, count with `map[string]int` for each dimension.
+- Use `rule.chain_key()` for the name of the chain. `rule.chain` alone would add up `INPUT` and `nat INPUT`.
+- Print the highest count first. For the same count, sort ports by number and leave everything else in the order of the file.
 
 **Files to modify:** `src/main.v`
 
@@ -50,19 +51,35 @@ Add a `stats` command to the CLI that reads a ruleset and prints: total rule cou
 
 ```
 Ruleset Statistics
-  Total rules:  24
+  Total rules:  25
   Format:       iptables
 
   Rules by chain:
-    INPUT        14
-    FORWARD       4
-    OUTPUT        3
+    INPUT            20
+    FORWARD           2
+    OUTPUT            1
+    nat POSTROUTING   1
+    nat PREROUTING    1
+
+  Rules by table:
+    filter           23
+    nat               2
 
   Protocol distribution:
-    tcp          16
-    udp           4
-    icmp          2
+    all              12
+    tcp               7
+    icmp              4
+    udp               2
+
+  Top destination ports:
+    53                2
+    22                1
+    80                1
+    123               1
+    443               1
 ```
+
+`all` counts the rules without a `-p`. The rule with `--dports 80,443` counts for both ports.
 
 ---
 
@@ -82,19 +99,18 @@ Ruleset Statistics
 
 ---
 
-### 4. Add SNAT/DNAT Rule Parsing
+### 4. Parse SNAT/DNAT Targets
 
-The `-j` handler in `parse_iptables_rule` in `iptables.v` sweeps everything after the action into `target_args` as a raw string. When the action is SNAT or DNAT, `--to-source` or `--to-destination` arguments carry the translated address, but that address never gets parsed into structured data.
-
-The model already has `.snat` and `.dnat` in the `Action` enum and `parse_action` maps them correctly.
+`Rule.target_args` holds the new address of a SNAT or DNAT rule as text, for example `to 10.0.0.5:8080`. That is enough to export the rule in both formats and to compare it in `fwrule diff`, but no module can ask it for the address or the port. `fwrule load` prints `DNAT` and leaves out where the traffic goes.
 
 **What to do:**
 
-- Add `nat_target ?NetworkAddr` to `Rule` in `models.v`.
-- In the `-j` handler, when action is `.snat` or `.dnat`, scan tokens for `--to-source` / `--to-destination` and parse with `parse_network_addr`. Handle the `address:port` format by splitting on `:` first.
-- Update `rule_to_iptables` in `generator.v` to emit the NAT target arguments.
+- Add `nat_target ?NetworkAddr` and `nat_port ?PortSpec` to `Rule` in `models.v`.
+- Add a function to `common.v` that splits `address:port` and calls `parse_network_addr` and `parse_port_spec`. Use it in `parse_iptables_rule` and `parse_nft_rule` when the action is `.snat` or `.dnat`.
+- Print the target after the action in `print_rule_table` in `display.v`.
+- Keep `target_args`. Both exporters read it.
 
-**Files to modify:** `src/models/models.v`, `src/parser/iptables.v`, `src/generator/generator.v`
+**Files to modify:** `src/models/models.v`, `src/parser/common.v`, `src/parser/iptables.v`, `src/parser/nftables.v`, `src/display/display.v`
 
 **Test input:**
 
@@ -107,7 +123,7 @@ The model already has `.snat` and `.dnat` in the `Action` enum and `parse_action
 COMMIT
 ```
 
-Parse and re-export. The `--to-source` and `--to-destination` arguments should round-trip correctly.
+`fwrule load` should show `SNAT 203.0.113.1` and `DNAT 10.0.0.5:8080`. The export to nftables should still contain `snat to 203.0.113.1` and `dnat to 10.0.0.5:8080`.
 
 ---
 
@@ -117,12 +133,12 @@ Parse and re-export. The `--to-source` and `--to-destination` arguments should r
 
 Run `iptables-save` or `nft list ruleset` as a subprocess and parse the output directly instead of reading a file.
 
-V's `os.execute()` returns an `os.Result` with `exit_code` and `output`. That output string is what the existing parsers expect.
+`sudo iptables-save | fwrule analyze -` already does the job with a pipe. With this challenge the user no longer has to know which of the two tools the machine uses. V's `os.execute()` returns an `os.Result` with `exit_code` and `output`. That output string is what `parse_ruleset` in `main.v` expects.
 
 **What to do:**
 
 - Add `--live` flag to `cmd_analyze` in `main.v`. When set, skip the file argument.
-- Try `iptables-save` first. If exit code is 0, feed `result.output` to `parse_iptables()`. If it fails, try `nft list ruleset` and feed to `parse_nftables()`. If both fail, print a message about needing root or `CAP_NET_ADMIN`.
+- Try `iptables-save` first. If exit code is 0, feed `result.output` to `parse_ruleset()`. If it fails, try `nft list ruleset` and do the same. If both fail, print a message about needing root or `CAP_NET_ADMIN`.
 
 **Files to modify:** `src/main.v`, optionally `src/parser/common.v`
 
@@ -140,7 +156,7 @@ Parse UFW status output or firewalld zone XML into the same `Ruleset` model.
 
 **Files to create:** `src/parser/ufw.v` and/or `src/parser/firewalld.v`
 
-**Files to modify:** `src/parser/common.v` (extend `detect_format`)
+**Files to modify:** `src/parser/common.v` (extend `detect_format`), `src/main.v` (extend `parse_ruleset`)
 
 ---
 
@@ -196,7 +212,7 @@ The key difficulty: fixes interact. Removing rule 5 shifts rules 6+ down by one,
 
 **Files to modify:** `src/main.v`
 
-**Verify:** `fwrule fix testdata/iptables_conflicts.rules -f iptables | fwrule analyze /dev/stdin` should show fewer findings.
+**Verify:** `fwrule fix testdata/iptables_conflicts.rules -f iptables | fwrule analyze -` should show fewer findings than `fwrule analyze testdata/iptables_conflicts.rules`.
 
 ---
 
@@ -259,16 +275,16 @@ Two approaches: parse the binary directly in V, or use C interop with libpcap.
 
 ### 12. CIS Benchmark Compliance Check
 
-Check a ruleset against CIS Benchmark controls for Linux firewalls:
+Check a ruleset against the iptables controls of the CIS Debian Linux 12 Benchmark v1.1.0. The last check is not part of the benchmark:
 
 | Control | Requirement | Detection |
 |---------|-------------|-----------|
-| 3.5.1.1 | Default deny on INPUT | `rs.policies["INPUT"]` is `.drop` or `.reject` |
-| 3.5.1.2 | Default deny on FORWARD | `rs.policies["FORWARD"]` is `.drop` or `.reject` |
-| 3.5.1.3 | Loopback allowed | Rule with `in_iface == "lo"` and `.accept` |
-| 3.5.1.4 | Loopback source blocked | Rule blocking `127.0.0.0/8` on non-lo interfaces |
-| 3.5.1.5 | Conntrack configured | ESTABLISHED,RELATED rule exists |
-| 3.5.1.6 | Drop logging | LOG rule in chains with DROP policy |
+| 4.4.2.1 | Default deny on INPUT | `rs.policies` has `.drop` or `.reject` for the chains with hook `input` |
+| 4.4.2.1 | Default deny on FORWARD | `rs.policies` has `.drop` or `.reject` for the chains with hook `forward` |
+| 4.4.2.2 | Loopback allowed | Rule with `in_iface == "lo"` and `.accept` |
+| 4.4.2.2 | Loopback source blocked | Rule blocking `127.0.0.0/8` on non-lo interfaces |
+| 4.4.2.3 | Conntrack configured | ESTABLISHED,RELATED rule exists |
+| none | Drop logging | LOG rule in chains with DROP policy |
 
 **Files to create:** `src/analyzer/compliance.v`
 

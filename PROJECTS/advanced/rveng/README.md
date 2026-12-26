@@ -54,7 +54,7 @@ Challenge binaries are curated and pre-compiled and shipped as static assets; no
 - Function discovery in stripped binaries by scanning executable sections for the standard prologue, so a symbol-stripped binary is still navigable
 
 **The platform**
-- Six curated challenges over one sample binary, spanning the five core reverse-engineering skills plus a stripped variant
+- Six curated challenges, spanning the five core reverse-engineering skills plus a stripped variant. Each ships its own build of one small program, so the source one challenge reveals does not answer another
 - Solve-then-reveal grading in three machine-checkable categories: found-value, identified-symbol, and patched-bytes
 - Progress persisted in SQLite behind a swappable interface, so it drops into a host application's own store without touching the engine
 - A React web app and a read-only FastAPI, served together for one-command self-hosting
@@ -68,17 +68,30 @@ curl -fsSL https://angelamos.com/rveng/install.sh | bash
 # then open http://localhost:8790
 ```
 
-One command takes a fresh machine to the app built and running: it installs Docker if it is missing, builds the engine image and the React app, brings the stack up, and waits until it answers. The first thing you do is open the browser.
+One command takes a fresh machine to the app built and running: it installs Docker if it is missing, builds the engine image and the React app, brings the stack up, and waits until it answers. If it never does, the installer says so and exits with an error. If your user may not use Docker yet, it runs Docker through `sudo` and says so. The first thing you do is open the browser.
 
 Already have the repo cloned? Run it straight from the project directory:
 
 ```bash
 just up          # build and serve on http://localhost:8790
 just dev-up      # hot-reload dev stack on http://localhost:8791
-just test        # engine tests, no server (uv run pytest -q)
-just typecheck   # frontend type check, no server
+just test        # Python and frontend tests, no server
+just typecheck   # Python and frontend type checks, no server
+just lint        # Python and frontend linters, no server
 just down        # stop
 ```
+
+Both stacks listen on `127.0.0.1` only, so nobody else on your network can reach them. For another port, set `NGINX_HOST_PORT`, as in `NGINX_HOST_PORT=41790 just up`, or give the installer `--port 41790`.
+
+The test, type check and lint recipes run on the host. They need [`uv`](https://docs.astral.sh/uv/) and [`pnpm`](https://pnpm.io/), and install the packages they use. For the Python tests alone, `uv run pytest -q` is enough.
+
+To remove rveng again, run `uninstall.sh`. The one-line install keeps its clone under `~/.cache`:
+
+```bash
+~/.cache/rveng-src/PROJECTS/advanced/rveng/uninstall.sh
+```
+
+It deletes the containers, the images it built, the volumes with your progress, and that clone. If Docker cannot be reached, it stops and deletes nothing. If you have already uninstalled Docker, delete `~/.cache/rveng-src` by hand.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see every recipe grouped by area: `dev` (dockerized Vite hot-reload), `prod` (the self-host stack), `verify` (tests and type check), and `cleanup`.
@@ -87,7 +100,7 @@ just down        # stop
 
 ## Architecture
 
-One analysis engine with three faces. The engine is framework-free Python that knows nothing about HTTP or React. A thin FastAPI layer adapts it to the web. A React app consumes that API. Progress lives behind a small interface so the whole thing embeds into a larger application without dragging a web framework along.
+One analysis engine with three faces. The engine is framework-free Python that knows nothing about HTTP or React. A thin FastAPI layer adapts it to the web. A React app consumes that API. Progress lives behind a small interface so the whole thing embeds into a larger application without dragging a web framework along: installing `rveng` brings only capstone, and `rveng[api]` adds FastAPI and uvicorn for a host that wants the HTTP routes too.
 
 ```
                          +--------------------------+
@@ -131,7 +144,7 @@ rveng/
 ├── dev.compose.yml       # dev: nginx + vite HMR + api --reload
 ├── justfile              # dev / prod / verify / cleanup recipes
 ├── install.sh            # one-shot curl|bash: installs Docker, builds, runs
-├── uninstall.sh          # tears the stacks down and removes the cache
+├── uninstall.sh          # removes containers, images, volumes and the cached clone
 ├── infra/
 │   ├── docker/           # api.dockerfile, vite.dev.dockerfile, vite.prod.dockerfile (multistage -> nginx)
 │   └── nginx/            # dev.nginx (fronts Vite HMR), prod.nginx (serves dist)
@@ -146,9 +159,10 @@ rveng/
 │   │   ├── hex.py  strings.py  patch.py   # dump, string scan, byte diff
 │   │   └── challenge.py  # the challenge model and solve-then-reveal grader
 │   └── api/              # thin FastAPI adapter over the engine
-│       ├── app.py        # create_app() and every read-only route
+│       ├── app.py        # create_app()
+│       ├── routes.py     # every read-only route, plus submit
 │       ├── store.py      # challenge loader + ProgressStore (in-memory / sqlite)
-│       ├── schemas.py limits.py middleware.py server.py
+│       ├── schemas.py limits.py server.py
 ├── challenges/           # the six curated challenges (target + source + answer)
 ├── frontend/             # the React face (self-contained, extractable)
 └── learn/                # the teaching track

@@ -9,6 +9,7 @@ import { Link } from 'react-router-dom'
 import { Button } from '@/components/common/Button'
 import { Input } from '@/components/common/Input'
 import { useLogin } from '@/hooks/useAuth'
+import { describeApiError } from '@/lib/errors'
 import { loginSchema } from '@/lib/validation'
 import { useUIStore } from '@/store/uiStore'
 import './AuthForm.css'
@@ -31,8 +32,7 @@ export const LoginForm = (): React.ReactElement => {
   useEffect(() => {
     clearExpiredData()
     setEmail(loginFormState.email)
-    setPassword(loginFormState.password)
-  }, [clearExpiredData, loginFormState.email, loginFormState.password])
+  }, [clearExpiredData, loginFormState.email])
 
   const handleEmailChange = (value: string): void => {
     setEmail(value)
@@ -44,7 +44,6 @@ export const LoginForm = (): React.ReactElement => {
 
   const handlePasswordChange = (value: string): void => {
     setPassword(value)
-    setLoginFormField('password', value)
     if (errors.password !== null && errors.password !== undefined) {
       validateField('password', value)
     }
@@ -155,8 +154,7 @@ export const LoginForm = (): React.ReactElement => {
 
       {error !== null && error !== undefined && isAxiosError(error) ? (
         <div className="auth-form__error-message" role="alert">
-          {(error.response?.data as { detail?: string } | undefined)?.detail ??
-            'Login failed. Please try again.'}
+          {describeApiError(error, 'Login failed. Please try again.')}
         </div>
       ) : null}
 

@@ -1,0 +1,130 @@
+# ===================
+# ©AngelaMos | 2026
+# postgres_migrations_spec.cr
+# ===================
+
+require "../../spec_helper"
+require "../../support/postgres"
+require "../../../src/cre/audit/audit_log"
+
+private alias Migrations = CRE::Persistence::Postgres::Migrations
+
+private SEED = Bytes.new(32) { |i| (i + 1).to_u8 }
+
+# Has to hold every character class that JSON encoders disagree on.
+private AWKWARD = "quote \" backslash \\ slash / newline \n return \r tab \t bell \u0007 delete \u007f accent \u00e9 han \u6f22"
+
+private EVENTS = {
+  "rotation.completed"      => {"rotation_id" => "r-1"},
+  "rotation.failed"         => {"rotation_id" => "r-1", "reason" => AWKWARD},
+  "rotation.step.completed" => {"rotation_id" => "r-1", "step" => "apply"},
+  "rotation.step.failed"    => {"rotation_id" => "r-1", "step" => "verify", "error" => AWKWARD},
+  "policy.violation"        => {"policy_name" => AWKWARD, "reason" => AWKWARD},
+  "drift.detected"          => {"expected_hash" => "aa", "actual_hash" => "bb"},
+  "credential.discovered"   => {} of String => String,
+  "alert.raised"            => {"severity" => "Critical", "message" => AWKWARD},
+  "audit.batch.sealed"      => {"start_seq" => "1", "end_seq" => "9", "signing_key_version" => "1"},
+}
+
+private def migrate_to(persist, version : Int32)
+  persist.db.exec("CREATE TABLE schema_migrations (version INT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())")
+  Migrations::MIGRATIONS.select { |step| step.version <= version }.each do |step|
+    step.statements.each { |statement| persist.db.exec(statement) }
+    persist.db.exec("INSERT INTO schema_migrations (version) VALUES ($1)", step.version)
+  end
+end
+
+private def insert_as_jsonb(persist, event_type : String, payload : Hash)
+  ratchet = CRE::Audit::HmacRatchet.new(SEED, 1, CRE::Audit::AuditLog::RATCHET_EVERY)
+  target = UUID.random
+  record = {event_type: event_type, actor: "system", target_id: target.to_s, payload: payload}.to_json
+  prev = persist.audit.latest_hash
+  content_hash = CRE::Audit::HashChain.next_hash(prev, record.to_slice)
+  persist.db.exec(
+    "INSERT INTO audit_events (event_type, actor, target_id, payload, prev_hash, content_hash, hmac, hmac_key_version) VALUES ($1, $2, $3::uuid, $4::jsonb, $5, $6, $7, 1)",
+    event_type, "system", target.to_s, record, prev, content_hash, ratchet.sign(content_hash),
+  )
+end
+
+describe Migrations do
+  it "tells a database that cre has set up from any other" do
+    PostgresSpec.with_database do |uri|
+      persist = PostgresSpec.connect(uri)
+      persist.db.exec("CREATE TABLE notes (text TEXT)")
+      persist.migrated?.should be_false
+      persist.migrate!
+      persist.migrated?.should be_true
+    ensure
+      persist.try(&.close)
+    end
+  end
+
+  it "restores the hashed text of records that were stored as jsonb" do
+    PostgresSpec.with_database do |uri|
+      persist = PostgresSpec.connect(uri)
+      migrate_to(persist, 3)
+      EVENTS.each { |event_type, payload| insert_as_jsonb(persist, event_type, payload) }
+      log = CRE::Audit::AuditLog.new(persist, SEED)
+      log.verify_hash_chain.should be_false
+
+      persist.migrate!
+      log.append("rotation.completed", "system", UUID.random, {"rotation_id" => "r-2"})
+
+      persist.audit.count.should eq EVENTS.size + 1
+      log.verify_chain.should be_true
+    ensure
+      persist.try(&.close)
+    end
+  end
+
+  it "keeps a jsonb record that is not in the shape of an audit record" do
+    PostgresSpec.with_database do |uri|
+      persist = PostgresSpec.connect(uri)
+      migrate_to(persist, 3)
+      persist.db.exec("INSERT INTO audit_events (event_type, actor, payload, prev_hash, content_hash, hmac, hmac_key_version) VALUES ('e', 's', '[1]', ''::bytea, ''::bytea, ''::bytea, 1)")
+
+      persist.migrate!
+
+      persist.audit.newest.not_nil!.payload.should eq "[1]"
+    ensure
+      persist.try(&.close)
+    end
+  end
+
+  it "lets a finished rotation of an existing database stop counting as in flight" do
+    PostgresSpec.with_database do |uri|
+      persist = PostgresSpec.connect(uri)
+      migrate_to(persist, 3)
+      credential_id = UUID.random.to_s
+      persist.db.exec("INSERT INTO credentials (id, external_id, kind, name) VALUES ($1::uuid, 'x', 'EnvFile', 'x')", credential_id)
+      persist.db.exec("INSERT INTO rotations (credential_id, rotator_kind, state) VALUES ($1::uuid, 'EnvFile', 'Completed')", credential_id)
+
+      persist.migrate!
+
+      persist.rotations.in_flight.should be_empty
+      persist.db.exec("INSERT INTO rotations (credential_id, rotator_kind, state) VALUES ($1::uuid, 'EnvFile', 'Generating')", credential_id)
+      persist.rotations.in_flight.size.should eq 1
+    ensure
+      persist.try(&.close)
+    end
+  end
+
+  it "undoes a step that fails part way, so the next start can run it again" do
+    PostgresSpec.with_database do |uri|
+      persist = PostgresSpec.connect(uri)
+      migrate_to(persist, 4)
+      persist.db.exec("CREATE FUNCTION no_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'not now'; END $$")
+      persist.db.exec("CREATE EVENT TRIGGER no_alter ON ddl_command_end WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION no_ddl()")
+      expect_raises(PQ::PQError, "not now") { persist.migrate! }
+      persist.db.exec("DROP EVENT TRIGGER no_alter")
+
+      persist.migrate!
+
+      log = CRE::Audit::AuditLog.new(persist, SEED)
+      log.append("e", "s", nil, {"k" => "v"})
+      log.verify_chain.should be_true
+    ensure
+      persist.try(&.close)
+    end
+  end
+end

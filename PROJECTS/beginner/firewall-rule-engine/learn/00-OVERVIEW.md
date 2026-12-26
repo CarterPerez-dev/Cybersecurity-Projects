@@ -10,13 +10,13 @@ A CLI tool called `fwrule` that parses iptables and nftables rulesets, detects c
 
 Firewall misconfigurations are behind a significant percentage of cloud breaches, and the problem is almost always the same: someone wrote rules that look correct on paper but interact in ways they did not expect.
 
-The Capital One breach in 2019 (CVE-2019-5418) happened because a WAF was misconfigured, allowing an attacker to perform SSRF against the EC2 metadata service and exfiltrate 100 million customer records from S3. The firewall rules were too permissive on the WAF role, and nobody caught it. The company paid $80 million in fines and $190 million in settlements.
+The Capital One breach in 2019 happened because a WAF was misconfigured, allowing an attacker to perform SSRF against the EC2 metadata service and exfiltrate 100 million customer records from S3. The IAM role of that WAF had far more permissions than it needed, and nobody caught it. The company paid $80 million in fines and $190 million in settlements.
 
-AWS publishes that security group misconfigurations are one of the top causes of S3 bucket exposures. The Imperva breach in 2019 traced back to an AWS API key exposed through a misconfigured internal instance that should have been firewalled off. The National Security Agency published a cybersecurity advisory (U/OO/179891-20) specifically about misconfigured IPsec VPN firewall rules allowing adversary lateral movement.
+Rules that are too open are common enough that AWS looks for them: its Trusted Advisor raises a red alert for every security group that opens SSH, MySQL, or PostgreSQL to 0.0.0.0/0. The Imperva breach disclosed in 2019 traced back to an AWS API key exposed through a misconfigured internal instance that should have been firewalled off. When the National Security Agency published its guidance on IPsec VPNs in 2020 (U/OO/148259-20), the first recommendation was to limit which ports, protocols, and addresses can reach the VPN gateway.
 
 Three concrete scenarios where this tool applies:
 
-1. **Shadowed rules**: You add `-A INPUT -p tcp --dport 80 -j ACCEPT` early in your chain, then later add a more specific rule to block a known malicious subnet on port 80. The specific rule never fires because the broad ACCEPT catches everything first. This is the single most common firewall misconfiguration.
+1. **Shadowed rules**: You add `-A INPUT -p tcp --dport 80 -j ACCEPT` early in your chain, then later add a more specific rule to block a known malicious subnet on port 80. The specific rule never fires because the broad ACCEPT catches everything first. Nothing warns you, because each of the two rules is valid on its own.
 
 2. **Missing connection tracking**: A ruleset allows SSH on port 22 but has no `ESTABLISHED,RELATED` rule near the top. Every packet in every existing TCP session has to traverse the entire chain instead of matching immediately. On a busy server, this means thousands of unnecessary rule evaluations per second.
 
@@ -52,7 +52,7 @@ Three concrete scenarios where this tool applies:
 
 ### Tools
 
-- **V 0.5+** (the install script handles this automatically if you do not have it)
+- **V 0.5.1 or newer** (the install script handles this automatically if you do not have it)
 - **just** command runner (optional but makes everything easier)
 
 ### Helpful But Not Required
@@ -65,14 +65,20 @@ Three concrete scenarios where this tool applies:
 
 ```bash
 git clone https://github.com/CarterPerez-dev/Cybersecurity-Projects.git
-cd PROJECTS/beginner/firewall-rule-engine
+cd Cybersecurity-Projects/PROJECTS/beginner/firewall-rule-engine
 
 ./install.sh
 
 fwrule analyze testdata/iptables_conflicts.rules
 ```
 
-The `analyze` command parses the ruleset, detects that rule 8 (ACCEPT tcp/22 from 10.0.0.0/8) is shadowed by rule 7 (ACCEPT tcp/22 from anywhere), finds that rules 9 and 10 are duplicates (both ACCEPT tcp/80), and flags the contradiction between rule 11 (ACCEPT tcp/443 from 192.168.1.0/24) and rule 12 (DROP tcp/443 from 192.168.0.0/16 which contains 192.168.1.0/24).
+The `analyze` command parses the ruleset and reports three conflicts:
+
+- **Rules 5 and 6 are duplicates.** Both accept TCP port 80 from anywhere.
+- **Rules 7 and 8 contradict each other.** Rule 7 accepts port 443 from 192.168.1.0/24. Rule 8 drops it from 192.168.0.0/16, which contains that network.
+- **Rule 4 is redundant.** It accepts SSH from 10.0.0.0/8, but rule 3 already accepts SSH from anywhere.
+
+A rule number is the position in the list of rules, the same number that `fwrule load` prints in the first column. It is not a line number of the file. Below the conflicts come suggestions, for example a rate limit for SSH.
 
 Try a few more commands:
 
@@ -86,16 +92,26 @@ fwrule export testdata/iptables_basic.rules -f nftables
 fwrule diff testdata/iptables_basic.rules testdata/nftables_basic.rules
 ```
 
+To look at the firewall of the machine you are on, pipe its rules in. `-` stands for standard input:
+
+```bash
+sudo iptables-save | fwrule analyze -
+
+sudo nft list ruleset | fwrule analyze -
+```
+
 ## Project Structure
 
 ```
 firewall-rule-engine/
 ├── src/
 │   ├── main.v                  CLI entry point, subcommand dispatch
+│   ├── cli_test.v              Tests that start the compiled program
+│   ├── roundtrip_test.v        End-to-end tests: ruleset text in, findings and exports out
 │   ├── config/
-│   │   └── config.v            Constants: ports, CIDR ranges, rate limits, service map
+│   │   └── config.v            Constants: ports, CIDR ranges, rate limits, service maps
 │   ├── models/
-│   │   └── models.v            Core types: Rule, Ruleset, Finding, NetworkAddr, PortSpec
+│   │   └── models.v            Core types: Rule, Chain, Ruleset, Finding, NetworkAddr, PortSpec
 │   ├── parser/
 │   │   ├── common.v            Shared parsing: protocols, actions, CIDR, port specs
 │   │   ├── iptables.v          iptables-save format tokenizer and rule parser
@@ -103,10 +119,11 @@ firewall-rule-engine/
 │   │   └── parser_test.v       Parser test suite
 │   ├── analyzer/
 │   │   ├── conflict.v          Pairwise analysis: shadows, contradictions, duplicates
-│   │   ├── optimizer.v         Optimization: port merging, reordering, missing conntrack
+│   │   ├── optimizer.v         Optimization: default accept, port merging, missing conntrack
 │   │   └── analyzer_test.v     Analyzer test suite
 │   ├── generator/
-│   │   ├── generator.v         Hardened ruleset generation, format conversion
+│   │   ├── generator.v         Hardened ruleset generation
+│   │   ├── export.v            Format conversion between iptables and nftables
 │   │   └── generator_test.v    Generator test suite
 │   └── display/
 │       └── display.v           Terminal output: tables, colored findings, diffs
@@ -135,7 +152,7 @@ firewall-rule-engine/
 
 **`v: command not found` after cloning**
 
-Run `./install.sh`. It clones the V compiler from source, builds it, and adds it to your PATH. If you already ran it and still get the error, restart your shell or run `source ~/.zshrc` (or `~/.bashrc`).
+Run `./install.sh`. It downloads the V 0.5.1 release for Linux or macOS, compares it with the checksum in the script, unpacks it into `~/.local/share/vlang-0.5.1`, and links `v` into `~/.local/bin`. If `unzip` or a C compiler is missing, it installs that through your package manager. If you already ran it and still get the error, open a new terminal.
 
 **Tests fail with import errors**
 
@@ -155,7 +172,7 @@ Or use `just fmt` which does the same thing. To check without modifying files, u
 
 **Binary not found after install**
 
-The install script puts the binary at `~/.local/bin/fwrule`. If that directory is not in your PATH, either add it or run the binary directly:
+The install script puts the binary at `~/.local/bin/fwrule` and adds that directory to your PATH. A terminal that was already open does not know about it yet, so open a new one, or run the binary directly:
 ```bash
 ~/.local/bin/fwrule analyze testdata/iptables_conflicts.rules
 ```

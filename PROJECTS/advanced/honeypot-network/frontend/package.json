@@ -11,12 +11,12 @@
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "typecheck": "tsc -b",
+    "test": "vitest run",
     "lint:scss": "stylelint '**/*.scss'",
     "lint:scss:fix": "stylelint '**/*.scss' --fix"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",
-    "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^5.5.0",
     "axios": "^1.22.0",
     "leaflet": "^1.9.4",
@@ -36,12 +36,14 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
+    "happy-dom": "^21.0.4",
     "sass": "^1.108.2",
     "stylelint": "^17.16.0",
     "stylelint-config-prettier-scss": "^1.0.0",
     "stylelint-config-standard-scss": "^17.0.0",
     "typescript": "^7.0.2",
-    "vite": "^6.4.6"
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@10.29.1"
 }

@@ -1,0 +1,80 @@
+# ©AngelaMos | 2026
+# test-package.yml
+#
+# What a package has to pass before one of the publish workflows uploads it.
+# A push to main publishes every version PyPI does not have yet, and an
+# uploaded version can never be replaced
+
+name: Test a package
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        description: Folder with the package's pyproject.toml
+        required: true
+        type: string
+      pythons:
+        description: Oldest and newest Python it supports, as a JSON list
+        required: true
+        type: string
+      smoke:
+        description: Command that shows the installed wheel starts
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }}, ${{ matrix.dependencies }} dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(inputs.pythons) }}
+        dependencies: [ locked, newest, oldest ]
+
+    defaults:
+      run:
+        working-directory: ${{ inputs.directory }}
+
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v10.4.0
+
+    # The tests of the justfile recipes are skipped without it
+    - name: Install just
+      uses: extractions/setup-just@v4
+
+    # The lock file only helps people who clone the repository. Everyone who
+    # installs from PyPI gets whatever the declared ranges allow
+    - name: Install the dependencies
+      env:
+        DEPENDENCIES: ${{ matrix.dependencies }}
+      run: |
+        case "$DEPENDENCIES" in
+          locked) uv sync --all-extras --locked ;;
+          newest) uv sync --all-extras --upgrade ;;
+          oldest) uv sync --all-extras --upgrade --resolution lowest-direct ;;
+        esac
+
+    - name: Run the tests
+      run: uv run --no-sync pytest
+
+    - name: Start the installed wheel
+      env:
+        SMOKE: ${{ inputs.smoke }}
+      run: |
+        uv build --wheel --out-dir "$RUNNER_TEMP/wheel"
+        cd "$RUNNER_TEMP"
+        uv run --isolated --no-project --with wheel/*.whl -- bash -euo pipefail -c "$SMOKE"

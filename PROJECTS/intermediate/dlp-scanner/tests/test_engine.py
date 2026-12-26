@@ -154,7 +154,7 @@ class TestScanEngine:
         result_with_findings: ScanResult,
     ) -> None:
         output = engine.generate_report(result_with_findings, "console")
-        assert "PII_SSN" in output or "Social" in output
+        assert "US Social Security Number" in output
 
     def test_generate_report_uses_config_default(
         self,
@@ -171,8 +171,10 @@ class TestScanEngine:
         self,
         engine: ScanEngine,
         result_with_findings: ScanResult,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         engine.display_console(result_with_findings)
+        assert "critical: 1 (1 targets)" in capsys.readouterr().out
 
     def test_write_report(
         self,

@@ -12,7 +12,9 @@ Raw sockets provide direct access to network protocols below the transport layer
 
 ### Why It Matters
 
-During the 2011 DigiNotar breach, attackers issued fraudulent SSL certificates for Google and other sites. Network monitoring caught this because the fake certificates appeared in TLS handshakes visible to packet capture tools. Certificate pinning wasn't enough because users trusted the CA. Packet-level inspection revealed the forgery.
+In 2011, attackers broke into the certificate authority DigiNotar and issued themselves certificates for google.com and other sites. The certificates were then used to intercept the encrypted traffic of people in Iran. A browser normally accepts every certificate that a trusted authority has signed, so most victims noticed nothing. Chrome did, because the keys that Google's sites may use were built into it (certificate pinning). It refused the forged certificate, and the warning a Chrome user saw is how the attack came to light.
+
+The same evidence was on the wire. Up to TLS 1.2 a server sends its certificate unencrypted, so a packet capture of these connections shows a certificate for google.com that is signed by the wrong authority. TLS 1.3 encrypts the certificate, which takes this view away from attackers and defenders alike.
 
 Without packet capture capability, you're blind to:
 - What protocols are actually running on your network (not just what should be running)
@@ -40,13 +42,13 @@ Physical Network Interface
 
 Normal applications interact at the Socket API level. They call `socket.connect()` and the kernel handles everything below. Packet capture operates at the Link Layer, seeing raw Ethernet frames before the kernel processes them.
 
-On Linux, this requires the CAP_NET_RAW capability. The kernel checks this permission before allowing AF_PACKET sockets. From `capture.py:354-360`:
+On Linux, this requires the CAP_NET_RAW capability. The kernel checks this permission before allowing AF_PACKET sockets. From `_check_linux_permissions()` in `capture.py`:
 
 ```python
 def _check_linux_permissions() -> tuple[bool, str]:
     if os.geteuid() == 0:
         return True, "Running as root"
-    
+
     try:
         sock = socket.socket(
             socket.AF_PACKET,
@@ -63,15 +65,15 @@ The code tries to create a raw packet socket. If it succeeds, you have CAP_NET_R
 
 2. **Packet injection** - Attacker crafts malicious packets and injects them into the network. TCP sequence prediction attacks work this way. Metasploit's TCP/IP stack spoofing relies on raw sockets. Defend with egress filtering and connection tracking at the firewall.
 
-3. **Protocol analysis for reconnaissance** - Attackers capture packets to map your network topology, identify services, and find vulnerable versions. Passive reconnaissance is hard to detect because it generates no traffic. Defend with encryption and monitoring for unusual packet captures (tools like ArpON detect promiscuous interfaces).
+3. **Protocol analysis for reconnaissance** - Attackers capture packets to map your network topology, identify services, and find vulnerable versions. Passive reconnaissance is hard to detect because it generates no traffic. Defend with encryption and monitoring for unusual packet captures (Nmap's `sniffer-detect` script finds interfaces in promiscuous mode).
 
 ### Defense Strategies
 
 This project implements several protections:
 
-**Privilege checking** - Before starting capture, the code validates permissions (`capture.py:341-347`). This prevents confusing error messages and clearly explains what's needed. Production tools fail fast with actionable errors.
+**Privilege checking** - Before starting capture, the code validates permissions (`check_capture_permissions()` in `capture.py`). This prevents confusing error messages and clearly explains what's needed. Production tools fail fast with actionable errors.
 
-**BPF filtering** - Instead of processing every packet in userspace, BPF filters run in the kernel and drop irrelevant traffic. From `filters.py:83-92`, the FilterBuilder validates inputs before sending filters to the kernel. This prevents filter injection attacks where malicious input could crash the capture engine.
+**BPF filtering** - Instead of processing every packet in userspace, BPF filters run in the kernel and drop irrelevant traffic. The `FilterBuilder` in `filters.py` validates inputs before sending filters to the kernel. This prevents filter injection attacks where malicious input could crash the capture engine.
 
 **Read-only operations** - This tool captures and analyzes packets but never modifies or injects them. The principle of least privilege: capture requires elevated permissions, but we don't use those permissions for anything beyond reading.
 
@@ -83,9 +85,9 @@ BPF is a virtual machine inside the Linux/BSD kernel that efficiently filters pa
 
 ### Why It Matters
 
-Without BPF, packet capture in userspace is too slow for high-speed networks. Every packet triggers a context switch from kernel to userspace. At 10 Gbps, that's millions of interrupts per second. BPF does filtering in the kernel, reducing context switches by orders of magnitude.
+Without BPF, every packet has to be copied to userspace before anybody can decide that it is not interesting. In this project that is expensive, because Scapy turns each packet into a set of Python objects first. With 1,000 packets per second, of which 50 are wanted, a capture without a filter needs about 23% of a CPU core and one with a filter 2%. [02-ARCHITECTURE.md](./02-ARCHITECTURE.md) says how this was measured.
 
-The 2016 Mirai botnet overwhelmed networks with simple UDP floods. Network operators used BPF filters to drop attack traffic at the kernel level, keeping their monitoring tools operational. Without BPF, the capture tools themselves would have fallen over.
+BPF does more than help with monitoring. In 2014 Cloudflare described how it runs BPF programs in the Linux firewall against floods of DNS queries. They dropped 870 billion packets within a few weeks, in the kernel and before the DNS server had to look at them.
 
 ### How It Works
 
@@ -95,13 +97,13 @@ BPF compiles filter expressions to bytecode that runs in a register-based virtua
 Load protocol field from IP header
 Compare with TCP (protocol 6)
 If not TCP, reject packet
-Load destination port from TCP header  
+Load destination port from TCP header
 Compare with 443
 If not 443, reject packet
 Accept packet
 ```
 
-This runs in the kernel for every packet before userspace sees it. From `filters.py:136-150`, the FilterBuilder creates these expressions:
+This runs in the kernel for every packet before userspace sees it. The `FilterBuilder` in `filters.py` creates these expressions:
 
 ```python
 def port(self, port_number: int) -> FilterBuilder:
@@ -121,33 +123,41 @@ The expressions combine with boolean operators. "tcp and port 443 and host 192.1
 
 **Mistake 1: Not validating filter syntax**
 ```python
-# Bad - passes invalid filter to kernel
+# Bad - nobody has looked at the filter yet
 filter_expr = user_input  # "tcp port foobar"
-sniffer = AsyncSniffer(filter=filter_expr)  # Crashes
+sniffer = AsyncSniffer(filter=filter_expr)
+sniffer.start()  # Fails in another thread
 ```
 
-The kernel rejects invalid BPF syntax with cryptic errors. From `filters.py:227-235`:
+The kernel only takes finished bytecode. libpcap compiles the expression in userspace, and that is where a typo shows up. `validate_bpf_filter()` in `filters.py` compiles the filter without capturing anything:
 
 ```python
-def validate_bpf_filter(filter_str: str) -> bool:
+def validate_bpf_filter(filter_str: str, interface: str | None = None) -> bool:
+    linktype = None if interface else DLT_EN10MB
     try:
-        from scapy.arch import compile_filter
-        compile_filter(filter_str)
+        compile_filter(filter_str, iface = interface, linktype = linktype)
         return True
-    except Exception:
+    except Scapy_Exception:
         return False
+    except ImportError as e:
+        raise CaptureError("BPF filters need libpcap, which is not installed") from e
+    except (OSError, ValueError) as e:
+        raise CaptureError(f"Cannot check the BPF filter: {describe(e)}") from e
 ```
 
-Validate before capture starts, not when the user has already waited 5 minutes.
+Two details decide whether the answer is right:
+
+- **The interface.** `arp` is a valid filter for a network card and an invalid one for a VPN tunnel, because packets in a tunnel have no Ethernet header that could say "ARP". So the filter is compiled for the interface that will be captured, or for Ethernet if none is given.
+- **The exception.** Only `Scapy_Exception` means that the filter is wrong. With `except Exception: return False`, a user whose system has no libpcap would be told that `tcp port 80` is invalid.
 
 **Mistake 2: Filter injection via unsanitized input**
 
 ```python
-# Bad - user can inject arbitrary filters  
+# Bad - user can inject arbitrary filters
 filter_expr = f"host {user_ip}"  # user_ip = "1.2.3.4 or (tcp port 1-65535)"
 ```
 
-From `filters.py:35-41`, validation catches this:
+Validation in `filters.py` catches this (shortened):
 
 ```python
 def _validate_ip_address(ip_address: str) -> None:
@@ -176,40 +186,57 @@ Layer 1: Link         (Ethernet)
 
 ### How It Works
 
-From `analyzer.py:14-48`, the identify_protocol function walks through layers:
+Each Scapy layer is a Python object with fields matching the protocol spec, and `layer.payload` is the layer inside it. `identify_protocol()` in `analyzer.py` starts at the IP header and looks at what it carries (shortened here):
 
 ```python
 def identify_protocol(packet: Packet) -> Protocol:
-    if packet.haslayer(DNS):
-        return Protocol.DNS
-    
-    if packet.haslayer(TCP):
-        tcp_layer = packet[TCP]
-        if tcp_layer.dport == Ports.HTTP or tcp_layer.sport == Ports.HTTP:
-            return Protocol.HTTP
-        if tcp_layer.dport == Ports.HTTPS or tcp_layer.sport == Ports.HTTPS:
+    ip_header = _find_ip_header(packet)
+    if ip_header is None:
+        return Protocol.ARP if packet.haslayer(ARP) else Protocol.OTHER
+
+    number, transport = _find_transport(ip_header)
+
+    if isinstance(transport, TCP | UDP):
+        ports = (transport.sport, transport.dport)
+        if isinstance(transport.payload, DNS):
+            return Protocol.DNS
+        if isinstance(transport, TCP) and Ports.HTTPS in ports:
             return Protocol.HTTPS
-        return Protocol.TCP
+
+    return PROTOCOLS_BY_NUMBER.get(number, Protocol.OTHER)
 ```
 
-Scapy's layer system lets you check `packet.haslayer(TCP)` and access fields like `packet[TCP].dport`. Each layer is a Python object with fields matching the protocol spec.
-
-The extraction happens in `analyzer.py:51-103`:
+The extraction in `extract_packet_info()` uses the same two helpers:
 
 ```python
-def extract_packet_info(packet: Packet) -> PacketInfo | None:
-    if packet.haslayer(Ether):
-        ether_layer = packet[Ether]
-        src_mac = ether_layer.src
-        dst_mac = ether_layer.dst
-    
-    if packet.haslayer(IP):
-        ip_layer = packet[IP]
-        src_ip = ip_layer.src
-        dst_ip = ip_layer.dst
+def extract_packet_info(packet: Packet) -> PacketInfo:
+    if isinstance(packet, Ether):
+        src_mac = packet.src
+        dst_mac = packet.dst
+
+    ip_header = _find_ip_header(packet)
+    if ip_header is not None:
+        src_ip = ip_header.src
+        dst_ip = ip_header.dst
 ```
 
 Each layer provides different information. Link layer gives MAC addresses, network layer gives IPs, transport layer gives ports.
+
+### Packets Inside Packets
+
+`packet.haslayer(DNS)` searches a packet all the way down, and that can go too far. When a DNS server is down, its host answers with an ICMP "port unreachable" message that quotes the query it could not deliver. `haslayer(DNS)` is true for that error, so it would be counted as DNS traffic at the moment DNS stops working. Tunnels have the same shape: a GRE packet from one router to another carries a complete packet between two other hosts.
+
+`_find_ip_header()` therefore returns the outermost IP header, and `_find_transport()` only looks at the header directly behind it. The ICMP error counts as ICMP and the tunnel as OTHER, both between the hosts that really exchanged them. The MAC addresses follow the same rule: they come from the packet itself if it is an Ethernet frame, and never from a frame inside a tunnel.
+
+### IPv6
+
+An IPv4 header states what it carries in its protocol field. IPv6 replaced that field with "next header", which can point at an extension header first (hop-by-hop options, routing, fragment, destination options). Each of those has a next header field of its own, so the protocol is at the end of a chain:
+
+```
+IPv6 (next: 0) → Hop-by-Hop (next: 44) → Fragment (next: 17) → UDP
+```
+
+`_find_transport()` follows the chain. IPv6 also brought its own ICMP with its own number, 58 instead of 1. The analyzer counts both as `Protocol.ICMP`.
 
 ### Common Attacks
 
@@ -221,7 +248,7 @@ Each layer provides different information. Link layer gives MAC addresses, netwo
 
 ### Real World Example
 
-The 2013 Snowden revelations showed NSA's XKEYSCORE system performing protocol analysis at scale. It captured metadata from all layers (IPs, ports, protocols, certificate details) and correlated it for target identification. You didn't need to decrypt traffic to identify users and map network relationships.
+The 2013 Snowden revelations showed NSA's XKEYSCORE system performing protocol analysis at scale. It stored all the traffic of a collection site for a few days and indexed it by what protocol analysis can extract: IP addresses, ports, email addresses, phone numbers, logins, and HTTP requests. You didn't need to decrypt traffic to identify users and map network relationships.
 
 ## Thread Safety and Concurrency
 
@@ -233,7 +260,7 @@ Thread-safe code can be called from multiple threads simultaneously without corr
 
 Packet capture is inherently concurrent. Packets arrive asynchronously while you're processing previous packets. Drop packets and you miss security events. Block the capture thread and you drop packets. The solution is producer-consumer threading with a queue buffer.
 
-From `capture.py:46-62`:
+From `CaptureEngine` in `capture.py`:
 
 ```python
 def __init__(
@@ -242,15 +269,13 @@ def __init__(
     on_packet: Callable[[PacketInfo], None] | None = None,
     queue_size: int = CaptureDefaults.QUEUE_SIZE,
 ) -> None:
-    self._queue: Queue[Packet] = Queue(maxsize = queue_size)
+    self._queue: Queue[Packet | None] = Queue(maxsize = queue_size)
     self._stats = StatisticsCollector()
-    self._stop_event = threading.Event()
-    self._packet_count = 0
     self._dropped_packets = 0
     self._count_lock = threading.Lock()
 ```
 
-The Queue is thread-safe by default. The lock protects counter variables that multiple threads modify.
+The Queue is thread-safe by default. The lock protects the drop counter, which more than one thread changes.
 
 ### How It Works
 
@@ -269,16 +294,18 @@ Producer Thread          Consumer Thread
 
 The queue decouples threads. Producer never blocks on slow processing. Consumer processes at its own pace. Buffer size determines memory usage versus packet loss tradeoff.
 
-From `statistics.py:47-67`, the collector uses a lock for thread safety:
+The collector in `statistics.py` uses a lock for thread safety (shortened here):
 
 ```python
 def record_packet(self, packet: PacketInfo) -> None:
     with self._lock:
+        self._check_bandwidth_sample(packet.timestamp)
+
         self._total_packets += 1
         self._total_bytes += packet.size
         self._interval_packets += 1
         self._interval_bytes += packet.size
-        
+
         self._protocol_counts[packet.protocol] += 1
         self._protocol_bytes[packet.protocol] += packet.size
 ```
@@ -291,7 +318,7 @@ The `with self._lock:` ensures only one thread modifies statistics at a time. Wi
 ```python
 # Bad - race condition on packet_count
 def _process_packet(self, packet):
-    self.packet_count += 1  # Not atomic! 
+    self.packet_count += 1  # Not atomic!
 ```
 
 Multiple threads read-modify-write the same variable. Thread A reads 100, Thread B reads 100, both write 101. You lost a count. Use locks or atomic operations.
@@ -303,7 +330,7 @@ with self._lock:
     write_to_disk(data)  # File I/O with lock held
 ```
 
-Locks serialize execution. Hold them only during the critical section, never during I/O or expensive computation. From `statistics.py:127-143`, the lock protects data copying, not computation:
+Locks serialize execution. Hold them only during the critical section, never during I/O or expensive computation. In `statistics.py`, the lock protects data copying, not computation:
 
 ```python
 def get_statistics(self) -> CaptureStatistics:
@@ -325,11 +352,11 @@ A network baseline describes normal behavior: typical protocol ratios, bandwidth
 
 ### Why It Matters
 
-The 2010 Stuxnet worm spread via USB drives but communicated with command and control servers over HTTP. Network baselines would have flagged unusual HTTP connections from industrial control systems that normally never access the internet. Anomaly detection catches threats that signature-based systems miss.
+The 2010 Stuxnet worm spread via USB drives but communicated with command and control servers over HTTP. The computers it was after, which program industrial machines, were unlikely to have internet access. Many other infected PCs did, and a baseline of their traffic could have flagged connections to two soccer-themed domains that nobody had contacted before. Anomaly detection catches threats that signature-based systems miss.
 
 ### How It Works
 
-This project collects the data needed for baseline establishment. From `models.py:95-123`, CaptureStatistics tracks:
+This project collects the data needed for baseline establishment. `CaptureStatistics` in `models.py` tracks:
 
 ```python
 @dataclass(slots = True)
@@ -342,7 +369,7 @@ class CaptureStatistics:
 
 Protocol distribution shows normal traffic mix. If your network is usually 60% TCP, 30% UDP, 10% other, a sudden shift to 90% ICMP indicates something wrong (possibly a ping flood).
 
-Endpoint statistics track who talks to whom. From `statistics.py:82-96`:
+Endpoint statistics track who talks to whom. From `statistics.py`:
 
 ```python
 def _update_endpoint(
@@ -355,7 +382,7 @@ def _update_endpoint(
         self._endpoints[ip_address] = EndpointStats(
             ip_address = ip_address
         )
-    
+
     endpoint = self._endpoints[ip_address]
     endpoint.bytes_sent += sent_bytes
     endpoint.bytes_received += received_bytes
@@ -372,11 +399,11 @@ Track per-IP bandwidth over time. A workstation suddenly transferring gigabytes 
 
 **Behavioral analysis:**
 - Track communication graphs (who talks to whom)
-- Alert on new connections to unusual destinations  
+- Alert on new connections to unusual destinations
 - Detect lateral movement in breaches
 
 **Time series analysis:**
-- Sample bandwidth every second (`statistics.py:112-127`)
+- Sample bandwidth every second (`_check_bandwidth_sample()` in `statistics.py`)
 - Look for sudden spikes or drops
 - DDoS attacks show as dramatic rate increases
 
@@ -404,9 +431,9 @@ You need raw sockets to see packets. BPF makes it efficient. Protocol analysis e
 
 This project addresses:
 
-- **A01:2021 - Broken Access Control** - Packet capture requires explicit privilege checking. The code validates CAP_NET_RAW on Linux, Administrator on Windows, and fails clearly when permissions are insufficient (`capture.py:341-375`).
+- **A01:2021 - Broken Access Control** - Packet capture requires explicit privilege checking. The code validates CAP_NET_RAW on Linux, Administrator on Windows, and fails clearly when permissions are insufficient (`check_capture_permissions()` in `capture.py`).
 
-- **A04:2021 - Insecure Design** - Producer-consumer pattern with bounded queues prevents resource exhaustion. Queue size limits memory usage even under packet floods (`capture.py:46-47`).
+- **A04:2021 - Insecure Design** - Producer-consumer pattern with bounded queues prevents resource exhaustion. Queue size limits memory usage even under packet floods (`CaptureEngine` in `capture.py`).
 
 ### MITRE ATT&CK
 
@@ -422,37 +449,38 @@ Relevant techniques:
 
 Common weakness enumerations covered:
 
-- **CWE-362 - Concurrent Execution using Shared Resource with Improper Synchronization** - The project demonstrates proper locking patterns for shared statistics. Race conditions in packet counters would cause incorrect metrics (`statistics.py:47-67`).
+- **CWE-362 - Concurrent Execution using Shared Resource with Improper Synchronization** - The project demonstrates proper locking patterns for shared statistics. Race conditions in packet counters would cause incorrect metrics (`StatisticsCollector` in `statistics.py`).
 
-- **CWE-400 - Uncontrolled Resource Consumption** - Bounded queue with configurable size prevents memory exhaustion during traffic spikes. Production systems need backpressure mechanisms (`capture.py:77-80`).
+- **CWE-400 - Uncontrolled Resource Consumption** - Bounded queue with configurable size prevents memory exhaustion during traffic spikes. Production systems need backpressure mechanisms (`_enqueue_packet()` in `capture.py`).
 
 ## Real World Examples
 
 ### Case Study 1: Anthem Health Insurance Breach (2015)
 
-Attackers compromised Anthem's network and exfiltrated 78.8 million records over several months. Network monitoring detected unusual database-to-external connections but alerts were ignored. Proper packet capture and baseline analysis would have flagged:
+Attackers got into the health insurer's network with phishing emails to a subsidiary and stole the records of 78.8 million people between December 2014 and January 2015. It was not a monitoring system that raised the alarm. A database administrator noticed a query that ran under his account and that he had not started. The US health department later found that Anthem's procedures for reviewing the activity on its systems were insufficient.
 
-- Database servers initiating outbound HTTPS connections (unusual behavior)
-- Large data transfers during off hours (bandwidth anomaly)
-- Connections to newly registered domains (reputation-based detection)
+A baseline of normal traffic gives such a review something to compare with. The questions it could have answered here:
 
-The breach cost $115 million in settlements. Network visibility through packet analysis isn't optional for sensitive data environments.
+- Does this database server usually send this much data, and at this hour?
+- Has it ever talked to the host that receives the data?
+- Does the volume that leaves the network fit the size of the workforce that is online?
+
+Anthem paid $115 million to settle a class action and another $16 million to the health department.
 
 ### Case Study 2: SolarWinds Supply Chain Attack (2020)
 
-The SUNBURST backdoor communicated via DNS for command and control. It resolved subdomains of avsvmcloud.com to receive instructions. Traditional defenses missed this because:
+The SUNBURST backdoor reached its victims inside signed updates of the Orion monitoring software. It asked DNS for subdomains of avsvmcloud.com, and the answers told it whether to go on and which server to contact next. Traditional defenses missed this because:
 
-- DNS is allowed outbound on all networks
-- TLS encryption hid HTTP callback payload
-- Legitimate software (Orion) was doing the communication
+- DNS is allowed outbound on nearly every network
+- The backdoor slept for up to two weeks and then left minutes to hours between its queries, so there was no spike to see
+- Its HTTP traffic imitated the telemetry of Orion, the legitimate software it was hiding in
 
-However, packet-level analysis revealed anomalies:
+The queries were visible in every packet capture, though:
 
-- Unusual volume of DNS queries from servers
-- Subdomains with high entropy (random-looking)
-- DNS responses with suspiciously long TTLs
+- The subdomains looked random, and part of each one was the encoded name of the victim's internal domain
+- An Orion server asked for a domain that it had never needed before the update
 
-Network monitoring tools using packet capture techniques eventually identified compromised systems by analyzing DNS metadata patterns, not payload content.
+That encoding worked in both directions. Once it was understood, stored DNS queries showed which organizations had the backdoor, without a look at a single payload.
 
 ## Testing Your Understanding
 
@@ -482,4 +510,4 @@ If these questions feel unclear, re-read the relevant sections. The implementati
 
 **Historical context:**
 
-- **"A Look Back at 'Security Problems in the TCP/IP Protocol Suite'" (Bellovin, 1989)** - Shows that many network attacks are decades old. Protocol design flaws from 1989 still affect security today. Understanding the history prevents repeating mistakes.
+- **"A Look Back at 'Security Problems in the TCP/IP Protocol Suite'" (Bellovin, 2004)** - The author comments on his own paper from 1989. Shows that many network attacks are decades old. Protocol design flaws from 1989 still affect security today. Understanding the history prevents repeating mistakes.

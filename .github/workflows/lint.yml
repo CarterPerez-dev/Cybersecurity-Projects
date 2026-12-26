@@ -62,6 +62,9 @@ jobs:
           - name: ai-threat-detection-backend
             type: ruff
             path: PROJECTS/advanced/ai-threat-detection/backend
+          - name: rveng
+            type: ruff
+            path: PROJECTS/advanced/rveng
           - name: linux-ebpf-security-tracer
             type: ruff
             path: PROJECTS/beginner/linux-ebpf-security-tracer
@@ -149,6 +152,9 @@ jobs:
           - name: steganography-multi-tool
             type: go
             path: PROJECTS/beginner/steganography-multi-tool
+          - name: security-news-scraper
+            type: go
+            path: PROJECTS/intermediate/security-news-scraper
           # Nim
           - name: credential-enumeration
             type: nim
@@ -270,16 +276,20 @@ jobs:
         GOTOOLCHAIN: go1.26.5
       run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
-    # Nim Setup
-    - name: Setup Nim
+    # Nim Setup. The release binaries, because nimble compiles the newest nph,
+    # and that can ask for another compiler and format differently
+    - name: Install Nim 2.4.4 and nph 0.7.0
       if: matrix.type == 'nim'
       run: |
-        curl https://nim-lang.org/choosenim/init.sh -sSf | bash -s -- -y
-        echo "$HOME/.nimble/bin" >> "$GITHUB_PATH"
-
-    - name: Install nph
-      if: matrix.type == 'nim'
-      run: nimble install -y nph
+        curl -fsSL --retry 3 -o /tmp/nim.tar.xz https://nim-lang.org/download/nim-2.4.4-linux_x64.tar.xz
+        curl -fsSL --retry 3 -o /tmp/nph.tar.gz https://github.com/arnetheduck/nph/releases/download/v0.7.0/nph-linux_x64.tar.gz
+        sha256sum --check <<'SUMS'
+        8b6b8f7c633d2dd90051dbf22ab3b7cbac24a59d33dcf9a6426dceac2ac4ecd2  /tmp/nim.tar.xz
+        1a01337e704e18471cf5d584547ff82ce92cb54df1e44b25c5027c73cc67479f  /tmp/nph.tar.gz
+        SUMS
+        tar -xJf /tmp/nim.tar.xz -C "$HOME"
+        tar -xzf /tmp/nph.tar.gz -C "$HOME/nim-2.4.4/bin"
+        echo "$HOME/nim-2.4.4/bin" >> "$GITHUB_PATH"
 
     # Pinned so a new clippy release cannot fail unchanged code. Dependabot
     # ignores this action: it publishes branches for Rust versions that do
@@ -329,10 +339,15 @@ jobs:
         mkdir -p bin
         crystal build lib/ameba/bin/ameba.cr -o bin/ameba
 
-    # V (Vlang) Setup (no check-latest — master drift breaks fmt parity)
-    - name: Install V
+    # V (Vlang) Setup. The release binary, because setup-v builds the newest
+    # source and the rules of v fmt change between builds
+    - name: Install V 0.5.1
       if: matrix.type == 'v'
-      uses: vlang/setup-v@v1.7
+      run: |
+        curl -fsSL -o /tmp/v.zip https://github.com/vlang/v/releases/download/0.5.1/v_linux.zip
+        echo '0c35c79343b308e0415619d8e6d8da340c6a24c18331123553cc686ffb18abf4  /tmp/v.zip' | sha256sum --check
+        unzip -q /tmp/v.zip -d "$HOME"
+        echo "$HOME/v" >> "$GITHUB_PATH"
 
     # C++ Setup (pinned clang-format via PyPI wheel — apt patch versions drift)
     - name: Install clang-format and cppcheck
@@ -509,21 +524,19 @@ jobs:
         cat crystal-output.txt
       continue-on-error: true
 
-    # V Linting (v fmt is advisory — formatter rules drift between V builds even
-    # within the same version string, making strict fmt parity impractical. v vet
-    # is stable across builds and remains the pass/fail gate.)
-    - name: Run v fmt (advisory) and v vet
+    # V Linting
+    - name: Run v fmt and v vet
       if: matrix.type == 'v'
       id: v
       run: |
         V_OK=true
-        echo "Running v fmt -diff src/ (advisory)..."
-        v fmt -diff src/ > v-output.txt 2>&1 || true
-        echo "Running v fmt -verify src/ (advisory)..."
-        if v fmt -verify src/ >> v-output.txt 2>&1; then
+        echo "Running v fmt -verify src/..."
+        if v fmt -verify src/ > v-output.txt 2>&1; then
           echo "v fmt: no issues"
         else
-          echo "v fmt: formatting suggestions found (advisory — not failing the job)"
+          V_OK=false
+          echo "v fmt: issues found"
+          v fmt -diff src/ >> v-output.txt 2>&1 || true
         fi
         echo "Running v vet src/..."
         if v vet src/ >> v-output.txt 2>&1; then
@@ -781,10 +794,10 @@ jobs:
           echo "## Lint Results: ${{ matrix.name }}"
           echo ''
           if [[ "${{ env.V_PASSED }}" == "true" ]]; then
-            echo '### v vet: **Passed** (v fmt advisory)'
-            echo 'No V vet issues found. See output for v fmt suggestions.'
+            echo '### v fmt and v vet: **Passed**'
+            echo 'No V issues found.'
           else
-            echo '### v vet: **Issues Found**'
+            echo '### v fmt and v vet: **Issues Found**'
             echo '<details><summary>View output</summary>'
             echo ''
             echo '```'

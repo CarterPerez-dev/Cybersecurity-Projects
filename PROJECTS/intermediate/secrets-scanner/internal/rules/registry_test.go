@@ -10,6 +10,8 @@ Tests:
   Duplicate registration panics
   All() returns rules sorted alphabetically by ID
   Disable removes rule from Get and All, and reduces Len
+  EnableOnly leaves only the named rules, and treats the entropy scan as one
+  Has knows registered rules and the entropy scan, disabled or not
   MatchKeywords returns only enabled rules with matching keywords, case-insensitively
   MatchKeywords skips disabled rules even when the keyword matches
   Replace overwrites an existing rule by ID
@@ -95,6 +97,36 @@ func TestRegistryDisable(t *testing.T) {
 	all := reg.All()
 	require.Len(t, all, 1)
 	assert.Equal(t, "keep", all[0].ID)
+}
+
+func TestRegistryEnableOnly(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	reg.Register(testRule("keep", []string{"a"}))
+	reg.Register(testRule("drop", []string{"a"}))
+
+	reg.EnableOnly("keep")
+	assert.False(t, reg.IsDisabled("keep"))
+	assert.True(t, reg.IsDisabled("drop"))
+	assert.True(t, reg.IsDisabled(EntropyRule.ID))
+	assert.Equal(t, 1, reg.Len())
+	assert.Len(t, reg.MatchKeywords("a"), 1)
+
+	reg.EnableOnly("drop", EntropyRule.ID)
+	assert.True(t, reg.IsDisabled("keep"))
+	assert.False(t, reg.IsDisabled("drop"))
+	assert.False(t, reg.IsDisabled(EntropyRule.ID))
+}
+
+func TestRegistryHas(t *testing.T) {
+	t.Parallel()
+	reg := NewRegistry()
+	reg.Register(testRule("known", []string{"a"}))
+	reg.Disable("known", "unknown")
+
+	assert.True(t, reg.Has("known"))
+	assert.True(t, reg.Has(EntropyRule.ID))
+	assert.False(t, reg.Has("unknown"))
 }
 
 func TestRegistryMatchKeywords(t *testing.T) {
@@ -216,7 +248,23 @@ func TestGlobalPathAllowlist(t *testing.T) {
 		"Gemfile.lock",
 		"poetry.lock",
 		"Pipfile.lock",
+		"uv.lock",
+		"backend/uv.lock",
+		"pdm.lock",
+		"pixi.lock",
+		"pylock.toml",
+		"pylock.dev.toml",
+		"conda-lock.yml",
+		"bun.lock",
 		"bun.lockb",
+		"rebar.lock",
+		"shard.lock",
+		"stack.yaml.lock",
+		"packages.lock.json",
+		"gradle.lockfile",
+		"Package.resolved",
+		"infra/.terraform.lock.hcl",
+		"MODULE.bazel.lock",
 		".svn/entries",
 		".hg/store/data",
 		"__pycache__/module.cpython-313.pyc",
@@ -234,6 +282,9 @@ func TestGlobalPathAllowlist(t *testing.T) {
 		"config.yaml",
 		".env",
 		"internal/auth/handler.go",
+		"src/lock.go",
+		"secrets.lock",
+		"pyproject.toml",
 	}
 
 	for _, path := range allowed {
@@ -276,9 +327,6 @@ func TestGlobalValueAllowlist(t *testing.T) {
 		"CHANGEME",
 		"none",
 		"undefined",
-		"<YOUR_API_KEY>",
-		"<REPLACE_ME>",
-		"<INSERT_TOKEN>",
 		"00000000000000000000",
 		"1111111111111111",
 		"REDACTED",
@@ -298,6 +346,8 @@ func TestGlobalValueAllowlist(t *testing.T) {
 		"sk_live_4eC39HqLyjWDarjtT1",
 		"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZab",
 		"xK9mP2vL5nQ8",
+		"{xK9mP2vL5nQ8}",
+		"<xK9mP2vL5nQ8>",
 	}
 
 	for _, val := range allowed {

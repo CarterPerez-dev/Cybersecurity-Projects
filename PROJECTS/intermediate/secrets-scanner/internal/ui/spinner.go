@@ -7,7 +7,8 @@ Braille-frame terminal spinner with goroutine lifecycle management
 Animates a 10-frame Braille spinner at 80ms intervals using a background
 goroutine. Start() and Stop() are safe to call concurrently. The cursor is
 hidden during animation and restored on Stop(). Used to indicate scan progress
-when verbose mode is off.
+when verbose mode is off. Draws on stderr, because stdout belongs to the
+report, and only when stderr is a terminal.
 
 Key exports:
   Spinner - spinner with Start() and Stop() methods
@@ -22,9 +23,15 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	hideCursor = "\033[?25l"
+	showCursor = "\033[?25h"
 )
 
 var frames = []string{
@@ -46,6 +53,10 @@ func NewSpinner(msg string) *Spinner {
 }
 
 func (s *Spinner) Start() {
+	if !isTerminal(os.Stderr) {
+		return
+	}
+
 	s.mu.Lock()
 	if s.active {
 		s.mu.Unlock()
@@ -73,8 +84,8 @@ func (s *Spinner) Stop() {
 
 func (s *Spinner) run() {
 	defer s.wg.Done()
-	defer fmt.Print("\033[?25h")
-	fmt.Print("\033[?25l")
+	defer fmt.Fprint(os.Stderr, showCursor)
+	fmt.Fprint(os.Stderr, hideCursor)
 
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
@@ -84,11 +95,11 @@ func (s *Spinner) run() {
 		select {
 		case <-s.done:
 			clearLine()
-			fmt.Print("\033[?25h")
 			return
 		case <-ticker.C:
 			frame := frames[idx%len(frames)]
-			fmt.Printf(
+			fmt.Fprintf(
+				os.Stderr,
 				"\r  %s %s",
 				CyanBold(frame),
 				HiMagenta(s.msg),
@@ -99,5 +110,10 @@ func (s *Spinner) run() {
 }
 
 func clearLine() {
-	fmt.Print("\r" + strings.Repeat(" ", 80) + "\r")
+	fmt.Fprint(os.Stderr, "\r"+strings.Repeat(" ", 80)+"\r")
+}
+
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

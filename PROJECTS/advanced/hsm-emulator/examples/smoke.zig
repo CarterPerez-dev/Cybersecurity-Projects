@@ -240,7 +240,7 @@ pub fn main() !void {
     if (f.C_Verify.?(h, &hmsg, hmsg.len, &sig, siglen) != ck.CKR_SIGNATURE_INVALID) return error.HmacTamperNotDetected;
 
     var kt_aes: ck.CK_KEY_TYPE = ck.CKK_AES;
-    var aes_val = [_]u8{0} ** 32;
+    var aes_val: [32]u8 = @splat(0);
     for (0..32) |j| aes_val[j] = @intCast(j);
     var aes_tmpl = [_]ck.CK_ATTRIBUTE{
         .{ .type = ck.CKA_CLASS, .pValue = &class_secret, .ulValueLen = @sizeOf(ck.CK_OBJECT_CLASS) },
@@ -557,7 +557,7 @@ pub fn main() !void {
 
     var de_sha = ck.CK_MECHANISM{ .mechanism = ck.CKM_SHA256, .pParameter = null, .ulParameterLen = 0 };
     var dual_pt = "dual-function plaintext spanning blocks".*;
-    var de_iv = [_]u8{1} ** 16;
+    var de_iv: [16]u8 = @splat(1);
     var de_cbcpad = ck.CK_MECHANISM{ .mechanism = ck.CKM_AES_CBC_PAD, .pParameter = &de_iv, .ulParameterLen = de_iv.len };
     try check("C_DigestInit(DigestEncrypt)", f.C_DigestInit.?(h, &de_sha));
     try check("C_EncryptInit(DigestEncrypt)", f.C_EncryptInit.?(h, &de_cbcpad, h_aes));
@@ -589,7 +589,7 @@ pub fn main() !void {
     if (de_backlen != dual_pt.len or !std.mem.eql(u8, de_back[0..de_backlen], &dual_pt)) return error.DualEncryptRoundTrip;
 
     var dd_pt = "thirty-two-byte aligned message!".*;
-    var dd_iv = [_]u8{2} ** 16;
+    var dd_iv: [16]u8 = @splat(2);
     var dd_cbc = ck.CK_MECHANISM{ .mechanism = ck.CKM_AES_CBC, .pParameter = &dd_iv, .ulParameterLen = dd_iv.len };
     var dd_ct: [48]u8 = undefined;
     var dd_ctlen: ck.CK_ULONG = dd_ct.len;
@@ -615,7 +615,7 @@ pub fn main() !void {
     if (!std.mem.eql(u8, dd_dig[0..32], dd_ref[0..32])) return error.DualDecryptDigestMismatch;
 
     var sv_pt = "verify-after-decrypt aligned!!!!".*;
-    var sv_iv = [_]u8{3} ** 16;
+    var sv_iv: [16]u8 = @splat(3);
     var sv_cbc = ck.CK_MECHANISM{ .mechanism = ck.CKM_AES_CBC, .pParameter = &sv_iv, .ulParameterLen = sv_iv.len };
     try check("C_SignInit(SignEncrypt)", f.C_SignInit.?(h, &hmac_mech, h_hmac));
     try check("C_EncryptInit(SignEncrypt)", f.C_EncryptInit.?(h, &sv_cbc, h_aes));

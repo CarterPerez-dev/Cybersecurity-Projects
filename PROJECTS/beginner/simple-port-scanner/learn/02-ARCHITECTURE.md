@@ -14,7 +14,8 @@ This document breaks down how the port scanner is designed and why asynchronous 
 │        PortScanner Object           │
 │   - Configuration Management        │
 │   - Work Queue (ports to scan)      │
-│   - Thread/Concurrency Control      │
+│   - Concurrency Control             │
+│   - Result Output                   │
 └──────────────┬──────────────────────┘
                │
                ▼
@@ -43,23 +44,23 @@ This document breaks down how the port scanner is designed and why asynchronous 
 
 **Command Line Interface (main.cpp)**
 - Purpose: Parse user input and initialize the scanner with configuration
-- Responsibilities: Validate arguments, set defaults, display help text and usage examples
+- Responsibilities: Read arguments, set defaults, display help text and usage examples, turn any error into a message and exit status 1
 - Interfaces: Creates and configures a `PortScanner` object, then calls `start()` and `run()`
 
 **PortScanner Controller (PortScanner class)**
 - Purpose: Orchestrate the scanning process and manage concurrent operations
-- Responsibilities: Maintain work queue of ports to scan, enforce thread limits, track statistics (open/closed/filtered counts), provide result formatting
+- Responsibilities: Check the options, maintain work queue of ports to scan, limit how many connections are open at once, track statistics (open/closed/filtered counts), print the results
 - Interfaces: Exposes `set_options()`, `start()`, and `run()` methods; internally uses Boost.Asio primitives
 
 **Boost.Asio io_context**
 - Purpose: Event loop that drives all async operations
-- Responsibilities: Schedule async socket operations and timer callbacks, dispatch completion handlers when I/O completes, manage execution strand for thread safety
+- Responsibilities: Schedule async socket operations and timer callbacks, dispatch completion handlers when I/O completes
 - Interfaces: Provides async_connect, async_read_some, and async_wait operations that our scanner uses
 
-**Socket and Timer Pair**
-- Purpose: Each port scan uses one socket (for connection) and one timer (for timeout)
-- Responsibilities: Socket attempts TCP connection; timer races against socket to detect filtered ports
-- Interfaces: Completion handlers fire when either socket connects/fails or timer expires
+**Probe (socket and timer pair)**
+- Purpose: One `Probe` object holds everything needed to scan one port: the port number, a socket, a timer, and a buffer for the banner
+- Responsibilities: The socket attempts the TCP connection and reads the banner; the timer closes the socket if that takes too long
+- Interfaces: Every completion handler captures a `std::shared_ptr<Probe>`, which keeps the whole probe alive until its last handler has run
 
 ## Data Flow
 
@@ -67,62 +68,36 @@ This document breaks down how the port scanner is designed and why asynchronous 
 
 Step by step walkthrough of what happens when you run `./simplePortScanner -i 192.168.1.1 -p 80-443`:
 ```
-1. main.cpp:12-23 → Parse command line arguments
-   Extracts IP (192.168.1.1), port range (80-443), thread count (default 100), timeout (default 2 sec)
+1. main() → Parse command line arguments
+   Extracts IP (192.168.1.1), port list (80-443), connection limit (default 100), timeout (default 2 sec)
 
-2. main.cpp:37-40 → Initialize PortScanner
-   Calls set_options() which resolves DNS to IP address endpoint
+2. PortScanner::set_options() → Check the options
+   parse_ports() turns "80-443" into a set of 364 port numbers
+   The resolver turns the domain name or IP into a tcp::endpoint
 
-3. PortScanner.cpp:77-82 → setup_queue()
-   Fills queue with ports 80, 81, 82, ... 443 (364 ports total)
+3. PortScanner::start() → Fill the queue and post the first work
+   setup_queue() puts ports 80, 81, 82, ... 443 into the queue
+   Posts one call to scan() per allowed connection, so 100 here
 
-4. PortScanner.cpp:109-115 → start()
-   Posts MAX_THREADS work items to io_context via strand
-   Each work item is a call to scan() function
+4. PortScanner::run() → Print the header, then call io.run()
+   io.run() blocks until no async operation is left
 
-5. main.cpp:41 → run()
-   Calls io.run() which blocks until all async operations complete
+5. PortScanner::scan() → Start one probe
+   Opens a socket, takes a port from the queue, starts the timer and the connection attempt
 
-6. PortScanner.cpp:123-165 → scan() (called MAX_THREADS times concurrently)
-   Pops port from queue, creates socket and timer, races them
-   
-   IF timeout expires first (line 130-136):
-       → Port is FILTERED
-       → Print result, decrement counter, recursively call scan() for next port
-   
-   IF connection succeeds (line 144-151):
-       → Port is OPEN
-       → Try banner grab (async_read_some)
-       → Print result with banner, decrement counter, call scan() again
-   
-   IF connection fails (line 153-158):
-       → Port is CLOSED
-       → Print result, decrement counter, call scan() again
+   IF connection succeeds, even if the service resets it right away:
+       → grab_banner() waits for the first bytes the service sends
+       → finish() reports the port as OPEN
 
-7. When queue is empty → io.run() completes → main.cpp:117-120 prints summary
-```
+   IF connection is refused:
+       → finish() reports the port as CLOSED
 
-Example with code references:
-```
-1. User runs command → main() (main.cpp:6)
-   Boost.Program_Options parses to variables
+   IF the timer closes the socket first, or the attempt fails in any other way:
+       → finish() reports the port as FILTERED
 
-2. Variables → PortScanner.set_options() (PortScanner.cpp:85-95)
-   DNS resolution happens: resolver.resolve(domainName, "")
-   Stores endpoint for later use
+6. PortScanner::finish() → Close the socket, print the row, count it, call scan() for the next port
 
-3. PortScanner.start() → Fills queue, posts work (PortScanner.cpp:109-115)
-   100 async scan() operations begin
-
-4. Each scan() → Creates socket + timer pair (PortScanner.cpp:123-127)
-   Both operations start simultaneously
-   Whoever completes first cancels the other
-
-5. Completion handler → Determines port state (PortScanner.cpp:129-165)
-   Prints result, decrements active counter, calls scan() to grab next port from queue
-
-6. Queue exhausted → io.run() returns (main.cpp:41)
-   Final statistics printed
+7. When queue is empty and every probe has finished → io.run() returns → run() prints summary
 ```
 
 ### Secondary DNS Resolution Flow
@@ -130,13 +105,15 @@ Example with code references:
 Before any port scanning happens, we resolve the domain name:
 ```
 1. User provides "-i scanme.nmap.org" → stored as string
-2. PortScanner.set_options() calls resolver.resolve(domainName, "")
-3. Boost.Asio performs DNS lookup (A or AAAA record)
-4. Result converted to tcp::endpoint with IP address
-5. All subsequent connections use this cached endpoint
+2. PortScanner::set_options() calls resolver.resolve(domainName, "", ec)
+3. The operating system looks up the IPv4 and IPv6 addresses (A and AAAA records)
+4. The first IPv4 address becomes the endpoint, or the first address of any kind if there is no IPv4 address
+5. run() prints that address, and all subsequent connections use it
 ```
 
-This happens synchronously at startup. If DNS fails, the program errors immediately before any scanning begins. For IP addresses (like 192.168.1.1), resolution is trivial and just validates format.
+IPv4 comes first because of `localhost`. It often resolves to the IPv6 address `::1` before `127.0.0.1`, while many local services listen only on `127.0.0.1`. Taking the first result would report those services as closed.
+
+This happens synchronously at startup. If DNS fails, the program reports the error and exits before any scanning begins. For IP addresses (like 192.168.1.1), resolution is trivial and just validates format.
 
 ## Design Patterns
 
@@ -147,75 +124,75 @@ Non-blocking I/O where operations return immediately and callbacks fire when com
 
 **Where we use it:**
 Every network operation in the scanner:
-- `async_connect` for TCP connections (PortScanner.cpp:138)
-- `async_read_some` for banner grabbing (PortScanner.cpp:143)
-- `async_wait` for timeout detection (PortScanner.cpp:128)
+- `async_connect` for TCP connections, in `scan()`
+- `async_wait` for timeout detection, in `scan()`
+- `async_read_some` for banner grabbing, in `grab_banner()`
 
 **Why we chose it:**
-Scanning 65,535 ports synchronously would take hours. Even at 100ms per port (fast local network), that's 1.8 hours. With async I/O and 100 concurrent operations, we complete in minutes. The pattern also scales - changing thread count is one parameter.
+Scanning 65,535 ports synchronously would take hours. Even at 100ms per port (a typical round trip to a distant host), that's 1.8 hours. With async I/O and 100 connections at a time, it's about a minute. The pattern also scales - changing the number of connections is one parameter.
 
 **Trade-offs:**
-- Pros: Massive concurrency with few actual threads, efficient resource usage, scales to thousands of simultaneous operations
+- Pros: Massive concurrency with a single thread, efficient resource usage, scales to thousands of simultaneous operations
 - Cons: More complex code flow (callbacks instead of linear logic), harder to debug (stack traces show async machinery), requires understanding of event loops
 
-Example implementation:
+Example implementation, from `scan()`:
 ```cpp
-// PortScanner.cpp:138-165
-socket->async_connect(endpoint, boost::asio::bind_executor(strand, 
-    [this, socket, timer, port, complete](boost::system::error_code ec) {
-        if (*complete) return;  // Timer already fired, ignore this
-        *complete = true;
-        timer->cancel();        // Stop the race, we won
-        
-        if (!ec) {
-            // Connection succeeded - port is OPEN
-            async_read_some(...);  // Try to grab banner
+probe->socket.async_connect(
+    tcp::endpoint(endpoint.address(), probe->port),
+    boost::asio::bind_executor(strand, [this, probe](const boost::system::error_code& ec) {
+        if (ec == boost::asio::error::connection_refused ||
+            connected_to_itself(probe->socket)) {
+            finish(*probe, closed_ports);
+        } else if (!ec || ec == boost::asio::error::connection_reset ||
+                   ec == boost::asio::error::broken_pipe) {
+            grab_banner(probe);
+        } else if (ec == boost::asio::error::operation_aborted) {
+            finish(*probe, filtered_ports);
         } else {
-            // Connection failed - port is CLOSED
-            print_result(...);
+            finish(*probe, filtered_ports, ec.message());
         }
-        scan();  // Tail recursion to get next port
-    }
-));
+    }));
 ```
 
-The lambda captures shared state (`socket`, `timer`, `complete` flag) and runs later when the connection attempt finishes. This non-linear flow enables concurrency.
+The lambda captures the probe and runs later when the connection attempt finishes. This non-linear flow enables concurrency.
 
 ### Work Queue with Fixed Concurrency
 
 **What it is:**
-A queue of pending work (ports to scan) with a fixed number of workers pulling from it. As each worker completes, it grabs the next item. This prevents spawning 65,535 threads and overwhelming the system.
+A queue of pending work (ports to scan) with a fixed number of workers pulling from it. As each worker completes, it grabs the next item. This prevents opening 65,535 sockets at once and overwhelming the system.
+
+A worker here is not a thread. It is a chain of handlers in which every finished probe starts the next one. The option that sets the number of workers is called `-t` or `--threads`, but it counts connections. The program itself runs on one thread.
 
 **Where we use it:**
-- Queue: `std::queue<uint16_t> q` (PortScanner.hpp:24) filled in `setup_queue()` (PortScanner.cpp:77-82)
-- Concurrency limit: `MAX_THREADS` (default 100) controls how many scans run simultaneously
-- Work grabbing: `scan()` pops from queue (PortScanner.cpp:123), processes, then calls itself recursively for next port
+- Queue: `std::queue<std::uint16_t> q`, filled in `setup_queue()`
+- Concurrency limit: `max_connections` (`-t`, default 100) controls how many probes run simultaneously
+- Work grabbing: `scan()` pops a port from the queue, and `finish()` calls `scan()` again once that port is done
 
 **Why we chose it:**
-Simple to understand and implement. The queue naturally handles work distribution - no complex scheduling logic. When a scan finishes quickly (closed port), the worker immediately grabs another. Slow scans (open ports with banner grabs) don't block other ports.
+Simple to understand and implement. The queue naturally handles work distribution - no complex scheduling logic. When a probe finishes quickly (closed port), the worker immediately grabs another. Slow probes (open ports with banner grabs) don't block other ports.
 
 **Trade-offs:**
-- Pros: Easy to reason about, automatic load balancing, simple thread limit enforcement
+- Pros: Easy to reason about, automatic load balancing, simple concurrency limit
 - Cons: Not perfectly efficient (if last few ports are slow, workers sit idle), doesn't prioritize interesting ports
 
 ### Strand for Thread Safety
 
 **What it is:**
-A Boost.Asio construct that serializes handler execution. When multiple async operations complete, the strand ensures their handlers don't run simultaneously. This provides thread safety without explicit locks.
+A Boost.Asio construct that serializes handler execution. Handlers that go through the same strand never run at the same time, even when several threads run the event loop. This provides thread safety without explicit locks.
 
 **Where we use it:**
 ```cpp
-// PortScanner.hpp:23
 boost::asio::strand<boost::asio::io_context::executor_type> strand{io.get_executor()};
 
-// All async operations wrapped in bind_executor(strand, ...)
-// PortScanner.cpp:111, 129, 139, 144
+// Every handler goes through the strand
 boost::asio::post(strand, [this]() { scan(); });
 boost::asio::bind_executor(strand, [...](...) { ... });
 ```
 
-**Why we chose it:**
-Multiple completion handlers modify shared state (`cnt`, `q`, statistics counters). Without synchronization, race conditions corrupt data. The strand guarantees that even though 100 operations run concurrently, their completion handlers execute one at a time.
+**Does this program need it?**
+Not yet. `run()` calls `io.run()` from a single thread, and one thread runs one handler at a time. A hundred connections are open at once, but their handlers take turns with or without a strand.
+
+It matters as soon as several threads call `io.run()`. Two handlers could then change `cnt`, `q`, or a counter at the same moment and corrupt it. The strand is already in place for that step. The exercise at the end of this document shows the difference.
 
 **Trade-offs:**
 - Pros: Thread-safe without manual locks, no risk of deadlock, clean code without mutex management
@@ -228,8 +205,8 @@ The scanner has three distinct layers:
 ┌────────────────────────────────────┐
 │    Presentation Layer              │
 │    - CLI parsing (main.cpp)        │
-│    - Output formatting             │
-│    - Color codes for terminal      │
+│    - Help text                     │
+│    - Error messages, exit status   │
 └────────────────────────────────────┘
            ↓
 ┌────────────────────────────────────┐
@@ -237,6 +214,7 @@ The scanner has three distinct layers:
 │    - PortScanner class             │
 │    - Scanning algorithm            │
 │    - State management (counters)   │
+│    - Result rows and summary       │
 └────────────────────────────────────┘
            ↓
 ┌────────────────────────────────────┐
@@ -249,11 +227,11 @@ The scanner has three distinct layers:
 
 ### Why Layers?
 
-Separation of concerns makes each component testable and replaceable:
+Separation of concerns tells you where a change belongs:
 
-- Want a GUI instead of CLI? Replace presentation layer, keep business logic.
-- Want to switch from Boost.Asio to raw POSIX sockets? Replace I/O layer, business logic unchanged.
-- Want to add different scan types (UDP, SYN scan)? Extend business logic without touching presentation.
+- Want a GUI instead of CLI? Replacing `main.cpp` is not enough, because `PortScanner` prints every result itself. First change `finish()` and `run()` so they hand the results to their caller. Challenges 1 and 4 start in the same place.
+- Want to add different scan types (UDP, SYN scan)? Each needs a new kind of probe in `PortScanner` and an option in `main.cpp` to select it.
+- Want to switch from Boost.Asio to raw POSIX sockets? `scan()`, `grab_banner()`, and `finish()` use Asio objects directly and would be rewritten. `main.cpp` and the port parser would stay as they are.
 
 ### What Lives Where
 
@@ -265,7 +243,8 @@ Separation of concerns makes each component testable and replaceable:
 **Business Logic Layer (PortScanner class):**
 - Files: `src/PortScanner.hpp`, `src/PortScanner.cpp`
 - Imports: Can import I/O layer (Boost.Asio), cannot import presentation layer
-- Forbidden: Must not handle command line parsing or output formatting (just returns data)
+- Also prints: The result rows, their colors, and the summary come from here
+- Forbidden: Must not handle command line parsing
 
 **I/O Layer (Boost.Asio):**
 - Files: External library (Boost)
@@ -278,40 +257,39 @@ This structure means main.cpp knows about PortScanner, PortScanner knows about A
 
 ### Port Queue Entry
 ```cpp
-// PortScanner.hpp:24
 std::queue<std::uint16_t> q;
 ```
 
 **Fields explained:**
-- Just the port number (0-65535) stored as `uint16_t` to save memory
-- Queue processed FIFO - ports scanned in order (80, 81, 82, ...)
+- Just the port number (1-65535) stored as `uint16_t` to save memory
+- Queue processed FIFO - ports are started in ascending order (80, 81, 82, ...)
 
 **Relationships:**
-- Populated by `parse_port()` which converts user input like "80-443" into individual port numbers
+- `parse_ports()` converts user input like "22,80-443" into a set of port numbers, which also removes duplicates
+- `setup_queue()` copies that set into the queue
 - Consumed by `scan()` which pops ports one at a time
 
 ### Scanner State
 ```cpp
-// PortScanner.hpp:25-29
-int cnt = 0;                // Active concurrent scans
-int MAX_THREADS = 0;        // Concurrency limit
-int open_ports = 0;         // Statistics
-int closed_ports = 0;
-int filtered_ports = 0;
+int cnt = 0;                           // Probes in flight
+int max_connections = 0;               // Concurrency limit
+State open_ports{"OPEN", GREEN};       // Name, color, and count
+State closed_ports{"CLOSED", RED};
+State filtered_ports{"FILTERED", ""};
 ```
 
 **Fields explained:**
-- `cnt`: How many `scan()` operations are currently in flight. Prevents spawning too many workers.
-- `MAX_THREADS`: User-configurable limit on concurrency. Defaults to 100 in main.cpp:15.
-- Statistics counters: Incremented as results come in, printed at the end for summary.
+- `cnt`: How many probes are currently in flight. Each one holds an open socket.
+- `max_connections`: User-configurable limit on concurrency. `main.cpp` defaults it to 100.
+- `State`: The name and color of a port state, together with the number of ports found in it.
 
 **Relationships:**
-- `cnt` guards the work queue - if `cnt >= MAX_THREADS`, no more scans start even if queue has ports
-- Statistics tracked per completion handler (PortScanner.cpp:135, 148, 156)
+- `cnt` guards the work queue - if `cnt >= max_connections`, no more probes start even if queue has ports
+- If the operating system refuses to open another socket, `scan()` lowers `max_connections` to the number of probes already in flight
+- `finish()` prints the name of the state and increments its count, so the rows and the summary always agree
 
 ### Well-Known Ports Map
 ```cpp
-// PortScanner.cpp:3-24
 const std::unordered_map<uint16_t, std::string> PortScanner::basicPorts{
     {21, "FTP"},
     {22, "SSH"},
@@ -326,8 +304,8 @@ const std::unordered_map<uint16_t, std::string> PortScanner::basicPorts{
 - Used for display only - doesn't affect scanning logic
 
 **Relationships:**
-- Looked up in completion handler (PortScanner.cpp:142) to show service name instead of just port number
-- Missing ports display as "---" (PortScanner.cpp:140)
+- Looked up in `finish()` to show service name next to the port number, whatever the state
+- Missing ports display as "---"
 
 ## Security Architecture
 
@@ -335,16 +313,18 @@ const std::unordered_map<uint16_t, std::string> PortScanner::basicPorts{
 
 What we're protecting against:
 
-1. **Accidental network disruption** - Scanning too aggressively could crash target systems or network equipment. Thread limits and timeouts prevent overwhelming targets.
+1. **Accidental network disruption** - Scanning too aggressively could crash target systems or network equipment. A limit on open connections keeps the load in check, and a mistyped port list is an error instead of a bigger scan than you asked for.
 
-2. **Legal liability** - Scanning networks you don't own is often illegal (CFAA in the US). The tool includes usage warnings to educate users about legal boundaries.
+2. **Legal liability** - Scanning networks you don't own can end in court. In Moulton v. VC3 (2000) a US judge found that a port scan alone did not violate the CFAA, but the man who ran it had been arrested and paid six-figure legal bills. The tool includes usage warnings to educate users about legal boundaries.
 
-3. **IDS/IPS detection** - While not stealth-focused, the scanner can be configured with lower thread counts and longer timeouts to reduce detection likelihood.
+3. **IDS/IPS detection** - While not stealth-focused, the scanner can be configured with fewer simultaneous connections to attract less attention.
+
+4. **Hostile targets** - The scanned host decides what its banner says. `printable()` escapes control characters, so a banner cannot move the cursor, erase rows, or fake a result.
 
 What we're NOT protecting against (out of scope):
 
 - **Detection avoidance** - This is a basic scanner. Advanced IDS will catch it. Stealth techniques (SYN scans, fragmentation, decoys) are out of scope for a beginner project.
-- **Target system DoS** - We limit threads but don't implement sophisticated rate limiting or backoff. A misconfigured scan could still overwhelm a weak target.
+- **Target system DoS** - We limit connections but don't implement sophisticated rate limiting or backoff. A misconfigured scan could still overwhelm a weak target.
 
 ### Defense Layers
 
@@ -363,23 +343,24 @@ If the firewall fails (misconfigured rule), IDS alerts the security team. If IDS
 
 ## Configuration
 
-### Environment Variables
+### Command Line Options
 
 This scanner uses command line arguments, not environment variables:
-```bash
-./simplePortScanner \
-  -i TARGET          # IP or domain name (default: 127.0.0.1)
-  -p PORT_RANGE      # "80" or "1-1024" or "22,80,443" (default: 1-1024)
-  -t THREADS         # Max concurrent scans (default: 100)
-  -e TIMEOUT         # Seconds to wait before marking filtered (default: 2)
-  -v                 # Verbose output (not yet implemented)
-  -h                 # Help message
-```
+
+| Option | Meaning | Default |
+|--------|---------|---------|
+| `-i` | IP or domain name. The `-i` may be left out. | `127.0.0.1` |
+| `-p` | Ports: `80`, `1-1024`, or `22,80,8000-8100` | `1-1024` |
+| `-t` | Max concurrent connections | `100` |
+| `-e` | Timeout per port in seconds, from 1 to 255 | `2` |
+| `-h` | Help message | |
+
+A value outside these rules is an error. The scanner prints what is wrong, scans nothing, and exits with status 1.
 
 ### Configuration Strategy
 
 **Development:**
-Use low thread counts (`-t 10`) and small port ranges (`-p 80-100`) to test without overwhelming your network. Scan localhost to verify functionality.
+Use low concurrency (`-t 10`) and small port ranges (`-p 80-100`) to test without overwhelming your network. Scan localhost to verify functionality.
 
 **Production:**
 Real scans use higher concurrency (`-t 200` or more) for speed. Adjust timeout based on network latency - local networks can use 1 second, internet scans need 3-5 seconds. Always get permission before scanning external hosts.
@@ -390,25 +371,27 @@ Real scans use higher concurrency (`-t 200` or more) for speed. Adjust timeout b
 
 Where this system gets slow under load:
 
-1. **Network latency dominates** - Even with high concurrency, you can't scan faster than the network round-trip time. On a 50ms latency connection, each port takes at least 50ms regardless of how many threads you use.
+1. **Network latency dominates** - Even with high concurrency, you can't scan faster than the network round-trip time. On a 50ms latency connection, each port takes at least 50ms regardless of how many connections you use.
 
-2. **DNS resolution is synchronous** - The initial `resolver.resolve()` call blocks. For domains with slow DNS, this delays scan start. Caching resolved IPs could help repeated scans.
+2. **Filtered ports cost a full timeout** - Every port that never answers holds its connection for the whole `-e` time. With the default settings, 1024 filtered ports take 22 seconds and all 65,535 take about 22 minutes.
+
+3. **DNS resolution is synchronous** - The initial `resolver.resolve()` call blocks. For domains with slow DNS, this delays scan start. Caching resolved IPs could help repeated scans.
 
 ### Optimizations
 
 What we did to make it faster:
 
-- **Asynchronous I/O**: The big win. Synchronous scanning of 10,000 ports at 100ms each = 16 minutes. Async with 100 threads = ~10 seconds.
+- **Asynchronous I/O**: The big win. Synchronous scanning of 10,000 ports at 100ms each = 17 minutes. Async with 100 connections at a time = ~10 seconds.
 
-- **Shared pointer optimization** (PortScanner.cpp:125-127): Socket and timer created as `std::shared_ptr`. Completion handlers capture these, ensuring lifetime management without manual cleanup.
+- **One object per probe**: `std::make_shared<Probe>` creates the socket, the timer, and the banner buffer together. Completion handlers capture that one pointer, ensuring lifetime management without manual cleanup.
 
 ### Scalability
 
 **Vertical scaling:**
-Increase MAX_THREADS (up to ~1000 before hitting file descriptor limits on most systems). More threads = more concurrent scans = faster completion, but with diminishing returns beyond network capacity.
+Raise `-t`. More connections = more concurrent probes = faster completion, but with diminishing returns beyond network capacity. The ceiling is the number of files a process may open, commonly 1024 (`ulimit -n` shows yours). Each connection takes one and the scanner needs 6 more, so 1018 connections fit under that limit. If you ask for more, the scanner prints a notice and carries on with as many as it could open.
 
 **Horizontal scaling:**
-Split IP ranges across multiple scanner instances. Scan 192.168.1.0/24 by running 4 instances each handling 64 IPs. This parallelizes the bottleneck (network latency) across machines.
+One run scans one host, so spread hosts across processes or machines. Scan 192.168.1.0/24 by starting one scanner per address. This parallelizes the bottleneck (network latency).
 
 ## Design Decisions
 
@@ -432,39 +415,65 @@ SYN scanning requires raw sockets, which need root privileges on Linux. This add
 ### Decision 2: Timer-Based Filtering vs. ICMP Analysis
 
 **What we chose:**
-Use timeout duration to infer filtered ports
+Use timeout duration to infer filtered ports, and accept the kernel's word when it reports an error sooner
 
 **Alternatives considered:**
-- Listen for ICMP "port unreachable" messages to distinguish closed from filtered
+- Listen for ICMP messages ourselves to learn which router or firewall rejected a probe
 - Send multiple probe types (SYN, ACK, FIN) and correlate responses
 
 **Why we chose timeouts:**
-ICMP listening requires raw sockets (again, root privileges). Packet filters often drop ICMP anyway, making it unreliable. Timeouts work everywhere and handle the common case (firewall silently drops packets) correctly.
+ICMP listening requires raw sockets (again, root privileges). Packet filters often send no ICMP at all, making it unreliable. Timeouts work everywhere and handle the common case (firewall silently drops packets) correctly.
+
+When an ICMP error such as "host unreachable" does arrive, the kernel ends the connection attempt with that error. The scanner reports the port as filtered right away and prints the reason.
 
 **Trade-offs:**
 - Pros: Works without privileges, handles filtered ports correctly, simple to implement
-- Cons: Adds latency to scans (must wait full timeout), can't distinguish "filtered by firewall" from "network down", false positives if network is just slow
+- Cons: Adds latency to scans (must wait full timeout), can't distinguish "filtered by firewall" from "host is down", false positives if network is just slow, and a firewall that rejects with ICMP "port unreachable" looks like a closed port
 
-### Decision 3: Recursive scan() vs. Worker Pool
+### Decision 3: Chained scan() Calls vs. Worker Pool
 
 **What we chose:**
-Recursive tail calls to `scan()` for work distribution
+Every finished probe calls `scan()` to start the next one
 
 **Alternatives considered:**
 - Pre-spawn N worker threads that loop pulling from queue
 - Use a thread pool library with work stealing
 
-**Why we chose recursion:**
-Fits naturally with async completion handlers. When a scan finishes, the completion handler just calls `scan()` again. The Boost.Asio event loop handles the scheduling.
+**Why we chose chaining:**
+Fits naturally with async completion handlers. When a probe finishes, `finish()` just calls `scan()` again. The Boost.Asio event loop handles the scheduling.
+
+It looks like recursion, but the stack does not grow. `scan()` starts the next operations and returns, and the event loop calls their handlers later. A scan of all 65,535 ports with `-t 1`, one probe after another, runs fine on a 64 KB stack (`ulimit -s 64`).
 
 **Trade-offs:**
 - Pros: Minimal code, no manual thread management, automatic work distribution
-- Cons: Stack depth increases (though tail call optimization helps), less control over worker lifecycle, harder to implement advanced scheduling
+- Cons: Less control over worker lifecycle, harder to implement advanced scheduling
 
 ## Next Steps
 
 Now that you understand the architecture:
 
 1. Read [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) for detailed code walkthrough showing how async operations coordinate
-2. Try modifying the concurrency model - what happens if you remove the strand? (Race conditions will corrupt counters)
+2. Find out when the strand matters, with the exercise below
 3. Experiment with timeout values to see how network latency affects scan duration
+
+### Exercise: When Does the Strand Matter?
+
+Removing the strand on its own changes nothing, because a single thread runs every handler. So give it more threads first. In `PortScanner::run()`, replace `io.run();` with this and include `<thread>`:
+```cpp
+std::vector<std::thread> threads;
+for (int i = 0; i < 4; i++) {
+    threads.emplace_back([this]() { io.run(); });
+}
+for (std::thread& thread : threads) {
+    thread.join();
+}
+```
+
+Scan all ports of your own machine with `-p 1-65535 -t 1000`. The three totals still add up to 65,535, because the strand lets only one handler run at a time.
+
+Now replace the strand in `PortScanner.hpp` with a plain executor and scan again:
+```cpp
+boost::asio::io_context::executor_type strand{io.get_executor()};
+```
+
+Handlers now run on four threads at once and change the queue and the counters without any protection. Expect the program to crash with a message such as `double free or corruption`, after scanning some ports twice.

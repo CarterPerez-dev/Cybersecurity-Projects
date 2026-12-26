@@ -5,7 +5,7 @@
 
 import { useState } from 'react'
 import { LuArrowLeft, LuEye, LuEyeOff } from 'react-icons/lu'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useLogin } from '@/api/hooks'
 import { loginRequestSchema } from '@/api/types'
@@ -15,6 +15,7 @@ import styles from './login.module.scss'
 
 export function Component(): React.ReactElement {
   const navigate = useNavigate()
+  const { state } = useLocation()
   const login = useLogin()
 
   const { loginEmail, setLoginEmail, clearLoginForm } = useAuthFormStore()
@@ -38,7 +39,7 @@ export function Component(): React.ReactElement {
     login.mutate(result.data, {
       onSuccess: () => {
         clearLoginForm()
-        navigate(ROUTES.DASHBOARD)
+        navigate(typeof state?.from === 'string' ? state.from : ROUTES.DASHBOARD)
       },
     })
   }
@@ -55,7 +56,7 @@ export function Component(): React.ReactElement {
           <p className={styles.subtitle}>Welcome back</p>
         </div>
 
-        <form className={styles.form} onSubmit={handleSubmit}>
+        <form className={styles.form} noValidate onSubmit={handleSubmit}>
           <div className={styles.field}>
             <label className={styles.label} htmlFor="email">
               Email
@@ -106,7 +107,7 @@ export function Component(): React.ReactElement {
 
         <p className={styles.footer}>
           Don&apos;t have an account?{' '}
-          <Link to={ROUTES.REGISTER} className={styles.link}>
+          <Link to={ROUTES.REGISTER} state={state} className={styles.link}>
             Sign up
           </Link>
         </p>

@@ -18,10 +18,10 @@ package engine_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"testing"
 
 	"github.com/CarterPerez-dev/portia/internal/engine"
@@ -322,31 +322,6 @@ func TestIntegrationDisableRules(t *testing.T) {
 	}
 }
 
-func TestIntegrationFindingsSortBySeverity(t *testing.T) {
-	dir := testdataDir(t)
-	p, _ := setupPipeline(t)
-	src := source.NewDirectory(dir, 0, nil)
-
-	result, err := p.Run(context.Background(), src)
-	if err != nil {
-		t.Fatalf("pipeline run failed: %v", err)
-	}
-
-	sorted := make([]types.Finding, len(result.Findings))
-	copy(sorted, result.Findings)
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].Severity.Rank() < sorted[j].Severity.Rank()
-	})
-
-	if len(sorted) > 0 &&
-		sorted[0].Severity != types.SeverityCritical {
-		t.Errorf(
-			"expected first sorted finding to be CRITICAL, got %s",
-			sorted[0].Severity,
-		)
-	}
-}
-
 func TestIntegrationResultMetadata(t *testing.T) {
 	dir := testdataDir(t)
 	p, reg := setupPipeline(t)
@@ -380,8 +355,8 @@ func TestIntegrationContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := p.Run(ctx, src)
-	if err == nil {
-		t.Log("expected error or empty result from cancelled context")
+	result, err := p.Run(ctx, src)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled, got %v and %v", err, result)
 	}
 }

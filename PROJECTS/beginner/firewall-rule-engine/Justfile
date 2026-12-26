@@ -1,6 +1,7 @@
 # ©AngelaMos | 2026
 # Justfile
 
+set positional-arguments
 set shell := ["bash", "-uc"]
 
 project := "fwrule"
@@ -13,10 +14,12 @@ default:
 
 [group('build')]
 build:
+    @mkdir -p {{parent_directory(bin)}}
     v -o {{bin}} {{src}}
 
 [group('build')]
 release:
+    @mkdir -p {{parent_directory(bin)}}
     v -prod -o {{bin}} {{src}}
     @ls -lh {{bin}}
 
@@ -37,28 +40,28 @@ fmt-check:
     v fmt -verify {{src}}
 
 [group('dev')]
-run *ARGS:
-    v -o {{bin}} {{src}} && ./{{bin}} {{ARGS}}
+run *ARGS: build
+    ./{{bin}} "$@"
 
 [group('dev')]
 load FILE:
-    @just run load {{FILE}}
+    @just run load "$@"
 
 [group('dev')]
 analyze FILE:
-    @just run analyze {{FILE}}
+    @just run analyze "$@"
 
 [group('dev')]
 harden *ARGS:
-    @just run harden {{ARGS}}
+    @just run harden "$@"
 
 [group('dev')]
 export FILE *ARGS:
-    @just run export {{FILE}} {{ARGS}}
+    @just run export "$@"
 
 [group('dev')]
 diff F1 F2:
-    @just run diff {{F1}} {{F2}}
+    @just run diff "$@"
 
 [group('util')]
 clean:
@@ -81,5 +84,6 @@ smoke: build
     ./{{bin}} harden -s ssh,http,https -f iptables
     ./{{bin}} harden -s ssh,http,https -f nftables
     ./{{bin}} export testdata/iptables_basic.rules -f nftables
+    ./{{bin}} export testdata/nftables_basic.rules -f iptables
     ./{{bin}} diff testdata/iptables_basic.rules testdata/nftables_basic.rules
     @echo "All smoke tests passed"

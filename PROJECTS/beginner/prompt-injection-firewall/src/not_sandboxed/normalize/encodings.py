@@ -4,12 +4,18 @@ encodings.py
 """
 
 import base64
+import re
 import string
 from collections.abc import Callable, Iterator
+from itertools import chain
 from typing import Final, NamedTuple
 
 from not_sandboxed import config
-from not_sandboxed.normalize.views import strip_noise, strip_separators
+from not_sandboxed.normalize.unicode import normalize_unicode
+from not_sandboxed.normalize.views import skeleton, strip_noise, strip_separators
+
+
+_UUENCODE_LINE: Final = re.compile(config.UUENCODE_LINE_PATTERN, re.MULTILINE)
 
 
 class BlockCodec(NamedTuple):
@@ -168,18 +174,39 @@ def _shapes(secret: str) -> Iterator[str]:
         yield from _fragments(wide, _BASE64)
 
 
+def _digits_alone(line: re.Match[str]) -> str:
+    size = ord(line["length"]) - ord(" ")
+    digits = -(-size // _UUENCODE.block_bytes) * _UUENCODE.block_chars
+    trimmed_padding = digits - len(line["digits"])
+
+    if trimmed_padding not in range(_UUENCODE.block_bytes):
+        return line[0]
+    return line["indent"] + line["digits"]
+
+
+def unframed(text: str) -> str:
+    """
+    Uuencoded lines without the character each one starts with, which
+    gives its length and would land inside a secret that runs over two
+    lines
+    """
+    return _UUENCODE_LINE.sub(_digits_alone, text)
+
+
 def signatures(secret: str) -> Signatures:
     """
     Encode a registered secret every way the egress layer recognizes
 
     Knowing the secret makes this exact where decoding has to guess: it
-    needs no padding, no alignment, and no boundary around the blob
+    needs no padding, no alignment, and no boundary around the blob. The
+    secret is taken as written and normalized, because the text is too
     """
     folded: set[str] = set()
     exact: set[str] = set()
+    spellings = dict.fromkeys((secret, normalize_unicode(secret).text))
 
-    for shape in _shapes(secret):
-        letters = strip_noise(shape).casefold()
+    for shape in chain.from_iterable(map(_shapes, spellings)):
+        letters = skeleton(shape)
         if len(letters) >= config.MIN_CANARY_LENGTH:
             folded.add(letters)
             continue

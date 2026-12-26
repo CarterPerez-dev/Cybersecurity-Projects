@@ -18,13 +18,11 @@ type RegisterRequest struct {
 	Name     string `json:"name"     validate:"required,min=1,max=100"`
 }
 
-type RefreshRequest struct {
-	RefreshToken string `json:"refresh_token,omitempty"`
-}
-
+// TokenResponse leaves the refresh token out of the JSON. It goes into an
+// HttpOnly cookie, so that an injected script cannot read it.
 type TokenResponse struct {
 	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"refresh_token"`
+	RefreshToken string    `json:"-"`
 	TokenType    string    `json:"token_type"`
 	ExpiresIn    int       `json:"expires_in"`
 	ExpiresAt    time.Time `json:"expires_at"`

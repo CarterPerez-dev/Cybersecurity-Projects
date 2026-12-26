@@ -1,221 +1,163 @@
 # Database Design Deep Dive
 
-This document explains the database schema, design decisions, relationships, and migration strategies used in the Bug Bounty Platform.
+This document explains the database schema of the Bug Bounty Platform, the decisions behind it, and how the schema changes over time.
 
 ---
 
 ## Table of Contents
 
 1. [Schema Overview](#schema-overview)
-2. [Entity Relationship Diagram](#entity-relationship-diagram)
+2. [Entity Relationships](#entity-relationships)
 3. [Table Schemas](#table-schemas)
 4. [Design Decisions](#design-decisions)
-5. [Indexes and Performance](#indexes-and-performance)
-6. [Migrations](#migrations)
-7. [Common Queries](#common-queries)
+5. [Requests at the Same Time](#requests-at-the-same-time)
+6. [Indexes and Performance](#indexes-and-performance)
+7. [Migrations](#migrations)
+8. [Common Queries](#common-queries)
 
 ---
 
 ## Schema Overview
 
-The platform uses **PostgreSQL 18** with 9 main tables:
+The platform uses **PostgreSQL 18** with 8 tables:
 
-| Table | Description | Rows (typical) |
-|-------|-------------|----------------|
-| `users` | User accounts (researchers + companies) | 1K-100K |
-| `refresh_tokens` | JWT refresh tokens | 5K-500K |
-| `programs` | Bug bounty programs | 100-10K |
-| `assets` | Program scope (domains, APIs) | 500-50K |
-| `reward_tiers` | Bounty amounts by severity | 500-50K |
-| `reports` | Vulnerability submissions | 10K-1M |
-| `comments` | Triage communication | 50K-5M |
-| `attachments` | Proof-of-concept files | 10K-1M |
+| Table | Holds |
+|-------|-------|
+| `users` | Accounts of researchers, companies, and admins |
+| `refresh_tokens` | Hashes of the refresh tokens behind every session |
+| `programs` | Bug bounty programs |
+| `assets` | What a program covers: domains, APIs, apps |
+| `reward_tiers` | Bounty range of a program for each severity |
+| `reports` | Vulnerability reports |
+| `comments` | Discussion of a report, including internal notes |
+| `attachments` | Details of files that belong to a report. There is no upload route yet, so the table stays empty |
 
 ---
 
-## Entity Relationship Diagram
+## Entity Relationships
+
+Each line shows a table below the one it belongs to, and its foreign keys:
 
 ```
-┌──────────────────────────────┐
-│          users               │
-│──────────────────────────────│
-│ id (UUID v7) PK              │
-│ email (unique, indexed)      │
-│ hashed_password              │
-│ full_name                    │
-│ role (enum)                  │
-│ is_active                    │
-│ is_verified                  │
-│ token_version                │
-│ company_name                 │
-│ bio                          │
-│ website                      │
-│ reputation_score             │
-│ created_at, updated_at       │
-└──────────────┬───────────────┘
-               │
-    ┌──────────┼──────────┬──────────────┐
-    │          │          │              │
-    │ 1        │ 1        │ 1            │
-    │          │          │              │
-    ▼ *        ▼ *        ▼ *            ▼ *
-┌─────────────┐ ┌──────────┐ ┌────────────┐ ┌────────────────┐
-│refresh_     │ │programs  │ │  reports   │ │                │
-│tokens       │ │          │ │            │ │                │
-│─────────────│ │──────────│ │────────────│ │                │
-│id PK        │ │id PK     │ │id PK       │ │                │
-│user_id FK   │ │company_id│ │program_id  │ │                │
-│token_hash   │ │name      │ │researcher  │ │                │
-│device_info  │ │slug (idx)│ │  _id FK    │ │                │
-│family_id    │ │description│ │title      │ │                │
-│ip_address   │ │rules     │ │description │ │                │
-│expires_at   │ │response  │ │steps_to    │ │                │
-│created_at   │ │  _sla_hrs│ │  _reproduce│ │                │
-└─────────────┘ │status    │ │impact      │ │                │
-                │  (indexed)│ │severity    │ │                │
-                │visibility│ │  _submitted│ │                │
-                │created_at│ │severity    │ │                │
-                │updated_at│ │  _final    │ │                │
-                └────┬─────┘ │status (idx)│ │                │
-                     │       │cvss_score  │ │                │
-           ┌─────────┼────┐  │cwe_id      │ │                │
-           │         │    │  │bounty_amt  │ │                │
-           │ 1       │ 1  │  │duplicate   │ │                │
-           │         │    │  │  _of_id    │ │                │
-           ▼ *       ▼ *  │  │triaged_at  │ │                │
-        ┌─────┐  ┌─────┐ │  │resolved_at │ │                │
-        │asset│  │reward│ │  │disclosed_at│ │                │
-        │     │  │tier │ │  │created_at  │ │                │
-        │─────│  │─────│ │  │updated_at  │ │                │
-        │id PK│  │id PK│ │  └──────┬─────┘ │                │
-        │prog │  │prog │ │         │       │                │
-        │ _id │  │ _id │ │    ┌────┼────┐  │                │
-        │type │  │seve │ │    │ 1       │ 1│                │
-        │targ │  │ rity│ │    │         │  │                │
-        │ et  │  │amnt │ │    ▼ *       ▼ *│                │
-        │crea │  │crea │ │  ┌────────┐ ┌──┴────┐            │
-        │ted  │  │ted  │ │  │comments│ │attach │            │
-        │     │  │     │ │  │        │ │ments  │            │
-        └─────┘  └─────┘ │  │────────│ │───────│            │
-                         │  │id PK   │ │id PK  │            │
-                         │  │report  │ │report │            │
-                         │  │  _id FK│ │  _id  │            │
-                         │  │author  │ │  FK   │            │
-                         │  │  _id FK│ │file   │            │
-                         │  │content │ │  _name│            │
-                         │  │created │ │file   │            │
-                         │  │  _at   │ │  _size│            │
-                         │  │updated │ │file   │            │
-                         │  │  _at   │ │  _type│            │
-                         │  └────────┘ │s3_key │            │
-                         │             │created│            │
-                         │             │  _at  │            │
-                         │             └───────┘            │
-                         │                                  │
-                         └──────────────────────────────────┘
+users
+├── refresh_tokens       user_id
+└── programs             company_id
+    ├── assets           program_id
+    ├── reward_tiers     program_id
+    └── reports          program_id, researcher_id (users), duplicate_of_id (reports)
+        ├── comments     report_id, author_id (users)
+        └── attachments  report_id, comment_id (comments)
 ```
 
 ---
 
 ## Table Schemas
 
+The statements below show what the migrations create. Two things hold for all tables:
+
+- Only `created_at` has a default in the database. The other defaults, such as the status of a new report, are in the models, and SQLAlchemy adds them. A row that you insert by hand has to name every column that is `NOT NULL`
+- Types like `userrole` are PostgreSQL enums. The comment behind such a column lists its values
+
 ### users
 
-**Purpose:** Store user accounts (researchers, companies, admins)
+**Purpose:** Accounts of researchers, companies, and admins
 
 ```sql
 CREATE TABLE users (
-    id UUID PRIMARY KEY DEFAULT uuid_v7(),
-    email VARCHAR(255) UNIQUE NOT NULL,
-    hashed_password VARCHAR(255) NOT NULL,
+    id UUID PRIMARY KEY,
+    email VARCHAR(320) NOT NULL CHECK (email = lower(email)),
+    hashed_password VARCHAR(1024) NOT NULL,
     full_name VARCHAR(255),
-    is_active BOOLEAN DEFAULT TRUE,
-    is_verified BOOLEAN DEFAULT FALSE,
-    role VARCHAR(50) DEFAULT 'user',  -- SafeEnum: stores value, not name
-    token_version INTEGER DEFAULT 0,
+    is_active BOOLEAN NOT NULL,
+    is_verified BOOLEAN NOT NULL,
+    role userrole NOT NULL,  -- unknown, user, company, admin
+    token_version INTEGER NOT NULL,
     company_name VARCHAR(255),
     bio TEXT,
-    website VARCHAR(255),
-    reputation_score INTEGER DEFAULT 0,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    website VARCHAR(500),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ
 );
 
-CREATE UNIQUE INDEX idx_users_email ON users(email);
+CREATE UNIQUE INDEX ix_users_email ON users (email);
 ```
 
 **Key Fields:**
 
-- `id` - UUID v7 (time-sortable, globally unique)
-- `email` - Unique identifier (indexed for fast lookups)
-- `hashed_password` - Argon2id hash (never store plaintext)
-- `role` - SafeEnum pattern (stores "user", not "USER")
-- `token_version` - Increment to invalidate all tokens
-- `reputation_score` - Researcher reputation (bounties earned, reports accepted)
+- `id` - UUID v7 (sorted by time, globally unique)
+- `email` - Always in lowercase, so that two spellings of one address cannot become two accounts
+- `hashed_password` - Argon2id hash, never the password
+- `is_active` - An admin turns it off to suspend an account
+- `is_verified` - A mark that an admin can set. Addresses are not verified by the platform
+- `role` - `user` for new accounts. `unknown` is what the app reads when the database holds a role it does not know, see [Enum Values](#enum-values)
+- `token_version` - Raised to make every access token of the account invalid
+- `company_name`, `bio`, `website` - Meant for a company profile. No route writes them yet
 
 **Design Decisions:**
 
-1. **Single user table** - Both researchers and companies use the same table
+1. **Single user table** - Researchers and companies share it
    - Alternative: Separate `researchers` and `companies` tables
-   - Reason: Same authentication, reduces JOIN complexity
-   - Trade-off: Some fields unused (researchers don't have `company_name`)
+   - Reason: They sign in the same way, and one person can do both
+   - Trade-off: Some columns are empty for most accounts
 
-2. **Soft deletes NOT used** - When a user is deleted, they're gone
-   - Alternative: Add `deleted_at` column
-   - Reason: GDPR compliance requires true deletion
-   - Exception: Admin can set `is_active = false` to suspend accounts
+2. **Hard deletes** - A deleted user is gone, together with their programs, reports, and comments
+   - Alternative: A `deleted_at` column that every query has to respect
+   - Reason: Deleting personal data has to mean it. To keep the data, suspend the account with `is_active` instead
 
-3. **Token versioning** - Increment to invalidate all tokens instantly
-   - Alternative: Maintain token blacklist
-   - Reason: Simpler, no need to clean up old blacklist entries
+3. **Token versioning** - One number instead of a list of blocked tokens
+   - Alternative: Store every revoked access token until it expires
+   - Reason: Nothing to look up in a second table and nothing to clean up
+
+4. **There is always an admin** - The last active one cannot be deleted, suspended, or given another role. The attempt ends with a 409, because nobody would be left to undo it (`UserService.require_another_admin`)
 
 ### programs
 
-**Purpose:** Bug bounty programs hosted by companies
+**Purpose:** Bug bounty programs
 
 ```sql
 CREATE TABLE programs (
-    id UUID PRIMARY KEY DEFAULT uuid_v7(),
-    company_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id UUID PRIMARY KEY,
+    company_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     name VARCHAR(255) NOT NULL,
-    slug VARCHAR(255) UNIQUE NOT NULL,
+    slug VARCHAR(100) NOT NULL,
     description TEXT,
     rules TEXT,
-    response_sla_hours INTEGER DEFAULT 72,
-    status VARCHAR(50) DEFAULT 'draft',  -- draft, active, paused, closed
-    visibility VARCHAR(50) DEFAULT 'public',  -- public, private, invite_only
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    response_sla_hours INTEGER NOT NULL,
+    status programstatus NOT NULL,  -- draft, active, paused, closed
+    visibility programvisibility NOT NULL,  -- public, private, invite_only
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ
 );
 
-CREATE UNIQUE INDEX idx_programs_slug ON programs(slug);
-CREATE INDEX idx_programs_status ON programs(status);
-CREATE INDEX idx_programs_company_id ON programs(company_id);
+CREATE UNIQUE INDEX ix_programs_slug ON programs (slug);
+CREATE INDEX ix_programs_status ON programs (status);
+CREATE INDEX ix_programs_company_id ON programs (company_id);
 ```
 
 **Key Fields:**
 
-- `slug` - URL-friendly identifier (`/programs/acme-corp`)
-- `status` - Program lifecycle (indexed for filtering active programs)
+- `company_id` - The owner. Any account can create a program, whatever its role is
+- `slug` - Name of the program in its address (`/programs/acme-corp`)
+- `status` - A new program is a draft
 - `visibility` - Who can see the program
-- `response_sla_hours` - How quickly company must respond (72h default)
+  - `public`: in the public list while the program is active
+  - `private`: not listed, but open to everyone who has the link
+  - `invite_only`: only the owner and admins
+- `response_sla_hours` - How quickly the company promises to respond, 72 hours unless it says otherwise
 
 **Design Decisions:**
 
-1. **Slug for URLs** - Use slug instead of ID in URLs
-   - Alternative: Use UUID in URL (`/programs/018d3f54-8c3a-7000`)
-   - Reason: Better UX, SEO-friendly
-   - Constraint: Must be unique and immutable
+1. **Slug for URLs** - `/programs/acme-corp` and not `/programs/018d3f54-8c3a-7000-a234-56789abcdef0`
+   - Reason: People can read it, remember it, and type it
+   - It is unique and cannot be changed, so links keep working
+   - `mine` is reserved. `/api/v1/programs/mine` lists your own programs, and a program with that slug could never be reached
 
-2. **Status enum** - Draft → Active → Paused/Closed
-   - Draft: Not visible, company is setting up
-   - Active: Accepting submissions
-   - Paused: Temporarily closed (no new submissions)
-   - Closed: Permanently closed
+2. **Four states**
+   - Draft: Only the owner and admins can see it
+   - Active: Accepts reports
+   - Paused and closed: Still visible, but no new reports. The two differ in what they tell the researcher, not in what the platform does
 
-3. **SLA tracking** - `response_sla_hours` sets expectation
-   - Used to calculate if company is meeting SLA
-   - Can be used for automated notifications
+3. **The response time is a promise** - Researchers see it on the program page. Nothing measures yet whether the company keeps it
 
 ### reports
 
@@ -223,393 +165,385 @@ CREATE INDEX idx_programs_company_id ON programs(company_id);
 
 ```sql
 CREATE TABLE reports (
-    id UUID PRIMARY KEY DEFAULT uuid_v7(),
-    program_id UUID NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
-    researcher_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    title VARCHAR(255) NOT NULL,
+    id UUID PRIMARY KEY,
+    program_id UUID NOT NULL REFERENCES programs (id) ON DELETE CASCADE,
+    researcher_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    title VARCHAR(500) NOT NULL,
     description TEXT NOT NULL,
     steps_to_reproduce TEXT,
     impact TEXT,
-    severity_submitted VARCHAR(50) DEFAULT 'medium',
-    severity_final VARCHAR(50),
-    status VARCHAR(50) DEFAULT 'new',  -- new, triaging, accepted, etc.
-    cvss_score NUMERIC(3, 1),  -- 0.0 to 10.0
-    cwe_id VARCHAR(20),  -- CWE-79, CWE-89, etc.
+    severity_submitted severity NOT NULL,  -- critical, high, medium, low, informational
+    severity_final severity,
+    status reportstatus NOT NULL,  -- see the workflow below
+    cvss_score NUMERIC(3, 1),
+    cwe_id VARCHAR(20),
     bounty_amount INTEGER,
-    duplicate_of_id UUID REFERENCES reports(id) ON DELETE SET NULL,
+    duplicate_of_id UUID REFERENCES reports (id) ON DELETE SET NULL,
     triaged_at TIMESTAMPTZ,
     resolved_at TIMESTAMPTZ,
     disclosed_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ
 );
 
-CREATE INDEX idx_reports_program_id ON reports(program_id);
-CREATE INDEX idx_reports_researcher_id ON reports(researcher_id);
-CREATE INDEX idx_reports_status ON reports(status);
+CREATE INDEX ix_reports_program_id ON reports (program_id);
+CREATE INDEX ix_reports_researcher_id ON reports (researcher_id);
+CREATE INDEX ix_reports_status ON reports (status);
 ```
 
 **Key Fields:**
 
-- `severity_submitted` - Researcher's assessment
-- `severity_final` - Company's final assessment (may differ)
-- `status` - Report lifecycle (indexed for filtering)
-- `cvss_score` - Common Vulnerability Scoring System (0.0-10.0)
-- `cwe_id` - Common Weakness Enumeration (CWE-79 = XSS)
-- `duplicate_of_id` - Self-referencing FK for duplicate tracking
-- `triaged_at`, `resolved_at`, `disclosed_at` - Lifecycle timestamps
+- `severity_submitted` - The researcher's assessment
+- `severity_final` - The company's assessment, which may differ
+- `cvss_score` - Common Vulnerability Scoring System, 0.0 to 10.0
+- `cwe_id` - Common Weakness Enumeration, for example `CWE-79` for cross-site scripting
+- `bounty_amount` - In cents. It counts as earned while the report is accepted, resolved or disclosed (`ACCEPTED_STATUSES` in `backend/app/report/Report.py`), so an amount on a rejected report adds nothing to any total
+- `duplicate_of_id` - The report that this one repeats
+- `triaged_at`, `resolved_at`, `disclosed_at` - When the report reached each of these stages
 
 **Design Decisions:**
 
-1. **Two severity fields** - Submitted vs final
-   - Reason: Researcher may overestimate severity
-   - Company can adjust during triage
-   - Transparency: Both values are visible
+1. **Two severity fields** - Submitted and final
+   - Reason: Researchers tend to rate their own findings high, and the company can correct that without erasing what they wrote
+   - Both see both values
+   - The severity filter of the admin panel uses the final one as soon as it is set
 
-2. **Status workflow** - Linear progression with branches
-   ```
-   NEW → TRIAGING → NEEDS_MORE_INFO → TRIAGING
-         ↓
-         ACCEPTED → RESOLVED → DISCLOSED
-         ↓
-         DUPLICATE
-         ↓
-         NOT_APPLICABLE
-         ↓
-         INFORMATIVE
-   ```
+2. **A fixed workflow**
 
-3. **Duplicate tracking** - `duplicate_of_id` links to original
-   - Alternative: Store duplicate IDs in array
-   - Reason: Simplicity, can traverse duplicate chain
-   - Caveat: Must prevent circular references
+   | From | The company can move it to |
+   |------|---------------------------|
+   | `new` | `triaging` |
+   | `triaging` | `needs_more_info`, `accepted`, `duplicate`, `informative`, `not_applicable` |
+   | `needs_more_info` | `triaging` |
+   | `accepted` | `resolved` |
+   | `resolved` | `disclosed` |
 
-4. **CVSS + CWE** - Industry-standard vulnerability classification
-   - CVSS score: Numeric severity (6.0-6.9 = medium)
-   - CWE ID: Weakness category (CWE-79 = XSS)
-   - Both are optional but recommended
+   - `NEXT_STATUSES` in `backend/app/report/Report.py` holds these steps. Triage answers every other step with a 422, and the triage page offers only the steps that are possible
+   - An admin can set any status, for example to reopen a report that was closed by mistake
+   - `Report.move_to` changes the status and the three timestamps together. A report that goes back loses the times of the stages it has left
+
+3. **Duplicates link to the original** - `duplicate_of_id`
+   - The original must be another report of the same program and must not be a duplicate itself, so links cannot form a circle (`Report.can_duplicate`). [Locks](#requests-at-the-same-time) make this true for two links at the same moment as well
+
+4. **CVSS and CWE** - Industry-standard classification
+   - CVSS says how bad it is (4.0 to 6.9 is medium), CWE says what kind of mistake it is
+   - Both are optional
+
+5. **Reputation is calculated, not stored** - `reputation()` in `backend/app/report/repository.py`
+   - Every accepted report adds points: 40 for critical, 20 for high, 10 for medium, 5 for low, 1 for informational. The final severity counts, or the submitted one while there is no final one
+   - Reason: A stored score needs a correction each time a status or a severity changes, and the first place that forgets it makes the number wrong forever. The query needs one pass over the reports of a researcher, which has an index
 
 ### refresh_tokens
 
-**Purpose:** Store JWT refresh tokens for authentication
+**Purpose:** The refresh tokens that keep users signed in
 
 ```sql
 CREATE TABLE refresh_tokens (
-    id UUID PRIMARY KEY DEFAULT uuid_v7(),
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash VARCHAR(255) NOT NULL,  -- SHA-256 hash
-    device_info VARCHAR(255),
-    ip_address VARCHAR(45),  -- IPv6-compatible
-    family_id UUID NOT NULL,  -- For token rotation detection
+    id UUID PRIMARY KEY,
+    token_hash VARCHAR(64) NOT NULL,  -- SHA-256
+    user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    family_id UUID NOT NULL,
+    device_id VARCHAR(255),
+    device_name VARCHAR(100),
+    ip_address VARCHAR(45),
     expires_at TIMESTAMPTZ NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    is_revoked BOOLEAN NOT NULL,
+    revoked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ
 );
 
-CREATE INDEX idx_refresh_tokens_user_id ON refresh_tokens(user_id);
-CREATE INDEX idx_refresh_tokens_token_hash ON refresh_tokens(token_hash);
-CREATE INDEX idx_refresh_tokens_expires_at ON refresh_tokens(expires_at);
+CREATE UNIQUE INDEX ix_refresh_tokens_token_hash ON refresh_tokens (token_hash);
+CREATE INDEX ix_refresh_tokens_user_id ON refresh_tokens (user_id);
+CREATE INDEX ix_refresh_tokens_family_id ON refresh_tokens (family_id);
+CREATE INDEX ix_refresh_tokens_expires_at ON refresh_tokens (expires_at);
 ```
 
 **Key Fields:**
 
-- `token_hash` - SHA-256 hash of refresh token (not plaintext!)
-- `family_id` - Tracks token rotation chain
-- `device_info` - User agent string
-- `ip_address` - For security monitoring
-- `expires_at` - Tokens expire after 7 days
+- `token_hash` - SHA-256 hash of the token
+- `family_id` - Shared by all tokens that descend from one login
+- `ip_address` - Where the login or refresh came from. 45 characters are enough for any IPv6 address
+- `device_id`, `device_name` - Room for clients that identify themselves. The login route does not fill them yet
+- `expires_at` - 7 days after the token was issued, unless `REFRESH_TOKEN_EXPIRE_DAYS` says otherwise
+- `is_revoked`, `revoked_at` - Set when the token has been used or its session has ended
 
 **Design Decisions:**
 
-1. **Hash tokens** - Store SHA-256 hash, not plaintext
-   - If database is compromised, attacker can't use tokens
-   - Must hash token before querying database
+1. **Hash tokens** - The token itself is never stored
+   - Whoever gets a copy of the database cannot sign in with it
+   - The app hashes the token it receives and looks for the hash
 
-2. **Token rotation** - Each refresh creates new token
-   - Old token is deleted
-   - New token has same `family_id`
-   - If old token is reused → detected by `family_id` mismatch
+2. **Token rotation** - Each refresh creates a new token
+   - The old one is marked as revoked, and the row stays so that a second use can be recognized
+   - The new one has the same `family_id`
+   - If a revoked token is used again, the whole family is revoked
 
-3. **Multi-device support** - User can have multiple refresh tokens
-   - Each device/session gets its own token
-   - Logout deletes specific token
-   - Logout-all deletes all tokens for user
+3. **One family per login** - A user can be signed in on several devices
+   - Logout revokes the family of that session
+   - Logout-all and password changes revoke all tokens of the user
+
+4. **No cleanup job** - Each new token takes the expired ones of its user with it
+   - `RefreshTokenRepository.create_token` deletes them in the same transaction
+   - Reason: A login or refresh happens anyway, and a job would need its own process and monitoring
+
+[SECURITY.md](./SECURITY.md#token-refresh-flow) explains the flow.
 
 ### assets
 
-**Purpose:** Define program scope (domains, APIs, mobile apps)
+**Purpose:** Scope of a program
 
 ```sql
 CREATE TABLE assets (
-    id UUID PRIMARY KEY DEFAULT uuid_v7(),
-    program_id UUID NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
-    type VARCHAR(50) NOT NULL,  -- web, api, mobile, other
-    target VARCHAR(255) NOT NULL,  -- *.example.com, api.example.com
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    id UUID PRIMARY KEY,
+    program_id UUID NOT NULL REFERENCES programs (id) ON DELETE CASCADE,
+    asset_type assettype NOT NULL,  -- domain, api, mobile_app, source_code, hardware, other
+    identifier VARCHAR(500) NOT NULL,
+    in_scope BOOLEAN NOT NULL,
+    description TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ
 );
 
-CREATE INDEX idx_assets_program_id ON assets(program_id);
+CREATE INDEX ix_assets_program_id ON assets (program_id);
 ```
 
 **Key Fields:**
 
-- `type` - Asset category (web app, API, mobile app, etc.)
-- `target` - The actual asset (domain, API endpoint, app package name)
+- `identifier` - The asset itself: `*.example.com`, a URL, the package name of an app
+- `in_scope` - `false` tells researchers to stay away from it, which matters as much as what they may test
 
 **Design Decisions:**
 
-1. **Separate table** - Not embedded in `programs`
-   - Reason: Programs can have many assets
-   - Easier to add/remove scope items
-   - Can query "which programs include example.com?"
+1. **Separate table** - Not a list inside `programs`
+   - Reason: Entries can be added, changed, and removed one at a time, and a query can find every program that covers a domain
+
+2. **At most 200 per program** - One more is refused with a 422 (`PROGRAM_ASSETS_MAX`)
+   - Reason: Whoever opens the program loads all of them
 
 ### reward_tiers
 
-**Purpose:** Define bounty amounts by severity
+**Purpose:** Bounty range for each severity
 
 ```sql
 CREATE TABLE reward_tiers (
-    id UUID PRIMARY KEY DEFAULT uuid_v7(),
-    program_id UUID NOT NULL REFERENCES programs(id) ON DELETE CASCADE,
-    severity VARCHAR(50) NOT NULL,  -- critical, high, medium, low
-    amount INTEGER NOT NULL,  -- in USD cents
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    id UUID PRIMARY KEY,
+    program_id UUID NOT NULL REFERENCES programs (id) ON DELETE CASCADE,
+    severity severity NOT NULL,  -- critical, high, medium, low, informational
+    min_bounty INTEGER NOT NULL,
+    max_bounty INTEGER NOT NULL,
+    currency VARCHAR(3) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ
 );
 
-CREATE INDEX idx_reward_tiers_program_id ON reward_tiers(program_id);
+ALTER TABLE reward_tiers ADD CONSTRAINT uq_reward_tiers_program_id UNIQUE (program_id, severity);
+
+CREATE INDEX ix_reward_tiers_program_id ON reward_tiers (program_id);
 ```
 
 **Key Fields:**
 
-- `severity` - Critical, high, medium, low, informational
-- `amount` - Bounty in USD cents (e.g., 50000 = $500.00)
+- `min_bounty`, `max_bounty` - In cents, so 50000 is $500.00
+- `currency` - Always `USD`
 
 **Design Decisions:**
 
-1. **Store cents, not dollars** - Avoid floating point issues
-   - `amount = 50000` (integer)
-   - Display as `$500.00` in UI
-   - Prevents rounding errors
+1. **Cents, not dollars** - `0.1 + 0.2` is not `0.3` for a computer that calculates with fractions. Integers have no such surprises, and only the page that shows an amount divides it by 100
 
-2. **Per-program tiers** - Each program sets its own bounties
-   - Alternative: Platform-wide default tiers
-   - Reason: Flexibility, companies have different budgets
+2. **One tier per severity** - The unique constraint and the request schema both refuse a second range for the same severity. Otherwise a program could promise two different amounts for one finding
+
+3. **One currency** - `bounty_amount` in `reports` and all totals are plain numbers. Tiers in several currencies would end in sums that add euros to dollars. A second currency needs a column on every amount first
 
 ### comments
 
-**Purpose:** Communication between researcher and company
+**Purpose:** Discussion between researcher and company
 
 ```sql
 CREATE TABLE comments (
-    id UUID PRIMARY KEY DEFAULT uuid_v7(),
-    report_id UUID NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
-    author_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id UUID PRIMARY KEY,
+    report_id UUID NOT NULL REFERENCES reports (id) ON DELETE CASCADE,
+    author_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     content TEXT NOT NULL,
-    is_internal BOOLEAN DEFAULT FALSE,  -- Internal company notes
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
+    is_internal BOOLEAN NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ
 );
 
-CREATE INDEX idx_comments_report_id ON comments(report_id);
-CREATE INDEX idx_comments_author_id ON comments(author_id);
+CREATE INDEX ix_comments_report_id ON comments (report_id);
+CREATE INDEX ix_comments_author_id ON comments (author_id);
 ```
 
 **Key Fields:**
 
-- `is_internal` - Company-only notes (not visible to researcher)
-- `content` - Markdown-formatted text
-
-**Design Decisions:**
-
-1. **Separate table** - Not embedded in `reports`
-   - Reason: Reports can have many comments
-   - Chronological order preserved
-   - Can notify on new comments
-
-2. **Internal comments** - `is_internal = true`
-   - Company can discuss report privately
-   - Researcher never sees these
-   - Useful for triage notes
+- `content` - Plain text. The pages show it as it is, with its line breaks
+- `is_internal` - Notes for the company alone. They are left out of every answer to the researcher, and a comment by the researcher is never internal
 
 ### attachments
 
-**Purpose:** Proof-of-concept files (screenshots, videos, scripts)
+**Purpose:** Files that prove a finding, such as screenshots
 
 ```sql
 CREATE TABLE attachments (
-    id UUID PRIMARY KEY DEFAULT uuid_v7(),
-    report_id UUID NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
-    file_name VARCHAR(255) NOT NULL,
-    file_size INTEGER NOT NULL,  -- in bytes
-    file_type VARCHAR(100) NOT NULL,  -- image/png, video/mp4, etc.
-    s3_key VARCHAR(255) NOT NULL,  -- S3 object key
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    id UUID PRIMARY KEY,
+    report_id UUID NOT NULL REFERENCES reports (id) ON DELETE CASCADE,
+    comment_id UUID REFERENCES comments (id) ON DELETE SET NULL,
+    filename VARCHAR(255) NOT NULL,
+    storage_path VARCHAR(500) NOT NULL,
+    mime_type VARCHAR(100) NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ
 );
 
-CREATE INDEX idx_attachments_report_id ON attachments(report_id);
+CREATE INDEX ix_attachments_report_id ON attachments (report_id);
 ```
 
-**Key Fields:**
-
-- `file_name` - Original filename
-- `file_size` - In bytes
-- `file_type` - MIME type
-- `s3_key` - S3 storage key (actual file not in database)
+The table is prepared for uploads, and the details of a report already contain an `attachments` list. The route that accepts files is still missing, so the list is always empty.
 
 **Design Decisions:**
 
-1. **Metadata only** - Files stored in S3, not database
-   - Reason: Database is for structured data, not binary blobs
-   - Better performance
-   - Cheaper storage
-
-2. **No soft deletes** - When report is deleted, attachments are deleted
-   - S3 objects are also deleted (via lifecycle policy or webhook)
+1. **Details only** - `storage_path` would name the place of the file outside the database
+   - Reason: Large files make backups and queries slow
+   - What an upload route has to add: a limit for the size, a check of the content instead of the name, and the deletion of the file when its row goes away. The database can only delete the row
 
 ---
 
 ## Design Decisions
 
-### UUID v7 vs Auto-Increment
+### UUID v7 Primary Keys
 
-**Auto-Increment IDs:**
-```sql
-id SERIAL PRIMARY KEY  -- 1, 2, 3, 4, ...
-```
+| | Can be guessed | Created without the database | Sorted by time |
+|---|---|---|---|
+| Counter (`1, 2, 3`) | Yes | No | Yes |
+| UUID v4 | No | Yes | No |
+| UUID v7 | No | Yes | Yes |
 
-Problems:
-- Predictable (enumerate all records by guessing IDs)
-- Not globally unique (can't merge databases)
-- Require database round-trip to generate
-
-**UUID v4 (Random):**
-```sql
-id UUID PRIMARY KEY DEFAULT gen_random_uuid()
-```
-
-Problems:
-- Random = bad for database indexes
-- Not time-sortable (`ORDER BY id` is meaningless)
-
-**UUID v7 (Best of both):**
-```sql
-id UUID PRIMARY KEY DEFAULT uuid_v7()
-```
-
-Benefits:
-- Time-sortable (first 48 bits = Unix timestamp in ms)
-- Globally unique (no collisions)
-- Good for indexes (lexicographic order = chronological order)
-- Secure (remaining bits are random)
+A counter tells everybody how many reports there are, and the next address is one digit away. A UUID v4 is random from start to end, so each new row lands in a different place of the index. A UUID v7 starts with the time, and new rows go to the end:
 
 ```
 018d3f54-8c3a-7000-a234-56789abcdef0
-^^^^^^^^^^^^^^^^ ← timestamp (2024-01-15 12:34:56.789)
-                ^^^^^^^^^^^^^^^^^^^^ ← random
+^^^^^^^^ ^^^^                          time in milliseconds: 2024-01-25 06:35:22.042 UTC
+              ^                        version
+               ^^^ ^^^^ ^^^^^^^^^^^^   random, except for two bits that are fixed
 ```
 
-### SafeEnum Pattern
+`UUIDMixin` in `backend/app/core/Base.py` gives every model such an ID. The `uuid6` package creates it in Python, so the app does not have to ask the database for it.
 
-**Problem:** SQLAlchemy's default enum stores the Python name:
+Two things to keep in mind:
+- An ID gives away when its row was created
+- Hard to guess is not a permission. Every route checks who is asking, see [SECURITY.md](./SECURITY.md#resource-ownership)
+
+### Enum Values
+
+SQLAlchemy stores the name of an enum member by default:
 
 ```python
-class Status(enum.Enum):
-    ACTIVE = "active"
-    PAUSED = "paused"
+class ReportStatus(StrEnum):
+    NEW = "new"
 
-# Database stores: "ACTIVE" (the Python name)
+status: Mapped[ReportStatus] = mapped_column(sa.Enum(ReportStatus))
+
+# The database stores: NEW
 ```
 
-If you rename the enum:
+Rename `NEW` to `SUBMITTED` in Python, and no row in the database can be read any more. The models use `SafeEnum` from `backend/app/core/enums.py`, a column type that stores the value:
 
 ```python
-class Status(enum.Enum):
-    RUNNING = "active"  # Renamed
-    PAUSED = "paused"
+status: Mapped[ReportStatus] = mapped_column(SafeEnum(ReportStatus))
 
-# Database has "ACTIVE", Python doesn't recognize it → breaks!
+# The database stores: new
 ```
 
-**Solution: SafeEnum stores the value:**
+Now the name can change and the data stays valid.
 
-```python
-class Status(SafeEnum):
-    ACTIVE = "active"
-    PAUSED = "paused"
-
-# Database stores: "active" (the value)
-```
-
-Now you can safely rename:
-
-```python
-class Status(SafeEnum):
-    RUNNING = "active"  # Value is still "active"
-    PAUSED = "paused"
-
-# Database has "active", maps to Status.RUNNING ✓
-```
+`SafeEnum` also takes an `unknown_value`. If a newer version of the app adds a role and an older one reads the row, the older one gets `UserRole.UNKNOWN` instead of an error. Such an account can do what every account can, and never what only an admin can.
 
 ### Cascade Deletes
 
-When a parent record is deleted, what happens to children?
+When a row is deleted, what happens to the rows that refer to it?
 
-**Options:**
+1. `ON DELETE CASCADE` - They are deleted too
+2. `ON DELETE SET NULL` - They stay without the reference
+3. `ON DELETE RESTRICT` - The deletion is refused
 
-1. `ON DELETE CASCADE` - Delete children
-2. `ON DELETE SET NULL` - Set foreign key to NULL
-3. `ON DELETE RESTRICT` - Prevent deletion if children exist
+This schema uses `CASCADE` for everything that makes no sense on its own: the reports of a program, the comments of a report, the sessions of a user. The two exceptions are links between equals. A duplicate stays when its original is deleted (`duplicate_of_id`), and a file stays when its comment is deleted (`comment_id`).
 
-**Our choices:**
+Deleting an account is therefore final for others as well: the reports that a researcher has written disappear from the inbox of the company. Suspend the account to keep them.
 
-```sql
--- User deleted → delete all their refresh tokens
-user_id UUID REFERENCES users(id) ON DELETE CASCADE
+**SQLAlchemy has to leave it to the database.** By default it loads every child of a deleted object and deletes the rows one by one. The collections are therefore declared with `passive_deletes`:
 
--- User deleted → delete all their reports
-researcher_id UUID REFERENCES users(id) ON DELETE CASCADE
-
--- Program deleted → delete all reports
-program_id UUID REFERENCES programs(id) ON DELETE CASCADE
-
--- Report deleted → set duplicate_of_id to NULL
-duplicate_of_id UUID REFERENCES reports(id) ON DELETE SET NULL
+```python
+reports: Mapped[list[Report]] = relationship(
+    back_populates = "program",
+    cascade = "all, delete-orphan",
+    passive_deletes = True,  # ON DELETE CASCADE removes the rows
+    lazy = "raise",
+)
 ```
 
-**Why CASCADE for reports?**
-- When a program is deleted, its reports become orphaned
-- No point keeping reports for deleted programs
-- Alternative: Soft delete programs (`deleted_at`)
-
-**Why SET NULL for duplicates?**
-- If original report is deleted, duplicates can stand alone
-- Don't cascade delete (duplicate might be wrong)
+One `DELETE FROM programs` is enough then, however many reports, comments and attachments hang on the program. SQLite ignores `ON DELETE` unless `PRAGMA foreign_keys = ON` is set for the connection, which `backend/conftest.py` does for the tests.
 
 ### Lazy Loading Disabled
 
-SQLAlchemy's default behavior:
+SQLAlchemy loads a relationship when somebody reads it:
 
 ```python
 user = await session.get(User, user_id)
-programs = user.programs  # ← Implicit query! (N+1 problem)
+programs = user.programs  # Wants to send a query here
 ```
 
-**Problem:** Each access triggers a database query
+In synchronous code this works and hides a query in every pass of a loop, the N+1 problem. With an async session it fails: nothing awaits the query, and SQLAlchemy raises `MissingGreenlet`, which says little about the cause.
 
-**Solution:** Set `lazy="raise"`
+`lazy = "raise"` turns it into a clear message, `'User.programs' is not available due to lazy='raise'`. The query has to say what it needs:
 
 ```python
-class User(Base):
-    programs: Mapped[list[Program]] = relationship(
-        back_populates="company",
-        lazy="raise",  # ← Raise error on lazy load
-    )
-
-# Now you must explicitly load:
-stmt = select(User).options(selectinload(User.programs))
-user = await session.execute(stmt)
+stmt = select(User).where(User.id == user_id).options(selectinload(User.programs))
+user = await session.scalar(stmt)
+programs = user.programs  # Already there
 ```
 
-Forces developers to think about query efficiency.
+---
+
+## Requests at the Same Time
+
+Two requests can read the same state and then both act on it. Each of them is correct alone, and together they break a rule. The database is the only place that sees both.
+
+**Unique constraints and foreign keys** settle who was first. Six sign-ups with the same address can all find it free, but only one `INSERT` succeeds. `DatabaseSessionManager.session` in `backend/app/core/database.py` turns the failure of the others into a 409:
+
+```python
+except Exception as error:
+    await session.rollback()
+    if is_conflict(error):
+        raise ConflictError(
+            "Another request changed the same data first, try again"
+        ) from error
+    raise
+```
+
+`is_conflict` accepts only what a second attempt can solve:
+
+- A unique value is taken
+- A row that the request refers to or changes has just been deleted
+- Two transactions wait for each other, and PostgreSQL has ended this one to let the other go on (a deadlock)
+
+Any other error is a mistake in the app and stays a 500, so that it gets noticed.
+
+**Row locks** make the second request wait. `BaseRepository.lock` reads a row and holds it until the transaction ends:
+
+| Rule | Locked row |
+|------|------------|
+| A refresh token works once, and no session survives a password change | The user |
+| Saving reward tiers replaces the previous ones as a whole | The program |
+| Triage follows the workflow, and duplicates never form a circle | The program, then the report |
+| The researcher cannot change a report that is closed | The report |
+| There is always an active admin | All active admins |
+
+Triage needs both locks. Two links between duplicates concern two reports, and only the program is the same for both. The order matters too: deleting a program locks the program first and its reports after that. If triage did it the other way round, each of the two could hold what the other one is waiting for.
+
+The lock is `FOR NO KEY UPDATE`. It holds off other requests that lock the row, but not the ones that insert something that refers to it, such as a new report.
+
+SQLite has no row locks and lets only one transaction write at a time, so `backend/tests/postgres` tests these rules with overlapping transactions on PostgreSQL.
 
 ---
 
@@ -617,59 +551,55 @@ Forces developers to think about query efficiency.
 
 ### When to Index
 
-**Index columns that are:**
-1. Used in WHERE clauses (`WHERE email = ?`)
-2. Used in JOIN conditions (`ON users.id = reports.researcher_id`)
-3. Used for uniqueness (`UNIQUE INDEX`)
-4. Used for sorting (`ORDER BY created_at`)
+An index makes finding rows faster and writing them slower. It is worth it for columns that
 
-**Don't index:**
-- Columns with low cardinality (`is_active` - only 2 values)
-- Columns rarely queried
-- Small tables (< 1000 rows)
+1. appear in `WHERE` clauses of frequent queries
+2. are foreign keys. PostgreSQL does not index them by itself, and it needs them for joins and for every cascade
+3. have to be unique
+
+Skip it for columns that are rarely searched and for tables that stay small.
 
 ### Our Indexes
 
-```sql
--- Unique indexes (also enforce uniqueness)
-CREATE UNIQUE INDEX idx_users_email ON users(email);
-CREATE UNIQUE INDEX idx_programs_slug ON programs(slug);
+| Purpose | Indexes |
+|---------|---------|
+| Unique values | `ix_users_email`, `ix_programs_slug`, `ix_refresh_tokens_token_hash` |
+| Foreign keys | `ix_programs_company_id`, `ix_reports_program_id`, `ix_reports_researcher_id`, `ix_comments_report_id` and so on |
+| Filters | `ix_programs_status`, `ix_reports_status`, `ix_refresh_tokens_family_id`, `ix_refresh_tokens_expires_at` |
 
--- Foreign key indexes (for JOINs)
-CREATE INDEX idx_reports_program_id ON reports(program_id);
-CREATE INDEX idx_reports_researcher_id ON reports(researcher_id);
-CREATE INDEX idx_comments_report_id ON comments(report_id);
-
--- Filter indexes (for WHERE clauses)
-CREATE INDEX idx_programs_status ON programs(status);
-CREATE INDEX idx_reports_status ON reports(status);
-```
+The names come from `NAMING_CONVENTION` in `backend/app/core/Base.py`. Fixed names matter for migrations, which have to name what they drop.
 
 ### Query Performance
 
-**Slow query:**
+**Slow:** loads every report and throws most of them away
+
 ```python
-# Gets all reports, then filters in Python
-reports = await session.execute(select(Report))
-active_reports = [r for r in reports if r.status == "new"]
+reports = (await session.scalars(select(Report))).all()
+new_reports = [report for report in reports if report.status == ReportStatus.NEW]
 ```
 
-**Fast query:**
+**Fast:** the database filters, and the index tells it where to look
+
 ```python
-# Filters in database (uses index)
 stmt = select(Report).where(Report.status == ReportStatus.NEW)
-reports = await session.execute(stmt)
+new_reports = (await session.scalars(stmt)).all()
 ```
 
-**EXPLAIN ANALYZE:**
+`EXPLAIN ANALYZE` shows what PostgreSQL does. In a table with 100,000 reports, of which 2,000 are new:
 
 ```sql
-EXPLAIN ANALYZE
-SELECT * FROM reports WHERE status = 'new';
+EXPLAIN ANALYZE SELECT * FROM reports WHERE status = 'new';
+-- Index Scan using ix_reports_status on reports
 
--- Good: Index Scan using idx_reports_status
--- Bad: Seq Scan on reports
+EXPLAIN ANALYZE SELECT * FROM reports WHERE status = 'resolved';
+-- Seq Scan on reports
 ```
+
+The second one is not a mistake. When nearly all rows match, reading the table from start to end is cheaper than going through the index. An index on a column with few values helps when the query asks for the rare ones.
+
+Tables that keep growing are loaded in pages. The routes that list programs, reports and users take `page` and `size`, and a size above `PAGINATION_MAX_SIZE` (100) is refused with a 422. The route for the comments on a report takes `page` only and returns 20 at a time, because each of them can be long.
+
+The long texts of programs and reports are not part of any list. They stay in the database until somebody opens the program or the report, see [SECURITY.md](./SECURITY.md#length-limits). `Program.excerpt` is calculated by the database with `substr`, so that the start of a description can be listed without the rest.
 
 ---
 
@@ -677,117 +607,148 @@ SELECT * FROM reports WHERE status = 'new';
 
 ### Why Alembic?
 
-- Version control for database schema
-- Automatic migration generation
-- Rollback support
-- Team collaboration (everyone has same schema)
+The models describe the schema a new database gets. A database that already holds data has to be changed step by step, and each step is a migration: a Python file with an `upgrade()` and a `downgrade()`. Alembic keeps the number of the last step in the database and runs the ones that are missing.
 
 ### Creating Migrations
 
+```python
+# 1. Change a model
+class User(Base, UUIDMixin, TimestampMixin):
+    github_username: Mapped[str | None] = mapped_column(String(39), default = None)
+```
+
 ```bash
-# 1. Modify a model
-class User(Base):
-    bio: Mapped[str | None] = mapped_column(Text, default=None)  # Added
+# 2. Generate the migration
+just migration "Add GitHub username"
+```
 
-# 2. Generate migration
-just migration "Add user bio field"
+```python
+# 3. Review it: backend/alembic/versions/<date>_<time>_add_github_username.py
+def upgrade() -> None:
+    op.add_column('users', sa.Column('github_username', sa.String(length=39), nullable=True))
 
-# 3. Review generated migration
-# alembic/versions/20240115_add_user_bio.py
-def upgrade():
-    op.add_column('users', sa.Column('bio', sa.Text(), nullable=True))
+def downgrade() -> None:
+    op.drop_column('users', 'github_username')
+```
 
-def downgrade():
-    op.drop_column('users', 'bio')
-
-# 4. Apply migration
+```bash
+# 4. Apply it
 just migrate head
 ```
 
+These recipes run Alembic in the backend container of the development stack, so start it with `just dev-start` first. The new file belongs to you, not to root. There is no recipe for production: the backend image runs `alembic upgrade head` each time it starts.
+
+The recipes that end in `-local` do the same without Docker. They take `DATABASE_URL` and `SECRET_KEY` from the environment.
+
 ### Migration Best Practices
 
-1. **Always review generated migrations** - Alembic may not detect everything
-2. **Test rollback** - Ensure `downgrade()` works
-3. **Add indexes in separate migrations** - Can take time on large tables
-4. **Use migrations for data changes** - Not just schema
+1. **Always review generated migrations** - Alembic may not detect everything. It compares columns but not the members of an enum, so a new role in Python needs a hand-written `ALTER TYPE userrole ADD VALUE`
+2. **Test the way back** - Ensure `downgrade()` works. Dropping a table leaves its enum types behind, and the next upgrade fails unless `downgrade()` drops them too
+3. **Watch large tables** - Creating an index blocks writes to the table until it is done
+4. **Use migrations for data as well** - A new rule needs data that follows it
 
-**Example data migration:**
+**Example: a new column that every row needs**
 
 ```python
-def upgrade():
-    # Add column
-    op.add_column('users', sa.Column('reputation_score', sa.Integer(), default=0))
-
-    # Backfill existing users
-    op.execute("UPDATE users SET reputation_score = 0 WHERE reputation_score IS NULL")
-
-    # Make NOT NULL
-    op.alter_column('users', 'reputation_score', nullable=False)
+def upgrade() -> None:
+    op.add_column('users', sa.Column('locale', sa.String(length=5), nullable=True))
+    op.execute("UPDATE users SET locale = 'en'")
+    op.alter_column('users', 'locale', nullable=False)
 ```
+
+Adding the column as `NOT NULL` right away fails on every database that already has users.
+
+**Example: a new rule that existing rows break.** The constraint for one reward tier per severity cannot be created while a program has two. The migration deletes all but the latest first:
+
+```python
+def upgrade() -> None:
+    op.execute(
+        """
+        DELETE FROM reward_tiers older USING reward_tiers newer
+        WHERE older.program_id = newer.program_id
+            AND older.severity = newer.severity
+            AND (older.created_at, older.id) < (newer.created_at, newer.id)
+        """
+    )
+    op.create_unique_constraint(...)
+```
+
+**Stop when the data leaves a choice.** The migration that puts emails into lowercase ends with an error if two accounts differ only by letter case, and it names them. Merging them would hand one account to the owner of the other, and one of them may have been created for exactly that purpose. Rename or delete the wrong one, then run the migration again.
+
+### Testing Migrations
+
+Most tests run on SQLite with tables built from the models. They never touch a migration, and SQLite has no enum types or row locks. The tests in `backend/tests/postgres` cover that part. They run every migration up, down and up again, and they are skipped unless `TEST_DATABASE_URL` names a PostgreSQL server:
+
+```bash
+cd backend
+TEST_DATABASE_URL=postgresql+asyncpg://postgres:PASSWORD@localhost:4420/postgres \
+    uv run --extra dev pytest tests/postgres
+```
+
+Each test creates its own database and drops it again. The server from `just dev-up` listens on port 4420, and its password is `POSTGRES_PASSWORD` in `.env`.
 
 ---
 
 ## Common Queries
 
-### Get Active Programs
+`session.scalars` returns the objects of a `SELECT`, and `session.scalar` the first one or `None`.
+
+### Active Programs
 
 ```python
 stmt = (
     select(Program)
-    .where(Program.status == ProgramStatus.ACTIVE)
-    .order_by(Program.created_at.desc())
-)
-programs = await session.execute(stmt)
-```
-
-### Get User's Reports
-
-```python
-stmt = (
-    select(Report)
-    .where(Report.researcher_id == user_id)
-    .order_by(Report.created_at.desc())
-)
-reports = await session.execute(stmt)
-```
-
-### Get Report with Comments (Eager Loading)
-
-```python
-from sqlalchemy.orm import selectinload
-
-stmt = (
-    select(Report)
-    .where(Report.id == report_id)
-    .options(
-        selectinload(Report.comments),
-        selectinload(Report.attachments),
+    .where(
+        Program.status == ProgramStatus.ACTIVE,
+        Program.visibility == ProgramVisibility.PUBLIC,
     )
+    .order_by(Program.created_at.desc())
+    .limit(20)
 )
-report = await session.execute(stmt)
+programs = (await session.scalars(stmt)).all()
 ```
 
-### Count Reports by Status
+### Latest Comments on a Report
 
 ```python
-from sqlalchemy import func
-
 stmt = (
-    select(Report.status, func.count(Report.id))
+    select(Comment)
+    .where(Comment.report_id == report_id)
+    .order_by(Comment.created_at.desc())
+    .limit(20)
+)
+comments = (await session.scalars(stmt)).all()
+```
+
+### Number of Reports by Status
+
+```python
+stmt = (
+    select(Report.status, func.count())
     .where(Report.program_id == program_id)
     .group_by(Report.status)
 )
-results = await session.execute(stmt)
+counts = dict((await session.execute(stmt)).all())
 ```
 
-### Find Duplicate Reports
+### Inbox of a Company
 
 ```python
 stmt = (
     select(Report)
-    .where(Report.duplicate_of_id == original_report_id)
+    .join(Program, Report.program_id == Program.id)
+    .where(Program.company_id == user_id)
+    .order_by(Report.created_at.desc())
+    .limit(20)
 )
-duplicates = await session.execute(stmt)
+reports = (await session.scalars(stmt)).all()
+```
+
+### Duplicates of a Report
+
+```python
+stmt = select(Report).where(Report.duplicate_of_id == report_id)
+duplicates = (await session.scalars(stmt)).all()
 ```
 
 ---
@@ -796,12 +757,12 @@ duplicates = await session.execute(stmt)
 
 Key takeaways:
 
-1. **UUID v7** - Time-sortable, globally unique IDs
-2. **SafeEnum** - Store enum values, not names
-3. **Indexes** - Index foreign keys, unique columns, filter columns
-4. **Migrations** - Version control for database schema
-5. **Relationships** - Use `lazy="raise"` to prevent N+1 queries
-6. **Cascade Deletes** - Think about what happens when parent is deleted
+1. **UUID v7** - IDs that cannot be guessed and still sort by time
+2. **Enum values** - Store the value, so names can change
+3. **Constraints and locks** - The app checks first for a good message, the database decides
+4. **Calculated values** - What can be derived is not stored
+5. **Indexes** - For foreign keys, unique values, and frequent filters
+6. **Migrations** - The schema of a running system changes in small steps that can be undone
 
 For more information:
 - System architecture: [ARCHITECTURE.md](./ARCHITECTURE.md)

@@ -9,14 +9,16 @@
 # source, and starts the Vite dev server on port 5173.
 # Source code is bind-mounted from the host in
 # dev.compose.yml for HMR, so startup installs again to
-# match the mounted package.json. Connects to
-# dev.compose.yml
+# match the mounted package.json. pnpm gets a store of its
+# own, because it would otherwise put one into the mounted
+# source folder. Connects to dev.compose.yml
 
 FROM node:26-alpine
 
 RUN npm install -g pnpm@10.29.1
 
-ENV CI=true
+ENV CI=true \
+    npm_config_store_dir=/pnpm-store
 
 WORKDIR /app
 

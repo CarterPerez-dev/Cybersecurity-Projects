@@ -10,14 +10,19 @@ optional verbose packet streaming and JSON output. The analyze, stats, export,
 and chart commands load from a pcap file through _analyze_pcap_to_stats,
 which replays packets through StatisticsCollector.
 
+The modules below raise a NetAnalError for everything that can go wrong in daily
+use. _report_errors() is the one place that turns it into a line on stderr and
+exit code 1.
+
 Key exports:
   app - The Typer application instance, used as the entry point in __main__.py
 
 Connects to:
-  analyzer.py - calls analyze_pcap_file() for all pcap-based commands
+  analyzer.py - calls analyze_pcap_file() and is_truncated() for all pcap-based commands
   capture.py - imports CaptureConfig, CaptureEngine, GracefulCapture, check_capture_permissions, get_available_interfaces
-  export.py - calls export_to_json(), export_to_csv(), statistics_to_dict()
-  filters.py - calls validate_bpf_filter() before starting a live capture
+  constants.py - imports CaptureDefaults for the sample interval, OptionLimits for the smallest value of an option
+  exceptions.py - imports NetAnalError and CapturePermissionError
+  export.py - calls check_export_path(), export_to_json(), export_to_csv(), statistics_to_dict()
   output.py - imports console and all print_* functions
   statistics.py - creates StatisticsCollector to process replayed pcap packets
   visualization.py - calls chart creation functions for the chart command
@@ -25,13 +30,15 @@ Connects to:
 """
 
 import json
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
 
 from netanal import __version__
-from netanal.analyzer import analyze_pcap_file
+from netanal.analyzer import analyze_pcap_file, is_truncated
 from netanal.capture import (
     CaptureConfig,
     CaptureEngine,
@@ -39,12 +46,14 @@ from netanal.capture import (
     check_capture_permissions,
     get_available_interfaces,
 )
+from netanal.constants import CaptureDefaults, OptionLimits
+from netanal.exceptions import CapturePermissionError, NetAnalError
 from netanal.export import (
+    check_export_path,
     export_to_csv,
     export_to_json,
     statistics_to_dict,
 )
-from netanal.filters import validate_bpf_filter
 from netanal.models import CaptureStatistics, PacketInfo
 from netanal.output import (
     console,
@@ -54,6 +63,7 @@ from netanal.output import (
     print_interfaces,
     print_packet,
     print_protocol_table,
+    print_status,
     print_success,
     print_top_talkers,
     print_warning,
@@ -80,17 +90,38 @@ app = typer.Typer(
 )
 
 
+@contextmanager
+def _report_errors() -> Generator[None]:
+    """
+    End a command with one line instead of a traceback, also usable as a decorator
+    """
+    try:
+        yield
+    except NetAnalError as e:
+        print_error(str(e))
+        raise typer.Exit(1) from e
+
+
 def _analyze_pcap_to_stats(pcap_file: Path) -> tuple[CaptureStatistics,
                                                      list[PacketInfo]]:
     """
     Analyze a PCAP file and return statistics with packet list
     """
     packets = analyze_pcap_file(str(pcap_file))
-    collector = StatisticsCollector()
-    collector.start()
+    if is_truncated(str(pcap_file)):
+        print_warning(
+            f"{pcap_file} ends in the middle of a packet. "
+            "Anything after that point is missing from the results"
+        )
 
-    for packet in packets:
+    in_order = sorted(packets, key = lambda packet: packet.timestamp)
+    collector = StatisticsCollector()
+    collector.start(in_order[0].timestamp if in_order else 0.0)
+
+    for packet in in_order:
         collector.record_packet(packet)
+
+    collector.finish(in_order[-1].timestamp if in_order else 0.0)
 
     return collector.get_statistics(), packets
 
@@ -128,6 +159,7 @@ def main(
 
 
 @app.command()
+@_report_errors()
 def capture(
     interface: Annotated[
         str | None,
@@ -150,6 +182,7 @@ def capture(
         typer.Option(
             "--count",
             "-c",
+            min = OptionLimits.MIN_PACKET_COUNT,
             help = "Number of packets to capture",
         ),
     ] = None,
@@ -158,6 +191,7 @@ def capture(
         typer.Option(
             "--timeout",
             "-t",
+            min = OptionLimits.MIN_TIMEOUT_SECONDS,
             help = "Capture timeout in seconds",
         ),
     ] = None,
@@ -187,12 +221,7 @@ def capture(
     """
     can_capture, msg = check_capture_permissions()
     if not can_capture:
-        print_error(f"Cannot capture packets: {msg}")
-        raise typer.Exit(1)
-
-    if filter_expr and not validate_bpf_filter(filter_expr):
-        print_error(f"Invalid BPF filter: {filter_expr}")
-        raise typer.Exit(1)
+        raise CapturePermissionError(f"Cannot capture packets: {msg}")
 
     config = CaptureConfig(
         interface = interface,
@@ -209,30 +238,35 @@ def capture(
         if output:
             packets_captured.append(packet)
 
-    console.print(
-        f"[cyan]Starting capture on {interface or 'all interfaces'}...[/cyan]"
-    )
-    console.print("[dim]Press Ctrl+C to stop[/dim]\n")
-
     engine = CaptureEngine(
         config = config,
         on_packet = on_packet if verbose or output else None
     )
+    if output:
+        check_export_path(output)
 
+    print_status(f"Starting capture on {engine.interface}...")
+    console.print("[dim]Press Ctrl+C to stop[/dim]\n")
+
+    # The report stays inside the block. Programs that start others, such as timeout and
+    # uv, can deliver a signal twice, and the second one would cut the report short
     with GracefulCapture(engine) as cap:
         stats = cap.wait()
 
-    console.print()
-    print_capture_summary(stats)
-    print_protocol_table(stats)
-    print_top_talkers(stats)
+        console.print()
+        print_capture_summary(stats)
+        print_protocol_table(stats)
+        print_top_talkers(stats)
+        if stats.duration_seconds >= CaptureDefaults.BANDWIDTH_SAMPLE_INTERVAL_SECONDS:
+            print_bandwidth_stats(stats)
 
-    if output:
-        export_to_json(stats, output, packets_captured)
-        print_success(f"Results saved to {output}")
+        if output:
+            export_to_json(stats, output, packets_captured)
+            print_success(f"Results saved to {output}")
 
 
 @app.command()
+@_report_errors()
 def analyze(
     pcap_file: Annotated[
         Path,
@@ -243,6 +277,7 @@ def analyze(
         typer.Option(
             "--top-talkers",
             "-t",
+            min = OptionLimits.MIN_TOP_TALKERS,
             help = "Show top N talkers",
         ),
     ] = 10,
@@ -263,16 +298,13 @@ def analyze(
         netanal analyze traffic.pcap --top-talkers 20
         netanal analyze traffic.pcap --json
     """
-    if not pcap_file.exists():
-        print_error(f"File not found: {pcap_file}")
-        raise typer.Exit(1)
-
-    console.print(f"[cyan]Analyzing {pcap_file}...[/cyan]")
+    if not json_output:
+        print_status(f"Analyzing {pcap_file}...")
 
     stats, _ = _analyze_pcap_to_stats(pcap_file)
 
     if json_output:
-        console.print(json.dumps(statistics_to_dict(stats), indent = 2))
+        typer.echo(json.dumps(statistics_to_dict(stats), indent = 2))
     else:
         print_capture_summary(stats)
         print_protocol_table(stats)
@@ -280,6 +312,7 @@ def analyze(
 
 
 @app.command()
+@_report_errors()
 def stats(
     pcap_file: Annotated[
         Path,
@@ -317,10 +350,6 @@ def stats(
         netanal stats traffic.pcap --bandwidth
         netanal stats traffic.pcap --protocols --endpoints
     """
-    if not pcap_file.exists():
-        print_error(f"File not found: {pcap_file}")
-        raise typer.Exit(1)
-
     stats_result, _ = _analyze_pcap_to_stats(pcap_file)
 
     print_capture_summary(stats_result)
@@ -336,6 +365,7 @@ def stats(
 
 
 @app.command("export")
+@_report_errors()
 def export_cmd(
     pcap_file: Annotated[
         Path,
@@ -365,10 +395,6 @@ def export_cmd(
         netanal export traffic.pcap -o results.json -f json
         netanal export traffic.pcap -o packets.csv -f csv
     """
-    if not pcap_file.exists():
-        print_error(f"File not found: {pcap_file}")
-        raise typer.Exit(1)
-
     stats, packets = _analyze_pcap_to_stats(pcap_file)
 
     if format_type == "json":
@@ -380,6 +406,7 @@ def export_cmd(
 
 
 @app.command()
+@_report_errors()
 def chart(
     pcap_file: Annotated[
         Path,
@@ -417,10 +444,6 @@ def chart(
         netanal chart traffic.pcap --type protocols -o protocols.png
         netanal chart traffic.pcap --type all -d ./charts/
     """
-    if not pcap_file.exists():
-        print_error(f"File not found: {pcap_file}")
-        raise typer.Exit(1)
-
     stats, _ = _analyze_pcap_to_stats(pcap_file)
 
     if chart_type == "all":

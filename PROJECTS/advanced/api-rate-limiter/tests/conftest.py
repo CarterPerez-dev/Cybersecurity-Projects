@@ -9,7 +9,10 @@ sizes), nine factory classes for building mock objects
 (RequestFactory, FingerprintFactory, RuleFactory, ResultFactory,
 and others), pytest fixtures for every major component, and helper
 functions for common assertions like checking rate limit headers
-and exhausting a client's limit budget.
+and exhausting a client's limit budget. The redis_server fixture
+runs the real Lua scripts inside an in-process Redis, and the
+storage fixture runs a test on that Redis and in memory. The
+redis_url fixture puts a socket in front of an in-process Redis.
 
 Tests:
   Provides fixtures for all source modules including storage,
@@ -19,16 +22,23 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import threading
 import time
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Generator, Iterable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
+import jwt
 import pytest
+import time_machine
+from fakeredis import FakeAsyncRedisConnection, FakeServer, TcpFakeServer
 from fastapi import FastAPI, Request
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
+from redis.asyncio.connection import ConnectionPool
 from starlette.testclient import TestClient
 
+from fastapi_420 import middleware
 from fastapi_420.algorithms.fixed_window import FixedWindowAlgorithm
 from fastapi_420.algorithms.sliding_window import SlidingWindowAlgorithm
 from fastapi_420.algorithms.token_bucket import TokenBucketAlgorithm
@@ -48,7 +58,7 @@ from fastapi_420.fingerprinting.headers import HeadersExtractor
 from fastapi_420.fingerprinting.ip import IPExtractor
 from fastapi_420.limiter import RateLimiter
 from fastapi_420.middleware import RateLimitMiddleware
-from fastapi_420.storage import MemoryStorage
+from fastapi_420.storage import MemoryStorage, RedisStorage, Storage
 from fastapi_420.types import (
     Algorithm,
     CircuitState,
@@ -87,11 +97,16 @@ TEST_ACCEPT_ENCODING = "gzip, deflate, br"
 
 TEST_JWT_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzEyMyIsImV4cCI6OTk5OTk5OTk5OX0.signature"
 TEST_JWT_SUBJECT = "user_123"
+TEST_JWT_SECRET = "0123456789abcdef0123456789abcdef"
 TEST_API_KEY = "sk-test-api-key-12345"
 TEST_SESSION_ID = "sess_abc123def456"
 
 TEST_ENDPOINT = "/api/v1/test"
 TEST_METHOD = "GET"
+TEST_PEER = "203.0.113.50"
+
+FROZEN_TIME = 1_800_000_000.0
+FAKE_REDIS_URL = "redis://redis.test:6379/0"
 
 CIRCUIT_THRESHOLD = 1000
 CIRCUIT_WINDOW = WINDOW_MINUTE
@@ -99,6 +114,12 @@ CIRCUIT_RECOVERY = 30
 
 KEY_PREFIX = "ratelimit"
 KEY_VERSION = "v1"
+
+ALGORITHMS = [
+    Algorithm.SLIDING_WINDOW,
+    Algorithm.TOKEN_BUCKET,
+    Algorithm.FIXED_WINDOW,
+]
 
 
 @dataclass
@@ -131,7 +152,7 @@ class RequestFactory:
     def create(
         method: str = TEST_METHOD,
         path: str = TEST_ENDPOINT,
-        client_ip: str = TEST_IP_V4,
+        client_ip: str | None = TEST_IP_V4,
         client_port: int = 12345,
         headers: dict[str,
                       str] | None = None,
@@ -140,9 +161,13 @@ class RequestFactory:
         cookies: dict[str,
                       str] | None = None,
         include_route: bool = True,
+        repeated_headers: list[tuple[str,
+                                     str]] | None = None,
     ) -> Request:
         """
         Create a mock Request with configurable parameters
+
+        A client_ip of None is what a server on a unix socket reports
         """
         header_list: list[tuple[bytes, bytes]] = []
 
@@ -157,7 +182,7 @@ class RequestFactory:
         if headers:
             default_headers.update(headers)
 
-        for key, value in default_headers.items():
+        for key, value in [*default_headers.items(), *(repeated_headers or [])]:
             header_list.append((key.lower().encode(), value.encode()))
 
         query_string = b""
@@ -172,7 +197,7 @@ class RequestFactory:
             "query_string": query_string,
             "headers": header_list,
             "client": (client_ip,
-                       client_port),
+                       client_port) if client_ip else None,
         }
 
         if include_route:
@@ -522,7 +547,7 @@ class DefenseContextFactory:
         endpoint: str = TEST_ENDPOINT,
         method: str = TEST_METHOD,
         is_authenticated: bool = False,
-        reputation_score: float = 1.0,
+        reputation_score: float = 0.0,
         request_count_last_minute: int = 0,
     ) -> DefenseContext:
         """
@@ -566,7 +591,6 @@ class CircuitStateFactory:
         is_open: bool = False,
         failure_count: int = 0,
         last_failure_time: float = 0.0,
-        half_open_requests: int = 0,
         total_requests_in_window: int = 0,
     ) -> CircuitState:
         """
@@ -576,7 +600,6 @@ class CircuitStateFactory:
             is_open = is_open,
             failure_count = failure_count,
             last_failure_time = last_failure_time,
-            half_open_requests = half_open_requests,
             total_requests_in_window = total_requests_in_window,
         )
 
@@ -633,11 +656,9 @@ def defense_settings() -> DefenseSettings:
     """
     return DefenseSettings(
         MODE = DefenseMode.ADAPTIVE,
-        GLOBAL_LIMIT = "50000/minute",
         CIRCUIT_THRESHOLD = CIRCUIT_THRESHOLD,
         CIRCUIT_WINDOW = CIRCUIT_WINDOW,
         CIRCUIT_RECOVERY_TIME = CIRCUIT_RECOVERY,
-        ADAPTIVE_REDUCTION_FACTOR = 0.5,
         ENDPOINT_LIMIT_MULTIPLIER = 10,
         LOCKDOWN_ALLOW_AUTHENTICATED = True,
         LOCKDOWN_ALLOW_KNOWN_GOOD = True,
@@ -671,6 +692,85 @@ def rate_limiter_settings(
         fingerprint = fingerprint_settings,
         defense = defense_settings,
     )
+
+
+@pytest.fixture
+def frozen_time() -> Generator[time_machine.Traveller]:
+    """
+    Stop the clock at the start of an hour
+    """
+    with time_machine.travel(FROZEN_TIME, tick = False) as clock:
+        yield clock
+
+
+@pytest.fixture
+def delays(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """
+    List how long SlowDownMiddleware waits, without waiting
+    """
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(middleware, "asyncio", SimpleNamespace(sleep = record))
+    return waits
+
+
+@pytest.fixture
+def redis_server(monkeypatch: pytest.MonkeyPatch) -> FakeServer:
+    """
+    Connect every RedisStorage to one in-process Redis
+    """
+    server = FakeServer()
+    from_url = ConnectionPool.from_url.__func__
+
+    def connect_in_process(
+        pool_class: type[ConnectionPool],
+        url: str,
+        **options: Any,
+    ) -> ConnectionPool:
+        return from_url(
+            pool_class,
+            url,
+            connection_class = FakeAsyncRedisConnection,
+            server = server,
+            **options,
+        )
+
+    monkeypatch.setattr(ConnectionPool, "from_url", classmethod(connect_in_process))
+    return server
+
+
+@pytest.fixture
+def redis_url() -> Generator[str]:
+    """
+    Serve an in-process Redis on a socket of this machine
+    """
+    with TcpFakeServer((TEST_IP_LOCALHOST, 0)) as server:
+        threading.Thread(
+            target = server.serve_forever,
+            kwargs = {
+                "poll_interval": 0.01
+            },
+        ).start()
+        yield f"redis://{TEST_IP_LOCALHOST}:{server.server_address[1]}/0"
+        server.shutdown()
+
+
+@pytest.fixture(params = ["memory", "redis"])
+async def storage(
+    request: pytest.FixtureRequest,
+    redis_server: FakeServer,
+) -> AsyncGenerator[Storage]:
+    """
+    Create each storage backend in turn
+    """
+    backend: Storage = MemoryStorage()
+    if request.param == "redis":
+        backend = RedisStorage(url = FAKE_REDIS_URL)
+    yield backend
+    await backend.close()
 
 
 @pytest.fixture
@@ -940,6 +1040,46 @@ def sync_client(test_app: FastAPI) -> Generator[TestClient]:
     """
     with TestClient(test_app) as client:
         yield client
+
+
+def signed_token(
+    subject: str | int | None = TEST_JWT_SUBJECT,
+    secret: str = TEST_JWT_SECRET,
+    **claims: Any,
+) -> str:
+    """
+    Create a JWT with a real signature
+    """
+    return jwt.encode({"sub": subject, **claims}, secret, algorithm = "HS256")
+
+
+async def get_responses(
+    app: FastAPI,
+    paths: Iterable[str],
+    method: str = "GET",
+    client_ip: str = TEST_PEER,
+    **options: Any,
+) -> list[Response]:
+    """
+    Request each path in turn from one address
+    """
+    transport = ASGITransport(app = app, client = (client_ip, 50000))
+    async with AsyncClient(transport = transport, base_url = "http://test") as client:
+        return [await client.request(method, path, **options) for path in paths]
+
+
+async def get_statuses(
+    app: FastAPI,
+    paths: Iterable[str],
+    method: str = "GET",
+    client_ip: str = TEST_PEER,
+    **options: Any,
+) -> list[int]:
+    """
+    Request each path in turn from one address and list the statuses
+    """
+    responses = await get_responses(app, paths, method, client_ip, **options)
+    return [response.status_code for response in responses]
 
 
 def assert_rate_limit_headers(

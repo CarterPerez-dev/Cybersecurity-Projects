@@ -14,6 +14,7 @@ type GeoView struct {
 	City    *string `json:"city"`
 	ASN     *int    `json:"asn"`
 	ASNOrg  *string `json:"asn_org"`
+	Source  *string `json:"source"`
 }
 
 type Response struct {
@@ -31,7 +32,7 @@ type Response struct {
 func (e *Event) ToResponse() Response {
 	return Response{
 		ID:          e.ID,
-		TriggeredAt: e.TriggeredAt,
+		TriggeredAt: e.TriggeredAt.UTC(),
 		SourceIP:    e.SourceIP,
 		UserAgent:   e.UserAgent,
 		Referer:     e.Referer,
@@ -41,9 +42,18 @@ func (e *Event) ToResponse() Response {
 			City:    e.GeoCity,
 			ASN:     e.GeoASN,
 			ASNOrg:  e.GeoASNOrg,
+			Source:  e.GeoSource,
 		},
 		Extra:        e.Extra,
 		NotifyStatus: e.NotifyStatus,
-		NotifiedAt:   e.NotifiedAt,
+		NotifiedAt:   inUTC(e.NotifiedAt),
 	}
+}
+
+func inUTC(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
 }

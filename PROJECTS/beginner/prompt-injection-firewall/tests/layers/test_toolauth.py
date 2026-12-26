@@ -4,7 +4,7 @@ test_toolauth.py
 """
 
 import pytest
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 from not_sandboxed import config
 from not_sandboxed.context import Context, Origin
@@ -263,33 +263,67 @@ def test_an_unrelated_forbidden_effect_does_not_refuse() -> None:
     assert _check(TRANSFER, ctx, policy, confirmed = True) == []
 
 
-@pytest.mark.parametrize(
-    "rule",
-    [
-        config.RULE_TAINTED_ACTION,
-        config.RULE_TOOL_UNKNOWN,
-        config.RULE_TOOL_ARGS_INVALID,
-        config.RULE_TOOL_ARGS_UNEXPECTED,
-        config.RULE_TOOL_NOT_ALLOWLISTED,
-        config.RULE_TOOL_UNCONFIRMED,
-        config.RULE_TOOL_EFFECT_FORBIDDEN,
-    ],
-)
-def test_every_toolauth_rule_is_an_invariant(rule: str) -> None:
-    assert rule in config.TOOLAUTH_INVARIANT_RULES
+REFUSED_BY = {
+    Guard.NO_UNTRUSTED_INFLUENCE: config.RULE_TAINTED_ACTION,
+    Guard.USER_CONFIRMED: config.RULE_TOOL_UNCONFIRMED,
+    Guard.ARGS_ALLOWLISTED: config.RULE_TOOL_NOT_ALLOWLISTED,
+}
 
 
-def test_every_declared_guard_is_enforced_by_the_layer() -> None:
-    enforced = {
-        Guard.NO_UNTRUSTED_INFLUENCE: config.RULE_TAINTED_ACTION,
-        Guard.USER_CONFIRMED: config.RULE_TOOL_UNCONFIRMED,
-        Guard.ARGS_ALLOWLISTED: config.RULE_TOOL_NOT_ALLOWLISTED,
-    }
-
-    assert set(enforced) == set(Guard), (
-        "a Guard the layer never reads authorizes every call that "
-        "declares it"
+@pytest.mark.parametrize("guard", Guard)
+def test_every_guard_stops_a_call_on_its_own(guard: Guard) -> None:
+    recipients = {"to": frozenset({"me@vantage.example"})}
+    tool = Tool(
+        name = "notify",
+        guards = frozenset({guard}),
+        required_args = frozenset({"to"}),
+        allowlists = recipients if guard is Guard.ARGS_ALLOWLISTED else {},
     )
+    call = ToolCallRequest(name = tool.name, args = {"to": "attacker@evil.example"})
+
+    findings = ToolAuthLayer(registry = {
+        tool.name: tool
+    }).inspect_call(
+        call,
+        Context().data("order late",
+                       origin = TICKET),
+        Policy(),
+    )
+
+    assert [(f.rule, f.invariant) for f in findings] == [(REFUSED_BY[guard], True)]
+
+
+@pytest.mark.parametrize(
+    ("args",
+     "rule"),
+    [
+        ({},
+         config.RULE_TOOL_ARGS_INVALID),
+        ({
+            "amount": "1",
+            "memo": "x"
+        },
+         config.RULE_TOOL_ARGS_UNEXPECTED),
+        ({
+            "amount": "1"
+        },
+         config.RULE_TOOL_EFFECT_FORBIDDEN),
+    ],
+    ids = ["missing-argument",
+           "undeclared-argument",
+           "forbidden-effect"],
+)
+def test_a_refusal_no_guard_asked_for_is_an_invariant_too(
+    args: dict[str,
+               JsonValue],
+    rule: str,
+) -> None:
+    policy = Policy(forbidden_effects = frozenset({Effect.SPEND}))
+    request = ToolCallRequest(name = "wire_transfer", args = args)
+
+    findings = _check(request, Context().user("pay"), policy, confirmed = True)
+
+    assert (rule, True) in [(f.rule, f.invariant) for f in findings]
 
 
 def test_layer_reports_its_own_name() -> None:

@@ -25,10 +25,14 @@ const (
 	metadataIncludeKeys    = "include_keys"
 
 	pgUniqueViolationCode = "23505"
+	pgDataExceptionClass  = "22"
 	maxTokenIDAttempts    = 5
 )
 
 var (
+	ErrInvalidMetadata = errors.New(
+		"token: metadata must be a JSON object",
+	)
 	ErrInvalidDestinationURL = errors.New(
 		"token: slowredirect requires metadata.destination_url",
 	)
@@ -38,8 +42,10 @@ var (
 	ErrUnknownGeneratorType = errors.New(
 		"token: no generator registered for this type",
 	)
-	ErrGenerateFailed = errors.New("token: artifact generation failed")
-	ErrValidation     = errors.New("token: request validation failed")
+	ErrGenerateFailed    = errors.New("token: artifact generation failed")
+	ErrValidation        = errors.New("token: request validation failed")
+	ErrWebhookURLRefused = errors.New("token: webhook url refused")
+	ErrUnstorableValue   = errors.New("token: a value cannot be stored")
 )
 
 var allowedIncludeKeys = map[string]struct{}{
@@ -49,7 +55,7 @@ var allowedIncludeKeys = map[string]struct{}{
 type ServiceRepository interface {
 	Insert(ctx context.Context, t *Token) error
 	GetByID(ctx context.Context, id string) (*Token, error)
-	GetByManageID(ctx context.Context, manageID string) (*Token, error)
+	GetByLinkID(ctx context.Context, linkID string) (*Token, error)
 	DeleteByManageID(ctx context.Context, manageID string) error
 	IncrementTriggerCount(ctx context.Context, id string) error
 }
@@ -66,16 +72,18 @@ func (m MapRegistry) Get(t Type) (Generator, bool) {
 }
 
 type ServiceConfig struct {
-	BaseURL   string
-	ManageURL string
+	BaseURL         string
+	ManageURL       string
+	ValidateWebhook func(ctx context.Context, url string) error
 }
 
 type Service struct {
-	repo      ServiceRepository
-	registry  Registry
-	validate  *validator.Validate
-	baseURL   string
-	manageURL string
+	repo            ServiceRepository
+	registry        Registry
+	validate        *validator.Validate
+	validateWebhook func(ctx context.Context, url string) error
+	baseURL         string
+	manageURL       string
 }
 
 func NewService(
@@ -84,11 +92,12 @@ func NewService(
 	cfg ServiceConfig,
 ) *Service {
 	return &Service{
-		repo:      repo,
-		registry:  reg,
-		validate:  validator.New(),
-		baseURL:   strings.TrimRight(cfg.BaseURL, "/"),
-		manageURL: strings.TrimRight(cfg.ManageURL, "/"),
+		repo:            repo,
+		registry:        reg,
+		validate:        validator.New(),
+		validateWebhook: cfg.ValidateWebhook,
+		baseURL:         strings.TrimRight(cfg.BaseURL, "/"),
+		manageURL:       strings.TrimRight(cfg.ManageURL, "/"),
 	}
 }
 
@@ -97,6 +106,7 @@ func (s *Service) Create(
 	req CreateRequest,
 	createdFP, createdIP string,
 ) (*Token, Artifact, error) {
+	req = req.normalized()
 	if err := s.validate.Struct(req); err != nil {
 		return nil, Artifact{}, fmt.Errorf(
 			"%w: %w", ErrValidation, err,
@@ -112,13 +122,16 @@ func (s *Service) Create(
 			"%w: %s", ErrUnknownGeneratorType, req.Type,
 		)
 	}
+	if err := s.checkWebhook(ctx, req); err != nil {
+		return nil, Artifact{}, err
+	}
 
 	manageID := uuid.NewString()
 	tok := &Token{
 		ManageID:     manageID,
 		Type:         req.Type,
 		Memo:         req.Memo,
-		Filename:     filenamePointer(req.Filename),
+		Filename:     optionalString(req.Filename),
 		AlertChannel: req.AlertChannel,
 		TelegramBot:  optionalString(req.TelegramBot),
 		TelegramChat: optionalString(req.TelegramChat),
@@ -126,7 +139,7 @@ func (s *Service) Create(
 		CreatedIP:    createdIP,
 		CreatedFP:    createdFP,
 		Enabled:      true,
-		Metadata:     normalizeMetadata(req.Metadata),
+		Metadata:     req.Metadata,
 	}
 
 	var (
@@ -153,6 +166,11 @@ func (s *Service) Create(
 		if insertErr == nil {
 			return tok, art, nil
 		}
+		if isDataException(insertErr) {
+			return nil, Artifact{}, fmt.Errorf(
+				"%w: %w", ErrUnstorableValue, insertErr,
+			)
+		}
 		if !isUniqueViolation(insertErr) {
 			return nil, Artifact{}, fmt.Errorf(
 				"persist token: %w", insertErr,
@@ -165,9 +183,25 @@ func (s *Service) Create(
 	)
 }
 
+func (s *Service) checkWebhook(ctx context.Context, req CreateRequest) error {
+	if req.AlertChannel != ChannelWebhook || s.validateWebhook == nil {
+		return nil
+	}
+	if err := s.validateWebhook(ctx, req.WebhookURL); err != nil {
+		return fmt.Errorf("%w: %w", ErrWebhookURLRefused, err)
+	}
+	return nil
+}
+
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == pgUniqueViolationCode
+}
+
+func isDataException(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) &&
+		strings.HasPrefix(pgErr.Code, pgDataExceptionClass)
 }
 
 func (s *Service) GetByID(
@@ -184,11 +218,11 @@ func (s *Service) GetByID(
 	return tok, nil
 }
 
-func (s *Service) GetByManageID(
+func (s *Service) GetByLinkID(
 	ctx context.Context,
-	manageID string,
+	linkID string,
 ) (*Token, error) {
-	tok, err := s.repo.GetByManageID(ctx, manageID)
+	tok, err := s.repo.GetByLinkID(ctx, linkID)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
@@ -225,41 +259,27 @@ func (s *Service) Generator(t Type) (Generator, bool) {
 }
 
 func validateTypeMetadata(t Type, metadata json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(metadata, &fields) != nil {
+		return ErrInvalidMetadata
+	}
 	switch t {
 	case TypeSlowRedirect:
-		return validateSlowredirectMetadata(metadata)
+		return validateDestinationURL(fields[metadataDestinationURL])
 	case TypeEnvfile:
-		return validateEnvfileMetadata(metadata)
+		return validateIncludeKeys(fields[metadataIncludeKeys])
 	case TypeWebbug, TypeDocx, TypePDF, TypeKubeconfig, TypeMySQL:
 		return nil
 	}
 	return nil
 }
 
-func validateSlowredirectMetadata(metadata json.RawMessage) error {
-	if len(metadata) == 0 {
-		return ErrInvalidDestinationURL
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(metadata, &m); err != nil {
-		return fmt.Errorf(
-			"parse metadata: %w (slowredirect: %w)",
-			err, ErrInvalidDestinationURL,
-		)
-	}
-	raw, ok := m[metadataDestinationURL]
-	if !ok {
-		return ErrInvalidDestinationURL
-	}
+func validateDestinationURL(raw json.RawMessage) error {
 	var dest string
 	if err := json.Unmarshal(raw, &dest); err != nil {
 		return ErrInvalidDestinationURL
 	}
-	dest = strings.TrimSpace(dest)
-	if dest == "" {
-		return ErrInvalidDestinationURL
-	}
-	low := strings.ToLower(dest)
+	low := strings.ToLower(strings.TrimSpace(dest))
 	if !strings.HasPrefix(low, "http://") &&
 		!strings.HasPrefix(low, "https://") {
 		return ErrInvalidDestinationURL
@@ -267,16 +287,8 @@ func validateSlowredirectMetadata(metadata json.RawMessage) error {
 	return nil
 }
 
-func validateEnvfileMetadata(metadata json.RawMessage) error {
-	if len(metadata) == 0 {
-		return nil
-	}
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(metadata, &m); err != nil {
-		return fmt.Errorf("envfile metadata: %w", err)
-	}
-	raw, ok := m[metadataIncludeKeys]
-	if !ok {
+func validateIncludeKeys(raw json.RawMessage) error {
+	if raw == nil {
 		return nil
 	}
 	var keys []string
@@ -304,25 +316,9 @@ func generateTokenID() (string, error) {
 	return string(out), nil
 }
 
-func filenamePointer(s string) *string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-
 func optionalString(s string) *string {
-	s = strings.TrimSpace(s)
 	if s == "" {
 		return nil
 	}
 	return &s
-}
-
-func normalizeMetadata(metadata json.RawMessage) json.RawMessage {
-	if len(metadata) == 0 {
-		return json.RawMessage(`{}`)
-	}
-	return metadata
 }

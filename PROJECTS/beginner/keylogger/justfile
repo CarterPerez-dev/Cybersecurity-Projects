@@ -23,7 +23,7 @@ setup:
     @echo "Installing dependencies..."
     uv sync --all-extras
     @echo ""
-    @echo "✓ Setup complete!"
+    @echo "Setup complete!"
     @echo ""
     @echo "Activate with:"
     @echo "  source .venv/bin/activate  (Linux/macOS)"
@@ -137,4 +137,4 @@ all: setup test lint
 # CI pipeline (tests and linting only, no setup)
 [group('ci')]
 ci: lint test
-    @echo "✓ CI checks passed"
+    @echo "CI checks passed"

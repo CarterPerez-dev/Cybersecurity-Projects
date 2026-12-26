@@ -5,16 +5,35 @@
 #
 # Orchestrates 5 services on the vigil_network bridge:
 # postgres (18-alpine with healthcheck and persistent
-# volume), redis (7.4-alpine with custom redis.conf),
-# backend (FastAPI with asyncpg, Redis, nginx log tail,
-# GeoIP, and model data volumes), frontend (Vite
-# production build served via nginx on the host port),
-# and geoip-updater (MaxMind weekly refresh). Joins the
-# external certgames_net network and mounts the external
-# certgames_nginx_logs volume for real-time log access.
-# Connects to infra/docker/fastapi.prod.dockerfile,
+# volume), redis (8-alpine with custom redis.conf and a
+# password, which its protected mode asks of every client
+# that is not on loopback), backend (FastAPI with asyncpg,
+# Redis, nginx log tail, volumes for the GeoIP database, the
+# models, and the history of their trainings, and rotated
+# container logs because it writes a line per monitored
+# request), frontend (Vite production build served via nginx
+# on the host port, which adds the API key to the dashboard's
+# own requests), and geoip-updater (MaxMind weekly refresh).
+# The healthchecks reach Redis the way the backend does and
+# ask the backend for /ready, which fails without Redis or
+# PostgreSQL and also says whether the nginx log can be read
+#
+# Compose finds containers by the name of the project and
+# builds an image only if there is none of its name, so no
+# name here may be one of dev.compose.yml
+#
+# NGINX_LOG_DIR is the directory on the host that holds
+# access.log. It is mounted as a directory, because a mounted
+# file would stay the old one after a log rotation. The
+# backend runs as uid 1000, and NGINX_LOG_GID adds the group
+# that may read the logs, which is 4 (adm) on Debian and
+# Ubuntu. certgames.compose.yml shows how to attach the stack
+# to a site that runs in Docker Compose itself. Connects to
+# infra/docker/fastapi.prod.dockerfile,
 # infra/docker/vite.prod.dockerfile, infra/redis/redis.conf,
 # infra/nginx/vigil.conf
+
+name: ai-threat-detection
 
 services:
   postgres:
@@ -38,16 +57,22 @@ services:
     restart: always
 
   redis:
-    image: redis:8.0-alpine
+    image: redis:8-alpine
     container_name: vigil-redis
-    command: redis-server /usr/local/etc/redis/redis.conf
+    command:
+      - redis-server
+      - /usr/local/etc/redis/redis.conf
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD required}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
       - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
     networks:
       - vigil_network
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -h redis ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -58,20 +83,38 @@ services:
     build:
       context: .
       dockerfile: infra/docker/fastapi.prod.dockerfile
+    image: vigil-backend:latest
     container_name: vigil-backend
     environment:
-      ENV: ${ENV:-production}
-      DEBUG: ${DEBUG:-false}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       API_KEY: ${API_KEY:?API_KEY required}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vigil}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-angelusvigil}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       NGINX_LOG_PATH: /var/log/nginx/access.log
       GEOIP_DB_PATH: /usr/share/GeoIP/GeoLite2-City.mmdb
+      SKIP_AUTO_TRAIN: ${SKIP_AUTO_TRAIN:-false}
+      RAW_QUEUE_SIZE: ${RAW_QUEUE_SIZE:-1000}
+      PARSED_QUEUE_SIZE: ${PARSED_QUEUE_SIZE:-500}
+      FEATURE_QUEUE_SIZE: ${FEATURE_QUEUE_SIZE:-200}
+      ALERT_QUEUE_SIZE: ${ALERT_QUEUE_SIZE:-100}
+      BATCH_SIZE: ${BATCH_SIZE:-32}
+      ENSEMBLE_WEIGHT_AE: ${ENSEMBLE_WEIGHT_AE:-0.40}
+      ENSEMBLE_WEIGHT_RF: ${ENSEMBLE_WEIGHT_RF:-0.40}
+      ENSEMBLE_WEIGHT_IF: ${ENSEMBLE_WEIGHT_IF:-0.20}
+      AE_THRESHOLD_PERCENTILE: ${AE_THRESHOLD_PERCENTILE:-99.5}
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-sqlite:///mlruns/mlflow.db}
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    group_add:
+      - "${NGINX_LOG_GID:-1000}"
     volumes:
-      - nginx_logs:/var/log/nginx:ro
+      - ${NGINX_LOG_DIR:?NGINX_LOG_DIR required}:/var/log/nginx:ro
       - geoip_data:/usr/share/GeoIP:ro
       - model_data:/app/data/models
+      - mlflow_data:/app/mlruns
     expose:
       - "8000"
     depends_on:
@@ -82,7 +125,7 @@ services:
     networks:
       - vigil_network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/ready"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -93,7 +136,10 @@ services:
     build:
       context: .
       dockerfile: infra/docker/vite.prod.dockerfile
+    image: vigil-frontend:latest
     container_name: vigil-frontend
+    environment:
+      API_KEY: ${API_KEY:?API_KEY required}
     ports:
       - "127.0.0.1:${FRONTEND_HOST_PORT:-46969}:80"
     depends_on:
@@ -101,9 +147,8 @@ services:
         condition: service_healthy
     networks:
       - vigil_network
-      - certgames_net
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -128,9 +173,6 @@ networks:
   vigil_network:
     driver: bridge
     name: vigil_network
-  certgames_net:
-    external: true
-    name: certgames_default
 
 volumes:
   postgres_data:
@@ -141,6 +183,5 @@ volumes:
     name: vigil_geoip_data
   model_data:
     name: vigil_model_data
-  nginx_logs:
-    external: true
-    name: certgames_nginx_logs
+  mlflow_data:
+    name: vigil_mlflow_data

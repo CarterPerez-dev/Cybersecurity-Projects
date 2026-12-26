@@ -19,17 +19,43 @@ describe CRE::Vault::Client do
   it "reads a dynamic secret" do
     WebMock.stub(:get, "http://vault.test/v1/database/creds/myrole")
       .with(headers: {"X-Vault-Token" => "test-token"})
-      .to_return(body: %({
-        "lease_id":"database/creds/myrole/abc",
-        "lease_duration":3600,
-        "data":{"username":"v-token-myrole-xyz","password":"hunter2"}
-      }))
+      .to_return(body: <<-JSON)
+        {
+          "lease_id":"database/creds/myrole/abc",
+          "lease_duration":3600,
+          "data":{"username":"v-token-myrole-xyz","password":"hunter2"}
+        }
+        JSON
 
     secret = fresh_client.read_dynamic("database/creds/myrole")
     secret.lease_id.should eq "database/creds/myrole/abc"
     secret.lease_duration.should eq 3600
     secret.username.should eq "v-token-myrole-xyz"
     secret.password.should eq "hunter2"
+  end
+
+  it "asks for a login only once, because every request creates another one" do
+    requests = 0
+    WebMock.stub(:get, "http://vault.test/v1/database/creds/myrole").to_return do |_request|
+      requests += 1
+      HTTP::Client::Response.new(502, body: "bad gateway")
+    end
+
+    expect_raises(CRE::Vault::VaultError, "bad gateway") { fresh_client.read_dynamic("database/creds/myrole") }
+
+    requests.should eq 1
+  end
+
+  it "tries again to revoke a lease when the gateway fails" do
+    requests = 0
+    WebMock.stub(:put, "http://vault.test/v1/sys/leases/revoke").to_return do |_request|
+      requests += 1
+      HTTP::Client::Response.new(requests == 1 ? 502 : 204)
+    end
+
+    fresh_client.revoke_lease("database/creds/myrole/abc")
+
+    requests.should eq 2
   end
 
   it "revokes a lease" do

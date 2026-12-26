@@ -10,18 +10,17 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/lib/pq"
 )
 
 type Row struct {
-	CveID             string          `db:"cve_id"`
-	Vendor            string          `db:"vendor"`
-	Product           string          `db:"product"`
-	VulnerabilityName string          `db:"vulnerability_name"`
-	DateAdded         time.Time       `db:"date_added"`
-	DueDate           *time.Time      `db:"due_date"`
-	RansomwareUse     string          `db:"ransomware_use"`
-	Payload           json.RawMessage `db:"payload"`
+	CveID             string          `db:"cve_id"             json:"cve_id"`
+	Vendor            string          `db:"vendor"             json:"vendor"`
+	Product           string          `db:"product"            json:"product"`
+	VulnerabilityName string          `db:"vulnerability_name" json:"vulnerability_name"`
+	DateAdded         time.Time       `db:"date_added"         json:"date_added"`
+	DueDate           *time.Time      `db:"due_date"           json:"due_date"`
+	RansomwareUse     string          `db:"ransomware_use"     json:"ransomware_use"`
+	Payload           json.RawMessage `db:"payload"            json:"payload"`
 }
 
 type Repo struct {
@@ -30,61 +29,40 @@ type Repo struct {
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
-func (r *Repo) Insert(ctx context.Context, row Row) error {
-	_, err := r.db.ExecContext(ctx, `
-		INSERT INTO kev_entries
-			(cve_id, vendor, product, vulnerability_name, date_added, due_date, ransomware_use, payload)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (cve_id) DO UPDATE SET
-			vendor             = EXCLUDED.vendor,
-			product            = EXCLUDED.product,
-			vulnerability_name = EXCLUDED.vulnerability_name,
-			date_added         = EXCLUDED.date_added,
-			due_date           = EXCLUDED.due_date,
-			ransomware_use     = EXCLUDED.ransomware_use,
-			payload            = EXCLUDED.payload`,
-		row.CveID, row.Vendor, row.Product, row.VulnerabilityName,
-		row.DateAdded, row.DueDate, row.RansomwareUse, []byte(row.Payload),
-	)
+// The first catalog adds nothing: it lists years of entries, and none of them
+// is news. All of a catalog is stored or nothing, or else the next one would
+// seem to add the rest.
+func (r *Repo) Store(ctx context.Context, rows []Row) ([]string, error) {
+	catalog, err := json.Marshal(rows)
 	if err != nil {
-		return fmt.Errorf("insert kev %s: %w", row.CveID, err)
+		return nil, fmt.Errorf("store kev catalog: %w", err)
 	}
-	return nil
-}
-
-func (r *Repo) KnownIDs(
-	ctx context.Context,
-	ids []string,
-) (map[string]bool, error) {
-	if len(ids) == 0 {
-		return map[string]bool{}, nil
-	}
-	var found []string
-	if err := r.db.SelectContext(
-		ctx,
-		&found,
-		`SELECT cve_id FROM kev_entries WHERE cve_id = ANY($1::text[])`,
-		pq.Array(ids),
+	added := []string{}
+	if err := r.db.SelectContext(ctx, &added, `
+		WITH catalog AS (
+			SELECT DISTINCT ON (cve_id) *
+			  FROM jsonb_populate_recordset(NULL::kev_entries, $1)
+		), stored AS (
+			INSERT INTO kev_entries AS k
+			SELECT * FROM catalog
+			ON CONFLICT (cve_id) DO UPDATE SET
+				vendor             = EXCLUDED.vendor,
+				product            = EXCLUDED.product,
+				vulnerability_name = EXCLUDED.vulnerability_name,
+				date_added         = EXCLUDED.date_added,
+				due_date           = EXCLUDED.due_date,
+				ransomware_use     = EXCLUDED.ransomware_use,
+				payload            = EXCLUDED.payload
+			WHERE k.payload IS DISTINCT FROM EXCLUDED.payload
+		)
+		SELECT cve_id FROM catalog
+		 WHERE EXISTS (SELECT FROM kev_entries)
+		   AND cve_id NOT IN (SELECT cve_id FROM kev_entries)`,
+		catalog,
 	); err != nil {
-		return nil, fmt.Errorf("kev known ids: %w", err)
+		return nil, fmt.Errorf("store kev catalog: %w", err)
 	}
-	out := make(map[string]bool, len(found))
-	for _, id := range found {
-		out[id] = true
-	}
-	return out, nil
-}
-
-func (r *Repo) Count(ctx context.Context) (int64, error) {
-	var n int64
-	if err := r.db.GetContext(
-		ctx,
-		&n,
-		`SELECT count(*) FROM kev_entries`,
-	); err != nil {
-		return 0, fmt.Errorf("kev count: %w", err)
-	}
-	return n, nil
+	return added, nil
 }
 
 func (r *Repo) RecentByDateAdded(

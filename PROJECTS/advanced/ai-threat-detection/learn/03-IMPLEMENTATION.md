@@ -29,34 +29,46 @@ backend/
 │   │   │   ├── encoder.py       # Feature dict -> float32 vector
 │   │   │   ├── extractor.py     # 23 per-request feature extraction
 │   │   │   ├── mappings.py      # Feature order, encoders, constants
-│   │   │   ├── patterns.py      # Compiled attack regex patterns
+│   │   │   ├── matcher.py       # Runs the pattern rules on the decoded request
+│   │   │   ├── patterns.py      # Attack pattern rules (name, regex, score)
 │   │   │   └── signatures.py    # Bot and scanner UA signatures
-│   │   └── ingestion/
-│   │       ├── parsers.py       # Nginx log line parser (split + regex)
-│   │       ├── pipeline.py      # 4-stage async pipeline
-│   │       └── tailer.py        # Watchdog file tailer with rotation
+│   │   ├── ingestion/
+│   │   │   ├── parsers.py       # Nginx log line parser
+│   │   │   ├── pipeline.py      # 4-stage async pipeline
+│   │   │   └── tailer.py        # Follows the log through rotations and restarts
+│   │   ├── log_config.py        # JSON logging to stdout at LOG_LEVEL
+│   │   ├── migrations.py        # Applies Alembic revisions at startup
+│   │   ├── redaction.py         # Masks credentials in query strings
+│   │   └── redis_manager.py     # Redis connection lifecycle, circuit breaker
 │   ├── models/
-│   │   ├── Base.py              # TimestampedModel base class
-│   │   ├── ModelMetadata.py     # ML model version tracking
-│   │   └── ThreatEvent.py       # Stored threat events
+│   │   ├── base.py              # TimestampedModel base class
+│   │   ├── model_metadata.py    # ML model version tracking
+│   │   └── threat_event.py      # Stored threat events
 │   ├── schemas/                 # Pydantic response models
 │   ├── services/
 │   │   ├── stats_service.py     # Aggregate query builder
-│   │   └── threat_service.py    # CRUD for threat events
+│   │   ├── threat_service.py    # CRUD for threat events
+│   │   └── training_service.py  # Live requests as training data
 │   ├── config.py                # Pydantic Settings
 │   └── factory.py               # App factory + lifespan
 ├── ml/
 │   ├── autoencoder.py           # ThreatAutoencoder PyTorch module
+│   ├── data_loader.py           # CSIC 2010 dataset
+│   ├── download_csic.py         # Fetches that dataset
 │   ├── experiment.py            # MLflow experiment wrapper
 │   ├── export_onnx.py           # PyTorch/sklearn -> ONNX export
+│   ├── metadata.py              # Versions of trained models, in the database
 │   ├── orchestrator.py          # End-to-end training pipeline
-│   ├── scaler.py                # IQR-based FeatureScaler
+│   ├── scaler.py                # FeatureScaler (log + standard score)
+│   ├── sessions.py              # Gives bare requests clients, times, answers
 │   ├── splitting.py             # Stratified split + SMOTE
+│   ├── synthetic.py             # Generated attacks and ordinary requests
 │   ├── train_autoencoder.py     # AE training with early stopping
 │   ├── train_classifiers.py     # RF + IF training
 │   └── validation.py            # Ensemble validation + quality gates
 ├── cli/
-│   └── main.py                  # Typer CLI (train, retrain, replay)
+│   └── main.py                  # Typer CLI (serve, train, replay, config, health)
+├── alembic/versions/            # Database revisions
 └── tests/                       # pytest suite
 ```
 
@@ -70,59 +82,42 @@ The parser turns raw text into structured data. An nginx combined-format line lo
 93.184.216.34 - - [15/Mar/2026:09:22:31 +0000] "GET /api/users?id=1 HTTP/1.1" 200 1234 "-" "Mozilla/5.0"
 ```
 
-The `parse_combined` function in `parsers.py` tries a fast string-split path first, falling back to regex for edge cases:
+The `parse_combined` function in `parsers.py` takes a line apart at its quotes:
 
 ```python
 def parse_combined(line: str) -> ParsedLogEntry | None:
-    if not line:
-        return None
-
-    result = _parse_split(line)
-    if result is not None:
-        return result
-
-    return _parse_regex(line)
-```
-
-The split parser exploits the fact that nginx combined format uses quotes as delimiters. Splitting on `"` gives predictable segments:
-
-```python
-def _parse_split(line: str) -> ParsedLogEntry | None:
     try:
-        parts = line.split('"')
-        if len(parts) < 6:
-            return None
+        prefix, request_line, status_size, referer, _, user_agent, *_ = line.split('"')
 
-        prefix = parts[0]
-        request_line = parts[1]
-        status_size = parts[2]
-        referer_raw = parts[3]
-        user_agent = parts[5]
-
-        bracket_open = prefix.index("[")
-        bracket_close = prefix.index("]")
-        ip = prefix[:bracket_open].split()[0]
+        bracket_open = prefix.rindex("[")
+        bracket_close = prefix.rindex("]")
         timestamp = datetime.strptime(
             prefix[bracket_open + 1:bracket_close],
             _TIMESTAMP_FMT,
         )
+        method, path, query_string = _split_request(request_line)
+        status_code, response_size, *_ = status_size.split()
         ...
+    except (ValueError, IndexError):
+        return None
 ```
 
-**Why this works:** Nginx combined format always quotes the request line, referer, and user-agent. The segments between quotes follow a fixed pattern. String splitting is 3-5x faster than regex matching because it avoids backtracking.
+**Why this works:** Nginx combined format always quotes the request line, referer, and user-agent, and nginx writes a quote inside one of them as `\x22`. The parts between the quotes are therefore always the same ones, whatever the client sends.
 
-**When the split path fails:** If the log line has an unusual format (extra quotes in the request, malformed fields), `_parse_split` returns `None` and the regex fallback handles it:
+Two of the parts still need care, because the client decides what they contain. A request the parser can't read is a request nobody looks at, so anyone who can confuse the parser can hide from the detector.
+
+**The username:** The third field of `prefix` is the Basic auth username. nginx logs whatever the client sends there, even if the site has no login. `curl -u 'a [:b'` produces `93.184.216.34 - a [ [15/Mar/2026:09:22:31 +0000]`. The timestamp is always the last thing before the request, so `rindex` finds the right brackets and nothing in front of them matters.
+
+**The request line:** nginx accepts any number of spaces between the method and the URI, and logs them all. Splitting `GET  /index.php HTTP/1.1` at every space gives an empty URI. `_split_request` relies only on what is fixed: the method ends at the first space, and the protocol, if there is one, follows the last:
 
 ```python
-_COMBINED_RE = re.compile(
-    r"(?P<ip>\S+) \S+ \S+ "
-    r"\[(?P<timestamp>[^\]]+)\] "
-    r'"(?P<request>[^"]*)" '
-    r"(?P<status>\d{3}) "
-    r"(?P<size>\S+) "
-    r'"(?P<referer>[^"]*)" '
-    r'"(?P<user_agent>[^"]*)"'
-)
+def _split_request(request_line: str) -> tuple[str, str, str]:
+    method, _, target = request_line.partition(" ")
+    uri, _, protocol = target.rpartition(" ")
+    if not protocol.startswith(_PROTOCOL_PREFIX):
+        uri = target
+    path, _, query_string = uri.strip().partition("?")
+    return method, path, query_string
 ```
 
 The result is a frozen, slotted `ParsedLogEntry` dataclass. Frozen because parsed entries should never be mutated. Slotted for memory efficiency when processing thousands of entries.
@@ -136,7 +131,7 @@ raw_queue (1000) → [parse] → parsed_queue (500) → [features]
 → feature_queue (200) → [detect] → alert_queue (100) → [dispatch]
 ```
 
-Each queue has a max size that provides backpressure. If the detection stage falls behind, the feature queue fills up, which blocks the feature worker, which backs up the parsed queue, which eventually backs up the raw queue. When the raw queue is full, the tailer drops lines (logged as warnings).
+Each queue has a max size that provides backpressure. If the detection stage falls behind, the feature queue fills up, which blocks the feature worker, which backs up the parsed queue, which eventually backs up the raw queue. When the raw queue is full, the tailer waits, and the lines stay in the log file.
 
 The pipeline spawns four `asyncio.Task` objects:
 
@@ -160,38 +155,82 @@ async def stop(self) -> None:
 
 When the parse worker sees `None`, it forwards it to the parsed queue and exits. The feature worker sees `None` on the parsed queue, forwards it, and exits. This cascades until all workers have stopped.
 
-### Step 3: File Tailing with Rotation Detection
-
-The `LogTailer` in `tailer.py` watches the nginx log file using Watchdog's `PollingObserver` (not inotify, because Docker volumes don't always propagate inotify events).
-
-The handler responds to three events:
-
-- `on_modified`: New data appended. Read new lines and push to queue.
-- `on_moved`: Log rotation via rename (`access.log` -> `access.log.1`). Finish reading the old file, then reopen the target at position 0.
-- `on_created`: Log rotation where a new file appears at the target path. Same as `on_moved`.
-
-Position persistence is the critical detail for crash recovery:
+A failure inside a stage must not cost the request. `_windowed_features` shows the pattern:
 
 ```python
-def _save_position(self) -> None:
-    if self._position_path is None or self._file is None:
-        return
-    try:
-        self._position_path.write_text(
-            json.dumps({
-                "inode": self._inode,
-                "offset": self._file.tell(),
-            }),
-        )
-    except OSError:
-        logger.debug("Failed to save tailer position")
+try:
+    with self._redis_breaker.guard():
+        return await self._aggregator.record_and_aggregate(...)
+except RedisError as exc:
+    self._report("window_errors", f"Request scored without ...: {exc}")
+return ClientWindow.of_one_request(...).features()
 ```
 
-On restart, `_open_target` checks if the saved inode matches the current file. If it does, the tailer resumes from the saved offset. If the inode changed (file was rotated), it starts from the beginning of the new file.
+The rules that look for payloads don't need Redis, so an attack is still detected. `_report` counts every failure and logs one of each kind per minute. Without that limit, an outage would write one traceback per request and push everything else out of the log.
 
-**Why inode tracking matters:** The filename `access.log` can point to different files over time due to rotation. The inode is the file system's identity for the actual file. If the inode changed, the file we were reading was rotated away and a new one was created.
+**Why a circuit breaker:** A Redis that is down refuses the connection at once. One that hangs costs a timeout of 2 seconds for each command, and all requests behind the current one wait too. `RedisBreaker` in `redis_manager.py` lets one request find out:
 
-**Why `call_soon_threadsafe`:** Watchdog runs its callback handlers in a separate thread. The asyncio queue belongs to the event loop's thread. `call_soon_threadsafe` bridges the gap by scheduling the `put_nowait` call on the event loop thread.
+```python
+@contextmanager
+def guard(self) -> Iterator[None]:
+    if time.monotonic() < self._retry_at:
+        raise RedisError(self._failure)
+    try:
+        yield
+    except RedisError as exc:
+        self._failure = str(exc)
+        self._retry_at = time.monotonic() + REDIS_RETRY_SECONDS
+        raise
+```
+
+For the next 5 seconds, `guard` raises the same error again without sending the command. The code around it only has to handle a failed command, and doesn't notice the difference. `factory.py` hands the same breaker to the pipeline and to the alert dispatcher. With one each, both would have to find out for themselves, again and again.
+
+**Why the features aren't simply zero:** No client in the training data has zero requests, so the models have never seen such a vector. That would be harmless for a while. But attacks stored during the outage become training data. After the next retrain, the random forest would take "all zeros" for the sign of an attack and rate ordinary visitors accordingly in the next outage. The features of a client's first request are values the models know from every client.
+
+### Step 3: Following the Log File
+
+The `LogTailer` in `tailer.py` is one asyncio task that looks for new lines every two seconds. It polls because inotify events don't cross every kind of Docker mount:
+
+```python
+async def _follow(self) -> None:
+    while True:
+        try:
+            if not await self._queue_new_lines() and self._open_next():
+                await self._queue_new_lines()
+            self.is_reading = True
+        except OSError as exc:
+            self.is_reading = False
+            self._warn("Cannot read the log, trying again: %s", exc)
+        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+```
+
+A missing log or a missing permission is therefore no reason to stop. `/ready` reports `is_reading` as `"log"`.
+
+`_queue_new_lines` reads complete lines from the offset on and puts them into the queue one by one:
+
+```python
+while lines := self._read_lines():
+    found = True
+    try:
+        for line in lines:
+            if text := line.decode("utf-8", errors="replace").strip("\r\n"):
+                await self._queue.put(text)
+            self._offset += len(line)
+    finally:
+        self._save_position()
+```
+
+`queue.put` waits while the queue is full, and the offset moves only after a line is in the queue. At any moment the offset therefore says exactly which lines the pipeline has received. `_save_position` writes it to a file together with the inode, also when the task is cancelled in the middle of a batch. A normal restart loses no line and repeats none.
+
+**Why inode tracking matters:** The filename `access.log` can point to different files over time due to rotation. The inode is the file system's identity for the actual file. After a restart, `_resume` looks for the saved inode among `access.log` and its rotated files, because the lines that are still missing may be in `access.log.1`.
+
+**When to switch to the new file:** A rotation is not one event. logrotate renames `access.log`, and nginx goes on writing to the renamed file until it is told to reopen its log. Its worker processes then do that one after another. If the tailer switched as soon as a new `access.log` appears, it would miss the last lines of the old one. `_open_next` is therefore only called after an interval in which the open file has not grown, and it stays with that file as long as the new one is empty.
+
+**Why only a regular file counts as a log:** The nginx image has a link to `/dev/stdout` where its log would be, so that `docker logs` shows the requests. Docker copies that link into a new volume when it creates the nginx container, which can be seconds before nginx starts and writes a log of its own. Followed from the backend's container, the link leads to the output of the backend. `_open` refuses to read it, and the next poll looks again.
+
+**When a read fails:** On a network volume, an open file can stop working for good, because somebody deleted it on the server. `_read_lines` then calls `_resume` as well. It opens the same file again if it can still find it, and the new log if it can't.
+
+**Why the file is read on the event loop:** Blocking calls usually belong in a thread. These lines were written a moment ago, so they come from the page cache. Reading 256 KB takes less time than handing the call to a thread and back.
 
 ## Building the Feature Extraction System
 
@@ -204,10 +243,7 @@ def extract_request_features(
     entry: ParsedLogEntry,
     country_code: str = "",
 ) -> dict[str, int | float | bool | str]:
-    full_uri = entry.path
-    if entry.query_string:
-        full_uri = f"{entry.path}?{entry.query_string}"
-
+    uri = request_uri(entry)
     ua_lower = entry.user_agent.lower()
     non_alnum = sum(1 for c in entry.path if not c.isalnum())
     path_len = len(entry.path)
@@ -219,6 +255,9 @@ def extract_request_features(
         "path_depth": len([s for s in entry.path.split("/") if s]),
         "path_entropy": _shannon_entropy(entry.path),
         ...
+        "is_known_scanner": is_known_scanner(entry.user_agent),
+        "has_attack_pattern": bool(matching_rules(entry)),
+        ...
     }
 ```
 
@@ -227,7 +266,8 @@ Each feature is deliberately chosen for a specific detection signal:
 - `path_entropy` catches attack payloads that have high randomness compared to normal URL paths
 - `special_char_ratio` flags paths with unusual concentrations of non-alphanumeric characters (common in SQL injection and XSS payloads)
 - `has_double_encoding` detects evasion techniques where attackers encode their payloads twice to bypass basic URL decoding
-- `is_known_scanner` matches User-Agent strings against a curated list of known scanning tools
+- `is_known_scanner` matches User-Agent strings against a curated list of known scanning tools. Several names on it are short, so they only count as whole words: `ZAP/2.14.0` is a scanner, `Zapier` is not
+- `has_attack_pattern` is set by the same `matching_rules` that the rule engine uses, described below
 
 ### Windowed Aggregation
 
@@ -238,36 +278,39 @@ async def record_and_aggregate(
     self, ip, request_id, path, path_depth,
     method, status_code, user_agent, response_size, timestamp,
 ) -> dict[str, float]:
-    prefix = f"ip:{ip}"
-    keys = {
-        "requests": f"{prefix}:requests",
-        "paths": f"{prefix}:paths",
-        "statuses": f"{prefix}:statuses",
+    members = {
+        "requests": request_id,
+        "paths": _hash_member(path),
+        "statuses": f"{status_code}:{request_id}",
         ...
     }
+    keys = {name: f"ip:{ip}:{name}" for name in members}
 
     pipe = self._redis.pipeline()
+    for name, member in members.items():
+        pipe.zadd(keys[name], {member: timestamp})
+        pipe.zremrangebyscore(keys[name], "-inf", timestamp - KEY_TTL)
+        pipe.expire(keys[name], KEY_TTL)
 
-    pipe.zadd(keys["requests"], {request_id: timestamp})
-    pipe.zadd(keys["paths"], {_hash_member(path): timestamp})
+    pipe.zcount(keys["requests"], timestamp - WINDOW_1M, "+inf")
+    ...
+    for name in ("statuses", "sizes", "methods", "depths"):
+        pipe.zrevrangebyscore(
+            keys[name], "+inf", since_5m, start=0, num=MAX_WINDOW_MEMBERS,
+        )
     ...
 
-    for key in keys.values():
-        pipe.zremrangebyscore(key, "-inf", trim_boundary)
-
-    pipe.zcount(keys["requests"], w1m, "+inf")
-    pipe.zcount(keys["requests"], w5m, "+inf")
-    ...
-
-    results = await pipe.execute()
+    replies = (await pipe.execute())[-_READS_PER_REQUEST:]
 ```
 
-The pipeline packs 30 Redis commands into a single round-trip:
+The pipeline packs 31 Redis commands into a single round-trip:
 - 7 `ZADD` to record the new request across all sorted sets
 - 7 `ZREMRANGEBYSCORE` to trim entries older than 15 minutes
-- 5 `ZCOUNT` for request counts at 1m/5m/10m windows and unique counts
-- 4 `ZRANGEBYSCORE` for detailed member retrieval (statuses, sizes, methods, depths)
 - 7 `EXPIRE` to set TTL on all keys
+- 5 `ZCOUNT` for request counts at 1m/5m/10m windows and unique counts
+- 5 `ZREVRANGEBYSCORE` for the latest members (statuses, sizes, methods, depths, request times)
+
+**Why the reads have a limit:** Without `MAX_WINDOW_MEMBERS`, the replies would grow with the client's request rate. One feature worker serves all clients, so a single fast client could slow the pipeline down for everybody, and alerts would come later and later. `ZREVRANGEBYSCORE` starts at the newest member, so the limit of 500 cuts off the oldest requests. The counts come from `ZCOUNT` and stay exact.
 
 **Why MD5 hashing for some members:** Sorted sets use members as unique identifiers. For paths and user agents, we want to count unique values. Hashing provides a fixed-size member that deduplicates effectively without storing full strings in Redis:
 
@@ -278,22 +321,18 @@ def _hash_member(value: str) -> str:
 
 The `usedforsecurity=False` flag avoids FIPS compliance warnings since we're using MD5 for deduplication, not cryptographic security.
 
-**Inter-request time statistics** capture the timing pattern of requests from a single IP:
+`ClientWindow` holds what came back, and its `features` method turns it into the 12 features. The training code builds the same class from generated requests, so there is one definition of every windowed feature. **Inter-request time statistics**, for example, capture the timing pattern of requests from a single IP:
 
 ```python
-def _inter_request_time_stats(entries):
-    if len(entries) < 2:
-        return 0.0, 0.0
-    timestamps = sorted(score for _, score in entries)
-    deltas = [
-        (timestamps[i + 1] - timestamps[i]) * 1000
-        for i in range(len(timestamps) - 1)
-    ]
-    mean = sum(deltas) / len(deltas)
-    if len(deltas) < 2:
-        return mean, 0.0
-    variance = sum((d - mean)**2 for d in deltas) / len(deltas)
-    return mean, math.sqrt(variance)
+gaps_ms = [
+    (later - earlier) * 1000
+    for earlier, later in pairwise(sorted(self.timestamps_10m))
+]
+return {
+    ...
+    "inter_request_time_mean": _mean(gaps_ms),
+    "inter_request_time_std": math.sqrt(_variance(gaps_ms)),
+}
 ```
 
 Legitimate users have irregular request spacing (reading pages, clicking links). Automated tools have uniform spacing. A low standard deviation relative to the mean is a bot fingerprint.
@@ -329,33 +368,42 @@ Country codes use deterministic ordinal encoding (A=1, Z=26, two characters -> 1
 
 ### The Rule Engine
 
-The `RuleEngine` in `rules.py` evaluates every request against pattern rules, behavioral thresholds, and auxiliary checks:
+The `RuleEngine` in `rules.py` evaluates every request against pattern rules, behavioral rules, and double encoding:
 
 ```python
 class RuleEngine:
     def score_request(self, features, entry) -> RuleResult:
-        matched: list[tuple[str, float]] = []
+        payloads = [(rule.name, rule.score) for rule in matching_rules(entry)]
+        behavior = self._match_behavior(features, entry)
 
-        uri = entry.path
-        if entry.query_string:
-            uri = f"{entry.path}?{entry.query_string}"
-
-        for rule in _PATTERN_RULES:
-            if rule.pattern.search(uri):
-                matched.append((rule.name, rule.score))
-
-        if DOUBLE_ENCODED.search(uri):
+        matched = payloads + behavior
+        if DOUBLE_ENCODED.search(request_uri(entry)):
             matched.append(("DOUBLE_ENCODING", _DOUBLE_ENCODING_SCORE))
-
-        ua_lower = entry.user_agent.lower()
-        if any(sig in ua_lower for sig in SCANNER_USER_AGENTS):
-            matched.append(("SCANNER_UA", _SCANNER_UA_SCORE))
-
-        for trule in _THRESHOLD_RULES:
-            value = features.get(trule.feature_key, 0)
-            if isinstance(value, int | float) and value > trule.threshold:
-                matched.append((trule.name, trule.score))
 ```
+
+`matching_rules` in `core/features/matcher.py` runs the regexes of `PATTERN_RULES` over every form of the request:
+
+```python
+def matching_rules(entry: ParsedLogEntry) -> list[PatternRule]:
+    uri_forms = _decoded_forms(request_uri(entry))
+    header_forms = [
+        *_decoded_forms(_unescape(entry.user_agent)),
+        *_decoded_forms(_unescape(entry.referer)),
+    ]
+
+    matched: list[PatternRule] = []
+    for rule in PATTERN_RULES:
+        texts = uri_forms if rule.decoded else uri_forms[:1]
+        if rule.headers:
+            texts = texts + header_forms
+        if any(rule.pattern.search(text) for text in texts):
+            matched.append(rule)
+    return matched
+```
+
+`request_uri` undoes nginx's `\xHH` escaping, and `_decoded_forms` adds up to two URL-decoded versions. Each form is searched by itself, because a pattern may ask for the end of the text. Only LOG4SHELL has `headers = True`. The other patterns would misfire there, because a Referer is the address of some other page: a visitor who arrives from `https://example.com/login?redirect_uri=https://app.example.com/cb` is not attempting an open redirect.
+
+`_match_behavior` checks the scanner names and the two threshold rules. HIGH_ERROR_RATE has a `min_requests_5m` of 20, because a ratio means nothing before a client has sent a few requests. If only behavioral rules matched, `RuleResult.behavioral` is `True`, and the dispatcher uses it to raise one alert instead of hundreds.
 
 The scoring logic applies a boost for multi-rule matches:
 
@@ -367,7 +415,7 @@ The scoring logic applies a boost for multi-rule matches:
         )
 ```
 
-A request matching SQL injection (0.85) + double encoding (0.40) + scanner UA (0.35) scores `0.85 + 0.05 * 2 = 0.95` because the highest rule score (0.85) gets a 0.05 boost per additional match (2 more rules = +0.10).
+A request matching SQL injection (0.85) + double encoding (0.40) + scanner UA (0.50) scores `0.85 + 0.05 * 2 = 0.95` because the highest rule score (0.85) gets a 0.05 boost per additional match (2 more rules = +0.10).
 
 ### ONNX Inference
 
@@ -378,7 +426,7 @@ def predict(self, batch: np.ndarray) -> dict[str, list[float]] | None:
     if not self._loaded:
         return None
 
-    ae_input = self._scale_for_ae(batch)
+    ae_input = self._scaler.transform(batch)
     ae_reconstructed = self._ae_session.run(None, {"features": ae_input})[0]
     ae_errors = np.mean((ae_input - ae_reconstructed)**2, axis=1)
 
@@ -396,7 +444,7 @@ def predict(self, batch: np.ndarray) -> dict[str, list[float]] | None:
     }
 ```
 
-**Why `_scale_for_ae` only applies to the autoencoder:** The autoencoder was trained on RobustScaler-normalized data. The scaler parameters (center and scale arrays) are saved alongside the model in `scaler.json` and applied at inference time. The random forest and isolation forest were trained on raw feature vectors, so they receive the unscaled batch.
+**Why only the autoencoder gets scaled input:** Its reconstruction error is a mean over all features, so each of them has to come in a comparable unit. `self._scaler` is the `FeatureScaler` the autoencoder was trained with, loaded from `scaler.json`. The file holds the mean and the divisor of each feature and the names of the features that are scaled by their logarithm, so a model always gets the preprocessing it was trained with. The random forest and isolation forest split one feature at a time and don't care about units, so they receive the unscaled batch.
 
 **Why single-threaded ONNX sessions:** The backend runs on asyncio's single-threaded event loop. If ONNX Runtime spins up its own thread pool, those threads compete with the event loop for CPU. Setting `inter_op_num_threads=1` and `intra_op_num_threads=1` keeps everything on one core and avoids contention.
 
@@ -406,39 +454,68 @@ The detection worker in `pipeline.py` ties rules and ML together:
 
 ```python
 async def _detection_worker(self) -> None:
-    while True:
-        enriched = await self._feature_queue.get()
-        if enriched is None:
-            ...
-            break
-        try:
-            rule_result = self._rule_engine.score_request(
-                enriched.features, enriched.entry,
-            )
-
-            final_score = rule_result.threat_score
-            detection_mode = "rules"
-            per_model_scores = None
-
-            if (self._inference_engine is not None
-                    and self._inference_engine.is_loaded
-                    and np is not None):
-                per_model_scores = self._score_with_ml(
-                    enriched.feature_vector,
-                )
-                if per_model_scores is not None:
-                    ml_fused = fuse_scores(
-                        per_model_scores, self._ensemble_weights,
-                    )
-                    final_score = blend_scores(
-                        ml_fused, rule_result.threat_score,
-                    )
-                    detection_mode = "hybrid"
+    running = True
+    while running:
+        batch, running = await self._next_batch()
+        model_scores = await self._score_with_ml(batch)
+        for enriched, per_model in zip(batch, model_scores, strict=True):
+            try:
+                scored = self._score_request(enriched, per_model)
+                await self._alert_queue.put(scored)
+                ...
 ```
 
-When ML models are available, the flow is: rule score + ML ensemble fused score -> blended final score. When ML is unavailable (cold start), the rule score becomes the final score directly. The `detection_mode` field on `ScoredRequest` tracks which path was taken.
+`_next_batch` waits for one request and takes along those already queued behind it, up to `BATCH_SIZE`. `_score_with_ml` runs `engine.predict` on the whole batch in a worker thread and returns one dictionary of normalized scores per request, or `None` for each if there are no models or the call fails. `_score_request` puts the two scores together:
+
+```python
+rule_result = self._rule_engine.score_request(enriched.features, enriched.entry)
+final_score = rule_result.threat_score
+if per_model is not None:
+    fused = fuse_scores(per_model, self._ensemble_weights)
+    final_score = max(final_score, blend_scores(fused, final_score))
+```
+
+When ML models are available, the final score is the blend of both, but never less than the rule score. When ML is unavailable (cold start, or a failing model), the rule score becomes the final score directly. The `detection_mode` field on `ScoredRequest` tracks which path was taken.
 
 ## Building the ML Training Pipeline
+
+### Training Data That Looks Like Live Traffic
+
+The generators in `ml/synthetic.py` only decide what is requested. `generate_mixed_dataset` hands their requests to `as_sessions`, which spreads them over clients and gives every request a time and an answer, and `vectorize` computes the 35 features the way the pipeline does:
+
+```python
+normal = as_sessions(generate_normal_requests(n_normal), NORMAL_UAS)
+attacks = [
+    *as_sessions(injections, NORMAL_UAS),
+    *as_sessions(log4shell, NORMAL_UAS + LOG4SHELL_PAYLOADS),
+    *as_sessions(scans, SCANNER_UAS),
+]
+
+X = np.array(vectorize(normal) + vectorize(attacks), dtype=np.float32)
+```
+
+Payloads are written the way nginx logs them, mostly percent-encoded, and ordinary requests include encoded searches, tokens, and hashed file names. The CSIC loader in `ml/data_loader.py` sends its requests through the same two functions.
+
+`tests/test_training_parity.py` guards this. It writes generated requests as log lines, sends them through the real pipeline, and compares all 35 features of every row with what `vectorize` computed. A second test checks that no context feature separates attacks from normal requests.
+
+### Retraining on Live Traffic
+
+`POST /models/retrain` starts from `load_live_vectors` in `services/training_service.py`:
+
+```python
+for vector, matched_rules, reviewed, review_label in events:
+    if reviewed and review_label:
+        is_attack = review_label == ATTACK_LABEL
+    elif _PAYLOAD_RULES.intersection(matched_rules or ()):
+        is_attack = True
+    else:
+        continue
+    (attack if is_attack else normal).append(vector)
+```
+
+The database holds only requests that alerted, so it can't provide ordinary ones. Those come from `NormalSampler`, to which the dispatcher offers every LOW request. `complete_with_synthetic` then adds generated requests, so that both classes are present however little live data there is.
+
+The endpoint records the job in `app.state.retrain_job` before it answers. From that moment on, a second call gets a 409, and `GET /models/status` reports the job in `last_retrain` with its state, the result of the quality gates, or the error. Data generation and training run in worker threads, so the pipeline and the API keep running meanwhile.
 
 ### The Training Orchestrator
 
@@ -450,7 +527,17 @@ def run(self, X: np.ndarray, y: np.ndarray) -> TrainingResult:
 
     split = prepare_training_data(X, y)
 
-    with VigilExperiment(self._experiment_name) as experiment:
+    tracked_run = VigilExperiment(
+        self._experiment_name,
+        tracking_uri=settings.mlflow_tracking_uri,
+    )
+    with (
+        tracked_run as experiment,
+        TemporaryDirectory(
+            prefix=STAGING_PREFIX, dir=self._output_dir
+        ) as staging_name,
+    ):
+        staging = Path(staging_name)
         experiment.log_params({
             "epochs": self._epochs,
             "batch_size": self._batch_size,
@@ -464,8 +551,11 @@ def run(self, X: np.ndarray, y: np.ndarray) -> TrainingResult:
         rf_result = self._train_rf(split.X_train, split.y_train)
         if_result = self._train_if(split.X_normal_train)
 
-        self._export_models(ae_result, rf_result, if_result)
+        self._export_models(staging, ae_result, rf_result, if_result)
         ...
+        if passed:
+            for name in ARTIFACT_FILENAMES:
+                (staging / name).replace(self._output_dir / name)
 ```
 
 Note the training data used by each model:
@@ -491,7 +581,7 @@ scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
 
 - **AdamW** instead of plain Adam: Weight decay regularization helps prevent the autoencoder from memorizing training data. We want it to learn general patterns of normal traffic, not specific requests.
 - **ReduceLROnPlateau**: Halves the learning rate when validation loss plateaus for 5 epochs. This prevents oscillating around a minimum.
-- **Gradient clipping** at `max_norm=1.0`: The mixed feature types (some 0-1, some 0-100000) can cause gradient explosions. Clipping stabilizes training.
+- **Gradient clipping** at `max_norm=1.0`: Scaled features are mostly within a few units of 0, but a flag that is rarely set arrives as 5 or 10. Clipping keeps such a row from throwing the weights around.
 - **Early stopping** with patience 10: Stops training when validation loss hasn't improved for 10 epochs. Prevents overfitting.
 
 The threshold calibration happens after training completes:
@@ -503,11 +593,11 @@ with torch.no_grad():
 threshold = float(np.percentile(val_errors.numpy(), percentile))
 ```
 
-The 99.5th percentile of reconstruction errors on the validation set becomes the anomaly threshold. This means roughly 0.5% of normal traffic will be flagged as anomalous, which is the baseline false positive rate.
+With the default `AE_THRESHOLD_PERCENTILE` of 99.5, the 99.5th percentile of reconstruction errors on the validation set becomes the anomaly threshold. Roughly 0.5% of normal traffic then gets an autoencoder score above 0.5. That alone raises no alert, because the other two models and the blend with the rule score come after it.
 
 ### Ensemble Validation and Quality Gates
 
-After training, `validate_ensemble` in `validation.py` tests the full ensemble against a held-out test set:
+After training, `validate_ensemble` in `validation.py` tests the full ensemble, and then each model alone, against a held-out test set:
 
 ```python
 def validate_ensemble(
@@ -517,19 +607,36 @@ def validate_ensemble(
     engine = InferenceEngine(model_dir=str(model_dir))
     raw_scores = engine.predict(X_test.astype(np.float32))
 
-    fused = _compute_fused_scores(raw_scores, engine.threshold, weights)
-    y_pred = (fused >= BINARY_THRESHOLD).astype(np.int32)
+    normalized = normalize_predictions(raw_scores, engine.threshold)
+    fused = np.array([fuse_scores(scores, weights) for scores in normalized])
 
-    prec = float(precision_score(y_test, y_pred, zero_division=0))
-    rec = float(recall_score(y_test, y_pred, zero_division=0))
-    f1_val = float(f1_score(y_test, y_pred, zero_division=0))
-    pr_auc_val = float(average_precision_score(y_test, fused))
+    metrics = classification_metrics(y_test, fused)
+    model_metrics = {
+        model: classification_metrics(
+            y_test, np.array([scores[model] for scores in normalized])
+        )
+        for model in raw_scores
+    }
     ...
 ```
 
+`classification_metrics` turns scores into precision, recall, F1, PR-AUC, and ROC-AUC. Only the numbers of the ensemble go through the quality gates. Those of the single models are there for you: the Models page shows them next to each other, so you can see what a model contributes and which one you could do without.
+
+The orchestrator passes the configured ensemble weights as `ensemble_weights`, so the gates judge the ensemble that will score live traffic.
+
+**What a perfect score means here:** Training on generated data alone ends with an F1 of 1.0. Every generated attack matches a pattern rule or names a scanner, so `has_attack_pattern` and `is_known_scanner` already separate the two classes. The gates catch a training run that went wrong. They don't tell you how the models do on an attack that no rule matches.
+
 **Why PR-AUC instead of ROC-AUC as the primary gate:** In threat detection, the class distribution is heavily imbalanced (1-5% attacks vs. 95-99% normal). ROC-AUC can look great even when the model has a high false positive rate because the overwhelming number of true negatives inflates the metric. PR-AUC focuses on precision and recall for the positive class (attacks), making it a more honest metric for imbalanced detection problems.
 
-The quality gates (PR-AUC >= 0.85, F1 >= 0.80) prevent deploying models that would flood analysts with false positives. If either gate fails, `passed_gates` is `False` and the retrain endpoint reports the failure without swapping models.
+The quality gates (PR-AUC >= 0.85, F1 >= 0.80) prevent deploying models that would flood analysts with false positives. If either gate fails, `passed_gates` is `False`, and the orchestrator leaves the new models in the staging directory, which is deleted at the end of the run. The files in `MODEL_DIR` and the metadata in the database stay as they are, the retrain endpoint reports the result, and `vigil train` exits with 1.
+
+The rejected models can still be examined. MLflow keeps the five files of every run, and they are all that `InferenceEngine` needs, because `export_autoencoder` writes the weights into `ae.onnx` instead of a second file next to it. The log names the run at the end of a training. In the backend container, this gets its files:
+
+```bash
+python -m mlflow artifacts download --run-id <run_id> --dst-path /tmp/rejected
+```
+
+**Why a staging directory:** The backend loads whatever is in `MODEL_DIR` at its next start, so nothing unchecked may ever be written there. The staging directory is a subdirectory of it and not somewhere under `/tmp`, because `MODEL_DIR` is a Docker volume. Moving a file within a filesystem is one atomic step. Between two filesystems it isn't possible at all, only copying is.
 
 ## Building the Alert System
 
@@ -541,18 +648,33 @@ The `AlertDispatcher` in `dispatcher.py` receives `ScoredRequest` objects from t
 async def dispatch(self, scored: ScoredRequest) -> None:
     severity = classify_severity(scored.final_score)
 
-    logger.info(
-        "threat_event severity=%s score=%.2f mode=%s ip=%s path=%s rules=%s",
-        severity, scored.final_score, scored.detection_mode,
-        scored.entry.ip, scored.entry.path, scored.rule_result.matched_rules,
-    )
+    logger.info("threat_event", extra={"fields": {"severity": severity, ...}})
 
-    if severity in ("HIGH", "MEDIUM"):
+    if severity not in ("HIGH", "MEDIUM"):
+        await self._sampler.offer(scored)
+        return
+    if scored.rule_result.behavioral and await self._is_repeat(scored, severity):
+        return
+
+    try:
         await self._store_event(scored)
+    finally:
         await self._publish_alert(scored, severity)
 ```
 
-Every event is logged (structured JSON to stdout). Only MEDIUM and HIGH severity events are stored to PostgreSQL and published to the WebSocket channel. This keeps storage bounded while ensuring analysts have full context for non-trivial threats.
+Every event is logged as one JSON line on stdout, as long as `LOG_LEVEL` is `INFO` or `DEBUG`:
+
+```json
+{"time": "2026-12-26T03:22:32.887765+00:00", "level": "INFO", "logger": "app.core.alerts.dispatcher", "message": "threat_event", "severity": "LOW", "score": 0.112, "mode": "hybrid", "rules": [], "ip": "203.0.113.9", "method": "GET", "path": "/search", "query": "q=shoes&token=***", "status": 200, "referer": "", "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:134.0) Gecko/20100101 Firefox/134.0"}
+```
+
+For a LOW request this line is the only trace, so it's where to look for an attack that the scoring underrated. Query strings carry credentials, so `redact_query` masks the values of parameters such as `token`, `password`, and `code`. Stored events and live alerts go through the same function. The log line and the alert hold the first 2,048 characters of the query string, the stored event as many as the rules inspect. `configure_logging` in `core/log_config.py` sets this up for the project's own loggers. uvicorn only configures its own, and Python drops INFO records of a logger that nobody configured.
+
+Only MEDIUM and HIGH severity events are stored to PostgreSQL and published to the WebSocket channel. This keeps storage bounded while ensuring analysts have full context for non-trivial threats.
+
+**Why `finally`:** The live alert must not depend on the database. If the insert fails, the alert still goes out, and the exception still reaches the dispatch worker, which counts it in `dispatch_errors`.
+
+**Why `_is_repeat`:** A flood makes every request of its client match RATE_ANOMALY. `_is_repeat` sets one Redis key per client, rule, severity, and 10-minute window with `NX`, and only the request that creates a key gets through. The window comes from the timestamp in the log line, so replaying an old log raises the alerts it would have raised live. A request with a payload never takes this path.
 
 The pub/sub publish sends a Pydantic-serialized JSON payload:
 
@@ -563,6 +685,7 @@ async def _publish_alert(self, scored, severity):
         source_ip=scored.entry.ip,
         request_method=scored.entry.method,
         request_path=scored.entry.path,
+        query_string=redact_query(scored.entry.query_string),
         threat_score=scored.final_score,
         severity=severity,
         component_scores={
@@ -570,46 +693,108 @@ async def _publish_alert(self, scored, severity):
             **(scored.ml_scores or {}),
         },
     )
-    await self._redis.publish(ALERTS_CHANNEL, alert.model_dump_json())
+    with self._redis_breaker.guard():
+        await self._redis.publish(ALERTS_CHANNEL, alert.model_dump_json())
 ```
+
+### WebSocket Relay on the Backend
+
+The backend only learns that a browser has left by reading from the connection. `_relay` in `websocket.py` therefore has a second task that reads while it waits for alerts:
+
+```python
+leaving = asyncio.create_task(_drain(websocket))
+try:
+    while True:
+        message = await pubsub.get_message(
+            ignore_subscribe_messages = True,
+            timeout = MESSAGE_WAIT_SECONDS,
+        )
+        if leaving.done():
+            return
+        if message is not None:
+            await websocket.send_text(message["data"])
+finally:
+    leaving.cancel()
+```
+
+**Why the second task only reads:** Everything that can fail happens in `_relay`, and `ws_alerts`, which waits for it, catches it: a browser that vanished, or a Redis that is gone. The error of a task that nobody waits for has nowhere to go. asyncio logs it as "Task exception was never retrieved", with a traceback. If sending were such a task, that would happen each time somebody closes the dashboard.
+
+**Why it subscribes before it accepts:** An open connection is then one that alerts arrive on. Without Redis the client is turned away, the dashboard shows that it's not connected, and the backoff below applies.
 
 ### WebSocket Relay on the Frontend
 
 The `useAlerts` hook in `useAlerts.ts` manages the WebSocket connection with Zustand state and exponential backoff reconnect:
 
 ```typescript
-function connect() {
-  const ws = new WebSocket(getWsUrl())
-  wsRef.current = ws
+useEffect(() => {
+  let ws: WebSocket
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryCount = 0
 
-  ws.onmessage = (event) => {
-    const parsed = WebSocketAlertSchema.safeParse(JSON.parse(event.data))
-    if (parsed.success) {
-      addAlert({ ...parsed.data, id: crypto.randomUUID() })
+  function connect() {
+    ws = new WebSocket(getWsUrl())
+
+    ws.onmessage = (event) => {
+      const parsed = WebSocketAlertSchema.safeParse(JSON.parse(event.data))
+      if (parsed.success) {
+        alertsReceived += 1
+        addAlert({ ...parsed.data, id: String(alertsReceived) })
+      }
     }
+
+    ws.onclose = () => {
+      setConnected(false)
+      scheduleReconnect()
+    }
+    ...
   }
 
-  ws.onclose = () => {
-    setConnected(false)
-    scheduleReconnect()
+  function scheduleReconnect() {
+    const delay = Math.min(
+      ALERTS.RECONNECT_BASE_MS * 2 ** retryCount,
+      ALERTS.RECONNECT_MAX_MS
+    )
+    retryCount += 1
+    retryTimer = setTimeout(connect, delay)
   }
-}
 
-function scheduleReconnect() {
-  const delay = Math.min(
-    ALERTS.RECONNECT_BASE_MS * 2 ** retryCountRef.current,
-    ALERTS.RECONNECT_MAX_MS
-  )
-  retryCountRef.current += 1
-  retryTimerRef.current = setTimeout(connect, delay)
-}
+  connect()
+
+  return () => {
+    clearTimeout(retryTimer)
+    ws.onerror = null
+    ws.onclose = null
+    ws.close()
+    clear()
+  }
+}, [addAlert, setConnected, setError, clear])
 ```
+
+**Why the cleanup removes the handlers:** `close()` returns at once, and the browser reports the closing later. By then the page is gone, but `onclose` would still schedule a reconnect. The new socket would belong to nobody, stay open, and write every alert into the store once more. React's StrictMode makes this easy to see in development, because it mounts every component twice.
 
 **Why Zod validation:** The WebSocket receives raw JSON from the server. `safeParse` validates the shape matches `WebSocketAlertSchema` before adding it to state. This prevents corrupt or unexpected messages from crashing the UI.
 
-**Why a ring buffer:** The alert store caps at `ALERTS.MAX_ITEMS` (100). New alerts prepend and old ones are dropped. This bounds memory usage and keeps the feed focused on recent activity.
+**Why a counter as id:** The feed needs a React key that stays with an alert when newer ones push it down. `crypto.randomUUID()` looks like the obvious choice, but browsers only offer it on HTTPS and on localhost. On a dashboard behind a plain HTTP proxy, every alert would throw.
 
-**Why exponential backoff:** If the backend restarts or the network hiccups, the WebSocket connection drops. Exponential backoff (500ms, 1s, 2s, 4s, ... capped at 30s) prevents hammering the server during an outage while recovering quickly from brief interruptions.
+**Why a ring buffer:** The alert store caps at `ALERTS.MAX_ITEMS` (50). New alerts prepend and old ones are dropped. This bounds memory usage and keeps the feed focused on recent activity.
+
+**Why exponential backoff:** If the backend restarts or the network hiccups, the WebSocket connection drops. Exponential backoff (1s, 2s, 4s, ... capped at 30s) prevents hammering the server during an outage while recovering quickly from brief interruptions.
+
+### Pages Without Data
+
+An empty threats table says "nothing happened". If the API is down, the dashboard must not look the same. React Query keeps the two apart: `data` stays `undefined` until an answer has arrived, whatever the reason. Each page therefore asks for `data` first and for `error` second:
+
+```tsx
+if (!stats) {
+  return statsError ? (
+    <LoadError subject="the statistics" error={statsError} onRetry={refetch} />
+  ) : (
+    <div className={styles.loading}>Loading dashboard...</div>
+  )
+}
+```
+
+`LoadError` names the reason and offers a retry. Checking `isLoading` would not be enough. It is also `false` after the last failed attempt, and while the browser is offline and the query is paused.
 
 ## Application Lifecycle
 
@@ -621,15 +806,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine = create_async_engine(settings.database_url)
     app.state.session_factory = async_sessionmaker(engine, ...)
 
-    async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+    await upgrade_database(engine)
 
     await redis_manager.connect()
+    redis_client = redis_manager.client
+    redis_breaker = RedisBreaker()
+
     geoip = GeoIPService(settings.geoip_db_path)
+    geoip.start()
 
     dispatcher = AlertDispatcher(
-        redis_client=redis_manager.client,
+        redis_client=redis_client,
         session_factory=app.state.session_factory,
+        redis_breaker=redis_breaker,
     )
 
     inference_engine = _load_inference_engine()
@@ -638,25 +827,40 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     pipeline = Pipeline(
         redis_client=redis_client, rule_engine=RuleEngine(),
         geoip=geoip, on_result=dispatcher.dispatch,
-        inference_engine=inference_engine, ...
+        inference_engine=inference_engine,
+        redis_breaker=redis_breaker, ...
     )
     await pipeline.start()
 
-    tailer = LogTailer(settings.nginx_log_path, pipeline.raw_queue, loop)
+    tailer = LogTailer(
+        settings.nginx_log_path, pipeline.raw_queue,
+        position_path=Path(settings.model_dir) / ".tailer_pos.json",
+    )
     tailer.start()
 
     yield  # Application runs here
 
-    tailer.stop()
+    await tailer.stop()
     await pipeline.stop()
-    geoip.close()
+    await geoip.stop()
     await redis_manager.disconnect()
     await engine.dispose()
 ```
 
-The startup order matters: database first (schema creation), then Redis (pipeline depends on it), then GeoIP, then the pipeline (depends on all three), then the tailer (feeds the pipeline). Shutdown reverses the order: stop input (tailer), drain pipeline, close connections.
+The startup order matters: database first (schema migrations), then Redis (pipeline depends on it), then GeoIP, then the pipeline (depends on all three), then the tailer (feeds the pipeline). Shutdown reverses the order: stop input (tailer), drain pipeline, close connections.
 
-The `_load_inference_engine` function attempts to load ONNX models and returns `None` if they don't exist or onnxruntime isn't installed. This graceful fallback is what makes rules-only mode work on fresh deployments.
+The `_load_inference_engine` function attempts to load ONNX models and returns `None` if they don't exist or onnxruntime isn't installed. This graceful fallback is what makes rules-only mode work.
+
+### Changing the Database Schema
+
+`upgrade_database` applies every Alembic revision that the database doesn't have yet. To add a column:
+
+1. Add the field to the model in `app/models/`
+2. Start the dev stack and let Alembic write the revision: `just migration "add request id"`. It compares the models with the database and creates a file in `backend/alembic/versions`
+3. Read the file. Autogenerate doesn't know what existing rows should hold, so a new column that can't be empty needs a `server_default`
+4. Run `just test`. `tests/test_migrations.py` builds a database from the revisions and compares it with the models
+
+The next start of the backend applies the revision, in both stacks. `just db-current` shows which one a running production database is at, and `just rollback` undoes the last one. Do that before you go back to an older version of the code, because it can't know revisions that came after it.
 
 ## Configuration Management
 
@@ -668,19 +872,24 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        extra="ignore",
     )
 
     ensemble_weight_ae: float = 0.40
     ensemble_weight_rf: float = 0.40
     ensemble_weight_if: float = 0.20
 
+    @property
+    def ensemble_weights(self) -> dict[str, float]:
+        return {
+            "ae": self.ensemble_weight_ae,
+            "rf": self.ensemble_weight_rf,
+            "if": self.ensemble_weight_if,
+        }
+
     @model_validator(mode="after")
     def _check_ensemble_weights(self) -> Self:
-        total = (
-            self.ensemble_weight_ae
-            + self.ensemble_weight_rf
-            + self.ensemble_weight_if
-        )
+        total = sum(self.ensemble_weights.values())
         if abs(total - 1.0) > 1e-6:
             raise ValueError(
                 f"Ensemble weights must sum to 1.0, got {total:.6f}"
@@ -688,24 +897,30 @@ class Settings(BaseSettings):
         return self
 ```
 
-The `model_validator` catches misconfiguration at startup. If someone sets the weights to 0.4/0.4/0.3 (sums to 1.1), the application fails immediately with a clear error instead of silently computing wrong scores.
+The `model_validator` catches misconfiguration at startup. If someone sets the weights to 0.4/0.4/0.3 (sums to 1.1), the application fails immediately with a clear error instead of silently computing wrong scores. `extra="ignore"` is there because Compose reads the same `.env`, and variables such as `FRONTEND_HOST_PORT` mean nothing to the backend.
+
+In Docker, a variable in `.env` only reaches the backend if the compose file lists it under `environment`. When you add a setting, add it to `config.py`, to both compose files, and to `.env.example`. `tests/test_deployment.py` checks that everything under Pipeline Tuning in `.env.example` reaches the backend in both stacks, and that some code reads every setting.
 
 ## Testing Strategy
 
 ### Unit Tests
 
-Parser tests verify both the fast and fallback paths:
+Parser tests include the lines that nginx writes for hostile requests:
 
 ```python
-def test_parse_combined_standard_line():
-    line = '93.184.216.34 - - [15/Mar/2026:14:22:31 +0000] "GET /api/users HTTP/1.1" 200 1234 "-" "Mozilla/5.0"'
-    entry = parse_combined(line)
-    assert entry is not None
-    assert entry.ip == "93.184.216.34"
-    assert entry.method == "GET"
-    assert entry.path == "/api/users"
-    assert entry.status_code == 200
+@pytest.mark.parametrize("remote_user", ["-", "a b", "[", "]", "a [", "a ]", ...])
+def test_parse_any_remote_user(remote_user):
+    line = (
+        f"127.0.0.1 - {remote_user} [22/Dec/2026:23:11:30 +0000] "
+        '"GET /index.php?id=1%27+AND+SLEEP(5)-- HTTP/1.1" 200 20 "-" "Mozilla/5.0"'
+    )
+    result = parse_combined(line)
+    assert result is not None
+    assert result.path == "/index.php"
+    ...
 ```
+
+Rule tests need both sides. `tests/test_rule_coverage.py` checks that attack payloads match however the client encodes them, that ordinary URLs, searches, and client names match nothing, and that 8 KB requests built to make regexes backtrack are scored within half a second.
 
 Feature extraction tests verify specific detection signals:
 
@@ -723,25 +938,44 @@ End-to-end pipeline tests push a log line through all four stages and verify the
 
 ```python
 async def test_pipeline_processes_log_line():
-    pipeline = Pipeline(redis_client=mock_redis, rule_engine=RuleEngine())
     results = []
-    pipeline._on_result = lambda scored: results.append(scored)
+
+    async def collect(scored):
+        results.append(scored)
+
+    pipeline = Pipeline(
+        redis_client=mock_redis, rule_engine=RuleEngine(), on_result=collect
+    )
     await pipeline.start()
 
     await pipeline.raw_queue.put(SAMPLE_LOG_LINE)
-    await pipeline.raw_queue.put(None)
-    await asyncio.gather(*pipeline._tasks)
+    await pipeline.stop()
 
     assert len(results) == 1
     assert results[0].final_score >= 0.0
 ```
 
+### Dashboard Tests
+
+The dashboard tests render whole pages in a simulated browser (jsdom) and look for what a person would read. `serve` in `frontend/src/testing/api.tsx` decides what the API answers, and returns the requests it got. It replaces only the network, so the retries, the cache, and the zod schemas are the real ones:
+
+```tsx
+serve(() => ({ status: 500 }))
+await open(Page)
+
+const alert = screen.getByRole('alert')
+expect(alert.textContent).toContain(`Could not load ${subject}`)
+```
+
+The tests use a fake clock, so the pauses between retries and reconnects take no time.
+
 ### Running Tests
 
 ```bash
-just test            # Run full suite
+just test            # Backend suite
 just test-v          # Verbose output
 just test-cov        # With coverage report
+just test-frontend   # Dashboard suite
 ```
 
 ## Common Implementation Pitfalls
@@ -755,11 +989,13 @@ The autoencoder scores are 0.001-0.05 while the random forest scores are 0.0-1.0
 Raw autoencoder scores are reconstruction errors (MSE), not probabilities. They need normalization against the calibrated threshold.
 
 **Fix:**
-Always normalize before fusing:
+Always normalize before fusing. `normalize_predictions` in `ensemble.py` does it for every row of a batch, and both the pipeline and the quality gates call it:
 ```python
-per_model["ae"] = normalize_ae_score(raw["ae"][0], engine.threshold)
-per_model["rf"] = raw["rf"][0]  # Already a probability
-per_model["if"] = normalize_if_score(raw["if"][0])
+{
+    "ae": normalize_ae_score(error, threshold),
+    "rf": probability,  # Already a probability
+    "if": normalize_if_score(isolation),
+}
 ```
 
 ### Pitfall 2: Feature Ordering Mismatch
@@ -791,10 +1027,21 @@ Verify that `KEY_TTL = 900` (15 minutes) is set and that `ZREMRANGEBYSCORE` is t
 **Problem:** The dashboard shows no activity even though nginx is writing logs.
 
 **How to debug:**
-1. Check the tailer: `GET /health` returns `pipeline_running: true` and stats showing `parsed > 0`
-2. Check the log file exists: `docker compose exec backend ls -la /var/log/nginx/access.log`
-3. Check tailer permissions: The backend container must have read access to the nginx log volume
-4. Check Redis connectivity: If Redis is down, the feature worker fails silently and drops requests
+1. Check the tailer: `just vigil-health` returns `pipeline_running: true` and stats showing `parsed > 0`. New lines take up to two seconds to appear. The production backend has no port on the host. Ask it through the dashboard, with `curl http://localhost:46969/api/health`
+2. Check the format: if `parse_errors` grows instead of `parsed`, nginx doesn't write the `combined` format. Look for a `log_format` in its configuration
+3. Check the log file exists: `docker compose exec backend ls -la /var/log/nginx/access.log`. If it doesn't, `NGINX_LOG_DIR` is the wrong directory. If it's a link to `/dev/stdout`, it comes from the image of an nginx that runs in a container and writes to the output of that container. Delete the link and restart that nginx, which then creates a log
+4. Check the permissions: `"log": "error"` in the answer of `/ready`, and "Cannot read the log, trying again" with "Permission denied" in the backend log, mean that the container's user may not read the file. Set `NGINX_LOG_GID` to the group of the log, which `stat -c %g /var/log/nginx/access.log` prints on the host
+5. Check Redis connectivity: `GET /ready` answers 503 with `"redis": "error"` if the backend can't use Redis. Requests are still scored, but without the history of their clients, and `window_errors` in the stats grows
+6. Check the backend log: every scored request leaves a `threat_event` line, LOW ones included. If the lines are there, the requests were scored and simply not suspicious
+
+The very first start begins at the end of the log. To score what was written before that, send the file to the running backend:
+
+```bash
+just vigil-replay --log-file /var/log/nginx/access.log                                       # Dev stack
+just vigil-replay --log-file /var/log/nginx/access.log --url http://localhost:46969/api      # Production
+```
+
+The events keep the time of their requests. Older ones are on the Threats page, but not in the numbers on the dashboard, which cover the last 24 hours.
 
 ### Model Training Fails Quality Gates
 
@@ -810,9 +1057,10 @@ Verify that `KEY_TTL = 900` (15 minutes) is set and that `ZREMRANGEBYSCORE` is t
 **Problem:** The backend logs threat events but the dashboard alert feed is empty.
 
 **How to debug:**
-1. Check Redis pub/sub: `redis-cli SUBSCRIBE alerts` in a separate terminal should show messages when threats are detected
-2. Check WebSocket connection: The browser dev tools Network tab should show a WebSocket connection to `/ws/alerts`
-3. Check the connection status: The `useAlerts` hook exposes `connectionError` which the dashboard displays as a banner
+1. Check the severity in the log lines: only MEDIUM and HIGH events are published, and a scan or a flood only once per 10 minutes
+2. Check Redis pub/sub: `docker exec -it vigil-redis-dev redis-cli SUBSCRIBE alerts` in a separate terminal should show messages when threats are detected (`vigil-redis` in production)
+3. Check WebSocket connection: The browser dev tools Network tab should show a WebSocket connection to `/ws/alerts`
+4. Check the connection status: The `useAlerts` hook exposes `connectionError`, which the dashboard shows below the feed until the connection is back
 
 ## Build and Deploy
 
@@ -831,29 +1079,46 @@ just dev-logs backend # Follow backend logs
 just devlog-up        # Start the synthetic traffic generator
 ```
 
+The backend also runs on the host, for example in a debugger. Give it the databases of the dev stack:
+
+```bash
+just dev-start postgres redis
+just serve
+```
+
+`serve`, the `-local` recipes, and the `vigil-` recipes get the addresses and credentials they need from `on-host` in the justfile. It takes them from `.env`, but not the rest of that file, which is meant for the containers. Other settings for a backend on the host go into `backend/.env`, which it reads by itself.
+
+A backend on the host has models of its own. `just vigil-train` writes them to `backend/data/models` and its MLflow history to `backend/mlruns`. The dev stack keeps both in Docker volumes, so neither gets in the way of the other.
+
+The backend of the dev stack runs the code in `backend/` and restarts when you change it. `pyproject.toml`, `uv.lock`, and `alembic.ini` are part of the image. After changing one of them, run `just dev-build backend` and `just dev-start backend`.
+
 ### Production Deployment
 
 ```bash
 # Set required environment variables
 export POSTGRES_PASSWORD=<strong-password>
-export API_KEY=<generated-api-key>
+export REDIS_PASSWORD=<strong-password>   # letters and digits only
+export API_KEY=<generated-api-key>        # letters and digits only
 export GEOIP_ACCOUNT_ID=<maxmind-account>
 export GEOIP_LICENSE_KEY=<maxmind-key>
+export NGINX_LOG_DIR=<directory-of-access.log>
 
 just start            # Start production stack (detached)
 just logs             # Follow all service logs
 ```
 
+A `.env` file next to `compose.yml` works as well and survives the shell. `just env` creates one with random secrets. If only a certain group may read the log, as on Debian and Ubuntu, set `NGINX_LOG_GID` to that group too.
+
 Key differences from dev:
 - No hot-reload (uvicorn runs without `--reload`)
 - Multi-stage Docker build (smaller images, no dev dependencies)
 - Longer healthcheck start period (180s for initial model training)
-- External nginx log volume mount (not the dev-log generator)
+- The nginx logs come from `NGINX_LOG_DIR` (not from the dev-log generator)
 
 ## Next Steps
 
 You've seen how the code works. Now:
 
 1. **Try the challenges** - [04-CHALLENGES.md](./04-CHALLENGES.md) has extension ideas from easy to expert
-2. **Modify the ensemble weights** - Change `ENSEMBLE_WEIGHT_AE/RF/IF` in `.env` and observe how detection behavior changes on the dashboard
-3. **Add a new detection rule** - Add an entry to `_PATTERN_RULES` in `rules.py` and test it with the dev-log simulator
+2. **Modify the ensemble weights** - Change `ENSEMBLE_WEIGHT_AE/RF/IF` in `.env`, recreate the backend with `just dev-start backend`, and compare the scores of new requests in its log
+3. **Add a new detection rule** - Add an entry to `PATTERN_RULES` in `patterns.py`, with test cases in `tests/test_rule_coverage.py`

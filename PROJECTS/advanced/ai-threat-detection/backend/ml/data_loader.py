@@ -7,37 +7,33 @@ ML training
 
 parse_csic_file reads a CSIC dataset file, splits on HTTP
 request line boundaries, and produces CSICRequest objects
-(method, path, query_string, headers, body, label).
-csic_to_parsed_entry converts CSICRequests to
-ParsedLogEntrys with synthetic defaults (private IP,
-random timestamp over 90 days, 200 status). load_csic_
-dataset loads normal (label=0) and attack (label=1)
-files, extracts 23 per-request features, zeros 12
-windowed features, encodes to 35-dim vectors, and returns
-(X, y) numpy arrays. load_csic_normal loads a single
+(method, path, query_string, headers, body, label). The
+request lines of the dataset hold full addresses. Clients
+send a web server only what follows the host, so scheme and
+host are left out. csic_to_parsed_entry converts CSICRequests
+to bare ParsedLogEntrys, since the dataset holds requests
+without clients, times, or responses. load_csic_dataset loads
+normal (label=0) and attack (label=1) files, fills in what is
+missing through as_sessions, and returns (X, y) numpy arrays
+of 35-dim vectors. load_csic_normal loads a single
 normal-only file
 
 Connects to:
-  core/features/extractor - extract_request_features
-  core/features/encoder   - encode_for_inference
-  core/features/mappings  - WINDOWED_FEATURE_NAMES
   core/ingestion/parsers  - ParsedLogEntry
+  ml/sessions             - bare_request, as_sessions,
+                            vectorize
   cli/main                - loaded in train command
 """
 
 import logging
-import random
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 
-from app.core.features.encoder import encode_for_inference
-from app.core.features.extractor import extract_request_features
-from app.core.features.mappings import WINDOWED_FEATURE_NAMES
 from app.core.ingestion.parsers import ParsedLogEntry
+from ml.sessions import as_sessions, bare_request, vectorize
 
 
 logger = logging.getLogger(__name__)
@@ -47,23 +43,12 @@ _REQUEST_LINE_RE = re.compile(
     r"\s+(\S+)\s+(HTTP/\d\.\d)\s*$"
 )
 
-_DEFAULT_IP = "192.168.1.100"
+_ORIGIN_RE = re.compile(r"^https?://[^/?]*", re.IGNORECASE)
 
 _DEFAULT_UA = (
     "Mozilla/5.0 (compatible; Konqueror/3.5; Linux)"
     " KHTML/3.5.8 (like Gecko)"
 )
-
-_BASE_TIMESTAMP = datetime(2010, 6, 1, tzinfo = UTC)
-_TRAINING_WINDOW_DAYS = 90
-
-
-def _synthetic_timestamp() -> datetime:
-    """
-    Generate a realistic training timestamp spread over 90 days
-    """
-    offset_secs = random.randint(0, _TRAINING_WINDOW_DAYS * 86400)
-    return _BASE_TIMESTAMP + timedelta(seconds = offset_secs)
 
 
 @dataclass
@@ -136,15 +121,8 @@ def _parse_request_block(
     if not match:
         return None
 
-    method = match.group(1)
-    full_uri = match.group(2)
-    protocol = match.group(3)
-
-    if "?" in full_uri:
-        path, query_string = full_uri.split("?", 1)
-    else:
-        path = full_uri
-        query_string = ""
+    method, target, protocol = match.groups()
+    path, _, query_string = _ORIGIN_RE.sub("", target).partition("?")
 
     headers: dict[str, str] = {}
     body_start = len(lines)
@@ -176,24 +154,24 @@ def csic_to_parsed_entry(req: CSICRequest) -> ParsedLogEntry:
     Convert a CSICRequest to a ParsedLogEntry with synthesized defaults
     for fields not present in the CSIC dataset
     """
-    ua = req.headers.get("User-Agent", _DEFAULT_UA)
-
     query = req.query_string
     if req.body:
         query = (f"{query}&{req.body}" if query else req.body)
 
-    return ParsedLogEntry(
-        ip = _DEFAULT_IP,
-        timestamp = _synthetic_timestamp(),
-        method = req.method,
-        path = req.path,
-        query_string = query,
-        status_code = 200,
-        response_size = 0,
-        referer = "",
-        user_agent = ua,
-        raw_line = "",
+    return bare_request(
+        req.method,
+        req.path,
+        query,
+        user_agent = req.headers.get("User-Agent",
+                                     _DEFAULT_UA),
     )
+
+
+def _to_vectors(requests: list[CSICRequest]) -> list[list[float]]:
+    """
+    Feature vectors of CSIC requests, spread over clients and times
+    """
+    return vectorize(as_sessions([csic_to_parsed_entry(req) for req in requests]))
 
 
 def load_csic_dataset(
@@ -205,27 +183,11 @@ def load_csic_dataset(
     Load CSIC 2010 normal and attack files, extract features,
     and return (X, y) arrays ready for model training
     """
-    normal_reqs = parse_csic_file(normal_path, label = 0)
-    attack_reqs = parse_csic_file(attack_path, label = 1)
+    normal = _to_vectors(parse_csic_file(normal_path, label = 0))
+    attack = _to_vectors(parse_csic_file(attack_path, label = 1))
 
-    all_reqs = normal_reqs + attack_reqs
-
-    vectors: list[list[float]] = []
-    labels: list[int] = []
-
-    for req in all_reqs:
-        entry = csic_to_parsed_entry(req)
-        features = extract_request_features(entry)
-
-        for name in WINDOWED_FEATURE_NAMES:
-            features[name] = 0.0
-
-        vector = encode_for_inference(features)
-        vectors.append(vector)
-        labels.append(req.label)
-
-    X = np.array(vectors, dtype = np.float32)
-    y = np.array(labels, dtype = np.int32)
+    X = np.array(normal + attack, dtype = np.float32)
+    y = np.array([0] * len(normal) + [1] * len(attack), dtype = np.int32)
 
     logger.info(
         "Dataset loaded: X=%s, y=%s (normal=%d, attack=%d)",
@@ -246,15 +208,7 @@ def load_csic_normal(
     Load a CSIC 2010 normal traffic file and return (X, y) arrays
     with all labels set to 0
     """
-    reqs = parse_csic_file(path, label = 0)
-
-    vectors: list[list[float]] = []
-    for req in reqs:
-        entry = csic_to_parsed_entry(req)
-        features = extract_request_features(entry)
-        for name in WINDOWED_FEATURE_NAMES:
-            features[name] = 0.0
-        vectors.append(encode_for_inference(features))
+    vectors = _to_vectors(parse_csic_file(path, label = 0))
 
     X = np.array(vectors, dtype = np.float32)
     y = np.zeros(len(vectors), dtype = np.int32)

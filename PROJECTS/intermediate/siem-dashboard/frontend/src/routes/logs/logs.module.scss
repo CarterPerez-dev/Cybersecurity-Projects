@@ -26,6 +26,11 @@
   gap: $space-3;
 }
 
+.behind {
+  font-size: $font-size-sm;
+  color: $text-muted;
+}
+
 .select {
   height: 36px;
   padding: 0 $space-3;

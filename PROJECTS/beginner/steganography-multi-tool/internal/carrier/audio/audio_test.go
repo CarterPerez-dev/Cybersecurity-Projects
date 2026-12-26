@@ -11,13 +11,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"io"
 	"testing"
 
 	"github.com/CarterPerez-dev/crypha/internal/carrier"
 	"github.com/CarterPerez-dev/crypha/internal/payload"
-	goaudio "github.com/go-audio/audio"
-	"github.com/go-audio/wav"
 	"github.com/mewkiz/flac"
 	flacframe "github.com/mewkiz/flac/frame"
 	"github.com/mewkiz/flac/meta"
@@ -32,17 +29,17 @@ const (
 	minFLACBlock = 16
 )
 
-func pseudoSamples(n, seed int) []int {
-	out := make([]int, n)
+func pseudoSamples(n, seed int) []int16 {
+	out := make([]int16, n)
 	x := uint32(seed)*2654435761 + 1
 	for i := range out {
 		x = x*1664525 + 1013904223
-		out[i] = int(int16(x >> 16))
+		out[i] = int16(x >> 16)
 	}
 	return out
 }
 
-func synthWAV(t *testing.T, samples []int, chans int) []byte {
+func synthWAV(t *testing.T, samples []int16, chans int) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	if err := encodeWAV(&buf, pcm{samples: samples, numChannels: chans, sampleRate: sampleRate}); err != nil {
@@ -58,7 +55,7 @@ func flacChannels(chans int) flacframe.Channels {
 	return flacframe.ChannelsLR
 }
 
-func synthFLAC(t *testing.T, samples []int, chans, rate, bps int) []byte {
+func synthFLAC(t *testing.T, samples []int16, chans, rate, bps int) []byte {
 	t.Helper()
 	perChan := len(samples) / chans
 	declaredBlock := perChan
@@ -106,6 +103,26 @@ func synthFLAC(t *testing.T, samples []int, chans, rate, bps int) []byte {
 		if err := enc.WriteFrame(f); err != nil {
 			t.Fatalf("flac write frame: %v", err)
 		}
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatalf("flac close: %v", err)
+	}
+	return out.Bytes()
+}
+
+func flacWithoutFrames(t *testing.T, claimedSamples uint64) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	enc, err := flac.NewEncoder(&out, &meta.StreamInfo{
+		SampleRate:    sampleRate,
+		NChannels:     1,
+		BitsPerSample: supportedBitDepth,
+		NSamples:      claimedSamples,
+		BlockSizeMin:  minFLACBlock,
+		BlockSizeMax:  minFLACBlock,
+	})
+	if err != nil {
+		t.Fatalf("flac new encoder: %v", err)
 	}
 	if err := enc.Close(); err != nil {
 		t.Fatalf("flac close: %v", err)
@@ -225,40 +242,6 @@ func TestCapacityReport(t *testing.T) {
 	}
 }
 
-func synthWAVCustom(t *testing.T, samples []int, chans, bitDepth, audioFormat int) []byte {
-	t.Helper()
-	ws := &memWriteSeeker{}
-	enc := wav.NewEncoder(ws, sampleRate, bitDepth, chans, audioFormat)
-	buf := &goaudio.IntBuffer{
-		Format:         &goaudio.Format{NumChannels: chans, SampleRate: sampleRate},
-		Data:           samples,
-		SourceBitDepth: bitDepth,
-	}
-	if err := enc.Write(buf); err != nil {
-		t.Fatalf("synth custom wav write: %v", err)
-	}
-	if err := enc.Close(); err != nil {
-		t.Fatalf("synth custom wav close: %v", err)
-	}
-	return ws.buf
-}
-
-func TestHideRejectsNonPCMWAV(t *testing.T) {
-	cover := synthWAVCustom(t, pseudoSamples(64, 1), 1, supportedBitDepth, 3)
-	err := (audioCarrier{}).Hide(bytes.NewReader(cover), []byte("x"), &bytes.Buffer{})
-	if err != ErrNotPCM {
-		t.Fatalf("expected ErrNotPCM, got %v", err)
-	}
-}
-
-func TestHideRejectsWrongBitDepthWAV(t *testing.T) {
-	cover := synthWAVCustom(t, pseudoSamples(64, 1), 1, rejectDepth, wavFormatPCM)
-	err := (audioCarrier{}).Hide(bytes.NewReader(cover), []byte("x"), &bytes.Buffer{})
-	if err != ErrUnsupportedBitDepth {
-		t.Fatalf("expected ErrUnsupportedBitDepth, got %v", err)
-	}
-}
-
 func TestHideRejectsWrongBitDepthFLAC(t *testing.T) {
 	cover := synthFLAC(t, pseudoSamples(64, 4), 1, sampleRate, rejectDepth)
 	err := (audioCarrier{}).Hide(bytes.NewReader(cover), []byte("x"), &bytes.Buffer{})
@@ -294,13 +277,6 @@ func TestRevealRejectsNonWAV(t *testing.T) {
 	}
 }
 
-func TestRevealRejectsUndecodableWAV(t *testing.T) {
-	cover := synthWAVCustom(t, pseudoSamples(64, 1), 1, supportedBitDepth, 3)
-	if _, err := (audioCarrier{}).Reveal(bytes.NewReader(cover)); err != ErrNotPCM {
-		t.Fatalf("Reveal float WAV: got %v want ErrNotPCM", err)
-	}
-}
-
 func TestDecodeWAVTruncatedFmt(t *testing.T) {
 	var b bytes.Buffer
 	b.WriteString("RIFF")
@@ -314,7 +290,7 @@ func TestDecodeWAVTruncatedFmt(t *testing.T) {
 }
 
 func TestRevealNoPayload(t *testing.T) {
-	clean := make([]int, coverSlots)
+	clean := make([]int16, coverSlots)
 	cover := synthWAV(t, clean, 1)
 	if _, err := (audioCarrier{}).Reveal(bytes.NewReader(cover)); err != ErrNoPayload {
 		t.Fatalf("expected ErrNoPayload on zeroed cover, got %v", err)
@@ -440,6 +416,38 @@ func TestDecodeFLACTruncatedFrame(t *testing.T) {
 	}
 }
 
+func TestFLACFramesMustHaveTheChannelsOfTheHeader(t *testing.T) {
+	const channelsOffset, twoChannels = 20, 0x02
+	cover := synthFLAC(t, pseudoSamples(coverSlots+1, 7), 1, sampleRate, supportedBitDepth)
+	cover[channelsOffset] |= twoChannels
+	if n, err := (audioCarrier{}).Capacity(bytes.NewReader(cover)); err != ErrMalformedFLAC {
+		t.Errorf("Capacity = %d, %v, want ErrMalformedFLAC", n, err)
+	}
+	if err := (audioCarrier{}).Hide(bytes.NewReader(cover), []byte("x"), &bytes.Buffer{}); err != ErrMalformedFLAC {
+		t.Errorf("Hide = %v, want ErrMalformedFLAC", err)
+	}
+}
+
+func TestFLACCoversStopAtTheSampleLimit(t *testing.T) {
+	const streamHeaderBytes, frames = 42, 3
+	single := synthFLAC(t, pseudoSamples(coverSlots, 9), 2, sampleRate, supportedBitDepth)
+	cover := append(bytes.Clone(single), bytes.Repeat(single[streamHeaderBytes:], frames-1)...)
+
+	limit := maxSamples
+	t.Cleanup(func() { maxSamples = limit })
+	maxSamples = frames * coverSlots
+	if n, err := (audioCarrier{}).Capacity(bytes.NewReader(cover)); err != nil || n != capacityFromSlots(maxSamples) {
+		t.Fatalf("Capacity at the limit = %d, %v, want %d", n, err, capacityFromSlots(maxSamples))
+	}
+	maxSamples--
+	if n, err := (audioCarrier{}).Capacity(bytes.NewReader(cover)); err != ErrTooManySamples {
+		t.Errorf("Capacity over the limit = %d, %v, want ErrTooManySamples", n, err)
+	}
+	if err := (audioCarrier{}).Hide(bytes.NewReader(cover), []byte("x"), &bytes.Buffer{}); err != ErrTooManySamples {
+		t.Errorf("Hide over the limit = %v, want ErrTooManySamples", err)
+	}
+}
+
 func TestCapacityTinyCoverIsZero(t *testing.T) {
 	cover := synthWAV(t, pseudoSamples(16, 1), 1)
 	got, err := (audioCarrier{}).Capacity(bytes.NewReader(cover))
@@ -448,37 +456,6 @@ func TestCapacityTinyCoverIsZero(t *testing.T) {
 	}
 	if got != 0 {
 		t.Fatalf("Capacity tiny: got %d want 0", got)
-	}
-}
-
-func TestMemWriteSeeker(t *testing.T) {
-	m := &memWriteSeeker{}
-	if _, err := m.Write([]byte("hello world")); err != nil {
-		t.Fatalf("Write: %v", err)
-	}
-	if pos, err := m.Seek(6, io.SeekStart); err != nil || pos != 6 {
-		t.Fatalf("SeekStart: pos=%d err=%v", pos, err)
-	}
-	if pos, err := m.Seek(2, io.SeekCurrent); err != nil || pos != 8 {
-		t.Fatalf("SeekCurrent: pos=%d err=%v", pos, err)
-	}
-	if pos, err := m.Seek(-5, io.SeekEnd); err != nil || pos != 6 {
-		t.Fatalf("SeekEnd: pos=%d err=%v", pos, err)
-	}
-	if _, err := m.Seek(-1, io.SeekStart); err != errNegativeSeek {
-		t.Fatalf("negative seek: got %v want errNegativeSeek", err)
-	}
-	if _, err := m.Seek(0, 99); err != errInvalidWhence {
-		t.Fatalf("bad whence: got %v want errInvalidWhence", err)
-	}
-	if _, err := m.Seek(0, io.SeekStart); err != nil {
-		t.Fatalf("reset seek: %v", err)
-	}
-	if _, err := m.Write([]byte("HELLO")); err != nil {
-		t.Fatalf("overwrite: %v", err)
-	}
-	if !bytes.Equal(m.buf, []byte("HELLO world")) {
-		t.Fatalf("overwrite mismatch: %q", m.buf)
 	}
 }
 

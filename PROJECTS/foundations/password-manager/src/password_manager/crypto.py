@@ -22,14 +22,16 @@ as an encryption key. Two reasons
 
 The fix is a Key Derivation Function (KDF). It takes the password
 plus a random "salt" and runs them through a deliberately slow,
-memory-hungry algorithm to produce a key. We use Argon2id — the
-algorithm that won the 2015 Password Hashing Competition and is the
-modern standard recommended by OWASP
+memory-hungry algorithm to produce a key. We use Argon2id. Argon2 won
+the Password Hashing Competition in 2015. Argon2id is a variant that
+was added in 2016, and the one OWASP recommends today
 
 Why slow on purpose? Because the legitimate user only does this ONCE
 per session. An attacker has to do it for every password they guess.
-Even a half-second delay multiplied by billions of guesses makes
-brute-force impractical
+At a tenth of a second each, a billion guesses take three years of
+computing time. An attacker can split that over many machines, so a
+slow KDF does not rescue a weak password. It makes a good one much
+more expensive to find
 
 ────────────────────────────────────────────────────────────────────
 Idea 2: Authenticated Encryption — locking and tamper-proofing
@@ -52,10 +54,11 @@ plaintext, even without knowing the key. GCM defeats that
 What this file exposes
 ────────────────────────────────────────────────────────────────────
   derive_key(...)        — Argon2id: master password + salt → 32-byte key
-  generate_salt()        — fresh random salt for a new vault
+  generate_salt()        — fresh random salt for a new master password
   generate_nonce()       — fresh random nonce for every encryption
   encrypt(plaintext, key) — AES-256-GCM scramble
   decrypt(ciphertext, ...)— AES-256-GCM unscramble (raises on tampering)
+  KeyDerivationError     — exception raised when Argon2 cannot run
   WrongPasswordError     — exception raised when decryption fails
 
 Connects to
@@ -71,6 +74,9 @@ import secrets
 # immutable data record without writing `__init__` boilerplate.
 from dataclasses import dataclass
 
+# Third-party (argon2-cffi): the exception raised when Argon2 gives
+# up — we catch it and turn it into our own KeyDerivationError.
+from argon2.exceptions import HashingError
 # Third-party (argon2-cffi): the password-hashing function we use
 # as our KDF (key-derivation function). `Type` selects the Argon2id
 # variant; `hash_secret_raw` returns raw key bytes (no PHC string).
@@ -87,8 +93,14 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 # and Argon2 cost parameters all live there, never in this file.
 from password_manager.constants import (
     ARGON2_MEMORY_KIB,
+    ARGON2_MEMORY_KIB_MAX,
+    ARGON2_MEMORY_KIB_PER_LANE_MIN,
     ARGON2_PARALLELISM,
+    ARGON2_PARALLELISM_MAX,
+    ARGON2_PARALLELISM_MIN,
     ARGON2_TIME_COST,
+    ARGON2_TIME_COST_MAX,
+    ARGON2_TIME_COST_MIN,
     KEY_LENGTH_BYTES,
     NONCE_LENGTH_BYTES,
     SALT_LENGTH_BYTES,
@@ -108,7 +120,21 @@ class CryptoError(Exception):
     """
     Base class for every cryptography error we raise
 
-    Catching this catches every error from this module
+    Catching this covers everything that can go wrong for the USER: a
+    wrong password, a damaged vault, too little memory. A mistake by
+    the PROGRAMMER, such as a key of the wrong size, is a ValueError
+    instead. That is a bug to fix, not an error to catch
+    """
+
+
+class KeyDerivationError(CryptoError):
+    """
+    Raised when Argon2 could not turn the password into a key
+
+    KdfParameters rules out settings that make no sense, so what is
+    left is usually memory: this computer has less to spare than the
+    settings ask for. It says nothing about the password, because we
+    never got far enough to try it
     """
 
 
@@ -134,6 +160,17 @@ class WrongPasswordError(CryptoError):
 # =============================================================================
 
 
+def _require_between(name: str, value: int, lowest: int, highest: int) -> None:
+    """
+    Raise ValueError unless `value` lies between the two limits
+    """
+    # Python understands chained comparisons, just like math class
+    if not lowest <= value <= highest:
+        raise ValueError(
+            f"Argon2 {name} must be between {lowest} and {highest}, got {value}"
+        )
+
+
 @dataclass(frozen = True, slots = True)
 class KdfParameters:
     """
@@ -157,21 +194,53 @@ class KdfParameters:
         Memory in KiB. Higher = harder to attack with GPUs
     parallelism
         Threads Argon2 may use. Should match available cores
+
+    Raises ValueError if a value is outside the limits in constants.py
     """
     time_cost: int
     memory_cost: int
     parallelism: int
+
+    def __post_init__(self) -> None:
+        """
+        Refuse values that Argon2 cannot run with, or that nobody needs
+
+        A dataclass writes __init__ for us, and __init__ calls this
+        method at the end. An object with bad values can therefore
+        never exist. That matters in both directions. When we open a
+        vault, the values come from a file we should not trust. When we
+        create one, we must not use settings that we would refuse
+        later, or the vault could never be opened again
+        """
+        _require_between(
+            "time_cost",
+            self.time_cost,
+            ARGON2_TIME_COST_MIN,
+            ARGON2_TIME_COST_MAX,
+        )
+        _require_between(
+            "parallelism",
+            self.parallelism,
+            ARGON2_PARALLELISM_MIN,
+            ARGON2_PARALLELISM_MAX,
+        )
+        # Every lane needs some memory of its own, so the lower limit
+        # grows with the number of lanes
+        _require_between(
+            "memory_cost",
+            self.memory_cost,
+            ARGON2_MEMORY_KIB_PER_LANE_MIN * self.parallelism,
+            ARGON2_MEMORY_KIB_MAX,
+        )
 
     @classmethod
     def defaults(cls) -> "KdfParameters":
         """
         Return the current recommended Argon2id parameters
 
-        The values live in constants.py and are informed by the OWASP
-        Password Storage Cheat Sheet. They are tuned for a single-user
-        local password manager (parallelism=4 instead of the
-        server-oriented parallelism=1) — see constants.py for the
-        full reasoning
+        The values live in constants.py. They are one of the two
+        settings that RFC 9106, the Argon2 specification, recommends —
+        see constants.py for the full reasoning
         """
         return cls(
             time_cost = ARGON2_TIME_COST,
@@ -250,9 +319,10 @@ def derive_key(
     """
     Turn a master password and a salt into a 32-byte encryption key
 
-    This is the SLOW step. On a modern laptop with the default
-    parameters, expect about 0.3–1 second per call. That is on
-    purpose — it is the cost an attacker must pay for every guess
+    This is the SLOW step. On a recent desktop CPU with the default
+    parameters, expect roughly 50 to 200 milliseconds per call. That
+    is on purpose — it is the cost an attacker must pay for every
+    guess
 
     The output is suitable as input to AES-256-GCM (which wants
     exactly 32 bytes of key material)
@@ -274,6 +344,14 @@ def derive_key(
     -------
     bytes
         A 32-byte (256-bit) key, ready to hand to AES-256-GCM
+
+    Raises
+    ------
+    KeyDerivationError
+        If Argon2 gives up, for example because it did not get the
+        memory it asked for
+    ValueError
+        If `master_password` is the empty string
 
     Notes
     -----
@@ -307,18 +385,21 @@ def derive_key(
     # library also offers a high-level PasswordHasher that produces a
     # formatted string — we do NOT want that here. We want the raw
     # 32 bytes of key material to feed into AES
-    return hash_secret_raw(
-        secret = password_bytes,
-        salt = salt,
-        time_cost = parameters.time_cost,
-        memory_cost = parameters.memory_cost,
-        parallelism = parameters.parallelism,
-        hash_len = KEY_LENGTH_BYTES,
-        # Type.ID = Argon2id, the recommended variant
-        # Argon2id resists both side-channel attacks (Argon2i strength)
-        # and GPU-cracking attacks (Argon2d strength) — best of both
-        type = Type.ID,
-    )
+    try:
+        return hash_secret_raw(
+            secret = password_bytes,
+            salt = salt,
+            time_cost = parameters.time_cost,
+            memory_cost = parameters.memory_cost,
+            parallelism = parameters.parallelism,
+            hash_len = KEY_LENGTH_BYTES,
+            # Type.ID = Argon2id, the recommended variant
+            # Argon2id resists both side-channel attacks (Argon2i strength)
+            # and GPU-cracking attacks (Argon2d strength) — best of both
+            type = Type.ID,
+        )
+    except HashingError as exc:
+        raise KeyDerivationError(f"Argon2 could not derive a key: {exc}") from exc
 
 
 # =============================================================================

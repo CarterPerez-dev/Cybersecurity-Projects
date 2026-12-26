@@ -108,10 +108,7 @@ func (h *Handler) UpdateMyEmail(w http.ResponseWriter, r *http.Request) {
 	)
 	if err != nil {
 		if errors.Is(err, core.ErrUnauthorized) {
-			core.JSONError(
-				w,
-				core.UnauthorizedError("current password is incorrect"),
-			)
+			core.Forbidden(w, "current password is incorrect")
 			return
 		}
 		if errors.Is(err, core.ErrDuplicateKey) {
@@ -174,6 +171,7 @@ func (h *Handler) ListUsers(w http.ResponseWriter, r *http.Request) {
 		Role:     r.URL.Query().Get("role"),
 		Tier:     r.URL.Query().Get("tier"),
 	}
+	params.Normalize()
 
 	users, total, err := h.service.ListUsers(r.Context(), params)
 	if err != nil {
@@ -269,7 +267,7 @@ func (h *Handler) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	core.Created(w, ToUserResponse(user))
 }
 
-// DeleteUser soft deletes a user account (admin only).
+// DeleteUser deletes a user account (admin only).
 func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	requesterID := middleware.GetUserID(r.Context())
 	targetID := chi.URLParam(r, "userID")

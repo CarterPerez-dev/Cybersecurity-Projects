@@ -19,6 +19,7 @@ app = typer.Typer(
         "databases, and network traffic"
     ),
     no_args_is_help = True,
+    pretty_exceptions_show_locals = False,
 )
 
 
@@ -39,7 +40,10 @@ def main(
         typer.Option(
             "--config",
             "-c",
-            help = "Path to config YAML file",
+            help = (
+                "Path to config YAML file. Default: .dlp-scanner.yml "
+                "in the working directory or the home directory"
+            ),
         ),
     ] = "",
     verbose: Annotated[

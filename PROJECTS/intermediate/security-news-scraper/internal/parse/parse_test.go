@@ -6,8 +6,10 @@ package parse
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode"
 )
 
 const feedsDir = "../../testdata/feeds"
@@ -86,6 +88,60 @@ func TestFeedExactPublishedTime(t *testing.T) {
 	}
 }
 
+func rss(title, creator string) string {
+	return `<?xml version="1.0"?><rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>f</title><item><title>` + title +
+		`</title><link>https://a.example/1</link><dc:creator>` + creator + `</dc:creator></item></channel></rss>`
+}
+
+func TestTitleAndAuthorEntitiesAreDecoded(t *testing.T) {
+	cases := []struct {
+		name, xml, want string
+	}{
+		{"HTML in CDATA", "<![CDATA[R&amp;D&nbsp;&#8216;leak&#8217;]]>", "R&D ‘leak’"},
+		{"escaped once", "R&amp;D", "R&D"},
+		{"escaped twice", "R&amp;amp;D", "R&D"},
+		{"words that look like tags", "Sandboxed &amp;lt;iframe&amp;gt; escape", "Sandboxed <iframe> escape"},
+	}
+	for _, tc := range cases {
+		items, err := Feed(strings.NewReader(rss(tc.xml, tc.xml)))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if it := items[0]; it.Title != tc.want || it.Author != tc.want {
+			t.Errorf("%s: title = %q, author = %q, want %q", tc.name, it.Title, it.Author, tc.want)
+		}
+	}
+}
+
+func TestFeedTextHasNoControlCharacters(t *testing.T) {
+	const creator = "Jo&#x9b;1m Doe"
+	cases := []struct {
+		name, body, title string
+	}{
+		{"JSON Feed", `{"version":"https://jsonfeed.org/version/1.1","title":"f","items":[{"id":"1","url":"https://a.example/1?;\u009b2J",
+			"title":"Patch\u001b]52;c;ZQ==\u0007\n  now \u202e","authors":[{"name":"Jo\u001b[1m Doe"}]}]}`, "Patch]52;c;ZQ== now"},
+		{"C1 character reference", rss("Patch &#x9b;2Jnow", creator), ""},
+		{"escaped ESC in CDATA", rss("<![CDATA[Patch &#27;[2Jnow]]>", creator), "Patch [2Jnow"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			items, err := Feed(strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			it := items[0]
+			for field, value := range map[string]string{"title": it.Title, "author": it.Author, "link": it.Link} {
+				if value == "" || strings.ContainsFunc(value, unicode.IsControl) {
+					t.Errorf("%s = %q", field, value)
+				}
+			}
+			if tc.title != "" && it.Title != tc.title {
+				t.Errorf("title = %q, want %q", it.Title, tc.title)
+			}
+		})
+	}
+}
+
 func TestFeedExactTitles(t *testing.T) {
 	cases := []struct {
 		file  string
@@ -93,6 +149,7 @@ func TestFeedExactTitles(t *testing.T) {
 	}{
 		{"krebs.xml", "FBI Seizes NetNut Proxy Platform, Popa Botnet"},
 		{"thehackernews.xml", "U.S. Government Entity Paid Kairos $1 Million in Data-Theft Extortion Case"},
+		{"darkreading.xml", "Chinese LLMs Broaden the Gap Between Attackers & Defenders"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.file, func(t *testing.T) {

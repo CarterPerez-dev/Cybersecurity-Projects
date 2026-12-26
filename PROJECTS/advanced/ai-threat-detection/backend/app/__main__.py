@@ -4,11 +4,11 @@ __main__.py
 
 Uvicorn entry point for the AngelusVigil API server
 
-Launches app.main:app via uvicorn using host, port, and
-reload settings from app.config.settings
+Launches app.main:app via uvicorn using host and port from
+app.config.settings
 
 Connects to:
-  config.py - settings.host, settings.port, settings.debug
+  config.py - settings.host, settings.port
   main.py   - ASGI application instance
 """
 
@@ -25,7 +25,6 @@ def main() -> None:
         "app.main:app",
         host = settings.host,
         port = settings.port,
-        reload = settings.debug,
     )
 
 

@@ -135,8 +135,8 @@ func Reveal(req RevealRequest) (RevealResult, error) {
 	return RevealResult{Format: c.Format(), Data: data, Encrypted: encrypted}, nil
 }
 
-func Capacity(format string, cover io.Reader) (int, error) {
-	c, err := ResolveCarrier(format, "")
+func Capacity(format, technique string, cover io.Reader) (int, error) {
+	c, err := ResolveCarrier(format, technique)
 	if err != nil {
 		return 0, err
 	}

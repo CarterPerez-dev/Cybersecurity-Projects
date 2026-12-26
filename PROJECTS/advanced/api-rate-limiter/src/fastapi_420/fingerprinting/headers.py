@@ -78,13 +78,17 @@ class HeadersExtractor:
         Compute hash of fingerprint-relevant headers
 
         Includes header ordering if configured, which is
-        browser-specific and harder to spoof.
+        browser-specific and harder to spoof. Headers that are not in
+        FINGERPRINT_HEADERS do not count there either. Cookie, for
+        example, comes and goes between two requests of one browser.
         """
         components: list[str] = []
 
         if self.use_header_order:
             header_keys = [k.lower() for k in request.headers]
-            components.append("|".join(header_keys))
+            components.append(
+                "|".join(key for key in header_keys if key in self.FINGERPRINT_HEADERS)
+            )
 
         for header_name in self.FINGERPRINT_HEADERS:
             value = request.headers.get(header_name, "")

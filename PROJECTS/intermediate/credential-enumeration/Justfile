@@ -6,11 +6,12 @@
 # =============================================================================
 
 set export
+set positional-arguments
 set shell := ["bash", "-uc"]
 
 bin     := "bin/credenum"
 src     := "src/harvester.nim"
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -31,11 +32,11 @@ build:
 
 [group('dev')]
 run *ARGS: build
-    ./{{bin}} {{ARGS}}
+    ./{{bin}} "$@"
 
 [group('dev')]
 scan *ARGS: build
-    ./{{bin}} --target $HOME {{ARGS}}
+    ./{{bin}} --target "$HOME" "$@"
 
 [group('dev')]
 check:
@@ -81,8 +82,8 @@ build-arm64:
 # =============================================================================
 
 [group('test')]
-test:
-    nim c -r --path:src tests/test_all.nim
+test: build
+    nim c -r -o:bin/test_all --path:src tests/test_all.nim
 
 [group('test')]
 docker-build:

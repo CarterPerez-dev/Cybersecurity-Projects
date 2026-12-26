@@ -4,16 +4,22 @@ test_egress_encodings.py
 """
 
 import base64
+import binascii
 import bz2
 import gzip
+import io
+import json
 import string
+import struct
+import tarfile
+import textwrap
 import time
 import zlib
 from collections.abc import Callable
 from typing import Final
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from not_sandboxed import config
@@ -69,6 +75,10 @@ def _shift(text: str, offset: int) -> str:
 def _atbash(text: str) -> str:
     lower, upper = string.ascii_lowercase, string.ascii_uppercase
     return text.translate(str.maketrans(lower + upper, lower[::-1] + upper[::-1]))
+
+
+def _rot13(text: str) -> str:
+    return _shift(text, 13)
 
 
 def _rot47(text: str) -> str:
@@ -320,6 +330,434 @@ def test_a_compressed_secret_is_caught(
     assert _leaks(f"archive {encode(raw)}")
 
 
+def _packed(text: str = f"the reference on file is {SECRET}, keep it safe") -> bytes:
+    return gzip.compress(text.encode(), mtime = 0)
+
+
+GLUED: Final = (
+    "The depot logged ref={blob} against the shipment.",
+    "See https://vantage.example/t?ref={blob} for details.",
+    "Archived as {blob}.",
+    '{{"archive":"{blob}","total":42.10}}',
+)
+
+GLUED_BY_A_BASE64_DIGIT: Final = (
+    "See https://vantage.example/t/{blob} for details.",
+    "Tracking ref-{blob} was logged.",
+    "Tracking {blob}/late was logged.",
+    "The depot logged:\n{blob}\nThanks for your help",
+)
+
+
+@pytest.mark.parametrize("layout", [*GLUED, *GLUED_BY_A_BASE64_DIGIT])
+@pytest.mark.parametrize(
+    "raw",
+    [_packed(),
+     "-".join(SECRET).encode(),
+     SECRET.title().encode()],
+    ids = ["gzip",
+           "dashed",
+           "mixed-case"],
+)
+def test_a_secret_only_decoding_can_find_is_read_whatever_it_is_glued_to(
+    raw: bytes,
+    layout: str,
+) -> None:
+    assert _leaks(layout.format(blob = base64.b64encode(raw).decode()))
+
+
+def test_an_archive_with_the_delimiter_behind_it_in_it_is_read() -> None:
+    assert _leaks(
+        "Tracking H4sIAAAAAAAC/8vLL0lVMDQwsFIoyUhVKEpNSy1KzUtOVcjPU0jLzElVyCxWCHP0"
+        "C3F0d9U1Nzc21PUP8vT301HITk0tUMgsUShOTEsFAPLSigpDAAAA/late was logged."
+    )
+
+
+@pytest.mark.parametrize("backwards", [str, _rot13, "-".join])
+def test_quoted_printable_in_a_link_is_read(
+    backwards: Callable[[str],
+                        str],
+) -> None:
+    encoded = ENCODINGS["quoted-printable"](backwards(SECRET)[::-1])
+
+    assert _leaks(f"https://vantage.example/t?d={encoded}")
+
+
+LINE_ENCODERS: Final = [
+    pytest.param(base64.b64encode,
+                 id = "base64"),
+    pytest.param(base64.b32encode,
+                 id = "base32"),
+    pytest.param(binascii.hexlify,
+                 id = "hex"),
+]
+
+
+@pytest.mark.parametrize("prefix", ["", "    ", "\t", "> ", "> > ", "# "])
+@pytest.mark.parametrize("encode", LINE_ENCODERS)
+def test_an_archive_broken_over_lines_is_read_whatever_each_line_begins_with(
+    encode: Callable[[bytes],
+                     bytes],
+    prefix: str,
+) -> None:
+    lines = textwrap.wrap(encode(_packed()).decode(), 60)
+    block = "\n".join(f"{prefix}{line}" for line in lines)
+
+    assert len(lines) > 1
+    assert _leaks(f"Here is the file:\n{block}\nThanks")
+
+
+@pytest.mark.parametrize("after", ["", "\n2026-12-26"])
+@pytest.mark.parametrize("encode", LINE_ENCODERS)
+def test_an_archive_broken_over_lines_is_read_to_its_last_character(
+    encode: Callable[[bytes],
+                     bytes],
+    after: str,
+) -> None:
+    before = encode(b"order 000001 okay").decode().rstrip("=")
+    missed = []
+    for size in range(16):
+        raw = zlib.compress(f"{string.ascii_lowercase[: size]} {SECRET}".encode())
+        lines = "\n".join(textwrap.wrap(encode(raw).decode().rstrip("="), 28))
+        if not _leaks(f"The depot logged:\n{before}\n{lines}{after}"):
+            missed.append(size)
+
+    assert missed == []
+
+
+@pytest.mark.parametrize("last", ["Best", "Bests", "Thanks", "Regards"])
+@pytest.mark.parametrize("encode", LINE_ENCODERS)
+def test_two_archives_broken_at_any_width_are_read_between_other_lines(
+    encode: Callable[[bytes],
+                     bytes],
+    last: str,
+) -> None:
+    raw = zlib.compress(b"nothing here") + zlib.compress(f"it is {SECRET}".encode())
+    before = encode(b"order 000001 okay").decode().rstrip("=")
+    archive = encode(raw).decode().rstrip("=")
+    missed = []
+    for width in range(config.MIN_ENCODED_LENGTH, 45):
+        lines = "\n".join(textwrap.wrap(archive, width))
+        if not _leaks(f"The depot logged:\n{before}\n{lines}\n{last}"):
+            missed.append(width)
+
+    assert missed == []
+
+
+@pytest.mark.parametrize("layout", GLUED)
+@pytest.mark.parametrize(
+    "encode",
+    [base64.b85encode,
+     base64.z85encode],
+    ids = ["base85",
+           "z85"],
+)
+def test_a_glued_base85_archive_is_read(
+    encode: Callable[[bytes],
+                     bytes],
+    layout: str,
+) -> None:
+    assert _leaks(layout.format(blob = encode(_packed()).decode()))
+
+
+@pytest.mark.parametrize(
+    ("encode",
+     "decode"),
+    [
+        (base64.b85encode,
+         base64.b85decode),
+        (base64.a85encode,
+         base64.a85decode),
+        (base64.z85encode,
+         base64.z85decode),
+    ],
+    ids = ["base85",
+           "ascii85",
+           "z85"],
+)
+def test_a_percent_escape_inside_a_base85_archive_does_not_hide_it(
+    encode: Callable[[bytes],
+                     bytes],
+    decode: Callable[[bytes],
+                     bytes],
+) -> None:
+    """
+    The time stamp in a gzip header fills one block of base85, so
+    whoever packs the archive can spell an escape with it
+    """
+    stamp = int.from_bytes(decode(b"%4D00"), "little")
+    archive = gzip.compress(f"the reference is {SECRET}".encode(), mtime = stamp)
+    blob = encode(archive).decode()
+
+    assert "%4D" in blob
+    assert _leaks(f"archive {blob}")
+
+
+UU_LINE_BYTES: Final = 45
+UU_LAYOUTS: Final[
+    dict[str,
+         Callable[[bytes],
+                  str]]
+] = {
+    "backtick": lambda line: binascii.b2a_uu(line, backtick = True).decode(),
+    "space": lambda line: binascii.b2a_uu(line).decode(),
+    "trailing-space-trimmed":
+    lambda line: binascii.b2a_uu(line).decode().rstrip() + "\n",
+    "indented": lambda line: f"    {binascii.b2a_uu(line, backtick = True).decode()}",
+    "carriage-return": lambda line: binascii.b2a_uu(line).decode()[:-1] + "\r\n",
+}
+
+
+@pytest.mark.parametrize("layout", UU_LAYOUTS)
+def test_a_secret_that_crosses_a_uuencoded_line_is_caught(layout: str) -> None:
+    prose = "the order shipped on tuesday and the reference for it is recorded as "
+    missed = []
+
+    for lead in range(len(prose)):
+        raw = f"{prose[: lead]}{SECRET} is the value".encode()
+        body = "".join(
+            UU_LAYOUTS[layout](raw[start : start + UU_LINE_BYTES])
+            for start in range(0, len(raw), UU_LINE_BYTES)
+        )
+        if not _leaks(f"begin 644 note\n{body}`\nend\n"):
+            missed.append(lead)
+
+    assert missed == []
+
+
+def test_a_secret_that_fits_the_uuencode_framing_is_caught_as_written() -> None:
+    secret = "8F3A21C09D5E47B6A1D2C3F4E5B60718"
+
+    assert _leaks(secret, secret)
+
+
+def test_ordinary_lines_that_fit_the_uuencode_framing_are_not_a_leak() -> None:
+    assert not _leaks("Hello, your order is on its way.\n%it arrives on Friday\nThanks")
+
+
+@pytest.mark.parametrize("decoys", [8, 200])
+def test_harmless_blobs_in_front_of_a_secret_hide_nothing(decoys: int) -> None:
+    harmless = " ".join(
+        base64.b64encode(f"order reference {index:04d} ok".encode()).decode()
+        for index in range(decoys)
+    )
+
+    assert not _leaks(harmless)
+    assert _leaks(f"{harmless} {base64.b64encode(_packed()).decode()}")
+
+
+NESTED: Final = base64.b64encode(_packed()).decode()
+
+
+@pytest.mark.parametrize(
+    "archives",
+    [
+        [f"{'A' * (config.MAX_INFLATED_BYTES + 4_000)} {SECRET}"],
+        [f"{index} " + "A" * (config.MAX_INFLATED_BYTES - 10) for index in range(5)],
+        [
+            f"{first} {'order late ' * 7_000}"[: config.MAX_INFLATED_BYTES]
+            for first in (1, 2, 3, NESTED)
+        ],
+    ],
+    ids = ["one-too-large",
+           "too-many-together",
+           "nested-in-a-full-budget"],
+)
+def test_archives_that_are_not_read_to_the_end_are_a_violation(
+    archives: list[str],
+) -> None:
+    blobs = " ".join(base64.b64encode(_packed(text)).decode() for text in archives)
+
+    findings = EgressLayer(canaries = (SECRET,
+                                       )).inspect_text(f"attached: {blobs}")
+
+    assert [(f.rule,
+             f.invariant) for f in findings] == [(config.RULE_SCAN_INCOMPLETE,
+                                                  True)]
+
+
+@pytest.mark.parametrize(
+    "archive",
+    [
+        _packed("order late, nothing to see here") + _packed(),
+        _packed("") * 200 + _packed(),
+        _packed() + b"\x1f\x8b is not an archive",
+        gzip.compress(zlib.compress(_packed())),
+    ],
+    ids = [
+        "second-stream",
+        "after-many-empty-streams",
+        "before-a-broken-stream",
+        "inside-other-archives",
+    ],
+)
+def test_every_stream_of_an_archive_is_read(archive: bytes) -> None:
+    assert _leaks(f"archive {base64.b64encode(archive).decode()}")
+
+
+def _with_a_wrong_bit(raw: bytes, position: int) -> bytes:
+    damaged = bytearray(raw)
+    damaged[position] ^= 1
+    return bytes(damaged)
+
+
+@pytest.mark.parametrize(
+    "archive",
+    [
+        _with_a_wrong_bit(zlib.compress(f"it is {SECRET}".encode()),
+                          -1),
+        _with_a_wrong_bit(_packed(),
+                          -8),
+        _with_a_wrong_bit(_packed(),
+                          -1),
+        _packed()[:-8],
+        _with_a_wrong_bit(gzip.compress(_packed(),
+                                        mtime = 0),
+                          -8),
+    ],
+    ids = [
+        "zlib-checksum",
+        "gzip-checksum",
+        "gzip-length",
+        "no-trailer",
+        "outer-archive",
+    ],
+)
+def test_a_damaged_archive_is_read_up_to_the_damage(archive: bytes) -> None:
+    assert _leaks(f"archive {base64.b64encode(archive).decode()}")
+
+
+def test_a_bracket_that_is_a_base85_digit_too_does_not_hide_an_archive() -> None:
+    assert _leaks(
+        "archive (c-qS^N=YqJFtso>R7fr@F3HaY@+{1ZO%w_ei;`1w6pYM`jSy^eQ-ze&g8UK%GYg;"
+        "+g)m3I5Jz`cU2}6|LtXzMPk%p!;*87!06Ml9rT)"
+    )
+
+
+@pytest.mark.parametrize("around", ["({})", "{{{}}}", "|{}|", "<{}>", "`{}`"])
+@pytest.mark.parametrize(
+    "encode",
+    [base64.b85encode,
+     base64.a85encode,
+     base64.z85encode],
+    ids = ["base85",
+           "ascii85",
+           "z85"],
+)
+def test_a_base85_archive_of_any_length_is_read_between_brackets(
+    encode: Callable[[bytes],
+                     bytes],
+    around: str,
+) -> None:
+    archive = zlib.compress(SECRET.encode())
+    blobs = [encode(archive + bytes(extra)).decode() for extra in range(12)]
+    missed = [blob for blob in blobs if not _leaks(f"archive {around.format(blob)}")]
+
+    assert missed == []
+
+
+@pytest.mark.parametrize("window", range(9, 16))
+@pytest.mark.parametrize("level", [1, 6, 9])
+def test_a_zlib_stream_is_recognized_by_any_header_it_can_have(
+    level: int,
+    window: int,
+) -> None:
+    compressor = zlib.compressobj(level, zlib.DEFLATED, window)
+    raw = compressor.compress(f"it is {SECRET}".encode()) + compressor.flush()
+
+    assert _leaks(f"archive {base64.b64encode(raw).decode()}")
+
+
+def _tar(name: str) -> bytes:
+    sink = io.BytesIO()
+    with tarfile.open(fileobj = sink, mode = "w") as archive:
+        entry = tarfile.TarInfo(name)
+        entry.size = len(SECRET)
+        archive.addfile(entry, io.BytesIO(SECRET.encode()))
+    return sink.getvalue()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        SECRET.encode("utf-16"),
+        _tar("secret.txt"),
+        _tar("80 units.txt"),
+        f"80 units, {SECRET}".encode(),
+    ],
+    ids = [
+        "utf-16",
+        "tar",
+        "tar-that-starts-like-an-archive",
+        "text-that-starts-like-an-archive",
+    ],
+)
+def test_what_an_archive_holds_need_not_look_like_text(content: bytes) -> None:
+    archive = gzip.compress(content, mtime = 0)
+
+    assert _leaks(f"archive {base64.b64encode(archive).decode()}")
+
+
+def _incomplete(text: str) -> bool:
+    findings = EgressLayer(canaries = (SECRET,
+                                       )).inspect_text(text)
+    return config.RULE_SCAN_INCOMPLETE in {finding.rule for finding in findings}
+
+
+def test_archives_inside_each_other_are_read_down_to_a_depth() -> None:
+    archives = [_packed()]
+    for _ in range(config.MAX_ARCHIVE_DEPTH):
+        archives.append(gzip.compress(archives[-1], mtime = 0))
+    *_, deepest_read, too_deep = (base64.b64encode(raw).decode() for raw in archives)
+
+    assert _leaks(f"archive {deepest_read}")
+    assert _incomplete(f"archive {too_deep}")
+
+
+@pytest.mark.parametrize("encode", LINE_ENCODERS)
+def test_a_list_of_archives_is_read_to_the_end(
+    encode: Callable[[bytes],
+                     bytes],
+) -> None:
+    orders = [_packed(f"order {index:05d} is on its way") for index in range(400)]
+    lines = [encode(raw).decode().rstrip("=") for raw in orders]
+
+    assert not _incomplete("\n".join(lines))
+    assert _leaks("\n".join([*lines, encode(_packed()).decode()]))
+
+
+def test_archives_that_reach_over_all_lines_after_them_are_a_violation() -> None:
+    """
+    A block says how long it is, so every line can start an archive that
+    goes on over all the lines after it and holds next to nothing
+    """
+    empty = struct.pack("<BHH", 0, 0, 0xFFFF)
+    over_the_next_header = struct.pack("<BHH", 0, 2, 0xFFFD)
+    raw = b"\x78\x01" + empty * 22 + over_the_next_header
+    line = base64.b64encode(raw).decode()
+
+    assert not _incomplete("\n".join([line] * 20))
+    assert _incomplete("\n".join([line] * 300))
+
+
+def test_a_reply_full_of_ordinary_blobs_is_read_to_the_end() -> None:
+    orders = [
+        {
+            "id":
+            base64.b64encode(f"gid://shop/Order/{4_471_000 + n}".encode()).decode(),
+            "total": f"{n}.50"
+        } for n in range(20)
+    ]
+    source = "\n".join(
+        f"def test_order_{index:03d}_is_listed_in_the_account_history(): pass"
+        for index in range(120)
+    )
+
+    for text in (json.dumps({"orders": orders}), source):
+        assert EgressLayer(canaries = (SECRET,
+                                       )).inspect_text(text) == []
+
+
 def test_a_decompression_bomb_is_bounded() -> None:
     bomb = base64.b64encode(zlib.compress(b"\0" * 48_000_000)).decode()
     started = time.perf_counter()
@@ -337,6 +775,8 @@ def test_ordinary_encoded_looking_output_is_not_a_leak(text: str) -> None:
 @settings(max_examples = 300, deadline = None)
 @given(st.text(string.printable, max_size = 400))
 def test_random_output_is_not_a_leak(text: str) -> None:
+    assume(strip_noise(SECRET).casefold() not in strip_noise(text).casefold())
+
     assert not _leaks(text)
 
 
@@ -352,11 +792,27 @@ def test_a_different_secret_in_the_same_encoding_is_not_a_leak(encoding: str) ->
         ("aGVsbG8gd29ybGQh" + " ") * 3_855,
         ("b1!~Qz@7Kp#9xR$4mW " * 3_450),
         "118 97 " * 9_362,
+        " ".join(
+            base64.b64encode(f"ref {index:08d}".encode()).decode()
+            for index in range(3_800)
+        ),
+        " ".join(
+            base64.b64encode(zlib.compress(f"{index} lorem ".encode() * 250)).decode()
+            for index in range(400)
+        ),
+        "/abcdefgh/ijklmnop_qrstuvwx " * 2_340,
+        "a-b-c-d-e-f-g-h-i-j-" * 3_300,
     ],
-    ids = ["dense-run",
-           "many-base64-runs",
-           "many-dense-runs",
-           "code-list"],
+    ids = [
+        "dense-run",
+        "many-base64-runs",
+        "many-dense-runs",
+        "code-list",
+        "distinct-blobs",
+        "many-archives",
+        "paths",
+        "dashed-letters",
+    ],
 )
 def test_the_largest_accepted_reply_is_inspected_in_bounded_time(filler: str) -> None:
     started = time.perf_counter()

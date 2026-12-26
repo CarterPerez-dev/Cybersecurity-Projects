@@ -48,13 +48,40 @@ const (
 `
 
 	footer2XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
   <w:p>
     <w:r><w:fldChar w:fldCharType="begin"/></w:r>
     <w:r><w:instrText xml:space="preserve"> INCLUDEPICTURE "HONEY_TRACK_URL" \d \* MERGEFORMAT </w:instrText></w:r>
+    <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+    <w:r>
+      <w:drawing>
+        <wp:inline distT="0" distB="0" distL="0" distR="0">
+          <wp:extent cx="9525" cy="9525"/>
+          <wp:docPr id="1" name="Picture 1"/>
+          <a:graphic>
+            <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+              <pic:pic>
+                <pic:nvPicPr><pic:cNvPr id="1" name="Picture 1"/><pic:cNvPicPr/></pic:nvPicPr>
+                <pic:blipFill><a:blip r:link="rIdImage"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                <pic:spPr>
+                  <a:xfrm><a:off x="0" y="0"/><a:ext cx="9525" cy="9525"/></a:xfrm>
+                  <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                </pic:spPr>
+              </pic:pic>
+            </a:graphicData>
+          </a:graphic>
+        </wp:inline>
+      </w:drawing>
+    </w:r>
     <w:r><w:fldChar w:fldCharType="end"/></w:r>
   </w:p>
 </w:ftr>
+`
+
+	footer2RelsXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="HONEY_TRACK_URL" TargetMode="External"/>
+</Relationships>
 `
 
 	pathContentTypes = "[Content_Types].xml"
@@ -62,24 +89,25 @@ const (
 	pathDocument     = "word/document.xml"
 	pathDocumentRels = "word/_rels/document.xml.rels"
 	pathFooter2      = "word/footer2.xml"
+	pathFooter2Rels  = "word/_rels/footer2.xml.rels"
 
 	dirPerm  os.FileMode = 0o755
 	filePerm os.FileMode = 0o644
 )
 
 type entry struct {
-	name   string
-	body   string
-	method uint16
+	name string
+	body string
 }
 
 func entries() []entry {
 	return []entry{
-		{name: pathContentTypes, body: contentTypesXML, method: zip.Store},
-		{name: pathPackageRels, body: packageRelsXML, method: zip.Deflate},
-		{name: pathDocument, body: documentXML, method: zip.Deflate},
-		{name: pathDocumentRels, body: documentRelsXML, method: zip.Store},
-		{name: pathFooter2, body: footer2XML, method: zip.Deflate},
+		{name: pathContentTypes, body: contentTypesXML},
+		{name: pathPackageRels, body: packageRelsXML},
+		{name: pathDocument, body: documentXML},
+		{name: pathDocumentRels, body: documentRelsXML},
+		{name: pathFooter2, body: footer2XML},
+		{name: pathFooter2Rels, body: footer2RelsXML},
 	}
 }
 
@@ -120,8 +148,7 @@ func buildTemplate(out string) (err error) {
 
 	w := zip.NewWriter(f)
 	for _, e := range entries() {
-		hdr := &zip.FileHeader{Name: e.name, Method: e.method}
-		fw, cErr := w.CreateHeader(hdr)
+		fw, cErr := w.Create(e.name)
 		if cErr != nil {
 			return fmt.Errorf("create %s: %w", e.name, cErr)
 		}

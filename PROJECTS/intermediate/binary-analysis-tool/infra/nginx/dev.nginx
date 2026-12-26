@@ -3,6 +3,7 @@
 # dev.nginx
 # =============================================================================
 # Development server block: proxies to Vite dev server with HMR
+# The nginx image fills in MAX_UPLOAD_SIZE when the container starts
 
 server {
     listen 80;
@@ -16,8 +17,8 @@ server {
 
     location /health {
         access_log off;
+        default_type text/plain;
         return 200 "healthy\n";
-        add_header Content-Type text/plain;
     }
 
     location /api/ {
@@ -27,7 +28,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_read_timeout 120s;
-        client_max_body_size 50m;
+        client_max_body_size ${MAX_UPLOAD_SIZE};
     }
 
     location / {

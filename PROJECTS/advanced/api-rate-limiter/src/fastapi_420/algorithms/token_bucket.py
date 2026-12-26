@@ -16,14 +16,14 @@ Connects to:
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
 from fastapi_420.algorithms.base import BaseAlgorithm
 from fastapi_420.types import Algorithm
 
 if TYPE_CHECKING:
-    from fastapi_420.storage import Storage
-    from fastapi_420.types import RateLimitResult, RateLimitRule
+    from fastapi_420.types import RateLimitResult, RateLimitRule, StorageBackend
 
 
 class TokenBucketAlgorithm(BaseAlgorithm):
@@ -42,7 +42,7 @@ class TokenBucketAlgorithm(BaseAlgorithm):
 
     async def check(
         self,
-        storage: Storage,
+        storage: StorageBackend,
         key: str,
         rule: RateLimitRule,
         timestamp: float | None = None,  # noqa: ARG002
@@ -50,28 +50,29 @@ class TokenBucketAlgorithm(BaseAlgorithm):
         """
         Check and consume token using token bucket algorithm
         """
-        capacity = rule.requests
-        refill_rate = rule.requests / rule.window_seconds
-
         return await storage.consume_token(
             key = key,
-            capacity = capacity,
-            refill_rate = refill_rate,
+            capacity = rule.requests,
+            refill_rate = rule.refill_rate,
             tokens_to_consume = 1,
         )
 
     async def get_current_usage(
         self,
-        storage: Storage,
+        storage: StorageBackend,
         key: str,
         rule: RateLimitRule,
     ) -> int:
         """
         Get current token count (inverted as usage)
+
+        The stored count is from the last request. What the bucket got
+        back since then has to be added, as the next request will do.
         """
         state = await storage.get_token_bucket_state(key = key)
 
         if state is None:
             return 0
 
-        return rule.requests - int(state.tokens)
+        refilled = (time.time() - state.last_refill) * rule.refill_rate
+        return rule.requests - int(min(rule.requests, state.tokens + refilled))

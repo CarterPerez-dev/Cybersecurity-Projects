@@ -16,11 +16,14 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/CarterPerez-dev/crypha/internal/carrier"
 	"github.com/pdfcpu/pdfcpu/pkg/api"
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 )
 
@@ -38,23 +41,30 @@ const (
 	lengthPrefixBytes = 4
 	unboundedCapacity = math.MaxInt32
 
-	attachmentID   = "crypha-payload.bin"
-	attachmentDesc = "crypha embedded payload"
+	attachmentID    = "crypha-payload.bin"
+	attachmentDesc  = "crypha embedded payload"
+	duplicateSuffix = "\x01"
+	maxAttachment   = 500 << 20
 
 	metaKeyPrefix = "X-Crypha-Payload-"
 	metaCountKey  = "X-Crypha-Payload-Count"
 	metaChunkSize = 8192
+	maxMetadata   = 20 << 20
 )
 
 var (
 	pdfSignature = []byte("%PDF-")
 	appendMagic  = []byte{0x43, 0x72, 0x79, 0x50}
+	probePayload = []byte{0x00}
 	epoch        = time.Unix(0, 0)
 )
 
 var (
 	ErrEmptyPayload      = errors.New("crypha/pdf: empty payload")
 	ErrUnsupportedFormat = errors.New("crypha/pdf: cover must be a PDF")
+	ErrLocked            = errors.New("crypha/pdf: this PDF needs a password to open, so only the append technique can use it")
+	ErrPayloadTooLarge   = errors.New("crypha/pdf: payload is too large for this technique, use append")
+	ErrNotReadBack       = errors.New("crypha/pdf: a payload hidden in this PDF could not be read back, use another technique or cover")
 	ErrNoPayload         = errors.New("crypha/pdf: no crypha payload found")
 )
 
@@ -79,6 +89,9 @@ func (c pdfCarrier) Hide(cover io.Reader, payload []byte, out io.Writer) error {
 	if len(payload) == 0 {
 		return ErrEmptyPayload
 	}
+	if room := c.room(); room != unboundedCapacity && len(payload) > room {
+		return fmt.Errorf("%w: need %d bytes, capacity is %d", ErrPayloadTooLarge, len(payload), room)
+	}
 
 	data, err := io.ReadAll(cover)
 	if err != nil {
@@ -87,15 +100,28 @@ func (c pdfCarrier) Hide(cover io.Reader, payload []byte, out io.Writer) error {
 	if !isPDF(data) {
 		return ErrUnsupportedFormat
 	}
+	data = trimAppended(data)
 
+	var stego bytes.Buffer
 	switch c.technique {
 	case TechniqueMetadata:
-		return hideMetadata(data, payload, out)
+		err = hideMetadata(data, payload, &stego)
 	case TechniqueAppend:
-		return hideAppend(data, payload, out)
+		if data, err = rewriteWithoutPayload(data); err == nil {
+			err = hideAppend(data, payload, &stego)
+		}
 	default:
-		return hideAttachment(data, payload, out)
+		err = hideAttachment(data, payload, &stego)
 	}
+	if err != nil {
+		return err
+	}
+
+	if found, err := reveal(stego.Bytes()); err != nil || !bytes.Equal(found, payload) {
+		return ErrNotReadBack
+	}
+	_, err = out.Write(stego.Bytes())
+	return err
 }
 
 func (pdfCarrier) Reveal(stego io.Reader) ([]byte, error) {
@@ -106,12 +132,18 @@ func (pdfCarrier) Reveal(stego io.Reader) ([]byte, error) {
 	if !isPDF(data) {
 		return nil, ErrUnsupportedFormat
 	}
+	return reveal(data)
+}
 
-	if payload, ok := revealAttachment(data); ok && len(payload) > 0 {
-		return payload, nil
-	}
-	if payload, ok := revealMetadata(data); ok && len(payload) > 0 {
-		return payload, nil
+func reveal(data []byte) ([]byte, error) {
+	ctx := context.Background()
+	if doc, err := openPDF(ctx, data); err == nil {
+		if payload, ok := revealAttachment(ctx, doc); ok && len(payload) > 0 {
+			return payload, nil
+		}
+		if payload, ok := revealMetadata(doc); ok && len(payload) > 0 {
+			return payload, nil
+		}
 	}
 	if payload, ok := revealAppend(data); ok && len(payload) > 0 {
 		return payload, nil
@@ -119,15 +151,22 @@ func (pdfCarrier) Reveal(stego io.Reader) ([]byte, error) {
 	return nil, ErrNoPayload
 }
 
-func (pdfCarrier) Capacity(cover io.Reader) (int, error) {
-	data, err := io.ReadAll(cover)
-	if err != nil {
-		return 0, fmt.Errorf("crypha/pdf: read cover: %w", err)
+func (c pdfCarrier) Capacity(cover io.Reader) (int, error) {
+	if err := c.Hide(cover, probePayload, io.Discard); err != nil {
+		return 0, err
 	}
-	if !isPDF(data) {
-		return 0, ErrUnsupportedFormat
+	return c.room(), nil
+}
+
+func (c pdfCarrier) room() int {
+	switch c.technique {
+	case TechniqueMetadata:
+		return maxMetadata
+	case TechniqueAppend:
+		return unboundedCapacity
+	default:
+		return maxAttachment
 	}
-	return unboundedCapacity, nil
 }
 
 func (pdfCarrier) Sniff(stego io.ReadSeeker) bool {
@@ -138,12 +177,132 @@ func (pdfCarrier) Sniff(stego io.ReadSeeker) bool {
 	return bytes.Equal(head, pdfSignature)
 }
 
+func guard(step string, call func() error) (err error) {
+	defer func() {
+		if cause := recover(); cause != nil {
+			err = fmt.Errorf("crypha/pdf: %s: the PDF library crashed on this file: %v", step, cause)
+		}
+	}()
+	if err := call(); err != nil {
+		return fmt.Errorf("crypha/pdf: %s: %w", step, err)
+	}
+	return nil
+}
+
+func openPDF(ctx context.Context, data []byte) (*model.Context, error) {
+	var doc *model.Context
+	err := guard("read pdf", func() (err error) {
+		conf := newConfig()
+		conf.Cmd = model.ADDATTACHMENTS
+		doc, err = api.ReadAndValidate(ctx, bytes.NewReader(data), conf)
+		return err
+	})
+	if errors.Is(err, pdfcpu.ErrWrongPassword) {
+		return nil, ErrLocked
+	}
+	if err != nil {
+		return nil, err
+	}
+	if doc.MaxObjNr >= doc.Limits.MaxObjectCount {
+		return nil, fmt.Errorf("crypha/pdf: read pdf: object number %d is over the limit of %d", doc.MaxObjNr, doc.Limits.MaxObjectCount)
+	}
+	return doc, nil
+}
+
+func rewritePDF(ctx context.Context, doc *model.Context, out io.Writer, change func() error) error {
+	if err := guard("prepare pdf", func() error { return api.OptimizeContext(ctx, doc) }); err != nil {
+		return err
+	}
+	if err := guard("add payload", change); err != nil {
+		return err
+	}
+	return guard("write pdf", func() error { return api.WriteContext(ctx, doc, out) })
+}
+
+func trimAppended(cover []byte) []byte {
+	for {
+		payload, ok := revealAppend(cover)
+		if !ok {
+			return cover
+		}
+		cover = cover[:len(cover)-len(appendMagic)-len(payload)-lengthPrefixBytes]
+	}
+}
+
+func rewriteWithoutPayload(cover []byte) ([]byte, error) {
+	ctx := context.Background()
+	doc, err := openPDF(ctx, cover)
+	if err != nil {
+		return cover, nil
+	}
+	removed, err := removePayload(ctx, doc)
+	if err != nil {
+		return nil, err
+	}
+	if !removed {
+		return cover, nil
+	}
+	var rewritten bytes.Buffer
+	if err := rewritePDF(ctx, doc, &rewritten, func() error { return nil }); err != nil {
+		return nil, err
+	}
+	return rewritten.Bytes(), nil
+}
+
+func listAttachments(ctx context.Context, doc *model.Context) (attachments []model.Attachment, err error) {
+	err = guard("read the existing attachments", func() (err error) {
+		attachments, err = doc.ListAttachments(ctx)
+		return err
+	})
+	return attachments, err
+}
+
+func removePayload(ctx context.Context, doc *model.Context) (removed bool, err error) {
+	attachments, _ := listAttachments(ctx, doc)
+	var ids, keys []string
+	for _, att := range attachments {
+		if isPayload(att) {
+			ids = append(ids, att.ID)
+		}
+	}
+	for key := range doc.Properties {
+		if strings.HasPrefix(key, metaKeyPrefix) {
+			keys = append(keys, key)
+		}
+	}
+
+	err = guard("remove the previous payload", func() error {
+		if len(ids) > 0 {
+			if _, err := doc.RemoveAttachments(ctx, ids); err != nil {
+				return err
+			}
+		}
+		if len(keys) > 0 {
+			if _, err := pdfcpu.PropertiesRemove(ctx, doc, keys); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return len(ids)+len(keys) > 0, err
+}
+
+func isPayload(att model.Attachment) bool {
+	return strings.TrimRight(att.ID, duplicateSuffix) == attachmentID ||
+		strings.TrimRight(att.FileName, duplicateSuffix) == attachmentID
+}
+
 func hideAttachment(cover, payload []byte, out io.Writer) error {
 	ctx := context.Background()
-	conf := newConfig()
-	doc, err := api.ReadValidateAndOptimize(ctx, bytes.NewReader(cover), conf, nil)
+	doc, err := openPDF(ctx, cover)
 	if err != nil {
-		return fmt.Errorf("crypha/pdf: read cover: %w", err)
+		return err
+	}
+	if _, err := listAttachments(ctx, doc); err != nil {
+		return err
+	}
+	if _, err := removePayload(ctx, doc); err != nil {
+		return err
 	}
 	att := model.Attachment{
 		Reader:   bytes.NewReader(payload),
@@ -152,41 +311,44 @@ func hideAttachment(cover, payload []byte, out io.Writer) error {
 		Desc:     attachmentDesc,
 		ModTime:  &epoch,
 	}
-	if err := doc.AddAttachment(ctx, att, false); err != nil {
-		return fmt.Errorf("crypha/pdf: attach payload: %w", err)
-	}
-	if err := api.Write(ctx, doc, out, conf); err != nil {
-		return fmt.Errorf("crypha/pdf: write pdf: %w", err)
-	}
-	return nil
+	return rewritePDF(ctx, doc, out, func() error {
+		return doc.AddAttachment(ctx, att, false)
+	})
 }
 
-func revealAttachment(stego []byte) ([]byte, bool) {
-	conf := newConfig()
-	attachments, err := api.ExtractAttachmentsRaw(
-		context.Background(),
-		bytes.NewReader(stego),
-		"",
-		nil,
-		conf,
-	)
+func revealAttachment(ctx context.Context, doc *model.Context) ([]byte, bool) {
+	attachments, err := listAttachments(ctx, doc)
 	if err != nil {
 		return nil, false
 	}
-	for _, att := range attachments {
-		if att.ID != attachmentID && att.FileName != attachmentID {
+	for _, att := range slices.Backward(attachments) {
+		if !isPayload(att) {
 			continue
 		}
-		payload, rerr := io.ReadAll(att)
-		if rerr != nil {
-			return nil, false
-		}
-		return payload, true
+		var payload []byte
+		err := guard("extract payload", func() error {
+			found, err := doc.ExtractAttachment(ctx, att)
+			if err != nil || found == nil {
+				return err
+			}
+			payload, err = io.ReadAll(found)
+			return err
+		})
+		return payload, err == nil
 	}
 	return nil, false
 }
 
 func hideMetadata(cover, payload []byte, out io.Writer) error {
+	ctx := context.Background()
+	doc, err := openPDF(ctx, cover)
+	if err != nil {
+		return err
+	}
+	if _, err := removePayload(ctx, doc); err != nil {
+		return err
+	}
+
 	encoded := base64.RawURLEncoding.EncodeToString(payload)
 	props := map[string]string{}
 	count := 0
@@ -200,23 +362,13 @@ func hideMetadata(cover, payload []byte, out io.Writer) error {
 	}
 	props[metaCountKey] = strconv.Itoa(count)
 
-	if err := api.AddProperties(
-		context.Background(),
-		bytes.NewReader(cover),
-		out,
-		props,
-		newConfig(),
-	); err != nil {
-		return fmt.Errorf("crypha/pdf: write metadata: %w", err)
-	}
-	return nil
+	return rewritePDF(ctx, doc, out, func() error {
+		return pdfcpu.PropertiesAdd(ctx, doc, props)
+	})
 }
 
-func revealMetadata(stego []byte) ([]byte, bool) {
-	props, err := api.Properties(context.Background(), bytes.NewReader(stego), newConfig())
-	if err != nil {
-		return nil, false
-	}
+func revealMetadata(doc *model.Context) ([]byte, bool) {
+	props := doc.Properties
 	countStr, ok := props[metaCountKey]
 	if !ok {
 		return nil, false

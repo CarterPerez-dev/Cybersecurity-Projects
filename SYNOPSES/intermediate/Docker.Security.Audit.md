@@ -5,9 +5,9 @@ Build a comprehensive Docker security auditing tool that scans Docker environmen
 
 ## Step-by-Step Instructions
 
-1. **Understand Docker security architecture and CIS benchmark** by learning Docker security layers: Docker daemon security, image security, runtime security, and orchestration security. Study CIS Docker Benchmark defining security best practices: 6 sections covering daemon configuration, image building, runtime configuration, Docker Swarm configuration, and compliance scoring. Research common Docker security misconfigurations: running containers as root, using privileged mode, exposing sensitive ports, mounting host filesystems unsafely, and running containers with excessive capabilities.
+1. **Understand Docker security architecture and CIS benchmark** by learning Docker security layers: Docker daemon security, image security, runtime security, and orchestration security. Study CIS Docker Benchmark defining security best practices: 7 sections covering host configuration, daemon configuration, daemon configuration files, image building, runtime configuration, security operations, and Docker Swarm configuration. Research common Docker security misconfigurations: running containers as root, using privileged mode, exposing sensitive ports, mounting host filesystems unsafely, and running containers with excessive capabilities.
 
-2. **Implement Docker daemon configuration auditing** using Docker CLI and Docker API to examine daemon configuration: check whether TLS is required for socket connections, verify user namespacing is enabled, examine logging configuration (should be enabled with appropriate driver), check storage driver security (overlay2 preferred), and audit registry mirror security. Extract daemon configuration from /etc/docker/daemon.json or Docker API, validate against CIS benchmark requirements.
+2. **Implement Docker daemon configuration auditing** using Docker CLI and Docker API to examine daemon configuration: check whether TLS is required for socket connections, verify user namespacing is enabled, examine logging configuration (should be enabled with appropriate driver), check storage driver security (overlay2, or the containerd image store that fresh installations use since Docker 29), and audit registry mirror security. Extract daemon configuration from /etc/docker/daemon.json or Docker API, validate against CIS benchmark requirements.
 
 3. **Build running container security analysis** querying Docker API to examine all running containers: extract container configuration (image, command, entrypoint, user running container, mounts, environment variables, ports, capabilities), identify security issues (running as root, privileged containers, mounting sensitive host paths, excessive port exposure), and compare against security policies. Implement lightweight compliance checks: each container receives score based on security posture.
 
@@ -17,7 +17,7 @@ Build a comprehensive Docker security auditing tool that scans Docker environmen
 
 6. **Build mount and volume security analysis** examining how containers mount storage: identify host volumes mounted with read-write access allowing containers to modify host filesystems, flag sensitive host paths being mounted (/etc, /sys, /proc, /root), detect secret mounting practices (how sensitive data reaches containers). Recommend volume usage best practices and temporary filesystems where appropriate.
 
-7. **Create Kubernetes/Orchestration security checks** if Docker runs on Kubernetes: examine PodSecurityPolicy configurations, analyze RBAC permissions, check network policies, audit service account permissions. Extend audit to orchestration security: container image registries (use private registries), admission controllers, audit logging, and secrets management.
+7. **Create Kubernetes/Orchestration security checks** if Docker runs on Kubernetes: examine Pod Security Admission configurations (the replacement for PodSecurityPolicy, which Kubernetes v1.25 removed), analyze RBAC permissions, check network policies, audit service account permissions. Extend audit to orchestration security: container image registries (use private registries), admission controllers, audit logging, and secrets management.
 
 8. **Build comprehensive compliance reporting** generating audit reports scored against CIS benchmark: show overall compliance percentage, itemize specific CIS requirement violations, categorize findings by severity, provide remediation steps. Create container inventory showing all running containers with security assessment, generate executive summaries with compliance overview, and provide detailed technical reports for DevOps teams. Compare to commercial Docker security solutions, discuss limitations (automated scanning catches common issues but not all vulnerabilities, runtime behavior monitoring provides additional insights), and explain integration into CI/CD pipelines for pre-deployment security checks and runtime monitoring.
 
@@ -39,7 +39,7 @@ Build a comprehensive Docker security auditing tool that scans Docker environmen
 - Image vulnerability scanning
 - Mount and volume security checking
 - Host path exposure detection
-- Kubernetes PodSecurityPolicy auditing
+- Kubernetes Pod Security Admission auditing
 - RBAC and network policy analysis
 - CIS benchmark compliance scoring
 - Detailed audit reporting and remediation

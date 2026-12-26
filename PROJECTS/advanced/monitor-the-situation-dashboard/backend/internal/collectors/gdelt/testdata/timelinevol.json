@@ -1,15 +1,17 @@
 {
+  "query_details": {"title": "theme:NATURAL_DISASTER", "date_resolution": "15m"},
   "timeline": [
     {
+      "series": "Article Count",
       "data": [
-        {"date": "20260501T120000Z", "value": 100},
-        {"date": "20260501T121500Z", "value": 105},
-        {"date": "20260501T123000Z", "value": 102},
-        {"date": "20260501T124500Z", "value": 108},
-        {"date": "20260501T130000Z", "value": 112},
-        {"date": "20260501T131500Z", "value": 98},
-        {"date": "20260501T133000Z", "value": 103},
-        {"date": "20260501T134500Z", "value": 107}
+        {"date": "20260501T120000Z", "value": 100, "norm": 24180},
+        {"date": "20260501T121500Z", "value": 105, "norm": 25011},
+        {"date": "20260501T123000Z", "value": 102, "norm": 24877},
+        {"date": "20260501T124500Z", "value": 108, "norm": 25340},
+        {"date": "20260501T130000Z", "value": 112, "norm": 26102},
+        {"date": "20260501T131500Z", "value": 98, "norm": 23956},
+        {"date": "20260501T133000Z", "value": 103, "norm": 24410},
+        {"date": "20260501T134500Z", "value": 107, "norm": 24892}
       ]
     }
   ]

@@ -288,19 +288,36 @@ class TestRateLimitResult:
         headers = result.headers
         assert headers["RateLimit-Limit"] == "100"
         assert headers["RateLimit-Remaining"] == "50"
-        assert headers["RateLimit-Reset"] == "30"
+        assert headers["RateLimit-Reset"] == "31"
         assert "Retry-After" not in headers
 
-    def test_headers_with_retry_after(self) -> None:
+    @pytest.mark.parametrize(
+        ("retry_after",
+         "advertised"),
+        [
+            (45.5,
+             "46"),
+            (45.0,
+             "45"),
+            (0.6,
+             "1"),
+            (0.0,
+             "1"),
+        ],
+    )
+    def test_retry_after_is_never_too_early(
+        self,
+        retry_after: float,
+        advertised: str,
+    ) -> None:
         result = RateLimitResult(
             allowed = False,
             limit = 100,
             remaining = 0,
             reset_after = 60.0,
-            retry_after = 45.5,
+            retry_after = retry_after,
         )
-        headers = result.headers
-        assert headers["Retry-After"] == "45"
+        assert result.headers["Retry-After"] == advertised
 
     def test_headers_remaining_never_negative(self) -> None:
         result = RateLimitResult(

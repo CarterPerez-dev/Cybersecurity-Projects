@@ -82,7 +82,7 @@ func TestRebuildClustersEndToEnd(t *testing.T) {
 	st := openStore(t)
 	seedArticles(t, st)
 
-	stats, err := Rebuild(st, 0.6, bigWindow, 0)
+	stats, err := Rebuild(t.Context(), st, 0.6, bigWindow, 0)
 	if err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
@@ -101,10 +101,10 @@ func TestRebuildIsIdempotent(t *testing.T) {
 	st := openStore(t)
 	seedArticles(t, st)
 
-	if _, err := Rebuild(st, 0.6, bigWindow, 0); err != nil {
+	if _, err := Rebuild(t.Context(), st, 0.6, bigWindow, 0); err != nil {
 		t.Fatalf("first Rebuild: %v", err)
 	}
-	stats, err := Rebuild(st, 0.6, bigWindow, 0)
+	stats, err := Rebuild(t.Context(), st, 0.6, bigWindow, 0)
 	if err != nil {
 		t.Fatalf("second Rebuild: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestRebuildLookbackExcludesOld(t *testing.T) {
 	st := openStore(t)
 	seedArticles(t, st)
 
-	stats, err := Rebuild(st, 0.6, bigWindow, 250)
+	stats, err := Rebuild(t.Context(), st, 0.6, bigWindow, 250)
 	if err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
@@ -129,5 +129,19 @@ func TestRebuildLookbackExcludesOld(t *testing.T) {
 	}
 	if m := countMembers(t, st); m != 2 {
 		t.Errorf("members = %d, want 2 (two articles below lookback excluded)", m)
+	}
+}
+
+func TestRebuildIncludesOldArticlesFetchedRecently(t *testing.T) {
+	st := openStore(t)
+	seedArticles(t, st)
+	if _, err := st.DB().Exec(`UPDATE articles SET fetched_at = 500`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rebuild(t.Context(), st, 0.6, bigWindow, 250); err != nil {
+		t.Fatalf("Rebuild: %v", err)
+	}
+	if m := countMembers(t, st); m != 4 {
+		t.Errorf("members = %d, want all 4: two were published before the lookback but fetched inside it", m)
 	}
 }

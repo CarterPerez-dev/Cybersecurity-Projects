@@ -13,22 +13,31 @@ module Aenebris.RateLimit
   , parseRateSpec
   , createRateLimiter
   , checkLimit
+  , bucketCount
+  , purgeRefilled
+  , startRateLimitSweeper
   , rateLimitMiddleware
+  , rateLimitBy
   , clientIPKey
   , pathClassKey
   , defaultBurstMultiplier
-  , bucketPruneThreshold
-  , bucketPruneAge
+  , maxClassesPerClient
   ) where
 
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.Async (Async, async)
 import Control.Concurrent.STM
   ( STM
   , TVar
   , atomically
+  , modifyTVar'
   , newTVarIO
   , readTVar
+  , readTVarIO
   , writeTVar
   )
+import Control.Monad (forever, void)
+import Aenebris.Connection (microsPerSecond)
 import Aenebris.Net.IP (sockAddrToIPBytes)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as BS8
@@ -46,6 +55,7 @@ import Network.Wai
   , remoteHost
   , responseLBS
   )
+import System.IO (hPutStrLn, stderr)
 
 secondsPerMinute :: Double
 secondsPerMinute = 60
@@ -56,11 +66,11 @@ secondsPerHour = 3600
 defaultBurstMultiplier :: Double
 defaultBurstMultiplier = 1.0
 
-bucketPruneThreshold :: Int
-bucketPruneThreshold = 10000
+maxClassesPerClient :: Int
+maxClassesPerClient = 64
 
-bucketPruneAge :: POSIXTime
-bucketPruneAge = 300
+overflowClass :: ByteString
+overflowClass = "*"
 
 data RateSpec = RateSpec
   { rsCapacity :: !Double
@@ -75,7 +85,7 @@ data Bucket = Bucket
 type Key = (ByteString, ByteString)
 
 data RateLimiter = RateLimiter
-  { rlBuckets :: TVar (Map Key Bucket)
+  { rlClients :: TVar (Map ByteString (Map ByteString Bucket))
   , rlSpec :: !RateSpec
   }
 
@@ -112,46 +122,80 @@ parseRateSpec spec =
 createRateLimiter :: RateSpec -> IO RateLimiter
 createRateLimiter spec = do
   tv <- newTVarIO Map.empty
-  pure RateLimiter { rlBuckets = tv, rlSpec = spec }
+  pure RateLimiter { rlClients = tv, rlSpec = spec }
 
 checkLimit :: RateLimiter -> Key -> POSIXTime -> STM Decision
-checkLimit RateLimiter{..} key now = do
-  buckets <- readTVar rlBuckets
+checkLimit RateLimiter{..} (client, requested) now = do
+  clients <- readTVar rlClients
   let RateSpec cap rate = rlSpec
-      current = Map.findWithDefault (Bucket cap now) key buckets
-      elapsed = realToFrac (now - bkLastRefill current) :: Double
-      refilled = min cap (bkTokens current + max 0 elapsed * rate)
+      buckets = Map.findWithDefault Map.empty client clients
+      hasRoom = Map.size buckets < maxClassesPerClient
+      pathClass
+        | hasRoom || Map.member requested buckets = requested
+        | otherwise = overflowClass
+      refilled = maybe cap (tokensAt rlSpec now) (Map.lookup pathClass buckets)
+      keep tokens = writeTVar rlClients $! Map.insert client
+        (Map.insert pathClass (Bucket tokens now) buckets) clients
   if refilled >= 1
     then do
-      let next = Bucket (refilled - 1) now
-      writeTVar rlBuckets $! pruneIfLarge now (Map.insert key next buckets)
+      keep (refilled - 1)
       pure (Allowed (refilled - 1))
     else do
-      let next = Bucket refilled now
-          retry = if rate > 0 then (1 - refilled) / rate else 0
-      writeTVar rlBuckets $! pruneIfLarge now (Map.insert key next buckets)
-      pure (Denied retry)
+      keep refilled
+      pure (Denied (if rate > 0 then (1 - refilled) / rate else 0))
 
-pruneIfLarge :: POSIXTime -> Map Key Bucket -> Map Key Bucket
-pruneIfLarge now m
-  | Map.size m < bucketPruneThreshold = m
-  | otherwise = Map.filter (\b -> now - bkLastRefill b <= bucketPruneAge) m
+tokensAt :: RateSpec -> POSIXTime -> Bucket -> Double
+tokensAt RateSpec{..} now bucket =
+  min rsCapacity (bkTokens bucket + max 0 elapsed * rsRefillPerSec)
+  where
+    elapsed = realToFrac (now - bkLastRefill bucket)
+
+bucketCount :: RateLimiter -> STM Int
+bucketCount RateLimiter{..} = sum . fmap Map.size <$> readTVar rlClients
+
+-- One transaction over every client would restart each time a request commits,
+-- so a busy limiter would never be swept.
+purgeRefilled :: RateLimiter -> POSIXTime -> IO Int
+purgeRefilled RateLimiter{..} now = do
+  clients <- Map.keys <$> readTVarIO rlClients
+  sum <$> mapM (atomically . purgeClient) clients
+  where
+    isRefilled bucket = tokensAt rlSpec now bucket >= rsCapacity rlSpec
+    purgeClient client = do
+      buckets <- Map.findWithDefault Map.empty client <$> readTVar rlClients
+      let (refilled, spent) = Map.partition isRefilled buckets
+      modifyTVar' rlClients $
+        if Map.null spent then Map.delete client else Map.insert client spent
+      pure (Map.size refilled)
+
+startRateLimitSweeper :: Int -> RateLimiter -> IO (Async ())
+startRateLimitSweeper seconds limiter = async $ forever $ do
+  threadDelay (seconds * microsPerSecond)
+  now <- getPOSIXTime
+  void (purgeRefilled limiter now)
 
 rateLimitMiddleware :: RateLimiter -> Middleware
-rateLimitMiddleware rl app req respond = do
+rateLimitMiddleware = rateLimitBy pathClassKey
+
+rateLimitBy :: (Request -> ByteString) -> RateLimiter -> Middleware
+rateLimitBy classOf rl app req respond = do
   now <- getPOSIXTime
-  let key = (clientIPKey req, pathClassKey req)
-  decision <- atomically (checkLimit rl key now)
+  let client = clientIPKey req
+      pathClass = classOf req
+  decision <- atomically (checkLimit rl (client, pathClass) now)
   case decision of
     Allowed _remaining -> app req respond
-    Denied retry -> respond $ responseLBS status429
-      [ ("Content-Type", "text/plain; charset=utf-8")
-      , ("X-RateLimit-Limit", intBS (floor (rsCapacity (rlSpec rl)) :: Int))
-      , ("X-RateLimit-Remaining", "0")
-      , ("X-RateLimit-Reset", intBS (ceilingInt retry))
-      , ("Retry-After", intBS (ceilingInt retry))
-      ]
-      "Too Many Requests"
+    Denied retry -> do
+      hPutStrLn stderr $ "[RATELIMIT] ip=" ++ BS8.unpack client
+        ++ " refused: over the limit for " ++ show pathClass
+      respond $ responseLBS status429
+        [ ("Content-Type", "text/plain; charset=utf-8")
+        , ("X-RateLimit-Limit", intBS (floor (rsCapacity (rlSpec rl)) :: Int))
+        , ("X-RateLimit-Remaining", "0")
+        , ("X-RateLimit-Reset", intBS (ceilingInt retry))
+        , ("Retry-After", intBS (ceilingInt retry))
+        ]
+        "Too Many Requests"
   where
     ceilingInt x = max 1 (ceiling x :: Int)
     intBS n = BS8.pack (show n)

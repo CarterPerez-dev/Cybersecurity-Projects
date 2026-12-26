@@ -24,7 +24,7 @@ import {
   type TelegramStatusResponse,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
-import { apiClient } from '@/core/api'
+import { apiClient, describeFailure } from '@/core/api'
 
 export const notificationQueries = {
   channels: () => QUERY_KEYS.NOTIFICATIONS.CHANNELS(),
@@ -104,8 +104,10 @@ export const useCreateChannel = (): UseMutationResult<
       })
       toast.success(NOTIFICATION_SUCCESS_MESSAGES.CHANNEL_ADDED)
     },
-    onError: (): void => {
-      toast.error(NOTIFICATION_ERROR_MESSAGES.CREATE_FAILED)
+    onError: (error: Error): void => {
+      toast.error(
+        describeFailure(NOTIFICATION_ERROR_MESSAGES.CREATE_FAILED, error)
+      )
     },
   })
 }
@@ -136,6 +138,8 @@ const performTestChannel = async (id: string): Promise<void> => {
 }
 
 export const useTestChannel = (): UseMutationResult<void, Error, string> => {
+  const queryClient = useQueryClient()
+
   return useMutation({
     mutationFn: performTestChannel,
     onSuccess: (): void => {
@@ -143,6 +147,11 @@ export const useTestChannel = (): UseMutationResult<void, Error, string> => {
     },
     onError: (error: Error): void => {
       toast.error(`${NOTIFICATION_ERROR_MESSAGES.TEST_FAILED}: ${error.message}`)
+    },
+    onSettled: (): void => {
+      void queryClient.invalidateQueries({
+        queryKey: notificationQueries.channels(),
+      })
     },
   })
 }
@@ -210,6 +219,8 @@ const performTestTelegram = async (): Promise<void> => {
 }
 
 export const useTestTelegram = (): UseMutationResult<void, Error, void> => {
+  const queryClient = useQueryClient()
+
   return useMutation({
     mutationFn: performTestTelegram,
     onSuccess: (): void => {
@@ -217,6 +228,14 @@ export const useTestTelegram = (): UseMutationResult<void, Error, void> => {
     },
     onError: (error: Error): void => {
       toast.error(`${NOTIFICATION_ERROR_MESSAGES.TEST_FAILED}: ${error.message}`)
+    },
+    onSettled: (): void => {
+      void queryClient.invalidateQueries({
+        queryKey: notificationQueries.channels(),
+      })
+      void queryClient.invalidateQueries({
+        queryKey: notificationQueries.telegramStatus(),
+      })
     },
   })
 }

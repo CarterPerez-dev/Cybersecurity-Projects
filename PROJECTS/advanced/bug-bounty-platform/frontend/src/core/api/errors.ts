@@ -95,6 +95,7 @@ export function transformAxiosError(error: AxiosError<unknown>): ApiError {
     403: ApiErrorCode.AUTHORIZATION_ERROR,
     404: ApiErrorCode.NOT_FOUND,
     409: ApiErrorCode.CONFLICT,
+    422: ApiErrorCode.VALIDATION_ERROR,
     429: ApiErrorCode.RATE_LIMITED,
     500: ApiErrorCode.SERVER_ERROR,
     502: ApiErrorCode.SERVER_ERROR,
@@ -105,6 +106,22 @@ export function transformAxiosError(error: AxiosError<unknown>): ApiError {
   const code = codeMap[status] || ApiErrorCode.UNKNOWN_ERROR
 
   return new ApiError(message, code, status, details)
+}
+
+export function getErrorMessage(error: Error, failure: string): string {
+  if (!(error instanceof ApiError)) return failure
+
+  switch (error.code) {
+    case ApiErrorCode.VALIDATION_ERROR:
+    case ApiErrorCode.AUTHORIZATION_ERROR:
+    case ApiErrorCode.NOT_FOUND:
+    case ApiErrorCode.CONFLICT:
+      return `${failure}: ${error.details?.validation[0] ?? error.message}`
+    case ApiErrorCode.UNKNOWN_ERROR:
+      return failure
+    default:
+      return error.getUserMessage()
+  }
 }
 
 declare module '@tanstack/react-query' {

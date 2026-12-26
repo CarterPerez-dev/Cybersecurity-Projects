@@ -5,22 +5,27 @@ registry.go
 Rule registry with keyword-based pre-filtering and global allowlists
 
 Stores detection rules by ID and provides MatchKeywords to narrow candidate
-rules before running regex patterns against each line. Also holds
-GlobalPathAllowlist and GlobalValueAllowlist: compile-time allowlists that
-skip known-safe paths (lock files, vendor dirs, binary extensions) and
+rules before running regex patterns against each line. Carries what the config
+file selects: which rules run, and an allowlist that applies to every rule.
+The entropy scan has no pattern to register, but it reports as EntropyRule, so
+that ID can be enabled and disabled like any other. Also holds
+GlobalPathAllowlist and GlobalValueAllowlist: compile-time allowlists
+that skip known-safe paths (lock files, vendor dirs, binary extensions) and
 known placeholder values (template vars, null strings, repeated characters).
 
 Key exports:
-  Registry - rule store with Register, Get, All, Disable, MatchKeywords, Len methods
+  Registry - rule store with Register, Get, All, MatchKeywords, Len, Disable,
+    EnableOnly, and SetAllowlist methods
+  EntropyRule - what findings of the entropy scan are reported as
   GlobalPathAllowlist - compiled regexps for auto-excluded directories and file types
   GlobalValueAllowlist - compiled regexps for placeholder and template patterns
 
 Connects to:
   rules/builtin.go - calls Register() to load all built-in rules
-  engine/detector.go - calls MatchKeywords() and reads entropy charset constants
+  engine/detector.go - calls MatchKeywords(), IsDisabled(), and Allowlist()
   engine/filter.go - reads GlobalPathAllowlist and GlobalValueAllowlist
-  cli/scan.go - constructs a Registry and calls RegisterBuiltins
-  cli/git.go - constructs a Registry and calls RegisterBuiltins
+  source/directory.go - reads GlobalPathAllowlist to skip paths unread
+  cli/scan.go - builds the Registry that the scan and git commands run with
   cli/config.go - constructs a Registry to list available rules
 */
 
@@ -29,15 +34,24 @@ package rules
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/CarterPerez-dev/portia/pkg/types"
 )
 
+var EntropyRule = &types.Rule{
+	ID:          "high-entropy-string",
+	Description: "High Entropy String",
+	Severity:    types.SeverityMedium,
+	SecretType:  types.SecretTypeGenericHighEntropy,
+}
+
 type Registry struct {
-	rules    map[string]*types.Rule
-	disabled map[string]bool
+	rules     map[string]*types.Rule
+	disabled  map[string]bool
+	allowlist types.Allowlist
 }
 
 func NewRegistry() *Registry {
@@ -79,10 +93,34 @@ func (r *Registry) All() []*types.Rule {
 	return result
 }
 
+func (r *Registry) Has(id string) bool {
+	_, registered := r.rules[id]
+	return registered || id == EntropyRule.ID
+}
+
 func (r *Registry) Disable(ids ...string) {
 	for _, id := range ids {
 		r.disabled[id] = true
 	}
+}
+
+func (r *Registry) EnableOnly(ids ...string) {
+	for id := range r.rules {
+		r.disabled[id] = !slices.Contains(ids, id)
+	}
+	r.disabled[EntropyRule.ID] = !slices.Contains(ids, EntropyRule.ID)
+}
+
+func (r *Registry) IsDisabled(id string) bool {
+	return r.disabled[id]
+}
+
+func (r *Registry) SetAllowlist(allowlist types.Allowlist) {
+	r.allowlist = allowlist
+}
+
+func (r *Registry) Allowlist() types.Allowlist {
+	return r.allowlist
 }
 
 func (r *Registry) MatchKeywords(
@@ -126,10 +164,14 @@ var GlobalPathAllowlist = []*regexp.Regexp{
 	regexp.MustCompile(
 		`(?:^|/)(?:package-lock\.json|pnpm-lock\.yaml|` +
 			`yarn\.lock|npm-shrinkwrap\.json|deno\.lock|` +
-			`Cargo\.lock|composer\.lock|Gemfile\.lock|` +
-			`poetry\.lock|Pipfile\.lock|mix\.lock|` +
-			`pubspec\.lock|Podfile\.lock|flake\.lock|` +
-			`bun\.lockb)$`,
+			`bun\.lockb?|Cargo\.lock|composer\.lock|` +
+			`Gemfile\.lock|poetry\.lock|Pipfile\.lock|` +
+			`uv\.lock|pdm\.lock|pixi\.lock|conda-lock\.yml|` +
+			`pylock(?:\.[^/]+)?\.toml|mix\.lock|rebar\.lock|` +
+			`pubspec\.lock|Podfile\.lock|Package\.resolved|` +
+			`flake\.lock|shard\.lock|stack\.yaml\.lock|` +
+			`packages\.lock\.json|gradle\.lockfile|` +
+			`\.terraform\.lock\.hcl|MODULE\.bazel\.lock)$`,
 	),
 	regexp.MustCompile(`(?:^|/)node_modules/`),
 	regexp.MustCompile(`(?:^|/)vendor/`),
@@ -170,7 +212,6 @@ var GlobalValueAllowlist = []*regexp.Regexp{
 	regexp.MustCompile(`^\*{4,}$`),
 	regexp.MustCompile(`^\$\{.+\}$`),
 	regexp.MustCompile(`^\{\{.+\}\}$`),
-	regexp.MustCompile(`^<[A-Z_]{2,}>$`),
 	regexp.MustCompile(`^0{8,}$`),
 	regexp.MustCompile(
 		`^(?:1{8,}|2{8,}|3{8,}|4{8,}|5{8,}|6{8,}|7{8,}|8{8,}|9{8,})$`,

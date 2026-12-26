@@ -5,6 +5,7 @@
 
 require "../../spec_helper"
 require "webmock"
+require "../../support/fake_github"
 require "../../../src/cre/rotators/github_pat"
 
 WebMock.allow_net_connect = false
@@ -83,5 +84,35 @@ describe CRE::Rotators::GithubPatRotator do
       .to_return { |_| deleted = true; HTTP::Client::Response.new(200, body: "{}") }
     rotator.rollback_apply(cred, s)
     deleted.should be_true
+  end
+
+  it "sends the new token to the configured API only" do
+    FakeGithub.new
+    leaked = [] of String
+    WebMock.stub(:any, /\Ahttps:\/\/api\.github\.com/).to_return do |request|
+      leaked << request.headers["Authorization"]
+      HTTP::Client::Response.new(200, body: %({"login":"bot"}))
+    end
+    rotator = CRE::Rotators::GithubPatRotator.new(CRE::Github::Client.new(token: "admin", api_base: FakeGithub::API_BASE))
+    cred = FakeGithub.credential
+
+    rotator.verify(cred, rotator.generate(cred)).should be_true
+    leaked.should be_empty
+  end
+
+  it "takes a 404 on an old token as already revoked and any other error as a failure" do
+    rotator = CRE::Rotators::GithubPatRotator.new(gh_client)
+    s = CRE::Domain::NewSecret.new(ciphertext: "ghp_new".to_slice, metadata: {"old_pat_id" => "111,222"})
+    status = 404
+    asked_for = [] of String
+    WebMock.stub(:delete, /personal-access-tokens/).to_return do |request|
+      asked_for << request.path.split('/').last
+      HTTP::Client::Response.new(status)
+    end
+
+    rotator.commit(github_credential, s)
+    asked_for.should eq ["111", "222"]
+    status = 403
+    expect_raises(CRE::Github::GithubError) { rotator.commit(github_credential, s) }
   end
 end

@@ -6,10 +6,11 @@ Combines IP, header, and auth extractors into one fingerprint
 
 The CompositeFingerprinter runs whichever extractors are enabled
 for the configured fingerprint level (STRICT uses all three,
-NORMAL skips headers, RELAXED uses IP only, CUSTOM lets you pick).
-Also pulls TLS/JA3 fingerprint and geo ASN data from proxy headers
-when available. The output FingerprintData produces a composite
-key used as the rate limit bucket identifier.
+NORMAL adds only the User-Agent, RELAXED skips headers). A USE_*
+setting changes one component of any level. Also pulls TLS/JA3
+fingerprint and geo ASN data from proxy headers when available. The
+output FingerprintData tells the clients behind one address apart.
+budgets.py decides whose budget the request is charged to.
 
 Key exports:
   CompositeFingerprinter - orchestrates all extractors, built
@@ -24,6 +25,7 @@ Connects to:
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from fastapi_420.fingerprinting.auth import AuthExtractor
@@ -37,6 +39,9 @@ if TYPE_CHECKING:
     from fastapi_420.config import FingerprintSettings
 
 
+logger = logging.getLogger("fastapi_420")
+
+
 class CompositeFingerprinter:  # pylint: disable=too-many-instance-attributes
     """
     Combines multiple fingerprinting methods based on configuration
@@ -45,7 +50,9 @@ class CompositeFingerprinter:  # pylint: disable=too-many-instance-attributes
     - strict: All methods (IP, headers, auth, TLS, geo)
     - normal: IP + User-Agent + Auth (default)
     - relaxed: IP + Auth only
-    - custom: Configured via settings
+    - custom: The same as normal, to be changed with use_*
+
+    A use_* argument switches one component on or off at any level.
     """
     def __init__(
         self,
@@ -53,53 +60,40 @@ class CompositeFingerprinter:  # pylint: disable=too-many-instance-attributes
         ip_extractor: IPExtractor | None = None,
         headers_extractor: HeadersExtractor | None = None,
         auth_extractor: AuthExtractor | None = None,
-        use_ip: bool = True,
-        use_user_agent: bool = True,
-        use_accept_headers: bool = False,
-        use_header_order: bool = False,
-        use_auth: bool = True,
-        use_tls: bool = False,
-        use_geo: bool = False,
+        use_ip: bool | None = None,
+        use_user_agent: bool | None = None,
+        use_accept_headers: bool | None = None,
+        use_header_order: bool | None = None,
+        use_auth: bool | None = None,
+        use_tls: bool | None = None,
+        use_geo: bool | None = None,
     ) -> None:
+        def choose(override: bool | None, preset: bool) -> bool:
+            return preset if override is None else override
+
+        is_strict = level == FingerprintLevel.STRICT
+        is_relaxed = level == FingerprintLevel.RELAXED
+
         self.level = level
+        self.use_ip = choose(use_ip, True)
+        self.use_user_agent = choose(use_user_agent, not is_relaxed)
+        self.use_accept_headers = choose(use_accept_headers, is_strict)
+        self.use_header_order = choose(use_header_order, is_strict)
+        self.use_auth = choose(use_auth, True)
+        self.use_tls = choose(use_tls, is_strict)
+        self.use_geo = choose(use_geo, is_strict)
+
         self._ip_extractor = ip_extractor or IPExtractor()
         self._headers_extractor = headers_extractor or HeadersExtractor(
-            use_header_order = use_header_order,
+            use_header_order = self.use_header_order,
         )
         self._auth_extractor = auth_extractor or AuthExtractor()
 
-        if level == FingerprintLevel.STRICT:
-            self.use_ip = True
-            self.use_user_agent = True
-            self.use_accept_headers = True
-            self.use_header_order = True
-            self.use_auth = True
-            self.use_tls = True
-            self.use_geo = True
-        elif level == FingerprintLevel.RELAXED:
-            self.use_ip = True
-            self.use_user_agent = False
-            self.use_accept_headers = False
-            self.use_header_order = False
-            self.use_auth = True
-            self.use_tls = False
-            self.use_geo = False
-        elif level == FingerprintLevel.CUSTOM:
-            self.use_ip = use_ip
-            self.use_user_agent = use_user_agent
-            self.use_accept_headers = use_accept_headers
-            self.use_header_order = use_header_order
-            self.use_auth = use_auth
-            self.use_tls = use_tls
-            self.use_geo = use_geo
-        else:
-            self.use_ip = True
-            self.use_user_agent = True
-            self.use_accept_headers = False
-            self.use_header_order = False
-            self.use_auth = True
-            self.use_tls = False
-            self.use_geo = False
+        if not self.use_ip:
+            logger.warning(
+                "USE_IP is off: a client that changes a header gets a new budget, "
+                "unless its token was verified"
+            )
 
     @classmethod
     def from_settings(cls, settings: FingerprintSettings) -> CompositeFingerprinter:
@@ -112,21 +106,24 @@ class CompositeFingerprinter:  # pylint: disable=too-many-instance-attributes
             trust_x_forwarded_for = settings.TRUST_X_FORWARDED_FOR,
         )
 
-        headers_extractor = HeadersExtractor(
-            use_header_order = settings.USE_HEADER_ORDER,
+        secret = settings.JWT_SECRET
+        auth_extractor = AuthExtractor(
+            jwt_secret = secret.get_secret_value() if secret else None,
+            jwt_algorithms = settings.JWT_ALGORITHMS,
         )
 
+        overrides = settings.overrides
         return cls(
             level = settings.LEVEL,
             ip_extractor = ip_extractor,
-            headers_extractor = headers_extractor,
-            use_ip = settings.USE_IP,
-            use_user_agent = settings.USE_USER_AGENT,
-            use_accept_headers = settings.USE_ACCEPT_HEADERS,
-            use_header_order = settings.USE_HEADER_ORDER,
-            use_auth = settings.USE_AUTH,
-            use_tls = settings.USE_TLS,
-            use_geo = settings.USE_GEO,
+            auth_extractor = auth_extractor,
+            use_ip = overrides.get("USE_IP"),
+            use_user_agent = overrides.get("USE_USER_AGENT"),
+            use_accept_headers = overrides.get("USE_ACCEPT_HEADERS"),
+            use_header_order = overrides.get("USE_HEADER_ORDER"),
+            use_auth = overrides.get("USE_AUTH"),
+            use_tls = overrides.get("USE_TLS"),
+            use_geo = overrides.get("USE_GEO"),
         )
 
     async def extract(self, request: Request) -> FingerprintData:
@@ -140,6 +137,7 @@ class CompositeFingerprinter:  # pylint: disable=too-many-instance-attributes
         accept_encoding = None
         headers_hash = None
         auth_identifier = None
+        auth_verified = False
         tls_fingerprint = None
         geo_asn = None
 
@@ -157,7 +155,7 @@ class CompositeFingerprinter:  # pylint: disable=too-many-instance-attributes
             headers_hash = self._headers_extractor.compute_headers_hash(request)
 
         if self.use_auth:
-            auth_identifier = self._auth_extractor.extract(request)
+            auth_identifier, auth_verified = self._auth_extractor.identify(request)
 
         if self.use_tls:
             tls_fingerprint = self._extract_tls_fingerprint(request)
@@ -175,6 +173,7 @@ class CompositeFingerprinter:  # pylint: disable=too-many-instance-attributes
             auth_identifier = auth_identifier,
             tls_fingerprint = tls_fingerprint,
             geo_asn = geo_asn,
+            auth_verified = auth_verified,
         )
 
     def _extract_tls_fingerprint(self, request: Request) -> str | None:
@@ -200,6 +199,6 @@ class CompositeFingerprinter:  # pylint: disable=too-many-instance-attributes
 
     def is_authenticated(self, request: Request) -> bool:
         """
-        Check if request has authentication
+        Check if request has an identity that was verified
         """
         return self._auth_extractor.is_authenticated(request)

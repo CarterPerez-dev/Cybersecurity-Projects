@@ -9,7 +9,7 @@ training behavior
 Validates output shape matches input (batch, 35), encoder
 bottleneck compresses to 6 dimensions, single-sample
 forward pass succeeds in eval mode, decoder output is
-unbounded (matching RobustScaler range), reconstruction
+unbounded (matching FeatureScaler range), reconstruction
 error returns one positive scalar per sample, trained model
 reconstructs normal data better than anomalies after 50
 epochs, eval mode produces deterministic output (dropout
@@ -57,7 +57,7 @@ class TestAutoencoderArchitecture:
 
     def test_output_is_unbounded(self) -> None:
         """
-        Decoder output is unbounded to match RobustScaler-transformed input range.
+        Decoder output is unbounded to match the range of FeatureScaler output
         """
         model = ThreatAutoencoder(input_dim = 35)
         model.eval()

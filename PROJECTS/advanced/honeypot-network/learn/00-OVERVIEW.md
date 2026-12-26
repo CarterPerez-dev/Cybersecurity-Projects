@@ -8,7 +8,7 @@ A multi-protocol honeypot network that simulates six real services (SSH, HTTP, F
 
 Honeypots are one of the most effective ways to study real attacker behavior. Every connection to a honeypot is suspicious by definition since legitimate users have no reason to interact with fake services. Security teams at companies like Deutsche Telekom, Rapid7, and SANS use honeypot networks to detect compromised hosts, collect malware samples, and track attack campaigns.
 
-The 2023 Cowrie SSH honeypot data from SANS showed over 2.3 million brute force attempts per month against a single sensor. Organizations running honeypots routinely discover compromised internal hosts attempting lateral movement, catching what firewall logs miss.
+In 2019, Sophos put ten SSH honeypots online in ten AWS data centers. The first login attempt came after 52 seconds, and the busiest honeypot counted more than 950,000 in 30 days. Organizations running honeypots routinely discover compromised internal hosts attempting lateral movement, catching what firewall logs miss.
 
 **Real world scenarios where this applies:**
 - A SOC team deploys internal honeypots alongside production servers. When an attacker moves laterally after initial compromise, they hit the honeypot and trigger immediate alerting, catching what EDR missed
@@ -22,7 +22,7 @@ This project teaches you how honeypots work at the protocol level. By implementi
 **Security Concepts:**
 - Protocol emulation at depth levels: how much of SSH, HTTP, FTP, SMB, MySQL, and Redis you need to implement to fool automated tools vs. human attackers
 - MITRE ATT&CK technique detection: mapping raw events (brute force attempts, discovery commands, tool transfers) to framework technique IDs
-- Indicator of Compromise extraction: pulling IP addresses, URLs, domains, tool fingerprints, and credential pairs from protocol-level event data
+- Indicator of Compromise extraction: pulling IP addresses, URLs, domains, and the user agents of attack tools from protocol-level event data
 
 **Technical Skills:**
 - Building TCP servers that speak real wire protocols (SSH handshake, MySQL greeting packets, RESP commands, SMB negotiate)
@@ -42,7 +42,7 @@ This project teaches you how honeypots work at the protocol level. By implementi
 - SQL basics: CREATE TABLE, INSERT, SELECT with JOINs. The project uses PostgreSQL but nothing exotic
 
 **Tools you'll need:**
-- Go 1.25+ (the project uses modern Go features)
+- Go 1.26+ (the project uses modern Go features)
 - Docker and Docker Compose (for PostgreSQL, Redis, and the full stack)
 - Node.js 20+ and pnpm (for the React frontend)
 
@@ -53,20 +53,41 @@ This project teaches you how honeypots work at the protocol level. By implementi
 
 ## Quick Start
 
+Start in the project directory. From the root of the repository:
+
 ```bash
 cd PROJECTS/advanced/honeypot-network
-
-# Check dependencies and build
-./install.sh
-
-# Start everything with Docker
-just dev-up
-
-# Or run just the backend locally (requires PostgreSQL and Redis)
-just dev-serve
 ```
 
-Expected output: Six honeypot services start listening, the API serves on port 8000, and the dashboard loads at http://localhost:5173. Connect to `ssh root@localhost -p 2222` with any password to see your first captured session.
+Both routes below capture the same data. They differ in where the backend runs, and so in the ports you connect to.
+
+### With Docker
+
+```bash
+just dev-up
+```
+
+This starts PostgreSQL, Redis, the backend and the dashboard. The dashboard loads at http://localhost:56722 and the API answers at http://localhost:8184. Connect with `ssh root@localhost -p 1262` and any password to see your first captured session. The ports of the other honeypots are in `dev.compose.yml`.
+
+### With a local backend
+
+```bash
+# Build hive and put it on your PATH, also without Go on your machine
+./install.sh
+
+# Start only PostgreSQL and Redis with Docker
+just dev-start postgres redis
+
+# Run the backend
+hive serve
+
+# In a second terminal, run the dashboard
+cd frontend && pnpm install && pnpm dev
+```
+
+Now nothing remaps the ports. The SSH honeypot is on port 2222, the API on port 8000, and the dashboard at http://localhost:5173. Recordings, the SSH host keys, and the GeoIP databases go to `data/` in the project directory.
+
+On both routes the backend creates or updates the database schema when it starts, and downloads the GeoIP databases for the attack map (65 MB). There is no separate setup step. The map itself stays empty for now, because your own address is a private one and has no location.
 
 ## Project Structure
 
@@ -77,7 +98,7 @@ honeypot-network/
 ├── internal/
 │   ├── sshd/              # SSH honeypot (shell, filesystem, commands)
 │   ├── httpd/             # HTTP honeypot (WordPress, phpMyAdmin fakes)
-│   ├── ftpd/              # FTP honeypot (auth capture, upload logging)
+│   ├── ftpd/              # FTP honeypot (auth capture, stored uploads)
 │   ├── smbd/              # SMB honeypot (negotiate-only)
 │   ├── mysqld/            # MySQL honeypot (wire protocol, query logging)
 │   ├── redisd/            # Redis honeypot (RESP commands)
@@ -86,9 +107,9 @@ honeypot-network/
 │   ├── mitre/             # ATT&CK technique detection engine
 │   ├── intel/             # IOC extraction, STIX export, blocklists
 │   ├── api/               # REST + WebSocket dashboard API
-│   └── ...                # config, geo, ratelimit, session, ui
+│   └── ...                # config, geo, netutil, ratelimit, session, ui
 ├── frontend/              # React 19 + TypeScript dashboard
-├── migrations/            # PostgreSQL schema (goose format)
+├── migrations/            # PostgreSQL schema (goose format, built into the binary)
 ├── infra/                 # Docker, nginx, Redis configs
 ├── learn/                 # You are here
 └── compose.yml            # Production Docker Compose
@@ -103,14 +124,14 @@ honeypot-network/
 
 ## Common Issues
 
-**SSH host key error on repeated starts**
+**SSH refuses to connect because the host key has changed**
 ```
-ssh: handshake failed: ssh: no common algorithm for host key
+WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!
 ```
-Solution: Delete `data/hostkey_ed25519` and restart. A new key will be auto-generated.
+Solution: The honeypot has new keys, for example because you deleted the Docker volume with the old ones. Make your client forget the old key with `ssh-keygen -R "[localhost]:1262"`, using the port you connect to.
 
 **PostgreSQL connection refused**
-Solution: Make sure the database is running. With Docker: `just dev-up postgres`. Locally: check that PostgreSQL is listening on port 5432.
+Solution: A local backend expects the development database on port 53743. Start it with `just dev-start postgres redis`. To use another server, set `HIVE_DATABASE_URL`.
 
 **Frontend WebSocket not connecting**
 Solution: The Vite dev server proxies `/ws/*` to the backend. Make sure the backend is running on port 8000 before starting the frontend.
@@ -119,5 +140,5 @@ Solution: The Vite dev server proxies `/ws/*` to the backend. Make sure the back
 
 If you found this interesting, check out:
 - **SIEM Dashboard** (intermediate) - Builds the monitoring side that consumes data from tools like this
-- **DLP Scanner** (beginner) - Another detection tool, focused on data exfiltration patterns
+- **DLP Scanner** (intermediate) - Another detection tool, focused on data exfiltration patterns
 - **AI Threat Detection** (advanced) - Adds machine learning to the analysis pipeline

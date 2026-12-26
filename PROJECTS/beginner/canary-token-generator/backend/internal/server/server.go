@@ -16,6 +16,7 @@ import (
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/config"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/health"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/middleware"
 )
 
 type Server struct {
@@ -37,6 +38,7 @@ func New(cfg Config) *Server {
 
 	router.Use(chimw.CleanPath)
 	router.Use(chimw.StripSlashes)
+	router.Use(middleware.AnyMethod)
 
 	return &Server{
 		httpServer: &http.Server{

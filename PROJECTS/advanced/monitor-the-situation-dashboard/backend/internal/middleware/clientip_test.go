@@ -4,6 +4,7 @@
 package middleware_test
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 
@@ -58,4 +59,27 @@ func TestClientIP_TrustedHopsOne_HonorsXRealIP(t *testing.T) {
 	r.Header.Set("X-Real-IP", "203.0.113.42")
 
 	require.Equal(t, "203.0.113.42", middleware.ClientIP(r, 1))
+}
+
+func TestKeyByClientIP_CountsAnIPv6NetworkAsOneClient(t *testing.T) {
+	requestFrom := func(ip string) *http.Request {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("X-Forwarded-For", ip)
+		return r
+	}
+	for _, tc := range []struct {
+		one, other string
+		sameClient bool
+	}{
+		{"2001:db8:1:2::1", "2001:db8:1:2:ffff:ffff:ffff:ffff", true},
+		{"2001:db8:1:2::1", "2001:db8:1:3::1", false},
+		{"203.0.113.1", "::ffff:203.0.113.1", true},
+		{"203.0.113.1", "203.0.113.2", false},
+		{"unknown", "203.0.113.2", false},
+	} {
+		key := middleware.KeyByClientIP(1)
+		require.Equal(t, tc.sameClient,
+			key(requestFrom(tc.one)) == key(requestFrom(tc.other)), tc)
+		require.Equal(t, tc.one, middleware.ClientIP(requestFrom(tc.one), 1))
+	}
 }

@@ -3,7 +3,11 @@
 test_elf.py
 """
 
+from io import BytesIO
+
 import pytest
+from elftools.elf.elffile import ELFFile
+from elftools.elf.sections import SymbolTableSection
 
 from rveng.engine import elf
 
@@ -25,7 +29,7 @@ def test_header_matches_readelf(image: elf.ElfImage):
 
 
 def test_rejects_non_elf():
-    with pytest.raises(elf.NotAnElf):
+    with pytest.raises(elf.NotAnElfError):
         elf.ElfImage(b"not an elf at all, definitely not")
 
 
@@ -40,18 +44,21 @@ def test_text_section(image: elf.ElfImage):
 
 def test_rodata_holds_the_secret(image: elf.ElfImage):
     rodata = image.section(".rodata")
+    assert rodata is not None
     assert rodata.addr == 0x402000
     assert b"the_flag_is_here" in rodata.file_bytes(image.data)
 
 
 def test_bss_is_nobits_no_file_bytes(image: elf.ElfImage):
     bss = image.section(".bss")
+    assert bss is not None
     assert bss.is_nobits
     assert bss.file_bytes(image.data) == b""
 
 
 def test_check_symbol(image: elf.ElfImage):
     check = image.symbol("check")
+    assert check is not None
     assert check.value == 0x401146
     assert check.size == 30
     assert check.type_name == "FUNC"
@@ -60,19 +67,22 @@ def test_check_symbol(image: elf.ElfImage):
 
 def test_main_symbol(image: elf.ElfImage):
     main = image.symbol("main")
+    assert main is not None
     assert main.value == 0x401164
     assert main.size == 126
 
 
 def test_matches_pyelftools(gate_bytes: bytes, image: elf.ElfImage):
-    from io import BytesIO
-
-    from elftools.elf.elffile import ELFFile
-
     ref = ELFFile(BytesIO(gate_bytes))
     assert image.header.e_entry == ref.header.e_entry
     assert image.header.e_shnum == ref.num_sections()
-    assert image.section(".text"
-                         ).addr == ref.get_section_by_name(".text").header.sh_addr
-    ref_check = ref.get_section_by_name(".symtab").get_symbol_by_name("check")[0]
-    assert image.symbol("check").value == ref_check.entry.st_value
+    text, ref_text = image.section(".text"), ref.get_section_by_name(".text")
+    assert text is not None
+    assert ref_text is not None
+    assert text.addr == ref_text.header.sh_addr
+    check, ref_symbols = image.symbol("check"), ref.get_section_by_name(".symtab")
+    assert check is not None
+    assert isinstance(ref_symbols, SymbolTableSection)
+    ref_check = ref_symbols.get_symbol_by_name("check")
+    assert ref_check is not None
+    assert check.value == ref_check[0].entry.st_value

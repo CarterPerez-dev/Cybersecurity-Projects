@@ -5,19 +5,29 @@ main.py
 Typer CLI application with serve, train, replay, config,
 and health commands
 
-serve launches uvicorn with configurable host/port/reload.
+serve launches uvicorn on HOST and PORT, where replay and
+health look for a server unless they are given a URL.
 train loads CSIC 2010 dataset and/or synthetic data, runs
-TrainingOrchestrator, exports ONNX models, and writes
-metadata to the database via _write_metadata (creates an
-async engine, calls save_model_metadata). replay sends
-historical log lines in batches to a running server's
-/ingest/batch endpoint via httpx. config prints all
-settings with secrets redacted (_redact_url masks
-credentials in database URLs). health pings /health and
-displays status, uptime, and pipeline state
+TrainingOrchestrator, exports ONNX models to MODEL_DIR, where
+the backend loads them, and writes metadata to the database
+via _write_metadata (creates an async engine, calls
+save_model_metadata). Models exported to another directory get
+no metadata, because it says which models the backend uses.
+train exits with 1 if the models fail the quality gates.
+replay sends historical log lines in batches to a running
+server's /ingest/batch endpoint via httpx. The server says how
+many lines of a batch it queued, and the rest is sent again a
+second later. replay exits with 1 if lines are left because
+the server refuses them or stays full. config prints all
+settings with secrets redacted. Any of them can be a URL with
+credentials in it, so _redact_url goes over all values. health
+pings /health and displays status, uptime, and pipeline state
 
 Connects to:
-  app/config            - settings for serve defaults
+  app/config            - settings of every command
+  app/core/log_config   - configure_logging for train
+  app/core/migrations   - upgrade_database for train
+  app/core/redaction    - redact_url for config
   app/main              - uvicorn target "app.main:app"
   ml/orchestrator       - TrainingOrchestrator for train
   ml/data_loader        - load_csic_dataset for CSIC data
@@ -27,10 +37,16 @@ Connects to:
 """
 
 import asyncio
-import dataclasses
+import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
+
+from app.core.redaction import redact_url
+
+if TYPE_CHECKING:
+    from ml.validation import ValidationResult
 
 
 app = typer.Typer(
@@ -39,27 +55,27 @@ app = typer.Typer(
     no_args_is_help = True,
 )
 
-DEFAULT_MODEL_DIR = "data/models"
 DEFAULT_EPOCHS = 100
 DEFAULT_BATCH_SIZE = 256
 DEFAULT_SYNTHETIC_NORMAL = 1000
 DEFAULT_SYNTHETIC_ATTACK = 500
 DEFAULT_EXPERIMENT_NAME = "angelusvigil-training"
-DEFAULT_SERVER_URL = "http://localhost:8000"
+REPLAY_WAIT_SECONDS = 1.0
+REPLAY_MAX_REFUSALS = 30
 
 
 async def _write_metadata(
     model_dir: Path,
     training_samples: int,
-    metrics: dict[str,
-                  object],
+    validation: ValidationResult | None,
     mlflow_run_id: str | None,
-    threshold: float | None,
+    ae_threshold: float | None,
 ) -> None:
     """
     Persist training metadata to the database
     """
     from app.config import settings
+    from app.core.migrations import upgrade_database
     from ml.metadata import save_model_metadata
     from sqlalchemy.ext.asyncio import (
         AsyncSession,
@@ -67,13 +83,9 @@ async def _write_metadata(
         create_async_engine,
     )
 
-    from app.models import model_metadata as _reg  # noqa: F401
-    from sqlmodel import SQLModel
-
     engine = create_async_engine(settings.database_url)
     try:
-        async with engine.begin() as conn:
-            await conn.run_sync(SQLModel.metadata.create_all)
+        await upgrade_database(engine)
 
         factory = async_sessionmaker(
             engine,
@@ -85,9 +97,9 @@ async def _write_metadata(
                 session,
                 model_dir = model_dir,
                 training_samples = training_samples,
-                metrics = metrics,
+                validation = validation,
                 mlflow_run_id = mlflow_run_id,
-                threshold = threshold,
+                ae_threshold = ae_threshold,
             )
     finally:
         await engine.dispose()
@@ -95,10 +107,14 @@ async def _write_metadata(
 
 @app.command()
 def serve(
-    host: str = typer.Option("0.0.0.0",
-                             help = "Bind address"),
-    port: int = typer.Option(8000,
-                             help = "Bind port"),
+    host: str | None = typer.Option(
+        None,
+        help = "Bind address, by default HOST in the settings",
+    ),
+    port: int | None = typer.Option(
+        None,
+        help = "Bind port, by default PORT in the settings",
+    ),
     reload: bool = typer.Option(False,
                                 help = "Enable auto-reload for development"),
 ) -> None:
@@ -107,10 +123,12 @@ def serve(
     """
     import uvicorn
 
+    from app.config import settings
+
     uvicorn.run(
         "app.main:app",
-        host = host,
-        port = port,
+        host = host or settings.host,
+        port = port or settings.port,
         reload = reload,
     )
 
@@ -129,9 +147,9 @@ def train(
         DEFAULT_SYNTHETIC_ATTACK,
         help = "Number of synthetic attack samples",
     ),
-    output_dir: Path = typer.Option(
-        DEFAULT_MODEL_DIR,
-        help = "Directory to save ONNX models",
+    output_dir: Path | None = typer.Option(
+        None,
+        help = "Directory to save ONNX models, by default MODEL_DIR in the settings",
     ),
     epochs: int = typer.Option(
         DEFAULT_EPOCHS,
@@ -151,7 +169,11 @@ def train(
     """
     import numpy as np
 
+    from app.config import settings
+    from app.core.log_config import configure_logging
     from ml.orchestrator import TrainingOrchestrator
+
+    configure_logging(settings.log_level)
 
     X_parts: list[np.ndarray] = []
     y_parts: list[np.ndarray] = []
@@ -181,6 +203,8 @@ def train(
             X_parts.append(X_extra)
             y_parts.append(y_extra)
             typer.echo(f"  CSIC normal test: {len(X_extra)} samples")
+        else:
+            typer.echo(f"  Warning: {normal_test_path} is missing", err = True)
 
     if synthetic_normal > 0 or synthetic_attack > 0:
         from ml.synthetic import generate_mixed_dataset
@@ -209,25 +233,43 @@ def train(
         f" {int(np.sum(y == 1))} attack)"
     )
 
+    model_dir = output_dir or Path(settings.model_dir)
     orch = TrainingOrchestrator(
-        output_dir = Path(output_dir),
+        output_dir = model_dir,
         experiment_name = experiment_name,
         epochs = epochs,
         batch_size = batch_size,
     )
     result = orch.run(X, y)
 
+    if result.ensemble_metrics is not None:
+        typer.echo(f"  Ensemble F1:"
+                   f" {result.ensemble_metrics.f1:.4f}")
+        typer.echo(f"  Ensemble PR-AUC:"
+                   f" {result.ensemble_metrics.pr_auc:.4f}")
+    typer.echo(f"  Passed gates: {result.passed_gates}")
+
+    if not result.passed_gates:
+        typer.echo(
+            f"Error: quality gates failed, models in {model_dir} not replaced",
+            err = True,
+        )
+        raise typer.Exit(code = 1)
+    typer.echo(f"Models exported to {model_dir}")
+
+    if model_dir.resolve() != Path(settings.model_dir).resolve():
+        typer.echo(
+            f"  No metadata saved, the backend loads its models from"
+            f" {settings.model_dir}"
+        )
+        return
+
     try:
-        metrics: dict[str,
-                      object] = (
-                          dataclasses.asdict(result.ensemble_metrics)
-                          if result.ensemble_metrics else {}
-                      )
         asyncio.run(
             _write_metadata(
-                Path(output_dir),
+                model_dir,
                 int(len(X)),
-                metrics,
+                result.ensemble_metrics,
                 result.mlflow_run_id,
                 result.ae_metrics.get("ae_threshold"),
             )
@@ -239,33 +281,29 @@ def train(
             err = True,
         )
 
-    typer.echo(f"Models exported to {output_dir}")
-    if result.ensemble_metrics is not None:
-        typer.echo(f"  Ensemble F1:"
-                   f" {result.ensemble_metrics.f1:.4f}")
-        typer.echo(f"  Ensemble PR-AUC:"
-                   f" {result.ensemble_metrics.pr_auc:.4f}")
-    typer.echo(f"  Passed gates: {result.passed_gates}")
-
-    if not result.passed_gates:
-        raise typer.Exit(code = 1)
-
 
 @app.command()
 def replay(
     log_file: Path = typer.Option(...,
                                   help = "Path to nginx access log file"),
-    url: str = typer.Option(
-        DEFAULT_SERVER_URL,
-        help = "Running server URL to send logs to",
+    url: str | None = typer.Option(
+        None,
+        help = "Running server URL to send logs to, by default this machine at PORT",
     ),
     batch_size: int = typer.Option(100,
+                                   min = 1,
                                    help = "Lines per batch"),
+    api_key: str = typer.Option(
+        "",
+        help = "API key of the server, if it is not the API_KEY in the settings",
+    ),
 ) -> None:
     """
     Replay historical log lines through the pipeline
     """
     import httpx
+
+    from app.config import settings
 
     if not log_file.exists():
         typer.echo(
@@ -274,26 +312,37 @@ def replay(
         )
         raise typer.Exit(code = 1)
 
-    lines = log_file.read_text().strip().splitlines()
+    text = log_file.read_text(encoding = "utf-8", errors = "replace")
+    lines = text.strip().splitlines()
+    url = url or _local_server()
     typer.echo(f"Replaying {len(lines)} lines to {url}")
 
-    sent = 0
-    with httpx.Client(timeout = 30.0) as client:
-        for i in range(0, len(lines), batch_size):
-            batch = lines[i : i + batch_size]
-            response = client.post(
-                f"{url}/ingest/batch",
-                json = {"lines": batch},
-            )
-            if response.status_code == 200:
-                sent += len(batch)
-            else:
-                typer.echo(
-                    f"  Batch {i} failed: {response.status_code}",
-                    err = True,
-                )
+    accepted = 0
+    refusals = 0
+    headers = {"X-API-Key": api_key or settings.api_key}
+    try:
+        with httpx.Client(timeout = 30.0, headers = headers) as client:
+            while accepted < len(lines) and refusals < REPLAY_MAX_REFUSALS:
+                batch = lines[accepted : accepted + batch_size]
+                response = client.post(f"{url}/ingest/batch", json = {"lines": batch})
+                response.raise_for_status()
 
-    typer.echo(f"Replayed {sent}/{len(lines)} lines")
+                queued = response.json()["queued"]
+                accepted += queued
+                refusals = 0 if queued else refusals + 1
+                if queued < len(batch):
+                    time.sleep(REPLAY_WAIT_SECONDS)
+    except httpx.HTTPStatusError as exc:
+        typer.echo(
+            f"Error: server returned {exc.response.status_code}",
+            err = True,
+        )
+    except httpx.HTTPError as exc:
+        typer.echo(f"Error: cannot reach the server: {exc}", err = True)
+
+    typer.echo(f"Replayed {accepted}/{len(lines)} lines")
+    if accepted < len(lines):
+        raise typer.Exit(code = 1)
 
 
 @app.command()
@@ -311,10 +360,8 @@ def config() -> None:
                 "secret",
                 "token",)):
             safe_fields[key] = "***REDACTED***"
-        elif "url" in key and "@" in str(value):
-            safe_fields[key] = _redact_url(str(value))
         else:
-            safe_fields[key] = value
+            safe_fields[key] = _redact_url(str(value))
 
     for key, value in sorted(safe_fields.items()):
         typer.echo(f"  {key}: {value}")
@@ -322,9 +369,9 @@ def config() -> None:
 
 @app.command()
 def health(
-    url: str = typer.Option(
-        DEFAULT_SERVER_URL,
-        help = "Base URL of the running server",
+    url: str | None = typer.Option(
+        None,
+        help = "Base URL of the running server, by default this machine at PORT",
     ),
 ) -> None:
     """
@@ -332,6 +379,7 @@ def health(
     """
     import httpx
 
+    url = url or _local_server()
     try:
         response = httpx.get(f"{url}/health", timeout = 5.0)
         response.raise_for_status()
@@ -341,27 +389,37 @@ def health(
         typer.echo(
             f"  pipeline: {'running' if data.get('pipeline_running') else 'stopped'}"
         )
-    except httpx.ConnectError:
-        typer.echo("Error: cannot connect to server", err = True)
-        raise typer.Exit(code = 1) from None
     except httpx.HTTPStatusError as exc:
         typer.echo(
             f"Error: server returned {exc.response.status_code}",
             err = True,
         )
         raise typer.Exit(code = 1) from None
+    except httpx.HTTPError as exc:
+        typer.echo(f"Error: cannot reach the server: {exc}", err = True)
+        raise typer.Exit(code = 1) from None
+    except ValueError:
+        typer.echo(f"Error: {url} is not the address of a backend", err = True)
+        raise typer.Exit(code = 1) from None
 
 
-def _redact_url(url: str) -> str:
+def _local_server() -> str:
     """
-    Replace the user:password portion of a database
-    URL with ***:***
+    URL of a server on this machine that has the same settings
     """
-    if "://" not in url or "@" not in url:
-        return url
-    scheme, rest = url.split("://", 1)
-    _, host_part = rest.rsplit("@", 1)
-    return f"{scheme}://***:***@{host_part}"
+    from app.config import settings
+
+    return f"http://localhost:{settings.port}"
+
+
+def _redact_url(value: str) -> str:
+    """
+    Mask the user, the password, and credential parameters if the value is a
+    URL, and leave it alone otherwise
+    """
+    scheme, separator, rest = redact_url(value).partition("://")
+    _, at, address = rest.rpartition("@")
+    return scheme + separator + ("***:***@" if at else "") + address
 
 
 if __name__ == "__main__":

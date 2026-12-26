@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
+	"github.com/sony/gobreaker/v2"
 	"golang.org/x/time/rate"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/ratelimit"
@@ -28,7 +31,14 @@ const (
 	defaultMaxRetryBackoff     = 10 * time.Second
 	defaultAPIKeyHeader        = "X-API-Key"
 	clientErrorBodyLimit       = 4096
+
+	// A client that is refused asks again after an hour at the latest, in case
+	// the upstream names a time that makes no sense.
+	maxPause     = time.Hour
+	defaultPause = 5 * time.Minute
 )
+
+var errTooManyRequests = errors.New("upstream 429")
 
 type Config struct {
 	Name                     string
@@ -50,6 +60,7 @@ type Client struct {
 	cfg     Config
 	limiter *ratelimit.Limiter[*http.Response]
 	hc      *http.Client
+	refusal atomic.Pointer[RateLimitError]
 }
 
 type StatusError struct {
@@ -59,6 +70,14 @@ type StatusError struct {
 
 func (e *StatusError) Error() string {
 	return fmt.Sprintf("client error %d: %s", e.Code, e.Body)
+}
+
+type RateLimitError struct {
+	Until time.Time
+}
+
+func (e *RateLimitError) Error() string {
+	return "rate limited until " + e.Until.UTC().Format(time.RFC3339)
 }
 
 func New(cfg Config) *Client {
@@ -108,6 +127,10 @@ func (c *Client) Get(
 	if err != nil {
 		return nil, err
 	}
+	if refusal := c.refusal.Load(); refusal != nil &&
+		time.Now().Before(refusal.Until) {
+		return nil, refusal
+	}
 
 	bo := backoff.NewExponentialBackOff()
 	bo.MaxElapsedTime = c.cfg.MaxRetryElapsed
@@ -122,21 +145,28 @@ func (c *Client) Get(
 				return c.do(rctx, target)
 			},
 		)
-		if opErr != nil {
-			return opErr
-		}
 		switch {
+		case errors.Is(opErr, gobreaker.ErrOpenState):
+			// While the breaker is open, no attempt reaches the upstream.
+			// Retries would only hold up what the caller does next.
+			return backoff.Permanent(opErr)
+		case opErr != nil:
+			return opErr
 		case r.StatusCode == http.StatusTooManyRequests:
 			retryAfter := parseRetryAfter(r.Header.Get("Retry-After"))
 			drainAndClose(r)
-			if retryAfter > 0 {
-				select {
-				case <-ctx.Done():
-					return backoff.Permanent(ctx.Err())
-				case <-time.After(retryAfter):
-				}
+			if retryAfter <= 0 {
+				return errTooManyRequests
 			}
-			return errors.New("upstream 429")
+			if bo.GetElapsedTime()+retryAfter > bo.MaxElapsedTime {
+				return backoff.Permanent(c.pause(retryAfter))
+			}
+			select {
+			case <-ctx.Done():
+				return backoff.Permanent(ctx.Err())
+			case <-time.After(retryAfter):
+			}
+			return errTooManyRequests
 		case r.StatusCode >= 500 && r.StatusCode <= 599:
 			drainAndClose(r)
 			return fmt.Errorf("upstream %d", r.StatusCode)
@@ -150,10 +180,22 @@ func (c *Client) Get(
 		resp = r
 		return nil
 	}
-	if err := backoff.Retry(op, backoff.WithContext(bo, ctx)); err != nil {
+	err = backoff.Retry(op, backoff.WithContext(bo, ctx))
+	if errors.Is(err, errTooManyRequests) {
+		return nil, c.pause(defaultPause)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return resp, nil
+}
+
+func (c *Client) pause(wait time.Duration) *RateLimitError {
+	refusal := &RateLimitError{Until: time.Now().Add(wait)}
+	c.refusal.Store(refusal)
+	slog.Warn("upstream refuses requests",
+		"name", c.cfg.Name, "until", refusal.Until)
+	return refusal
 }
 
 func (c *Client) do(
@@ -201,17 +243,11 @@ func (c *Client) resolveURL(path string, query url.Values) (string, error) {
 }
 
 func parseRetryAfter(v string) time.Duration {
-	if v == "" {
-		return 0
-	}
 	if secs, err := strconv.Atoi(v); err == nil {
-		return time.Duration(secs) * time.Second
+		return time.Duration(min(secs, int(maxPause.Seconds()))) * time.Second
 	}
 	if t, err := http.ParseTime(v); err == nil {
-		d := time.Until(t)
-		if d > 0 {
-			return d
-		}
+		return min(time.Until(t), maxPause)
 	}
 	return 0
 }

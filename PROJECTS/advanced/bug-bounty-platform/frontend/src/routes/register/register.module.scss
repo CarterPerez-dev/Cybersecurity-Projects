@@ -144,6 +144,11 @@
   }
 }
 
+.hint {
+  font-size: $font-size-xs;
+  color: $text-light;
+}
+
 .error {
   font-size: $font-size-xs;
   color: $error-default;

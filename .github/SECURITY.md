@@ -2,7 +2,7 @@
 ## Reporting Security Issues
 If you discover a security vulnerability in any of the projects or code in this repository, please report it responsibly.
 ### How to Report
-Send an email to: <a href="support@certgames.com">Carterperez@certgames.com</a>
+Send an email to: [carterperez@certgames.com](mailto:carterperez@certgames.com)
 - A description of the vulnerability
 - Steps to reproduce the issue
 - Potential impact
@@ -23,4 +23,3 @@ Many projects in this repository are designed for educational and ethical securi
 Misuse of these tools for unauthorized access or malicious purposes is prohibited and may be illegal.
 ## Disclaimer
 The maintainers of this repository are not responsible for any misuse of the code or projects provided here. Users assume all responsibility for ensuring their use complies with applicable laws and regulations.
-

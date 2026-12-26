@@ -61,6 +61,16 @@ export const APP_NAME = 'API Security Scanner'
 export const APP_VERSION = '1.0.0'
 
 /**
+ * Longest password bcrypt can hash, the API refuses anything beyond it
+ */
+export const PASSWORD_MAX_BYTES = 72
+
+/**
+ * Longest token the API passes on to a scanned target
+ */
+export const AUTH_TOKEN_MAX_LENGTH = 8192
+
+/**
  * Scan Test Types
  */
 export const SCAN_TEST_TYPES = {

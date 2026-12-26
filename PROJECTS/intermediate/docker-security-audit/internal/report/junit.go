@@ -5,9 +5,10 @@ junit.go
 JUnit XML reporter for CI/CD pipeline integration
 
 Groups findings by category into test suites and maps each finding
-to a test case. Findings at or above INFO severity produce failure
-elements. Produces standard JUnit XML consumable by GitHub Actions,
-Jenkins, CircleCI, and most other CI platforms.
+to a test case. Findings at or above LOW severity produce failure
+elements, and targets that could not be scanned produce error elements
+in a suite of their own. Produces standard JUnit XML consumable by
+GitHub Actions, Jenkins, CircleCI, and most other CI platforms.
 
 Key exports:
   JUnitReporter - implements Reporter for JUnit XML output
@@ -23,14 +24,16 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
 
 type JUnitReporter struct {
-	w      io.Writer
-	closer func() error
+	w          io.Writer
+	severities []string
 }
 
 type junitTestSuites struct {
@@ -60,6 +63,7 @@ type junitTestCase struct {
 	ClassName string        `xml:"classname,attr"`
 	Time      float64       `xml:"time,attr"`
 	Failure   *junitFailure `xml:"failure,omitempty"`
+	Error     *junitError   `xml:"error,omitempty"`
 }
 
 type junitFailure struct {
@@ -68,14 +72,15 @@ type junitFailure struct {
 	Content string `xml:",chardata"`
 }
 
-func (r *JUnitReporter) Report(findings finding.Collection) error {
-	defer func() {
-		if r.closer != nil {
-			_ = r.closer()
-		}
-	}()
+type junitError struct {
+	Message string `xml:"message,attr"`
+}
 
-	report := r.buildReport(findings)
+func (r *JUnitReporter) Report(
+	findings finding.Collection,
+	failures []error,
+) error {
+	report := r.buildReport(findings, failures)
 
 	if _, err := fmt.Fprint(r.w, xml.Header); err != nil {
 		return err
@@ -88,16 +93,21 @@ func (r *JUnitReporter) Report(findings finding.Collection) error {
 
 func (r *JUnitReporter) buildReport(
 	findings finding.Collection,
+	failures []error,
 ) junitTestSuites {
 	grouped := r.groupByCategory(findings)
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 
 	var suites []junitTestSuite
-	totalTests := 0
+	totalTests := len(failures)
 	totalFailures := 0
 
-	for category, catFindings := range grouped {
-		suite := r.buildSuite(category, catFindings, timestamp)
+	if len(failures) > 0 {
+		suites = append(suites, r.buildErrorSuite(failures, timestamp))
+	}
+
+	for _, category := range slices.Sorted(maps.Keys(grouped)) {
+		suite := r.buildSuite(category, grouped[category], timestamp)
 		suites = append(suites, suite)
 		totalTests += suite.Tests
 		totalFailures += suite.Failures
@@ -114,7 +124,10 @@ func (r *JUnitReporter) buildReport(
 			Timestamp: timestamp,
 			TestCases: []junitTestCase{
 				{
-					Name:      "All security checks passed",
+					Name: describeEmptyReport(
+						"All security checks passed",
+						r.severities,
+					),
 					ClassName: "docksec.security",
 					Time:      0.001,
 				},
@@ -127,10 +140,36 @@ func (r *JUnitReporter) buildReport(
 		Name:      "docksec Security Scan",
 		Tests:     totalTests,
 		Failures:  totalFailures,
-		Errors:    0,
+		Errors:    len(failures),
 		Time:      0.001,
 		Timestamp: timestamp,
 		Suites:    suites,
+	}
+}
+
+func (r *JUnitReporter) buildErrorSuite(
+	failures []error,
+	timestamp string,
+) junitTestSuite {
+	var testCases []junitTestCase
+	for _, failure := range failures {
+		testCases = append(testCases, junitTestCase{
+			Name:      "Not scanned: " + failure.Error(),
+			ClassName: "docksec.scan",
+			Time:      0.001,
+			Error:     &junitError{Message: failure.Error()},
+		})
+	}
+
+	return junitTestSuite{
+		Name:      "Scan Errors",
+		Tests:     len(testCases),
+		Failures:  0,
+		Errors:    len(testCases),
+		Skipped:   0,
+		Time:      0.001,
+		Timestamp: timestamp,
+		TestCases: testCases,
 	}
 }
 

@@ -1,0 +1,114 @@
+// ©AngelaMos | 2026
+// retention_test.go
+
+package retention_test
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/retention"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
+)
+
+const day = 24 * time.Hour
+
+func TestRun_DeletesWhatIsTooOld(t *testing.T) {
+	db := testdb.New(t)
+	var userID, ruleID string
+	require.NoError(t, db.Get(&userID, `
+		INSERT INTO users (email, password_hash)
+		VALUES ('user@example.com', 'x') RETURNING id`))
+	require.NoError(t, db.Get(&ruleID, `
+		INSERT INTO alert_rules (user_id, name, topic, predicate)
+		VALUES ($1, 'r', 'kev_added', '') RETURNING id`, userID))
+
+	now := time.Now().UTC().Truncate(time.Second)
+	tables := map[string]struct {
+		column string
+		insert func(at time.Time) error
+		ages   []time.Duration
+		kept   int
+	}{
+		"refresh_tokens": {
+			column: "expires_at",
+			insert: func(at time.Time) error {
+				_, err := db.Exec(`
+					INSERT INTO refresh_tokens
+						(user_id, token_hash, family_id, expires_at)
+					VALUES ($1, gen_random_uuid(), gen_random_uuid(), $2)`,
+					userID, at)
+				return err
+			},
+			ages: []time.Duration{-7 * day, 23 * time.Hour, 25 * time.Hour},
+			kept: 2,
+		},
+		"alert_history": {
+			column: "fired_at",
+			insert: func(at time.Time) error {
+				_, err := db.Exec(`
+					INSERT INTO alert_history (rule_id, user_id, fired_at, payload)
+					VALUES ($1, $2, $3, '{}')`, ruleID, userID, at)
+				return err
+			},
+			ages: []time.Duration{0, 89 * day, 91 * day},
+			kept: 2,
+		},
+		"btc_eth_minute": {
+			column: "minute",
+			insert: func(at time.Time) error {
+				_, err := db.Exec(`
+					INSERT INTO btc_eth_minute (symbol, minute, open, high, low, close)
+					VALUES ('BTC-USD', $1, 1, 1, 1, 1)`, at)
+				return err
+			},
+			ages: []time.Duration{0, 89 * day, 91 * day},
+			kept: 2,
+		},
+		"dshield_snapshots": {
+			column: "ts",
+			insert: func(at time.Time) error {
+				_, err := db.Exec(`
+					INSERT INTO dshield_snapshots (ts, kind, payload)
+					VALUES ($1, 'topips', '[]')`, at)
+				return err
+			},
+			ages: []time.Duration{0, 89 * day, 91 * day},
+			kept: 2,
+		},
+	}
+	for name, table := range tables {
+		for _, age := range table.ages {
+			require.NoError(t, table.insert(now.Add(-age)), name)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- retention.Run(ctx, db, slog.New(slog.DiscardHandler))
+	}()
+
+	for name, table := range tables {
+		require.Eventually(t, func() bool {
+			var n int
+			return db.Get(&n, `SELECT count(*) FROM `+name) == nil &&
+				n < len(table.ages)
+		}, 10*time.Second, 5*time.Millisecond, name)
+
+		var kept []time.Time
+		require.NoError(t, db.Select(&kept,
+			`SELECT `+table.column+` FROM `+name+` ORDER BY 1 DESC`))
+		require.Len(t, kept, table.kept, name)
+		for i, at := range kept {
+			require.True(t, at.Equal(now.Add(-table.ages[i])), name)
+		}
+	}
+	cancel()
+	require.ErrorIs(t, <-stopped, context.Canceled)
+}

@@ -1,0 +1,15 @@
+// ©AngelaMos | 2026
+// load-state.module.scss
+
+@use "../styles/mixins" as *;
+
+.state {
+  padding: var(--space-64);
+  text-align: center;
+  @include label;
+  letter-spacing: 3px;
+}
+
+.failed {
+  color: var(--critical);
+}

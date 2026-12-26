@@ -10,6 +10,7 @@ package tui
 import (
 	"strings"
 
+	"github.com/CarterPerez-dev/crypha/internal/config"
 	"github.com/CarterPerez-dev/crypha/internal/payload"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -34,20 +35,23 @@ var (
 type secureForm struct {
 	encrypt  bool
 	pass     textinput.Model
+	exported string
 	cipher   int
 	strength int
 	compress bool
 	focus    int
 }
 
-func newSecureForm() secureForm {
+func newSecureForm(exported string) secureForm {
 	ti := textinput.New()
 	ti.Prompt = ""
 	ti.Placeholder = "passphrase"
+	if exported != "" {
+		ti.Placeholder = "from " + config.EnvPassphrase
+	}
 	ti.EchoMode = textinput.EchoPassword
-	ti.CharLimit = passLimit
 	ti.Width = passFieldWidth
-	return secureForm{pass: ti}
+	return secureForm{pass: ti, exported: exported, encrypt: exported != ""}
 }
 
 func (f secureForm) fields() []secField {
@@ -101,11 +105,10 @@ func (f secureForm) passphrase() []byte {
 	if !f.encrypt {
 		return nil
 	}
-	v := f.pass.Value()
-	if v == "" {
-		return nil
+	if v := f.pass.Value(); v != "" {
+		return []byte(v)
 	}
-	return []byte(v)
+	return []byte(f.exported)
 }
 
 func (f secureForm) update(msg tea.Msg) (secureForm, tea.Cmd) {

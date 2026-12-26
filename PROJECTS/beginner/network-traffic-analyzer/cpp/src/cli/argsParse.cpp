@@ -1,35 +1,91 @@
 #include "../../include/cli/argsParse.hpp"
+#include "../../include/stats/protocolStats.hpp"
+#include <algorithm>
+#include <climits>
 #include <iostream>
+#include <string>
+#include <vector>
+
+/* boost reads --sort and --order with these two, and rejects a value that sets the failbit */
+static std::istream &operator>>(std::istream &in, SortField &field) {
+	std::string name;
+	in >> name;
+	if (name == "bytes") {
+		field = SortField::Bytes;
+	} else if (name == "packets") {
+		field = SortField::Packets;
+	} else if (name == "ip") {
+		field = SortField::Address;
+	} else {
+		in.setstate(std::ios::failbit);
+	}
+	return in;
+}
+
+static std::istream &operator>>(std::istream &in, SortOrder &order) {
+	std::string name;
+	in >> name;
+	if (name == "asc") {
+		order = SortOrder::Ascending;
+	} else if (name == "desc") {
+		order = SortOrder::Descending;
+	} else {
+		in.setstate(std::ios::failbit);
+	}
+	return in;
+}
+
+static po::validation_error invalid_value(const std::string &option, int value) {
+	po::validation_error error(po::validation_error::invalid_option_value, option, "",
+							   po::command_line_style::allow_long);
+	error.set_substitute("value", std::to_string(value));
+	return error;
+}
+
+static po::typed_value<int> *not_negative(const std::string &option, int default_value) {
+	return po::value<int>()->default_value(default_value)->notifier([option](int value) {
+		if (value < 0) {
+			throw invalid_value(option, value);
+		}
+	});
+}
 
 argsParser::argsParser(int argc, char **argv) {
-	desc.add_options()("help,h", "Display this help message and exit")("interfaces, interfaces",
-																	   "Display all possible interfaces")(
-		"interface,i", po::value<std::string>()->default_value("wlan0"),
-		"Network interface to capture packets from (e.g. eth0, wlan0, any)")
+	auto option = desc.add_options();
+	option("help,h", "Display this help message and exit");
+	option("interfaces", "Display all possible interfaces");
+	option("interface,i", po::value<std::string>(),
+		   "Network interface to capture packets from (e.g. eth0, wlan0, any), "
+		   "without it the first one that --interfaces displays");
+	option("count,c", not_negative("count", 0), "Number of packets to capture (0 = unlimited)");
+	option("time,t", not_negative("time", INT_MAX), "Working time (in seconds)");
+	option("offline,r", po::value<std::string>(), "Read packets from an offline pcap file");
+	option("filter,f", po::value<std::vector<std::string>>()->composing(),
+		   "Traffic filter (can be used multiple times)\n"
+		   "  proto:<name>   tcp | udp | icmp | dns\n"
+		   "                 http | https | ssh | ftp\n"
+		   "                 smtp\n"
+		   "  src:<ip>       Source IP address\n"
+		   "  dst:<ip>       Destination IP address\n"
+		   "  port:<number>  Source or destination port\n"
+		   "  ip:<version>   v4 | v6\n"
+		   "Anything else is a BPF expression, for example \"tcp port 80\"");
+	option("sort,s", po::value<SortField>()->default_value(SortField::Bytes, "bytes"),
+		   "Sort the top IP addresses by: bytes | packets | ip");
+	option("order,o", po::value<SortOrder>()->default_value(SortOrder::Descending, "desc"), "Sort order: asc | desc");
+	option("limit,n", not_negative("limit", 43), "Number of packets to list, newest first");
+	option("csv", po::value<std::string>(), "Export analysis results to CSV file");
+	option("json", po::value<std::string>(), "Export analysis results to JSON file");
 
-		("count,c", po::value<int>()->default_value(0), "Number of packets to capture (0 = unlimited)")(
-			"time, t", po::value<int>()->default_value(INT_MAX), "Working time (in seconds)")
-
-			("offline,r", po::value<std::string>(), "Read packets from an offline pcap file")
-
-				("filter,f", po::value<std::vector<std::string>>()->composing(),
-				 "Traffic filter (can be used multiple times)\n"
-				 "  proto:<name>   tcp | udp | icmp | dns\n"
-				 "  src:<ip>       Source IP address\n"
-				 "  dst:<ip>       Destination IP address\n"
-				 "  port:<number>  Source or destination port")
-
-					("sort,s", po::value<std::string>()->default_value("bytes"), "Sort field: bytes | packets | ip")
-
-						("order,o", po::value<std::string>()->default_value("desc"), "Sort order: asc | desc")
-
-							("limit,n", po::value<int>()->default_value(43), "Limit number of displayed entries")
-
-								("csv", po::value<std::string>(), "Export analysis results to CSV file")
-
-									("json", po::value<std::string>(), "Export analysis results to JSON file");
-
-	po::store(po::parse_command_line(argc, argv, desc), vm);
+	/* store() skips a word without an option and does not say so */
+	const po::parsed_options parsed = po::parse_command_line(argc, argv, desc);
+	const auto word =
+		std::ranges::find_if(parsed.options, [](const po::option &found) { return found.position_key != -1; });
+	if (word != parsed.options.end()) {
+		throw po::error("unexpected argument '" + word->value.front() +
+						"', is an option like -f, -i, or --offline missing in front of it?");
+	}
+	po::store(parsed, vm);
 	po::notify(vm);
 }
 
@@ -47,7 +103,8 @@ void argsParser::print_help() const {
 
 	std::cout << "Examples:\n"
 				 "  ./network-traffic-analyzer -i wlan0 --count 100 --time 10\n"
-				 "  ./network-traffic-analyzer -i any --filter port:54\n"
+				 "  ./network-traffic-analyzer -i any --filter port:53\n"
+				 "  ./network-traffic-analyzer -i eth0 --filter \"udp and not port 53\"\n"
 				 "  ./network-traffic-analyzer --offline traffic.pcap --json result.json\n\n";
 
 	std::cout << "To end the program, press 'q' or Esc to exit.\n";

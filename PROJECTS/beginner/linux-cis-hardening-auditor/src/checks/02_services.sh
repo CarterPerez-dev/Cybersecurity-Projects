@@ -2,7 +2,7 @@
 # ©AngelaMos | 2026
 # 02_services.sh
 #
-# CIS Section 2 checks: Services
+# Section 2 checks: Services
 #
 # Implements controls 2.1.1-2.2.16 verifying that unnecessary network
 # services are not installed on the system. Checks legacy super-servers
@@ -10,15 +10,19 @@
 # and fourteen network daemons: Avahi, CUPS, ISC DHCP, OpenLDAP, NFS,
 # BIND DNS, vsftpd, Apache/nginx HTTP, Dovecot IMAP/POP3, Samba,
 # Squid proxy, SNMP, and NIS. Each check uses package_is_installed
-# with file_exists fallback for binary/config detection. The MTA
-# check (2.2.15) inspects Postfix inet_interfaces, Exim
-# dc_local_interfaces, and ss port 25 listeners to verify local-only
+# with file_exists fallback for binary/config detection. Two files are
+# no sign of the service and are left out: other packages install into
+# /etc/xinetd.d, and /etc/samba/smb.conf comes with the Samba client.
+# The MTA check (2.2.15) inspects Postfix inet_interfaces, Exim
+# dc_local_interfaces, and port 25 listeners to verify local-only
 # mail delivery. Also checks rsync daemon installation.
 #
 # Connects to:
-#   lib/registry.sh - record_result for each control
-#   lib/utils.sh    - package_is_installed, file_exists, read_file,
-#                     service_is_enabled, run_cmd
+#   lib/registry.sh     - record_result for each control
+#   lib/utils.sh        - package_is_installed, file_exists, dir_exists,
+#                         read_file, service_is_enabled,
+#                         external_listeners
+#   checks/00_shared.sh - _require_readable, _require_service_links
 
 check_2_1_1() {
     local id="2.1.1"
@@ -29,10 +33,11 @@ check_2_1_1() {
     if package_is_installed "$pkg"; then
         status="$STATUS_FAIL"
         evidence="${pkg} is installed"
-    elif file_exists "/etc/xinetd.conf" || file_exists "/etc/xinetd.d"; then
+    elif file_exists "/usr/sbin/xinetd" || file_exists "/etc/xinetd.conf"; then
         status="$STATUS_FAIL"
-        evidence="${pkg} configuration found at /etc/xinetd.conf"
+        evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/xinetd" "/etc/xinetd.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -52,6 +57,7 @@ check_2_1_2() {
         status="$STATUS_FAIL"
         evidence="${pkg} configuration found at /etc/inetd.conf"
     else
+        _require_readable "$id" "/etc/inetd.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -71,6 +77,7 @@ check_2_2_1() {
         status="$STATUS_FAIL"
         evidence="X Window System binary found"
     else
+        _require_readable "$id" "/usr/bin/X" "/usr/bin/Xorg" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -90,6 +97,7 @@ check_2_2_2() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/avahi-daemon" "/etc/avahi/avahi-daemon.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -109,6 +117,7 @@ check_2_2_3() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/cupsd" "/etc/cups/cupsd.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -128,6 +137,7 @@ check_2_2_4() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/dhcpd" "/etc/dhcp/dhcpd.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -143,10 +153,11 @@ check_2_2_5() {
     if package_is_installed "$pkg"; then
         status="$STATUS_FAIL"
         evidence="${pkg} is installed"
-    elif file_exists "/usr/sbin/slapd" || file_exists "/etc/ldap/slapd.d"; then
+    elif file_exists "/usr/sbin/slapd" || dir_exists "/etc/ldap/slapd.d"; then
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/slapd" "/etc/ldap/slapd.d" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -166,6 +177,7 @@ check_2_2_6() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/rpc.nfsd" "/etc/exports" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -185,6 +197,7 @@ check_2_2_7() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/named" "/etc/bind/named.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -204,6 +217,7 @@ check_2_2_8() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/vsftpd" "/etc/vsftpd.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -230,6 +244,8 @@ check_2_2_9() {
         status="$STATUS_FAIL"
         evidence="${installed} is installed"
     else
+        _require_readable "$id" "/usr/sbin/apache2" "/etc/apache2/apache2.conf" \
+            "/usr/sbin/nginx" "/etc/nginx/nginx.conf" || return 0
         evidence="No HTTP server is installed"
     fi
 
@@ -264,6 +280,7 @@ check_2_2_10() {
         status="$STATUS_FAIL"
         evidence="${installed} is installed"
     else
+        _require_readable "$id" "/usr/sbin/dovecot" "/etc/dovecot/dovecot.conf" || return 0
         evidence="No IMAP or POP3 server is installed"
     fi
 
@@ -279,10 +296,11 @@ check_2_2_11() {
     if package_is_installed "$pkg"; then
         status="$STATUS_FAIL"
         evidence="${pkg} is installed"
-    elif file_exists "/usr/sbin/smbd" || file_exists "/etc/samba/smb.conf"; then
+    elif file_exists "/usr/sbin/smbd"; then
         status="$STATUS_FAIL"
-        evidence="${pkg} binary or configuration found"
+        evidence="${pkg} binary found at /usr/sbin/smbd"
     else
+        _require_readable "$id" "/usr/sbin/smbd" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -302,6 +320,7 @@ check_2_2_12() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/squid" "/etc/squid/squid.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -321,6 +340,7 @@ check_2_2_13() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/snmpd" "/etc/snmp/snmpd.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
@@ -340,10 +360,24 @@ check_2_2_14() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary or configuration found"
     else
+        _require_readable "$id" "/usr/sbin/ypserv" "/etc/yp.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 
     record_result "$id" "$status" "$evidence"
+}
+
+_only_loopback() {
+    local loopback='127\.[0-9.]+|::1'
+    local addresses=()
+    local address
+
+    read -ra addresses <<< "${1//[;,]/ }"
+    (( ${#addresses[@]} > 0 )) || return 1
+
+    for address in "${addresses[@]}"; do
+        [[ "$address" =~ ^(${loopback}|\[(${loopback})\](:[0-9]+)?|localhost|loopback-only)$ ]] || return 1
+    done
 }
 
 check_2_2_15() {
@@ -351,39 +385,30 @@ check_2_2_15() {
     local status="$STATUS_PASS"
     local evidence=""
 
-    local listening_external=""
+    local listeners
+    local listeners_known="true"
+    listeners=$(external_listeners) || listeners_known="false"
 
-    if run_cmd ss -lntp | grep -qE ':25\s' 2>/dev/null; then
-        local listeners
-        listeners=$(run_cmd ss -lntp | grep -E ':25\s' 2>/dev/null) || true
-
-        if echo "$listeners" | grep -qvE '127\.0\.0\.1:25|::1:25|\[::1\]:25|\*:25'; then
-            local bound_addrs
-            bound_addrs=$(echo "$listeners" | awk '{print $4}')
-            if echo "$bound_addrs" | grep -qvE '^127\.0\.0\.1:|^\[::1\]:|^::1:'; then
-                listening_external="true"
-            fi
-        fi
-    fi
-
-    if [[ "$listening_external" == "true" ]]; then
+    if grep -qx "tcp 25" <<< "$listeners"; then
         status="$STATUS_FAIL"
         evidence="MTA is listening on non-loopback interface on port 25"
         record_result "$id" "$status" "$evidence"
         return
     fi
 
+    _require_readable "$id" "/etc/postfix/main.cf" || return 0
+
     local main_cf
-    main_cf=$(read_file "/etc/postfix/main.cf" 2>/dev/null) || true
+    main_cf=$(read_file "/etc/postfix/main.cf") || true
 
     if [[ -n "$main_cf" ]]; then
         local inet_interfaces
-        inet_interfaces=$(echo "$main_cf" | grep -Ei '^\s*inet_interfaces\s*=' | tail -1 | awk -F= '{print $2}' | tr -d ' ') || true
+        inet_interfaces=$(sed -nE 's/^\s*inet_interfaces\s*=\s*//p' <<< "$main_cf" | tail -1)
 
         if [[ -z "$inet_interfaces" ]]; then
             status="$STATUS_FAIL"
             evidence="Postfix inet_interfaces not configured (defaults to all)"
-        elif [[ "$inet_interfaces" == "loopback-only" || "$inet_interfaces" == "localhost" || "$inet_interfaces" == "127.0.0.1" ]]; then
+        elif _only_loopback "$inet_interfaces"; then
             evidence="Postfix configured for local-only (inet_interfaces = ${inet_interfaces})"
         else
             status="$STATUS_FAIL"
@@ -394,32 +419,42 @@ check_2_2_15() {
         return
     fi
 
+    _require_readable "$id" "/etc/exim4/update-exim4.conf.conf" || return 0
+
     local exim_conf
-    exim_conf=$(read_file "/etc/exim4/update-exim4.conf.conf" 2>/dev/null) || true
+    exim_conf=$(read_file "/etc/exim4/update-exim4.conf.conf") || true
 
     if [[ -n "$exim_conf" ]]; then
         local listen_addrs
-        listen_addrs=$(echo "$exim_conf" | grep -Ei '^\s*dc_local_interfaces' | tail -1 | awk -F= "'{print \$2}'" | tr -d "' ") || true
+        listen_addrs=$(sed -nE 's/^\s*dc_local_interfaces=//p' <<< "$exim_conf" | tail -1 | tr -d "\"'")
 
-        if [[ -z "$listen_addrs" || "$listen_addrs" == "127.0.0.1;::1" || "$listen_addrs" == "127.0.0.1" ]]; then
-            evidence="Exim configured for local-only (dc_local_interfaces = ${listen_addrs:-127.0.0.1;::1})"
+        if [[ -z "$listen_addrs" ]]; then
+            status="$STATUS_FAIL"
+            evidence="Exim dc_local_interfaces is empty (listens on every interface)"
+        elif _only_loopback "$listen_addrs"; then
+            evidence="Exim configured for local-only (dc_local_interfaces = ${listen_addrs})"
         else
             status="$STATUS_FAIL"
-            evidence="Exim dc_local_interfaces = ${listen_addrs} (expected 127.0.0.1;::1)"
+            evidence="Exim dc_local_interfaces = ${listen_addrs} (expected 127.0.0.1 ; ::1)"
         fi
 
         record_result "$id" "$status" "$evidence"
         return
     fi
 
-    if file_exists "/usr/sbin/sendmail" || file_exists "/usr/lib/sendmail"; then
+    if [[ "$listeners_known" == "true" ]]; then
+        evidence="Port 25 is not reachable from other hosts"
+    elif file_exists "/usr/sbin/sendmail" || file_exists "/usr/lib/sendmail"; then
         status="$STATUS_WARN"
-        evidence="Sendmail detected but configuration not checked in test mode"
-        record_result "$id" "$status" "$evidence"
-        return
+        evidence="sendmail comes from a mail server other than Postfix or Exim (its configuration is not checked)"
+    elif [[ "$SYSROOT" == "/" ]]; then
+        status="$STATUS_SKIP"
+        evidence="Unable to list listening sockets"
+    else
+        _require_readable "$id" "/usr/sbin/sendmail" "/usr/lib/sendmail" || return 0
+        evidence="No MTA found"
     fi
 
-    evidence="No MTA detected or MTA not listening on port 25"
     record_result "$id" "$status" "$evidence"
 }
 
@@ -439,6 +474,8 @@ check_2_2_16() {
         status="$STATUS_FAIL"
         evidence="${pkg} binary and daemon configuration found"
     else
+        _require_service_links "$id" || return 0
+        _require_readable "$id" "/usr/bin/rsync" "/etc/rsyncd.conf" || return 0
         evidence="${pkg} is not installed"
     fi
 

@@ -35,10 +35,10 @@ clean:
     find . -type f -name "*.pyc" -delete
 
 encrypt TEXT KEY="3":
-    uv run caesar-cipher encrypt "{{TEXT}}" --key {{KEY}}
+    uv run caesar-cipher encrypt --key {{quote(KEY)}} -- {{quote(TEXT)}}
 
 decrypt TEXT KEY="3":
-    uv run caesar-cipher decrypt "{{TEXT}}" --key {{KEY}}
+    uv run caesar-cipher decrypt --key {{quote(KEY)}} -- {{quote(TEXT)}}
 
 crack TEXT:
-    uv run caesar-cipher crack "{{TEXT}}"
+    uv run caesar-cipher crack -- {{quote(TEXT)}}

@@ -6,15 +6,18 @@ ONNX-based inference engine for the 3-model ML ensemble
 
 InferenceEngine loads autoencoder (ae.onnx), random
 forest (rf.onnx), and isolation forest (if.onnx) sessions
-plus RobustScaler parameters (scaler.json) and anomaly
-threshold (threshold.json) from a model directory. predict
-runs all 3 models on a batch of feature vectors: applies
-_scale_for_ae to normalize autoencoder input, computes
-reconstruction MSE for ae scores, extracts attack
+plus the FeatureScaler (scaler.json) and anomaly threshold
+(threshold.json) from a model directory. predict runs all 3
+models on a batch of feature vectors: normalizes autoencoder
+input with the scaler the autoencoder was trained with,
+computes reconstruction MSE for ae scores, extracts attack
 probability from skl2onnx RF output format via _extract_
 rf_proba, and returns raw IF decision scores. Returns
 None when models are unavailable. Each ONNX session uses
-single-threaded execution (inter/intra_op_num_threads=1)
+single-threaded execution (inter/intra_op_num_threads=1).
+version names the loaded models. It is computed from their
+files at load time, because a retrain can replace the files
+while the engine goes on with what it has loaded
 
 Connects to:
   config.py          - settings.model_dir
@@ -22,6 +25,8 @@ Connects to:
   core/ingestion/
     pipeline         - batch inference in scoring stage
   ml/export_onnx     - produces the ONNX model files
+  ml/metadata        - compute_model_version
+  ml/scaler          - FeatureScaler
 """
 
 import json
@@ -32,6 +37,8 @@ from typing import Any
 import numpy as np
 
 from app.core.features.mappings import FEATURE_ORDER
+from ml.metadata import compute_model_version
+from ml.scaler import FeatureScaler
 
 try:
     import onnxruntime as ort
@@ -59,9 +66,9 @@ class InferenceEngine:
         self._ae_session: ort.InferenceSession | None = None
         self._rf_session: ort.InferenceSession | None = None
         self._if_session: ort.InferenceSession | None = None
-        self._scaler_center: np.ndarray | None = None
-        self._scaler_scale: np.ndarray | None = None
+        self._scaler: FeatureScaler | None = None
         self._threshold: float = 0.0
+        self._version: str | None = None
         self._loaded = False
 
         if ort is None:
@@ -88,21 +95,15 @@ class InferenceEngine:
             self._rf_session = ort.InferenceSession(str(rf_path), opts)
             self._if_session = ort.InferenceSession(str(if_path), opts)
 
-            scaler_data = json.loads(scaler_path.read_text())
-
-            stored_names = scaler_data.get("feature_names")
-            if (stored_names is not None and stored_names != list(FEATURE_ORDER)):
-                logger.error(
-                    "Feature ordering mismatch in %s",
-                    scaler_path,
-                )
-                return
-
-            self._scaler_center = np.array(scaler_data["center"], dtype = np.float32)
-            self._scaler_scale = np.array(scaler_data["scale"], dtype = np.float32)
+            self._scaler = FeatureScaler.load_json(scaler_path, FEATURE_ORDER)
 
             threshold_data = json.loads(threshold_path.read_text())
             self._threshold = float(threshold_data["threshold"])
+
+            models = {"ae": ae_path, "rf": rf_path, "if": if_path}
+            self._version = " ".join(
+                f"{name}:{compute_model_version(path)}" for name, path in models.items()
+            )
 
             self._loaded = True
             logger.info("Loaded 3 ONNX models from %s", model_dir)
@@ -123,6 +124,14 @@ class InferenceEngine:
         """
         return self._threshold
 
+    @property
+    def version(self) -> str | None:
+        """
+        Versions of the three loaded models, as the metadata of their
+        training has them
+        """
+        return self._version
+
     def predict(self, batch: np.ndarray) -> dict[str, list[float]] | None:
         """
         Run all 3 models on a batch of feature vectors.
@@ -133,7 +142,7 @@ class InferenceEngine:
         if not self._loaded:
             return None
 
-        ae_input = self._scale_for_ae(batch)
+        ae_input = self._scaler.transform(batch)  # type: ignore[union-attr]
         ae_reconstructed = self._ae_session.run(  # type: ignore[union-attr]
             None, {"features": ae_input})[0]
         ae_errors = np.mean((ae_input - ae_reconstructed)**2, axis = 1)
@@ -150,14 +159,6 @@ class InferenceEngine:
             "rf": rf_proba.tolist(),
             "if": if_scores_raw.tolist(),
         }
-
-    def _scale_for_ae(self, batch: np.ndarray) -> np.ndarray:
-        """
-        Apply RobustScaler transform for autoencoder input
-        """
-        if self._scaler_center is None or self._scaler_scale is None:
-            return batch
-        return (batch - self._scaler_center) / self._scaler_scale  # type: ignore[no-any-return]
 
     @staticmethod
     def _extract_rf_proba(ort_output: list[Any] | np.ndarray) -> np.ndarray:

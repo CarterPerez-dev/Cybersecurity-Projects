@@ -42,32 +42,26 @@ func (s *Store) PutLatest(
 func (s *Store) MergeSymbolMap(
 	ctx context.Context,
 	topic events.Topic,
+	symbol string,
 	payload json.RawMessage,
 ) error {
-	var tick struct {
-		Symbol string `json:"symbol"`
-	}
-	if err := json.Unmarshal(payload, &tick); err != nil || tick.Symbol == "" {
-		return fmt.Errorf("coinbase merge: no symbol in payload")
-	}
-
 	key := keyPrefix + string(topic)
-	err := s.rdb.HSet(ctx, key, tick.Symbol, []byte(payload)).Err()
+	err := s.rdb.HSet(ctx, key, symbol, []byte(payload)).Err()
 	if err == nil {
 		return nil
 	}
 	if !isWrongType(err) {
-		return fmt.Errorf("redis hset %s/%s: %w", topic, tick.Symbol, err)
+		return fmt.Errorf("redis hset %s/%s: %w", topic, symbol, err)
 	}
 	if delErr := s.rdb.Del(ctx, key).Err(); delErr != nil {
 		return fmt.Errorf("redis del legacy %s: %w", key, delErr)
 	}
-	if err := s.rdb.HSet(ctx, key, tick.Symbol, []byte(payload)).
+	if err := s.rdb.HSet(ctx, key, symbol, []byte(payload)).
 		Err(); err != nil {
 		return fmt.Errorf(
 			"redis hset %s/%s after migration: %w",
 			topic,
-			tick.Symbol,
+			symbol,
 			err,
 		)
 	}

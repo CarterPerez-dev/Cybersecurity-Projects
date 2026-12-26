@@ -16,7 +16,6 @@ RUN CGO_ENABLED=0 GOOS=linux \
 FROM gcr.io/distroless/static-debian12:nonroot
 
 COPY --from=builder /app /app
-COPY --from=builder /build/migrations /migrations
 COPY --from=builder /build/config.yaml /config.yaml
 
 USER nonroot:nonroot

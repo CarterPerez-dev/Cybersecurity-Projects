@@ -71,7 +71,9 @@ export function ResultView({
 
         <SpecimenCardSection label="ENDPOINTS">
           <CopyField label="MANAGE" value={token.manage_url} fullWidth />
-          <CopyField label="TRIGGER" value={token.trigger_url} fullWidth />
+          {token.trigger_url ? (
+            <CopyField label="TRIGGER" value={token.trigger_url} fullWidth />
+          ) : null}
         </SpecimenCardSection>
       </SpecimenCard>
 

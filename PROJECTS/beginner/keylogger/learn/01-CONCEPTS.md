@@ -55,7 +55,7 @@ Every keystroke triggers this callback. The function processes the key, determin
 
 2. **Man-in-the-Endpoint** - While TLS protects data in transit, keyloggers capture it before encryption happens. A user typing their password into a perfectly secure HTTPS login form is still compromised if a keylogger is running on their machine.
 
-3. **Session Token Theft** - API keys, OAuth tokens, and session cookies often get pasted from password managers. Keyloggers capture these high-value targets. In 2021, the CodeCov supply chain attack used a keylogger-like technique to steal credentials from CI/CD pipelines.
+3. **Session Token Theft** - API keys, OAuth tokens, and session cookies often get pasted from password managers. Keyloggers capture these high-value targets. Such secrets are also stolen where nobody types them: in 2021, attackers changed the Bash Uploader script of Codecov so that it sent the environment variables of its customers' CI/CD pipelines, tokens and keys included, to a server of their own.
 
 ### Defense Strategies
 

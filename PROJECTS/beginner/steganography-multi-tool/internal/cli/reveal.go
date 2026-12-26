@@ -9,16 +9,23 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"os"
 
+	"github.com/CarterPerez-dev/crypha/internal/config"
 	"github.com/CarterPerez-dev/crypha/internal/engine"
 	"github.com/CarterPerez-dev/crypha/internal/payload"
 	"github.com/CarterPerez-dev/crypha/internal/report"
 	"github.com/spf13/cobra"
 )
 
+const notEncryptedWarning = config.BinaryName + ": warning: " + config.EnvPassphrase +
+	" is set, but this payload is not encrypted, so anyone could have written it"
+
+var errNotEncrypted = errors.New("this payload is not encrypted, so anyone could have written it; leave out -k to read it anyway")
+
 func newRevealCmd() *cobra.Command {
-	var format, in, out, passphrase string
+	var format, in, out string
 
 	cmd := &cobra.Command{
 		Use:   cmdReveal + " [-i] STEGO",
@@ -38,9 +45,18 @@ func newRevealCmd() *cobra.Command {
 				return err
 			}
 
-			res, err := revealWithPassphrase(format, stego, passphraseFromFlagOrEnv(passphrase))
+			pass, err := passphraseFromFlagOrEnv(cmd)
 			if err != nil {
 				return err
+			}
+			res, err := revealWithPassphrase(format, stego, pass)
+			if err != nil {
+				return err
+			}
+			if len(pass) > 0 && !res.Encrypted {
+				if err := reportUnusedKey(cmd); err != nil {
+					return err
+				}
 			}
 
 			if jsonEnabled(cmd) {
@@ -64,37 +80,38 @@ func newRevealCmd() *cobra.Command {
 	f.StringVar(&format, flagFormat, "", "force a carrier format (auto-detect if omitted)")
 	f.StringVarP(&in, flagIn, shortIn, "", "stego input path (or pass as an argument)")
 	f.StringVarP(&out, flagOut, shortOut, "", "write the revealed payload here (default stdout)")
-	f.StringVarP(&passphrase, flagPassphrase, shortPassphrase, "", "passphrase for an encrypted payload")
+	f.StringP(flagPassphrase, shortPassphrase, "", "passphrase for an encrypted payload; an unencrypted one is refused")
 
 	return cmd
 }
 
+func reportUnusedKey(cmd *cobra.Command) error {
+	if cmd.Flags().Changed(flagPassphrase) {
+		return errNotEncrypted
+	}
+	_, err := fmt.Fprintln(cmd.ErrOrStderr(), notEncryptedWarning)
+	return err
+}
+
 func revealWithPassphrase(format string, stego, pass []byte) (engine.RevealResult, error) {
-	for attempt := 0; attempt <= maxPassphraseAttempts; attempt++ {
+	for prompts := 0; ; prompts++ {
 		res, err := engine.Reveal(engine.RevealRequest{Format: format, Stego: stego, Passphrase: pass})
 		if err == nil {
 			return res, nil
 		}
-		if !shouldReprompt(err, attempt) {
+		if prompts == maxPassphraseAttempts || !shouldReprompt(err) {
 			return engine.RevealResult{}, err
 		}
-		entered, perr := promptPassphrase(promptForError(err))
-		if perr != nil {
-			return engine.RevealResult{}, perr
+		pass, err = promptPassphrase(promptForError(err))
+		if err != nil {
+			return engine.RevealResult{}, err
 		}
-		pass = entered
 	}
-	return engine.RevealResult{}, payload.ErrDecrypt
 }
 
-func shouldReprompt(err error, attempt int) bool {
-	if !interactive() {
-		return false
-	}
-	if errors.Is(err, payload.ErrPassphraseRequired) {
-		return true
-	}
-	return errors.Is(err, payload.ErrDecrypt) && attempt < maxPassphraseAttempts
+func shouldReprompt(err error) bool {
+	return interactive() &&
+		(errors.Is(err, payload.ErrPassphraseRequired) || errors.Is(err, payload.ErrDecrypt))
 }
 
 func promptForError(err error) string {

@@ -5,14 +5,20 @@ websocket.py
 WebSocket endpoint streaming real-time threat alerts via
 Redis pub/sub relay
 
-WS /ws/alerts accepts a client connection, subscribes to
-the ALERTS_CHANNEL via a per-client Redis pubsub instance,
-and runs two concurrent tasks: _relay forwards published
-messages as WebSocket text frames, _receive drains client
-messages until disconnect. asyncio.wait with FIRST_
-COMPLETED cancels the other task on disconnect, then
-unsubscribes and closes the pubsub. Per-client subscribers
-ensure correct multi-worker behavior
+WS /ws/alerts subscribes to the ALERTS_CHANNEL via a
+per-client Redis pubsub instance and then accepts the client,
+so an open connection is one that alerts arrive on. _relay
+forwards published messages as WebSocket text frames. Only
+reading shows that a client has left, so _drain does that at
+the same time, and _relay looks every MESSAGE_WAIT_SECONDS
+whether it is done. Per-client subscribers ensure correct
+multi-worker behavior
+
+A client that leaves is no failure and is not logged. If it
+does so before it is accepted, the server raises an OSError
+of its own and has to get it back. If Redis cannot be used,
+the connection is refused or closed, which makes the
+dashboard show it and try again later
 
 Connects to:
   core/alerts       - ALERTS_CHANNEL constant
@@ -21,8 +27,12 @@ Connects to:
 
 import asyncio
 import logging
+from contextlib import suppress
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from redis.asyncio.client import PubSub
+from redis.exceptions import RedisError
+from starlette.websockets import WebSocketState
 
 from app.core.alerts import ALERTS_CHANNEL
 from app.core.redis_manager import redis_manager
@@ -31,6 +41,8 @@ from app.core.redis_manager import redis_manager
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+MESSAGE_WAIT_SECONDS = 1.0
 
 
 @router.websocket("/ws/alerts")
@@ -42,39 +54,47 @@ async def ws_alerts(websocket: WebSocket) -> None:
     Each client gets its own Redis subscriber so this works correctly
     across multiple FastAPI workers.
     """
-    await websocket.accept()
-
     redis = redis_manager.client
     if redis is None:
         await websocket.close(code = 1011, reason = "Redis not available")
         return
 
-    pubsub = redis.pubsub()
-    await pubsub.subscribe(ALERTS_CHANNEL)
-
-    async def _relay() -> None:
-        async for message in pubsub.listen():
-            if message["type"] == "message":
-                await websocket.send_text(message["data"])
-
-    async def _receive() -> None:
-        try:
-            while True:
-                await websocket.receive()
-        except WebSocketDisconnect:
-            pass
-
-    relay_task = asyncio.create_task(_relay())
-    receive_task = asyncio.create_task(_receive())
-
     try:
-        done, pending = await asyncio.wait(
-            [relay_task, receive_task],
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for task in pending:
-            task.cancel()
+        async with redis.pubsub() as pubsub:
+            await pubsub.subscribe(ALERTS_CHANNEL)
+            await websocket.accept()
+            await _relay(pubsub, websocket)
+    except WebSocketDisconnect:
+        logger.debug("WebSocket client lost")
+    except RedisError as exc:
+        logger.warning("Redis cannot be used for alerts: %s", exc)
+        if websocket.client_state is not WebSocketState.DISCONNECTED:
+            with suppress(WebSocketDisconnect):
+                await websocket.close(code = 1011, reason = "Redis not available")
+
+
+async def _relay(pubsub: PubSub, websocket: WebSocket) -> None:
+    """
+    Pass alerts on until the client leaves
+    """
+    leaving = asyncio.create_task(_drain(websocket))
+    try:
+        while True:
+            message = await pubsub.get_message(
+                ignore_subscribe_messages = True,
+                timeout = MESSAGE_WAIT_SECONDS,
+            )
+            if leaving.done():
+                return
+            if message is not None:
+                await websocket.send_text(message["data"])
     finally:
-        await pubsub.unsubscribe(ALERTS_CHANNEL)
-        await pubsub.aclose()  # type: ignore[attr-defined]
-        logger.debug("WebSocket client disconnected")
+        leaving.cancel()
+
+
+async def _drain(websocket: WebSocket) -> None:
+    """
+    Ignore what the client sends until it closes the connection
+    """
+    while (await websocket.receive())["type"] != "websocket.disconnect":
+        pass

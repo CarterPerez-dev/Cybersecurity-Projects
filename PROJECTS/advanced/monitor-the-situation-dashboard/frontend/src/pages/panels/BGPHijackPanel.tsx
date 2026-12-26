@@ -2,20 +2,20 @@
 // BGPHijackPanel.tsx
 
 import { useEffect, useRef, useState } from 'react'
-import { useBgpHijackData } from '@/api/hooks'
-import { useFreshness } from '@/stores/freshness'
+import { useBgpHijackData, useCollectorStatus } from '@/api/hooks'
+import { hijackCountry } from '@/api/types'
 import styles from './BGPHijackPanel.module.scss'
 import { Panel } from './Panel'
 
 const HIJACK_ROW_LIMIT = 6
 const FLASH_DURATION_MS = 600
-const STALE_AFTER_MS = 600_000
 const MS_PER_HOUR = 3_600_000
 const MS_PER_MINUTE = 60_000
 const HOURS_PER_DAY = 24
 
 export function BGPHijackPanel(): React.ReactElement {
   const { items } = useBgpHijackData()
+  const { isStale, lastTickAt } = useCollectorStatus('cfradar')
   const seenIds = useRef<Set<number>>(new Set())
   const [flashIds, setFlashIds] = useState<Set<number>>(new Set())
 
@@ -39,12 +39,6 @@ export function BGPHijackPanel(): React.ReactElement {
 
   const recent = items.slice(0, HIJACK_ROW_LIMIT)
   const now = Date.now()
-
-  const lastTickAt = useFreshness((s) => s.ts.bgp)
-  const isStale =
-    items.length === 0
-      ? undefined
-      : lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
 
   return (
     <Panel
@@ -74,7 +68,7 @@ export function BGPHijackPanel(): React.ReactElement {
             return (
               <tr key={h.id} className={isFlashing ? styles.flash : undefined}>
                 <td className={styles.asn}>{fmtAsn(h.hijackerAsn)}</td>
-                <td className={styles.cc}>{h.enrichment?.country ?? '—'}</td>
+                <td className={styles.cc}>{hijackCountry(h) ?? '—'}</td>
                 <td className={styles.isp} title={h.enrichment?.isp ?? ''}>
                   {h.enrichment?.isp ?? '—'}
                 </td>

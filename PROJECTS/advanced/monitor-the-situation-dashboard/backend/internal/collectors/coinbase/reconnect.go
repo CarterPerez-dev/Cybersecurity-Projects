@@ -56,8 +56,12 @@ func Reconnect(
 			}
 			return err
 		}
+		connectedAt := time.Now()
 		hErr := handler(ctx, conn)
 		_ = conn.Close()
+		if time.Since(connectedAt) >= cfg.MaxInterval {
+			bo.Reset()
+		}
 		if hErr == nil {
 			return nil
 		}

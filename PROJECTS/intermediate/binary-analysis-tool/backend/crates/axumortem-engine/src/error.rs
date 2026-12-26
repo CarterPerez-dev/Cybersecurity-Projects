@@ -9,6 +9,7 @@
 // recognized but unhandled binaries, MissingDependency when
 // a pass requires results from an earlier pass that did not
 // run, PassFailed wrapping the source error from any pass,
+// PassPanicked for a pass that unwound instead of returning,
 // Yara for rule compilation or scan failures, and Io for
 // filesystem operations. The From<std::io::Error> impl
 // enables transparent propagation with the ? operator.
@@ -33,6 +34,9 @@ pub enum EngineError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+
+    #[error("pass '{pass}' panicked: {reason}")]
+    PassPanicked { pass: &'static str, reason: String },
 
     #[error("yara error: {0}")]
     Yara(String),

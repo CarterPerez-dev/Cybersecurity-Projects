@@ -1,15 +1,17 @@
 # =============================================================================
 # AngelaMos | 2026
 # Justfile - AngelusVigil AI Threat Detection
+#
+# Compose reads .env by itself. Most of it only means something inside the
+# containers, so no other recipe gets it, except for what on-host and simulate
+# pick out
 # =============================================================================
 
-set dotenv-load
-set export
 set shell := ["bash", "-uc"]
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+set positional-arguments
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -24,7 +26,7 @@ default:
 
 [group('lint')]
 ruff *ARGS:
-    cd backend && uv run ruff check app/ cli/ ml/ tests/ {{ARGS}}
+    cd backend && uv run ruff check app/ cli/ ml/ tests/ "$@"
 
 [group('lint')]
 ruff-fix:
@@ -32,11 +34,11 @@ ruff-fix:
 
 [group('lint')]
 yang *ARGS:
-    cd backend && uv run yang -rip app/ cli/ ml/ tests/ {{ARGS}}
+    cd backend && uv run yang -rip app/ cli/ ml/ tests/ "$@"
 
 [group('lint')]
 pylint *ARGS:
-    cd backend && uv run pylint app cli ml {{ARGS}}
+    cd backend && uv run pylint app cli ml "$@"
 
 [group('lint')]
 lint: ruff pylint
@@ -47,7 +49,7 @@ lint: ruff pylint
 
 [group('types')]
 mypy *ARGS:
-    cd backend && uv run mypy app/ cli/ ml/ {{ARGS}}
+    cd backend && uv run mypy app/ cli/ ml/ "$@"
 
 [group('types')]
 typecheck: mypy
@@ -58,18 +60,24 @@ typecheck: mypy
 
 [group('test')]
 pytest *ARGS:
-    cd backend && uv run pytest tests/ {{ARGS}}
+    cd backend && uv run pytest tests/ "$@"
 
 [group('test')]
 test: pytest
 
 [group('test')]
 test-v *ARGS:
-    cd backend && uv run pytest tests/ -v {{ARGS}}
+    cd backend && uv run pytest tests/ -v "$@"
 
 [group('test')]
 test-cov:
-    cd backend && uv run pytest tests/ --cov=app --cov=cli --cov=ml --cov-report=term-missing --cov-report=html
+    cd backend && uv run coverage run --source=app,cli,ml -m pytest tests/
+    cd backend && uv run coverage report --show-missing
+    cd backend && uv run coverage html
+
+[group('test')]
+test-frontend *ARGS:
+    cd frontend && pnpm install --frozen-lockfile && pnpm test "$@"
 
 # =============================================================================
 # CI / Quality
@@ -87,15 +95,15 @@ check: ruff mypy
 
 [group('docker')]
 up *ARGS:
-    docker compose up {{ARGS}}
+    docker compose up "$@"
 
 [group('docker')]
 start *ARGS:
-    docker compose up -d {{ARGS}}
+    docker compose up -d "$@"
 
 [group('docker')]
 down *ARGS:
-    docker compose down {{ARGS}}
+    docker compose down "$@"
 
 [group('docker')]
 stop:
@@ -103,7 +111,7 @@ stop:
 
 [group('docker')]
 build *ARGS:
-    docker compose build {{ARGS}}
+    docker compose build "$@"
 
 [group('docker')]
 rebuild:
@@ -111,7 +119,7 @@ rebuild:
 
 [group('docker')]
 logs *SERVICE:
-    docker compose logs -f {{SERVICE}}
+    docker compose logs -f "$@"
 
 [group('docker')]
 ps:
@@ -119,23 +127,28 @@ ps:
 
 [group('docker')]
 shell service='backend':
-    docker compose exec -it {{service}} /bin/bash
+    docker compose exec -it {{quote(service)}} /bin/bash
 
 # =============================================================================
 # Docker Compose (Dev)
 # =============================================================================
 
-[group('dev')]
-dev-up *ARGS:
-    docker compose -f dev.compose.yml up {{ARGS}}
+[doc("Docker would create it as root, and pnpm on the host could not install into it")]
+[private]
+dev-mount-point:
+    @mkdir -p frontend/node_modules
 
 [group('dev')]
-dev-start *ARGS:
-    docker compose -f dev.compose.yml up -d {{ARGS}}
+dev-up *ARGS: dev-mount-point
+    docker compose -f dev.compose.yml up "$@"
+
+[group('dev')]
+dev-start *ARGS: dev-mount-point
+    docker compose -f dev.compose.yml up -d "$@"
 
 [group('dev')]
 dev-down *ARGS:
-    docker compose -f dev.compose.yml down {{ARGS}}
+    docker compose -f dev.compose.yml down "$@"
 
 [group('dev')]
 dev-stop:
@@ -143,7 +156,7 @@ dev-stop:
 
 [group('dev')]
 dev-build *ARGS:
-    docker compose -f dev.compose.yml build {{ARGS}}
+    docker compose -f dev.compose.yml build "$@"
 
 [group('dev')]
 dev-rebuild:
@@ -151,7 +164,7 @@ dev-rebuild:
 
 [group('dev')]
 dev-logs *SERVICE:
-    docker compose -f dev.compose.yml logs -f {{SERVICE}}
+    docker compose -f dev.compose.yml logs -f "$@"
 
 [group('dev')]
 dev-ps:
@@ -159,87 +172,102 @@ dev-ps:
 
 [group('dev')]
 dev-shell service='backend':
-    docker compose -f dev.compose.yml exec -it {{service}} /bin/bash
+    docker compose -f dev.compose.yml exec -it {{quote(service)}} /bin/bash
 
 # =============================================================================
 # Database (Docker)
 # =============================================================================
 
 [group('db')]
-migrate *ARGS:
-    docker compose exec backend uv run alembic upgrade {{ARGS}}
+migrate *ARGS='head':
+    docker compose exec backend python -m alembic upgrade "$@"
 
+[doc("Write a migration for changed models, with the dev stack running")]
 [group('db')]
 migration message:
-    docker compose exec backend uv run alembic revision --autogenerate -m "{{message}}"
+    docker compose -f dev.compose.yml exec --user "$(id -u):$(id -g)" backend python -m alembic revision --autogenerate -m {{quote(message)}}
 
 [group('db')]
 rollback:
-    docker compose exec backend uv run alembic downgrade -1
+    docker compose exec backend python -m alembic downgrade -1
 
 [group('db')]
 db-history:
-    docker compose exec backend uv run alembic history --verbose
+    docker compose exec backend python -m alembic history --verbose
 
 [group('db')]
 db-current:
-    docker compose exec backend uv run alembic current
+    docker compose exec backend python -m alembic current
 
 # =============================================================================
-# Database (Local - no Docker)
+# Backend on the Host (with PostgreSQL and Redis of the dev stack)
 # =============================================================================
+
+[private]
+on-host +COMMAND:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f .env ]; then
+        source .env
+    fi
+    database="${POSTGRES_HOST_PORT:-16969}/${POSTGRES_DB:-angelusvigil}"
+    login="${POSTGRES_USER:-vigil}:${POSTGRES_PASSWORD:-devpassword}"
+    export DATABASE_URL="postgresql+asyncpg://$login@127.0.0.1:$database"
+    export REDIS_URL="redis://127.0.0.1:${REDIS_HOST_PORT:-26969}"
+    export API_KEY="${API_KEY:-dev-test-key}"
+    export HOST=127.0.0.1
+    export PORT="${BACKEND_HOST_PORT:-36969}"
+    cd backend
+    exec "$@"
 
 [group('db-local')]
-migrate-local *ARGS:
-    cd backend && uv run alembic upgrade {{ARGS}}
+migrate-local *ARGS='head':
+    just on-host uv run alembic upgrade "$@"
 
 [group('db-local')]
 migration-local message:
-    cd backend && uv run alembic revision --autogenerate -m "{{message}}"
+    just on-host uv run alembic revision --autogenerate -m {{quote(message)}}
 
 [group('db-local')]
 rollback-local:
-    cd backend && uv run alembic downgrade -1
+    just on-host uv run alembic downgrade -1
 
 [group('db-local')]
 db-history-local:
-    cd backend && uv run alembic history --verbose
+    just on-host uv run alembic history --verbose
 
 [group('db-local')]
 db-current-local:
-    cd backend && uv run alembic current
+    just on-host uv run alembic current
 
-# =============================================================================
-# AngelusVigil CLI
-# =============================================================================
-
+[doc("Run the backend on the port of the one in the dev stack, which has to be stopped")]
 [group('vigil')]
 serve *ARGS:
-    cd backend && uv run python -m app {{ARGS}}
+    just on-host uv run vigil serve "$@"
 
 [group('vigil')]
 vigil-config:
-    cd backend && uv run vigil config
-
-[group('vigil')]
-vigil-health:
-    curl -sf http://localhost:8000/health | python -m json.tool
+    just on-host uv run vigil config
 
 [group('vigil')]
 vigil-train *ARGS:
-    cd backend && uv run vigil train {{ARGS}}
+    just on-host uv run vigil train "$@"
 
 [group('vigil')]
 vigil-replay *ARGS:
-    cd backend && uv run vigil replay {{ARGS}}
+    just on-host uv run vigil replay "$@"
 
 [group('vigil')]
 vigil-download-csic:
     cd backend && uv run python -m ml.download_csic
 
 [group('vigil')]
+vigil-health:
+    @just on-host bash -c 'curl -sf "http://127.0.0.1:$PORT/health" | python3 -m json.tool'
+
+[group('vigil')]
 vigil-status:
-    curl -sf http://localhost:8000/models/status | python -m json.tool
+    @just on-host bash -c 'curl -sf -H "X-API-Key: $API_KEY" "http://127.0.0.1:$PORT/models/status" | python3 -m json.tool'
 
 # =============================================================================
 # Setup
@@ -252,14 +280,27 @@ setup: setup-backend env
 [group('setup')]
 setup-backend:
     @echo "Setting up backend..."
-    cd backend && uv sync --all-groups
+    cd backend && uv sync --all-extras
     @echo "Backend setup complete (with dev + ml deps)!"
 
+[doc("Create .env with random secrets, unless there is one")]
 [group('setup')]
 env:
-    @echo "Creating .env file..."
-    @if [ ! -f .env ]; then cp .env.example .env; echo "Created .env from example"; fi
-    @echo ".env ready! Please update with your values."
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f .env ]; then
+        echo ".env exists and stays as it is"
+        exit 0
+    fi
+    api_key=$(openssl rand -hex 32)
+    postgres_password=$(openssl rand -hex 32)
+    redis_password=$(openssl rand -hex 32)
+    umask 077
+    sed -e "s/^API_KEY=.*/API_KEY=$api_key/" \
+        -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$postgres_password/" \
+        -e "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=$redis_password/" \
+        .env.example > .env
+    echo "Created .env with random secrets"
 
 # =============================================================================
 # Utilities
@@ -284,33 +325,43 @@ clean:
 # Dev-Log (target app for realistic log generation)
 # =============================================================================
 
+[private]
+simulate *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -f .env ]; then
+        source .env
+    fi
+    target="http://localhost:${DEVLOG_HOST_PORT:-58319}"
+    exec python3 dev-log/simulate.py --target "$target" "$@"
+
 [group('devlog')]
 devlog-up *ARGS:
-    cd dev-log && docker compose up -d {{ARGS}}
+    docker compose -f dev-log/compose.yml up -d "$@"
 
 [group('devlog')]
 devlog-down *ARGS:
-    cd dev-log && docker compose down {{ARGS}}
+    docker compose -f dev-log/compose.yml down "$@"
 
 [group('devlog')]
 devlog-build:
-    cd dev-log && docker compose build
+    docker compose -f dev-log/compose.yml build
 
 [group('devlog')]
 devlog-logs:
-    cd dev-log && docker compose logs -f
+    docker compose -f dev-log/compose.yml logs -f
 
 [group('devlog')]
 devlog-simulate mode='mixed' count='100' delay='0.1':
-    python dev-log/simulate.py {{mode}} -n {{count}} -d {{delay}}
+    just simulate {{quote(mode)}} -n {{quote(count)}} -d {{quote(delay)}}
 
 [group('devlog')]
 devlog-normal count='200':
-    python dev-log/simulate.py normal -n {{count}} -d 0.05
+    just simulate normal -n {{quote(count)}} -d 0.05
 
 [group('devlog')]
 devlog-attack count='50':
-    python dev-log/simulate.py mixed -n {{count}} -d 0.1
+    just simulate mixed -n {{quote(count)}} -d 0.1
 
 [group('util')]
 [confirm("Remove all containers, volumes, and build artifacts?")]

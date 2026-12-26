@@ -16,55 +16,53 @@ server {
     access_log /var/log/nginx/access.log main_timed buffer=32k flush=5s;
     error_log /var/log/nginx/error.log warn;
 
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-XSS-Protection "1; mode=block" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+    # Security headers belong in the locations below that serve files. An
+    # add_header up here is lost in every location that has one of its own, and
+    # comes on top of what the backend already sends in the others.
 
-    location /health {
+    # nginx is the edge: pass on the address it saw, never one the client claims.
+    # A location with a proxy_set_header of its own inherits none of these.
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header CF-Connecting-IP "";
+    proxy_read_timeout 30s;
+
+    location = /health {
         access_log off;
+        default_type text/plain;
         return 200 "healthy\n";
-        add_header Content-Type text/plain;
     }
 
-    location /api/ {
+    location ~ ^/(healthz|livez|readyz)$ {
+        access_log off;
         proxy_pass http://canary;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
-        proxy_read_timeout 30s;
+    }
+
+    location ^~ /api/ {
+        proxy_pass http://canary;
         limit_req zone=api_limit burst=20 nodelay;
     }
 
-    location /c/ {
+    # Trigger routes. Every request has to reach the backend: ^~ keeps the regex
+    # locations below from answering paths such as /k/ID/.well-known/..., and
+    # without proxy_ignore_client_abort a visitor who hangs up is dropped here.
+    location ^~ /c/ {
         proxy_pass http://canary;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
-        proxy_read_timeout 30s;
+        proxy_ignore_client_abort on;
     }
 
-    location /k/ {
+    location ^~ /k/ {
         proxy_pass http://canary;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header CF-Connecting-IP $http_cf_connecting_ip;
-        proxy_read_timeout 30s;
+        proxy_ignore_client_abort on;
     }
 
     location /assets/ {
         expires 1y;
         add_header Cache-Control "public, immutable";
+        add_header X-Content-Type-Options "nosniff" always;
         access_log off;
         try_files $uri =404;
     }
@@ -72,11 +70,16 @@ server {
     location ~* \.(jpg|jpeg|png|gif|ico|svg|webp|avif|woff|woff2|ttf|eot|otf)$ {
         expires 1y;
         add_header Cache-Control "public, immutable";
+        add_header X-Content-Type-Options "nosniff" always;
         access_log off;
     }
 
     location / {
         add_header Cache-Control "no-cache, must-revalidate";
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
         try_files $uri $uri/ /index.html;
     }
 

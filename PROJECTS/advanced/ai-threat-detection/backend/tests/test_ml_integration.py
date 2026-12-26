@@ -10,13 +10,16 @@ a pipeline with InferenceEngine. Validates hybrid detection
 mode is set when ML models are present, final_score is in
 [0, 1], rules-only mode falls back to rule score as final
 score, attack lines score higher than benign in hybrid
-mode, and rule_result is preserved alongside ML scores
+mode, rule_result is preserved alongside ML scores, and a
+stored event has the versions of the models that scored it
 
 Connects to:
   core/detection/inference - InferenceEngine
   core/detection/rules     - RuleEngine
   core/ingestion/pipeline  - Pipeline, ScoredRequest
+  core/alerts/dispatcher   - AlertDispatcher
   ml/export_onnx           - model export for fixture
+  ml/metadata              - save_model_metadata
 """
 
 import json
@@ -25,11 +28,14 @@ from pathlib import Path
 import fakeredis.aioredis
 import numpy as np
 import pytest
+from httpx import AsyncClient
 from sklearn.ensemble import (
     IsolationForest,
     RandomForestClassifier,
 )
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.core.alerts.dispatcher import AlertDispatcher
 from app.core.detection.inference import InferenceEngine
 from app.core.detection.rules import RuleEngine
 from app.core.ingestion.pipeline import (
@@ -42,6 +48,7 @@ from ml.export_onnx import (
     export_isolation_forest,
     export_random_forest,
 )
+from ml.metadata import save_model_metadata
 from ml.scaler import FeatureScaler
 
 
@@ -208,3 +215,38 @@ class TestMLIntegration:
         assert len(results) == 1
         assert "SQL_INJECTION" in results[0].rule_result.matched_rules
         assert results[0].rule_result.threat_score > 0
+
+    async def test_stored_event_names_the_models_that_scored_it(
+        self,
+        trained_model_dir: Path,
+        db_engine: AsyncEngine,
+        db_client: AsyncClient,
+    ) -> None:
+        """
+        The versions lead from an event to the training of its models
+        """
+        redis = fakeredis.aioredis.FakeRedis(decode_responses = True)
+        sessions = async_sessionmaker(db_engine, class_ = AsyncSession)
+        async with sessions() as session:
+            await save_model_metadata(session, trained_model_dir, 200)
+        pipeline = Pipeline(
+            redis_client = redis,
+            rule_engine = RuleEngine(),
+            on_result = AlertDispatcher(redis,
+                                        sessions).dispatch,
+            inference_engine = InferenceEngine(str(trained_model_dir)),
+        )
+        await pipeline.start()
+        await pipeline.raw_queue.put(SQLI_LINE)
+        await pipeline.stop()
+
+        [event] = (await db_client.get("/threats")).json()["items"]
+        status = (await db_client.get("/models/status")).json()
+        active = {
+            model["model_type"]: model["version"]
+            for model in status["active_models"]
+        }
+        assert event["model_version"] == (
+            f"ae:{active['autoencoder']} rf:{active['random_forest']}"
+            f" if:{active['isolation_forest']}"
+        )

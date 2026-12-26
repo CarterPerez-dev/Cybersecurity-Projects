@@ -11,6 +11,11 @@ and RateLimitDep dependency injection for one-off limits. Includes
 lifespan setup with init()/close() and Redis storage configuration.
 Defines 12 routes across auth, public, and user endpoint groups.
 
+No proxy runs in front of this app, so uvicorn must not read proxy
+headers. By default it takes the client address from X-Forwarded-For
+for requests from the same machine, and then anyone who tries the app
+locally gets a new limit with every made-up header.
+
 Connects to:
   __init__.py - imports RateLimiter, settings, ScopedRateLimiter
   types.py - imports Algorithm, FingerprintLevel
@@ -18,12 +23,15 @@ Connects to:
 
 from __future__ import annotations
 
+import os
 import uvicorn
 from contextlib import asynccontextmanager
+from typing import Annotated
 
 from fastapi import (
     Depends,
     FastAPI,
+    Form,
     Request,
 )
 from fastapi_420 import (
@@ -38,14 +46,15 @@ from fastapi_420 import (
 from fastapi_420.types import Algorithm, FingerprintLevel
 
 
+REDIS_PORT = os.environ.get("REDIS_PORT", "6767")
+
 storage_settings = StorageSettings(
-    REDIS_URL = "redis://localhost:6767/0",
+    REDIS_URL = f"redis://localhost:{REDIS_PORT}/0",
     MEMORY_MAX_KEYS = 50_000,
 )
 
 fingerprint_settings = FingerprintSettings(
     LEVEL = FingerprintLevel.NORMAL,
-    TRUST_X_FORWARDED_FOR = True,
 )
 
 settings = RateLimiterSettings(
@@ -89,12 +98,6 @@ auth_limiter = ScopedRateLimiter(
     },
 )
 
-public_limiter = ScopedRateLimiter(
-    prefix = "/public",
-    default_rules = ["100/minute",
-                     "1000/hour"],
-)
-
 user_limiter = ScopedRateLimiter(
     prefix = "/api",
     default_rules = ["60/minute",
@@ -107,7 +110,12 @@ user_limiter = ScopedRateLimiter(
 
 
 @app.post("/auth/login", dependencies = [Depends(auth_limiter)])
-async def login(username: str, password: str):
+async def login(
+    username: Annotated[str,
+                        Form()],
+    password: Annotated[str,
+                        Form()],
+):
     """
     Strict rate limit: 3/minute, 10/hour
     Prevents brute force attacks
@@ -116,7 +124,14 @@ async def login(username: str, password: str):
 
 
 @app.post("/auth/register", dependencies = [Depends(auth_limiter)])
-async def register(username: str, email: str, password: str):
+async def register(
+    username: Annotated[str,
+                        Form()],
+    email: Annotated[str,
+                     Form()],
+    password: Annotated[str,
+                        Form()],
+):
     """
     Very strict: 2/minute, 5/hour
     Prevents mass account creation
@@ -125,7 +140,7 @@ async def register(username: str, email: str, password: str):
 
 
 @app.post("/auth/forgot-password", dependencies = [Depends(auth_limiter)])
-async def forgot_password(email: str):
+async def forgot_password(email: Annotated[str, Form()]):
     """
     Very strict: 2/minute, 5/hour
     Prevents email bombing
@@ -155,7 +170,7 @@ async def search(request: Request, q: str):
 @app.get("/api/me", dependencies = [Depends(user_limiter)])
 async def get_current_user():
     """
-    Standard user endpoint: 60/minute
+    Standard user endpoint: 60/minute, shared with /api/dashboard
     """
     return {"user_id": 123, "username": "johndoe"}
 
@@ -166,7 +181,7 @@ async def get_current_user():
 )
 async def dashboard():
     """
-    Standard user endpoint: 60/minute
+    Standard user endpoint: 60/minute, shared with /api/me
     """
     return {"stats": {"visits": 1000, "conversions": 50}}
 
@@ -231,4 +246,4 @@ async def health():
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host = "0.0.0.0", port = 8000)
+    uvicorn.run(app, host = "0.0.0.0", port = 8000, proxy_headers = False)

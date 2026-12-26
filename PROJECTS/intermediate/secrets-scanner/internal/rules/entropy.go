@@ -4,44 +4,40 @@ entropy.go
 
 Shannon entropy calculation and high-entropy token extraction
 
-ShannonEntropy computes the information density of a string within a given
-character set (Base64, hex, or alphanumeric). DetectCharset classifies a
-string so the right charset can be chosen automatically.
-ExtractHighEntropyTokens splits a line into charset-delimited tokens and
-returns only those meeting a minimum length and entropy threshold.
+ShannonEntropy measures how unpredictable the characters of a string are, in
+bits per character. It adds up the character counts in sorted order: a sum of
+floating point numbers depends on their order, and a map has a new one each
+time, so the same secret would get a different last digit in every report.
+
+ExtractHighEntropyTokens cuts a line into runs of characters from one charset
+and returns only those meeting a minimum length and entropy threshold.
 
 Key exports:
-  ShannonEntropy - computes entropy for a string filtered to a given charset
-  DetectCharset - classifies a string as hex, base64, or alphanumeric
+  ShannonEntropy - computes the entropy of a whole string, symbols included
   ExtractHighEntropyTokens - returns all tokens above a length and entropy threshold
   EntropyToken - value + entropy score pair returned by ExtractHighEntropyTokens
 
 Connects to:
-  engine/detector.go - calls all three functions during chunk scanning
-  rules/builtin.go - uses the charset constants in rule entropy thresholds
+  engine/detector.go - calls both functions during chunk scanning
 */
 
 package rules
 
 import (
+	"maps"
 	"math"
-	"strings"
+	"slices"
+	"unicode/utf8"
 )
 
 const (
-	Base64Charset       = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_"
-	HexCharset          = "0123456789abcdefABCDEF"
-	AlphanumericCharset = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-
-	CharsetNameHex          = "hex"
-	CharsetNameBase64       = "base64"
-	CharsetNameAlphanumeric = "alphanumeric"
+	Base64Charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_"
+	HexCharset    = "0123456789abcdefABCDEF"
 )
 
 var (
-	base64Set       = buildCharsetSet(Base64Charset)
-	hexSet          = buildCharsetSet(HexCharset)
-	alphanumericSet = buildCharsetSet(AlphanumericCharset)
+	base64Set = buildCharsetSet(Base64Charset)
+	hexSet    = buildCharsetSet(HexCharset)
 )
 
 type EntropyToken struct {
@@ -49,72 +45,19 @@ type EntropyToken struct {
 	Entropy float64
 }
 
-func ShannonEntropy(data, charset string) float64 {
-	if len(data) == 0 {
-		return 0.0
-	}
-
-	filtered := data
-	if charset != "" {
-		cs := charsetSet(charset)
-		var b strings.Builder
-		b.Grow(len(data))
-		for _, c := range data {
-			if cs[c] {
-				b.WriteRune(c)
-			}
-		}
-		filtered = b.String()
-		if len(filtered) == 0 {
-			return 0.0
-		}
-	}
-
+func ShannonEntropy(data string) float64 {
 	freq := make(map[rune]int)
-	for _, c := range filtered {
+	for _, c := range data {
 		freq[c]++
 	}
 
-	length := float64(len([]rune(filtered)))
+	length := float64(utf8.RuneCountInString(data))
 	entropy := 0.0
-	for _, count := range freq {
+	for _, count := range slices.Sorted(maps.Values(freq)) {
 		p := float64(count) / length
-		if p > 0 {
-			entropy -= p * math.Log2(p)
-		}
+		entropy -= p * math.Log2(p)
 	}
 	return entropy
-}
-
-func DetectCharset(s string) string {
-	hexCount := 0
-	b64Count := 0
-	total := 0
-
-	for _, c := range s {
-		total++
-		if hexSet[c] {
-			hexCount++
-		}
-		if base64Set[c] {
-			b64Count++
-		}
-	}
-
-	if total == 0 {
-		return CharsetNameAlphanumeric
-	}
-
-	hexRatio := float64(hexCount) / float64(total)
-	b64Ratio := float64(b64Count) / float64(total)
-
-	if hexRatio == 1.0 && isAllHexChars(s) {
-		return CharsetNameHex
-	}
-	if b64Ratio >= 0.95 {
-		return CharsetNameBase64
-	}
-	return CharsetNameAlphanumeric
 }
 
 func ExtractHighEntropyTokens(
@@ -133,7 +76,7 @@ func ExtractHighEntropyTokens(
 		} else {
 			if len(current) >= minLen {
 				token := string(current)
-				ent := ShannonEntropy(token, charset)
+				ent := ShannonEntropy(token)
 				if ent >= threshold {
 					tokens = append(tokens, EntropyToken{
 						Value:   token,
@@ -147,7 +90,7 @@ func ExtractHighEntropyTokens(
 
 	if len(current) >= minLen {
 		token := string(current)
-		ent := ShannonEntropy(token, charset)
+		ent := ShannonEntropy(token)
 		if ent >= threshold {
 			tokens = append(tokens, EntropyToken{
 				Value:   token,
@@ -165,8 +108,6 @@ func charsetSet(charset string) map[rune]bool {
 		return base64Set
 	case HexCharset:
 		return hexSet
-	case AlphanumericCharset:
-		return alphanumericSet
 	default:
 		return buildCharsetSet(charset)
 	}
@@ -178,15 +119,4 @@ func buildCharsetSet(charset string) map[rune]bool {
 		s[c] = true
 	}
 	return s
-}
-
-func isAllHexChars(s string) bool {
-	for _, c := range s {
-		if !((c >= '0' && c <= '9') ||
-			(c >= 'a' && c <= 'f') ||
-			(c >= 'A' && c <= 'F')) {
-			return false
-		}
-	}
-	return true
 }

@@ -7,9 +7,9 @@ require "./builder"
 require "./policy"
 
 module CRE::Policy::Dsl
-  # Top-level-feeling DSL for declaring policies. Users opt in:
+  # Top-level-feeling DSL for declaring policies. Files in policies/ opt in:
   #
-  #     require "cre/policy/dsl"
+  #     require "../src/cre/policy/dsl"
   #     include CRE::Policy::Dsl
   #
   #     policy "production-aws-secrets" do

@@ -3,9 +3,47 @@
 schemas.py
 """
 
-from pydantic import BaseModel, Field
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from rveng.api.limits import DEFAULT_SESSION, MAX_ANSWER_LEN, MAX_SESSION_LEN
+
+
+class ManifestModel(BaseModel):
+    """
+    A part of challenge.json, where a value of the wrong type is an error
+    """
+
+    model_config = ConfigDict(strict = True)
+
+
+class FoundValueAnswer(ManifestModel):
+    category: Literal["found_value"]
+    expected: int | str
+
+
+class IdentifiedSymbolAnswer(ManifestModel):
+    category: Literal["identified_symbol"]
+    name: str
+
+
+class PatchedBytesAnswer(ManifestModel):
+    category: Literal["patched_bytes"]
+    offset: int
+    patch: str
+
+
+ManifestAnswer = FoundValueAnswer | IdentifiedSymbolAnswer | PatchedBytesAnswer
+
+
+class ChallengeManifest(ManifestModel):
+    id: str
+    module: str
+    title: str
+    mission: str
+    answer: Annotated[ManifestAnswer, Field(discriminator = "category")]
+    gate: int | None = None
 
 
 class ChallengeSummary(BaseModel):

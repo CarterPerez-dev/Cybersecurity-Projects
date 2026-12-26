@@ -13,9 +13,19 @@ exports all three to ONNX (ae.onnx, rf.onnx, if.onnx)
 plus scaler.json and threshold.json, runs validate_ensemble
 against the held-out test set with PR-AUC and F1 quality
 gates, and logs all parameters, metrics, and artifacts to
-MLflow via VigilExperiment. Returns a TrainingResult
-dataclass aggregating per-model metrics, gate status,
-output directory, and MLflow run ID
+MLflow via VigilExperiment. The autoencoder's threshold
+percentile and the weights the gates score with come from
+settings. Returns a TrainingResult dataclass aggregating
+per-model metrics, gate status, output directory, and MLflow
+run ID
+
+The backend loads whatever is in the output directory at its
+next start. New models are therefore exported and validated
+in a staging directory and only moved over the old ones once
+they passed the gates. The staging directory is inside the
+output directory, because that is a volume of its own in
+Docker, and a file can only be moved in one step within a
+filesystem
 
 Connects to:
   ml/experiment         - VigilExperiment context manager
@@ -33,6 +43,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
@@ -64,6 +75,15 @@ RF_FILENAME = "rf.onnx"
 IF_FILENAME = "if.onnx"
 SCALER_FILENAME = "scaler.json"
 THRESHOLD_FILENAME = "threshold.json"
+ARTIFACT_FILENAMES = (
+    AE_FILENAME,
+    RF_FILENAME,
+    IF_FILENAME,
+    SCALER_FILENAME,
+    THRESHOLD_FILENAME,
+)
+
+STAGING_PREFIX = ".staging-"
 
 
 @dataclass
@@ -84,7 +104,8 @@ class TrainingResult:
 class TrainingOrchestrator:
     """
     End-to-end training pipeline that splits data, trains all 3 models,
-    exports to ONNX, validates the ensemble, and logs to MLflow
+    exports to ONNX, validates the ensemble, logs to MLflow, and
+    publishes models that passed the quality gates
     """
     def __init__(
         self,
@@ -122,7 +143,14 @@ class TrainingOrchestrator:
             self._experiment_name,
             tracking_uri = settings.mlflow_tracking_uri,
         )
-        with tracked_run as experiment:
+        with (
+                tracked_run as experiment,
+                TemporaryDirectory(
+                    prefix = STAGING_PREFIX,
+                    dir = self._output_dir,
+                ) as staging_name,
+        ):
+            staging = Path(staging_name)
             experiment.log_params(
                 {
                     "epochs": self._epochs,
@@ -147,16 +175,17 @@ class TrainingOrchestrator:
             if_result = self._train_if(split.X_normal_train)
             if_metrics = if_result["metrics"]
 
-            self._export_models(ae_result, rf_result, if_result)
+            self._export_models(staging, ae_result, rf_result, if_result)
 
             experiment.log_metrics(ae_metrics)
             experiment.log_metrics({f"rf_{k}": v for k, v in rf_metrics.items()})
 
             try:
                 ensemble = validate_ensemble(
-                    self._output_dir,
+                    staging,
                     split.X_test,
                     split.y_test,
+                    ensemble_weights = settings.ensemble_weights,
                 )
                 experiment.log_metrics(
                     {
@@ -173,14 +202,15 @@ class TrainingOrchestrator:
                 ensemble = None
                 passed = False
 
-            for name in (
-                    AE_FILENAME,
-                    RF_FILENAME,
-                    IF_FILENAME,
-                    SCALER_FILENAME,
-                    THRESHOLD_FILENAME,
-            ):
-                experiment.log_artifact(self._output_dir / name)
+            for name in ARTIFACT_FILENAMES:
+                experiment.log_artifact(staging / name)
+
+            if passed:
+                for name in ARTIFACT_FILENAMES:
+                    (staging / name).replace(self._output_dir / name)
+                logger.info("Published models to %s", self._output_dir)
+            else:
+                logger.warning("Models rejected by the quality gates")
 
             run_id = experiment.run_id
 
@@ -213,6 +243,7 @@ class TrainingOrchestrator:
             X_normal,
             epochs = self._epochs,
             batch_size = self._batch_size,
+            percentile = settings.ae_threshold_percentile,
         )
 
     def _train_rf(self, X: np.ndarray, y: np.ndarray) -> dict[str, Any]:
@@ -235,8 +266,9 @@ class TrainingOrchestrator:
         )
         return train_isolation_forest(X_normal)
 
+    @staticmethod
     def _export_models(
-        self,
+        directory: Path,
         ae_result: dict[str,
                         Any],
         rf_result: dict[str,
@@ -249,14 +281,14 @@ class TrainingOrchestrator:
         """
         export_autoencoder(
             ae_result["model"],
-            self._output_dir / AE_FILENAME,
+            directory / AE_FILENAME,
         )
         ae_result["scaler"].save_json(
-            self._output_dir / SCALER_FILENAME,
+            directory / SCALER_FILENAME,
             feature_names = list(FEATURE_ORDER),
         )
         threshold_data = {"threshold": ae_result["threshold"]}
-        (self._output_dir / THRESHOLD_FILENAME).write_text(
+        (directory / THRESHOLD_FILENAME).write_text(
             json.dumps(threshold_data,
                        indent = 2)
         )
@@ -264,13 +296,11 @@ class TrainingOrchestrator:
         export_random_forest(
             rf_result["model"],
             N_FEATURES,
-            self._output_dir / RF_FILENAME,
+            directory / RF_FILENAME,
         )
 
         export_isolation_forest(
             if_result["model"],
             N_FEATURES,
-            self._output_dir / IF_FILENAME,
+            directory / IF_FILENAME,
         )
-
-        logger.info("Exported models to %s", self._output_dir)

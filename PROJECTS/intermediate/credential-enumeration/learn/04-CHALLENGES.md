@@ -10,7 +10,7 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 
 **What to build:** A new collector module that scans for container runtime credentials beyond what the apptoken collector already checks for Docker.
 
-**Why it's useful:** Container runtimes like Podman, containerd, and container orchestration tools store authentication and configuration data in the home directory. Podman uses `~/.config/containers/auth.json` for registry authentication. Buildah and Skopeo share the same credential store. Container-specific kubeconfig overrides may exist at `~/.config/containers/containers.conf`.
+**Why it's useful:** Container runtimes like Podman, containerd, and container orchestration tools store authentication and configuration data in the home directory. Podman reads registry logins from `~/.config/containers/auth.json`, but on Linux it only writes them there if `--authfile` or `REGISTRY_AUTH_FILE` points to that file. By default they go to `$XDG_RUNTIME_DIR/containers/auth.json` and are gone after a reboot. Buildah and Skopeo share the same credential store. `~/.config/containers/containers.conf` can set environment variables for every container.
 
 **Skills you'll practice:**
 - Adding a new collector to the modular architecture
@@ -18,12 +18,13 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 - Understanding container runtime credential storage
 
 **Hints:**
-- Follow the pattern: add Category value, add to config arrays, create collector file, wire up in runner
+- Follow the pattern: add Category value, add name, description and scan paths to the arrays in config.nim, create collector file, wire up in runner. The compiler tells you which of these is still missing
+- Run `credenum --dry-run` to see your module and its paths in the list
 - Check `~/.config/containers/` for auth.json, registries.conf, and containers.conf
 - Check for `~/.config/podman/` if it exists
 - The Docker auth scanning logic in apptoken.nim is a good reference for registry auth parsing
 
-**How to test:** Add Podman/container fixture files to `tests/docker/planted/.config/containers/` and add checks to `validate.sh`.
+**How to test:** Add a suite to `tests/` that plants an `auth.json` with and without a login, as `tests/test_apptoken.nim` does. Then plant the file in `tests/docker/plant.sh` and add a check to `validate.sh`.
 
 ### 2. Add CSV Output Format
 
@@ -40,6 +41,7 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 - Add `fmtCsv` to the `OutputFormat` enum
 - Create `output/csv.nim` with columns: severity, category, path, permissions, modified, description
 - Handle CSV escaping: wrap fields in quotes, double any internal quotes
+- CSV has no notation for control characters, so pass paths and descriptions through `printableText` from `output/text.nim`
 - The JSON renderer is a good structural reference
 
 **How to test:** Run with `--format csv` and import into a spreadsheet. Verify all findings appear and special characters in descriptions don't break parsing.
@@ -48,7 +50,7 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 
 **What to build:** A `--min-severity` flag that filters output to only show findings at or above a given severity level.
 
-**Why it's useful:** In CI pipelines, you might want to fail only on CRITICAL findings. In audit mode, you might want to see everything including INFO. The current tool shows all findings and only uses HIGH/CRITICAL for exit codes.
+**Why it's useful:** In CI pipelines, you might want to fail only on CRITICAL findings. In audit mode, you might want to see everything including INFO. The current tool shows all findings and exits with 1 as soon as one is HIGH or CRITICAL.
 
 **Skills you'll practice:**
 - CLI argument parsing in Nim
@@ -195,7 +197,7 @@ Extension ideas organized by difficulty. Each challenge builds on the existing c
 
 **What to build:** Track credential file age and flag credentials that haven't been rotated within a policy window.
 
-**Why it's useful:** A properly permissioned AWS credential file that hasn't been rotated in 18 months is still a risk. Many compliance frameworks (SOC 2, PCI DSS) require credential rotation. This extends the tool from "is it exposed?" to "is it stale?"
+**Why it's useful:** A properly permissioned AWS credential file that hasn't been rotated in 18 months is still a risk. PCI DSS requires that the passwords of application and system accounts are changed periodically (8.6.3), and a SOC 2 Type 2 audit tests whether a company keeps to the rotation policy it has set for itself. This extends the tool from "is it exposed?" to "is it stale?"
 
 **Skills you'll practice:**
 - Date and time analysis against policy thresholds
@@ -366,7 +368,7 @@ Hash credential files and compare against a known-good baseline. If a credential
 
 Map each finding type to specific compliance framework controls:
 - SOC 2 CC6.1 (Logical and Physical Access Controls)
-- PCI DSS 8.2 (Authentication Policies)
+- PCI DSS 8.6.2 (No Hard Coded Passwords in Scripts and Configuration Files)
 - CIS Controls 5.2 (Use Unique Passwords)
 - NIST 800-53 IA-5 (Authenticator Management)
 
@@ -374,11 +376,11 @@ Output a compliance-focused report that shows which controls have findings.
 
 ## Getting Help
 
-**Debugging the scanner:** Run with `--verbose` to see all scanned paths including modules with zero findings. This helps identify if a module is looking in the wrong directory or if the target path is incorrect.
+**Debugging the scanner:** Run with `--verbose` to see all scanned paths including modules with zero findings. This helps identify if a module is looking in the wrong directory or if the target path is incorrect. `--dry-run` prints the same paths without scanning. An excluded path is in neither list.
 
 **Debugging a collector:** Add temporary `echo` statements before submitting the finding. Nim's stdlib `echo` works in `{.push raises: [].}` files without wrapping in try/except because `echo` is treated specially by the compiler.
 
-**Debugging the test suite:** Run `just test` for unit tests. If a specific test fails, the test output shows which `check` assertion failed and the expected vs actual values. For integration tests, `docker run --rm -it credenum-test bash` gives you a shell in the test container where you can run credenum manually.
+**Debugging the test suite:** Run `just test` for unit tests. If a specific test fails, the test output shows which `check` assertion failed and the expected vs actual values. For integration tests, `docker run --rm -it credenum-test bash` gives you a shell in the test container where you can run credenum manually, for example with `--target homes/exposed`. The same homes can be created without Docker with `tests/docker/plant.sh <directory>`.
 
 **Understanding Nim:** If you're new to Nim, the key concepts that appear in this codebase are:
 - Procedures (`proc`) are functions

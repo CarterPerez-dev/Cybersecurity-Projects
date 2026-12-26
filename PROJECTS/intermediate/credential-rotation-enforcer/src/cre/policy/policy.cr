@@ -9,20 +9,11 @@ module CRE::Policy
   enum Action
     RotateImmediately
     NotifyOnly
-    Quarantine
   end
 
   enum Channel
     Telegram
-    Email
     StructuredLog
-    PagerDuty
-  end
-
-  enum Trigger
-    OnRotationFailure
-    OnDriftDetected
-    OnPolicyViolation
   end
 
   alias Matcher = Domain::Credential -> Bool
@@ -35,7 +26,6 @@ module CRE::Policy
     getter warn_at : Time::Span?
     getter enforce_action : Action
     getter notify_channels : Array(Channel)
-    getter triggers : Hash(Trigger, Action)
 
     def initialize(
       @name : String,
@@ -45,7 +35,6 @@ module CRE::Policy
       @warn_at : Time::Span?,
       @enforce_action : Action,
       @notify_channels : Array(Channel),
-      @triggers : Hash(Trigger, Action),
     )
     end
 
@@ -61,10 +50,6 @@ module CRE::Policy
       return false unless w = @warn_at
       age = now - c.rotation_anchor
       age > w && age <= @max_age
-    end
-
-    def trigger_action_for(trigger : Trigger) : Action?
-      @triggers[trigger]?
     end
   end
 

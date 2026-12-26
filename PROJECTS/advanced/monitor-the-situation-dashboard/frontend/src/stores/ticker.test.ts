@@ -30,4 +30,15 @@ describe('useTicker', () => {
     useTicker.getState().push(item)
     expect(useTicker.getState().items).toHaveLength(1)
   })
+
+  it('keeps the last version of an item in its place', () => {
+    const { push } = useTicker.getState()
+    push({ id: 'a', source: 'wiki', headline: 'first wording', ts: 1 })
+    push({ id: 'b', source: 'wiki', headline: 'other', ts: 2 })
+    push({ id: 'a', source: 'wiki', headline: 'second wording', ts: 3 })
+    expect(useTicker.getState().items.map((i) => i.headline)).toEqual([
+      'second wording',
+      'other',
+    ])
+  })
 })

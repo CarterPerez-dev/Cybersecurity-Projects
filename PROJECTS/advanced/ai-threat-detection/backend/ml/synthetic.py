@@ -13,31 +13,36 @@ generate_log4shell_requests (10 JNDI lookup variants),
 generate_ssrf_requests (11 cloud metadata and internal
 service targets), and generate_scanner_requests (11
 vulnerability scanner user-agents). generate_normal_
-requests produces benign traffic across 31 realistic
-paths. generate_mixed_dataset orchestrates all generators,
-converts ParsedLogEntry objects to 35-dim feature vectors
-via extract_request_features and encode_for_inference with
-zeroed windowed features, and returns (X, y) numpy arrays
+requests produces benign traffic from browsers and API
+clients, including the encoded searches, tokens, and hashed
+file names that make ordinary URLs look unusual. Payloads
+are written the way nginx logs them, mostly percent-encoded,
+and are sent to ordinary pages as well as to admin pages, so
+that no path gives an attack away. The generators only decide
+what is requested. generate_mixed_dataset orchestrates them,
+lets as_sessions add clients, times, and answers, and returns
+(X, y) numpy arrays of 35-dim feature vectors.
+complete_with_synthetic adds such a dataset to the vectors of
+live requests
 
 Connects to:
-  core/features/extractor - extract_request_features
-  core/features/encoder   - encode_for_inference
-  core/features/mappings  - WINDOWED_FEATURE_NAMES
   core/ingestion/parsers  - ParsedLogEntry
-  cli/main                - used when no CSIC dataset is
-                            available
+  ml/sessions             - bare_request, as_sessions,
+                            vectorize
+  cli/main                - synthetic part of the training
+                            data
+  api/models_api          - synthetic part of a retrain
 """
 
 import logging
 import random
-from datetime import UTC, datetime, timedelta
+import uuid
+from urllib.parse import quote_plus
 
 import numpy as np
 
-from app.core.features.encoder import encode_for_inference
-from app.core.features.extractor import extract_request_features
-from app.core.features.mappings import WINDOWED_FEATURE_NAMES
 from app.core.ingestion.parsers import ParsedLogEntry
+from ml.sessions import as_sessions, bare_request, vectorize
 
 
 logger = logging.getLogger(__name__)
@@ -183,6 +188,54 @@ NORMAL_PATHS: list[str] = [
     "/docs/api-reference",
     "/status",
     "/feed.xml",
+    "/healthz",
+    "/products/{slug}",
+    "/blog/{slug}",
+    "/orders/{uuid}",
+    "/api/v2/users/{number}/orders/{number}",
+    "/assets/index-{hash}.js",
+    "/assets/{hash}.css",
+    "/media/{hash}/{slug}.jpg",
+    "/files/{slug}%20(final).pdf",
+]
+
+NORMAL_QUERIES: list[str] = [
+    "page={number}",
+    "q={search}",
+    "q={search}&page={number}",
+    "sort=-created_at&limit=50&offset={number}",
+    "variant={number}&ref={slug}",
+    "v={hash}",
+    "token={hash}{hash}{hash}",
+    "since=2026-01-01T00%3A00%3A00Z&ids={number},{number}",
+    "utm_source=newsletter&utm_medium=email&utm_campaign={slug}",
+    "redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&state={hash}",
+]
+
+NORMAL_SEARCHES: list[str] = [
+    "shoes",
+    "sale items",
+    "how to cook rice, step by step",
+    "O'Brien & Sons",
+    "café près de moi",
+    "alice@example.com",
+    "50% off (today only)",
+    "C++ and C#",
+    "price < 100",
+    "rock 'n' roll",
+]
+
+SLUG_WORDS: list[str] = [
+    "alpine",
+    "jacket",
+    "guide",
+    "summer",
+    "wireless",
+    "keyboard",
+    "review",
+    "best",
+    "2026",
+    "how-to",
 ]
 
 NORMAL_UAS: list[str] = [
@@ -196,6 +249,13 @@ NORMAL_UAS: list[str] = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:123.0) Gecko/20100101 Firefox/123.0",
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
     "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+    "curl/8.7.1",
+    "python-requests/2.32.0",
+    "python-httpx/0.28.1",
+    "okhttp/4.12.0",
+    "Go-http-client/2.0",
+    "kube-probe/1.31",
+    "Zapier",
 ]
 
 ATTACK_PATHS: list[str] = [
@@ -216,46 +276,69 @@ ATTACK_PATHS: list[str] = [
     "/debug",
 ]
 
+METHODS: dict[str,
+              int] = {
+                  "GET": 80,
+                  "POST": 10,
+                  "OPTIONS": 4,
+                  "HEAD": 2,
+                  "PUT": 2,
+                  "PATCH": 1,
+                  "DELETE": 1,
+              }
 
-def _random_ip() -> str:
-    """
-    Generate a random public-looking IP address
-    """
-    return f"{random.randint(1, 223)}.{random.randint(0, 255)}.{random.randint(0, 255)}.{random.randint(1, 254)}"
+QUERY_SHARE = 0.4
+ENCODED_SHARE = 0.7
+
+BASELINE_NORMAL = 2000
+BASELINE_ATTACK = 1000
+NORMAL_PER_ATTACK = 2
 
 
-def _random_timestamp() -> datetime:
+def _fill(template: str) -> str:
     """
-    Generate a random timestamp within the last 24 hours
+    Replace the placeholders of a path or query template with random values
     """
-    offset = random.randint(0, 86400)
-    return datetime.now(UTC) - timedelta(seconds = offset)
-
-
-def _make_entry(
-    method: str,
-    path: str,
-    query_string: str,
-    status_code: int,
-    response_size: int,
-    user_agent: str,
-    ip: str | None = None,
-) -> ParsedLogEntry:
-    """
-    Build a ParsedLogEntry with randomized metadata
-    """
-    return ParsedLogEntry(
-        ip = ip or _random_ip(),
-        timestamp = _random_timestamp(),
-        method = method,
-        path = path,
-        query_string = query_string,
-        status_code = status_code,
-        response_size = response_size,
-        referer = "",
-        user_agent = user_agent,
-        raw_line = "",
+    return template.format(
+        number = random.randint(1,
+                                99_999),
+        hash = f"{random.getrandbits(40):010x}",
+        uuid = uuid.UUID(int = random.getrandbits(128)),
+        slug = "-".join(random.sample(SLUG_WORDS,
+                                      3)),
+        search = quote_plus(random.choice(NORMAL_SEARCHES)),
     )
+
+
+def _log_escaped(text: str) -> str:
+    """
+    Escape the characters nginx escapes when it writes a request to the log
+    """
+    return text.replace("\\", "\\x5C").replace('"', "\\x22")
+
+
+def _as_sent(payload: str) -> str:
+    """
+    A query value as it shows up in the log: percent-encoded by most clients,
+    with only its spaces encoded by hand-written tools
+    """
+    if random.random() < ENCODED_SHARE:
+        return quote_plus(payload)
+    return _log_escaped(payload.replace(" ", "%20"))
+
+
+def _random_method() -> str:
+    """
+    An HTTP method, as often as ordinary traffic uses it
+    """
+    return random.choices(list(METHODS), list(METHODS.values()))[0]
+
+
+def _target_path() -> str:
+    """
+    A path an attacker sends requests to, which can be any page of the site
+    """
+    return _fill(random.choice(ATTACK_PATHS + NORMAL_PATHS))
 
 
 def generate_sqli_requests(
@@ -266,34 +349,9 @@ def generate_sqli_requests(
     """
     entries: list[ParsedLogEntry] = []
     for _ in range(n):
-        payload = random.choice(SQLI_PAYLOADS)
-        path = random.choice(ATTACK_PATHS)
-        if random.random() < 0.5:
-            entries.append(
-                _make_entry(
-                    method = "GET",
-                    path = path,
-                    query_string = f"id={payload}",
-                    status_code = random.choice([200,
-                                                 500]),
-                    response_size = random.randint(0,
-                                                   5000),
-                    user_agent = random.choice(NORMAL_UAS),
-                )
-            )
-        else:
-            entries.append(
-                _make_entry(
-                    method = "POST",
-                    path = path,
-                    query_string = f"username={payload}&password=x",
-                    status_code = random.choice([200,
-                                                 403]),
-                    response_size = random.randint(0,
-                                                   2000),
-                    user_agent = random.choice(NORMAL_UAS),
-                )
-            )
+        payload = _as_sent(random.choice(SQLI_PAYLOADS))
+        query = random.choice([f"id={payload}", f"username={payload}&password=x"])
+        entries.append(bare_request(_random_method(), _target_path(), query))
     return entries
 
 
@@ -303,22 +361,13 @@ def generate_xss_requests(
     """
     Generate n requests with XSS payloads
     """
-    entries: list[ParsedLogEntry] = []
-    for _ in range(n):
-        payload = random.choice(XSS_PAYLOADS)
-        path = random.choice(ATTACK_PATHS)
-        entries.append(
-            _make_entry(
-                method = "GET",
-                path = path,
-                query_string = f"q={payload}",
-                status_code = 200,
-                response_size = random.randint(500,
-                                               5000),
-                user_agent = random.choice(NORMAL_UAS),
-            )
-        )
-    return entries
+    return [
+        bare_request(
+            _random_method(),
+            _target_path(),
+            f"q={_as_sent(random.choice(XSS_PAYLOADS))}",
+        ) for _ in range(n)
+    ]
 
 
 def generate_traversal_requests(
@@ -327,23 +376,12 @@ def generate_traversal_requests(
     """
     Generate n requests with path traversal payloads
     """
-    entries: list[ParsedLogEntry] = []
-    for _ in range(n):
-        payload = random.choice(TRAVERSAL_PAYLOADS)
-        entries.append(
-            _make_entry(
-                method = "GET",
-                path = f"/{payload}",
-                query_string = "",
-                status_code = random.choice([200,
-                                             403,
-                                             404]),
-                response_size = random.randint(0,
-                                               1000),
-                user_agent = random.choice(NORMAL_UAS),
-            )
-        )
-    return entries
+    return [
+        bare_request(
+            _random_method(),
+            f"/{_log_escaped(random.choice(TRAVERSAL_PAYLOADS))}",
+        ) for _ in range(n)
+    ]
 
 
 def generate_log4shell_requests(
@@ -352,22 +390,13 @@ def generate_log4shell_requests(
     """
     Generate n requests with Log4Shell JNDI payloads
     """
-    entries: list[ParsedLogEntry] = []
-    for _ in range(n):
-        payload = random.choice(LOG4SHELL_PAYLOADS)
-        path = random.choice(ATTACK_PATHS)
-        entries.append(
-            _make_entry(
-                method = "GET",
-                path = path,
-                query_string = f"cmd={payload}",
-                status_code = 200,
-                response_size = random.randint(0,
-                                               2000),
-                user_agent = payload,
-            )
-        )
-    return entries
+    return [
+        bare_request(
+            _random_method(),
+            _target_path(),
+            f"cmd={_as_sent(random.choice(LOG4SHELL_PAYLOADS))}",
+        ) for _ in range(n)
+    ]
 
 
 def generate_ssrf_requests(
@@ -376,51 +405,23 @@ def generate_ssrf_requests(
     """
     Generate n requests with SSRF target URLs
     """
-    entries: list[ParsedLogEntry] = []
-    for _ in range(n):
-        target = random.choice(SSRF_TARGETS)
-        path = random.choice(ATTACK_PATHS)
-        entries.append(
-            _make_entry(
-                method = "GET",
-                path = path,
-                query_string = f"url={target}",
-                status_code = random.choice([200,
-                                             302]),
-                response_size = random.randint(0,
-                                               3000),
-                user_agent = random.choice(NORMAL_UAS),
-            )
-        )
-    return entries
+    return [
+        bare_request(
+            _random_method(),
+            _target_path(),
+            f"url={_as_sent(random.choice(SSRF_TARGETS))}",
+        ) for _ in range(n)
+    ]
 
 
 def generate_scanner_requests(
     n: int,
 ) -> list[ParsedLogEntry]:
     """
-    Generate n requests mimicking vulnerability scanners
+    Generate n requests of the kind vulnerability scanners probe a site
+    with, which only the scanner's user agent makes suspicious
     """
-    entries: list[ParsedLogEntry] = []
-    for _ in range(n):
-        path = random.choice(ATTACK_PATHS)
-        entries.append(
-            _make_entry(
-                method = random.choice(["GET",
-                                        "HEAD",
-                                        "OPTIONS"]),
-                path = path,
-                query_string = "",
-                status_code = random.choice([200,
-                                             301,
-                                             403,
-                                             404]),
-                response_size = random.randint(0,
-                                               500),
-                user_agent = random.choice(SCANNER_UAS),
-            )
-        )
-    return entries
+    return [bare_request(_random_method(), _target_path()) for _ in range(n)]
 
 
 def generate_normal_requests(
@@ -431,43 +432,15 @@ def generate_normal_requests(
     """
     entries: list[ParsedLogEntry] = []
     for _ in range(n):
-        path = random.choice(NORMAL_PATHS)
-        has_query = random.random() < 0.3
-        query = (f"page={random.randint(1, 20)}" if has_query else "")
+        has_query = random.random() < QUERY_SHARE
         entries.append(
-            _make_entry(
-                method = random.choice(["GET",
-                                        "GET",
-                                        "GET",
-                                        "POST"]),
-                path = path,
-                query_string = query,
-                status_code = random.choice([200,
-                                             200,
-                                             200,
-                                             301,
-                                             304]),
-                response_size = random.randint(200,
-                                               50000),
-                user_agent = random.choice(NORMAL_UAS),
+            bare_request(
+                _random_method(),
+                _fill(random.choice(NORMAL_PATHS)),
+                _fill(random.choice(NORMAL_QUERIES)) if has_query else "",
             )
         )
     return entries
-
-
-def _entries_to_vectors(
-    entries: list[ParsedLogEntry],
-) -> list[list[float]]:
-    """
-    Convert ParsedLogEntry list to 35-dim feature vectors
-    """
-    vectors: list[list[float]] = []
-    for entry in entries:
-        features = extract_request_features(entry)
-        for name in WINDOWED_FEATURE_NAMES:
-            features[name] = 0.0
-        vectors.append(encode_for_inference(features))
-    return vectors
 
 
 def generate_mixed_dataset(
@@ -478,29 +451,29 @@ def generate_mixed_dataset(
     """
     Generate a mixed normal and attack dataset with feature vectors
     """
-    normal = generate_normal_requests(n_normal)
-    normal_vectors = _entries_to_vectors(normal)
-
     per_type = n_attack // 6
-    remainder = n_attack - (per_type * 6)
+    injections = [
+        *generate_sqli_requests(n_attack - per_type * 5),
+        *generate_xss_requests(per_type),
+        *generate_traversal_requests(per_type),
+        *generate_ssrf_requests(per_type),
+    ]
+    random.shuffle(injections)
+    log4shell = generate_log4shell_requests(per_type)
+    scans = generate_scanner_requests(per_type)
 
-    attacks: list[ParsedLogEntry] = []
-    attacks.extend(generate_sqli_requests(per_type + remainder))
-    attacks.extend(generate_xss_requests(per_type))
-    attacks.extend(generate_traversal_requests(per_type))
-    attacks.extend(generate_log4shell_requests(per_type))
-    attacks.extend(generate_ssrf_requests(per_type))
-    attacks.extend(generate_scanner_requests(per_type))
-    attack_vectors = _entries_to_vectors(attacks)
+    normal = as_sessions(generate_normal_requests(n_normal), NORMAL_UAS)
+    attacks = [
+        *as_sessions(injections,
+                     NORMAL_UAS),
+        *as_sessions(log4shell,
+                     NORMAL_UAS + LOG4SHELL_PAYLOADS),
+        *as_sessions(scans,
+                     SCANNER_UAS),
+    ]
 
-    X = np.array(
-        normal_vectors + attack_vectors,
-        dtype = np.float32,
-    )
-    y = np.array(
-        [0] * len(normal_vectors) + [1] * len(attack_vectors),
-        dtype = np.int32,
-    )
+    X = np.array(vectorize(normal) + vectorize(attacks), dtype = np.float32)
+    y = np.array([0] * len(normal) + [1] * len(attacks), dtype = np.int32)
 
     logger.info(
         "Generated dataset: X=%s (normal=%d, attack=%d)",
@@ -510,3 +483,22 @@ def generate_mixed_dataset(
     )
 
     return X, y
+
+
+def complete_with_synthetic(
+    normal: list[list[float]],
+    attack: list[list[float]],
+) -> tuple[np.ndarray,
+           np.ndarray]:
+    """
+    Add generated requests to feature vectors of live ones, so that both
+    classes are present, attacks this site has not seen yet are known, and
+    ordinary requests outnumber attacks
+    """
+    n_attack = BASELINE_ATTACK
+    n_normal = NORMAL_PER_ATTACK * (len(attack) + n_attack) - len(normal)
+    X, y = generate_mixed_dataset(max(n_normal, BASELINE_NORMAL), n_attack)
+
+    live = np.array(normal + attack, dtype = np.float32).reshape(-1, X.shape[1])
+    labels = np.array([0] * len(normal) + [1] * len(attack), dtype = np.int32)
+    return np.concatenate([live, X]), np.concatenate([labels, y])

@@ -3,29 +3,41 @@
 # telegram_bot.cr
 # ===================
 
+require "json"
 require "log"
 require "./telegram"
 require "../engine/event_bus"
+require "../engine/rotation_worker"
 require "../persistence/persistence"
 
 module CRE::Notifiers
   # TelegramBot does long-polling getUpdates and dispatches commands to
   # operator handlers. Two ACL tiers:
   #   - viewer  : read-only commands (/status, /queue, /history, /alerts, /help)
-  #   - operator: viewer + mutating commands (/rotate, /snooze)
+  #   - operator: viewer + mutating commands (/rotate)
   #
   # Authorization is by chat_id; not strictly authentication but adequate for a
   # single-tenant deployment where the bot token + chat IDs live in env vars.
   class TelegramBot
     Log = ::Log.for("cre.telegram_bot")
 
+    HISTORY_SIZE = 10
+
+    # HISTORY_SIZE alerts have to fit into Telegram::MESSAGE_LIMIT.
+    ALERT_LENGTH = 300
+
+    # Has to be the event type under which AuditSubscriber records an alert.
+    ALERT_RECORD = "alert.raised"
+
     @running : Bool
     @last_offset : Int64
+    @username : String?
 
     def initialize(
       @bus : Engine::EventBus,
       @telegram : Telegram,
       @persistence : Persistence::Persistence,
+      @worker : Engine::RotationWorker,
       @viewer_chats : Array(Int64),
       @operator_chats : Array(Int64),
     )
@@ -61,29 +73,45 @@ module CRE::Notifiers
 
     def handle_command(chat_id : Int64, text : String) : String
       return "unauthorized" unless authorized_viewer?(chat_id)
-      cmd, _, rest = text.strip.lstrip('/').partition(' ')
-      case cmd
+      command, _, argument = text.strip.partition(/\s+/)
+      name = command.lchop('/').partition('@').first
+      case name
       when "status"   then status_message
       when "queue"    then queue_message
       when "alerts"   then alerts_message
       when "help", "" then help_message
-      when "rotate"   then handle_rotate(chat_id, rest)
-      when "history"  then history_message(rest)
+      when "rotate"   then handle_rotate(chat_id, argument)
+      when "history"  then history_message(argument)
       else
-        "unknown command: /#{cmd} (try /help)"
+        "unknown command: /#{name} (try /help)"
       end
     end
 
+    # Asks for the bot's own name before it takes any update, so that no command is lost when that
+    # fails.
     def poll_once : Nil
+      username = (@username ||= @telegram.username)
       updates = @telegram.get_updates(offset: @last_offset == 0 ? nil : @last_offset, timeout: 5)
       updates.each do |u|
         @last_offset = u.update_id + 1
         chat_id = u.chat_id
         text = u.text
-        next if chat_id.nil? || text.nil? || !text.starts_with?('/')
-        reply = handle_command(chat_id, text)
-        @telegram.send_message(chat_id, reply) rescue nil
+        next if chat_id.nil? || text.nil? || !text.starts_with?('/') || for_another_bot?(text, username)
+        @telegram.send_message(chat_id, reply_to(chat_id, text)) rescue nil
       end
+    end
+
+    # In a group, '/status@other_bot' is meant for other_bot only, but an administrator gets it too.
+    private def for_another_bot?(text : String, username : String) : Bool
+      _, at, addressee = text.split.first.partition('@')
+      !at.empty? && addressee.compare(username, case_insensitive: true) != 0
+    end
+
+    private def reply_to(chat_id : Int64, text : String) : String
+      handle_command(chat_id, text)
+    rescue ex
+      Log.error(exception: ex) { "telegram command failed: #{text}" }
+      "#{text.split.first} failed; the daemon log has the error"
     end
 
     private def status_message : String
@@ -100,7 +128,13 @@ module CRE::Notifiers
     end
 
     private def alerts_message : String
-      "Alerts inspection is exposed via the audit log; use 'cre audit verify --since=...' from the CLI."
+      entries = @persistence.audit.of_type(ALERT_RECORD, HISTORY_SIZE).reverse
+      return "no alerts in the audit log" if entries.empty?
+      lines = entries.map do |e|
+        alert = JSON.parse(e.payload)["payload"]
+        "- #{e.occurred_at.to_rfc3339} #{alert["severity"]}: #{alert["message"].as_s[0, ALERT_LENGTH]}"
+      end
+      "Last alerts:\n#{lines.join('\n')}"
     end
 
     private def help_message : String
@@ -109,34 +143,37 @@ module CRE::Notifiers
         /status            - quick health summary
         /queue             - active rotations
         /history <id>      - last events for a credential
-        /alerts            - critical alerts pointer
+        /alerts            - last alerts
         /rotate <id>       - force rotation (operator)
       MD
     end
 
-    private def handle_rotate(chat_id : Int64, rest : String) : String
+    private def handle_rotate(chat_id : Int64, argument : String) : String
       return "operator-only command" unless authorized_operator?(chat_id)
-      id_str = rest.strip
-      return "usage: /rotate <credential-id>" if id_str.empty?
-      uuid = UUID.new(id_str) rescue nil
-      return "invalid credential id" if uuid.nil?
-      @bus.publish Events::RotationScheduled.new(uuid, "manual")
-      "rotation scheduled for #{uuid}"
+      with_credential("rotate", argument) do |cred|
+        @worker.ensure_rotatable(cred)
+        @bus.publish Events::RotationScheduled.new(cred.id, "manual", Events::Origin.new("telegram:#{chat_id}"))
+        "rotation scheduled for #{cred.id}"
+      end
+    rescue ex : Engine::RotationRefused | Engine::RotationInFlight
+      "not rotated: #{ex.message}"
     end
 
-    private def history_message(rest : String) : String
-      id_str = rest.strip
-      return "usage: /history <credential-id>" if id_str.empty?
-      uuid = UUID.new(id_str) rescue nil
+    private def history_message(argument : String) : String
+      with_credential("history", argument) do |cred|
+        entries = @persistence.audit.for_target(cred.id, HISTORY_SIZE).reverse
+        next "no audit entries for #{cred.id}" if entries.empty?
+        lines = entries.map { |e| "- #{e.occurred_at.to_rfc3339}: #{e.event_type}" }
+        "Last events for #{cred.name}:\n#{lines.join('\n')}"
+      end
+    end
+
+    private def with_credential(command : String, id : String, & : Domain::Credential -> String) : String
+      return "usage: /#{command} <credential-id>" if id.empty?
+      uuid = UUID.new(id) rescue nil
       return "invalid credential id" if uuid.nil?
       cred = @persistence.credentials.find(uuid)
-      return "credential not found" if cred.nil?
-      latest = @persistence.audit.latest_seq
-      entries = latest > 10 ? @persistence.audit.range(latest - 9, latest) : @persistence.audit.range(1_i64, latest)
-      filtered = entries.select { |e| e.target_id == uuid }
-      return "no audit entries for #{uuid}" if filtered.empty?
-      lines = filtered.last(10).map { |e| "- #{e.occurred_at.to_rfc3339}: #{e.event_type}" }
-      "Last events for #{cred.name}:\n#{lines.join('\n')}"
+      cred ? yield(cred) : "credential not found"
     end
   end
 end

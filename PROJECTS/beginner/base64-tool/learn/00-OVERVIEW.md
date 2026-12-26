@@ -64,6 +64,13 @@ echo "SGVsbG8=" | uv run b64tool decode
 cat encoded_payload.txt | uv run b64tool peel
 ```
 
+When you redirect or pipe the output, you get the plain result instead of a panel, and binary data arrives unchanged:
+
+```bash
+uv run b64tool peel "5957786c636e516f4a33687a63796370" > payload.txt
+# payload.txt: alert('xss')
+```
+
 ## Project Structure
 
 ```
@@ -76,7 +83,7 @@ base64-tool/
 │   ├── peeler.py       # Recursive multi-layer decoding
 │   ├── formatter.py    # Rich terminal output
 │   └── utils.py        # Input resolution, text helpers
-├── tests/              # 78 tests across all modules
+├── tests/              # Unit, property, CLI, and terminal tests
 ├── pyproject.toml      # Python 3.14, typer, rich
 └── Justfile            # Task runner shortcuts
 ```

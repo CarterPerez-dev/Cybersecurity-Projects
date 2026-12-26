@@ -3,10 +3,10 @@
 Server-Sent Events (SSE) Streaming Server for Aenebris testing
 """
 
-import time
 import json
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import time
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class SSEHandler(BaseHTTPRequestHandler):
@@ -22,7 +22,6 @@ class SSEHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
 
@@ -53,7 +52,6 @@ class SSEHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
             self.end_headers()
 
             print(f"[SSE-FAST] Client connected: {self.client_address}")
@@ -68,10 +66,10 @@ class SSEHandler(BaseHTTPRequestHandler):
 
                 self.wfile.write(b"event: done\ndata: complete\n\n")
                 self.wfile.flush()
-                print(f"[SSE-FAST] Stream complete")
+                print("[SSE-FAST] Stream complete")
 
             except (BrokenPipeError, ConnectionResetError):
-                print(f"[SSE-FAST] Client disconnected early")
+                print("[SSE-FAST] Client disconnected early")
             return
 
         self.send_response(200)
@@ -107,8 +105,8 @@ es.addEventListener('tick', (e) => {
 
 
 if __name__ == "__main__":
-    port = 8003
-    server = HTTPServer(("localhost", port), SSEHandler)
+    port = 48203
+    server = ThreadingHTTPServer(("localhost", port), SSEHandler)
     print(f"SSE server running on http://localhost:{port}")
     print("Endpoints:")
     print("  /events      - Continuous SSE stream (1 event/sec)")

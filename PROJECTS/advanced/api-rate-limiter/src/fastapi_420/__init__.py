@@ -7,8 +7,7 @@ Public API surface for fastapi-420
 Re-exports all user-facing classes, functions, and types into
 a single top-level namespace so consumers can write
 "from fastapi_420 import RateLimiter" instead of reaching into
-submodules. The __all__ list defines the 28 public names that
-make up the library's API.
+submodules. The names in the __all__ list are the library's API.
 
 Connects to:
   config.py - re-exports settings classes and get_settings()
@@ -52,6 +51,7 @@ Connects to:
 """
 
 from fastapi_420.config import (
+    DefenseSettings,
     FingerprintSettings,
     RateLimiterSettings,
     StorageSettings,
@@ -85,24 +85,27 @@ from fastapi_420.types import (
     FingerprintData,
     FingerprintLevel,
     Layer,
+    LimitSource,
     RateLimitResult,
     RateLimitRule,
 )
 
 
-__version__ = "1.0.1"
+__version__ = "2.0.0"
 
 __all__ = [
     "HTTP_420_ENHANCE_YOUR_CALM",
     "Algorithm",
     "CircuitBreaker",
     "DefenseMode",
+    "DefenseSettings",
     "EnhanceYourCalm",
     "FingerprintData",
     "FingerprintLevel",
     "FingerprintSettings",
     "Layer",
     "LayeredDefense",
+    "LimitSource",
     "LimiterDep",
     "RateLimitDep",
     "RateLimitError",

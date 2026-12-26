@@ -3,6 +3,8 @@
 // copy.ts
 // ===================
 
+import type { GeoSource } from '@/api'
+
 export const MANAGE_COPY = {
   HEADLINE_QUIET: 'NO MOVEMENT YET',
   HEADLINE_LIVE: 'TRAP TRIPPED',
@@ -12,18 +14,21 @@ export const MANAGE_COPY = {
   PURPOSE_LIVE:
     'At least one visitor has tripped the trap. Below are the recorded events, newest first.',
   PURPOSE_DISABLED:
-    'This specimen still records events for forensic continuity, but no alerts are dispatched. Re-enable from the operator console if needed.',
+    'This specimen still records events for forensic continuity, but no alerts are dispatched. Re-enable it through the admin API if needed.',
   EVENT_LOG_TITLE: 'EVENT LOG',
   EVENT_LOG_EMPTY:
-    'No events recorded yet. When something touches the trigger URL, it will appear here.',
+    'No events recorded yet. When something touches the trap, it will appear here.',
+  EVENT_LOG_LOST:
+    'The trap was touched, but the details could not be stored. The server log says why.',
   EVENT_LOAD_MORE: 'Load older events',
   EVENT_LOADING: 'Loading next page…',
   DELETE_TITLE: 'TERMINATE SPECIMEN',
   DELETE_BODY:
-    'Cascade-deletes this specimen and every event recorded against it. The trigger URL will no longer fire alerts. This action cannot be undone.',
+    'Cascade-deletes this specimen and every event recorded against it. The trap will no longer fire alerts. This action cannot be undone.',
   DELETE_CONFIRM: 'Terminate',
   DELETE_CANCEL: 'Keep alive',
   DELETE_ARM: 'Mark for termination',
+  READ_ONLY: 'read only',
   BACK_TO_INTAKE: 'New specimen',
   NOT_FOUND_HEADLINE: 'DOSSIER NOT FOUND',
   NOT_FOUND_BODY:
@@ -32,9 +37,21 @@ export const MANAGE_COPY = {
   ERROR_BODY: 'Something went wrong fetching this dossier.',
 } as const
 
+export const GEO_CREDIT: Record<GeoSource, { text: string; href: string }> = {
+  dbip: {
+    text: 'IP Geolocation by DB-IP',
+    href: 'https://db-ip.com',
+  },
+  maxmind: {
+    text: 'This product includes GeoLite Data created by MaxMind',
+    href: 'https://www.maxmind.com',
+  },
+}
+
 export const NOTIFY_TONE = {
   sent: 'signal',
   pending: 'paper',
   failed: 'alarm',
   deduped: 'paper',
+  muted: 'paper',
 } as const

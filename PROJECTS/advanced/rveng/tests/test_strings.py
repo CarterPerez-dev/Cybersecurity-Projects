@@ -21,6 +21,7 @@ def test_min_length_filters_short_runs():
 def test_secret_found_in_rodata_at_known_offset(gate_bytes: bytes):
     image = elf.ElfImage(gate_bytes)
     rodata = image.section(".rodata")
+    assert rodata is not None
     got = strings.extract_in_section(image, rodata)
     texts = [s.text for s in got]
     assert "the_flag_is_here" in texts

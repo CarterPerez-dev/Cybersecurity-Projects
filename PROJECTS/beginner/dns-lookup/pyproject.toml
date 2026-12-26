@@ -1,10 +1,10 @@
 [project]
 name = "dnslookup-cli"
-version = "0.1.1"
+version = "0.2.0"
 description = "Professional DNS lookup CLI with beautiful Rich output"
 readme = "README.md"
 requires-python = ">=3.13"
-license = { text = "MIT" }
+license = "AGPL-3.0-or-later"
 authors = [{ name = "CarterPerez-dev", email = "support@certgames.com" }]
 keywords = ["dns", "lookup", "cli", "networking", "security"]
 classifiers = [
@@ -12,7 +12,6 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: System Administrators",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3.13",
     "Topic :: Internet :: Name Service (DNS)",
@@ -20,7 +19,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "dnspython>=2.8.0",
+    "dnspython[idna]>=2.9.0",
     "rich>=14.2.0",
     "typer>=0.20.0",
     "python-whois>=0.9.6",
@@ -37,7 +36,7 @@ dev = [
 
 [project.urls]
 Homepage = "https://pypi.org/project/dnslookup-cli/"
-Documentation = "https://github.com/CarterPerez-dev/Cybersecurity-Projects/tree/main/PROJECTS/dns-lookup/README.md"
+Documentation = "https://github.com/CarterPerez-dev/Cybersecurity-Projects/tree/main/PROJECTS/beginner/dns-lookup/README.md"
 Repository = "https://github.com/CarterPerez-dev/Cybersecurity-Projects"
 Issues = "https://github.com/CarterPerez-dev/Cybersecurity-Projects/issues"
 
@@ -49,8 +48,14 @@ dnslookup = "dnslookup.cli:app"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.uv.sources]
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
+
 [tool.hatch.build.targets.wheel]
 packages = ["dnslookup"]
+
+[dependency-groups]
+dev = ["yang-fmt>=1.0.0"]
 
 [tool.ruff]
 target-version = "py313"
@@ -59,12 +64,6 @@ line-length = 88
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "C4", "UP", "SIM", "I"]
 ignore = ["E501", "I001"]
-
-[tool.ruff.format]
-quote-style = "double"
-indent-style = "space"
-skip-magic-trailing-comma = false
-line-ending = "auto"
 
 [tool.mypy]
 python_version = "3.13"

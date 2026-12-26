@@ -5,11 +5,8 @@ cfg.py
 
 from dataclasses import dataclass
 
-from rveng.engine.disasm import Instruction
+from rveng.engine.disasm import JMP, RET, Instruction
 
-
-RET = "ret"
-JMP = "jmp"
 
 EDGE_TAKEN = "taken"
 EDGE_FALLTHROUGH = "fallthrough"
@@ -49,7 +46,7 @@ class ControlFlowGraph:
 
 
 def _is_terminator(ins: Instruction) -> bool:
-    return (ins.is_conditional_branch or ins.mnemonic == JMP or ins.mnemonic == RET)
+    return ins.is_conditional_branch or ins.operation in {JMP, RET}
 
 
 def _leaders(instructions: list[Instruction], within: set[int]) -> list[int]:
@@ -88,14 +85,14 @@ def build_cfg(instructions: list[Instruction]) -> ControlFlowGraph:
     for pos, block in enumerate(blocks):
         last = by_addr[block.end]
         following = block_starts[pos + 1] if pos + 1 < len(blocks) else None
-        if last.mnemonic == RET:
+        if last.operation == RET:
             continue
         if last.is_conditional_branch:
             if last.branch_target in within:
                 edges.append(Edge(block.start, last.branch_target, EDGE_TAKEN))
             if following is not None:
                 edges.append(Edge(block.start, following, EDGE_FALLTHROUGH))
-        elif last.mnemonic == JMP:
+        elif last.operation == JMP:
             if last.branch_target in within:
                 edges.append(Edge(block.start, last.branch_target, EDGE_JUMP))
         elif following is not None:

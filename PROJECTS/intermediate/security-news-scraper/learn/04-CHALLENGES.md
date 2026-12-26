@@ -7,11 +7,22 @@ Ways to extend the project, ordered roughly from an afternoon to a serious under
 
 ## Warm up
 
-**Add a source.** The source list is `sources.yaml`, embedded by default. Add an entry with a name, feed URL, type, and weight, then run `nadezhda sources` to persist it and `nadezhda scrape` to pull it. Pick a feed that overlaps with the existing seven (say, a second general security outlet) and watch it start joining clusters. The source `weight` feeds ranking, so a source you trust more nudges its stories up.
+**Add a source.** The source list is `internal/source/sources.yaml`, built into the binary. Copy it to a file of your own, set `sources_path` in a config file to that copy, and add an entry:
 
-**Retune the ranking.** Every weight lives in `config`, under `rank.weights`. The defaults are news first (recency and velocity are the heaviest weights). Flip that: crank `cvss`, `kev`, and `epss` up and `recency` down, scrape, and compare the top of `nadezhda digest`. You will see the list reorder toward raw severity. There is no code change here, which is the point: the model is data, not logic.
+```yaml
+- name: example
+  title: Example Security News
+  url: https://news.example/feed.xml
+  type: rss
+  weight: 0.7
+  enabled: true
+```
 
-**Add a keyword watchlist.** Set `watchlist` in config to the vendors and products you actually run. `matchesWatchlist` in `internal/rank` scores a cluster higher when a term appears in its titles or CVEs. Confirm it works by adding a vendor you know is in today's news and watching its stories climb.
+A source without `enabled: true` is listed but skipped, unless you name it with `scrape --source`. Run `nadezhda sources --config config.yaml` to check the list and `nadezhda scrape --config config.yaml` to pull it. Pick a feed that overlaps with the existing seven (say, a second general security outlet) and watch it start joining clusters. The source `weight` feeds ranking, so a source you trust more nudges its stories up.
+
+**Retune the ranking.** Every weight can be set under `rank.weights` in a config file; the [Configuration section of the README](../README.md#configuration) shows one. The defaults are news first (recency and velocity are the heaviest weights). Flip that: crank `cvss`, `kev`, and `epss` up and `recency` down, and compare the top of `nadezhda digest --config config.yaml` with the plain `nadezhda digest`. You will see the list reorder toward raw severity. There is no code change here, which is the point: the model is data, not logic.
+
+**Add a keyword watchlist.** Set `watchlist` in the same config file to the vendors and products you actually run. `matchesWatchlist` in `internal/rank` scores a cluster higher when a word in one of its titles starts with a term, or when a term is one of its CVE IDs. Confirm it works by adding a vendor you know is in today's news and watching its stories climb.
 
 **Add an export format.** `internal/export` renders Markdown and JSON. Add a third, for instance a plain text digest or an RSS feed of the ranked clusters, so nadezhda can feed another tool. Keep the renderer a pure function of the scored clusters, the way `export.Markdown` is, so it stays testable.
 
@@ -19,7 +30,7 @@ Ways to extend the project, ordered roughly from an afternoon to a serious under
 
 **Add an AI provider.** `internal/ai` has one `Provider` interface. Three providers share the OpenAI compatible client. Add a new OpenAI compatible endpoint (a different local runtime, or a hosted model) by wiring its base URL and model into the config and the factory. The harder version is a provider that is not OpenAI compatible, which is why Anthropic has its own client: you will learn where the response shapes actually differ.
 
-**Turn on the HTML article scrape path.** The fetch client already has `Allowed`, a robots.txt gate, built and tested but intentionally never called, because the feed path does not use it. Wire it into a per source HTML extractor for a source whose feed is summary only, so you can pull the full article body and extract more CVEs. This is the one place robots.txt must be honored, so route the fetch through `Allowed` first. You are building the crawler path the architecture deliberately kept separate.
+**Add an HTML article path.** The fetch client already has `Allowed`, a robots.txt gate, built and tested but intentionally never called, because the feed path does not use it. Write an HTML extractor for a source whose feed is summary only, with a setting in `sources.yaml` that turns it on, so you can pull the full article body and extract more CVEs. This is the one place robots.txt must be honored, so route the fetch through `Allowed` first. You are building the crawler path the architecture deliberately left out.
 
 **Make the webhook smarter.** The watch daemon posts a `text`/`content`/`items` JSON payload that works for Slack, Discord, or a generic endpoint. Add a real Slack Block Kit or Discord embed formatter behind a config switch, so an alert renders as a rich card instead of a text line. The notable set is already capped and ranked, so you are formatting, not filtering.
 
@@ -29,7 +40,7 @@ Ways to extend the project, ordered roughly from an afternoon to a serious under
 
 **Replace pairwise clustering with LSH.** `internal/cluster` compares every candidate pair inside the window, which is fine for hundreds of articles and quadratic for tens of thousands. The research deferred SimHash as a scale optimization for exactly this reason. Implement locality sensitive hashing over the title token sets so near duplicates land in the same bucket and you only compare within a bucket. Keep the existing `Compute` as the reference implementation and assert the LSH version produces the same clusters on the test fixtures before you trust it.
 
-**Persist the alert watermark.** The daemon derives "new since last cycle" from the current cycle's wall clock, which is correct except across a backward clock step, where an article could alert twice. Add a small `watch_state` table that records the last notified point, and have `buildNotable` read it instead of the in memory cycle start. This also makes alerts survive a restart cleanly, so a daemon that crashes and comes back does not re-alert the backlog.
+**Make a repeated alert harmless.** The daemon marks an alert as sent after the webhook has accepted it, so a crash between the two sends it again. Give every alert a stable ID, send it with the payload, and write a small receiver that ignores an ID it has already seen. The interesting part is what the ID is made of. A cluster ID will not do, because clusters are rebuilt on every scrape, and the second alert a story gets when it reaches the KEV catalog must not be mistaken for a repeat of the first.
 
 **Embed the real version in `go install` builds.** The release binaries carry their version because goreleaser injects it with `ldflags`. A plain `go install` build shows the development default, because `go install` does not inject anything. Read the module version from `runtime/debug.ReadBuildInfo` as a fallback in `internal/version` so a tagged `go install` build reports its tag. This is a small change that teaches you how Go embeds build metadata.
 

@@ -108,6 +108,7 @@ func (c *Collector) tick(ctx context.Context) {
 		return
 	}
 
+	var failed error
 	merged := map[string]json.RawMessage{"ts": tsRaw}
 	for _, s := range snaps {
 		payload := s.Payload
@@ -121,6 +122,7 @@ func (c *Collector) tick(ctx context.Context) {
 			payload,
 		); perr != nil {
 			c.logger.Warn("dshield persist failed", "kind", s.Kind, "err", perr)
+			failed = perr
 		}
 		merged[s.Kind] = payload
 	}
@@ -138,6 +140,10 @@ func (c *Collector) tick(ctx context.Context) {
 		Source:    Name,
 		Payload:   json.RawMessage(body),
 	})
+	if failed != nil {
+		c.cfg.State.RecordError(ctx, Name, failed.Error())
+		return
+	}
 	c.cfg.State.RecordSuccess(ctx, Name, 1)
 }
 

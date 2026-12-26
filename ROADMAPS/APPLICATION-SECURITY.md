@@ -19,8 +19,8 @@ Application Security professionals work with development teams to build secure s
 | **Foundation** | **Security+** | CompTIA | [Website](https://www.comptia.org/certifications/security) |
 | **Foundation/Core** | **CEH** (Certified Ethical Hacker) | EC-Council | [Website](https://www.eccouncil.org/train-certify/certified-ethical-hacker-ceh/) |
 | **Foundation/Core** | **CySA+** | CompTIA | [Website](https://www.comptia.org/certifications/cybersecurity-analyst) |
-| **Secure Software Lifecycle** | **CSSLP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CSSLP) |
-| **Web App Exploitation** | **OSWE** | Offensive Security | [Website](https://www.offensive-security.com/web-expert-oswe/) |
+| **Secure Software Lifecycle** | **CSSLP** | ISC2 | [Website](https://www.isc2.org/Certifications/CSSLP) |
+| **Web App Exploitation** | **OSWE** | OffSec | [Website](https://www.offsec.com/courses/web-300/) |
 | **Web App Pentest** | **GWAPT** | GIAC | [Website](https://www.giac.org/certifications/web-application-penetration-tester-gwapt/) |
 
 ---
@@ -71,12 +71,12 @@ Learn attack methodologies:
 Master secure software principles:
 - Secure software concepts
 - Secure software requirements
-- Secure software design
+- Secure software architecture and design
 - Secure software implementation/coding
 - Secure software testing
 - Secure software lifecycle management
 - Secure software deployment, operations, and maintenance
-- Supply chain and software acquisition
+- Secure software supply chain
 
 **Resources:**
 - CSSLP official study guide
@@ -100,7 +100,7 @@ Master advanced web exploitation:
 - Source code analysis
 
 **Resources:**
-- Offensive Security AWE course (WEB-300)
+- OffSec Advanced Web Attacks and Exploitation course (WEB-300)
 - Advanced web app labs
 - Bug bounty practice
 - Code auditing
@@ -147,10 +147,10 @@ Deepen web app testing expertise:
 
 **Tools and Technologies:**
 - Burp Suite Professional
-- OWASP ZAP
+- ZAP by Checkmarx
 - Metasploit
 - Static analysis tools (SonarQube, Checkmarx, Fortify)
-- Dynamic analysis tools (Acunetix, Nessus)
+- Dynamic analysis tools (Invicti Web + API, Nessus)
 - Dependency scanners (Snyk, OWASP Dependency-Check)
 - Container security tools
 
@@ -190,52 +190,53 @@ Must understand and test for:
    - Unauthorized access to resources
    - Missing function-level access control
    - Insecure direct object references
+   - Server-side request forgery (SSRF)
 
-2. **Cryptographic Failures**
+2. **Security Misconfiguration**
+   - Default configurations
+   - Unnecessary features enabled
+   - Missing security headers
+
+3. **Software Supply Chain Failures**
+   - Unpatched libraries
+   - End-of-life software
+   - Vulnerable dependencies
+
+4. **Cryptographic Failures**
    - Weak encryption
    - Exposed sensitive data
    - Missing encryption
 
-3. **Injection**
+5. **Injection**
    - SQL injection
    - Command injection
    - LDAP injection
    - XML injection
 
-4. **Insecure Design**
+6. **Insecure Design**
    - Missing security controls
    - Insufficient threat modeling
    - Insecure design patterns
 
-5. **Security Misconfiguration**
-   - Default configurations
-   - Unnecessary features enabled
-   - Missing security headers
-
-6. **Vulnerable and Outdated Components**
-   - Unpatched libraries
-   - End-of-life software
-   - Vulnerable dependencies
-
-7. **Identification and Authentication Failures**
+7. **Authentication Failures**
    - Weak passwords
    - Session fixation
    - Missing MFA
 
-8. **Software and Data Integrity Failures**
+8. **Software or Data Integrity Failures**
    - Insecure deserialization
    - CI/CD pipeline compromise
    - Auto-update without integrity checks
 
-9. **Security Logging and Monitoring Failures**
+9. **Security Logging and Alerting Failures**
    - Insufficient logging
    - Missing alerts
    - Inadequate incident response
 
-10. **Server-Side Request Forgery (SSRF)**
-    - Unvalidated URL redirects
-    - Internal network access
-    - Cloud metadata abuse
+10. **Mishandling of Exceptional Conditions**
+    - Improper error handling
+    - Logical errors
+    - Failing open
 
 ---
 
@@ -310,9 +311,9 @@ Must understand and test for:
 ## Related Projects
 
 Build application security skills with these projects:
-- [Web Vulnerability Scanner](../SYNOPSES/intermediate/Web.Vulnerability.Scanner.md)
 - [API Security Scanner](../PROJECTS/intermediate/api-security-scanner)
-- [OAuth Token Analyzer](../SYNOPSES/intermediate/OAuth.Token.Analyzer.md)
+- [Secrets Scanner](../PROJECTS/intermediate/secrets-scanner)
+- [Token Abuse Playground](../SYNOPSES/intermediate/Token.Abuse.Playground.md)
 - [Bug Bounty Platform](../PROJECTS/advanced/bug-bounty-platform)
 
 ---

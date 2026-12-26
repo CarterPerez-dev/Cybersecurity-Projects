@@ -25,11 +25,10 @@ func SecurityHeaders(isProduction bool) func(http.Handler) http.Handler {
 				"geolocation=(), microphone=(), camera=()",
 			)
 
+			// Browsers remember this for a year. It covers this host only,
+			// because other subdomains may not have HTTPS.
 			if isProduction {
-				h.Set(
-					"Strict-Transport-Security",
-					"max-age=31536000; includeSubDomains; preload",
-				)
+				h.Set("Strict-Transport-Security", "max-age=31536000")
 			}
 
 			h.Set("Content-Security-Policy", buildCSP(isProduction))

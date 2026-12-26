@@ -30,6 +30,8 @@ export const artifactKindSchema = z.enum([
 
 export type ArtifactKind = z.infer<typeof artifactKindSchema>
 
+export const timestampSchema = z.iso.datetime({ offset: true })
+
 export const tokenResponseSchema = z.object({
   id: z.string(),
   manage_id: z.string(),
@@ -37,9 +39,9 @@ export const tokenResponseSchema = z.object({
   memo: z.string(),
   filename: z.string().nullable(),
   alert_channel: alertChannelSchema,
-  created_at: z.iso.datetime(),
+  created_at: timestampSchema,
   trigger_count: z.number().int().nonnegative(),
-  last_triggered: z.iso.datetime().nullable(),
+  last_triggered: timestampSchema.nullable(),
   enabled: z.boolean(),
   trigger_url: z.string(),
   manage_url: z.string(),
@@ -54,11 +56,12 @@ export const manageTokenViewSchema = z.object({
   memo: z.string(),
   filename: z.string().nullable(),
   alert_channel: alertChannelSchema,
-  created_at: z.iso.datetime(),
+  created_at: timestampSchema,
   trigger_count: z.number().int().nonnegative(),
-  last_triggered: z.iso.datetime().nullable(),
+  last_triggered: timestampSchema.nullable(),
   enabled: z.boolean(),
   trigger_url: z.string(),
+  can_delete: z.boolean(),
 })
 
 export type ManageTokenView = z.infer<typeof manageTokenViewSchema>
@@ -121,9 +124,9 @@ export const createTokenRequestSchema = z
     memo: z.string().max(MEMO_MAX_LENGTH).default(''),
     filename: z.string().max(FILENAME_MAX_LENGTH).optional(),
     alert_channel: alertChannelSchema,
-    telegram_bot: z.string().optional(),
-    telegram_chat: z.string().optional(),
-    webhook_url: z.url().optional(),
+    telegram_bot: z.string().trim().optional(),
+    telegram_chat: z.string().trim().optional(),
+    webhook_url: z.url({ protocol: /^https?$/ }).optional(),
     metadata: z.unknown().optional(),
     cf_turnstile_response: z.string().optional(),
   })

@@ -1,16 +1,38 @@
 # ©AngelaMos | 2026
 # compose.yml
 
-name: ${APP_NAME:-siem}
+name: siem
+
+x-backend: &backend
+  build:
+    context: .
+    dockerfile: conf/docker/prod/flask.dockerfile
+  image: siem-backend:latest
+  environment:
+    SECRET_KEY: ${SECRET_KEY:?copy .env.example to .env and fill it in}
+    MONGO_URI: mongodb://mongo:27017/${MONGO_DB:-siem}
+    MONGO_DB: ${MONGO_DB:-siem}
+    REDIS_URL: redis://:${REDIS_PASSWORD:?copy .env.example to .env and fill it in}@redis:6379/0
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    DEBUG: "false"
+  depends_on:
+    mongo:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks:
+    - backend
+  restart: always
 
 services:
   nginx:
     build:
       context: .
       dockerfile: conf/docker/prod/vite.dockerfile
-    container_name: ${APP_NAME:-siem}-nginx
+    image: siem-nginx:latest
+    container_name: siem-nginx
     ports:
-      - "${NGINX_HOST_PORT:-8431}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-8431}:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -28,25 +50,10 @@ services:
     restart: always
 
   backend:
-    build:
-      context: .
-      dockerfile: conf/docker/prod/flask.dockerfile
-    container_name: ${APP_NAME:-siem}-backend
+    <<: *backend
+    container_name: siem-backend
     expose:
       - "5000"
-    env_file:
-      - .env
-    environment:
-      - MONGO_URI=mongodb://mongo:27017/${MONGO_DB:-siem}
-      - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
-      - DEBUG=false
-    depends_on:
-      mongo:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    networks:
-      - backend
     deploy:
       resources:
         limits:
@@ -61,11 +68,26 @@ services:
       timeout: 5s
       retries: 3
       start_period: 40s
-    restart: always
+
+  # Never scale this one. Its sliding windows live in memory, so a second
+  # engine would see half of the events and neither would reach a threshold
+  engine:
+    <<: *backend
+    container_name: siem-engine
+    command: ["flask", "engine", "run"]
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 128M
 
   mongo:
     image: mongo:9.0
-    container_name: ${APP_NAME:-siem}-mongo
+    container_name: siem-mongo
     volumes:
       - mongo_data:/data/db
     networks:
@@ -88,10 +110,12 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: ${APP_NAME:-siem}-redis
+    container_name: siem-redis
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes ${REDIS_PASSWORD:+--requirepass ${REDIS_PASSWORD}}
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
     networks:
       - backend
     deploy:
@@ -103,7 +127,7 @@ services:
           cpus: '0.1'
           memory: 64M
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli ${REDIS_PASSWORD:+-a ${REDIS_PASSWORD}} ping"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5

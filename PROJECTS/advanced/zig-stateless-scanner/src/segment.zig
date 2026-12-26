@@ -34,6 +34,7 @@ pub const Params = struct {
     seq: u32,
     ack: u32,
     flags: u8,
+    ttl: u8 = default_ttl,
     window: u16 = default_window,
     payload: []const u8 = &.{},
 };
@@ -55,7 +56,7 @@ pub fn build(out: *[max_len]u8, p: Params) usize {
         .total_len = std.mem.nativeToBig(u16, @intCast(ip_len + tcp_len + p.payload.len)),
         .id = 0,
         .flags_frag = std.mem.nativeToBig(u16, ip_flag_dont_fragment),
-        .ttl = default_ttl,
+        .ttl = p.ttl,
         .protocol = ip_proto_tcp,
         .checksum = 0,
         .src = std.mem.nativeToBig(u32, p.src_ip),

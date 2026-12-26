@@ -9,18 +9,69 @@ pub const max_banner: usize = 512;
 
 pub const http_get = "GET / HTTP/1.0\r\n\r\n";
 
+const tls_handshake_record: u8 = 0x16;
+const tls_alert_record: u8 = 0x15;
+const tls_type_client_hello: u8 = 1;
+const tls_1_0 = [_]u8{ 0x03, 0x01 };
+const tls_1_2 = [_]u8{ 0x03, 0x03 };
+const tls_hello_random = "zingela-tls-detect-probe-0000000";
+const tls_no_compression = [_]u8{0x00};
+const tls_ext_supported_groups = [_]u8{ 0x00, 0x0a };
+const tls_ext_point_formats = [_]u8{ 0x00, 0x0b };
+const tls_ext_signature_algorithms = [_]u8{ 0x00, 0x0d };
+const tls_point_uncompressed = [_]u8{0x00};
+
+const tls_cipher_suites = [_]u8{
+    0xc0, 0x2f, 0xc0, 0x2b, 0xc0, 0x30, 0xc0, 0x2c,
+    0xcc, 0xa8, 0xcc, 0xa9, 0x00, 0x9c, 0x00, 0x2f,
+};
+
+const tls_groups = [_]u8{ 0x00, 0x1d, 0x00, 0x17, 0x00, 0x18 };
+
+const tls_signature_algorithms = [_]u8{
+    0x04, 0x03, 0x08, 0x04, 0x04, 0x01, 0x08, 0x05, 0x08, 0x06, 0x02, 0x01,
+};
+
+fn sized(comptime Len: type, comptime body: []const u8) []const u8 {
+    var len: [@divExact(@bitSizeOf(Len), 8)]u8 = undefined;
+    std.mem.writeInt(Len, &len, body.len, .big);
+    const prefix = len;
+    return &prefix ++ body;
+}
+
+pub const tls_client_hello: []const u8 = blk: {
+    const extensions =
+        tls_ext_supported_groups ++ sized(u16, sized(u16, &tls_groups)) ++
+        tls_ext_point_formats ++ sized(u16, sized(u8, &tls_point_uncompressed)) ++
+        tls_ext_signature_algorithms ++ sized(u16, sized(u16, &tls_signature_algorithms));
+    const hello =
+        tls_1_2 ++ tls_hello_random ++ sized(u8, "") ++
+        sized(u16, &tls_cipher_suites) ++ sized(u8, &tls_no_compression) ++ sized(u16, extensions);
+    const handshake = [_]u8{tls_type_client_hello} ++ sized(u24, hello);
+    break :blk [_]u8{tls_handshake_record} ++ tls_1_0 ++ sized(u16, handshake);
+};
+
 const http_ports = [_]u16{ 80, 81, 591, 3000, 5000, 8000, 8008, 8080, 8081, 8888, 9000 };
+const tls_ports = [_]u16{
+    443, 465,  563,  636,  853,  989,  990,  992,  993,  994,
+    995, 2376, 4443, 5061, 5671, 6443, 8443, 8883, 9443, 10443,
+};
+const printer_ports = [_]u16{ 9100, 9101, 9102, 9103, 9104, 9105, 9106, 9107 };
 
 pub fn probeFor(port: u16) []const u8 {
-    for (http_ports) |p| {
-        if (p == port) return http_get;
-    }
+    if (std.mem.indexOfScalar(u16, &http_ports, port) != null) return http_get;
+    if (std.mem.indexOfScalar(u16, &tls_ports, port) != null) return tls_client_hello;
     return "";
+}
+
+pub fn followUpFor(port: u16) []const u8 {
+    if (std.mem.indexOfScalar(u16, &printer_ports, port) != null) return "";
+    return http_get;
 }
 
 pub const ServiceInfo = struct {
     service: []const u8 = "unknown",
-    info: [max_info]u8 = [_]u8{0} ** max_info,
+    info: [max_info]u8 = @splat(0),
     info_len: usize = 0,
     tls: bool = false,
 
@@ -62,7 +113,7 @@ fn startsWith(bytes: []const u8, prefix: []const u8) bool {
 pub fn isTls(bytes: []const u8) bool {
     if (bytes.len < 3) return false;
     const content = bytes[0];
-    return (content == 0x16 or content == 0x15) and bytes[1] == 0x03 and bytes[2] <= 0x04;
+    return (content == tls_handshake_record or content == tls_alert_record) and bytes[1] == 0x03 and bytes[2] <= 0x04;
 }
 
 fn sanitizeInto(out: *ServiceInfo, src: []const u8) void {
@@ -122,11 +173,32 @@ pub fn classify(bytes: []const u8, out: *ServiceInfo) void {
 
 // ---- tests ----
 
-test "probeFor sends an HTTP GET on web ports and nothing elsewhere" {
+test "probeFor sends a GET on web ports, a ClientHello on TLS ports and nothing elsewhere" {
     try std.testing.expectEqualStrings(http_get, probeFor(80));
     try std.testing.expectEqualStrings(http_get, probeFor(8080));
+    try std.testing.expectEqualStrings(tls_client_hello, probeFor(443));
+    try std.testing.expectEqualStrings(tls_client_hello, probeFor(993));
     try std.testing.expectEqualStrings("", probeFor(22));
-    try std.testing.expectEqualStrings("", probeFor(443));
+}
+
+test "a port that stays silent gets a GET, unless a printer may be listening" {
+    for ([_]u16{ 22, 9099, 9108 }) |port| try std.testing.expectEqualStrings(http_get, followUpFor(port));
+    for (9100..9108) |port| {
+        try std.testing.expectEqualStrings("", probeFor(@intCast(port)));
+        try std.testing.expectEqualStrings("", followUpFor(@intCast(port)));
+    }
+}
+
+test "the ClientHello is one TLS record whose nested lengths add up" {
+    try std.testing.expect(isTls(tls_client_hello));
+    try std.testing.expectEqual(tls_client_hello.len - 5, std.mem.readInt(u16, tls_client_hello[3..5], .big));
+    try std.testing.expectEqual(tls_client_hello.len - 9, std.mem.readInt(u24, tls_client_hello[6..9], .big));
+    const session_id_at = 11 + 32;
+    const suites_at = session_id_at + 1 + tls_client_hello[session_id_at];
+    const compression_at = suites_at + 2 + std.mem.readInt(u16, tls_client_hello[suites_at..][0..2], .big);
+    const extensions_at = compression_at + 1 + tls_client_hello[compression_at];
+    const extensions_len = std.mem.readInt(u16, tls_client_hello[extensions_at..][0..2], .big);
+    try std.testing.expectEqual(tls_client_hello.len, extensions_at + 2 + extensions_len);
 }
 
 test "SSH banner classifies as ssh and extracts the software string" {

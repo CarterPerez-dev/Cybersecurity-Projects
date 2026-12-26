@@ -7,8 +7,9 @@ SARIF 2.1.0 output reporter for CI/CD tooling integration
 Serializes findings to Static Analysis Results Interchange Format for
 consumption by GitHub Advanced Security, VS Code SARIF viewer, and other
 compatible tools. Severity maps to SARIF error/warning/note levels. Entropy
-and HIBP breach data attach as result properties. Implements the Reporter
-interface.
+and HIBP breach data attach as result properties. A location is a URI and not
+a path, so a # or ? in a file name has to be escaped to stay part of it.
+Implements the Reporter interface.
 
 Connects to:
   reporter/reporter.go - returned by New("sarif")
@@ -20,6 +21,7 @@ package reporter
 import (
 	"encoding/json"
 	"io"
+	"net/url"
 
 	"github.com/CarterPerez-dev/portia/pkg/types"
 )
@@ -106,7 +108,7 @@ func (s *SARIF) Report(
 		})
 	}
 
-	var results []sarifResult
+	results := make([]sarifResult, 0, len(result.Findings))
 	for _, f := range result.Findings {
 		r := sarifResult{
 			RuleID:  f.RuleID,
@@ -116,7 +118,7 @@ func (s *SARIF) Report(
 				{
 					PhysicalLocation: sarifPhysicalLocation{
 						ArtifactLocation: sarifArtifactLocation{
-							URI: f.FilePath,
+							URI: (&url.URL{Path: f.FilePath}).String(),
 						},
 						Region: sarifRegion{
 							StartLine: f.LineNumber,
@@ -136,6 +138,9 @@ func (s *SARIF) Report(
 		if f.HIBPStatus == types.HIBPBreached {
 			props["hibp_breached"] = true
 			props["breach_count"] = f.BreachCount
+		}
+		if f.HIBPStatus == types.HIBPError {
+			props["hibp_failed"] = true
 		}
 		if len(props) > 0 {
 			r.Properties = props
@@ -165,6 +170,7 @@ func (s *SARIF) Report(
 
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
 	return enc.Encode(log)
 }
 

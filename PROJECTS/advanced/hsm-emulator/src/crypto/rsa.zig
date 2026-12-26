@@ -335,7 +335,7 @@ test "raw PKCS#1 v1.5 sign over a pre-hashed value round-trips" {
     var g = try generate(config.rsa_min_key_bits);
     defer g.zeroize();
     const params: SignParams = .{ .scheme = .pkcs1, .digest = .none };
-    const prehash = [_]u8{0xa5} ** 32;
+    const prehash: [32]u8 = @splat(0xa5);
     var sig: [max_sig_bytes]u8 = undefined;
     const n = try sign(testPriv(&g), params, &prehash, &sig);
     try std.testing.expectEqual(VerifyResult.ok, try verify(testPub(&g), params, &prehash, sig[0..n]));

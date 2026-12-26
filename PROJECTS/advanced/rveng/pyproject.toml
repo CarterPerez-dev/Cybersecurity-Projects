@@ -1,7 +1,7 @@
 [project]
 name = "rveng"
 version = "0.1.0"
-description = "Add your description here"
+description = "Reverse-engineering lessons on real compiled binaries, analyzed statically and never executed"
 readme = "README.md"
 authors = [
     { name = "CarterPerez-dev", email = "cartertechsolution@gmail.com" }
@@ -9,8 +9,11 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "capstone>=5.0.9",
-    "fastapi>=0.139.0",
-    "pyelftools>=0.33",
+]
+
+[project.optional-dependencies]
+api = [
+    "fastapi>=0.164.0",
     "uvicorn>=0.50.0",
 ]
 
@@ -21,9 +24,94 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx>=0.28.1",
+    "mypy>=1.19.1",
+    "pyelftools>=0.33",
     "pytest>=9.1.1",
+    "ruff>=0.17.6",
+    "rveng[api]",
     "yang-fmt>=1.0.0",
 ]
 
 [tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
+
+[tool.ruff]
+line-length = 88
+indent-width = 4
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "W",
+    "F",
+    "B",
+    "S",
+    "N",
+    "UP",
+    "C4",
+    "C90",
+    "SIM",
+    "PTH",
+    "PERF",
+    "RUF",
+    "PL",
+    "TRY",
+    "LOG",
+    "G",
+    "ASYNC",
+    "ARG",
+    "PIE",
+    "RET",
+    "DTZ",
+    "T20",
+    "ERA",
+    "PGH",
+    "FURB",
+    "BLE",
+]
+ignore = [
+    "E501",
+    "TRY003",
+    "PLC0415",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "PLR2004", "S105", "S106", "S603", "S607", "ARG001"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-args = 8
+
+[tool.mypy]
+python_version = "3.13"
+mypy_path = "src"
+explicit_package_bases = true
+strict = true
+warn_unreachable = true
+enable_error_code = [
+    "ignore-without-code",
+    "redundant-expr",
+    "redundant-self",
+    "truthy-bool",
+    "truthy-iterable",
+    "possibly-undefined",
+    "deprecated",
+    "exhaustive-match",
+    "explicit-override",
+    "mutable-override",
+    "unused-awaitable",
+    "unimported-reveal",
+]
+
+[[tool.mypy.overrides]]
+module = ["capstone.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false

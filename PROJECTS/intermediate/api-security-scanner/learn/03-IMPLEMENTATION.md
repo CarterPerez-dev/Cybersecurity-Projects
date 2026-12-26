@@ -11,7 +11,7 @@ backend/
 ├── core/
 │   ├── database.py      # SQLAlchemy engine and session factory
 │   ├── security.py      # Password hashing, JWT creation/validation
-│   ├── dependencies.py  # FastAPI dependencies (auth, database)
+│   ├── dependencies.py  # FastAPI dependency for the logged in user
 │   └── enums.py         # Type-safe enums for status, severity, test types
 ├── models/
 │   ├── Base.py          # Base model with common fields (id, timestamps)
@@ -32,13 +32,18 @@ backend/
 ├── services/
 │   ├── auth_service.py  # Authentication business logic
 │   └── scan_service.py  # Scan orchestration business logic
-└── scanners/
-    ├── base_scanner.py      # Common HTTP logic, retry handling
-    ├── rate_limit_scanner.py # Rate limiting detection
-    ├── auth_scanner.py      # Authentication vulnerability detection
-    ├── sqli_scanner.py      # SQL injection detection
-    ├── idor_scanner.py      # IDOR/BOLA detection
-    └── payloads.py          # Attack payloads organized by type
+├── scanners/
+│   ├── base_scanner.py      # Common HTTP logic, retry handling
+│   ├── egress.py            # Connections that only lead to public addresses
+│   ├── rate_limit_scanner.py # Rate limiting detection
+│   ├── auth_scanner.py      # Authentication vulnerability detection
+│   ├── sqli_scanner.py      # SQL injection detection
+│   ├── idor_scanner.py      # IDOR/BOLA detection
+│   └── payloads.py          # Attack payloads organized by type
+└── tests/
+    ├── conftest.py          # SQLite database, API client, fake clock and target
+    ├── fake_target.py       # Answers the scanners instead of the network
+    └── test_*.py            # One file for each scanner, the API and the deployment
 ```
 
 ## Building Authentication
@@ -47,7 +52,7 @@ backend/
 
 What we're building: Secure password storage that protects user credentials even if the database is compromised.
 
-The code lives in `backend/core/security.py:11-28`:
+The code lives in `hash_password` in `backend/core/security.py`:
 ```python
 import bcrypt
 from jose import JWTError, jwt
@@ -63,12 +68,13 @@ def hash_password(password: str) -> str:
 ```
 
 **Why this code works:**
-- **Line 18-19**: Bcrypt requires byte input, not strings. The encoding/decoding dance converts between Python strings and byte arrays.
-- **Line 19**: `bcrypt.gensalt()` generates a unique salt for each password. The salt is embedded in the output hash, so you don't store it separately.
-- **Line 20**: `bcrypt.hashpw()` does the actual hashing. With default 12 rounds, this intentionally takes ~100ms. That's the point - makes brute forcing expensive.
-- **Line 21**: Convert back to string because SQLAlchemy's `String` column type expects strings, not bytes.
+- **`encode` and `decode`**: Bcrypt requires byte input, not strings. The encoding/decoding dance converts between Python strings and byte arrays. The hash goes back to a string because SQLAlchemy's `String` column type expects one.
+- **`bcrypt.gensalt()`** generates a unique salt for each password. The salt is embedded in the output hash, so you don't store it separately.
+- **`bcrypt.hashpw()`** does the actual hashing. With default 12 rounds, this intentionally takes about 0.2 seconds. That's the point - makes brute forcing expensive.
 
-The verification function (`security.py:21-31`):
+Bcrypt can only hash 72 bytes, and `hashpw` raises an error for anything longer. `UserCreate` in `schemas/user_schemas.py` therefore refuses such a password at registration. It counts bytes and not characters: 35 letters like `é` take up 70 of them.
+
+The verification function (`verify_password`):
 ```python
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
@@ -76,14 +82,21 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
     password_bytes = plain_password.encode("utf-8")
     hashed_bytes = hashed_password.encode("utf-8")
+
+    if len(password_bytes) > BCRYPT_MAX_PASSWORD_BYTES:
+        return False
+
     return bcrypt.checkpw(password_bytes, hashed_bytes)
 ```
 
 **What's happening:**
 1. Convert both inputs to bytes
-2. `bcrypt.checkpw()` extracts the salt from `hashed_bytes` (it's embedded in the hash)
-3. Hashes `password_bytes` with that same salt
-4. Compares the result - if they match, password is correct
+2. Turn down a password that is too long to belong to any stored hash
+3. `bcrypt.checkpw()` extracts the salt from `hashed_bytes` (it's embedded in the hash)
+4. Hashes `password_bytes` with that same salt
+5. Compares the result - if they match, password is correct
+
+Step 2 is about more than a clean error. `checkpw` raises for long passwords too, but it only runs if the account exists. An unhandled exception there would answer 500 for registered addresses and 401 for all others, which tells anyone who asks whether an address has an account.
 
 **Common mistakes here:**
 ```python
@@ -105,7 +118,7 @@ user.hashed_password = hash_password(password)  # Secure
 
 Now we need to create authentication tokens after successful login.
 
-In `core/security.py:34-56`:
+In `create_access_token` in `core/security.py`:
 ```python
 from datetime import datetime, timedelta
 from config import settings
@@ -118,16 +131,16 @@ def create_access_token(
     Create a JWT access token
     """
     to_encode = data.copy()  # Don't modify the original dict
-    
+
     if expires_delta:
         expire = datetime.utcnow() + expires_delta
     else:
         expire = datetime.utcnow() + timedelta(
             minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES  # 1440 = 24 hours
         )
-    
+
     to_encode.update({"exp": expire})  # Add expiration claim
-    
+
     encoded_jwt = jwt.encode(
         to_encode,
         settings.SECRET_KEY,  # MUST be random, 256+ bits
@@ -138,11 +151,11 @@ def create_access_token(
 
 **Key parts explained:**
 
-**Line 43** - Copy the data dict because we're about to modify it. If we mutated the original, the caller would see `{"sub": "user@example.com", "exp": 1234567890}` instead of just the email.
+**`data.copy()`** - Copy the data dict because we're about to modify it. If we mutated the original, the caller would see `{"sub": "user@example.com", "exp": 1234567890}` instead of just the email.
 
-**Line 45-50** - Calculate when the token expires. If no `expires_delta` is passed, default to 24 hours from `config.py`. The `exp` claim is part of the JWT standard - libraries automatically check it.
+**`expire`** - Calculate when the token expires. If no `expires_delta` is passed, default to 24 hours from `config.py`. The `exp` claim is part of the JWT standard - libraries automatically check it.
 
-**Line 52** - This is where the magic happens. The `jwt.encode()` function:
+**`jwt.encode()`** - This is where the magic happens. The function:
 1. Converts `to_encode` dict to JSON
 2. Base64 encodes it as the payload
 3. Creates a header: `{"alg": "HS256", "typ": "JWT"}`
@@ -165,7 +178,7 @@ JWTs are stateless. The server doesn't need to store session data. When a reques
 
 When a protected endpoint receives a request, we need to validate the JWT and load the user.
 
-The dependency injection function in `core/dependencies.py:17-49`:
+The dependency injection function `get_current_user` in `core/dependencies.py`:
 ```python
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -177,7 +190,7 @@ from schemas.user_schemas import UserResponse
 
 security = HTTPBearer()  # Extracts "Authorization: Bearer <token>" header
 
-async def get_current_user(
+def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db),
 ) -> UserResponse:
@@ -188,26 +201,34 @@ async def get_current_user(
         # Decode and verify the JWT
         payload = decode_token(credentials.credentials)
         email: str | None = payload.get("sub")
-        
+
         if email is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid authentication credentials",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        
+
         # Load user from database
         user = UserRepository.get_by_email(db, email)
-        
+
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User not found",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        
+
+        # A valid token does not outlive the account's right to use it
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Account is inactive",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
         return UserResponse.model_validate(user)
-    
+
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -218,9 +239,11 @@ async def get_current_user(
 
 **What's happening:**
 
-**Line 27** - `HTTPBearer()` is FastAPI's built-in extractor for `Authorization: Bearer <token>` headers. It parses the header and gives us the token string in `credentials.credentials`.
+**`HTTPBearer()`** is FastAPI's built-in extractor for `Authorization: Bearer <token>` headers. It parses the header and gives us the token string in `credentials.credentials`.
 
-**Line 35** - Call `decode_token()` which lives in `security.py:48-62`:
+**`def`, not `async def`** - the function waits for the database. FastAPI runs plain functions in a thread pool, an async one would block the event loop while it waits.
+
+**`decode_token()`** lives in `security.py`:
 ```python
 def decode_token(token: str) -> dict[str, str]:
     """
@@ -242,27 +265,24 @@ This verifies:
 - Algorithm matches expected (prevents "none" algorithm attack)
 - Token hasn't expired (checks `exp` claim automatically)
 
-**Line 36** - Extract the `sub` (subject) claim. This is the user identifier we put in the token during login.
+**`payload.get("sub")`** - Extract the `sub` (subject) claim. This is the user identifier we put in the token during login. If it is missing, the token is malformed. Return 401 with `WWW-Authenticate` header per HTTP standards.
 
-**Line 38-43** - If `sub` is missing, the token is malformed. Return 401 with `WWW-Authenticate` header per HTTP standards.
-
-**Line 46** - Load the full user record from the database. We could skip this and just use the email from the token, but loading from DB ensures:
+**`UserRepository.get_by_email()`** - Load the full user record from the database. We could skip this and just use the email from the token, but the record tells us two things the token cannot:
 - User still exists (wasn't deleted after token was issued)
 - User is still active (wasn't deactivated)
-- We get the full user object with all fields
 
-**Line 48-52** - If user doesn't exist in database, token is invalid. This catches deleted users with valid tokens.
+Both cases answer 401. For the inactive account a 403 would fit the meaning, but the frontend clears the stored token and returns to the login page only on a 401. `login_user` in `services/auth_service.py` answers 403 when such a user tries to log in again.
 
-**Line 54** - Convert SQLAlchemy model to Pydantic schema. This excludes `hashed_password` from the response (Pydantic schema doesn't include it).
+**`UserResponse.model_validate()`** - Convert SQLAlchemy model to Pydantic schema. This excludes `hashed_password` from the response (Pydantic schema doesn't include it).
 
-**Line 56-61** - Catch `ValueError` from `decode_token()` and convert to HTTP 401. The `from None` suppresses the chained exception traceback - cleaner error messages for clients.
+**`except ValueError`** - Catch `ValueError` from `decode_token()` and convert to HTTP 401. The `from None` suppresses the chained exception traceback - cleaner error messages for clients.
 
 ### Testing Authentication
 
-How to verify this works:
+How to verify this works with the development stack (`docker compose -f dev.compose.yml up`):
 ```bash
 # Register a user
-curl -X POST http://localhost:8000/auth/register \
+curl -X POST http://localhost:44800/auth/register \
   -H "Content-Type: application/json" \
   -d '{
     "email": "test@example.com",
@@ -272,7 +292,7 @@ curl -X POST http://localhost:8000/auth/register \
 # Response: {"id": 1, "email": "test@example.com", ...}
 
 # Login
-curl -X POST http://localhost:8000/auth/login \
+curl -X POST http://localhost:44800/auth/login \
   -H "Content-Type: application/json" \
   -d '{
     "email": "test@example.com",
@@ -282,7 +302,7 @@ curl -X POST http://localhost:8000/auth/login \
 # Response: {"access_token": "eyJ...", "token_type": "bearer"}
 
 # Use token to access protected endpoint
-curl http://localhost:8000/scans/ \
+curl http://localhost:44800/scans/ \
   -H "Authorization: Bearer eyJ..."
 
 # Response: [list of scans]
@@ -294,7 +314,10 @@ If you see `401 Unauthorized`, check:
 - Token is being sent in header (not query param, not body)
 - Format is exactly `Bearer <token>` with capital B
 - Token hasn't expired (24 hours from login)
-- User still exists in database
+- User still exists in database and is active
+- `SECRET_KEY` is still the one the token was signed with
+
+The production stack does not publish the backend. There the same requests go through nginx at `http://localhost:44380/api/`.
 
 ## Building SQL Injection Detection
 
@@ -311,40 +334,66 @@ Use payload libraries and response analysis to detect each type. The scanner liv
 
 ### Implementation
 
-Starting with error-based detection (`sqli_scanner.py:51-94`):
+Before any payload, `scan` requests the target as it is and ends the test if the answer is not a success (`get_successful_response`). A 404 or a 401 would be the answer to every payload as well, and a scanner that looks for database errors in 404 pages finds none and calls the target safe.
+
+All payloads take the same way to the target:
+```python
+@property
+def parameter(self) -> str:
+    query = parse_qsl(urlsplit(self.target_url).query, keep_blank_values=True)
+    return query[0][0] if query else DEFAULT_PARAMETER  # "id"
+
+def _send_payload(self, payload: str, **kwargs: Any) -> requests.Response:
+    return self.make_request(
+        "GET",
+        "/",
+        params={self.parameter: payload},
+        retry=False,
+        **kwargs,
+    )
+
+def _answers_to(self, payloads: list[str]) -> Iterator[tuple[str, requests.Response]]:
+    for payload in payloads:
+        try:
+            yield payload, self._send_payload(payload)
+        except requests.RequestException:
+            self.dropped_payloads += 1
+```
+
+- **`parameter`** is the first query parameter of the URL the user entered, because that is one the endpoint reads. The clean result names it, so nobody takes it for a statement about the other parameters.
+- **`params`** replaces that parameter in the URL and leaves the others alone (`build_url` in `base_scanner.py`). It also encodes the payload. Pasted into the URL as it is, the `#` in `' OR 1=1#` would start a fragment and never leave the scanner.
+- **`retry=False`** because a 500 is a possible answer to a payload and not a hiccup.
+- **`dropped_payloads`** counts requests that got no answer. A firewall that resets every connection with a quote in it does not make the application behind it safe. If payloads were dropped and the others found nothing, `scan` raises `ScanInconclusiveError`.
+
+Starting with error-based detection:
 ```python
 def _test_error_based_sqli(self) -> dict[str, Any]:
     """
     Test for error based SQL injection
-    
+
     Detects database errors in responses indicating SQLi vulnerability
     """
     error_signatures = SQLiPayloads.get_error_signatures()
-    
+
     basic_payloads = SQLiPayloads.BASIC_AUTHENTICATION_BYPASS
-    
-    for payload in basic_payloads:
-        try:
-            response = self.make_request("GET", f"/?id={payload}")
-            
-            response_text_lower = response.text.lower()
-            
-            # Look for database error signatures
-            for db_type, signatures in error_signatures.items():
-                for signature in signatures:
-                    if signature in response_text_lower:
-                        return {
-                            "vulnerable": True,
-                            "database_type": db_type,
-                            "payload": payload,
-                            "status_code": response.status_code,
-                            "error_signature": signature,
-                            "response_excerpt": response.text[:500],
-                        }
-        
-        except Exception:
-            continue  # Network errors don't indicate SQLi
-    
+
+    for payload, response in self._answers_to(basic_payloads):
+        response_text_lower = response.text.lower()
+
+        # Look for database error signatures
+        for db_type, signatures in error_signatures.items():
+            for signature in signatures:
+                if signature in response_text_lower:
+                    return {
+                        "vulnerable": True,
+                        "parameter": self.parameter,
+                        "database_type": db_type,
+                        "payload": payload,
+                        "status_code": response.status_code,
+                        "error_signature": signature,
+                        "response_excerpt": response.text[:500],
+                    }
+
     return {
         "vulnerable": False,
         "payloads_tested": len(basic_payloads),
@@ -354,7 +403,7 @@ def _test_error_based_sqli(self) -> dict[str, Any]:
 
 **Key parts explained:**
 
-**Line 57** - Load error signatures from `scanners/payloads.py:9-30`. These are database-specific error messages:
+**`error_signatures`** - Loaded from `SQLiPayloads` in `scanners/payloads.py`. These are database-specific error messages:
 ```python
 ERROR_SIGNATURES = {
     "mysql": [
@@ -365,7 +414,7 @@ ERROR_SIGNATURES = {
     "postgres": [
         "postgresql",
         "pg_query",
-        "syntax error",
+        "error: syntax error",
     ],
     "mssql": [
         "sqlserver jdbc driver",
@@ -374,9 +423,9 @@ ERROR_SIGNATURES = {
 }
 ```
 
-**Line 59** - Basic payloads like `' OR '1'='1`, `' OR 1=1--`, `admin'--` from `payloads.py:33-48`.
+**`basic_payloads`** - Payloads like `' OR '1'='1`, `' OR 1=1--`, `admin'--`, from the same class.
 
-**Line 63** - Make request with payload in query parameter. If the backend does:
+**`_answers_to`** - Makes a request with the payload in the query parameter. If the backend does:
 ```python
 query = f"SELECT * FROM users WHERE id = {request.args['id']}"
 ```
@@ -388,92 +437,76 @@ SELECT * FROM users WHERE id = ' OR 1=1--'
 
 That's invalid SQL. Database returns error: `"You have an error in your SQL syntax"`.
 
-**Line 65** - Convert response to lowercase for case-insensitive matching. Error messages vary: "SQL syntax", "Sql Syntax", "sql syntax".
+**`response_text_lower`** - Convert response to lowercase for case-insensitive matching. Error messages vary: "SQL syntax", "Sql Syntax", "sql syntax".
 
-**Line 68-72** - Check each signature against response. If `"sql syntax"` appears in the HTML, we found SQLi.
+**`if signature in response_text_lower`** - Check each signature against response. If `"sql syntax"` appears in the HTML, we found SQLi. The evidence says which parameter and payload worked, what database type was detected, and what the error looked like (first 500 chars).
 
-**Line 73-79** - Return evidence: which payload worked, what database type was detected, the actual error message (first 500 chars).
-
-**Line 81-82** - Network errors (timeout, connection refused) don't mean SQLi. Skip to next payload.
-
-**Line 84-88** - No errors found across all payloads = not vulnerable (to error-based SQLi at least).
+**The last `return`** - No errors found across all payloads = not vulnerable (to error-based SQLi at least).
 
 ### Boolean-Based Blind Detection
 
 When errors are suppressed, check if responses differ for true vs false conditions.
 
-Code at `sqli_scanner.py:96-164`:
+Code of `_test_boolean_based_sqli`:
 ```python
-def _test_boolean_based_sqli(self) -> dict[str, Any]:
+def _test_boolean_based_sqli(self, normal: requests.Response) -> dict[str, Any]:
     """
     Test for boolean based blind SQL injection
-    
+
     Compares responses from true vs false conditions to detect SQLi
     """
-    try:
-        # Establish baseline
-        baseline_response = self.make_request("GET", "/?id=1")
-        baseline_length = len(baseline_response.text)
-        baseline_status = baseline_response.status_code
-        
-        if baseline_status != 200:
-            return {
-                "vulnerable": False,
-                "description": "Baseline request failed",
-                "baseline_status": baseline_status,
-            }
-        
-        boolean_payloads = SQLiPayloads.BOOLEAN_BASED_BLIND
-        
-        # Test true conditions: ' AND 1=1--
-        true_payloads = [
-            p for p in boolean_payloads
-            if "AND '1'='1" in p or "AND 1=1" in p
-        ]
-        false_payloads = [
-            p for p in boolean_payloads
-            if "AND '1'='2" in p or "AND 1=2" in p or "AND 1=0" in p
-        ]
-        
-        true_lengths = []
-        for payload in true_payloads:
-            response = self.make_request("GET", f"/?id={payload}")
-            true_lengths.append(len(response.text))
-        
-        false_lengths = []
-        for payload in false_payloads:
-            response = self.make_request("GET", f"/?id={payload}")
-            false_lengths.append(len(response.text))
-        
-        # Calculate averages
-        avg_true = statistics.mean(true_lengths)
-        avg_false = statistics.mean(false_lengths)
-        
-        length_diff = abs(avg_true - avg_false)
-        
-        # Significant difference indicates SQLi
-        if length_diff > 100 and avg_true != avg_false:
-            return {
-                "vulnerable": True,
-                "baseline_length": baseline_length,
-                "true_condition_avg_length": avg_true,
-                "false_condition_avg_length": avg_false,
-                "length_difference": length_diff,
-                "confidence": "HIGH" if length_diff > 500 else "MEDIUM",
-            }
-        
+    boolean_payloads = SQLiPayloads.BOOLEAN_BASED_BLIND
+
+    # True conditions: 1' AND 1=1--
+    true_payloads = [
+        p for p in boolean_payloads
+        if "AND '1'='1" in p or "AND 1=1" in p
+    ]
+    # False conditions: 1' AND 1=2--
+    false_payloads = [
+        p for p in boolean_payloads
+        if "AND '1'='2" in p or "AND 1=2" in p or "AND 1=0" in p
+    ]
+
+    true_lengths = [len(r.text) for _, r in self._answers_to(true_payloads)]
+    false_lengths = [len(r.text) for _, r in self._answers_to(false_payloads)]
+
+    if not true_lengths or not false_lengths:
         return {
             "vulnerable": False,
-            "description": "No boolean-based SQLi detected",
-            "length_difference": length_diff,
+            "description": "Payloads got no answer to compare",
         }
+
+    # Calculate averages
+    avg_true = statistics.mean(true_lengths)
+    avg_false = statistics.mean(false_lengths)
+
+    length_diff = abs(avg_true - avg_false)
+
+    # Significant difference indicates SQLi
+    if length_diff > 100 and avg_true != avg_false:
+        return {
+            "vulnerable": True,
+            "parameter": self.parameter,
+            "baseline_length": len(normal.text),
+            "true_condition_avg_length": avg_true,
+            "false_condition_avg_length": avg_false,
+            "length_difference": length_diff,
+            "confidence": "HIGH" if length_diff > 500 else "MEDIUM",
+        }
+
+    return {
+        "vulnerable": False,
+        "description": "No boolean-based SQLi detected",
+        "length_difference": length_diff,
+    }
 ```
 
 **What's happening:**
 
-**Line 105-106** - Get baseline response with normal input (`id=1`). We need this to compare against.
+**`normal`** - The response to the untouched target, which `scan` requested at the start. Its length goes into the evidence for comparison.
 
-**Line 121-128** - Split payloads into "always true" and "always false" conditions. 
+**`true_payloads` and `false_payloads`** - Split payloads into "always true" and "always false" conditions.
 
 True condition example: `1' AND 1=1--`
 ```sql
@@ -487,11 +520,11 @@ SELECT * FROM users WHERE id = 1' AND 1=2--'
 ```
 The `1=2` is never true, so if vulnerable, this returns empty result.
 
-**Line 130-141** - Send multiple true and false payloads, record response lengths.
+**`true_lengths` and `false_lengths`** - Send multiple true and false payloads, record response lengths.
 
-**Line 144-147** - Calculate average length for true vs false. Statistical approach reduces false positives from network variance.
+**`avg_true` and `avg_false`** - Calculate average length for true vs false. Statistical approach reduces false positives from network variance.
 
-**Line 151** - If difference is significant (>100 bytes) and not zero, likely vulnerable. A difference of 500+ bytes is high confidence - probably seeing full records vs empty results.
+**`length_diff`** - If difference is significant (>100 bytes) and not zero, likely vulnerable. A difference of 500+ bytes is high confidence - probably seeing full records vs empty results.
 
 **Why this works:**
 If SQLi exists, true conditions return data (longer response), false conditions return nothing (shorter response). If no SQLi, both are treated as invalid input and return the same error page.
@@ -500,72 +533,86 @@ If SQLi exists, true conditions return data (longer response), false conditions 
 
 Most sophisticated technique. Use database sleep functions to measure injection.
 
-Code at `sqli_scanner.py:183-251`:
+Code of `_test_time_based_sqli`:
 ```python
 def _test_time_based_sqli(self, delay_seconds: int = 5) -> dict[str, Any]:
     """
     Test for time based blind SQL injection
-    
+
     Uses baseline timing comparison with statistical analysis
     for false positive reduction
     """
-    try:
-        # Establish baseline timing
-        baseline_mean, baseline_stdev = self.get_baseline_timing("/")
-        
-        threshold = baseline_mean + (3 * baseline_stdev)
-        expected_delay_time = baseline_mean + delay_seconds
-        
-        all_time_payloads = SQLiPayloads.TIME_BASED_BLIND
-        
-        # Group by database type
-        delay_payloads = {
-            "mysql": [p for p in all_time_payloads if "SLEEP" in p],
-            "postgres": [p for p in all_time_payloads if "pg_sleep" in p],
-            "mssql": [p for p in all_time_payloads if "WAITFOR" in p],
-        }
-        
-        for db_type, payloads in delay_payloads.items():
-            for payload in payloads:
-                delay_times = []
-                
-                # Take multiple samples
-                for _ in range(3):
-                    try:
-                        response = self.make_request(
-                            "GET",
-                            f"/?id={payload}",
-                            timeout=delay_seconds + 10,
-                        )
-                        elapsed = getattr(response, "request_time", 0.0)
-                        delay_times.append(elapsed)
-                    
-                    except Exception:
-                        delay_times.append(delay_seconds + 10)  # Assume timeout = worked
-                    
-                    time.sleep(1)  # Space out requests
-                
+    # Establish baseline timing
+    baseline_mean, baseline_stdev = self.get_baseline_timing("/")
+
+    threshold = baseline_mean + (3 * baseline_stdev)
+    expected_delay_time = baseline_mean + delay_seconds
+
+    all_time_payloads = SQLiPayloads.TIME_BASED_BLIND
+
+    # Group by database type
+    delay_payloads = {
+        "mysql": [p for p in all_time_payloads if "SLEEP" in p],
+        "postgres": [p for p in all_time_payloads if "pg_sleep" in p],
+        "mssql": [p for p in all_time_payloads if "WAITFOR" in p],
+    }
+
+    for db_type, payloads in delay_payloads.items():
+        for payload in payloads:
+            delay_times = self._measure_delays(
+                payload,
+                delay_seconds,
+                needed=expected_delay_time - 1,
+            )
+
+            # Slow with the delay, fast without it
+            if delay_times:
                 avg_delay = statistics.mean(delay_times)
-                
-                # Check if delay matches expected
-                if avg_delay >= expected_delay_time - 1:
-                    confidence = "HIGH" if avg_delay >= expected_delay_time else "MEDIUM"
-                    
-                    return {
-                        "vulnerable": True,
-                        "database_type": db_type,
-                        "payload": payload,
-                        "baseline_time": f"{baseline_mean:.3f}s",
-                        "response_time": f"{avg_delay:.3f}s",
-                        "expected_delay": f"{expected_delay_time:.3f}s",
-                        "confidence": confidence,
-                        "individual_times": [f"{t:.3f}s" for t in delay_times],
-                    }
+                confidence = "HIGH" if avg_delay >= expected_delay_time else "MEDIUM"
+
+                return {
+                    "vulnerable": True,
+                    "parameter": self.parameter,
+                    "database_type": db_type,
+                    "payload": payload,
+                    "baseline_time": f"{baseline_mean:.3f}s",
+                    "response_time": f"{avg_delay:.3f}s",
+                    "expected_delay": f"{expected_delay_time:.3f}s",
+                    "confidence": confidence,
+                    "individual_times": [f"{t:.3f}s" for t in delay_times],
+                }
+```
+
+And the measurement itself, `_measure_delays` and `_time_answer`:
+```python
+def _measure_delays(self, payload: str, delay_seconds: int, needed: float) -> list[float]:
+    without_delay = payload.replace(str(delay_seconds), "0")  # SLEEP(5) -> SLEEP(0)
+    timeout = settings.SCANNER_CONNECTION_TIMEOUT + delay_seconds
+
+    try:
+        first = self._time_answer(payload, timeout)
+        if first < needed or self._time_answer(without_delay, timeout) >= needed:
+            return []
+        second = self._time_answer(payload, timeout)
+    except requests.RequestException:
+        self.dropped_payloads += 1  # The payload got lost, which says nothing
+        return []
+
+    return [first, second] if second >= needed else []
+
+def _time_answer(self, payload: str, timeout: float) -> float:
+    try:
+        response = self._send_payload(payload, timeout=timeout)
+    except requests.ReadTimeout:
+        self.dropped_payloads += 1  # Swallowed, unless the delay is confirmed
+        return timeout
+
+    return getattr(response, "request_time", 0.0)
 ```
 
 **Important details:**
 
-**Line 192** - Get baseline timing from `base_scanner.py:158-177`:
+**`get_baseline_timing()`** - Comes from `base_scanner.py`:
 ```python
 def get_baseline_timing(
     self,
@@ -574,35 +621,36 @@ def get_baseline_timing(
 ) -> tuple[float, float]:
     """
     Establish baseline response time for an endpoint
-    
+
     Takes multiple samples and calculates mean and standard deviation
     """
     if samples is None:
-        samples = settings.DEFAULT_BASELINE_SAMPLES  # 10
-    
+        samples = settings.DEFAULT_BASELINE_SAMPLES  # 5
+
     times = []
-    
+
     for _ in range(samples):
         response = self.make_request("GET", endpoint)
         times.append(getattr(response, "request_time", 0.0))
-        time.sleep(0.5)  # Space out samples
-    
+
     return statistics.mean(times), statistics.stdev(times)
 ```
 
-This makes 10 normal requests and calculates average and standard deviation. Example results:
+This makes 5 normal requests and calculates average and standard deviation. Example results:
 - Mean: 0.15s
 - Stdev: 0.02s
 
-**Line 194** - Calculate threshold: `mean + 3*stdev`. With example above: `0.15 + 3*0.02 = 0.21s`. Any response over 0.21s is "unusually slow" (99.7% confidence if normally distributed).
+**`threshold`** - Calculate threshold: `mean + 3*stdev`. With example above: `0.15 + 3*0.02 = 0.21s`. Any response over 0.21s is "unusually slow" (99.7% confidence if normally distributed). It only goes into the evidence, the decision depends on the expected delay.
 
-**Line 195** - Expected delay: `baseline + 5s`. If baseline is 0.15s and we inject `SLEEP(5)`, we expect ~5.15s response.
+**`expected_delay_time`** - Expected delay: `baseline + 5s`. If baseline is 0.15s and we inject `SLEEP(5)`, we expect ~5.15s response.
 
-**Line 200-204** - Group payloads by database. MySQL uses `SLEEP(5)`, Postgres uses `pg_sleep(5)`, MSSQL uses `WAITFOR DELAY '0:0:5'`.
+**`delay_payloads`** - Group payloads by database. MySQL uses `SLEEP(5)`, Postgres uses `pg_sleep(5)`, MSSQL uses `WAITFOR DELAY '0:0:5'`.
 
-**Line 211-225** - Take 3 samples of each payload. Network jitter can cause ±0.5s variance. Averaging 3 samples gives cleaner signal.
+**`needed`** - An answer that takes at least 4.15s counts as delayed. The 1 second tolerance accounts for a baseline that was measured in a slow moment.
 
-**Line 230** - If average delay is within 1 second of expected (5.15s ± 1s), that's SQLi. The 1 second tolerance accounts for network overhead.
+**`_measure_delays()`** - A slow answer proves nothing on its own. The page may be slow for every unusual value, or the server may have had a bad moment. So the scanner changes only the number: the same payload with a delay of zero has to come back fast, and the first one slow again. A payload without effect costs one request, which matters when a test may only send 50.
+
+**`requests.ReadTimeout`** - The target accepted the request and did not answer in 15 seconds. That is a database that sleeps once per row, or a firewall that swallowed the payload and leaves the scanner waiting. The request with the zero tells them apart. Until then it counts as dropped, so a test that cannot confirm the delay ends without a verdict. Any other failure means the request never got through, for example because a firewall reset the connection.
 
 **Why this works:**
 Payloads like `1'; SELECT SLEEP(5)--` execute the sleep if SQLi exists. The response takes 5 extra seconds. Without SQLi, the payload is just treated as invalid input and returns immediately.
@@ -611,53 +659,50 @@ Payloads like `1'; SELECT SLEEP(5)--` execute the sleep if SQLi exists. The resp
 
 ### JWT Signature Validation
 
-Critical to prevent token forgery. The none algorithm attack test in `auth_scanner.py:168-213`:
+Critical to prevent token forgery. The none algorithm attack test `_test_none_algorithm` in `auth_scanner.py`:
 ```python
 def _test_none_algorithm(self) -> dict[str, Any]:
     """
     Test if server accepts JWT with 'none' algorithm
-    
+
     Critical vulnerability: allows unsigned tokens to be accepted
     """
-    try:
-        header, payload, signature = self.auth_token.split(".")
-        
-        none_variants = AuthPayloads.get_jwt_none_variants()
-        # ["none", "None", "NONE", "nOnE", "NoNe", "NOne"]
-        
-        for variant in none_variants:
-            # Create malicious header
-            malicious_header = self._base64url_encode(
-                json.dumps({"alg": variant, "typ": "JWT"})
-            )
-            
-            # Remove signature (trailing period means "no signature")
-            malicious_token = f"{malicious_header}.{payload}."
-            
-            response = self.make_request(
-                "GET",
-                "/",
-                headers={"Authorization": f"Bearer {malicious_token}"}
-            )
-            
-            if response.status_code == 200:
-                return {
-                    "vulnerable": True,
-                    "vulnerability_type": "JWT None Algorithm",
-                    "algorithm_variant": variant,
-                    "status_code": response.status_code,
-                    "recommendations": [
-                        "Reject tokens with 'none' algorithm (all case variations)",
-                        "Explicitly verify signature before accepting tokens",
-                        "Use allowlist of accepted algorithms",
-                    ],
-                }
-        
-        return {
-            "vulnerable": False,
-            "description": "None algorithm properly rejected",
-        }
+    header, payload, signature = self.auth_token.split(".")
+
+    none_variants = AuthPayloads.get_jwt_none_variants()
+    # ["none", "None", "NONE", "nOnE", "NoNe", "NOne"]
+
+    for variant in none_variants:
+        # Create malicious header
+        malicious_header = self._base64url_encode(
+            json.dumps({"alg": variant, "typ": "JWT"}).encode()
+        )
+
+        # Remove signature (trailing period means "no signature")
+        malicious_token = f"{malicious_header}.{payload}."
+
+        response = self._request_with_token(malicious_token)
+
+        if self.is_success(response):
+            return {
+                "vulnerable": True,
+                "vulnerability_type": "JWT None Algorithm",
+                "algorithm_variant": variant,
+                "status_code": response.status_code,
+                "recommendations": [
+                    "Reject tokens with 'none' algorithm (all case variations)",
+                    "Explicitly verify signature before accepting tokens",
+                    "Use allowlist of accepted algorithms",
+                ],
+            }
+
+    return {
+        "vulnerable": False,
+        "description": "None algorithm properly rejected",
+    }
 ```
+
+There is no `try` in here. If the connection breaks between two variants, the exception ends the whole authentication test and becomes a result without a verdict. Catching it here and returning `"vulnerable": False` would declare a target safe because it could not be reached.
 
 **What this prevents:**
 
@@ -685,7 +730,7 @@ If the server accepts this, attacker can forge tokens with any user identity.
 
 **How to defend:**
 
-The project's JWT validation (`core/security.py:54-57`) explicitly specifies algorithms:
+The project's JWT validation (`decode_token` in `core/security.py`) explicitly specifies algorithms:
 ```python
 payload = jwt.decode(
     token,
@@ -702,7 +747,7 @@ The `algorithms` parameter is an allowlist. The library will reject tokens with 
 payload = jwt.decode(token, settings.SECRET_KEY)
 
 # BAD - doesn't verify signature
-payload = jwt.decode(token, options={"verify_signature": False})
+payload = jwt.decode(token, settings.SECRET_KEY, options={"verify_signature": False})
 
 # BAD - allows none
 payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256", "none"])
@@ -710,7 +755,7 @@ payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256", "none"])
 
 ### IDOR Prevention Pattern
 
-Authorization checks in `services/scan_service.py:67-84`:
+Authorization checks in `get_scan_by_id` in `services/scan_service.py`:
 ```python
 @staticmethod
 def get_scan_by_id(db: Session, scan_id: int, user_id: int) -> ScanResponse:
@@ -718,40 +763,31 @@ def get_scan_by_id(db: Session, scan_id: int, user_id: int) -> ScanResponse:
     Get scan by ID with authorization check
     """
     scan = ScanRepository.get_by_id(db, scan_id)
-    
+
     if not scan:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Scan not found",
         )
-    
+
     # CRITICAL: Check if user owns this scan
     if scan.user_id != user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to access this scan",
         )
-    
+
     return ScanResponse.model_validate(scan)
 ```
 
-**Why 404 before 403:**
-Line 75-78 returns 404 if scan doesn't exist, BEFORE checking ownership. This prevents information disclosure.
-
-If we checked ownership first:
+**What the two answers give away:**
 - Request scan 999 (doesn't exist) → 404 "Scan not found"
-- Request scan 123 (exists, belongs to someone else) → 403 "Not authorized"
+- Request scan 123 (exists, belongs to someone else) → 403 "Not authorized to access this scan"
 
-Now attacker knows scan 123 exists. They can enumerate all scan IDs and find which ones are valid.
-
-Better approach:
-- Request scan 999 → 404
-- Request scan 123 → 404
-
-Can't tell difference between "doesn't exist" and "exists but you can't access it". Leak less information.
+Nobody gets to see a scan of someone else, but the difference between the two answers says which IDs are in use. Whoever counts through them learns how many scans there are. An API for which that is a secret answers 404 in both cases, so "doesn't exist" and "exists but you can't access it" look the same.
 
 **The authorization check:**
-Line 81-84 compares `scan.user_id` (owner) with `user_id` (requester). If they don't match, return 403.
+The second `if` compares `scan.user_id` (owner) with `user_id` (requester). If they don't match, return 403.
 
 This happens at the service layer, NOT the route layer. Every code path that retrieves scans goes through the service, so we can't forget the check.
 
@@ -761,11 +797,11 @@ Let's trace a complete request through the system: User creates a scan that test
 
 ### Request Comes In
 
-Entry point: `routes/scans.py:23-37`
+Entry point: `create_scan` in `routes/scans.py`
 ```python
 @router.post("/", response_model=ScanResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit(settings.API_RATE_LIMIT_SCAN)  # "15/minute"
-async def create_scan(
+def create_scan(
     request: Request,
     scan_request: ScanRequest,  # Pydantic validates this
     db: Session = Depends(get_db),  # Injects database session
@@ -779,81 +815,100 @@ async def create_scan(
 
 At this point:
 - `scan_request` is validated by Pydantic (correct URL format, valid test types)
-- `current_user` is authenticated (JWT was valid, user exists in database)
+- `current_user` is authenticated (JWT was valid, user exists in database and is active)
 - `db` is a fresh SQLAlchemy session
-- Rate limiting checked - if user exceeded 15 scans/minute, request was rejected before this function runs
+- Rate limiting checked - if the client's address exceeded 15 scans/minute, request was rejected before this function runs
+- The function runs in a thread of FastAPI's thread pool, because it is a plain `def`. A scan can take minutes, and in an `async def` handler nobody else would get an answer until it is over
 
 What happens next: Call service layer to orchestrate the scan.
 
 ### Processing Layer
 
-Service orchestrates scanners: `services/scan_service.py:23-65`
+Service orchestrates scanners, `run_scan` in `services/scan_service.py`:
 ```python
+# Map test types to scanner classes
+scanner_mapping: dict[TestType, type[BaseScanner]] = {
+    TestType.RATE_LIMIT: RateLimitScanner,
+    TestType.AUTH: AuthScanner,
+    TestType.SQLI: SQLiScanner,
+    TestType.IDOR: IDORScanner,
+}
+
+scan_slots = BoundedSemaphore(settings.SCANNER_MAX_CONCURRENT_SCANS)  # 10
+
 @staticmethod
 def run_scan(db: Session, user_id: int, scan_request: ScanRequest) -> ScanResponse:
-    # Create scan record
+    if not scan_slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Too many scans are running, please try again in a minute",
+            headers={"Retry-After": str(settings.SCANNER_MAX_SECONDS_PER_TEST)},
+        )
+
+    try:
+        db.commit()  # Gives the database connection back before the slow part
+        started_at = datetime.now(UTC)
+        tests = sorted(
+            scan_request.tests_to_run,
+            key=lambda test_type: test_type is TestType.RATE_LIMIT,
+        )
+        results = [ScanService._run_test(test_type, scan_request) for test_type in tests]
+    finally:
+        scan_slots.release()
+```
+
+Each test runs in `_run_test`:
+```python
+@staticmethod
+def _run_test(test_type: TestType, scan_request: ScanRequest) -> TestResultCreate:
+    try:
+        scanner = scanner_mapping[test_type](
+            target_url=str(scan_request.target_url),
+            auth_token=scan_request.auth_token,
+            max_requests=scan_request.max_requests,
+        )
+
+        with scanner.session:
+            return scanner.scan()  # Execute the actual test
+
+    except Exception as e:
+        # No verdict - return error result instead of failing entire scan
+        return TestResultCreate(
+            test_name=test_type,
+            status=ScanStatus.ERROR,
+            severity=Severity.INFO,
+            details=f"No verdict: {str(e)}",
+            evidence_json={"error": str(e)},
+            recommendations_json=[
+                "Check target URL is accessible",
+                "Verify authentication token if provided",
+            ],
+        )
+```
+
+This code:
+- Takes one of 10 scan slots. FastAPI has 40 threads for all requests of a worker, so without a limit a handful of users could occupy every one of them with scans and nobody could even log in
+- Ends the transaction that `get_current_user` opened when it read the user. The session returns its connection to the pool, which has 15 at most, and takes a new one when the results are saved
+- Runs the rate limit test last. It uses up what the target allows, so the other tests need their answers before it
+- Maps test type enums to actual scanner classes
+- Instantiates each scanner with target URL, auth token and request limit
+- Calls `scanner.scan()` which returns `TestResultCreate` with findings
+- Catches exceptions so one failing scanner doesn't kill the entire scan
+- Frees the slot in `finally`, otherwise the first crash would cost one for good
+
+### Storage/Output
+
+Save results to database, `run_scan` continues:
+```python
     scan = ScanRepository.create_scan(
         db=db,
         user_id=user_id,
         target_url=str(scan_request.target_url),
+        scan_date=started_at,
+        commit=False,
     )
-    
-    # Map test types to scanner classes
-    scanner_mapping: dict[TestType, type[BaseScanner]] = {
-        TestType.RATE_LIMIT: RateLimitScanner,
-        TestType.AUTH: AuthScanner,
-        TestType.SQLI: SQLiScanner,
-        TestType.IDOR: IDORScanner,
-    }
-    
-    results: list[TestResultCreate] = []
-    
-    # Execute each requested test
-    for test_type in scan_request.tests_to_run:
-        scanner_class: type[BaseScanner] | None = scanner_mapping.get(test_type)
-        
-        if not scanner_class:
-            continue  # Skip unknown test types
-        
-        try:
-            scanner = scanner_class(
-                target_url=str(scan_request.target_url),
-                auth_token=scan_request.auth_token,
-                max_requests=scan_request.max_requests,
-            )
-            
-            result = scanner.scan()  # Execute the actual test
-            results.append(result)
-        
-        except Exception as e:
-            # Scanner crashed - return error result instead of failing entire scan
-            results.append(
-                TestResultCreate(
-                    test_name=test_type,
-                    status="error",
-                    severity="info",
-                    details=f"Scanner error: {str(e)}",
-                    evidence_json={"error": str(e)},
-                    recommendations_json=[
-                        "Check target URL is accessible",
-                        "Verify authentication token if provided",
-                    ],
-                )
-            )
-```
+    db.flush()  # INSERT INTO scans, so scan.id exists
 
-This code:
-- Creates the scan record immediately (line 26-30) so it has an ID
-- Maps test type enums to actual scanner classes (line 33-37)
-- Loops through requested tests (line 42-60)
-- Instantiates each scanner with target URL and auth token
-- Calls `scanner.scan()` which returns `TestResultCreate` with findings
-- Catches exceptions so one failing scanner doesn't kill the entire scan
-
-### Storage/Output
-
-Save results to database: `services/scan_service.py:62-65` continues:
-```python
     # Save all results
     for result in results:
         TestResultRepository.create_test_result(
@@ -865,12 +920,16 @@ Save results to database: `services/scan_service.py:62-65` continues:
             details=result.details,
             evidence_json=result.evidence_json,
             recommendations_json=result.recommendations_json,
+            commit=False,
         )
-    
+
+    db.commit()  # Scan and results become visible together
     db.refresh(scan)  # Reload scan with test_results relationship populated
-    
+
     return ScanResponse.model_validate(scan)
 ```
+
+Nothing is stored before the tests are done. A scan that gets cut off, for example because the container stops, leaves no entry behind. One without results would look like a clean scan in the list.
 
 The result is a JSON response containing the scan with nested test results:
 ```json
@@ -879,7 +938,7 @@ The result is a JSON response containing the scan with nested test results:
   "user_id": 1,
   "target_url": "https://api.example.com/users",
   "scan_date": "2026-02-04T10:30:00Z",
-  "created_at": "2026-02-04T10:30:00Z",
+  "created_at": "2026-02-04T10:30:01Z",
   "test_results": [
     {
       "id": 101,
@@ -889,6 +948,7 @@ The result is a JSON response containing the scan with nested test results:
       "severity": "critical",
       "details": "Error-based SQL injection detected: mysql",
       "evidence_json": {
+        "parameter": "id",
         "database_type": "mysql",
         "payload": "' OR 1=1--",
         "error_signature": "sql syntax"
@@ -908,8 +968,8 @@ The result is a JSON response containing the scan with nested test results:
 
 The `get_db()` dependency handles transaction management:
 ```python
-# core/database.py:28-36
-def get_db() -> Generator[Session, None, None]:
+# core/database.py
+def get_db() -> Generator[Session]:
     """
     FastAPI dependency for database sessions
     """
@@ -930,22 +990,24 @@ If an exception occurs during request processing:
 Example error scenario:
 ```python
 @router.post("/scans/")
-async def create_scan(db: Session = Depends(get_db), ...):
-    scan = ScanRepository.create_scan(db, ...)  # INSERT INTO scans
-    
+def create_scan(db: Session = Depends(get_db), ...):
+    scan = ScanRepository.create_scan(db, ..., commit=False)
+    db.flush()  # INSERT INTO scans
+
     # Something goes wrong here
     raise ValueError("Oops")
-    
+
     # This never runs
-    TestResultRepository.create_test_result(db, ...)
+    TestResultRepository.create_test_result(db, ..., commit=False)
+    db.commit()
 ```
 
-Without explicit transaction handling:
+If every repository call committed on its own:
 - Scan record would be inserted
 - Test result would not be inserted
 - Database left in inconsistent state
 
-With `get_db()` cleanup:
+With a single commit at the end and the `get_db()` cleanup:
 - ValueError propagates to FastAPI
 - `db.close()` runs
 - Scan INSERT is rolled back
@@ -953,11 +1015,10 @@ With `get_db()` cleanup:
 
 **What NOT to do:**
 ```python
-# Bad - manual session management
+# Bad - commits half of the work
 db = SessionLocal()
 try:
-    scan = ScanRepository.create_scan(db, ...)
-    db.commit()  # Committed before error could happen
+    scan = ScanRepository.create_scan(db, ...)  # Commits by default
     raise ValueError("Oops")
 finally:
     db.close()
@@ -967,72 +1028,102 @@ finally:
 
 ### Scanner Timeout Recovery
 
-Scanners use retry logic with exponential backoff (`base_scanner.py:92-156`):
+Scanners send their requests with two methods of `base_scanner.py`. `send_once` makes one attempt and returns or raises whatever comes of it:
+```python
+def send_once(
+    self,
+    method: str,
+    endpoint: str,
+    *,
+    params: dict[str, str] | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> requests.Response:
+    """
+    Send one request without spacing and return whatever comes back
+    """
+    self.session.cookies.clear()  # Every request starts as a new visitor
+    started = time.monotonic()
+
+    try:
+        response = self.session.request(
+            method,
+            self.build_url(endpoint, params),
+            timeout=timeout or settings.SCANNER_CONNECTION_TIMEOUT,
+            **kwargs,
+        )
+    except requests.RequestException:
+        self._require_time()  # Out of time explains a timeout better
+        raise
+
+    # Track timing for time-based detection
+    setattr(response, "request_time", time.monotonic() - started)
+
+    return response
+```
+
+The limits of the test are missing here on purpose. The target can answer with a redirect, and then the session sends another request on its own, or twenty. So the limits sit where every request has to pass, in the adapter of the session. `LimitedAdapter.send` asks the scanner for permission before each one:
+```python
+def _claim_request(self, timeout: float) -> float:
+    if self.request_count >= self.max_requests:
+        raise ScanInconclusiveError(
+            f"Stopped at the limit of {self.max_requests} requests, "
+            "before all checks ran"
+        )
+
+    timeout = min(timeout, self._require_time())  # Raises after 40 seconds
+    self.request_count += 1
+    self.last_request_time = time.monotonic()
+
+    return timeout
+```
+
+`make_request` adds spacing and retry logic with exponential backoff:
 ```python
 def make_request(
     self,
     method: str,
     endpoint: str,
+    *,
+    retry: bool = True,
     **kwargs: Any,
 ) -> requests.Response:
     """
-    Make HTTP request with retry logic and rate limit handling
+    Make HTTP request with spacing, retry logic and rate limit handling
     """
-    self._wait_before_request()  # Implement request spacing
-    
-    url = urljoin(self.target_url, endpoint)
-    retry_count = 0
-    backoff_factor = 2.0
-    
-    kwargs.setdefault("timeout", settings.SCANNER_CONNECTION_TIMEOUT)
-    
-    while retry_count <= settings.DEFAULT_RETRY_COUNT:  # 3 retries
+    retries = settings.DEFAULT_RETRY_COUNT if retry else 0  # 3 retries
+    failures = 0
+
+    while True:
+        self._wait_before_request()  # Implement request spacing
+
         try:
-            start_time = time.time()
-            response = self.session.request(method, url, **kwargs)
-            
-            # Track timing for time-based detection
-            setattr(response, "request_time", time.time() - start_time)
-            
-            self.request_count += 1
-            
+            response = self.send_once(method, endpoint, **kwargs)
+        except (requests.Timeout, requests.ConnectionError):
+            if failures == retries:
+                raise  # Give up after 3 retries
+        else:
             # Handle 429 Too Many Requests
             if response.status_code == 429:
-                retry_after = response.headers.get("Retry-After", "60")
-                wait_time = int(retry_after) if retry_after.isdigit() else 60
-                time.sleep(wait_time)
-                retry_count += 1
+                self._wait_for_rate_limit(response)
                 continue  # Try again after waiting
-            
-            # Handle server errors with backoff
-            if response.status_code >= 500 and retry_count < settings.DEFAULT_RETRY_COUNT:
-                wait_time = backoff_factor ** retry_count  # 1s, 2s, 4s
-                time.sleep(wait_time)
-                retry_count += 1
-                continue
-            
-            return response  # Success
-        
-        except (requests.Timeout, requests.ConnectionError):
-            if retry_count < settings.DEFAULT_RETRY_COUNT:
-                wait_time = backoff_factor ** retry_count
-                time.sleep(wait_time)
-                retry_count += 1
-            else:
-                raise  # Give up after 3 retries
-    
-    return response  # Return last response if loop completes
+            if response.status_code < 500 or failures == retries:
+                return response
+
+        # Handle server errors and lost connections with backoff
+        self._pause(settings.DEFAULT_RETRY_BACKOFF**failures)  # 1s, 2s, 4s
+        failures += 1
 ```
 
 **Retry scenarios:**
 
-1. **Timeout**: Wait 1s, retry. Still timeout? Wait 2s, retry. Still timeout? Wait 4s, retry. Still timeout? Raise exception.
+1. **Timeout**: Wait 1s, retry. Still timeout? Wait 2s, retry. Still timeout? Wait 4s, retry. Still timeout? Raise exception. With 10 seconds per request that is 47 seconds, so in practice the 40 second limit of the test ends it first and the result says so.
 
-2. **Connection refused**: Same exponential backoff strategy.
+2. **Connection refused**: Same exponential backoff strategy. A refused connection fails at once, so this one gives up after 7 seconds.
 
-3. **429 Rate Limited**: Read `Retry-After` header, wait that long, retry. No exponential backoff needed - server told us exactly how long to wait.
+3. **429 Rate Limited**: Read `Retry-After` header, wait that long, retry. No exponential backoff needed - server told us exactly how long to wait. If the header is missing or asks for more time than the test has left, raise `ScanInconclusiveError`. The rate limit test uses `send_once` instead, because a 429 is what it is looking for.
 
-4. **500 Server Error**: Exponential backoff, but only retry if `retry_count < 3`. After 3 attempts, return the 500 response (don't raise exception). Let caller decide how to handle.
+4. **500 Server Error**: Exponential backoff for 3 retries, then return the 500 response (don't raise exception). Let caller decide how to handle. Requests with a payload pass `retry=False` and get the first answer, whatever it is.
 
 ## Performance Optimizations
 
@@ -1040,20 +1131,20 @@ def make_request(
 ```python
 # Bad - triggers N+1 queries
 @router.get("/scans/")
-async def get_scans(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def get_scans(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     scans = db.query(Scan).filter(Scan.user_id == user.id).all()
     # SQL: SELECT * FROM scans WHERE user_id = 1
-    
+
     for scan in scans:
         print(scan.test_results)  # Each access triggers new query!
         # SQL: SELECT * FROM test_results WHERE scan_id = 42
         # SQL: SELECT * FROM test_results WHERE scan_id = 43
         # ... repeated for each scan
-    
+
     return scans
 ```
 
-With 10 scans, 4 results each = 41 queries (1 + 10*4).
+With 10 scans that makes 11 queries, 1 for the scans and 1 for the results of each scan. That is where the name comes from: N+1.
 
 ### After: Eager Loading with joinedload
 ```python
@@ -1065,44 +1156,56 @@ def get_by_user(db: Session, user_id: int) -> list[Scan]:
         .filter(Scan.user_id == user_id)
         .all()
     )
-    # SQL: SELECT scans.*, test_results.* 
-    #      FROM scans 
+    # SQL: SELECT scans.*, test_results.*
+    #      FROM scans
     #      LEFT JOIN test_results ON scans.id = test_results.scan_id
     #      WHERE scans.user_id = 1
 ```
 
 Single query loads everything. Accessing `scan.test_results` uses already-loaded data, no additional query.
 
-**Benchmarks:**
-- Before: 41 queries, ~205ms (5ms per query)
-- After: 1 query, ~15ms
-- Improvement: **13x faster**
+**The difference:**
+- Before: 11 queries for 10 scans, 101 for 100
+- After: 1 query, however many scans there are
+
+You can count them yourself. The development stack runs with `DEBUG=true`, and SQLAlchemy then writes every query to the log of the backend.
 
 ### Request Connection Pooling
 
-Base scanner reuses HTTP session (`base_scanner.py:40-62`):
+Base scanner reuses HTTP session (`_create_session` in `base_scanner.py`):
 ```python
 def __init__(self, target_url: str, auth_token: str | None = None, ...):
-    self.target_url = target_url.rstrip("/")
+    self.target_url = target_url
     self.auth_token = auth_token
     self.session = self._create_session()  # Created once
-    
+
 def _create_session(self) -> requests.Session:
     """
     Create persistent HTTP session with proper headers
     """
     session = requests.Session()
-    
+    session.trust_env = settings.SCANNER_ALLOW_PRIVATE_TARGETS
+
     session.headers.update({
         "User-Agent": f"{settings.APP_NAME}/{settings.VERSION}",
         "Accept": "application/json",
     })
-    
+
     if self.auth_token:
         session.headers.update({"Authorization": f"Bearer {self.auth_token}"})
-    
+
+    session.hooks["response"].append(self._read_body)
+
+    adapter = LimitedAdapter(self._claim_request)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+
     return session
 ```
+
+The adapter does two jobs. It keeps the limits of the test, and its connections refuse internal addresses (`scanners/egress.py`, explained in [02-ARCHITECTURE.md](./02-ARCHITECTURE.md)). `trust_env` belongs to the second one: `requests` would use a proxy that is named in `HTTP_PROXY`, and a proxy looks names up by itself, where our check does not see the address.
+
+The hook reads the body of every response. `requests` would do that on its own, but without a limit: a target that answers with ten gigabytes fills the memory of the worker, and one that sends a byte every few seconds never runs into the timeout, because that only measures the time between two pieces of data. `_read_body` stops after 1 MB and when the test runs out of time.
 
 **Why this matters:**
 
@@ -1122,7 +1225,7 @@ session.get("https://api.example.com/endpoint2")  # Reuse connection, request
 # 1 connection, 1 TLS handshake
 ```
 
-TLS handshake takes 50-100ms. Over 100 requests, that's 5-10 seconds saved.
+TLS handshake takes 50-100ms. Over 50 requests, that's 2.5-5 seconds saved, which counts when a test has 40.
 
 ## Configuration Management
 
@@ -1130,26 +1233,40 @@ TLS handshake takes 50-100ms. Over 100 requests, that's 5-10 seconds saved.
 
 All settings loaded from environment via Pydantic:
 ```python
-# config.py:14-69
+# config.py
 from functools import lru_cache
-from pydantic_settings import BaseSettings
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file="../.env",  # Load from .env file
         env_file_encoding="utf-8",
-        case_sensitive=True  # DATABASE_URL != database_url
+        case_sensitive=True,  # DATABASE_URL != database_url
+        extra="ignore",  # .env also holds keys for the compose files
+        hide_input_in_errors=True  # Keep a rejected SECRET_KEY out of the logs
     )
-    
+
     # Required fields (no default)
     DATABASE_URL: str
     SECRET_KEY: str
-    
+
     # Optional fields (have defaults)
     APP_NAME: str = "API Security Tester"
     DEBUG: bool = False
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
-    
+
+    @field_validator("SECRET_KEY")
+    @classmethod
+    def reject_guessable_key(cls, value: str) -> str:
+        """Refuse a signing key that anyone could use to forge a login"""
+        if len(value) < SECRET_KEY_MIN_LENGTH or SECRET_KEY_PLACEHOLDER in value:
+            raise ValueError(
+                f"needs at least {SECRET_KEY_MIN_LENGTH} random characters, "
+                "create a key with: openssl rand -hex 32"
+            )
+        return value
+
     @property
     def cors_origins_list(self) -> list[str]:
         """Convert comma-separated string to list"""
@@ -1159,7 +1276,7 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """
     Get cached settings instance
-    
+
     @lru_cache ensures settings are loaded only once
     """
     return Settings()
@@ -1175,30 +1292,29 @@ Pydantic validates types at startup:
 # DEBUG=not_a_boolean
 
 # When Settings() instantiates:
-# ValidationError: field required to be bool, got str 'not_a_boolean'
+# ValidationError: 1 validation error for Settings
+# DEBUG
+#   Input should be a valid boolean, unable to interpret input
 ```
 
 Application crashes immediately with clear error instead of mysterious runtime failures.
 
+`reject_guessable_key` uses the same mechanism for a value that has the right type and is still wrong. HS256 is symmetric: whoever knows `SECRET_KEY` can sign a token for any account. An example value from a public repository is known to everybody, and nothing would look broken while it is in use. So the application refuses to start with one.
+
 **Why cache with `@lru_cache`:**
 
-Without cache:
+Imports do not need the cache. Python runs `config.py` once and hands the finished module to everyone who imports it later:
 ```python
-# Every import creates new Settings instance
-from config import settings  # Loads .env
-from config import settings  # Loads .env again
+from config import settings  # Runs config.py, which loads .env
+from config import settings  # Same module, same object
 ```
 
-With cache:
+Calls do:
 ```python
-# First import loads .env
-from config import settings  # Loads .env, caches result
-
-# Subsequent imports reuse cached instance
-from config import settings  # Returns cached Settings
+get_settings() is get_settings()  # True with the cache, False without it
 ```
 
-Faster startup, consistent state across application.
+Without `@lru_cache`, every call would read `.env` and validate all settings again, and a file that changed in between would give two parts of the application different values. That matters as soon as you use `Depends(get_settings)` in a route, which FastAPI calls for every request.
 
 ## Database/Storage Operations
 
@@ -1206,12 +1322,13 @@ Faster startup, consistent state across application.
 
 Repository method with explicit commit control:
 ```python
-# repositories/scan_repository.py:13-32
+# repositories/scan_repository.py
 @staticmethod
 def create_scan(
     db: Session,
     user_id: int,
     target_url: str,
+    scan_date: datetime | None = None,
     commit: bool = True  # Allow caller to control commit
 ) -> Scan:
     """
@@ -1220,28 +1337,29 @@ def create_scan(
     scan = Scan(
         user_id=user_id,
         target_url=target_url,
-        scan_date=datetime.now(UTC),
+        scan_date=scan_date or datetime.now(UTC),
     )
     db.add(scan)
-    
+
     if commit:
         db.commit()  # Flush to database
         db.refresh(scan)  # Reload to get auto-generated ID
-    
+
     return scan
 ```
 
 **Important details:**
 
-- **Transaction management**: The `commit` parameter lets callers batch operations. Create scan + create results in single transaction.
-- **Refresh after commit**: Line 30 reloads the object from database. This populates auto-generated fields like `id`, `created_at`, `updated_at`.
-- **Foreign key constraints**: PostgreSQL enforces `test_results.scan_id` references `scans.id`. If we create test results before committing scan, foreign key check fails.
+- **Transaction management**: The `commit` parameter lets callers batch operations. `run_scan` passes `commit=False` everywhere and creates scan and results in a single transaction.
+- **Refresh after commit**: `db.refresh` reloads the object from database. This populates auto-generated fields like `id`, `created_at`, `updated_at`.
+- **Foreign key constraints**: PostgreSQL enforces `test_results.scan_id` references `scans.id`. The scan has to reach the database before its results do, but it does not have to be committed. `db.flush()` sends the INSERT and fills in `scan.id`, and later statements of the same transaction can refer to it.
+- **`scan_date`**: The service stores the scan after the tests are done and passes the time they started.
 
 ### Bulk Inserts for Performance
 
 Creating test results in batch:
 ```python
-# repositories/test_result_repository.py:52-67
+# repositories/test_result_repository.py
 @staticmethod
 def bulk_create(
     db: Session,
@@ -1252,12 +1370,12 @@ def bulk_create(
     Create multiple test results in bulk
     """
     db.add_all(test_results)  # Add all at once
-    
+
     if commit:
         db.commit()
         for result in test_results:
             db.refresh(result)  # Refresh each to get IDs
-    
+
     return test_results
 ```
 
@@ -1268,17 +1386,15 @@ Individual inserts:
 for result in results:
     db.add(result)
     db.commit()  # Commit after each - 4 commits for 4 results
-# 4 round trips to database
 ```
 
 Bulk insert:
 ```python
 db.add_all(results)
 db.commit()  # Single commit for all 4 results
-# 1 round trip to database
 ```
 
-With 4 test results, bulk insert is 4x faster.
+A commit is the expensive part, because PostgreSQL waits until the data is safely on the disk. One commit for all results waits once instead of four times, and it stores either all of them or none.
 
 ## Common Implementation Pitfalls
 
@@ -1358,7 +1474,7 @@ User can view other users' scans by changing scan ID in URL.
 ```python
 # Vulnerable - no ownership check
 @router.get("/scans/{scan_id}")
-async def get_scan(scan_id: int, db: Session = Depends(get_db)):
+def get_scan(scan_id: int, db: Session = Depends(get_db)):
     scan = ScanRepository.get_by_id(db, scan_id)
     if not scan:
         raise HTTPException(404)
@@ -1369,7 +1485,7 @@ async def get_scan(scan_id: int, db: Session = Depends(get_db)):
 ```python
 # Correct - verify ownership
 @router.get("/scans/{scan_id}")
-async def get_scan(
+def get_scan(
     scan_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -1377,10 +1493,10 @@ async def get_scan(
     scan = ScanRepository.get_by_id(db, scan_id)
     if not scan:
         raise HTTPException(404)
-    
+
     if scan.user_id != current_user.id:
         raise HTTPException(403, detail="Not authorized")
-    
+
     return scan
 ```
 
@@ -1397,11 +1513,11 @@ Authentication proves who you are. Authorization proves what you can access. Bot
 
 1. Check token expiration:
 ```python
-import jwt
 import datetime
+from jose import jwt
 
 token = "eyJ..."
-decoded = jwt.decode(token, options={"verify_signature": False})  # Skip verification for debugging
+decoded = jwt.get_unverified_claims(token)  # Does not check the signature, only for debugging
 print(decoded)
 # {"sub": "user@example.com", "exp": 1704067200}
 
@@ -1443,17 +1559,32 @@ print(decoded_header)
 - Wrong secret key (dev vs prod environments)
 - Algorithm mismatch (created with HS256, verifying with RS256)
 
-### Issue Type 2: Scanner Times Out on All Tests
+### Issue Type 2: All Tests Return an Error
 
-**Problem:** All test results return `status="error"` with timeout messages.
+**Problem:** All test results return `status="error"`, which means the scanner could not test the target.
 
 **How to debug:**
 
-1. Test target is accessible:
+1. Look at the `details` of a result. They start with "No verdict:" and say why:
+
+| Details contain | Meaning |
+|-----------------|---------|
+| `Target answered HTTP 401` | Target needs a token, pass it as `auth_token` |
+| `Target answered HTTP 404` | There is no endpoint at this URL |
+| `Stopped at the limit of 40 seconds` | Target is too slow or does not answer at all |
+| `Target rate limited the scan` | Target answered 429 and the wait it asked for is too long or missing |
+| `has no public address` | Target is internal, or its name does not exist. The production stack does not scan either unless `SCANNER_ALLOW_PRIVATE_TARGETS` is set |
+| `NameResolutionError` | DNS issue. Only shown where internal targets are allowed, like in the development stack |
+| `CERTIFICATE_VERIFY_FAILED` | TLS problem, for example a self-signed certificate |
+| `Connection refused` | Nothing listens there. For the scanner, `localhost` is its own container and not your machine |
+
+2. Test target is accessible from the backend container:
 ```bash
-# From inside backend container
-docker exec -it apisec_backend_dev bash
-curl -v https://target-api.com/endpoint
+docker exec apisec_backend_dev python -c "
+import requests
+response = requests.get('https://target-api.com/endpoint', timeout=10)
+print(response.status_code, response.elapsed, response.history)
+"
 
 # Check:
 # - Does connection succeed?
@@ -1461,36 +1592,25 @@ curl -v https://target-api.com/endpoint
 # - Are there redirects?
 ```
 
-2. Check timeout settings:
+3. Check time limits if the target is slow:
 ```python
-# config.py:51
-SCANNER_CONNECTION_TIMEOUT: int = 180  # 3 minutes
-
-# If target is slower, increase this
+# config.py
+SCANNER_CONNECTION_TIMEOUT: int = 10  # For a single request
+SCANNER_MAX_SECONDS_PER_TEST: int = 40  # For all requests of a test
 ```
 
-3. Look at actual error:
-```python
-# services/scan_service.py exception block shows error
-except Exception as e:
-    details=f"Scanner error: {str(e)}"
-    
-# Check what the exception says:
-# - "Connection timeout" = target slow or unreachable
-# - "Name resolution failed" = DNS issue
-# - "SSL certificate verify failed" = TLS problem
-```
+To give a slow target more time, raise the second value. `proxy_read_timeout` in both files in `conf/nginx/` and `timeout` in `frontend/src/lib/api.ts` have to grow with it, because they have to outlast all four tests.
 
-4. Try with a known-good target:
+4. Try with another target:
 ```bash
-# Test with httpbin (always responsive)
-curl -X POST http://localhost:8000/scans/ \
+# 20 requests are the least the rate limit test needs
+curl -X POST http://localhost:44800/scans/ \
   -H "Authorization: Bearer YOUR_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "target_url": "https://httpbin.org/get",
     "tests_to_run": ["rate_limit"],
-    "max_requests": 10
+    "max_requests": 20
   }'
 ```
 
@@ -1555,7 +1675,7 @@ UPDATE test_results SET ... WHERE scan_id = ?;
 Routes in `routes/scans.py` are intentionally simple:
 ```python
 @router.post("/", response_model=ScanResponse)
-async def create_scan(
+def create_scan(
     request: Request,
     scan_request: ScanRequest,
     db: Session = Depends(get_db),
@@ -1580,9 +1700,9 @@ This makes routes easy to test:
 # Test route with mocked service
 def test_create_scan(mock_service):
     mock_service.run_scan.return_value = fake_scan
-    
+
     response = client.post("/scans/", json={...})
-    
+
     assert response.status_code == 201
     assert mock_service.run_scan.called
 ```
@@ -1594,7 +1714,7 @@ No need to mock database, scanners, or any complex logic. Service is mocked, rou
 - `*Repository` = Data access classes (UserRepository, ScanRepository)
 - `*Service` = Business logic classes (AuthService, ScanService)
 - `*Scanner` = Security test implementations (SQLiScanner, AuthScanner)
-- `*Schema` = Pydantic validation models (UserCreate, ScanResponse)
+- `*Create`, `*Request`, `*Response` = Pydantic validation models (UserCreate, ScanRequest, ScanResponse)
 - `get_*` functions = FastAPI dependencies (get_db, get_current_user)
 - `_private_method` = Internal helper (not part of public interface)
 
@@ -1606,8 +1726,10 @@ Following these patterns makes it easier to find code. Need to add a database qu
 
 Want to add XSS (Cross-Site Scripting) detection? Here's the complete process:
 
-**1. Create scanner** `backend/scanners/xss_scanner.py`:
+**1. Create scanner** `backend/scanners/xss_scanner.py`. The payloads are already there, in `XSSPayloads` in `payloads.py`:
 ```python
+from typing import Any
+
 from .base_scanner import BaseScanner
 from .payloads import XSSPayloads
 from core.enums import TestType, ScanStatus, Severity
@@ -1617,10 +1739,12 @@ class XSSScanner(BaseScanner):
     """
     Tests for Cross-Site Scripting vulnerabilities
     """
-    
+
     def scan(self) -> TestResultCreate:
+        self.get_successful_response()  # No verdict if the target answers 404
+
         reflected_test = self._test_reflected_xss()
-        
+
         if reflected_test["vulnerable"]:
             return TestResultCreate(
                 test_name=TestType.XSS,
@@ -1634,7 +1758,7 @@ class XSSScanner(BaseScanner):
                     "Validate input on server side",
                 ],
             )
-        
+
         return TestResultCreate(
             test_name=TestType.XSS,
             status=ScanStatus.SAFE,
@@ -1643,13 +1767,13 @@ class XSSScanner(BaseScanner):
             evidence_json=reflected_test,
             recommendations_json=[],
         )
-    
+
     def _test_reflected_xss(self) -> dict[str, Any]:
         payloads = XSSPayloads.get_basic_payloads()
-        
+
         for payload in payloads:
-            response = self.make_request("GET", f"/?q={payload}")
-            
+            response = self.make_request("GET", "/", params={"q": payload}, retry=False)
+
             # Check if payload appears unencoded in response
             if payload in response.text:
                 return {
@@ -1657,59 +1781,54 @@ class XSSScanner(BaseScanner):
                     "payload": payload,
                     "status_code": response.status_code,
                 }
-        
+
         return {"vulnerable": False}
 ```
 
-**2. Add enum value** in `backend/core/enums.py:19-26`:
+**2. Add enum value** in `backend/core/enums.py`:
 ```python
-class TestType(str, Enum):
-    RATE_LIMIT = "rate_limit"
-    AUTH = "auth"
-    SQLI = "sqli"
-    IDOR = "idor"
-    XSS = "xss"  # New test type
+class TestType(StrEnum):
+    # ... existing
+    XSS = "xss"
 ```
 
-**3. Register scanner** in `backend/services/scan_service.py:32-38`:
+**3. Tell the database**. The column `test_name` has the type `testtype`, a list of values that Postgres keeps itself. SQLAlchemy creates it together with the tables and never changes it afterwards. A new database gets the new list. One that exists keeps the old one, and saving an XSS result fails with `invalid input value for enum testtype: "XSS"`. Add the value while the development stack is running:
+```bash
+docker exec apisec_db_dev psql -U apiuser -d apisecurity \
+  -c "ALTER TYPE testtype ADD VALUE 'XSS'"
+```
+
+It has to be `XSS` and not `xss`, because SQLAlchemy stores the name of the enum member. If you don't need the data, `docker compose -f dev.compose.yml down -v` throws it away instead, and the next start creates a new database.
+
+**4. Register scanner** in `backend/services/scan_service.py`:
 ```python
+from scanners.xss_scanner import XSSScanner
+
 scanner_mapping: dict[TestType, type[BaseScanner]] = {
-    TestType.RATE_LIMIT: RateLimitScanner,
-    TestType.AUTH: AuthScanner,
-    TestType.SQLI: SQLiScanner,
-    TestType.IDOR: IDORScanner,
-    TestType.XSS: XSSScanner,  # Register new scanner
+    # ... existing
+    TestType.XSS: XSSScanner,
 }
 ```
 
-**4. Add payloads** in `backend/scanners/payloads.py:250-280`:
-```python
-class XSSPayloads:
-    BASIC_XSS = [
-        "<script>alert('XSS')</script>",
-        "<img src=x onerror=alert('XSS')>",
-        "<svg/onload=alert('XSS')>",
-    ]
-    
-    @classmethod
-    def get_basic_payloads(cls) -> list[str]:
-        return cls.BASIC_XSS
-```
-
-**5. Update frontend** in `frontend/src/config/constants.ts`:
+**5. Update frontend** in `frontend/src/config/constants.ts`. The form shows a checkbox for every test type in there, and its validation accepts the same list:
 ```typescript
 export const SCAN_TEST_TYPES = {
   // ... existing
   XSS: 'xss',
-} as const;
+} as const
 
 export const TEST_TYPE_LABELS: Record<ScanTestType, string> = {
   // ... existing
   [SCAN_TEST_TYPES.XSS]: 'Cross-Site Scripting',
-};
+}
 ```
 
-That's it. No database changes needed (TestType enum automatically updates). No route changes (they pass through test types). Just scanner implementation and registration.
+**6. Make room for a fifth test** in `backend/config.py`. Nginx and the frontend wait 180 seconds for a scan, and five tests of 40 seconds take longer than that:
+```python
+SCANNER_MAX_SECONDS_PER_TEST: int = 35
+```
+
+That's it. Routes, schemas, and repositories stay as they are, because they accept whatever `TestType` lists.
 
 ## Next Steps
 

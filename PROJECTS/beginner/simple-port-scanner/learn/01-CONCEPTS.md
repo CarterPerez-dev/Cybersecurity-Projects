@@ -12,13 +12,13 @@ Think of it like checking every door and window on a building to see which ones 
 
 ### Why It Matters
 
-Port scanning is **reconnaissance**, the first phase of the cyber kill chain. Every penetration test, vulnerability assessment, and many real attacks start by mapping what's accessible. The 2017 Equifax breach started with reconnaissance that found an unpatched Apache Struts server on port 8080. Finding that open port was step one.
+Port scanning is **reconnaissance**, the first phase of the cyber kill chain. Every penetration test, vulnerability assessment, and many real attacks start by mapping what's accessible. In March 2017, three days after a flaw in Apache Struts became public, someone scanned Equifax for it and found the server behind the company's online dispute portal. The breach that began in May came in through the same portal. Investigators found no direct proof that the two are connected, but the scan shows how fast an exposed, unpatched service gets found.
 
 In the 2016 Mirai botnet attack that took down Dyn DNS, the malware scanned the entire internet for IoT devices with telnet (port 23) exposed. It found hundreds of thousands of vulnerable cameras and routers because port 23 should never be open on consumer devices facing the internet.
 
 ### How It Works
 
-TCP port scanning exploits the three-way handshake mechanism:
+TCP port scanning exploits the three-way handshake mechanism. This is a **connect scan**, the kind our scanner performs:
 ```
 Scanner          Target
    |               |
@@ -26,7 +26,11 @@ Scanner          Target
    |               |
    |<--SYN-ACK-----|  (port is OPEN - service listening)
    |               |
-   |----RST------->|  (scanner aborts, doesn't complete handshake)
+   |----ACK------->|  (handshake complete)
+   |               |
+   |<---banner-----|  (only from services that speak first)
+   |               |
+   |----FIN------->|  (scanner closes the connection)
 ```
 
 or
@@ -47,7 +51,9 @@ Scanner          Target
    |   (silence)   |  (port is FILTERED - firewall dropped packet)
 ```
 
-Our scanner sends a SYN packet (connection request) and interprets the response. The Boost.Asio library handles the handshake details, but understanding what happens on the wire is crucial.
+Our scanner asks the operating system for a connection and interprets the result. The kernel sends the packets and Boost.Asio reports how the attempt ended, but understanding what happens on the wire is crucial.
+
+A connect scan completes the handshake on every open port, so the service sees a real connection and can log it. A **SYN scan** answers the SYN-ACK with a RST instead of an ACK, so the service never sees a connection. It needs raw sockets and root privileges, and it is Challenge 6 in [04-CHALLENGES.md](./04-CHALLENGES.md).
 
 ### Common Attacks
 
@@ -61,9 +67,9 @@ Our scanner sends a SYN packet (connection request) and interprets the response.
 
 **Minimize exposed ports:** Only open what you actually need. Default installations often enable unnecessary services. Run `netstat -tuln` on Linux or `netsh interface ipv4 show tcpconnections` on Windows to see what's listening. Every open port is potential attack surface.
 
-**Implement proper firewall rules:** Default-deny inbound traffic, explicitly allow only required services. Our scanner detects filtered ports through timeouts (`src/PortScanner.cpp:139-147`), so proper firewalling makes reconnaissance harder.
+**Implement proper firewall rules:** Default-deny inbound traffic, explicitly allow only required services. Our scanner can only recognize a dropped packet by waiting out the timeout, so proper firewalling makes reconnaissance slower as well as harder.
 
-**Monitor for scanning activity:** Multiple connection attempts to sequential ports from one source IP is scanning. IDS systems like Snort have specific rules for port scan detection. The pattern of SYN packets without completing handshakes stands out in logs.
+**Monitor for scanning activity:** Multiple connection attempts to sequential ports from one source IP is scanning. IDS systems like Snort have specific rules for port scan detection. A connect scan like ours shows up as a burst of refused connections, plus a short connection to every open port. A SYN scan shows up as handshakes that never complete.
 
 **Use port knocking or single packet authorization:** For SSH or other admin services, require a secret sequence of connection attempts before the port appears open. This hides critical services from casual scans.
 
@@ -77,7 +83,7 @@ Every port on a networked system exists in one of three states from a scanner's 
 
 The state reveals both the service configuration and the security posture:
 
-- **Open**: Something is listening. This is your attack surface. In the 2020 SolarWinds supply chain attack, attackers used stolen credentials to access an internal code repository. They found it by scanning for open git server ports (commonly 443 or custom ports for GitLab/GitHub Enterprise).
+- **Open**: Something is listening. This is your attack surface. In January 2017, extortionists looked up MongoDB databases that answered anyone on the internet, wiped tens of thousands of them, and left ransom notes. They needed no exploit: the port was open and no password was set.
 
 - **Closed**: The host is alive and reachable, but nothing listens on that port. Closed ports confirm the target exists and responds, helping with network mapping even when services aren't exposed.
 
@@ -85,38 +91,29 @@ The state reveals both the service configuration and the security posture:
 
 ### How It Works
 
-Our scanner implements state detection in `src/PortScanner.cpp:123-165`:
-
-**Open port detection** (`PortScanner.cpp:138-151`):
+Our scanner decides the state of a port in one place, the handler that `PortScanner::scan()` passes to `async_connect`:
 ```cpp
-socket->async_connect(endpoint, [](boost::system::error_code ec) {
-    if (!ec) {
-        // Connection succeeded = OPEN
-        // Try to grab banner
-    }
-});
-```
-If `async_connect` completes without error, the TCP handshake succeeded. Something accepted our connection.
-
-**Closed port detection** (`PortScanner.cpp:153-158`):
-```cpp
-else {
-    // Connection failed = CLOSED
-    printf("%i\t%sCLOSED%s\t%s\t%s\n", port, RED, RESET, ...);
+if (ec == boost::asio::error::connection_refused ||
+    connected_to_itself(probe->socket)) {
+    finish(*probe, closed_ports);
+} else if (!ec || ec == boost::asio::error::connection_reset ||
+           ec == boost::asio::error::broken_pipe) {
+    grab_banner(probe);
+} else if (ec == boost::asio::error::operation_aborted) {
+    finish(*probe, filtered_ports);
+} else {
+    finish(*probe, filtered_ports, ec.message());
 }
 ```
-If `async_connect` returns an error quickly (usually "connection refused"), the host sent us a RST packet. The port is closed.
 
-**Filtered port detection** (`PortScanner.cpp:128-137`):
-```cpp
-timer->async_wait([](boost::system::error_code ec) {
-    if (!ec && !*complete) {
-        // Timer expired before connection = FILTERED
-        printf("%i\t%s\t%s\t%s\n", port, "FILTERED", ...);
-    }
-});
-```
-If neither success nor error occurs within the timeout (default 2 seconds), we assume a firewall dropped our packets. The connection attempt just hangs until we give up.
+**Open port detection:** `ec` is empty when the TCP handshake succeeded. Something accepted our connection, so we try to grab a banner. `connection_reset` and `broken_pipe` mean open as well. Some services accept a connection and drop it at once, for example because they are overloaded or only serve certain addresses. The kernel reports these two errors only after a completed handshake, so something was listening.
+
+**Closed port detection:** `connection_refused` means the host answered our SYN with a RST packet. The port is closed. (`connected_to_itself` rules out a false positive that only happens on your own machine. [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) explains it.)
+
+**Filtered port detection:** There are two ways to get here:
+
+- Nothing came back within the timeout (default 2 seconds). A timer closes the socket, which ends the attempt with `operation_aborted`. We assume a firewall dropped our packets.
+- The attempt failed with any other error, such as "No route to host". A router or firewall answered with an ICMP error, or your own machine has no route to the target. Nobody accepted or refused the connection, so we can't tell whether the port is open or closed. The scanner prints the reason next to it.
 
 ### Common Pitfalls
 
@@ -132,38 +129,38 @@ if (error_code == "connection_refused") {
     state = "CLOSED";
 }
 ```
-Closed means the host actively rejected you. Filtered means your packets disappeared into a firewall. This distinction matters for understanding the network topology.
+Closed means the host actively rejected you. Filtered means nobody accepted or rejected the connection, so a service may still be listening there. This distinction matters for understanding the network topology.
 
 **Mistake 2: Not handling false positives**
-Some hosts have firewalls that send RST packets to look closed even when they're filtered. Advanced scanning needs multiple probe techniques (SYN, ACK, FIN scans) to distinguish these edge cases. Our simple scanner takes responses at face value.
+Some firewalls make a filtered port look closed. They answer with a RST packet, or with the ICMP "port unreachable" message that `iptables -j REJECT` sends by default. The kernel reports both as "connection refused". Advanced scanning needs multiple probe techniques (SYN, ACK, FIN scans) to distinguish these edge cases. Our simple scanner takes responses at face value.
 
 ## Banner Grabbing
 
 ### What It Is
 
-Banner grabbing means connecting to a service and reading whatever initial message it sends. Many protocols announce themselves immediately upon connection. SSH servers say "SSH-2.0-OpenSSH_8.2p1", web servers send HTTP headers with "Server: Apache/2.4.41", and so on.
+Banner grabbing means connecting to a service and reading whatever initial message it sends. Many protocols announce themselves immediately upon connection. SSH servers say "SSH-2.0-OpenSSH_8.2p1", mail servers say "220 mail.example.com ESMTP Postfix", and so on.
 
 ### Why It Matters
 
-Service banners leak version information that attackers use for exploit selection. If your SSH banner says "OpenSSH_7.4", I can check CVE databases for known vulnerabilities in that exact version. The 2014 Heartbleed attack (CVE-2014-0160) affected OpenSSL 1.0.1 through 1.0.1f. Banner grabbing told attackers which servers were vulnerable.
+Service banners leak version information that attackers use for exploit selection. If your SSH banner says "OpenSSH_7.4", I can check CVE databases for known vulnerabilities in that exact version. The Exim mail server names its version in its greeting by default. CVE-2019-10149 affected Exim 4.87 through 4.91, and the NSA reported in 2020 that the Russian GRU group Sandworm had been exploiting it since at least August 2019. Banner grabbing shows which servers are in that range.
 
-The 2021 Microsoft Exchange Server attacks (ProxyLogon) targeted specific Exchange versions. Attackers scanned for Exchange servers, grabbed banners to identify versions, then launched targeted exploits. Version information turned a generic scan into a precision strike.
+The 2021 Microsoft Exchange Server attacks (ProxyLogon) show the opposite case. Exchange 2013, 2016, and 2019 were all vulnerable, so there was little to select. The day after Microsoft released the patch, several groups were already scanning for Exchange servers and compromising them en masse. A version number saves an attacker time, but hiding it does not protect an unpatched server.
 
 ### How It Works
 
-After successfully connecting to an open port, we try to read initial data:
+After successfully connecting to an open port, `PortScanner::grab_banner()` tries to read initial data:
 ```cpp
-// src/PortScanner.cpp:143-149
-socket->async_read_some(boost::asio::buffer(*buf),
-    [](boost::system::error_code ec, std::size_t n) {
-        if (!ec && n > 0) {
-            banner->assign(buf->data(), n);
-        }
-        printf("%i\tOPEN\t%s\t%s\n", port, service.c_str(), banner->c_str());
-    });
+probe->socket.async_read_some(
+    boost::asio::buffer(probe->banner),
+    boost::asio::bind_executor(
+        strand, [this, probe](const boost::system::error_code&, std::size_t size) {
+            finish(*probe, open_ports, printable({probe->banner.data(), size}));
+        }));
 ```
 
-We allocate a 128-byte buffer and attempt a non-blocking read. If the service sends anything immediately, we capture it. If not (many services wait for client input first), we proceed without a banner. This is a passive grab - we don't send protocol-specific probes.
+Every probe has room for 128 bytes of banner. If the service sends anything before the timeout, we capture it. If not (many services wait for client input first), the timer closes the connection and the port is reported open without a banner. This is a passive grab - we don't send protocol-specific probes.
+
+A banner comes from a machine you don't control, so it is untrusted input. Printed as it arrived, it could contain terminal escape sequences that erase a row of the report or draw a fake one. `printable()` keeps printable ASCII characters and turns every other byte into text such as `\x1b`.
 
 Some services require you to speak their protocol first. HTTP servers need you to send "GET / HTTP/1.1" before they respond. Our scanner just listens, which works for chatty services like SSH, SMTP, and FTP that announce themselves.
 
@@ -171,13 +168,13 @@ Some services require you to speak their protocol first. HTTP servers need you t
 
 1. **Version-specific exploit targeting** - After finding MySQL on port 3306 and grabbing "5.5.62-0ubuntu0.14.04.1", attackers search Exploit-DB for MySQL 5.5.x vulnerabilities. Banner grabbing turns generic port finding into precise vulnerability mapping.
 
-2. **Identifying outdated software** - Any server announcing a version from 2015 is probably vulnerable to multiple CVEs. Attackers prioritize these targets. In 2017, the Shadow Brokers leaked NSA exploits specifically tied to Windows version detection that came from SMB banners.
+2. **Identifying outdated software** - Any server announcing a version from 2015 is probably vulnerable to multiple CVEs. Attackers prioritize these targets. The NSA tools that the Shadow Brokers leaked in 2017 did this step on their own: SMBTouch opened an SMB session, read the Windows version from the answer, and reported which of the leaked exploits would fit.
 
 3. **Fingerprinting for lateral movement** - Inside a network, banner grabbing reveals the infrastructure. Finding "VMware ESXi 6.0" on port 443 tells an attacker this is a virtualization host worth compromising (one ESXi host controls many VMs).
 
 ### Defense Strategies
 
-**Suppress version information in banners:** Most services let you customize what they announce. SSH config has `DebianBanner no`, Apache has `ServerTokens Prod`, and Nginx has `server_tokens off`. Don't advertise your exact version.
+**Suppress version information in banners:** Most services let you customize what they announce. Apache has `ServerTokens Prod` and Nginx has `server_tokens off`. OpenSSH always names its version, but on Debian and Ubuntu `DebianBanner no` drops the package revision behind it. Don't advertise more than you have to.
 
 **Use generic error messages:** Don't let your application errors leak framework versions. "Error 500" is better than "Ruby on Rails 5.2.3 - NoMethodError in UsersController#create".
 
@@ -208,9 +205,9 @@ Each step builds on the previous. You can't grab banners without finding open po
 
 This project relates to:
 
-- **A05:2021 – Security Misconfiguration** - Unnecessary open ports are misconfigurations. Every exposed service that doesn't need to be public increases attack surface. Port scanning identifies these mistakes.
+- **A02:2025 – Security Misconfiguration** - Unnecessary open ports are misconfigurations. Every exposed service that doesn't need to be public increases attack surface. Port scanning identifies these mistakes.
 
-- **A01:2021 – Broken Access Control** - Services listening on public interfaces when they should be localhost-only represent broken access control. Scanning reveals these architectural flaws.
+- **A01:2025 – Broken Access Control** - Services listening on public interfaces when they should be localhost-only represent broken access control. Scanning reveals these architectural flaws.
 
 ### MITRE ATT&CK
 
@@ -226,33 +223,33 @@ Common weakness enumerations covered:
 
 - **CWE-200 - Exposure of Sensitive Information to an Unauthorized Actor** - Banner grabbing exploits services that reveal version info. Fixing CWE-200 means sanitizing banners.
 
-- **CWE-1188 - Insecure Default Initialization of Resource** - Default installations often open unnecessary ports. Port scans find these unintentional exposures.
+- **CWE-1188 - Initialization of a Resource with an Insecure Default** - Default installations often open unnecessary ports. Port scans find these unintentional exposures.
 
 ## Real World Examples
 
 ### Case Study 1: The Mirai Botnet (2016)
 
-The Mirai IoT botnet enslaved hundreds of thousands of devices by scanning the entire internet for telnet (port 23) and SSH (port 22) with default credentials. The attack sequence was:
+The Mirai IoT botnet enslaved hundreds of thousands of devices by scanning the entire internet for telnet (ports 23 and 2323) and logging in with default credentials. The attack sequence was:
 
-1. Scan random IP addresses for open ports 23/22 (network service discovery)
-2. Grab telnet banners to identify device types (some IoT devices announce model numbers)
-3. Try default credentials (admin/admin, root/root) based on device fingerprints
-4. Install malware and join the botnet
+1. Scan random IP addresses for open ports 23/2323 (network service discovery)
+2. Try up to 10 logins, picked at random from a built-in list of 62 default credentials (admin/admin, root/root)
+3. Report the address and the working login to a server
+4. Let a separate loader log in, check what kind of system it is, and install the matching malware
 
 The Dyn DNS DDoS attack that took down Twitter, Netflix, and Reddit in October 2016 came from Mirai-infected devices. This started with port scanning. The infection spread because consumer IoT devices shipped with telnet enabled and unchangeable default passwords.
 
 **How this could have been prevented:** Manufacturers should have disabled telnet by default, required password changes on first boot, and implemented port scan detection that auto-blacklists scanners. ISPs could have filtered outbound port 23 traffic from consumer networks.
 
-### Case Study 2: SolarWinds Supply Chain Attack (2020)
+### Case Study 2: Medusa Ransomware (2021 to 2026)
 
-While the initial compromise happened through a trojanized software update, the attackers used port scanning during lateral movement inside victim networks. After gaining initial access, they:
+Medusa rents its ransomware out to other criminals, and by April 2026 it had hit more than 500 victims in critical infrastructure sectors. The attackers usually get in with phished passwords or through unpatched servers. A joint FBI and CISA advisory describes what they do next. After gaining initial access, they:
 
-1. Scanned internal networks for common management ports (3389 for RDP, 5985 for WinRM)
-2. Identified Active Directory servers (ports 88, 389, 636)
-3. Found backup systems and security tools to disable them
-4. Mapped network architecture by correlating open ports across subnets
+1. Start a ready-made network scanner, such as Advanced IP Scanner or SoftPerfect Network Scanner
+2. Look for file transfer and remote logins (ports 21, 22, 23, 115, and 3389)
+3. Look for databases (ports 1433, 3050, and 3306)
+4. Look for web servers and proxies (ports 80, 443, and 3128)
 
-The attackers spent months inside networks, methodically scanning and documenting infrastructure before exfiltrating data. Port scanning was their map-making tool.
+With that map they move from machine to machine, copy the data out, and encrypt it. Port scanning is their map-making tool.
 
 **How this could have been prevented:** Network segmentation with strict firewall rules between zones, monitoring for internal port scanning (east-west traffic analysis), and deploying deception technology (fake services on honeypot ports that alert when scanned).
 
@@ -262,7 +259,7 @@ Before moving to the architecture, make sure you can answer:
 
 1. **Why does our scanner use timeouts to detect filtered ports instead of just waiting for RST packets?** (Hint: what happens to packets that hit a firewall configured with DROP instead of REJECT?)
 
-2. **If you scan a web server on port 80 and grab the banner "Server: Apache/2.4.41 (Ubuntu)", what specific pieces of information did you learn that help an attacker?** (Think about OS, software version, and potential vulnerabilities.)
+2. **If you scan port 22 and grab the banner "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.5", what specific pieces of information did you learn that help an attacker?** (Think about OS, software version, and potential vulnerabilities.)
 
 3. **Explain why closed ports still provide useful reconnaissance information even though no service is running.** (What does a RST response tell you about the target?)
 
@@ -272,16 +269,16 @@ If these questions feel unclear, re-read the relevant sections. The implementati
 
 **Essential:**
 
-- **RFC 793 - TCP Specification** - The original TCP RFC explains the three-way handshake and RST behavior. Section 3.4 covers connection establishment. Understanding this makes port scanning theory clear.
+- **RFC 9293 - TCP Specification** - The current TCP standard, which replaced RFC 793 in 2022, explains the three-way handshake and RST behavior. Section 3.5 covers connection establishment. Understanding this makes port scanning theory clear.
 
-- **Nmap Network Scanning by Gordon Lyon** - The definitive book on port scanning techniques. Chapters 3-5 cover TCP scanning methods including SYN, connect, and ACK scans. Available free at nmap.org/book/.
+- **Nmap Network Scanning by Gordon Lyon** - The definitive book on port scanning techniques. Chapter 5 covers TCP scanning methods including SYN, connect, and ACK scans. Available free at nmap.org/book/scan-methods.html.
 
 **Deep dives:**
 
 - **IANA Service Name and Transport Protocol Port Number Registry** - Official list of registered ports and their services. When our scanner shows "SSH" for port 22, this is where that mapping comes from: iana.org/assignments/service-names-port-numbers/.
 
-- **Snort IDS rule documentation** - Rules 1-1999 cover scan detection. Reading these shows what patterns trigger alerts and how to evade basic IDS: snort.org/rules.
+- **Snort Users Manual** - The section on sfPortscan (`port_scan` in Snort 3) explains how Snort counts refused and unanswered connection attempts. Its alerts carry generator ID 122. Reading it shows what patterns trigger alerts and how to evade basic IDS: snort.org/documents.
 
 **Historical context:**
 
-- **Phrack Issue 49 (1996) - The Art of Port Scanning** - Fyodor's original article introducing stealth scanning techniques. While dated, it explains the fundamental theory that modern tools still use.
+- **Phrack Issue 51 (1997) - The Art of Port Scanning** - Fyodor's original article, which introduced Nmap and describes stealth scanning techniques. While dated, it explains the fundamental theory that modern tools still use.

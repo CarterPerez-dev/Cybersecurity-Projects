@@ -4,8 +4,8 @@
 # - Serves static frontend files from /usr/share/nginx/html
 # - Proxies /api to FastAPI backend
 # - Caching, gzip compression, security headers
-# - SSL/HTTPS ready (commented out, uncomment when you have certificates)
-# - Use Cloudfare tls with dns proxy if no tls in nginx
+# - Plain HTTP only. A proxy in front of the stack adds TLS, see "Deploy to
+#   Production" in learn/04-CHALLENGES.md
 
 events {
     worker_connections 2048;
@@ -53,14 +53,13 @@ http {
         listen [::]:80;
         server_name _;
 
-        # Uncomment below to redirect HTTP to HTTPS in production
-        # return 301 https://$server_name$request_uri;
-
         # Client upload limits
         client_max_body_size 10M;
         client_body_buffer_size 128k;
 
-        # Security headers
+        # Security headers. Without "merge", a location that adds a header of its
+        # own sends none of these. It needs nginx 1.29.3 or newer.
+        add_header_inherit merge;
         add_header X-Frame-Options "SAMEORIGIN" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-XSS-Protection "1; mode=block" always;
@@ -82,10 +81,11 @@ http {
             proxy_set_header X-Forwarded-Proto $scheme;
             proxy_cache_bypass $http_upgrade;
 
-            # Timeouts for API requests
+            # Timeouts for API requests. A scan answers when its last test is
+            # done, up to SCANNER_MAX_SECONDS_PER_TEST for each of the four.
             proxy_connect_timeout 60s;
             proxy_send_timeout 60s;
-            proxy_read_timeout 60s;
+            proxy_read_timeout 180s;
         }
 
         # Serve static frontend files
@@ -107,35 +107,8 @@ http {
 
         location /health {
             access_log off;
+            default_type text/plain;
             return 200 "healthy\n";
-            add_header Content-Type text/plain;
         }
     }
-
-    # HTTPS server (uncomment and configure when you have SSL certificates)
-    # server {
-    #     listen 443 ssl http2;
-    #     listen [::]:443 ssl http2;
-    #     server_name yourdomain.com;
-    #
-    #     # SSL certificates (use Let's Encrypt or similar)
-    #     ssl_certificate /etc/nginx/ssl/cert.pem;
-    #     ssl_certificate_key /etc/nginx/ssl/key.pem;
-    #
-    #     # SSL configuration
-    #     ssl_protocols TLSv1.2 TLSv1.3;
-    #     ssl_ciphers HIGH:!aNULL:!MD5;
-    #     ssl_prefer_server_ciphers on;
-    #     ssl_session_cache shared:SSL:10m;
-    #     ssl_session_timeout 10m;
-    #
-    #     # Security headers
-    #     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    #     add_header X-Frame-Options "SAMEORIGIN" always;
-    #     add_header X-Content-Type-Options "nosniff" always;
-    #     add_header X-XSS-Protection "1; mode=block" always;
-    #
-    #     # Same location blocks as HTTP server above
-    #     # ...
-    # }
 }

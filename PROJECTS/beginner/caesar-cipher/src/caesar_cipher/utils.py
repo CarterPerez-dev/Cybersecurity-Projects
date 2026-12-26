@@ -2,14 +2,16 @@
 ©AngelaMos | 2026
 utils.py
 
-Input/output helpers and key validation shared across CLI commands
+Input/output helpers shared across CLI commands
 
 Handles the three sources of input (positional argument, file, or stdin)
-and routes output to either stdout or a file. Also validates that the
-shift key is in the acceptable range before the cipher is constructed.
+and routes output to either stdout or a file. Text is always read and
+written as UTF-8 bytes, because Python's own text streams change line
+endings on Windows and may use another encoding there. stdout gains a
+final newline only when the text does not already end with one.
 
 Connects to:
-  main.py - imports read_input, write_output, validate_key
+  main.py - imports read_input, write_output
 """
 
 import sys
@@ -20,14 +22,14 @@ def read_input(text: str | None, input_file: Path | None) -> str:
     """
     Read input from text argument, file, or stdin
     """
-    if text:
+    if text is not None:
         return text
 
-    if input_file:
-        return input_file.read_text(encoding = "utf-8")
+    if input_file is not None:
+        return input_file.read_bytes().decode("utf-8")
 
     if not sys.stdin.isatty():
-        return sys.stdin.read()
+        return sys.stdin.buffer.read().decode("utf-8", sys.stdin.errors or "strict")
 
     msg = "No input provided. Use TEXT argument, --input-file, or pipe to stdin"
     raise ValueError(msg)
@@ -37,18 +39,11 @@ def write_output(content: str, output_file: Path | None, quiet: bool = False) ->
     """
     Write output to file or stdout
     """
-    if output_file:
-        output_file.write_text(content, encoding = "utf-8")
+    if output_file is not None:
+        output_file.write_bytes(content.encode("utf-8"))
         if not quiet:
-            print(f"Output written to {output_file}")
-    else:
-        print(content)
-
-
-def validate_key(key: int) -> None:
-    """
-    Validate Caesar cipher key is within acceptable range
-    """
-    if not 0 <= key <= 26:
-        msg = f"Key must be between 0 and 26, got {key}"
-        raise ValueError(msg)
+            print(f"Output written to {output_file}", flush = True)
+    elif sys.stdout is not None:
+        sys.stdout.flush()
+        sys.stdout.buffer.write(content.encode("utf-8", sys.stdout.errors or "strict"))
+        print(end = "" if content.endswith("\n") else "\n", flush = True)

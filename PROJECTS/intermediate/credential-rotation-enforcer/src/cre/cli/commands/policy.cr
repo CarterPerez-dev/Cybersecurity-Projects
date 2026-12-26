@@ -7,13 +7,18 @@ require "../../policy/policy"
 
 module CRE::Cli::Commands
   class Policy
+    USAGE = <<-USAGE
+    Usage: cre policy list [--output=human|json|ndjson]
+           cre policy show <name>
+    USAGE
+
     def execute(argv : Array(String), io : IO) : Int32
       sub = argv.shift?
       case sub
       when "list" then list(argv, io)
       when "show" then show(argv, io)
       when nil, "--help", "-h"
-        io.puts "Usage: cre policy <list|show <name>>"
+        io.puts USAGE
         0
       else
         io.puts "unknown policy subcommand: #{sub}"
@@ -22,10 +27,14 @@ module CRE::Cli::Commands
     end
 
     private def list(argv : Array(String), io : IO) : Int32
+      _help_requested = false
       output_format = OutputFormat::Human
       OptionParser.parse(argv) do |parser|
-        parser.on("--output=FORMAT", "human|json") { |f| output_format = Output.parse_format(f) }
+        parser.banner = "Usage: cre policy list [options]"
+        parser.on("--output=FORMAT", "human|json|ndjson") { |f| output_format = Output.parse_format(f) }
+        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
       end
+      return 0 if _help_requested
 
       policies = CRE::Policy.registry
       case output_format
@@ -34,14 +43,14 @@ module CRE::Cli::Commands
           io.puts "(no policies compiled in)"
         else
           io.puts "Compiled policies:"
-          policies.each { |p| io.puts "  - #{p.name} (max_age=#{p.max_age}, enforce=#{p.enforce_action.to_s.downcase})" }
+          policies.each { |p| io.puts "  - #{p.name} (max_age=#{p.max_age}, enforce=#{p.enforce_action.to_s.underscore})" }
         end
       in OutputFormat::Json, OutputFormat::Ndjson
         rows = policies.map do |p|
           {
             "name"    => p.name,
             "max_age" => p.max_age.to_s,
-            "enforce" => p.enforce_action.to_s.downcase,
+            "enforce" => p.enforce_action.to_s.underscore,
             "warn_at" => p.warn_at.try(&.to_s),
           }
         end
@@ -65,10 +74,8 @@ module CRE::Cli::Commands
       io.puts "desc:    #{policy.description || "(none)"}"
       io.puts "max_age: #{policy.max_age}"
       io.puts "warn_at: #{policy.warn_at || "(none)"}"
-      io.puts "enforce: #{policy.enforce_action.to_s.downcase}"
-      io.puts "channels: #{policy.notify_channels.map(&.to_s.downcase).join(", ")}"
-      io.puts "triggers:"
-      policy.triggers.each { |k, v| io.puts "  #{k.to_s.downcase}: #{v.to_s.downcase}" }
+      io.puts "enforce: #{policy.enforce_action.to_s.underscore}"
+      io.puts "notify:  #{policy.notify_channels.empty? ? "(every channel)" : policy.notify_channels.map(&.to_s.underscore).join(", ")}"
       0
     end
   end

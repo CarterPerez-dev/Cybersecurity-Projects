@@ -4,4 +4,5 @@
 # ===================
 
 require "spec"
-require "../src/cre"
+require "../src/cre/version"
+require "../src/cre/cli/cli"

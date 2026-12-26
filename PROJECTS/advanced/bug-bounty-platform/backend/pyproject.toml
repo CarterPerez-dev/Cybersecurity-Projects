@@ -19,8 +19,7 @@ dependencies = [
     "slowapi>=0.1.9",
     "redis>=7.1.0",
     "structlog>=24.4.0",
-    "gunicorn>=23.0.0",
-    "uvicorn[standard]>=0.38.0",
+    "uvicorn[standard]>=0.41.0",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +38,9 @@ dev = [
     "pylint-per-file-ignores>=3.2.0",
     "ty>=0.0.1a32",
     "pre-commit>=4.2.0",
+    "pyyaml>=6.0.3",
+    "python-dotenv>=1.2.1",
+    "yang-fmt>=1.0.0",
 ]
 
 [project.urls]
@@ -50,6 +52,9 @@ Issues = "https://github.com/CarterPerez-dev/Cybersecurity-Projects/issues"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.uv.sources]
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
@@ -91,9 +96,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101", "ARG001"]
+"tests/**/*.py" = ["S101", "S603", "ARG001"]
 "conftest.py" = ["S107"]
-"app/core/rate_limit.py" = ["S110"]
 "app/config.py" = ["F401"]
 "app/**/schemas.py" = ["RUF012"]
 "app/core/error_schemas.py" = ["RUF012"]
@@ -162,7 +166,7 @@ warn_required_dynamic_aliases = true
 
 
 [tool.pylint.main]
-py-version = "3.11"
+py-version = "3.12"
 jobs = 4
 load-plugins = [
     "pylint_pydantic",
@@ -216,11 +220,10 @@ disable = [
     "W0622",  # redefined-builtin
     "W0718",  # broad-exception-caught (intentional in health/rate-limit)
 ]
-
-[tool.pylint-per-file-ignores]
-"alembic/env.py" = "no-member"
-"conftest.py" = "import-outside-toplevel"
-"app/__main__.py" = "pointless-string-statement"
+per-file-ignores = [
+    "conftest.py:wrong-import-position",
+    "app/__main__.py:pointless-string-statement",
+]
 
 [tool.pylint.format]
 max-line-length = 95
@@ -244,7 +247,9 @@ filterwarnings = [
 
 [tool.coverage.run]
 branch = true
-source = ["src"]
+source = ["app"]
+# Without greenlet, code behind the first await on SQLAlchemy counts as not run
+concurrency = ["greenlet", "thread"]
 
 [tool.coverage.report]
 exclude_lines = [

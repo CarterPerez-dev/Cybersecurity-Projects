@@ -15,8 +15,9 @@ You don't need to do these in order. Pick ones that interest you.
 Right now the project supports `telegram` and `webhook`. Slack has a different message format (rich attachments with colour-coded sidebars) and a different auth model (incoming webhook URLs, not bot tokens). Adding it cleanly means:
 
 - New file `backend/internal/notify/slack/sender.go` implementing `notify.Sender` with `Channel() string { return "slack" }` and `Send(ctx, info, evt) error`.
-- Extend `token.AlertChannel` validation in `backend/internal/token/dto.go` (validator tag is `oneof=telegram webhook`).
+- Extend `token.AlertChannel` validation in `backend/internal/token/dto.go` (validator tag is `oneof=telegram webhook`), and add a migration that replaces the constraint `chk_channel` on the `tokens` table, which allows the same two.
 - Extend the React form on the landing page to render a Slack incoming-webhook URL field when the operator picks "Slack".
+- That URL is a secret. If it gets a field of its own in `event.NotifyInfo`, hide it in `withoutSecretsOf` (`backend/internal/notify/secrets.go`) too, or a failed alert can write it to the log.
 - Add a config field for an optional `SLACK_WEBHOOK_DEFAULT` if you want default routing.
 - Register the sender in `backend/cmd/canary/main.go::buildEventStack`.
 
@@ -31,7 +32,7 @@ Currently the HMAC secret for webhook signing is a global env var (`WEBHOOK_HMAC
 - Add a `webhook_hmac_secret` column to `tokens` (migration in `backend/internal/core/migrations/`).
 - Plumb it through `event.NotifyInfo` and the webhook sender's `Send`.
 - Generate a random secret automatically at token creation if `alert_channel = webhook`, and surface it once in the create response (operator copies it into their receiver configuration).
-- Update the README to document the verification flow on the receiving side.
+- The README and [03 - Implementation](03-IMPLEMENTATION.md#webhook-sender-backendinternalnotifywebhooksendergo) tell the owner of a receiver to use `WEBHOOK_HMAC_SECRET`. Update both.
 
 The interesting bit is the rotation story: if a secret leaks, how does the operator rotate it without redeploying the artifacts (whose URLs are immutable)? The cleanest answer is a `POST /api/m/{manageId}/rotate-secret` endpoint that issues a new secret and returns it once.
 
@@ -44,13 +45,13 @@ The manage page paginates events but doesn't filter. Common filter dimensions:
 - By time range (last 24h, last 7d, custom)
 - By notify status (show only `failed` to triage delivery problems)
 
-The backend already has the data — `events` table is indexed on `triggered_at`. Add query params to `GET /api/m/{manageId}` and matching UI controls on the manage page. Use the same cursor-pagination pattern; just narrow the `WHERE` clause.
+The backend already has the data, and the `events` table has an index on `(token_id, triggered_at)` for the time range. Add query params to `GET /api/m/{manageId}` and matching UI controls on the manage page. Use the same cursor-pagination pattern; just narrow the `WHERE` clause.
 
 **Why this matters:** in a real deployment, a single canary token can fire hundreds of events over its lifetime (especially if it's a `webbug` planted in a public-ish location). The current "show me the most recent 20" view becomes useless quickly.
 
 ### 4. Event retention policy per-token
 
-`event.Service.RunRetentionLoop` prunes events to a per-token global limit (`EVENT_RETENTION_PER_TOKEN`). In practice, different tokens want different retention. A `webbug` planted on a public link might fire frequently and need a rolling 30-day window; a `kubeconfig` planted on a service account might fire rarely and want forever-retention.
+`event.Service.RunRetentionLoop` prunes every token's events to the same limit (`NOTIFY_RETENTION_LIMIT`). In practice, different tokens want different retention. A `webbug` planted on a public link might fire frequently and need a rolling 30-day window; a `kubeconfig` planted on a service account might fire rarely and want forever-retention.
 
 - Add a `retention_event_count` column (nullable) and a `retention_max_age` interval column to `tokens`.
 - Modify `repo.PruneToLimit` (and consider renaming it `PruneByPolicy`) to honour per-token settings, falling back to the global default.
@@ -74,23 +75,23 @@ This requires:
   - `Trigger` is unused on the HTTP side; the DNS server records the event directly via `event.Service.Record` when a query lands.
 - A new handler that the DNS server calls per-query, extracting the token ID from the leftmost subdomain label.
 
-**The clever part:** DNS queries are very chatty and most of them come from recursive resolvers, not the original querier. The event record should capture both the resolver's IP (from the query packet) and any EDNS Client Subnet (ECS) data, which leaks a /24 of the original querier in many cases. Most real-world canary tokens for DNS use this.
+**The clever part:** DNS queries are very chatty and most of them come from recursive resolvers, not the original querier. The event record should capture both the resolver's IP (from the query packet) and any EDNS Client Subnet (ECS) data, which leaks a /24 of the original querier in many cases. Thinkst's [open-source server](https://github.com/thinkst/canarytokens/blob/master/canarytokens/channel_dns.py) records only the resolver's address, so this would be a step beyond it.
 
 **Why it matters:** DNS canaries catch attackers using `nslookup` or `dig` against hostnames they find in a `.env` or config file. They also catch a class of pre-authentication enumeration tooling that resolves before connecting. Thinkst Canary's DNS token is one of their highest-value primitives.
 
 ### 6. New token type: AWS credential canary
 
-A real AWS credential canary is a real `AKIA*` access key + matching secret. The "trigger" is a CloudTrail event for the IAM principal using that key. Real Thinkst tokens use AWS API Gateway + Lambda to detect the access attempts.
+A real AWS credential canary is a real `AKIA*` access key + matching secret. The "trigger" is a CloudTrail event for the IAM principal using that key. [Thinkst's tokens](https://blog.thinkst.com/2017/09/canarytokens-new-member-aws-api-key.html) send the CloudTrail logs to CloudWatch, where a filter starts a Lambda function that raises the alert.
 
 For this project, the simplified version is:
 
-- Issue real (but heavily-permission-restricted) AWS access keys via the AWS SDK, scoped to a single IAM user that has no permissions except `sts:GetCallerIdentity` on its own ARN.
+- Issue real AWS access keys via the AWS SDK for an IAM user that has no permissions at all. `sts:GetCallerIdentity`, which is what most people try first with a found key, [works without any](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html).
 - Poll CloudTrail (or use EventBridge if the operator's account supports it) for `GetCallerIdentity` events using that key.
 - Convert detected events into trigger events on your canary backend.
 
 This is operationally heavier than the other tokens because it requires AWS API access from your canary infrastructure. The challenge is partly the AWS integration and partly the design decision about how the operator supplies their AWS credentials — direct keys, an assumed role, or a separate "AWS adapter" service.
 
-**The cleaner alternative** for an educational project: generate a *fake* AKIA-style key, document the limitation that it only catches attackers who try to use it (not attackers who just exfiltrate it), and rely on a separate sub-token URL embedded in the key's "description" field that fires on retrieval.
+**Why a fake key is no shortcut:** whoever tries it asks AWS, AWS says that it doesn't exist, and nobody tells you. The `envfile` type already comes with such a key, and it detects nothing. Only the URL in the same file does.
 
 ### 7. JA3/JA4 fingerprinting on HTTPS trigger requests
 
@@ -119,22 +120,22 @@ The interesting backend design problem is partial failure: if 49 tokens succeed 
 
 ### 9. Detection-resistant artifact generation
 
-Every artifact in this project has fingerprintable properties. The PDF placeholder padding produces a URL with a recognisable `?p=__________` query. The webbug pixel is byte-identical across all tokens of that type. The envfile canary uses a fixed `INTERNAL_METRICS_ENDPOINT` key.
+Every artifact in this project has fingerprintable properties. The PDF placeholder padding produces a URL with a recognisable `?p=__________` query. The webbug image is byte-identical across all tokens of that type. The envfile canary uses a fixed `INTERNAL_METRICS_ENDPOINT` key.
 
 A determined attacker who studies one of your tokens can identify others. Hardening:
 
 - **PDF:** randomise the padding chars per-token (use printable URL-safe chars), or rotate among multiple template PDFs with placeholders in different fields (footer text, embedded form action, JS, etc.).
-- **Webbug:** vary the pixel slightly per token. JPEG quantisation noise is enough to produce different SHA256 hashes for a "1x1 JPEG that looks the same".
-- **Envfile:** randomise the canary key name from a list of plausible alternatives (`INTERNAL_METRICS_ENDPOINT`, `OBSERVABILITY_PUSH_URL`, `TELEMETRY_GATEWAY`, etc.). Randomise the position of the canary line within the file.
+- **Webbug:** vary the image slightly per token. Re-encoding it at a slightly different JPEG quality is enough to produce a different SHA256 hash for a picture that looks the same.
+- **Envfile:** randomise the canary key name from a list of plausible alternatives (`INTERNAL_METRICS_ENDPOINT`, `OBSERVABILITY_PUSH_URL`, `TELEMETRY_GATEWAY`, etc.). `shuffleSections` already varies where its block ends up; the comment above it never changes.
 - **DOCX:** rotate among several footer styles or embed the URL in different document parts (settings.xml, footnotes, comments, etc.).
 
 The exercise: pick one artifact type and design a configuration system that lets the operator dial how unique the per-token artifact should be (uniform vs randomised). Track the randomisation seed per token so you can reproduce the artifact later if needed.
 
-**Why it matters:** Thinkst's commercial product is hardened against attacker fingerprinting in exactly this way. Open-source canaries are easier to fingerprint by definition (the source code is public), so this kind of work is the bridge between "educational project" and "operational deployment".
+**Why it matters:** This happens to real canaries. In February 2024, [TruffleHog learned to recognize the AWS keys of canarytokens.org](https://trufflesecurity.com/blog/canaries) without trying them, by the account number that is encoded in the key ID. Open-source canaries are easier to fingerprint by definition (the source code is public), so this kind of work is the bridge between "educational project" and "operational deployment".
 
 ### 10. Operator-side retry pipeline for failed notifications
 
-Right now if `notify_status = failed` (queue full, webhook receiver down, transient Telegram error), the event stays at that status forever. Operators have no built-in way to retry.
+A sender tries an alert up to three times within 30 seconds. After that, or if the queue was full, the event has `notify_status = failed` and stays at that status forever. Operators have no built-in way to retry.
 
 Build a retry pipeline:
 
@@ -151,7 +152,7 @@ The current architecture is single-operator. Multi-tenancy means:
 
 - An auth model for token creation (not Turnstile — actual user accounts). Plug in WebAuthn for passwordless or use Cloudflare Access for SSO.
 - A `users` table and a `user_id` foreign key on `tokens`.
-- Manage routes (`/api/m/{manageId}`) become authorisation-aware: the requester must own the token (or use the public manage URL, which becomes a sharing primitive).
+- Manage routes (`/api/m/{manageId}`) become authorisation-aware: the requester must own the token. The read-only link from the alerts can stay open to anyone who has it, since it is made for sharing.
 - Admin routes split into "global admin" (the deployment operator) and "per-user admin" (each tenant's view of their own tokens).
 - Per-tenant rate limits — a tenant shouldn't be able to DOS others by exhausting the shared budget.
 - Maybe per-tenant alert channel config (one tenant uses Telegram, another uses webhook, with separate validation).
@@ -202,23 +203,27 @@ Which fire? What does the resulting fingerprint look like for each?
 
 ### C. Trace your own MySQL trigger
 
-Connect to your local instance with the `mysql` CLI from a `canary_*` username. Watch the connection in Wireshark or `tcpdump -A -i lo0 -s 0 -X 'tcp port 3306'`. Identify each packet:
+Set `MYSQL_FAKE_ENABLED=true` in `.env.development`, restart the dev stack, and mint a `mysql` token. Connect with the `mysql` CLI, using the user, host and port from the connection string (`127.0.0.1` and `43306` in the dev stack; with `localhost` the CLI tries a Unix socket instead). If your `mysql` is really MariaDB's client, version 11.4 or later, and you give it a password, add `--skip-ssl`. Watch the connection in Wireshark or `tcpdump -i lo -s 0 -X 'tcp port 43306'` (the interface is `lo0` on macOS). Identify each packet:
 
 1. Server `HandshakeV10` (the server sends this first)
 2. Client `HandshakeResponse`
-3. Server `ERR_PACKET`
+3. Server ERR packet (error 1045)
 
-The point is to see how protocol-level the implementation really is. Read the bytes against the [MySQL Internals — Client/Server Protocol](https://dev.mysql.com/doc/internals/en/client-server-protocol.html) documentation.
+The point is to see how protocol-level the implementation really is. Read the bytes against the [Client/Server Protocol](https://dev.mysql.com/doc/dev/mysql-server/latest/PAGE_PROTOCOL.html) chapter of the MySQL source code documentation.
 
 ### D. Try to enumerate
 
-Set up the service. Mint one valid `webbug` token. Then write a script that hits `/c/{random}` URLs with random 12-char IDs and try to detect which ones are real based on:
+Set up the service and mint an `envfile` token. Its ID is in the `INTERNAL_METRICS_ENDPOINT` URL. Then write a script that requests `/c/{id}` for this ID and for random 12-character ones, and try to tell which is real based on:
 
 - Response timing
 - Response headers
 - Response body bytes
 
-If the script can reliably tell real from fake, the enumeration-resistance design has a hole. Find it. Fix it.
+The headers and the body should give you nothing. The timing should: a real hit is written to Redis and Postgres before the answer goes out. How many requests does your script need before it is sure?
+
+Try to close that gap. If the answer goes out before the event is stored, both cases take the same time, but a hit can get lost when the server stops at the wrong moment. Decide whether that is worth it.
+
+Then do the same with a `webbug` token. One request is enough there, because the picture has to be a picture. [01 - Concepts](01-CONCEPTS.md#enumeration-resistance) lists which types can hide and which can't.
 
 ### E. Try to DOS the alert channel
 
@@ -230,6 +235,8 @@ How many concurrent IPs does it take before:
 2. The webhook receiver gives up?
 3. The operator notices?
 
+Trigger a second token while the first one is under fire. Its alert should still arrive, because no token gets more than two of the eight workers. Can you find a way to delay it anyway?
+
 Use the answer to inform the worker pool sizing for your real deployment.
 
 ---
@@ -238,13 +245,13 @@ Use the answer to inform the worker pool sizing for your real deployment.
 
 If you want to deepen the conceptual side rather than the implementation side, these are the resources that informed the design of this project:
 
-- **Thinkst Canary Tokens** documentation and Haroon Meer's talks (DEFCON, BSidesLV) — the modern canary canon.
+- **Thinkst Canary Tokens** documentation and Haroon Meer's talks, such as ["Bring Back the Honeypots"](https://thinkst.com/stuff/bh2015/thinkst_BH_2015_notes.pdf) (Black Hat USA 2015) — the modern canary canon.
 - **MITRE Engage** matrix and example deployments — defensive deception taxonomy.
-- **Tom Limoncelli's "How Complex Systems Fail"** — relevant when designing the dedup gate and failure modes.
-- **The MySQL Internals docs** (Oracle) — needed if you want to extend the MySQL token to support more protocol features.
+- **Richard I. Cook's ["How Complex Systems Fail"](https://how.complexsystems.fail/)** — relevant when designing the dedup gate and failure modes.
+- **The MySQL source code documentation** (Oracle), chapter Client/Server Protocol — needed if you want to extend the MySQL token to support more protocol features.
 - **PDF 1.7 reference (ISO 32000-1)** — needed if you want to extend the PDF token beyond the URI page-open action.
 - **Office Open XML format (ECMA-376)** — needed if you want to extend the DOCX token beyond the footer URI.
-- **2024 Mandiant M-Trends report** and **2024 Verizon DBIR** — dwell-time numbers that make the case for deception.
+- **2024 Mandiant M-Trends report** and **2024 IBM Cost of a Data Breach report** — dwell-time numbers that make the case for deception.
 
 ---
 

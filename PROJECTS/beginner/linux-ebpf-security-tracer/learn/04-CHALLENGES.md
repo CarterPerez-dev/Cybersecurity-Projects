@@ -4,7 +4,7 @@
 
 ### 1. Add IPv6 Support
 
-**What to build**: Extend the network tracer to parse `sockaddr_in6` and display IPv6 addresses.
+**What to build**: Extend the network tracer to parse `sockaddr_in6` and display IPv6 addresses. IPv6 connections already show up as events and count for the reverse shell rule, but their address and port are missing.
 
 **Why it's useful**: Many modern services and cloud environments use IPv6. Attackers can use IPv6 to bypass IPv4-only monitoring.
 
@@ -14,7 +14,8 @@
 - Add a `u8 addr_v6[16]` field to the event struct
 - Check `sa.sin_family == AF_INET6` in `parse_sockaddr`
 - Use Python's `ipaddress.IPv6Address(bytes(addr_v6))` for conversion
-- Don't forget to update the ctypes `RawEvent` definition
+- Don't forget to update the ctypes `RawEvent` definition. `tests/test_docs.py` fails until the listings and the table in `learn/` have the new field too
+- Show the address in `_format_detail()` and `_event_to_dict()` in `renderer.py`
 
 **Test it works**: Run `curl -6 http://ipv6.google.com` while tracing and verify the IPv6 address appears in output.
 
@@ -31,6 +32,7 @@
 - Walk up until PID 1 or a read error
 - Cache results aggressively, process trees don't change often
 - Consider a max depth (8-10) to avoid pathological cases
+- A process can give itself any name. Decode the names like `_resolve_parent_comm()` does, and pass them through `_printable()` before you show them
 
 **Test it works**: Run `bash -c "python3 -c 'import os; os.system(\"ls\")'` and verify the ancestry chain appears.
 
@@ -77,7 +79,7 @@
 **What you'll learn**: Sliding window rate calculation, threshold-based anomaly detection, tuning false positive rates.
 
 **Hints**:
-- Use the existing per-PID deque in the detection engine
+- Keep your own per-PID deque of timestamps. The one in the detection engine holds only connections and the last exec, and at most 64 entries
 - Count events of each type in the window
 - Start with high thresholds to avoid noise, then tune down
 - Consider different thresholds per event type (openat is naturally high-volume, ptrace is not)
@@ -114,7 +116,7 @@
 **Hints**:
 - Use `BPF_HASH(pid_filter, u32, u32)` as a set of PIDs to include
 - Populate the map from Python: `b["pid_filter"][ctypes.c_uint32(pid)] = ctypes.c_uint32(1)`
-- In the eBPF program, check: `if (pid_filter.lookup(&pid) == NULL) return 0;`
+- Every probe gets its event from `start_event()` in `common.c`, which already skips the tracer itself. Add your check there: `if (pid_filter.lookup(&pid) == NULL) return NULL;`
 - For comm filtering, use `BPF_HASH(comm_filter, char[16], u32)`
 - An empty filter map means "trace all"
 
@@ -133,7 +135,8 @@
 - Update every 500ms (2 FPS is enough for human readability)
 - Track event rate with a 1-second rolling window
 - Use `rich.panel.Panel` for each section
-- Consider `rich.progress.SparklineColumn` for rate visualization
+- Rich has no sparkline. `rich.bar.Bar` is enough to show the current rate
+- Pass process and file names to Rich as `Text(_printable(name))`, the way `TableRenderer` does
 
 **Test it works**: Run the dashboard on a system under load (e.g., `stress-ng --cpu 4 --io 4`) and verify all panels update correctly.
 
@@ -150,7 +153,7 @@
       - event_type: connect
         within: 10s
       - event_type: execve
-        comm_in: [sh, bash, dash, zsh]
+        program_in: [sh, bash, dash, zsh]
     group_by: pid
   severity: CRITICAL
   mitre: T1059.004
@@ -165,7 +168,9 @@
 - Start with stateless rules (single event matching) before tackling sequences
 - Use Pydantic for rule schema validation
 - Support operators: `eq`, `in`, `startswith`, `regex`, `gt`, `lt`
-- For sequence rules, reuse the existing deque-based correlation but make it configurable
+- For sequence rules, reuse the existing deque-based correlation but make it configurable, including which events it remembers
+- `program_in` compares the file name of the program being started. The `comm` of an `execve` event is still the name of the caller
+- D006 accepts the connection and the shell in either order, so your format needs a way to say that the order does not matter
 - Add `--rules-dir` CLI option to load rules from a directory
 - Consider rule priorities (first match vs best match)
 
@@ -181,7 +186,7 @@
 
 - **Wazuh**: Pipe JSON output to Wazuh's `ossec.log` or use the API for real-time event ingestion
 - **Elastic SIEM**: Send JSONL output to Filebeat, which ships it to Elasticsearch
-- **Grafana/Loki**: Use promtail to ship events, build dashboards for event rates and detection counts
+- **Grafana/Loki**: Use Grafana Alloy, the successor of Promtail, to ship events, build dashboards for event rates and detection counts
 - **Slack/PagerDuty**: Add a webhook renderer that sends CRITICAL detections to Slack or triggers PagerDuty incidents
 
 ## Performance Challenges
@@ -195,9 +200,9 @@
 
 ### Ring Buffer Tuning
 
-1. Start with 256KB ring buffer
-2. Under load, check drop rate (add a lost event callback)
-3. Experiment with 512KB, 1MB, 4MB buffers
+1. The ring buffer does not report dropped events. Add `BPF_ARRAY(dropped, u64, 1)` to `common.c`, count in `start_event()` when `ringbuf_reserve` returns NULL, and print the number when the tracer stops
+2. Set `RING_BUFFER_BYTES` in `config.py` to 256 KB, which holds about 320 events, and check the drop rate under load
+3. Experiment with 1 MB, the default 4 MB, and 16 MB. The size must be a power of two
 4. Find the minimum buffer size that achieves zero drops for your workload
 
 ## Security Challenges

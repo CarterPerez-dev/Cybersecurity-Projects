@@ -8,6 +8,7 @@ export const coinbaseTickSchema = z.object({
   ts: z.string(),
   price: z.string(),
   volume_24h: z.string().optional(),
+  change_pct_1h: z.number().optional(),
 })
 
 export type CoinbaseTick = z.infer<typeof coinbaseTickSchema>

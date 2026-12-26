@@ -38,26 +38,25 @@ func (c *CompletionScanner) Name() string {
 }
 
 func (c *CompletionScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
 	var findings []types.Finding
 
-	sysDir := ResolveRoot(root, "/etc/bash_completion.d")
-	for _, path := range ListFiles(sysDir) {
+	for _, path := range root.ListFiles("/etc/bash_completion.d") {
 		findings = append(
 			findings,
 			ScanFileForPatterns(
-				path, completionScannerName, mitreCompletion,
+				root, path, completionScannerName, mitreCompletion,
 			)...,
 		)
 	}
 
-	for _, home := range FindUserDirs(root) {
+	for _, home := range root.FindUserDirs() {
 		bc := filepath.Join(home, ".bash_completion")
 		findings = append(
 			findings,
 			ScanFileForPatterns(
-				bc, completionScannerName, mitreCompletion,
+				root, bc, completionScannerName, mitreCompletion,
 			)...,
 		)
 	}

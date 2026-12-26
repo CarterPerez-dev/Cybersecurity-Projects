@@ -2,7 +2,32 @@
 // globeLayers.ts
 
 import { useMemo } from 'react'
-import { type GlobePointType, useGlobeEvents } from '@/stores/globeEvents'
+import { useDShieldData, useIssPosition } from '@/api/hooks'
+import { type EarthquakePayload, hijackCountry } from '@/api/types'
+import { getCentroid } from '@/lib/countryCentroids'
+import { useNow } from '@/lib/useNow'
+import { useBgpHijackStore } from '@/stores/bgpHijack'
+import { useEarthquakeStore } from '@/stores/earthquake'
+import { timestamp } from '@/stores/feed'
+import { useGlobeEvents } from '@/stores/globeEvents'
+import { useOutageStore } from '@/stores/outage'
+import { useRansomwareStore } from '@/stores/ransomware'
+
+const MS_PER_MINUTE = 60_000
+const MS_PER_HOUR = 60 * MS_PER_MINUTE
+const MS_PER_DAY = 24 * MS_PER_HOUR
+
+type GlobePointType =
+  'earthquake' | 'ransomware' | 'scan' | 'iss' | 'outage' | 'hijack'
+
+const LIFETIME_BY_TYPE: Record<GlobePointType, number> = {
+  iss: 15 * MS_PER_MINUTE,
+  scan: MS_PER_DAY,
+  earthquake: MS_PER_DAY,
+  hijack: MS_PER_DAY,
+  ransomware: MS_PER_DAY,
+  outage: 7 * MS_PER_DAY,
+}
 
 const COLOR_BY_TYPE: Record<GlobePointType, string> = {
   iss: '#4ade80',
@@ -48,20 +73,56 @@ export interface GlobeRingDatum {
 }
 
 export function useGlobePoints(): GlobePointDatum[] {
-  const points = useGlobeEvents((s) => s.points)
-  return useMemo(
-    () =>
-      points.map((p) => ({
-        id: p.id,
-        type: p.type,
-        lat: p.lat,
-        lng: p.lng,
-        color: COLOR_BY_TYPE[p.type],
-        altitude: ALTITUDE_BY_TYPE[p.type],
-        radius: RADIUS_BY_TYPE[p.type],
-      })),
-    [points]
-  )
+  const quakes = useEarthquakeStore((s) => s.items)
+  const victims = useRansomwareStore((s) => s.items)
+  const outages = useOutageStore((s) => s.items)
+  const hijacks = useBgpHijackStore((s) => s.items)
+  const scan = useDShieldData()
+  const iss = useIssPosition()
+  const now = useNow(MS_PER_MINUTE)
+
+  return useMemo(() => {
+    const isCurrent = (type: GlobePointType, time: number): boolean =>
+      now - time < LIFETIME_BY_TYPE[type]
+
+    const points = [
+      ...quakes
+        .filter((q) => isCurrent('earthquake', q.properties?.time ?? 0))
+        .flatMap(quakePoint),
+      ...countryPoints(
+        'ransomware',
+        victims
+          .filter((v) => isCurrent('ransomware', timestamp(v.discovered)))
+          .map((v) => v.country)
+      ),
+      ...countryPoints(
+        'outage',
+        outages
+          .filter(
+            (o) => !o.endDate && isCurrent('outage', timestamp(o.startDate))
+          )
+          .flatMap((o) => o.locations ?? [])
+      ),
+      ...countryPoints(
+        'hijack',
+        hijacks
+          .filter((h) => isCurrent('hijack', timestamp(h.detectedAt)))
+          .map(hijackCountry)
+      ),
+    ]
+    if (scan.topips && isCurrent('scan', timestamp(scan.ts))) {
+      points.push(
+        ...countryPoints(
+          'scan',
+          scan.topips.map((s) => s.country)
+        )
+      )
+    }
+    if (iss && isCurrent('iss', timestamp(iss.fetched_at))) {
+      points.push(point('iss', 'iss', iss.latitude, iss.longitude))
+    }
+    return points
+  }, [quakes, victims, outages, hijacks, scan, iss, now])
 }
 
 export function useGlobeRings(): GlobeRingDatum[] {
@@ -75,4 +136,39 @@ export function useGlobeRings(): GlobeRingDatum[] {
       })),
     [rings]
   )
+}
+
+function point(
+  type: GlobePointType,
+  id: string,
+  lat: number,
+  lng: number
+): GlobePointDatum {
+  return {
+    id,
+    type,
+    lat,
+    lng,
+    color: COLOR_BY_TYPE[type],
+    altitude: ALTITUDE_BY_TYPE[type],
+    radius: RADIUS_BY_TYPE[type],
+  }
+}
+
+function quakePoint(quake: EarthquakePayload): GlobePointDatum[] {
+  const [lng, lat] = quake.geometry?.coordinates ?? []
+  if (lat === undefined || lng === undefined) return []
+  return [point('earthquake', `earthquake-${quake.id}`, lat, lng)]
+}
+
+function countryPoints(
+  type: GlobePointType,
+  countries: (string | undefined)[]
+): GlobePointDatum[] {
+  return [...new Set(countries)].flatMap((country) => {
+    const centroid = country ? getCentroid(country) : null
+    return centroid
+      ? [point(type, `${type}-${country}`, centroid.lat, centroid.lng)]
+      : []
+  })
 }

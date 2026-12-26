@@ -8,17 +8,31 @@ Iteratively calls detect_best() on the current text, decodes one
 layer at a time, and continues until no encoding is detected, the
 decoded output is not valid UTF-8, or max_depth is reached. Each
 iteration produces a PeelLayer record capturing the format, confidence,
-and previews. The complete result is returned as an immutable PeelResult.
+and one-line previews. The complete result is returned as an immutable
+PeelResult.
+
+Once a layer is off, the text underneath may already be the answer. Keys,
+digests, and many words are valid base64, base32, or hex, and decoding
+them destroys them. So peel() stops when the next decode is not readable
+text, unless the current text is marked as encoded: it holds percent
+sequences, ends in padding, or is longer than MAX_IDENTIFIER_LENGTH. The
+lines of a wrapped block count as one string, but a column of values of
+equal length does not.
+
+Whenever peel() stops at text that has a format, because of that rule or
+because of max_depth, it returns the format as PeelResult.unpeeled.
 
 Key exports:
   PeelLayer - Frozen dataclass for a single decoded layer (depth, format, confidence, previews)
-  PeelResult - Frozen dataclass with all layers, final bytes output, and success flag
+  PeelResult - Frozen dataclass with all layers, final bytes output, success flag, and
+               the format that was left unpeeled
   peel() - Main entry point for recursive decoding
 
 Connects to:
-  constants.py - imports PEEL_MAX_DEPTH, CONFIDENCE_THRESHOLD, EncodingFormat
-  detector.py - imports detect_best, score_all_formats
-  utils.py - imports safe_bytes_preview, truncate
+  constants.py - imports PEEL_MAX_DEPTH, MAX_IDENTIFIER_LENGTH, CONFIDENCE_THRESHOLD,
+                 EncodingFormat
+  detector.py - imports DetectionResult, detect_best, score_all_formats
+  utils.py - imports is_printable_text, safe_bytes_preview, safe_text_preview
   formatter.py - imports PeelResult
   cli.py - imports peel
   test_peeler.py - tests single and multi-layer peeling
@@ -28,11 +42,20 @@ from dataclasses import dataclass
 
 from base64_tool.constants import (
     CONFIDENCE_THRESHOLD,
+    MAX_IDENTIFIER_LENGTH,
     PEEL_MAX_DEPTH,
     EncodingFormat,
 )
-from base64_tool.detector import detect_best, score_all_formats
-from base64_tool.utils import safe_bytes_preview, truncate
+from base64_tool.detector import (
+    DetectionResult,
+    detect_best,
+    score_all_formats,
+)
+from base64_tool.utils import (
+    is_printable_text,
+    safe_bytes_preview,
+    safe_text_preview,
+)
 
 
 @dataclass(frozen = True, slots = True)
@@ -50,6 +73,15 @@ class PeelResult:
     layers: tuple[PeelLayer, ...]
     final_output: bytes
     success: bool
+    unpeeled: DetectionResult | None = None
+
+
+def _is_marked(text: str, fmt: EncodingFormat) -> bool:
+    if fmt == EncodingFormat.URL or text.rstrip().endswith("="):
+        return True
+    lines = text.splitlines()
+    is_column = len(lines) > 1 and len(lines[-1]) == len(lines[0])
+    return not is_column and sum(map(len, lines)) > MAX_IDENTIFIER_LENGTH
 
 
 def peel(
@@ -62,25 +94,26 @@ def peel(
     layers: list[PeelLayer] = []
     current_text = data
     current_bytes = data.encode("utf-8")
+    unpeeled: DetectionResult | None = None
 
-    for depth in range(max_depth):
-        detection = detect_best(current_text)
+    while detection := detect_best(current_text, threshold = threshold):
+        decoded_bytes = detection.decoded
+        if decoded_bytes is None:
+            break
 
-        if detection is None:
-            break
-        if detection.confidence < threshold:
-            break
-        if detection.decoded is None:
+        is_text = is_printable_text(decoded_bytes)
+        is_ambiguous = not is_text and not _is_marked(current_text, detection.format)
+        if len(layers) >= max_depth or (layers and is_ambiguous):
+            unpeeled = detection
             break
 
         scores = (tuple(score_all_formats(current_text).items()) if verbose else ())
 
-        decoded_bytes = detection.decoded
         layer = PeelLayer(
-            depth = depth + 1,
+            depth = len(layers) + 1,
             format = detection.format,
             confidence = detection.confidence,
-            encoded_preview = truncate(current_text),
+            encoded_preview = safe_text_preview(current_text),
             decoded_preview = safe_bytes_preview(decoded_bytes),
             all_scores = scores,
         )
@@ -96,4 +129,5 @@ def peel(
         layers = tuple(layers),
         final_output = current_bytes,
         success = len(layers) > 0,
+        unpeeled = unpeeled,
     )

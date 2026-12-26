@@ -15,6 +15,7 @@ package scanner
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/CarterPerez-dev/sentinel/pkg/types"
@@ -24,6 +25,8 @@ const (
 	xdgScannerName = "xdg"
 	mitreXDG       = "T1547.013"
 )
+
+var desktopExec = regexp.MustCompile(`^\s*(Exec)\s*=\s*(.*)`)
 
 func init() {
 	Register(&XDGScanner{})
@@ -36,23 +39,22 @@ func (x *XDGScanner) Name() string {
 }
 
 func (x *XDGScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
 	var findings []types.Finding
 
-	sysDir := ResolveRoot(root, "/etc/xdg/autostart")
 	findings = append(
 		findings,
-		x.scanAutostartDir(sysDir)...,
+		x.scanAutostartDir(root, "/etc/xdg/autostart")...,
 	)
 
-	for _, home := range FindUserDirs(root) {
+	for _, home := range root.FindUserDirs() {
 		userDir := filepath.Join(
 			home, ".config", "autostart",
 		)
 		findings = append(
 			findings,
-			x.scanAutostartDir(userDir)...,
+			x.scanAutostartDir(root, userDir)...,
 		)
 	}
 
@@ -60,17 +62,17 @@ func (x *XDGScanner) Scan(
 }
 
 func (x *XDGScanner) scanAutostartDir(
-	dir string,
+	root *Root, dir string,
 ) []types.Finding {
 	var findings []types.Finding
 
-	for _, path := range ListFiles(dir) {
+	for _, path := range root.ListFiles(dir) {
 		if !strings.HasSuffix(path, ".desktop") {
 			continue
 		}
 		findings = append(
 			findings,
-			x.analyzeDesktop(path)...,
+			x.analyzeDesktop(root, path)...,
 		)
 	}
 
@@ -78,39 +80,18 @@ func (x *XDGScanner) scanAutostartDir(
 }
 
 func (x *XDGScanner) analyzeDesktop(
-	path string,
+	root *Root, path string,
 ) []types.Finding {
-	lines := ReadLines(path)
-	if lines == nil {
-		return nil
-	}
-
 	var findings []types.Finding
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		if !strings.HasPrefix(trimmed, "Exec=") {
-			continue
-		}
-
-		cmd := strings.TrimPrefix(trimmed, "Exec=")
-		matched, sev, label := MatchLine(cmd)
+	for _, exec := range readDirectives(root, path, desktopExec) {
+		matched, sev, label := MatchLine(exec.value)
 		if matched {
 			findings = append(findings, types.Finding{
 				Scanner:  xdgScannerName,
 				Severity: sev,
 				Title:    "Suspicious XDG autostart: " + label,
 				Path:     path,
-				Evidence: trimmed,
-				MITRE:    mitreXDG,
-			})
-		} else if TempDirPattern.MatchString(cmd) {
-			findings = append(findings, types.Finding{
-				Scanner:  xdgScannerName,
-				Severity: types.SeverityMedium,
-				Title:    "XDG autostart runs from temp directory",
-				Path:     path,
-				Evidence: trimmed,
+				Evidence: exec.line,
 				MITRE:    mitreXDG,
 			})
 		}

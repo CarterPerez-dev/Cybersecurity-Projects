@@ -9,16 +9,21 @@
 // ring buffer (capped at ALERTS.MAX_ITEMS), connection
 // status, and error state. useAlerts opens a WebSocket to
 // WS_ENDPOINTS.ALERTS, validates incoming JSON frames
-// against WebSocketAlertSchema via safeParse, stamps each
-// with a crypto.randomUUID id, and prepends to the store.
-// On close the hook schedules reconnection with exponential
-// backoff (RECONNECT_BASE_MS * 2^attempt, capped at
-// RECONNECT_MAX_MS). Cleanup on unmount closes the socket
-// and clears the retry timer. Connects to api/types/
+// against WebSocketAlertSchema via safeParse, numbers them,
+// and prepends to the store. The number is the React key of
+// the row. crypto.randomUUID would not do, because browsers
+// only have it on HTTPS and localhost. On close the hook
+// schedules reconnection with exponential backoff
+// (RECONNECT_BASE_MS * 2^attempt, capped at
+// RECONNECT_MAX_MS), and an error stays set until a new
+// connection opens. Cleanup on unmount clears the retry timer
+// and closes the socket. A socket reports its closing later,
+// so its handlers are removed first. They would connect again
+// for a page that is gone. Connects to api/types/
 // websocket.types, config, components/alert-feed
 // ===================
 
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { create } from 'zustand'
 import { type WebSocketAlert, WebSocketAlertSchema } from '@/api/types'
 import { ALERTS, WS_ENDPOINTS } from '@/config'
@@ -44,12 +49,18 @@ const useAlertStore = create<AlertState>()((set) => ({
     })),
 
   setConnected: (connected) =>
-    set({ isConnected: connected, connectionError: null }),
+    set(
+      connected
+        ? { isConnected: true, connectionError: null }
+        : { isConnected: false }
+    ),
 
   setError: (error) => set({ isConnected: false, connectionError: error }),
 
   clear: () => set({ alerts: [], isConnected: false, connectionError: null }),
 }))
+
+let alertsReceived = 0
 
 function getWsUrl(): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -57,59 +68,56 @@ function getWsUrl(): string {
 }
 
 export function useAlerts() {
-  const wsRef = useRef<WebSocket | null>(null)
-  const retryCountRef = useRef(0)
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
   const { alerts, isConnected, connectionError } = useAlertStore()
   const { addAlert, setConnected, setError, clear } = useAlertStore()
 
   useEffect(() => {
+    let ws: WebSocket
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let retryCount = 0
+
     function connect() {
-      const ws = new WebSocket(getWsUrl())
-      wsRef.current = ws
+      ws = new WebSocket(getWsUrl())
 
       ws.onopen = () => {
-        retryCountRef.current = 0
+        retryCount = 0
         setConnected(true)
       }
 
       ws.onmessage = (event) => {
         const parsed = WebSocketAlertSchema.safeParse(JSON.parse(event.data))
         if (parsed.success) {
-          addAlert({ ...parsed.data, id: crypto.randomUUID() })
+          alertsReceived += 1
+          addAlert({ ...parsed.data, id: String(alertsReceived) })
         }
+      }
+
+      ws.onerror = () => {
+        setError('WebSocket connection failed')
       }
 
       ws.onclose = () => {
         setConnected(false)
         scheduleReconnect()
       }
-
-      ws.onerror = () => {
-        setError('WebSocket connection failed')
-        ws.close()
-      }
     }
 
     function scheduleReconnect() {
       const delay = Math.min(
-        ALERTS.RECONNECT_BASE_MS * 2 ** retryCountRef.current,
+        ALERTS.RECONNECT_BASE_MS * 2 ** retryCount,
         ALERTS.RECONNECT_MAX_MS
       )
-      retryCountRef.current += 1
-      retryTimerRef.current = setTimeout(connect, delay)
+      retryCount += 1
+      retryTimer = setTimeout(connect, delay)
     }
 
     connect()
 
     return () => {
-      if (retryTimerRef.current) {
-        clearTimeout(retryTimerRef.current)
-      }
-      if (wsRef.current) {
-        wsRef.current.close()
-      }
+      clearTimeout(retryTimer)
+      ws.onerror = null
+      ws.onclose = null
+      ws.close()
       clear()
     }
   }, [addAlert, setConnected, setError, clear])

@@ -5,30 +5,45 @@ conflict.v
 Conflict detection engine for firewall rulesets
 
 Walks every chain pairwise comparing rules to find four classes of
-problems: shadowed rules (a broader rule with a different action appears
+problems: shadowed rules (a broader rule with a different verdict appears
 earlier, making the narrower rule unreachable), contradictions (two
-rules overlap in traffic but have opposing accept/deny actions),
-duplicates (identical criteria and action), and redundant rules (a
-strict subset of another rule with the same action). The comparison
-logic uses match_is_superset for subset testing and matches_overlap for
-partial intersection, both of which recurse through protocol, source
-address, destination address, ports, interfaces, and conntrack states.
-CIDR containment delegates to models.cidr_contains for the actual
-prefix arithmetic.
+rules about the same traffic overlap but have opposing accept/deny
+actions), duplicates (identical criteria and verdict), and redundant
+rules (a strict subset of an earlier rule with the same verdict). Only a
+rule that ends evaluation can hide a later one, so LOG and plain jumps
+never do. about_same_traffic keeps the closing default-deny rule, and
+blocked networks listed ahead of open ports, out of the contradictions.
+The comparison logic uses match_is_superset for subset testing and
+matches_overlap for partial intersection. Both compare every field of
+MatchCriteria. Addresses, ports and interfaces can be negated, and
+signed_superset and signed_overlap hold the logic for that in one place.
+is_exact is false for a rule with a rate limit or an unsupported
+condition. Such a rule is never a superset, because some packets it seems
+to cover pass it by, and never a duplicate, because each of two rules
+that count packets has a count of its own. matches_overlap and
+are_disjoint are not opposites: the first is true if some packet surely
+matches both rules, the second if surely none does, and what the model
+cannot tell is neither. CIDR containment delegates to
+models.cidr_contains for the actual prefix arithmetic.
 
 Key exports:
   analyze_conflicts - Scans a Ruleset and returns all conflict Findings
 
 Connects to:
+  config/config.v        - reads port_max
   models/models.v        - imports Rule, Ruleset, MatchCriteria, Finding, Action,
                             NetworkAddr, PortSpec, cidr_contains, port_range_contains
-  analyzer/optimizer.v   - sibling module, both called from main.v cmd_analyze
+  analyzer/optimizer.v   - sibling module, both called from main.v cmd_analyze,
+                            calls is_exact, is_unconditional, match_is_superset, are_disjoint,
+                            same_verdict, covers_port
   main.v                 - called from cmd_analyze
   display/display.v      - Findings are rendered by print_findings
 */
 
 module analyzer
 
+import arrays
+import src.config
 import src.models {
 	Action,
 	Finding,
@@ -37,6 +52,17 @@ import src.models {
 	PortSpec,
 	Rule,
 	Ruleset,
+}
+
+const every_port = [PortSpec{
+	end: config.port_max
+}]
+
+struct Relation {
+	contains  bool
+	contained bool
+	touches   bool
+	exhausts  bool
 }
 
 pub fn analyze_conflicts(rs Ruleset) []Finding {
@@ -55,9 +81,12 @@ pub fn analyze_conflicts(rs Ruleset) []Finding {
 fn find_shadowed_rules(rules []Rule, indices []int) []Finding {
 	mut findings := []Finding{}
 	for i := 0; i < rules.len; i++ {
+		if !rules[i].is_terminal() {
+			continue
+		}
 		for j := i + 1; j < rules.len; j++ {
-			if match_is_superset(rules[i].criteria, rules[j].criteria)
-				&& rules[i].action != rules[j].action {
+			if !same_verdict(rules[i], rules[j])
+				&& match_is_superset(rules[i].criteria, rules[j].criteria) {
 				findings << Finding{
 					severity:     .critical
 					title:        'Shadowed rule detected'
@@ -76,9 +105,13 @@ fn find_shadowed_rules(rules []Rule, indices []int) []Finding {
 fn find_contradictions(rules []Rule, indices []int) []Finding {
 	mut findings := []Finding{}
 	for i := 0; i < rules.len; i++ {
+		if rules[i].criteria.limit_rate != none {
+			continue
+		}
 		for j := i + 1; j < rules.len; j++ {
-			if matches_overlap(rules[i].criteria, rules[j].criteria)
-				&& actions_conflict(rules[i].action, rules[j].action) {
+			if actions_conflict(rules[i].action, rules[j].action)
+				&& about_same_traffic(rules[i], rules[j])
+				&& matches_overlap(rules[i].criteria, rules[j].criteria) {
 				if match_is_superset(rules[i].criteria, rules[j].criteria) {
 					continue
 				}
@@ -99,9 +132,12 @@ fn find_contradictions(rules []Rule, indices []int) []Finding {
 fn find_duplicates(rules []Rule, indices []int) []Finding {
 	mut findings := []Finding{}
 	for i := 0; i < rules.len; i++ {
+		if !is_exact(rules[i].criteria) {
+			continue
+		}
 		for j := i + 1; j < rules.len; j++ {
-			if criteria_equal(rules[i].criteria, rules[j].criteria)
-				&& rules[i].action == rules[j].action {
+			if same_verdict(rules[i], rules[j])
+				&& criteria_equal(rules[i].criteria, rules[j].criteria) {
 				findings << Finding{
 					severity:     .warning
 					title:        'Duplicate rule'
@@ -118,21 +154,19 @@ fn find_duplicates(rules []Rule, indices []int) []Finding {
 fn find_redundant_rules(rules []Rule, indices []int) []Finding {
 	mut findings := []Finding{}
 	for i := 0; i < rules.len; i++ {
-		for j := 0; j < rules.len; j++ {
-			if i == j {
-				continue
-			}
-			if rules[i].action == rules[j].action
+		if !rules[i].is_terminal() {
+			continue
+		}
+		for j := i + 1; j < rules.len; j++ {
+			if same_verdict(rules[i], rules[j])
 				&& match_is_superset(rules[i].criteria, rules[j].criteria)
 				&& !criteria_equal(rules[i].criteria, rules[j].criteria) {
-				if i < j {
-					findings << Finding{
-						severity:     .info
-						title:        'Redundant rule'
-						description:  'Rule ${indices[j] + 1} is a subset of rule ${indices[i] + 1} with the same action'
-						rule_indices: [indices[i], indices[j]]
-						suggestion:   'Rule ${indices[j] + 1} can be safely removed'
-					}
+				findings << Finding{
+					severity:     .info
+					title:        'Redundant rule'
+					description:  'Rule ${indices[j] + 1} is a subset of rule ${indices[i] + 1} with the same action'
+					rule_indices: [indices[i], indices[j]]
+					suggestion:   'Rule ${indices[j] + 1} can be safely removed'
 				}
 			}
 		}
@@ -140,36 +174,81 @@ fn find_redundant_rules(rules []Rule, indices []int) []Finding {
 	return findings
 }
 
+fn same_verdict(a Rule, b Rule) bool {
+	return a.action == b.action && a.target == b.target && a.is_goto == b.is_goto
+		&& a.target_args == b.target_args && opt_str_equal(a.log_args, b.log_args)
+}
+
+fn about_same_traffic(earlier Rule, later Rule) bool {
+	a := earlier.criteria
+	b := later.criteria
+	if (a.source != none && b.source != none)
+		|| (a.destination != none && b.destination != none)
+		|| (a.src_ports.len > 0 && b.src_ports.len > 0)
+		|| (a.dst_ports.len > 0 && b.dst_ports.len > 0) {
+		return true
+	}
+	return earlier.action == .accept && names_address_or_port(a) && names_address_or_port(b)
+}
+
+fn names_address_or_port(c MatchCriteria) bool {
+	return c.source != none || c.destination != none || c.src_ports.len > 0 || c.dst_ports.len > 0
+}
+
+fn is_exact(c MatchCriteria) bool {
+	return c.limit_rate == none && c.unsupported.len == 0
+}
+
+fn is_unconditional(c MatchCriteria) bool {
+	return match_is_superset(c, MatchCriteria{})
+}
+
 fn matches_overlap(a MatchCriteria, b MatchCriteria) bool {
+	if a.unsupported.len > 0 || b.unsupported.len > 0 {
+		return false
+	}
+	return !are_disjoint(a, b) && addrs_overlap(a.source, b.source)
+		&& addrs_overlap(a.destination, b.destination)
+}
+
+fn are_disjoint(a MatchCriteria, b MatchCriteria) bool {
+	if a.ip_version != .any && b.ip_version != .any && a.ip_version != b.ip_version {
+		return true
+	}
 	if a.protocol != .all && b.protocol != .all && a.protocol != b.protocol {
-		return false
-	}
-	if !addrs_overlap(a.source, b.source) {
-		return false
-	}
-	if !addrs_overlap(a.destination, b.destination) {
-		return false
+		return true
 	}
 	if !ports_overlap(a.dst_ports, b.dst_ports) {
-		return false
+		return true
 	}
-	if !iface_overlaps(a.in_iface, b.in_iface) {
-		return false
+	if !ports_overlap(a.src_ports, b.src_ports) {
+		return true
 	}
-	if !iface_overlaps(a.out_iface, b.out_iface) {
-		return false
+	if !iface_overlaps(a.in_iface, a.in_iface_negated, b.in_iface, b.in_iface_negated) {
+		return true
 	}
-	return true
+	if !iface_overlaps(a.out_iface, a.out_iface_negated, b.out_iface, b.out_iface_negated) {
+		return true
+	}
+	if !a.states.is_empty() && !b.states.is_empty() && !a.states.has(b.states) {
+		return true
+	}
+	if a.icmp_types.len > 0 && b.icmp_types.len > 0 && !a.icmp_types.any(it in b.icmp_types) {
+		return true
+	}
+	sources_meet := addrs_meet(a.source, b.source) or { true }
+	destinations_meet := addrs_meet(a.destination, b.destination) or { true }
+	return !sources_meet || !destinations_meet
 }
 
 fn match_is_superset(outer MatchCriteria, inner MatchCriteria) bool {
+	if !is_exact(outer) {
+		return false
+	}
+	if outer.ip_version != .any && outer.ip_version != inner.ip_version {
+		return false
+	}
 	if outer.protocol != .all && outer.protocol != inner.protocol {
-		return false
-	}
-	if !addr_is_superset(outer.source, inner.source) {
-		return false
-	}
-	if !addr_is_superset(outer.destination, inner.destination) {
 		return false
 	}
 	if !ports_is_superset(outer.dst_ports, inner.dst_ports) {
@@ -178,10 +257,10 @@ fn match_is_superset(outer MatchCriteria, inner MatchCriteria) bool {
 	if !ports_is_superset(outer.src_ports, inner.src_ports) {
 		return false
 	}
-	if !iface_is_superset(outer.in_iface, inner.in_iface) {
+	if !iface_is_superset(outer.in_iface, outer.in_iface_negated, inner.in_iface, inner.in_iface_negated) {
 		return false
 	}
-	if !iface_is_superset(outer.out_iface, inner.out_iface) {
+	if !iface_is_superset(outer.out_iface, outer.out_iface_negated, inner.out_iface, inner.out_iface_negated) {
 		return false
 	}
 	if !outer.states.is_empty() {
@@ -189,17 +268,22 @@ fn match_is_superset(outer MatchCriteria, inner MatchCriteria) bool {
 			return false
 		}
 	}
+	if outer.icmp_types.len > 0 {
+		if inner.icmp_types.len == 0 || !inner.icmp_types.all(it in outer.icmp_types) {
+			return false
+		}
+	}
+	if !addr_is_superset(outer.source, inner.source) {
+		return false
+	}
+	if !addr_is_superset(outer.destination, inner.destination) {
+		return false
+	}
 	return true
 }
 
 fn criteria_equal(a MatchCriteria, b MatchCriteria) bool {
-	if a.protocol != b.protocol {
-		return false
-	}
-	if !addrs_equal(a.source, b.source) {
-		return false
-	}
-	if !addrs_equal(a.destination, b.destination) {
+	if a.ip_version != b.ip_version || a.protocol != b.protocol {
 		return false
 	}
 	if !ports_equal(a.dst_ports, b.dst_ports) {
@@ -208,16 +292,31 @@ fn criteria_equal(a MatchCriteria, b MatchCriteria) bool {
 	if !ports_equal(a.src_ports, b.src_ports) {
 		return false
 	}
-	if !opt_str_equal(a.in_iface, b.in_iface) {
+	if !addrs_equal(a.source, b.source) {
 		return false
 	}
-	if !opt_str_equal(a.out_iface, b.out_iface) {
+	if !addrs_equal(a.destination, b.destination) {
+		return false
+	}
+	if !opt_str_equal(a.in_iface, b.in_iface) || a.in_iface_negated != b.in_iface_negated {
+		return false
+	}
+	if !opt_str_equal(a.out_iface, b.out_iface) || a.out_iface_negated != b.out_iface_negated {
 		return false
 	}
 	if a.states != b.states {
 		return false
 	}
-	return true
+	if a.icmp_types != b.icmp_types {
+		return false
+	}
+	if !opt_str_equal(a.limit_rate, b.limit_rate) {
+		return false
+	}
+	if (a.limit_burst or { 0 }) != (b.limit_burst or { 0 }) {
+		return false
+	}
+	return a.unsupported == b.unsupported
 }
 
 fn actions_conflict(a Action, b Action) bool {
@@ -230,23 +329,58 @@ fn actions_conflict(a Action, b Action) bool {
 	return (a_allows && b_denies) || (a_denies && b_allows)
 }
 
-fn addrs_overlap(a ?NetworkAddr, b ?NetworkAddr) bool {
+fn signed_superset(r Relation, outer_negated bool, inner_negated bool) bool {
+	return match true {
+		outer_negated && inner_negated { r.contained }
+		outer_negated { !r.touches }
+		inner_negated { r.exhausts }
+		else { r.contains }
+	}
+}
+
+fn signed_overlap(r Relation, a_negated bool, b_negated bool) bool {
+	return match true {
+		a_negated && b_negated { !r.exhausts }
+		a_negated { !r.contains }
+		b_negated { !r.contained }
+		else { r.touches }
+	}
+}
+
+fn addr_relation(a NetworkAddr, b NetworkAddr) ?Relation {
+	identical := a.address == b.address && a.cidr == b.cidr
+	if !identical && (a.is_v6() || b.is_v6()) {
+		return none
+	}
+	contains := identical || models.cidr_contains(a, b)
+	contained := identical || models.cidr_contains(b, a)
+	return Relation{
+		contains:  contains
+		contained: contained
+		touches:   contains || contained
+		exhausts:  a.cidr == 0 || b.cidr == 0
+	}
+}
+
+fn addrs_meet(a ?NetworkAddr, b ?NetworkAddr) ?bool {
 	a_val := a or { return true }
 	b_val := b or { return true }
-	if a_val.negated != b_val.negated {
-		return true
+	if a_val.is_v6() != b_val.is_v6() {
+		return false
 	}
-	return models.cidr_contains(a_val, b_val) || models.cidr_contains(b_val, a_val)
+	relation := addr_relation(a_val, b_val) or { return none }
+	return signed_overlap(relation, a_val.negated, b_val.negated)
+}
+
+fn addrs_overlap(a ?NetworkAddr, b ?NetworkAddr) bool {
+	return addrs_meet(a, b) or { false }
 }
 
 fn addr_is_superset(outer ?NetworkAddr, inner ?NetworkAddr) bool {
-	if ov := outer {
-		if iv := inner {
-			return models.cidr_contains(ov, iv)
-		}
-		return false
-	}
-	return true
+	ov := outer or { return true }
+	iv := inner or { return false }
+	relation := addr_relation(ov, iv) or { return false }
+	return signed_superset(relation, ov.negated, iv.negated)
 }
 
 fn addrs_equal(a ?NetworkAddr, b ?NetworkAddr) bool {
@@ -262,40 +396,61 @@ fn addrs_equal(a ?NetworkAddr, b ?NetworkAddr) bool {
 	return true
 }
 
+fn port_relation(a []PortSpec, b []PortSpec) Relation {
+	mut touches := false
+	for pa in a {
+		for pb in b {
+			if pa.start <= pb.effective_end() && pb.start <= pa.effective_end() {
+				touches = true
+			}
+		}
+	}
+	return Relation{
+		contains:  touches && port_ranges_cover(a, b)
+		contained: touches && port_ranges_cover(b, a)
+		touches:   touches
+		exhausts:  (a[0].negated || b[0].negated)
+			&& port_ranges_cover(arrays.append(a, b), every_port)
+	}
+}
+
+fn port_ranges_cover(outer []PortSpec, inner []PortSpec) bool {
+	for range in inner {
+		mut port := range.start
+		for port <= range.effective_end() {
+			covering := range_with_port(outer, port) or { return false }
+			port = covering.effective_end() + 1
+		}
+	}
+	return true
+}
+
+fn range_with_port(ranges []PortSpec, port int) ?PortSpec {
+	for range in ranges {
+		if models.port_range_contains(range, PortSpec{ start: port }) {
+			return range
+		}
+	}
+	return none
+}
+
+fn covers_port(ports []PortSpec, port int) bool {
+	return ports_is_superset(ports, [PortSpec{ start: port }])
+}
+
 fn ports_overlap(a []PortSpec, b []PortSpec) bool {
 	if a.len == 0 || b.len == 0 {
 		return true
 	}
-	for pa in a {
-		for pb in b {
-			if pa.start <= pb.effective_end() && pb.start <= pa.effective_end() {
-				return true
-			}
-		}
-	}
-	return false
+	return signed_overlap(port_relation(a, b), a[0].negated, b[0].negated)
 }
 
 fn ports_is_superset(outer []PortSpec, inner []PortSpec) bool {
 	if outer.len == 0 {
 		return true
 	}
-	if inner.len == 0 {
-		return false
-	}
-	for ip in inner {
-		mut covered := false
-		for op in outer {
-			if models.port_range_contains(op, ip) {
-				covered = true
-				break
-			}
-		}
-		if !covered {
-			return false
-		}
-	}
-	return true
+	ports := if inner.len == 0 { every_port } else { inner }
+	return signed_superset(port_relation(outer, ports), outer[0].negated, ports[0].negated)
 }
 
 fn ports_equal(a []PortSpec, b []PortSpec) bool {
@@ -311,20 +466,34 @@ fn ports_equal(a []PortSpec, b []PortSpec) bool {
 	return true
 }
 
-fn iface_overlaps(a ?string, b ?string) bool {
-	a_val := a or { return true }
-	b_val := b or { return true }
-	return a_val == b_val
+fn iface_relation(a string, b string) Relation {
+	contains := iface_covers(a, b)
+	contained := iface_covers(b, a)
+	return Relation{
+		contains:  contains
+		contained: contained
+		touches:   contains || contained
+	}
 }
 
-fn iface_is_superset(outer ?string, inner ?string) bool {
-	if ov := outer {
-		if iv := inner {
-			return ov == iv
-		}
-		return false
+fn iface_covers(pattern string, name string) bool {
+	return if pattern.ends_with('+') {
+		name.starts_with(pattern[..pattern.len - 1])
+	} else {
+		pattern == name
 	}
-	return true
+}
+
+fn iface_overlaps(a ?string, a_negated bool, b ?string, b_negated bool) bool {
+	a_val := a or { return true }
+	b_val := b or { return true }
+	return signed_overlap(iface_relation(a_val, b_val), a_negated, b_negated)
+}
+
+fn iface_is_superset(outer ?string, outer_negated bool, inner ?string, inner_negated bool) bool {
+	ov := outer or { return true }
+	iv := inner or { return false }
+	return signed_superset(iface_relation(ov, iv), outer_negated, inner_negated)
 }
 
 fn opt_str_equal(a ?string, b ?string) bool {

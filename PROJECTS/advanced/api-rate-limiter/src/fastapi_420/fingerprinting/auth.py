@@ -10,8 +10,12 @@ keys (from header or query param), and session cookies. When a
 token is found, it can be SHA256-hashed for privacy so the
 rate limiter tracks identity without storing raw credentials.
 
+Only a JWT whose signature was checked proves who sent it. The
+other identifiers tell clients apart, but anyone can make one up.
+
 Key exports:
-  AuthExtractor - extracts auth identifiers with extract()
+  AuthExtractor - extracts auth identifiers with extract() and
+    identify(), which also tells whether the identity was verified,
     and checks authentication status via is_authenticated()
 """
 
@@ -52,25 +56,36 @@ class AuthExtractor:
         self.hash_identifiers = hash_identifiers
         self.hash_length = hash_length
 
-    def extract(self, request: Request) -> str | None:
+    def identify(self, request: Request) -> tuple[str | None, bool]:
         """
         Extract authentication identifier using fallback chain
 
+        Returns tuple of (identifier, verified)
         Order: JWT -> API Key (header) -> API Key (query) -> Session -> None
         """
+        subject = self._extract_jwt_subject(request)
         identifier = (
-            self._extract_jwt_subject(request) or self._extract_api_key_header(request)
+            subject or self._extract_api_key_header(request)
             or self._extract_api_key_query(request) or self._extract_session(request)
         )
 
         if identifier and self.hash_identifiers:
-            return self._hash_identifier(identifier)
+            identifier = self._hash_identifier(identifier)
 
-        return identifier
+        return identifier, bool(subject and self.jwt_secret)
+
+    def extract(self, request: Request) -> str | None:
+        """
+        Extract authentication identifier without its verification status
+        """
+        return self.identify(request)[0]
 
     def _extract_jwt_subject(self, request: Request) -> str | None:
         """
         Extract subject claim from JWT Bearer token
+
+        Checks the signature and the validity period. Which audience
+        a token is for is up to the app, and numeric subjects count.
         """
         auth_header = request.headers.get("Authorization", "")
 
@@ -87,10 +102,16 @@ class AuthExtractor:
                 token,
                 self.jwt_secret,
                 algorithms = self.jwt_algorithms,
+                options = {
+                    "verify_aud": False,
+                    "verify_sub": False
+                },
             )
-            return str(payload.get("sub", ""))
         except Exception:
             return None
+
+        subject = payload.get("sub")
+        return None if subject is None else str(subject)
 
     def _extract_jwt_subject_unsafe(self, token: str) -> str | None:
         """
@@ -137,12 +158,16 @@ class AuthExtractor:
     def _hash_identifier(self, identifier: str) -> str:
         """
         Hash identifier for privacy
+
+        A token can name anything as its subject, even half of a
+        surrogate pair, which is not valid UTF-8
         """
-        hash_bytes = hashlib.sha256(identifier.encode()).hexdigest()
+        identifier_bytes = identifier.encode("utf-8", "surrogatepass")
+        hash_bytes = hashlib.sha256(identifier_bytes).hexdigest()
         return hash_bytes[: self.hash_length]
 
     def is_authenticated(self, request: Request) -> bool:
         """
-        Check if request has any authentication
+        Check if request has an identity that was verified
         """
-        return self.extract(request) is not None
+        return self.identify(request)[1]

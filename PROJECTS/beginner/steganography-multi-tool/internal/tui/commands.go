@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CarterPerez-dev/crypha/internal/engine"
+	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -21,6 +22,10 @@ type fileLoadedMsg struct {
 	path   string
 	data   []byte
 	err    error
+}
+
+type measuredMsg struct {
+	result *measurement
 }
 
 type hideDoneMsg struct {
@@ -39,12 +44,41 @@ type savedMsg struct {
 	err  error
 }
 
+type clipboardErrMsg struct {
+	err error
+}
+
 type tickMsg time.Time
+
+var readClipboard = clipboard.ReadAll
+
+func pasteClipboard() tea.Msg {
+	text, err := readClipboard()
+	if err != nil {
+		return clipboardErrMsg{err: err}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text), Paste: true}
+}
 
 func loadFileCmd(origin stage, path string) tea.Cmd {
 	return func() tea.Msg {
 		data, err := os.ReadFile(path)
 		return fileLoadedMsg{origin: origin, path: path, data: data, err: err}
+	}
+}
+
+func measureCarriersCmd(cover []byte, result *measurement) tea.Cmd {
+	return func() tea.Msg {
+		result.capRows = buildCapRows(engine.CapacityAll(cover))
+		return measuredMsg{result: result}
+	}
+}
+
+func measureFitCmd(req engine.HideRequest, result *measurement) tea.Cmd {
+	return func() tea.Msg {
+		result.capValue, result.capErr = engine.Capacity(req.Format, req.Technique, req.Cover)
+		result.envelopeSize, result.envelopeErr = engine.EnvelopeSize(req.Payload, req.Options)
+		return measuredMsg{result: result}
 	}
 }
 

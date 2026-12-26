@@ -8,6 +8,9 @@ Defines the core data structures that flow through every subsystem:
 service enums, the unified event envelope, session and attacker
 models, credential and IOC records, and the Service interface that
 all honeypot protocols implement. Zero imports from internal packages.
+
+A blank password is a guess like any other. A credential whose Password
+is nil belongs to a login that did not reveal one, such as an SSH key.
 */
 
 package types
@@ -105,6 +108,10 @@ func (e EventType) String() string {
 	return eventNames[e]
 }
 
+func (e EventType) OpensSession() bool {
+	return e == EventConnect || e == EventRequest
+}
+
 func (e EventType) MarshalJSON() ([]byte, error) {
 	return json.Marshal(e.String())
 }
@@ -148,6 +155,11 @@ type GeoInfo struct {
 	Org         string  `json:"org"`
 }
 
+type GeoCredit struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
+
 type Event struct {
 	ID            string          `json:"id"`
 	SessionID     string          `json:"session_id"`
@@ -164,6 +176,7 @@ type Event struct {
 	Geo           *GeoInfo        `json:"geo,omitempty"`
 	Tags          []string        `json:"tags,omitempty"`
 	ServiceData   json.RawMessage `json:"service_data,omitempty"`
+	File          *CapturedFile   `json:"-"`
 }
 
 type Session struct {
@@ -204,7 +217,7 @@ type Credential struct {
 	ServiceType ServiceType `json:"service_type"`
 	SourceIP    string      `json:"source_ip"`
 	Username    string      `json:"username"`
-	Password    string      `json:"password"`
+	Password    *string     `json:"password,omitempty"`
 	PublicKey   string      `json:"public_key,omitempty"`
 	AuthMethod  string      `json:"auth_method"`
 	Success     bool        `json:"success"`
@@ -290,6 +303,8 @@ type MITREDetection struct {
 	Evidence    string      `json:"evidence"`
 	DetectedAt  time.Time   `json:"detected_at"`
 }
+
+const SensorActive = "active"
 
 type Sensor struct {
 	ID        string    `json:"id"`

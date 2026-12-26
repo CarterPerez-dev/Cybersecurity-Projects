@@ -9,11 +9,31 @@ placeholder patterns, known stopwords, path-based allowlists, rule-level value
 allowlists, and environment variable reference patterns. Each check is also
 exported individually so tests and custom integrations can call them directly.
 
+The stopword dictionary recognizes identifiers such as module_controller_name.
+It and the reference check are skipped for rules that match a fixed format,
+meaning rules without an entropy threshold: github_pat_ and sk_test_ are made
+of dictionary words, and so are most database host names.
+
+What stands in brackets is a placeholder only if it reads like a description or
+a variable: <your token>, {password}, {$password}, {2}. ODBC puts a password in
+braces when it has symbols in it, and Windows writes a UUID that way. So a
+symbol in the middle of a word is the sign of a secret, and so is a random word,
+unless a secret is named next to it as in {b64encode(self.secret)}.
+
+A dotted name is a reference only if its last part names a secret, as in
+settings.db.password. Winter.2024 and john.smith1980 have the same shape, and
+those are passwords.
+
 Key exports:
   FilterFinding - applies all filters; returns true if the finding is genuine
-  IsPlaceholder - checks for known fake-secret patterns (template vars, nulls, stars)
+  IsPlaceholder - checks for known fake-secret patterns (template vars, nulls,
+    stars) and for descriptions in brackets
   IsTemplated - checks for env-var and config-lookup references
-  IsStopword - checks against the built-in stopword dictionary
+  IsReference - true for a path, URL, or dotted name of a secret without a random
+    part, which says where a secret is kept but is not one
+  IsStopword - true if a delimited part of the value is a dictionary word,
+    unless another part mixes letters and digits like random text. A value
+    with a slash is a path or URL, where such a part is only an ID
   IsAllowedPath - checks a path against a set of allowlist regexps
   HasAssignmentOperator - checks whether a line contains an assignment context
 
@@ -26,7 +46,9 @@ package engine
 
 import (
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/CarterPerez-dev/portia/internal/rules"
 	"github.com/CarterPerez-dev/portia/pkg/types"
@@ -46,9 +68,27 @@ var templatePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)config\.get\s*\(`),
 	regexp.MustCompile(`(?i)config\[`),
 	regexp.MustCompile(`@Value\s*\(\s*"\$\{`),
-	regexp.MustCompile(`<%=\s*ENV\[`),
+	regexp.MustCompile(`<%=`),
+	regexp.MustCompile(`^\{['"]\s*[+.&].*[+.&]\s*['"]\}$`),
 	regexp.MustCompile(`\{\{\s*\.Values\.`),
+	regexp.MustCompile(
+		`://[^\s/]*:(?:%[a-z]|\$\(?[a-zA-Z_]+\d*\)?|<[^>]*>|\*+)@`,
+	),
 }
+
+var bracketedPattern = regexp.MustCompile(`^(?:\{[^{}]+\}|<[^<>]+>)$`)
+
+var innerSymbolPattern = regexp.MustCompile(`\S[!#$%&*+;<=>?@\\^\x60|~]`)
+
+var secretNamePattern = regexp.MustCompile(
+	`(?i:passw(?:or)?d|pwd|secret|token|api[\s_\-]?key)`,
+)
+
+var referencePattern = regexp.MustCompile(
+	`^(?:[a-zA-Z_]\w*(?:(?:\.|::)\w+)*(?:\.|::)\w*` +
+		secretNamePattern.String() + `\w*|` +
+		`(?:~|\.{1,2})?/.*|[a-zA-Z][a-zA-Z0-9+.\-]*://.*)$`,
+)
 
 var assignmentPattern = regexp.MustCompile(
 	`(?:=|:|=>|:=|\|\||,)\s*['"\x60]?\s*\S`,
@@ -58,26 +98,56 @@ func IsStopword(
 	secret string, extra []string,
 ) bool {
 	lower := strings.ToLower(secret)
-	if _, ok := stopwords[lower]; ok {
+	if stopwords[lower] || containsWord(secret, extra) {
 		return true
 	}
 
-	for _, sw := range extra {
-		if len(sw) >= 4 &&
-			strings.Contains(lower, strings.ToLower(sw)) {
-			return true
-		}
+	if !strings.Contains(secret, "/") && hasRandomPart(secret) {
+		return false
 	}
 
-	parts := strings.FieldsFunc(lower, func(r rune) bool {
+	return slices.ContainsFunc(
+		splitWords(lower),
+		func(word string) bool { return stopwords[word] },
+	)
+}
+
+func splitWords(value string) []string {
+	return strings.FieldsFunc(value, func(r rune) bool {
 		return r == '_' || r == '-' || r == '.' || r == '/'
 	})
-	for _, part := range parts {
-		if _, ok := stopwords[part]; ok {
+}
+
+func hasRandomPart(value string) bool {
+	return slices.ContainsFunc(splitWords(value), looksRandom)
+}
+
+func looksRandom(word string) bool {
+	switches := 0
+	for i := 1; i < len(word); i++ {
+		if isDigit(word[i]) != isDigit(word[i-1]) {
+			switches++
+		}
+	}
+	return switches >= 2
+}
+
+func isDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func hasFixedFormat(rule *types.Rule) bool {
+	return rule.Pattern != nil && rule.Entropy == nil
+}
+
+func containsWord(secret string, words []string) bool {
+	lower := strings.ToLower(secret)
+	for _, word := range words {
+		if len(word) >= types.MinStopwordLength &&
+			strings.Contains(lower, strings.ToLower(word)) {
 			return true
 		}
 	}
-
 	return false
 }
 
@@ -87,7 +157,23 @@ func IsPlaceholder(secret string) bool {
 			return true
 		}
 	}
-	return false
+	return isBracketedDescription(secret)
+}
+
+func isBracketedDescription(secret string) bool {
+	if !bracketedPattern.MatchString(secret) {
+		return false
+	}
+	text := secret[1 : len(secret)-1]
+	if innerSymbolPattern.MatchString(text) {
+		return false
+	}
+
+	words := strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	return !slices.ContainsFunc(words, looksRandom) ||
+		secretNamePattern.MatchString(text)
 }
 
 func IsTemplated(secret string) bool {
@@ -97,6 +183,10 @@ func IsTemplated(secret string) bool {
 		}
 	}
 	return false
+}
+
+func IsReference(secret string) bool {
+	return referencePattern.MatchString(secret) && !hasRandomPart(secret)
 }
 
 func HasAssignmentOperator(line string) bool {
@@ -126,14 +216,10 @@ func FilterFinding(
 		return false
 	}
 
-	if IsStopword(finding.Secret, rule.Allowlist.Stopwords) {
+	if !hasFixedFormat(rule) &&
+		(IsReference(finding.Secret) ||
+			IsStopword(finding.Secret, rule.Allowlist.Stopwords)) {
 		return false
-	}
-
-	for _, re := range rule.Allowlist.Values {
-		if re.MatchString(finding.Secret) {
-			return false
-		}
 	}
 
 	if IsAllowedPath(
@@ -143,13 +229,22 @@ func FilterFinding(
 		return false
 	}
 
-	for _, re := range rule.Allowlist.Paths {
-		if re.MatchString(finding.FilePath) {
-			return false
+	return !matchesAllowlist(finding, rule.Allowlist)
+}
+
+func matchesAllowlist(
+	finding *types.Finding, allowlist types.Allowlist,
+) bool {
+	if containsWord(finding.Secret, allowlist.Stopwords) ||
+		IsAllowedPath(finding.FilePath, allowlist.Paths) {
+		return true
+	}
+	for _, re := range allowlist.Values {
+		if re.MatchString(finding.Secret) {
+			return true
 		}
 	}
-
-	return true
+	return false
 }
 
 var stopwords = map[string]bool{

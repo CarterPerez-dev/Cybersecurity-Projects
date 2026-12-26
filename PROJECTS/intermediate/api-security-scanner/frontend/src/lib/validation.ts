@@ -4,6 +4,11 @@
 // ===========================
 
 import { z } from 'zod'
+import {
+  AUTH_TOKEN_MAX_LENGTH,
+  PASSWORD_MAX_BYTES,
+  SCAN_TEST_TYPES,
+} from '@/config/constants'
 
 export const loginSchema = z.object({
   email: z
@@ -22,7 +27,12 @@ export const registerSchema = z
     password: z
       .string()
       .min(8, 'Password must be at least 8 characters')
-      .max(100, 'Password must be less than 100 characters')
+      .refine(
+        (value) => new TextEncoder().encode(value).length <= PASSWORD_MAX_BYTES,
+        {
+          error: `Password must not be longer than ${PASSWORD_MAX_BYTES.toString()} bytes`,
+        }
+      )
       .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
       .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
       .regex(/[0-9]/, 'Password must contain at least one number'),
@@ -38,10 +48,8 @@ export const scanSchema = z.object({
     .url('Invalid URL format')
     .min(1, 'Target URL is required')
     .max(2048, 'URL too long'),
-  authToken: z.string().max(1000, 'Token too long').optional(),
-  testsToRun: z
-    .array(z.enum(['rate_limit', 'auth', 'sqli', 'idor']))
-    .min(1, 'Select at least one test'),
+  authToken: z.string().max(AUTH_TOKEN_MAX_LENGTH, 'Token too long').optional(),
+  testsToRun: z.array(z.enum(SCAN_TEST_TYPES)).min(1, 'Select at least one test'),
   maxRequests: z
     .number()
     .int('Must be a whole number')

@@ -125,38 +125,6 @@
   color: $text-lighter;
 }
 
-.pagination {
-  @include flex-center;
-  gap: $space-4;
-  margin-top: $space-8;
-}
-
-.pageButton {
-  padding: $space-2 $space-4;
-  border: 1px solid $border-default;
-  border-radius: $radius-md;
-  background: transparent;
-  font-size: $font-size-sm;
-  color: $text-light;
-  cursor: pointer;
-  @include transition-fast;
-
-  @include hover {
-    background: $bg-surface-200;
-    color: $text-default;
-  }
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-}
-
-.pageInfo {
-  font-size: $font-size-sm;
-  color: $text-lighter;
-}
-
 .loading {
   @include flex-center;
   padding: $space-12;

@@ -2,23 +2,25 @@
 ©AngelaMos | 2026
 image.go
 
-LSB image carrier for PNG and 24-bit BMP covers via the mandatory NRGBA path
+LSB image carrier for PNG and 24-bit BMP covers, all converted to the NRGBA pixel layout first
 */
 
 package image
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	stdimage "image"
+	"image/color"
 	"image/draw"
 	"image/png"
 	"io"
 
 	"github.com/CarterPerez-dev/crypha/internal/bitio"
 	"github.com/CarterPerez-dev/crypha/internal/carrier"
-	xbmp "golang.org/x/image/bmp"
+	_ "golang.org/x/image/bmp"
 )
 
 const (
@@ -32,6 +34,7 @@ const (
 	bitsPerByte       = 8
 	lengthPrefixBytes = 4
 	lengthPrefixBits  = lengthPrefixBytes * bitsPerByte
+	maxPixels         = 1 << 28
 )
 
 var (
@@ -44,6 +47,7 @@ var (
 	ErrUnsupportedFormat = errors.New("crypha/image: cover must be a PNG or 24-bit BMP")
 	ErrPaletted          = errors.New("crypha/image: paletted images are not supported, provide a truecolor PNG or 24-bit BMP")
 	Err16Bit             = errors.New("crypha/image: 16-bit images are not supported, provide an 8-bit truecolor image")
+	ErrTooManyPixels     = errors.New("crypha/image: images over 268 megapixels are not supported")
 	ErrPayloadTooLarge   = errors.New("crypha/image: payload exceeds carrier capacity")
 	ErrTooSmall          = errors.New("crypha/image: image is too small to contain a payload")
 	ErrNoPayload         = errors.New("crypha/image: no crypha payload found")
@@ -64,14 +68,8 @@ func (imageCarrier) Hide(cover io.Reader, payload []byte, out io.Writer) error {
 		return ErrEmptyPayload
 	}
 
-	src, format, err := stdimage.Decode(cover)
+	src, err := decode(cover)
 	if err != nil {
-		return fmt.Errorf("crypha/image: decode cover: %w", err)
-	}
-	if format != formatPNG && format != formatBMP {
-		return ErrUnsupportedFormat
-	}
-	if err := rejectLossy(src); err != nil {
 		return err
 	}
 
@@ -93,23 +91,12 @@ func (imageCarrier) Hide(cover io.Reader, payload []byte, out io.Writer) error {
 		dst.Pix[off] = (dst.Pix[off] &^ 1) | bit
 	}
 
-	switch format {
-	case formatPNG:
-		return png.Encode(out, dst)
-	default:
-		return xbmp.Encode(out, dst)
-	}
+	return png.Encode(out, dst)
 }
 
 func (imageCarrier) Reveal(stego io.Reader) ([]byte, error) {
-	src, format, err := stdimage.Decode(stego)
+	src, err := decode(stego)
 	if err != nil {
-		return nil, fmt.Errorf("crypha/image: decode stego: %w", err)
-	}
-	if format != formatPNG && format != formatBMP {
-		return nil, ErrUnsupportedFormat
-	}
-	if err := rejectLossy(src); err != nil {
 		return nil, err
 	}
 
@@ -130,12 +117,9 @@ func (imageCarrier) Reveal(stego io.Reader) ([]byte, error) {
 }
 
 func (imageCarrier) Capacity(cover io.Reader) (int, error) {
-	cfg, format, err := stdimage.DecodeConfig(cover)
+	cfg, err := inspect(cover)
 	if err != nil {
-		return 0, fmt.Errorf("crypha/image: decode cover config: %w", err)
-	}
-	if format != formatPNG && format != formatBMP {
-		return 0, ErrUnsupportedFormat
+		return 0, err
 	}
 	slots := cfg.Width * cfg.Height * channelsPerPixel
 	return capacityFromSlots(slots), nil
@@ -152,11 +136,41 @@ func (imageCarrier) Sniff(stego io.ReadSeeker) bool {
 	return bytesHavePrefix(head, bmpSignature)
 }
 
-func rejectLossy(src stdimage.Image) error {
-	switch src.(type) {
-	case *stdimage.Paletted:
+func decode(r io.Reader) (stdimage.Image, error) {
+	var header bytes.Buffer
+	if _, err := inspect(io.TeeReader(r, &header)); err != nil {
+		return nil, err
+	}
+	src, _, err := stdimage.Decode(io.MultiReader(&header, r))
+	if err != nil {
+		return nil, fmt.Errorf("crypha/image: decode image: %w", err)
+	}
+	return src, nil
+}
+
+func inspect(r io.Reader) (stdimage.Config, error) {
+	cfg, format, err := stdimage.DecodeConfig(r)
+	if err != nil {
+		return stdimage.Config{}, fmt.Errorf("crypha/image: decode image header: %w", err)
+	}
+	if format != formatPNG && format != formatBMP {
+		return stdimage.Config{}, ErrUnsupportedFormat
+	}
+	if err := rejectLossy(cfg.ColorModel); err != nil {
+		return stdimage.Config{}, err
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > maxPixels {
+		return stdimage.Config{}, ErrTooManyPixels
+	}
+	return cfg, nil
+}
+
+func rejectLossy(model color.Model) error {
+	if _, paletted := model.(color.Palette); paletted {
 		return ErrPaletted
-	case *stdimage.RGBA64, *stdimage.NRGBA64, *stdimage.Gray16, *stdimage.CMYK:
+	}
+	switch model {
+	case color.RGBA64Model, color.NRGBA64Model, color.Gray16Model:
 		return Err16Bit
 	default:
 		return nil

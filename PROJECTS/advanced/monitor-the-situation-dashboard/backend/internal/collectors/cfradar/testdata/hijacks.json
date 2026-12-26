@@ -1,29 +1,54 @@
 {
   "success": true,
   "errors": [],
-  "messages": [],
   "result": {
+    "asn_info": [
+      { "asn": 64500, "country_code": "BR", "org_name": "Example Telecom" },
+      { "asn": 15169, "country_code": "US", "org_name": "Example Search" }
+    ],
     "events": [
       {
-        "id": 7700001,
-        "detectedAt": "2026-05-01T17:23:14Z",
-        "startedAt": "2026-05-01T17:21:50Z",
+        "confidence_score": 10,
         "duration": 600,
-        "confidenceScore": 9,
-        "hijackerAsn": 64500,
-        "victimAsns": [15169, 13335],
-        "prefixes": ["203.0.113.0/24"]
+        "event_type": 0,
+        "hijack_msgs_count": 4,
+        "hijacker_asn": 64500,
+        "hijacker_country": "BR",
+        "id": 7700001,
+        "is_stale": false,
+        "max_hijack_ts": "2026-05-01T17:31:50.952",
+        "max_msg_ts": "2026-05-01T17:31:50.952",
+        "min_hijack_ts": "2026-05-01T17:21:50.952",
+        "on_going_count": 0,
+        "peer_asns": [64515],
+        "peer_ip_count": 2,
+        "prefixes": ["203.0.113.0/24"],
+        "tags": [{ "name": "victim_countries_diff", "score": 1 }],
+        "victim_asns": [15169, 13335],
+        "victim_countries": ["US"]
       },
       {
+        "confidence_score": 7,
+        "duration": 0,
+        "event_type": 0,
+        "hijack_msgs_count": 1,
+        "hijacker_asn": 4200000001,
+        "hijacker_country": "",
         "id": 7700002,
-        "detectedAt": "2026-05-01T18:02:09Z",
-        "startedAt": "2026-05-01T18:00:00Z",
-        "duration": 180,
-        "confidenceScore": 7,
-        "hijackerAsn": 64512,
-        "victimAsns": [3356],
-        "prefixes": ["198.51.100.0/24", "198.51.101.0/24"]
+        "is_stale": false,
+        "max_hijack_ts": "2026-05-01T18:00:00",
+        "max_msg_ts": "2026-05-01T18:00:00",
+        "min_hijack_ts": "2026-05-01T18:00:00",
+        "on_going_count": 1,
+        "peer_asns": [64515],
+        "peer_ip_count": 1,
+        "prefixes": ["198.51.100.0/24", "198.51.101.0/24"],
+        "tags": [],
+        "victim_asns": [3356],
+        "victim_countries": ["US"]
       }
-    ]
-  }
+    ],
+    "total_monitors": 1
+  },
+  "result_info": { "count": 2, "page": 1, "per_page": 100, "total_count": 2 }
 }

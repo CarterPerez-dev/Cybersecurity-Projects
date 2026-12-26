@@ -18,8 +18,17 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test-package.yml
+    with:
+      directory: PROJECTS/beginner/caesar-cipher
+      pythons: '["3.12", "3.14"]'
+      smoke: caesar-cipher --help
+
   pypi-publish:
     name: Upload caesar-salad-cipher to PyPI
+    needs: test
     runs-on: ubuntu-latest
     environment:
       name: pypi

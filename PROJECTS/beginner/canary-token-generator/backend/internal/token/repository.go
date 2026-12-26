@@ -35,7 +35,7 @@ INSERT INTO tokens (
     :alert_channel, :telegram_bot, :telegram_chat, :webhook_url,
     :created_ip, :created_fp, :metadata, :enabled
 )
-RETURNING created_at, trigger_count, last_triggered`
+RETURNING view_id, created_at, trigger_count, last_triggered`
 
 func (r *Repository) Insert(ctx context.Context, t *Token) error {
 	stmt, err := r.db.PrepareNamedContext(ctx, insertSQL)
@@ -56,7 +56,7 @@ func (r *Repository) Insert(ctx context.Context, t *Token) error {
 }
 
 const selectColumns = `
-    id, manage_id, type, memo, filename,
+    id, manage_id, view_id, type, memo, filename,
     alert_channel, telegram_bot, telegram_chat, webhook_url,
     created_at, created_ip, created_fp, enabled,
     trigger_count, last_triggered, metadata`
@@ -74,18 +74,19 @@ func (r *Repository) GetByID(ctx context.Context, id string) (*Token, error) {
 	return &t, nil
 }
 
-func (r *Repository) GetByManageID(
+func (r *Repository) GetByLinkID(
 	ctx context.Context,
-	manageID string,
+	linkID string,
 ) (*Token, error) {
 	var t Token
-	q := `SELECT ` + selectColumns + ` FROM tokens WHERE manage_id = $1`
-	err := r.db.GetContext(ctx, &t, q, manageID)
+	q := `SELECT ` + selectColumns + ` FROM tokens
+           WHERE manage_id = $1 OR view_id = $1`
+	err := r.db.GetContext(ctx, &t, q, linkID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get token by manage_id: %w", err)
+		return nil, fmt.Errorf("get token by link id: %w", err)
 	}
 	return &t, nil
 }

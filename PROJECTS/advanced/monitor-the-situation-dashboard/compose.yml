@@ -10,7 +10,7 @@ services:
       dockerfile: conf/docker/prod/vite.dockerfile
     container_name: situation-monitor-prod-nginx
     ports:
-      - "${NGINX_HOST_PORT:-8432}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-8432}:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -40,6 +40,9 @@ services:
       - APP_ENVIRONMENT=production
       - DATABASE_URL=postgres://${POSTGRES_USER:-monitor}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-monitor}?sslmode=disable
       - REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
+      # Just below the memory limit of the container, so that Go frees memory
+      # before the kernel kills the process.
+      - GOMEMLIMIT=900MiB
     depends_on:
       postgres:
         condition: service_healthy

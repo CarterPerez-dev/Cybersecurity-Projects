@@ -3,6 +3,7 @@
 hex.py
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 
@@ -48,7 +49,7 @@ class HexLine:
         return f"{offset}  {self.hex_cells()}  |{self.ascii_gutter()}|"
 
 
-def iter_lines(data: bytes, base: int = 0):
+def iter_lines(data: bytes, base: int = 0) -> Iterator[HexLine]:
     """
     Yield HexLine rows for data starting at virtual base
     """

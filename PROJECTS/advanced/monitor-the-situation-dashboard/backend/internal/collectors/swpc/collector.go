@@ -20,16 +20,20 @@ const (
 	defaultFastInterval = time.Minute
 	defaultSlowInterval = 3 * time.Hour
 
-	keyPlasma = "swpc:plasma"
-	keyMag    = "swpc:mag"
-	keyKp     = "swpc:kp"
-	keyXray   = "swpc:xray"
-	keyAlerts = "swpc:alerts"
+	// The letters A to X grade the flux in this channel. NOAA lists a second
+	// one, 0.05-0.4nm, which reads far lower.
+	flareChannel = "0.1-0.8nm"
 
 	xrayBaseB = 1e-7
 	xrayBaseC = 1e-6
 	xrayBaseM = 1e-5
 	xrayBaseX = 1e-4
+
+	// How old the newest reading of a working feed can be. NOAA dates a Kp
+	// value by the start of its three hours, publishes it when they are over
+	// and replaces it three hours later.
+	maxReadingAge = 30 * time.Minute
+	maxKpAge      = 7 * time.Hour
 )
 
 type Fetcher interface {
@@ -37,11 +41,6 @@ type Fetcher interface {
 	FetchMag(ctx context.Context) ([]MagTick, error)
 	FetchKp(ctx context.Context) ([]KpTick, error)
 	FetchXray(ctx context.Context) ([]XrayTick, error)
-	FetchAlerts(ctx context.Context) ([]AlertItem, error)
-}
-
-type Ring interface {
-	Push(ctx context.Context, key string, score int64, payload []byte) error
 }
 
 type Emitter interface {
@@ -57,7 +56,6 @@ type CollectorConfig struct {
 	FastInterval time.Duration
 	SlowInterval time.Duration
 	Fetcher      Fetcher
-	Ring         Ring
 	Emitter      Emitter
 	State        StateRecorder
 	Logger       *slog.Logger
@@ -110,61 +108,49 @@ func (c *Collector) Run(ctx context.Context) error {
 }
 
 func (c *Collector) tickFast(ctx context.Context) {
-	pushed := int64(0)
-	hadError := false
-
-	if n, err := c.pushPlasma(ctx); err != nil {
-		c.logger.Warn("swpc plasma", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		hadError = true
-	} else {
-		pushed += n
+	feeds := []struct {
+		name string
+		poll func(context.Context) error
+	}{
+		{"plasma", c.pollPlasma},
+		{"mag", c.pollMag},
+		{"xray", c.pollXray},
 	}
-	if n, err := c.pushMag(ctx); err != nil {
-		c.logger.Warn("swpc mag", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		hadError = true
-	} else {
-		pushed += n
+	answered := 0
+	for _, feed := range feeds {
+		if err := feed.poll(ctx); err != nil {
+			c.recordFailure(ctx, feed.name, err)
+			continue
+		}
+		answered++
 	}
-	if n, err := c.pushXray(ctx); err != nil {
-		c.logger.Warn("swpc xray", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		hadError = true
-	} else {
-		pushed += n
+	if answered > 0 {
+		c.emitCombined()
 	}
-	if n, err := c.pushAlerts(ctx); err != nil {
-		c.logger.Warn("swpc alerts", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		hadError = true
-	} else {
-		pushed += n
-	}
-
-	if pushed > 0 {
-		c.emitCombined(pushed)
-	}
-
-	if !hadError {
-		c.cfg.State.RecordSuccess(ctx, Name, pushed)
+	if answered == len(feeds) {
+		c.cfg.State.RecordSuccess(ctx, Name, 1)
 	}
 }
 
 func (c *Collector) tickSlow(ctx context.Context) {
-	n, err := c.pushKp(ctx)
-	if err != nil {
-		c.logger.Warn("swpc kp", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
+	if err := c.pollKp(ctx); err != nil {
+		c.recordFailure(ctx, "kp", err)
 		return
 	}
-	if n > 0 {
-		c.emitCombined(n)
-	}
+	c.emitCombined()
 }
 
-func (c *Collector) emitCombined(pushed int64) {
-	body, _ := json.Marshal(c.buildPayload(pushed))
+func (c *Collector) recordFailure(
+	ctx context.Context,
+	feed string,
+	err error,
+) {
+	c.logger.Warn("swpc poll failed", "feed", feed, "err", err)
+	c.cfg.State.RecordError(ctx, Name, err.Error())
+}
+
+func (c *Collector) emitCombined() {
+	body, _ := json.Marshal(c.buildPayload())
 	c.cfg.Emitter.Emit(events.Event{
 		Topic:     events.TopicSpaceWeather,
 		Timestamp: time.Now().UTC(),
@@ -173,15 +159,17 @@ func (c *Collector) emitCombined(pushed int64) {
 	})
 }
 
-func (c *Collector) buildPayload(pushed int64) map[string]any {
-	out := map[string]any{
-		"ts":     time.Now().UTC(),
-		"pushed": pushed,
-	}
-	if c.latestKp != nil {
+// buildPayload leaves out readings that are too old. The collector still holds
+// the last one of a feed that has stopped, and the event has the current time.
+func (c *Collector) buildPayload() map[string]any {
+	now := time.Now().UTC()
+	oldest := now.Add(-maxReadingAge - c.cfg.FastInterval)
+	oldestKp := now.Add(-maxKpAge - c.cfg.SlowInterval)
+	out := map[string]any{"ts": now}
+	if c.latestKp != nil && c.latestKp.TimeTag.After(oldestKp) {
 		out["kp"] = c.latestKp.Kp
 	}
-	if c.latestPlasma != nil {
+	if c.latestPlasma != nil && c.latestPlasma.TimeTag.After(oldest) {
 		if v, ok := parseSWPCFloat(c.latestPlasma.Speed); ok {
 			out["speed_kms"] = v
 		}
@@ -189,12 +177,13 @@ func (c *Collector) buildPayload(pushed int64) map[string]any {
 			out["density"] = v
 		}
 	}
-	if c.latestMag != nil {
+	if c.latestMag != nil && c.latestMag.TimeTag.After(oldest) {
 		if v, ok := parseSWPCFloat(c.latestMag.BzGSM); ok {
 			out["bz_gsm"] = v
 		}
 	}
-	if c.latestXray != nil && c.latestXray.Flux > 0 {
+	if c.latestXray != nil && c.latestXray.TimeTag.After(oldest) &&
+		c.latestXray.Flux > 0 {
 		out["xray_flux"] = c.latestXray.Flux
 		if cls := classifyXray(c.latestXray.Flux); cls != "" {
 			out["xray_class"] = cls
@@ -203,123 +192,65 @@ func (c *Collector) buildPayload(pushed int64) map[string]any {
 	return out
 }
 
-func (c *Collector) pushPlasma(ctx context.Context) (int64, error) {
+func (c *Collector) pollPlasma(ctx context.Context) error {
 	rows, err := c.cfg.Fetcher.FetchPlasma(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if latest := lastNonZero(
+	if latest := lastMatch(
 		rows,
 		func(r PlasmaTick) bool { return !r.TimeTag.IsZero() },
 	); latest != nil {
 		c.latestPlasma = latest
 	}
-	return pushAll(
-		ctx,
-		c.cfg.Ring,
-		keyPlasma,
-		rows,
-		func(r PlasmaTick) int64 { return r.TimeTag.UnixMilli() },
-	)
+	return nil
 }
 
-func (c *Collector) pushMag(ctx context.Context) (int64, error) {
+func (c *Collector) pollMag(ctx context.Context) error {
 	rows, err := c.cfg.Fetcher.FetchMag(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if latest := lastNonZero(
+	if latest := lastMatch(
 		rows,
 		func(r MagTick) bool { return !r.TimeTag.IsZero() },
 	); latest != nil {
 		c.latestMag = latest
 	}
-	return pushAll(
-		ctx,
-		c.cfg.Ring,
-		keyMag,
-		rows,
-		func(r MagTick) int64 { return r.TimeTag.UnixMilli() },
-	)
+	return nil
 }
 
-func (c *Collector) pushKp(ctx context.Context) (int64, error) {
+func (c *Collector) pollKp(ctx context.Context) error {
 	rows, err := c.cfg.Fetcher.FetchKp(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if latest := lastNonZero(
+	if latest := lastMatch(
 		rows,
 		func(r KpTick) bool { return !r.TimeTag.IsZero() },
 	); latest != nil {
 		c.latestKp = latest
 	}
-	return pushAll(
-		ctx,
-		c.cfg.Ring,
-		keyKp,
-		rows,
-		func(r KpTick) int64 { return r.TimeTag.UnixMilli() },
-	)
+	return nil
 }
 
-func (c *Collector) pushXray(ctx context.Context) (int64, error) {
+func (c *Collector) pollXray(ctx context.Context) error {
 	rows, err := c.cfg.Fetcher.FetchXray(ctx)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if latest := lastNonZero(
+	if latest := lastMatch(
 		rows,
-		func(r XrayTick) bool { return !r.TimeTag.IsZero() },
+		func(r XrayTick) bool {
+			return !r.TimeTag.IsZero() && r.Energy == flareChannel
+		},
 	); latest != nil {
 		c.latestXray = latest
 	}
-	return pushAll(
-		ctx,
-		c.cfg.Ring,
-		keyXray,
-		rows,
-		func(r XrayTick) int64 { return r.TimeTag.UnixMilli() },
-	)
+	return nil
 }
 
-func (c *Collector) pushAlerts(ctx context.Context) (int64, error) {
-	rows, err := c.cfg.Fetcher.FetchAlerts(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return pushAll(
-		ctx,
-		c.cfg.Ring,
-		keyAlerts,
-		rows,
-		func(r AlertItem) int64 { return r.IssueDatetime.UnixMilli() },
-	)
-}
-
-func pushAll[T any](
-	ctx context.Context,
-	ring Ring,
-	key string,
-	rows []T,
-	score func(T) int64,
-) (int64, error) {
-	pushed := int64(0)
-	for _, r := range rows {
-		s := score(r)
-		if s == 0 {
-			continue
-		}
-		body, _ := json.Marshal(r)
-		if err := ring.Push(ctx, key, s, body); err != nil {
-			return pushed, err
-		}
-		pushed++
-	}
-	return pushed, nil
-}
-
-func lastNonZero[T any](rows []T, ok func(T) bool) *T {
+func lastMatch[T any](rows []T, ok func(T) bool) *T {
 	for i := len(rows) - 1; i >= 0; i-- {
 		if ok(rows[i]) {
 			r := rows[i]

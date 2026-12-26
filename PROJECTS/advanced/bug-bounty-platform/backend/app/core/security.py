@@ -6,6 +6,8 @@ security.py
 import asyncio
 import hashlib
 import secrets
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import (
     UTC,
     datetime,
@@ -20,21 +22,39 @@ from pwdlib import PasswordHash
 
 from config import (
     settings,
+    PASSWORD_HASHING_THREADS,
     TokenType,
 )
 
 
 password_hasher = PasswordHash.recommended()
 
+password_threads = ThreadPoolExecutor(
+    max_workers = PASSWORD_HASHING_THREADS,
+    thread_name_prefix = "password",
+)
+
+
+async def run_in_password_thread[T](
+    operation: Callable[...,
+                        T],
+    *args: str,
+) -> T:
+    """
+    Run an Argon2 operation without blocking the async event loop
+
+    Each one allocates 64 MiB, so they queue for a few threads of their own. The shared
+    thread pool would run a burst of logins at once and use up the memory of the server
+    """
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(password_threads, operation, *args)
+
 
 async def hash_password(password: str) -> str:
     """
     Hash password using Argon2id
-
-    Runs in thread pool to avoid blocking the async event loop
-    since Argon2 is CPU intensive by design
     """
-    return await asyncio.to_thread(password_hasher.hash, password)
+    return await run_in_password_thread(password_hasher.hash, password)
 
 
 async def verify_password(plain_password: str,
@@ -48,10 +68,10 @@ async def verify_password(plain_password: str,
         If password is valid but hash params are outdated, returns new hash
     """
     try:
-        return await asyncio.to_thread(
+        return await run_in_password_thread(
             password_hasher.verify_and_update,
             plain_password,
-            hashed_password
+            hashed_password,
         )
     except Exception:
         return False, None
@@ -72,7 +92,11 @@ async def verify_password_with_timing_safety(
     hash operation to prevent timing attacks
     """
     if hashed_password is None:
-        await asyncio.to_thread(password_hasher.verify, plain_password, DUMMY_HASH)
+        await run_in_password_thread(
+            password_hasher.verify,
+            plain_password,
+            DUMMY_HASH,
+        )
         return False, None
     return await verify_password(plain_password, hashed_password)
 

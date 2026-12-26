@@ -40,6 +40,7 @@ const STATUS_TABS = [
   { value: 'acknowledged', label: 'Acknowledged' },
   { value: 'investigating', label: 'Investigating' },
   { value: 'resolved', label: 'Resolved' },
+  { value: 'false_positive', label: 'False Positive' },
 ]
 
 export function Component(): React.ReactElement {

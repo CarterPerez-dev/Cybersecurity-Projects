@@ -5,7 +5,7 @@ __main__.py
 
 import uvicorn
 
-from config import settings
+from config import settings, ROOT_PATH
 from factory import create_app
 
 
@@ -17,6 +17,7 @@ if __name__ == "__main__":
         host = settings.HOST,
         port = settings.PORT,
         reload = settings.RELOAD,
+        root_path = ROOT_PATH,
     )
 """
 

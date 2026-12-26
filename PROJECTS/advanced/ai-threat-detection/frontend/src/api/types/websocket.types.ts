@@ -8,8 +8,8 @@
 // frames from the alert WebSocket: optional id (stamped
 // client-side), literal 'threat' event discriminator,
 // timestamp, source_ip, request_method (defaults to GET),
-// request_path, threat_score, severity string, and
-// per-model component_scores record. The WebSocketAlert
+// request_path, query_string, threat_score, severity string,
+// and per-model component_scores record. The WebSocketAlert
 // type is inferred via z.infer. Connects to
 // api/hooks/useAlerts, components/alert-feed
 // ===================
@@ -23,6 +23,7 @@ export const WebSocketAlertSchema = z.object({
   source_ip: z.string(),
   request_method: z.string().default('GET'),
   request_path: z.string(),
+  query_string: z.string().default(''),
   threat_score: z.number(),
   severity: z.string(),
   component_scores: z.record(z.string(), z.number()),

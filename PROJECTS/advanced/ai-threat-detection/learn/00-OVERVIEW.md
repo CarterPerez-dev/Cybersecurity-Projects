@@ -6,14 +6,14 @@ AngelusVigil is a real-time threat detection engine that analyzes nginx web serv
 
 ## Why This Matters
 
-Web application firewalls (WAFs) catch known attack patterns, but they miss novel attacks and struggle with behavioral anomalies. In the 2017 Equifax breach (CVE-2017-5638), attackers exploited an Apache Struts vulnerability that signature-based tools missed for months. The 2021 Log4Shell vulnerability (CVE-2021-44228) spread across millions of servers before WAF rules were updated. The Capital One breach in 2019 involved a misconfigured WAF that an insider exploited to exfiltrate 100 million customer records.
+Web application firewalls (WAFs) catch known attack patterns, but they miss novel attacks and struggle with behavioral anomalies. In the 2017 Equifax breach, the intrusion detection system had a signature for the Apache Struts vulnerability (CVE-2017-5638), but an expired certificate kept it from reading the encrypted traffic, and nobody noticed the attackers for 76 days ([House Oversight Committee](https://oversight.house.gov/wp-content/uploads/2018/12/Equifax-Report.pdf)). Cloudflare found three attempts to exploit or scan for Log4Shell (CVE-2021-44228) on December 1, 2021, [eight days before the vulnerability was made public](https://blog.cloudflare.com/exploitation-of-cve-2021-44228-before-public-disclosure-and-evolution-of-waf-evasion-patterns/). Its WAF got the [first rule on December 10](https://blog.cloudflare.com/how-cloudflare-security-responded-to-log4j2-vulnerability/). The Capital One breach in 2019 involved a misconfigured WAF that an outsider, a former Amazon employee, used to steal the data of about 100 million people in the United States and 6 million in Canada.
 
 ML-based detection fills these gaps by learning what "normal" looks like for your specific traffic and flagging deviations. This project builds that system from scratch.
 
 **Real world scenarios where this applies:**
 - A SaaS platform running nginx as a reverse proxy wants to detect SQL injection, path traversal, and credential stuffing without buying a commercial WAF
 - A DevSecOps team needs real time alerting when attack patterns spike against their API endpoints, with enough context (GeoIP, feature vectors, matched rules) to triage quickly
-- A security team wants to combine signature based detection (day 0 coverage) with ML models that improve over time as they label true/false positives from production traffic
+- A security team wants to combine signature based detection (day 0 coverage) with ML models that are retrained on their own production traffic
 
 ## What You'll Learn
 
@@ -29,10 +29,10 @@ This project teaches you how ML-powered threat detection works at the infrastruc
 - Building async data pipelines with backpressure using `asyncio.Queue` and poison-pill shutdown propagation
 - Training and exporting PyTorch and scikit-learn models to ONNX format for fast CPU inference
 - Implementing sliding window aggregation with Redis sorted sets for per-IP behavioral features
-- Writing a Watchdog-based file tailer that handles nginx log rotation without missing lines
+- Writing a file tailer that delivers every log line once, through log rotations, restarts, and backlogs
 
 **Tools and Techniques:**
-- ONNX Runtime for cross-framework model serving (27% faster than native PyTorch inference)
+- ONNX Runtime for cross-framework model serving (27% faster than PyTorch on a CPU in [one published test](https://opensource.microsoft.com/blog/2022/04/19/scaling-up-pytorch-inference-serving-billions-of-daily-nlp-inferences-with-onnx-runtime/) with a language model)
 - MLflow experiment tracking for model versioning and metric logging
 - Redis pub/sub for real-time WebSocket relay across multiple backend workers
 - Docker Compose orchestration of a 5-service production stack
@@ -49,8 +49,8 @@ Before starting, you should understand:
 
 **Tools you'll need:**
 - Docker and Docker Compose v2
-- Python 3.13+ (the backend uses modern type syntax like `dict[str, float]` and `X | None`)
-- Node.js 20+ and pnpm (for the React frontend)
+- Python 3.14+ (uv downloads it if it is missing)
+- Node.js 26 and pnpm (for the tests and linters of the React frontend, the dashboard itself runs in Docker)
 - just (command runner, like make but better)
 - uv (Python package manager)
 
@@ -64,16 +64,15 @@ Before starting, you should understand:
 Get the project running locally:
 
 ```bash
-cd PROJECTS/advanced/ai-threat-detection
+git clone https://github.com/CarterPerez-dev/Cybersecurity-Projects.git
+cd Cybersecurity-Projects/PROJECTS/advanced/ai-threat-detection
 
 # Install just if you don't have it
 # https://github.com/casey/just
 
-# One-time setup: install deps and create .env
-just setup
-
-# Edit .env with your values (at minimum set POSTGRES_PASSWORD and API_KEY)
+# One-time setup: install deps and create .env with random secrets
 # GEOIP credentials are optional for local dev
+just setup
 
 # Start the dev stack (postgres, redis, backend with hot-reload, frontend)
 just dev-up
@@ -85,15 +84,19 @@ just devlog-up
 just devlog-simulate mixed 200
 ```
 
-Expected output: Open `http://localhost:5173` in your browser. You should see the dashboard with stat cards showing detected threats, a severity distribution bar, a live alert feed receiving WebSocket events, and ranked lists of top attacker IPs and most targeted paths.
+Expected output: Open `http://localhost:46969` in your browser. You should see the dashboard with stat cards showing detected threats, a severity distribution bar, a live alert feed receiving WebSocket events, and ranked lists of top attacker IPs and most targeted paths.
 
-The backend starts in rules-only mode. To enable ML detection, train the models:
+The first start trains the models on generated traffic before the backend comes up, which takes a minute or two. From then on the Models page shows hybrid mode and how the ensemble and each of its three models did on requests that were kept out of the training. Generated traffic is easier to tell apart than real traffic, so do not expect numbers this good from your own logs. The models are in a Docker volume, so later starts skip the training.
+
+To see what the rules catch on their own, start with an empty model volume and without training. Stop the stack first:
 
 ```bash
-just vigil-train
+docker compose -f dev.compose.yml down
+docker volume rm ai-threat-detection-dev_model_data_dev
+SKIP_AUTO_TRAIN=true just dev-up
 ```
 
-After training completes (about 2 minutes with synthetic data), restart the backend and it will load the ONNX models and switch to hybrid detection mode.
+The backend now runs in rules-only mode until you click Retrain on the Models page and restart it, or start the stack without `SKIP_AUTO_TRAIN` again.
 
 ## Project Structure
 
@@ -110,23 +113,24 @@ ai-threat-detection/
 │   │   │   └── ingestion/     # Log tailer, parsers, 4-stage pipeline
 │   │   ├── models/            # SQLModel ORM (ThreatEvent, ModelMetadata)
 │   │   ├── schemas/           # Pydantic request/response models
-│   │   ├── services/          # Database query logic (threat_service, stats_service)
+│   │   ├── services/          # Queries (threat_service, stats_service), training data selection (training_service)
 │   │   ├── config.py          # Pydantic Settings (env vars, defaults, validation)
 │   │   └── factory.py         # App factory with async lifespan
-│   ├── ml/                    # Training pipeline (orchestrator, splitting, export, validation)
-│   ├── cli/                   # Typer CLI (train, retrain, replay commands)
+│   ├── ml/                    # Training data (synthetic, sessions, data_loader) and training pipeline (orchestrator, splitting, export, validation)
+│   ├── cli/                   # Typer CLI (serve, train, replay, config, health commands)
 │   ├── tests/                 # pytest suite (parsers, features, detection, integration)
 │   └── alembic/               # Database migrations
 ├── frontend/
 │   ├── src/
 │   │   ├── api/               # React Query hooks, Zod schemas, Axios client
-│   │   ├── components/        # AlertFeed, SeverityBadge, MethodBadge, StatCard, ThreatDetail
+│   │   ├── components/        # AlertFeed, LoadError, SeverityBadge, MethodBadge, StatCard, ThreatDetail
 │   │   ├── core/              # Router config, shell layout, query client
 │   │   └── pages/             # Dashboard, Threats (table + filters), Models
 │   └── vite.config.ts
 ├── dev-log/                   # Synthetic nginx traffic generator for testing
-├── infra/                     # Dockerfiles, redis.conf, nginx.conf
+├── infra/                     # Dockerfiles, redis.conf, vigil.conf for nginx
 ├── compose.yml                # Production 5-service stack
+├── certgames.compose.yml      # Attaches it to a site in another Compose stack
 ├── dev.compose.yml            # Development stack with hot-reload
 └── justfile                   # Task runner commands
 ```
@@ -140,21 +144,22 @@ ai-threat-detection/
 
 ## Common Issues
 
-**Backend fails to start with "database connection refused"**
+**Backend fails to start with "Connection refused"**
 ```
-sqlalchemy.exc.OperationalError: connection to server at "localhost" ... refused
+ConnectionRefusedError: [Errno 111] Connection refused
+ERROR:    Application startup failed. Exiting.
 ```
 Solution: Make sure PostgreSQL is running. If using Docker, check `just dev-ps` to verify the postgres container is healthy. The backend depends on `postgres:service_healthy`, so it will wait, but if postgres itself failed to start, check the logs with `just dev-logs postgres`.
 
-**"onnxruntime not installed" warning at startup**
-This is expected if you haven't installed the ML dependencies. The system falls back to rules-only mode automatically. To enable ML detection, run `cd backend && uv sync --group ml` and then train the models with `just vigil-train`.
+**"onnxruntime not installed" at startup**
+This is expected if you run the backend outside Docker (`just serve`) without the ML dependencies. The system falls back to rules-only mode automatically. To enable ML detection, run `cd backend && uv sync --extra ml` and then train the models with `just vigil-train`, which writes them to `MODEL_DIR`. That is `backend/data/models` unless you set it, and the backend loads them from there.
 
 **WebSocket alerts not appearing on the dashboard**
-Check that Redis is running (`just dev-logs redis`). The WebSocket relay depends on Redis pub/sub. Also verify the backend is processing logs by hitting `http://localhost:8000/health` and checking the `stats` field in the response.
+Open `http://localhost:36969/ready`. If it says `"redis": "error"`, the backend cannot use Redis, and a `Redis cannot be used` message in its log (`just dev-logs backend`) names the reason. Requests are scored without Redis too, and their events are on the Threats page, but live alerts travel through it. `"log": "error"` means that there is no `access.log` the backend can read, which is normal before the first `just devlog-up`. If `/ready` is fine, open `http://localhost:36969/health` and look at `pipeline_stats`: `parsed` has to grow while traffic comes in. A LOW request raises no alert, but it is in the backend log like every other scored request.
 
 ## Related Projects
 
 If you found this interesting, check out:
-- [SIEM Dashboard](../../intermediate/siem-dashboard/) - Build a Security Information and Event Management dashboard with Flask, MongoDB, and Redis Streams for log aggregation and correlation
-- [Honeypot Network](../honeypot-network/) - Deploy deceptive services that generate the kind of attack traffic this project detects
-- [API Security Scanner](../../intermediate/api-security-scanner/) - Active vulnerability scanning that complements this project's passive detection approach
+- [SIEM Dashboard](../../../intermediate/siem-dashboard/) - Build a Security Information and Event Management dashboard with Flask, MongoDB, and Redis Streams for log aggregation and correlation
+- [Honeypot Network](../../honeypot-network/) - Deploy deceptive services that generate the kind of attack traffic this project detects
+- [API Security Scanner](../../../intermediate/api-security-scanner/) - Active vulnerability scanning that complements this project's passive detection approach

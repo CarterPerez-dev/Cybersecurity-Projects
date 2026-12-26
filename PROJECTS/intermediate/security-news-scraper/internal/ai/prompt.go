@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/CarterPerez-dev/nadezhda/internal/normalize"
 )
 
 const (
@@ -60,6 +62,11 @@ func parseResult(text string) (IdeationResult, error) {
 			continue
 		}
 		res.Format = normalizeFormat(res.Format)
+		res.Summary = normalize.CleanText(res.Summary)
+		res.Why = normalize.CleanText(res.Why)
+		for i, angle := range res.Angles {
+			res.Angles[i] = normalize.CleanText(angle)
+		}
 		if strings.TrimSpace(res.Summary) != "" && len(res.Angles) > 0 {
 			return res, nil
 		}

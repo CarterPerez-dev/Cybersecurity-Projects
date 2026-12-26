@@ -20,8 +20,9 @@ Key exports:
   require_rate_limit() - simple dependency using defaults
 
 Connects to:
+  endpoints.py - finds the templates a prefix or endpoint_rules can name
   limiter.py - imports RateLimiter
-  types.py - imports RateLimitResult, RateLimitRule
+  types.py - imports LimitSource, RateLimitResult, RateLimitRule
 """
 from __future__ import annotations
 
@@ -30,8 +31,9 @@ from collections.abc import Callable
 
 from fastapi import Depends, Request
 
+from fastapi_420.endpoints import is_below, route_templates
 from fastapi_420.limiter import RateLimiter
-from fastapi_420.types import RateLimitResult, RateLimitRule
+from fastapi_420.types import LimitSource, RateLimitResult, RateLimitRule
 
 
 _global_limiter: RateLimiter | None = None
@@ -101,6 +103,8 @@ class RateLimitDep:
             *rule_strings,
             key_func = self.key_func,
             raise_on_limit = True,
+            source = LimitSource.DEPENDENCY,
+            declared_by = self,
         )
 
 
@@ -140,12 +144,26 @@ async def require_rate_limit(
         ):
             return {"remaining": limit_result.remaining}
     """
-    return await limiter.check(request, raise_on_limit = True)
+    return await limiter.check(
+        request,
+        raise_on_limit = True,
+        source = LimitSource.DEPENDENCY,
+        declared_by = require_rate_limit,
+    )
 
 
 class ScopedRateLimiter:
     """
     Rate limiter scoped to specific endpoints or route groups
+
+    The routes below the prefix share default_rules, so a client gets
+    no more by spreading its requests over them. A route with rules of
+    its own in endpoint_rules counts for itself, and so does a route
+    outside of the prefix. Without a prefix, every route does.
+
+    The keys of endpoint_rules are "METHOD:/path", where the path is
+    the template of the route, with or without the prefix of a mounted
+    app. A key for one concrete path wins over its template.
 
     Usage:
         api_limiter = ScopedRateLimiter(
@@ -153,7 +171,7 @@ class ScopedRateLimiter:
             default_rules=["100/minute"],
             endpoint_rules={
                 "POST:/api/v1/upload": ["10/minute"],
-                "POST:/api/v1/login": ["5/minute"],
+                "POST:/api/v1/users/{user_id}/reset": ["5/minute"],
             }
         )
 
@@ -170,7 +188,7 @@ class ScopedRateLimiter:
         limiter: RateLimiter | None = None,
     ) -> None:
         self.prefix = prefix
-        self.default_rules = default_rules or ["100/minute"]
+        self.default_rules = default_rules
         self.endpoint_rules = endpoint_rules or {}
         self._limiter = limiter
 
@@ -187,12 +205,37 @@ class ScopedRateLimiter:
         """
         Apply appropriate rate limit based on endpoint
         """
-        endpoint = f"{request.method}:{request.url.path}"
+        limiter = self.limiter
+        templates = route_templates(request)
+        rules = self.default_rules or [limiter.settings.DEFAULT_LIMIT]
+        group = self._find_group(templates)
 
-        rules = self.endpoint_rules.get(endpoint, self.default_rules)
+        for path in (request.scope["path"], *templates):
+            endpoint = f"{request.method}:{path}"
+            if endpoint in self.endpoint_rules:
+                rules = self.endpoint_rules[endpoint]
+                group = None
+                break
 
-        return await self.limiter.check(
+        return await limiter.check(
             request,
             *rules,
             raise_on_limit = True,
+            source = LimitSource.SCOPED,
+            scope = group,
+            declared_by = self,
         )
+
+    def _find_group(self, templates: list[str]) -> str | None:
+        """
+        Name the group a route belongs to, if it is below the prefix
+
+        Two mounted apps can use the same prefix without being one
+        group, so the name includes where the app is mounted.
+        """
+        if self.prefix:
+            for template in templates:
+                if is_below(template, self.prefix):
+                    return templates[0].removesuffix(template) + self.prefix
+
+        return None

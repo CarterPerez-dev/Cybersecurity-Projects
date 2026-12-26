@@ -4,25 +4,42 @@ email.py
 """
 
 import email as email_lib
+import mimetypes
+import re
+from collections.abc import Iterable, Iterator
 from email import policy
+from functools import partial
+from html import unescape
+from typing import Any, cast
 
-import structlog
-
+from dlp_scanner.errors import ExtractionError
+from dlp_scanner.extractors.base import Source
+from dlp_scanner.extractors.members import Member, MemberExtractor
+from dlp_scanner.extractors.plaintext import DEFAULT_ENCODING, guess_encoding
 from dlp_scanner.models import Location, TextChunk
 
-
-log = structlog.get_logger()
 
 EMAIL_EXTENSIONS: frozenset[str] = frozenset({
     ".eml",
     ".msg",
 })
 
+HEADERS: tuple[str, ...] = ("From", "To", "Cc", "Subject")
+UNNAMED_ATTACHMENT: str = "attachment"
+FORWARDED_MAIL: str = "message/rfc822"
+ALTERNATIVE: str = "multipart/alternative"
+HTML: str = "text/html"
+UNKNOWN_TYPE: str = "application/octet-stream"
+MARKUP = re.compile(r"<[^<>]*>|&#\d{100,};?")
+
 
 class EmlExtractor:
     """
     Extracts text from RFC 2822 EML files
     """
+    def __init__(self, members: MemberExtractor) -> None:
+        self._members = members
+
     @property
     def supported_extensions(self) -> frozenset[str]:
         """
@@ -30,50 +47,39 @@ class EmlExtractor:
         """
         return frozenset({".eml"})
 
-    def extract(self, path: str) -> list[TextChunk]:
+    def extract(self, source: Source) -> Iterator[TextChunk]:
         """
-        Parse EML and extract headers and body text
+        Parse EML and extract headers, body text and attachments
         """
-        chunks: list[TextChunk] = []
+        mail = email_lib.message_from_binary_file(
+            source.file,
+            policy = policy.default,
+        )
+        headers = [(name, mail.get(name)) for name in HEADERS]
+        plain = mail.get_body(preferencelist = ["plain"])
+        html = mail.get_body(preferencelist = ["html"])
+        text = "" if plain is None else _read_text(plain)
+        formatted: list[str] = []
+        attachments: list[Member] = []
 
-        try:
-            with open(path, "rb") as f:
-                msg = email_lib.message_from_binary_file(f, policy = policy.default)
+        for part, is_html_version in _list_parts(mail):
+            if is_html_version or (part is html and not text.strip()):
+                formatted.append(_read_text(part))
+            elif part is not plain:
+                attachments.append(_name_attachment(part))
 
-            parts: list[str] = []
-
-            for header in ("From", "To", "Cc", "Subject"):
-                value = msg.get(header)
-                if value:
-                    parts.append(f"{header}: {value}")
-
-            body = msg.get_body(preferencelist = ("plain", "html"))
-            if body is not None:
-                content = body.get_content()
-                if content:
-                    parts.append(content)
-
-            if parts:
-                chunks.append(
-                    TextChunk(
-                        text = "\n".join(parts),
-                        location = Location(
-                            source_type = "file",
-                            uri = path,
-                        ),
-                    )
-                )
-
-        except Exception:
-            log.warning("eml_extract_failed", path = path)
-
-        return chunks
+        versions = [text, *_read_html("\n".join(formatted))]
+        yield from _chunk_versions(headers, versions, source.location)
+        yield from self._members.extract(source, attachments)
 
 
 class MsgExtractor:
     """
     Extracts text from Outlook MSG files
     """
+    def __init__(self, members: MemberExtractor) -> None:
+        self._members = members
+
     @property
     def supported_extensions(self) -> frozenset[str]:
         """
@@ -81,39 +87,161 @@ class MsgExtractor:
         """
         return frozenset({".msg"})
 
-    def extract(self, path: str) -> list[TextChunk]:
+    def extract(self, source: Source) -> Iterator[TextChunk]:
         """
-        Parse MSG and extract headers and body text
+        Parse MSG and extract headers, body text and attachments
+
+        The library would turn RTF into plain text if there is none. That takes
+        long and is left out, because the RTF is read as it is.
         """
         import extract_msg
+        from extract_msg.enums import BodyTypes, ErrorBehavior
 
-        chunks: list[TextChunk] = []
+        with extract_msg.Message(
+                source.file,
+                errorBehavior = ErrorBehavior.ATTACH_SUPPRESS_ALL,
+                deencapsulationFunc = lambda *_: None,
+        ) as mail:
+            headers = [
+                ("From",
+                 mail.sender),
+                ("To",
+                 mail.to),
+                ("Subject",
+                 mail.subject),
+            ]
+            text = mail.body or ""
+            html = mail.htmlBody if BodyTypes.HTML in mail.detectedBodies else b""
+            rtf = _read_rtf(mail)
+            versions = [text, *_read_html(_decode(html)), _decode(rtf or b"")]
+            yield from _chunk_versions(headers, versions, source.location)
 
-        try:
-            with extract_msg.Message(path) as msg:
-                parts: list[str] = []
+            attachments = (
+                (
+                    attachment.name or UNNAMED_ATTACHMENT,
+                    partial(_read_outlook_attachment,
+                            attachment),
+                ) for attachment in mail.attachments
+            )
+            yield from self._members.extract(source, attachments)
 
-                if msg.sender:
-                    parts.append(f"From: {msg.sender}")
-                if msg.to:
-                    parts.append(f"To: {msg.to}")
-                if msg.subject:
-                    parts.append(f"Subject: {msg.subject}")
-                if msg.body:
-                    parts.append(msg.body)
+            if rtf is None:
+                raise ExtractionError("damaged RTF text")
 
-                if parts:
-                    chunks.append(
-                        TextChunk(
-                            text = "\n".join(parts),
-                            location = Location(
-                                source_type = "file",
-                                uri = path,
-                            ),
-                        )
-                    )
 
-        except Exception:
-            log.warning("msg_extract_failed", path = path)
+def _chunk_versions(
+    headers: Iterable[tuple[str,
+                            Any]],
+    versions: Iterable[str],
+    location: Location,
+) -> Iterator[TextChunk]:
+    """
+    Yield the headers of a mail with its text, then all other versions of that
 
-        return chunks
+    Most mails say the same in plain text and in HTML. In some, the plain text
+    is only a note that there is a version in HTML.
+    """
+    lines = [f"{name}: {value}" for name, value in headers if value]
+    first, *others = [text for text in versions if text.strip()] or [""]
+
+    text = "\n".join([*lines, first])
+    if text.strip():
+        yield TextChunk(text = text, location = location)
+    for text in others:
+        yield TextChunk(text = text, location = location, is_other_version = True)
+
+
+def _read_html(html: str) -> list[str]:
+    """
+    Read HTML once without its tags and once with them
+
+    The tags put many words of style between a label and its value. They can
+    also have values of their own, as in links. No character has a number of
+    a hundred digits, and Python raises an error if that is far exceeded, so
+    such numbers are left out with the tags.
+    """
+    return [unescape(MARKUP.sub(" ", html)), html]
+
+
+def _read_text(part: Any) -> str:
+    """
+    Decode a text in a mail, also if its charset is unknown or makes no sense
+    """
+    try:
+        return cast(str, part.get_content())
+    except (LookupError, ValueError):
+        content = cast(bytes, part.get_payload(decode = True))
+        return content.decode(DEFAULT_ENCODING, errors = "replace")
+
+
+def _list_parts(part: Any, in_alternative: bool = False) -> Iterator[tuple[Any, bool]]:
+    """
+    List every part of a mail, and tell if it belongs to the version in HTML
+
+    Mail programs nest attachments in different ways, so they can be at any
+    level, also in the middle of that version.
+    """
+    kind = part.get_content_type()
+
+    if part.is_multipart() and kind != FORWARDED_MAIL:
+        for child in part.iter_parts():
+            yield from _list_parts(child, in_alternative or kind == ALTERNATIVE)
+        return
+
+    yield part, in_alternative and kind == HTML and part.get_filename() is None
+
+
+def _name_attachment(part: Any) -> Member:
+    """
+    Name an attachment so that its type can be told, with a way to read it
+    """
+    kind = part.get_content_type()
+    name = part.get_filename() or UNNAMED_ATTACHMENT
+    suffix = "" if kind == UNKNOWN_TYPE else mimetypes.guess_extension(kind) or ""
+    if "." not in name or (kind == FORWARDED_MAIL and not name.endswith(suffix)):
+        name += suffix
+    return name, partial(_read_attachment, part)
+
+
+def _read_attachment(part: Any) -> bytes:
+    """
+    Decode an attached file, or write a forwarded mail as a file of its own
+    """
+    if part.is_multipart():
+        return cast(bytes, part.get_payload(0).as_bytes())
+    return cast(bytes, part.get_payload(decode = True))
+
+
+def _read_rtf(mail: Any) -> bytes | None:
+    """
+    Unpack the RTF text of an Outlook mail, or nothing if it is damaged
+    """
+    try:
+        return cast(bytes, mail.rtfBody or b"")
+    except Exception:
+        return None
+
+
+def _decode(content: bytes) -> str:
+    """
+    Decode the formatted text of an Outlook mail
+    """
+    return content.decode(guess_encoding(content), errors = "replace")
+
+
+def _read_outlook_attachment(attachment: Any) -> bytes:
+    """
+    Read a file attached to an Outlook mail, or a mail as a file of its own
+
+    An attachment can also be nothing but a link, which has no data.
+    """
+    try:
+        content = attachment.data
+    except NotImplementedError:
+        content = None
+
+    if content is None:
+        raise ExtractionError(f"{attachment.type.name.lower()} attachment")
+    if isinstance(content, bytes):
+        return content
+    return cast(bytes, content.exportBytes())

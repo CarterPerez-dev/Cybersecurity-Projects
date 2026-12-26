@@ -32,10 +32,7 @@ type capRow struct {
 	note         string
 }
 
-func renderHideMeter(payloadLen, envelope, capacity int, capErr error, barWidth int) string {
-	if capErr != nil {
-		return styleWarn.Render(reasonText(capErr))
-	}
+func renderHideMeter(payloadLen, envelope, capacity, barWidth int) string {
 	if capacity >= math.MaxInt32 {
 		bar := gradientText(strings.Repeat(blockFull, barWidth), unboundedStops, false)
 		return lipgloss.JoinVertical(lipgloss.Left,
@@ -45,9 +42,6 @@ func renderHideMeter(payloadLen, envelope, capacity int, capErr error, barWidth 
 			kv("envelope", fmt.Sprintf("%d B", envelope)),
 			styleSuccess.Render("this carrier has effectively unbounded room; your payload always fits"),
 		)
-	}
-	if capacity <= 0 {
-		return styleWarn.Render("this cover is too small to hold a payload")
 	}
 
 	frac := float64(envelope) / float64(capacity)
@@ -71,7 +65,7 @@ func renderHideMeter(payloadLen, envelope, capacity int, capErr error, barWidth 
 	}
 	if over {
 		lines = append(lines, "", styleError.Render(
-			fmt.Sprintf("payload exceeds capacity by %d B: shorten it, enable compression, or pick a roomier carrier", envelope-capacity)))
+			fmt.Sprintf("envelope exceeds capacity by %d B", envelope-capacity)))
 	} else {
 		lines = append(lines, "", styleSuccess.Render(
 			fmt.Sprintf("fits with %d B of headroom", capacity-envelope)))
@@ -116,14 +110,6 @@ func capacityFacts(r capRow) string {
 		enc = styleValue.Render(fmt.Sprintf("%d B", r.maxEncrypted)) + styleLabel.Render(" encrypted")
 	}
 	return plain + styleHelpSep.Render("  ·  ") + enc
-}
-
-func reasonText(err error) string {
-	msg := err.Error()
-	if i := strings.Index(msg, ": "); i >= 0 {
-		return msg[i+2:]
-	}
-	return msg
 }
 
 func clampZero(n int) int {

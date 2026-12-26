@@ -4,43 +4,48 @@
 
 A small command-line password manager written in Python. You type a master password once, and the tool stores every other password you give it inside a single encrypted file. Later, you ask the tool for "github" or "email" or "bank" and it hands the password back.
 
-The whole thing is roughly 1,400 lines of code spread across five files. No web server, no browser extension, no cloud account. One file on disk, one master password in your head.
+The whole thing is roughly 2,800 lines spread across five files. Only about a third of that is code. The rest is comments and docstrings that explain it. No web server, no browser extension, no cloud account. One file on disk, one master password in your head.
 
 ```
 $ pv init
-New master password: ************
-Confirm master password: ************
+New master password:
+Confirm master password:
 Vault created at /home/you/.password-vault/vault.json
 
 $ pv add github
+Master password:
 Username for github: alice
-Password for github (hidden): ************
+Password for github (hidden):
 URL (optional, press Enter to skip): https://github.com
 Notes (optional, press Enter to skip):
 Added entry: github
 
 $ pv get github
+Master password:
 ╭────────────────── github ──────────────────╮
 │ username   alice                           │
-│ password   hunter2-but-better              │
 │ url        https://github.com              │
 │ created    2026-05-13T14:22:10+00:00       │
 │ updated    2026-05-13T14:22:10+00:00       │
 ╰────────────────────────────────────────────╯
+Password:
+hunter2-but-better
 ```
+
+The password prompts look empty because nothing appears on the screen while you type a password, not even stars. Just type it and press Enter.
 
 That's the whole tool. It also has `list`, `delete`, `gen` (generate a strong random password), and `change-password` (rotate the master password).
 
 ## Why anyone needs this
 
-The honest answer is "you do." Every site needs a password. Every password should be different. Nobody can remember 200 different passwords, so people reuse one — and the moment any single site gets breached, the attacker tries that same password everywhere else. This is called **credential stuffing** and it is how most account takeovers actually happen in 2025.
+The honest answer is "you do." Every site needs a password. Every password should be different. Nobody can remember 200 different passwords, so people reuse one — and the moment any single site gets breached, the attacker tries that same password everywhere else. This is called **credential stuffing**. In the login records that [Verizon studied for its 2025 report](https://www.verizon.com/business/resources/articles/credential-stuffing-attacks-2025-dbir-research/), it made up 19% of all attempts on a typical day.
 
 A password manager fixes this by giving you exactly one password to remember (the master) while it remembers all the rest. The "every site different" goal becomes achievable because you no longer have to hold them in your head.
 
 **Real-world moments where the security choices in this project matter:**
 
-- The [2013 Adobe breach](https://en.wikipedia.org/wiki/2013_Adobe_breach) leaked 153 million passwords. Adobe had encrypted them with a single key in ECB mode — no salt, no per-record randomness — so identical passwords produced identical ciphertexts. Researchers could see clusters of users who'd all picked `password123` just by looking at the encrypted file. This project's use of a fresh random nonce per save and Argon2id with a per-vault salt is the direct fix for that class of mistake.
-- The [2022 LastPass breach](https://blog.lastpass.com/posts/notice-of-recent-security-incident) leaked encrypted vault backups. Vaults with weak master passwords got cracked offline at scale because the attacker had unlimited time. The defense — make each guess expensive — is exactly what Argon2id gives us. Our defaults push each guess to roughly half a second on a modern laptop, which makes a billion-guess attack take ~15 years on the attacker's machine.
+- The [2013 Adobe breach](https://haveibeenpwned.com/Breach/Adobe) leaked 153 million accounts. Adobe had encrypted the passwords with a single key in ECB mode — no salt, no per-record randomness — so identical passwords produced identical ciphertexts. Researchers could see clusters of users who'd all picked the same password just by looking at the encrypted file. The largest one, with 1.9 million users, was `123456`. This project's use of a fresh random nonce per save and Argon2id with a per-vault salt is the direct fix for that class of mistake.
+- The [2022 LastPass breach](https://blog.lastpass.com/posts/notice-of-recent-security-incident) leaked encrypted vault backups. [Security researchers and US federal agents](https://krebsonsecurity.com/2025/03/feds-link-150m-cyberheist-to-2022-lastpass-hacks/) concluded that stolen vaults were then cracked offline, where an attacker has unlimited time. Many of the victims had weak master passwords. The defense — make each guess expensive — is exactly what Argon2id gives us. With our defaults, one guess costs roughly 50 to 200 milliseconds and 64 MiB of memory on a desktop CPU. That is expensive, but it does not save a weak password: guesses run in parallel, and a single desktop (we measured an Intel i7-14700KF) still gets through a billion of them in under a year.
 - Every CTF challenge or pentest engagement where someone hands you "an encrypted file" and asks "is this safe at rest?" — by the end of this project you'll know what questions to ask (which KDF? which cipher mode? what's the salt situation? is the auth tag verified?).
 
 ## What you will learn
@@ -48,7 +53,7 @@ A password manager fixes this by giving you exactly one password to remember (th
 **Security ideas:**
 
 - What **symmetric encryption** is — one key encrypts and decrypts. We use [AES-256-GCM](https://en.wikipedia.org/wiki/Galois/Counter_Mode), the same algorithm protecting your bank's HTTPS connection.
-- What a **key derivation function (KDF)** does — it turns a human password (short, weak, predictable) into a real cryptographic key (32 bytes of pure unpredictability). We use [Argon2id](https://en.wikipedia.org/wiki/Argon2), the winner of the 2015 Password Hashing Competition and the algorithm OWASP currently recommends for password storage.
+- What a **key derivation function (KDF)** does — it turns a human password (short, weak, predictable) into a real cryptographic key (32 bytes of pure unpredictability). We use [Argon2id](https://en.wikipedia.org/wiki/Argon2), a variant of Argon2, the winner of the 2015 Password Hashing Competition. It is the algorithm OWASP currently recommends for password storage.
 - Why **salts** and **nonces** are different things even though they're both "random bytes you store next to the ciphertext."
 - What **authenticated encryption** means and why "just encrypted" is not enough — without authentication, an attacker can flip bits in your file in predictable ways without knowing the key.
 - The difference between `random` (fine for a dice roll) and `secrets` (the only thing you should ever use when an attacker wants to predict the output).
@@ -70,7 +75,7 @@ A password manager fixes this by giving you exactly one password to remember (th
 
 **Tools you'll touch:**
 
-- [`uv`](https://github.com/astral-sh/uv) — the modern Python package manager. Like `pip` but ~100× faster.
+- [`uv`](https://github.com/astral-sh/uv) — the modern Python package manager. Like `pip` but 10 to 100× faster.
 - [`just`](https://github.com/casey/just) — a command runner. Instead of memorizing long commands, you type `just test` or `just run`.
 - [`typer`](https://typer.tiangolo.com) — the CLI framework.
 - [`rich`](https://github.com/Textualize/rich) — the library that prints the pretty colored panels and tables.
@@ -94,7 +99,8 @@ A password manager fixes this by giving you exactly one password to remember (th
 
 **Software you need installed:**
 
-- Python 3.13 or newer (3.14 recommended).
+- `curl`. The install script downloads with it. If you don't have it, the script stops and shows you the command that installs it.
+- Python 3.13 or newer (3.14 recommended). If you don't have it, `uv` downloads a copy during the install. It is fine if your system's `python3` is older.
 - The `uv` tool (the install script will get this for you if you don't have it).
 - The `just` tool (also handled by the install script).
 - A terminal. Mac: Terminal.app or iTerm2. Linux: whatever your distro shipped. Windows: WSL2 + Ubuntu (strongly recommended over native Windows — the file-locking and fsync code paths are POSIX-flavored).
@@ -109,7 +115,9 @@ From inside `PROJECTS/foundations/password-manager/`:
 ./install.sh
 ```
 
-That script installs `uv` and `just` if missing, creates a virtual environment (an isolated Python sandbox just for this project), installs every dependency, and runs the test suite to confirm everything works. Read the output as it goes — don't just close the terminal.
+That script installs `uv` and `just` if missing, creates a virtual environment (an isolated Python sandbox just for this project), installs every dependency, and runs the test suite to confirm that everything works. Read the output as it goes — don't just close the terminal.
+
+If the script had to install `uv` or `just`, it ends by telling you to open a new terminal. Do that. A terminal reads its list of command folders once, when it starts, so the old one does not know about the new folder yet.
 
 Then create your first vault:
 
@@ -117,7 +125,7 @@ Then create your first vault:
 just run -- init
 ```
 
-It will ask for a master password, ask you to type it again to confirm, and create an empty vault at `~/.password-vault/vault.json`. The first `init` is slow on purpose — that's Argon2id doing its job, deliberately taking about half a second to derive the key. An attacker who steals your vault file has to pay that same half-second cost for every password they want to guess.
+It will ask for a master password of at least 15 characters, ask you to type it again to confirm, and create an empty vault at `~/.password-vault/vault.json`. There is a short pause before the vault appears. That is Argon2id deriving the key, and it is slow on purpose: roughly 50 to 200 milliseconds on a recent desktop CPU. You barely notice it. An attacker who steals your vault file has to pay it again for every password they want to guess.
 
 Add an entry:
 
@@ -133,7 +141,7 @@ Look at the entry:
 just run -- get github
 ```
 
-You'll see a colored panel with every field. The password is shown in plain text — this is a local CLI tool, the user already trusts their own screen.
+You'll see a colored panel with the username, the dates, and the URL and notes if you gave any. Below it, on a line of its own, comes the password. It is shown in plain text — this is a local CLI tool, the user already trusts their own screen.
 
 Generate a strong random password without touching the vault:
 
@@ -182,18 +190,20 @@ password-manager/
 │   ├── conftest.py        shared pytest fixtures
 │   ├── test_crypto.py     round-trip + tamper tests
 │   ├── test_generator.py  pool/length/randomness tests
+│   ├── test_install.py    what gets installed with the project
+│   ├── test_main.py       whole commands, as the user sees them
+│   ├── test_scripts.py    install.sh and `just run` (skip these at first)
 │   └── test_vault.py      end-to-end vault tests
 ├── install.sh             one-shot setup
 ├── justfile               shortcuts for run / test / lint / format
 ├── pyproject.toml         project config + dependencies + linter rules
 ├── README.md              short pointer to this folder
-├── learn/                 you are here
-│   ├── 00-OVERVIEW.md     quick start (this file)
-│   ├── 01-CONCEPTS.md     KDFs, AES-GCM, salts, nonces, real breaches
-│   ├── 02-ARCHITECTURE.md module layout, data flows, file format
-│   ├── 03-IMPLEMENTATION.md line-by-line walkthrough
-│   └── 04-CHALLENGES.md   extensions if you want to keep going
-└── assets/                images, screenshots
+└── learn/                 you are here
+    ├── 00-OVERVIEW.md     quick start (this file)
+    ├── 01-CONCEPTS.md     KDFs, AES-GCM, salts, nonces, real breaches
+    ├── 02-ARCHITECTURE.md module layout, data flows, file format
+    ├── 03-IMPLEMENTATION.md line-by-line walkthrough
+    └── 04-CHALLENGES.md   extensions if you want to keep going
 ```
 
 The split across five source files is the one place this project leaves the "single-file" simplicity of `hash-identifier`. Cryptography wants strict boundaries: the file that talks to `secrets.token_bytes` is a different file from the file that talks to your filesystem, and *both* are different from the file that prints colored panels. If a bug ever creeps in, the small file it lives in is the first place to look.
@@ -207,23 +217,28 @@ The split across five source files is the one place this project leaves the "sin
 
 ## Common problems
 
-**"command not found: just"**
-The install script should set this up, but if it didn't: `curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash`. Then close and reopen your terminal.
+**"command not found: just" or "command not found: uv"**
+Open a new terminal and try again. The install script puts both tools in `~/.local/bin` and adds that folder to your PATH (the list of folders your terminal searches for commands), but only terminals you open afterwards notice.
 
-**"command not found: uv"**
-Same idea: `curl -LsSf https://astral.sh/uv/install.sh | sh`, then reopen your terminal.
+Did the script say "Could not write to" and the name of a file? Then it was not allowed to change the file that sets up your PATH. Usually that file belongs to `root`, because it was created with `sudo`. `sudo chown "$USER" ~/.bashrc` gives it back to you (use the file name from the message). Then run `./install.sh` again. It is safe to repeat, and it only does what is not done yet.
 
 **"`pv` is slow on `init`"**
-That's the point. Argon2id deliberately takes about half a second per call with the defaults. The user pays it once per session; an attacker pays it on every guess. If it's painfully slow (multiple seconds), your CPU is on the older end — `constants.py` has the three Argon2 tuning knobs you can lower.
+That's the point. Argon2id deliberately takes time, roughly 50 to 200 milliseconds per call with the defaults on a recent desktop CPU. The user pays it once per session; an attacker pays it on every guess. If it's painfully slow (multiple seconds), your CPU is on the older end — `constants.py` has the three Argon2 tuning knobs you can lower.
+
+**"The vault file changed while this command was running"**
+Another `pv` saved the vault after this one had opened it, most likely in a second terminal. Your command saved nothing, so the other change is safe. Run the command again and it will start from the current vault.
 
 **"Wrong master password (or vault file is corrupted)"**
 The tool can't tell those two cases apart — that's on purpose, see [01-CONCEPTS.md](./01-CONCEPTS.md). If you're sure you typed the password right, try `ls -la ~/.password-vault/` and check the `vault.json` file size is non-zero.
+
+**"Vault file is invalid" or "Could not open the vault"**
+These two sound alike, but they mean different things. "Invalid" means that the contents of the file are damaged, and the message says which part. If you have a backup, use it. "Could not open" means that your computer got in the way: it isn't allowed to read the file, or it doesn't have enough memory for Argon2. The vault itself may be perfectly fine.
 
 **"ModuleNotFoundError: No module named 'argon2'"**
 You ran `python src/password_manager/main.py` directly instead of going through `just run`. The `just run` recipe uses the virtual environment that has every dependency installed. Either use `just run`, or activate the venv first: `source .venv/bin/activate`, then run `pv` or `python -m password_manager`.
 
 **Tests fail right after install**
-Tests should pass on a fresh `./install.sh`. If they don't, check `python --version` — you need 3.13+. On Ubuntu, install a newer Python via [`deadsnakes`](https://launchpad.net/~deadsnakes/+archive/ubuntu/ppa); on Mac use [Homebrew](https://brew.sh).
+The last thing `./install.sh` checks is that every test passes. If one doesn't, a file has probably changed by accident: `git status` lists the files that differ from the original. (Downloaded a ZIP instead of using git? Unpack it again.) If nothing has changed, start over with a clean environment: `just clean`, then `just setup`, then `just test`. Your system's Python version is not the problem. `uv` picks its own Python for this project, and `uv run python --version` shows you which one.
 
 **"I forgot my master password"**
-There is no recovery. That is by design — if there were a way to recover the password, anyone who steals the file would have it too. This is the same trade-off every real password manager makes. Pick something memorable, write down a hint (NOT the password) in a safe physical place, and use `change-password` to rotate it occasionally.
+There is no recovery. That is by design — if there were a way to recover the password, anyone who steals the file would have it too. Most real password managers make the same trade-off: the maker can't reset your master password for you. Some let you create a [recovery code](https://support.1password.com/recovery-codes/) in advance, which you then have to guard like the password. Pick something memorable, write down a hint (NOT the password) in a safe physical place, and use `change-password` to rotate it occasionally.

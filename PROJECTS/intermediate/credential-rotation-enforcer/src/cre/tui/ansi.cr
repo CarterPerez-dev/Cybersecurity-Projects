@@ -12,10 +12,14 @@ module CRE::Tui
 
     CLEAR_SCREEN = "#{ESC}2J"
     CLEAR_LINE   = "#{ESC}2K"
+    CLEAR_BELOW  = "#{ESC}J"
     HIDE_CURSOR  = "#{ESC}?25l"
     SHOW_CURSOR  = "#{ESC}?25h"
     HOME         = "#{ESC}H"
     RESET        = "#{ESC}0m"
+
+    ENTER_ALT_SCREEN = "#{ESC}?1049h"
+    LEAVE_ALT_SCREEN = "#{ESC}?1049l"
 
     BOLD = "#{ESC}1m"
     DIM  = "#{ESC}2m"

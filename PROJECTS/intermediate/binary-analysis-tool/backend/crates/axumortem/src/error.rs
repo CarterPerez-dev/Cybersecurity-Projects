@@ -3,23 +3,28 @@
 //
 // API error types and HTTP response mapping
 //
-// ApiError enumerates six error variants: NoFile (400),
-// FileTooLarge (400), InvalidBinary (400),
-// AnalysisFailed (500), NotFound (404), and Internal
+// ApiError enumerates seven error variants: NoFile (400),
+// FileTooLarge (413), InvalidRequest (400), InvalidBinary
+// (400), AnalysisFailed (500), NotFound (404), and Internal
 // (500). Each variant maps to a JSON response body with
 // an error code string and human-readable message via the
 // IntoResponse implementation. From impls convert
-// sqlx::Error, serde_json::Error, and
-// tokio::task::JoinError into Internal variants.
+// sqlx::Error, serde_json::Error, and std::io::Error into
+// Internal variants. The reason of an Internal error only
+// goes to the log, because it can name tables, files, and
+// hosts of the server.
 //
 // Connects to:
 //   routes/upload.rs   - returned from upload handler
 //   routes/analysis.rs - returned from analysis lookup
+//   worker.rs          - returned when an analysis dies
 
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+
+const INTERNAL_MESSAGE: &str = "Something went wrong on the server. Please try again later.";
 
 #[derive(Serialize)]
 struct ErrorBody {
@@ -32,10 +37,11 @@ struct ErrorDetail {
     message: String,
 }
 
-#[allow(dead_code)]
+#[derive(Debug)]
 pub enum ApiError {
     NoFile,
     FileTooLarge { max_bytes: usize },
+    InvalidRequest { reason: String },
     InvalidBinary { reason: String },
     AnalysisFailed { reason: String },
     NotFound { resource: String },
@@ -58,8 +64,8 @@ impl From<serde_json::Error> for ApiError {
     }
 }
 
-impl From<tokio::task::JoinError> for ApiError {
-    fn from(e: tokio::task::JoinError) -> Self {
+impl From<std::io::Error> for ApiError {
+    fn from(e: std::io::Error) -> Self {
         Self::Internal {
             reason: e.to_string(),
         }
@@ -75,10 +81,11 @@ impl IntoResponse for ApiError {
                 "No file was provided in the upload".to_string(),
             ),
             Self::FileTooLarge { max_bytes } => (
-                StatusCode::BAD_REQUEST,
+                StatusCode::PAYLOAD_TOO_LARGE,
                 "FILE_TOO_LARGE",
-                format!("File exceeds maximum allowed size of {} bytes", max_bytes),
+                format!("The upload is larger than the limit of {max_bytes} bytes"),
             ),
+            Self::InvalidRequest { reason } => (StatusCode::BAD_REQUEST, "INVALID_REQUEST", reason),
             Self::InvalidBinary { reason } => (StatusCode::BAD_REQUEST, "INVALID_BINARY", reason),
             Self::AnalysisFailed { reason } => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "ANALYSIS_FAILED", reason)
@@ -88,7 +95,14 @@ impl IntoResponse for ApiError {
                 "NOT_FOUND",
                 format!("{resource} not found"),
             ),
-            Self::Internal { reason } => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", reason),
+            Self::Internal { reason } => {
+                tracing::error!(%reason, "request failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "INTERNAL",
+                    INTERNAL_MESSAGE.to_string(),
+                )
+            }
         };
 
         (
@@ -123,8 +137,13 @@ mod tests {
             (ApiError::NoFile, StatusCode::BAD_REQUEST, "NO_FILE"),
             (
                 ApiError::FileTooLarge { max_bytes: 1 },
-                StatusCode::BAD_REQUEST,
+                StatusCode::PAYLOAD_TOO_LARGE,
                 "FILE_TOO_LARGE",
+            ),
+            (
+                ApiError::InvalidRequest { reason: reason() },
+                StatusCode::BAD_REQUEST,
+                "INVALID_REQUEST",
             ),
             (
                 ApiError::InvalidBinary { reason: reason() },
@@ -161,5 +180,16 @@ mod tests {
                 "{code} has no message"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn internal_error_does_not_tell_the_client_what_broke() {
+        const REASON: &str = "duplicate key value violates unique constraint";
+        let (_, body) = render(ApiError::Internal {
+            reason: REASON.to_string(),
+        })
+        .await;
+
+        assert!(!body.to_string().contains(REASON), "{body}");
     }
 }

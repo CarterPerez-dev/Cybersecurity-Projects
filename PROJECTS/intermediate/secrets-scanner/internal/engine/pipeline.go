@@ -6,9 +6,15 @@ Concurrent scan pipeline coordinating source ingestion and detection workers
 
 Runs the source in one goroutine and fans chunks out to N worker goroutines
 (capped at CPU count, max 16) that each call Detector.Detect. Findings are
-collected into a single slice, deduplicated by rule+file+secret+commit key,
-and returned as a ScanResult. Uses errgroup for structured concurrency and
-propagates context cancellation.
+collected into a single slice, deduplicated by rule+file+secret, and returned
+as a ScanResult. Uses errgroup for structured concurrency and propagates
+context cancellation. Verbose mode lists each file on stderr.
+
+The workers finish in a different order each time, so the findings are sorted
+by commit, file, and line before the duplicates are dropped. What stays is the
+first line of the commit that added the secret, and two scans of the same files
+give the same report. The date only decides between commits that their source
+did not number with CommitIndex.
 
 Key exports:
   Pipeline - orchestrates source ingestion and parallel detection
@@ -23,9 +29,12 @@ Connects to:
 package engine
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -96,9 +105,9 @@ func (p *Pipeline) Run( //nolint:gocognit
 				); !loaded {
 					filesScanned.Add(1)
 					if p.verbose {
-						fmt.Printf("  %s %s\n",
+						fmt.Fprintf(os.Stderr, "  %s %s\n",
 							ui.Dim("scanning"),
-							ui.Dim(chunk.FilePath))
+							ui.Dim(ui.Printable(chunk.FilePath)))
 					}
 				}
 
@@ -149,18 +158,32 @@ func (p *Pipeline) Run( //nolint:gocognit
 }
 
 func dedup(findings []types.Finding) []types.Finding {
-	seen := make(map[string]bool)
+	slices.SortStableFunc(findings, compareFindings)
+
+	type key struct{ rule, file, secret string }
+	seen := make(map[key]bool)
 	var unique []types.Finding
 
 	for _, f := range findings {
-		key := f.RuleID + "|" + f.FilePath + "|" +
-			f.Secret + "|" + f.CommitSHA
-		if seen[key] {
+		k := key{f.RuleID, f.FilePath, f.Secret}
+		if seen[k] {
 			continue
 		}
-		seen[key] = true
+		seen[k] = true
 		unique = append(unique, f)
 	}
 
 	return unique
+}
+
+func compareFindings(a, b types.Finding) int {
+	return cmp.Or(
+		cmp.Compare(a.CommitIndex, b.CommitIndex),
+		a.CommitDate.Compare(b.CommitDate),
+		cmp.Compare(a.CommitSHA, b.CommitSHA),
+		cmp.Compare(a.FilePath, b.FilePath),
+		cmp.Compare(a.LineNumber, b.LineNumber),
+		cmp.Compare(a.RuleID, b.RuleID),
+		cmp.Compare(a.Secret, b.Secret),
+	)
 }

@@ -5,10 +5,14 @@ Coordinates scanners and saves results
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from threading import BoundedSemaphore
+
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 
-from core.enums import TestType
+from config import settings
+from core.enums import ScanStatus, Severity, TestType
 from repositories.scan_repository import ScanRepository
 from repositories.test_result_repository import TestResultRepository
 
@@ -21,6 +25,17 @@ from schemas.test_result_schemas import TestResultCreate
 from schemas.scan_schemas import ScanRequest, ScanResponse
 
 
+scanner_mapping: dict[TestType,
+                      type[BaseScanner]] = {
+                          TestType.RATE_LIMIT: RateLimitScanner,
+                          TestType.AUTH: AuthScanner,
+                          TestType.SQLI: SQLiScanner,
+                          TestType.IDOR: IDORScanner,
+                      }
+
+scan_slots = BoundedSemaphore(settings.SCANNER_MAX_CONCURRENT_SCANS)
+
+
 class ScanService:
     """
     Orchestrates security scanning workflow
@@ -30,6 +45,14 @@ class ScanService:
         """
         Execute security scan with selected tests
 
+        Every scan occupies a thread, so only a limited number may run at the
+        same time. The tests run before anything is stored: a scan holds no
+        database connection while it waits for its target, and one that is
+        interrupted leaves no row without results behind.
+
+        The rate limit test always comes last. It uses up what the target
+        allows, and every test after it would only be turned away.
+
         Args:
             db: Database session
             user_id: User ID initiating the scan
@@ -38,52 +61,35 @@ class ScanService:
         Returns:
             ScanResponse: Scan results with all test outcomes
         """
+        if not scan_slots.acquire(blocking = False):
+            raise HTTPException(
+                status_code = status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail = "Too many scans are running, please try again in a minute",
+                headers = {"Retry-After": str(settings.SCANNER_MAX_SECONDS_PER_TEST)},
+            )
+
+        try:
+            db.commit()
+            started_at = datetime.now(UTC)
+            tests = sorted(
+                scan_request.tests_to_run,
+                key = lambda test_type: test_type is TestType.RATE_LIMIT,
+            )
+            results = [
+                ScanService._run_test(test_type,
+                                      scan_request) for test_type in tests
+            ]
+        finally:
+            scan_slots.release()
+
         scan = ScanRepository.create_scan(
             db = db,
             user_id = user_id,
             target_url = str(scan_request.target_url),
+            scan_date = started_at,
+            commit = False,
         )
-
-        scanner_mapping: dict[TestType,
-                              type[BaseScanner]] = {
-                                  TestType.RATE_LIMIT: RateLimitScanner,
-                                  TestType.AUTH: AuthScanner,
-                                  TestType.SQLI: SQLiScanner,
-                                  TestType.IDOR: IDORScanner,
-                              }
-
-        results: list[TestResultCreate] = []
-
-        for test_type in scan_request.tests_to_run:
-            scanner_class: type[BaseScanner] | None = scanner_mapping.get(test_type)
-
-            if not scanner_class:
-                continue
-
-            try:
-                scanner = scanner_class(
-                    target_url = str(scan_request.target_url),
-                    auth_token = scan_request.auth_token,
-                    max_requests = scan_request.max_requests,
-                )
-
-                result = scanner.scan()
-                results.append(result)
-
-            except Exception as e:
-                results.append(
-                    TestResultCreate(
-                        test_name = test_type,
-                        status = "error",
-                        severity = "info",
-                        details = f"Scanner error: {str(e)}",
-                        evidence_json = {"error": str(e)},
-                        recommendations_json = [
-                            "Check target URL is accessible",
-                            "Verify authentication token if provided",
-                        ],
-                    )
-                )
+        db.flush()
 
         for result in results:
             TestResultRepository.create_test_result(
@@ -95,11 +101,48 @@ class ScanService:
                 details = result.details,
                 evidence_json = result.evidence_json,
                 recommendations_json = result.recommendations_json,
+                commit = False,
             )
 
+        db.commit()
         db.refresh(scan)
 
         return ScanResponse.model_validate(scan)
+
+    @staticmethod
+    def _run_test(test_type: TestType, scan_request: ScanRequest) -> TestResultCreate:
+        """
+        Run one test and store any failure as a result without a verdict
+
+        Args:
+            test_type: Test to run
+            scan_request: Scan configuration
+
+        Returns:
+            TestResultCreate: Outcome of the test
+        """
+        try:
+            scanner = scanner_mapping[test_type](
+                target_url = str(scan_request.target_url),
+                auth_token = scan_request.auth_token,
+                max_requests = scan_request.max_requests,
+            )
+
+            with scanner.session:
+                return scanner.scan()
+
+        except Exception as e:
+            return TestResultCreate(
+                test_name = test_type,
+                status = ScanStatus.ERROR,
+                severity = Severity.INFO,
+                details = f"No verdict: {str(e)}",
+                evidence_json = {"error": str(e)},
+                recommendations_json = [
+                    "Check target URL is accessible",
+                    "Verify authentication token if provided",
+                ],
+            )
 
     @staticmethod
     def get_scan_by_id(db: Session, scan_id: int, user_id: int) -> ScanResponse:

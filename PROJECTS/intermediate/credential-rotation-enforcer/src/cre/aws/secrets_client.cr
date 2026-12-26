@@ -89,7 +89,7 @@ module CRE::Aws
     end
 
     private def error_code(resp : HTTP::Client::Response) : String?
-      return nil if resp.body.empty?
+      return if resp.body.empty?
       JSON.parse(resp.body)["__type"]?.try(&.as_s)
     rescue
       nil

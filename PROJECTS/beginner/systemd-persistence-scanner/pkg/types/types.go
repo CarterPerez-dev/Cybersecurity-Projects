@@ -8,11 +8,20 @@ Defines the core data structures that flow through the scan pipeline:
 scanner results, individual findings with severity and MITRE mappings,
 and the aggregated scan report. All packages import from here; nothing
 in this package imports from internal packages.
+
+Paths are the ones the scanned system uses itself, and Root says where
+that system is mounted. A baseline or an ignore rule therefore fits it
+under any mount point. Set and Type let a Severity be the value of a
+command line flag.
 */
 
 package types
 
-import "time"
+import (
+	"errors"
+	"strings"
+	"time"
+)
 
 const Version = "1.0.0"
 
@@ -50,13 +59,18 @@ var severityLabels = map[Severity]string{
 	SeverityCritical: "CRITICAL",
 }
 
-func ParseSeverity(s string) Severity {
+func (s *Severity) Set(value string) error {
 	for sev, name := range severityNames {
-		if name == s {
-			return sev
+		if strings.EqualFold(name, value) {
+			*s = sev
+			return nil
 		}
 	}
-	return SeverityInfo
+	return errors.New("expected info, low, medium, high or critical")
+}
+
+func (*Severity) Type() string {
+	return "severity"
 }
 
 type Finding struct {
@@ -68,12 +82,19 @@ type Finding struct {
 	MITRE    string   `json:"mitre"`
 }
 
+type SkippedPath struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 type ScanResult struct {
 	Version    string        `json:"version"`
 	ScanTime   time.Time     `json:"scan_time"`
 	Hostname   string        `json:"hostname"`
+	Root       string        `json:"root"`
 	Findings   []Finding     `json:"findings"`
 	Summary    SeverityCount `json:"summary"`
+	Skipped    []SkippedPath `json:"skipped"`
 	DurationMs int64         `json:"duration_ms"`
 }
 
@@ -102,9 +123,4 @@ func Tally(findings []Finding) SeverityCount {
 		}
 	}
 	return c
-}
-
-type Scanner interface {
-	Name() string
-	Scan(root string) []Finding
 }

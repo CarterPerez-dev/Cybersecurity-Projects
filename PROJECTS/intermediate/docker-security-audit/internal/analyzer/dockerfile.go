@@ -5,10 +5,20 @@ dockerfile.go
 DockerfileAnalyzer scans Dockerfile instructions for CIS Section 4
 violations
 
-Parses the Dockerfile using the buildkit frontend parser and checks for:
-missing USER instruction, missing or disabled HEALTHCHECK, ADD vs COPY
-usage, hardcoded secrets in ENV/ARG/RUN/LABEL, implicit or explicit
-:latest tags, curl-pipe-to-shell patterns, and sudo in RUN instructions.
+Parses the Dockerfile into build stages and checks for: missing USER
+instruction, missing or disabled HEALTHCHECK, ADD vs COPY usage,
+hardcoded secrets in ENV/ARG/RUN/LABEL and in files written by COPY/ADD
+heredocs, implicit or explicit :latest tags, downloads piped to a shell,
+and sudo in RUN instructions. USER and HEALTHCHECK are judged for the
+final image, including what it inherits from the stages it builds on. A
+root USER that a later one replaces does not break the CIS control.
+
+A secret does not have to be in the file. An ARG without a value asks for
+one in the build command, and from there it ends up in the history of the
+image. An empty ENV asks for nothing.
+
+ADD is right for the two things COPY cannot do: unpack a local archive,
+and download a file whose checksum it verifies.
 
 Key exports:
   DockerfileAnalyzer - implements Analyzer for Dockerfiles
@@ -16,8 +26,10 @@ Key exports:
 
 Connects to:
   analyzer.go - implements Analyzer interface, uses CategoryDockerfile
+  parser/dockerfile.go - stages, instructions, and ENV/ARG entries
   rules/secrets.go - DetectSecrets, IsSensitiveEnvName,
 IsHighEntropyString
+  rules/downloads.go - RunsDownload
   benchmark/controls.go - fetches CIS Section 4 controls by ID
   config/constants.go - reads MinSecretLength and MinEntropyForSecret
   finding.go - creates findings with line-accurate locations
@@ -27,15 +39,35 @@ package analyzer
 
 import (
 	"context"
-	"os"
+	"errors"
+	"regexp"
+	"slices"
 	"strings"
 
-	"github.com/moby/buildkit/frontend/dockerfile/parser"
+	"github.com/distribution/reference"
 
 	"github.com/CarterPerez-dev/docksec/internal/benchmark"
 	"github.com/CarterPerez-dev/docksec/internal/config"
 	"github.com/CarterPerez-dev/docksec/internal/finding"
+	"github.com/CarterPerez-dev/docksec/internal/parser"
 	"github.com/CarterPerez-dev/docksec/internal/rules"
+)
+
+const (
+	scratchImage = "scratch"
+	latestTag    = "latest"
+)
+
+var (
+	errNoStages = errors.New(
+		"no FROM instruction found; a file is only read as a compose file " +
+			"if its name ends in .yml, .yaml, or .json",
+	)
+
+	remoteSource = regexp.MustCompile(`^(?:https?|git|ssh)://|^git@`)
+	tarArchive   = regexp.MustCompile(
+		`(?i)\.(?:tar(?:\.(?:gz|bz2|xz|zst))?|t(?:gz|bz2|xz|zst))$`,
+	)
 )
 
 type DockerfileAnalyzer struct {
@@ -50,18 +82,19 @@ func (a *DockerfileAnalyzer) Name() string {
 	return "dockerfile:" + a.path
 }
 
+func (a *DockerfileAnalyzer) Controls() []string {
+	return []string{"4.1", "4.6", "4.9", "4.10"}
+}
+
 func (a *DockerfileAnalyzer) Analyze(
 	ctx context.Context,
 ) (finding.Collection, error) {
-	file, err := os.Open(a.path)
+	ast, err := parser.ParseDockerfile(a.path)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = file.Close() }()
-
-	result, err := parser.Parse(file)
-	if err != nil {
-		return nil, err
+	if len(ast.Stages) == 0 {
+		return nil, errNoStages
 	}
 
 	target := finding.Target{
@@ -71,52 +104,56 @@ func (a *DockerfileAnalyzer) Analyze(
 
 	var findings finding.Collection
 
-	findings = append(findings, a.checkUserInstruction(target, result.AST)...)
-	findings = append(findings, a.checkHealthcheck(target, result.AST)...)
-	findings = append(findings, a.checkAddInstruction(target, result.AST)...)
-	findings = append(findings, a.checkSecrets(target, result.AST)...)
-	findings = append(findings, a.checkLatestTag(target, result.AST)...)
-	findings = append(findings, a.checkCurlPipe(target, result.AST)...)
-	findings = append(findings, a.checkSudo(target, result.AST)...)
+	findings = append(findings, a.checkUserInstruction(target, ast)...)
+	findings = append(findings, a.checkHealthcheck(target, ast)...)
+	findings = append(findings, a.checkAddInstruction(target, ast)...)
+	findings = append(findings, a.checkSecrets(target, ast)...)
+	findings = append(findings, a.checkLatestTag(target, ast)...)
+	findings = append(findings, a.checkCurlPipe(target, ast)...)
+	findings = append(findings, a.checkSudo(target, ast)...)
 
 	return findings, nil
 }
 
 func (a *DockerfileAnalyzer) checkUserInstruction(
 	target finding.Target,
-	ast *parser.Node,
+	ast *parser.DockerfileAST,
 ) finding.Collection {
 	var findings finding.Collection
+	control, _ := benchmark.Get("4.1")
+	effective := ast.EffectiveCommands("USER")
 
-	hasUser := false
-	var lastFromLine int
-
-	for _, node := range ast.Children {
-		switch strings.ToUpper(node.Value) {
-		case "FROM":
-			lastFromLine = node.StartLine
-			hasUser = false
-		case "USER":
-			hasUser = true
-			user := ""
-			if node.Next != nil {
-				user = node.Next.Value
-			}
-			if user == "root" || user == "0" {
-				loc := &finding.Location{Path: a.path, Line: node.StartLine}
-				f := finding.New("DS-USER-ROOT", "USER instruction sets root user", finding.SeverityMedium, target).
-					WithDescription("Dockerfile explicitly sets USER to root, which should be avoided.").
-					WithCategory(string(CategoryDockerfile)).
-					WithLocation(loc).
-					WithRemediation("Create and use a non-root user in the Dockerfile.")
-				findings = append(findings, f)
-			}
+	for _, cmd := range ast.GetInstructions("USER") {
+		if len(cmd.Arguments) == 0 || !isRootUser(cmd.Arguments[0]) {
+			continue
 		}
+		loc := &finding.Location{Path: a.path, Line: cmd.StartLine}
+
+		if isOneOf(effective, cmd) {
+			f := finding.New("CIS-4.1", "Final image runs as root", finding.SeverityMedium, target).
+				WithDescription("The USER that applies to the final image is root, or a variable without a value, which has the same effect.").
+				WithCategory(string(CategoryDockerfile)).
+				WithLocation(loc).
+				WithRemediation(control.Remediation).
+				WithReferences(control.References...).
+				WithCISControl(control.ToCISControl())
+			findings = append(findings, f)
+			continue
+		}
+
+		f := finding.New("DS-USER-ROOT", "USER instruction sets root user", finding.SeverityMedium, target).
+			WithDescription("Dockerfile explicitly sets USER to root, which should be avoided.").
+			WithCategory(string(CategoryDockerfile)).
+			WithLocation(loc).
+			WithRemediation("Create and use a non-root user in the Dockerfile.")
+		findings = append(findings, f)
 	}
 
-	if !hasUser && lastFromLine > 0 {
-		control, _ := benchmark.Get("4.1")
-		loc := &finding.Location{Path: a.path, Line: lastFromLine}
+	if slices.Contains(effective, nil) {
+		loc := &finding.Location{
+			Path: a.path,
+			Line: ast.FinalStage().StartLine,
+		}
 		f := finding.New("CIS-4.1", control.Title, finding.SeverityMedium, target).
 			WithDescription(control.Description).
 			WithCategory(string(CategoryDockerfile)).
@@ -132,33 +169,13 @@ func (a *DockerfileAnalyzer) checkUserInstruction(
 
 func (a *DockerfileAnalyzer) checkHealthcheck(
 	target finding.Target,
-	ast *parser.Node,
+	ast *parser.DockerfileAST,
 ) finding.Collection {
 	var findings finding.Collection
+	control, _ := benchmark.Get("4.6")
+	effective := ast.EffectiveCommands("HEALTHCHECK")
 
-	hasHealthcheck := false
-	for _, node := range ast.Children {
-		if strings.ToUpper(node.Value) == "HEALTHCHECK" {
-			hasHealthcheck = true
-			if node.Next != nil &&
-				strings.ToUpper(node.Next.Value) == "NONE" {
-				loc := &finding.Location{Path: a.path, Line: node.StartLine}
-				control, _ := benchmark.Get("4.6")
-				f := finding.New("CIS-4.6", "HEALTHCHECK explicitly disabled", finding.SeverityLow, target).
-					WithDescription("Dockerfile disables health checks with HEALTHCHECK NONE.").
-					WithCategory(string(CategoryDockerfile)).
-					WithLocation(loc).
-					WithRemediation(control.Remediation).
-					WithReferences(control.References...).
-					WithCISControl(control.ToCISControl())
-				findings = append(findings, f)
-			}
-			break
-		}
-	}
-
-	if !hasHealthcheck {
-		control, _ := benchmark.Get("4.6")
+	if slices.Contains(effective, nil) {
 		f := finding.New("CIS-4.6", control.Title, finding.SeverityLow, target).
 			WithDescription(control.Description).
 			WithCategory(string(CategoryDockerfile)).
@@ -168,85 +185,91 @@ func (a *DockerfileAnalyzer) checkHealthcheck(
 		findings = append(findings, f)
 	}
 
+	for _, cmd := range effective {
+		if cmd == nil || len(cmd.Arguments) == 0 ||
+			!strings.EqualFold(cmd.Arguments[0], "NONE") {
+			continue
+		}
+		loc := &finding.Location{Path: a.path, Line: cmd.StartLine}
+		f := finding.New("CIS-4.6", "HEALTHCHECK explicitly disabled", finding.SeverityLow, target).
+			WithDescription("Dockerfile disables health checks with HEALTHCHECK NONE.").
+			WithCategory(string(CategoryDockerfile)).
+			WithLocation(loc).
+			WithRemediation(control.Remediation).
+			WithReferences(control.References...).
+			WithCISControl(control.ToCISControl())
+		findings = append(findings, f)
+	}
+
 	return findings
+}
+
+func isOneOf(commands []*parser.Command, cmd parser.Command) bool {
+	return slices.ContainsFunc(commands, func(other *parser.Command) bool {
+		return other != nil && other.StartLine == cmd.StartLine
+	})
 }
 
 func (a *DockerfileAnalyzer) checkAddInstruction(
 	target finding.Target,
-	ast *parser.Node,
+	ast *parser.DockerfileAST,
 ) finding.Collection {
 	var findings finding.Collection
 
-	for _, node := range ast.Children {
-		if strings.ToUpper(node.Value) == "ADD" {
-			src := ""
-			if node.Next != nil {
-				src = node.Next.Value
-			}
+	for _, cmd := range ast.GetInstructions("ADD") {
+		loc := &finding.Location{Path: a.path, Line: cmd.StartLine}
+		sources := cmd.Arguments[:max(len(cmd.Arguments)-1, 0)]
 
-			isURL := strings.HasPrefix(src, "http://") ||
-				strings.HasPrefix(src, "https://")
-			isArchive := strings.HasSuffix(src, ".tar") ||
-				strings.HasSuffix(src, ".tar.gz") ||
-				strings.HasSuffix(src, ".tgz") ||
-				strings.HasSuffix(src, ".tar.bz2")
+		if slices.ContainsFunc(sources, isPlainFile) {
+			control, _ := benchmark.Get("4.9")
+			f := finding.New("CIS-4.9", control.Title, finding.SeverityLow, target).
+				WithDescription(control.Description).
+				WithCategory(string(CategoryDockerfile)).
+				WithLocation(loc).
+				WithRemediation(control.Remediation).
+				WithReferences(control.References...).
+				WithCISControl(control.ToCISControl())
+			findings = append(findings, f)
+		}
 
-			if !isURL && !isArchive {
-				control, _ := benchmark.Get("4.9")
-				loc := &finding.Location{Path: a.path, Line: node.StartLine}
-				f := finding.New("CIS-4.9", control.Title, finding.SeverityLow, target).
-					WithDescription(control.Description).
-					WithCategory(string(CategoryDockerfile)).
-					WithLocation(loc).
-					WithRemediation(control.Remediation).
-					WithReferences(control.References...).
-					WithCISControl(control.ToCISControl())
-				findings = append(findings, f)
-			}
-
-			if isURL {
-				loc := &finding.Location{Path: a.path, Line: node.StartLine}
-				f := finding.New("DS-ADD-URL", "ADD instruction fetches from URL", finding.SeverityMedium, target).
-					WithDescription("ADD with URLs can introduce security risks. Use curl/wget with verification instead.").
-					WithCategory(string(CategoryDockerfile)).
-					WithLocation(loc).
-					WithRemediation("Use RUN with curl or wget and verify checksums of downloaded files.")
-				findings = append(findings, f)
-			}
+		if slices.ContainsFunc(sources, remoteSource.MatchString) &&
+			!slices.ContainsFunc(cmd.Flags, isChecksum) {
+			f := finding.New("DS-ADD-URL", "ADD instruction fetches from URL", finding.SeverityMedium, target).
+				WithDescription("The content behind a URL can change between builds, and ADD accepts whatever it gets unless it has a checksum to compare with.").
+				WithCategory(string(CategoryDockerfile)).
+				WithLocation(loc).
+				WithRemediation("Add --checksum=sha256:<digest>, or --checksum=<commit> for a Git repository. Alternatively use RUN with curl or wget and verify checksums of downloaded files.")
+			findings = append(findings, f)
 		}
 	}
 
 	return findings
 }
 
+func isPlainFile(source string) bool {
+	return !remoteSource.MatchString(source) &&
+		!tarArchive.MatchString(source)
+}
+
+func isChecksum(flag string) bool {
+	return strings.HasPrefix(flag, "--checksum=")
+}
+
 func (a *DockerfileAnalyzer) checkSecrets(
 	target finding.Target,
-	ast *parser.Node,
+	ast *parser.DockerfileAST,
 ) finding.Collection {
 	var findings finding.Collection
+	control, _ := benchmark.Get("4.10")
 
-	for _, node := range ast.Children {
-		cmd := strings.ToUpper(node.Value)
-		if cmd != "ENV" && cmd != "ARG" && cmd != "RUN" && cmd != "LABEL" {
-			continue
-		}
+	for _, cmd := range ast.Commands {
+		loc := &finding.Location{Path: a.path, Line: cmd.StartLine}
 
-		line := getFullLine(node)
-
-		if cmd == "ENV" || cmd == "ARG" {
-			varName := ""
-			varValue := ""
-			if node.Next != nil {
-				parts := strings.SplitN(node.Next.Value, "=", 2)
-				varName = parts[0]
-				if len(parts) > 1 {
-					varValue = parts[1]
-				}
-			}
-			if rules.IsSensitiveEnvName(varName) {
-				control, _ := benchmark.Get("4.10")
-				loc := &finding.Location{Path: a.path, Line: node.StartLine}
-				f := finding.New("CIS-4.10", "Sensitive variable in "+cmd+": "+varName, finding.SeverityHigh, target).
+		for _, variable := range cmd.Variables() {
+			isRequested := cmd.Instruction == "ARG" && variable.Value == ""
+			if rules.IsSensitiveEnvName(variable.Name) &&
+				(isRequested || rules.MayBeSecret(variable.Value)) {
+				f := finding.New("CIS-4.10", "Sensitive variable in "+cmd.Instruction+": "+variable.Name, finding.SeverityHigh, target).
 					WithDescription(control.Description).
 					WithCategory(string(CategoryDockerfile)).
 					WithLocation(loc).
@@ -256,27 +279,22 @@ func (a *DockerfileAnalyzer) checkSecrets(
 				findings = append(findings, f)
 			}
 
-			if varValue != "" &&
-				rules.IsHighEntropyString(
-					varValue,
-					config.MinSecretLength,
-					config.MinEntropyForSecret,
-				) {
-				loc := &finding.Location{Path: a.path, Line: node.StartLine}
-				f := finding.New("DS-HIGH-ENTROPY", "High entropy string in "+cmd+" (potential secret)", finding.SeverityMedium, target).
-					WithDescription("Value in " + varName + " has high entropy, indicating a potential hardcoded secret or key.").
+			if rules.IsHighEntropyString(
+				variable.Value,
+				config.MinSecretLength,
+				config.MinEntropyForSecret,
+			) {
+				f := finding.New("DS-HIGH-ENTROPY", "High entropy string in "+cmd.Instruction+" "+variable.Name+" (potential secret)", finding.SeverityMedium, target).
+					WithDescription("Value in " + variable.Name + " has high entropy, indicating a potential hardcoded secret or key.").
 					WithCategory(string(CategoryDockerfile)).
 					WithLocation(loc).
-					WithRemediation("Use Docker secrets, build arguments, or environment variables at runtime instead of hardcoding sensitive values.")
+					WithRemediation(control.Remediation)
 				findings = append(findings, f)
 			}
 		}
 
-		secrets := rules.DetectSecrets(line)
-		for _, secret := range secrets {
-			control, _ := benchmark.Get("4.10")
-			loc := &finding.Location{Path: a.path, Line: node.StartLine}
-			f := finding.New("CIS-4.10", "Potential "+string(secret.Type)+" detected in Dockerfile", finding.SeverityHigh, target).
+		for _, secret := range rules.DetectSecrets(literalText(cmd)) {
+			f := finding.New("CIS-4.10", "Potential "+secret.Description+" detected in Dockerfile", finding.SeverityHigh, target).
 				WithDescription(secret.Description + ". " + control.Description).
 				WithCategory(string(CategoryDockerfile)).
 				WithLocation(loc).
@@ -292,36 +310,39 @@ func (a *DockerfileAnalyzer) checkSecrets(
 
 func (a *DockerfileAnalyzer) checkLatestTag(
 	target finding.Target,
-	ast *parser.Node,
+	ast *parser.DockerfileAST,
 ) finding.Collection {
 	var findings finding.Collection
 
-	for _, node := range ast.Children {
-		if strings.ToUpper(node.Value) == "FROM" {
-			image := ""
-			if node.Next != nil {
-				image = node.Next.Value
-			}
+	for _, stage := range ast.Stages {
+		if len(stage.Parents) > 0 || stage.Base == scratchImage {
+			continue
+		}
 
-			if image != "" && !strings.Contains(image, ":") {
-				loc := &finding.Location{Path: a.path, Line: node.StartLine}
-				f := finding.New("DS-LATEST-TAG", "FROM uses implicit :latest tag", finding.SeverityMedium, target).
-					WithDescription("Using implicit :latest tag makes builds non-reproducible and may introduce unexpected changes.").
-					WithCategory(string(CategoryDockerfile)).
-					WithLocation(loc).
-					WithRemediation("Pin images to specific versions or digests (e.g., alpine:3.18 or alpine@sha256:...).")
-				findings = append(findings, f)
-			}
+		image, err := reference.ParseNormalizedNamed(stage.Base)
+		if err != nil {
+			continue
+		}
+		loc := &finding.Location{Path: a.path, Line: stage.StartLine}
 
-			if strings.HasSuffix(image, ":latest") {
-				loc := &finding.Location{Path: a.path, Line: node.StartLine}
-				f := finding.New("DS-LATEST-TAG", "FROM uses explicit :latest tag", finding.SeverityMedium, target).
-					WithDescription("Using :latest tag makes builds non-reproducible and may introduce unexpected changes.").
-					WithCategory(string(CategoryDockerfile)).
-					WithLocation(loc).
-					WithRemediation("Pin images to specific versions or digests (e.g., alpine:3.18 or alpine@sha256:...).")
-				findings = append(findings, f)
-			}
+		if reference.IsNameOnly(image) {
+			f := finding.New("DS-LATEST-TAG", "FROM uses implicit :latest tag", finding.SeverityMedium, target).
+				WithDescription("Using implicit :latest tag makes builds non-reproducible and may introduce unexpected changes.").
+				WithCategory(string(CategoryDockerfile)).
+				WithLocation(loc).
+				WithRemediation("Pin images to specific versions or digests (e.g., alpine:3.18 or alpine@sha256:...).")
+			findings = append(findings, f)
+		}
+
+		tagged, isTagged := image.(reference.Tagged)
+		_, isPinned := image.(reference.Digested)
+		if isTagged && !isPinned && tagged.Tag() == latestTag {
+			f := finding.New("DS-LATEST-TAG", "FROM uses explicit :latest tag", finding.SeverityMedium, target).
+				WithDescription("Using :latest tag makes builds non-reproducible and may introduce unexpected changes.").
+				WithCategory(string(CategoryDockerfile)).
+				WithLocation(loc).
+				WithRemediation("Pin images to specific versions or digests (e.g., alpine:3.18 or alpine@sha256:...).")
+			findings = append(findings, f)
 		}
 	}
 
@@ -330,32 +351,19 @@ func (a *DockerfileAnalyzer) checkLatestTag(
 
 func (a *DockerfileAnalyzer) checkCurlPipe(
 	target finding.Target,
-	ast *parser.Node,
+	ast *parser.DockerfileAST,
 ) finding.Collection {
 	var findings finding.Collection
 
-	dangerousPatterns := []string{
-		"curl|sh", "curl|bash", "wget|sh", "wget|bash",
-		"curl | sh", "curl | bash", "wget | sh", "wget | bash",
-	}
-
-	for _, node := range ast.Children {
-		if strings.ToUpper(node.Value) != "RUN" {
-			continue
-		}
-
-		line := strings.ToLower(getFullLine(node))
-		for _, pattern := range dangerousPatterns {
-			if strings.Contains(line, pattern) {
-				loc := &finding.Location{Path: a.path, Line: node.StartLine}
-				f := finding.New("DS-CURL-PIPE", "Piping curl/wget to shell detected", finding.SeverityHigh, target).
-					WithDescription("Piping downloaded content directly to a shell is dangerous and can execute malicious code.").
-					WithCategory(string(CategoryDockerfile)).
-					WithLocation(loc).
-					WithRemediation("Download files first, verify checksums, then execute.")
-				findings = append(findings, f)
-				break
-			}
+	for _, cmd := range ast.GetInstructions("RUN") {
+		if rules.RunsDownload(literalText(cmd)) {
+			loc := &finding.Location{Path: a.path, Line: cmd.StartLine}
+			f := finding.New("DS-CURL-PIPE", "Piping curl/wget to shell detected", finding.SeverityHigh, target).
+				WithDescription("Piping downloaded content directly to a shell is dangerous and can execute malicious code.").
+				WithCategory(string(CategoryDockerfile)).
+				WithLocation(loc).
+				WithRemediation("Download files first, verify checksums, then execute.")
+			findings = append(findings, f)
 		}
 	}
 
@@ -364,18 +372,13 @@ func (a *DockerfileAnalyzer) checkCurlPipe(
 
 func (a *DockerfileAnalyzer) checkSudo(
 	target finding.Target,
-	ast *parser.Node,
+	ast *parser.DockerfileAST,
 ) finding.Collection {
 	var findings finding.Collection
 
-	for _, node := range ast.Children {
-		if strings.ToUpper(node.Value) != "RUN" {
-			continue
-		}
-
-		line := getFullLine(node)
-		if strings.Contains(line, "sudo ") {
-			loc := &finding.Location{Path: a.path, Line: node.StartLine}
+	for _, cmd := range ast.GetInstructions("RUN") {
+		if strings.Contains(literalText(cmd), "sudo ") {
+			loc := &finding.Location{Path: a.path, Line: cmd.StartLine}
 			f := finding.New("DS-SUDO", "sudo used in RUN instruction", finding.SeverityLow, target).
 				WithDescription("Using sudo in Dockerfiles is usually unnecessary since commands run as root by default.").
 				WithCategory(string(CategoryDockerfile)).
@@ -388,15 +391,14 @@ func (a *DockerfileAnalyzer) checkSudo(
 	return findings
 }
 
-func getFullLine(node *parser.Node) string {
-	if node.Original != "" {
-		return node.Original
-	}
+func literalText(cmd parser.Command) string {
+	heredocs := strings.Join(cmd.Heredocs, "")
 
-	var parts []string
-	parts = append(parts, node.Value)
-	for n := node.Next; n != nil; n = n.Next {
-		parts = append(parts, n.Value)
+	switch cmd.Instruction {
+	case "ENV", "ARG", "LABEL", "RUN":
+		return cmd.Original + "\n" + heredocs
+	case "COPY", "ADD":
+		return heredocs
 	}
-	return strings.Join(parts, " ")
+	return ""
 }

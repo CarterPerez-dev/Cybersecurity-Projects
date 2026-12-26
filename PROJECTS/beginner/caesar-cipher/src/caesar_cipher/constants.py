@@ -2,16 +2,17 @@
 ©AngelaMos | 2026
 constants.py
 
-Shared constants for the Caesar cipher: alphabet definitions and English letter frequency data
+Shared constants for the Caesar cipher: alphabet, key range, and English letter frequency data
 
-Defines the letter sets used by the cipher for case-aware shifting,
-the expected frequency percentages for each English letter (used by
-frequency analysis to score decryption candidates), and the chi-squared
-threshold for filtering results.
+Defines the letters the cipher shifts, the range of keys it accepts, the
+expected frequency percentages for each English letter (used by frequency
+analysis to score decryption candidates), and the limits the crack command
+applies when it presents its results.
 
 Connects to:
-  cipher.py - imports UPPERCASE_LETTERS, LOWERCASE_LETTERS, ALPHABET_SIZE
-  analyzer.py - imports ENGLISH_LETTER_FREQUENCIES
+  cipher.py - imports UPPERCASE_LETTERS, ALPHABET_SIZE, MIN_KEY, MAX_KEY
+  analyzer.py - imports ALL_LETTERS, ENGLISH_LETTER_FREQUENCIES
+  main.py - imports MIN_KEY, MAX_KEY, MIN_RELIABLE_LETTERS, PREVIEW_LENGTH
 """
 
 import string
@@ -23,6 +24,12 @@ LOWERCASE_LETTERS: Final[str] = string.ascii_lowercase
 ALL_LETTERS: Final[str] = UPPERCASE_LETTERS + LOWERCASE_LETTERS
 
 ALPHABET_SIZE: Final[int] = 26
+
+MIN_KEY: Final[int] = -25
+MAX_KEY: Final[int] = 26
+
+MIN_RELIABLE_LETTERS: Final[int] = 50
+PREVIEW_LENGTH: Final[int] = 80
 
 ENGLISH_LETTER_FREQUENCIES: Final[dict[str,
                                        float]] = {
@@ -45,7 +52,7 @@ ENGLISH_LETTER_FREQUENCIES: Final[dict[str,
                                            "G": 2.02,
                                            "Y": 1.97,
                                            "P": 1.93,
-                                           "B": 1.29,
+                                           "B": 1.49,
                                            "V": 0.98,
                                            "K": 0.77,
                                            "J": 0.15,
@@ -53,5 +60,3 @@ ENGLISH_LETTER_FREQUENCIES: Final[dict[str,
                                            "Q": 0.10,
                                            "Z": 0.07,
                                        }
-
-CHI_SQUARED_THRESHOLD: Final[float] = 50.0

@@ -2,8 +2,7 @@
 // OutagePanel.tsx
 
 import { useEffect, useRef, useState } from 'react'
-import { useOutageData } from '@/api/hooks'
-import { useFreshness } from '@/stores/freshness'
+import { useCollectorStatus, useOutageData } from '@/api/hooks'
 import styles from './OutagePanel.module.scss'
 import { Panel } from './Panel'
 
@@ -12,13 +11,13 @@ const REGIME_CC = 'IR'
 const PERSIA_LABEL = 'Persia'
 const REGIME_LABEL = 'regime 👎'
 const FLASH_DURATION_MS = 600
-const STALE_AFTER_MS = 1_800_000
 const MS_PER_HOUR = 3_600_000
 const MS_PER_MINUTE = 60_000
 const HOURS_PER_DAY = 24
 
 export function OutagePanel(): React.ReactElement {
   const { items } = useOutageData()
+  const { isStale, lastTickAt } = useCollectorStatus('cfradar')
   const seenIds = useRef<Set<string>>(new Set())
   const [flashIds, setFlashIds] = useState<Set<string>>(new Set())
 
@@ -42,12 +41,6 @@ export function OutagePanel(): React.ReactElement {
 
   const recent = items.slice(0, OUTAGE_ROW_LIMIT)
   const now = Date.now()
-
-  const lastTickAt = useFreshness((s) => s.ts.outage)
-  const isStale =
-    items.length === 0
-      ? undefined
-      : lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
 
   return (
     <Panel
@@ -73,16 +66,12 @@ export function OutagePanel(): React.ReactElement {
         <tbody>
           {recent.map((o) => {
             const isFlashing = flashIds.has(o.id)
+            const cause = fmtCause(o.reason || o.outageType)
             return (
               <tr key={o.id} className={isFlashing ? styles.flash : undefined}>
                 <td className={styles.cc}>{fmtCC(o.locations)}</td>
-                <td
-                  className={styles.info}
-                  title={o.reason ?? o.outageType ?? ''}
-                >
-                  {isRegime(o.locations)
-                    ? REGIME_LABEL
-                    : fmtCause(o.reason, o.outageType)}
+                <td className={styles.info} title={cause}>
+                  {isRegime(o.locations) ? REGIME_LABEL : cause}
                 </td>
                 <td className={styles.state}>{fmtState(o.endDate)}</td>
                 <td className={styles.ago}>{fmtAgo(o.startDate, now)}</td>
@@ -109,13 +98,11 @@ function fmtCC(locations: string[] | undefined): string {
   return `${first} +${locations.length - 1}`
 }
 
-function fmtCause(
-  reason: string | undefined,
-  outageType: string | undefined
-): string {
-  if (reason?.trim()) return reason
-  if (outageType?.trim()) return outageType
-  return '—'
+// Radar names causes with constants such as CABLE_CUT.
+function fmtCause(constant: string | undefined): string {
+  if (!constant) return '—'
+  const words = constant.toLowerCase().replaceAll('_', ' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
 function fmtState(endDate: string | null | undefined): string {

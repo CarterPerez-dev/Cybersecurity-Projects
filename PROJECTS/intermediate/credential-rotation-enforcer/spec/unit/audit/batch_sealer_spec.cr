@@ -3,11 +3,24 @@
 # batch_sealer_spec.cr
 # ===================
 
+require "log/spec"
 require "../../spec_helper"
+require "../../support/other_writer"
 require "../../../src/cre/audit/audit_log"
 require "../../../src/cre/audit/batch_sealer"
 require "../../../src/cre/audit/signing"
 require "../../../src/cre/persistence/sqlite/sqlite_persistence"
+
+private class InterruptedSigner < CRE::Audit::Signing::Ed25519Signer
+  def initialize(private_key : Bytes, @other : OtherWriter)
+    super(private_key)
+  end
+
+  def sign(message : Bytes) : Bytes
+    @other.write
+    super
+  end
+end
 
 describe CRE::Audit::BatchSealer do
   it "seals pending audit events into a signed Merkle batch" do
@@ -19,7 +32,7 @@ describe CRE::Audit::BatchSealer do
     log.append("b", "s", nil, {"i" => "2"})
     log.append("c", "s", nil, {"i" => "3"})
 
-    kp = CRE::Audit::Signing::Ed25519Keypair.generate(version: 1)
+    kp = CRE::Audit::Signing::Ed25519Keypair.generate
     signer = CRE::Audit::Signing::Ed25519Signer.from_keypair(kp)
     sealer = CRE::Audit::BatchSealer.new(persist, signer)
 
@@ -34,7 +47,7 @@ describe CRE::Audit::BatchSealer do
     msg = CRE::Audit::BatchSealer.pack_message(batch.start_seq, batch.end_seq, batch.merkle_root)
     verifier.verify(msg, batch.signature).should be_true
 
-    persist.audit.last_sealed_seq.should eq 3_i64
+    persist.audit.last_batch.should eq batch.copy_with(sealed_at: batch.sealed_at.at_beginning_of_second)
   ensure
     persist.try(&.close)
   end
@@ -67,6 +80,40 @@ describe CRE::Audit::BatchSealer do
     second = sealer.seal_pending.not_nil!
     second.start_seq.should eq 3_i64
     second.end_seq.should eq 3_i64
+  ensure
+    persist.try(&.close)
+  end
+
+  it "keeps a second sealer from covering the same events" do
+    path = File.tempname("cre_seal_lock_", ".db")
+    persist = CRE::Persistence::Sqlite::SqlitePersistence.new(path)
+    persist.migrate!
+    CRE::Audit::AuditLog.new(persist, Bytes.new(32, 0_u8)).append("a", "s", nil, {"i" => "1"})
+
+    other = OtherWriter.new(path)
+    CRE::Audit::BatchSealer.new(persist, InterruptedSigner.new(Bytes.new(32, 3_u8), other)).seal_pending
+
+    other.error.should eq "database is locked"
+    persist.audit.last_batch.not_nil!.end_seq.should eq 1_i64
+  ensure
+    persist.try(&.close)
+    File.delete?(path) if path
+  end
+
+  it "counts the signing keys of a log, and says so when it sees a new one" do
+    persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
+    persist.migrate!
+    log = CRE::Audit::AuditLog.new(persist, Bytes.new(32, 0_u8))
+    seal = ->(key : UInt8) do
+      log.append("a", "s", nil, {"k" => "v"})
+      CRE::Audit::BatchSealer.new(persist, CRE::Audit::Signing::Ed25519Signer.new(Bytes.new(32, key))).seal_pending
+    end
+
+    logged = Log.capture("cre.batch_sealer") { {3_u8, 3_u8, 4_u8, 4_u8}.each { |key| seal.call(key) } }
+
+    persist.audit.all_batches.map(&.signing_key_version).should eq [1, 1, 2, 2]
+    logged.check(:warn, /signed with key 2/)
+    logged.empty
   ensure
     persist.try(&.close)
   end
