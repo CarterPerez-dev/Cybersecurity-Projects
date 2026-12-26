@@ -185,6 +185,40 @@ async def test_events_of_the_first_schema_get_the_time_they_were_stored(
         assert [tuple(event) for event in events] == [(True, None)] * 2
 
 
+async def test_models_lose_numbers_that_are_not_their_own(engine: AsyncEngine) -> None:
+    """
+    Up to this revision every model had the metrics of the ensemble and the
+    threshold of the autoencoder
+    """
+    async with engine.begin() as connection:
+        await connection.run_sync(
+            lambda sync: command.upgrade(alembic_config(sync), "7be69f47c102")
+        )
+        for i, model_type in enumerate(("autoencoder", "random_forest")):
+            await connection.execute(
+                text(ADD_MODEL),
+                {
+                    "id": f"{i:032}",
+                    "created_at": "2026-12-22 15:00:00",
+                    "model_type": model_type,
+                    "version": "a",
+                },
+            )
+        await connection.execute(
+            text(
+                "UPDATE model_metadata SET metrics = '{\"f1\": 1.0}', threshold = 0.5"
+            )
+        )
+
+    await upgrade_database(engine)
+
+    async with engine.connect() as connection:
+        models = await connection.execute(
+            text("SELECT metrics, threshold FROM model_metadata ORDER BY model_type")
+        )
+        assert [tuple(model) for model in models] == [("{}", 0.5), ("{}", None)]
+
+
 async def test_second_upgrade_changes_nothing(engine: AsyncEngine) -> None:
     """
     Every start of the backend runs the upgrade
@@ -250,14 +284,14 @@ def test_training_can_be_the_first_to_use_the_database(
     for name in ("ae.onnx", "rf.onnx", "if.onnx"):
         (tmp_path / name).write_bytes(name.encode())
 
-    asyncio.run(_write_metadata(tmp_path, 300, {"f1": 1.0}, None, 0.5))
+    asyncio.run(_write_metadata(tmp_path, 300, None, None, 0.5))
 
     async def verify() -> None:
         engine = create_async_engine(url)
         await _check(engine)
         async with engine.connect() as connection:
             active = await connection.execute(text(ACTIVE_MODELS))
-            assert len(active.all()) == 3
+            assert len(active.all()) == 4
         await engine.dispose()
 
     asyncio.run(verify())

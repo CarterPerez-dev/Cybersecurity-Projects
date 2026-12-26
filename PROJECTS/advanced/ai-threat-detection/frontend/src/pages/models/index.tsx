@@ -11,10 +11,12 @@
 // the current detection mode. A retrain button triggers the
 // mutation, is disabled with a spinning icon while a retrain
 // runs, and has the outcome of the last one next to it.
-// ModelCard renders each ActiveModel entry with model_type,
-// version, training_samples, optional threshold to 4
-// decimals, and a metrics section listing all numeric metric
-// key-value pairs. Empty state prompts retraining, unless
+// ModelCard renders each ActiveModel entry, first the ensemble
+// and then its models, with model_type, version,
+// training_samples, optional threshold to 4 decimals, and a
+// metrics section listing all numeric metric key-value pairs.
+// They were measured on requests kept out of the training.
+// Empty state prompts retraining, unless
 // models are loaded that the database knows nothing about.
 // Shows a LoadError if the status cannot be loaded. Connects
 // to api/hooks/useModels, api/types/models.types,
@@ -64,7 +66,9 @@ function ModelCard({ model }: { model: ActiveModel }): React.ReactElement {
 
       {Object.keys(model.metrics).length > 0 && (
         <div className={styles.metrics}>
-          <span className={styles.metricsTitle}>Metrics</span>
+          <span className={styles.metricsTitle}>
+            On requests held out of training
+          </span>
           {Object.entries(model.metrics)
             .filter(([, val]) => typeof val === 'number')
             .map(([key, val]) => (

@@ -157,13 +157,16 @@ async def test_models_retrained_from_attacks_leave_visitors_alone(
         "passed_gates": True,
         "error": None,
     }
-    assert {model["model_type"]
-            for model in status["active_models"]} == {
-                "autoencoder",
-                "random_forest",
-                "isolation_forest"
-            }
-    assert all(model["training_samples"] > ATTACKS for model in status["active_models"])
+    active = status["active_models"]
+    assert [model["model_type"] for model in active] == [
+        "ensemble",
+        "autoencoder",
+        "isolation_forest",
+        "random_forest",
+    ]
+    assert all(model["training_samples"] > ATTACKS for model in active)
+    assert all(0 <= model["metrics"]["f1"] <= 1 for model in active)
+    assert [model["threshold"] is None for model in active] == [True, False, True, True]
 
     models = InferenceEngine(str(model_dir))
     visits = await _watch(_lines(PAGES, VISITS, TUESDAY), db_engine, models)

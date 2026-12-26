@@ -597,7 +597,7 @@ With the default `AE_THRESHOLD_PERCENTILE` of 99.5, the 99.5th percentile of rec
 
 ### Ensemble Validation and Quality Gates
 
-After training, `validate_ensemble` in `validation.py` tests the full ensemble against a held-out test set:
+After training, `validate_ensemble` in `validation.py` tests the full ensemble, and then each model alone, against a held-out test set:
 
 ```python
 def validate_ensemble(
@@ -607,18 +607,20 @@ def validate_ensemble(
     engine = InferenceEngine(model_dir=str(model_dir))
     raw_scores = engine.predict(X_test.astype(np.float32))
 
-    fused = np.array([
-        fuse_scores(scores, weights)
-        for scores in normalize_predictions(raw_scores, engine.threshold)
-    ])
-    y_pred = (fused >= BINARY_THRESHOLD).astype(np.int32)
+    normalized = normalize_predictions(raw_scores, engine.threshold)
+    fused = np.array([fuse_scores(scores, weights) for scores in normalized])
 
-    prec = float(precision_score(y_test, y_pred, zero_division=0))
-    rec = float(recall_score(y_test, y_pred, zero_division=0))
-    f1_val = float(f1_score(y_test, y_pred, zero_division=0))
-    pr_auc_val = float(average_precision_score(y_test, fused))
+    metrics = classification_metrics(y_test, fused)
+    model_metrics = {
+        model: classification_metrics(
+            y_test, np.array([scores[model] for scores in normalized])
+        )
+        for model in raw_scores
+    }
     ...
 ```
+
+`classification_metrics` turns scores into precision, recall, F1, PR-AUC, and ROC-AUC. Only the numbers of the ensemble go through the quality gates. Those of the single models are there for you: the Models page shows them next to each other, so you can see what a model contributes and which one you could do without.
 
 The orchestrator passes the configured ensemble weights as `ensemble_weights`, so the gates judge the ensemble that will score live traffic.
 

@@ -99,11 +99,13 @@ Each model brings a different perspective:
 
 **Random Forest (40% weight)** - Trained on labeled data (both normal and attack samples). Good at classifying known attack types with high precision. Uses SMOTE oversampling to handle the class imbalance problem (attacks are rare compared to normal traffic). Can't catch attack types it wasn't trained on.
 
-**Isolation Forest (20% weight)** - Another unsupervised approach that isolates anomalies by random partitioning. Anomalies require fewer splits to isolate because they sit in sparse regions of the feature space. Gets lower weight because it overlaps somewhat with the autoencoder's anomaly detection capability but uses a fundamentally different algorithm (tree-based vs. neural network).
+**Isolation Forest (20% weight)** - Another unsupervised approach that isolates anomalies by random partitioning. Anomalies require fewer splits to isolate because they sit in sparse regions of the feature space. Gets the lowest weight because it has a blind spot.
+
+That blind spot is worth understanding. A tree can only split on a feature that varies in its training data. `has_attack_pattern`, `has_double_encoding`, and `is_known_scanner` are 0 in all ordinary traffic, so no tree of the forest ever looks at them, and those are the features that give away every generated attack. Compare the cards on the Models page: alone, the forest finds only about a quarter of these attacks. The autoencoder was trained on the same requests and finds them all, because a feature that was always 0 and is suddenly 1 makes a large reconstruction error. What the forest does see is unusual combinations of the features that do vary, such as request rates, path lengths, and response sizes.
 
 ### Why It Matters
 
-In 2014, JPMorgan Chase was breached through a compromised web server. Their IDS flagged the initial access, but a single model's alert was classified as a false positive and ignored. The attackers maintained access for two months, eventually compromising 76 million household records. Ensemble systems make this kind of single-model failure less likely because multiple independent models would need to agree that traffic is benign.
+In 2013, attackers planted card-stealing malware in Target's network. According to Bloomberg Businessweek, Target's detection system noticed it and alerted the security team, which had time to stop the theft and did not act. About 40 million card numbers were stolen. An alert is only worth something if the people who read it believe it, and they stop believing a detector that is often wrong. A single model has to choose between missing attacks and raising false alarms. An ensemble raises an alert when several independent views agree, so it can be strict without crying wolf.
 
 ### How Scores Are Combined
 

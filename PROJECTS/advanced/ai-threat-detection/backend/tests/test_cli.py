@@ -321,9 +321,9 @@ class TestCLITrain:
         assert "Model metadata saved to database" in result.output
         assert {path.name for path in models.iterdir()} == MODEL_TYPES.keys()
         assert _active_models(tmp_path / "site.db") == {
-            (str(models / name),
+            (str(path),
              8)
-            for name in MODEL_TYPES
+            for path in [models, *models.iterdir()]
         }
 
     def test_output_dir_leaves_the_models_in_use_alone(
@@ -346,7 +346,11 @@ class TestCLITrain:
         assert "Model metadata saved" not in result.output
         assert f"loads its models from {settings.model_dir}" in result.output
         assert _active_models(tmp_path / "site.db") == in_use
-        assert in_use == {(f"{settings.model_dir}/{name}", 8) for name in MODEL_TYPES}
+        assert in_use == {
+            (str(path),
+             8)
+            for path in [Path(settings.model_dir), *Path(settings.model_dir).iterdir()]
+        }
 
     def test_model_dir_can_be_spelled_out(self, tmp_path: Path) -> None:
         """

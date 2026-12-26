@@ -228,7 +228,7 @@ class TestMLIntegration:
         redis = fakeredis.aioredis.FakeRedis(decode_responses = True)
         sessions = async_sessionmaker(db_engine, class_ = AsyncSession)
         async with sessions() as session:
-            await save_model_metadata(session, trained_model_dir, 200, {})
+            await save_model_metadata(session, trained_model_dir, 200)
         pipeline = Pipeline(
             redis_client = redis,
             rule_engine = RuleEngine(),
