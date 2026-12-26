@@ -48,30 +48,34 @@ target_link_libraries(hashcracker
     PRIVATE hashcracker_lib Boost::program_options project_warnings
 )
 
-include(FetchContent)
-FetchContent_Declare(googletest
-    GIT_REPOSITORY https://github.com/google/googletest.git
-    GIT_TAG v1.15.2
-    GIT_SHALLOW TRUE
-    SYSTEM
-)
-FetchContent_MakeAvailable(googletest)
-enable_testing()
+option(BUILD_TESTING "Download GoogleTest and build the tests" ON)
 
-set(HASHCRACKER_TESTS
-    tests/test_hashers.cpp
-    tests/test_hash_detector.cpp
-    tests/test_dictionary_attack.cpp
-    tests/test_bruteforce_attack.cpp
-    tests/test_rules.cpp
-    tests/test_engine.cpp
-)
+if(BUILD_TESTING)
+    include(FetchContent)
+    FetchContent_Declare(googletest
+        GIT_REPOSITORY https://github.com/google/googletest.git
+        GIT_TAG v1.15.2
+        GIT_SHALLOW TRUE
+        SYSTEM
+    )
+    FetchContent_MakeAvailable(googletest)
+    enable_testing()
 
-add_executable(hashcracker_tests ${HASHCRACKER_TESTS})
-target_link_libraries(hashcracker_tests
-    PRIVATE hashcracker_lib GTest::gtest_main
-)
-include(GoogleTest)
-gtest_discover_tests(hashcracker_tests
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-)
+    set(HASHCRACKER_TESTS
+        tests/test_hashers.cpp
+        tests/test_hash_detector.cpp
+        tests/test_dictionary_attack.cpp
+        tests/test_bruteforce_attack.cpp
+        tests/test_rules.cpp
+        tests/test_engine.cpp
+    )
+
+    add_executable(hashcracker_tests ${HASHCRACKER_TESTS})
+    target_link_libraries(hashcracker_tests
+        PRIVATE hashcracker_lib GTest::gtest_main
+    )
+    include(GoogleTest)
+    gtest_discover_tests(hashcracker_tests
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+endif()

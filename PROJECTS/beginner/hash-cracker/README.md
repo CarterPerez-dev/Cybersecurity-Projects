@@ -30,9 +30,11 @@
 ```bash
 curl -fsSL https://angelamos.com/hashcracker/install.sh | bash
 hashcracker --hash 5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8 \
-  --wordlist wordlists/10k-most-common.txt
-# ✔ CRACKED: password
+  --wordlist ~/.local/share/hashcracker/wordlists/10k-most-common.txt
+# CRACKED: password
 ```
+
+The installer brings what the build needs, puts `hashcracker` on your PATH, and copies the wordlists to `~/.local/share/hashcracker/wordlists`. It is written in C++23 and needs GCC 14 or newer. On Ubuntu 24.04, where the default is older, the installer adds GCC 14 next to it.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
@@ -50,8 +52,8 @@ Try these — all crack instantly against the included wordlist:
 | `ed9d3d832af899035363a69fd53cd3be8f71501c` | SHA1 | shadow |
 
 ```bash
-hashcracker --hash 8621ffdbc5698829397d97767ac13db3 --wordlist wordlists/10k-most-common.txt
-hashcracker --hash ed9d3d832af899035363a69fd53cd3be8f71501c --wordlist wordlists/10k-most-common.txt --rules
+hashcracker --hash 8621ffdbc5698829397d97767ac13db3 --wordlist ~/.local/share/hashcracker/wordlists/10k-most-common.txt
+hashcracker --hash ed9d3d832af899035363a69fd53cd3be8f71501c --wordlist ~/.local/share/hashcracker/wordlists/10k-most-common.txt --rules
 hashcracker --hash 5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8 --bruteforce --charset lower --max-length 8
 ```
 
