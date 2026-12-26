@@ -99,7 +99,7 @@ _print_banner() {
     local timestamp
     timestamp=$(date '+%Y-%m-%d %H:%M:%S %Z')
     local hostname
-    hostname=$(hostname 2>/dev/null || echo "unknown")
+    hostname=$(uname -n 2>/dev/null || echo "unknown")
 
     printf '\n'
     printf '%b' "$CYAN"

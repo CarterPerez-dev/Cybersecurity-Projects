@@ -456,7 +456,7 @@ emit_html_report() {
     local timestamp
     timestamp=$(date '+%Y-%m-%d %H:%M:%S %Z')
     local hostname
-    hostname=$(hostname 2>/dev/null || echo "unknown")
+    hostname=$(uname -n 2>/dev/null || echo "unknown")
 
     _emit_html_head
     _emit_html_header "$timestamp" "$hostname"

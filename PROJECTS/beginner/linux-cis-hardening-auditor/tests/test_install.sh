@@ -7,8 +7,9 @@
 # Runs install.sh from a copy of the project into a temporary PREFIX and
 # uses the installed command the way a user would: from another
 # directory, and after the copy it was installed from is gone. Also
-# checks that installing again leaves no old files behind, that sudo is
-# used only when PREFIX is not writable, that a run without a terminal
+# checks that asking for help or mistyping an option installs nothing,
+# that installing again leaves no old files behind, that sudo is used
+# only when PREFIX is not writable, that a run without a terminal
 # neither stops at the offer to install shellcheck nor takes its stdin
 # for an answer, and that the installer fails when Bash is too old or
 # the installed command cannot start. sudo is always a stand-in that
@@ -30,7 +31,26 @@ _copy_project() {
 _install() {
     INSTALL_STATUS=0
     INSTALL_OUTPUT=$(HOME="${TEST_ROOT}/home" PREFIX="${TEST_ROOT}/prefix" \
-        bash "${TEST_ROOT}/clone/install.sh" < <(printf '%b' "${1:-}") 2>&1) || INSTALL_STATUS=$?
+        bash "${TEST_ROOT}/clone/install.sh" "${@:2}" < <(printf '%b' "${1:-}") 2>&1) || INSTALL_STATUS=$?
+}
+
+test_installer_options_install_nothing() {
+    local option
+    setup_test_root
+    _copy_project
+    for option in -h --help; do
+        CURRENT_TEST="test_installer_options_install_nothing (${option})"
+        _install "" "$option"
+        assert_equals "installer exit code" "0" "$INSTALL_STATUS"
+        assert_contains "output" "./install.sh [options]" "$INSTALL_OUTPUT"
+        assert_missing "${TEST_ROOT}/prefix"
+    done
+
+    CURRENT_TEST="test_installer_options_install_nothing (unknown option)"
+    _install "" --hlep
+    assert_equals "installer exit code" "1" "$INSTALL_STATUS"
+    assert_contains "output" "unknown option: --hlep" "$INSTALL_OUTPUT"
+    assert_missing "${TEST_ROOT}/prefix"
 }
 
 test_installed_command_runs_without_the_clone() {
@@ -87,7 +107,7 @@ test_installer_finishes_without_a_terminal() {
     _copy_project
     stub_command apt-get "exit 0"
     rm "${TEST_ROOT}/stub-bin/shellcheck"
-    for tool in awk bash cat chmod cp date dirname env grep hostname ln mkdir readlink rm sed stat; do
+    for tool in awk bash cat chmod cp date dirname env grep ln mkdir readlink rm sed stat uname; do
         ln -s "$(PATH="$ORIGINAL_PATH" command -v "$tool")" "${TEST_ROOT}/stub-bin/${tool}"
     done
 

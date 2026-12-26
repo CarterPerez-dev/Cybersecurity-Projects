@@ -79,7 +79,7 @@ emit_json_report() {
     local timestamp
     timestamp=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
     local hn
-    hn=$(hostname 2>/dev/null || echo "unknown")
+    hn=$(uname -n 2>/dev/null || echo "unknown")
     local total=$((TOTAL_PASS + TOTAL_FAIL + TOTAL_WARN + TOTAL_SKIP))
 
     printf '{\n'

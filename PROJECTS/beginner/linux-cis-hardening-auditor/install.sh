@@ -23,6 +23,28 @@ INSTALL_DIR="${PREFIX}/bin"
 LIB_DIR="${PREFIX}/lib/${PROJECT}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+usage() {
+    cat << USAGE
+install.sh: install ${PROJECT}
+
+  ./install.sh [options]
+
+Copies the tool to ${LIB_DIR} and links
+${INSTALL_DIR}/${PROJECT} to it. Uses sudo only when ${PREFIX} is not writable.
+For another place: PREFIX="\$HOME/.local" ./install.sh
+
+options:
+  -h, --help     this help
+USAGE
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        *) fail "unknown option: $1 (try --help)" ;;
+    esac
+done
+
 echo -e "${BOLD}${CYAN}"
 cat << 'BANNER'
    _____ ___ ____    _             _ _ _
@@ -43,7 +65,7 @@ check_bash_version() {
 }
 
 check_dependencies() {
-    local deps=(grep awk sed stat date hostname)
+    local deps=(grep awk sed stat date uname)
     local missing=()
 
     for dep in "${deps[@]}"; do
