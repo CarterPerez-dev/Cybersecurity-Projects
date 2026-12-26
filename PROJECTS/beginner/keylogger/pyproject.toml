@@ -27,7 +27,7 @@ macos = [
 dev = [
     "pytest==9.0.3",
     "ruff==0.14.14",
-    "mypy==1.19.1",
+    "mypy==2.4.1",
     "pylint==4.0.9",
     "types-requests==2.32.4.20260107",
     "yang-fmt==1.0.0",
