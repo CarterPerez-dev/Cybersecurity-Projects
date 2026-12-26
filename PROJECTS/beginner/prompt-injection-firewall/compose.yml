@@ -3,6 +3,14 @@
 
 name: not-sandboxed-arena
 
+# Every request writes a line, and Docker keeps them all unless it is
+# given a limit.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
 services:
   arena:
     build:
@@ -11,9 +19,14 @@ services:
     container_name: not-sandboxed-arena-api
     image: not-sandboxed-arena-api:latest
     restart: always
+    logging: *logging
     environment:
       - NS_AUDIT_PATH=${NS_AUDIT_PATH:-}
       - NS_BYPASS_PATH=${NS_BYPASS_PATH:-}
+      # Session limits count the visitor address nginx passes on. This
+      # container publishes no port, so nginx is the only way in. Trusting
+      # "*" would let a visitor choose the address it is counted under.
+      - FORWARDED_ALLOW_IPS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
     networks:
       - arena
     read_only: true
@@ -47,11 +60,11 @@ services:
       dockerfile: infra/docker/vite.prod.dockerfile
       args:
         - VITE_API_URL=${VITE_API_URL:-/api}
-        - VITE_APP_TITLE=${VITE_APP_TITLE:-not-sandboxed arena}
         - VITE_SITE_URL=${VITE_SITE_URL:-}
     container_name: not-sandboxed-arena-nginx
     image: not-sandboxed-arena-nginx:latest
     restart: always
+    logging: *logging
     ports:
       - "127.0.0.1:${NS_UI_PORT:-33572}:80"
     depends_on:

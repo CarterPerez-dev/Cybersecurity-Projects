@@ -56,23 +56,30 @@ def escalate(
     ]
 
 
+def forcing(
+    findings: Sequence[Finding],
+    policy: Policy,
+) -> tuple[Finding,
+           ...]:
+    """
+    The findings that force a block, which are every invariant violation
+    and every scored finding that reaches the threshold
+
+    INFO is a notice, so no threshold can make it block
+    """
+    threshold = max(policy.block_threshold, Severity.LOW)
+    return tuple(
+        finding for finding in findings
+        if finding.invariant or finding.severity >= threshold
+    )
+
+
 def decide(
     findings: Sequence[Finding],
     policy: Policy,
 ) -> Decision:
     """
-    Resolve findings into a decision, keeping invariant violations out
-    of the scored comparison entirely
+    Resolve findings into a decision, which is to block as soon as one
+    of them forces it
     """
-    if any(finding.invariant for finding in findings):
-        return Decision.BLOCK
-
-    scored = [
-        finding.severity
-        for finding in findings
-        if not finding.invariant and finding.severity > Severity.INFO
-    ]
-    if scored and max(scored) >= policy.block_threshold:
-        return Decision.BLOCK
-
-    return Decision.ALLOW
+    return Decision.BLOCK if forcing(findings, policy) else Decision.ALLOW

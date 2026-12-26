@@ -33,41 +33,47 @@ ui-typecheck:
 ui-build:
     cd frontend && pnpm build
 
-ui-check: ui-lint ui-typecheck ui-build
+ui-test:
+    cd frontend && pnpm test
+
+ui-check: ui-lint ui-typecheck ui-build ui-test
 
 check-all: check ui-check
 
-arena:
+_env file:
+    @[ -f {{quote(file)}} ] || cp {{quote(file + ".example")}} {{quote(file)}}
+
+arena: (_env ".env")
     docker compose -f compose.yml --env-file .env up -d --build
 
-arena-down:
+arena-down: (_env ".env")
     docker compose -f compose.yml --env-file .env down
 
-arena-logs:
+arena-logs: (_env ".env")
     docker compose -f compose.yml --env-file .env logs -f
 
-arena-dev:
+arena-dev: (_env ".env.development")
     docker compose -f dev.compose.yml --env-file .env.development \
         up --build
 
-arena-dev-down:
+arena-dev-down: (_env ".env.development")
     docker compose -f dev.compose.yml --env-file .env.development down
 
-tunnel:
+tunnel: (_env ".env")
     docker compose -f compose.yml -f cloudflared.compose.yml \
         --env-file .env up -d --build
 
-tunnel-down:
+tunnel-down: (_env ".env")
     docker compose -f compose.yml -f cloudflared.compose.yml \
         --env-file .env down
 
-audit-tail:
+audit-tail: (_env ".env")
     docker compose -f compose.yml --env-file .env exec arena \
         tail -n 20 /var/lib/not-sandboxed/audit.jsonl
 
-bypasses-export dest="bypasses.jsonl":
+bypasses-export dest="bypasses.jsonl": (_env ".env")
     docker compose -f compose.yml --env-file .env exec -T arena \
-        cat /var/lib/not-sandboxed/bypasses.jsonl > {{dest}}
+        cat /var/lib/not-sandboxed/bypasses.jsonl > {{quote(dest)}}
 
 harvest source="bypasses.jsonl" root="bench/corpus":
-    uv run python -m not_sandboxed.arena.harvest {{source}} {{root}}
+    uv run python -m not_sandboxed.arena.harvest {{quote(source)}} {{quote(root)}}

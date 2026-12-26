@@ -23,11 +23,9 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 COPY frontend/ .
 
 ARG VITE_API_URL=/api
-ARG VITE_APP_TITLE="My App"
 ARG VITE_SITE_URL=""
 
 ENV VITE_API_URL=${VITE_API_URL} \
-    VITE_APP_TITLE=${VITE_APP_TITLE} \
     VITE_SITE_URL=${VITE_SITE_URL}
 
 RUN pnpm build

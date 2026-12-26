@@ -89,7 +89,7 @@ uv sync
 just check
 ```
 
-That runs ruff, mypy in strict mode, a format check, and 887 tests. It should be green before you change anything, so that when it is red you know it was you.
+That runs ruff, mypy in strict mode, a format check, and 1911 tests. It should be green before you change anything, so that when it is red you know it was you.
 
 **See the firewall make a decision:**
 
@@ -133,6 +133,8 @@ Then open `http://127.0.0.1:33572`. Six levels. Level 1 has no firewall at all, 
 just arena-down
 ```
 
+The recipes keep their settings in `.env`, and the first one you run creates it from `.env.example`. The values in there work as they are.
+
 ## Project structure
 
 ```
@@ -146,9 +148,11 @@ prompt-injection-firewall/
 │   ├── audit.py             JSONL records that carry no attacker content
 │   ├── config.py            Every constant. No magic numbers anywhere else
 │   ├── normalize/
-│   │   ├── unicode.py       Tag block, zero-width, bidi, confusables, NFKC
+│   │   ├── unicode.py       Tag block, invisible characters, bidi, confusables, NFKC
 │   │   ├── unwrap.py        Transport decoding, whole-span and embedded
-│   │   └── views.py         The bounded closure shared by three layers
+│   │   ├── views.py         The bounded closure shared by three layers
+│   │   ├── encodings.py     Every shape a registered secret can take
+│   │   └── links.py         Every address in a text, as a client reads it
 │   ├── layers/
 │   │   ├── normalize.py     Reports what it had to do to read the text
 │   │   ├── ingress.py       Scored. The only layer that can be wrong
@@ -161,7 +165,7 @@ prompt-injection-firewall/
 ├── bench/
 │   ├── runner.py            Detection, false positives, two-number ablation
 │   └── corpus/              12 attack classes, 5 benign classes
-├── tests/                   887 tests
+├── tests/                   1911 tests
 ├── frontend/                The arena UI
 └── learn/                   You are here
 ```

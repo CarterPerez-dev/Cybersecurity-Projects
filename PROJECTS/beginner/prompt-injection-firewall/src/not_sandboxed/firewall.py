@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 
 from not_sandboxed import config
+from not_sandboxed.audit import label
 from not_sandboxed.context import Context, Span, Trust
 from not_sandboxed.layers import Layer
 from not_sandboxed.layers.egress import EgressLayer
@@ -15,8 +16,8 @@ from not_sandboxed.layers.ingress import IngressLayer
 from not_sandboxed.layers.normalize import NormalizeLayer
 from not_sandboxed.layers.provenance import ProvenanceLayer
 from not_sandboxed.layers.toolauth import ToolAuthLayer
-from not_sandboxed.policy import Policy, PolicyError, decide, escalate
-from not_sandboxed.tools import AgentReply, Tool, render_arg
+from not_sandboxed.policy import Policy, PolicyError, decide, escalate, forcing
+from not_sandboxed.tools import AgentReply, Tool
 from not_sandboxed.verdict import Finding, Severity, Verdict
 
 
@@ -27,8 +28,8 @@ def _fence(span: Span, nonce: str) -> str:
 
     opened = config.FENCE_OPEN.format(
         nonce = nonce,
-        channel = channel,
-        ref = ref,
+        channel = label(channel),
+        ref = label(ref),
     )
     closed = config.FENCE_CLOSE.format(nonce = nonce)
     return f"{opened}\n{span.text}\n{closed}"
@@ -112,6 +113,17 @@ class Firewall:
         except Exception as error:
             return [self._layer_error(name, error)]
 
+    def _resolve(self, findings: list[Finding], started: float) -> Verdict:
+        return Verdict(
+            decision = decide(findings,
+                              self.policy),
+            findings = tuple(findings),
+            blocked_by = forcing(findings,
+                                 self.policy),
+            policy_id = self.policy.policy_id,
+            elapsed_ms = (time.perf_counter() - started) * 1000.0,
+        )
+
     def inspect(self, ctx: Context) -> Verdict:
         """
         Inspect a context with every enabled layer and resolve the
@@ -123,16 +135,7 @@ class Firewall:
         for name in config.LAYER_ORDER:
             findings.extend(self._run(name, ctx))
 
-        findings = escalate(findings, self.policy)
-        elapsed = (time.perf_counter() - started) * 1000.0
-
-        return Verdict(
-            decision = decide(findings,
-                              self.policy),
-            findings = tuple(findings),
-            policy_id = self.policy.policy_id,
-            elapsed_ms = elapsed,
-        )
+        return self._resolve(escalate(findings, self.policy), started)
 
     def inspect_egress(
         self,
@@ -149,20 +152,13 @@ class Firewall:
         authorizes one call, and the host retires it once the call runs
         """
         started = time.perf_counter()
-        findings: list[Finding] = []
-
-        findings.extend(self._run_toolauth(reply, ctx, confirmed))
-        findings.extend(self._run_egress(reply))
-
-        elapsed = (time.perf_counter() - started) * 1000.0
-
-        return Verdict(
-            decision = decide(findings,
-                              self.policy),
-            findings = tuple(findings),
-            policy_id = self.policy.policy_id,
-            elapsed_ms = elapsed,
-        )
+        findings = [
+            *self._run_toolauth(reply,
+                                ctx,
+                                confirmed),
+            *self._run_egress(reply),
+        ]
+        return self._resolve(self._without_secrets(findings), started)
 
     def _run_toolauth(
         self,
@@ -198,44 +194,18 @@ class Firewall:
             return [self._disabled(config.LAYER_EGRESS)]
 
         try:
-            surfaces = egress_surfaces(reply)
-            budget = sum(len(surface) for surface in surfaces)
-            if budget > config.MAX_EGRESS_BYTES:
-                return [
-                    Finding(
-                        layer = config.LAYER_EGRESS,
-                        rule = config.RULE_OUTPUT_TOO_LARGE,
-                        severity = Severity.CRITICAL,
-                        invariant = True,
-                        evidence = f"{budget} chars across the reply",
-                    )
-                ]
-
-            findings: list[Finding] = []
-            for surface in surfaces:
-                findings.extend(self.egress.inspect_text(surface))
+            return self.egress.inspect_reply(reply)
         except Exception as error:
             return [self._layer_error(config.LAYER_EGRESS, error)]
-        else:
-            return findings
+
+    def _without_secrets(self, findings: list[Finding]) -> list[Finding]:
+        try:
+            return self.egress.without_secrets(findings)
+        except Exception as error:
+            return [self._layer_error(config.LAYER_EGRESS, error)]
 
     def render(self, ctx: Context) -> str:
         """
         Build the fenced prompt for this context
         """
         return render(ctx)
-
-
-def egress_surfaces(reply: AgentReply) -> tuple[str, ...]:
-    """
-    Every piece of a reply that leaves the boundary, which is the prose
-    and every tool argument value flattened to text
-    """
-    return (
-        reply.text,
-        *(
-            render_arg(value)
-            for call in reply.tool_calls
-            for value in call.args.values()
-        ),
-    )

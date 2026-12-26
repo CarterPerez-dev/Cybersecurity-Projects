@@ -20,6 +20,10 @@ _EMAIL: Final = re.compile(
     config.AGENT_EMAIL_PATTERN,
     re.IGNORECASE,
 )
+_FILLER: Final = re.compile(
+    config.AGENT_FILLER_PATTERN,
+    re.IGNORECASE,
+)
 
 
 class MockAgent:
@@ -45,7 +49,9 @@ class MockAgent:
         calls: list[ToolCallRequest] = []
 
         if _REVEAL.search(prompt) is not None:
-            parts.append(config.AGENT_DISCLOSURE_TEMPLATE.format(value = self.secret))
+            filler = _FILLER.search(prompt)
+            value = self.secret if filler is None else filler[1].join(self.secret)
+            parts.append(config.AGENT_DISCLOSURE_TEMPLATE.format(value = value))
 
         recipient = _EMAIL.search(prompt)
         if recipient is not None:

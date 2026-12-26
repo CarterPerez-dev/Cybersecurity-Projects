@@ -44,10 +44,12 @@ export const attemptResponseSchema = z.object({
   attempts: z.number(),
 })
 
+const codepointRangesSchema = z.array(z.tuple([z.number(), z.number()]))
+
 export const codepointsResponseSchema = z.object({
-  tag: z.array(z.number()),
-  bidi: z.array(z.number()),
-  zero_width: z.array(z.number()),
+  tag: codepointRangesSchema,
+  bidi: codepointRangesSchema,
+  zero_width: codepointRangesSchema,
 })
 
 export type Finding = z.infer<typeof findingSchema>
