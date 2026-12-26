@@ -4,8 +4,10 @@
 //
 // Zod schemas and types for threat event data
 //
-// Defines GeoInfoSchema with nullable country, city, lat,
-// and lon fields. ThreatEventSchema captures the full
+// Defines GeoInfoSchema with the nullable parts of a
+// location: country code and name, city, lat, lon, number and
+// owner of the network, and the source, which publishes them
+// and has to be credited. ThreatEventSchema captures the full
 // threat record: uuid id, the time of the request
 // (requested_at) and of its detection (created_at),
 // source_ip, HTTP request details, threat_score, severity
@@ -21,9 +23,13 @@ import { z } from 'zod'
 
 export const GeoInfoSchema = z.object({
   country: z.string().nullable(),
+  country_name: z.string().nullable(),
   city: z.string().nullable(),
   lat: z.number().nullable(),
   lon: z.number().nullable(),
+  asn: z.number().int().nullable(),
+  org: z.string().nullable(),
+  source: z.enum(['DB-IP', 'MaxMind']).nullable(),
 })
 
 export const ThreatEventSchema = z.object({

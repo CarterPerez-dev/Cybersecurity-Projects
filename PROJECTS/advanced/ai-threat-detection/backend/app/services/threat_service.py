@@ -28,6 +28,7 @@ Connects to:
   core/redaction          - redact_query, redact_url
   core/features/matcher   - MAX_INSPECTED_CHARS
   core/detection/ensemble - classify_severity for create
+  core/enrichment/geoip   - GeoResult without a location
   core/ingestion/pipeline - ScoredRequest input type
   api/threats             - called from list/detail
                              endpoints
@@ -42,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col
 
 from app.core.detection.ensemble import classify_severity
+from app.core.enrichment.geoip import GeoResult
 from app.core.features.matcher import MAX_INSPECTED_CHARS
 from app.core.ingestion.pipeline import ScoredRequest
 from app.core.redaction import redact_query, redact_url
@@ -80,9 +82,13 @@ def _to_response(event: ThreatEvent) -> ThreatEventResponse:
         component_scores = event.component_scores,
         geo = GeoInfo(
             country = event.geo_country,
+            country_name = event.geo_country_name,
             city = event.geo_city,
             lat = event.geo_lat,
             lon = event.geo_lon,
+            asn = event.geo_asn,
+            org = event.geo_org,
+            source = event.geo_source,  # type: ignore[arg-type]
         ),
         matched_rules = event.matched_rules,
         model_version = event.model_version,
@@ -166,6 +172,7 @@ async def create_threat_event(
     cutting values the client controls down to what their columns hold
     and masking credentials
     """
+    geo = scored.geo or GeoResult()
     event = ThreatEvent(
         requested_at = scored.entry.timestamp,
         source_ip = scored.entry.ip[: SOURCE_IP_LENGTH],
@@ -185,10 +192,14 @@ async def create_threat_event(
             **scored.rule_result.component_scores,
             **(scored.ml_scores or {}),
         },
-        geo_country = (scored.geo.country if scored.geo else None),
-        geo_city = (scored.geo.city if scored.geo else None),
-        geo_lat = (scored.geo.lat if scored.geo else None),
-        geo_lon = (scored.geo.lon if scored.geo else None),
+        geo_country = geo.country,
+        geo_country_name = geo.country_name,
+        geo_city = geo.city,
+        geo_lat = geo.lat,
+        geo_lon = geo.lon,
+        geo_asn = geo.asn,
+        geo_org = geo.org,
+        geo_source = geo.source,
         feature_vector = scored.feature_vector,
         matched_rules = (scored.rule_result.matched_rules or None),
         model_version = scored.model_version,

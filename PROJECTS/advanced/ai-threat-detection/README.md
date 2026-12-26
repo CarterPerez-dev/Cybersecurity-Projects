@@ -30,6 +30,7 @@
 - 4-stage async pipeline: parse raw logs, extract 35-dimensional feature vectors, score with rules + ML, dispatch alerts
 - Rule engine with ModSecurity CRS-inspired patterns (SQLi, XSS, path traversal, command injection, Log4Shell, SSRF) matched against the URL-decoded request, plus rules for scanners, brute force, and floods
 - Real-time WebSocket alert feed with live severity scoring and threat classification
+- Shows the country, city, and network an attack came from, with free databases that need no account
 - Auto-trains on first deploy with synthetic data, retrains from the dashboard on your own traffic
 - Deploys as a Docker sidecar alongside any nginx-based infrastructure with zero code changes
 
@@ -42,7 +43,7 @@ cp .env.example .env
 docker compose -f dev.compose.yml up -d
 ```
 
-First startup takes ~2 minutes while models train. After that, models persist to a volume and subsequent starts are instant.
+First startup takes ~2 minutes while models train, and downloads the [databases for locations](#locations) (65 MB). After that, both persist to volumes and subsequent starts are instant.
 
 Once healthy, visit `http://localhost:46969` for the dashboard. All ports are bound to 127.0.0.1, so other machines cannot reach this stack.
 
@@ -64,11 +65,13 @@ Attack modes: `normal`, `sqli`, `xss`, `traversal`, `cmdi`, `log4shell`, `ssrf`,
 
 Every attack payload raises an alert. A flood is more than 300 requests from one address within a minute, so `flood` needs a higher count than the default: `python3 dev-log/simulate.py flood -n 500 -d 0`
 
+The simulated clients have the addresses of public DNS servers in several countries. Click an attack on the Threats page to see where it came from. Only some path traversals have no location, because nginx refuses them before it reads who sent them.
+
 The application listens on port 58319. If something else does already, set `DEVLOG_HOST_PORT` in `.env` and add `--target http://localhost:<port>` to the second command.
 
 ## Watch Your Own nginx
 
-The production stack needs a directory with nginx logs in the default `combined` format and a free [MaxMind account](https://www.maxmind.com/en/geolite2/signup) for the locations. Nothing changes on the nginx side.
+The production stack needs a directory with nginx logs in the default `combined` format. Nothing changes on the nginx side.
 
 `just env` creates `.env` with random secrets. If you already have one from the quick start, replace `API_KEY`, `POSTGRES_PASSWORD`, and `REDIS_PASSWORD` in it, because they are placeholders. Then set these:
 
@@ -76,7 +79,6 @@ The production stack needs a directory with nginx logs in the default `combined`
 |----------|-------|
 | `NGINX_LOG_DIR` | Directory that holds `access.log`, usually `/var/log/nginx` |
 | `NGINX_LOG_GID` | Group that may read the log: `stat -c %g /var/log/nginx/access.log` |
-| `GEOIP_ACCOUNT_ID`, `GEOIP_LICENSE_KEY` | From your MaxMind account |
 
 ```bash
 docker compose -f dev.compose.yml down
@@ -86,6 +88,32 @@ docker compose up -d
 The first command stops the stack from the quick start. The dashboard is at `http://localhost:46969` here as well, so only one of the two stacks can run at a time. `http://localhost:46969/api/ready` says `"log": "ok"` if the backend can read the log.
 
 If the nginx runs in a Compose stack of its own and logs to a volume, see [certgames.compose.yml](certgames.compose.yml).
+
+## Locations
+
+Countries, cities, and networks come from the free [City Lite](https://db-ip.com/db/download/ip-to-city-lite) and [ASN Lite](https://db-ip.com/db/download/ip-to-asn-lite) databases of DB-IP. In both stacks, the backend downloads them at its first start and again when they are more than a month old. If that fails, it goes on with the databases it has, or without locations, and tries again every hour and at the next start. The reason is in its log.
+
+DB-IP publishes the databases under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and asks for a link on every page that shows their content. The dashboard has it below each location.
+
+If you have a MaxMind account, the production stack can use GeoLite2 instead, which is updated more often. Set this in `.env` and run `docker compose up -d`:
+
+```bash
+COMPOSE_PROFILES=maxmind
+GEOIP_ACCOUNT_ID=<your-account-id>
+GEOIP_LICENSE_KEY=<your-license-key>
+```
+
+This adds MaxMind's own updater to the stack, which looks for new databases once a week. The backend prefers them to those of DB-IP as long as they are kept up to date. If MaxMind refuses the account, `docker compose logs geoip-updater` says so, and the locations come from DB-IP.
+
+**If your `.env` already has a MaxMind account but no `COMPOSE_PROFILES`,** your stack still runs an older updater, which does not fetch the networks. Add the line and run `docker compose up -d --build` to replace it.
+
+**To change to DB-IP,** make sure that the line is not in `.env`, and remove the updater:
+
+```bash
+docker compose rm -sf geoip-updater
+```
+
+Without the line, Compose does not start an updater, but it does not stop one that is running either, not even with `docker compose down`. The backend goes on with the last GeoLite2 until that is a month old, and uses DB-IP from then on.
 
 ## Stack
 
@@ -186,4 +214,4 @@ This project includes step-by-step learning materials covering security theory, 
 
 ## License
 
-AGPL 3.0
+AGPL 3.0. The location databases are not part of this repository and keep the licenses of their publishers.

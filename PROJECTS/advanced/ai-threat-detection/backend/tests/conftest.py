@@ -6,13 +6,15 @@ Shared pytest fixtures for an installation of its own per
 test, an in-memory SQLite database, and an HTTPX async client
 
 scratch_installation runs every test in an empty directory,
-with the default settings and with a database and a Redis
-address that nothing else uses. Trained models, MLflow runs,
-and the .env file are found relative to the working
-directory. No test can therefore overwrite the models of the
-project or write to a database somebody has configured, and
-no result depends on the environment. mute_redis puts a server
-at the Redis address that never answers. db_engine creates a
+with the default settings and with a database, a Redis, and a
+DB-IP address that nothing else uses. Trained models, MLflow
+runs, GeoIP databases, and the .env file are found relative
+to the working directory. No test can therefore overwrite the
+models of the project, write to a database somebody has
+configured, or download anything, and no result depends on
+the environment. mute_redis puts a server at the Redis address
+that never answers, and dbip_server one at the DB-IP address
+that has databases to download. db_engine creates a
 StaticPool aiosqlite engine with all tables via
 SQLModel.metadata.create_all. db_session yields an
 AsyncSession bound to the shared engine. db_client builds
@@ -28,10 +30,13 @@ Connects to:
   app/core/log_config - PACKAGE_LOGGERS
   app/core/
     redis_manager     - timeout and pause for mute_redis
+    enrichment/dbip   - DOWNLOAD_URL, which no test may use
+  tests/dbip_server   - DbIpServer
 """
 
 import asyncio
 import logging
+import os
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -45,8 +50,10 @@ from sqlmodel import SQLModel
 from app.api.deps import get_session
 from app.config import Settings, settings
 from app.core import redis_manager as redis_manager_module
+from app.core.enrichment import dbip as dbip_module
 from app.core.log_config import PACKAGE_LOGGERS
 from app.factory import create_app
+from tests.dbip_server import DOWNLOAD_PATH, DbIpServer
 
 
 SCRATCH_SETTINGS = {
@@ -61,12 +68,33 @@ SCRATCH_SETTINGS = {
 def scratch_installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """
     Give each test an empty working directory and settings that lead nowhere
-    else, whatever the environment says
+    else, whatever the environment says. A proxy would answer for the servers
+    that the tests start on loopback
     """
     monkeypatch.chdir(tmp_path)
+    for name in [name for name in os.environ if name.lower().endswith("_proxy")]:
+        monkeypatch.delenv(name)
     for name, field in Settings.model_fields.items():
         value = SCRATCH_SETTINGS.get(name, field.default)
         monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(
+        dbip_module,
+        "DOWNLOAD_URL",
+        f"http://127.0.0.1:1{DOWNLOAD_PATH}"
+    )
+
+
+@pytest.fixture
+async def dbip_server(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[DbIpServer]:
+    """
+    A server at the address of DB-IP that has both databases
+    """
+    dbip = DbIpServer()
+    async with await asyncio.start_server(dbip.answer, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        url = f"http://127.0.0.1:{port}{DOWNLOAD_PATH}"
+        monkeypatch.setattr(dbip_module, "DOWNLOAD_URL", url)
+        yield dbip
 
 
 @pytest.fixture(autouse = True)

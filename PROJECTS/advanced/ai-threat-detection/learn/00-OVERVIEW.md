@@ -35,7 +35,7 @@ This project teaches you how ML-powered threat detection works at the infrastruc
 - ONNX Runtime for cross-framework model serving (27% faster than PyTorch on a CPU in [one published test](https://opensource.microsoft.com/blog/2022/04/19/scaling-up-pytorch-inference-serving-billions-of-daily-nlp-inferences-with-onnx-runtime/) with a language model)
 - MLflow experiment tracking for model versioning and metric logging
 - Redis pub/sub for real-time WebSocket relay across multiple backend workers
-- Docker Compose orchestration of a 5-service production stack
+- Docker Compose orchestration of a 4-service production stack
 
 ## Prerequisites
 
@@ -71,7 +71,6 @@ cd Cybersecurity-Projects/PROJECTS/advanced/ai-threat-detection
 # https://github.com/casey/just
 
 # One-time setup: install deps and create .env with random secrets
-# GEOIP credentials are optional for local dev
 just setup
 
 # Start the dev stack (postgres, redis, backend with hot-reload, frontend)
@@ -84,9 +83,9 @@ just devlog-up
 just devlog-simulate mixed 200
 ```
 
-Expected output: Open `http://localhost:46969` in your browser. You should see the dashboard with stat cards showing detected threats, a severity distribution bar, a live alert feed receiving WebSocket events, and ranked lists of top attacker IPs and most targeted paths.
+Expected output: Open `http://localhost:46969` in your browser. You should see the dashboard with stat cards showing detected threats, a severity distribution bar, a live alert feed receiving WebSocket events, and ranked lists of top attacker IPs and most targeted paths. The Threats page lists the attacks. Click one to see the request, the scores behind the verdict, and the country, city, and network it came from. The simulated clients have the addresses of public DNS servers, so you can check that `8.8.8.8` really belongs to Google.
 
-The first start trains the models on generated traffic before the backend comes up, which takes a minute or two. From then on the Models page shows hybrid mode and how the ensemble and each of its three models did on requests that were kept out of the training. Generated traffic is easier to tell apart than real traffic, so do not expect numbers this good from your own logs. The models are in a Docker volume, so later starts skip the training.
+The first start trains the models on generated traffic before the backend comes up, which takes a minute or two. From then on the Models page shows hybrid mode and how the ensemble and each of its three models did on requests that were kept out of the training. Generated traffic is easier to tell apart than real traffic, so do not expect numbers this good from your own logs. The models are in a Docker volume, so later starts skip the training. The databases for the locations are in another one. The backend downloads them from DB-IP when it starts for the first time, which needs no account.
 
 To see what the rules catch on their own, start with an empty model volume and without training. Stop the stack first:
 
@@ -108,7 +107,7 @@ ai-threat-detection/
 │   │   ├── core/
 │   │   │   ├── alerts/        # AlertDispatcher: store + publish scored events
 │   │   │   ├── detection/     # RuleEngine, InferenceEngine, ensemble scoring
-│   │   │   ├── enrichment/    # GeoIP lookups via MaxMind
+│   │   │   ├── enrichment/    # GeoIP lookups, and the databases for them
 │   │   │   ├── features/      # Feature extraction, Redis aggregation, encoding
 │   │   │   └── ingestion/     # Log tailer, parsers, 4-stage pipeline
 │   │   ├── models/            # SQLModel ORM (ThreatEvent, ModelMetadata)
@@ -129,7 +128,7 @@ ai-threat-detection/
 │   └── vite.config.ts
 ├── dev-log/                   # Synthetic nginx traffic generator for testing
 ├── infra/                     # Dockerfiles, redis.conf, vigil.conf for nginx
-├── compose.yml                # Production 5-service stack
+├── compose.yml                # Production 4-service stack
 ├── certgames.compose.yml      # Attaches it to a site in another Compose stack
 ├── dev.compose.yml            # Development stack with hot-reload
 └── justfile                   # Task runner commands
@@ -156,6 +155,9 @@ This is expected if you run the backend outside Docker (`just serve`) without th
 
 **WebSocket alerts not appearing on the dashboard**
 Open `http://localhost:36969/ready`. If it says `"redis": "error"`, the backend cannot use Redis, and a `Redis cannot be used` message in its log (`just dev-logs backend`) names the reason. Requests are scored without Redis too, and their events are on the Threats page, but live alerts travel through it. `"log": "error"` means that there is no `access.log` the backend can read, which is normal before the first `just devlog-up`. If `/ready` is fine, open `http://localhost:36969/health` and look at `pipeline_stats`: `parsed` has to grow while traffic comes in. A LOW request raises no alert, but it is in the backend log like every other scored request.
+
+**A threat has no location**
+The details leave the section out if nobody knows where an address is. That is normal for a private address, like the one of Docker's gateway, from which all requests to `http://localhost:58319` reach nginx. The simulator names its clients in a header, but nginx refuses paths such as `/../../etc/passwd` before it has read one. If the section is missing for public addresses too, or only names a network, look for `GeoIP` in the backend log (`just dev-logs backend`). `not downloaded` or `rejected` is followed by the reason. The backend tries again every hour and whenever it starts. Threats that were stored before a database was there stay without a location.
 
 ## Related Projects
 

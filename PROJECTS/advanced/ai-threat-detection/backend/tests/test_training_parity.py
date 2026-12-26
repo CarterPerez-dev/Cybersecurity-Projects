@@ -67,7 +67,7 @@ class TrainingGeoIP:
         Resolve an address the way vectorize does
         """
         country = country_of(ip)
-        return GeoResult(country, None, None, None) if country else None
+        return GeoResult(country) if country else None
 
 
 def _as_log_line(entry: ParsedLogEntry) -> str:

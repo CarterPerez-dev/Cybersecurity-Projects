@@ -18,6 +18,7 @@
 .badge {
   display: inline-flex;
   align-items: center;
+  width: fit-content;
   padding: $space-0-5 $space-2;
   border-radius: $radius-full;
   font-size: $font-size-2xs;

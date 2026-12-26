@@ -7,7 +7,8 @@ database, Redis, pipeline, and ML model initialization
 
 lifespan creates the async SQLAlchemy engine and session
 factory, applies pending database migrations, connects
-Redis, starts GeoIPService, constructs the Alert
+Redis, starts GeoIPService, which waits a moment if it has
+no city database yet, constructs the Alert
 Dispatcher, attempts to load the ONNX InferenceEngine
 (falling back to rules-only mode), builds the Pipeline
 with configured queue sizes, batch size, and ensemble
@@ -83,8 +84,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     await redis_manager.connect()
 
-    geoip = GeoIPService(settings.geoip_db_path)
-    geoip.start()
+    geoip = GeoIPService(settings.geoip_db_path, settings.geoip_download_dir)
+    await geoip.start()
 
     redis_client = redis_manager.client
     assert redis_client is not None

@@ -75,7 +75,7 @@ Geo-blocking is a common defense layer. The `country_code` feature already exist
 - Score it around 0.20-0.30 since geographic origin alone isn't a strong indicator
 
 **Test it works:**
-Set `BLOCKED_COUNTRIES=CN,RU` in `.env`, recreate the backend with `just dev-start backend`, and verify that requests from those country codes get a score boost.
+Set `BLOCKED_COUNTRIES=CN,RU` in `.env`, recreate the backend with `just dev-start backend`, and verify that requests from those country codes get a score boost. `just devlog-simulate mixed` has clients in both countries, `223.5.5.5` and `77.88.8.8`.
 
 ## Intermediate Challenges
 
@@ -281,7 +281,7 @@ Kafka changes the concurrency model fundamentally. Currently, one Python process
 2. **Exactly-once semantics** - If a detection worker crashes mid-processing, the message should be reprocessed, not lost. Use Kafka consumer offsets with manual commit after successful processing.
 
 **Success criteria:**
-- [ ] Pipeline handles 5000+ req/s sustained (more than twice the current ceiling)
+- [ ] Pipeline handles 5000+ req/s sustained (three times the current ceiling)
 - [ ] Adding/removing workers doesn't cause data loss
 - [ ] Consumer lag stays under 1000 messages during normal operation
 - [ ] Partition affinity ensures windowed features are correct
@@ -428,7 +428,7 @@ Convert the Docker Compose stack to Kubernetes manifests and deploy to a cluster
 Make the single-process pipeline handle 5000 req/s without dropping logs.
 
 **Current bottleneck:**
-The feature stage. It handles one request after another and waits for a Redis round trip each time, which caps the pipeline at ~1,900 req/s on a Core i7-14700KF with Redis on the same machine. Raising `BATCH_SIZE` changes nothing: under full load the detection worker finds about 9 requests in its queue, because inference is faster than the stage before it.
+The feature stage. It handles one request after another and waits for the location of the client and for a Redis round trip each time, which caps the pipeline at ~1,600 req/s on a Core i7-14700KF with Redis on the same machine. Raising `BATCH_SIZE` changes nothing: under full load the detection worker finds about 5 requests in its queue, because inference is faster than the stage before it.
 
 **Optimization approaches:**
 
@@ -471,7 +471,7 @@ docker stats --no-stream
 
 **Common optimization areas:**
 - ONNX models: 50-200MB. Quantization (int8) reduces this by 2-4x
-- GeoIP database: ~60MB mmap'd. Switch to the smaller GeoLite2-Country (~5MB) if city-level precision isn't needed
+- GeoIP databases: 135MB on disk, mmap'd. Only the parts that lookups touch are in memory, ~70MB after 10,000 clients from all over the world, and the kernel can drop them at any time. DB-IP also has a country database if city-level precision isn't needed
 - PostgreSQL: Reduce `shared_buffers` and `work_mem` in `postgresql.conf`
 - Redis: Set `maxmemory 64mb` with `allkeys-lru` eviction to cap memory usage
 

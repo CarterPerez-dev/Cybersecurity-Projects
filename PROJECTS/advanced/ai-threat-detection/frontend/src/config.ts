@@ -14,7 +14,10 @@
 // settings (max 50 items, exponential reconnect 1s-30s).
 // DASHBOARD_HEADERS marks requests the dashboard sends. The
 // proxy in front of the API adds the API key only to marked
-// requests, and a page on another site cannot set the header
+// requests, and a page on another site cannot set the header.
+// GEO_CREDITS is what the publishers of the GeoIP databases
+// ask for on every page that shows a location: these words,
+// and a link to them
 // ===================
 
 export const API_ENDPOINTS = {
@@ -94,4 +97,15 @@ export const ALERTS = {
   MAX_ITEMS: 50,
   RECONNECT_BASE_MS: 1000,
   RECONNECT_MAX_MS: 30000,
+} as const
+
+export const GEO_CREDITS = {
+  'DB-IP': {
+    TEXT: 'IP Geolocation by DB-IP',
+    URL: 'https://db-ip.com',
+  },
+  MaxMind: {
+    TEXT: 'This product includes GeoLite Data created by MaxMind, available from https://www.maxmind.com',
+    URL: 'https://www.maxmind.com',
+  },
 } as const

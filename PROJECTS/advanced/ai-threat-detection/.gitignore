@@ -65,7 +65,7 @@ docker-compose.override.yml
 # Runtime data
 backend/data/models/
 backend/data/datasets/
-data/geoip/
+backend/data/geoip/
 data/sample-logs/*.log
 !data/sample-logs/sample-access.log
 

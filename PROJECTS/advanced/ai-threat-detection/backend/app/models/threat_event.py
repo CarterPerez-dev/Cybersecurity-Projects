@@ -9,8 +9,9 @@ ThreatEvent stores requested_at, source_ip, request_method,
 request_path, query_string and referer (both with
 credentials masked), status_code, response_size, user_agent,
 threat_score, severity, component_scores (JSON), geo fields
-(country, city, lat, lon), feature_vector (JSON float array),
-matched_rules (JSON string array), model_version,
+(country, city, lat, lon, number and owner of the network,
+and the publisher of these data), feature_vector (JSON float
+array), matched_rules (JSON string array), model_version,
 reviewed flag, and review_label for analyst feedback.
 Indexed on requested_at, source_ip, severity, threat_score,
 and a partial index on reviewed=FALSE for triage queries.
@@ -33,6 +34,7 @@ Connects to:
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     Column,
     DateTime,
     Float,
@@ -88,9 +90,13 @@ class ThreatEvent(TimestampedModel, table = True):
                            float] = Field(sa_column = Column(JSON,
                                                              nullable = False))
     geo_country: str | None = Field(default = None, max_length = 2)
+    geo_country_name: str | None = Field(default = None)
     geo_city: str | None = Field(default = None, max_length = 255)
     geo_lat: float | None = Field(default = None)
     geo_lon: float | None = Field(default = None)
+    geo_asn: int | None = Field(default = None, sa_type = BigInteger)
+    geo_org: str | None = Field(default = None)
+    geo_source: str | None = Field(default = None, max_length = 20)
     feature_vector: list[float] = Field(sa_column = Column(JSON, nullable = False))
     matched_rules: list[str] | None = Field(
         default = None,

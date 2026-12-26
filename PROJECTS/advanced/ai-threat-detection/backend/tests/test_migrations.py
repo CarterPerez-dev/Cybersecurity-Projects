@@ -219,6 +219,43 @@ async def test_models_lose_numbers_that_are_not_their_own(engine: AsyncEngine) -
         assert [tuple(model) for model in models] == [("{}", 0.5), ("{}", None)]
 
 
+async def test_stored_locations_get_a_publisher(engine: AsyncEngine) -> None:
+    """
+    The page can credit MaxMind for the locations it shows of old events, and
+    nobody for an event without one
+    """
+    async with engine.begin() as connection:
+        await connection.run_sync(
+            lambda sync: command.upgrade(alembic_config(sync), FIRST_REVISION)
+        )
+        for i in range(3):
+            await connection.execute(
+                text(ADD_EVENT_TO_FIRST_SCHEMA),
+                {
+                    "id": f"{i:032}",
+                    "model_version": "rules"
+                },
+            )
+        await connection.execute(
+            text("UPDATE threat_events SET geo_country = 'US' WHERE id = :id"),
+            {"id": f"{1:032}"},
+        )
+        await connection.execute(
+            text(
+                "UPDATE threat_events SET geo_lat = 1.5, geo_lon = 2.5 WHERE id = :id"
+            ),
+            {"id": f"{2:032}"},
+        )
+
+    await upgrade_database(engine)
+
+    async with engine.connect() as connection:
+        sources = await connection.execute(
+            text("SELECT geo_source FROM threat_events ORDER BY id")
+        )
+        assert [*sources.scalars()] == [None, "MaxMind", "MaxMind"]
+
+
 async def test_second_upgrade_changes_nothing(engine: AsyncEngine) -> None:
     """
     Every start of the backend runs the upgrade

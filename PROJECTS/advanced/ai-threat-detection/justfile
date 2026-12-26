@@ -368,7 +368,7 @@ devlog-attack count='50':
 nuke:
     @echo "Nuking everything..."
     -docker compose -f dev.compose.yml down -v
-    -docker compose down -v
+    -docker compose --profile maxmind down -v
     -rm -rf backend/.venv
     -rm -rf backend/__pycache__
     -rm -rf backend/.pytest_cache

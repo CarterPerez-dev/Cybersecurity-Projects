@@ -5,8 +5,11 @@ threats.py
 Pydantic response models for the /threats endpoints
 
 Severity lists the tiers an event can have, and SeverityFilter
-accepts them in any case. GeoInfo holds optional country,
-city, lat, lon from GeoIP lookups. ThreatEventResponse is the
+accepts them in any case. GeoInfo holds what a GeoIP lookup
+found: country (its code), country_name, city, lat, lon, the
+number and the owner of the network, and the GeoSource, which
+is the publisher of the databases. Both publishers ask pages
+that show their data for a credit. ThreatEventResponse is the
 full event schema with UUID id, the times of the request
 (requested_at) and of its detection (created_at), request
 details, threat_score, severity, component_scores, geo info,
@@ -19,6 +22,7 @@ Connects to:
                               detail endpoints,
                               SeverityFilter as query parameter
   services/threat_service  - _to_response builds these
+  core/enrichment/geoip    - GeoSource
 """
 
 import uuid
@@ -30,17 +34,22 @@ from pydantic import BaseModel, BeforeValidator
 
 Severity = Literal["HIGH", "MEDIUM", "LOW"]
 SeverityFilter = Annotated[Severity, BeforeValidator(str.upper)]
+GeoSource = Literal["DB-IP", "MaxMind"]
 
 
 class GeoInfo(BaseModel):
     """
-    Geographic location data from GeoIP lookup.
+    Where a client is, whose network it uses, and who says so
     """
 
     country: str | None = None
+    country_name: str | None = None
     city: str | None = None
     lat: float | None = None
     lon: float | None = None
+    asn: int | None = None
+    org: str | None = None
+    source: GeoSource | None = None
 
 
 class ThreatEventResponse(BaseModel):

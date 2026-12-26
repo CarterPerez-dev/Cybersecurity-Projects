@@ -7,12 +7,13 @@
 // Styles a full-height modal overlay (60% opacity black,
 // z-modal) with a right-aligned 520px max-width panel.
 // Contains a sticky header with close button, sectioned
-// body with 2-column grids for overview and request fields,
-// full-width scrollable fields for query string and referer,
-// a component scores section with labeled progress bars
-// ($accent fill on $bg-surface-300 track), and a matched
-// rules section with monospace accent-tinted tags. Connects
-// to components/threat-detail, styles/_tokens
+// body with 2-column grids for overview, request, and
+// location fields, full-width scrollable fields for query
+// string and referer, a small link that credits the source
+// of a location, a component scores section with labeled
+// progress bars ($accent fill on $bg-surface-300 track), and
+// a matched rules section with monospace accent-tinted tags.
+// Connects to components/threat-detail, styles/_tokens
 // ===================
 
 @use '@/styles/tokens' as *;
@@ -134,20 +135,34 @@
   }
 }
 
+.credit {
+  align-self: flex-start;
+  font-size: $font-size-2xs;
+  color: $text-lighter;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  transition: color $duration-fast $ease-out;
+
+  &:hover {
+    color: $text-light;
+  }
+}
+
 .scores {
-  display: flex;
-  flex-direction: column;
-  gap: $space-2;
+  display: grid;
+  grid-template-columns: fit-content(50%) 1fr 50px;
+  gap: $space-2 $space-3;
 }
 
 .scoreRow {
   display: grid;
-  grid-template-columns: 40px 1fr 50px;
-  gap: $space-3;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
 }
 
 .scoreLabel {
+  overflow-wrap: anywhere;
   font-size: $font-size-xs;
   color: $text-lighter;
   text-transform: uppercase;

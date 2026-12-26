@@ -48,7 +48,7 @@ ENV PATH=/opt/venv/bin:$PATH
 COPY backend/ .
 COPY infra/docker/entrypoint.sh /app/entrypoint.sh
 
-RUN mkdir -p /app/data/models /app/mlruns && \
+RUN mkdir -p /app/data/models /app/data/geoip /app/mlruns && \
     chmod +x /app/entrypoint.sh && \
     chown -R appuser:appuser /app
 USER appuser

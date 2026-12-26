@@ -3,20 +3,28 @@
 #
 # Production Docker Compose stack for AngelusVigil
 #
-# Orchestrates 5 services on the vigil_network bridge:
+# Orchestrates 4 services on the vigil_network bridge:
 # postgres (18-alpine with healthcheck and persistent
 # volume), redis (8-alpine with custom redis.conf and a
 # password, which its protected mode asks of every client
 # that is not on loopback), backend (FastAPI with asyncpg,
-# Redis, nginx log tail, volumes for the GeoIP database, the
-# models, and the history of their trainings, and rotated
-# container logs because it writes a line per monitored
-# request), frontend (Vite production build served via nginx
-# on the host port, which adds the API key to the dashboard's
-# own requests), and geoip-updater (MaxMind weekly refresh).
-# The healthchecks reach Redis the way the backend does and
-# ask the backend for /ready, which fails without Redis or
+# Redis, nginx log tail, volumes for the GeoIP databases that
+# it downloads from DB-IP, the models, and the history of
+# their trainings, and rotated container logs because it
+# writes a line per monitored request), and frontend (Vite
+# production build served via nginx on the host port, which
+# adds the API key to the dashboard's own requests). The
+# healthchecks reach Redis the way the backend does and ask
+# the backend for /ready, which fails without Redis or
 # PostgreSQL and also says whether the nginx log can be read
+#
+# geoip-updater is a fifth service, for people who have a
+# MaxMind account. It refreshes MaxMind's databases every week,
+# which the backend then uses in place of those from DB-IP.
+# They have a volume of their own, because the updater writes
+# as root and the backend does not. Compose starts and stops
+# the updater only with COMPOSE_PROFILES=maxmind in .env, or if
+# a command names it
 #
 # Compose finds containers by the name of the project and
 # builds an image only if there is none of its name, so no
@@ -30,8 +38,8 @@
 # Ubuntu. certgames.compose.yml shows how to attach the stack
 # to a site that runs in Docker Compose itself. Connects to
 # infra/docker/fastapi.prod.dockerfile,
-# infra/docker/vite.prod.dockerfile, infra/redis/redis.conf,
-# infra/nginx/vigil.conf
+# infra/docker/redis.prod.dockerfile,
+# infra/docker/vite.prod.dockerfile, infra/nginx/vigil.conf
 
 name: ai-threat-detection
 
@@ -57,7 +65,10 @@ services:
     restart: always
 
   redis:
-    image: redis:8-alpine
+    build:
+      context: .
+      dockerfile: infra/docker/redis.prod.dockerfile
+    image: vigil-redis:latest
     container_name: vigil-redis
     command:
       - redis-server
@@ -68,7 +79,6 @@ services:
       REDISCLI_AUTH: ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
-      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
     networks:
       - vigil_network
     healthcheck:
@@ -113,6 +123,7 @@ services:
     volumes:
       - ${NGINX_LOG_DIR:?NGINX_LOG_DIR required}:/var/log/nginx:ro
       - geoip_data:/usr/share/GeoIP:ro
+      - dbip_data:/app/data/geoip
       - model_data:/app/data/models
       - mlflow_data:/app/mlruns
     expose:
@@ -156,12 +167,14 @@ services:
     restart: always
 
   geoip-updater:
-    image: maxmindinc/geoipupdate:latest
+    image: ghcr.io/maxmind/geoipupdate:v8
     container_name: vigil-geoip
+    profiles:
+      - maxmind
     environment:
-      GEOIPUPDATE_ACCOUNT_ID: ${GEOIP_ACCOUNT_ID:?GEOIP_ACCOUNT_ID required}
-      GEOIPUPDATE_LICENSE_KEY: ${GEOIP_LICENSE_KEY:?GEOIP_LICENSE_KEY required}
-      GEOIPUPDATE_EDITION_IDS: "GeoLite2-City"
+      GEOIPUPDATE_ACCOUNT_ID: ${GEOIP_ACCOUNT_ID:-}
+      GEOIPUPDATE_LICENSE_KEY: ${GEOIP_LICENSE_KEY:-}
+      GEOIPUPDATE_EDITION_IDS: "GeoLite2-City GeoLite2-ASN"
       GEOIPUPDATE_FREQUENCY: "168"
     volumes:
       - geoip_data:/usr/share/GeoIP
@@ -181,6 +194,8 @@ volumes:
     name: vigil_redis_data
   geoip_data:
     name: vigil_geoip_data
+  dbip_data:
+    name: vigil_dbip_data
   model_data:
     name: vigil_model_data
   mlflow_data:

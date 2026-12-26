@@ -22,6 +22,7 @@ backend/.coverage
 backend/*.egg-info/
 backend/data/models/
 backend/data/datasets/
+backend/data/geoip/
 backend/mlruns/
 
 *.log

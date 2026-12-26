@@ -13,15 +13,17 @@
 // query string and referer if the request had them),
 // Component Scores (per-model score bars with percentage
 // fill widths), and conditionally Geolocation (country,
-// city) and Matched Rules (tag list).
+// city, network, and the credit its publisher asks for) and
+// Matched Rules (tag list).
 // Returns null when threat prop is null. Connects to
 // api/types/threats.types, components/severity-badge,
-// pages/threats
+// pages/threats, config
 // ===================
 
 import { useEffect } from 'react'
 import { LuX } from 'react-icons/lu'
-import type { ThreatEvent } from '@/api/types'
+import type { GeoInfo, ThreatEvent } from '@/api/types'
+import { GEO_CREDITS } from '@/config'
 import { SeverityBadge } from './severity-badge'
 import styles from './threat-detail.module.scss'
 
@@ -32,6 +34,51 @@ interface ThreatDetailProps {
 
 function formatDate(dateStr: string): string {
   return new Date(dateStr).toLocaleString()
+}
+
+function Geolocation({ geo }: { geo: GeoInfo }): React.ReactElement {
+  const credit = geo.source && GEO_CREDITS[geo.source]
+  return (
+    <section className={styles.section}>
+      <h3 className={styles.sectionTitle}>Geolocation</h3>
+      <div className={styles.grid}>
+        {geo.country && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>Country</span>
+            <span className={styles.fieldValue}>
+              {geo.country_name
+                ? `${geo.country_name} (${geo.country})`
+                : geo.country}
+            </span>
+          </div>
+        )}
+        {geo.city && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>City</span>
+            <span className={styles.fieldValue}>{geo.city}</span>
+          </div>
+        )}
+        {geo.asn && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>Network</span>
+            <span className={styles.fieldValue}>
+              AS{geo.asn} {geo.org}
+            </span>
+          </div>
+        )}
+      </div>
+      {credit && (
+        <a
+          className={styles.credit}
+          href={credit.URL}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {credit.TEXT}
+        </a>
+      )}
+    </section>
+  )
 }
 
 export function ThreatDetail({
@@ -172,22 +219,8 @@ export function ThreatDetail({
             </div>
           </section>
 
-          {threat.geo.country && (
-            <section className={styles.section}>
-              <h3 className={styles.sectionTitle}>Geolocation</h3>
-              <div className={styles.grid}>
-                <div className={styles.field}>
-                  <span className={styles.fieldLabel}>Country</span>
-                  <span className={styles.fieldValue}>{threat.geo.country}</span>
-                </div>
-                {threat.geo.city && (
-                  <div className={styles.field}>
-                    <span className={styles.fieldLabel}>City</span>
-                    <span className={styles.fieldValue}>{threat.geo.city}</span>
-                  </div>
-                )}
-              </div>
-            </section>
+          {(threat.geo.country || threat.geo.asn) && (
+            <Geolocation geo={threat.geo} />
           )}
 
           {threat.matched_rules && threat.matched_rules.length > 0 && (

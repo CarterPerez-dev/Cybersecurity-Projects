@@ -23,7 +23,8 @@ backend/
 │   │   │   ├── inference.py     # ONNX runtime (3-model inference)
 │   │   │   └── rules.py         # ModSecurity-inspired rule engine
 │   │   ├── enrichment/
-│   │   │   └── geoip.py         # MaxMind GeoLite2 lookups
+│   │   │   ├── dbip.py          # Downloads the GeoIP databases of DB-IP
+│   │   │   └── geoip.py         # Place and network of an address
 │   │   ├── features/
 │   │   │   ├── aggregator.py    # Redis sorted set windowed features
 │   │   │   ├── encoder.py       # Feature dict -> float32 vector
@@ -233,6 +234,71 @@ while lines := self._read_lines():
 **Why the file is read on the event loop:** Blocking calls usually belong in a thread. These lines were written a moment ago, so they come from the page cache. Reading 256 KB takes less time than handing the call to a thread and back.
 
 ## Building the Feature Extraction System
+
+### Where a Request Comes From
+
+The first thing the feature stage does with a request is to locate its client. `GeoIPService` in `geoip.py` asks two databases, one of cities and one of networks, and `Databases.find` puts the answers together:
+
+```python
+>>> await geoip.lookup("8.8.8.8")
+GeoResult(country='US', country_name='United States', city='Mountain View',
+          lat=37.422, lon=-122.085, asn=15169, org='Google LLC', source='DB-IP')
+```
+
+The country code is a feature for the models. The rest is for the person who looks at the alert: an attack from a hosting provider means something else than one from the network of a phone company.
+
+The databases are files that change every month. `DbIpClient` in `dbip.py` gets a new one while lookups go on, and `_store` makes sure that nothing can go wrong with the old one:
+
+```python
+unfinished = path.with_suffix(UNFINISHED_SUFFIX)
+unpacker = zlib.decompressobj(GZIP_WINDOW_BITS)
+size = 0
+try:
+    with unfinished.open("wb") as file:
+        async for chunk in response.aiter_raw():
+            unpacked = unpacker.decompress(chunk)
+            size += len(unpacked)
+            if size > MAX_DATABASE_BYTES:
+                raise ValueError(...)
+            file.write(unpacked)
+            if unpacker.eof:
+                break
+        else:
+            raise EOFError("the file ends too early")
+    open_database(unfinished).close()
+    ...
+    unfinished.replace(path)
+except (httpx.HTTPError, OSError):
+    raise
+except Exception as exc:
+    condition = _any_file_but(response) if size else {}
+    return Rejection(f"{type(exc).__name__}: {exc}", condition)
+finally:
+    unfinished.unlink(missing_ok=True)
+```
+
+**Why the file has another name at first:** A download can end in the middle, and a server that is in trouble likes to send an error page with status 200. If the backend wrote straight to `path`, either one would destroy a database that worked. Here the old file is untouched until the new one is complete, matches the checksum that gzip has at its end, and can be opened. `replace` is a single step for the file system. Anybody who opens `path` gets the old database or the new one, and never half of one. `DatabaseFile.load` then opens the new one. The service also calls it once a minute, in case somebody else has replaced a file, so no update needs a restart.
+
+**Why opening it is not enough:** A server can have the wrong file under the right name. geoip2 opens an ASN database as readily as a city database, and refuses each lookup that does not suit it. Such a file would cost every location, and for a whole month, because it is new. `open_database` is therefore `DatabaseFile.open`, which knows what the database is for and tries it once:
+
+```python
+reader = Reader(path)
+with suppress(AddressNotFoundError):
+    self._lookup(reader, SAMPLE_ADDRESS)
+return reader
+```
+
+**Why a download has limits:** `TIMEOUT_SECONDS` is how long the server may be silent. One that sends a byte every few seconds never exceeds that, and its download would never end, so `download` also puts an `asyncio.timeout` around the whole transfer. The size needs a limit as well: 600 KB of gzip can unpack to 600 MB, on the disk that PostgreSQL writes to. And the loop stops where the gzip data ends, because zlib collects everything behind that in memory.
+
+**Why the file keeps the date of DB-IP:** `_store` sets the time of the file to the `Last-Modified` header of the answer. The age of the file is then the age of the data, and the next request can say `If-Modified-Since`. If there is nothing newer, the server answers 304 and sends no file.
+
+**Why two months are tried:** The name of a file contains its month, and on the first of a month the new one is missing for some hours. A 404 for this month therefore leads to the edition of last month, and only a second 404 is an error. A file of this month that is of no use leads there as well, because the places of last month are better than none.
+
+**Why a rejected file is remembered:** Until DB-IP repairs a broken file, every try would get the same one again, and 60 MB an hour add up to 1.4 GB a day. `DbIpClient` therefore does what a browser does with a page in its cache. It keeps the `ETag` and the `Last-Modified` of a file that `_store` has rejected, sends them as `If-None-Match` and `If-Modified-Since` the next time, and the server answers 304 until there is another file. This is only in memory, so a restart gives every file another chance.
+
+**Why not every failure is remembered:** A broken connection or a full disk says nothing about the file, so `_store` passes such an error on, and the next try starts over. An answer from which nothing can be unpacked is an error page. When the server is all right again, the file it sends is older than that page, and a server that only compares dates would answer 304 for the rest of the month. Asking again costs next to nothing here, because `_store` stops at the first chunk.
+
+**Why the start waits for 15 seconds at most:** Without a city database, the first attacks would be stored without a place for good. `start` therefore gives the first downloads a moment, which is enough for 65 MB at 40 Mbit/s. After that the backend starts without places, and the downloads go on in the background. As soon as there is a city database, however old, no start waits.
 
 ### Per-Request Features
 
@@ -812,8 +878,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     redis_client = redis_manager.client
     redis_breaker = RedisBreaker()
 
-    geoip = GeoIPService(settings.geoip_db_path)
-    geoip.start()
+    geoip = GeoIPService(settings.geoip_db_path, settings.geoip_download_dir)
+    await geoip.start()
 
     dispatcher = AlertDispatcher(
         redis_client=redis_client,
@@ -1088,7 +1154,7 @@ just serve
 
 `serve`, the `-local` recipes, and the `vigil-` recipes get the addresses and credentials they need from `on-host` in the justfile. It takes them from `.env`, but not the rest of that file, which is meant for the containers. Other settings for a backend on the host go into `backend/.env`, which it reads by itself.
 
-A backend on the host has models of its own. `just vigil-train` writes them to `backend/data/models` and its MLflow history to `backend/mlruns`. The dev stack keeps both in Docker volumes, so neither gets in the way of the other.
+A backend on the host has models of its own. `just vigil-train` writes them to `backend/data/models` and its MLflow history to `backend/mlruns`. It also downloads GeoIP databases of its own, to `backend/data/geoip`. The dev stack keeps all three in Docker volumes, so neither gets in the way of the other.
 
 The backend of the dev stack runs the code in `backend/` and restarts when you change it. `pyproject.toml`, `uv.lock`, and `alembic.ini` are part of the image. After changing one of them, run `just dev-build backend` and `just dev-start backend`.
 
@@ -1099,8 +1165,6 @@ The backend of the dev stack runs the code in `backend/` and restarts when you c
 export POSTGRES_PASSWORD=<strong-password>
 export REDIS_PASSWORD=<strong-password>   # letters and digits only
 export API_KEY=<generated-api-key>        # letters and digits only
-export GEOIP_ACCOUNT_ID=<maxmind-account>
-export GEOIP_LICENSE_KEY=<maxmind-key>
 export NGINX_LOG_DIR=<directory-of-access.log>
 
 just start            # Start production stack (detached)

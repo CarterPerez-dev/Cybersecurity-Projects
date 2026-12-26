@@ -15,11 +15,12 @@
 # the dashboard's own requests)
 #
 # The backend's source directories are mounted one by one, and
-# not backend/ as a whole. Its models and training runs are on
-# volumes in /app, and with all of /app mounted Docker would
-# create their mount points in backend/ on the host, as root.
-# A training on the host needs the same two directories.
-# Connects to infra/docker/fastapi.dev.dockerfile,
+# not backend/ as a whole. Its models, training runs, and GeoIP
+# databases are on volumes in /app, and with all of /app
+# mounted Docker would create their mount points in backend/
+# on the host, as root. A backend on the host needs the same
+# three directories. Connects to
+# infra/docker/fastapi.dev.dockerfile,
 # infra/docker/vite.dev.dockerfile
 
 name: ai-threat-detection-dev
@@ -73,7 +74,6 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vigil}:${POSTGRES_PASSWORD:-devpassword}@postgres:5432/${POSTGRES_DB:-angelusvigil}
       REDIS_URL: redis://redis:6379
       NGINX_LOG_PATH: /var/log/nginx/access.log
-      GEOIP_DB_PATH: /usr/share/GeoIP/GeoLite2-City.mmdb
       GIT_PYTHON_REFRESH: quiet
       MODEL_DIR: /app/data/models
       SKIP_AUTO_TRAIN: ${SKIP_AUTO_TRAIN:-false}
@@ -100,6 +100,7 @@ services:
       - ./backend/ml:/app/ml
       - ./backend/alembic:/app/alembic
       - ./backend/tests:/app/tests
+      - dbip_data_dev:/app/data/geoip
       - model_data_dev:/app/data/models
       - mlflow_data_dev:/app/mlruns
       - nginx_logs_dev:/var/log/nginx
@@ -144,6 +145,7 @@ networks:
 volumes:
   postgres_dev:
   redis_dev:
+  dbip_data_dev:
   model_data_dev:
   mlflow_data_dev:
   nginx_logs_dev:

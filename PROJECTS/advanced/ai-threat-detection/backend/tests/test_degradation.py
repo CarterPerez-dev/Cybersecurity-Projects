@@ -23,13 +23,14 @@ Connects to:
   core/redis_manager      - RedisManager, RedisBreaker
   core/enrichment/geoip   - GeoIPService
   core/alerts/dispatcher  - AlertDispatcher
+  tests/mmdb              - a database for GeoIPService
 """
 
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import fakeredis
 import fakeredis.aioredis
@@ -47,6 +48,7 @@ from app.core.enrichment.geoip import GeoIPService
 from app.core.ingestion.pipeline import Pipeline, ScoredRequest
 from app.core.redis_manager import REDIS_RETRY_SECONDS, RedisBreaker, RedisManager
 from app.models.threat_event import ThreatEvent
+from tests.mmdb import city_database
 
 
 REFUSED_REDIS_URL = "redis://127.0.0.1:1"
@@ -267,11 +269,12 @@ async def test_attack_is_scored_while_geoip_fails(redis: aioredis.Redis) -> None
     """
     A lookup that raises costs the location
     """
-    geoip = GeoIPService("missing.mmdb")
-    geoip._reader = MagicMock()
-    geoip._reader.city.side_effect = ValueError(
-        "Attempt to read from a closed MaxMind DB."
-    )
+    Path("GeoLite2-City.mmdb").write_bytes(city_database())
+    geoip = GeoIPService("GeoLite2-City.mmdb", "downloads")
+    reader = geoip._maxmind.city.reader
+    assert reader is not None
+    reader.close()
+
     results, stats = await _run([_line(ATTACK.split()[6], "8.8.8.8")], redis, geoip)
 
     assert _severities(results) == ["HIGH"]

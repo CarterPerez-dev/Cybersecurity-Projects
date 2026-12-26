@@ -7,11 +7,13 @@ environment variables and .env file
 
 Defines the Settings model with defaults for: server
 (host 0.0.0.0, port 8000, log_level), database
-(postgresql+asyncpg URL), Redis URL, GeoIP MaxMind
-database path, nginx log path, pipeline queue sizes
-(raw 1000, parsed 500, feature 200, alert 100), inference
-batch size (32), and ML configuration (model_dir, ensemble
-weights for autoencoder/random-forest/isolation-forest at
+(postgresql+asyncpg URL), Redis URL, GeoIP databases (the
+path at which geoipupdate keeps MaxMind's city database, and
+the directory for the ones the backend downloads from DB-IP),
+nginx log path, pipeline queue sizes (raw 1000, parsed 500,
+feature 200, alert 100), inference batch size (32), and ML
+configuration (model_dir, ensemble weights for
+autoencoder/random-forest/isolation-forest at
 0.40/0.40/0.20 with model_validator enforcing sum-to-1.0,
 ae_threshold_percentile 99.5, MLflow tracking URI in mlruns,
 where MLflow also puts the files of the runs).
@@ -23,7 +25,7 @@ Connects to:
   cli/main.py       - server host/port
   core/ingestion/   - queue sizes, batch size, log path
   core/detection/   - model_dir, ensemble weights
-  core/enrichment/  - geoip_db_path
+  core/enrichment/  - geoip_db_path, geoip_download_dir
   ml/orchestrator   - threshold percentile, ensemble
                        weights, MLflow tracking URI
 """
@@ -57,6 +59,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379"
 
     geoip_db_path: str = "/usr/share/GeoIP/GeoLite2-City.mmdb"
+    geoip_download_dir: str = "data/geoip"
 
     nginx_log_path: str = "/var/log/nginx/access.log"
 

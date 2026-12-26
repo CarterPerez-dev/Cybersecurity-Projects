@@ -41,8 +41,8 @@ This document breaks down how AngelusVigil is designed and why each architectura
 |  +----------------------------------------------------------+  |     |
 |                                                                 |     |
 |  +--------------+  +--------------+                             |     |
-|  | GeoIP        |  | MLflow       |                             |     |
-|  | Updater      |  | (tracking)   |                             |     |
+|  | GeoIP files  |  | MLflow       |                             |     |
+|  | (DB-IP)      |  | (tracking)   |                             |     |
 |  +--------------+  +--------------+                             |     |
 +----------------------------------------------------------------------+
 ```
@@ -68,6 +68,11 @@ This document breaks down how AngelusVigil is designed and why each architectura
 - Purpose: Run the 3-model ONNX ensemble for ML-based scoring
 - Responsibilities: Load ONNX sessions, scale the autoencoder's input with the `FeatureScaler` it was trained with, compute its reconstruction error, extract RF probabilities, return raw per-model scores
 - Interface: `predict(batch) -> dict[str, list[float]]`
+
+**GeoIP Service (geoip.py, dbip.py)**
+- Purpose: Tell where a client is and whose network it uses
+- Responsibilities: Look addresses up in a city and an ASN database on the local disk, download both from DB-IP and renew them every month, use the ones of MaxMind instead if somebody keeps them up to date, open a database again when its file changes
+- Interface: `lookup(ip) -> GeoResult | None`
 
 **Alert Dispatcher (dispatcher.py)**
 - Purpose: Route scored requests to storage, real-time alerts, and logging
@@ -113,7 +118,7 @@ Step by step walkthrough of what happens when nginx writes a log line:
        │
        ▼
 5. Stage 2 (_feature_worker):
-   5a. GeoIP lookup → country_code, city, lat, lon
+   5a. GeoIP lookup → country, city, lat, lon, network, publisher
    5b. extract_request_features() → 23 per-request features
    5c. WindowAggregator.record_and_aggregate() → 12 windowed features
        (single Redis pipeline round-trip: 7 ZADD + 7 ZREMRANGEBYSCORE
@@ -261,7 +266,7 @@ Centralized resource management. Every connection, file handle, and background t
 |  Core Layer (core/)                          |
 |  - Detection, ingestion, features, alerts    |
 |  - Depends on: Redis, GeoIP, ONNX           |
-|  - Never touches: HTTP, database directly    |
+|  - Never touches: FastAPI, database directly |
 +----------------------------------------------+
                     |
                     v
@@ -315,10 +320,14 @@ class ThreatEvent(TimestampedModel, table=True):
     threat_score: float         # Indexed, 0.0-1.0
     severity: str               # HIGH/MEDIUM/LOW, indexed
     component_scores: dict      # JSON: per-rule and per-model scores
-    geo_country: str | None
+    geo_country: str | None     # ISO code, a feature for the models
+    geo_country_name: str | None
     geo_city: str | None
     geo_lat: float | None
     geo_lon: float | None
+    geo_asn: int | None         # Number of the network
+    geo_org: str | None         # Its owner
+    geo_source: str | None      # "DB-IP" or "MaxMind", whom to credit
     feature_vector: list[float] # JSON: full 35-dim vector for retraining
     matched_rules: list[str]    # JSON array of matched rule names
     model_version: str | None   # Which models scored it, None for rules alone
@@ -333,6 +342,7 @@ class ThreatEvent(TimestampedModel, table=True):
 - `component_scores` stores both rule and ML per-model scores for explainability
 - An analyst has to see what was sent to judge an alert, so every text the rules inspect is stored: path, query string, referer, and user agent. The query string and the referer are stored as far as the rules inspect them, so padding can't push a payload out of the record
 - Query strings also carry the credentials of legitimate users. `redact_query` in `core/redaction.py` replaces the values of parameters such as `token`, `password`, and `code` with `***`, in the database, in live alerts, and in the log. A payload sent in one of these parameters is masked too. The name of the matched rule is still there, and the full request is in the nginx log
+- `geo_source` is stored with every location. Both publishers let you use their databases for free and ask for a link on each page that shows the content. An event keeps the location it got when it was detected, so after a change from one publisher to the other, the page still credits the right one
 - `reviewed` and `review_label` are the place for an analyst's verdict. A retrain already uses it, but no endpoint sets it yet (Challenge 4)
 - The client picks the method and influences the response size, so `create_threat_event` cuts both to what their columns hold (10 characters, 2,147,483,647 bytes). PostgreSQL refuses a longer value, and an attacker must not be able to keep an attack out of the database by choosing a long method name
 - Partial index on `reviewed=FALSE` for efficient querying of unreviewed events
@@ -425,7 +435,7 @@ Layer 4: Alert Dispatch + Human Review
 ACID guarantees for threat event storage. You don't want to lose a detected attack because of a race condition. The JSON column support handles the variable-schema fields (component_scores, matched_rules, feature_vector) without requiring a document database. Async driver (asyncpg) integrates cleanly with the FastAPI async lifecycle.
 
 **Storage estimate:**
-A threat event takes 0.7 to 0.9 KB, including the 35-float feature vector, the JSON fields, and its share of the indexes. That was measured on PostgreSQL 18 with the attacks of `dev-log/simulate.py`. At a 1-5% detection rate on moderate traffic (10K requests/hour), 100-500 events arrive per hour, which is about 0.3 GB of storage per month at the upper end.
+A threat event takes 0.9 to 1.0 KB, including the 35-float feature vector, the JSON fields, the location, and its share of the indexes. That was measured on PostgreSQL 18 with the attacks of `dev-log/simulate.py`. At a 1-5% detection rate on moderate traffic (10K requests/hour), 100-500 events arrive per hour, which is about 0.4 GB of storage per month at the upper end.
 
 ### Redis (Ephemeral State + Messaging)
 
@@ -462,7 +472,8 @@ REDIS_URL=redis://localhost:6379
 
 # Paths
 NGINX_LOG_PATH=/var/log/nginx/access.log
-GEOIP_DB_PATH=/usr/share/GeoIP/GeoLite2-City.mmdb
+GEOIP_DOWNLOAD_DIR=data/geoip   # Databases the backend downloads from DB-IP
+GEOIP_DB_PATH=/usr/share/GeoIP/GeoLite2-City.mmdb   # MaxMind's, if geoipupdate puts them there
 MODEL_DIR=data/models
 
 # Pipeline Tuning
@@ -486,9 +497,9 @@ Configuration is managed via Pydantic Settings (`config.py`) which loads from en
 
 Inside a container, only the variables listed in the compose file exist. Both files pass on everything under Pipeline Tuning and ML Ensemble from the project's `.env`, with the defaults of `config.py`. `tests/test_deployment.py` checks that, and also that some code reads every setting and that `.env.example` lists no variable without an effect.
 
-**Development:** The dev stack starts without a `.env`, because every variable has a default in `dev.compose.yml`. It mounts source code volumes for hot-reload and uses shorter healthcheck timeouts. The directories of the backend are mounted one by one. If `backend/` were mounted as a whole, Docker would create the mount points of the model and MLflow volumes inside it on the host, owned by root, and a training on the host couldn't write there.
+**Development:** The dev stack starts without a `.env`, because every variable has a default in `dev.compose.yml`. It mounts source code volumes for hot-reload and uses shorter healthcheck timeouts. The directories of the backend are mounted one by one. If `backend/` were mounted as a whole, Docker would create the mount points of the volumes for models, MLflow, and GeoIP databases inside it on the host, owned by root, and a backend on the host couldn't write there.
 
-**Production:** All secrets (API_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD, GEOIP_LICENSE_KEY), the MaxMind account, and NGINX_LOG_DIR are required via `${VAR:?error}` syntax in `compose.yml`, forcing explicit configuration rather than falling through to insecure defaults. `just env` creates a `.env` with random values for the first three.
+**Production:** All secrets (API_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD) and NGINX_LOG_DIR are required via `${VAR:?error}` syntax in `compose.yml`, forcing explicit configuration rather than falling through to insecure defaults. `just env` creates a `.env` with random values for the secrets. The account for MaxMind is not required, because everything works without it.
 
 ## Performance Considerations
 
@@ -500,11 +511,11 @@ Where this system gets slow under load:
 
 2. **ML inference** - One model call takes 1.4 ms for a single request and 2.7 ms for 32 of them. Scoring one request per call would cap the pipeline at about 520 req/s.
 
-3. **GeoIP lookups** - The MaxMind mmap'd database is fast (~100us) but blocks the thread. Wrapped with `asyncio.to_thread()` to avoid blocking the event loop.
+3. **GeoIP lookups** - The databases are memory-mapped, and an address takes about 13 µs in both of them together. The first time, that can mean waiting for the disk, so the lookup runs in a thread with `asyncio.to_thread()`, which makes it 50 µs. The feature worker waits for that as well, and the ceiling is about a sixth lower than without databases.
 
 ### Optimizations
 
-- **Batching** in the detection worker: `_next_batch` takes the requests that are already waiting, up to `BATCH_SIZE`, and scores them in one call. It never waits for a batch to fill, so a lone request is scored at once and batches grow by themselves when traffic does. The call runs in a worker thread, which lets the earlier stages queue up the next batch meanwhile. This raises throughput from about 520 to about 1,900 req/s
+- **Batching** in the detection worker: `_next_batch` takes the requests that are already waiting, up to `BATCH_SIZE`, and scores them in one call. It never waits for a batch to fill, so a lone request is scored at once and batches grow by themselves when traffic does. The call runs in a worker thread, which lets the earlier stages queue up the next batch meanwhile. This raises throughput from about 520 to about 1,600 req/s
 - **Single Redis pipeline** per request: All 31 windowed aggregation operations execute in a single pipeline round-trip
 - **Bounded reads**: Each of the 5 range operations returns the latest 500 members at most. A client that keeps up 100 req/s has 30,000 requests in its 5-minute window, and reading all of them would take 47 ms per request and hold up every other client. With the limit it takes 0.7 ms
 - **ONNX single-threaded execution**: `inter_op_num_threads=1` and `intra_op_num_threads=1` avoids thread contention in the async Python process. ONNX thread pools fight with asyncio's event loop for CPU time
@@ -514,7 +525,7 @@ The numbers come from a Core i7-14700KF with Redis 8 on the same machine. Measur
 ### Scalability
 
 **Vertical scaling:**
-Single-process throughput ceiling is around 1,900 req/s on that machine. Adding more CPU cores doesn't help much, because everything except inference and GeoIP lookups runs in one asyncio event loop. Memory usage scales linearly with tracked IPs in Redis.
+Single-process throughput ceiling is around 1,600 req/s on that machine. Adding more CPU cores doesn't help much, because everything except inference and GeoIP lookups runs in one asyncio event loop. Memory usage scales linearly with tracked IPs in Redis.
 
 **Horizontal scaling:**
 To handle higher throughput, run multiple backend instances each tailing a partition of the log stream (or use a shared log bus like Kafka). Redis pub/sub already fans out alerts to all WebSocket clients regardless of which backend processed the event. PostgreSQL handles concurrent writes from multiple backends without issue.
@@ -559,6 +570,20 @@ Redis sorted sets with Unix timestamps as scores, trimmed by `ZREMRANGEBYSCORE`.
 **Trade-offs:**
 Redis sorted sets give us sub-millisecond windowed queries that survive backend restarts and support horizontal scaling. The cost is operational complexity (another service to run) and the 7-sorted-set-per-IP data model that requires careful key management.
 
+### Why the Backend Downloads Its Own GeoIP Databases
+
+**What we chose:**
+The backend fetches the Lite databases of DB-IP in the background, checks them, and replaces the old files.
+
+**Alternatives considered:**
+- MaxMind's GeoLite2 for everybody: Updated more often, but a download needs an account and a license key, and nobody should have to register to try the project
+- A container of its own for the download: The backend would not need the internet, but it is one more thing to run, and a shell script in a compose file is hard to test. The backend already has an HTTP client, the library that recognizes a broken database, and a log for what went wrong
+- Databases inside the image: Works offline, but they would be as old as the image
+- A geolocation API: Always current, but it would tell somebody else the address of every visitor, and every request would wait for an answer from the internet
+
+**Trade-offs:**
+Every installation downloads 65 MB a month, and a location is less precise than in a database you pay for. People who have a MaxMind account can use GeoLite2 instead. For that, the stack runs MaxMind's own updater, because MaxMind recommends it over downloads by other programs. The two publishers never mix: the one with the newest city database is in use, and each event says which one that was.
+
 ## Deployment Architecture
 
 ```
@@ -566,22 +591,22 @@ Redis sorted sets give us sub-millisecond windowed queries that survive backend 
 |       Docker Compose (compose.yml)          |
 |                                             |
 |  +----------+  +----------+  +-----------+  |
-|  | postgres |  |  redis   |  |  geoip    |  |
+|  | postgres |  |  redis   |  | MaxMind's |  |
 |  | :5432    |  |  :6379   |  |  updater  |  |
-|  +----+-----+  +----+-----+  +-----------+  |
-|       |              |                       |
-|       +------+-------+                       |
-|              |                               |
-|       +------+------+                        |
-|       |   backend   | :8000 (internal)       |
-|       |  (FastAPI)  |                        |
-|       +------+------+                        |
-|              |                               |
-|       +------+------+                        |
-|       |  frontend   | :80 (host-mapped)      |
-|       |  (nginx +   |                        |
-|       |   React)    |                        |
-|       +-------------+                        |
+|  +----+-----+  +----+-----+  | (optional)|  |
+|       |             |        +-----------+  |
+|       +------+------+                       |
+|              |                              |
+|       +------+------+                       |
+|       |   backend   | :8000 (internal)      |
+|       |  (FastAPI)  |                       |
+|       +------+------+                       |
+|              |                              |
+|       +------+------+                       |
+|       |  frontend   | :80 (host-mapped)     |
+|       |  (nginx +   |                       |
+|       |   React)    |                       |
+|       +-------------+                       |
 +---------------------------------------------+
 ```
 
@@ -590,14 +615,15 @@ Redis sorted sets give us sub-millisecond windowed queries that survive backend 
 - **redis** (8-alpine): Custom `redis.conf` for tuning, AOF persistence, protected mode with a password (`REDIS_PASSWORD`). Without a password, protected mode refuses every client outside the container. The healthcheck runs `redis-cli -h redis ping`, which takes the same way as the backend, and looks for `PONG`
 - **backend**: Multi-stage Docker build with uv, reads nginx logs via read-only mount, 180s start period (allows initial model training). The healthcheck asks `/ready`, which fails without Redis or PostgreSQL. The answer also says whether the nginx log can be read. That alone does not make the backend unhealthy, because it still answers the dashboard and scores what is sent to `/ingest/batch`
 - **frontend**: Vite production build served by nginx, proxies `/api` and `/ws` to backend and adds the API key to the dashboard's requests
-- **geoip-updater**: MaxMind sidecar, refreshes GeoLite2-City database every 168 hours. The backend looks at the file once a minute and loads it when it is new, also the first one, which may arrive after the backend has started
+- **geoip-updater**: MaxMind's program `geoipupdate`, which refreshes the GeoLite2 databases every 168 hours. The backend looks at the files once a minute and opens them when they are new, also the first ones, which may arrive after the backend has started. The profile `maxmind` makes the service optional. Compose leaves a service alone while its profile is not active, and that includes `docker compose down`. An updater that is still running after somebody has switched the profile off therefore has to be removed by its name
 
 **Networks:**
 - `vigil_network`: Internal bridge connecting all services
 
 **Volumes:**
 - `postgres_data`, `redis_data`: Persistent state
-- `geoip_data`: Shared between updater and backend
+- `dbip_data`: The databases the backend downloads from DB-IP, so that a new container does not have to do it again
+- `geoip_data`: MaxMind's databases, shared between updater and backend. The updater writes as root and the backend as uid 1000. A new volume gets the owner of the directory it covers in the image, and one volume can't have both
 - `model_data`: ONNX model artifacts and the position in the nginx log. It starts empty, and an empty one makes the entrypoint train the first models. That is why `.dockerignore` keeps models out of the image: Docker fills a new volume with whatever the image has at the mount point
 - `mlflow_data`: MLflow's database and the files of every training run, which are both in `mlruns`
 
@@ -633,7 +659,7 @@ Some lines can't be recovered:
 Each queue has a max size (1000/500/200/100). If a downstream stage falls behind, the upstream queue fills up and the `await queue.put()` call blocks the upstream worker. This prevents memory exhaustion and propagates backpressure all the way to the log tailer, which waits as well. The lines are still in the file, so a burst or a slow database delays alerts but doesn't lose them.
 
 **Graceful degradation:**
-If ONNX models aren't available, the system runs in rules-only mode. If Redis is down, payloads are still detected and stored, but RATE_ANOMALY and HIGH_ERROR_RATE can't fire, because they need the history of the client. The dashboard loses its live feed then and connects again by itself. If GeoIP is unavailable, geographic enrichment is skipped. If the nginx log can't be read, the tailer tries again every two seconds and the API stays up. Each subsystem's failure is isolated from the others.
+If ONNX models aren't available, the system runs in rules-only mode. If Redis is down, payloads are still detected and stored, but RATE_ANOMALY and HIGH_ERROR_RATE can't fire, because they need the history of the client. The dashboard loses its live feed then and connects again by itself. Without GeoIP databases, events are stored without a location, and a download that fails leaves the old ones in use. If the nginx log can't be read, the tailer tries again every two seconds and the API stays up. Each subsystem's failure is isolated from the others.
 
 ## Extensibility
 
@@ -668,7 +694,7 @@ Current architectural limitations:
 
 3. **Retraining requires restart** - After training new models, the backend must restart to load the new ONNX sessions. Hot-reloading ONNX sessions without downtime would require a model registry and version-swap mechanism.
 
-4. **No distributed pipeline** - The 4-stage pipeline runs in a single Python process. For traffic above ~1,900 req/s, you need to partition the log stream. A Kafka-based architecture with consumer groups would remove this ceiling.
+4. **No distributed pipeline** - The 4-stage pipeline runs in a single Python process. For traffic above ~1,600 req/s, you need to partition the log stream. A Kafka-based architecture with consumer groups would remove this ceiling.
 
 These are conscious trade-offs. Fixing them adds operational complexity that isn't justified for the target deployment scale (sidecar for a single nginx instance).
 
@@ -700,6 +726,8 @@ Quick map of where to find things:
 - `backend/app/config.py` - All configuration with defaults and validation
 - `backend/app/core/ingestion/pipeline.py` - The 4-stage async pipeline
 - `backend/app/core/ingestion/tailer.py` - Log file tailer with rotation and restart handling
+- `backend/app/core/enrichment/geoip.py` - Locations of addresses, and which databases they come from
+- `backend/app/core/enrichment/dbip.py` - Downloads the databases of DB-IP
 - `backend/app/core/migrations.py` - Applies the Alembic revisions at startup
 - `backend/app/core/detection/rules.py` - Rule engine: pattern rules, behavioral rules, and how they add up
 - `backend/app/core/features/patterns.py` - The 10 pattern rules

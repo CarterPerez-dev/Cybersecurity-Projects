@@ -11,17 +11,21 @@ it. The checks also cover the credentials that two containers
 have to share: the Redis password, and the API key that the
 dashboard's proxy adds for the browser. Ports may only be
 published on loopback, the production stack may not depend on
-networks or volumes of another one, and recipes may only call
-what their container or pyproject.toml provides. The container
-entrypoint and the recipes are run for real, with stand-ins
-for the programs they start, which record their arguments and
-their environment
+networks or volumes of another one, nor on a MaxMind account,
+and recipes may only call what their container or
+pyproject.toml provides. With an account, the databases of
+MaxMind have to reach the backend, and nobody may be stuck
+with the updater that brings them. The container entrypoint
+and the recipes are run for real, with stand-ins for the
+programs they start, which record their arguments and their
+environment
 
 The tests read the repository files, so they are skipped
 inside the backend image, which does not contain them
 
 Connects to:
   app/config                 - Settings
+  core/enrichment/geoip      - MAXMIND_ASN_FILENAME
   compose.yml                - production stack
   dev.compose.yml            - development stack
   infra/docker/entrypoint.sh - first-start training
@@ -39,6 +43,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
@@ -47,6 +52,7 @@ import yaml
 from sqlalchemy import make_url
 
 from app.config import Settings
+from app.core.enrichment.geoip import MAXMIND_ASN_FILENAME
 
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -56,6 +62,7 @@ ALL_COMPOSE_FILES = [*COMPOSE_FILES, "dev-log/compose.yml"]
 
 TUNING_HEADING = "# Pipeline Tuning"
 SECRETS = ["API_KEY", "POSTGRES_PASSWORD", "REDIS_PASSWORD"]
+MAXMIND_DIRECTORY = "/usr/share/GeoIP"
 HOSTILE_ARGUMENT = "two words; touch pwned; $(touch pwned) \"'"
 
 pytestmark = pytest.mark.skipif(
@@ -117,13 +124,21 @@ def _published_ports(compose_file: str) -> list[str]:
     ]
 
 
-def _learned() -> set[Path]:
+def _written() -> set[Path]:
     """
-    Directories in a backend container that hold models and MLflow's history
+    Directories in a backend container that the backend writes to: models,
+    MLflow's history, and GeoIP databases
     """
     fields = Settings.model_fields
     store = make_url(fields["mlflow_tracking_uri"].default).database
-    return {Path("/app", fields["model_dir"].default), Path("/app", store).parent}
+    return {
+        Path("/app",
+             fields["model_dir"].default),
+        Path("/app",
+             store).parent,
+        Path("/app",
+             fields["geoip_download_dir"].default),
+    }
 
 
 def _env_example(heading: str | None = None) -> dict[str, str]:
@@ -211,6 +226,22 @@ def test_redis_and_the_backend_share_a_password() -> None:
         "redis://:${REDIS_PASSWORD}@redis:6379"
     )
     assert "REDIS_PASSWORD" in _env_example()
+
+
+def test_production_stack_mounts_nothing_from_this_directory() -> None:
+    """
+    The Docker host can be another machine. In place of a file that it does not
+    have, it would mount an empty directory
+    """
+    services = _services("compose.yml")
+    mounts = [
+        mount for service in services.values() for mount in service.get("volumes", [])
+    ]
+    redis = services["redis"]
+    image = (PROJECT / redis["build"]["dockerfile"]).read_text()
+
+    assert [mount for mount in mounts if mount.startswith(".")] == []
+    assert f"COPY infra/redis/redis.conf {redis['command'][1]}\n" in image
 
 
 def test_redis_healthcheck_takes_the_path_the_backend_takes() -> None:
@@ -340,14 +371,72 @@ def test_training_can_be_skipped(compose_file: str) -> None:
     assert environment["SKIP_AUTO_TRAIN"] == "${SKIP_AUTO_TRAIN:-false}"
 
 
-def test_images_do_not_contain_models_or_runs() -> None:
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_locations_need_no_account(compose_file: str) -> None:
+    """
+    No stack asks for a MaxMind account, or starts anything that has one
+    """
+    compose = (PROJECT / compose_file).read_text()
+
+    assert re.findall(r"\$\{GEOIP_[A-Z_]+:\?", compose) == []
+    for name, service in _services(compose_file).items():
+        if "GEOIP_ACCOUNT_ID" in str(service):
+            assert service["profiles"], name
+
+
+def test_maxmind_updater_works_for_the_backend() -> None:
+    """
+    With the profile that the guides name, both databases arrive in the
+    directory where the backend looks for them, on a volume of the stack
+    """
+    stack = _stack("compose.yml")
+    updater, backend = stack["services"]["geoip-updater"], stack["services"]["backend"]
+    city = Path(backend["environment"]["GEOIP_DB_PATH"])
+    editions = updater["environment"]["GEOIPUPDATE_EDITION_IDS"].split()
+    [mount] = updater["volumes"]
+    volume, _, directory = mount.partition(":")
+
+    assert {f"{edition}.mmdb"
+            for edition in editions} == {city.name,
+                                         MAXMIND_ASN_FILENAME}
+    assert volume in stack["volumes"]
+    assert directory == MAXMIND_DIRECTORY
+    assert f"{volume}:{city.parent}:ro" in backend["volumes"]
+    for guide in ("README.md", ".env.example"):
+        assert f"COMPOSE_PROFILES={updater['profiles'][0]}" in (PROJECT /
+                                                                guide).read_text()
+
+
+def test_maxmind_updater_comes_from_maxmind() -> None:
+    """
+    The image is the one MaxMind maintains, and stays on one major version
+    """
+    image = _services("compose.yml")["geoip-updater"]["image"]
+
+    assert re.fullmatch(r"ghcr\.io/maxmind/geoipupdate:v\d+", image)
+
+
+def test_readme_can_remove_the_maxmind_updater() -> None:
+    """
+    Without its profile, Compose neither stops nor removes a service that is
+    running, unless the command names it
+    """
+    readme = (PROJECT / "README.md").read_text()
+    [service] = re.findall(r"^docker compose rm -sf (\S+)$", readme, re.MULTILINE)
+
+    assert _services("compose.yml")[service]["profiles"]
+
+
+def test_images_do_not_contain_what_the_backend_writes() -> None:
     """
     Docker fills a new volume from the image. The first start only trains into
-    an empty model volume, and the history of a site begins with its own runs
+    an empty model volume, the history of a site begins with its own runs, and
+    a database in the image would be as old as the image
     """
     ignored = (PROJECT / ".dockerignore").read_text().split()
 
-    assert {"backend/data/models/", "backend/mlruns/"} <= {*ignored}
+    assert {f"backend/{directory.relative_to('/app')}/"
+            for directory in _written()} <= {*ignored}
 
 
 def test_images_do_not_contain_credentials() -> None:
@@ -359,18 +448,22 @@ def test_images_do_not_contain_credentials() -> None:
     assert {".env", "backend/.env"} <= {*ignored}
 
 
-def test_what_the_backend_learns_outlives_its_container() -> None:
+def test_what_the_backend_writes_outlives_its_container() -> None:
     """
-    Models and MLflow's history are on volumes, whose directories exist in the
-    image, because Docker takes the owner of a new volume from there
+    It is on volumes of the stack, because a directory of the host would belong
+    to somebody else, or not exist where the stack runs. The image has their
+    directories, from which Docker takes the owner of a new volume
     """
-    volumes = _services("compose.yml")["backend"]["volumes"]
-    writable = {
-        Path(volume.rpartition(":")[2])
-        for volume in volumes
-        if not volume.endswith(":ro")
-    }
-    assert writable == _learned()
+    stack = _stack("compose.yml")
+    mounts = [
+        mount.split(":")
+        for mount in stack["services"]["backend"]["volumes"]
+        if not mount.endswith(":ro")
+    ]
+    assert {source for source, _ in mounts} <= stack["volumes"].keys()
+
+    writable = {Path(target) for _, target in mounts}
+    assert writable == _written()
 
     image = (PROJECT / "infra/docker/fastapi.prod.dockerfile").read_text()
     created = re.search(r"mkdir -p (/app/.+) &&", image)
@@ -391,7 +484,7 @@ def test_dev_container_leaves_nothing_in_the_source_tree() -> None:
     volumes = {Path(target) for source, target in mounts if "/" not in source}
     sources = {Path(target) for source, target in mounts if "/" in source}
 
-    assert _learned() <= volumes
+    assert _written() <= volumes
     for path in volumes:
         assert sources.isdisjoint({path, *path.parents}), path
 
@@ -816,6 +909,30 @@ def test_other_recipes_do_not_get_the_container_settings(
 
     for recipe in ("pytest", "mypy", "dev-up", "up"):
         assert "MODEL_DIR" not in run_recipe(recipe)[-1].environment, recipe
+
+
+@needs_just
+def test_nuke_removes_optional_services_too(
+    run_recipe: Callable[...,
+                         list[Call]],
+) -> None:
+    """
+    They may be running although .env does not have their profile any more
+    """
+    profiles = {
+        profile
+        for service in _services("compose.yml").values()
+        for profile in service.get("profiles", [])
+    }
+    calls = [call.arguments for call in run_recipe("--yes", "nuke")]
+    [production] = [arguments for arguments in calls if "-f" not in arguments]
+
+    assert production[-2 :] == ["down", "-v"]
+    assert {
+        value
+        for option, value in pairwise(production)
+        if option == "--profile"
+    } == profiles
 
 
 @needs_just
