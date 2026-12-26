@@ -167,6 +167,7 @@ updates:
       - "/PROJECTS/intermediate/api-security-scanner/conf/docker/dev"
       - "/PROJECTS/intermediate/api-security-scanner/conf/docker/prod"
       - "/PROJECTS/intermediate/binary-analysis-tool/infra/docker"
+      - "/PROJECTS/intermediate/chaos-engineering-tool/range"
       - "/PROJECTS/intermediate/docker-security-audit"
       - "/PROJECTS/intermediate/ja3-ja4-tls-fingerprinting/infra/docker"
       - "/PROJECTS/intermediate/siem-dashboard/conf/docker/dev"
@@ -204,10 +205,13 @@ updates:
       - "/PROJECTS/beginner/prompt-injection-firewall"
       - "/PROJECTS/intermediate/api-security-scanner"
       - "/PROJECTS/intermediate/binary-analysis-tool"
+      - "/PROJECTS/intermediate/chaos-engineering-tool/range"
+      - "/PROJECTS/intermediate/credential-rotation-enforcer/docker"
       - "/PROJECTS/intermediate/ja3-ja4-tls-fingerprinting"
       - "/PROJECTS/intermediate/siem-dashboard"
       - "/PROJECTS/advanced/ai-threat-detection"
       - "/PROJECTS/advanced/ai-threat-detection/dev-log"
+      - "/PROJECTS/advanced/api-rate-limiter/examples"
       - "/PROJECTS/advanced/bug-bounty-platform"
       - "/PROJECTS/advanced/encrypted-p2p-chat"
       - "/PROJECTS/advanced/honeypot-network"
@@ -233,6 +237,8 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "surrealdb/surrealdb"
         update-types: ["version-update:semver-major"]
+      # Later releases need an account
+      - dependency-name: "localstack/localstack"
     open-pull-requests-limit: 20
     labels: ["dependencies", "docker"]
     commit-message:
