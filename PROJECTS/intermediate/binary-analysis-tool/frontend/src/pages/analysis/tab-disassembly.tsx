@@ -20,12 +20,15 @@
 // CFG_NODE_SEP (30). CfgGraph renders nodes as labeled
 // rectangles and edges as colored lines with arrowhead
 // markers: Fallthrough gray, ConditionalTrue green,
-// ConditionalFalse red, Unconditional blue, Call purple
+// ConditionalFalse red, Unconditional blue. For an
+// architecture outside DISASSEMBLED_ARCHITECTURES the
+// engine sends an empty result, and the tab says why
 //
 // Connects to:
 //   api/types         - AnalysisResponse, CfgEdge,
 //                        CfgEdgeType, CfgNode,
 //                        FunctionInfo
+//   config.ts         - DISASSEMBLED_ARCHITECTURES
 //   core/lib          - formatHex
 //   @dagrejs/dagre    - Graph, layout for CFG
 //                        positioning
@@ -36,7 +39,7 @@
 // ===================
 
 import { layout as dagreLayout, Graph } from '@dagrejs/dagre'
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import type {
   AnalysisResponse,
   CfgEdge,
@@ -44,9 +47,11 @@ import type {
   CfgNode,
   FunctionInfo,
 } from '@/api'
+import { DISASSEMBLED_ARCHITECTURES } from '@/config'
 import { formatHex } from '@/core/lib'
 import styles from './analysis.module.scss'
 
+const HEX_PREFIX = '0x'
 const CFG_NODE_WIDTH = 160
 const CFG_NODE_HEIGHT = 40
 const CFG_RANK_SEP = 60
@@ -57,11 +62,10 @@ const CFG_EDGE_COLORS: Record<CfgEdgeType, string> = {
   ConditionalTrue: '#22c55e',
   ConditionalFalse: '#ef4444',
   Unconditional: '#3b82f6',
-  Call: '#a855f7',
 }
 
 interface LayoutNode {
-  id: number
+  id: string
   x: number
   y: number
   label: string
@@ -91,20 +95,20 @@ function layoutCfg(nodes: CfgNode[], edges: CfgEdge[]): CfgLayout {
   g.setDefaultEdgeLabel(() => ({}))
 
   for (const node of nodes) {
-    g.setNode(String(node.id), {
+    g.setNode(node.id, {
       width: CFG_NODE_WIDTH,
       height: CFG_NODE_HEIGHT,
     })
   }
 
   for (const edge of edges) {
-    g.setEdge(String(edge.from), String(edge.to))
+    g.setEdge(edge.from, edge.to)
   }
 
   dagreLayout(g)
 
   const layoutNodes: LayoutNode[] = nodes.map((node) => {
-    const pos = g.node(String(node.id))
+    const pos = g.node(node.id)
     return {
       id: node.id,
       x: pos.x,
@@ -115,8 +119,8 @@ function layoutCfg(nodes: CfgNode[], edges: CfgEdge[]): CfgLayout {
   })
 
   const layoutEdges: LayoutEdge[] = edges.map((edge) => {
-    const fromPos = g.node(String(edge.from))
-    const toPos = g.node(String(edge.to))
+    const fromPos = g.node(edge.from)
+    const toPos = g.node(edge.to)
     return {
       from: { x: fromPos.x, y: fromPos.y + CFG_NODE_HEIGHT / 2 },
       to: { x: toPos.x, y: toPos.y - CFG_NODE_HEIGHT / 2 },
@@ -230,7 +234,7 @@ function InstructionTable({ fn }: { fn: FunctionInfo }): React.ReactElement {
         </thead>
         <tbody>
           {fn.basic_blocks.map((block, blockIdx) => (
-            <>
+            <Fragment key={block.start_address}>
               {block.instructions.map((insn, i) => (
                 <tr
                   key={insn.address}
@@ -246,7 +250,7 @@ function InstructionTable({ fn }: { fn: FunctionInfo }): React.ReactElement {
                   <td className={styles.cellMono}>{insn.operands}</td>
                 </tr>
               ))}
-            </>
+            </Fragment>
           ))}
         </tbody>
       </table>
@@ -254,20 +258,32 @@ function InstructionTable({ fn }: { fn: FunctionInfo }): React.ReactElement {
   )
 }
 
+function functionName({ name, address }: FunctionInfo): string {
+  return name ?? `sub_${address.replace(HEX_PREFIX, '')}`
+}
+
 export function TabDisassembly({
   data,
 }: {
   data: AnalysisResponse
 }): React.ReactElement {
-  const disasm = data.passes.disassembly
-  const [selectedAddr, setSelectedAddr] = useState<number | null>(null)
+  const { format, disassembly: disasm } = data.passes
+  const [selectedAddr, setSelectedAddr] = useState<string | null>(null)
 
-  if (!disasm) {
+  if (format && !DISASSEMBLED_ARCHITECTURES.includes(format.architecture)) {
     return (
       <div className={styles.tabPanel}>
         <span className={styles.noData}>
           Disassembly is only available for x86 and x86_64 binaries
         </span>
+      </div>
+    )
+  }
+
+  if (!disasm) {
+    return (
+      <div className={styles.tabPanel}>
+        <span className={styles.noData}>No disassembly data available</span>
       </div>
     )
   }
@@ -293,9 +309,7 @@ export function TabDisassembly({
                 onClick={() => setSelectedAddr(fn.address)}
               >
                 <span className={styles.fnAddr}>{formatHex(fn.address)}</span>
-                <span className={styles.fnName}>
-                  {fn.name ?? `sub_${fn.address.toString(16)}`}
-                </span>
+                <span className={styles.fnName}>{functionName(fn)}</span>
                 <span className={styles.fnMeta}>{fn.instruction_count} insn</span>
               </button>
             ))}
@@ -307,7 +321,7 @@ export function TabDisassembly({
             <>
               <div className={styles.fnHeader}>
                 <span className={styles.fnHeaderName}>
-                  {selectedFn.name ?? `sub_${selectedFn.address.toString(16)}`}
+                  {functionName(selectedFn)}
                 </span>
                 <span className={styles.fnHeaderMeta}>
                   {formatHex(selectedFn.address)} / {selectedFn.size} bytes /{' '}

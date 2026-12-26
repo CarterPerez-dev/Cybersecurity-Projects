@@ -6,14 +6,20 @@
 // Declares the AnalysisEngine struct which wires together six
 // analysis passes (format, imports, strings, entropy, disasm,
 // threat) via the PassManager's topological execution order.
-// analyze() takes raw binary bytes and a filename, computes a
-// SHA-256 digest, constructs an AnalysisContext backed by an
-// Arc'd buffer, runs all passes sequentially, and returns the
-// populated context alongside a PassReport of per-pass
-// outcomes. sha256_hex is re-exported for callers that need
-// hashing without a full analysis run.
+// new() compiles the YARA rules and fails if one of them has
+// an error, and the engine it returns can analyze any number
+// of files. analyze() takes raw binary bytes and a filename,
+// computes a SHA-256 digest, constructs an AnalysisContext
+// backed by an Arc'd buffer, runs all passes sequentially,
+// and returns the populated context alongside a PassReport of
+// per-pass outcomes. sha256_hex is re-exported for callers
+// that need hashing without a full analysis run.
+// ENGINE_VERSION has to go up with every change that gives
+// some file a different result, because the server keeps
+// results and replaces only those of another version.
 //
 // Connects to:
+//   address.rs        - JSON form of every address
 //   context.rs        - AnalysisContext, BinarySource
 //   error.rs          - EngineError
 //   pass.rs           - PassManager, PassReport, AnalysisPass
@@ -24,6 +30,7 @@
 //   passes/disasm.rs  - DisasmPass
 //   passes/threat.rs  - ThreatPass
 
+mod address;
 pub mod context;
 pub mod error;
 pub mod formats;
@@ -47,6 +54,8 @@ use passes::imports::ImportPass;
 use passes::strings::StringPass;
 use passes::threat::ThreatPass;
 
+pub const ENGINE_VERSION: i32 = 1;
+
 pub struct AnalysisEngine {
     pass_manager: PassManager,
 }
@@ -59,7 +68,7 @@ impl AnalysisEngine {
             Box::new(StringPass),
             Box::new(EntropyPass),
             Box::new(DisasmPass),
-            Box::new(ThreatPass),
+            Box::new(ThreatPass::new()?),
         ];
 
         let pass_manager = PassManager::new(passes);
@@ -71,7 +80,7 @@ impl AnalysisEngine {
         let sha256 = compute_sha256(data);
         let file_size = data.len() as u64;
         let mut ctx = AnalysisContext::new(
-            BinarySource::Buffered(Arc::from(data.to_vec())),
+            BinarySource::Buffered(Arc::from(data)),
             sha256,
             file_name.to_string(),
             file_size,

@@ -9,15 +9,26 @@
 // Linux persistence mechanisms, network backdoors,
 // ransomware indicators, shellcode patterns (NOP sleds, egg
 // hunters), obfuscation (XOR loops, base64 alphabet), C2
-// endpoint paths, and credential file access. YaraScanner
-// wraps a compiled yara_x::Rules instance. new() compiles
-// only the builtin ruleset; with_custom_rules() also loads
-// .yar/.yara files from a directory. scan() executes against
-// binary data and returns YaraMatch structs containing rule
-// name, tags, metadata (description/category/severity), and
+// endpoint paths, and credential file access. Text that a
+// person wrote is matched in any case and in UTF-16, while
+// API names are matched as they are spelled in a symbol
+// table. The word decrypt alone is in many programs, so the
+// $ransom patterns ask for what a note says around it. The
+// space behind "send)" keeps "pay" from matching "decrypted
+// payload". The byte patterns are long enough not to occur
+// by chance: a NOP sled is longer than the padding in front
+// of a 64-byte boundary, and $xor_loop is an XOR of a byte
+// in memory with a constant, a step of one, up to four bytes
+// for a comparison, and a short jump back. YaraScanner wraps
+// a compiled yara_x::Rules instance. new() compiles only the
+// builtin ruleset; with_custom_rules() also loads .yar/.yara
+// files from a directory. scan() executes against binary
+// data and returns YaraMatch structs containing rule name,
+// tags, metadata (description/category/severity), and
 // matched string identifiers with counts. Unit tests verify
-// compilation, UPX detection, process injection detection,
-// and clean-data negative cases using fixture binaries.
+// for each kind of rule what it matches, down to the exact
+// list of rules, and that ordinary files, words, and code
+// match nothing.
 //
 // Connects to:
 //   error.rs - EngineError::Yara for compilation/scan failures
@@ -52,7 +63,7 @@ rule suspicious_anti_debug {
         $api2 = "CheckRemoteDebuggerPresent"
         $api3 = "NtQueryInformationProcess"
         $api4 = "OutputDebugString"
-        $int2d = { CD 2D }
+        $int2d = { (31 | 33) C0 CD 2D }
     condition:
         2 of ($api*) or $int2d
 }
@@ -91,12 +102,12 @@ rule suspicious_crypto_mining {
         category = "miner"
         severity = "medium"
     strings:
-        $pool1 = "stratum+tcp://"
-        $pool2 = "stratum+ssl://"
-        $algo1 = "cryptonight"
-        $algo2 = "randomx"
-        $algo3 = "ethash"
-        $wallet = /[13][a-km-zA-HJ-NP-Z1-9]{25,34}/
+        $pool1 = "stratum+tcp://" ascii wide nocase
+        $pool2 = "stratum+ssl://" ascii wide nocase
+        $algo1 = "cryptonight" ascii wide nocase fullword
+        $algo2 = "randomx" ascii wide nocase fullword
+        $algo3 = "ethash" ascii wide nocase fullword
+        $wallet = /[13][a-km-zA-HJ-NP-Z1-9]{25,34}/ ascii wide
     condition:
         any of ($pool*) or (any of ($algo*) and $wallet)
 }
@@ -107,11 +118,11 @@ rule suspicious_persistence {
         category = "persistence"
         severity = "high"
     strings:
-        $reg1 = "CurrentVersion\\Run"
-        $reg2 = "CurrentVersion\\RunOnce"
+        $reg1 = "CurrentVersion\\Run" ascii wide nocase
+        $reg2 = "CurrentVersion\\RunOnce" ascii wide nocase
         $svc1 = "CreateServiceA"
         $svc2 = "CreateServiceW"
-        $task = "schtasks"
+        $task = "schtasks" ascii wide nocase
     condition:
         any of them
 }
@@ -122,14 +133,15 @@ rule suspicious_network_backdoor {
         category = "backdoor"
         severity = "critical"
     strings:
-        $bind = "bind"
-        $listen = "listen"
-        $accept = "accept"
-        $shell1 = "cmd.exe"
+        $bind = "bind" fullword
+        $listen = "listen" fullword
+        $accept1 = "accept" fullword
+        $accept2 = "accept4" fullword
+        $shell1 = "cmd.exe" ascii wide nocase
         $shell2 = "/bin/sh"
         $shell3 = "/bin/bash"
     condition:
-        ($bind and $listen and $accept) and any of ($shell*)
+        $bind and $listen and any of ($accept*) and any of ($shell*)
 }
 
 rule suspicious_ransomware {
@@ -138,12 +150,15 @@ rule suspicious_ransomware {
         category = "ransomware"
         severity = "critical"
     strings:
-        $ext1 = ".encrypted"
-        $ext2 = ".locked"
-        $ext3 = ".crypto"
-        $ransom1 = "your files have been encrypted"
-        $ransom2 = "bitcoin"
-        $ransom3 = "decrypt"
+        $ext1 = ".encrypted" ascii wide nocase
+        $ext2 = ".locked" ascii wide nocase
+        $ext3 = ".crypto" ascii wide nocase
+        $ransom1 = /(files|data|documents) (are|were|have been) ([a-z]{1,9} )?(encrypted|locked)/ ascii wide nocase
+        $ransom2 = "bitcoin" ascii wide nocase
+        $ransom3 = /decrypt[a-z]{0,5} ([a-z]{1,9} ){0,3}(files|your)/ ascii wide nocase
+        $ransom4 = /(buy|pay|payment|purchase) [a-z ]{0,20}decrypt/ ascii wide nocase
+        $ransom5 = /decrypt[a-z0-9 ,]{0,30} (for free|(buy|pay|purchase|send) )/ ascii wide nocase
+        $ransom6 = /(how[_ -]to|help)[_ -]decrypt/ ascii wide nocase
         $crypto1 = "CryptEncrypt"
         $crypto2 = "CryptGenKey"
     condition:
@@ -157,9 +172,8 @@ rule suspicious_shellcode {
         category = "shellcode"
         severity = "high"
     strings:
-        $nop_sled = { 90 90 90 90 90 90 90 90 }
+        $nop_sled = /\x90{64}/
         $egg_hunter1 = { 66 81 CA FF 0F }
-        $stack_pivot = { 94 C3 }
     condition:
         any of them
 }
@@ -170,7 +184,11 @@ rule suspicious_obfuscation {
         category = "obfuscation"
         severity = "medium"
     strings:
-        $xor_loop = { 80 3? ?? 74 ?? 80 3? ?? }
+        $xor_loop = {
+            80 ((30|31|32|33|36|37) ?? | 34 ?? ??)
+            (4? | 4? FF C? | 4? 83 C? 01 | 4? 8D ?? 01 | FF C? | 83 C? 01 | 8D ?? 01)
+            [0-4] (72 | 75 | 7C | E2) F?
+        }
         $decode_base64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     condition:
         any of them
@@ -213,15 +231,15 @@ rule suspicious_c2_endpoints {
         category = "c2"
         severity = "high"
     strings:
-        $gate = "/gate.php"
-        $beacon = "/beacon"
-        $callback = "/callback"
-        $checkin = "/checkin"
-        $exfil = "/exfil"
-        $panel = "/panel/"
-        $command = "/command"
-        $bot = "/bot/"
-        $upload_php = "/upload.php"
+        $gate = "/gate.php" ascii wide
+        $beacon = "/beacon" ascii wide
+        $callback = "/callback" ascii wide
+        $checkin = "/checkin" ascii wide
+        $exfil = "/exfil" ascii wide
+        $panel = "/panel/" ascii wide
+        $command = "/command" ascii wide
+        $bot = "/bot/" ascii wide
+        $upload_php = "/upload.php" ascii wide
     condition:
         2 of them
 }
@@ -376,13 +394,40 @@ impl YaraScanner {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    const BUILTIN_RULE_COUNT: usize = 14;
+    const NO_RULE: [&str; 0] = [];
+
+    fn load_fixture(name: &str) -> Vec<u8> {
+        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"),);
+        std::fs::read(&path).unwrap_or_else(|e| panic!("fixture {path}: {e}"))
+    }
+
+    fn matching_rules(data: &[u8]) -> Vec<String> {
+        static SCANNER: LazyLock<YaraScanner> = LazyLock::new(|| YaraScanner::new().unwrap());
+        let matches = SCANNER.scan(data).unwrap();
+        matches.into_iter().map(|m| m.rule_name).collect()
+    }
+
+    fn utf16le(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    fn in_every_writing(text: &str) -> [Vec<u8>; 3] {
+        [
+            text.as_bytes().to_vec(),
+            text.to_ascii_uppercase().into_bytes(),
+            utf16le(text),
+        ]
+    }
 
     #[test]
     fn builtin_rules_compile() {
         let scanner = YaraScanner::new().unwrap();
-        let result = scanner.scan(&[0u8; 64]).unwrap();
-        assert!(result.is_empty() || !result.is_empty());
+        assert_eq!(scanner.rules.iter().count(), BUILTIN_RULE_COUNT);
     }
 
     #[test]
@@ -393,14 +438,10 @@ mod tests {
         data[0x100..0x104].copy_from_slice(upx0);
         data[0x140..0x144].copy_from_slice(upx1);
 
-        let scanner = YaraScanner::new().unwrap();
-        let result = scanner.scan(&data).unwrap();
-        let upx_match = result
-            .iter()
-            .find(|m| m.rule_name == "suspicious_upx_packed");
-        assert!(upx_match.is_some(), "should detect UPX packer signature");
-        let meta = &upx_match.unwrap().metadata;
-        assert_eq!(meta.category.as_deref(), Some("packer"));
+        let result = YaraScanner::new().unwrap().scan(&data).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].rule_name, "suspicious_upx_packed");
+        assert_eq!(result[0].metadata.category.as_deref(), Some("packer"));
     }
 
     #[test]
@@ -411,43 +452,214 @@ mod tests {
         data.extend_from_slice(b"\x00\x00CreateRemoteThread\x00\x00");
         data.extend_from_slice(&[0u8; 256]);
 
-        let scanner = YaraScanner::new().unwrap();
-        let result = scanner.scan(&data).unwrap();
-        let injection = result
-            .iter()
-            .find(|m| m.rule_name == "suspicious_process_injection");
-        assert!(injection.is_some(), "should detect process injection APIs");
+        assert_eq!(matching_rules(&data), ["suspicious_process_injection"]);
     }
 
     #[test]
-    fn clean_data_no_matches() {
-        let data = b"Hello, this is perfectly normal text content with nothing suspicious at all.";
-        let scanner = YaraScanner::new().unwrap();
-        let result = scanner.scan(data).unwrap();
-        let suspicious: Vec<_> = result
-            .iter()
-            .filter(|m| m.rule_name != "suspicious_obfuscation")
-            .collect();
-        assert!(
-            suspicious.is_empty(),
-            "clean text should not trigger suspicious rules, got: {:?}",
-            suspicious.iter().map(|m| &m.rule_name).collect::<Vec<_>>()
-        );
-    }
-
-    fn load_fixture(name: &str) -> Vec<u8> {
-        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"),);
-        std::fs::read(&path).unwrap_or_else(|e| panic!("fixture {path}: {e}"))
+    fn ordinary_data_matches_no_rule() {
+        let text = b"Hello, this is perfectly normal text content with nothing suspicious at all.";
+        assert_eq!(matching_rules(text), NO_RULE);
+        for fixture in ["hello_elf", "exports.dll", "macho_dyld_info"] {
+            assert_eq!(matching_rules(&load_fixture(fixture)), NO_RULE, "{fixture}");
+        }
     }
 
     #[test]
-    fn scan_elf_binary() {
-        let data = load_fixture("hello_elf");
-        let scanner = YaraScanner::new().unwrap();
-        let result = scanner.scan(&data).unwrap();
-        assert!(
-            result.is_empty() || !result.is_empty(),
-            "scan should complete without error"
+    fn packed_elf_matches_only_the_packer_rule() {
+        assert_eq!(
+            matching_rules(&load_fixture("hello_elf_upx")),
+            ["suspicious_upx_packed"]
         );
+    }
+
+    #[test]
+    fn text_is_found_in_any_case_and_in_utf16() {
+        for (rule, text) in [
+            (
+                "suspicious_persistence",
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            ),
+            ("suspicious_persistence", "schtasks /create /sc onlogon"),
+            (
+                "suspicious_crypto_mining",
+                "stratum+tcp://pool.example:3333",
+            ),
+            (
+                "suspicious_crypto_mining",
+                "stratum+ssl://pool.example:3333",
+            ),
+        ] {
+            for data in in_every_writing(text) {
+                assert_eq!(matching_rules(&data), [rule], "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_c2_endpoints_are_found_in_utf16_as_well() {
+        for (first, second) in [
+            ("/gate.php", "/checkin"),
+            ("/beacon", "/callback"),
+            ("/exfil", "/command"),
+            ("/panel/", "/bot/"),
+            ("/upload.php", "/gate.php"),
+        ] {
+            let text = format!("{first}\0{second}");
+            for data in [text.as_bytes().to_vec(), utf16le(&text)] {
+                assert_eq!(matching_rules(&data), ["suspicious_c2_endpoints"], "{text}");
+            }
+            assert_eq!(matching_rules(first.as_bytes()), NO_RULE, "{first}");
+        }
+    }
+
+    #[test]
+    fn listener_with_a_shell_needs_the_exact_symbol_names() {
+        let symbols = b"\0bind\0listen\0accept\0".to_vec();
+        for shell in [b"/bin/sh".to_vec(), b"CMD.EXE".to_vec(), utf16le("cmd.exe")] {
+            assert_eq!(
+                matching_rules(&[symbols.clone(), shell].concat()),
+                ["suspicious_network_backdoor"]
+            );
+        }
+        for (text, rules) in [
+            ("bind\0listen\0accept4\0/bin/sh", 1),
+            ("_bind\0_listen\0_accept\0/bin/sh", 1),
+            ("bindtextdomain\0listeners\0acceptable\0/bin/sh", 0),
+        ] {
+            assert_eq!(matching_rules(text.as_bytes()).len(), rules, "{text}");
+        }
+    }
+
+    #[test]
+    fn ransom_note_is_recognized_in_its_usual_wordings() {
+        for note in [
+            "Your files have been encrypted",
+            "All documents were already locked",
+            "Send Bitcoin to this address",
+            "Decryption of all your documents",
+            "You can decrypt some files",
+            "Buy the decryption key",
+            "Send the payment to decrypt",
+            "You can decrypt one file for free",
+            "To decrypt the data, send 0.5 BTC to this address",
+            "how_to_decrypt.txt",
+            "HOW TO DECRYPT",
+            "HELP-DECRYPT.html",
+        ] {
+            assert_eq!(matching_rules(note.as_bytes()), NO_RULE, "{note}");
+            for data in in_every_writing(&format!("{note}\0readme.locked")) {
+                assert_eq!(matching_rules(&data), ["suspicious_ransomware"], "{note}");
+            }
+        }
+    }
+
+    #[test]
+    fn ransom_note_counts_next_to_an_extension_or_an_encryption_api() {
+        const NOTE: &str = "send payment to decrypt";
+        for extension in [".encrypted", ".locked", ".crypto"] {
+            for data in in_every_writing(&format!("{NOTE}\0report{extension}")) {
+                assert_eq!(
+                    matching_rules(&data),
+                    ["suspicious_ransomware"],
+                    "{extension}"
+                );
+            }
+        }
+        for api in ["CryptEncrypt", "CryptGenKey"] {
+            let text = format!("{NOTE}\0{api}");
+            assert_eq!(
+                matching_rules(text.as_bytes()),
+                ["suspicious_ransomware"],
+                "{api}"
+            );
+        }
+    }
+
+    #[test]
+    fn words_of_ordinary_programs_are_no_ransom_note() {
+        for text in [
+            "*tls.encryptedExtensionsMsg\0*rand.lockedSource\0failed to decrypt",
+            "*tls.encryptedExtensionsMsg\0cannot decrypt the file\0decrypted payload",
+            "EAP.encrypted\0get master key for decryption\0decrypt the data",
+            "type:.eq.crypto/sha1.digest\0unable to decrypt certificate",
+            "System.Security.Cryptography\0CreateDecryptor\0Decrypt",
+            "CryptEncrypt\0CryptDecrypt\0CryptGenKey",
+        ] {
+            assert_eq!(matching_rules(text.as_bytes()), NO_RULE, "{text}");
+        }
+    }
+
+    #[test]
+    fn mining_algorithm_is_a_whole_word_next_to_a_wallet() {
+        const WALLET: &str = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
+        for algorithm in ["randomx", "RandomX", "CryptoNight-Lite", "Ethash"] {
+            let config = format!("algo={algorithm}\0{WALLET}");
+            assert_eq!(
+                matching_rules(config.as_bytes()),
+                ["suspicious_crypto_mining"],
+                "{algorithm}"
+            );
+        }
+        for word in ["GetHashCode", "gethash", "randomXOffset"] {
+            let text = format!("{word}\0{WALLET}");
+            assert_eq!(matching_rules(text.as_bytes()), NO_RULE, "{word}");
+        }
+    }
+
+    #[test]
+    fn nop_sled_is_longer_than_alignment_padding() {
+        const LONGEST_PADDING: usize = 63;
+        let padding = [0x90; LONGEST_PADDING];
+        let sled = [0x90; LONGEST_PADDING + 1];
+
+        assert_eq!(matching_rules(&padding), NO_RULE);
+        assert_eq!(matching_rules(&sled), ["suspicious_shellcode"]);
+    }
+
+    #[test]
+    fn code_patterns_match_their_technique_and_no_shorter_sequence() {
+        const INT_2D_CHECK: &[u8] = &[0x33, 0xC0, 0xCD, 0x2D, 0x40, 0x74, 0x05];
+        const EGG_HUNTER: &[u8] = &[0x66, 0x81, 0xCA, 0xFF, 0x0F, 0x42, 0x52];
+        assert_eq!(matching_rules(INT_2D_CHECK), ["suspicious_anti_debug"]);
+        assert_eq!(matching_rules(EGG_HUNTER), ["suspicious_shellcode"]);
+        for chance_match in [&[0xCD, 0x2D][..], &[0x94, 0xC3]] {
+            assert_eq!(matching_rules(chance_match), NO_RULE);
+        }
+    }
+
+    #[test]
+    fn loop_that_xors_bytes_with_a_constant_is_obfuscation() {
+        for decoder in [
+            &[
+                0x80, 0x30, 0xAA, 0x48, 0x83, 0xC0, 0x01, 0x48, 0x39, 0xF8, 0x75, 0xF4,
+            ][..],
+            &[
+                0x80, 0x34, 0x07, 0x55, 0x48, 0xFF, 0xC0, 0x48, 0x39, 0xC6, 0x75, 0xF4,
+            ],
+            &[0x80, 0x34, 0x11, 0x55, 0x42, 0x39, 0xD0, 0x75, 0xF7],
+            &[0x80, 0x31, 0x7F, 0x41, 0x4E, 0x75, 0xF9],
+            &[
+                0x80, 0x30, 0x55, 0x48, 0x8D, 0x40, 0x01, 0x48, 0x83, 0xEA, 0x01, 0x75, 0xF3,
+            ],
+            &[0x80, 0x34, 0x08, 0x55, 0x40, 0x3B, 0xC2, 0x72, 0xF7],
+            &[0x80, 0x36, 0xAA, 0x46, 0xE2, 0xFA],
+        ] {
+            assert_eq!(
+                matching_rules(decoder),
+                ["suspicious_obfuscation"],
+                "{decoder:02x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn comparing_characters_is_not_an_xor_loop() {
+        const SKIP_DASH_OR_SLASH: &[u8] = &[0x80, 0x38, 0x2D, 0x74, 0x05, 0x80, 0x38, 0x2F];
+        const COUNT_SPACES: &[u8] = &[
+            0x80, 0x38, 0x20, 0x48, 0xFF, 0xC0, 0x48, 0x39, 0xC6, 0x75, 0xF4,
+        ];
+        for code in [SKIP_DASH_OR_SLASH, COUNT_SPACES] {
+            assert_eq!(matching_rules(code), NO_RULE, "{code:02x?}");
+        }
     }
 }

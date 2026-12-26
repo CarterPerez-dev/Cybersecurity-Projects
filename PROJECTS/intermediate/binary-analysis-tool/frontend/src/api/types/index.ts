@@ -23,12 +23,13 @@
 // Result), threat structures (ScoringDetail, Scoring
 // Category, ThreatMitreMapping, YaraMetadata, Yara
 // StringMatch, YaraMatch, ThreatResult), and top-level
-// composites (AnalysisPasses, AnalysisResponse, Upload
-// Response, ApiErrorBody)
+// composites (AnalysisPasses, FailedPass, Analysis
+// Response, UploadResponse, ApiErrorBody)
 //
 // Connects to:
 //   api/schemas  - source schemas for z.infer
-//   api/hooks    - UploadResponse, ApiErrorBody
+//   api/hooks    - UploadResponse
+//   core/lib     - FormatAnomaly
 //   pages/       - all analysis result types consumed
 //                  by tab components
 // ===================
@@ -52,6 +53,7 @@ import type {
   EntropyResultSchema,
   ExportEntrySchema,
   ExtractedStringSchema,
+  FailedPassSchema,
   FlowControlTypeSchema,
   FormatAnomalySchema,
   FormatResultSchema,
@@ -141,6 +143,7 @@ export type YaraMatch = z.infer<typeof YaraMatchSchema>
 export type ThreatResult = z.infer<typeof ThreatResultSchema>
 
 export type AnalysisPasses = z.infer<typeof AnalysisPassesSchema>
+export type FailedPass = z.infer<typeof FailedPassSchema>
 export type AnalysisResponse = z.infer<typeof AnalysisResponseSchema>
 export type UploadResponse = z.infer<typeof UploadResponseSchema>
 export type ApiErrorBody = z.infer<typeof ApiErrorBodySchema>

@@ -2,24 +2,29 @@
 // © AngelaMos | 2026
 // tab-overview.tsx
 //
-// Overview tab showing summary cards for all six
-// analysis passes, anomalies list, and MITRE ATT&CK
-// technique links
+// Overview tab showing failed passes, summary cards for
+// all six analysis passes, anomalies list, and MITRE
+// ATT&CK technique links
 //
-// Renders a six-card summary grid: format (type, bits,
-// section/segment counts), imports (total across
-// libraries, suspicious count), strings (total
-// extracted, suspicious count), entropy (overall value,
-// packing detection status), disassembly (function and
-// instruction totals), and YARA (rule match count with
-// summary text). Below the grid, displays format
-// anomalies as string or key-value entries, and MITRE
-// ATT&CK techniques as clickable pill links that open
-// attack.mitre.org technique pages (with sub-technique
-// slash formatting via formatMitreUrl)
+// Says when the analysis is outdated, and lists every
+// pass that failed with its reason, so that missing data
+// is not read as a clean result. Renders a six-card
+// summary grid: format (type, bits, section/segment
+// counts), imports (total across libraries, suspicious
+// count), strings (total extracted, suspicious count),
+// entropy (overall value, packing detection status),
+// disassembly (function and instruction totals, unless
+// the architecture has no disassembler), and YARA (rule
+// match count with summary text). Below the
+// grid, displays format anomalies with their evidence,
+// and MITRE ATT&CK techniques as clickable pill links
+// that open attack.mitre.org technique pages (with
+// sub-technique slash formatting via formatMitreUrl)
 //
 // Connects to:
 //   api/types         - AnalysisResponse
+//   config.ts         - DISASSEMBLED_ARCHITECTURES
+//   core/lib          - formatAnomaly
 //   analysis/index    - mounted in renderTab switch
 //   analysis.module
 //     .scss           - summaryGrid, summaryCard,
@@ -27,6 +32,8 @@
 // ===================
 
 import type { AnalysisResponse } from '@/api'
+import { DISASSEMBLED_ARCHITECTURES } from '@/config'
+import { formatAnomaly } from '@/core/lib'
 import styles from './analysis.module.scss'
 
 const MITRE_BASE_URL = 'https://attack.mitre.org/techniques/'
@@ -40,10 +47,36 @@ export function TabOverview({
 }: {
   data: AnalysisResponse
 }): React.ReactElement {
-  const { passes } = data
+  const { failed_passes, is_outdated, passes } = data
+  const hasDisassembler =
+    passes.format &&
+    DISASSEMBLED_ARCHITECTURES.includes(passes.format.architecture)
 
   return (
     <div className={styles.tabPanel}>
+      {is_outdated && (
+        <section className={styles.overviewSection}>
+          <span className={styles.sectionLabel}>OUTDATED ANALYSIS</span>
+          <div className={styles.anomalyItem}>
+            Another version of the analysis engine made this verdict. Upload the
+            file again to replace it.
+          </div>
+        </section>
+      )}
+
+      {failed_passes.length > 0 && (
+        <section className={styles.overviewSection}>
+          <span className={styles.sectionLabel}>INCOMPLETE ANALYSIS</span>
+          <div className={styles.anomalyList}>
+            {failed_passes.map(({ pass, error }) => (
+              <div key={pass} className={styles.anomalyItem}>
+                {pass}: {error}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className={styles.summaryGrid}>
         {passes.format && (
           <div className={styles.summaryCard}>
@@ -97,7 +130,7 @@ export function TabOverview({
           </div>
         )}
 
-        {passes.disassembly && (
+        {hasDisassembler && passes.disassembly && (
           <div className={styles.summaryCard}>
             <span className={styles.summaryLabel}>DISASSEMBLY</span>
             <span className={styles.summaryValue}>
@@ -126,15 +159,7 @@ export function TabOverview({
           <div className={styles.anomalyList}>
             {passes.format.anomalies.map((anomaly, i) => (
               <div key={`anomaly-${i.toString()}`} className={styles.anomalyItem}>
-                {typeof anomaly === 'string' ? (
-                  <span>{anomaly}</span>
-                ) : (
-                  Object.entries(anomaly).map(([key, val]) => (
-                    <span key={key}>
-                      {key}: {String(val)}
-                    </span>
-                  ))
-                )}
+                {formatAnomaly(anomaly)}
               </div>
             ))}
           </div>

@@ -14,15 +14,17 @@
 // name, size (via formatBytes), and MIME type once
 // selected. On submit, useUpload posts the binary as
 // multipart/form-data and navigates to /analysis/:slug
-// on success. A six-step pipeline visualization shows
-// the FORMAT through THREAT analysis passes. The
-// Component is lazy-loaded via react-router and
-// exported with displayName "Landing"
+// on success, with the name of the file for the title of
+// that page. The mutation cache shows why an upload
+// failed. A six-step pipeline visualization shows the
+// FORMAT through THREAT analysis passes. The Component
+// is lazy-loaded via react-router and exported with
+// displayName "Landing"
 //
 // Connects to:
 //   api/hooks       - useUpload mutation
 //   core/lib        - formatBytes
-//   config.ts       - implicit via useUpload endpoints
+//   config.ts       - AnalysisRouteState
 //   landing.module
 //     .scss         - all layout and animation styles
 //   routers.tsx     - lazy-loaded at ROUTES.HOME
@@ -30,8 +32,8 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { toast } from 'sonner'
 import { useUpload } from '@/api'
+import type { AnalysisRouteState } from '@/config'
 import { formatBytes } from '@/core/lib'
 import styles from './landing.module.scss'
 
@@ -89,9 +91,9 @@ export function Component(): React.ReactElement {
 
   const handleSubmit = useCallback(() => {
     if (!file) return
+    const state: AnalysisRouteState = { fileName: file.name }
     upload.mutate(file, {
-      onSuccess: (data) => navigate(`/analysis/${data.slug}`),
-      onError: () => toast.error('Failed to analyze binary'),
+      onSuccess: ({ slug }) => navigate(`/analysis/${slug}`, { state }),
     })
   }, [file, upload, navigate])
 

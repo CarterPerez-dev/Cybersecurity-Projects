@@ -2,17 +2,19 @@
 # dev.compose.yml
 # Development compose — Nginx + Vite + Rust backend + PostgreSQL
 
-name: ${APP_NAME:-axumortem}-dev
+name: axumortem-dev
 
 services:
   nginx:
-    image: nginx:1.29-alpine
-    container_name: ${APP_NAME:-axumortem}-nginx-dev
+    image: nginx:1.30-alpine
+    container_name: axumortem-nginx-dev
     ports:
-      - "${NGINX_HOST_PORT:-58495}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-58495}:80"
     volumes:
       - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./infra/nginx/dev.nginx:/etc/nginx/conf.d/default.conf:ro
+      - ./infra/nginx/dev.nginx:/etc/nginx/templates/default.conf.template:ro
+    environment:
+      - MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE:-52428800}
     depends_on:
       frontend:
         condition: service_started
@@ -26,15 +28,15 @@ services:
     build:
       context: ./frontend
       dockerfile: ../infra/docker/vite.dev.dockerfile
-    container_name: ${APP_NAME:-axumortem}-frontend-dev
+    container_name: axumortem-frontend-dev
     ports:
-      - "${FRONTEND_HOST_PORT:-15723}:5173"
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-15723}:5173"
     volumes:
       - ./frontend:/app
       - frontend_modules:/app/node_modules
     environment:
       - VITE_API_URL=${VITE_API_URL:-/api}
-      - VITE_APP_TITLE=${VITE_APP_TITLE:-axumortem}
+      - VITE_API_TARGET=http://backend:3000
     networks:
       - app
     restart: unless-stopped
@@ -43,9 +45,9 @@ services:
     build:
       context: ./backend
       dockerfile: ../infra/docker/rust.dev.dockerfile
-    container_name: ${APP_NAME:-axumortem}-backend-dev
+    container_name: axumortem-backend-dev
     ports:
-      - "${BACKEND_HOST_PORT:-36968}:3000"
+      - "127.0.0.1:${BACKEND_HOST_PORT:-36968}:3000"
     volumes:
       - ./backend:/app
       - cargo_registry:/usr/local/cargo/registry
@@ -56,6 +58,9 @@ services:
       - HOST=0.0.0.0
       - PORT=3000
       - MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE:-52428800}
+      - MAX_CONCURRENT_ANALYSES=${MAX_CONCURRENT_ANALYSES:-2}
+      - ANALYSIS_MEMORY_LIMIT=${ANALYSIS_MEMORY_LIMIT:-402653184}
+      - ANALYSIS_TIMEOUT=${ANALYSIS_TIMEOUT:-60}
       - CORS_ORIGIN=*
     depends_on:
       postgres:
@@ -66,7 +71,7 @@ services:
 
   postgres:
     image: postgres:18-alpine
-    container_name: ${APP_NAME:-axumortem}-postgres-dev
+    container_name: axumortem-postgres-dev
     ports:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-46321}:5432"
     environment:
