@@ -1,22 +1,21 @@
 version: 1
 
+# The demo page runs an inline script, which the default set forbids
+security_headers: testing
+
 listen:
   - port: 8081
 
+# "just ws-sse" starts both servers together with the proxy
 upstreams:
-  - name: http-backend
-    servers:
-      - host: "127.0.0.1:8000"
-        weight: 1
-
   - name: ws-backend
     servers:
-      - host: "127.0.0.1:8002"
+      - host: "127.0.0.1:48204"
         weight: 1
 
   - name: sse-backend
     servers:
-      - host: "127.0.0.1:8003"
+      - host: "127.0.0.1:48203"
         weight: 1
 
 routes:
@@ -24,34 +23,15 @@ routes:
     paths:
       - path: /ws
         upstream: ws-backend
-      - path: /events
-        upstream: sse-backend
-      - path: /stream
-        upstream: sse-backend
       - path: /
-        upstream: http-backend
+        upstream: sse-backend
 
-  - host: "localhost:8081"
+  - host: "127.0.0.1"
     paths:
       - path: /ws
         upstream: ws-backend
-      - path: /events
-        upstream: sse-backend
-      - path: /stream
-        upstream: sse-backend
       - path: /
-        upstream: http-backend
-
-  - host: "127.0.0.1:8081"
-    paths:
-      - path: /ws
-        upstream: ws-backend
-      - path: /events
         upstream: sse-backend
-      - path: /stream
-        upstream: sse-backend
-      - path: /
-        upstream: http-backend
 
   - host: "ws.localhost"
     paths:

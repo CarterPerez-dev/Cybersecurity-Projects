@@ -43,6 +43,7 @@ module Aenebris.ML.Model
 
 import Data.Bits ((.&.), (.|.), shiftR, shiftL)
 import Data.Int (Int8)
+import Data.List (sort)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Vector (Vector)
@@ -265,24 +266,36 @@ validateTree featureCount t = do
   let nodeCount = nFeat
       indices   = [0 .. nodeCount - 1]
   mapM_ (validateNode featureCount nodeCount t) indices
+  validateShape nodeCount t
+
+validateShape :: Int -> Tree -> Either String ()
+validateShape nodeCount t
+  | sort reached == [0 .. nodeCount - 1] = Right ()
+  | otherwise = Left "Every node must be reached from the root exactly once"
+  where
+    reached = take (nodeCount + 1) (preorder defaultRootIndex [])
+    preorder i rest
+      | nodeIsLeaf t i = i : rest
+      | otherwise =
+          i : preorder (treeLeftChild t VU.! i)
+                       (preorder (treeRightChild t VU.! i) rest)
 
 validateCategoricalArrays :: Tree -> Either String ()
-validateCategoricalArrays t =
-  let nBoundaries = VU.length (treeCatBoundaries t)
-      nThresholds = VU.length (treeCatThreshold t)
-  in if nBoundaries == 0 && nThresholds == 0
-       then Right ()
-       else if nBoundaries < 2
-         then Left "Categorical boundaries must have length >= 2 if present"
-         else
-           let lastBoundary = treeCatBoundaries t VU.! (nBoundaries - 1)
-           in if lastBoundary == nThresholds
-                then Right ()
-                else Left
-                  $ "Categorical bitmap length "
-                  <> show nThresholds
-                  <> " does not match last boundary "
-                  <> show lastBoundary
+validateCategoricalArrays t
+  | null boundaries && nThresholds == 0 = Right ()
+  | length boundaries < 2 =
+      Left "Categorical boundaries must have length >= 2 if present"
+  | take 1 boundaries /= [0] || or (zipWith (>) boundaries (drop 1 boundaries)) =
+      Left "Categorical boundaries must rise from 0"
+  | last boundaries /= nThresholds = Left
+      $ "Categorical bitmap length "
+      <> show nThresholds
+      <> " does not match last boundary "
+      <> show (last boundaries)
+  | otherwise = Right ()
+  where
+    boundaries  = VU.toList (treeCatBoundaries t)
+    nThresholds = VU.length (treeCatThreshold t)
 
 validateNode :: Int -> Int -> Tree -> Int -> Either String ()
 validateNode featureCount nodeCount t i =
@@ -292,18 +305,29 @@ validateNode featureCount nodeCount t i =
       !dt   = treeDecisionType t VU.! i
       kind  = splitKindFromDecisionType dt
   in if fIdx == leafSentinel
-       then validateLeafNode i lIdx rIdx
-       else case kind of
-         SplitNumerical -> validateSplitNode featureCount nodeCount i fIdx lIdx rIdx
-         SplitCategorical ->
-           validateCategoricalNode featureCount nodeCount t i fIdx lIdx rIdx
+       then validateLeafNode i lIdx rIdx (treeLeafValue t VU.! i)
+       else if not (isKnownDecisionType dt)
+         then Left ("Split node " <> show i
+                    <> " has unknown decision type " <> show dt)
+         else case kind of
+           SplitNumerical ->
+             validateSplitNode featureCount nodeCount i fIdx lIdx rIdx
+           SplitCategorical ->
+             validateCategoricalNode featureCount nodeCount t i fIdx lIdx rIdx
 
-validateLeafNode :: Int -> Int -> Int -> Either String ()
-validateLeafNode i lIdx rIdx
+isKnownDecisionType :: Int8 -> Bool
+isKnownDecisionType dt = makeDecisionType kind defaultLeft mtype == dt
+  where
+    (kind, defaultLeft, mtype) = decisionTypeBits dt
+
+validateLeafNode :: Int -> Int -> Int -> Double -> Either String ()
+validateLeafNode i lIdx rIdx value
   | lIdx /= noChildIndex =
       Left ("Leaf node " <> show i <> " must have left child = -1")
   | rIdx /= noChildIndex =
       Left ("Leaf node " <> show i <> " must have right child = -1")
+  | isNaN value || isInfinite value =
+      Left ("Leaf node " <> show i <> " has no finite value: " <> show value)
   | otherwise = Right ()
 
 validateSplitNode :: Int -> Int -> Int -> Int -> Int -> Int -> Either String ()
@@ -317,12 +341,6 @@ validateSplitNode featureCount nodeCount i fIdx lIdx rIdx
   | rIdx < 0 || rIdx >= nodeCount =
       Left ("Split node " <> show i
             <> " has out-of-range right child " <> show rIdx)
-  | lIdx == i =
-      Left ("Split node " <> show i <> " has self-referential left child")
-  | rIdx == i =
-      Left ("Split node " <> show i <> " has self-referential right child")
-  | lIdx == rIdx =
-      Left ("Split node " <> show i <> " has identical left and right children")
   | otherwise = Right ()
 
 validateCategoricalNode

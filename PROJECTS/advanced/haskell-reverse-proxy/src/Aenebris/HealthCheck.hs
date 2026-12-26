@@ -15,15 +15,20 @@ module Aenebris.HealthCheck
 
 import Aenebris.Backend
 import Aenebris.Connection (httpOkStatusCode, microsPerSecond)
+import Aenebris.Upstream (upstreamFailure, upstreamRequest)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async
 import Control.Concurrent.STM
-import Control.Monad (forever, zipWithM_)
+import Control.Exception (tryJust)
+import Control.Monad (forever, when, zipWithM_)
+import qualified Data.ByteString as BS
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import Data.Time.Clock (getCurrentTime)
 import Network.HTTP.Client
 import Network.HTTP.Types.Status (statusCode)
+import System.IO (hPutStrLn, stderr)
 import System.Timeout (timeout)
 
 defaultHealthCheckIntervalSeconds :: Int
@@ -68,25 +73,38 @@ stopHealthChecker = cancel
 
 healthCheckLoop :: Manager -> HealthCheckConfig -> [RuntimeBackend] -> IO ()
 healthCheckLoop manager config backends = forever $ do
-  results <- mapConcurrently (performHealthCheck manager config) backends
-  atomically $ zipWithM_ (updateBackendState config) backends results
+  outcomes <- mapConcurrently (performHealthCheck manager config) backends
+  zipWithM_ (recordOutcome config) backends outcomes
   threadDelay (hcInterval config * microsPerSecond)
 
-performHealthCheck :: Manager -> HealthCheckConfig -> RuntimeBackend -> IO Bool
+performHealthCheck
+  :: Manager -> HealthCheckConfig -> RuntimeBackend -> IO (Either String ())
 performHealthCheck manager config backend = do
-  let url = "http://" ++ T.unpack (rbHost backend) ++ T.unpack (hcEndpoint config)
-  result <- timeout (hcTimeout config * microsPerSecond) $ do
-    req <- parseRequest url
-    response <- httpLbs req manager
-    pure (statusCode (responseStatus response) == httpOkStatusCode)
+  outcome <- tryJust upstreamFailure $
+    timeout (hcTimeout config * microsPerSecond) $ do
+      probe <- upstreamRequest (rbHost backend)
+                               (TE.encodeUtf8 (hcEndpoint config)) BS.empty
+      statusCode . responseStatus <$> httpNoBody probe manager
   now <- getCurrentTime
   atomically $ writeTVar (rbLastHealthCheck backend) (Just now)
-  pure $ case result of
-    Just True -> True
-    _         -> False
+  pure $ case outcome of
+    Left failure -> Left (show failure)
+    Right Nothing -> Left ("no answer within " ++ show (hcTimeout config) ++ " s")
+    Right (Just code)
+      | code == httpOkStatusCode -> Right ()
+      | otherwise -> Left ("status " ++ show code)
 
-updateBackendState :: HealthCheckConfig -> RuntimeBackend -> Bool -> STM ()
-updateBackendState config backend healthy =
-  if healthy
-    then recordSuccess backend (hcRecoveryAttempts config)
-    else recordFailure backend (hcMaxFailures config)
+recordOutcome
+  :: HealthCheckConfig -> RuntimeBackend -> Either String () -> IO ()
+recordOutcome config backend outcome = do
+  (before, after) <- atomically $ (,)
+    <$> isHealthy backend <* record
+    <*> isHealthy backend
+  when (before /= after) $ hPutStrLn stderr $
+    "[HEALTH] " ++ T.unpack (rbHost backend)
+      ++ either (" left the rotation: " ++) (const " is back in rotation") outcome
+  where
+    record = either
+      (const (recordFailure backend (hcMaxFailures config)))
+      (const (recordSuccess backend (hcRecoveryAttempts config)))
+      outcome

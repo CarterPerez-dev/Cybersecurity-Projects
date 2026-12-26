@@ -4,17 +4,12 @@ Connection.hs
 -}
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE RecordWildCards #-}
 
 module Aenebris.Connection
-  ( ConnectionState(..)
-  , ConnectionType(..)
-  , TimeoutConfig(..)
+  ( TimeoutConfig(..)
   , defaultTimeoutConfig
-  , detectConnectionType
   , isWebSocketUpgrade
   , isStreamingResponse
-  , getTimeout
   , microsPerSecond
   , httpOkStatusCode
   ) where
@@ -25,21 +20,6 @@ import qualified Data.CaseInsensitive as CI
 import Data.Maybe (isJust)
 import Network.HTTP.Types (HeaderName, Status, statusCode)
 
-data ConnectionState
-  = HttpRequest
-  | HttpResponse
-  | ProtocolUpgrade
-  | TunnelMode
-  | StreamingResponse
-  deriving (Eq, Show)
-
-data ConnectionType
-  = RegularHttp
-  | WebSocket
-  | ServerSentEvents
-  | ChunkedStream
-  deriving (Eq, Show)
-
 microsPerSecond :: Int
 microsPerSecond = 1_000_000
 
@@ -47,13 +27,11 @@ httpOkStatusCode :: Int
 httpOkStatusCode = 200
 
 data TimeoutConfig = TimeoutConfig
-  { tcHttpIdle           :: !Int
-  , tcWebSocketTunnel    :: !Int
-  , tcStreamingResponse  :: !Int
-  , tcProxyPingInterval  :: !Int
-  , tcPongTimeout        :: !Int
-  , tcConnectTimeout     :: !Int
+  { tcHttpIdle            :: !Int
+  , tcWebSocketTunnel     :: !Int
+  , tcStreamingResponse   :: !Int
   , tcUpstreamReadSeconds :: !Int
+  , tcRateLimitSweep      :: !Int
   }
 
 defaultTimeoutConfig :: TimeoutConfig
@@ -61,24 +39,9 @@ defaultTimeoutConfig = TimeoutConfig
   { tcHttpIdle            = 60
   , tcWebSocketTunnel     = 3600
   , tcStreamingResponse   = 3600
-  , tcProxyPingInterval   = 30
-  , tcPongTimeout         = 10
-  , tcConnectTimeout      = 5
   , tcUpstreamReadSeconds = 30
+  , tcRateLimitSweep      = 30
   }
-
-getTimeout :: TimeoutConfig -> ConnectionState -> Int
-getTimeout TimeoutConfig{..} state = case state of
-  HttpRequest -> tcHttpIdle
-  HttpResponse -> tcHttpIdle
-  ProtocolUpgrade -> tcHttpIdle
-  TunnelMode -> tcWebSocketTunnel
-  StreamingResponse -> tcStreamingResponse
-
-detectConnectionType :: [(HeaderName, ByteString)] -> ConnectionType
-detectConnectionType headers
-  | isWebSocketUpgrade headers = WebSocket
-  | otherwise = RegularHttp
 
 isWebSocketUpgrade :: [(HeaderName, ByteString)] -> Bool
 isWebSocketUpgrade headers =

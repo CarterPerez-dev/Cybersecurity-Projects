@@ -5,7 +5,7 @@ Server-Sent Events (SSE) Streaming Server for Aenebris testing
 
 import time
 import json
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime
 
 
@@ -22,7 +22,6 @@ class SSEHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
 
@@ -53,7 +52,6 @@ class SSEHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
             self.end_headers()
 
             print(f"[SSE-FAST] Client connected: {self.client_address}")
@@ -107,8 +105,8 @@ es.addEventListener('tick', (e) => {
 
 
 if __name__ == "__main__":
-    port = 8003
-    server = HTTPServer(("localhost", port), SSEHandler)
+    port = 48203
+    server = ThreadingHTTPServer(("localhost", port), SSEHandler)
     print(f"SSE server running on http://localhost:{port}")
     print("Endpoints:")
     print("  /events      - Continuous SSE stream (1 event/sec)")

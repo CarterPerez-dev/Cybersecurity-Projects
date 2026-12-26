@@ -23,6 +23,7 @@ module Aenebris.Geo
   , defaultGeoSweepIntervalMicros
   , defaultGeoFlaggedAsns
   , geoResponseHeaderName
+  , geoActionName
   , parseGeoAction
   , sockAddrToIP
   , countryBlocked
@@ -39,6 +40,7 @@ module Aenebris.Geo
   , renderGeoHeader
   ) where
 
+import Aenebris.Config.Section (optional, optionalOr, section)
 import Aenebris.DDoS.IPJail (IPJail, jail)
 import Aenebris.RateLimit (clientIPKey)
 
@@ -53,17 +55,17 @@ import Control.Concurrent.STM
   , readTVar
   , writeTVar
   )
-import Control.Monad (forever, when)
-import Data.Aeson (FromJSON(..), withObject, (.:?), (.!=))
+import Control.Monad (forM_, forever, guard)
+import Data.Aeson (FromJSON(..))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as LBS
 import Data.GeoIP2 (GeoDB, GeoResult(..), AS(..), findGeoData, openGeoDB)
 import Data.IP (IP(..), fromHostAddress, fromHostAddress6)
-import Data.List (minimumBy)
+import Data.List (find, minimumBy)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe)
 import Data.Ord (comparing)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -78,6 +80,7 @@ import Network.Wai
   , remoteHost
   , responseLBS
   )
+import System.IO (hPutStrLn, stderr)
 
 defaultGeoLanguage :: Text
 defaultGeoLanguage = "en"
@@ -106,13 +109,16 @@ geoResponseHeaderName = "x-aenebris-geo"
 data GeoAction
   = GeoActionLog
   | GeoActionJail
-  deriving (Show, Eq, Generic)
+  deriving (Bounded, Enum, Show, Eq, Generic)
+
+geoActionName :: GeoAction -> Text
+geoActionName action = case action of
+  GeoActionLog -> "log"
+  GeoActionJail -> "jail"
 
 parseGeoAction :: Text -> GeoAction
-parseGeoAction t = case T.toLower t of
-  "jail" -> GeoActionJail
-  "log" -> GeoActionLog
-  _ -> GeoActionLog
+parseGeoAction t = fromMaybe GeoActionLog $
+  find ((== T.toLower t) . geoActionName) [minBound ..]
 
 data GeoConfig = GeoConfig
   { gcCountryDb :: !(Maybe FilePath)
@@ -144,19 +150,19 @@ data GeoConfigYaml = GeoConfigYaml
   } deriving (Show, Eq, Generic)
 
 instance FromJSON GeoConfigYaml where
-  parseJSON = withObject "GeoConfigYaml" $ \v -> GeoConfigYaml
-    <$> v .:? "enabled" .!= False
-    <*> v .:? "country_db"
-    <*> v .:? "asn_db"
-    <*> v .:? "blocked_countries" .!= []
-    <*> v .:? "allowed_countries" .!= []
-    <*> v .:? "flagged_asns" .!= []
-    <*> v .:? "window_seconds"
-    <*> v .:? "threshold"
-    <*> v .:? "jail_cooldown_seconds"
-    <*> v .:? "action"
-    <*> v .:? "annotate_header" .!= True
-    <*> v .:? "language"
+  parseJSON = section "geo" $ GeoConfigYaml
+    <$> optionalOr False "enabled"
+    <*> optional "country_db"
+    <*> optional "asn_db"
+    <*> optionalOr [] "blocked_countries"
+    <*> optionalOr [] "allowed_countries"
+    <*> optionalOr [] "flagged_asns"
+    <*> optional "window_seconds"
+    <*> optional "threshold"
+    <*> optional "jail_cooldown_seconds"
+    <*> optional "action"
+    <*> optionalOr False "annotate_header"
+    <*> optional "language"
 
 buildGeoConfig :: Maybe GeoConfigYaml -> Maybe GeoConfig
 buildGeoConfig Nothing = Nothing
@@ -353,24 +359,36 @@ geoMiddleware g@Geo{..} mJail app req respond = do
         if annotate
           then mapResponseHeaders ((geoResponseHeaderName, headerBS) :)
           else id
+      refuse reason body = do
+        hPutStrLn stderr $ "[GEO] ip=" ++ BC.unpack (clientIPKey req)
+          ++ " refused: " ++ reason
+        respond $ withGeoHeader $ responseLBS status403
+          [ ("Content-Type", "text/plain; charset=utf-8")
+          , ("Cache-Control", "no-store")
+          ]
+          body
+  mapM_ (hPutStrLn stderr) (flaggedNetworkReport geoConfig info count)
   case decision of
     GeoAllow -> app req (respond . withGeoHeader)
-    GeoBlockCountry iso -> respond $ withGeoHeader $ responseLBS status403
-      [ ("Content-Type", "text/plain; charset=utf-8")
-      , ("Cache-Control", "no-store")
-      ]
-      (forbiddenByCountry iso)
+    GeoBlockCountry iso ->
+      refuse ("country " ++ T.unpack iso) (forbiddenByCountry iso)
     GeoJailAsn asn _score -> do
       now <- getPOSIXTime
-      when (isJust mJail) $
-        atomically $ case mJail of
-          Just j -> jail j (clientIPKey req)
-                           (fromIntegral (gcJailCooldownSeconds geoConfig))
-                           ("geo:asn:" <> BC.pack (show asn))
-                           now
-          Nothing -> pure ()
-      respond $ withGeoHeader $ responseLBS status403
-        [ ("Content-Type", "text/plain; charset=utf-8")
-        , ("Cache-Control", "no-store")
-        ]
+      forM_ mJail $ \j -> atomically $
+        jail j (clientIPKey req)
+               (fromIntegral (gcJailCooldownSeconds geoConfig))
+               ("geo:asn:" <> BC.pack (show asn))
+               now
+      refuse ("flagged network AS" ++ show asn)
         "403 Forbidden: source network is temporarily restricted"
+
+flaggedNetworkReport :: GeoConfig -> GeoInfo -> Int -> Maybe String
+flaggedNetworkReport cfg info count = do
+  asn <- giAsnNumber info
+  guard (giFlaggedAsn info && count == threshold)
+  pure $ "[GEO] flagged network AS" ++ show asn
+    ++ " reached " ++ show threshold
+    ++ " requests in " ++ show (gcConcentrationWindowSeconds cfg)
+    ++ " s action=" ++ T.unpack (geoActionName (gcAction cfg))
+  where
+    threshold = max 1 (gcConcentrationThreshold cfg)

@@ -9,7 +9,7 @@ module Aenebris.ML.Loader
   , parseEnsemble
   ) where
 
-import Control.Monad (unless, when)
+import Control.Monad (forM_, unless, when)
 import Data.Bits (complement)
 import qualified Data.ByteString as BS
 import Data.Foldable (foldlM)
@@ -21,6 +21,7 @@ import qualified Data.Text.Read as TR
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import Data.Word (Word32)
+import Text.Read (readMaybe)
 
 import Aenebris.ML.Model
   ( Ensemble(..)
@@ -55,6 +56,9 @@ postParseLineSentinel = -1
 
 initialBaseScore :: Double
 initialBaseScore = 0.0
+
+decimalCharacters :: String
+decimalCharacters = "0123456789+-.eE"
 
 baseTreeKeyPrefix :: Text
 baseTreeKeyPrefix = "Tree="
@@ -151,7 +155,6 @@ ignoredHeaderKeys =
   [ keyFeatureInfos
   , keyLabelIndex
   , keyMonotoneConstraints
-  , keyTreeSizes
   ]
 
 ignoredTreeKeys :: [Text]
@@ -181,6 +184,7 @@ data RawHeader = RawHeader
   , rhSigmoidScale        :: !Double
   , rhAverageOutput       :: !Bool
   , rhFeatureNames        :: ![Text]
+  , rhTreeCount           :: !(Maybe Int)
   }
 
 data HeaderAcc = HeaderAcc
@@ -192,6 +196,7 @@ data HeaderAcc = HeaderAcc
   , haSigmoidScale        :: !Double
   , haAverageOutput       :: !Bool
   , haFeatureNames        :: !(Maybe [Text])
+  , haTreeCount           :: !(Maybe Int)
   }
 
 emptyHeaderAcc :: HeaderAcc
@@ -204,6 +209,7 @@ emptyHeaderAcc = HeaderAcc
   , haSigmoidScale        = defaultSigmoidScale
   , haAverageOutput       = False
   , haFeatureNames        = Nothing
+  , haTreeCount           = Nothing
   }
 
 data TreeAcc = TreeAcc
@@ -243,6 +249,11 @@ parseFromText tx = do
   let numbered = zip [1 :: Int ..] (T.lines tx)
   (hdr, afterHeader) <- runHeader numbered
   trees <- runTrees afterHeader
+  forM_ (rhTreeCount hdr) $ \announced ->
+    unless (length trees == announced)
+      (Left (ParseError postParseLineSentinel keyTreeSizes
+              ("Header announces " <> T.pack (show announced)
+               <> " trees, found " <> T.pack (show (length trees)))))
   let ens = buildEnsemble hdr trees
   case validateEnsemble (rhFeatureCount hdr) ens of
     Left err -> Left
@@ -320,6 +331,8 @@ assignHeaderField acc n key val
       Right acc { haObjective = Just obj, haSigmoidScale = sig }
   | key == keyFeatureNames =
       Right acc { haFeatureNames = Just (T.words val) }
+  | key == keyTreeSizes =
+      Right acc { haTreeCount = Just (length (T.words val)) }
   | key `elem` ignoredHeaderKeys = Right acc
   | otherwise =
       Left (ParseError n key ("Unknown header key: " <> key))
@@ -351,6 +364,7 @@ finalizeHeader acc = do
     , rhSigmoidScale        = haSigmoidScale acc
     , rhAverageOutput       = haAverageOutput acc
     , rhFeatureNames        = fns
+    , rhTreeCount           = haTreeCount acc
     }
 
 requireField :: Text -> Maybe a -> Either ParseError a
@@ -370,7 +384,9 @@ runTrees = goTrees 0
             ("Tree count exceeds maxNumTrees "
              <> T.pack (show maxNumTrees)))
       | otherwise = case dropWhile (lineIsBlank . snd) lns of
-          [] -> Right []
+          [] -> Left
+            (ParseError postParseLineSentinel treeKey
+              ("File ends before '" <> endOfTreesMarker <> "'"))
           ((n, ln):rest)
             | T.strip ln == endOfTreesMarker -> Right []
             | T.isPrefixOf baseTreeKeyPrefix (T.strip ln) -> do
@@ -548,15 +564,9 @@ findSigmoid :: Int -> [Text] -> Either ParseError Double
 findSigmoid _ [] = Right defaultSigmoidScale
 findSigmoid n (t:ts) = case T.stripPrefix sigmoidPrefix t of
   Nothing  -> findSigmoid n ts
-  Just raw -> case TR.double raw of
-    Right (d, leftover)
-      | T.null leftover -> Right d
-      | otherwise -> Left
-          (ParseError n keyObjective
-            ("Invalid sigmoid value: " <> raw))
-    Left err -> Left
-      (ParseError n keyObjective
-        ("Invalid sigmoid value: " <> T.pack err))
+  Just raw -> maybe
+    (Left (ParseError n keyObjective ("Invalid sigmoid value: " <> raw)))
+    Right (readDecimal raw)
 
 parseDecimalInt :: Int -> Text -> Text -> Either ParseError Int
 parseDecimalInt n key val =
@@ -570,14 +580,20 @@ parseDecimalInt n key val =
       (ParseError n key ("Invalid integer: " <> T.pack err))
 
 parseDouble :: Int -> Text -> Text -> Either ParseError Double
-parseDouble n key val = case TR.double (T.strip val) of
-  Right (v, leftover)
-    | T.null leftover -> Right v
-    | otherwise -> Left
-        (ParseError n key
-          ("Trailing characters after double: " <> leftover))
-  Left err -> Left
-    (ParseError n key ("Invalid double: " <> T.pack err))
+parseDouble n key val = case T.strip val of
+  "inf"  -> Right infinity
+  "-inf" -> Right (negate infinity)
+  number -> maybe (Left (ParseError n key ("Invalid double: " <> number)))
+    Right (readDecimal number)
+  where
+    infinity = 1.0 / 0.0
+
+-- Data.Text.Read.double is faster, but it can miss the last digit, and a value
+-- that equals a threshold then takes the wrong branch.
+readDecimal :: Text -> Maybe Double
+readDecimal number
+  | T.all (`elem` decimalCharacters) number = readMaybe (T.unpack number)
+  | otherwise                               = Nothing
 
 parseIntArray :: Int -> Text -> Text -> Either ParseError [Int]
 parseIntArray n key val = traverse (parseDecimalInt n key) (T.words val)

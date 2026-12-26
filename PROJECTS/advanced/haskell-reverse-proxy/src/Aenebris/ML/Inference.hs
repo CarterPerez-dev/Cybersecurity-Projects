@@ -10,10 +10,9 @@ module Aenebris.ML.Inference
   , predictScore
   , predictProba
   , sigmoidLink
-  , kZeroThreshold
   ) where
 
-import Data.Bits (shiftR, testBit, (.&.))
+import Data.Bits (testBit)
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 
@@ -29,14 +28,13 @@ import Aenebris.ML.Model
   , nodeIsLeaf
   )
 
+-- LightGBM states 1e-35 as a 32-bit float. GHC skips that rounding when it
+-- folds float2Double at compile time, so the rounded value stands here.
 kZeroThreshold :: Double
-kZeroThreshold = 1.0e-35
+kZeroThreshold = 1.0000000180025095e-35
 
-bitsPerWordShift :: Int
-bitsPerWordShift = 5
-
-bitsPerWordMask :: Int
-bitsPerWordMask = 31
+bitsPerWord :: Int
+bitsPerWord = 32
 
 zeroFeatureValue :: Double
 zeroFeatureValue = 0.0
@@ -55,48 +53,45 @@ walkTree !tree !fv = go defaultRootIndex
       | otherwise         = go (chooseChild tree i fv)
 
 chooseChild :: Tree -> Int -> VU.Vector Double -> Int
-chooseChild !tree !i !fv =
-  let !dt      = treeDecisionType tree VU.! i
-      !featIdx = treeFeatureIdx tree VU.! i
-      !rawFval = fv VU.! featIdx
-      (!kind, !defaultLeft, !mtype) = decisionTypeBits dt
-      !goLeft  = treeLeftChild  tree VU.! i
-      !goRight = treeRightChild tree VU.! i
-      !fval = if isNaN rawFval && mtype /= MissingTypeNaN
-                then zeroFeatureValue
-                else rawFval
-  in if hitsMissingDefault mtype fval
-       then if defaultLeft then goLeft else goRight
-       else case kind of
-              SplitNumerical
-                | fval <= treeThreshold tree VU.! i -> goLeft
-                | otherwise                          -> goRight
-              SplitCategorical
-                | categoricalGoesLeft tree i fval -> goLeft
-                | otherwise                        -> goRight
+chooseChild !tree !i !fv
+  | goesLeft  = treeLeftChild  tree VU.! i
+  | otherwise = treeRightChild tree VU.! i
+  where
+    !fval = fv VU.! (treeFeatureIdx tree VU.! i)
+    (!kind, !defaultLeft, !mtype) = decisionTypeBits (treeDecisionType tree VU.! i)
+    goesLeft = case kind of
+      SplitCategorical -> categoricalGoesLeft tree i fval
+      SplitNumerical   ->
+        numericalGoesLeft (treeThreshold tree VU.! i) defaultLeft mtype fval
+
+numericalGoesLeft :: Double -> Bool -> MissingType -> Double -> Bool
+numericalGoesLeft !threshold !defaultLeft !mtype !rawFval
+  | hitsMissingDefault mtype fval = defaultLeft
+  | otherwise                     = fval <= threshold
+  where
+    !fval
+      | isZeroLgbm rawFval                       = zeroFeatureValue
+      | isNaN rawFval && mtype /= MissingTypeNaN = zeroFeatureValue
+      | otherwise                                = rawFval
 
 hitsMissingDefault :: MissingType -> Double -> Bool
-hitsMissingDefault MissingTypeZero fval = isZeroLgbm fval
+hitsMissingDefault MissingTypeZero fval = fval == zeroFeatureValue
 hitsMissingDefault MissingTypeNaN  fval = isNaN fval
 hitsMissingDefault MissingTypeNone _    = False
 
 isZeroLgbm :: Double -> Bool
-isZeroLgbm fval =
-  fval > negate kZeroThreshold && fval < kZeroThreshold
+isZeroLgbm fval = abs fval <= kZeroThreshold
 
+-- LightGBM cuts a category to an integer toward zero, so -0.5 is category 0.
 categoricalGoesLeft :: Tree -> Int -> Double -> Bool
-categoricalGoesLeft !tree !i !fval
-  | isNaN fval || isInfinite fval || fval < 0 = False
-  | otherwise =
-      let !ifval  = floor fval :: Int
-          !catIdx = floor (treeThreshold tree VU.! i) :: Int
-          !bStart = treeCatBoundaries tree VU.! catIdx
-          !bEnd   = treeCatBoundaries tree VU.! (catIdx + 1)
-          !nWords = bEnd - bStart
-          !off    = ifval `shiftR` bitsPerWordShift
-      in (off < nWords)
-         && testBit (treeCatThreshold tree VU.! (bStart + off))
-                    (ifval .&. bitsPerWordMask)
+categoricalGoesLeft !tree !i !fval =
+  fval > -1 && fval < fromIntegral (nWords * bitsPerWord)
+    && testBit (treeCatThreshold tree VU.! (bStart + wordIdx)) bitIdx
+  where
+    (wordIdx, bitIdx) = truncate fval `divMod` bitsPerWord
+    !catIdx = truncate (treeThreshold tree VU.! i) :: Int
+    !bStart = treeCatBoundaries tree VU.! catIdx
+    !nWords = treeCatBoundaries tree VU.! (catIdx + 1) - bStart
 
 predictRaw :: Ensemble -> VU.Vector Double -> Double
 predictRaw !ens !fv = V.foldl' addLeafValue 0.0 (ensembleTrees ens)
