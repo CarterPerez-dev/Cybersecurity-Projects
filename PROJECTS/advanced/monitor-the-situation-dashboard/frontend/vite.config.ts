@@ -71,8 +71,11 @@ export default defineConfig(({ mode }) => {
       port: 4173,
     },
 
+    // The localStorage that Node brings itself is undefined and hides the one of
+    // happy-dom.
     test: {
       environment: 'happy-dom',
+      execArgv: ['--no-experimental-webstorage'],
     },
   }
 })
