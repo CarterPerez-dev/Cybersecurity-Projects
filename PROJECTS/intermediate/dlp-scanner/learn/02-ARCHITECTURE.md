@@ -533,7 +533,7 @@ text and the positions of all its matches
 
 A `Redactor` is built once per text and knows the positions of all matches, because the 20 characters around one value often hold the next one. In a CSV row the card number comes right after the SSN. Redacting one match at a time would mask the SSN and print the card number next to it.
 
-Partial redaction is the default because it gives analysts enough to identify the data type and triage priority without exposing the full sensitive value. The last 4 digits of SSNs and credit cards are considered non-sensitive by PCI-DSS (you can print them on receipts), so partial redaction for those types is compliant.
+Partial redaction is the default because it gives analysts enough to identify the data type and triage priority without exposing the full sensitive value. PCI-DSS allows the last 4 digits of a card number on a receipt, so partial redaction of card numbers is compliant. It has no rule for SSNs, and there the last 4 digits are still personal data.
 
 ## Network Analysis Architecture
 
@@ -598,7 +598,7 @@ Reassembly happens separately for the two sides of a flow. Client and server eac
 
 An `ExfilIndicator` carries its evidence twice: as it was captured, and in a redacted form. The captured form can be the stolen data itself, so reports only show it with `redaction_style: none`.
 
-The DNS exfiltration detector runs independently of the regex-based detectors. It analyzes DNS queries for encoding signals: base64-like entropy in the subdomain, long runs of hex digits, abnormally long labels, long QNAMEs, and suspicious TXT query volume ratios. Responses repeat the name that was asked for, so they are left out. The OilRig APT campaign used exactly these patterns to exfiltrate stolen documents through DNS tunneling to C2 infrastructure.
+The DNS exfiltration detector runs independently of the regex-based detectors. It analyzes DNS queries for encoding signals: base64-like entropy in the subdomain, long runs of hex digits, abnormally long labels, long QNAMEs, and suspicious TXT query volume ratios. Responses repeat the name that was asked for, so they are left out. The tools of the OilRig group show why one signal is not enough. [Unit 42](https://unit42.paloaltonetworks.com/dns-tunneling-in-the-wild-overview-of-oilrigs-dns-tunneling/) found hex in some of them and base64 in others. Some put up to 60 characters of data into one query, another only 13.
 
 ## Error Handling Strategy
 

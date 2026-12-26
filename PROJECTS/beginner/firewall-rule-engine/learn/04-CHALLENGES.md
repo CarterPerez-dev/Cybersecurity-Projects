@@ -275,16 +275,16 @@ Two approaches: parse the binary directly in V, or use C interop with libpcap.
 
 ### 12. CIS Benchmark Compliance Check
 
-Check a ruleset against CIS Benchmark controls for Linux firewalls:
+Check a ruleset against the iptables controls of the CIS Debian Linux 12 Benchmark v1.1.0. The last check is not part of the benchmark:
 
 | Control | Requirement | Detection |
 |---------|-------------|-----------|
-| 3.5.1.1 | Default deny on INPUT | `rs.policies` has `.drop` or `.reject` for the chains with hook `input` |
-| 3.5.1.2 | Default deny on FORWARD | `rs.policies` has `.drop` or `.reject` for the chains with hook `forward` |
-| 3.5.1.3 | Loopback allowed | Rule with `in_iface == "lo"` and `.accept` |
-| 3.5.1.4 | Loopback source blocked | Rule blocking `127.0.0.0/8` on non-lo interfaces |
-| 3.5.1.5 | Conntrack configured | ESTABLISHED,RELATED rule exists |
-| 3.5.1.6 | Drop logging | LOG rule in chains with DROP policy |
+| 4.4.2.1 | Default deny on INPUT | `rs.policies` has `.drop` or `.reject` for the chains with hook `input` |
+| 4.4.2.1 | Default deny on FORWARD | `rs.policies` has `.drop` or `.reject` for the chains with hook `forward` |
+| 4.4.2.2 | Loopback allowed | Rule with `in_iface == "lo"` and `.accept` |
+| 4.4.2.2 | Loopback source blocked | Rule blocking `127.0.0.0/8` on non-lo interfaces |
+| 4.4.2.3 | Conntrack configured | ESTABLISHED,RELATED rule exists |
+| none | Drop logging | LOG rule in chains with DROP policy |
 
 **Files to create:** `src/analyzer/compliance.v`
 

@@ -64,7 +64,7 @@ No key was needed for that. The signature in the last part protects the claims a
 
 ### Size Overhead
 
-Base64 converts 3 bytes into 4 characters. That's a 33% size increase. A 1 MB file becomes ~1.33 MB when base64 encoded. This matters for things like embedding images in HTML or sending attachments in email (which is exactly why base64 was invented for MIME).
+Base64 converts 3 bytes into 4 characters. That's a 33% size increase. A 1 MB file becomes ~1.33 MB when base64 encoded. This matters for things like embedding images in HTML or sending attachments in email (base64 was designed for encrypted mail in 1987, and MIME adopted it for attachments in 1992).
 
 ## How Base32 Works
 
@@ -149,7 +149,7 @@ This is why understanding encoding matters for security: real malware uses real 
 ### Data Exfiltration
 
 Attackers exfiltrate data by encoding it and embedding it in seemingly normal traffic:
-- Base64 data in DNS TXT record queries
+- Base32 data in the names of DNS queries, with base64 in the TXT records that answer them
 - Hex-encoded payloads in HTTP headers
 - URL-encoded data in query parameters that look like analytics tracking
 

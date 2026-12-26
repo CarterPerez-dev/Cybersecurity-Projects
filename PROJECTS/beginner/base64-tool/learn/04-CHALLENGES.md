@@ -57,7 +57,7 @@ Add a `-o` / `--output` flag to write results directly to a file instead of stdo
 
 ### 4. Add ASCII85 (Base85) Encoding
 
-ASCII85 encodes 4 bytes into 5 characters using 85 printable ASCII characters. It's used in PDF files and Git binary patches.
+ASCII85 encodes 4 bytes into 5 characters using 85 printable ASCII characters. It's used in PDF files. Git binary patches use the same idea with a different alphabet, which Python offers as `b85encode()`.
 
 **What to do:**
 - Add `ASCII85 = "ascii85"` to `EncodingFormat`
@@ -146,7 +146,7 @@ Currently the tool reads entire files into memory. Add streaming support for lar
 - Implement with generators to maintain constant memory usage
 - Add a `--stream` flag or auto-detect based on file size
 
-**Why this matters:** Memory-mapping a 2 GB file to base64 encode it will crash most systems. Streaming processes any file size with constant memory. This is how production tools like `base64` (coreutils) work.
+**Why this matters:** Reading a 2 GB file into memory and encoding it in one piece needs close to 5 GB of RAM at the very least, for the input and for a result that is a third larger. This tool needs over 7 GB, because it also makes a text copy of the result. Streaming processes any file size with constant memory. This is how production tools like `base64` (coreutils) work.
 
 ---
 
@@ -167,7 +167,7 @@ After decoding, automatically detect what the decoded binary data is (file type 
 - Display the detected file type alongside the decoded output
 - Optionally save to a file with the correct extension
 
-**Why this matters:** Malware payloads are often base64-encoded executables. Knowing that a decoded blob is a PE executable versus a PNG image changes your entire analysis approach. The DARKGATE loader encodes its second-stage payload in custom base64 — the decoded output is a DLL.
+**Why this matters:** Malware payloads are often base64-encoded executables. Knowing that a decoded blob is a PE executable versus a PNG image changes your entire analysis approach. One DARKGATE loader, itself a DLL, decodes its second stage from a file in custom base64, and the output is an executable.
 
 ### 11. Entropy Analysis
 

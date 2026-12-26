@@ -65,7 +65,7 @@ The code tries to create a raw packet socket. If it succeeds, you have CAP_NET_R
 
 2. **Packet injection** - Attacker crafts malicious packets and injects them into the network. TCP sequence prediction attacks work this way. Metasploit's TCP/IP stack spoofing relies on raw sockets. Defend with egress filtering and connection tracking at the firewall.
 
-3. **Protocol analysis for reconnaissance** - Attackers capture packets to map your network topology, identify services, and find vulnerable versions. Passive reconnaissance is hard to detect because it generates no traffic. Defend with encryption and monitoring for unusual packet captures (tools like ArpON detect promiscuous interfaces).
+3. **Protocol analysis for reconnaissance** - Attackers capture packets to map your network topology, identify services, and find vulnerable versions. Passive reconnaissance is hard to detect because it generates no traffic. Defend with encryption and monitoring for unusual packet captures (Nmap's `sniffer-detect` script finds interfaces in promiscuous mode).
 
 ### Defense Strategies
 
@@ -248,7 +248,7 @@ IPv6 (next: 0) → Hop-by-Hop (next: 44) → Fragment (next: 17) → UDP
 
 ### Real World Example
 
-The 2013 Snowden revelations showed NSA's XKEYSCORE system performing protocol analysis at scale. It captured metadata from all layers (IPs, ports, protocols, certificate details) and correlated it for target identification. You didn't need to decrypt traffic to identify users and map network relationships.
+The 2013 Snowden revelations showed NSA's XKEYSCORE system performing protocol analysis at scale. It stored all the traffic of a collection site for a few days and indexed it by what protocol analysis can extract: IP addresses, ports, email addresses, phone numbers, logins, and HTTP requests. You didn't need to decrypt traffic to identify users and map network relationships.
 
 ## Thread Safety and Concurrency
 
@@ -352,7 +352,7 @@ A network baseline describes normal behavior: typical protocol ratios, bandwidth
 
 ### Why It Matters
 
-The 2010 Stuxnet worm spread via USB drives but communicated with command and control servers over HTTP. Network baselines would have flagged unusual HTTP connections from industrial control systems that normally never access the internet. Anomaly detection catches threats that signature-based systems miss.
+The 2010 Stuxnet worm spread via USB drives but communicated with command and control servers over HTTP. The computers it was after, which program industrial machines, were unlikely to have internet access. Many other infected PCs did, and a baseline of their traffic could have flagged connections to two soccer-themed domains that nobody had contacted before. Anomaly detection catches threats that signature-based systems miss.
 
 ### How It Works
 
@@ -510,4 +510,4 @@ If these questions feel unclear, re-read the relevant sections. The implementati
 
 **Historical context:**
 
-- **"A Look Back at 'Security Problems in the TCP/IP Protocol Suite'" (Bellovin, 1989)** - Shows that many network attacks are decades old. Protocol design flaws from 1989 still affect security today. Understanding the history prevents repeating mistakes.
+- **"A Look Back at 'Security Problems in the TCP/IP Protocol Suite'" (Bellovin, 2004)** - The author comments on his own paper from 1989. Shows that many network attacks are decades old. Protocol design flaws from 1989 still affect security today. Understanding the history prevents repeating mistakes.

@@ -37,7 +37,7 @@ The project supports eight record types (`RecordType` in `resolver.py`):
 
 **A Record (IPv4 Address)**
 - Maps domain to 32-bit IPv4 address
-- Example: `example.com → 93.184.216.34`
+- Example: `a.root-servers.net → 198.41.0.4`
 - Security note: Can be hijacked to redirect traffic
 
 **AAAA Record (IPv6 Address)**

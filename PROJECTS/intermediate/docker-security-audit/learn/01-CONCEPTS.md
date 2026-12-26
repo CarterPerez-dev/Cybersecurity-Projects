@@ -14,7 +14,7 @@ The capability model was introduced in kernel 2.2 (1999) to enable privilege sep
 
 Containers run with a default set of capabilities that enable common operations. Docker grants 14 of the 41 by default and drops the rest. Adding some of the dropped ones back can enable complete container escape.
 
-When you run `docker run --privileged`, Docker grants all 41 capabilities. This is equivalent to running as root on the host, bypassing every container isolation mechanism.
+When you run `docker run --privileged`, Docker grants all 41 capabilities. It also opens every device of the host and loosens AppArmor or SELinux, so the container has nearly the same access to the host as a process outside of it.
 
 ### How It Works
 
@@ -408,7 +408,7 @@ The `/sys` filesystem exposes kernel parameters. Writing to `/sys/kernel/` can d
 
 ### Defense Strategies
 
-Never mount the Docker socket unless the container specifically provides Docker-as-a-Service (like CI/CD runners). Even then, use alternatives like Docker's rootless mode or Kaniko for builds.
+Never mount the Docker socket unless the container specifically provides Docker-as-a-Service (like CI/CD runners). Even then, use alternatives like Docker's rootless mode or Buildah for builds.
 
 The project's path database is comprehensive. Adding a new dangerous path just requires an entry in `internal/rules/paths.go`. Write `/run` there, not `/var/run`, because that is the name the lookup uses for both.
 

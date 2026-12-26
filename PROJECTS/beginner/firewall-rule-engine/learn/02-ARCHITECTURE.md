@@ -415,7 +415,7 @@ pub enum ConnState {
 
 The `@[flag]` attribute makes this a bitfield. Each variant is a power of two, and a single `ConnState` value can represent multiple states at once. `ESTABLISHED,RELATED` is two bits set in one integer. The `set()`, `has()`, `all()`, and `is_empty()` methods are generated automatically by V.
 
-This mirrors how the kernel's conntrack system actually works: connection states are bitmask flags, not mutually exclusive values. A packet in state `ESTABLISHED` is not also `NEW`, but a rule can match both `ESTABLISHED` and `RELATED` simultaneously. The bitfield makes subset checks in the analyzer trivial: `outer.states.all(inner.states)` is a single bitwise AND.
+This mirrors how the kernel's conntrack match actually works. A packet is in exactly one state, so one that is `ESTABLISHED` is not also `NEW`, but the states a rule accepts are a bitmask, so it can name both `ESTABLISHED` and `RELATED`. The bitfield makes subset checks in the analyzer trivial: `outer.states.all(inner.states)` is a single bitwise AND.
 
 
 ## Parser Design

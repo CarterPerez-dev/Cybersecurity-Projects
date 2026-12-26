@@ -199,4 +199,4 @@ If you found this interesting, check out:
 
 - **Trivy** - comprehensive vulnerability scanner that includes configuration scanning. This project focuses specifically on runtime and build-time Docker security.
 - **Falco** - runtime security monitoring using eBPF. Complements this tool by detecting threats during execution.
-- **Docker Bench Security** - official Docker security checker. This project improves on it with structured output, CI/CD integration, and programmatic access.
+- **Docker Bench Security** - Docker's own script for the same benchmark, which writes a text log and a JSON log. This project adds SARIF and JUnit output, exit codes for CI/CD, and scans of Dockerfiles and compose files.

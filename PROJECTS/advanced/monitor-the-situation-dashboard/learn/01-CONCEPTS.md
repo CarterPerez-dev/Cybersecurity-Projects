@@ -15,7 +15,7 @@ The military origin of "situational awareness" (Endsley, 1995) breaks the term i
 2. **Comprehension** — what those raw observations mean together.
 3. **Projection** — what is likely to happen next.
 
-Most security dashboards stop at level 1. They show alerts, traffic graphs, and CVE counts. A useful dashboard has to make level 2 cheap (visual fusion across feeds) and at least nudge toward level 3 (KEV diffs, EPSS climbing curves, ransomware leak posts that historically precede public breach disclosure by 3-7 days).
+Most security dashboards stop at level 1. They show alerts, traffic graphs, and CVE counts. A useful dashboard has to make level 2 cheap (visual fusion across feeds) and at least nudge toward level 3 (KEV diffs, EPSS climbing curves, ransomware leak posts that can [precede the victim's own breach report by months](https://www.comparitech.com/news/average-data-breach-report-time-ransomware-attack/)).
 
 The eleven feeds in this project are chosen so that no single page-of-screen view requires the operator to mentally cross-reference. The globe spatializes ASN-bound data (outages, hijacks, scan sources) on the same surface as physical events (earthquakes, ISS, ransomware victims by country). The CVE panel shows the EPSS percentile next to a KEV badge so "should I care?" is a visual decision, not a database query.
 
@@ -44,7 +44,7 @@ The indicator also has to follow the collector and not its events. A quiet feed 
 
 CVSS (Common Vulnerability Scoring System) gives a 0-10 severity number. CVSS is a *risk model* in the worst sense: a static rubric scored once at disclosure that asks "if exploited, how bad?" It does not answer "will it be exploited?"
 
-EPSS (Exploit Prediction Scoring System, run by FIRST.org) answers the second question. It produces, for every CVE in NVD, a probability between 0 and 1 that the CVE will be exploited in the next 30 days, plus a percentile against the rest of the population. The model is updated daily based on observed exploitation telemetry.
+EPSS (Exploit Prediction Scoring System, run by FIRST.org) answers the second question. It produces, for every CVE in NVD, a probability between 0 and 1 that the CVE will be exploited in the next 30 days, plus a percentile against the rest of the population. The scores are updated daily. The model behind them is trained on observed exploitation and changes rarely.
 
 The practical numbers:
 
@@ -69,9 +69,9 @@ A dashboard that asks for the score once, when the CVE is new, says "nothing to 
 
 ## CISA KEV and Why a Diff Matters
 
-The CISA Known Exploited Vulnerabilities catalog is a hand-maintained list of CVEs CISA has observed being exploited against US federal systems or in widespread campaigns. Each entry includes a `dateAdded` and a `dueDate` (when federal civilian agencies must patch).
+The CISA Known Exploited Vulnerabilities catalog is a hand-maintained list of CVEs for which CISA has [reliable evidence of exploitation in the wild](https://www.cisa.gov/known-exploited-vulnerabilities). Each entry includes a `dateAdded` and a `dueDate` (when federal civilian agencies must patch).
 
-The catalog is small. It had 1,484 entries at the end of 2025, 245 of them added in that year, which is about five a week. The interesting signal is not the snapshot, it is the **diff**. When a CVE is *added* to KEV today, it means CISA just confirmed in-the-wild exploitation that did not have public visibility yesterday. That diff is among the loudest single signals an enterprise defender can subscribe to.
+The catalog is small. It had 1,484 entries at the end of 2025, 245 of them added in that year, which is about five a week. The interesting signal is not the snapshot, it is the **diff**. When a CVE is *added* to KEV today, it means CISA just confirmed that it is exploited in the wild and that there is a clear action to take. The exploitation itself was often public before: Atlassian reported it for CVE-2023-22515 a day before CISA added the CVE. That diff is among the loudest single signals an enterprise defender can subscribe to.
 
 The KEV collector polls the catalog, computes the new-since-last-poll set, and emits one `kev_added` event per new CVE. The frontend renders a banner and the alert engine optionally fires Telegram/Discord/Slack notifications.
 
@@ -83,10 +83,10 @@ The internet routes traffic by trusting that ASNs (Autonomous Systems, the entit
 
 A **BGP hijack** is when an ASN announces a prefix it does not own. Two flavors:
 
-- **Origin hijack (MOAS, Multiple Origin AS)**: two ASNs both announce the same prefix. Cloudflare Radar's confidence scoring fuses this with prefix-validation history.
+- **Origin hijack (MOAS, Multiple Origin AS)**: two ASNs both announce the same prefix. Cloudflare Radar's [confidence scoring](https://blog.cloudflare.com/bgp-hijack-detection/) combines this with RPKI and routing registry records, the relationships between the networks, and the AS path.
 - **Path manipulation**: AS announces a more specific prefix or a shorter path so traffic prefers it. This is how the 2018 Amazon Route 53 hijack stole MyEtherWallet credentials.
 
-A **route leak** is similar but accidental: a misconfigured router announces customer routes to peers they should not have been propagated to.
+A **route leak** is similar but usually accidental: a misconfigured router passes routes it learned from one provider or peer on to another, beyond the networks they were meant for ([RFC 7908](https://www.rfc-editor.org/rfc/rfc7908)).
 
 The Radar BGP endpoint returns hijack candidates with `min_hijack_ts`, `duration` in seconds, `confidence_score` (8 and above is high), `hijacker_asn`, `hijacker_country`, `victim_asns` and `prefixes`. The collector only asks for events at or above its `min_confidence` (default 7). `client.go` in the `cfradar` package maps Radar's names onto the ones the dashboard stores, streams and matches in alert rules. The globe marks the country of the hijacker.
 

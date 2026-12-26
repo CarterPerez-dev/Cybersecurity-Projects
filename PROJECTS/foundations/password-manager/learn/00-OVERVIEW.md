@@ -38,14 +38,14 @@ That's the whole tool. It also has `list`, `delete`, `gen` (generate a strong ra
 
 ## Why anyone needs this
 
-The honest answer is "you do." Every site needs a password. Every password should be different. Nobody can remember 200 different passwords, so people reuse one — and the moment any single site gets breached, the attacker tries that same password everywhere else. This is called **credential stuffing** and it is how most account takeovers actually happen in 2025.
+The honest answer is "you do." Every site needs a password. Every password should be different. Nobody can remember 200 different passwords, so people reuse one — and the moment any single site gets breached, the attacker tries that same password everywhere else. This is called **credential stuffing**. In the login records that [Verizon studied for its 2025 report](https://www.verizon.com/business/resources/articles/credential-stuffing-attacks-2025-dbir-research/), it made up 19% of all attempts on a typical day.
 
 A password manager fixes this by giving you exactly one password to remember (the master) while it remembers all the rest. The "every site different" goal becomes achievable because you no longer have to hold them in your head.
 
 **Real-world moments where the security choices in this project matter:**
 
-- The [2013 Adobe breach](https://en.wikipedia.org/wiki/2013_Adobe_breach) leaked 153 million passwords. Adobe had encrypted them with a single key in ECB mode — no salt, no per-record randomness — so identical passwords produced identical ciphertexts. Researchers could see clusters of users who'd all picked `password123` just by looking at the encrypted file. This project's use of a fresh random nonce per save and Argon2id with a per-vault salt is the direct fix for that class of mistake.
-- The [2022 LastPass breach](https://blog.lastpass.com/posts/notice-of-recent-security-incident) leaked encrypted vault backups. Vaults with weak master passwords got cracked offline at scale because the attacker had unlimited time. The defense — make each guess expensive — is exactly what Argon2id gives us. With our defaults, one guess costs roughly 50 to 200 milliseconds and 64 MiB of memory on a desktop CPU. That is expensive, but it does not save a weak password: guesses run in parallel, and a single desktop (we measured an Intel i7-14700KF) still gets through a billion of them in under a year.
+- The [2013 Adobe breach](https://haveibeenpwned.com/Breach/Adobe) leaked 153 million accounts. Adobe had encrypted the passwords with a single key in ECB mode — no salt, no per-record randomness — so identical passwords produced identical ciphertexts. Researchers could see clusters of users who'd all picked the same password just by looking at the encrypted file. The largest one, with 1.9 million users, was `123456`. This project's use of a fresh random nonce per save and Argon2id with a per-vault salt is the direct fix for that class of mistake.
+- The [2022 LastPass breach](https://blog.lastpass.com/posts/notice-of-recent-security-incident) leaked encrypted vault backups. [Security researchers and US federal agents](https://krebsonsecurity.com/2025/03/feds-link-150m-cyberheist-to-2022-lastpass-hacks/) concluded that stolen vaults were then cracked offline, where an attacker has unlimited time. Many of the victims had weak master passwords. The defense — make each guess expensive — is exactly what Argon2id gives us. With our defaults, one guess costs roughly 50 to 200 milliseconds and 64 MiB of memory on a desktop CPU. That is expensive, but it does not save a weak password: guesses run in parallel, and a single desktop (we measured an Intel i7-14700KF) still gets through a billion of them in under a year.
 - Every CTF challenge or pentest engagement where someone hands you "an encrypted file" and asks "is this safe at rest?" — by the end of this project you'll know what questions to ask (which KDF? which cipher mode? what's the salt situation? is the auth tag verified?).
 
 ## What you will learn
@@ -75,7 +75,7 @@ A password manager fixes this by giving you exactly one password to remember (th
 
 **Tools you'll touch:**
 
-- [`uv`](https://github.com/astral-sh/uv) — the modern Python package manager. Like `pip` but ~100× faster.
+- [`uv`](https://github.com/astral-sh/uv) — the modern Python package manager. Like `pip` but 10 to 100× faster.
 - [`just`](https://github.com/casey/just) — a command runner. Instead of memorizing long commands, you type `just test` or `just run`.
 - [`typer`](https://typer.tiangolo.com) — the CLI framework.
 - [`rich`](https://github.com/Textualize/rich) — the library that prints the pretty colored panels and tables.
@@ -241,4 +241,4 @@ You ran `python src/password_manager/main.py` directly instead of going through 
 The last thing `./install.sh` checks is that every test passes. If one doesn't, a file has probably changed by accident: `git status` lists the files that differ from the original. (Downloaded a ZIP instead of using git? Unpack it again.) If nothing has changed, start over with a clean environment: `just clean`, then `just setup`, then `just test`. Your system's Python version is not the problem. `uv` picks its own Python for this project, and `uv run python --version` shows you which one.
 
 **"I forgot my master password"**
-There is no recovery. That is by design — if there were a way to recover the password, anyone who steals the file would have it too. This is the same trade-off every real password manager makes. Pick something memorable, write down a hint (NOT the password) in a safe physical place, and use `change-password` to rotate it occasionally.
+There is no recovery. That is by design — if there were a way to recover the password, anyone who steals the file would have it too. Most real password managers make the same trade-off: the maker can't reset your master password for you. Some let you create a [recovery code](https://support.1password.com/recovery-codes/) in advance, which you then have to guard like the password. Pick something memorable, write down a hint (NOT the password) in a safe physical place, and use `change-password` to rotate it occasionally.

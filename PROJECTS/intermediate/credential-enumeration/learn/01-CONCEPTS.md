@@ -179,7 +179,7 @@ Google Cloud credentials are stored in `~/.config/gcloud/`. The most sensitive f
 
 ### Azure
 
-Azure CLI stores token caches at `~/.azure/accessTokens.json` and `~/.azure/msal_token_cache.json`. These contain OAuth tokens that can be used to make Azure API calls. On a multi-user system, a readable token cache means other users can impersonate the authenticated Azure user. When someone logs in as a service principal, the CLI keeps its `client_secret` in clear text in `~/.azure/service_principal_entries.json`. That secret does not expire with a session, so it is HIGH.
+Azure CLI stores its token cache at `~/.azure/msal_token_cache.json`. Versions before 2.30 used `~/.azure/accessTokens.json`, which may still be there after an update. Both contain OAuth tokens that can be used to make Azure API calls. On a multi-user system, a readable token cache means other users can impersonate the authenticated Azure user. When someone logs in as a service principal, the CLI keeps its `client_secret` in clear text in `~/.azure/service_principal_entries.json`. That secret does not expire with a session, so it is HIGH.
 
 ### Kubernetes
 
@@ -281,7 +281,7 @@ Several database clients support credential files in the home directory:
 
 - `~/.pgpass` - PostgreSQL password file. Format: `hostname:port:database:username:password`, one entry per line. PostgreSQL clients ignore the file unless it is closed to the group and others, but they leave it where it is
 - `~/.my.cnf` - MySQL client configuration. Can contain `[client]` sections with `password=` entries
-- `~/.mongorc.js` - MongoDB shell startup file, may contain authentication commands
+- `~/.mongorc.js` - Startup file of the legacy `mongo` shell, may contain authentication commands. Its successor `mongosh` reads `~/.mongoshrc.js` instead
 
 `redis-cli` has no such file. Its password shows up in shell history instead, as `redis-cli -a` or `REDISCLI_AUTH=`.
 

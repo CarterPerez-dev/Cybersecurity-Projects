@@ -12,7 +12,7 @@ The attack on SolarWinds, discovered in December 2020, came as an update. One of
 
 In 2017, the installer of CCleaner 5.33 reached an estimated 2.27 million users with a backdoor inside. Cisco Talos noticed it because a test version of its exploit detection raised an alarm. A function in the startup code of the program had been changed. It now decrypted a DLL in memory and started it before CCleaner itself.
 
-In March 2023, it was the desktop client of 3CX, a company that says more than 600,000 others use its products. A changed `ffmpeg.dll` read encrypted code from another file, `d3dcompiler_47.dll`, which still had its signature from Microsoft.
+In March 2023, it was the desktop client of 3CX, a company that said at the time that more than 600,000 others used its products. A changed `ffmpeg.dll` read encrypted code from another file, `d3dcompiler_47.dll`, which still had its signature from Microsoft.
 
 All three came from the vendor and were signed. What they did became clear only when someone took the files apart, and that is what this project does: it reads a program without running it.
 

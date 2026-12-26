@@ -768,7 +768,7 @@ Check for vulnerabilities:
 dpkg -l | grep libboost  # On Debian/Ubuntu
 brew info boost          # On macOS
 
-# Visit https://www.cvedetails.com/vendor/14185/Boost.html
+# Visit https://www.cvedetails.com/vendor/7685/Boost.html
 ```
 
 If you see a Boost CVE affecting Asio (rare), upgrade:
@@ -776,7 +776,7 @@ If you see a Boost CVE affecting Asio (rare), upgrade:
 sudo apt update && sudo apt upgrade libboost-all-dev
 ```
 
-Most Boost vulnerabilities are in specific modules (Boost.Python, Boost.Beast). Asio is well-audited and stable.
+Boost has only a handful of CVEs: in Boost.Regex, Boost.Pool, Boost.Locale, Boost.JSON, the zlib code inside Boost.Beast, and one in Boost.Serialization that its maintainers dispute. This scanner uses none of these. The one for Asio (CVE-2019-25219) concerns TLS connections, which this scanner does not open. An outside audit from 2024 covered Program_Options and String_Algo, which this project uses, but not Asio.
 
 ## Build and Deploy
 

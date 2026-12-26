@@ -273,7 +273,7 @@ def test_mysql5_rejects_lowercase_body() -> None:
     """
     Lowercase hex after the leading `*` is not real MySQL5 output
 
-    MySQL emits uppercase via `%02X`, so a `*` followed by lowercase
+    MySQL only emits uppercase, so a `*` followed by lowercase
     hex is almost certainly hand-edited junk rather than a real
     MySQL5 hash. We would rather return nothing than return a
     confident WRONG answer here

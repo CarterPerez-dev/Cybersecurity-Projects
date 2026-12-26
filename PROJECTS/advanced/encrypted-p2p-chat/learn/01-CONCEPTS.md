@@ -163,7 +163,7 @@ design.
 
 The Signal Protocol is now deployed at massive scale. WhatsApp completed
 its rollout of Signal Protocol encryption to all users in April 2016,
-covering over 1 billion users at the time (now over 2 billion). Google
+covering over 1 billion users at the time (now over 3 billion). Google
 Messages adopted the Signal Protocol for RCS messaging between its own
 users. Facebook Messenger offered it as an optional "Secret
 Conversations" mode from 2016 and made it the default in December 2023.
@@ -1535,14 +1535,18 @@ server stores the latest counter value and checks that each new
 authentication presents a higher counter.
 
 If the server receives an assertion with a counter value that has not
-increased (or has decreased), it indicates one of two things:
+increased (or has decreased), the WebAuthn specification
+calls that a signal, but not proof, of a clone. It names three possible
+reasons:
 
-1. The authenticator hardware was cloned (its key material was
-   extracted and loaded onto a second device)
-2. A replay attack is being attempted
+1. There are two or more copies of the private key, and they are in use
+   at the same time
+2. The authenticator is malfunctioning
+3. Two responses were processed in a different order than the
+   authenticator made them
 
-Both scenarios are security incidents that warrant blocking
-authentication.
+The specification leaves the reaction to each site. This project refuses
+the sign-in.
 
 `verify_authentication` in `backend/app/core/passkey/passkey_manager.py`
 passes the stored counter to the library:

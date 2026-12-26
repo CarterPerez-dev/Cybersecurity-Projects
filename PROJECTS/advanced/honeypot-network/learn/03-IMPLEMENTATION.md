@@ -156,7 +156,7 @@ The `intel/stix.go` file writes STIX 2.1 bundles as JSON. A bundle contains an I
 
 Each indicator includes a STIX pattern expression. For IPv4 addresses, the pattern is `[ipv4-addr:value = '1.2.3.4']`. For file hashes, it is `[file:hashes.'SHA-256' = 'abc...']`. For user-agents, the pattern navigates to `[network-traffic:extensions.'http-request-ext'.request_header.'User-Agent' = '...']`. The attacker chooses the value between the quotes, so a quote or backslash in it is escaped. Otherwise a crafted user agent could turn an indicator into one that matches everything.
 
-UUIDs are generated using UUID v4 via `uuid.New()` from the google/uuid library. Each object gets a type prefix: `identity--uuid`, `indicator--uuid`, `bundle--uuid`. UUID v4 is the correct choice here: STIX 2.1 (Section 2.9) specifies that random identifiers must use UUIDv4 and deterministic identifiers must use UUIDv5. UUID v7 (time-ordered) is not a permitted STIX identifier format and would cause ingestion failures in strict platforms like OpenCTI.
+UUIDs are generated using UUID v4 via `uuid.New()` from the google/uuid library. Each object gets a type prefix: `identity--uuid`, `indicator--uuid`, `bundle--uuid`. UUID v4 is the correct choice here: STIX 2.1 (Section 2.9) says that domain objects and bundles SHOULD use UUIDv4, and that every identifier MUST contain a UUID as defined in RFC 4122. That RFC ends with version 5, so a strict reader may reject UUID v7 (time-ordered), which was standardized in 2024.
 
 ## Event Bus Internals
 

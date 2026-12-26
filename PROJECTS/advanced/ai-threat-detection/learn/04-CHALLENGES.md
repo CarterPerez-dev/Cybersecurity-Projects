@@ -41,7 +41,7 @@ curl -g 'http://localhost:58319/api/search?user[$ne]=x'
 Add a threshold rule that fires when an IP sends an unusual mix of HTTP methods. Normal users predominantly send GET requests with occasional POSTs. An IP sending lots of PUT, DELETE, PATCH, or OPTIONS requests within 5 minutes is likely probing the API for misconfigured endpoints.
 
 **Why it's useful:**
-API enumeration attacks often use uncommon HTTP methods to discover endpoints that respond differently (returning 200 instead of 405). The 2019 First American Financial breach was partially enabled by direct object reference vulnerabilities discovered through API probing.
+API enumeration attacks often use uncommon HTTP methods to discover endpoints that respond differently (returning 200 instead of 405). In 2011, a worm got into JBoss servers with such a method: where their admin console asked for a password, it did so only for GET and POST, so the worm sent HEAD requests ([CVE-2010-0738](https://nvd.nist.gov/vuln/detail/CVE-2010-0738), [Red Hat](https://access.redhat.com/solutions/30744)).
 
 **What you'll learn:**
 - How threshold rules use windowed features
@@ -117,25 +117,25 @@ Build a simple "review queue" page in the frontend that shows unreviewed MEDIUM-
 ### Challenge 5: Add Request Body Analysis via Error Logs
 
 **What to build:**
-Extend the tailer to also watch nginx error logs, which contain request body information for failed requests. Parse the error log format and extract features from POST bodies.
+Extend the tailer to also watch the error log of the application behind nginx. nginx itself writes neither request bodies nor headers such as Content-Type to its logs by default, but an application often quotes the input it could not handle. Parse that log and extract features from the quoted input.
 
 **Real world application:**
 Many injection attacks (SQL injection, XXE, deserialization) are delivered in POST request bodies. The access log only shows the method and path. Error logs often include the actual payload that caused the error, giving the detection system visibility into the attack content.
 
 **What you'll learn:**
-- nginx error log format (different from access log combined format)
+- The error log format of a web application (different from access log combined format)
 - Extending the tailer to watch multiple files
 - Feature extraction from unstructured text (request bodies contain arbitrary content)
-- How the 2017 Equifax breach (CVE-2017-5638) used a Content-Type header payload that would have been visible in error logs but not access logs
+- Why an exploit for CVE-2017-5638, the Struts vulnerability behind the 2017 Equifax breach, is visible in the log of Struts but not in the default logs of nginx: the payload is in the Content-Type header, and Struts quotes that header in its error message
 
 **Implementation approach:**
 
 1. **Extend the tailer**
-   - Start a second `LogTailer` in `factory.py` for the nginx error log, with a position file of its own
+   - Start a second `LogTailer` in `factory.py` for the application's error log, with a position file of its own
    - Both put their lines into the same `raw_queue` with a line prefix indicating the source (`[access]` vs `[error]`)
 
 2. **Add an error log parser**
-   - Parse the nginx error log format to extract timestamp, error level, client IP, and the error message (which often contains the request body)
+   - Parse the format of the application's log to extract timestamp, error level, client IP if it is logged, and the error message (which often contains part of the request)
    - Create a new `ParsedErrorEntry` dataclass
 
 3. **Extract body features**
@@ -143,7 +143,7 @@ Many injection attacks (SQL injection, XXE, deserialization) are delivered in PO
    - Add these as additional features (expanding the vector beyond 35 dimensions, which means retraining)
 
 **Hints:**
-- nginx error log format: `2026/03/15 09:22:31 [error] 7#7: *1234 upstream prematurely closed connection while reading response header from upstream, client: 93.184.216.34`
+- The error log of nginx is no substitute. It names the problem and the client, but not what was in the body: `2026/03/15 09:22:31 [error] 7#7: *1234 upstream prematurely closed connection while reading response header from upstream, client: 93.184.216.34`
 - The tricky part is that error logs are much less structured than access logs. You'll need robust parsing for various error message formats
 - Consider keeping access log features and error log features as separate feature sets that get concatenated
 

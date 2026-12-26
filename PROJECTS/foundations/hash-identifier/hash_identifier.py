@@ -212,7 +212,7 @@ PREFIX_RULES: list[tuple[str, str, str]] = [
 HEX_CHARSET: frozenset[str] = frozenset("0123456789abcdefABCDEF")
 
 # Uppercase-only hex charset — some formats (MySQL5) ONLY ever emit
-# uppercase hex because they print via the `%02X` C format specifier,
+# uppercase hex because they take their digits from `0-9A-F` alone,
 # so checking membership in this tighter charset lets us reject
 # lowercase strings as false-positives instead of confidently saying
 # "yes that is MySQL5" to an obviously hand-edited input
@@ -279,8 +279,8 @@ def _is_mysql5(text: str) -> bool:
     Return True for MySQL5 password format: `*` then 40 UPPERCASE hex chars
 
     MySQL5 stores SHA-1(SHA-1(password)) printed in uppercase hex with
-    a leading `*`. Real MySQL5 output uses the `%02X` C format
-    specifier, which is uppercase-only. We reject lowercase here so
+    a leading `*`. MySQL takes the hex digits from `0-9A-F`, so real
+    output is uppercase-only. We reject lowercase here so
     we do not return a confident HIGH-confidence "MySQL5" verdict on
     a hand-edited or mistyped string — better to fall through to
     no-match than to lie with conviction

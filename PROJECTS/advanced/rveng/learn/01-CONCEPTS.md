@@ -22,13 +22,15 @@ There are two ways to study a binary.
   executes, so nothing can attack you or hide from you by refusing to run.
 
 rveng is entirely static, and that is not a limitation dodge. A large amount of
-real reverse engineering is static. The clearest famous example: in 2017 the
-WannaCry ransomware was slowed worldwide when an analyst found a hardcoded domain
-name inside the sample that it checked before spreading, and registered that
-domain. That domain was a "killswitch" that lived in the binary as a plain
-string, the kind of artifact you recover by reading the file rather than
-guessing. Reading strings and control flow out of a file is a first-class skill,
-and it is the skill rveng grades.
+real reverse engineering is static. A famous example shows why: in 2017 an
+analyst ran the WannaCry ransomware in a test environment, saw it ask for a
+domain that nobody owned, and registered it. That slowed the outbreak worldwide,
+but it took him more than two hours to learn why. The answer was in the code:
+before it encrypted anything, WannaCry tried to reach that domain, and exited if
+it got an answer. This "killswitch" lived in the binary as a plain string, the
+kind of artifact you recover by reading the file rather than guessing. Reading
+strings and control flow out of a file is a first-class skill, and it is the
+skill rveng grades.
 
 ## What a binary actually is
 

@@ -15,9 +15,9 @@ Before eBPF, you had two options for kernel-level visibility:
 1. **Kernel modules** - Full access, but a bug crashes the system. Loading untrusted code into the kernel is inherently risky.
 2. **System call tracing (strace/ptrace)** - Safe but slow. ptrace-based tracing introduces 10-100x overhead on traced processes.
 
-eBPF gives you kernel-level visibility with user-space safety. The performance overhead is typically under 1%, and the verifier guarantees your program can't crash the kernel.
+eBPF gives you kernel-level visibility with user-space safety. The performance overhead is small (Isovalent measured 1.68% for Tetragon, which recorded every process start of a kernel build), and the verifier guarantees your program can't crash the kernel.
 
-This is why every major cloud security tool released since 2020 (Falco, Tetragon, Tracee, Datadog's runtime security) uses eBPF as its foundation.
+This is why cloud security tools such as Falco, Tetragon, Tracee, and Datadog's Workload Protection build on eBPF.
 
 ### How It Works
 
@@ -54,7 +54,7 @@ There are two main frameworks for writing eBPF programs:
 
 **BCC (BPF Compiler Collection)** compiles your eBPF C code at runtime using Clang/LLVM. The advantage is rapid development: you write C code as a Python string, load it, and go. The disadvantage is that every host needs LLVM and kernel headers installed, and each program uses ~80MB of memory.
 
-**libbpf with CO-RE** (Compile Once, Run Everywhere) compiles your eBPF program once at build time. The binary works across kernel versions thanks to BTF (BPF Type Format) metadata. Production tools like Tetragon use this approach because it's lighter (~9MB) and doesn't need compiler toolchains on production hosts.
+**libbpf with CO-RE** (Compile Once, Run Everywhere) compiles your eBPF program once at build time. The binary works across kernel versions thanks to BTF (BPF Type Format) metadata. Production tools like Tetragon use this approach because it's lighter (9 MB instead of 80 MB for the tool `opensnoop`) and doesn't need compiler toolchains on production hosts.
 
 This project uses BCC because we're building a learning tool, not a production agent. The Python API makes the code readable, and runtime compilation lets you experiment without a build step.
 
@@ -148,9 +148,9 @@ A match is a reason to look, not proof. A program that downloads something and r
 
 ### Real World Examples
 
-**2021 Log4Shell (CVE-2021-44228)**: The initial exploit triggered a JNDI lookup that downloaded and executed a payload. From a syscall perspective: the Java process (unexpected) called `connect()` to an external LDAP server, downloaded a class file, and then `execve()` spawned a shell. eBPF-based tools detected this in real time while WAFs were still being updated with signatures.
+**2021 Log4Shell (CVE-2021-44228)**: The initial exploit triggered a JNDI lookup that downloaded and executed a payload. From a syscall perspective: the Java process (unexpected) called `connect()` to an external LDAP server, downloaded a class file, and then `execve()` spawned a shell. A rule for this behavior works no matter what the request looks like. WAF rules had to be updated again and again, because attackers kept finding new ways to disguise the `${jndi:ldap` string.
 
-**2020 SolarWinds Supply Chain Attack**: The compromised Orion software made unusual outbound connections to `avsvmcloud.com`. Syscall tracing would have shown the Orion process calling `connect()` to DNS/HTTP endpoints that weren't in its normal communication pattern.
+**2020 SolarWinds Supply Chain Attack**: The compromised Orion software made unusual outbound connections to `avsvmcloud.com`. Orion runs on Windows, so this tool could not have watched it. On Linux, such a backdoor would show up as `connect()` calls to web servers that aren't in the program's normal communication pattern. Its DNS lookups would not stand out, because they go to the DNS server that the machine uses anyway.
 
 **Kubernetes Container Escapes**: CVE-2022-0185 is a heap overflow in the kernel's filesystem context handling. The public exploit opens a filesystem context with `fsopen()` and overflows it with a series of `fsconfig()` calls, which is enough to break out of a container. It never calls `mount()`, so a rule that watches only that syscall sees nothing. This tool also traces `fsopen` and reports that first step as a suspicious mount.
 
@@ -163,11 +163,11 @@ The MITRE ATT&CK framework provides a common language for categorizing adversary
 | Privilege Escalation | T1548 - Abuse Elevation Control | Privilege Escalation |
 | Sensitive File Read | T1003.008 - /etc/passwd and /etc/shadow | Credential Access |
 | SSH Key Access | T1552.004 - Private Keys | Credential Access |
-| Process Injection | T1055.008 - Ptrace System Calls | Defense Evasion |
+| Process Injection | T1055.008 - Ptrace System Calls | Stealth, Privilege Escalation |
 | Kernel Module Load | T1547.006 - Kernel Modules | Persistence |
 | Reverse Shell | T1059.004 - Unix Shell | Execution |
 | Persistence via Cron | T1053.003 - Cron | Persistence |
-| Log Tampering | T1070.002 - Clear Linux Logs | Defense Evasion |
+| Log Tampering | T1070.002 - Clear Linux Logs (T1685.006 since ATT&CK v19) | Defense Impairment |
 
 ## Common Pitfalls
 

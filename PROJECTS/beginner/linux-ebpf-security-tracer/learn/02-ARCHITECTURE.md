@@ -358,9 +358,9 @@ Consistency with other projects in the repository. Typer provides automatic help
 
 | Feature | This Tool | Falco | Tetragon | Tracee |
 |---------|-----------|-------|----------|--------|
-| eBPF backend | BCC (Python) | libs (C) | libbpf (Go) | libbpf (Go) |
-| Syscall coverage | 34 | 50+ | 30+ | 40+ |
-| Detection rules | 10 | 100+ | Policy-based | 70+ |
+| eBPF backend | BCC (Python) | libs (C) | cilium/ebpf (Go) | libbpf (Go) |
+| Syscall coverage | 34 | 400+ | Any kernel function, set by policy | 400+ |
+| Detection rules | 10 | 25 by default, 96 in total | Policy-based | About 30 |
 | Enforcement | Detect only | Detect only | Detect + block | Detect only |
 | Container awareness | No | Yes | Yes | Yes |
 | Memory usage | ~80MB | ~50MB | ~30MB | ~60MB |

@@ -11,15 +11,15 @@ The name comes from Shakespeare's *The Merchant of Venice*, where Portia is the 
 Hardcoded secrets in source code are one of the most common and most damaging security mistakes in software development. This isn't theoretical. Here are three incidents that show exactly why this matters:
 
 **Uber, 2016 - Hardcoded AWS Keys on GitHub**
-Two Uber engineers committed AWS access keys to a private GitHub repository. Attackers who gained access to that repo used the keys to reach an S3 bucket containing the personal information of 57 million riders and drivers. Uber paid $148 million in settlements. The keys were sitting in the repo for months before the breach. A tool like Portia, scanning on every commit, would have flagged `AKIA...` patterns immediately using the `aws-access-key-id` rule defined in `internal/rules/builtin.go`. The regex `\b((?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16})\b` catches exactly this format.
+An Uber engineer had posted an AWS access key to a private GitHub repository. Attackers got into that repo with passwords that had leaked in other breaches, and used the key to reach an S3 bucket containing the personal information of 57 million riders and drivers. Uber paid $148 million in settlements. The key was in the code in plain text. It was not the first time either: in 2014, an intruder had used an AWS key that an Uber engineer had posted publicly to GitHub. A tool like Portia, scanning on every commit, would have flagged `AKIA...` patterns immediately using the `aws-access-key-id` rule defined in `internal/rules/builtin.go`. The regex `\b((?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16})\b` catches exactly this format.
 
-**CircleCI, January 2023 - Secrets in CI Configuration**
-An attacker compromised a CircleCI engineer's laptop and used the session cookie to access internal systems. They then extracted customer secrets that were stored as environment variables in CI/CD pipelines. The advisory (CCI-2023-001) urged all customers to rotate every secret stored in CircleCI. The root issue: secrets were configured as plaintext values in CI configs rather than fetched from vaults at runtime. If those config files had been scanned before deployment, the problem would have been caught. Portia's generic rules for `password`, `secret`, `token`, and `api_key` assignments target exactly this pattern.
+**CircleCI, January 2023 - Secrets Stored at a CI Provider**
+An attacker compromised a CircleCI engineer's laptop and used the session cookie to access internal systems. They then copied the environment variables, tokens, and keys that customers had stored there. The data was encrypted, but they took the encryption keys from a running process. On January 4, CircleCI urged all customers to rotate every secret stored in CircleCI. No scanner prevents such a breach, but it helps with the cleanup: to rotate a secret, you have to find every copy of it. Portia's generic rules for `password`, `secret`, `token`, and `api_key` assignments find the ones in code and CI configs.
 
 **Codecov, April 2021 - Supply Chain Attack via Exfiltrated Tokens**
-Attackers modified Codecov's bash uploader script to exfiltrate environment variables from CI environments. Every company using Codecov's bash uploader leaked whatever tokens and keys were present in their CI environment, including credentials for GitHub, AWS, and internal services. The modified script ran for two months before detection. Among the affected companies: Twitch, HashiCorp, Confluent. Portia detects tokens for GitHub (`ghp_`, `gho_`, `ghs_`), HashiCorp Vault (`hvs.`, `hvb.`, `hvr.`), and many other providers, all defined in `internal/rules/builtin.go`.
+Attackers modified Codecov's bash uploader script to exfiltrate environment variables from CI environments. Every CI job that ran the altered script sent the attackers whatever tokens and keys were present in its environment, such as credentials for GitHub, AWS, and internal services. The modified script ran for two months before detection. Among the affected companies: Twilio, HashiCorp, Confluent. Portia detects tokens for GitHub (`ghp_`, `gho_`, `ghs_`), HashiCorp Vault (`hvs.`, `hvb.`, `hvr.`), and many other providers, all defined in `internal/rules/builtin.go`.
 
-The common thread: secrets sitting in code or configs where automated tools could have caught them. That's what this project builds.
+The common thread: whoever gets into a repository or a CI system can take the secrets in it. Automated tools can keep secrets out of the code in the first place. That's what this project builds.
 
 ## What You'll Learn
 
@@ -28,7 +28,7 @@ Building this project teaches you both security concepts and real Go engineering
 **Security Concepts:**
 - **Secret sprawl and why it happens** - Why developers keep hardcoding credentials despite knowing better, and the systemic solutions (environment variables, vault integrations, pre-commit hooks)
 - **Shannon entropy for anomaly detection** - Using information theory to distinguish random API keys from normal English text. The math is at `internal/rules/entropy.go`.
-- **k-Anonymity** - Troy Hunt's protocol for checking if a secret appears in breach databases without revealing the secret itself. Implementation at `internal/hibp/client.go`.
+- **k-Anonymity** - A privacy property that Junade Ali of Cloudflare suggested for Troy Hunt's Pwned Passwords. With it, you can check if a secret appears in breach databases without revealing the secret itself. Implementation at `internal/hibp/client.go`.
 - **False positive reduction** - Why naive regex scanning produces thousands of garbage results, and the layered filtering approach that makes output actually useful. See `internal/engine/filter.go`.
 - **SARIF for CI integration** - The industry-standard format that GitHub, Azure DevOps, and other CI platforms consume to show security findings inline on pull requests.
 

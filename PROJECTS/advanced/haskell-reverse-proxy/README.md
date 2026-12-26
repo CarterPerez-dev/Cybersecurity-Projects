@@ -21,7 +21,7 @@
 
 ## Why a proxy, and why Haskell
 
-Every reverse proxy is a parser sitting in front of something valuable, which is exactly the shape of software that keeps producing critical CVEs. HTTP/2 Rapid Reset (CVE-2023-44487) turned a protocol feature into a DDoS primitive against the entire edge of the internet in October 2023. Request smuggling keeps resurfacing because two parsers disagree about where a message ends. These are not exotic failures. They are what happens when a hot path written in C has to be both fast and exactly right about untrusted bytes.
+Every reverse proxy is a parser sitting in front of something valuable, which is exactly the shape of software that keeps producing critical CVEs. HTTP/2 Rapid Reset (CVE-2023-44487) turned a protocol feature into a DDoS primitive against the entire edge of the internet from August 2023 on. Request smuggling keeps resurfacing because two parsers disagree about where a message ends. These are not exotic failures. They are what happens when a hot path has to be both fast and exactly right about untrusted bytes. No language rules that out: [the Haskell HTTP/2 library](https://github.com/kazu-yamamoto/http2/issues/93) under this proxy needed a fix for Rapid Reset too.
 
 Haskell is an unusual answer and a defensible one. The request path is mostly pure functions over immutable data, concurrency is STM rather than hand-rolled locking, and the places where state genuinely has to be mutable are small and named. More to the point, a verdict is a sum type, for the WAF and the bot detector alike. There is no "unknown" branch that silently falls through to allow, because an incomplete case match is a compile error.
 
@@ -198,7 +198,7 @@ These are deliberate, and they are why the rest of the output is worth trusting.
 - **It will not score with a model it cannot fully parse.** A multi-class ensemble, an unknown decision type, a malformed tree or a file that breaks off before its end is a `ParseError`, never silently degraded into a classifier that always says human.
 - **It will not stand up a cleartext listener you did not ask for.** HTTPS redirect is a middleware you enable, not a port it opens.
 - **It does not speak HTTP/3.** QUIC is out of scope here and this README will not imply otherwise.
-- **It does not staple OCSP.** The responder ecosystem is dead; browser-side CRLite is the live mechanism.
+- **It does not staple OCSP.** OCSP is on its way out: Let's Encrypt [switched its responders off](https://letsencrypt.org/2025/08/06/ocsp-service-has-reached-end-of-life) in August 2025, and Firefox now looks revocations up in a list of its own, CRLite.
 
 ## Commands
 

@@ -10,7 +10,7 @@ A substitution cipher replaces each letter in your message with a different lett
 
 ### Why It Matters
 
-Substitution ciphers were state of the art cryptography for centuries. Julius Caesar actually used this method to protect military messages around 58 BC. Understanding why they fail teaches you that security through obscurity doesn't work when the underlying pattern is too simple.
+Substitution ciphers were state of the art cryptography for centuries. According to the Roman historian Suetonius, Julius Caesar used this method, with a shift of three, for the confidential parts of his private letters. Understanding why they fail teaches you that security through obscurity doesn't work when the underlying pattern is too simple.
 
 ### How It Works
 
@@ -143,7 +143,7 @@ Caesar cipher:     26 possible keys (4.7 bits)
 AES-128:           2^128 ≈ 3.4 x 10^38 possibilities (128 bits)
 ```
 
-N bits means 2^N possibilities. Anything under 2^40 is considered brute forceable today. Caesar is laughably weak.
+N bits means 2^N possibilities. In 1998, a machine built by the Electronic Frontier Foundation found a DES key, one of 2^56, in less than three days. Caesar is laughably weak.
 
 ## How These Concepts Relate
 ```
@@ -224,4 +224,4 @@ If these questions feel unclear, re-read the relevant sections. The implementati
 - Al-Kindi's original manuscript on frequency analysis (translated versions available)
 
 **Historical context:**
-- David Kahn's "The Codebreakers" - History of cryptanalysis from ancient times to WWII
+- David Kahn's "The Codebreakers" - History of secret communication from ancient times to the Internet (1996 edition)

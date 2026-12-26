@@ -250,10 +250,11 @@ The same pattern, with the same benefits, shows up in real production scanners:
 
 `requests` is the famous Python HTTP library. `httpx` is the newer one. They have very similar APIs. We picked httpx because:
 
-- **First-class type hints.** mypy understands httpx out of the box. requests still requires `types-requests` stubs.
+- **First-class type hints.** mypy understands httpx out of the box. requests needed the separate `types-requests` stubs until version 2.34 (May 2026).
 - **HTTP/2 support.** Newer sites speak HTTP/2 by default. requests is HTTP/1.1 only.
 - **Async-ready.** httpx has a sync API (what we use) and an async API for when you grow up.
-- **Active maintenance.** requests is in maintenance mode. httpx is where new development happens.
+
+Do not expect big news from either of them. requests still gets releases, but calls itself feature-complete and accepts almost no new features. httpx has been in low-level maintenance since November 2026, because its authors now work on a successor, `hip`.
 
 For this project we only use the sync API. The async API would let us scan many URLs in parallel, which is a great extension challenge in `04-CHALLENGES.md`.
 

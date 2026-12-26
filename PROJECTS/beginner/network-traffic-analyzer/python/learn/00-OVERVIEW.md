@@ -168,7 +168,7 @@ Solution: Interface names differ between machines, and many Linux distributions 
 ```
 Error: Cannot capture packets: Npcap is not installed (download from npcap.com)
 ```
-Solution: Download and install Npcap from https://npcap.com. This is Windows's packet capture driver. WinPcap is deprecated and won't work with modern Scapy.
+Solution: Download and install Npcap from https://npcap.com. This is Windows's packet capture driver. WinPcap, its predecessor, is no longer maintained, and Scapy does not support it any more.
 
 **No packets captured on wireless interface**
 ```

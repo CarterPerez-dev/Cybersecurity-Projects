@@ -30,7 +30,7 @@ Cloud-init runs on first boot (and optionally on every boot) in cloud VMs. User 
 **Hints:**
 - Key directories: /var/lib/cloud/instance/, /var/lib/cloud/scripts/per-boot/
 - Use ScanFileForPatterns() since cloud-init scripts are plain shell
-- MITRE technique: T1078.004 (Valid Accounts: Cloud Accounts)
+- MITRE technique: T1037 (Boot or Logon Initialization Scripts)
 
 ### 3. Add Severity-Based Exit Codes
 

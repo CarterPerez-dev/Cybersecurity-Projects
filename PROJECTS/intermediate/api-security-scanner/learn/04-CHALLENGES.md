@@ -14,7 +14,7 @@ These challenges are ordered by difficulty. Start with the easier ones to build 
 A scanner that tests for overly permissive CORS (Cross-Origin Resource Sharing) policies. Check if the API accepts requests from any origin, reflects the Origin header, or allows credentials with wildcard origins.
 
 **Why it's useful:**
-CORS misconfigurations let attackers steal data from authenticated users. If an API accepts `Origin: https://evil.com` and responds with `Access-Control-Allow-Origin: https://evil.com`, the attacker can make requests from their site and read the responses. This was how the PayPal information disclosure vulnerability (2020) worked.
+CORS misconfigurations let attackers steal data from authenticated users. If an API accepts `Origin: https://evil.com` and responds with `Access-Control-Allow-Origin: https://evil.com`, the attacker can make requests from their site and read the responses. In 2016, James Kettle of PortSwigger described a Bitcoin exchange that did this: any website that a logged-in customer visited could read the private API key of the account, which was enough to move the bitcoins.
 
 **What you'll learn:**
 - HTTP header analysis and pattern matching
@@ -55,7 +55,7 @@ Verify by scanning an endpoint with permissive CORS. Should detect `Access-Contr
 Enhance registration to check password strength and provide feedback. Test against common password lists (rockyou.txt top 10000), check for patterns (keyboard walks like "qwerty"), and calculate entropy.
 
 **Why it's useful:**
-Weak passwords are the #1 cause of account takeovers. The LinkedIn breach (2012) exposed 117 million passwords, many were "123456" and "password". Real-time feedback helps users create stronger passwords.
+Weak passwords are the first to fall when attackers guess logins or crack a stolen list of hashes. The LinkedIn breach (2012) exposed 117 million passwords, many were "123456" and "password". Real-time feedback helps users create stronger passwords.
 
 **What you'll learn:**
 - Password entropy calculation (bits of randomness)
@@ -295,7 +295,7 @@ BypassTechnique(
 - Techniques are tested in the order of the list until the test has sent `max_requests`. Each one costs a request, and one that works costs 17. The `details` of the result say how many had their turn
 
 **Resources:**
-- Read "Bypassing Rate Limits" on PortSwigger Research blog
+- Read "Smashing the state machine" on the PortSwigger Research blog, which shows how requests that arrive at the same moment slip past a limit
 - Study Cloudflare's rate limiting documentation to understand what you're up against
 
 ### Challenge 6: Implement XML External Entity (XXE) Detection

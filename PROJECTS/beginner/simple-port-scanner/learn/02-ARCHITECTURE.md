@@ -315,7 +315,7 @@ What we're protecting against:
 
 1. **Accidental network disruption** - Scanning too aggressively could crash target systems or network equipment. A limit on open connections keeps the load in check, and a mistyped port list is an error instead of a bigger scan than you asked for.
 
-2. **Legal liability** - Scanning networks you don't own is often illegal (CFAA in the US). The tool includes usage warnings to educate users about legal boundaries.
+2. **Legal liability** - Scanning networks you don't own can end in court. In Moulton v. VC3 (2000) a US judge found that a port scan alone did not violate the CFAA, but the man who ran it had been arrested and paid six-figure legal bills. The tool includes usage warnings to educate users about legal boundaries.
 
 3. **IDS/IPS detection** - While not stealth-focused, the scanner can be configured with fewer simultaneous connections to attract less attention.
 

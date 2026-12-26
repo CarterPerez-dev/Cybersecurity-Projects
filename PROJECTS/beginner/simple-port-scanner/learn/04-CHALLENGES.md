@@ -220,7 +220,7 @@ SYN Scan:
 **Implementation steps:**
 
 1. **Research phase**
-   - Read TCP RFC 793 sections on SYN handshake
+   - Read section 3.5 of RFC 9293, the current TCP standard, on the SYN handshake
    - Study Nmap's SYN scan implementation (open source)
    - Understand TCP checksum calculation (pseudo-header + TCP header + data)
 
@@ -261,7 +261,7 @@ SYN Scan:
 - **IDS detection:** SYN scans without completing handshake trigger alerts on modern IDS. Less stealthy than you might think.
 
 **Resources:**
-- RFC 793 - TCP specification
+- RFC 9293 - TCP specification
 - Nmap source code - `scan_engine.cc` has SYN scan logic
 - libnet documentation - easier than raw sockets
 
@@ -299,7 +299,7 @@ Requires deep knowledge of OS-specific TCP behaviors, statistical analysis of mu
   {
     "Linux 5.x": {
       "ttl": 64,
-      "window_size": 29200,
+      "window_size": 65160,
       "tcp_options": "M*,S,T,N,W*",
       "df_bit": true
     },

@@ -17,11 +17,11 @@ Pick one of: Microsoft Security Response Center (MSRC), Cisco PSIRT, Red Hat Sec
 
 **Hint**: copy the `kev` collector layout. You need a `Fetcher` that does HTTP+parse, a `Repository` for upsert, a new topic constant, and a frontend store. The MSRC CVRF feed is a good first pick because it ships JSON, not custom XML.
 
-**Why it matters**: NVD is consistently 1-7 days behind vendor disclosure. A direct vendor advisory feed is the single highest-leverage upgrade you can make for a defensive dashboard.
+**Why it matters**: NVD often comes after the vendor. In a [study from 2017](https://www.recordedfuture.com/blog/vulnerability-disclosure-delay), three out of four CVEs were public before NVD listed them, half of those by at least a week. And since April 2026, [NIST](https://www.nist.gov/news-events/news/2026/04/nist-updates-nvd-operations-address-record-cve-growth) only adds details such as severity scores to the CVEs it gives priority. A direct vendor advisory feed is the single highest-leverage upgrade you can make for a defensive dashboard.
 
 ### Add a Tor exit node feed
 
-The `tornull/exit-list` (or `dan.me.uk/torlist`) publishes the current Tor exit node list. Wire it up as a feed; on the frontend, paint Tor exits with a different color when they appear in the DShield top-IPs panel.
+The Tor Project publishes the addresses of the current exit nodes at `check.torproject.org/torbulkexitlist`. Wire it up as a feed; on the frontend, paint Tor exits with a different color when they appear in the DShield top-IPs panel.
 
 **Hint**: the simplest implementation is a 30-minute poller into a Redis set. The DShield enricher then does an `SISMEMBER` per IP at enrichment time and stamps `is_tor: true` on the payload.
 
@@ -87,9 +87,9 @@ Keep the same `Bus` interface (`Emit`, `Subscribe`, `Run`). Swap the implementat
 
 **Why it matters**: when one panel is "stale" and another is fresh, distributed tracing tells you which collector is slow. Without traces, you read logs and guess.
 
-### Migrate from polling to NVD's CVE 2.0 event stream when it lands
+### Migrate from polling NVD to a CVE event stream
 
-NVD has been promising an event-driven feed for years. When it ships (or if it has by the time you read this), replacing the 5-minute CVE poll with a streaming subscription cuts dashboard latency on new CVEs from "up to five minutes" to "seconds". The collector layout is already prepared for this — `coinbase` is the streaming reference implementation.
+NVD can only be polled. Vulnerability-Lookup, the open source software behind CIRCL's vulnerability database, can [push new and changed CVEs](https://vulnerability.circl.lu/documentation/streaming.html) as server-sent events. CIRCL does not offer that stream to the public, so run an instance of your own. With a streaming subscription in place of the 5-minute CVE poll, a new CVE is on the dashboard within seconds after your instance has it. The collector layout is already prepared for this — `coinbase` is the streaming reference implementation.
 
 **Hint**: model on `internal/collectors/coinbase/`. The hardest part is what you miss while the connection is down. `sequencer.go` only notices a gap, because the next price replaces a lost one anyway. A lost CVE stays lost, so after a gap the collector has to ask the REST API for the changes since the newest one it has stored.
 

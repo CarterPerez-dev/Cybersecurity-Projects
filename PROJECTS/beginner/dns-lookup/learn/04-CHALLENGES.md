@@ -137,7 +137,7 @@ Send Alerts (email/Slack/webhook)
 
 **Security Application:** Detect DNS hijacking attempts. If NS records suddenly change, someone might have compromised the registrar account.
 
-**Real Incident:** MyEtherWallet (2018) - BGP hijack changed DNS to point to phishing site. Monitoring would have detected this.
+**Real Incident:** Fox-IT (2017) - an attacker logged in to the security firm's account at its domain registrar and redirected the name servers of `fox-it.com`. The change was made at 00:38, and Fox-IT noticed it at 07:25. A monitor like this one could have raised the alarm hours earlier.
 
 ### Challenge 6: DNS Performance Analysis
 
@@ -218,10 +218,10 @@ if len(subdomain) > 63:  # DNS label limit
     alert("Suspicious long subdomain")
 ```
 
-**Real Malware:** Houdini worm, Feederbot, DNScat2 all use DNS tunneling.
+**Real Malware:** The Morto worm, Feederbot, and Pisloader all took their orders over DNS. The open source tool dnscat2 shows how such a tunnel works.
 
 **References:**
-- CWE-406: Insufficient Control of Network Message Volume
+- CWE-514: Covert Channel
 - MITRE T1071.004: Application Layer Protocol: DNS
 
 ### Challenge 8: Passive DNS Database
@@ -261,7 +261,7 @@ CREATE INDEX idx_value ON dns_records(value);
 
 **Security Application:** Track malware C2 infrastructure. Malicious domains often change IPs frequently.
 
-**Commercial Examples:** VirusTotal, PassiveTotal, Farsight DNSDB.
+**Commercial Examples:** VirusTotal, SecurityTrails, DomainTools Farsight DNSDB.
 
 ### Challenge 9: Real-time DNS Query Stream Analysis
 
@@ -606,7 +606,7 @@ dig @localhost -p 5353 example.com
 - ASN reputation
 
 **Training Data:**
-- Benign: Alexa/Majestic top sites
+- Benign: Tranco/Majestic top sites
 - Malicious: abuse.ch, PhishTank, malware feeds
 
 **Models to Try:**
@@ -655,7 +655,7 @@ Even with DoH, timing analysis can reveal sites:
 
 **References:**
 - "The Effect of DNS on Tor's Anonymity" (research paper)
-- CWE-201: Information Exposure Through Sent Data
+- CWE-201: Insertion of Sensitive Information Into Sent Data
 
 ### Challenge 18: Develop DNS Benchmarking Suite
 
@@ -678,7 +678,7 @@ Even with DoH, timing analysis can reveal sites:
 - Timeout frequency
 
 **4. Privacy**
-- Query minimization support (RFC 7816)
+- Query minimization support (RFC 9156)
 - DNSSEC validation
 - DoH/DoT support
 
