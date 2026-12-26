@@ -38,7 +38,7 @@ setup:
     @echo "Installing dependencies (including dev tools)..."
     uv sync
     @echo ""
-    @echo "✓ Setup complete!"
+    @echo "Setup complete!"
     @echo ""
     @echo "Try it out:"
     @echo "  just run -- --help"
@@ -83,7 +83,7 @@ lint:
     @echo "=== Mypy ==="
     uv run mypy src/password_manager
     @echo ""
-    @echo "✓ All linters passed"
+    @echo "All linters passed"
 
 # Auto-format every Python file with yang
 [group('test')]
@@ -95,7 +95,7 @@ format:
     # -i = in place, -r = also in the folders below.
     uvx --from https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz \
         yang -i -r src tests
-    @echo "✓ Code formatted"
+    @echo "Code formatted"
 
 # Auto-fix what ruff can fix on its own (unused imports, etc.)
 [group('test')]
@@ -161,7 +161,7 @@ clean:
     rm -rf .mypy_cache .ruff_cache .pytest_cache
     rm -rf *.egg-info build dist
     rm -rf .coverage htmlcov
-    @echo "✓ Cleaned"
+    @echo "Cleaned"
 
 # Lock the exact dependency versions to uv.lock
 [group('utility')]
@@ -183,9 +183,9 @@ update:
 [group('ci')]
 all: setup lint test
     @echo ""
-    @echo "✓ Setup, lint, and tests all passed"
+    @echo "Setup, lint, and tests all passed"
 
 # Lint + test only — what CI runs after dependencies are installed
 [group('ci')]
 ci: lint test
-    @echo "✓ CI checks passed"
+    @echo "CI checks passed"

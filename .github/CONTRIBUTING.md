@@ -24,14 +24,12 @@ cd Cybersecurity-Projects
 Create a new directory in `/PROJECTS/{difficulty}` where difficulty is `beginner`, `intermediate`, or `advanced`. Use a descriptive, lowercase, hyphenated name for your project.
 
 **Naming Convention:**
-- ✅ `reverse-shell-handler`
-- ✅ `api-security-scanner`
-- ✅ `encrypted-p2p-chat`
-- ❌ `reverse_shell_handler` (no underscores)
-- ❌ `reverse.shell.handler` (no dots)
-- ❌ `reverseShellHandler` (no camelCase)
-- ❌ `ReverseShellHandler` (no PascalCase)
-- ❌ `Reverse-Shell-Handler` (no capital letters)
+- Good: `reverse-shell-handler`, `api-security-scanner`, `encrypted-p2p-chat`
+- Bad: `reverse_shell_handler` (no underscores)
+- Bad: `reverse.shell.handler` (no dots)
+- Bad: `reverseShellHandler` (no camelCase)
+- Bad: `ReverseShellHandler` (no PascalCase)
+- Bad: `Reverse-Shell-Handler` (no capital letters)
 
 **Difficulty Levels:**
 - **Beginner:** Basic tools, single-file scripts, foundational concepts

@@ -1177,19 +1177,19 @@
   guarantees    |
   | Config Syntax         | Custom DSL (complex)       | YAML (simple,
   familiar)      |
-  | WebSocket + Streaming | ⚠ Conflicting settings    | Works out of the
+  | WebSocket + Streaming | Conflicting settings    | Works out of the
   box       |
   | WAF                   | Requires ModSecurity     | Built-in
              |
   | ML Bot Detection      | External service needed  | Built-in
              |
-  | Rate Limiting         | ⚠ Basic (needs modules)   | Advanced (ML,
+  | Rate Limiting         | Basic (needs modules)   | Advanced (ML,
   adaptive)    |
-  | HTTP/3                | ⚠ Experimental            | Production-ready
+  | HTTP/3                | Experimental            | Production-ready
   (planned) |
-  | Hot Reload            | ⚠ Graceful restart        | Zero-downtime
+  | Hot Reload            | Graceful restart        | Zero-downtime
             |
-  | Performance           | ⚡ 100k+ req/s              | ⚡ 100k+ req/s
+  | Performance           | 100k+ req/s              | 100k+ req/s
   (target)       |
   | Memory Safety         | C vulnerabilities        | Haskell safety
              |
@@ -1223,8 +1223,8 @@
   |
   | ML Features       | None                | Bot detection
   |
-  | Performance       | ⚠ Go overhead        | Haskell optimized        |
-  | Memory Usage      | ⚠ High (Go runtime)  | Lower                    |
+  | Performance       | Go overhead        | Haskell optimized        |
+  | Memory Usage      | High (Go runtime)  | Lower                    |
 
   When to use Traefik:
   - Heavy Kubernetes usage
@@ -1244,8 +1244,8 @@
   | Language          | Go                 | Haskell               |
   | Ease of Use       | Extremely simple | Simple but powerful |
   | Auto HTTPS        | Best-in-class    | Built-in            |
-  | Security Features | ⚠ Basic           | Advanced (WAF, ML)  |
-  | Performance       | ⚠ Good            | Better              |
+  | Security Features | Basic           | Advanced (WAF, ML)  |
+  | Performance       | Good            | Better              |
   | Extensibility     | Go plugins       | Haskell plugins     |
 
   When to use Caddy:
@@ -1264,7 +1264,7 @@
   |-----------------|-------------------------|-----------------|
   | Deployment      | Cloud (SaaS)            | Self-hosted     |
   | Privacy         | Traffic via CF        | Full control  |
-  | DDoS Protection | Best (global network) | ⚠ Good (local) |
+  | DDoS Protection | Best (global network) | Good (local) |
   | WAF             | Extensive rules       | Built-in      |
   | Bot Detection   | ML-based              | ML-based      |
   | Cost            | $$$ at scale            | Free (OSS)    |
@@ -1468,7 +1468,7 @@
   - Year 2: Enterprise features, major adoption
   - Year 3+: Industry standard, self-sustaining ecosystem
 
-  Let's build the future of reverse proxies. Let's build Ᾰenebris. 🚀
+  Let's build the future of reverse proxies. Let's build Ᾰenebris.
 
   ---
   Document Version: 0.1.0Last Updated: 2025-11-12Author: Carter Perez (+

@@ -14,7 +14,7 @@ setup:
     @echo "Creating virtual environment with uv..."
     uv venv
     uv sync --all-extras
-    @echo "✓ Setup complete"
+    @echo "Setup complete"
 
 # Install dependencies
 [group('setup')]
@@ -64,7 +64,7 @@ format:
 # Run all quality checks
 [group('lint')]
 qa: check mypy
-    @echo "✓ All quality checks passed"
+    @echo "All quality checks passed"
 
 # =============================================================================
 # Testing
@@ -89,7 +89,7 @@ clean:
     find . -type d -name ".mypy_cache" -exec rm -rf {} + 2>/dev/null || true
     find . -type d -name ".ruff_cache" -exec rm -rf {} + 2>/dev/null || true
     find . -type f -name ".coverage" -delete
-    @echo "✓ Cleaned"
+    @echo "Cleaned"
 
 # Display file tree
 [group('utility')]
