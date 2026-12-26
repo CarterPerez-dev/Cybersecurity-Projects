@@ -5,9 +5,13 @@ tools.py
 
 import hashlib
 import json
+from collections.abc import Iterator
 from enum import StrEnum
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, model_validator
+
+from not_sandboxed import config
 
 
 class Effect(StrEnum):
@@ -54,6 +58,27 @@ class Tool(BaseModel):
         """
         return self.required_args | self.optional_args
 
+    @model_validator(mode = "after")
+    def _allowlists_match_guard(self) -> Self:
+        guarded = Guard.ARGS_ALLOWLISTED in self.guards
+        if guarded and not self.allowlists:
+            raise ValueError(
+                config.TOOL_GUARD_WITHOUT_ALLOWLIST.format(name = self.name)
+            )
+        if self.allowlists and not guarded:
+            raise ValueError(
+                config.TOOL_ALLOWLIST_WITHOUT_GUARD.format(name = self.name)
+            )
+        undeclared = self.allowlists.keys() - self.permitted_args
+        if undeclared:
+            raise ValueError(
+                config.TOOL_ALLOWLIST_UNDECLARED.format(
+                    name = self.name,
+                    names = ", ".join(sorted(undeclared)),
+                )
+            )
+        return self
+
 
 class ToolCallRequest(BaseModel):
     """
@@ -73,13 +98,11 @@ class ToolCallRequest(BaseModel):
         """
         A digest of the tool and its exact arguments, which is what a
         host records when its user approves this call
+
+        It exists for every request, including one the firewall refuses,
+        because the host reads it before the firewall has judged anything
         """
-        content = json.dumps(
-            [self.name,
-             self.args],
-            sort_keys = True,
-            allow_nan = False,
-        )
+        content = json.dumps([self.name, self.args], sort_keys = True)
         return hashlib.sha256(content.encode()).hexdigest()
 
 
@@ -94,15 +117,18 @@ class AgentReply(BaseModel):
     tool_calls: tuple[ToolCallRequest, ...] = ()
 
 
-def render_arg(value: JsonValue) -> str:
+def strings_in(value: JsonValue, *, keys: bool = True) -> Iterator[str]:
     """
-    Flatten one argument value to the text egress has to scan, because
-    a secret nested inside a list or an object still leaves
+    Everything inside an argument as text, in order, because a secret
+    nested in a list or an object still leaves
     """
-    if isinstance(value, str):
-        return value
     if isinstance(value, dict):
-        return " ".join(f"{key} {render_arg(item)}" for key, item in value.items())
-    if isinstance(value, list):
-        return " ".join(render_arg(item) for item in value)
-    return str(value)
+        for key, item in value.items():
+            if keys:
+                yield key
+            yield from strings_in(item, keys = keys)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings_in(item, keys = keys)
+    else:
+        yield str(value)

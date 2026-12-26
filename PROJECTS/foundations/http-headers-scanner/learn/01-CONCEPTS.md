@@ -26,7 +26,7 @@ Both the request and the response are just **text**, with a specific layout.
 
 ### What a real response looks like
 
-If you stripped away the encryption and watched the bytes coming back from `https://example.com`, you would see something like this:
+If you stripped away the encryption and watched the bytes coming back from a website, you would see something like this:
 
 ```
 HTTP/2 200
@@ -35,7 +35,7 @@ content-length: 1256
 strict-transport-security: max-age=31536000
 x-frame-options: DENY
 cache-control: max-age=600
-date: Tue, 13 May 2026 12:00:00 GMT
+date: Wed, 13 May 2026 12:00:00 GMT
 
 <!doctype html>
 <html>
@@ -54,13 +54,13 @@ The **headers** are what this scanner cares about. Some headers are about cachin
 
 ### Why headers are case insensitive
 
-You will sometimes see `Strict-Transport-Security` and sometimes `strict-transport-security`. **They mean the same thing.** RFC 7230, the official spec for HTTP, says header names are case insensitive. Different servers and proxies use different casing. The scanner has to handle all of them, which is why we lowercase both sides before comparing.
+You will sometimes see `Strict-Transport-Security` and sometimes `strict-transport-security`. **They mean the same thing.** RFC 9110, the official spec for what HTTP messages mean, says header names are case insensitive. Different servers and proxies use different casing. The scanner has to handle all of them, which is why we lowercase both sides before comparing.
 
 ## 2. What a security header actually is
 
 A security header is just a regular HTTP header with a name the browser has been programmed to recognise as a security instruction. There is nothing magic about them. The server sends `Strict-Transport-Security: max-age=31536000` and the browser thinks "ah, the website is telling me to remember to only use HTTPS to talk to it for the next 31,536,000 seconds (one year)."
 
-If the server forgets to send the header, the browser falls back to its default behaviour, which is usually "do whatever, no special protections." That default is what attackers count on.
+If the server forgets to send the header, the browser falls back to its default behaviour. For most of the headers we grade, that default is "do whatever, no special protections," and attackers count on it. The clear exception is `Referrer-Policy`, where current browsers have a safe default (section 3.5).
 
 So security headers are basically a **promise** the website makes to your browser. "Trust me, I never serve content over plain HTTP. If you ever see me on plain HTTP, somebody is lying to you, ignore them."
 
@@ -76,7 +76,7 @@ The scanner checks six headers. Each one stops a specific class of attack. We wi
 
 **The attack it stops: SSL stripping**
 
-Imagine you are at a coffee shop and you type `github.com` into your browser (no `https://` prefix). Your browser, by default, tries `http://github.com` first. GitHub's server then says "actually, please use HTTPS" and redirects you. The browser follows the redirect, switches to HTTPS, and now everything is encrypted.
+Imagine you are at a coffee shop and you type `github.com` into your browser (no `https://` prefix). An older browser tries `http://github.com` first. (Current ones try HTTPS first, but can fall back to HTTP if it does not answer, and an attacker in the middle can make sure that it does not. GitHub itself is on the preload list, so take its name as a stand-in here.) GitHub's server then says "actually, please use HTTPS" and redirects you. The browser follows the redirect, switches to HTTPS, and now everything is encrypted.
 
 In the gap between "you sent a plain HTTP request" and "the redirect came back," an attacker on the same wifi (running a laptop with `bettercap` or `sslstrip`) can intercept everything. They sit in the middle:
 
@@ -100,9 +100,11 @@ Strict-Transport-Security: max-age=31536000; includeSubDomains
 - `max-age=31536000`: remember this rule for 31,536,000 seconds (one year).
 - `includeSubDomains`: apply the rule to `api.github.com`, `docs.github.com`, everything ending in `github.com`.
 
-**Why the scanner requires a positive `max-age`.** A server could send `Strict-Transport-Security:` with no value, or `Strict-Transport-Security: max-age=0`. Both are useless. `max-age=0` actively **disables** HSTS (it tells the browser to forget any previous HSTS rule for this site). So presence alone is not enough. The scanner reports `weak` whenever the value does not match the pattern `max-age = <positive integer>` — which catches both the empty case and the deliberately-zero case.
+**Why the scanner requires a positive `max-age`.** A server could send `Strict-Transport-Security:` with no value, or `Strict-Transport-Security: max-age=0`. Both are useless. `max-age=0` actively **disables** HSTS (it tells the browser to forget any previous HSTS rule for this site). So presence alone is not enough. The scanner reports `weak` unless `max-age` is a number above zero, which catches both the empty case and the deliberately-zero case.
 
-**Real example.** Moxie Marlinspike's sslstrip demo at Black Hat 2009 made this attack famous. Every major bank moved to enforce HTTPS-only after that talk. As of 2026 almost every serious site sends HSTS. Sites that do not are usually old internal systems.
+Browsers are picky about the rest of the value too, and the scanner looks for the usual mistakes. Quotes around the number are fine (`max-age="31536000"`). A missing semicolon is not (`max-age=31536000; includeSubDomains preload`), and neither is a comma in its place (`max-age=31536000; includeSubDomains, preload`) or a second `max-age`. Browsers ignore the whole header then, so the scanner reports `weak`. And when a server sends the header twice, only the first one counts, even if it says `max-age=0`.
+
+**Real example.** Moxie Marlinspike's sslstrip demo at Black Hat 2009 made this attack famous. HSTS became a standard in 2012, but sites were slow to pick it up. In 2016, Netcraft found it on only 1 in 20 HTTPS servers, and many banks were among those without it. In June 2026, about 31% of the top million sites that answered a scan sent the header.
 
 ### 3.2 Content-Security-Policy (CSP): severity HIGH
 
@@ -121,7 +123,7 @@ Site displays it verbatim.
 Now every user who loads the comment runs the attacker's JS in their session.
 ```
 
-That JS runs with the full trust of the website, so it can read cookies, read the page's session token, send requests to the API as the user, and so on. This is bug class number 7 in the OWASP Top 10 for years.
+That JS runs with the full trust of the website, so it can read cookies, read the page's session token, send requests to the API as the user, and so on. XSS was number 7 in the OWASP Top 10 of 2017. Since 2021 it counts as a kind of Injection, which is number 5 in the 2025 list.
 
 **How CSP stops it.** The website tells the browser "scripts may only come from `https://my-site.com` or from `https://cdn.my-site.com`." When the browser sees `<script>steal_cookie()</script>` embedded inline in the HTML, it goes "that script does not come from one of the allowed origins, I refuse to run it." The injected XSS just becomes inert text.
 
@@ -136,9 +138,9 @@ Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.examp
 
 A real CSP is much longer because real sites pull in fonts, analytics, embeds, etc. A good CSP **never** contains `'unsafe-inline'` for scripts (which would allow the inline `<script>` tags an XSS attack relies on).
 
-**Real example.** GitHub's CSP is one of the longest in the industry. After their 2018 GitHub-Pages XSS, they tightened it significantly. You can see it yourself: load github.com in your browser, open dev tools, look at the response headers.
+**Real example.** GitHub's CSP is long, and they tightened it step by step. The first version from 2013 still allowed scripts from github.com itself. By 2016, scripts could only come from GitHub's separate domain for assets, so a script that an attacker manages to store on github.com does not run. You can see it yourself: load github.com in your browser, open dev tools, look at the response headers.
 
-**Why we only check for presence.** Parsing CSP properly is hard. Mozilla Observatory does a much deeper analysis (checks for `unsafe-inline`, wildcard origins, missing `default-src`, etc.). Our scanner only checks the header is present. That is the right call for a foundations project: graduate to Observatory once you want the deeper analysis.
+**Why we only check for presence.** Parsing CSP properly is hard. Mozilla's HTTP Observatory does a much deeper analysis (checks for `unsafe-inline`, wildcard origins, missing `default-src`, etc.). Our scanner only checks that the header is there and not blank. That is the right call for a foundations project: graduate to the Observatory once you want the deeper analysis. The one directive we do read is `frame-ancestors`, and it counts toward clickjacking (section 3.4), not toward the CSP row.
 
 ### 3.3 X-Content-Type-Options: severity MEDIUM
 
@@ -162,9 +164,9 @@ X-Content-Type-Options: nosniff
 
 That is literally the only allowed value. The header is the most boring of the six because there is one correct setting and that is it.
 
-**Why the scanner requires `nosniff`.** Some misconfigured servers send `X-Content-Type-Options: off` or other garbage. The header has to literally contain the string `nosniff` to be useful. If it does not, we report `weak`.
+**Why the scanner requires `nosniff`.** Some misconfigured servers send `X-Content-Type-Options: off` or other garbage. Browsers accept the word `nosniff` (in capitals or not) and nothing else. Even a stray semicolon, `nosniff;`, makes them ignore the header. So we report `weak` unless the value is exactly `nosniff`.
 
-**Real example.** Most of the MIME sniffing vulnerabilities were in IE 6 through 9. Modern browsers default to nosniff behaviour for `script` and `style` resources regardless. The header still matters for older browsers and for non-script contexts.
+**Real example.** The picture attack above worked up to IE 7. IE 8 (2009) stopped treating images as HTML and introduced `nosniff`. The header still matters in current browsers. Without it, an ordinary `<script>` tag will run a file even if the server labels that file as plain text. An attacker who can upload `notes.txt` can then load it as a script. With `nosniff`, a `<script>` tag only runs files that the server labels as JavaScript.
 
 ### 3.4 X-Frame-Options: severity MEDIUM
 
@@ -194,7 +196,7 @@ Imagine the attacker makes a webpage that says:
 
 You are logged into GitHub in another tab. You see the "free iPhone" page on attacker's site. You click. The click does not land on the visible "Click here" button. It passes through the transparent iframe and lands on GitHub's "Delete repo" button. Your session cookie travels with the click. GitHub thinks you wanted to delete the repo, so it deletes it.
 
-This is **clickjacking**. The CSS to set up the overlay is trivial. The only thing stopping it from working on every login session everywhere is the victim site refusing to be framed.
+This is **clickjacking**. The CSS to set up the overlay is trivial. What stops it is the victim site refusing to be framed. (A session cookie marked `SameSite=Lax` or `SameSite=Strict` helps too, because browsers do not send it to a page inside somebody else's iframe.)
 
 **How the header stops it.** `X-Frame-Options: DENY` tells the browser "if you see me being loaded inside an iframe on any other page, refuse to render me." The clickjacking iframe stays blank. Click goes nowhere harmful.
 
@@ -205,9 +207,19 @@ X-Frame-Options: DENY            # never allow framing, ever
 X-Frame-Options: SAMEORIGIN      # only allow framing by pages on the same domain
 ```
 
-`X-Frame-Options` is the old way. The modern way is the `frame-ancestors` directive inside `Content-Security-Policy`. Most real sites send both for browser-compatibility reasons. The scanner only checks `X-Frame-Options` to keep things simple.
+Those are the only two values that work. You may still find guides that recommend `ALLOW-FROM https://partner.com`. Current browsers do not know it and act as if you had sent no header, so every site can frame the page. The scanner reports such values as `weak`.
 
-**Real example.** Adobe's Flash settings page in 2008 was clickjackable. Twitter's "Follow this user" button got clickjacked into "Re-tweet anything" attacks in 2009. Facebook had a clickjacking worm in 2010 that spread via "likes" on rigged pages. The pattern is the same every time.
+**The modern way: `frame-ancestors`.** `X-Frame-Options` is the old way. The modern way is a directive inside `Content-Security-Policy`:
+
+```
+Content-Security-Policy: frame-ancestors 'none'                   # like DENY
+Content-Security-Policy: frame-ancestors 'self'                   # like SAMEORIGIN
+Content-Security-Policy: frame-ancestors https://partner.com      # what ALLOW-FROM tried to be
+```
+
+When a site sends both, browsers obey `frame-ancestors` and ignore `X-Frame-Options`, so the scanner does too. If the CSP has a `frame-ancestors` directive, the `X-Frame-Options` row shows how good that directive is. A site that only sends `frame-ancestors 'none'` gets `ok`. A site that sends `frame-ancestors *` gets `weak`, even with `X-Frame-Options: DENY` right next to it, because `*` lets everyone in.
+
+**Real example.** Adobe's Flash settings page in 2008 was clickjackable. In 2009, a page with a button that said "Don't Click" had Twitter's own "Update" button lying invisibly on top of it, and everybody who clicked while logged in to Twitter posted a link to that page. Facebook had a clickjacking worm in 2010 that spread via "likes" on rigged pages. The pattern is the same every time.
 
 ### 3.5 Referrer-Policy: severity LOW
 
@@ -217,7 +229,7 @@ X-Frame-Options: SAMEORIGIN      # only allow framing by pages on the same domai
 
 **The leak it stops: referer leakage**
 
-Browsers, by default, send a `Referer` header with every outgoing request that says "the user got here from this URL." Yes, the spelling is `Referer` with one R. That was a typo in the original HTTP spec from 1996 and we are stuck with it forever. Hilarious.
+Browsers send a `Referer` header with most outgoing requests that says "the user got here from this URL." Yes, the spelling is `Referer` with one R. That was a typo in the original HTTP spec from 1996 and we are stuck with it forever. Hilarious.
 
 Why this matters. Suppose your website has URLs like:
 
@@ -225,11 +237,13 @@ Why this matters. Suppose your website has URLs like:
 https://my-site.com/password-reset?token=abc123xyz
 ```
 
-A user lands on that page, clicks an external link (say, to a YouTube help video). Their browser tells YouTube "this user came from `https://my-site.com/password-reset?token=abc123xyz`." YouTube now has the user's password reset token in their access logs. Anyone with log access at YouTube has it too.
+A user lands on that page, clicks an external link (say, to a YouTube help video). An older browser tells YouTube "this user came from `https://my-site.com/password-reset?token=abc123xyz`." YouTube now has the user's password reset token in their access logs. Anyone with log access at YouTube has it too.
 
 This has happened in real life many times. The pattern: secret tokens in URLs leak via the Referer header to every third-party resource the page loads.
 
-**How the header stops it.** `Referrer-Policy: strict-origin-when-cross-origin` is a sensible default. It says "when the user goes to another site, only tell that site my origin (`https://my-site.com`), never the full URL with query params. Hide the path and query string."
+Browsers have since changed their default. If you send no policy, a current browser only tells YouTube "this user came from `https://my-site.com/`," without the path and the token. The old leak can come back when a site asks for it, by sending `unsafe-url` or `no-referrer-when-downgrade`.
+
+**How the header stops it.** `Referrer-Policy: strict-origin-when-cross-origin` says "when the user goes to another site, only tell that site my origin (`https://my-site.com`), never the full URL with query params. Hide the path and query string." That is the same as the new default. Sending it yourself makes it certain, whatever browser your visitors use.
 
 **What the value looks like**
 
@@ -239,7 +253,9 @@ Referrer-Policy: no-referrer                       # most paranoid
 Referrer-Policy: same-origin                       # safe for outbound links
 ```
 
-**Why severity is LOW.** Referer leakage is real and bad, but it depends on the site putting secrets in URLs in the first place, which is a separate mistake. The header is a useful belt-and-suspenders defence, but missing it is not a guaranteed loss.
+**Why the scanner checks the value.** A site that sends `unsafe-url` is worse off than a site that sends nothing, because it switches the safe default off. The scanner accepts the three values above plus `strict-origin`, and reports everything else as `weak`. A site may also list several policies with commas between them, so that older browsers can pick one they know. Browsers use the last one they know, so the scanner looks at the end of the list.
+
+**Why severity is LOW.** Referer leakage is real and bad, but it depends on the site putting secrets in URLs in the first place, which is a separate mistake. Current browsers also protect you when the header is missing. It is a useful belt-and-suspenders defence, but missing it is not a guaranteed loss.
 
 ### 3.6 Permissions-Policy: severity LOW
 
@@ -263,6 +279,10 @@ Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
 
 The empty parentheses mean "no origins are allowed to use this feature." You can also explicitly allowlist origins, but for most sites the right answer for most features is "nobody."
 
+**Why the scanner checks the value.** `camera=*` means "every origin may use the camera," and so does `camera=(*)`. A header like that is there but limits nothing. The scanner wants to see at least one feature with a real limit, such as `camera=()` or `geolocation=(self)`. It does not go through the other features for you.
+
+The spelling has to be right as well. Features need a comma between them, and `self` has no quotes. An older header called `Feature-Policy` used semicolons and wrote `'self'` and `'none'` in quotes, so the two are easy to mix up. When a browser finds `camera=(); microphone=()` or `camera=('none')`, it ignores the whole header, and the scanner reports `weak`. The only semicolon that belongs there comes before `report-to`, as in `camera=();report-to=my-reports`. That extra part tells the browser where to send a report when a script tries to use the camera anyway.
+
 **Why severity is LOW.** This only matters if (a) your site embeds third-party code, AND (b) that third-party gets compromised, AND (c) the third party would otherwise try to use these features. It is genuinely defence in depth, but it is several steps removed from the immediate attack surface.
 
 ## 4. The scoring rubric
@@ -275,13 +295,7 @@ medium = 15 points each
 low    = 5 points each
 ```
 
-The current rules table has 2 highs, 2 mediums, 2 lows. Total achievable: `2*30 + 2*15 + 2*5 = 90` points. Wait, that does not add up to 100? Correct. The math:
-
-```
-60 (two highs)   + 30 (two mediums) + 10 (two lows) = 100 points
-```
-
-I miscounted. Let me redo it: high=30, two highs is 60. Medium=15, two mediums is 30. Low=5, two lows is 10. Total: 60+30+10 = **100**.
+The current rules table has two highs, two mediums, and two lows, so the most a site can earn is `2*30 + 2*15 + 2*5 = 100` points.
 
 For each header, the scanner produces a finding:
 
@@ -292,7 +306,7 @@ For each header, the scanner produces a finding:
 Then:
 
 ```
-score = round( (earned points / total points) * 100 )
+score = earned points * 100 / total points     (rounded, and .5 goes up)
 ```
 
 The score becomes a grade by a standard letter-grade cutoff:
@@ -305,19 +319,21 @@ score >= 60 → D
 otherwise   → F
 ```
 
-This mirrors how Mozilla Observatory and securityheaders.com work. They use different exact point values and check more headers, but the shape is the same: weighted findings, percentage score, letter grade.
+A rubric this simple has rough edges. Half points for `weak` is one of them. Take a site with five good headers that also sends `Referrer-Policy: unsafe-url`. It scores 98. Without that header it would be safer, but it would only score 95. A score is a summary, so always read the rows too.
+
+Mozilla's HTTP Observatory and securityheaders.com also turn many small checks into one letter, and the Observatory inspired this project. The numbers are our own, though. The Observatory starts every site at 100, takes points off for each problem, and draws its lines elsewhere: a score of 65 is a D here and a B- there. Compare two sites with the same tool, not one site across two tools.
 
 ## 5. What this scanner does NOT do
 
 Being clear about scope is important. This is a foundations project. It is **not**:
 
 - **A crawler.** It scans exactly the URL you give it. One request. It does not follow links inside the page and grade every subpage.
-- **A CSP analyser.** We only check that `Content-Security-Policy` exists. We do not look inside the value for `unsafe-inline`, wildcard sources, missing `default-src`, etc.
+- **A CSP analyser.** We only check that `Content-Security-Policy` exists and read its `frame-ancestors` directive. We do not look inside the value for `unsafe-inline`, wildcard sources, missing `default-src`, etc.
 - **A vulnerability scanner.** It does not try to find SQL injection, XSS, open redirects, or any actual exploitable flaw. It only reports on missing defensive configuration.
 - **An authority.** Real sites sometimes intentionally drop certain headers because they break a feature they need. A missing header is a signal worth investigating, not an automatic verdict.
 
 When you want a fuller picture, graduate to:
-- **Mozilla Observatory** (`observatory.mozilla.org`): does everything we do plus deep CSP analysis, cookie checks, TLS configuration grading.
+- **Mozilla's HTTP Observatory** (`developer.mozilla.org/en-US/observatory`): deep CSP analysis, cookie checks, and a check that `http://` redirects to `https://` properly.
 - **securityheaders.com**: similar idea, simpler UI.
 - **`nmap` with the http-security-headers script**: for command line nerds.
 
@@ -327,7 +343,7 @@ If you want to look these up yourself in official docs:
 
 - **MDN** (developer.mozilla.org) has authoritative articles on each header. Search for the header name plus "MDN."
 - **OWASP Secure Headers Project** (owasp.org/www-project-secure-headers) has the canonical list and recommended values.
-- **RFC 6797** is the spec for HSTS. RFC 7034 is the spec for X-Frame-Options. Reading specs is a useful skill even when the spec is boring.
+- **RFC 6797** is the spec for HSTS. The **HTML Standard** (html.spec.whatwg.org) says what browsers do with X-Frame-Options, and has replaced the older RFC 7034. Reading specs is a useful skill even when the spec is boring.
 - **CWE-693** "Protection Mechanism Failure" is the common-weakness ID for missing or misconfigured defensive headers.
 
 ## 7. Quick self check

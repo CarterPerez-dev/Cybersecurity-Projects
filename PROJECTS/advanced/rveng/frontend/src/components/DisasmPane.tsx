@@ -15,7 +15,7 @@ interface DisasmPaneProps {
 }
 
 export function DisasmPane({ cid, target }: DisasmPaneProps): React.ReactElement {
-  const { data, isLoading, isError } = useDisasm(cid, target)
+  const { data, isLoading, error } = useDisasm(cid, target)
   const xrefs = useXrefs(cid, target?.address ?? null)
   const rowRefs = useRef<Map<number, HTMLDivElement | null>>(new Map())
 
@@ -57,7 +57,9 @@ export function DisasmPane({ cid, target }: DisasmPaneProps): React.ReactElement
       </div>
 
       {isLoading && <div className={styles.state}>Disassembling...</div>}
-      {isError && <div className={styles.state}>Failed to disassemble</div>}
+      {error && (
+        <div className={styles.state}>Failed to disassemble: {error.message}</div>
+      )}
 
       {data && (
         <div className={styles.listing}>

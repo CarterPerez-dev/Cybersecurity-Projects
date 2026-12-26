@@ -3,8 +3,6 @@
 test_challenge.py
 """
 
-import pytest
-
 from rveng.engine import challenge as ch
 from rveng.engine import patch
 

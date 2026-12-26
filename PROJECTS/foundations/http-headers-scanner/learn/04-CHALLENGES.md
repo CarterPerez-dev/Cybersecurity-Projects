@@ -4,7 +4,7 @@ You have read the code and you understand what it does. Time to make it yours.
 
 These challenges are ordered roughly by difficulty. The early ones are 30-minute changes. The later ones are weekend projects that meaningfully change how the scanner works. None of them have "the right answer" hidden in this folder. Try them, get them wrong, get them right, learn something.
 
-If you get stuck, the source of truth is always the code. Re-read `evaluate_header()` and `scan()` and `_render_report()`. The whole scanner fits on a screen.
+If you get stuck, the source of truth is always the code. Re-read `evaluate_header()` and `scan()` and `_render_report()`. The whole scanner is one file.
 
 ## Warm-up challenges
 
@@ -19,8 +19,10 @@ If you get stuck, the source of truth is always the code. Re-read `evaluate_head
 **Why it is useful.** These three headers together (COOP, COEP, CORP) are the modern way to isolate a page from cross-origin attacks like Spectre. Real high-security sites set all three.
 
 **Hints.**
-- Add a `HeaderRule(...)` to `RULES`. Pick a severity. Decide whether you need a `must_match` pattern (a plain word like `"same-origin"` works as a substring check; use a richer regex if "the value has to be exactly one of N options" matters).
-- The score totals will change. Your existing tests that assert exact scores may break. Either update those tests or write them in terms of percentages.
+- Add a `HeaderRule(...)` to `RULES`. Pick a severity.
+- Give it a `must_match` pattern that covers the whole value. A plain word is not enough: `"same-origin"` also matches `same-origin-allow-popups`, which is a weaker setting. For COOP, `r"^\s*same-origin\s*(;|$)"` accepts the recommended value and nothing else. The `;` is there because COOP allows extra options after one.
+- The score totals will change, so the tests that expect exact scores will fail. "Common pitfalls" in `03-IMPLEMENTATION.md` says which ones and what to do.
+- Add a good and a weak value for your header to the two lists of header lines in the test file.
 - Test it against a real site. `https://web.dev` is a good one to check.
 
 **Done when.** `just test` passes, `just run -- https://web.dev` shows your new header in the table.
@@ -117,7 +119,7 @@ If you get stuck, the source of truth is always the code. Re-read `evaluate_head
 **Why useful.** Real audits cover many hosts. Sequential scanning is the bottleneck.
 
 **Hints.**
-- Add an `async def scan_async(url, ...)` alongside `scan()`. Use `async with httpx.AsyncClient() as client:` and `client.get(...)`.
+- Add an `async def scan_async(url, ...)` alongside `scan()`, and an async twin of `_fetch()` that makes the same calls: `async with httpx.AsyncClient() as client:`, then `await client.send(request, stream=True)` and `await response.aclose()`. Do not switch to `client.get(...)`, because it downloads every page.
 - In `main()`, build an `asyncio.gather()` over a list of `scan_async` calls.
 - Concurrency limit: do not blast 5000 URLs at once. Use `asyncio.Semaphore(20)` to cap parallelism.
 - The pure functions (`evaluate_header`, `score`, `grade`) do not change. That is the payoff of separating pure logic from I/O.
@@ -136,7 +138,7 @@ If you get stuck, the source of truth is always the code. Re-read `evaluate_head
 
 **Hints.**
 - Add a new dataclass `CSPAnalysis` with fields like `has_unsafe_inline: bool`, `wildcard_origins: list[str]`, etc.
-- Add a `parse_csp(value: str) -> CSPAnalysis` pure function. CSP grammar: directives are semicolon-separated; each directive is `name source1 source2 ...`.
+- Add a `parse_csp(value: str) -> CSPAnalysis` pure function. CSP grammar: directives are semicolon-separated; each directive is `name source1 source2 ...`. `_find_csp_directive()` already takes a CSP apart like that to find `frame-ancestors`, so start from there.
 - Make the CSP rule's `weak` status take into account the analysis result. The base `evaluate_header` will need an escape hatch for rules that have a custom validator.
 
 **Tricky bit.** CSP is genuinely complex. The official spec is at `w3.org/TR/CSP3`. Start by parsing only `script-src`; ignore the rest.
@@ -196,7 +198,7 @@ If you get stuck, the source of truth is always the code. Re-read `evaluate_head
 
 **Steps.**
 
-1. **Add fastapi and uvicorn to dependencies.** `uv add fastapi uvicorn[standard]`.
+1. **Add fastapi and uvicorn to dependencies.** `uv add fastapi "uvicorn[standard]"`.
 2. **Create a new file `server.py`** that imports `scan_async` from your async-ified scanner.
 3. **Define a Pydantic model** for the request body (`class ScanRequest(BaseModel): url: HttpUrl`).
 4. **Define a response model** that mirrors `ScanReport` for serialisation. `HttpUrl` validates URLs at the API boundary.
@@ -206,7 +208,7 @@ If you get stuck, the source of truth is always the code. Re-read `evaluate_head
 
 **Production checklist.**
 - [ ] Validation: reject internal IPs (`127.0.0.1`, `10.0.0.0/8`, etc.) to prevent SSRF.
-- [ ] Timeouts: every scan has a hard cap so a slow target cannot tie up workers.
+- [ ] Timeouts: every scan has a hard cap so a slow target cannot tie up workers. The scanner's own `timeout` is not one, it only limits how long the target may stay silent. Wrap the whole scan in `asyncio.timeout(...)`.
 - [ ] Logging: every request is logged with `url`, `grade`, `duration_ms`.
 - [ ] CORS: decide which origins can call your API.
 - [ ] Deploy: Dockerfile that runs uvicorn, env var for port.
@@ -217,7 +219,7 @@ If you get stuck, the source of truth is always the code. Re-read `evaluate_head
 
 A few smaller ideas if none of the above grab you:
 
-- **Color-blind mode.** Replace the green/yellow/red colors with green/yellow/red plus distinct shapes (✓, ⚠, ✗) so the table is readable for color-blind users.
+- **Color-blind mode.** Replace the green/yellow/red colors with green/yellow/red plus distinct signs (`+`, `~`, `!`) so the table is readable for color-blind users.
 - **HAR file import.** Instead of scanning a live URL, read headers from a `.har` file (HTTP Archive, what browsers export from dev tools). Lets you scan responses you captured earlier.
 - **Show diff against a known good baseline.** Save a "reference report" for a URL. On next scan, show only the changes ("HSTS got weaker," "X-Frame-Options went missing").
 - **Add a `--strict` mode** that lowers the bar: deduct points even for minor issues (e.g. `max-age` less than six months, missing `includeSubDomains`).

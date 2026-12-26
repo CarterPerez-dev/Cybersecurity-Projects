@@ -9,12 +9,22 @@ receive events on buffered channels. Publish is non-blocking: if a
 subscriber channel is full the event is dropped to prevent a slow
 consumer from back-pressuring producers. Supports wildcard
 subscription via the "all" topic which receives every published event.
+
+A channel is full when it holds its number of events or a fixed amount
+of captured data, whichever comes first, because attackers decide how
+large an event gets. Dropped events are counted, and ReportDrops logs
+how many there were.
 */
 
 package event
 
 import (
+	"context"
 	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/rs/zerolog"
 
 	"github.com/CarterPerez-dev/hive/internal/config"
 	"github.com/CarterPerez-dev/hive/pkg/types"
@@ -23,12 +33,49 @@ import (
 type subscriber struct {
 	ch     chan *types.Event
 	topics map[string]bool
+
+	mu     sync.Mutex
+	sizes  []int
+	queued int
+}
+
+func (s *subscriber) offer(ev *types.Event) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for len(s.sizes) > len(s.ch) {
+		s.queued -= s.sizes[0]
+		s.sizes = s.sizes[1:]
+	}
+
+	size := capturedBytes(ev)
+	if s.queued+size > config.DefaultMaxQueuedBytes {
+		return false
+	}
+
+	select {
+	case s.ch <- ev:
+		s.sizes = append(s.sizes, size)
+		s.queued += size
+		return true
+	default:
+		return false
+	}
+}
+
+func capturedBytes(ev *types.Event) int {
+	size := len(ev.ServiceData)
+	if ev.File != nil {
+		size += len(ev.File.Content)
+	}
+	return size
 }
 
 type Bus struct {
 	mu          sync.RWMutex
 	subscribers []*subscriber
 	closed      bool
+	dropped     atomic.Uint64
 }
 
 func NewBus() *Bus {
@@ -67,10 +114,34 @@ func (b *Bus) Publish(topic string, ev *types.Event) {
 		if !sub.topics[topic] && !sub.topics[config.TopicAll] {
 			continue
 		}
+		if !sub.offer(ev) {
+			b.dropped.Add(1)
+		}
+	}
+}
 
+func (b *Bus) Dropped() uint64 {
+	return b.dropped.Load()
+}
+
+func (b *Bus) ReportDrops(
+	ctx context.Context, logger zerolog.Logger,
+) {
+	ticker := time.NewTicker(config.DefaultDropReportInterval)
+	defer ticker.Stop()
+
+	var reported uint64
+	for ctx.Err() == nil {
 		select {
-		case sub.ch <- ev:
-		default:
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+
+		if dropped := b.Dropped(); dropped > reported {
+			logger.Warn().
+				Uint64("events", dropped-reported).
+				Msg("events lost, storage cannot keep up")
+			reported = dropped
 		}
 	}
 }

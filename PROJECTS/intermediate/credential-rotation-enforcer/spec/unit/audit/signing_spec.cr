@@ -8,10 +8,9 @@ require "../../../src/cre/audit/signing"
 
 describe CRE::Audit::Signing do
   it "generates a keypair" do
-    kp = CRE::Audit::Signing::Ed25519Keypair.generate(version: 1)
+    kp = CRE::Audit::Signing::Ed25519Keypair.generate
     kp.private_key.size.should eq 32
     kp.public_key.size.should eq 32
-    kp.version.should eq 1
   end
 
   it "signs and verifies a message" do

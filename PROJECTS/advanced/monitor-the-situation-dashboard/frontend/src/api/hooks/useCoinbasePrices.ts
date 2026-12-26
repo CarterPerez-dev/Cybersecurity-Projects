@@ -3,34 +3,18 @@
 
 import { useEffect } from 'react'
 import { useSnapshot } from '@/api/snapshot'
-import { isValidCoinbasePriceMap } from '@/api/types'
-import { type MinuteBar, type PriceTick, usePrices } from '@/stores/prices'
+import { type CoinbaseTick, isValidCoinbasePriceMap } from '@/api/types'
+import { usePrices } from '@/stores/prices'
 
-const EMPTY_BARS: MinuteBar[] = []
-
-interface CoinbasePricesData {
-  latest: PriceTick | undefined
-  history: MinuteBar[]
-}
-
-export function useCoinbasePrices(symbol: string): CoinbasePricesData {
+export function useCoinbasePrices(symbol: string): CoinbaseTick | undefined {
   const { data } = useSnapshot()
-  const latest = usePrices((s) => s.latest[symbol])
-  const historyRaw = usePrices((s) => s.history[symbol])
-  const history = historyRaw ?? EMPTY_BARS
-  const pushTick = usePrices((s) => s.pushTick)
+  const push = usePrices((s) => s.push)
 
   const priceMap = data?.coinbase_price
   const seed = isValidCoinbasePriceMap(priceMap) ? priceMap[symbol] : undefined
   useEffect(() => {
-    if (!seed) return
-    pushTick({
-      symbol: seed.symbol,
-      ts: new Date(seed.ts).getTime(),
-      price: seed.price,
-      volume24h: seed.volume_24h,
-    })
-  }, [seed, pushTick])
+    if (seed) push(seed)
+  }, [seed, push])
 
-  return { latest, history }
+  return usePrices((s) => s.latest[symbol])
 }

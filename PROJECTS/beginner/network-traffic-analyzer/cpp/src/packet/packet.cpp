@@ -1,12 +1,12 @@
 #include "../../include/packet/packet.hpp"
 #include <cstring>
 
-ApplicationProtocol Packet::get_application_protocol() {
-	if (payload_ptr != nullptr && payload_len >= 4) {
+ApplicationProtocol Packet::get_application_protocol(std::span<const uint8_t> payload) const {
+	if (payload.size() >= 4) {
 		if (transport_protocol == TransportProtocol::TCP) {
-			if (memcmp(payload_ptr, "GET ", 4) == 0 || memcmp(payload_ptr, "POST", 4) == 0 ||
-				memcmp(payload_ptr, "HEAD", 4) == 0 || memcmp(payload_ptr, "PUT ", 4) == 0 ||
-				memcmp(payload_ptr, "HTTP", 4) == 0) {
+			if (memcmp(payload.data(), "GET ", 4) == 0 || memcmp(payload.data(), "POST", 4) == 0 ||
+				memcmp(payload.data(), "HEAD", 4) == 0 || memcmp(payload.data(), "PUT ", 4) == 0 ||
+				memcmp(payload.data(), "HTTP", 4) == 0) {
 				return ApplicationProtocol::HTTP;
 			}
 		}
@@ -16,7 +16,7 @@ ApplicationProtocol Packet::get_application_protocol() {
 		}
 
 		if (transport_protocol == TransportProtocol::TCP) {
-			if (payload_ptr[0] == 0x16 && payload_ptr[1] == 0x03) {
+			if (payload[0] == 0x16 && payload[1] == 0x03) {
 				return ApplicationProtocol::HTTPS;
 			}
 		}

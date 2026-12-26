@@ -27,6 +27,10 @@ const (
 	defaultAIDBBreakerWin = 5 * time.Minute
 	defaultAIDBRequestTO  = 10 * time.Second
 	defaultAIDBMaxAgeDays = 90
+
+	// A collector looks up one address after the other, and what it still has
+	// to announce waits for that. The answers are only an extra.
+	defaultAIDBMaxRetry = 2 * time.Second
 )
 
 var ErrUnknownIP = errors.New("abuseipdb: unknown ip")
@@ -55,6 +59,7 @@ func NewClient(cfg ClientConfig) *Client {
 			ConsecutiveFailureBudget: defaultAIDBBudget,
 			BreakerTimeout:           defaultAIDBBreakerWin,
 			RequestTimeout:           defaultAIDBRequestTO,
+			MaxRetryElapsed:          defaultAIDBMaxRetry,
 		}),
 	}
 }

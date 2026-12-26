@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/CarterPerez-dev/nadezhda/internal/normalize"
 )
 
 const (
@@ -56,7 +58,7 @@ func postJSON(ctx context.Context, client *http.Client, url string, header http.
 		return fmt.Errorf("ai: read %s: %w", url, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return &statusError{code: resp.StatusCode, url: url, body: string(data)}
+		return &statusError{code: resp.StatusCode, url: url, body: normalize.CleanText(string(data))}
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("ai: decode %s: %w", url, err)

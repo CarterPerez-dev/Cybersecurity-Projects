@@ -4,7 +4,30 @@ test_detector.py
 """
 from __future__ import annotations
 
+import socket
+
+import pytest
+
+from src.config import CORRELATION_WINDOW_SEC, MAX_EVENTS_PER_PID
 from src.detector import DetectionEngine
+
+
+MOVED_FILES = {
+    "/etc/cron.d/backdoor": "Persistence via Cron",
+    "/etc/systemd/system/evil.service": "Persistence via Systemd",
+    "/tmp/notes": None,
+}
+
+EMPTIED_FILES = {
+    "/var/log/syslog": "Log Tampering",
+    "/var/lib/app/state": None,
+}
+
+TYPED_COMMANDS = {
+    "ls": socket.AF_UNIX,
+    "curl": socket.AF_INET,
+    "ssh": socket.AF_INET6,
+}
 
 
 class TestPrivilegeEscalation:
@@ -150,15 +173,16 @@ class TestSSHKeyAccess:
         result = engine.evaluate(event)
         assert result.detection == "SSH Key Access"
 
-    def test_sshd_authorized_keys_ignored(self, make_event):
+    @pytest.mark.parametrize("comm", ["sshd", "sshd-session"])
+    def test_sshd_authorized_keys_ignored(self, make_event, comm):
         """
-        Allows sshd to read authorized_keys
+        Allows the SSH server to read authorized_keys
         """
         engine = DetectionEngine()
         event = make_event(
             event_type = "openat",
             category = "file",
-            comm = "sshd",
+            comm = comm,
             filename = "/root/.ssh/authorized_keys",
         )
         result = engine.evaluate(event)
@@ -277,6 +301,21 @@ class TestPersistence:
         result = engine.evaluate(event)
         assert result.detection == "Persistence via Systemd"
 
+    @pytest.mark.parametrize(("filename", "detection"), MOVED_FILES.items())
+    def test_file_moved_into_place(self, make_event, filename, detection):
+        """
+        Detects files renamed into cron and systemd directories
+        """
+        engine = DetectionEngine()
+        event = make_event(
+            event_type = "renameat2",
+            category = "file",
+            comm = "mv",
+            filename = filename,
+        )
+        result = engine.evaluate(event)
+        assert result.detection == detection
+
     def test_cron_read_ignored(self, make_event):
         """
         Allows reads from cron directories
@@ -323,50 +362,159 @@ class TestLogTampering:
         result = engine.evaluate(event)
         assert result.detection == "Log Tampering"
 
+    @pytest.mark.parametrize(("filename", "detection"), EMPTIED_FILES.items())
+    def test_file_emptied_in_place(self, make_event, filename, detection):
+        """
+        Detects logs emptied without opening them for truncation
+        """
+        engine = DetectionEngine()
+        event = make_event(
+            event_type = "truncate",
+            category = "file",
+            filename = filename,
+        )
+        result = engine.evaluate(event)
+        assert result.detection == detection
+
 
 class TestReverseShell:
     """
     Tests for D006 reverse shell correlation detection
     """
-    def test_connect_then_shell(self, make_event):
+    SERVICE = 2000
+    CHILD = 2001
+    SIBLING = 2002
+
+    def _connect(
+        self,
+        make_event,
+        comm = "python3",
+        pid = SERVICE,
+        ppid = 1,
+        family = socket.AF_INET,
+        kind = socket.SOCK_STREAM,
+    ):
         """
-        Detects shell spawn after network connect
+        Build a connection as the kernel reports it
+        """
+        return make_event(
+            event_type = "connect",
+            category = "network",
+            pid = pid,
+            ppid = ppid,
+            comm = comm,
+            protocol = family,
+            socket_type = kind,
+        )
+
+    def _exec(
+        self,
+        make_event,
+        filename,
+        comm = "python3",
+        pid = SERVICE,
+        ppid = 1,
+    ):
+        """
+        Build an exec, where comm is still the name of the caller
+        """
+        return make_event(
+            event_type = "execve",
+            category = "process",
+            pid = pid,
+            ppid = ppid,
+            comm = comm,
+            filename = filename,
+        )
+
+    def _exec_in_child(self, make_event, filename, comm = "python3", pid = CHILD):
+        """
+        Build an exec by a process that the service has forked
+        """
+        return self._exec(
+            make_event,
+            filename,
+            comm = comm,
+            pid = pid,
+            ppid = self.SERVICE,
+        )
+
+    @pytest.mark.parametrize("family", [socket.AF_INET, socket.AF_INET6])
+    def test_connected_process_becomes_a_shell(self, make_event, family):
+        """
+        Detects a program that connects and then execs a shell
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._connect(make_event, family = family))
+
+        result = engine.evaluate(self._exec(make_event, "/bin/sh"))
+
+        assert result.detection == "Reverse Shell"
+        assert result.severity == "CRITICAL"
+
+    def test_connected_process_starts_a_shell(self, make_event):
+        """
+        Detects a shell started as the child of a connected program
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._connect(make_event))
+
+        result = engine.evaluate(self._exec_in_child(make_event, "/bin/bash"))
+
+        assert result.detection == "Reverse Shell"
+
+    def test_program_connects_after_starting_a_shell(self, make_event):
+        """
+        Detects a program that has its shell ready before it connects
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._exec_in_child(make_event, "/bin/sh"))
+
+        result = engine.evaluate(self._connect(make_event))
+
+        assert result.detection == "Reverse Shell"
+
+    def test_running_shell_opens_a_connection(self, make_event):
+        """
+        Detects a shell that connects by itself through /dev/tcp
         """
         engine = DetectionEngine()
 
-        connect_event = make_event(
-            event_type = "connect",
-            category = "network",
-            pid = 2000,
-            addr_v4 = "10.0.0.1",
-            port = 4444,
-        )
-        engine.evaluate(connect_event)
+        result = engine.evaluate(self._connect(make_event, comm = "bash"))
 
-        shell_event = make_event(
-            event_type = "execve",
-            category = "process",
-            pid = 2000,
-            comm = "bash",
-            filename = "/bin/bash",
-        )
-        result = engine.evaluate(shell_event)
         assert result.detection == "Reverse Shell"
-        assert result.severity == "CRITICAL"
+
+    @pytest.mark.parametrize("comm", ["bash", "worker"])
+    def test_new_shell_opens_a_connection(self, make_event, comm):
+        """
+        Detects a new shell that connects, even if it has renamed itself
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._exec(make_event, "/bin/bash", comm = "cron"))
+
+        result = engine.evaluate(self._connect(make_event, comm = comm))
+
+        assert result.detection == "Reverse Shell"
+
+    def test_shell_runs_a_script_without_an_interpreter_line(self, make_event):
+        """
+        Detects a shell that reads the script itself after its exec failed
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._exec(make_event, "/tmp/payload", comm = "bash"))
+
+        result = engine.evaluate(self._connect(make_event, comm = "bash"))
+
+        assert result.detection == "Reverse Shell"
 
     def test_shell_without_connect(self, make_event):
         """
         Normal shell execution is not flagged
         """
         engine = DetectionEngine()
-        event = make_event(
-            event_type = "execve",
-            category = "process",
-            pid = 3000,
-            comm = "bash",
-            filename = "/bin/bash",
-        )
-        result = engine.evaluate(event)
+
+        result = engine.evaluate(self._exec(make_event, "/bin/bash", comm = "sshd"))
+
         assert result.detection is None
 
     def test_connect_then_nonshell(self, make_event):
@@ -374,75 +522,191 @@ class TestReverseShell:
         Non-shell execution after connect is not flagged
         """
         engine = DetectionEngine()
+        engine.evaluate(self._connect(make_event))
 
-        connect_event = make_event(
-            event_type = "connect",
-            category = "network",
-            pid = 4000,
-            addr_v4 = "10.0.0.1",
-            port = 80,
-        )
-        engine.evaluate(connect_event)
+        result = engine.evaluate(self._exec(make_event, "/usr/bin/id"))
 
-        exec_event = make_event(
-            event_type = "execve",
-            category = "process",
-            pid = 4000,
-            comm = "curl",
-            filename = "/usr/bin/curl",
-        )
-        result = engine.evaluate(exec_event)
         assert result.detection is None
 
-    def test_shell_then_connect(self, make_event):
+    def test_local_socket_then_shell(self, make_event):
         """
-        Detects network connect after shell execution
+        A connection to a local service does not make a shell suspicious
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._connect(make_event, comm = "su", family = socket.AF_UNIX))
+
+        result = engine.evaluate(self._exec(make_event, "/bin/bash", comm = "su"))
+
+        assert result.detection is None
+
+    def test_name_lookup_then_shell(self, make_event):
+        """
+        The UDP sockets of a name lookup do not make a shell suspicious
+        """
+        engine = DetectionEngine()
+        lookup = self._connect(make_event, comm = "sudo", kind = socket.SOCK_DGRAM)
+        engine.evaluate(lookup)
+
+        result = engine.evaluate(self._exec(make_event, "/bin/sh", comm = "sudo"))
+
+        assert result.detection is None
+
+    @pytest.mark.parametrize(("program", "family"), TYPED_COMMANDS.items())
+    def test_command_typed_in_a_shell(self, make_event, program, family):
+        """
+        Programs started from a shell may use the network
         """
         engine = DetectionEngine()
 
-        shell_event = make_event(
-            event_type = "execve",
-            category = "process",
-            pid = 5000,
+        started = engine.evaluate(
+            self._exec(make_event,
+                       f"/usr/bin/{program}",
+                       comm = "bash")
+        )
+        connected = engine.evaluate(
+            self._connect(make_event,
+                          comm = program,
+                          family = family)
+        )
+
+        assert started.detection is None
+        assert connected.detection is None
+
+    @pytest.mark.parametrize("shell_connected", [False, True])
+    def test_shell_replaced_by_a_client(self, make_event, shell_connected):
+        """
+        Judges a connection by the program that makes it
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._exec(make_event, "/bin/sh", comm = "cron"))
+        if shell_connected:
+            engine.evaluate(self._connect(make_event, comm = "sh"))
+        engine.evaluate(self._exec(make_event, "/usr/bin/curl", comm = "sh"))
+
+        result = engine.evaluate(self._connect(make_event, comm = "curl"))
+
+        assert result.detection is None
+
+    def test_script_replaced_by_a_client(self, make_event):
+        """
+        A shell the script used does not count for the program it turns into
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._exec_in_child(make_event, "/bin/sh", comm = "start.sh"))
+        engine.evaluate(self._exec(make_event, "/usr/bin/curl", comm = "start.sh"))
+
+        result = engine.evaluate(self._connect(make_event, comm = "curl"))
+
+        assert result.detection is None
+
+    def test_client_next_to_a_shell(self, make_event):
+        """
+        Programs typed after a shell script may use the network
+        """
+        engine = DetectionEngine()
+        script = self._exec_in_child(
+            make_event,
+            "/bin/sh",
             comm = "bash",
-            filename = "/bin/bash",
+            pid = self.SIBLING,
         )
-        engine.evaluate(shell_event)
+        engine.evaluate(script)
+        engine.evaluate(self._exec_in_child(make_event, "/usr/bin/curl", comm = "bash"))
 
-        connect_event = make_event(
-            event_type = "connect",
-            category = "network",
-            pid = 5000,
-            addr_v4 = "10.0.0.1",
-            port = 4444,
+        result = engine.evaluate(
+            self._connect(
+                make_event,
+                comm = "curl",
+                pid = self.CHILD,
+                ppid = self.SERVICE,
+            )
         )
-        result = engine.evaluate(connect_event)
-        assert result.detection == "Reverse Shell"
-        assert result.severity == "CRITICAL"
 
-    def test_nonshell_then_connect(self, make_event):
+        assert result.detection is None
+
+    def test_other_children_do_not_hide_the_shell(self, make_event):
         """
-        Connect after non-shell exec is not flagged
+        Remembers the shell when the program starts something else as well
         """
         engine = DetectionEngine()
-
-        exec_event = make_event(
-            event_type = "execve",
-            category = "process",
-            pid = 6000,
-            comm = "curl",
-            filename = "/usr/bin/curl",
+        engine.evaluate(self._exec_in_child(make_event, "/bin/sh"))
+        engine.evaluate(
+            self._exec_in_child(make_event,
+                                "/usr/bin/id",
+                                pid = self.SIBLING)
         )
-        engine.evaluate(exec_event)
 
-        connect_event = make_event(
-            event_type = "connect",
-            category = "network",
-            pid = 6000,
-            addr_v4 = "10.0.0.1",
-            port = 80,
+        result = engine.evaluate(self._connect(make_event))
+
+        assert result.detection == "Reverse Shell"
+
+    def test_unrelated_events_do_not_hide_the_connection(self, make_event):
+        """
+        Remembers the connection however busy the process is
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._connect(make_event))
+        for _ in range(MAX_EVENTS_PER_PID):
+            engine.evaluate(
+                make_event(
+                    event_type = "openat",
+                    category = "file",
+                    pid = self.SERVICE,
+                    filename = "/dev/null",
+                )
+            )
+
+        result = engine.evaluate(self._exec(make_event, "/bin/sh"))
+
+        assert result.detection == "Reverse Shell"
+
+    def test_repeated_execs_do_not_hide_the_connection(self, make_event):
+        """
+        Remembers the connection when the process keeps restarting itself
+        """
+        engine = DetectionEngine()
+        engine.evaluate(self._connect(make_event))
+        for _ in range(MAX_EVENTS_PER_PID):
+            engine.evaluate(self._exec(make_event, "/usr/bin/python3"))
+
+        result = engine.evaluate(self._exec(make_event, "/bin/sh"))
+
+        assert result.detection == "Reverse Shell"
+
+    @pytest.mark.parametrize("child", [False, True])
+    def test_connection_outside_the_window(self, make_event, monkeypatch, child):
+        """
+        An old connection does not make a new shell suspicious
+        """
+        clock = [1000.0]
+        monkeypatch.setattr("src.detector.time.monotonic", lambda: clock[0])
+        engine = DetectionEngine()
+        engine.evaluate(self._connect(make_event))
+        clock[0] += CORRELATION_WINDOW_SEC + 1
+
+        result = engine.evaluate(
+            self._exec(
+                make_event,
+                "/bin/sh",
+                pid = self.CHILD if child else self.SERVICE,
+                ppid = self.SERVICE if child else 1,
+            )
         )
-        result = engine.evaluate(connect_event)
+
+        assert result.detection is None
+
+    def test_shell_outside_the_window(self, make_event, monkeypatch):
+        """
+        A shell started long ago does not make a new connection suspicious
+        """
+        clock = [1000.0]
+        monkeypatch.setattr("src.detector.time.monotonic", lambda: clock[0])
+        engine = DetectionEngine()
+        engine.evaluate(self._exec_in_child(make_event, "/bin/sh"))
+        clock[0] += CORRELATION_WINDOW_SEC + 1
+
+        result = engine.evaluate(self._connect(make_event))
+
         assert result.detection is None
 
 

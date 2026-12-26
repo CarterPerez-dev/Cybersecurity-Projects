@@ -745,7 +745,7 @@ X3DH authenticates with Diffie-Hellman and not with signatures. DH1 combines Ali
 
 **Why it matters:** The biggest UX problem with E2E encryption is that losing your device means losing your message history forever. In this project, signing out is enough, and so is a browser that clears the site's data by itself. This is inevitable if key material only exists in one place.
 
-WhatsApp's encrypted backups use a random key, which the user either keeps as a 64-digit number or protects with a password. In the second case, the key sits in a hardware security module that allows only a limited number of guesses. Signal's backups use a 64-character recovery key that is shown to the user and that Signal never sees. Both approaches have tradeoffs.
+WhatsApp's encrypted backups use a random key, which the user keeps as a 64-digit hexadecimal number or protects with a password or, since late 2025, a passkey. With a password, the key sits in a hardware security module that allows only a limited number of guesses. Signal's backups use a 64-character recovery key that is shown to the user and that Signal never sees. Both approaches have tradeoffs.
 
 **Planning questions you must answer before writing code:**
 
@@ -1162,7 +1162,7 @@ A minimal X3DH model in ProVerif would:
 Then use the model to test a decision that is specific to this project. A person's identity here is two keys, and the safety number covers both. Is that necessary? Give the attacker control over the server, let Alice and Bob verify only each other's X25519 key, and ask whether forward secrecy still holds for the first message. You should get an attack. Then let them verify both keys and see whether it is gone.
 
 **Resources:**
-- ProVerif: https://bblanche.gitlabpages.inria.fr/proverif/
+- ProVerif: https://proverif.inria.fr/
 - Tamarin Prover: https://tamarin-prover.com/
 - "Automated Verification for Secure Messaging Protocols and Their Implementations: A Symbolic and Computational Approach" by Kobeissi, Bhargavan, and Blanchet (2017). Does what this challenge asks for with ProVerif and CryptoVerif, for an implementation in JavaScript
 - "A Formal Security Analysis of the Signal Messaging Protocol" by Cohn-Gordon et al. (2017). Proves the security of Signal's key exchange by hand, and is the best explanation of what exactly there is to prove

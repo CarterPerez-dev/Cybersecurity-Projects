@@ -78,10 +78,22 @@ point, not an accident.
 Robustness note an adversarial check flagged: binaries built with
 `-fcf-protection` (default on many modern toolchains) grow an `endbr64` and a
 `.plt.sec` section, so the `jmp [rip+x]` may live in `.plt.sec` rather than
-`.plt`. Resolving by decoding the stub's `jmp [rip+disp]` wherever it sits (and
-matching the GOT slot against `.rela.plt`) handles both layouts; resolving by
-the PLT entry's pushed relocation index does not. The engine decodes the jmp.
-Our curated `-no-pie -O0` samples use the classic single `.plt`.
+`.plt`. A function that the program also reaches through its GOT gets a stub in
+`.plt.got` instead, and that slot is relocated from `.rela.dyn`, not `.rela.plt`.
+The engine therefore walks all three stub sections, each at its own entry size
+(16 bytes, but 8 for a `.plt.got` without `endbr64`), decodes the `jmp
+[rip+disp]` of every stub, and matches the GOT slot against both relocation
+tables. Resolving by the PLT entry's pushed relocation index would cover only
+`.plt`. Our curated `-no-pie -O0` samples use the classic single `.plt`. The
+fixture `gate_hardened` has all three sections. It is the same `gate.c`, built
+with `gcc -O0 -pie -fPIE -fcf-protection=full -Wl,-z,ibtplt,-z,relro,-z,now`:
+
+```
+1060 <__cxa_finalize@plt>   .plt.got   slot 0x3ff8 in .rela.dyn
+1070 <puts@plt>             .plt.sec   slot 0x3fc0 in .rela.plt
+1080 <printf@plt>           .plt.sec   slot 0x3fc8 in .rela.plt
+1090 <atoi@plt>             .plt.sec   slot 0x3fd0 in .rela.plt
+```
 
 ## RIP-relative cross references
 
@@ -100,9 +112,9 @@ KAT (from `main`, `objdump -d -j .text`):
   0x402023`, the `wrong number` string.
 
 capstone exposes the displacement on the memory operand whose base register is
-RIP. The engine computes `insn.address + insn.size + disp` and, when that
-address falls inside a known section, labels the reference (a `.rodata` hit is a
-string; a `.text` hit is code).
+RIP. The engine computes `insn.address + insn.size + disp` and records a data
+reference to that address. It does not say what is stored there: `xref.py` tells
+call, branch and data references apart, nothing finer.
 
 Cross references are the inverse index: for a target address, the list of
 instructions that reach it. Two reference kinds cover these challenges:
@@ -111,6 +123,14 @@ instructions that reach it. Two reference kinds cover these challenges:
   `0x401146` is referenced by `4011a6: call 401146` in `main`.
 - data refs, from resolved RIP-relative operands. Example: the flag string at
   `0x402004` is referenced by `401173: lea` in `main`.
+
+Data refs have a second source. In a file with fixed addresses (`ET_EXEC`) an
+instruction can also carry a whole address as an immediate or a displacement.
+Example: `main` at `0x401164` is referenced by `401074: mov rdi, 0x401164` in
+`_start`. A number counts as an address only when it falls inside an allocated
+section. In a position-independent file it never does, because the real addresses
+are not known before load time: in `gate_hardened` the compared `0x539` falls
+inside `.dynstr`, and it is still just the number 1337.
 
 "What calls this function" and "what reads this string" are the two questions a
 learner asks constantly; both are this same reverse map.
@@ -154,8 +174,8 @@ target), `0x401162` (the `jmp` target). Four basic blocks. Edges:
 - B3 ends in `ret`: no successors.
 
 A clean diamond, which is exactly the shape that teaches "the gate splits the
-flow and both sides rejoin". Edge kinds worth labeling for the learner: taken,
-fallthrough, unconditional.
+flow and both sides rejoin". Every edge is labeled for the learner as taken,
+fallthrough or jump.
 
 ## Function discovery in stripped binaries
 
@@ -166,13 +186,35 @@ For the curated `-O0` challenges, every C function opens with the frame-pointer
 prologue `push rbp; mov rbp,rsp`, bytes `55 48 89 e5`. Scanning executable
 sections for that pattern recovers function entry points. Verified in
 `gate_stripped`: `0x401146` (was `check`) and `0x401164` (was `main`) both begin
-`55 48 89 e5`; `_start` at `0x401060` does not (it has a different prologue), so
-the scan cleanly separates user functions from the runtime start-up code.
+`55 48 89 e5`; `_start` at `0x401060` does not (it has a different prologue).
+
+The pattern also occurs where no function starts. The runtime's
+`__do_global_dtors_aux` (`0x401110`) tests a flag first and sets up its frame
+only if it has work to do:
+
+```
+401110 endbr64
+401114 cmp BYTE PTR [rip+0x2f0d],0x0
+40111b jne 401130
+40111d push rbp                           | the prologue bytes, 13 bytes in
+40111e mov rbp,rsp                        |
+```
+
+What tells the two apart is the instruction before. Execution runs on from a
+`jne` into the next instruction, so `0x40111d` is the middle of a function. In
+front of a real entry stands the end of another function (`ret`, `jmp`, `hlt`,
+`ud2`, `int3`, or a `call`, `syscall` or `int 0x80` that never returns) or `nop`
+padding. The two system calls are how a program without libc exits, so one of them
+is the last instruction of its exit function. The engine disassembles the section
+once and drops every match that can be run into, which leaves exactly `0x401146`
+and `0x401164`. With `-fcf-protection` an `endbr64` precedes the prologue, and the
+entry is the address of the `endbr64`, because that is where calls go.
 
 Honest limits an adversarial check must record: this heuristic only finds
-functions that keep a frame pointer. Anything built with `-O2`
-(frame-pointer-omitted), or hand-written assembly, will be missed; real tools
-add call-target recovery, symbol hints, and unwind-table (`.eh_frame`) parsing.
+functions that keep a frame pointer and set it up first. Anything built with
+`-O2` (frame-pointer-omitted, or set up only after an early exit), or
+hand-written assembly, will be missed; real tools add call-target recovery,
+symbol hints, and unwind-table (`.eh_frame`) parsing.
 For rveng's curated, frame-pointer-preserving samples the prologue scan is
 sufficient and honest, and it is the right first lesson in "how do you even find
 a function when the names are gone". The stripped challenge disassembles a
@@ -188,4 +230,7 @@ no symbol is ever leaked.
 - `check` CFG: 4 basic blocks, leaders `0x401146/0x401156/0x40115d/0x401162`,
   diamond edges as above.
 - Stripped discovery: prologue `55 48 89 e5` finds `check` and `main`, not
-  `_start`; `.dynsym`/`.rela.plt`/`.plt` survive `strip` so imports stay named.
+  `_start` and not `0x40111d` inside `__do_global_dtors_aux`;
+  `.dynsym`/`.rela.plt`/`.plt` survive `strip` so imports stay named.
+- Hardened build: `check` is found at its `endbr64`, `0x1189`, and all four stubs
+  in `.plt.got` and `.plt.sec` are named.

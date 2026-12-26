@@ -27,6 +27,18 @@ describe CRE::Github::Client do
     token.expires_at.should eq "2026-07-01T00:00:00Z"
   end
 
+  it "asks for a PAT only once, because every request creates another one" do
+    requests = 0
+    WebMock.stub(:post, "https://api.github.com/user/personal-access-tokens").to_return do |_request|
+      requests += 1
+      HTTP::Client::Response.new(502, body: "bad gateway")
+    end
+
+    expect_raises(CRE::Github::GithubError, "bad gateway") { fresh_client.create_pat("my-pat", ["repo"]) }
+
+    requests.should eq 1
+  end
+
   it "deletes a PAT" do
     deleted = false
     WebMock.stub(:delete, "https://api.github.com/user/personal-access-tokens/12345")

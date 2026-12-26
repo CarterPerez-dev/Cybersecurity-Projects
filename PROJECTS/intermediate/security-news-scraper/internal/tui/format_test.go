@@ -124,10 +124,21 @@ func TestTruncate(t *testing.T) {
 		{"  multi   space ", 20, "multi space"},
 		{"abc", 1, ellipsis},
 		{"abc", 0, ""},
+		{"脆弱性", 6, "脆弱性"},
+		{"脆弱性", 5, "脆弱" + ellipsis},
+		{"脆弱性", 4, "脆" + ellipsis},
 	}
 	for _, c := range cases {
 		if got := truncate(c.in, c.max); got != c.want {
 			t.Errorf("truncate(%q, %d) = %q, want %q", c.in, c.max, got, c.want)
+		}
+	}
+}
+
+func TestPadRightCountsCells(t *testing.T) {
+	for in, want := range map[string]string{"ab": "ab    ", "脆弱": "脆弱  ", "abcdefgh": "abcdefgh"} {
+		if got := padRight(in, 6); got != want {
+			t.Errorf("padRight(%q, 6) = %q, want %q", in, got, want)
 		}
 	}
 }

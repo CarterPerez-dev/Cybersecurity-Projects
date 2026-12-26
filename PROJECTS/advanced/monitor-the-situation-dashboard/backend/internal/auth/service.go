@@ -7,13 +7,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
+)
+
+const (
+	adminRole          = "admin"
+	adminName          = "Admin"
+	adminPasswordBytes = 18
 )
 
 var (
@@ -56,7 +61,6 @@ type Service struct {
 	userProvider UserProvider
 	redis        *redis.Client
 	blacklistTTL time.Duration
-	adminEmail   string
 	ruleSeeder   RuleSeeder
 }
 
@@ -73,7 +77,6 @@ type ServiceConfig struct {
 	JWT          *JWTManager
 	UserProvider UserProvider
 	Redis        *redis.Client
-	AdminEmail   string
 }
 
 func NewService(
@@ -97,29 +100,39 @@ func NewServiceWithConfig(cfg ServiceConfig) *Service {
 		userProvider: cfg.UserProvider,
 		redis:        cfg.Redis,
 		blacklistTTL: 15 * time.Minute,
-		adminEmail:   strings.ToLower(strings.TrimSpace(cfg.AdminEmail)),
 	}
 }
 
-// promoteIfAdminEmail flips role to admin when the user's email matches
-// the configured ADMIN_EMAIL. Idempotent — does nothing if already admin
-// or if no admin email is configured. Mutates `user` in place so the
-// returned auth response reflects the new role.
-func (s *Service) promoteIfAdminEmail(ctx context.Context, user *UserInfo) {
-	if s.adminEmail == "" || user == nil {
-		return
+// CreateAdmin replaces the password of an account that already exists,
+// because anyone can have registered the address before the operator did.
+func (s *Service) CreateAdmin(
+	ctx context.Context,
+	email string,
+) (string, error) {
+	password, err := core.GenerateSecureToken(adminPasswordBytes)
+	if err != nil {
+		return "", fmt.Errorf("create admin: %w", err)
 	}
-	if !strings.EqualFold(user.Email, s.adminEmail) {
-		return
+	passwordHash, err := core.HashPassword(password)
+	if err != nil {
+		return "", fmt.Errorf("create admin: %w", err)
 	}
-	if user.Role == "admin" {
-		return
+
+	user, err := s.userProvider.GetByEmail(ctx, email)
+	switch {
+	case errors.Is(err, core.ErrNotFound):
+		user, err = s.userProvider.Create(ctx, email, passwordHash, adminName)
+	case err == nil:
+		err = s.replacePassword(ctx, user.ID, passwordHash)
 	}
-	if err := s.userProvider.SetRole(ctx, user.ID, "admin"); err != nil {
-		// Best-effort. Logging is the caller's job.
-		return
+	if err != nil {
+		return "", fmt.Errorf("create admin: %w", err)
 	}
-	user.Role = "admin"
+
+	if err := s.userProvider.SetRole(ctx, user.ID, adminRole); err != nil {
+		return "", fmt.Errorf("create admin: %w", err)
+	}
+	return password, nil
 }
 
 func (s *Service) Login(
@@ -154,12 +167,9 @@ func (s *Service) Login(
 		_ = s.userProvider.UpdatePassword(ctx, user.ID, newHash)
 	}
 
-	s.promoteIfAdminEmail(ctx, user)
-
 	if s.ruleSeeder != nil {
-		// Idempotent. Cheap (one INSERT-WHERE-NOT-EXISTS per default
-		// rule) and gives existing accounts new defaults the moment we
-		// ship them, without needing a one-off migration.
+		// Cheap, and it offers each default rule only once. This is how
+		// existing accounts get a new default without a migration.
 		_ = s.ruleSeeder(ctx, user.ID)
 	}
 
@@ -184,8 +194,6 @@ func (s *Service) Register(
 		return nil, fmt.Errorf("create user: %w", err)
 	}
 
-	s.promoteIfAdminEmail(ctx, user)
-
 	if s.ruleSeeder != nil {
 		// Best-effort. Don't block registration if seeding fails — the
 		// user can configure rules manually.
@@ -209,6 +217,9 @@ func (s *Service) Refresh(
 		return nil, fmt.Errorf("find token: %w", err)
 	}
 
+	if storedToken.WasJustUsed() {
+		return nil, fmt.Errorf("refresh: just used: %w", core.ErrTokenInvalid)
+	}
 	if storedToken.IsUsed {
 		//nolint:errcheck // security revocation continues regardless
 		_ = s.repo.RevokeByFamilyID(ctx, storedToken.FamilyID)
@@ -399,7 +410,18 @@ func (s *Service) ChangePassword(
 		return fmt.Errorf("hash password: %w", err)
 	}
 
-	if err := s.userProvider.UpdatePassword(ctx, userID, newHash); err != nil {
+	return s.replacePassword(ctx, userID, newHash)
+}
+
+func (s *Service) replacePassword(
+	ctx context.Context,
+	userID, passwordHash string,
+) error {
+	if err := s.userProvider.UpdatePassword(
+		ctx,
+		userID,
+		passwordHash,
+	); err != nil {
 		return fmt.Errorf("update password: %w", err)
 	}
 
@@ -453,8 +475,6 @@ func (s *Service) createAuthResponse(
 ) (*AuthResponse, error) {
 	accessToken, err := s.jwt.CreateAccessToken(AccessTokenClaims{
 		UserID:       user.ID,
-		Role:         user.Role,
-		Tier:         user.Tier,
 		TokenVersion: user.TokenVersion,
 	})
 	if err != nil {
@@ -470,22 +490,12 @@ func (s *Service) createAuthResponse(
 
 	// Claim the old token BEFORE inserting the new one. Two concurrent
 	// refresh attempts with the same token race on this UPDATE; only one
-	// flips is_used=false→true. The loser sees ErrNotFound and returns
-	// ErrTokenReuse without ever creating a new refresh row, which keeps
-	// the rotation chain single-use.
+	// flips is_used=false→true. The loser sees ErrNotFound and gets no new
+	// token, which keeps the rotation chain single-use.
 	if oldTokenID != nil {
 		if err := s.repo.MarkAsUsed(ctx, *oldTokenID, newTokenID); err != nil {
 			if errors.Is(err, core.ErrNotFound) {
-				if revErr := s.repo.RevokeByFamilyID(
-					ctx,
-					familyID,
-				); revErr != nil {
-					return nil, fmt.Errorf(
-						"rotate refresh token: revoke family on race-loss: %w",
-						revErr,
-					)
-				}
-				return nil, ErrTokenReuse
+				err = core.ErrTokenInvalid
 			}
 			return nil, fmt.Errorf("rotate refresh token: %w", err)
 		}

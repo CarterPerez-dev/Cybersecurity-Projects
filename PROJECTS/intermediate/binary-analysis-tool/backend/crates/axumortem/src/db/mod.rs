@@ -20,3 +20,45 @@ use sqlx::PgPool;
 pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     sqlx::migrate!("./migrations").run(pool).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCHEMA_WITH_NUMBERS: [&str; 3] = [
+        include_str!("../../migrations/001_initial.sql"),
+        include_str!("../../migrations/002_failed_passes.sql"),
+        include_str!("../../migrations/003_engine_version.sql"),
+    ];
+    const NUMBERS_TO_TEXT: &str = include_str!("../../migrations/004_entry_point_text.sql");
+    const ROWS: &str = "INSERT INTO analyses \
+        (sha256, slug, file_name, file_size, format, architecture, engine_version, entry_point) \
+        VALUES ('a', 'a', '', 1, 'ELF', 'x86_64', 0, 4176), \
+               ('b', 'b', '', 1, 'ELF', 'x86_64', 0, -2130701668), \
+               ('c', 'c', '', 1, 'ELF', 'x86_64', 0, NULL)";
+
+    #[sqlx::test(migrations = false)]
+    #[ignore = "needs a PostgreSQL server in DATABASE_URL"]
+    async fn stored_entry_points_become_the_addresses_they_stand_for(db: PgPool) {
+        for statements in SCHEMA_WITH_NUMBERS
+            .into_iter()
+            .chain([ROWS, NUMBERS_TO_TEXT])
+        {
+            sqlx::raw_sql(statements).execute(&db).await.unwrap();
+        }
+        let entry_points: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT entry_point FROM analyses ORDER BY sha256")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+
+        assert_eq!(
+            entry_points,
+            [
+                Some("0x1050".into()),
+                Some("0xffffffff8100129c".into()),
+                None
+            ]
+        );
+    }
+}

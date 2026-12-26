@@ -4,13 +4,13 @@
 
 ## What This Is
 
-A command-line Data Loss Prevention scanner that detects sensitive data across three surfaces: files (PDF, DOCX, XLSX, CSV, JSON, XML, YAML, Parquet, Avro, archives, emails), databases (PostgreSQL, MySQL, MongoDB, SQLite), and network captures (PCAP/PCAPNG with protocol parsing and TCP reassembly). It uses a confidence scoring pipeline combining regex matching, checksum validation (Luhn for credit cards, Mod-97 for IBANs, Mod-11 for NHS numbers), keyword proximity analysis, and Shannon entropy detection. Findings are classified by severity and mapped to compliance frameworks (HIPAA, PCI-DSS, GDPR, CCPA, SOX, GLBA, FERPA). Output supports console Rich tables, JSON, SARIF 2.1.0 for CI/CD, and CSV for compliance teams.
+A command-line Data Loss Prevention scanner that detects sensitive data across three surfaces: files (PDF, DOCX, XLSX, CSV, JSON, XML, YAML, Parquet, Avro, archives, emails), databases (PostgreSQL, MySQL, MongoDB, SQLite), and network captures (PCAP/PCAPNG with protocol parsing and TCP reassembly). It uses a confidence scoring pipeline combining regex matching, checksum validation (Luhn for credit cards, Mod-97 for IBANs, Mod-11 for NHS numbers), and keyword proximity analysis. Shannon entropy finds encrypted data in network streams. Findings are classified by severity and mapped to compliance frameworks (HIPAA, PCI-DSS, GDPR, CCPA, GLBA). Output supports console Rich tables, JSON, SARIF 2.1.0 for CI/CD, and CSV for compliance teams.
 
 ## Why This Matters
 
-Data breaches involving PII exposure keep appearing because organizations cannot find sensitive data they do not know exists. The 2017 Equifax breach exposed 147 million SSNs from an unpatched Apache Struts application, but the underlying problem was that SSNs were stored in plaintext across multiple database tables without anyone tracking where that data lived. In 2019, Capital One lost 100 million credit applications from an S3 bucket because a misconfigured WAF allowed server-side request forgery, and nobody had scanned those files to realize unencrypted SSNs and credit card numbers sat in flat CSV exports. The Marriott breach (2018) exposed 500 million records including 5.25 million unencrypted passport numbers, partially because the Starwood reservation system merged without a data inventory that would have flagged those fields as sensitive.
+Data breaches involving PII exposure keep appearing because organizations cannot find sensitive data they do not know exists. The 2017 Equifax breach exposed the data of 147 million people, including 145.5 million SSNs, from an unpatched Apache Struts application, but the underlying problem was that SSNs were stored in plaintext across multiple database tables without anyone tracking where that data lived. In 2019, Capital One lost the data of about 106 million credit card customers and applicants from S3 because a misconfigured WAF allowed server-side request forgery. It is the bank's practice to [replace SSNs and account numbers with tokens](https://www.capitalone.com/about/newsroom/capital-one-announces-data-security-incident/), but about 140,000 SSNs and 80,000 bank account numbers were stolen anyway. The Marriott breach (2018) exposed [339 million guest records](https://www.ftc.gov/news-events/news/press-releases/2024/10/ftc-takes-action-against-marriott-starwood-over-multiple-data-breaches), including 5.25 million unencrypted passport numbers. The attackers had been in Starwood's network since 2014, two years before Marriott bought the company, and nobody noticed until 2018.
 
-These are not failure-of-firewall problems. They are failure-of-visibility problems. DLP tools exist to answer "where is our sensitive data?" before attackers answer it for you. Commercial solutions (Symantec DLP, Microsoft Purview, Netskope) cost six figures and require enterprise deployment, but the core detection logic is straightforward: pattern matching with validation, context analysis to reduce false positives, and compliance framework mapping to prioritize remediation.
+These are not failure-of-firewall problems. They are failure-of-visibility problems. DLP tools exist to answer "where is our sensitive data?" before attackers answer it for you. Commercial solutions (Symantec DLP, Microsoft Purview, Netskope) are priced and built for whole companies, but the core detection logic is straightforward: pattern matching with validation, context analysis to reduce false positives, and compliance framework mapping to prioritize remediation.
 
 This project builds a DLP engine from scratch, teaching you the same detection techniques that power production systems.
 
@@ -41,9 +41,8 @@ This project builds a DLP engine from scratch, teaching you the same detection t
 - Typer CLI with Annotated-style parameters and global option propagation through Click context
 - Pydantic 2.x for configuration validation with YAML loading
 - structlog with stdlib integration for structured JSON logging
-- orjson for high-performance JSON serialization
 - asyncpg, aiomysql, pymongo async, aiosqlite for async database access
-- dpkt for fast PCAP parsing (100x faster than Scapy)
+- dpkt for fast PCAP parsing (about ten times as fast as Scapy)
 - pytest with hypothesis for property-based testing of detection rules
 
 ## Prerequisites
@@ -55,7 +54,7 @@ This project builds a DLP engine from scratch, teaching you the same detection t
 - Security basics: what PII is, why SSNs and credit card numbers need protection, what compliance frameworks exist
 
 **Tools you'll need:**
-- Python 3.12+ (uses modern generic syntax and `from __future__ import annotations`)
+- Python 3.12+ (older versions have no `Path.walk`)
 - uv package manager (install: `curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - A terminal with UTF-8 support (for Rich console output)
 

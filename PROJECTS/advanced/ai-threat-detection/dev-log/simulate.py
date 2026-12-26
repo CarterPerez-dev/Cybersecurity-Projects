@@ -19,6 +19,10 @@ normal/scanner/attack split). Uses urllib for HTTP
 requests with configurable count, delay, and target
 URL. Checks /health reachability before starting
 
+Payloads are sent the way they are written. Only spaces are
+percent-encoded, because a request line cannot hold them, and
+# in a query, because everything after it would not be sent
+
 Connects to:
   dev-log/app.py       - target endpoints
   dev-log/nginx.conf   - requests proxied through nginx
@@ -27,6 +31,7 @@ Connects to:
 
 import argparse
 import random
+import string
 import sys
 import time
 import urllib.error
@@ -34,6 +39,7 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_TARGET = "http://localhost:58319"
+QUERY_SAFE = string.punctuation.replace("#", "")
 
 NORMAL_PATHS = [
     "/",
@@ -164,13 +170,13 @@ ATTACK_POOLS = {
 
 
 def send(target, path, user_agent=None, method="GET"):
-    if "?" in path:
-        _raw_path, _raw_query = path.split("?", 1)
-        _encoded_path = urllib.parse.quote(_raw_path, safe="/%")
-        _url_path = f"{_encoded_path}?{_raw_query}"
-    else:
-        _url_path = urllib.parse.quote(path, safe="/%\\")
-    url = f"{target}{_url_path}"
+    path, separator, query = path.partition("?")
+    url = (
+        target
+        + urllib.parse.quote(path, safe="/%\\")
+        + separator
+        + urllib.parse.quote(query, safe=QUERY_SAFE)
+    )
     ua = user_agent or random.choice(NORMAL_USER_AGENTS)
     req = urllib.request.Request(url, headers={"User-Agent": ua})
     if method == "POST":
@@ -182,9 +188,7 @@ def send(target, path, user_agent=None, method="GET"):
         return resp.status
     except urllib.error.HTTPError as e:
         return e.code
-    except urllib.error.URLError:
-        return 0
-    except Exception:
+    except OSError:
         return 0
 
 

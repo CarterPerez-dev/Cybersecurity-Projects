@@ -19,6 +19,7 @@ updates:
       - "/PROJECTS/beginner/linux-ebpf-security-tracer"
       - "/PROJECTS/beginner/network-traffic-analyzer/python"
       - "/PROJECTS/beginner/prompt-injection-firewall"
+      - "/PROJECTS/intermediate/api-security-scanner/backend"
       - "/PROJECTS/intermediate/dlp-scanner"
       - "/PROJECTS/intermediate/siem-dashboard/backend"
       - "/PROJECTS/advanced/ai-threat-detection/backend"
@@ -38,25 +39,14 @@ updates:
       python-minor-patch:
         update-types: ["minor", "patch"]
         patterns: ["*"]
-    open-pull-requests-limit: 25
-    labels: ["dependencies", "python"]
-    commit-message:
-      prefix: "chore(deps)"
-
-  - package-ecosystem: "pip"
-    directory: "/PROJECTS/intermediate/api-security-scanner/backend"
-    schedule:
-      interval: "weekly"
-      day: "friday"
-      time: "12:00"
-      timezone: "America/New_York"
-    cooldown:
-      default-days: 3
-      semver-major-days: 14
-    groups:
-      python-minor-patch:
-        update-types: ["minor", "patch"]
+      python-major:
+        update-types: ["major"]
         patterns: ["*"]
+        group-by: dependency-name
+      python-security:
+        applies-to: security-updates
+        patterns: ["*"]
+    open-pull-requests-limit: 25
     labels: ["dependencies", "python"]
     commit-message:
       prefix: "chore(deps)"
@@ -91,6 +81,13 @@ updates:
       npm-tooling:
         dependency-type: "development"
         update-types: ["minor", "patch"]
+      npm-major:
+        update-types: ["major"]
+        patterns: ["*"]
+        group-by: dependency-name
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
     open-pull-requests-limit: 25
     labels: ["dependencies", "javascript"]
     commit-message:
@@ -121,6 +118,13 @@ updates:
       go-minor-patch:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+      go-major:
+        update-types: ["major"]
+        patterns: ["*"]
+        group-by: dependency-name
+      go-security:
+        applies-to: security-updates
+        patterns: ["*"]
     open-pull-requests-limit: 15
     labels: ["dependencies", "go"]
     commit-message:
@@ -143,6 +147,13 @@ updates:
       cargo-minor-patch:
         update-types: ["minor", "patch"]
         patterns: ["*"]
+      cargo-major:
+        update-types: ["major"]
+        patterns: ["*"]
+        group-by: dependency-name
+      cargo-security:
+        applies-to: security-updates
+        patterns: ["*"]
     labels: ["dependencies", "rust"]
     commit-message:
       prefix: "chore(deps)"
@@ -156,6 +167,7 @@ updates:
       - "/PROJECTS/intermediate/api-security-scanner/conf/docker/dev"
       - "/PROJECTS/intermediate/api-security-scanner/conf/docker/prod"
       - "/PROJECTS/intermediate/binary-analysis-tool/infra/docker"
+      - "/PROJECTS/intermediate/chaos-engineering-tool/range"
       - "/PROJECTS/intermediate/docker-security-audit"
       - "/PROJECTS/intermediate/ja3-ja4-tls-fingerprinting/infra/docker"
       - "/PROJECTS/intermediate/siem-dashboard/conf/docker/dev"
@@ -193,10 +205,13 @@ updates:
       - "/PROJECTS/beginner/prompt-injection-firewall"
       - "/PROJECTS/intermediate/api-security-scanner"
       - "/PROJECTS/intermediate/binary-analysis-tool"
+      - "/PROJECTS/intermediate/chaos-engineering-tool/range"
+      - "/PROJECTS/intermediate/credential-rotation-enforcer/docker"
       - "/PROJECTS/intermediate/ja3-ja4-tls-fingerprinting"
       - "/PROJECTS/intermediate/siem-dashboard"
       - "/PROJECTS/advanced/ai-threat-detection"
       - "/PROJECTS/advanced/ai-threat-detection/dev-log"
+      - "/PROJECTS/advanced/api-rate-limiter/examples"
       - "/PROJECTS/advanced/bug-bounty-platform"
       - "/PROJECTS/advanced/encrypted-p2p-chat"
       - "/PROJECTS/advanced/honeypot-network"
@@ -213,6 +228,17 @@ updates:
     groups:
       compose-images:
         patterns: ["*"]
+    # A new major version of these does not start on the files of the old one.
+    # That takes a dump and a restore, so a merge alone would stop a deployment
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "mongo"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "surrealdb/surrealdb"
+        update-types: ["version-update:semver-major"]
+      # Later releases need an account
+      - dependency-name: "localstack/localstack"
     open-pull-requests-limit: 20
     labels: ["dependencies", "docker"]
     commit-message:

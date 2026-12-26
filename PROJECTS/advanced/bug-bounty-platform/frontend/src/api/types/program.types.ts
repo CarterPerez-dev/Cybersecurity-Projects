@@ -66,18 +66,22 @@ export const assetSchema = z.object({
   description: z.string().nullable(),
 })
 
-export const programSchema = z.object({
+export const programSummarySchema = z.object({
   id: z.string().uuid(),
   created_at: z.string().datetime(),
   updated_at: z.string().datetime().nullable(),
   company_id: z.string().uuid(),
   name: z.string(),
   slug: z.string(),
-  description: z.string().nullable(),
-  rules: z.string().nullable(),
+  excerpt: z.string().nullable(),
   response_sla_hours: z.number(),
   status: z.nativeEnum(ProgramStatus),
   visibility: z.nativeEnum(ProgramVisibility),
+})
+
+export const programSchema = programSummarySchema.omit({ excerpt: true }).extend({
+  description: z.string().nullable(),
+  rules: z.string().nullable(),
 })
 
 export const programDetailSchema = programSchema.extend({
@@ -86,7 +90,7 @@ export const programDetailSchema = programSchema.extend({
 })
 
 export const programListSchema = z.object({
-  items: z.array(programSchema),
+  items: z.array(programSummarySchema),
   total: z.number(),
   page: z.number(),
   size: z.number(),
@@ -107,8 +111,8 @@ export const programCreateSchema = z.object({
 
 export const programUpdateSchema = z.object({
   name: z.string().min(1).max(255).optional(),
-  description: z.string().max(10000).optional(),
-  rules: z.string().max(50000).optional(),
+  description: z.string().max(10000).nullable().optional(),
+  rules: z.string().max(50000).nullable().optional(),
   response_sla_hours: z.number().min(1).max(720).optional(),
   status: z.nativeEnum(ProgramStatus).optional(),
   visibility: z.nativeEnum(ProgramVisibility).optional(),
@@ -125,11 +129,11 @@ export const rewardTierCreateSchema = z.object({
   severity: z.nativeEnum(Severity),
   min_bounty: z.number().min(0).default(0),
   max_bounty: z.number().min(0).default(0),
-  currency: z.string().max(3).default('USD'),
 })
 
 export type RewardTier = z.infer<typeof rewardTierSchema>
 export type Asset = z.infer<typeof assetSchema>
+export type ProgramSummary = z.infer<typeof programSummarySchema>
 export type Program = z.infer<typeof programSchema>
 export type ProgramDetail = z.infer<typeof programDetailSchema>
 export type ProgramList = z.infer<typeof programListSchema>

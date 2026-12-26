@@ -6,11 +6,11 @@ Redirect.hs
 
 module Aenebris.Middleware.Redirect
   ( httpsRedirect
-  , httpsRedirectWithPort
+  , standardHttpsPort
   ) where
 
+import Aenebris.Net.Host (withoutPort)
 import qualified Data.ByteString.Char8 as BS
-import Data.Maybe (fromMaybe)
 import Network.HTTP.Types (hLocation, status301)
 import Network.Wai
   ( Middleware
@@ -33,22 +33,16 @@ standardHttpsPort = 443
 redirectBody :: BS.ByteString
 redirectBody = "Redirecting to HTTPS"
 
-httpsRedirect :: Middleware
-httpsRedirect = httpsRedirectWithPort Nothing
-
-httpsRedirectWithPort :: Maybe Int -> Middleware
-httpsRedirectWithPort httpsPort app req respond
+httpsRedirect :: Int -> Middleware
+httpsRedirect httpsPort app req respond
   | isSecure req = app req respond
-  | otherwise = do
-      let hostHeader = fromMaybe defaultHostFallback (requestHeaderHost req)
-          host = case httpsPort of
-            Nothing                          -> hostHeader
-            Just port | port == standardHttpsPort -> hostHeader
-            Just port -> hostHeader <> ":" <> BS.pack (show port)
-          path        = rawPathInfo req
-          query       = rawQueryString req
-          redirectUrl = httpsScheme <> host <> path <> query
-      respond $ responseLBS
-        status301
-        [(hLocation, redirectUrl)]
-        (BS.fromStrict redirectBody)
+  | otherwise = respond $ responseLBS
+      status301
+      [(hLocation, location)]
+      (BS.fromStrict redirectBody)
+  where
+    host = maybe defaultHostFallback withoutPort (requestHeaderHost req)
+    port
+      | httpsPort == standardHttpsPort = ""
+      | otherwise                      = ":" <> BS.pack (show httpsPort)
+    location = httpsScheme <> host <> port <> rawPathInfo req <> rawQueryString req

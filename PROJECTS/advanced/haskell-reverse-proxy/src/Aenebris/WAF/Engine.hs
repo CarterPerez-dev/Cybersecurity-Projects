@@ -10,7 +10,6 @@ module Aenebris.WAF.Engine
   , MatchResult(..)
   , evaluatePhase1
   , wafMiddleware
-  , wafResponseHeader
   , extractTargets
   , detectAmbiguousFraming
   , detectObsoleteLineFolding
@@ -20,6 +19,7 @@ module Aenebris.WAF.Engine
   , decisionFromScore
   ) where
 
+import Aenebris.RateLimit (clientIPKey)
 import Aenebris.WAF.Rule
   ( Action(..)
   , Operator(..)
@@ -35,7 +35,6 @@ import Control.Concurrent.STM (TVar, readTVarIO)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
-import Data.CaseInsensitive (CI)
 import qualified Data.CaseInsensitive as CI
 import Data.Char (toLower)
 import Data.Word (Word32)
@@ -50,6 +49,7 @@ import Network.Wai
   , requestMethod
   , responseLBS
   )
+import System.IO (hPutStrLn, stderr)
 
 data MatchResult = MatchResult
   { mrRuleId :: !Word32
@@ -156,18 +156,17 @@ decisionFromScore hasBlock score threshold matches
   | score >= threshold = Deny score matches
   | otherwise = Allow
 
-wafResponseHeader :: CI ByteString
-wafResponseHeader = "x-aenebris-waf"
-
 wafMiddleware :: TVar RuleSet -> Middleware
 wafMiddleware rsVar app req respond = do
   rs <- readTVarIO rsVar
   let (_matches, decision) = evaluatePhase1 rs req
   case decision of
     Allow -> app req respond
-    Deny score _ ->
+    Deny score matches -> do
+      hPutStrLn stderr $ "[WAF] ip=" ++ BC.unpack (clientIPKey req)
+        ++ " refused: score " ++ show score
+        ++ " rules=" ++ BC.unpack (BS.intercalate "," (map mrRuleName matches))
+        ++ " path=" ++ show (rawPathInfo req)
       respond $ responseLBS status403
-        [ ("Content-Type", "text/plain; charset=utf-8")
-        , (wafResponseHeader, "blocked score=" <> BC.pack (show score))
-        ]
+        [("Content-Type", "text/plain; charset=utf-8")]
         "403 Forbidden - request blocked by Aenebris WAF"

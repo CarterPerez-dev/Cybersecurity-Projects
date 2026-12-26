@@ -13,7 +13,7 @@ Key exports:
 
 Connects to:
   models/Alert.py - query and status update methods
-  core/streaming.py - calls sse_generator for the alert stream
+  core/streaming.py - calls stream_response for the alert stream
   config.py - reads ALERT_STREAM_KEY
   routes/alerts.py - called from route handlers
 """
@@ -23,7 +23,7 @@ from typing import Any
 from flask import Response, g
 
 from app.config import settings
-from app.core.streaming import sse_generator
+from app.core.streaming import stream_response
 from app.models.Alert import Alert
 
 
@@ -75,12 +75,4 @@ def stream_alerts() -> Response:
     """
     SSE endpoint that tails the alert Redis Stream
     """
-    return Response(
-        sse_generator(settings.ALERT_STREAM_KEY,
-                      event_type = "alert"),
-        mimetype = "text/event-stream",
-        headers = {
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return stream_response(settings.ALERT_STREAM_KEY, event_type = "alert")

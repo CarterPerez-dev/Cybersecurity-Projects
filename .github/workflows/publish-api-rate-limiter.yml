@@ -20,8 +20,17 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test-package.yml
+    with:
+      directory: PROJECTS/advanced/api-rate-limiter
+      pythons: '["3.14"]'
+      smoke: python -c 'import fastapi_420'
+
   pypi-publish:
     name: Upload api-rate-limiter to PyPI
+    needs: test
     runs-on: ubuntu-latest
     environment:
       name: pypi

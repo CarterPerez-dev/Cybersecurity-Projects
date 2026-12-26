@@ -3,7 +3,7 @@
  * edit.tsx
  */
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   useAddAsset,
@@ -16,6 +16,7 @@ import {
   ASSET_TYPE_LABELS,
   type Asset,
   AssetType,
+  type Program,
   type ProgramDetail,
   type ProgramStatus,
   ProgramVisibility,
@@ -23,7 +24,8 @@ import {
   Severity,
   STATUS_LABELS,
 } from '@/api/types'
-import { ROUTES } from '@/config'
+import { ASSET_CONSTRAINTS, ROUTES } from '@/config'
+import { changedFields } from '@/core/lib'
 import styles from './edit.module.scss'
 
 function ProgramDetails({
@@ -32,6 +34,7 @@ function ProgramDetails({
   program: ProgramDetail
 }): React.ReactElement {
   const updateProgram = useUpdateProgram()
+  const [saved, setSaved] = useState<Program>(program)
   const [name, setName] = useState(program.name)
   const [description, setDescription] = useState(program.description ?? '')
   const [rules, setRules] = useState(program.rules ?? '')
@@ -39,18 +42,19 @@ function ProgramDetails({
   const [status, setStatus] = useState(program.status)
   const [visibility, setVisibility] = useState(program.visibility)
 
-  const handleSave = async (): Promise<void> => {
-    await updateProgram.mutateAsync({
-      id: program.id,
-      data: {
-        name,
-        description: description || undefined,
-        rules: rules || undefined,
-        response_sla_hours: sla,
-        status,
-        visibility,
-      },
-    })
+  const handleSave = (): void => {
+    const edited = {
+      name,
+      description: description.trim() || null,
+      rules: rules.trim() || null,
+      response_sla_hours: sla,
+      status,
+      visibility,
+    }
+    updateProgram.mutate(
+      { id: program.id, data: changedFields(edited, saved) },
+      { onSuccess: setSaved }
+    )
   }
 
   return (
@@ -127,7 +131,7 @@ function ProgramDetails({
           type="button"
           onClick={handleSave}
           className={styles.saveBtn}
-          disabled={updateProgram.isPending}
+          disabled={updateProgram.isPending || !name.trim()}
         >
           {updateProgram.isPending ? 'Saving...' : 'Save Changes'}
         </button>
@@ -149,23 +153,29 @@ function AssetsSection({
   const [inScope, setInScope] = useState(true)
   const [assetDescription, setAssetDescription] = useState('')
 
-  const handleAdd = async (): Promise<void> => {
-    await addAsset.mutateAsync({
-      programId: program.id,
-      data: {
-        asset_type: assetType,
-        identifier,
-        in_scope: inScope,
-        description: assetDescription || undefined,
+  const handleAdd = (): void => {
+    addAsset.mutate(
+      {
+        programId: program.id,
+        data: {
+          asset_type: assetType,
+          identifier,
+          in_scope: inScope,
+          description: assetDescription || undefined,
+        },
       },
-    })
-    setIdentifier('')
-    setAssetDescription('')
-    setShowForm(false)
+      {
+        onSuccess: () => {
+          setIdentifier('')
+          setAssetDescription('')
+          setShowForm(false)
+        },
+      }
+    )
   }
 
-  const handleDelete = async (assetId: string): Promise<void> => {
-    await deleteAsset.mutateAsync({ programId: program.id, assetId })
+  const handleDelete = (assetId: string): void => {
+    deleteAsset.mutate({ programId: program.id, assetId })
   }
 
   return (
@@ -206,6 +216,7 @@ function AssetsSection({
                 onChange={(e) => setIdentifier(e.target.value)}
                 className={styles.input}
                 placeholder="*.example.com"
+                maxLength={ASSET_CONSTRAINTS.IDENTIFIER_MAX_LENGTH}
               />
             </label>
           </div>
@@ -228,13 +239,14 @@ function AssetsSection({
               value={assetDescription}
               onChange={(e) => setAssetDescription(e.target.value)}
               className={styles.input}
+              maxLength={ASSET_CONSTRAINTS.DESCRIPTION_MAX_LENGTH}
             />
           </label>
           <button
             type="button"
             onClick={handleAdd}
             className={styles.saveBtn}
-            disabled={addAsset.isPending || !identifier}
+            disabled={addAsset.isPending || !identifier.trim()}
           >
             {addAsset.isPending ? 'Adding...' : 'Add Asset'}
           </button>
@@ -288,18 +300,9 @@ function RewardsSection({
     Severity.INFORMATIONAL,
   ]
 
-  const storageKey = `reward-tiers-${program.id}`
-
   const [tiers, setTiers] = useState<
     Record<Severity, { min: string; max: string }>
   >(() => {
-    const stored = localStorage.getItem(storageKey)
-    if (stored) {
-      try {
-        return JSON.parse(stored)
-      } catch {}
-    }
-
     const initial: Record<Severity, { min: string; max: string }> = {
       critical: { min: '0', max: '0' },
       high: { min: '0', max: '0' },
@@ -316,21 +319,15 @@ function RewardsSection({
     return initial
   })
 
-  useEffect(() => {
-    localStorage.setItem(storageKey, JSON.stringify(tiers))
-  }, [tiers, storageKey])
-
-  const handleSave = async (): Promise<void> => {
+  const handleSave = (): void => {
     const tierData = severities
       .filter((s) => Number(tiers[s].max) > 0)
       .map((severity) => ({
         severity,
         min_bounty: Math.round(Number(tiers[severity].min) * 100),
         max_bounty: Math.round(Number(tiers[severity].max) * 100),
-        currency: 'USD',
       }))
-    await setRewardTiers.mutateAsync({ programId: program.id, tiers: tierData })
-    localStorage.removeItem(storageKey)
+    setRewardTiers.mutate({ programId: program.id, tiers: tierData })
   }
 
   const handleInputChange = (
@@ -430,7 +427,10 @@ export function Component(): React.ReactElement {
 
         <ProgramDetails program={program} />
         <AssetsSection program={program} />
-        <RewardsSection program={program} />
+        <RewardsSection
+          key={JSON.stringify(program.reward_tiers)}
+          program={program}
+        />
       </div>
     </div>
   )

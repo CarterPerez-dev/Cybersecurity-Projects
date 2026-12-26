@@ -6,9 +6,14 @@ Event processing pipeline with bounded worker pool
 
 Consumes events from the event bus and runs them through an enrichment
 pipeline: GeoIP resolution, MITRE ATT&CK technique detection, IOC
-extraction, and persistence to PostgreSQL and Redis streams. Workers
-are managed via an errgroup and respect context cancellation for
-graceful shutdown.
+extraction, and persistence to PostgreSQL. Workers are managed via an
+errgroup. They finish once the bus is shut down and everything queued
+on it is stored, or when the context ends.
+
+The bus hands the same event to every subscriber, so a worker enriches
+its own copy and publishes that on the feed, a second bus from which
+the dashboard and the Redis stream read at their own pace. Captured
+files go to the store only.
 */
 
 package event
@@ -16,7 +21,7 @@ package event
 import (
 	"context"
 	"encoding/json"
-	"net"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -34,25 +39,27 @@ type TechniqueDetector interface {
 	Detect(ev *types.Event) []*types.MITREDetection
 }
 
+type Intelligence interface {
+	Extract(ev *types.Event) []*types.IOC
+	ToolFamily(ev *types.Event) string
+}
+
 type DataStore interface {
 	InsertEvent(ctx context.Context, ev *types.Event) error
 	InsertCredential(ctx context.Context, c *types.Credential) error
 	InsertDetection(ctx context.Context, d *types.MITREDetection) error
+	InsertFile(ctx context.Context, f *types.CapturedFile) error
 	UpsertAttacker(ctx context.Context, a *types.Attacker) error
-	UpsertIOC(ctx context.Context, ioc *types.IOC) error
-}
-
-type EventStreamer interface {
-	PublishEvent(ctx context.Context, ev *types.Event) error
+	UpsertIOCs(ctx context.Context, iocs []*types.IOC) error
 }
 
 type Processor struct {
 	workers  int
-	bus      *Bus
+	feed     *Bus
 	store    DataStore
-	streamer EventStreamer
 	geo      GeoResolver
 	detector TechniqueDetector
+	intel    Intelligence
 	logger   zerolog.Logger
 	eventCh  <-chan *types.Event
 }
@@ -60,10 +67,11 @@ type Processor struct {
 func NewProcessor(
 	workers int,
 	bus *Bus,
+	feed *Bus,
 	store DataStore,
-	streamer EventStreamer,
 	geo GeoResolver,
 	detector TechniqueDetector,
+	intel Intelligence,
 	logger zerolog.Logger,
 ) *Processor {
 	ch := bus.Subscribe(
@@ -73,11 +81,11 @@ func NewProcessor(
 
 	return &Processor{
 		workers:  workers,
-		bus:      bus,
+		feed:     feed,
 		store:    store,
-		streamer: streamer,
 		geo:      geo,
 		detector: detector,
+		intel:    intel,
 		logger:   logger,
 		eventCh:  ch,
 	}
@@ -111,14 +119,18 @@ func (p *Processor) work(ctx context.Context) error {
 }
 
 func (p *Processor) process(
-	ctx context.Context, ev *types.Event,
+	ctx context.Context, published *types.Event,
 ) {
+	ev := *published
+	ev.File = nil
+	ev.Tags = slices.Clone(published.Tags)
 	ev.ReceivedAt = time.Now().UTC()
 
-	p.enrichGeo(ev)
-	detections := p.detectTechniques(ev)
-	p.persist(ctx, ev, detections)
-	p.stream(ctx, ev)
+	p.enrichGeo(&ev)
+	detections := p.detectTechniques(&ev)
+
+	p.feed.Publish(config.TopicAll, &ev)
+	p.persist(ctx, &ev, published.File, detections)
 }
 
 func (p *Processor) enrichGeo(ev *types.Event) {
@@ -155,79 +167,63 @@ func (p *Processor) detectTechniques(
 func (p *Processor) persist(
 	ctx context.Context,
 	ev *types.Event,
+	file *types.CapturedFile,
 	detections []*types.MITREDetection,
 ) {
 	if p.store == nil {
 		return
 	}
 
-	if err := p.store.InsertEvent(ctx, ev); err != nil {
-		p.logger.Error().
-			Err(err).
-			Str("event_id", ev.ID).
-			Msg("failed to persist event")
-	}
+	p.report(ev, "event", p.store.InsertEvent(ctx, ev))
 
 	for _, d := range detections {
-		if err := p.store.InsertDetection(ctx, d); err != nil {
-			p.logger.Error().
-				Err(err).
-				Str("technique", d.TechniqueID).
-				Msg("failed to persist detection")
-		}
+		p.report(ev, "detection", p.store.InsertDetection(ctx, d))
 	}
 
-	if ev.EventType == types.EventLoginSuccess ||
-		ev.EventType == types.EventLoginFailed {
-		if cred := extractCredential(ev); cred != nil {
-			if err := p.store.InsertCredential(ctx, cred); err != nil {
-				p.logger.Error().
-					Err(err).
-					Str("session_id", ev.SessionID).
-					Msg("failed to persist credential")
-			}
-		}
+	if cred := extractCredential(ev); cred != nil {
+		p.report(ev, "credential", p.store.InsertCredential(ctx, cred))
+	}
+
+	if file != nil {
+		p.report(ev, "file", p.store.InsertFile(ctx, file))
 	}
 
 	attacker := buildAttacker(ev)
-	if err := p.store.UpsertAttacker(ctx, attacker); err != nil {
-		p.logger.Error().
-			Err(err).
-			Str("ip", ev.SourceIP).
-			Msg("failed to upsert attacker")
-	}
-
-	if ioc := ipIOC(ev); ioc != nil {
-		if err := p.store.UpsertIOC(ctx, ioc); err != nil {
-			p.logger.Error().
-				Err(err).
-				Str("ip", ev.SourceIP).
-				Msg("failed to upsert ip ioc")
+	if p.intel != nil {
+		attacker.ToolFamily = p.intel.ToolFamily(ev)
+		if iocs := p.intel.Extract(ev); len(iocs) > 0 {
+			p.report(ev, "iocs", p.store.UpsertIOCs(ctx, iocs))
 		}
 	}
+	p.report(ev, "attacker", p.store.UpsertAttacker(ctx, attacker))
 }
 
-func (p *Processor) stream(
-	ctx context.Context, ev *types.Event,
-) {
-	if p.streamer == nil {
+func (p *Processor) report(ev *types.Event, record string, err error) {
+	if err == nil {
 		return
 	}
 
-	if err := p.streamer.PublishEvent(ctx, ev); err != nil {
-		p.logger.Error().
-			Err(err).
-			Str("event_id", ev.ID).
-			Msg("failed to stream event")
-	}
+	p.logger.Error().
+		Err(err).
+		Str("record", record).
+		Str("event_id", ev.ID).
+		Str("session_id", ev.SessionID).
+		Msg("failed to persist")
 }
 
 func extractCredential(ev *types.Event) *types.Credential {
-	if len(ev.ServiceData) == 0 {
+	if ev.EventType != types.EventLoginSuccess &&
+		ev.EventType != types.EventLoginFailed {
 		return nil
 	}
-	var fields map[string]string
-	if json.Unmarshal(ev.ServiceData, &fields) != nil {
+
+	var login struct {
+		Username   string  `json:"username"`
+		Password   *string `json:"password"`
+		PublicKey  string  `json:"public_key"`
+		AuthMethod string  `json:"auth_method"`
+	}
+	if json.Unmarshal(ev.ServiceData, &login) != nil {
 		return nil
 	}
 	return &types.Credential{
@@ -235,10 +231,10 @@ func extractCredential(ev *types.Event) *types.Credential {
 		Timestamp:   ev.Timestamp,
 		ServiceType: ev.ServiceType,
 		SourceIP:    ev.SourceIP,
-		Username:    fields["username"],
-		Password:    fields["password"],
-		PublicKey:   fields["public_key"],
-		AuthMethod:  fields["auth_method"],
+		Username:    login.Username,
+		Password:    login.Password,
+		PublicKey:   login.PublicKey,
+		AuthMethod:  login.AuthMethod,
 		Success:     ev.EventType == types.EventLoginSuccess,
 	}
 }
@@ -250,42 +246,11 @@ func buildAttacker(ev *types.Event) *types.Attacker {
 		LastSeen:    ev.Timestamp,
 		TotalEvents: 1,
 	}
-	if ev.EventType == types.EventConnect {
+	if ev.EventType.OpensSession() {
 		a.TotalSessions = 1
 	}
 	if ev.Geo != nil {
 		a.Geo = *ev.Geo
 	}
 	return a
-}
-
-func ipIOC(ev *types.Event) *types.IOC {
-	ip := ev.SourceIP
-	if ip == "" {
-		return nil
-	}
-
-	parsed := net.ParseIP(ip)
-	if parsed == nil {
-		return nil
-	}
-
-	if parsed.IsLoopback() || parsed.IsPrivate() {
-		return nil
-	}
-
-	iocType := types.IOCIPv4
-	if parsed.To4() == nil {
-		iocType = types.IOCIPv6
-	}
-
-	return &types.IOC{
-		Type:       iocType,
-		Value:      ip,
-		FirstSeen:  ev.Timestamp,
-		LastSeen:   ev.Timestamp,
-		SightCount: 1,
-		Confidence: 50,
-		Source:     ev.ServiceType.String() + "-honeypot",
-	}
 }

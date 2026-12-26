@@ -10,16 +10,18 @@ response classes), EXTENSION_MAP (25 file extensions),
 FEATURE_ORDER (35-element canonical list: 23 per-request
 + 12 windowed), CATEGORICAL_ENCODERS routing http_method/
 status_class/file_extension to their ordinal maps,
-WINDOWED_FEATURE_NAMES (last 12 features), and BOOLEAN_
-FEATURES (7 binary flags). These mappings ensure training
-and inference use identical encoding
+WINDOWED_FEATURE_NAMES (last 12 features), BOOLEAN_
+FEATURES (7 binary flags), and UNBOUNDED_FEATURES (13
+counts, lengths, sizes, and durations that differ by orders
+of magnitude). These mappings ensure training and inference
+use identical encoding
 
 Connects to:
   core/features/
     encoder          - FEATURE_ORDER, BOOLEAN_FEATURES,
                         CATEGORICAL_ENCODERS
-  ml/data_loader     - FEATURE_ORDER for column alignment
-  ml/synthetic       - FEATURE_ORDER for sample generation
+  ml/scaler          - FEATURE_ORDER, UNBOUNDED_FEATURES
+  ml/orchestrator    - FEATURE_ORDER stored in scaler.json
 """
 
 METHOD_MAP: dict[str,
@@ -130,3 +132,19 @@ BOOLEAN_FEATURES: frozenset[str] = frozenset(
         "is_private_ip",
     }
 )
+
+UNBOUNDED_FEATURES: list[str] = [
+    "path_length",
+    "query_string_length",
+    "query_param_count",
+    "response_size",
+    "ua_length",
+    "req_count_1m",
+    "req_count_5m",
+    "req_count_10m",
+    "unique_paths_5m",
+    "unique_uas_10m",
+    "avg_response_size_5m",
+    "inter_request_time_mean",
+    "inter_request_time_std",
+]

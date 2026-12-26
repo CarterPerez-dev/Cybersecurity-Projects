@@ -11,8 +11,8 @@ import (
 	"errors"
 	"io"
 	"os"
-	"unicode/utf8"
 
+	"github.com/CarterPerez-dev/crypha/internal/report"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -22,9 +22,11 @@ var (
 	errNoCover         = errors.New("provide a cover file with -i or as an argument")
 	errNoPayloadSource = errors.New("provide a payload with -m or -f")
 	errBothSources     = errors.New("use only one of -m or -f")
-	errBinaryToTTY     = errors.New("payload is binary; write it to a file with -o")
+	errUnsafeForTTY    = errors.New("payload is binary or contains terminal control characters; write it to a file with -o")
 	errAmbiguousPath   = errors.New("pass the file once, via -i or as an argument, not both")
 )
+
+var stdoutIsTerminal = func() bool { return term.IsTerminal(int(os.Stdout.Fd())) }
 
 func readPayloadSource(cmd *cobra.Command, message, file string) ([]byte, error) {
 	switch {
@@ -52,15 +54,11 @@ func writeRevealed(cmd *cobra.Command, data []byte, outPath string) (string, err
 		}
 		return outPath, nil
 	}
-	if stdoutIsTerminal() && !utf8.Valid(data) {
-		return "", errBinaryToTTY
+	if stdoutIsTerminal() && !report.TerminalSafe(data) {
+		return "", errUnsafeForTTY
 	}
 	if _, err := cmd.OutOrStdout().Write(data); err != nil {
 		return "", err
 	}
 	return stdoutName, nil
-}
-
-func stdoutIsTerminal() bool {
-	return term.IsTerminal(int(os.Stdout.Fd()))
 }

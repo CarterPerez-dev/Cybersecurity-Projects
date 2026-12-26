@@ -7,16 +7,51 @@ from typing import Any
 from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import (
+    ColumnElement,
+    case,
+    func,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
+from sqlalchemy.orm.interfaces import ORMOption
 
-from config import ReportStatus
+from config import COMMENTS_PER_PAGE, ReportStatus, Severity
 from core.base_repository import BaseRepository
 from program.Program import Program
-from .Report import Report
+from .Report import (
+    ACCEPTED_STATUSES,
+    REPUTATION_POINTS,
+    Report,
+)
 from .Comment import Comment
 from .Attachment import Attachment
+
+
+def has_severity(severity: Severity) -> ColumnElement[bool]:
+    """
+    Match reports by final severity, or by the submitted one until there is a final one
+    """
+    return func.coalesce(Report.severity_final, Report.severity_submitted) == severity
+
+
+def reputation() -> ColumnElement[int]:
+    """
+    Sum of the points for all accepted reports in a group
+
+    A stored score would have to be corrected each time a status or a severity changes
+    """
+    points = case(
+        *[
+            (has_severity(severity),
+             value) for severity, value in REPUTATION_POINTS.items()
+        ]
+    )
+    return func.coalesce(
+        func.sum(points).filter(Report.status.in_(ACCEPTED_STATUSES)),
+        0
+    )
 
 
 class ReportRepository(BaseRepository[Report]):
@@ -26,18 +61,31 @@ class ReportRepository(BaseRepository[Report]):
     model = Report
 
     @classmethod
+    def summary(cls) -> list[ORMOption]:
+        """
+        Options for every list, which leave the long texts in the database
+        """
+        return [
+            defer(Report.description,
+                  raiseload = True),
+            defer(Report.steps_to_reproduce,
+                  raiseload = True),
+            defer(Report.impact,
+                  raiseload = True),
+        ]
+
+    @classmethod
     async def get_by_id_with_details(
         cls,
         session: AsyncSession,
         report_id: UUID,
     ) -> Report | None:
         """
-        Get report by ID with comments and attachments
+        Get report by ID with attachments
         """
         result = await session.execute(
             select(Report).where(Report.id == report_id).options(
-                selectinload(Report.comments),
-                selectinload(Report.attachments),
+                selectinload(Report.attachments)
             )
         )
         return result.scalars().first()
@@ -54,9 +102,9 @@ class ReportRepository(BaseRepository[Report]):
         Get reports by researcher
         """
         result = await session.execute(
-            select(Report).where(Report.researcher_id == researcher_id).order_by(
-                Report.created_at.desc()
-            ).offset(skip).limit(limit)
+            select(Report).options(*cls.summary()).where(
+                Report.researcher_id == researcher_id
+            ).order_by(Report.created_at.desc()).offset(skip).limit(limit)
         )
         return result.scalars().all()
 
@@ -87,7 +135,8 @@ class ReportRepository(BaseRepository[Report]):
         """
         Get reports for a program (inbox view)
         """
-        query = select(Report).where(Report.program_id == program_id)
+        query = select(Report).options(*cls.summary()
+                                       ).where(Report.program_id == program_id)
 
         if status_filter:
             query = query.where(Report.status == status_filter)
@@ -133,8 +182,9 @@ class ReportRepository(BaseRepository[Report]):
             select(Report).join(Program,
                                 Report.program_id == Program.id).where(
                                     Program.company_id == company_id
-                                ).order_by(Report.created_at.desc()
-                                           ).offset(skip).limit(limit)
+                                ).options(*cls.summary()).order_by(
+                                    Report.created_at.desc()
+                                ).offset(skip).limit(limit)
         )
         return result.scalars().all()
 
@@ -166,40 +216,19 @@ class ReportRepository(BaseRepository[Report]):
         """
         Get statistics for a researcher
         """
-        total_result = await session.execute(
-            select(func.count()
-                   ).select_from(Report).where(Report.researcher_id == researcher_id)
-        )
-        total = total_result.scalar_one()
+        is_accepted = Report.status.in_(ACCEPTED_STATUSES)
+        earned = func.sum(Report.bounty_amount).filter(is_accepted)
 
-        accepted_result = await session.execute(
-            select(func.count()).select_from(Report).where(
-                Report.researcher_id == researcher_id,
-                Report.status.in_(
-                    [
-                        ReportStatus.ACCEPTED,
-                        ReportStatus.RESOLVED,
-                        ReportStatus.DISCLOSED,
-                    ]
-                )
-            )
+        result = await session.execute(
+            select(
+                func.count().label("total_reports"),
+                func.count().filter(is_accepted).label("accepted_reports"),
+                func.coalesce(earned,
+                              0).label("total_earned"),
+                reputation().label("reputation_score"),
+            ).where(Report.researcher_id == researcher_id)
         )
-        accepted = accepted_result.scalar_one()
-
-        earned_result = await session.execute(
-            select(func.coalesce(func.sum(Report.bounty_amount),
-                                 0)).where(
-                                     Report.researcher_id == researcher_id,
-                                     Report.bounty_amount.isnot(None),
-                                 )
-        )
-        earned = earned_result.scalar_one()
-
-        return {
-            "total_reports": total,
-            "accepted_reports": accepted,
-            "total_earned": earned,
-        }
+        return dict(result.mappings().one())
 
 
 class CommentRepository(BaseRepository[Comment]):
@@ -214,6 +243,8 @@ class CommentRepository(BaseRepository[Comment]):
         session: AsyncSession,
         report_id: UUID,
         include_internal: bool = False,
+        skip: int = 0,
+        limit: int = COMMENTS_PER_PAGE,
     ) -> Sequence[Comment]:
         """
         Get comments for a report
@@ -223,8 +254,31 @@ class CommentRepository(BaseRepository[Comment]):
         if not include_internal:
             query = query.where(Comment.is_internal == False)
 
-        result = await session.execute(query.order_by(Comment.created_at.asc()))
+        result = await session.execute(
+            query.order_by(Comment.created_at.desc()).offset(skip).limit(limit)
+        )
         return result.scalars().all()
+
+    @classmethod
+    async def count_by_report(
+        cls,
+        session: AsyncSession,
+        report_id: UUID,
+        include_internal: bool = False,
+    ) -> int:
+        """
+        Count comments for a report
+        """
+        query = (
+            select(func.count()
+                   ).select_from(Comment).where(Comment.report_id == report_id)
+        )
+
+        if not include_internal:
+            query = query.where(Comment.is_internal == False)
+
+        result = await session.execute(query)
+        return result.scalar_one()
 
 
 class AttachmentRepository(BaseRepository[Attachment]):

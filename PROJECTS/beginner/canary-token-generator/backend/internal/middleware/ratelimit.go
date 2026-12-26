@@ -94,7 +94,7 @@ func (rl *RateLimiter) allow(
 }
 
 func KeyByIP(r *http.Request) string {
-	return "ratelimit:ip:" + RealIP(r)
+	return "ratelimit:ip:" + ClientNetwork(r)
 }
 
 func setRateLimitHeaders(
@@ -233,26 +233,18 @@ func (l *localLimiter) allow(
 	}, nil
 }
 
-func PerMinute(rate, burst int) redis_rate.Limit {
+func PerWindow(window time.Duration, rate, burst int) redis_rate.Limit {
 	return redis_rate.Limit{
 		Rate:   rate,
 		Burst:  burst,
-		Period: time.Minute,
+		Period: window,
 	}
 }
 
-func PerSecond(rate, burst int) redis_rate.Limit {
-	return redis_rate.Limit{
-		Rate:   rate,
-		Burst:  burst,
-		Period: time.Second,
-	}
+func PerMinute(rate, burst int) redis_rate.Limit {
+	return PerWindow(time.Minute, rate, burst)
 }
 
 func PerHour(rate, burst int) redis_rate.Limit {
-	return redis_rate.Limit{
-		Rate:   rate,
-		Burst:  burst,
-		Period: time.Hour,
-	}
+	return PerWindow(time.Hour, rate, burst)
 }

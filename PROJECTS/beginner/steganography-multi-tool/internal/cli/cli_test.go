@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CarterPerez-dev/crypha/internal/config"
 	"github.com/CarterPerez-dev/crypha/internal/payload"
 	goaudio "github.com/go-audio/audio"
 	"github.com/go-audio/wav"
@@ -28,6 +29,11 @@ import (
 )
 
 const secret = "meet at dawn"
+
+func TestMain(m *testing.M) {
+	_ = os.Unsetenv(config.EnvPassphrase)
+	os.Exit(m.Run())
+}
 
 func run(t *testing.T, stdin string, args ...string) (string, string, error) {
 	t.Helper()
@@ -221,7 +227,7 @@ func TestPayloadFromFileAndStdin(t *testing.T) {
 }
 
 func TestEncryptedRoundTripCLI(t *testing.T) {
-	t.Setenv(envPassphrase, "")
+	t.Setenv(config.EnvPassphrase, "")
 	dir := t.TempDir()
 	cover := makePNGCover(t, dir)
 	stego := filepath.Join(dir, "enc.png")
@@ -243,7 +249,7 @@ func TestEncryptedRoundTripCLI(t *testing.T) {
 }
 
 func TestEnvPassphrase(t *testing.T) {
-	t.Setenv(envPassphrase, "from-the-env")
+	t.Setenv(config.EnvPassphrase, "from-the-env")
 	dir := t.TempDir()
 	cover := makePNGCover(t, dir)
 	stego := filepath.Join(dir, "env.png")
@@ -257,7 +263,7 @@ func TestEnvPassphrase(t *testing.T) {
 }
 
 func TestAES256GCMAndCompress(t *testing.T) {
-	t.Setenv(envPassphrase, "")
+	t.Setenv(config.EnvPassphrase, "")
 	dir := t.TempDir()
 	cover := makePNGCover(t, dir)
 	stego := filepath.Join(dir, "aes.png")

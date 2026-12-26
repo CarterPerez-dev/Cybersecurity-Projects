@@ -8,6 +8,8 @@
 # outcomes using bash associative arrays. register_control stores
 # each control's metadata (title, section, level, scored, description,
 # remediation) and derives the check function name (check_X_Y_Z).
+# CTRL_CIS_ID holds the number of the matching recommendation in the CIS
+# benchmark, which numbers its controls differently.
 # record_result captures per-control pass/fail/warn/skip status with
 # evidence and maintains running totals. Query helpers retrieve
 # controls by section or level. reset_results clears all state for
@@ -16,9 +18,11 @@
 # Connects to:
 #   lib/constants.sh         - STATUS_PASS/FAIL/WARN/SKIP
 #   controls/registry_data.sh - populates registry via register_control
+#                               and assigns CTRL_CIS_ID
 #   checks/*.sh              - check functions call record_result
 #   lib/engine.sh            - reads RESULT_ORDER, RESULT_STATUS, CTRL_*
 
+declare -gA CTRL_CIS_ID
 declare -gA CTRL_TITLE
 declare -gA CTRL_SECTION
 declare -gA CTRL_LEVEL

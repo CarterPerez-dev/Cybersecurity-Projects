@@ -5,7 +5,15 @@ verdict.py
 
 from enum import IntEnum, StrEnum
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
+
+
+def encodable(text: str) -> str:
+    """
+    Text with half a surrogate pair spelled out, which hostile input can
+    contain and no JSON or UTF-8 sink accepts
+    """
+    return text.encode("utf-8", "backslashreplace").decode()
 
 
 class Severity(IntEnum):
@@ -45,22 +53,22 @@ class Finding(BaseModel):
     span_index: int | None = None
     evidence: str = ""
 
+    @field_validator("evidence")
+    @classmethod
+    def _can_be_encoded(cls, evidence: str) -> str:
+        return encodable(evidence)
+
 
 class Verdict(BaseModel):
     """
-    The result of one inspection, carrying every finding that fired
+    The result of one inspection, carrying every finding that fired and,
+    in blocked_by, the ones that forced a block
     """
 
     model_config = ConfigDict(frozen = True)
 
     decision: Decision
     findings: tuple[Finding, ...] = ()
+    blocked_by: tuple[Finding, ...] = ()
     policy_id: str = ""
     elapsed_ms: float = 0.0
-
-    @property
-    def blocked_by(self) -> tuple[Finding, ...]:
-        """
-        The findings that actually forced this decision
-        """
-        return tuple(f for f in self.findings if f.invariant)

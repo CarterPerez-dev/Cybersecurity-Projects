@@ -18,13 +18,12 @@ module Aenebris.Honeypot
   , defaultHoneypotCooldown
   , defaultLabyrinthPrefix
   , defaultLabyrinthFanout
-  , honeypotResponseHeader
-  , robotsResponseHeader
   , matchTrap
   , isAllowed
   , honeypotMiddleware
   , labyrinthBody
   , robotsTxtBody
+  , honeypotActionName
   , parseHoneypotAction
   , buildHoneypotConfig
   ) where
@@ -33,14 +32,15 @@ import Aenebris.DDoS.IPJail (IPJail, jail)
 import Aenebris.RateLimit (clientIPKey)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (atomically)
+import Control.Monad (forM_)
 import Data.Aeson (FromJSON(..), withObject, (.!=), (.:?))
 import Data.Bits (shiftR, xor)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as LBS
-import Data.CaseInsensitive (CI)
-import Data.Maybe (fromMaybe)
+import Data.List (find)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -56,6 +56,7 @@ import Network.Wai
   , responseLBS
   )
 import Numeric (showHex)
+import System.IO (hPutStrLn, stderr)
 
 data TrapPattern
   = TrapExact !ByteString
@@ -66,7 +67,7 @@ data HoneypotAction
   = HoneypotJail
   | HoneypotLog
   | HoneypotLabyrinth
-  deriving (Eq, Show)
+  deriving (Bounded, Enum, Eq, Show)
 
 data HoneypotConfig = HoneypotConfig
   { hpPatterns :: ![TrapPattern]
@@ -171,12 +172,15 @@ instance FromJSON HoneypotConfigYaml where
     <*> v .:? "serve_robots_txt" .!= True
     <*> v .:? "labyrinth_fanout"
 
+honeypotActionName :: HoneypotAction -> Text
+honeypotActionName action = case action of
+  HoneypotJail -> "jail"
+  HoneypotLog -> "log"
+  HoneypotLabyrinth -> "labyrinth"
+
 parseHoneypotAction :: Text -> HoneypotAction
-parseHoneypotAction t = case T.toLower t of
-  "jail" -> HoneypotJail
-  "labyrinth" -> HoneypotLabyrinth
-  "log" -> HoneypotLog
-  _ -> HoneypotLog
+parseHoneypotAction t = fromMaybe HoneypotLog $
+  find ((== T.toLower t) . honeypotActionName) [minBound ..]
 
 buildHoneypotConfig :: Maybe HoneypotConfigYaml -> Maybe HoneypotConfig
 buildHoneypotConfig Nothing = Nothing
@@ -195,12 +199,6 @@ buildHoneypotConfig (Just y)
     basePatterns = if hpyUseDefaults y then defaultTrapPatterns else []
     extraExact = [TrapExact (TE.encodeUtf8 t) | t <- hpyExtraExact y]
     extraPrefix = [TrapPrefix (TE.encodeUtf8 t) | t <- hpyExtraPrefix y]
-
-honeypotResponseHeader :: CI ByteString
-honeypotResponseHeader = "x-aenebris-honeypot"
-
-robotsResponseHeader :: CI ByteString
-robotsResponseHeader = "x-aenebris-robots"
 
 matchTrap :: ByteString -> [TrapPattern] -> Maybe TrapPattern
 matchTrap _ [] = Nothing
@@ -229,45 +227,43 @@ honeypotMiddleware cfg@HoneypotConfig{..} mJail app req respond
       Just trap -> do
         now <- getPOSIXTime
         let ip = clientIPKey req
+            path = rawPathInfo req
             label = trapLabel trap
-            allowed = isAllowed ip hpAllowedIPs
-        case (hpAction, allowed, mJail) of
-          (HoneypotJail, False, Just j) ->
-            atomically (jail j ip hpJailCooldown ("honeypot:" <> label) now)
-          (HoneypotLabyrinth, False, Just j) ->
-            atomically (jail j ip hpJailCooldown ("honeypot:" <> label) now)
-          _ -> pure ()
+            jailedBy
+              | hpAction == HoneypotLog || isAllowed ip hpAllowedIPs = Nothing
+              | otherwise = mJail
+        forM_ jailedBy $ \j ->
+          atomically (jail j ip hpJailCooldown ("honeypot:" <> label) now)
+        hPutStrLn stderr $ "[HONEYPOT] ip=" ++ BC.unpack ip
+          ++ " trap=" ++ BC.unpack label
+          ++ " path=" ++ show path
+          ++ " action=" ++ T.unpack (honeypotActionName hpAction)
+          ++ " jailed=" ++ (if isJust jailedBy then "yes" else "no")
         maybe (pure ()) threadDelay hpResponseDelayMicros
-        respond (trapResponse cfg (rawPathInfo req) label allowed)
+        respond (trapResponse cfg path)
 
-trapResponse :: HoneypotConfig -> ByteString -> ByteString -> Bool -> Response
-trapResponse HoneypotConfig{..} path label allowed
+trapResponse :: HoneypotConfig -> ByteString -> Response
+trapResponse HoneypotConfig{..} path
   | hpAction == HoneypotLabyrinth || isLabyrinthPath path =
       responseLBS status200
         [ ("Content-Type", "text/html; charset=utf-8")
         , ("Cache-Control", "no-store, no-cache, must-revalidate")
         , ("Pragma", "no-cache")
         , ("X-Robots-Tag", "noindex, nofollow")
-        , (honeypotResponseHeader, marker "labyrinth")
         ]
         (labyrinthBody path hpLabyrinthFanout)
   | otherwise =
       responseLBS status404
         [ ("Content-Type", "text/plain; charset=utf-8")
         , ("Cache-Control", "no-store")
-        , (honeypotResponseHeader, marker "trap")
         ]
         "404 Not Found"
-  where
-    marker kind =
-      kind <> "=" <> label <> (if allowed then " allow=1" else "")
 
 robotsResponse :: HoneypotConfig -> Response
 robotsResponse cfg =
   responseLBS status200
     [ ("Content-Type", "text/plain; charset=utf-8")
     , ("Cache-Control", "public, max-age=3600")
-    , (robotsResponseHeader, "generated")
     ]
     (LBS.fromStrict (robotsTxtBody cfg))
 

@@ -22,7 +22,7 @@ reply = model(prompt)
 
 The ticket is a string. The system prompt is a string. By the time they reach the model they are one string, and nothing in that string says which half the model is supposed to obey. An attacker who can write into the ticket is writing into your prompt.
 
-This is not theoretical and it is not rare. It is [OWASP `LLM01:2025`](https://genai.owasp.org), the top entry in the GenAI Top 10 for the second consecutive edition, and it has produced real incidents at Microsoft, Slack, and GitHub. `01-CONCEPTS.md` walks through them with dates and vendor responses.
+This is not theoretical and it is not rare. It is [OWASP `LLM01:2026`](https://genai.owasp.org), the top entry in the GenAI Top 10 for the third consecutive edition, and it has produced real incidents at Microsoft, Slack, and GitHub. `01-CONCEPTS.md` walks through them with dates and vendor responses.
 
 The reason it stays unsolved is that the obvious fix does not work. You cannot filter your way out, because natural language admits infinite paraphrase and the attacker gets unlimited attempts while you have to be right every time.
 
@@ -32,7 +32,7 @@ The reason it stays unsolved is that the obvious fix does not work. You cannot f
 
 **A RAG assistant over a shared wiki.** Anyone who can edit a page can write into the retrieval corpus. The instruction sits in a document nobody reads until the model retrieves it six months later. This is how the Slack AI disclosure worked: a public channel the attacker created, pulled into the same context window as private data.
 
-**An agent that reads your email.** Microsoft 365 Copilot, `CVE-2025-32711`, disclosed June 2025: a crafted email caused data disclosure with **no user interaction at all**. The victim did not click anything. The agent read the mail, and the mail was the attack.
+**An agent that reads your email.** Microsoft 365 Copilot, `CVE-2025-32711`, disclosed June 2025: a crafted email could make Copilot give data away **without a single click**. The victim only had to ask Copilot an ordinary question. The agent read the mail, and the mail was the attack.
 
 ## What you will learn
 
@@ -89,7 +89,7 @@ uv sync
 just check
 ```
 
-That runs ruff, mypy in strict mode, a format check, and 887 tests. It should be green before you change anything, so that when it is red you know it was you.
+That runs ruff, mypy in strict mode, a format check, and 1911 tests. It should be green before you change anything, so that when it is red you know it was you.
 
 **See the firewall make a decision:**
 
@@ -133,6 +133,8 @@ Then open `http://127.0.0.1:33572`. Six levels. Level 1 has no firewall at all, 
 just arena-down
 ```
 
+The recipes keep their settings in `.env`, and the first one you run creates it from `.env.example`. The values in there work as they are.
+
 ## Project structure
 
 ```
@@ -146,9 +148,11 @@ prompt-injection-firewall/
 │   ├── audit.py             JSONL records that carry no attacker content
 │   ├── config.py            Every constant. No magic numbers anywhere else
 │   ├── normalize/
-│   │   ├── unicode.py       Tag block, zero-width, bidi, confusables, NFKC
+│   │   ├── unicode.py       Tag block, invisible characters, bidi, confusables, NFKC
 │   │   ├── unwrap.py        Transport decoding, whole-span and embedded
-│   │   └── views.py         The bounded closure shared by three layers
+│   │   ├── views.py         The bounded closure shared by three layers
+│   │   ├── encodings.py     Every shape a registered secret can take
+│   │   └── links.py         Every address in a text, as a client reads it
 │   ├── layers/
 │   │   ├── normalize.py     Reports what it had to do to read the text
 │   │   ├── ingress.py       Scored. The only layer that can be wrong
@@ -161,7 +165,7 @@ prompt-injection-firewall/
 ├── bench/
 │   ├── runner.py            Detection, false positives, two-number ablation
 │   └── corpus/              12 attack classes, 5 benign classes
-├── tests/                   887 tests
+├── tests/                   1911 tests
 ├── frontend/                The arena UI
 └── learn/                   You are here
 ```

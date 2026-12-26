@@ -10,6 +10,15 @@ secret with location and severity), and ScanResult (aggregate output of a full
 scan run). Also defines the SecretType, Severity, and HIBPStatus enums used
 to classify findings.
 
+Rule.SecretGroup is the first capture group that can hold the secret. A pattern
+with alternatives has one group for each, from that number on, and the group
+that took part in the match is the one used.
+
+CommitIndex is the position of the commit in a history scan, where parents come
+before their children. Dates cannot take its place: commits of one rebase share
+a second, and a clock can be wrong. It is 0 for everything outside of a history
+scan.
+
 Connects to:
   rules/registry.go - stores and retrieves Rule values
   engine/detector.go - produces Finding values from Chunk inputs
@@ -125,6 +134,8 @@ func (h HIBPStatus) String() string {
 	}
 }
 
+const MinStopwordLength = 4
+
 type Allowlist struct {
 	Paths     []*regexp.Regexp
 	Values    []*regexp.Regexp
@@ -144,12 +155,13 @@ type Rule struct {
 }
 
 type Chunk struct {
-	Content    string
-	FilePath   string
-	LineStart  int
-	CommitSHA  string
-	Author     string
-	CommitDate time.Time
+	Content     string
+	FilePath    string
+	LineStart   int
+	CommitSHA   string
+	CommitIndex int
+	Author      string
+	CommitDate  time.Time
 }
 
 type Finding struct {
@@ -163,6 +175,7 @@ type Finding struct {
 	LineNumber  int
 	LineContent string
 	CommitSHA   string
+	CommitIndex int
 	Author      string
 	CommitDate  time.Time
 	HIBPStatus  HIBPStatus
@@ -176,5 +189,6 @@ type ScanResult struct {
 	TotalFindings int
 	HIBPChecked   int
 	HIBPBreached  int
+	HIBPFailed    int
 	Duration      time.Duration
 }

@@ -102,6 +102,15 @@ class Tab:
         return [message for message in self.received if message["type"] == kind]
 
 
+async def eventually(happened: Callable[[], Any]) -> None:
+    """
+    Wait for something the server does on a schedule of its own
+    """
+    async with asyncio.timeout(10):
+        while not happened():
+            await asyncio.sleep(0.01)
+
+
 @pytest_asyncio.fixture
 async def open_tab() -> AsyncGenerator[Callable[..., Awaitable[Tab]]]:
     """
@@ -368,7 +377,7 @@ async def test_a_client_that_stops_reading_delays_nobody_and_is_dropped(
     open_tab,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(websocket_manager, "WS_SEND_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(websocket_manager, "WS_SEND_TIMEOUT_SECONDS", 1)
     stalled = await open_tab(pair["bob_token"])
     reading = await open_tab(pair["bob_token"])
     alice = await open_tab(pair["alice_token"])
@@ -376,12 +385,12 @@ async def test_a_client_that_stops_reading_delays_nobody_and_is_dropped(
 
     await alice.send({"type": "typing", "room_id": pair["room"], "is_typing": True})
 
+    sockets = connection_manager.connections[UUID(pair["bob_id"])]
     assert len(reading.of_type("typing")) == 1
-    assert len(connection_manager.connections[UUID(pair["bob_id"])]) == 2
+    assert len(sockets) == 2
 
-    await asyncio.sleep(0.5)
-    [left] = connection_manager.connections[UUID(pair["bob_id"])]
-    assert left.websocket is reading
+    await eventually(lambda: len(sockets) == 1)
+    assert sockets[0].websocket is reading
 
 
 async def test_a_client_that_reads_slower_than_it_is_written_to_is_dropped(
@@ -407,9 +416,8 @@ async def test_a_client_that_reads_slower_than_it_is_written_to_is_dropped(
                 "is_typing": number % 2 == 0,
             }
         )
-    await asyncio.sleep(0.5)
 
-    assert UUID(pair["bob_id"]) not in connection_manager.connections
+    await eventually(lambda: UUID(pair["bob_id"]) not in connection_manager.connections)
     assert 0 < len(slow.of_type("typing")) < 5
 
 
@@ -565,8 +573,7 @@ async def test_a_deactivated_account_is_cut_off_mid_conversation(
 ) -> None:
     monkeypatch.setattr(websocket_manager, "WS_HEARTBEAT_INTERVAL", 0.01)
     alice = await open_tab(pair["alice_token"])
-    await alice.settle()
-    assert alice.of_type("heartbeat")
+    await eventually(lambda: alice.of_type("heartbeat"))
 
     async with sessions() as session:
         await session.exec(
@@ -574,8 +581,8 @@ async def test_a_deactivated_account_is_cut_off_mid_conversation(
                                ).values(is_active = False)
         )
         await session.commit()
-    await alice.settle()
 
+    await eventually(lambda: alice.close_code is not None)
     assert alice.close_code == WS_CLOSE_UNAUTHENTICATED
 
 

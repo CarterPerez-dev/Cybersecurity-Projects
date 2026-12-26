@@ -41,6 +41,9 @@ func NewVerifier(
 //     token by raising the floor.
 //   - The token's JTI is not in the Redis blacklist (Logout adds it there
 //     to revoke a single session immediately, not just the refresh token).
+//
+// The role and the tier are not in the token. They come from the user row, so
+// a change also applies to the tokens that are already in use.
 func (v *Verifier) VerifyAccessToken(
 	ctx context.Context,
 	tokenString string,
@@ -77,5 +80,7 @@ func (v *Verifier) VerifyAccessToken(
 		)
 	}
 
+	claims.Role = user.Role
+	claims.Tier = user.Tier
 	return claims, nil
 }

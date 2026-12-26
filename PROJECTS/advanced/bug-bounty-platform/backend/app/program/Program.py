@@ -8,19 +8,22 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import ForeignKey, String, Text, func
 from sqlalchemy.orm import (
     Mapped,
+    column_property,
     mapped_column,
     relationship,
 )
 
 from config import (
+    PROGRAM_EXCERPT_LENGTH,
     PROGRAM_NAME_MAX_LENGTH,
     PROGRAM_SLUG_MAX_LENGTH,
     ProgramStatus,
     ProgramVisibility,
     SafeEnum,
+    UserRole,
 )
 from core.Base import (
     Base,
@@ -63,6 +66,11 @@ class Program(Base, UUIDMixin, TimestampMixin):
         Text,
         default = None,
     )
+    excerpt: Mapped[str | None] = column_property(
+        func.substr(description,
+                    1,
+                    PROGRAM_EXCERPT_LENGTH)
+    )
 
     response_sla_hours: Mapped[int] = mapped_column(default = 72)
 
@@ -84,18 +92,21 @@ class Program(Base, UUIDMixin, TimestampMixin):
     assets: Mapped[list[Asset]] = relationship(
         back_populates = "program",
         cascade = "all, delete-orphan",
+        passive_deletes = True,
         lazy = "raise",
     )
 
     reward_tiers: Mapped[list[RewardTier]] = relationship(
         back_populates = "program",
         cascade = "all, delete-orphan",
+        passive_deletes = True,
         lazy = "raise",
     )
 
     reports: Mapped[list[Report]] = relationship(
         back_populates = "program",
         cascade = "all, delete-orphan",
+        passive_deletes = True,
         lazy = "raise",
     )
 
@@ -112,3 +123,19 @@ class Program(Base, UUIDMixin, TimestampMixin):
         Check if program is publicly visible
         """
         return self.visibility == ProgramVisibility.PUBLIC
+
+    def is_visible_to(self, viewer: User | None) -> bool:
+        """
+        Check if a user, or an anonymous visitor, may see this program
+
+        Drafts and invite only programs are for the owner and admins. Private ones are
+        only left out of the public list and stay open to anyone who has the link
+        """
+        if viewer is not None and (viewer.id == self.company_id
+                                   or viewer.role == UserRole.ADMIN):
+            return True
+
+        return (
+            self.status != ProgramStatus.DRAFT
+            and self.visibility != ProgramVisibility.INVITE_ONLY
+        )

@@ -557,7 +557,7 @@ wheels = [
 
 [[package]]
 name = "netanal"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "matplotlib" },
@@ -566,7 +566,7 @@ dependencies = [
     { name = "typer" },
 ]
 
-[package.optional-dependencies]
+[package.dev-dependencies]
 dev = [
     { name = "mypy" },
     { name = "pre-commit" },
@@ -575,23 +575,28 @@ dev = [
     { name = "pytest-cov" },
     { name = "ruff" },
     { name = "ty" },
+    { name = "yang-fmt" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "matplotlib", specifier = ">=3.10.8" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.19.1" },
-    { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=4.5.1" },
-    { name = "pylint", marker = "extra == 'dev'", specifier = ">=4.0.4,<5.0.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.2,<10.0.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7.0.0,<8.0.0" },
     { name = "rich", specifier = ">=14.3.2" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.14.14" },
     { name = "scapy", specifier = ">=2.7.0" },
-    { name = "ty", marker = "extra == 'dev'", specifier = ">=0.0.14" },
     { name = "typer", specifier = ">=0.21.1" },
 ]
-provides-extras = ["dev"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "mypy", specifier = ">=1.19.1" },
+    { name = "pre-commit", specifier = ">=4.5.1" },
+    { name = "pylint", specifier = ">=4.0.4,<5.0.0" },
+    { name = "pytest", specifier = ">=9.0.2,<10.0.0" },
+    { name = "pytest-cov", specifier = ">=7.0.0,<8.0.0" },
+    { name = "ruff", specifier = ">=0.14.14" },
+    { name = "ty", specifier = ">=0.0.14" },
+    { name = "yang-fmt", url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" },
+]
 
 [[package]]
 name = "nodeenv"
@@ -1126,4 +1131,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/d8/fe/7ffc0db3b7c8b7e0dcfbfd5e4299022eaf6d49dcb826fd7fb3e614bce2ba/virtualenv-21.19.0.tar.gz", hash = "sha256:123b198e16bd4700b02c01513d1c3c4e97fb0efb19cdb76c434bb1a3585e9d05", size = 3071369, upload-time = "2026-12-18T00:03:13.501Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/03/a2/03d05e41314b1367e214637e4a0fd1d9da95f419fe79207302cb6f5635ea/virtualenv-21.19.0-py3-none-any.whl", hash = "sha256:184ab6a8b4653ad148ab9bedab2c8b5c79c83736b3a7ece1d5c629780cccbb5b", size = 3015050, upload-time = "2026-12-18T00:03:11.133Z" },
+]
+
+[[package]]
+name = "yang-fmt"
+version = "1.0.0"
+source = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
+dependencies = [
+    { name = "platformdirs" },
+]
+sdist = { hash = "sha256:90ff306797540bd291ba3b4aab9e7a96bbb2949b8f9ccd21d11c7d658f567433" }
+
+[package.metadata]
+requires-dist = [
+    { name = "platformdirs", specifier = ">=3.5.1" },
+    { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.1" },
 ]

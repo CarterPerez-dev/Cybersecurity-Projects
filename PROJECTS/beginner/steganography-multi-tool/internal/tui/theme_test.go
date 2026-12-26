@@ -2,15 +2,17 @@
 ©AngelaMos | 2026
 theme_test.go
 
-Unit tests for the gradient engine, meter geometry, and pure view helpers
+Unit tests for the gradient engine, frame and meter geometry, and pure view helpers
 */
 
 package tui
 
 import (
+	"strings"
 	"testing"
 	"unicode/utf8"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -52,6 +54,22 @@ func TestWordmarkRowsAligned(t *testing.T) {
 	}
 }
 
+func TestFrameShowsEveryLineUnbroken(t *testing.T) {
+	for _, width := range []int{60, 80, 100, 160} {
+		m, _ := step(New(), tea.WindowSizeMsg{Width: width, Height: 44})
+		view := m.View()
+		if got := lipgloss.Width(view); got > width {
+			t.Errorf("%d columns: the view is %d wide", width, got)
+		}
+		content := renderHeader(m.contentWidth()) + "\n" + m.stageView(m.contentWidth())
+		for _, line := range strings.Split(content, "\n") {
+			if line = strings.TrimRight(line, " "); !strings.Contains(view, line) {
+				t.Errorf("%d columns: %q does not fit on one row", width, line)
+			}
+		}
+	}
+}
+
 func TestPickerWraps(t *testing.T) {
 	p := newPicker([]pickItem{{title: "a"}, {title: "b"}, {title: "c"}})
 	p.up()
@@ -65,7 +83,7 @@ func TestPickerWraps(t *testing.T) {
 }
 
 func TestSecureFormFieldsAndToggle(t *testing.T) {
-	f := newSecureForm()
+	f := newSecureForm("")
 	if len(f.fields()) != 2 {
 		t.Fatalf("plaintext fields = %d, want 2", len(f.fields()))
 	}
@@ -87,7 +105,7 @@ func TestSecureFormFieldsAndToggle(t *testing.T) {
 }
 
 func TestSecureFormChoiceCycles(t *testing.T) {
-	f := newSecureForm()
+	f := newSecureForm("")
 	f, _ = f.update(keySpace())
 	f, _ = f.update(keyDown())
 	f, _ = f.update(keyDown())
@@ -116,15 +134,6 @@ func TestSuggestOutput(t *testing.T) {
 	}
 	if got := suggestOutput("", "audio"); got != "crypha.stego.wav" {
 		t.Fatalf("suggestOutput empty = %q", got)
-	}
-}
-
-func TestIsPrintable(t *testing.T) {
-	if !isPrintable([]byte("hello\nworld\t!")) {
-		t.Fatalf("printable text rejected")
-	}
-	if isPrintable([]byte{0x00, 0x01, 0xff}) {
-		t.Fatalf("binary accepted as printable")
 	}
 }
 

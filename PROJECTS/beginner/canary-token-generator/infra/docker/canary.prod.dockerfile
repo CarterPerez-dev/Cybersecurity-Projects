@@ -33,6 +33,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /out/healthcheck \
     ./cmd/healthcheck
 
+RUN mkdir /out/data
+
 FROM gcr.io/distroless/static:nonroot AS final
 
 WORKDIR /
@@ -40,6 +42,10 @@ WORKDIR /
 COPY --from=builder /out/canary /canary
 COPY --from=builder /out/healthcheck /healthcheck
 COPY --from=builder /src/config.yaml /config.yaml
+
+# A new volume takes its owner from the directory it is mounted on. Without this
+# one it would belong to root, and the backend could not store a database there
+COPY --from=builder --chown=nonroot:nonroot /out/data /data
 
 EXPOSE 8080
 USER nonroot:nonroot

@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
@@ -25,7 +24,6 @@ type Repository interface {
 		ctx context.Context,
 		userID string,
 	) ([]RefreshToken, error)
-	DeleteExpired(ctx context.Context) (int64, error)
 }
 
 type repository struct {
@@ -213,24 +211,4 @@ func (r *repository) GetActiveSessionsForUser(
 	}
 
 	return tokens, nil
-}
-
-func (r *repository) DeleteExpired(ctx context.Context) (int64, error) {
-	query := `
-		DELETE FROM refresh_tokens
-		WHERE expires_at < $1`
-
-	cutoff := time.Now().Add(-24 * time.Hour)
-
-	result, err := r.db.ExecContext(ctx, query, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("delete expired tokens: %w", err)
-	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("delete expired tokens: %w", err)
-	}
-
-	return rows, nil
 }

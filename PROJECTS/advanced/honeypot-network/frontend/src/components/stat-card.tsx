@@ -5,7 +5,7 @@ import styles from './stat-card.module.scss'
 
 interface StatCardProps {
   label: string
-  value: string | number
+  value: number | undefined
   accent?: string
 }
 
@@ -17,7 +17,7 @@ export function StatCard({ label, value, accent }: StatCardProps) {
         className={styles.value}
         style={accent ? { color: accent } : undefined}
       >
-        {typeof value === 'number' ? value.toLocaleString() : value}
+        {value === undefined ? '\u2014' : value.toLocaleString()}
       </span>
     </div>
   )

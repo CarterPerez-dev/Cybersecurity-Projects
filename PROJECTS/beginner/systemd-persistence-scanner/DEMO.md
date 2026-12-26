@@ -23,7 +23,7 @@
 <br>
 
 ```ruby
-go install github.com/CarterPerez-dev/sentinel/cmd/sentinel@latest
+CGO_ENABLED=0 go install github.com/CarterPerez-dev/sentinel/cmd/sentinel@latest
 ```
 
 <br>

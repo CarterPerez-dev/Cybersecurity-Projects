@@ -29,9 +29,19 @@ describe CRE::Tui::State do
 
     state.apply(CRE::Events::RotationCompleted.new(cred_id, rot_id))
     state.active.has_key?(cred_id).should be_false
-    state.completed_24h.should eq 1
     state.recent.size.should eq 1
     state.recent.first.symbol.should eq "✓"
+  end
+
+  it "shows the step that a rotation has reached, whatever events were dropped on the way" do
+    state = CRE::Tui::State.new
+    id = UUID.random
+    state.apply(CRE::Events::RotationStarted.new(id, UUID.random, "env_file"))
+
+    state.apply(CRE::Events::RotationStepCompleted.new(id, UUID.random, :verify))
+    state.active[id].progress.should eq 3
+    state.apply(CRE::Events::RotationStepStarted.new(id, UUID.random, :apply))
+    state.active[id].progress.should eq 1
   end
 
   it "records failed rotations" do

@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,8 +26,8 @@ import (
 )
 
 const (
-	testTokenID  = "tokwh01abcde"
-	testManageID = "abcd1111-2222-3333-4444-555555555555"
+	testTokenID = "tokwh01abcde"
+	testViewID  = "abcd1111-2222-3333-4444-555555555555"
 )
 
 func sampleEvent() *event.Event {
@@ -51,7 +53,7 @@ func sampleEvent() *event.Event {
 func sampleInfo(webhookURL string) event.NotifyInfo {
 	return event.NotifyInfo{
 		TokenID:      testTokenID,
-		ManageID:     testManageID,
+		ViewID:       testViewID,
 		Type:         "envfile",
 		Memo:         "prod-creds",
 		AlertChannel: "webhook",
@@ -158,7 +160,7 @@ func TestSender_Send_BodyEnvelopeShape(t *testing.T) {
 	require.Equal(t, "prod-creds", tok["memo"])
 	require.Equal(
 		t,
-		"https://canary.example.com/m/"+testManageID,
+		"https://canary.example.com/m/"+testViewID,
 		tok["manage_url"],
 	)
 
@@ -315,6 +317,333 @@ func TestSender_Send_PermanentOn4xx(t *testing.T) {
 	require.Equal(t, int32(1), attempts.Load())
 }
 
+func TestSender_Send_FollowsOnlyRedirectsThatKeepTheAlert(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		status    int
+		delivered bool
+	}{
+		{http.StatusMovedPermanently, false},
+		{http.StatusFound, false},
+		{http.StatusSeeOther, false},
+		{http.StatusTemporaryRedirect, true},
+		{http.StatusPermanentRedirect, true},
+	}
+	for _, tc := range cases {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			t.Parallel()
+			receiver, received := newCaptureServer(
+				t,
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				},
+			)
+			front, asked := newCaptureServer(
+				t,
+				func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, receiver.URL+"/hook", tc.status)
+				},
+			)
+			s := webhook.NewSender(webhook.Config{
+				HMACSecret:        "topsecret",
+				AllowPrivateHosts: true,
+				InitialInterval:   5 * time.Millisecond,
+			})
+
+			err := s.Send(
+				context.Background(), sampleInfo(front.URL), sampleEvent(),
+			)
+
+			require.Equal(t, int32(1), asked.calls.Load(),
+				"asking again would get the same redirect")
+			if tc.delivered {
+				require.NoError(t, err)
+				require.Equal(t, loadBody(t, asked), loadBody(t, received))
+				require.Equal(t, asked.lastSig.Load(), received.lastSig.Load())
+				return
+			}
+			require.ErrorIs(t, err, webhook.ErrWebhookAPI)
+			require.Zero(t, received.calls.Load(),
+				"the redirect turns the alert into an empty GET")
+		})
+	}
+}
+
+func TestSender_Send_GivesUpOnARedirectLoop(t *testing.T) {
+	t.Parallel()
+	const maxHops = 5
+	srv, asked := newCaptureServer(
+		t,
+		func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/again", http.StatusTemporaryRedirect)
+		},
+	)
+	s := newSender(t, webhook.WithInitialInterval(5*time.Millisecond))
+
+	err := s.Send(context.Background(), sampleInfo(srv.URL), sampleEvent())
+
+	require.ErrorIs(t, err, webhook.ErrWebhookAPI)
+	require.Equal(t, int32(1+maxHops), asked.calls.Load())
+}
+
+func TestSender_Send_ErrorsHideTheSecretInTheURL(t *testing.T) {
+	t.Parallel()
+	const (
+		firstHalf    = "SECRET"
+		secret       = firstHalf + "KEY"
+		hookPath     = "/services/T0/B0/" + secret
+		escapedPath  = "/hooks/" + secret + "%20a"
+		decodedPath  = "/hooks/" + secret + " a"
+		hookQuery    = "/v1/messages?key=1&token=" + secret + "%3D"
+		longestReply = 4096
+	)
+	unreachable := httptest.NewServer(http.NotFoundHandler())
+	unreachable.Close()
+	answering := func(status int, requestURI, page string) string {
+		srv, _ := newCaptureServer(
+			t,
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				if _, err := io.WriteString(w, page); err != nil {
+					t.Logf("write: %v", err)
+				}
+			},
+		)
+		return srv.URL + requestURI
+	}
+	redirectingTo := func(target string) string {
+		srv := httptest.NewServer(
+			http.RedirectHandler(target, http.StatusTemporaryRedirect),
+		)
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	cases := []struct{ name, url, stillSays string }{
+		{
+			"receiver is down",
+			unreachable.URL + hookPath,
+			"connection refused",
+		},
+		{
+			"URL that does not parse",
+			"https://hooks.example.com" + hookPath + "\n",
+			"invalid control character",
+		},
+		{
+			"error page names the path",
+			answering(http.StatusNotFound, hookPath, "Cannot POST "+hookPath),
+			"Cannot POST",
+		},
+		{
+			"error page escapes the slashes",
+			answering(
+				http.StatusNotFound,
+				hookPath,
+				`{"message":"No route services\/T0\/B0\/`+secret+`"}`,
+			),
+			"No route",
+		},
+		{
+			"error page names the last part of the path",
+			answering(
+				http.StatusNotFound,
+				hookPath,
+				`"POST `+secret+`" is not registered`,
+			),
+			"is not registered",
+		},
+		{
+			"error page names the path as it was sent",
+			answering(http.StatusNotFound, escapedPath, "No "+escapedPath),
+			"status=404",
+		},
+		{
+			"error page names the path decoded",
+			answering(http.StatusNotFound, escapedPath, "No "+decodedPath),
+			"status=404",
+		},
+		{
+			"error page names the query",
+			answering(http.StatusNotFound, hookQuery, "No "+hookQuery),
+			"status=404",
+		},
+		{
+			"error page names the query decoded",
+			answering(http.StatusForbidden, hookQuery, "Bad token "+secret+"="),
+			"Bad token",
+		},
+		{
+			"one part of the path is the start of another",
+			answering(
+				http.StatusNotFound,
+				"/incoming/incoming-"+secret,
+				"No incoming-"+secret,
+			),
+			"status=404",
+		},
+		{
+			"error page is cut off in the middle of the secret",
+			answering(
+				http.StatusNotFound,
+				hookPath,
+				strings.Repeat(".", longestReply-len("/"+firstHalf))+
+					"/"+secret,
+			),
+			"status=404",
+		},
+		{
+			"page behind a redirect names its own path",
+			redirectingTo(
+				answering(http.StatusNotFound, hookPath, "No "+hookPath),
+			),
+			"status=404",
+		},
+		{
+			"error page shares a letter with the path",
+			answering(http.StatusGone, "/x/"+secret, "next time, ask first"),
+			"next time, ask first",
+		},
+		{
+			"redirect page names the path",
+			answering(http.StatusMovedPermanently, hookPath, hookPath),
+			"status=301",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSender(t, webhook.WithMaxTries(1))
+			err := s.Send(
+				context.Background(), sampleInfo(tc.url), sampleEvent(),
+			)
+			require.ErrorContains(t, err, tc.stillSays)
+			require.NotContains(t, err.Error(), firstHalf,
+				"the service logs this text")
+		})
+	}
+}
+
+func TestSender_Send_KeepsTheAddressFromWhereARedirectLeads(t *testing.T) {
+	t.Parallel()
+	referers := make(chan string, 1)
+	next := httptest.NewServer(
+		http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			referers <- r.Referer()
+		}),
+	)
+	t.Cleanup(next.Close)
+	first := httptest.NewServer(
+		http.RedirectHandler(next.URL, http.StatusTemporaryRedirect),
+	)
+	t.Cleanup(first.Close)
+
+	require.NoError(t, newSender(t).Send(
+		context.Background(),
+		sampleInfo(first.URL+"/services/T0/B0/SECRETKEY"),
+		sampleEvent(),
+	))
+
+	require.Empty(t, <-referers, "the next server would log it")
+}
+
+func TestSender_Send_RetriesTransientClientErrors(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{
+		http.StatusRequestTimeout,
+		http.StatusTooEarly,
+		http.StatusTooManyRequests,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var attempts atomic.Int32
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if attempts.Add(1) == 1 {
+						w.WriteHeader(status)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				}),
+			)
+			t.Cleanup(srv.Close)
+			s := newSender(t, webhook.WithInitialInterval(5*time.Millisecond))
+			require.NoError(t, s.Send(
+				context.Background(), sampleInfo(srv.URL), sampleEvent(),
+			))
+			require.Equal(t, int32(2), attempts.Load())
+		})
+	}
+}
+
+func TestSender_Send_HonorsRetryAfter(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		retryAfter func() string
+	}{
+		{"seconds", func() string { return "1" }},
+		{"date", func() string {
+			return time.Now().Add(2 * time.Second).UTC().
+				Format(http.TimeFormat)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var attempts atomic.Int32
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if attempts.Add(1) == 1 {
+						w.Header().Set("Retry-After", tc.retryAfter())
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				}),
+			)
+			t.Cleanup(srv.Close)
+			s := newSender(t, webhook.WithInitialInterval(5*time.Millisecond))
+
+			start := time.Now()
+			require.NoError(t, s.Send(
+				context.Background(), sampleInfo(srv.URL), sampleEvent(),
+			))
+
+			require.Equal(t, int32(2), attempts.Load())
+			require.Greater(t, time.Since(start), 900*time.Millisecond)
+		})
+	}
+}
+
+func TestSender_Send_RetriesFailedLookups(t *testing.T) {
+	var lookups atomic.Int32
+	original := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			lookups.Add(1)
+			return nil, errors.New("resolver unreachable")
+		},
+	}
+	t.Cleanup(func() { net.DefaultResolver = original })
+
+	lookupsFor := func(tries uint) int32 {
+		s := webhook.NewSender(webhook.Config{
+			MaxTries:        tries,
+			InitialInterval: time.Millisecond,
+		})
+		require.Error(t, s.Send(
+			context.Background(),
+			sampleInfo("https://receiver.example/x"),
+			sampleEvent(),
+		))
+		return lookups.Swap(0)
+	}
+
+	once := lookupsFor(1)
+	require.Positive(t, once)
+	require.Equal(t, 3*once, lookupsFor(3))
+}
+
 func TestSender_Send_AbortsAfterMaxTries(t *testing.T) {
 	t.Parallel()
 	var attempts atomic.Int32
@@ -357,7 +686,7 @@ func TestSender_Validate_BlocksPrivateHosts(t *testing.T) {
 		raw := raw
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
-			err := s.Validate(raw)
+			err := s.Validate(context.Background(), raw)
 			require.ErrorIsf(
 				t,
 				err,
@@ -382,7 +711,7 @@ func TestSender_Validate_AllowsPublicLiteralIPs(t *testing.T) {
 		raw := raw
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
-			require.NoError(t, s.Validate(raw))
+			require.NoError(t, s.Validate(context.Background(), raw))
 		})
 	}
 }
@@ -404,6 +733,16 @@ func TestSender_Send_BlocksPrivateHostByDefault(t *testing.T) {
 		webhook.ErrBlockedHost,
 		"strict sender must refuse to send to loopback URL",
 	)
+}
+
+func TestSender_Send_DoesNotRetryABlockedHost(t *testing.T) {
+	t.Parallel()
+	s := webhook.NewSender(webhook.Config{InitialInterval: 5 * time.Second})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	err := s.Send(ctx, sampleInfo("http://127.0.0.1:9/x"), sampleEvent())
+	require.ErrorIs(t, err, webhook.ErrBlockedHost)
 }
 
 func TestSender_Send_RespectsContextCancel(t *testing.T) {

@@ -4,6 +4,7 @@
  */
 
 import type { AxiosError } from 'axios'
+import { HTTP_STATUS } from '@/config'
 
 export const ApiErrorCode = {
   NETWORK_ERROR: 'NETWORK_ERROR',
@@ -13,6 +14,7 @@ export const ApiErrorCode = {
   NOT_FOUND: 'NOT_FOUND',
   CONFLICT: 'CONFLICT',
   RATE_LIMITED: 'RATE_LIMITED',
+  NOTIFICATIONS_DISABLED: 'NOTIFICATIONS_DISABLED',
   SERVER_ERROR: 'SERVER_ERROR',
   UNKNOWN_ERROR: 'UNKNOWN_ERROR',
 } as const
@@ -51,6 +53,8 @@ export class ApiError extends Error {
         'This operation conflicts with an existing resource.',
       [ApiErrorCode.RATE_LIMITED]:
         'Too many requests. Please wait a moment and try again.',
+      [ApiErrorCode.NOTIFICATIONS_DISABLED]:
+        'This server cannot send alerts, because its operator has not set a valid NOTIFICATION_ENCRYPTION_KEY.',
       [ApiErrorCode.SERVER_ERROR]:
         'Something went wrong on our end. Please try again later.',
       [ApiErrorCode.UNKNOWN_ERROR]:
@@ -58,6 +62,14 @@ export class ApiError extends Error {
     }
     return messages[this.code]
   }
+}
+
+export function describeFailure(summary: string, error: Error): string {
+  const refused =
+    error instanceof ApiError &&
+    error.statusCode >= HTTP_STATUS.BAD_REQUEST &&
+    error.statusCode < HTTP_STATUS.INTERNAL_SERVER
+  return refused ? `${summary}: ${error.message}` : summary
 }
 
 interface ApiErrorResponse {
@@ -106,7 +118,10 @@ export function transformAxiosError(error: AxiosError<unknown>): ApiError {
     504: ApiErrorCode.SERVER_ERROR,
   }
 
-  const code = codeMap[status] || ApiErrorCode.UNKNOWN_ERROR
+  const code =
+    data?.error?.code === ApiErrorCode.NOTIFICATIONS_DISABLED
+      ? ApiErrorCode.NOTIFICATIONS_DISABLED
+      : codeMap[status] || ApiErrorCode.UNKNOWN_ERROR
 
   return new ApiError(message, code, status, details)
 }

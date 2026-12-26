@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -35,8 +36,10 @@ var watchCmd = &cobra.Command{
 	Short: "Run as a daemon, re-ingesting on an interval with an optional webhook notify",
 	Long: "Run nadezhda as a long-lived daemon that re-ingests every enabled source on an interval " +
 		"(default from config, override with --interval). Each cycle scrapes, clusters, and enriches " +
-		"exactly like the scrape command. When watch.webhook_url is set, genuinely new high-signal " +
-		"stories are POSTed to that webhook (Slack, Discord, or any JSON endpoint).",
+		"exactly like the scrape command. When watch.webhook_url is set in the config file, new high-signal " +
+		"stories are POSTed to that webhook (Slack, Discord, or any JSON endpoint). A story is sent once, " +
+		"and once more if CISA later lists one of its CVEs as exploited. An alert the webhook does not " +
+		"accept is sent again in the next cycle, until its story is older than cluster.lookback_hours.",
 	RunE: runWatch,
 }
 
@@ -56,7 +59,8 @@ func runWatch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Watch.WebhookURL != "" {
+	hasWebhook := cfg.Watch.WebhookURL != ""
+	if hasWebhook {
 		if err := validateWebhookURL(cfg.Watch.WebhookURL); err != nil {
 			return err
 		}
@@ -86,38 +90,56 @@ func runWatch(cmd *cobra.Command, args []string) error {
 	})
 
 	out := cmd.ErrOrStderr()
+	if !hasWebhook {
+		fmt.Fprintln(out, "watch: watch.webhook_url is not set, so notable stories are only counted here and no alert is sent")
+	}
 	if watchNoEnrich && cfg.Watch.NotifyOnKEV {
 		fmt.Fprintln(out, "watch: --no-enrich with notify_on_kev set: KEV status is never computed, so KEV alerts will not fire")
 	}
 
+	clients := buildEnrichClients(cfg)
 	cycle := func(ctx context.Context) (watch.Report, error) {
 		start := time.Now()
+		since := start.Unix()
+		if hasWebhook {
+			var err error
+			if since, err = st.WatchingSince(since); err != nil {
+				return watch.Report{}, err
+			}
+		}
 		summary, cstats, err := ingestAndCluster(ctx, fc, st, cfg, targets, start)
 		if err != nil {
 			return watch.Report{}, err
 		}
+		printSourceProblems(out, "watch: ", summary)
 		newArticles, duplicates, failed := summary.Totals()
 
-		var enriched, kevHits int
+		var stats enrich.Stats
 		if !watchNoEnrich {
-			enriched, kevHits = watchEnrich(ctx, out, st, cfg)
+			stats = watchEnrich(ctx, out, st, clients, cfg)
 		}
 
-		notable, err := buildNotable(st, cfg, start)
+		notable, err := buildNotable(st, cfg, since)
 		if err != nil {
 			return watch.Report{}, err
 		}
-		return watch.Report{
-			Start:       start,
-			Duration:    time.Since(start),
-			NewArticles: newArticles,
-			Duplicates:  duplicates,
-			Clusters:    cstats.Total,
-			Enriched:    enriched,
-			KEVHits:     kevHits,
-			Failed:      failed,
-			Notable:     notable,
-		}, nil
+		report := watch.Report{
+			Start:        start,
+			Duration:     time.Since(start),
+			NewArticles:  newArticles,
+			Duplicates:   duplicates,
+			SkippedItems: summary.ItemErrors(),
+			Clusters:     cstats.Total,
+			Enriched:     stats.Enriched,
+			KEVHits:      stats.KEVHits,
+			Failed:       failed,
+			Notable:      notable,
+			Err:          summary.Err(),
+		}
+		if hasWebhook {
+			err = queueAlerts(st, &report, cfg.Watch.NotifyMaxItems)
+		}
+		return report, err
 	}
 
 	opts := watch.Options{
@@ -126,10 +148,11 @@ func runWatch(cmd *cobra.Command, args []string) error {
 		Cycle:      cycle,
 		Out:        out,
 	}
-	if cfg.Watch.WebhookURL != "" {
+	if hasWebhook {
 		opts.Notifier = watch.WebhookNotifier{
-			URL:    cfg.Watch.WebhookURL,
-			Client: &http.Client{Timeout: time.Duration(cfg.Fetch.TimeoutSeconds) * time.Second},
+			URL:       cfg.Watch.WebhookURL,
+			Client:    &http.Client{Timeout: time.Duration(cfg.Fetch.TimeoutSeconds) * time.Second},
+			Delivered: func(items []watch.NotableItem) error { return markSent(st, items) },
 		}
 	}
 
@@ -157,83 +180,115 @@ func resolveWatchInterval(cfg config.Config) (time.Duration, error) {
 func validateWebhookURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("watch: invalid webhook_url %q: %w", raw, err)
+		return fmt.Errorf("watch: webhook_url is not a valid URL: %w", watch.WithoutURL(err))
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("watch: webhook_url must be http or https, got %q", raw)
+		return fmt.Errorf("watch: webhook_url must start with http:// or https://")
 	}
 	if u.Host == "" {
-		return fmt.Errorf("watch: webhook_url must include a host, got %q", raw)
+		return fmt.Errorf("watch: webhook_url must include a host")
 	}
 	return nil
 }
 
-func watchEnrich(ctx context.Context, out io.Writer, st *store.Store, cfg config.Config) (enriched, kevHits int) {
+func watchEnrich(ctx context.Context, out io.Writer, st *store.Store, clients enrich.Clients, cfg config.Config) enrich.Stats {
 	ectx, cancel := context.WithTimeout(ctx, enrichBudget)
 	defer cancel()
-	stats, err := enrich.Run(ectx, st, buildEnrichClients(cfg), time.Now(), cfg.Enrich.CacheTTLHours, cfg.Enrich.NegativeTTLHours)
-	if err != nil && ctx.Err() == nil {
+	stats, err := enrich.Run(ectx, st, clients, time.Now(), cfg.Enrich.CacheTTLHours, cfg.Enrich.NegativeTTLHours)
+	if ctx.Err() != nil {
+		return stats
+	}
+	if err != nil {
 		fmt.Fprintf(out, "watch: enrich degraded, KEV/CVE data may be stale: %v\n", err)
 	}
-	return stats.Enriched, stats.KEVHits
+	printEnrichErrors(out, "watch: ", stats)
+	return stats
 }
 
-func buildNotable(st *store.Store, cfg config.Config, cycleStart time.Time) ([]watch.NotableItem, error) {
-	fresh, err := st.NewlyFetchedClusters(cycleStart.Unix())
+func buildNotable(st *store.Store, cfg config.Config, since int64) ([]watch.NotableItem, error) {
+	fresh, err := st.NewlyFetchedClusters(since)
 	if err != nil {
 		return nil, err
 	}
-	scored := rank.Rank(fresh, cfg.Rank, cfg.Watchlist, time.Now())
-	items := make([]watch.NotableItem, 0, cfg.Watch.NotifyMaxItems)
-	for _, sc := range scored {
-		if len(items) >= cfg.Watch.NotifyMaxItems {
-			break
-		}
-		if isNotable(sc, cfg.Watch) {
+	alerts, err := st.Alerts()
+	if err != nil {
+		return nil, err
+	}
+	var items []watch.NotableItem
+	for _, sc := range rank.Rank(fresh, cfg.Rank, cfg.Watchlist, time.Now()) {
+		if alertDue(sc, alerts, cfg.Watch) {
 			items = append(items, toNotable(sc))
 		}
 	}
 	return items, nil
 }
 
-func isNotable(sc rank.Scored, w config.Watch) bool {
-	if sc.Score >= w.NotifyMinScore {
-		return true
-	}
-	if w.NotifyOnKEV {
-		for _, v := range sc.Cluster.CVEs {
-			if v.IsKEV {
-				return true
-			}
+func alertDue(sc rank.Scored, alerts map[int64]store.Alert, w config.Watch) bool {
+	for _, a := range sc.Cluster.Articles {
+		if alert, known := alerts[a.ID]; known {
+			return alert.Pending || (w.NotifyOnKEV && !alert.KEV && listedInKEV(sc.Cluster))
 		}
 	}
-	return false
+	return isNotable(sc, w)
+}
+
+func queueAlerts(st *store.Store, r *watch.Report, limit int) error {
+	alerts := make(map[int64]store.Alert)
+	for _, item := range r.Notable {
+		for _, id := range item.ArticleIDs {
+			alerts[id] = store.Alert{Pending: true}
+		}
+	}
+	if len(r.Notable) > limit {
+		r.WaitingAlerts = len(r.Notable) - limit
+		r.Notable = r.Notable[:limit]
+	}
+	if err := st.SaveAlerts(alerts); err != nil {
+		return err
+	}
+	expired, err := st.DropExpiredAlerts()
+	r.ExpiredAlerts = expired
+	return err
+}
+
+func markSent(st *store.Store, items []watch.NotableItem) error {
+	alerts := make(map[int64]store.Alert)
+	for _, item := range items {
+		for _, id := range item.ArticleIDs {
+			alerts[id] = store.Alert{KEV: item.IsKEV}
+		}
+	}
+	return st.SaveAlerts(alerts)
+}
+
+func isNotable(sc rank.Scored, w config.Watch) bool {
+	return sc.Score >= w.NotifyMinScore || (w.NotifyOnKEV && listedInKEV(sc.Cluster))
+}
+
+func listedInKEV(c store.DigestCluster) bool {
+	return slices.ContainsFunc(c.CVEs, func(v store.DigestCVE) bool { return v.IsKEV })
 }
 
 func toNotable(sc rank.Scored) watch.NotableItem {
 	c := sc.Cluster
 	title, link := representativeArticle(c.Articles)
-	var maxCVSS float64
-	var isKEV bool
-	cves := make([]string, 0, len(c.CVEs))
-	for _, v := range c.CVEs {
-		cves = append(cves, v.ID)
-		if v.CVSSScore != nil && *v.CVSSScore > maxCVSS {
-			maxCVSS = *v.CVSSScore
-		}
-		if v.IsKEV {
-			isKEV = true
-		}
-	}
-	return watch.NotableItem{
+	item := watch.NotableItem{
 		Title:   title,
 		URL:     link,
 		Score:   sc.Score,
-		MaxCVSS: maxCVSS,
-		IsKEV:   isKEV,
-		CVEs:    cves,
-		Sources: distinctSources(c.Articles),
+		IsKEV:   listedInKEV(c),
+		Sources: c.OutletCount(),
 	}
+	for _, v := range c.CVEs {
+		item.CVEs = append(item.CVEs, v.ID)
+		if v.CVSSScore != nil {
+			item.MaxCVSS = max(item.MaxCVSS, *v.CVSSScore)
+		}
+	}
+	for _, a := range c.Articles {
+		item.ArticleIDs = append(item.ArticleIDs, a.ID)
+	}
+	return item
 }
 
 func representativeArticle(articles []store.DigestArticle) (title, link string) {
@@ -247,12 +302,4 @@ func representativeArticle(articles []store.DigestArticle) (title, link string) 
 		}
 	}
 	return best.Title, best.CanonicalURL
-}
-
-func distinctSources(articles []store.DigestArticle) int {
-	set := make(map[string]struct{}, len(articles))
-	for _, a := range articles {
-		set[a.SourceName] = struct{}{}
-	}
-	return len(set)
 }

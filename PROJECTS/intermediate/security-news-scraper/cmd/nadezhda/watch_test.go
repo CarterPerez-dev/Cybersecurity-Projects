@@ -13,6 +13,7 @@ import (
 	"github.com/CarterPerez-dev/nadezhda/internal/config"
 	"github.com/CarterPerez-dev/nadezhda/internal/rank"
 	"github.com/CarterPerez-dev/nadezhda/internal/store"
+	"github.com/CarterPerez-dev/nadezhda/internal/watch"
 )
 
 func TestIsNotable(t *testing.T) {
@@ -108,7 +109,7 @@ func TestValidateWebhookURL(t *testing.T) {
 	}
 }
 
-func TestBuildNotableCapsToNotifyMax(t *testing.T) {
+func TestAlertsBeyondTheCapStayQueued(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "watch.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -137,13 +138,52 @@ func TestBuildNotableCapsToNotifyMax(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Watch.NotifyMinScore = 0
-	cfg.Watch.NotifyMaxItems = 2
-
-	items, err := buildNotable(st, cfg, time.Unix(9999, 0))
+	items, err := buildNotable(st, cfg, 9999)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 2 {
-		t.Fatalf("buildNotable returned %d items, want the notify_max_items cap of 2", len(items))
+	report := watch.Report{Notable: items}
+	if err := queueAlerts(st, &report, 2); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Notable) != 2 || report.WaitingAlerts != 3 {
+		t.Errorf("%d stories in this cycle and %d waiting, want the cap of 2 and the other 3", len(report.Notable), report.WaitingAlerts)
+	}
+	alerts, err := st.Alerts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 5 {
+		t.Errorf("%d alerts are queued, want all 5 until they are delivered", len(alerts))
+	}
+}
+
+func TestAlertDue(t *testing.T) {
+	quiet := config.Watch{NotifyMinScore: 0.5, NotifyOnKEV: true}
+	story := func(score float64, kev bool) rank.Scored {
+		return rank.Scored{Score: score, Cluster: store.DigestCluster{
+			Articles: []store.DigestArticle{{ID: 1}, {ID: 2}},
+			CVEs:     []store.DigestCVE{{ID: "CVE-2026-1", IsKEV: kev}},
+		}}
+	}
+	cases := []struct {
+		name   string
+		story  rank.Scored
+		alerts map[int64]store.Alert
+		watch  config.Watch
+		want   bool
+	}{
+		{"new and notable", story(0.9, false), nil, quiet, true},
+		{"new and quiet", story(0.1, false), nil, quiet, false},
+		{"already sent", story(0.9, false), map[int64]store.Alert{2: {}}, quiet, false},
+		{"refused while notable, quiet by now", story(0.1, false), map[int64]store.Alert{2: {Pending: true}}, quiet, true},
+		{"sent, then listed in KEV", story(0.1, true), map[int64]store.Alert{2: {}}, quiet, true},
+		{"sent as a KEV story", story(0.9, true), map[int64]store.Alert{2: {KEV: true}}, quiet, false},
+		{"sent, then listed in KEV with notify_on_kev off", story(0.9, true), map[int64]store.Alert{2: {}}, config.Watch{NotifyMinScore: 0.5}, false},
+	}
+	for _, tc := range cases {
+		if got := alertDue(tc.story, tc.alerts, tc.watch); got != tc.want {
+			t.Errorf("%s: due = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

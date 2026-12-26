@@ -1,178 +1,183 @@
 #include "../../include/packet/IP.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <array>
-#include <cstdio>
+#include <cstring>
 #include <netinet/icmp6.h>
-#include <netinet/ip_icmp.h>
+#include <netinet/in.h>
+#include <netinet/ip.h>
+#include <netinet/ip6.h>
 #include <netinet/tcp.h>
 #include <netinet/udp.h>
-#include <stdexcept>
-uint16_t IP_class::get_payload_len() const { return payload_len; }
+#include <optional>
 
-TransportProtocol IP_class::get_protocol() const { return protocol; }
-const std::string &IP_class::get_source() const { return src; }
-const std::string &IP_class::get_dest() const { return dst; }
+namespace {
+constexpr std::size_t IPV6_EXTENSION_UNIT = 8;
 
-/*** Ipv4 ***/
-IPv4::IPv4(const u_char *data)
-	: ip_hdr(reinterpret_cast<const ip *>(data)), ip_hdr_len(static_cast<int>(ip_hdr->ip_hl) * 4) {
-	std::array<char, INET_ADDRSTRLEN> src_buf{};
-	inet_ntop(AF_INET, &ip_hdr->ip_src, src_buf.data(), sizeof(src_buf));
-	src = src_buf.data();
-
-	std::array<char, INET_ADDRSTRLEN> dst_buf{};
-	inet_ntop(AF_INET, &ip_hdr->ip_dst, dst_buf.data(), sizeof(dst_buf));
-	dst = dst_buf.data();
-	if (ip_hdr_len < 20) {
-		throw std::runtime_error("Failed to initial IPv4 ");
+/* the header is copied because a captured packet can start at any address, aligned or not */
+template <typename Header> std::optional<Header> read_header(std::span<const uint8_t> data) {
+	if (data.size() < sizeof(Header)) {
+		return std::nullopt;
 	}
-	switch (ip_hdr->ip_p) {
+	Header header{};
+	std::memcpy(&header, data.data(), sizeof(Header));
+	return header;
+}
+
+std::span<const uint8_t> limit(std::span<const uint8_t> data, std::size_t length) {
+	return data.first(std::min(length, data.size()));
+}
+
+std::span<const uint8_t> skip(std::span<const uint8_t> data, std::size_t length) {
+	return data.subspan(std::min(length, data.size()));
+}
+
+template <typename Address> std::string to_text(int family, const Address &address) {
+	std::array<char, INET6_ADDRSTRLEN> text{};
+	inet_ntop(family, &address, text.data(), text.size());
+	return text.data();
+}
+
+TransportProtocol to_transport_protocol(uint8_t number) {
+	switch (number) {
 	case IPPROTO_TCP:
-		IPv4::handle_tcp();
-		break;
+		return TransportProtocol::TCP;
 	case IPPROTO_UDP:
-		IPv4::handle_udp();
-		break;
-
+		return TransportProtocol::UDP;
 	case IPPROTO_ICMP:
-		IPv4::handle_icmp();
-		break;
-
+		return TransportProtocol::ICMP;
 	case IPPROTO_ICMPV6:
-		IPv4::handle_icmpv6();
-		break;
+		return TransportProtocol::ICMP6;
 	case IPPROTO_IGMP:
-		IPv4::handle_igmp();
+		return TransportProtocol::IGMP;
+	default:
+		return TransportProtocol::UNKNOWN;
+	}
+}
+
+bool is_ipv6_extension(uint8_t number) {
+	return number == IPPROTO_HOPOPTS || number == IPPROTO_ROUTING || number == IPPROTO_DSTOPTS ||
+		   number == IPPROTO_FRAGMENT;
+}
+} // namespace
+
+void IP_class::parse_transport(const Segment &segment) {
+	protocol = to_transport_protocol(segment.protocol);
+
+	/* only the first fragment starts with a transport header, the others are payload throughout */
+	if (segment.later_fragment) {
+		payload_len = static_cast<uint32_t>(segment.length);
+		return;
+	}
+
+	switch (protocol) {
+	case TransportProtocol::TCP:
+		handle_tcp(segment);
+		break;
+	case TransportProtocol::UDP:
+		handle_udp(segment);
+		break;
+	case TransportProtocol::ICMP6:
+		set_payload(segment, sizeof(icmp6_hdr));
 		break;
 	default:
-		protocol = TransportProtocol::UNKNOWN;
 		break;
 	}
 }
 
-void IPv4::handle_tcp() {
-	const auto *tcp = reinterpret_cast<const tcphdr *>(reinterpret_cast<const u_char *>(ip_hdr) + ip_hdr_len);
-
-	src_port = ntohs(tcp->source);
-	dest_port = ntohs(tcp->dest);
-
-	const auto tcp_hdr_len = static_cast<std::size_t>(tcp->doff) * 4U;
-	payload_ptr = reinterpret_cast<const u_char *>(tcp) + tcp_hdr_len;
-	payload_len = static_cast<uint16_t>(ntohs(ip_hdr->ip_len) - ip_hdr_len - static_cast<int>(tcp_hdr_len));
-
-	protocol = TransportProtocol::TCP;
+void IP_class::handle_tcp(const Segment &segment) {
+	const auto header = read_header<tcphdr>(segment.captured);
+	if (!header) {
+		return;
+	}
+	src_port = ntohs(header->source);
+	dest_port = ntohs(header->dest);
+	set_payload(segment, std::max(static_cast<std::size_t>(header->doff) * 4U, sizeof(tcphdr)));
 }
-void IPv4::handle_udp() {
-	const auto *udp = reinterpret_cast<const udphdr *>(reinterpret_cast<const u_char *>(ip_hdr) + ip_hdr_len);
-	dest_port = ntohs(udp->dest);
-	src_port = ntohs(udp->source);
 
-	payload_ptr = reinterpret_cast<const u_char *>(udp) + sizeof(udphdr);
-	payload_len = ntohs(udp->len) - sizeof(udphdr);
+void IP_class::handle_udp(Segment segment) {
+	const auto header = read_header<udphdr>(segment.captured);
+	if (!header) {
+		return;
+	}
+	src_port = ntohs(header->source);
+	dest_port = ntohs(header->dest);
 
-	protocol = TransportProtocol::UDP;
+	/* in the first fragment this is the length of the whole datagram, not of the fragment */
+	segment.length = std::min<std::size_t>(segment.length, ntohs(header->len));
+	set_payload(segment, sizeof(udphdr));
 }
-void IPv4::handle_icmp() { protocol = TransportProtocol::ICMP; }
-void IPv4::handle_icmpv6() { protocol = TransportProtocol::ICMP6; }
-void IPv4::handle_igmp() { protocol = TransportProtocol::IGMP; }
 
-uint16_t IPv4::get_src_port() { return src_port; }
-uint16_t IPv4::get_dest_port() { return dest_port; }
+void IP_class::set_payload(const Segment &segment, std::size_t header_len) {
+	if (header_len > segment.length) {
+		return;
+	}
+	payload_len = static_cast<uint32_t>(segment.length - header_len);
+	payload = limit(skip(segment.captured, header_len), payload_len);
+}
+
+/*** Ipv4 ***/
+IPv4::IPv4(std::span<const uint8_t> data, std::size_t wire_len) {
+	const auto header = read_header<ip>(data);
+	if (!header || header->ip_v != IPVERSION || static_cast<std::size_t>(header->ip_hl) * 4U < sizeof(ip)) {
+		return;
+	}
+	valid = true;
+	src = to_text(AF_INET, header->ip_src);
+	dst = to_text(AF_INET, header->ip_dst);
+
+	/* a length of 0 means that the network card fills it in when it splits the packet for sending */
+	const std::size_t total_len =
+		header->ip_len == 0 ? wire_len : std::min<std::size_t>(ntohs(header->ip_len), wire_len);
+	const std::size_t header_len = std::min(static_cast<std::size_t>(header->ip_hl) * 4U, total_len);
+	parse_transport({
+		.protocol = header->ip_p,
+		.later_fragment = (ntohs(header->ip_off) & IP_OFFMASK) != 0,
+		.length = total_len - header_len,
+		.captured = skip(limit(data, total_len), header_len),
+	});
+}
 
 /*** Ipv6 ***/
-
-IPv6::IPv6(const u_char *data)
-	: ip_hdr(reinterpret_cast<const ip6_hdr *>(data)), ptr(reinterpret_cast<const uint8_t *>(ip_hdr + 1)) {
-	uint8_t hdr = ip_hdr->ip6_nxt;
-	std::array<char, INET6_ADDRSTRLEN> src{};
-	inet_ntop(AF_INET6, &ip_hdr->ip6_src, src.data(), sizeof(src));
-	this->src = src.data();
-
-	std::array<char, INET6_ADDRSTRLEN> dst{};
-	inet_ntop(AF_INET6, &ip_hdr->ip6_dst, dst.data(), sizeof(dst));
-	this->dst = dst.data();
-	while (true) {
-		switch (hdr) {
-		case IPPROTO_TCP:
-			IPv6::handle_tcp();
-			return;
-		case IPPROTO_UDP:
-			IPv6::handle_udp();
-			return;
-		case IPPROTO_ICMP:
-			IPv6::handle_icmp();
-			return;
-		case IPPROTO_ICMPV6:
-			IPv6::handle_icmpv6();
-			return;
-
-		case IPPROTO_IGMP:
-			IPv6::handle_igmp();
-			return;
-			/* if we have an extension headers, dont leave from loop,
-			 * keep find a protocol type
-			 */
-		case IPPROTO_HOPOPTS:
-		case IPPROTO_ROUTING:
-		case IPPROTO_DSTOPTS: {
-			const auto *ext = reinterpret_cast<const ip6_ext *>(ptr);
-			hdr = ext->ip6e_nxt;
-			ptr += (static_cast<std::size_t>(ext->ip6e_len) + 1U) * 8U;
-			break;
-		}
-		case IPPROTO_FRAGMENT: {
-
-			const auto *frag = reinterpret_cast<const ip6_frag *>(ptr);
-			hdr = frag->ip6f_nxt;
-			ptr += sizeof(ip6_frag);
-			break;
-		}
-		default:
-			protocol = TransportProtocol::UNKNOWN;
-			return;
-		}
+IPv6::IPv6(std::span<const uint8_t> data, std::size_t wire_len) {
+	const auto header = read_header<ip6_hdr>(data);
+	if (!header || (header->ip6_vfc & IPV6_VERSION_MASK) != IPV6_VERSION) {
+		return;
 	}
-	ptr = nullptr;
+	valid = true;
+	src = to_text(AF_INET6, header->ip6_src);
+	dst = to_text(AF_INET6, header->ip6_dst);
+
+	const std::size_t rest = wire_len - sizeof(ip6_hdr);
+	const std::size_t length = header->ip6_plen == 0 ? rest : std::min<std::size_t>(ntohs(header->ip6_plen), rest);
+	Segment segment{
+		.protocol = header->ip6_nxt,
+		.later_fragment = false,
+		.length = length,
+		.captured = limit(skip(data, sizeof(ip6_hdr)), length),
+	};
+
+	while (is_ipv6_extension(segment.protocol) && !segment.later_fragment) {
+		const auto extension = read_header<ip6_ext>(segment.captured);
+		if (!extension) {
+			return;
+		}
+		std::size_t extension_len = (static_cast<std::size_t>(extension->ip6e_len) + 1U) * IPV6_EXTENSION_UNIT;
+		if (segment.protocol == IPPROTO_FRAGMENT) {
+			const auto fragment = read_header<ip6_frag>(segment.captured);
+			if (!fragment) {
+				return;
+			}
+			extension_len = sizeof(ip6_frag);
+			segment.later_fragment = (fragment->ip6f_offlg & IP6F_OFF_MASK) != 0;
+		}
+		if (extension_len > segment.length) {
+			return;
+		}
+		segment.protocol = extension->ip6e_nxt;
+		segment.length -= extension_len;
+		segment.captured = skip(segment.captured, extension_len);
+	}
+	parse_transport(segment);
 }
-
-void IPv6::handle_tcp() {
-	const auto *const tcp = reinterpret_cast<const tcphdr *>(ptr);
-	dest_port = ntohs(tcp->dest);
-	src_port = ntohs(tcp->source);
-
-	const auto tcp_hdr_len = static_cast<std::size_t>(tcp->doff) * 4U;
-	payload_ptr = reinterpret_cast<const uint8_t *>(tcp) + tcp_hdr_len;
-	payload_len = static_cast<uint16_t>(ntohs(ip_hdr->ip6_plen) - static_cast<uint16_t>(tcp_hdr_len));
-
-	protocol = TransportProtocol::TCP;
-	ptr = nullptr;
-}
-void IPv6::handle_udp() {
-	const auto *const udp = reinterpret_cast<const udphdr *>(ptr);
-	dest_port = ntohs(udp->dest);
-	src_port = ntohs(udp->source);
-
-	payload_ptr = reinterpret_cast<const uint8_t *>(udp) + sizeof(udphdr);
-	payload_len = ntohs(udp->len) - sizeof(udphdr);
-
-	protocol = TransportProtocol::UDP;
-	ptr = nullptr;
-}
-void IPv6::handle_icmp() {
-	protocol = TransportProtocol::ICMP;
-	ptr = nullptr;
-}
-void IPv6::handle_icmpv6() {
-	protocol = TransportProtocol::ICMP6;
-	payload_len = ntohs(ip_hdr->ip6_plen) - sizeof(icmp6_hdr);
-	ptr = nullptr;
-}
-void IPv6::handle_igmp() {
-	protocol = TransportProtocol::IGMP;
-	ptr = nullptr;
-}
-
-uint16_t IPv6::get_src_port() { return src_port; }
-
-uint16_t IPv6::get_dest_port() { return dest_port; }

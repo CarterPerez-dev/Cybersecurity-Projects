@@ -3,18 +3,26 @@
 schemas.py
 """
 
+from typing import Annotated
 from uuid import UUID
 from decimal import Decimal
 
-from pydantic import Field, field_validator, ValidationInfo
+from pydantic import (
+    AfterValidator,
+    Field,
+    ValidationInfo,
+    field_validator,
+)
 
 from config import (
+    ASSET_DESCRIPTION_MAX_LENGTH,
     ASSET_IDENTIFIER_MAX_LENGTH,
     AssetType,
+    Currency,
     PROGRAM_DESCRIPTION_MAX_LENGTH,
     PROGRAM_NAME_MAX_LENGTH,
     PROGRAM_RULES_MAX_LENGTH,
-    PROGRAM_SLUG_MAX_LENGTH,
+    PROGRAM_SLUGS_RESERVED,
     ProgramStatus,
     ProgramVisibility,
     Severity,
@@ -23,6 +31,11 @@ from core.base_schema import (
     BaseSchema,
     BaseResponseSchema,
 )
+from core.field_types import (
+    Cents,
+    ProgramSlug,
+    require_value,
+)
 
 
 class RewardTierCreate(BaseSchema):
@@ -30,9 +43,9 @@ class RewardTierCreate(BaseSchema):
     Schema for creating a reward tier
     """
     severity: Severity
-    min_bounty: int = Field(ge = 0, default = 0)
-    max_bounty: int = Field(ge = 0, default = 0)
-    currency: str = Field(default = "USD", max_length = 3)
+    min_bounty: Cents = 0
+    max_bounty: Cents = 0
+    currency: Currency = Currency.USD
 
     @field_validator("max_bounty")
     @classmethod
@@ -43,6 +56,21 @@ class RewardTierCreate(BaseSchema):
         if "min_bounty" in info.data and v < info.data["min_bounty"]:
             raise ValueError("max_bounty must be >= min_bounty")
         return v
+
+
+def require_one_tier_per_severity(
+    tiers: list[RewardTierCreate],
+) -> list[RewardTierCreate]:
+    """
+    Ensure no severity has two bounty ranges
+    """
+    if len({tier.severity for tier in tiers}) < len(tiers):
+        raise ValueError("Each severity can have only one reward tier")
+    return tiers
+
+
+RewardTiers = Annotated[list[RewardTierCreate],
+                        AfterValidator(require_one_tier_per_severity)]
 
 
 class RewardTierResponse(BaseResponseSchema):
@@ -61,9 +89,12 @@ class AssetCreate(BaseSchema):
     Schema for creating an asset
     """
     asset_type: AssetType = AssetType.DOMAIN
-    identifier: str = Field(max_length = ASSET_IDENTIFIER_MAX_LENGTH)
+    identifier: str = Field(min_length = 1, max_length = ASSET_IDENTIFIER_MAX_LENGTH)
     in_scope: bool = True
-    description: str | None = None
+    description: str | None = Field(
+        default = None,
+        max_length = ASSET_DESCRIPTION_MAX_LENGTH
+    )
 
 
 class AssetUpdate(BaseSchema):
@@ -73,10 +104,16 @@ class AssetUpdate(BaseSchema):
     asset_type: AssetType | None = None
     identifier: str | None = Field(
         default = None,
+        min_length = 1,
         max_length = ASSET_IDENTIFIER_MAX_LENGTH
     )
     in_scope: bool | None = None
-    description: str | None = None
+    description: str | None = Field(
+        default = None,
+        max_length = ASSET_DESCRIPTION_MAX_LENGTH
+    )
+
+    refuse_null = field_validator("asset_type", "identifier", "in_scope")(require_value)
 
 
 class AssetResponse(BaseResponseSchema):
@@ -94,8 +131,8 @@ class ProgramCreate(BaseSchema):
     """
     Schema for creating a program
     """
-    name: str = Field(max_length = PROGRAM_NAME_MAX_LENGTH)
-    slug: str = Field(max_length = PROGRAM_SLUG_MAX_LENGTH, pattern = r"^[a-z0-9-]+$")
+    name: str = Field(min_length = 1, max_length = PROGRAM_NAME_MAX_LENGTH)
+    slug: ProgramSlug
     description: str | None = Field(
         default = None,
         max_length = PROGRAM_DESCRIPTION_MAX_LENGTH
@@ -104,12 +141,26 @@ class ProgramCreate(BaseSchema):
     response_sla_hours: int = Field(default = 72, ge = 1, le = 720)
     visibility: ProgramVisibility = ProgramVisibility.PUBLIC
 
+    @field_validator("slug")
+    @classmethod
+    def refuse_reserved(cls, v: str) -> str:
+        """
+        Refuse slugs that would hide the program behind another route
+        """
+        if v in PROGRAM_SLUGS_RESERVED:
+            raise ValueError(f"'{v}' is reserved, choose another slug")
+        return v
+
 
 class ProgramUpdate(BaseSchema):
     """
     Schema for updating a program
     """
-    name: str | None = Field(default = None, max_length = PROGRAM_NAME_MAX_LENGTH)
+    name: str | None = Field(
+        default = None,
+        min_length = 1,
+        max_length = PROGRAM_NAME_MAX_LENGTH
+    )
     description: str | None = Field(
         default = None,
         max_length = PROGRAM_DESCRIPTION_MAX_LENGTH
@@ -118,6 +169,13 @@ class ProgramUpdate(BaseSchema):
     response_sla_hours: int | None = Field(default = None, ge = 1, le = 720)
     status: ProgramStatus | None = None
     visibility: ProgramVisibility | None = None
+
+    refuse_null = field_validator(
+        "name",
+        "response_sla_hours",
+        "status",
+        "visibility",
+    )(require_value)
 
 
 class ProgramResponse(BaseResponseSchema):
@@ -142,11 +200,24 @@ class ProgramDetailResponse(ProgramResponse):
     reward_tiers: list[RewardTierResponse]
 
 
+class ProgramSummaryResponse(BaseResponseSchema):
+    """
+    Schema for a program in a list, with the start of its description
+    """
+    company_id: UUID
+    name: str
+    slug: str
+    excerpt: str | None
+    response_sla_hours: int
+    status: ProgramStatus
+    visibility: ProgramVisibility
+
+
 class ProgramListResponse(BaseSchema):
     """
     Schema for paginated program list
     """
-    items: list[ProgramResponse]
+    items: list[ProgramSummaryResponse]
     total: int
     page: int
     size: int

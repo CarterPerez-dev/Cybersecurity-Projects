@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+// The tabs of a browser share one refresh token, so two of them can send it at
+// the same moment. The second use of a token counts as theft only after this.
+const reuseGrace = 10 * time.Second
+
 type RefreshToken struct {
 	ID           string     `db:"id"`
 	UserID       string     `db:"user_id"`
@@ -28,6 +32,10 @@ func (t *RefreshToken) IsExpired() bool {
 
 func (t *RefreshToken) IsRevoked() bool {
 	return t.RevokedAt != nil
+}
+
+func (t *RefreshToken) WasJustUsed() bool {
+	return t.UsedAt != nil && time.Since(*t.UsedAt) < reuseGrace
 }
 
 func (t *RefreshToken) IsValid() bool {

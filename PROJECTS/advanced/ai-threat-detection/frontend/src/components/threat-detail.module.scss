@@ -8,6 +8,7 @@
 // z-modal) with a right-aligned 520px max-width panel.
 // Contains a sticky header with close button, sectioned
 // body with 2-column grids for overview and request fields,
+// full-width scrollable fields for query string and referer,
 // a component scores section with labeled progress bars
 // ($accent fill on $bg-surface-300 track), and a matched
 // rules section with monospace accent-tinted tags. Connects
@@ -122,6 +123,15 @@
   color: $text-light;
   font-family: monospace;
   word-break: break-all;
+}
+
+.payload {
+  grid-column: 1 / -1;
+
+  .mono {
+    max-height: 160px;
+    overflow-y: auto;
+  }
 }
 
 .scores {

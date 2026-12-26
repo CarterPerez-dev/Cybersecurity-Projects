@@ -17,11 +17,17 @@ import (
 
 const headerTelegramSecret = "X-Telegram-Bot-Api-Secret-Token"
 
+var ErrDisabled = errors.New(
+	"NOTIFICATION_ENCRYPTION_KEY is missing or invalid",
+)
+
 type Handler struct {
 	service   *Service
 	validator *validator.Validate
 }
 
+// NewHandler takes nil when there is no key to encrypt channels with. All
+// routes then answer that notifications are disabled.
 func NewHandler(service *Service) *Handler {
 	return &Handler{
 		service:   service,
@@ -34,6 +40,11 @@ func (h *Handler) RegisterRoutes(
 	authenticator func(http.Handler) http.Handler,
 ) {
 	r.Route("/notifications", func(r chi.Router) {
+		if h.service == nil {
+			r.With(authenticator).HandleFunc("/*", writeDisabled)
+			return
+		}
+
 		r.Post(
 			"/telegram/webhook/{uuid}",
 			h.HandleTelegramUpdate,
@@ -53,6 +64,15 @@ func (h *Handler) RegisterRoutes(
 			r.Get("/telegram/status", h.GetTelegramStatus)
 		})
 	})
+}
+
+func writeDisabled(w http.ResponseWriter, _ *http.Request) {
+	core.JSONError(w, core.NewAppError(
+		ErrDisabled,
+		"notifications are disabled: "+ErrDisabled.Error(),
+		http.StatusServiceUnavailable,
+		"NOTIFICATIONS_DISABLED",
+	))
 }
 
 func (h *Handler) ListChannels(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +103,10 @@ func (h *Handler) CreateChannel(w http.ResponseWriter, r *http.Request) {
 
 	ch, err := h.service.CreateChannel(r.Context(), userID, req)
 	if err != nil {
+		if core.IsAppError(err) {
+			core.JSONError(w, err)
+			return
+		}
 		core.InternalServerError(w, err)
 		return
 	}
@@ -115,16 +139,34 @@ func (h *Handler) TestChannel(w http.ResponseWriter, r *http.Request) {
 			core.NotFound(w, "channel")
 			return
 		}
-		core.JSONError(w, core.NewAppError(
-			err,
-			"test notification failed: "+err.Error(),
-			http.StatusBadGateway,
-			"NOTIFICATION_FAILED",
-		))
+		writeTestError(w, err)
 		return
 	}
 
 	core.NoContent(w)
+}
+
+func writeTestError(w http.ResponseWriter, err error) {
+	var reason error
+	var status *StatusError
+	switch {
+	case core.IsAppError(err):
+		core.JSONError(w, err)
+		return
+	case errors.As(err, &status):
+		reason = status
+	case errors.Is(err, ErrUnreachable):
+		reason = ErrUnreachable
+	default:
+		core.InternalServerError(w, err)
+		return
+	}
+	core.JSONError(w, core.NewAppError(
+		err,
+		reason.Error(),
+		http.StatusBadGateway,
+		"NOTIFICATION_FAILED",
+	))
 }
 
 func (h *Handler) RegisterTelegram(w http.ResponseWriter, r *http.Request) {
@@ -173,12 +215,7 @@ func (h *Handler) TestTelegram(w http.ResponseWriter, r *http.Request) {
 			core.NotFound(w, "telegram channel")
 			return
 		}
-		core.JSONError(w, core.NewAppError(
-			err,
-			err.Error(),
-			http.StatusBadGateway,
-			"NOTIFICATION_FAILED",
-		))
+		writeTestError(w, err)
 		return
 	}
 

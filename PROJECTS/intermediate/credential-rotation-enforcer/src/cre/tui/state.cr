@@ -9,9 +9,14 @@ require "../events/system_events"
 module CRE::Tui
   # State holds the rolling view of recent events for the TUI to render.
   # Updated synchronously from the event subscriber; rendering reads it.
+  #
+  # The bus drops events when the terminal is slow, so nothing in here may
+  # depend on having seen all of them.
   class State
     MAX_RECENT_EVENTS    = 20
     MAX_ACTIVE_ROTATIONS = 10
+
+    STEPS = {:generate, :apply, :verify, :commit}
 
     record EventRow,
       occurred_at : Time,
@@ -22,7 +27,7 @@ module CRE::Tui
       credential_id : UUID,
       rotator_kind : String,
       step : String,
-      progress : Int32 # 0..4
+      progress : Int32
 
     @recent : Array(EventRow)
     @active : Hash(UUID, RotationRow)
@@ -43,10 +48,15 @@ module CRE::Tui
       @started_at = Time.utc
     end
 
-    def update_counts(creds_total : Int32, due_now : Int32, overdue : Int32) : Nil
+    def update_counts(creds_total : Int32, due_now : Int32, overdue : Int32, completed_24h : Int32) : Nil
       @creds_total = creds_total
       @due_now = due_now
       @overdue = overdue
+      @completed_24h = completed_24h
+    end
+
+    def forget(credential_ids : Array(UUID)) : Nil
+      credential_ids.each { |id| @active.delete(id) }
     end
 
     def apply(ev : Events::Event) : Nil
@@ -59,34 +69,17 @@ module CRE::Tui
           progress: 0,
         )
       when Events::RotationStepStarted
-        if row = @active[ev.credential_id]?
-          @active[ev.credential_id] = RotationRow.new(
-            credential_id: row.credential_id,
-            rotator_kind: row.rotator_kind,
-            step: ev.step.to_s,
-            progress: row.progress,
-          )
-        end
+        advance(ev.credential_id, ev.step, steps_before(ev.step))
       when Events::RotationStepCompleted
-        if row = @active[ev.credential_id]?
-          @active[ev.credential_id] = RotationRow.new(
-            credential_id: row.credential_id,
-            rotator_kind: row.rotator_kind,
-            step: ev.step.to_s,
-            progress: row.progress + 1,
-          )
-        end
+        advance(ev.credential_id, ev.step, steps_before(ev.step) + 1)
       when Events::RotationCompleted
         @active.delete(ev.credential_id)
-        @completed_24h += 1
         push_event("✓", "rotation completed for #{short(ev.credential_id)}")
       when Events::RotationFailed
         @active.delete(ev.credential_id)
         push_event("!", "rotation FAILED for #{short(ev.credential_id)}: #{ev.reason}")
       when Events::PolicyViolation
         push_event("⚠", "policy '#{ev.policy_name}' violated by #{short(ev.credential_id)}")
-      when Events::DriftDetected
-        push_event("⚠", "drift detected on #{short(ev.credential_id)}")
       when Events::AlertRaised
         sym = case ev.severity
               in Events::Severity::Critical then "!"
@@ -108,6 +101,15 @@ module CRE::Tui
 
     def uptime : Time::Span
       Time.utc - @started_at
+    end
+
+    private def advance(credential_id : UUID, step : Symbol, progress : Int32) : Nil
+      row = @active[credential_id]?
+      @active[credential_id] = row.copy_with(step: step.to_s, progress: progress) if row
+    end
+
+    private def steps_before(step : Symbol) : Int32
+      STEPS.index(step) || 0
     end
 
     private def push_event(symbol : String, summary : String) : Nil

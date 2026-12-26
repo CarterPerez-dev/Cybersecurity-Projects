@@ -1,17 +1,24 @@
 // ©AngelaMos | 2026
 // attack-map.tsx
 
-import { CircleMarker, MapContainer, TileLayer, Tooltip } from 'react-leaflet'
+import type { LatLngBoundsLiteral } from 'leaflet'
+import { CircleMarker, ImageOverlay, MapContainer, Tooltip } from 'react-leaflet'
+import 'leaflet/dist/leaflet.css'
 import type { Attacker } from '@/api/types'
 import styles from './attack-map.module.scss'
+import world from './world.svg'
 
-const MAP_CENTER: [number, number] = [20, 0]
-const MAP_ZOOM = 2
 const MIN_RADIUS = 4
 const MAX_RADIUS = 18
-const TILE_URL = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-const TILE_ATTR =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/">CARTO</a>'
+const MERCATOR_MAX_LATITUDE = 85.0511
+const WORLD: LatLngBoundsLiteral = [
+  [-MERCATOR_MAX_LATITUDE, -180],
+  [MERCATOR_MAX_LATITUDE, 180],
+]
+const INHABITED: LatLngBoundsLiteral = [
+  [-56, -180],
+  [75, 180],
+]
 
 interface AttackMapProps {
   attackers: Attacker[]
@@ -23,13 +30,19 @@ export function AttackMap({ attackers }: AttackMapProps) {
   return (
     <div className={styles.wrapper}>
       <MapContainer
-        center={MAP_CENTER}
-        zoom={MAP_ZOOM}
+        bounds={INHABITED}
+        maxBounds={WORLD}
+        zoomSnap={0}
         className={styles.map}
         scrollWheelZoom={false}
         zoomControl={false}
       >
-        <TileLayer url={TILE_URL} attribution={TILE_ATTR} />
+        <ImageOverlay
+          url={world}
+          bounds={WORLD}
+          attribution="Natural Earth"
+          alt="World map"
+        />
 
         {attackers.map((attacker) => {
           if (!attacker.geo.latitude && !attacker.geo.longitude) return null

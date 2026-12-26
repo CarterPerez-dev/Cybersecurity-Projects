@@ -3,7 +3,63 @@
 # For more information, please see the documentation at:
 #   https://docs.haskellstack.org/en/stable/topics/lock_files
 
-packages: []
+packages:
+- completed:
+    hackage: warp-3.4.22@sha256:eecd9207d779ad9a0b6805f5c3115adcdddb0fe00e17be4d1bcd0f34783a594b,12590
+    pantry-tree:
+      sha256: 430578b039d7a672b62035eb2bee64ba6dd3fa05ce2efb57099a3d385bd089c2
+      size: 4558
+  original:
+    hackage: warp-3.4.22
+- completed:
+    hackage: warp-tls-3.4.18@sha256:4a439df49c06794a08a9d5d1ff2fbea27b3583e8f8054c101e949fc787728796,2261
+    pantry-tree:
+      sha256: cdadf7e6c68343cac0b92dcb18fb8a25e6613b8f903fffc02d8f62c517a0b56d
+      size: 561
+  original:
+    hackage: warp-tls-3.4.18
+- completed:
+    hackage: http2-5.4.14@sha256:383a440760817a8a1ed4c86047c07a734b4fbaab89cf45a54a85188071fb5cad,10748
+    pantry-tree:
+      sha256: 76689facf17078836dbb6e859a7af7e06c1820ab0c09b5da1493581e7b485f2b
+      size: 45009
+  original:
+    hackage: http2-5.4.14
+- completed:
+    hackage: http-semantics-0.4.2@sha256:9938dfae087bbb52bf79939997284c583855f4155367604612a8979caa8e41a9,1535
+    pantry-tree:
+      sha256: 65c0114900282645724b31cfedd8565a8bc5b674e79aa7e7f2d43a17951d8c40
+      size: 1189
+  original:
+    hackage: http-semantics-0.4.2
+- completed:
+    hackage: network-3.2.18.0@sha256:3501d7c0a1afda21c03d94f3579e3d58de1ee5acfc46a54f246e777a4f796943,5532
+    pantry-tree:
+      sha256: 18b317ad1c0d643fccf4195dd155b26cd1a82f2e7a1bd7d1a26dc9142f51ff02
+      size: 4382
+  original:
+    hackage: network-3.2.18.0
+- completed:
+    hackage: recv-0.1.4@sha256:31a144950c86f263743a4f08e99acdd5d92bd089bea27fc9eb78b4aba145f955,1526
+    pantry-tree:
+      sha256: bb9058e07730168fa1d7e5965809d20553763be944c1b48c6de9675e86e3fcf1
+      size: 561
+  original:
+    hackage: recv-0.1.4
+- completed:
+    hackage: time-manager-0.5.4@sha256:24a3017e14e04ab12a67aef99e82b4f2567b17d41f96e7d421389eb8cbb7a04b,1662
+    pantry-tree:
+      sha256: d66e93cb45851cf97a87c6c8ba6a8ef8a77842da5feebe5afab0306aeef2ed6f
+      size: 594
+  original:
+    hackage: time-manager-0.5.4
+- completed:
+    hackage: wai-3.2.5@sha256:7062b30e536bee3502c07cf0e8a7a52b0bd33475e6066e4b5039e0efd6126c63,1717
+    pantry-tree:
+      sha256: 045a60736a6d24b556ce7a61d549d4bd73fe8dcdf81cb5788a70978bae1bd4bb
+      size: 485
+  original:
+    hackage: wai-3.2.5
 snapshots:
 - completed:
     sha256: 5524530ac8c0fd4c9d7488442ff14edb0fcbf4989b928b86398f94f367e01ee3

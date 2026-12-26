@@ -1,19 +1,35 @@
 // ©AngelaMos | 2026
 // detail.tsx
 
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { useSession, useSessionReplay } from '@/api/hooks'
+import { useSession, useSessionEvents, useSessionReplay } from '@/api/hooks'
+import type { HoneypotEvent } from '@/api/types'
+import { LoadState } from '@/components/load-state'
+import { Pagination } from '@/components/pagination'
 import { ServiceBadge } from '@/components/service-badge'
 import { SessionPlayer } from '@/components/session-player'
+import { PAGINATION } from '@/config'
 import styles from './sessions.module.scss'
+
+function capturedFields(event: HoneypotEvent): [string, string][] {
+  return Object.entries(event.service_data ?? {})
+    .filter(([, value]) => value !== '' && value !== null)
+    .map(([name, value]) => [
+      name,
+      typeof value === 'string' ? value : JSON.stringify(value),
+    ])
+}
 
 export function SessionDetailPage() {
   const { id } = useParams<{ id: string }>()
-  const { data: session, isLoading } = useSession(id ?? '')
-  const { data: replayData } = useSessionReplay(id ?? '')
+  const [offset, setOffset] = useState(0)
+  const { data: session, failureReason } = useSession(id ?? '')
+  const events = useSessionEvents(id ?? '', PAGINATION.DEFAULT_LIMIT, offset)
+  const replay = useSessionReplay(id ?? '')
 
-  if (isLoading || !session) {
-    return <div className={styles.loading}>LOADING ...</div>
+  if (!session) {
+    return <LoadState error={failureReason} />
   }
 
   const rows = [
@@ -21,7 +37,6 @@ export function SessionDetailPage() {
     { label: 'SOURCE', value: `${session.source_ip}:${session.source_port}` },
     { label: 'USERNAME', value: session.username || '\u2014' },
     { label: 'COMMANDS', value: String(session.command_count) },
-    { label: 'THREAT SCORE', value: String(session.threat_score) },
     { label: 'STARTED', value: new Date(session.started_at).toLocaleString() },
     {
       label: 'ENDED',
@@ -55,11 +70,57 @@ export function SessionDetailPage() {
         ))}
       </div>
 
-      {replayData && (
+      {(replay.data || replay.failureReason) && (
         <>
-          <h2 className={styles.replayHeading}>Session Replay</h2>
-          <SessionPlayer castData={replayData} />
+          <h2 className={styles.sectionHeading}>Session Replay</h2>
+          {replay.data ? (
+            <SessionPlayer castData={replay.data} />
+          ) : (
+            <LoadState error={replay.failureReason} />
+          )}
         </>
+      )}
+
+      <h2 className={styles.sectionHeading}>Captured Events</h2>
+      {events.data ? (
+        <>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Type</th>
+                <th>Captured Data</th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.data.data.map((ev) => (
+                <tr key={ev.id}>
+                  <td>{new Date(ev.timestamp).toLocaleTimeString()}</td>
+                  <td>{ev.event_type}</td>
+                  <td>
+                    <dl className={styles.captured}>
+                      {capturedFields(ev).map(([name, value]) => (
+                        <div key={name} className={styles.capturedField}>
+                          <dt>{name}</dt>
+                          <dd>{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <Pagination
+            offset={offset}
+            limit={PAGINATION.DEFAULT_LIMIT}
+            total={events.data.total}
+            onChange={setOffset}
+          />
+        </>
+      ) : (
+        <LoadState error={events.failureReason} />
       )}
     </div>
   )

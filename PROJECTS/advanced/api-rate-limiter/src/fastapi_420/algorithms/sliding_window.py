@@ -6,9 +6,12 @@ Sliding window counter rate limiting algorithm
 
 The recommended default for production. Uses weighted interpolation
 between two adjacent fixed windows to approximate a true sliding
-window with ~99.997% accuracy. Gets O(1) memory per client (just
-two counters) compared to O(n) for a sorted-set sliding log.
-Eliminates the boundary burst problem that fixed windows have.
+window. Gets O(1) memory per client (just two counters) compared
+to O(n) for a sorted-set sliding log. No burst is larger than the
+limit, which fixed windows cannot promise at their edges. But the
+formula assumes that requests arrive evenly, so a client that
+times them can get up to twice the limit through in one window
+length.
 
 Connects to:
   base.py - extends BaseAlgorithm
@@ -23,8 +26,7 @@ from fastapi_420.algorithms.base import BaseAlgorithm
 from fastapi_420.types import Algorithm
 
 if TYPE_CHECKING:
-    from fastapi_420.storage import Storage
-    from fastapi_420.types import RateLimitResult, RateLimitRule
+    from fastapi_420.types import RateLimitResult, RateLimitRule, StorageBackend
 
 
 class SlidingWindowAlgorithm(BaseAlgorithm):
@@ -32,9 +34,8 @@ class SlidingWindowAlgorithm(BaseAlgorithm):
     Sliding window counter algorithm
 
     The recommended default for production rate limiting.
-    Achieves ~99.997% accuracy with O(1) memory per client.
     Uses weighted interpolation between two fixed windows to
-    approximate a true sliding window.
+    approximate a true sliding window with O(1) memory per client.
     """
     @property
     def name(self) -> str:
@@ -42,7 +43,7 @@ class SlidingWindowAlgorithm(BaseAlgorithm):
 
     async def check(
         self,
-        storage: Storage,
+        storage: StorageBackend,
         key: str,
         rule: RateLimitRule,
         timestamp: float | None = None,
@@ -59,7 +60,7 @@ class SlidingWindowAlgorithm(BaseAlgorithm):
 
     async def get_current_usage(
         self,
-        storage: Storage,
+        storage: StorageBackend,
         key: str,
         rule: RateLimitRule,
     ) -> int:

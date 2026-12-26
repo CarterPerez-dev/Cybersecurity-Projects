@@ -11,9 +11,10 @@ when defined(musl):
   switch("passL", "-static")
 
 when defined(zigcc):
+  const zigcc = thisDir() & "/scripts/zigcc"
   switch("cc", "clang")
-  switch("clang.exe", "zigcc")
-  switch("clang.linkerexe", "zigcc")
+  switch("clang.exe", zigcc)
+  switch("clang.linkerexe", zigcc)
 
 when defined(release):
   switch("opt", "size")

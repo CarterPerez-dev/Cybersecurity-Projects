@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -26,7 +27,7 @@ func TestOpenAICompatGenerate(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newOpenAICompat("openai", srv.Client(), srv.URL, "gpt-4o-mini", "k")
+	c := newOpenAICompat("openai", srv.Client(), srv.URL, "gpt-6-luna", "k")
 	res, err := c.Generate(context.Background(), IdeationRequest{Titles: []string{"t"}})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -72,13 +73,14 @@ func TestOpenAICompatNoChoices(t *testing.T) {
 func TestOpenAICompatStatusError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":"bad key"}`))
+		_, _ = w.Write([]byte("{\"error\":\"bad \x1b[31mkey\"}"))
 	}))
 	defer srv.Close()
 
 	c := newOpenAICompat("openai", srv.Client(), srv.URL, "m", "k")
-	if _, err := c.Generate(context.Background(), IdeationRequest{}); err == nil {
-		t.Error("expected error on 401")
+	_, err := c.Generate(context.Background(), IdeationRequest{})
+	if err == nil || !strings.Contains(err.Error(), `{"error":"bad [31mkey"}`) {
+		t.Errorf("err = %q, want the provider's answer without its escape character", err)
 	}
 }
 

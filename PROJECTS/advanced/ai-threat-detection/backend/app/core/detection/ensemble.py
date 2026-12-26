@@ -8,11 +8,13 @@ utilities for the ML ensemble
 normalize_ae_score maps autoencoder reconstruction error
 to [0,1] using 2x threshold scaling. normalize_if_score
 inverts sklearn isolation forest scores to [0,1].
+normalize_predictions applies both to every row of a batch.
 fuse_scores computes a weighted average across available
 model scores. blend_scores combines ML ensemble and rule
 engine scores with configurable ml_weight (default 0.7).
 classify_severity maps unified score to HIGH (>=0.7),
-MEDIUM (>=0.5), or LOW
+MEDIUM (>=0.5), or LOW. The pipeline and the quality gates
+share these functions and DEFAULT_ENSEMBLE_WEIGHTS
 
 Connects to:
   core/detection/
@@ -20,9 +22,12 @@ Connects to:
   core/detection/
     rules        - classify_severity used for rule results
   core/ingestion/
-    pipeline     - fuse_scores and blend_scores in
-                    scoring stage
+    pipeline     - normalize_predictions, fuse_scores and
+                    blend_scores in scoring stage
+  ml/validation  - normalize_predictions, fuse_scores
 """
+
+DEFAULT_ENSEMBLE_WEIGHTS: dict[str, float] = {"ae": 0.40, "rf": 0.40, "if": 0.20}
 
 
 def normalize_ae_score(error: float, threshold: float) -> float:
@@ -42,6 +47,26 @@ def normalize_if_score(raw_score: float) -> float:
     positive for normal samples
     """
     return (1 - raw_score) / 2.0
+
+
+def normalize_predictions(
+    raw: dict[str,
+              list[float]],
+    threshold: float,
+) -> list[dict[str,
+               float]]:
+    """
+    Per-model scores in [0, 1] for each row of a batch of raw predictions
+    """
+    return [
+        {
+            "ae": normalize_ae_score(error,
+                                     threshold),
+            "rf": probability,
+            "if": normalize_if_score(isolation),
+        } for error, probability, isolation in
+        zip(raw["ae"], raw["rf"], raw["if"], strict = True)
+    ]
 
 
 def fuse_scores(

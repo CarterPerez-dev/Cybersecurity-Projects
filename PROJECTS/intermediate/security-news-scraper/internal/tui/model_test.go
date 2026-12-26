@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/CarterPerez-dev/nadezhda/internal/ai"
 	"github.com/CarterPerez-dev/nadezhda/internal/rank"
@@ -175,8 +178,9 @@ func TestWindowSizeSizesViewport(t *testing.T) {
 	if m.viewport.Width != 120 {
 		t.Fatalf("viewport.Width = %d, want 120", m.viewport.Width)
 	}
-	if m.viewport.Height != 40-detailChrome {
-		t.Fatalf("viewport.Height = %d, want %d", m.viewport.Height, 40-detailChrome)
+	const footer = 1
+	if want := 40 - detailChrome - footer; m.viewport.Height != want {
+		t.Fatalf("viewport.Height = %d, want %d", m.viewport.Height, want)
 	}
 }
 
@@ -219,12 +223,14 @@ func TestViewsRenderNonEmpty(t *testing.T) {
 }
 
 func TestEmptyStoreRendersHint(t *testing.T) {
-	m := step(t, New(nil, nil, testNow()), dataMsg{Data{}})
+	m := step(t, New(nil, nil, testNow()), dataMsg{Data{StorePath: "/data/nadezhda.db"}})
 	if m.state != stateList {
 		t.Fatalf("state = %v, want stateList", m.state)
 	}
-	if !strings.Contains(m.View(), "scrape") {
-		t.Error("empty list view missing scrape hint")
+	for _, want := range []string{"scrape", "/data/nadezhda.db"} {
+		if !strings.Contains(m.View(), want) {
+			t.Errorf("empty list view does not mention %q", want)
+		}
 	}
 }
 
@@ -232,6 +238,136 @@ func TestTooSmallTerminal(t *testing.T) {
 	m := step(t, loadedModel(t), tea.WindowSizeMsg{Width: 20, Height: 5})
 	if !strings.Contains(m.View(), "too small") {
 		t.Error("tiny terminal did not render the too-small notice")
+	}
+}
+
+func screen(m Model) string { return ansi.Strip(m.View()) }
+
+func lineWith(text, part string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, part) {
+			return strings.TrimRight(line, " ")
+		}
+	}
+	return ""
+}
+
+func press(t *testing.T, b key.Binding) tea.KeyMsg {
+	t.Helper()
+	special := map[string]tea.KeyType{
+		"up": tea.KeyUp, "down": tea.KeyDown, "left": tea.KeyLeft, "right": tea.KeyRight,
+		"enter": tea.KeyEnter, "esc": tea.KeyEsc, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown,
+	}
+	name := b.Keys()[0]
+	if kind, ok := special[name]; ok {
+		return tea.KeyMsg{Type: kind}
+	}
+	if len(name) != 1 {
+		t.Fatalf("no key message for %q", name)
+	}
+	return runeKey(rune(name[0]))
+}
+
+func bindingsOf(keyMaps ...any) []key.Binding {
+	var all []key.Binding
+	for _, m := range keyMaps {
+		fields := reflect.ValueOf(m)
+		for i := range fields.NumField() {
+			all = append(all, fields.Field(i).Interface().(key.Binding))
+		}
+	}
+	return all
+}
+
+func threeStories(t *testing.T) Model {
+	t.Helper()
+	data := sampleData()
+	data.Scored = append(data.Scored, data.Scored[1])
+	m := step(t, New(nil, nil, testNow()), dataMsg{data})
+	m = step(t, m, tea.WindowSizeMsg{Width: 80, Height: 16})
+	return step(t, m, runeKey('j'))
+}
+
+func TestQuestionMarkListsExactlyTheKeysThatWork(t *testing.T) {
+	list := threeStories(t)
+	detail := step(t, step(t, list, runeKey('k')), tea.KeyMsg{Type: tea.KeyEnter})
+	detail = step(t, detail, tea.KeyMsg{Type: tea.KeyPgDown})
+	for name, m := range map[string]Model{"list": list, "detail": detail} {
+		if !strings.Contains(screen(m), "? keys") {
+			t.Errorf("%s: the footer does not mention ?", name)
+		}
+		m = step(t, m, runeKey('?'))
+		view := screen(m)
+		for _, b := range bindingsOf(m.keys, m.viewport.KeyMap) {
+			hint := b.Help().Key + " " + b.Help().Desc
+			next, cmd := m.Update(press(t, b))
+			works := cmd != nil || screen(toModel(t, next)) != view
+			if listed := strings.Contains(view, hint); listed != works {
+				t.Errorf("%s: %q is listed = %v, and pressing it does something = %v", name, hint, listed, works)
+			}
+		}
+		if got := screen(step(t, m, runeKey('?'))); strings.Contains(got, "↑/k up") {
+			t.Errorf("%s: a second ? does not fold the list again:\n%s", name, got)
+		}
+	}
+}
+
+func TestKeyListFitsEveryTerminal(t *testing.T) {
+	for width := minRenderWidth; width <= 140; width += 4 {
+		for _, height := range []int{minRenderHeight, 24} {
+			list := step(t, threeStories(t), tea.WindowSizeMsg{Width: width, Height: height})
+			detail := step(t, list, tea.KeyMsg{Type: tea.KeyEnter})
+			for name, m := range map[string]Model{"list": step(t, list, runeKey('?')), "detail": step(t, detail, runeKey('?'))} {
+				view := screen(m)
+				if got := lipgloss.Height(view); got != height {
+					t.Errorf("%s at %dx%d: the view has %d rows", name, width, height, got)
+				}
+				for _, hint := range []string{"↑/k up", "↓/j down", "o open", "q quit", "? keys", "■ KEV/CRIT", "■ LOW"} {
+					line := lineWith(view, hint)
+					if line == "" || lipgloss.Width(line) > width {
+						t.Errorf("%s at %dx%d: %q is not fully visible in %q", name, width, height, hint, line)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestFooterFitsEightyColumns(t *testing.T) {
+	list := threeStories(t)
+	detail := step(t, step(t, list, tea.KeyMsg{Type: tea.KeyEnter}), runeKey('i'))
+	for want, m := range map[string]Model{"■ LOW": list, "run: nadezhda ai": detail} {
+		footer := lineWith(screen(m), want)
+		if !strings.Contains(footer, "? keys") || lipgloss.Width(footer) > 80 {
+			t.Errorf("the line with %q takes %d cells: %q", want, lipgloss.Width(footer), footer)
+		}
+	}
+}
+
+func TestErrorsOfSeveralLinesStayInTheFooter(t *testing.T) {
+	m := step(t, threeStories(t), tea.KeyMsg{Type: tea.KeyEnter})
+	m = step(t, m, ideateErrMsg{errors.New("status 400: {\n  \"error\": \"no such model\"\n}")})
+	if got := lipgloss.Height(m.View()); got != 16 {
+		t.Errorf("the view has %d rows in a terminal of 16", got)
+	}
+	if lineWith(screen(m), "status 400: {") == "" {
+		t.Errorf("the reason is missing:\n%s", screen(m))
+	}
+}
+
+func TestWideHeadlinesLeaveRoomForTheOtherColumns(t *testing.T) {
+	data := sampleData()
+	data.Scored[0].Cluster.Articles[0].Title = strings.Repeat("脆弱性情報", 30)
+	for _, width := range []int{minRenderWidth, 80, 101, 120} {
+		m := step(t, New(nil, nil, testNow()), dataMsg{data})
+		m = step(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+		row := lineWith(screen(m), "脆弱")
+		if !strings.Contains(row, "0.94") || !strings.Contains(row, "KEV") {
+			t.Fatalf("at %d columns the row is %q", width, row)
+		}
+		if got := lipgloss.Width(row); got > width {
+			t.Errorf("at %d columns the row takes %d and loses its last columns", width, got)
+		}
 	}
 }
 

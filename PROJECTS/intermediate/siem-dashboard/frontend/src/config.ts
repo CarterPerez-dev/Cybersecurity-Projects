@@ -88,18 +88,16 @@ export const QUERY_KEYS = {
   },
   LOGS: {
     ALL: ['logs'] as const,
-    LIST: (page: number, size: number) =>
-      [...QUERY_KEYS.LOGS.ALL, 'list', { page, size }] as const,
+    LISTS: () => [...QUERY_KEYS.LOGS.ALL, 'list'] as const,
+    LIST: (params: object) => [...QUERY_KEYS.LOGS.LISTS(), params] as const,
     BY_ID: (id: string) => [...QUERY_KEYS.LOGS.ALL, 'detail', id] as const,
     SEARCH: (query: string, page: number, size: number) =>
       [...QUERY_KEYS.LOGS.ALL, 'search', { query, page, size }] as const,
-    PIVOT: (params: { ip?: string; username?: string; hostname?: string }) =>
-      [...QUERY_KEYS.LOGS.ALL, 'pivot', params] as const,
+    PIVOT: (params: object) => [...QUERY_KEYS.LOGS.ALL, 'pivot', params] as const,
   },
   ALERTS: {
     ALL: ['alerts'] as const,
-    LIST: (page: number, size: number) =>
-      [...QUERY_KEYS.ALERTS.ALL, 'list', { page, size }] as const,
+    LIST: (params: object) => [...QUERY_KEYS.ALERTS.ALL, 'list', params] as const,
     BY_ID: (id: string) => [...QUERY_KEYS.ALERTS.ALL, 'detail', id] as const,
   },
   RULES: {

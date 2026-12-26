@@ -20,21 +20,29 @@ GITHUB_OAUTH_PATTERN = re.compile(r"\bgho_[a-zA-Z0-9]{36}\b")
 
 GITHUB_APP_PATTERN = re.compile(r"\bghs_[a-zA-Z0-9]{36}\b")
 
-JWT_PATTERN = re.compile(r"\beyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\b")
+JWT_PATTERN = re.compile(
+    r"(?<![a-zA-Z0-9_-])eyJ[a-zA-Z0-9_-]+\.eyJ[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\b"
+)
 
 STRIPE_KEY_PATTERN = re.compile(r"\b(?:sk|pk)_(?:test|live)_[a-zA-Z0-9]{24,}\b")
 
-SLACK_TOKEN_PATTERN = re.compile(r"\bxox[baprs]-[a-zA-Z0-9\-]{10,48}\b")
+SLACK_TOKEN_PATTERN = re.compile(r"\bxox[baprs]-[a-zA-Z0-9\-]{10,}\b")
 
+BASE64_LOOKAHEAD: str = r"[a-zA-Z0-9/+]{0,39}"
 GENERIC_API_KEY_PATTERN = re.compile(
-    r"(?i)(?:api[_\-]?key|apikey|api[_\-]?token|access[_\-]?key|secret[_\-]?key)"
-    r"\s*[:=]\s*['\"]?"
-    r"([a-zA-Z0-9\-_.]{20,64})"
-    r"['\"]?"
+    r"(?i:(?:api|access|secret)[_\- ]?key|api[_\- ]?token)"
+    r"['\"]?\s*(?::=|=>|[:=])\s*['\"]?"
+    r"(?P<value>"
+    r"[a-zA-Z0-9\-_.+]{20,}=*(?![a-zA-Z0-9\-_.+/])"
+    r"|(?!/)"
+    rf"(?={BASE64_LOOKAHEAD}[a-z])(?={BASE64_LOOKAHEAD}[A-Z])(?={BASE64_LOOKAHEAD}\d)"
+    r"[a-zA-Z0-9/+]{20,}={0,2}"
+    r")"
 )
 
 PRIVATE_KEY_PATTERN = re.compile(
-    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"
+    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?"
+    r"PRIVATE KEY(?: BLOCK)?-----"
 )
 
 API_KEY_CONTEXT = [

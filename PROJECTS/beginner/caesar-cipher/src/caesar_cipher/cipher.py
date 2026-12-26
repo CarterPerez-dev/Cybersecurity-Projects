@@ -5,19 +5,21 @@ cipher.py
 Caesar cipher with encrypt, decrypt, and brute-force crack methods
 
 Provides the CaesarCipher class that performs letter shifting for a given
-key while preserving case, spaces, and punctuation. The static crack()
+key while preserving case, spaces, and punctuation. An optional alphabet
+changes the order the letters are shifted through. The static crack()
 method generates all 26 possible decryptions without needing the key,
 leaving ranking to the analyzer layer.
 
 Connects to:
-  constants.py - imports UPPERCASE_LETTERS, LOWERCASE_LETTERS, ALPHABET_SIZE
+  constants.py - imports UPPERCASE_LETTERS, ALPHABET_SIZE, MIN_KEY, MAX_KEY
   main.py - all three CLI commands instantiate CaesarCipher
   analyzer.py - crack() output is passed to FrequencyAnalyzer for ranking
 """
 
 from caesar_cipher.constants import (
     ALPHABET_SIZE,
-    LOWERCASE_LETTERS,
+    MAX_KEY,
+    MIN_KEY,
     UPPERCASE_LETTERS,
 )
 
@@ -30,27 +32,30 @@ class CaesarCipher:
         """
         Initialize Caesar cipher with shift key and optional custom alphabet
         """
-        if not -25 <= key <= 26:
-            msg = "Key must be between -25 and 26"
+        if not MIN_KEY <= key <= MAX_KEY:
+            msg = f"Key must be between {MIN_KEY} and {MAX_KEY}, got {key}"
+            raise ValueError(msg)
+
+        letters = UPPERCASE_LETTERS if alphabet is None else alphabet.upper()
+
+        if sorted(letters) != sorted(UPPERCASE_LETTERS):
+            msg = "Alphabet must contain each letter from A to Z exactly once"
             raise ValueError(msg)
 
         self.key = key % ALPHABET_SIZE
-        self.alphabet = alphabet or (UPPERCASE_LETTERS + LOWERCASE_LETTERS)
-
-        if alphabet and len(set(alphabet)) != len(alphabet):
-            msg = "Alphabet must not contain duplicate characters"
-            raise ValueError(msg)
+        self.uppercase = letters
+        self.lowercase = letters.lower()
 
     def _shift_char(self, char: str, shift: int) -> str:
         """
         Shift a single character by the specified amount while preserving case
         """
-        if char in UPPERCASE_LETTERS:
-            idx = UPPERCASE_LETTERS.index(char)
-            return UPPERCASE_LETTERS[(idx + shift) % ALPHABET_SIZE]
-        if char in LOWERCASE_LETTERS:
-            idx = LOWERCASE_LETTERS.index(char)
-            return LOWERCASE_LETTERS[(idx + shift) % ALPHABET_SIZE]
+        if char in self.uppercase:
+            idx = self.uppercase.index(char)
+            return self.uppercase[(idx + shift) % ALPHABET_SIZE]
+        if char in self.lowercase:
+            idx = self.lowercase.index(char)
+            return self.lowercase[(idx + shift) % ALPHABET_SIZE]
         return char
 
     def encrypt(self, plaintext: str) -> str:
@@ -66,13 +71,13 @@ class CaesarCipher:
         return "".join(self._shift_char(char, -self.key) for char in ciphertext)
 
     @staticmethod
-    def crack(ciphertext: str) -> list[tuple[int, str]]:
+    def crack(ciphertext: str, alphabet: str | None = None) -> list[tuple[int, str]]:
         """
         Attempt all possible shifts to decrypt ciphertext without knowing the key
         """
         results = []
         for shift in range(ALPHABET_SIZE):
-            cipher = CaesarCipher(key = shift)
+            cipher = CaesarCipher(key = shift, alphabet = alphabet)
             decrypted = cipher.decrypt(ciphertext)
             results.append((shift, decrypted))
         return results

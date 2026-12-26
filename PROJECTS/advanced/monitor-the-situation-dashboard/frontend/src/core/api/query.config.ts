@@ -13,6 +13,7 @@ const NO_RETRY_ERROR_CODES: readonly ApiErrorCode[] = [
   ApiErrorCode.AUTHORIZATION_ERROR,
   ApiErrorCode.NOT_FOUND,
   ApiErrorCode.VALIDATION_ERROR,
+  ApiErrorCode.NOTIFICATIONS_DISABLED,
 ] as const
 
 const shouldRetryQuery = (failureCount: number, error: Error): boolean => {
@@ -32,9 +33,9 @@ const calculateRetryDelay = (attemptIndex: number): number => {
 
 const handleQueryCacheError = (
   error: Error,
-  query: { state: { data: unknown } }
+  query: { state: { data: unknown }; meta?: Record<string, unknown> }
 ): void => {
-  if (query.state.data !== undefined) {
+  if (query.state.data !== undefined && query.meta?.quiet !== true) {
     const message =
       error instanceof ApiError
         ? error.getUserMessage()
@@ -56,6 +57,10 @@ const handleMutationCacheError = (
   }
 }
 
+// The dashboard polls in the background and shows a failure in its status dots.
+// A toast for every failed poll would cover a wall display during an outage.
+const QUIET = { quiet: true } as const
+
 export const QUERY_STRATEGIES = {
   standard: {
     staleTime: QUERY_CONFIG.STALE_TIME.USER,
@@ -76,6 +81,32 @@ export const QUERY_STRATEGIES = {
     staleTime: QUERY_CONFIG.STALE_TIME.USER,
     gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
     retry: QUERY_CONFIG.RETRY.NONE,
+  },
+  // Events wait while the snapshot is fetched, and the pauses between retries
+  // would count as fetching. So a failed snapshot is polled instead.
+  snapshot: {
+    staleTime: QUERY_CONFIG.STALE_TIME.STATIC,
+    gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
+    retry: QUERY_CONFIG.RETRY.NONE,
+    refetchOnMount: 'always',
+    refetchInterval: ({ state }: { state: { status: string } }) =>
+      state.status === 'error'
+        ? QUERY_CONFIG.REFETCH_INTERVAL.AFTER_FAILURE
+        : false,
+    meta: QUIET,
+  },
+  feed: {
+    staleTime: QUERY_CONFIG.STALE_TIME.FREQUENT,
+    gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
+    refetchOnMount: 'always',
+    refetchInterval: QUERY_CONFIG.REFETCH_INTERVAL.FEED,
+    meta: QUIET,
+  },
+  status: {
+    staleTime: QUERY_CONFIG.STALE_TIME.FREQUENT,
+    gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
+    refetchInterval: QUERY_CONFIG.REFETCH_INTERVAL.STATUS,
+    meta: QUIET,
   },
 } as const
 

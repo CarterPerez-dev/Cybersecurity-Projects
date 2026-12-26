@@ -7,12 +7,13 @@ generation through ONNX inference and score fusion
 
 test_full_training_produces_loadable_models generates a
 500-normal/200-attack synthetic dataset, runs the full
-TrainingOrchestrator pipeline with 3 epochs, verifies all
+TrainingOrchestrator pipeline with 3 epochs, requires the
+models to pass the quality gates, verifies all
 5 output files (ae.onnx, rf.onnx, if.onnx, scaler.json,
 threshold.json), loads models via InferenceEngine, runs
 batch prediction, normalizes and fuses per-model scores,
 blends with rule scores, and asserts all values are in
-[0, 1]. Validates passed_gates is a boolean
+[0, 1]
 
 Connects to:
   ml/orchestrator          - TrainingOrchestrator
@@ -61,6 +62,7 @@ class TestTrainingE2E:
         model_dir = tmp_path / "models"
         orch = TrainingOrchestrator(output_dir = model_dir, epochs = 3)
         result = orch.run(X, y)
+        assert result.passed_gates
 
         expected_files = [
             "ae.onnx",
@@ -99,6 +101,3 @@ class TestTrainingE2E:
 
             blended = blend_scores(fused, 0.0)
             assert 0.0 <= blended <= 1.0
-
-        assert result.passed_gates is not None
-        assert isinstance(result.passed_gates, bool)

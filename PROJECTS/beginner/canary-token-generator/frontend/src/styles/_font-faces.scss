@@ -1,0 +1,28 @@
+// ===================
+// ©AngelaMos | 2026
+// _font-faces.scss
+// ===================
+
+// nginx lets a browser keep a font for a year without asking again. A new
+// version needs a new file name, or returning visitors go on with the old one
+
+@font-face {
+  font-family: 'Archivo Black';
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/archivo-black-1.101.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Departure Mono';
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/departure-mono-1.500.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Space Grotesk';
+  font-weight: 300 700;
+  font-display: swap;
+  src: url('/fonts/space-grotesk-2.000.woff2') format('woff2');
+}

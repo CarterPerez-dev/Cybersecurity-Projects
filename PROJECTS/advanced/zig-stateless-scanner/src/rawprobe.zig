@@ -44,7 +44,7 @@ fn freshNonce() [nonce_len]u8 {
 }
 
 fn buildFrame(nonce: [nonce_len]u8) [frame_len]u8 {
-    var frame = [_]u8{0} ** frame_len;
+    var frame: [frame_len]u8 = @splat(0);
     @memcpy(frame[0..6], &probe_mac);
     @memcpy(frame[6..12], &probe_mac);
     std.mem.writeInt(u16, frame[12..14], probe_ethertype, .big);
@@ -147,7 +147,7 @@ test "carriesNonce matches only our tagged frame, rejects other traffic and wron
     try std.testing.expect(carriesNonce(&f, nonce));
     try std.testing.expect(!carriesNonce(&f, other));
 
-    var ip_frame = [_]u8{0} ** 60;
+    var ip_frame: [60]u8 = @splat(0);
     std.mem.writeInt(u16, ip_frame[12..14], 0x0800, .big);
     @memcpy(ip_frame[14..22], &nonce);
     try std.testing.expect(!carriesNonce(&ip_frame, nonce));

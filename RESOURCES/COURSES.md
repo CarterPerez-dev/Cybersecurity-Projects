@@ -6,13 +6,13 @@ Comprehensive list of free and premium learning platforms, courses, and training
 
 ### Free Learning Platforms
 
-- [Cybrary](https://www.cybrary.it) - Free cybersecurity courses
+- [Cybrary](https://www.cybrary.it) - Free introductory cybersecurity courses
 - [TryHackMe](https://tryhackme.com/) - Interactive hacking challenges
 - [Hack The Box](https://www.hackthebox.com/) - Penetration testing labs
 - [HackTheBox Academy](https://academy.hackthebox.com/) - Structured learning paths
-- [SANS Cyber Aces Online](https://www.cyberaces.org/) - Free tutorials
+- [SANS Free Cybersecurity Training](https://www.sans.org/cyberaces) - Free resources and learning videos
 - [Coursera](https://www.coursera.org/) - University-level courses
-- [edX Cybersecurity Programs](https://www.edx.org/professional-certificate/cybersecurity) - Professional certificates
+- [edX Cybersecurity Programs](https://www.edx.org/learn/cybersecurity) - Professional certificates
 - [freeCodeCamp](https://www.youtube.com/freecodecamp) - Free comprehensive courses
 - [Codecademy Cybersecurity](https://www.codecademy.com/catalog/subject/cybersecurity) - Interactive coding
 - [CertGames](https://certgames.com/) - Gamified certification prep in one place: 25,000+ practice questions, Learn lessons, guided projects, roadmaps, and AI tools. FREE
@@ -22,11 +22,11 @@ Comprehensive list of free and premium learning platforms, courses, and training
 - [Pluralsight](https://www.pluralsight.com/) - Tech skill development
 - [CBT Nuggets](https://www.cbtnuggets.com/) - Video training
 - [LinkedIn Learning](https://www.linkedin.com/learning/) - Professional development
-- [INE Security Courses](https://ine.com/learning/areas/security) - Cybersecurity specialization
+- [INE Security Courses](https://my.ine.com/area/3e1aa06f-2e9f-4789-b50d-aa027ad8dcfa) - Cybersecurity specialization
 - [Infosec Skills](https://www.infosecinstitute.com/skills/) - Hands-on labs
-- [Offensive Security (OffSec)](https://www.offensive-security.com/) - Advanced training
-- [TestOut](https://testoutce.com/) - Certification prep
-- [EC-Council CodeRed](https://codered.eccouncil.org/) - Interactive learning
+- [OffSec (formerly Offensive Security)](https://www.offsec.com/) - Advanced training
+- [CompTIA CertMaster (formerly TestOut LabSim)](https://www.comptia.org/en-us/resources/certmaster-training/) - Certification prep
+- [EC-Council CodeRed](https://coderedpro.com/) - Interactive learning
 - [ITPRO](https://www.acilearning.com/itpro/) - IT Professional training
 
 ---
@@ -36,17 +36,18 @@ Comprehensive list of free and premium learning platforms, courses, and training
 ### CompTIA Certification Courses
 
 **Security+:**
-- [CompTIA Security+ (SY0-701) Complete Course & Exam](https://www.udemy.com/course/securityplus)
+- [CompTIA Security+ (SY0-801) Complete Course & Practice Exam](https://www.udemy.com/course/securityplus)
 - [CompTIA Security+ (SY0-701) Practice Exams Set 1](https://www.udemy.com/course/comptia-security-sy0-701-practice-exams/)
 - [CompTIA Security+ (SY0-701) Practice Exams Set 2](https://www.udemy.com/course/comptia-security-sy0-701-practice-exams-2nd-edition/)
 - [TOTAL: CompTIA Security+ Certification Course + Exam SY0-701](https://www.udemy.com/course/total-comptia-security-plus/)
 
 **A+:**
-- [CompTIA A+ Core 1 (220-1101) Complete Course & Practice Exam](https://www.udemy.com/course/comptia-a-core-1/)
-- [CompTIA A+ Core 2 (220-1102) Complete Course & Practice Exam](https://www.udemy.com/course/comptia-a-core-2/)
-- [CompTIA A+ (220-1101) Core 1 Practice Exams](https://www.udemy.com/course/comptia-a-220-1101-core-1-practice-exams-new-for-2022/)
-- [CompTIA A+ (220-1102) Core 2 Practice Exams](https://www.udemy.com/course/comptia-a-220-1102-core-2-practice-exams-new-for-2022/)
-- [CompTIA A+ Core 1 & Core 2 - IT Cert Doctor - 2024](https://www.udemy.com/course/it-cert-doctor-comptia-a-220-1101-1102/)
+- [CompTIA A+ Core 1 (220-1201) Full Course & Practice Exam](https://www.udemy.com/course/comptia-a-core-1/)
+- [CompTIA A+ Core 2 (220-1202) Full Course & Practice Exam](https://www.udemy.com/course/comptia-a-core-2/)
+- [CompTIA A+ Core 1 (220-1201) 6 Practice Exams](https://www.udemy.com/course/comptia-a-core-1-220-1201-6-practice-exams/)
+- [CompTIA A+ Core 2 (220-1202) 6 Practice Exams](https://www.udemy.com/course/comptia-a-core-2-220-1202-6-practice-exams/)
+- [CompTIA A+ Core 1 (220-1201) - IT Cert Doctor - 2026](https://www.udemy.com/course/comptia-a-plus-core1-it-cert-doctor/)
+- [CompTIA A+ Core 2 (220-1202) - IT Cert Doctor - 2026](https://www.udemy.com/course/comptia-a-plus-core2-it-cert-doctor/)
 
 **Network+:**
 - [CompTIA Network+ (N10-009) Full Course & Practice Exam](https://www.udemy.com/course/comptia-network-009/)
@@ -54,8 +55,8 @@ Comprehensive list of free and premium learning platforms, courses, and training
 - [CompTIA Network+ (N10-009) 6 Full Practice Exams Set 2](https://www.udemy.com/course/comptia-network-n10-009-6-practice-exams-and-pbqs-set-2/)
 
 **CySA+:**
-- [CompTIA CySA+ (CS0-003) Complete Course & Practice Exam](https://www.udemy.com/course/comptia-cysa-003/)
-- [CompTIA CySA+ (CS0-003) Practice Exams](https://www.udemy.com/course/comptia-cysa-cs0-003-practice-exams/)
+- [CompTIA CySA+ (CS0-004) Complete Course & Practice Exam](https://www.udemy.com/course/comptia-cysa-003/)
+- [CompTIA CySA+ (CS0-004) Practice Exams](https://www.udemy.com/course/comptia-cysa-cs0-004-practice-exams/)
 
 **PenTest+:**
 - [CompTIA PenTest+ (PT0-003) Full Course & Practice Exam](https://www.udemy.com/course/pentestplus/)
@@ -63,11 +64,11 @@ Comprehensive list of free and premium learning platforms, courses, and training
 
 **SecurityX (formerly CASP+):**
 - [CompTIA SecurityX (CAS-005) Complete Course & Practice Exam](https://www.udemy.com/course/casp-plus/)
-- [CompTIA SecurityX (CAS-005) Practice Exam Prep](https://www.udemy.com/course/comptia-securityx-practice-exam-prep-new/)
+- [CompTIA SecurityX (CAS-005) 6 Practice Exams](https://www.udemy.com/course/comptia-securityx-cas-005-6-practice-exams/)
 
 **Linux+:**
-- [CompTIA Linux+ (XK0-005) Complete Course & Exam](https://www.udemy.com/course/comptia-linux/)
-- [CompTIA Linux+ (XK0-005) Practice Exams & Simulated PBQs](https://www.udemy.com/course/comptia-linux-exams/)
+- [CompTIA Linux+ (XK0-006) Complete Course & Exam](https://www.udemy.com/course/comptia-linux/)
+- [CompTIA Linux+ (XK0-006) 6 Practice Exams](https://www.udemy.com/course/comptia-linux-xk0-006-6-practice-exams/)
 
 ### Other Security Courses
 
@@ -78,10 +79,10 @@ Comprehensive list of free and premium learning platforms, courses, and training
 - [Complete Ethical Hacking & Cyber Security Masterclass Course](https://www.udemy.com/course/ethicalhackingcourse/)
 
 **Frameworks & Advanced:**
-- [Implementing the NIST Cybersecurity Framework (CSF)](https://www.udemy.com/course/nist-cybersecurity-framework/)
+- [Implement version 2 of NIST Cybersecurity Framework (CSF)](https://www.udemy.com/course/implement-version-2-of-nist-cybersecurity-framework/)
 - [ISC2 CISSP Full Course & Practice Exam](https://www.udemy.com/course/isc2-cissp-full-course-practice-exam/)
 - [ISC2 CISSP 6 Practice Exams](https://www.udemy.com/course/isc2-cissp-6-practice-exams/)
-- [The Complete Certified in Cybersecurity CC course ISC2 2024](https://www.udemy.com/course/certifiedincybersecurity/)
+- [The Complete Certified in Cybersecurity CC course ISC2 2026](https://www.udemy.com/course/certifiedincybersecurity/)
 
 ---
 
@@ -90,11 +91,12 @@ Comprehensive list of free and premium learning platforms, courses, and training
 ### Full Certification Courses
 
 **CompTIA:**
-- [CompTIA A+ Full Course (31+ Hours)](https://www.youtube.com/watch?v=1CZXXNKAY5o&list=PLejqXniG-4qmFqpxbWd7Oo235uH1ffG2x&index=5)
-- [CompTIA Network+ Full Course](https://www.youtube.com/watch?v=qiQR5rTSshw&list=PLejqXniG-4qmFqpxbWd7Oo235uH1ffG2x&index=6)
+- [CompTIA A+ 220-1201 Core 1 Full Course](https://www.youtube.com/watch?v=AIfIA7hEgrw&list=PLG49S3nxzAnnes8ZGI-OBlKEukHCX46N8)
+- [CompTIA A+ 220-1202 Core 2 Full Course](https://www.youtube.com/watch?v=IhcZqUs1IF8&list=PLG49S3nxzAnn7PDGQ17m5AYbDRhnW7vOb)
+- [CompTIA Network+ N10-009 Full Course](https://www.youtube.com/watch?v=k7IOn3TiUc8&list=PLG49S3nxzAnl_tQe3kvnmeMid0mjF8Le8)
 - [CompTIA Security+ SY0-701 Full Course](https://www.youtube.com/watch?v=KiEptGbnEBc&list=PLG49S3nxzAnl4QDVqK-hOnoqcSKEIDDuv)
-- [CompTIA CySA+ 2024 Crash Course (10+ Hours)](https://www.youtube.com/watch?v=qP9x0mucwVc&list=PLejqXniG-4qmFqpxbWd7Oo235uH1ffG2x&index=9)
-- [CASP+ Course](https://www.youtube.com/watch?v=vwNjLVpXNzk&list=PLCNmoXT8zexnJtDOdd8Owa8TAdSVVWF-J)
+- [CompTIA CySA+ CS0-004 Full Course](https://www.youtube.com/watch?v=BVkNS5NwaLg&list=PLKJGe-yb9iQb5LooGciLaZ-0dw5LEC8HC)
+- [SecurityX (formerly CASP+) CAS-005 Course](https://www.youtube.com/watch?v=yYrZy_uXs40&list=PLHSJ0vCAgLfiBkSnzML7O2GjV6kk5tmyI)
 
 **Ethical Hacking:**
 - [Ethical Hacking 15 Hours Course](https://www.youtube.com/watch?v=3FNYvj2U0HM&list=PLejqXniG-4qmFqpxbWd7Oo235uH1ffG2x&index=13)
@@ -116,7 +118,7 @@ Comprehensive list of free and premium learning platforms, courses, and training
 - [CompTIA Security+ PBQ](https://youtu.be/zfwxSmL4n6w?si=q5lXlvmViTK6TnSI)
 - [CompTIA Network+ PBQ](https://www.youtube.com/live/9cdL214y-u0?si=lCSxriFy636PbOnR)
 - [CompTIA CySA+ PBQ](https://www.youtube.com/live/0NMffWaxlmA?si=Rm9IBkZ04OAxFJtp)
-- [CompTIA CASP+ PBQ](https://www.youtube.com/live/eInvTuYBF3Q?si=Hbe4mWLd3X31AUkA)
+- [CompTIA SecurityX Practice Questions](https://www.youtube.com/watch?v=VSeb1ocTZUQ)
 
 ---
 
@@ -126,18 +128,17 @@ Comprehensive list of free and premium learning platforms, courses, and training
 
 **Official AWS:**
 - [AWS Cloud Practitioner Essentials (Free)](https://aws.amazon.com/training/learn-about/cloud-practitioner/)
-- [AWS Cloud Quest: Cloud Practitioner](https://aws.amazon.com/training/digital/aws-cloud-quest/)
-- [AWS Skill Builder - Free Learning Path](https://explore.skillbuilder.aws/learn/public/learning_plan/view/1/cloud-foundations-learning-plan)
+- [AWS Cloud Quest: Cloud Practitioner](https://skillbuilder.aws/learn/FU5WCYVGKY/aws-cloud-quest-cloud-practitioner/JF9TKU68GT)
+- [AWS Skill Builder - Free Learning Resources](https://skillbuilder.aws/search?page=1&accessTier=free)
 
 **Third-Party AWS Courses:**
-- [Ultimate AWS Certified Cloud Practitioner CLF-C02 2025](https://www.udemy.com/course/aws-certified-cloud-practitioner-new/)
-- [AWS Certified Cloud Practitioner YouTube Course](https://www.youtube.com/watch?v=SOTamWNgDKc)
-- [AWS Certified Cloud Practitioner 15 Hour FreeCodeCamp](https://www.youtube.com/watch?v=NhDYbskXRgc)
+- [Ultimate AWS Certified Cloud Practitioner CLF-C02 2027](https://www.udemy.com/course/aws-certified-cloud-practitioner-new/)
+- [AWS Certified Cloud Practitioner CLF-C02 2026 FreeCodeCamp](https://www.youtube.com/watch?v=7HKot-brXFE)
 
 ### Microsoft Azure
 
 - [Azure Fundamentals (AZ-900)](https://learn.microsoft.com/en-us/training/paths/az-900-describe-cloud-concepts/)
-- [Azure Security Engineer Associate](https://learn.microsoft.com/en-us/certifications/azure-security-engineer/)
+- [Cloud and AI Security Engineer Associate (SC-500)](https://learn.microsoft.com/en-us/credentials/certifications/cloud-and-ai-security-engineer-associate/)
 
 ### Google Cloud
 
@@ -146,8 +147,8 @@ Comprehensive list of free and premium learning platforms, courses, and training
 
 ### Other Cloud Platforms
 
-- [Oracle Cloud Infrastructure Foundations](https://education.oracle.com/oracle-cloud-infrastructure-foundations-2023-associate/pexam_1Z0-1085-23)
-- [IBM Cloud Essentials](https://www.ibm.com/training/badge/cloud-essentials)
+- [Oracle Cloud Infrastructure Foundations](https://mylearn.oracle.com/ou/learning-path/become-an-oci-foundations-associate-2026/163541)
+- [IBM Introduction to Cloud](https://cognitiveclass.ai/courses/introduction-to-cloud)
 
 ---
 
@@ -158,13 +159,13 @@ Comprehensive list of free and premium learning platforms, courses, and training
 - [SANS Institute](https://www.sans.org/) - Premium security training
 - [InfoSec Institute](https://www.infosecinstitute.com/) - Cybersecurity education
 - [OWASP](https://owasp.org) - Application security resources
-- [SANS Cyber Aces](https://www.cyberaces.org/) - Free tutorials
-- [Offensive Security](https://www.offensive-security.com/) - Advanced pentesting training
+- [SANS Free Cybersecurity Training](https://www.sans.org/cyberaces) - Free resources and learning videos
+- [OffSec (formerly Offensive Security)](https://www.offsec.com/) - Advanced pentesting training
 
 ### Academic Resources
 
 - [Professor Messer Website](https://www.professormesser.com/) - Free study materials and courses
-- [Cybrary CISSP Course (Free)](https://www.cybrary.it/course/cissp/)
+- [Cybrary CISSP Certification Prep Path (first module free)](https://www.cybrary.it/certification-prep-courses/certified-information-systems-security-professional)
 - [Study Notes and Theory CISSP Blog](https://www.studynotesandtheory.com/)
 
 ---
@@ -177,11 +178,11 @@ Comprehensive list of free and premium learning platforms, courses, and training
 - [HackTheBox](https://www.hackthebox.com/) - Realistic machines
 - [VulnHub](https://www.vulnhub.com/) - Downloadable VMs
 - [PentesterLab](https://pentesterlab.com/) - Web app focused
-- [Proving Grounds](https://www.offensive-security.com/labs/) - OSCP-like practice
+- [Proving Grounds](https://www.offsec.com/products/proving-grounds/) - OSCP-like practice
 
 ### CTF Platforms
 
-- [picoCTF](https://picoctf.org/) - Beginner-friendly CTF
+- [CyLab Security Academy (formerly picoCTF)](https://cylabacademy.org/) - Beginner-friendly CTF
 - [CTFtime](https://ctftime.org/) - CTF competition calendar
 - [OverTheWire](https://overthewire.org/) - War games
 
@@ -192,13 +193,13 @@ Comprehensive list of free and premium learning platforms, courses, and training
 ### CompTIA Study Materials
 
 - [SYBEX CompTIA Books](https://www.amazon.com/s?k=wiley+sybex+comptia) - Official study guides
-- [Notes: CompTIA A+, Network+ and Security+](https://www.udemy.com/course/comptia-a-1001-1002-study-notes/) - Study notes collection
+- [Professor Messer Course Notes: CompTIA A+, Network+ and Security+](https://www.professormesser.com/) - Study notes collection
 
 ### Reference Materials
 
 - [Digital Cloud Training AWS Cheat Sheets](https://digitalcloud.training/aws-cheat-sheets/)
 - [Tutorials Dojo AWS Exam Guide](https://tutorialsdojo.com/aws-cloud-practitioner-clf-c02-exam-guide/)
-- [wyzguys Cybersecurity Blog (CASP focused)](https://wyzguyscybersecurity.com/new-insights-for-the-casp-cas-004-exam/)
+- [CompTIA SecurityX (CAS-005) Exam Objectives](https://www.comptia.org/en-us/certifications/securityx/)
 
 ---
 

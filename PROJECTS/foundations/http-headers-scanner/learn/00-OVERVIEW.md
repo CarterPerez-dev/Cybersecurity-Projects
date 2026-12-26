@@ -21,7 +21,7 @@ That second list is what we care about here. It is called the **response headers
 If a website forgets to send these headers, real attacks become easier. A few examples that actually happened to real companies:
 
 - **Clickjacking.** Without `X-Frame-Options`, an attacker can load a victim's website inside a hidden iframe on a malicious page, trick you into clicking what looks like a button on the malicious page, but your click really lands on the victim's site. Used against Twitter, Facebook, and Adobe Flash settings in the 2008 to 2012 era.
-- **SSL stripping.** Without `Strict-Transport-Security`, an attacker on the same coffee shop wifi can downgrade your first visit to plain HTTP, sit in the middle, and read or change everything you send. Moxie Marlinspike demoed this at Black Hat 2009 and it is still effective on any site that forgets HSTS.
+- **SSL stripping.** Without `Strict-Transport-Security`, an attacker on the same coffee shop wifi can take any visit that starts on plain HTTP, keep it there, sit in the middle, and read or change everything you send. Moxie Marlinspike demoed this at Black Hat 2009. Without HSTS it still works whenever your browser falls back to plain HTTP because HTTPS does not answer. (Since version 154, from September 2026, Chrome at least asks you first.) The header protects you from your second visit on, because your browser has to see it once first. Only sites on the "preload list" that ships with browsers are protected from the start.
 - **MIME sniffing.** Without `X-Content-Type-Options: nosniff`, a browser may treat an uploaded file as something it is not (an "image" that the browser decides looks like HTML and runs as a script). Real attack against legacy IE that worked because the browser tried to be helpful.
 
 This scanner does NOT fix any of those. It just tells you whether a website is missing the headers that would have prevented them. That is the first useful job in security: knowing what is wrong before you can try to fix it.
@@ -52,36 +52,42 @@ After working through this project you should understand:
 ## What it looks like when you run it
 
 ```bash
-$ just run -- https://github.com
+$ just run -- https://shop.example.com/
 ```
 
-You will see something like this (colors are real in the terminal):
+That shop is made up, so the command will not work for you, but the output below is what the tool prints for a site like it (in the terminal it has colors):
 
 ```
-                  Headers for https://github.com/ (HTTP 200)
-┌─────────────────────────────┬─────────┬──────────┬─────────────────────────┐
-│ header                      │ status  │ severity │ note                    │
-├─────────────────────────────┼─────────┼──────────┼─────────────────────────┤
-│ Strict-Transport-Security   │ ok      │ high     │ Present and contains... │
-│ Content-Security-Policy     │ ok      │ high     │ Present                 │
-│ X-Content-Type-Options      │ ok      │ medium   │ Present and contains... │
-│ X-Frame-Options             │ ok      │ medium   │ Present                 │
-│ Referrer-Policy             │ ok      │ low      │ Present                 │
-│ Permissions-Policy          │ missing │ low      │ Header ... is not set   │
-└─────────────────────────────┴─────────┴──────────┴─────────────────────────┘
-╭─ Result ───────────────────╮
-│ Grade: A                   │
-│ Score: 95 / 100            │
-╰────────────────────────────╯
+Headers for https://shop.example.com/ (HTTP 200)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ header                    ┃ status  ┃ severity ┃ note                        ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Strict-Transport-Security │ ok      │ high     │ Present                     │
+│ Content-Security-Policy   │ ok      │ high     │ Present                     │
+│ X-Content-Type-Options    │ ok      │ medium   │ Present                     │
+│ X-Frame-Options           │ ok      │ medium   │ Browsers use the CSP        │
+│                           │         │          │ instead: `frame-ancestors   │
+│                           │         │          │ 'none'`                     │
+│ Referrer-Policy           │ weak    │ low      │ Present but not a safe      │
+│                           │         │          │ value (got `unsafe-url`)    │
+│ Permissions-Policy        │ missing │ low      │ Header `Permissions-Policy` │
+│                           │         │          │ is not set                  │
+└───────────────────────────┴─────────┴──────────┴─────────────────────────────┘
+╭─────────────────────────────────── Result ───────────────────────────────────╮
+│ Grade: A                                                                     │
+│ Score: 93 / 100                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 Recommendations:
-  • Permissions-Policy — Add: Permissions-Policy: camera=(), microphone=(), geolocation=()
+  - Referrer-Policy -> Add: Referrer-Policy: strict-origin-when-cross-origin
+  - Permissions-Policy -> Add: Permissions-Policy: camera=(), microphone=(),
+geolocation=()
 ```
 
 The big takeaways:
-- A green table row means "this header is set and useful."
-- A yellow row means "this header is set but the value is wrong" (for example, `Strict-Transport-Security` was sent but with `max-age=0`, which actively disables itself).
-- A red row means "this header is missing entirely."
+- A green `ok` means "this header is set and useful."
+- A yellow `weak` means "this header is set but the value does not protect anybody." Here the shop sends `Referrer-Policy: unsafe-url`, which asks your browser to tell other sites the full address of the page you came from.
+- A red `missing` means "this header is missing entirely."
 - The grade panel summarises everything into one letter so you can tell at a glance whether a site has its basics in order.
 
 ## Who this is for
@@ -100,20 +106,23 @@ You do NOT need to know in advance:
 
 ## Prerequisites in real terms
 
-**Software you need installed on your computer.** All three are free.
+**What you need before you start.**
 
-- **Python 3.13 or newer.** Python is the programming language this is written in. Version 3.13 added some of the syntax we use. If you have an older Python (3.10, 3.11, 3.12) you will get errors. Check with `python3 --version`.
-- **A terminal.** Mac and Linux have one built in (Terminal.app or any of dozens on Linux). Windows users should install Windows Terminal from the Microsoft Store, or use the one inside VS Code.
-- **A working internet connection.** The scanner makes one real HTTPS request to whatever URL you point it at.
+- **A terminal that runs bash.** Mac and Linux have one built in (Terminal.app or any of dozens on Linux). On Windows, use Git Bash (it comes with [Git for Windows](https://git-scm.com)) or WSL. PowerShell cannot run `install.sh`.
+- **A working internet connection.** The install script downloads a few tools, and the scanner makes one real HTTPS request to whatever URL you point it at.
+- **`curl`.** The install script downloads with it. If you don't have it, the script stops and shows you the command that installs it.
 
 The install script (`install.sh`) will set up everything else for you: `uv` (a Python package manager), `just` (a command runner), a virtual environment, and all the libraries this project uses.
+
+**You do not have to install Python yourself.** Python is the programming language this is written in, and the project uses version 3.13 or newer. `uv` looks for one on your computer and downloads one if it finds none. If you already have an older Python, leave it alone. The two do not get in each other's way.
 
 ## Quick start
 
 From the project folder:
 
 ```bash
-# One-shot install. Sets up Python tooling, installs dependencies.
+# One-shot install. Sets up Python tooling, installs dependencies, and
+# runs the tests to confirm the code works on your machine.
 ./install.sh
 
 # Scan a real site.
@@ -122,20 +131,23 @@ just run -- https://example.com
 # Add a custom timeout if a site is slow to respond.
 just run -- https://github.com --timeout 5
 
-# Run the tests to confirm the code works on your machine.
+# Run the tests again whenever you change something.
 just test
 ```
+
+If the script had to install `uv` or `just`, it ends by telling you to open a new terminal. Do that. A terminal reads its list of command folders once, when it starts, so the old one does not know about the new folder yet.
 
 If `./install.sh` errors out with "permission denied," run `chmod +x install.sh` first to mark the file as executable, then try again.
 
 ## Project layout
 
-The whole project is intentionally small. Two Python files plus tooling.
+The whole project is intentionally small. One Python file for the scanner, two for its tests, plus tooling.
 
 ```
 http-headers-scanner/
 ├── http_headers_scanner.py        the actual scanner: rules, scoring, CLI
 ├── test_http_headers_scanner.py   tests for the scanner
+├── test_scripts.py                tests for install.sh and `just run` (skip these at first)
 ├── pyproject.toml                 project metadata + dependency list
 ├── uv.lock                        exact versions of every dependency
 ├── justfile                       shortcut commands (just test, just run, etc.)
@@ -153,17 +165,19 @@ Everything important lives in **one Python file** (`http_headers_scanner.py`). T
 
 ## Common first-time issues
 
-**`python3: command not found`**
-You probably have Python installed but under a different name. Try `python --version`. If that says 3.13+, edit `install.sh` and replace `python3` with `python`. If neither works, install Python from python.org (or `brew install python@3.13` on Mac, `sudo apt install python3.13` on Debian/Ubuntu).
-
 **`./install.sh: Permission denied`**
 The file is not marked as executable. Run `chmod +x install.sh` and try again.
 
-**`just: command not found` after install**
-The install script puts `just` in `~/.local/bin`. That folder may not be on your PATH in a fresh terminal. Either restart your terminal or run `export PATH="$HOME/.local/bin:$PATH"`. To make it permanent, add that line to `~/.bashrc` or `~/.zshrc`.
+**`just: command not found` or `uv: command not found`**
+Open a new terminal and try again. The install script puts both tools in `~/.local/bin` and adds that folder to your PATH (the list of folders your terminal searches for commands), but only terminals you open afterwards notice.
 
-**Network errors when scanning a real URL**
-If you are behind a corporate firewall or VPN, some sites may refuse to respond, or they may block the scanner's default User-Agent. That is not a bug in the code, it is the world being annoying. Try a different URL like `https://example.com` first to confirm the basic plumbing works.
+Did the script say "Could not write to" and the name of a file? Then it was not allowed to change the file that sets up your PATH. Usually that file belongs to `root`, because it was created with `sudo`. `sudo chown "$USER" ~/.bashrc` gives it back to you (use the file name from the message). Then run `./install.sh` again. It is safe to repeat, and it only does what is not done yet.
+
+**Tests fail right after install**
+The last thing `./install.sh` checks is that every test passes. If one doesn't, a file has probably changed by accident: `git status` lists the files that differ from the original. (Downloaded a ZIP instead of using git? Unpack it again.) If nothing has changed, rebuild the virtual environment with `just clean` and then `just setup`.
+
+**`Request failed:` when scanning a real URL**
+The rest of the line says why. If you are behind a corporate firewall or VPN, some sites may refuse to respond, or they may block the scanner's default User-Agent. That is not a bug in the code, it is the world being annoying. Try a different URL like `https://example.com` first to confirm the basic plumbing works.
 
 ## Where to go next
 

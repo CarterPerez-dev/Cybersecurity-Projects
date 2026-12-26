@@ -16,6 +16,8 @@ const (
 	maxSupportedVersion  = 10
 	baseSymbolSize       = 21
 	versionSizeStep      = 4
+	numericGroupDigits   = 3
+	numericGroupBits     = 10
 )
 
 type blockGroup struct {
@@ -75,6 +77,14 @@ func (v qrVersion) totalCodewords() int {
 	n := 0
 	for _, g := range v.groups {
 		n += g.count * g.total
+	}
+	return n
+}
+
+func (v qrVersion) dataCodewords() int {
+	n := 0
+	for _, g := range v.groups {
+		n += g.count * g.data
 	}
 	return n
 }

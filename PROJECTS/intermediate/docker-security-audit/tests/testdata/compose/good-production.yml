@@ -26,9 +26,6 @@ services:
       - ALL
     cap_add:
       - NET_BIND_SERVICE
-      - CHOWN
-      - SETGID
-      - SETUID
 
     # Resource limits
     deploy:
@@ -36,6 +33,7 @@ services:
         limits:
           cpus: '0.5'
           memory: 512M
+          pids: 100
         reservations:
           cpus: '0.25'
           memory: 256M
@@ -57,7 +55,7 @@ services:
 
     # Only necessary ports
     ports:
-      - "80:80"
+      - "8080:80"
 
     # Safe volume mounts
     volumes:
@@ -87,6 +85,7 @@ services:
         limits:
           cpus: '1.0'
           memory: 1G
+          pids: 200
         reservations:
           cpus: '0.5'
           memory: 512M

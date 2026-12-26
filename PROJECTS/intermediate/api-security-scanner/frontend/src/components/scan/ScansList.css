@@ -116,6 +116,11 @@
   color: white;
 }
 
+.scans-list__vuln-badge--unknown {
+  background: var(--color-unknown);
+  color: white;
+}
+
 .scans-list__view-link {
   color: var(--color-accent-primary);
   text-decoration: none;

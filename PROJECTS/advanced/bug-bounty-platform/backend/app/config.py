@@ -8,7 +8,6 @@ from typing import Literal
 from functools import lru_cache
 
 from pydantic import (
-    EmailStr,
     Field,
     RedisDsn,
     SecretStr,
@@ -26,34 +25,49 @@ from core.constants import (
     ASSET_DESCRIPTION_MAX_LENGTH,
     ASSET_IDENTIFIER_MAX_LENGTH,
     BIO_MAX_LENGTH,
+    COMMENTS_PER_PAGE,
     COMMENT_MAX_LENGTH,
     COMPANY_NAME_MAX_LENGTH,
     CURRENCY_MAX_LENGTH,
     CWE_ID_MAX_LENGTH,
+    DEVELOPMENT_KEY_PREFIX,
     DEVICE_ID_MAX_LENGTH,
     DEVICE_NAME_MAX_LENGTH,
     EMAIL_MAX_LENGTH,
     FILENAME_MAX_LENGTH,
     FULL_NAME_MAX_LENGTH,
+    INTEGER_MAX,
     IP_ADDRESS_MAX_LENGTH,
     MIME_TYPE_MAX_LENGTH,
+    PASSWORD_HASHING_THREADS,
     PASSWORD_HASH_MAX_LENGTH,
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
+    PROGRAM_ASSETS_MAX,
     PROGRAM_DESCRIPTION_MAX_LENGTH,
+    PROGRAM_EXCERPT_LENGTH,
     PROGRAM_NAME_MAX_LENGTH,
     PROGRAM_RULES_MAX_LENGTH,
+    PROGRAM_SLUGS_RESERVED,
     PROGRAM_SLUG_MAX_LENGTH,
+    PYDANTIC_MESSAGE_PREFIX,
+    REDIS_TIMEOUT_SECONDS,
     REPORT_DESCRIPTION_MAX_LENGTH,
     REPORT_IMPACT_MAX_LENGTH,
     REPORT_STEPS_MAX_LENGTH,
     REPORT_TITLE_MAX_LENGTH,
+    ROOT_PATH,
+    SQLSTATE_DEADLOCK_DETECTED,
+    SQLSTATE_FOREIGN_KEY_VIOLATION,
+    SQLSTATE_UNIQUE_VIOLATION,
     STORAGE_PATH_MAX_LENGTH,
     TOKEN_HASH_LENGTH,
+    TOKEN_REUSE_GRACE_SECONDS,
     WEBSITE_MAX_LENGTH,
 )
 from core.enums import (
     AssetType,
+    Currency,
     Environment,
     HealthStatus,
     ProgramStatus,
@@ -64,6 +78,7 @@ from core.enums import (
     TokenType,
     UserRole,
 )
+from core.field_types import NormalizedEmail
 
 
 __all__ = [
@@ -72,32 +87,47 @@ __all__ = [
     "ASSET_DESCRIPTION_MAX_LENGTH",
     "ASSET_IDENTIFIER_MAX_LENGTH",
     "BIO_MAX_LENGTH",
+    "COMMENTS_PER_PAGE",
     "COMMENT_MAX_LENGTH",
     "COMPANY_NAME_MAX_LENGTH",
     "CURRENCY_MAX_LENGTH",
     "CWE_ID_MAX_LENGTH",
+    "DEVELOPMENT_KEY_PREFIX",
     "DEVICE_ID_MAX_LENGTH",
     "DEVICE_NAME_MAX_LENGTH",
     "EMAIL_MAX_LENGTH",
     "FILENAME_MAX_LENGTH",
     "FULL_NAME_MAX_LENGTH",
+    "INTEGER_MAX",
     "IP_ADDRESS_MAX_LENGTH",
     "MIME_TYPE_MAX_LENGTH",
+    "PASSWORD_HASHING_THREADS",
     "PASSWORD_HASH_MAX_LENGTH",
     "PASSWORD_MAX_LENGTH",
     "PASSWORD_MIN_LENGTH",
+    "PROGRAM_ASSETS_MAX",
     "PROGRAM_DESCRIPTION_MAX_LENGTH",
+    "PROGRAM_EXCERPT_LENGTH",
     "PROGRAM_NAME_MAX_LENGTH",
     "PROGRAM_RULES_MAX_LENGTH",
+    "PROGRAM_SLUGS_RESERVED",
     "PROGRAM_SLUG_MAX_LENGTH",
+    "PYDANTIC_MESSAGE_PREFIX",
+    "REDIS_TIMEOUT_SECONDS",
     "REPORT_DESCRIPTION_MAX_LENGTH",
     "REPORT_IMPACT_MAX_LENGTH",
     "REPORT_STEPS_MAX_LENGTH",
     "REPORT_TITLE_MAX_LENGTH",
+    "ROOT_PATH",
+    "SQLSTATE_DEADLOCK_DETECTED",
+    "SQLSTATE_FOREIGN_KEY_VIOLATION",
+    "SQLSTATE_UNIQUE_VIOLATION",
     "STORAGE_PATH_MAX_LENGTH",
     "TOKEN_HASH_LENGTH",
+    "TOKEN_REUSE_GRACE_SECONDS",
     "WEBSITE_MAX_LENGTH",
     "AssetType",
+    "Currency",
     "Environment",
     "HealthStatus",
     "ProgramStatus",
@@ -123,17 +153,19 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file = _ENV_FILE,
         env_file_encoding = "utf-8",
+        env_ignore_empty = True,
         case_sensitive = False,
         extra = "ignore",
+        hide_input_in_errors = True,
     )
 
     APP_NAME: str = "bug-bounty-platform"
     APP_VERSION: str = "1.0.0"
-    APP_SUMMARY: str = "Developed CarterPerez-dev"
-    APP_DESCRIPTION: str = "FastAPI async first boilerplate - JWT, Asyncdb, PostgreSQL"
+    APP_SUMMARY: str = "Developed by CarterPerez-dev"
+    APP_DESCRIPTION: str = "Bug bounty programs, vulnerability reports, triage and bounties"
     APP_CONTACT_NAME: str = "AngelaMos LLC"
     APP_CONTACT_EMAIL: str = "support@certgames.com"
-    APP_LICENSE_NAME: str = "MIT"
+    APP_LICENSE_NAME: str = "AGPL-3.0"
     APP_LICENSE_URL: str = "https://github.com/CarterPerez-dev/Cybersecurity-Projects/blob/main/LICENSE"
 
     ENVIRONMENT: Environment = Environment.DEVELOPMENT
@@ -144,8 +176,8 @@ class Settings(BaseSettings):
     RELOAD: bool = True
 
     DATABASE_URL: PostgresDsn
-    DB_POOL_SIZE: int = Field(default = 20, ge = 5, le = 100)
-    DB_MAX_OVERFLOW: int = Field(default = 10, ge = 0, le = 50)
+    DB_POOL_SIZE: int = Field(default = 15, ge = 5, le = 100)
+    DB_MAX_OVERFLOW: int = Field(default = 5, ge = 0, le = 50)
     DB_POOL_TIMEOUT: int = Field(default = 30, ge = 10)
     DB_POOL_RECYCLE: int = Field(default = 1800, ge = 300)
 
@@ -154,11 +186,11 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default = 15, ge = 5, le = 60)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default = 7, ge = 1, le = 30)
 
-    ADMIN_EMAIL: EmailStr | None = None
+    ADMIN_EMAIL: NormalizedEmail | None = None
 
     REDIS_URL: RedisDsn | None = None
 
-    CORS_ORIGINS: list[str] = ["*"]
+    CORS_ORIGINS: list[str] = []
     CORS_ALLOW_CREDENTIALS: bool = True
     CORS_ALLOW_METHODS: list[str] = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
     CORS_ALLOW_HEADERS: list[str] = ["*"]
@@ -173,12 +205,27 @@ class Settings(BaseSettings):
     LOG_JSON_FORMAT: bool = True
 
     @model_validator(mode = "after")
-    def validate_production_settings(self) -> "Settings":
+    def validate_security_settings(self) -> "Settings":
         """
-        Enforce security constraints in production environment.
+        Refuse settings that would leave the deployment open
         """
         if self.ENVIRONMENT == Environment.PRODUCTION and self.DEBUG:
             raise ValueError("DEBUG must be False in production")
+
+        secret_key = self.SECRET_KEY.get_secret_value()
+        if (secret_key.startswith(DEVELOPMENT_KEY_PREFIX)
+                and self.ENVIRONMENT != Environment.DEVELOPMENT):
+            raise ValueError(
+                "SECRET_KEY is a public development key, "
+                "generate one with: openssl rand -hex 32"
+            )
+
+        if self.CORS_ALLOW_CREDENTIALS and "*" in self.CORS_ORIGINS:
+            raise ValueError(
+                "CORS_ORIGINS cannot be * while CORS_ALLOW_CREDENTIALS is on, "
+                "list the origins that need access"
+            )
+
         return self
 
 

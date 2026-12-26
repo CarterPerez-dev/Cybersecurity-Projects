@@ -57,6 +57,48 @@ func TestHandler_PerIPCap_RejectsBeyondLimit(t *testing.T) {
 	}
 }
 
+func TestHandler_PerIPCap_CountsAnIPv6NetworkAsOneClient(t *testing.T) {
+	const accepted, refused = http.StatusSwitchingProtocols,
+		http.StatusTooManyRequests
+	srv := httptest.NewServer(ws.NewHandlerWithConfig(ws.HandlerConfig{
+		Hub:              ws.NewHub(ws.HubConfig{}),
+		MaxConnsPerIP:    2,
+		TrustedProxyHops: 1,
+	}))
+	defer srv.Close()
+	connect := func(ip string) (*cdrws.Conn, int) {
+		c, resp, err := cdrws.Dial(
+			t.Context(),
+			"ws"+strings.TrimPrefix(srv.URL, "http"),
+			&cdrws.DialOptions{HTTPHeader: http.Header{
+				"X-Forwarded-For": {ip},
+			}},
+		)
+		if resp == nil {
+			t.Error(err)
+			return nil, 0
+		}
+		return c, resp.StatusCode
+	}
+
+	first, status := connect("2001:db8:1:2::1")
+	require.Equal(t, accepted, status)
+	for ip, want := range map[string]int{
+		"2001:db8:1:2:ffff::1": accepted, "2001:db8:1:3::1": accepted,
+	} {
+		_, status = connect(ip)
+		require.Equal(t, want, status, ip)
+	}
+	_, status = connect("2001:db8:1:2::3")
+	require.Equal(t, refused, status)
+
+	require.NoError(t, first.CloseNow())
+	require.Eventually(t, func() bool {
+		_, status := connect("2001:db8:1:2::3")
+		return status == accepted
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func TestHandler_HubCapacity_RefusesNewConn(t *testing.T) {
 	hub := ws.NewHub(ws.HubConfig{MaxSubscribers: 1})
 	h := ws.NewHandlerWithConfig(ws.HandlerConfig{

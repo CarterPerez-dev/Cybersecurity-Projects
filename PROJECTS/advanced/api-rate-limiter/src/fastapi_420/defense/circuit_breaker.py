@@ -5,25 +5,32 @@ circuit_breaker.py
 Global circuit breaker for API-wide DDoS protection
 
 Tracks total request volume across all clients. When the count
-exceeds a threshold within a time window, the circuit opens and
-blocks all incoming requests until a recovery period passes.
-After recovery, enters a half-open state that lets a limited
-number of requests through to test if conditions have improved.
-If those succeed, the circuit closes again and normal traffic
-resumes.
+reaches a threshold within a time window, the circuit opens and
+blocks all incoming requests until a recovery period passes, and at
+least until that window ends, because its count cannot go down.
+Then the count of the current window decides again: if it is full as
+well, the circuit stays open, and otherwise it closes and normal
+traffic resumes. There is no half-open state, because the breaker
+trips on volume and a few trial requests would say nothing about
+that.
+
+The count is in the storage, so workers that share a Redis add up.
+Whether the circuit is open is decided and remembered by each
+process, which is why a rejection costs no storage call.
 
 Key exports:
   CircuitBreaker - tracks state with check(), record_request(),
-    reset(), and exposes is_open and current_state
+    reset(), and exposes is_open, open_for and current_state. Built
+    from settings via from_settings() classmethod
 
 Connects to:
-  types.py - imports CircuitState, DefenseMode
+  config.py - reads RateLimiterSettings (TYPE_CHECKING)
+  types.py - imports CircuitState, DefenseMode, Layer, RateLimitKey
 """
 
 from __future__ import annotations
 
 import time
-import asyncio
 import logging
 from dataclasses import (
     field,
@@ -31,10 +38,11 @@ from dataclasses import (
 )
 from typing import TYPE_CHECKING
 
-from fastapi_420.types import CircuitState, DefenseMode
+from fastapi_420.types import CircuitState, DefenseMode, Layer, RateLimitKey
 
 if TYPE_CHECKING:
-    from fastapi_420.storage import Storage
+    from fastapi_420.config import RateLimiterSettings
+    from fastapi_420.types import StorageBackend
 
 
 logger = logging.getLogger("fastapi_420")
@@ -52,73 +60,81 @@ class CircuitBreaker:
     window_seconds: int = 60
     recovery_time: int = 30
     defense_mode: DefenseMode = DefenseMode.ADAPTIVE
+    counter_key: str = "circuit:global:requests"
 
     _state: CircuitState = field(default_factory = CircuitState)
-    _lock: asyncio.Lock = field(default_factory = asyncio.Lock)
-    _counter_key: str = "circuit:global:requests"
 
-    async def check(self, storage: Storage) -> bool:
+    @classmethod
+    def from_settings(cls, settings: RateLimiterSettings) -> CircuitBreaker:
+        """
+        Create a circuit breaker from settings
+
+        Apps that share a Redis have different key prefixes, and a flood
+        on one of them does not open the circuit of the others
+        """
+        defense = settings.defense
+        return cls(
+            threshold = defense.CIRCUIT_THRESHOLD,
+            window_seconds = defense.CIRCUIT_WINDOW,
+            recovery_time = defense.CIRCUIT_RECOVERY_TIME,
+            defense_mode = defense.MODE,
+            counter_key = RateLimitKey(
+                prefix = settings.KEY_PREFIX,
+                version = settings.KEY_VERSION,
+                layer = Layer.GLOBAL,
+                endpoint = "circuit",
+                identifier = "requests",
+                window = defense.CIRCUIT_WINDOW,
+            ).build(),
+        )
+
+    async def check(self, storage: StorageBackend) -> bool:
         """
         Check if circuit is allowing requests
 
-        Returns True if requests should be allowed
+        Returns True if requests should be allowed. Requests are not held
+        up while one of them waits for the count, so another one may have
+        opened the circuit by the time it arrives.
         """
-        async with self._lock:
-            now = time.time()
+        if self.open_for > 0:
+            return False
 
-            if self._state.is_open:
-                if now - self._state.last_failure_time >= self.recovery_time:
-                    await self._enter_half_open()
-                    return True
-                return False
+        window = await storage.get_window_state(
+            key = self.counter_key,
+            window_seconds = self.window_seconds,
+        )
+        if self.open_for > 0:
+            return False
 
-            request_count = await self._get_request_count(storage)
-            self._state.total_requests_in_window = request_count
+        self._state.total_requests_in_window = window.current_count
+        if window.current_count >= self.threshold:
+            self._trip((window.current_window + 1) * self.window_seconds)
+            return False
 
-            if request_count >= self.threshold:
-                await self._trip(now)
-                return False
+        if self._state.is_open:
+            self._state.is_open = False
+            logger.info("Circuit breaker closed")
+        return True
 
-            return True
-
-    async def record_request(self, storage: Storage) -> None:
+    async def record_request(self, storage: StorageBackend) -> None:
         """
         Record a request in the circuit breaker counter
         """
-        now = time.time()
-        window = int(now // self.window_seconds)
-        key = f"{self._counter_key}:{window}"
-
-        await storage.increment(
-            key = key,
+        await storage.increment_fixed_window(
+            key = self.counter_key,
             window_seconds = self.window_seconds,
-            limit = self.threshold * 10,
-            timestamp = now,
+            limit = self.threshold,
         )
 
-    async def _get_request_count(self, storage: Storage) -> int:
-        """
-        Get current request count in window
-        """
-        now = time.time()
-        window = int(now // self.window_seconds)
-        key = f"{self._counter_key}:{window}"
-
-        state = await storage.get_window_state(
-            key = key,
-            window_seconds = self.window_seconds,
-        )
-
-        return state.current_count
-
-    async def _trip(self, now: float) -> None:
+    def _trip(self, window_end: float) -> None:
         """
         Trip the circuit breaker
         """
+        now = time.time()
         self._state.is_open = True
         self._state.last_failure_time = now
+        self._state.open_until = max(now + self.recovery_time, window_end)
         self._state.failure_count += 1
-        self._state.half_open_requests = 0
 
         logger.warning(
             "Circuit breaker tripped",
@@ -129,20 +145,12 @@ class CircuitBreaker:
             },
         )
 
-    async def _enter_half_open(self) -> None:
-        """
-        Enter half-open state for recovery testing
-        """
-        self._state.half_open_requests = 0
-        logger.info("Circuit breaker entering half-open state")
-
     async def reset(self) -> None:
         """
         Reset circuit breaker to closed state
         """
-        async with self._lock:
-            self._state = CircuitState()
-            logger.info("Circuit breaker reset to closed state")
+        self._state = CircuitState()
+        logger.info("Circuit breaker reset to closed state")
 
     @property
     def is_open(self) -> bool:
@@ -150,6 +158,13 @@ class CircuitBreaker:
         Check if circuit is open
         """
         return self._state.is_open
+
+    @property
+    def open_for(self) -> float:
+        """
+        Get how many seconds are left until the count decides again
+        """
+        return max(0.0, self._state.open_until - time.time())
 
     @property
     def current_state(self) -> CircuitState:

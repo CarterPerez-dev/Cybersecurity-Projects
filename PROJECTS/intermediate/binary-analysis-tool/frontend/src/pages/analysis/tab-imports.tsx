@@ -9,11 +9,16 @@
 // Group sections (tracked via openLibs Set state),
 // each showing function name, hex address, ordinal,
 // and threat tags with suspicious row highlighting via
-// ImportRow. Above the import groups, suspicious API
+// ImportRow. The symbols of an ELF file do not name a
+// library, because the loader takes them from the first
+// one that has them, and are grouped as ANY_LIBRARY.
+// Above the import groups, suspicious API
 // combinations render as alert cards with name, MITRE
-// ID pill, severity badge (styled per level), description,
-// and matched API tags. Below, an exports section shows
-// name, address, ordinal, and forward target in a
+// ID pill (if a technique describes the combination),
+// severity badge (styled per level), description, and
+// matched API tags. Below, an exports section shows
+// the listed and total counts, and the name, address,
+// ordinal, and forward target of each export in a
 // standard data table. All addresses formatted via
 // formatHex, with PAGE_SIZE-less full rendering since
 // import counts are typically manageable
@@ -31,6 +36,8 @@ import { useState } from 'react'
 import type { AnalysisResponse, ImportEntry } from '@/api'
 import { formatHex } from '@/core/lib'
 import styles from './analysis.module.scss'
+
+const ANY_LIBRARY = 'ANY LIBRARY'
 
 function ImportRow({ entry }: { entry: ImportEntry }): React.ReactElement {
   return (
@@ -74,7 +81,7 @@ function LibraryGroup({
   return (
     <div className={styles.libraryGroup}>
       <button type="button" className={styles.libraryHeader} onClick={onToggle}>
-        <span className={styles.libraryName}>{library}</span>
+        <span className={styles.libraryName}>{library || ANY_LIBRARY}</span>
         <span className={styles.libraryMeta}>
           {imports.length} imports
           {suspiciousCount > 0 && (
@@ -155,7 +162,9 @@ export function TabImports({
               <div key={combo.name} className={styles.alertCard}>
                 <div className={styles.alertHeader}>
                   <span className={styles.alertName}>{combo.name}</span>
-                  <span className={styles.mitrePill}>{combo.mitre_id}</span>
+                  {combo.mitre_id && (
+                    <span className={styles.mitrePill}>{combo.mitre_id}</span>
+                  )}
                   <span
                     className={`${styles.severityBadge} ${styles[`severity${combo.severity}`]}`}
                   >
@@ -194,7 +203,7 @@ export function TabImports({
       {imp.exports.length > 0 && (
         <section className={styles.overviewSection}>
           <span className={styles.sectionLabel}>
-            EXPORTS ({imp.exports.length})
+            EXPORTS ({imp.exports.length} / {imp.statistics.total_exports})
           </span>
           <div className={styles.tableWrap}>
             <table className={styles.dataTable}>

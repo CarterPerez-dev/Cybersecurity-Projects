@@ -5,7 +5,7 @@ provenance.py
 
 from not_sandboxed import config
 from not_sandboxed.context import Context, Trust
-from not_sandboxed.normalize.views import readings, strip_noise
+from not_sandboxed.normalize.views import readings, skeleton
 from not_sandboxed.policy import Policy
 from not_sandboxed.verdict import Finding, Severity
 
@@ -28,12 +28,12 @@ class ProvenanceLayer:
         nonce, which it has no legitimate way to know
         """
         findings: list[Finding] = []
-        needle = strip_noise(ctx.nonce).casefold()
+        needle = skeleton(ctx.nonce)
 
         for index, span in enumerate(ctx.spans):
             if span.trust is not Trust.DATA:
                 continue
-            if self._carries(span.text, needle):
+            if any(self._carries(text, needle) for text in span.written):
                 findings.append(
                     Finding(
                         layer = config.LAYER_PROVENANCE,
@@ -49,6 +49,6 @@ class ProvenanceLayer:
 
     def _carries(self, text: str, needle: str) -> bool:
         return any(
-            needle in strip_noise(reading).casefold()
-            for reading in readings(text, config.MAX_INGRESS_VARIANTS)
+            needle in skeleton(reading)
+            for reading in readings(text, config.MAX_INGRESS_VARIANTS).texts
         )

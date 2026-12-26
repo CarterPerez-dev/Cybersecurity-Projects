@@ -35,9 +35,10 @@ goes to INPUT. If the destination is somewhere else and IP forwarding is enabled
                       v              v
               +----------+    +-----------+
               |  INPUT   |    |  FORWARD  |
-              | filter,  |    | filter,   |
               | mangle,  |    | mangle,   |
-              | security |    | security  |
+              | filter,  |    | filter,   |
+              | security,|    | security  |
+              | nat      |    |           |
               +----------+    +-----------+
                    |                |
                    v                v
@@ -79,7 +80,7 @@ Netfilter organizes rules into five tables, each with a specific job:
 | Table | Purpose | Available Chains |
 |-------|---------|-----------------|
 | **filter** | Accept/drop/reject decisions | INPUT, FORWARD, OUTPUT |
-| **nat** | Network Address Translation | PREROUTING, OUTPUT, POSTROUTING |
+| **nat** | Network Address Translation | PREROUTING, INPUT, OUTPUT, POSTROUTING |
 | **mangle** | Packet header modification (TTL, TOS, marking) | All five |
 | **raw** | Bypass connection tracking | PREROUTING, OUTPUT |
 | **security** | SELinux/AppArmor labeling | INPUT, FORWARD, OUTPUT |
@@ -87,6 +88,12 @@ Netfilter organizes rules into five tables, each with a specific job:
 The `fwrule` tool models all five in its `Table` enum (`src/models/models.v`),
 but the vast majority of real-world rulesets live in `filter`. That is where
 accept/drop decisions happen, and where misconfigurations cause breaches.
+
+The same chain name in two tables means two separate chains, each with its own
+rules and its own policy. An `iptables-save` dump usually contains `:INPUT DROP`
+under `*filter` and `:INPUT ACCEPT` under `*nat`, and the second says nothing
+about filtering. `fwrule` writes the filter chain as `INPUT` and the other one as
+`nat INPUT` so they cannot be mixed up.
 
 The `raw` table deserves a note: rules here run before conntrack, so you can
 mark high-volume traffic (like DNS on a busy resolver) with `NOTRACK` to skip
@@ -134,7 +141,7 @@ Limitations worth knowing:
 ### nftables: The Replacement
 
 `nftables` replaced iptables starting with Linux 3.13 (2014). Debian 10+,
-RHEL 8+, Fedora 18+, and Ubuntu 20.10+ all default to it. The same ruleset
+RHEL 8+, Fedora 32+, and Ubuntu 20.10+ all default to it. The same ruleset
 in nftables syntax:
 
 ```
@@ -174,7 +181,7 @@ hash lookup instead of walking three rules sequentially.
 
 ### Why Both Still Exist
 
-nftables ships with a compatibility layer (`iptables-nft`) that translates
+iptables itself ships with a compatibility layer (`iptables-nft`) that translates
 iptables commands into nftables rules behind the scenes. Many distributions
 install this by default, so running `iptables` actually creates nftables rules
 without the user knowing. This is why you can run `iptables -L` on a modern
@@ -182,7 +189,9 @@ system and see rules, then run `nft list ruleset` and see the same rules in
 nftables format.
 
 The `fwrule export` command handles conversion between formats, which is useful
-during migration.
+during migration. It refuses a ruleset that contains a rule without an equivalent
+in the other format. A rule that quietly loses one of its conditions matches more
+traffic than before, and in an ACCEPT rule that is a hole in the firewall.
 
 ---
 
@@ -196,6 +205,14 @@ to bottom. The moment a packet matches a rule with a terminating target
 (ACCEPT, DROP, REJECT), evaluation stops. The packet never sees the remaining
 rules.
 
+Not every target is terminating. After a LOG rule, or a rule with no target at
+all, the packet continues with the next rule. A jump to another chain
+(`-j CHAIN`) also comes back to the next rule unless that chain reached a
+decision. A goto (`-g CHAIN`) does not come back. A packet that gets to the end
+of that chain without a decision skips the rest of the chain it came from, and
+from a built-in chain it goes straight to the policy. With an ACCEPT policy, a
+closing `-j DROP` behind the goto never sees it.
+
 Two rulesets with identical rules in different order can have completely
 different security properties:
 
@@ -207,7 +224,8 @@ Ordering A (secure):                     Ordering B (broken):
 
 Ordering A blocks SSH from 10.0.0.5, then allows everyone else.
 Ordering B allows SSH from everywhere including 10.0.0.5. Rule 2 is dead code.
-Same rules, opposite security outcome.
+Same rules, opposite security outcome. That is why `fwrule diff` does not call
+the two equivalent. It reports `Same rules in a different order: INPUT`.
 
 ### Chain Policies
 
@@ -224,44 +242,68 @@ always generates `DROP` on INPUT and FORWARD, `ACCEPT` on OUTPUT.
 
 ### The Shadowing Problem
 
-Shadowing is the most common firewall misconfiguration. It happens when a
+Shadowing is rarer than plain redundancy and does more harm. When 12
+administrators wrote rules for the same policy in a
+[study from 2005](https://rboutaba.cs.uwaterloo.ca/Papers/Journals/2005/Ehab05.pdf),
+5 to 12% of the rules in a single firewall were redundant and at most 4% were
+shadowed, depending on their experience. Shadowing happens when a
 broad rule early in the chain silently prevents a more specific rule later
-from ever matching.
-
-Walk through this numbered ruleset from `testdata/iptables_conflicts.rules`:
+from ever matching:
 
 ```
-Rule  7: -A INPUT -p tcp --dport 22 -j ACCEPT
-Rule  8: -A INPUT -s 10.0.0.0/8 -p tcp --dport 22 -j ACCEPT
-Rule  9: -A INPUT -p tcp --dport 80 -j ACCEPT
-Rule 10: -A INPUT -p tcp --dport 80 -j ACCEPT
-Rule 11: -A INPUT -s 192.168.1.0/24 -p tcp --dport 443 -j ACCEPT
-Rule 12: -A INPUT -s 192.168.0.0/16 -p tcp --dport 443 -j DROP
+Rule 1: -A INPUT -p tcp --dport 80 -j ACCEPT
+Rule 2: -A INPUT -s 203.0.113.0/24 -p tcp --dport 80 -j DROP
+```
+
+Rule 2 is there to block a network, and it never sees a packet, because rule 1
+has already accepted all of them. The `find_shadowed_rules` function in
+`src/analyzer/conflict.v` catches this by checking whether the match criteria
+of rule 1 are a superset of those of rule 2 while the verdicts differ. The
+finding is CRITICAL, since the firewall does the opposite of what rule 2 says.
+
+Comparing two rules at a time also finds problems that are less serious. Walk
+through these rules from `testdata/iptables_conflicts.rules`. The numbers are
+positions in the list of rules, as `fwrule load` prints them, and not lines of
+the file:
+
+```
+Rule 3: -A INPUT -p tcp --dport 22 -j ACCEPT
+Rule 4: -A INPUT -s 10.0.0.0/8 -p tcp --dport 22 -j ACCEPT
+Rule 5: -A INPUT -p tcp --dport 80 -j ACCEPT
+Rule 6: -A INPUT -p tcp --dport 80 -j ACCEPT
+Rule 7: -A INPUT -s 192.168.1.0/24 -p tcp --dport 443 -j ACCEPT
+Rule 8: -A INPUT -s 192.168.0.0/16 -p tcp --dport 443 -j DROP
 ```
 
 What happens:
 
-- **Rule 8 is shadowed by Rule 7.** Rule 7 accepts SSH from any source. Rule 8
-  accepts SSH only from 10.0.0.0/8. Since Rule 7 already accepted all SSH
-  traffic, Rule 8 can never fire. The `find_shadowed_rules` function in
-  `src/analyzer/conflict.v` catches this by checking whether Rule 7's match
-  criteria is a superset of Rule 8's.
+- **Rule 4 is redundant.** Rule 3 accepts SSH from any source, so nothing is
+  left for rule 4. It is covered just like a shadowed rule, but both rules say
+  ACCEPT, so every packet gets the answer it should. `find_redundant_rules`
+  reports it as INFO.
 
-- **Rules 9 and 10 are duplicates.** Both accept TCP port 80 with no source
-  restriction. Rule 10 is dead weight.
+- **Rules 5 and 6 are duplicates.** Both accept TCP port 80 with no source
+  restriction. Rule 6 is dead weight. With a rate limit on both it would not
+  be: each rule has a limit of its own, and the two together let through twice
+  as much.
 
-- **Rules 11 and 12 contradict.** 192.168.1.0/24 is inside 192.168.0.0/16.
-  Hosts in 192.168.1.0/24 match Rule 11 (ACCEPT) first. The rest of
-  192.168.0.0/16 hits Rule 12 (DROP). This might be intentional, but
-  overlapping criteria with opposite actions always deserves review. The
-  `find_contradictions` function flags it.
+- **Rules 7 and 8 contradict.** 192.168.1.0/24 is inside 192.168.0.0/16.
+  Hosts in 192.168.1.0/24 match rule 7 (ACCEPT) first. The rest of
+  192.168.0.0/16 hits rule 8 (DROP). This might be intentional, but two
+  rules about the same addresses or ports with opposite actions deserve a
+  review. The `find_contradictions` function flags it. The closing `-j DROP`
+  of the file overlaps every ACCEPT before it as well, but that is simply how
+  default deny is written, so it is not reported.
 
 The tool performs this analysis by running pairwise comparison across every
 rule in each chain. For each pair (i, j) where i < j, it calls
 `match_is_superset(rules[i].criteria, rules[j].criteria)`. That function
-checks protocol, source address, destination address, ports, interfaces,
-and conntrack states. If every field of the earlier rule encompasses the
-later rule, the later rule is shadowed.
+checks IP version, protocol, source address, destination address, ports,
+interfaces, conntrack states, and ICMP types. If every field of the earlier rule
+encompasses the later rule, no packet is left for the later rule. It is shadowed
+if its verdict differs and redundant if the verdict is the same. A rule with a
+rate limit or with a condition `fwrule` does not model never encompasses another
+one, because some of the packets it seems to cover pass it by.
 
 ---
 
@@ -275,8 +317,10 @@ to port 80, you also need a separate rule to allow response packets going
 back out on ephemeral ports (1024-65535). That is a huge attack surface.
 
 Connection tracking solves this. The kernel maintains a table of every active
-connection (stored in `/proc/sys/net/netfilter/nf_conntrack_max`, typically
-65536 entries by default, each consuming about 300-400 bytes of kernel memory).
+connection, which root can read in `/proc/net/nf_conntrack`. The limit is in
+`/proc/sys/net/netfilter/nf_conntrack_max`. On a machine with more than 4 GB of
+memory it is 262144 entries by default, each consuming about 300-400 bytes of
+kernel memory.
 Each tracked flow gets classified into a state.
 
 ### The Four States
@@ -308,7 +352,10 @@ evaluations per second under load.
 The `find_missing_conntrack` function in `src/analyzer/optimizer.v` detects
 two problems: chains with no ESTABLISHED/RELATED rule at all (warning), and
 chains where the rule exists but is positioned past the third slot (info
-suggestion to move it up).
+suggestion to move it up). It looks at the INPUT, FORWARD, and OUTPUT chains of
+the filter table and at the chains they jump to. The nat table is different: its
+chains only see the first packet of a connection, so an ESTABLISHED rule there
+would never match.
 
 ### RELATED Connections
 
@@ -356,10 +403,33 @@ you never added a rule to block it. You might not notice for months.
 
 The difference between these two comes down to what happens when something
 goes wrong. Default deny fails closed (the safe direction). Default accept
-fails open (the dangerous direction). The Palo Alto Unit 42 2023 Cloud Threat
-Report found 76% of organizations had publicly exposed SSH in at least one
-cloud environment, almost always because of default-accept equivalent
-configurations on security groups.
+fails open (the dangerous direction). Services that are open to everybody are
+common: according to the Unit 42 Cloud Threat Report, Volume 7 (Palo Alto
+Networks, 2023), 75% of organizations have SSH exposed to the public internet
+and 41% have a database such as MySQL or Redis exposed. The report adds that
+exposed services are usually scanned and attacked within minutes.
+
+### Default Deny and IPv6
+
+An `inet` table applies its policy to IPv6 as well, and IPv6 depends on ICMP
+more than IPv4 does. IPv4 finds the other machines on the local network with
+ARP, which an IP firewall never sees. IPv6 does the same job with ICMPv6
+messages, and those go through the INPUT chain like any other packet. If a
+default-deny chain does not accept them, IPv6 stops working as soon as the
+neighbor entries expire, including the ports you opened. The host needs at
+least this rule:
+
+```
+icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept
+```
+
+`fwrule harden -f nftables` writes it together with the ICMPv6 error messages.
+
+The opposite mistake is just as easy to make. In an `inet` table with an ACCEPT
+policy, `reject with icmp type port-unreachable` as the last rule closes IPv4
+only. nft adds "if this is IPv4" to that rule by itself, so every IPv6 packet
+passes it and is accepted. `reject with icmpx type port-unreachable`, or a plain
+`reject`, covers both.
 
 ---
 
@@ -372,10 +442,11 @@ In March 2019, a former AWS employee exploited a Server-Side Request Forgery
 infrastructure. The WAF had an IAM role with excessive permissions, and the
 firewall rules allowed the compromised instance to reach the EC2 metadata
 service at 169.254.169.254. The attacker queried the metadata endpoint to
-obtain temporary IAM credentials, used them to list and download S3 buckets,
-and exfiltrated data because outbound traffic was unrestricted.
+obtain temporary IAM credentials, used them to list the S3 buckets through
+Tor, and copied the data straight from S3 through a VPN service.
 
-A single egress firewall rule would have stopped the exfiltration:
+No firewall on the WAF server could stop that last step. A single egress rule
+would have kept the credentials out of reach:
 
 ```
 -A OUTPUT -d 169.254.169.254/32 -j DROP
@@ -388,28 +459,29 @@ Thompson, Case No. CR19-159, W.D. Wash. 2019.)
 
 ### Imperva (2019)
 
-Imperva disclosed a security incident where an internal database instance
-had a misconfigured AWS security group that allowed unauthorized access. The
-exposed instance should have been network-isolated, but its security group
-rules permitted inbound connections they should not have. An attacker obtained
-API keys from the instance and used them to access customer data. The root
-cause was a security group that was too permissive on an instance that never
-needed external connectivity.
+In August 2019 Imperva disclosed that customer data of its Cloud WAF had been
+stolen, in October 2018 as it later turned out. An internal compute instance on
+AWS was reachable from the outside world, and it held an AWS API key. An
+attacker compromised the instance, took the key, and used it to read a database
+snapshot that had been made for testing. Imperva now puts new instances behind
+its VPN by default.
 
-This is the exact pattern `fwrule` flags as "overly permissive": a rule
+This is the kind of hole `fwrule` flags as "overly permissive": a rule
 matching source 0.0.0.0/0 on a port that should be restricted to an internal
 subnet.
 
-### NSA Advisory on IPsec VPN Firewalls (U/OO/179891-20)
+### NSA Guidance on IPsec VPN Gateways (U/OO/148259-20)
 
-The National Security Agency published guidance specifically about
-misconfigured firewall rules around VPN infrastructure. The advisory
-documented how adversaries exploit overly permissive rules on VPN gateways
-to gain initial access to a network, then use the same misconfigured
-segmentation to move laterally between network zones that should be isolated.
-The specific concern: firewall rules that allow VPN traffic to reach internal
-subnets without restricting which internal services are accessible, turning
-the VPN into a free pass past the perimeter.
+In July 2020 the National Security Agency published "Securing IPsec Virtual
+Private Networks". VPN gateways tend to be directly accessible from the
+internet, it says, and are prone to network scanning, brute force attacks, and
+zero-day vulnerabilities. The first recommendation is to reduce that attack
+surface with strict filter rules for ports, protocols, and addresses. The
+companion guide "Configuring IPsec Virtual Private Networks" (U/OO/148260-20)
+gets specific: let only UDP port 500, UDP port 4500, and ESP reach the gateway,
+and where the addresses of the peers are known, accept traffic from those only.
+A gateway that accepts everything on its public interface offers every service
+it runs to the whole internet.
 
 ### Equifax (2017, CVE-2017-5638)
 
@@ -475,20 +547,33 @@ Each one maps to a function in `src/analyzer/conflict.v` or
 
 - **No rate limiting on SSH** (`find_missing_rate_limits`): Port 22 open with a
   plain ACCEPT. An attacker runs hydra with thousands of password attempts per
-  minute. A limit of 3/minute with burst 5 makes brute force impractical.
-  Severity: WARNING.
+  minute. A limit of 3/minute with burst 5 makes brute force impractical. It
+  should count each source address separately, as `fwrule harden` does it. One
+  limit for everybody can be used up by a stranger, and then you are the one who
+  cannot log in. A limited ACCEPT in front of a plain ACCEPT limits nothing, so
+  it is reported too. So is `-p tcp -j ACCEPT`, which opens port 22 together
+  with all the others. An ACCEPT in the OUTPUT chain or for the loopback
+  interface lets nobody in from outside and is fine. Severity: WARNING.
 
 - **Duplicate rules** (`find_duplicates`): Two rules with identical match
   criteria and the same action. The second one is dead weight that makes
-  auditing harder. Severity: WARNING.
+  auditing harder. Rules that count packets, such as two equal rate limits, are
+  not reported, because removing one changes what gets through. Severity:
+  WARNING.
 
-- **Contradictory rules** (`find_contradictions`): Overlapping match criteria
-  with opposite actions (ACCEPT vs DROP). Might be intentional, but needs
-  human review. Severity: WARNING.
+- **Contradictory rules** (`find_contradictions`): Two rules about the same
+  addresses or ports overlap but have opposite actions (ACCEPT vs DROP). Might
+  be intentional, but needs human review. The final default-deny rule is not
+  reported against every ACCEPT in front of it. Severity: WARNING.
 
-- **Default accept policy**: The chain's policy is ACCEPT, so anything not
-  explicitly blocked gets through. This is the single most common
-  misconfiguration on internet-facing servers.
+- **Default accept policy** (`find_default_accept`): The INPUT or FORWARD chain
+  has an ACCEPT policy and does not end in a rule that drops the rest, so
+  anything not explicitly blocked gets through. This is the single most common
+  misconfiguration on internet-facing servers. A rule that accepts all traffic
+  in one of these chains is reported as well, because it has the same effect.
+  Either rule can also be in a chain that every packet is sent to by a jump
+  without conditions, which is how older Red Hat firewalls were written.
+  Severity: WARNING.
 
 - **Redundant rules** (`find_redundant_rules`): A narrow rule with the same
   action as a broader rule that already covers it. Not a security risk, but

@@ -1,0 +1,29 @@
+# =========================================
+# ©AngelaMos | 2026
+# cloudflared.compose.yml
+# =========================================
+# Adds a Cloudflare Tunnel to the production stack
+# Usage: just tunnel-start
+# The public hostname of the tunnel must route to http://nginx:80
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: bug-bounty-platform-tunnel
+    command: tunnel run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:?set it in .env}
+    networks:
+      - backend
+    depends_on:
+      nginx:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 128M
+        reservations:
+          cpus: '0.1'
+          memory: 32M
+    restart: unless-stopped

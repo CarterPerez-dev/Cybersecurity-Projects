@@ -8,14 +8,92 @@ from __future__ import annotations
 import time
 import random
 import statistics
+from collections.abc import Callable
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import (
+    parse_qsl,
+    quote,
+    unquote_plus,
+    urlencode,
+    urlsplit,
+    urlunsplit,
+)
 from abc import ABC, abstractmethod
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.exceptions import HTTPError
 
 from config import settings
 from schemas.test_result_schemas import TestResultCreate
+
+from .egress import PUBLIC_POOLS
+
+
+READ_CHUNK_BYTES = 65_536
+
+
+class ScanInconclusiveError(Exception):
+    """
+    Raised when a test cannot reach a verdict
+
+    ScanService stores it as a result with status "error", so a target that
+    was not tested is never reported as safe
+    """
+
+
+class LimitedAdapter(HTTPAdapter):
+    """
+    Applies the limits of a test to every request that leaves the session
+
+    A redirect makes the session send more than one, and the target chooses
+    how many.
+    """
+    def __init__(self, claim_request: Callable[[float], float]) -> None:
+        """
+        Initialize adapter
+
+        Args:
+            claim_request: Takes the timeout of a request, returns the one to use
+        """
+        super().__init__()
+        self.claim_request = claim_request
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        """
+        Take connections from pools that refuse internal addresses
+
+        Args:
+            *args: Arguments of HTTPAdapter.init_poolmanager
+            **kwargs: Additional arguments of HTTPAdapter.init_poolmanager
+        """
+        super().init_poolmanager(*args, **kwargs)
+
+        if not settings.SCANNER_ALLOW_PRIVATE_TARGETS:
+            self.poolmanager.pool_classes_by_scheme = PUBLIC_POOLS
+
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        *args: Any,
+        **kwargs: Any,
+    ) -> requests.Response:
+        """
+        Send a request if the test may still do so
+
+        Args:
+            request: Request to send
+            *args: Additional arguments of HTTPAdapter.send
+            **kwargs: Additional arguments of HTTPAdapter.send
+
+        Returns:
+            requests.Response: Response object
+
+        Raises:
+            ScanInconclusiveError: If a limit of the test is reached
+        """
+        kwargs["timeout"] = self.claim_request(kwargs["timeout"])
+        return super().send(request, *args, **kwargs)
 
 
 class BaseScanner(ABC):
@@ -23,7 +101,8 @@ class BaseScanner(ABC):
     Abstract base class for all security scanners
 
     Provides common HTTP functionality, request spacing, retry logic,
-    and evidence collection. Specific scanners inherit and implement scan().
+    evidence collection, and the limits on time and requests every test has
+    to keep. Specific scanners inherit and implement scan().
     """
     def __init__(
         self,
@@ -35,14 +114,15 @@ class BaseScanner(ABC):
         Initialize scanner with target and configuration
 
         Args:
-            target_url: Base URL of API to scan
+            target_url: URL of the endpoint to scan
             auth_token: Optional authentication token
-            max_requests: Optional limit on requests (from settings if None)
+            max_requests: Most requests the test may send (from settings if None)
         """
-        self.target_url = target_url.rstrip("/")
+        self.target_url = target_url
         self.auth_token = auth_token
-        self.max_requests = max_requests or settings.DEFAULT_MAX_REQUESTS
+        self.max_requests = max_requests or settings.SCANNER_MAX_REQUESTS_PER_TEST
         self.session = self._create_session()
+        self.started_at = time.monotonic()
         self.last_request_time = 0.0
         self.request_count = 0
 
@@ -50,10 +130,14 @@ class BaseScanner(ABC):
         """
         Create persistent HTTP session with proper headers
 
+        A proxy named in the environment looks up addresses on its own, where
+        nothing checks them. It is only used if internal targets are allowed.
+
         Returns:
             requests.Session: Configured session object
         """
         session = requests.Session()
+        session.trust_env = settings.SCANNER_ALLOW_PRIVATE_TARGETS
 
         session.headers.update(
             {
@@ -65,102 +149,348 @@ class BaseScanner(ABC):
         if self.auth_token:
             session.headers.update({"Authorization": f"Bearer {self.auth_token}"})
 
+        session.hooks["response"].append(self._read_body)
+
+        adapter = LimitedAdapter(self._claim_request)
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+
         return session
 
-    def _wait_before_request(self, jitter_ms: int | None = None) -> None:
+    def _claim_request(self, timeout: float) -> float:
+        """
+        Count a request against the limits of the test
+
+        Args:
+            timeout: Seconds the request may wait for data
+
+        Returns:
+            float: Timeout that fits into the time the test has left
+
+        Raises:
+            ScanInconclusiveError: If the test may not send another request
+        """
+        if self.request_count >= self.max_requests:
+            raise ScanInconclusiveError(
+                f"Stopped at the limit of {self.max_requests} requests, "
+                "before all checks ran"
+            )
+
+        timeout = min(timeout, self._require_time())
+        self.request_count += 1
+        self.last_request_time = time.monotonic()
+
+        return timeout
+
+    def _read_body(self, response: requests.Response, **_: Any) -> None:
+        """
+        Read a response body within the size and time limits of the test
+
+        Runs as a hook, which also covers every step of a redirect. read1
+        returns as soon as data arrives, so a server that trickles its body
+        cannot hold the test past its time limit.
+
+        Args:
+            response: Response whose body has not been read yet
+        """
+        body = bytearray()
+
+        try:
+            while len(body) < settings.SCANNER_MAX_RESPONSE_BYTES:
+                self._require_time()
+                chunk = response.raw.read1(READ_CHUNK_BYTES, decode_content = True)
+                if not chunk:
+                    break
+                body.extend(chunk)
+        except HTTPError as e:
+            raise requests.ConnectionError(e) from e
+        finally:
+            response.raw.close()
+
+        setattr(
+            response,
+            "_content",
+            bytes(body[: settings.SCANNER_MAX_RESPONSE_BYTES])
+        )
+
+    @property
+    def elapsed(self) -> float:
+        """
+        Seconds since the test started
+        """
+        return time.monotonic() - self.started_at
+
+    def _require_time(self, seconds: float = 0) -> float:
+        """
+        Make sure a step fits into the time limit of the test
+
+        Args:
+            seconds: Time the step takes at least
+
+        Returns:
+            float: Seconds left until the time limit
+
+        Raises:
+            ScanInconclusiveError: If the step does not fit
+        """
+        time_left = settings.SCANNER_MAX_SECONDS_PER_TEST - self.elapsed
+
+        if time_left <= seconds:
+            raise ScanInconclusiveError(
+                f"Stopped at the limit of {settings.SCANNER_MAX_SECONDS_PER_TEST} "
+                f"seconds after {self.request_count} requests, before all checks ran"
+            )
+
+        return time_left
+
+    def _pause(self, seconds: float) -> None:
+        """
+        Sleep if that fits into the time limit of the test
+
+        Args:
+            seconds: Time to sleep
+        """
+        self._require_time(seconds)
+        time.sleep(seconds)
+
+    def _wait_before_request(self) -> None:
         """
         Implement request spacing to avoid overwhelming target
 
         Based on research: production-safe scanning requires spacing
         requests to avoid triggering rate limits or affecting service.
+        """
+        interval = settings.SCANNER_REQUEST_INTERVAL_MS / 1000
+        jitter = random.uniform(0, settings.DEFAULT_JITTER_MS / 1000)
+        since_last_request = time.monotonic() - self.last_request_time
+
+        self._pause(max(0.0, interval - since_last_request) + jitter)
+
+    def _wait_for_rate_limit(self, response: requests.Response) -> None:
+        """
+        Wait as long as a 429 response asks for
 
         Args:
-            jitter_ms: Random jitter in milliseconds to add (DEFAULT_JITTER_MS)
+            response: Response with status 429
+
+        Raises:
+            ScanInconclusiveError: If the test has to end before that
         """
-        if jitter_ms is None:
-            jitter_ms = settings.DEFAULT_JITTER_MS
+        retry_after = response.headers.get("Retry-After", "")
 
-        required_delay = 1.0 / (
-            self.max_requests / settings.SCANNER_RATE_LIMIT_WINDOW_SECONDS
-        )
-        jitter = random.uniform(0, jitter_ms / 1000.0)
+        if not retry_after.isdecimal() or int(retry_after) >= self._require_time():
+            raise ScanInconclusiveError(
+                f"Target rate limited the scan after {self.request_count} requests"
+            )
 
-        elapsed = time.time() - self.last_request_time
+        time.sleep(int(retry_after))
 
-        if elapsed < required_delay:
-            time.sleep(required_delay - elapsed + jitter)
-        else:
-            time.sleep(jitter)
+    def build_url(self, endpoint: str, params: dict[str, str] | None = None) -> str:
+        """
+        Build a request URL from the URL the user entered
 
-        self.last_request_time = time.time()
+        "/" is the target itself and "/42" a path below it. Params replace
+        query parameters of the same name and leave the others as they are.
 
-    def make_request(
+        Args:
+            endpoint: Path below the target, may carry a query string
+            params: Query parameters to set
+
+        Returns:
+            str: Absolute URL
+        """
+        params = params or {}
+        target = urlsplit(self.target_url)
+        suffix, _, extra_query = endpoint.partition("?")
+
+        path = target.path
+        if suffix != "/":
+            path = path.rstrip("/") + suffix
+
+        kept = [
+            part for part in target.query.split("&")
+            if unquote_plus(part.partition("=")[0]) not in params
+        ]
+        parts = [*kept, extra_query, urlencode(params, quote_via = quote)]
+        query = "&".join(part for part in parts if part)
+
+        return urlunsplit((target.scheme, target.netloc, path, query, ""))
+
+    def send_once(
         self,
         method: str,
         endpoint: str,
+        *,
+        params: dict[str,
+                     str] | None = None,
+        timeout: float | None = None,
         **kwargs: Any,
     ) -> requests.Response:
         """
-        Make HTTP request with retry logic and rate limit handling
+        Send one request without spacing and return whatever comes back
 
-        Implements exponential backoff for server errors and respects
-        Retry-After headers for 429 responses.
+        Follows redirects, each of them counts as a request. Every call starts
+        without cookies. A session the target opened for a valid token would
+        let the forged ones after it in as well.
 
         Args:
             method: HTTP method (GET, POST, etc.)
-            endpoint: Endpoint path (will be joined with target_url)
+            endpoint: Path below the target, "/" is the target itself
+            params: Query parameters to set on the target
+            timeout: Seconds to wait for data (SCANNER_CONNECTION_TIMEOUT)
             **kwargs: Additional arguments passed to requests
 
         Returns:
             requests.Response: Response object
 
         Raises:
-            requests.RequestException: If request fails after retries
+            requests.RequestException: If no answer arrives
+            ScanInconclusiveError: If a limit of the test is reached
         """
-        self._wait_before_request()
+        self.session.cookies.clear()
+        started = time.monotonic()
 
-        url = urljoin(self.target_url, endpoint)
-        retry_count = 0
-        backoff_factor = 2.0
+        try:
+            response = self.session.request(
+                method,
+                self.build_url(endpoint,
+                               params),
+                timeout = timeout or settings.SCANNER_CONNECTION_TIMEOUT,
+                **kwargs,
+            )
+        except requests.RequestException:
+            self._require_time()
+            raise
 
-        kwargs.setdefault("timeout", settings.SCANNER_CONNECTION_TIMEOUT)
+        setattr(response, "request_time", time.monotonic() - started)
 
-        while retry_count <= settings.DEFAULT_RETRY_COUNT:
+        return response
+
+    def make_request(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        retry: bool = True,
+        **kwargs: Any,
+    ) -> requests.Response:
+        """
+        Make HTTP request with spacing, retry logic and rate limit handling
+
+        Repeats a request with exponential backoff after a server error or a
+        lost connection, and waits as long as a 429 response asks for.
+
+        Args:
+            method: HTTP method (GET, POST, etc.)
+            endpoint: Path below the target, "/" is the target itself
+            retry: Pass False if a server error is an answer to the probe
+            **kwargs: Additional arguments passed to send_once
+
+        Returns:
+            requests.Response: Response object, never one with status 429
+
+        Raises:
+            requests.RequestException: If request fails after retries
+            ScanInconclusiveError: If a limit of the test is reached
+        """
+        retries = settings.DEFAULT_RETRY_COUNT if retry else 0
+        failures = 0
+
+        while True:
+            self._wait_before_request()
+
             try:
-                start_time = time.time()
-                response = self.session.request(method, url, **kwargs)
-                setattr(response, "request_time", time.time() - start_time)
-
-                self.request_count += 1
-
-                if response.status_code == 429:
-                    retry_after = response.headers.get(
-                        "Retry-After",
-                        str(settings.DEFAULT_RETRY_WAIT_SECONDS)
-                    )
-                    wait_time = (
-                        int(retry_after) if retry_after.isdigit() else
-                        settings.DEFAULT_RETRY_WAIT_SECONDS
-                    )
-                    time.sleep(wait_time)
-                    retry_count += 1
-                    continue
-
-                if response.status_code >= 500 and retry_count < settings.DEFAULT_RETRY_COUNT:
-                    wait_time = backoff_factor**retry_count
-                    time.sleep(wait_time)
-                    retry_count += 1
-                    continue
-
-                return response
-
+                response = self.send_once(method, endpoint, **kwargs)
             except (requests.Timeout, requests.ConnectionError):
-                if retry_count < settings.DEFAULT_RETRY_COUNT:
-                    wait_time = backoff_factor**retry_count
-                    time.sleep(wait_time)
-                    retry_count += 1
-                else:
+                if failures == retries:
                     raise
+            else:
+                if response.status_code == 429:
+                    self._wait_for_rate_limit(response)
+                    continue
+                if response.status_code < 500 or failures == retries:
+                    return response
+
+            self._pause(settings.DEFAULT_RETRY_BACKOFF**failures)
+            failures += 1
+
+    @staticmethod
+    def is_redirected_away(response: requests.Response) -> bool:
+        """
+        Check if a redirect led to another address than the requested one
+
+        A redirect that adds a slash, https or a parameter still leads to the
+        target. A login page answers with 200 as well, but in its place.
+
+        Args:
+            response: HTTP response object
+
+        Returns:
+            bool: True if something other than the target answered
+        """
+        if not response.history:
+            return False
+
+        asked = urlsplit(response.history[0].url)
+        answered = urlsplit(response.url)
+
+        if (asked.scheme, answered.scheme) == ("http", "https"):
+            same_server = asked.hostname == answered.hostname
+        else:
+            same_server = asked.netloc == answered.netloc
+
+        same_path = asked.path.rstrip("/") == answered.path.rstrip("/")
+        same_query = set(parse_qsl(asked.query)) <= set(parse_qsl(answered.query))
+
+        return not (same_server and same_path and same_query)
+
+    @classmethod
+    def is_success(cls, response: requests.Response) -> bool:
+        """
+        Check if the target served a request
+
+        Args:
+            response: HTTP response object
+
+        Returns:
+            bool: True for a 2xx status from the target itself
+        """
+        return 200 <= response.status_code < 300 and not cls.is_redirected_away(
+            response
+        )
+
+    @classmethod
+    def describe_answer(cls, response: requests.Response) -> str:
+        """
+        Tell in a few words how the target reacted to a request
+
+        Args:
+            response: HTTP response object
+
+        Returns:
+            str: Beginning of a sentence
+        """
+        if cls.is_redirected_away(response):
+            return f"Target redirected to {response.url}"
+
+        return f"Target answered HTTP {response.status_code}"
+
+    def get_successful_response(self) -> requests.Response:
+        """
+        Request the target itself and make sure there is something to test
+
+        Returns:
+            requests.Response: Response with a 2xx status
+
+        Raises:
+            ScanInconclusiveError: If the target does not serve the request
+        """
+        response = self.make_request("GET", "/")
+
+        if not self.is_success(response):
+            raise ScanInconclusiveError(
+                f"{self.describe_answer(response)}, nothing was tested"
+            )
 
         return response
 
@@ -189,7 +519,6 @@ class BaseScanner(ABC):
         for _ in range(samples):
             response = self.make_request("GET", endpoint)
             times.append(getattr(response, "request_time", 0.0))
-            time.sleep(0.5)
 
         return statistics.mean(times), statistics.stdev(times)
 

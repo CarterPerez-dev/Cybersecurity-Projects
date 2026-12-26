@@ -10,11 +10,19 @@ operation, then either renders formatted terminal output or JSON depending
 on the --json flag. The batch command also supports writing JSON to a file
 with --output.
 
+Results go to stdout and everything else goes to stderr, so the output of
+--json can be piped into another program. A command exits with 1 when a
+lookup failed, the name does not exist, or a file cannot be used, and with 2
+when its options are invalid. Typer would count a file without read permission
+as an invalid option, even the one that batch only writes to. That check is
+turned off for both files, and read_domains() and check_output() report every
+problem with them.
+
 Key exports:
   app - The Typer application instance, used as the entry point in __main__.py
 
 Connects to:
-  resolver.py - calls lookup(), reverse_lookup(), trace_dns(), batch_lookup()
+  resolver.py - calls lookup(), reverse_lookup(), trace_dns(), batch_lookup(), is_record_type()
   output.py - calls all print_* functions and results_to_json(), trace_to_json()
   whois_lookup.py - calls lookup_whois(), print_whois_result(), whois_to_json()
   __init__.py - imports __version__ for the --version flag
@@ -23,34 +31,39 @@ Connects to:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import os
+import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
-from rich.progress import (
-    Progress,
-    SpinnerColumn,
-    TextColumn,
-)
 
 from dnslookup import __version__
 from dnslookup.output import (
     console,
+    error_console,
+    fixed_label,
+    plain,
     print_batch_progress_header,
     print_batch_results,
     print_errors,
     print_header,
+    print_json,
     print_results_table,
     print_reverse_result,
     print_summary,
     print_trace_result,
+    print_warning,
     results_to_json,
     trace_to_json,
 )
 from dnslookup.resolver import (
     ALL_RECORD_TYPES,
+    DNSResult,
     RecordType,
     batch_lookup,
+    is_record_type,
     lookup,
     reverse_lookup,
     trace_dns,
@@ -77,9 +90,42 @@ def version_callback(value: bool) -> None:
     """
     if value:
         console.print(
-            f"[bold cyan]dnslookup[/bold cyan] version [green]{__version__}[/green]"
+            fixed_label(
+                f"[bold cyan]dnslookup[/bold cyan] version [green]{__version__}[/green]"
+            )
         )
         raise typer.Exit()
+
+
+def server_callback(value: str | None) -> str | None:
+    """
+    Accept a DNS server only by its IP address
+    """
+    if value is not None:
+        try:
+            ipaddress.ip_address(value)
+        except ValueError:
+            raise typer.BadParameter(f"{value!r} is not an IP address") from None
+
+    return value
+
+
+def trace_type_callback(value: str) -> str:
+    """
+    Accept one record type, which can be any that DNS has
+    """
+    if not is_record_type(value):
+        raise typer.BadParameter(f"{value!r} is not a DNS record type")
+
+    return value
+
+
+def fail(message: str) -> NoReturn:
+    """
+    Print an error to stderr and exit with 1
+    """
+    error_console.print(fixed_label("[red]Error:[/red]"), message)
+    raise typer.Exit(1)
 
 
 def parse_record_types(types_str: str) -> list[RecordType]:
@@ -89,17 +135,69 @@ def parse_record_types(types_str: str) -> list[RecordType]:
     if types_str.upper() == "ALL":
         return list(ALL_RECORD_TYPES)
 
-    types = []
-    for t in types_str.upper().split(","):
-        t = t.strip()
-        try:
-            types.append(RecordType(t))
-        except ValueError:
-            console.print(
-                f"[yellow]Warning:[/yellow] Unknown record type '{t}', skipping"
-            )
+    names = [name.strip() for name in types_str.upper().split(",")]
+    types = [RecordType(name) for name in names if name in RecordType]
 
-    return types if types else list(ALL_RECORD_TYPES)
+    if not types:
+        raise typer.BadParameter(
+            f"{types_str!r} has no supported record type. Use ALL or any of {', '.join(RecordType)}.",
+            param_hint = "--type",
+        )
+
+    for name in names:
+        if name not in RecordType:
+            print_warning(f"Unknown record type '{name}', skipping")
+
+    return types
+
+
+def read_domains(file: Path) -> list[str]:
+    """
+    Read one domain per line, without empty lines and comments
+    """
+    try:
+        text = file.read_text(encoding = "utf-8-sig")
+    except OSError as e:
+        fail(f"Cannot read {file}: {e.strerror}")
+    except UnicodeDecodeError as e:
+        line_number = e.object.count(b"\n", 0, e.start) + 1
+        fail(f"Cannot read {file}: line {line_number} is not valid UTF-8")
+
+    lines = [line.strip() for line in text.split("\n")]
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def check_output(path: Path) -> None:
+    """
+    Stop before the lookups if their results could not be saved afterwards
+    """
+    try:
+        path.stat()
+        is_usable = not path.is_dir() and os.access(path, os.W_OK)
+    except FileNotFoundError:
+        is_usable = os.access(path.parent, os.W_OK)
+    except OSError as e:
+        fail(f"Cannot write {path}: {e.strerror}")
+
+    if not is_usable:
+        fail(f"Cannot write {path}: it has to be a writable file in an existing folder")
+
+
+def save_results(results: list[DNSResult], path: Path) -> None:
+    """
+    Write results to a file, or print them if that fails so that they are not lost
+    """
+    payload = results_to_json(results)
+    try:
+        path.write_text(payload, encoding = "utf-8")
+    except OSError as e:
+        print_json(payload)
+        fail(f"Cannot write {path}: {e.strerror}")
+
+    error_console.print(
+        fixed_label("[green]:heavy_check_mark:[/green]"),
+        f"Results saved to {path}",
+    )
 
 
 @app.callback()
@@ -141,7 +239,8 @@ def query(
         typer.Option(
             "--server",
             "-s",
-            help = "DNS server to use (e.g., 8.8.8.8)",
+            help = "IP address of the DNS server to use (e.g., 8.8.8.8)",
+            callback = server_callback,
         ),
     ] = None,
     timeout: Annotated[
@@ -170,22 +269,19 @@ def query(
     """
     record_types = parse_record_types(record_type)
 
-    with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            console = console,
-            transient = True,
-    ) as progress:
-        progress.add_task(f"Querying {domain}...", total = None)
+    with error_console.status(plain(f"Querying {domain}...")):
         result = asyncio.run(lookup(domain, record_types, server, timeout))
 
     if json_output:
-        console.print(results_to_json(result))
+        print_json(results_to_json(result))
     else:
         print_header(domain)
         print_results_table(result)
         print_errors(result)
         print_summary(result)
+
+    if result.errors:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -197,7 +293,8 @@ def reverse(
         typer.Option(
             "--server",
             "-s",
-            help = "DNS server to use",
+            help = "IP address of the DNS server to use",
+            callback = server_callback,
         ),
     ] = None,
     timeout: Annotated[
@@ -223,19 +320,16 @@ def reverse(
         dnslookup reverse 8.8.8.8
         dnslookup reverse 2606:4700:4700::1111
     """
-    with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            console = console,
-            transient = True,
-    ) as progress:
-        progress.add_task(f"Resolving {ip}...", total = None)
+    with error_console.status(plain(f"Resolving {ip}...")):
         result = asyncio.run(reverse_lookup(ip, server, timeout))
 
     if json_output:
-        console.print(results_to_json(result))
+        print_json(results_to_json(result))
     else:
         print_reverse_result(result)
+
+    if result.errors:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -248,6 +342,7 @@ def trace(
             "--type",
             "-t",
             help = "Record type to trace (default: A)",
+            callback = trace_type_callback,
         ),
     ] = "A",
     json_output: Annotated[
@@ -269,26 +364,26 @@ def trace(
         dnslookup trace example.com
         dnslookup trace example.com --type MX
     """
-    with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            console = console,
-            transient = True,
-    ) as progress:
-        progress.add_task(f"Tracing {domain}...", total = None)
+    with error_console.status(plain(f"Tracing {domain}...")):
         result = trace_dns(domain, record_type.upper())
 
     if json_output:
-        console.print(trace_to_json(result))
+        print_json(trace_to_json(result))
     else:
         print_trace_result(result)
+
+    if result.error:
+        raise typer.Exit(1)
 
 
 @app.command()
 def batch(
     file: Annotated[
         Path,
-        typer.Argument(help = "File containing domains (one per line)"),
+        typer.Argument(
+            help = "File containing domains (one per line)",
+            readable = False,
+        ),
     ],
     record_type: Annotated[
         str,
@@ -303,7 +398,8 @@ def batch(
         typer.Option(
             "--server",
             "-s",
-            help = "DNS server to use",
+            help = "IP address of the DNS server to use",
+            callback = server_callback,
         ),
     ] = None,
     timeout: Annotated[
@@ -319,6 +415,7 @@ def batch(
             "--output",
             "-o",
             help = "Output file for JSON results",
+            readable = False,
         ),
     ] = None,
     json_output: Annotated[
@@ -333,48 +430,40 @@ def batch(
     """
     [bold cyan]Batch DNS lookup[/bold cyan] for multiple domains from a file.
 
-    The file should contain one domain per line. Empty lines and lines
-    starting with # are ignored.
+    The file should contain one domain per line in UTF-8. Empty lines and
+    lines starting with # are ignored.
 
     Examples:
         dnslookup batch domains.txt
         dnslookup batch domains.txt --type A,MX --output results.json
     """
-    if not file.exists():
-        console.print(f"[red]Error:[/red] File not found: {file}")
-        raise typer.Exit(1)
-
-    domains = []
-    with open(file) as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#"):
-                domains.append(line)
+    domains = read_domains(file)
+    if output:
+        check_output(output)
 
     if not domains:
-        console.print("[yellow]Warning:[/yellow] No domains found in file")
-        raise typer.Exit(0)
+        print_warning("No domains found in file")
 
     record_types = parse_record_types(record_type)
 
-    with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            console = console,
-            transient = True,
-    ) as progress:
-        progress.add_task(f"Querying {len(domains)} domains...", total = None)
+    start_time = time.perf_counter()
+    with error_console.status(plain(f"Querying {len(domains)} domains...")):
         results = asyncio.run(batch_lookup(domains, record_types, server, timeout))
+    elapsed_ms = (time.perf_counter() - start_time) * 1000
+
+    if output:
+        save_results(results, output)
 
     if json_output:
-        console.print(results_to_json(results))
-    elif output:
-        with open(output, "w") as f:
-            f.write(results_to_json(results))
-        console.print(f"[green]:heavy_check_mark:[/green] Results saved to {output}")
-    else:
+        print_json(results_to_json(results))
+    elif domains and not output:
         print_batch_progress_header(len(domains))
-        print_batch_results(results)
+        print_batch_results(results, record_types, elapsed_ms)
+
+    failed = sum(1 for result in results if result.errors)
+    if failed:
+        print_warning(f"{failed} of {len(results)} domains had errors")
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -400,19 +489,16 @@ def whois(
         dnslookup whois example.com
         dnslookup whois google.com --json
     """
-    with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            console = console,
-            transient = True,
-    ) as progress:
-        progress.add_task(f"Looking up WHOIS for {domain}...", total = None)
+    with error_console.status(plain(f"Looking up WHOIS for {domain}...")):
         result = lookup_whois(domain)
 
     if json_output:
-        console.print(whois_to_json(result))
+        print_json(whois_to_json(result))
     else:
         print_whois_result(result)
+
+    if result.error:
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

@@ -47,8 +47,7 @@ class TestLoadConfig:
         assert config == ScanConfig()
 
     def test_load_none_returns_defaults(self) -> None:
-        config = load_config(None)
-        assert isinstance(config, ScanConfig)
+        assert load_config(None) == ScanConfig()
 
     def test_load_yaml_config(self, tmp_path: Path) -> None:
         config_path = tmp_path / ".dlp-scanner.yml"

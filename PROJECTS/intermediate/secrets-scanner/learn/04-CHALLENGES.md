@@ -18,8 +18,9 @@ Write a script that installs Portia as a Git pre-commit hook. When a developer r
 **Hints:**
 - Git hooks must be executable (`chmod +x`)
 - The hook should exit 0 to allow the commit, non-zero to abort
-- You'll need to add exit code support to Portia's CLI (currently it always exits 0). Add `--exit-code` flag that returns exit code 1 when secrets are found. Modify `executeScan` in `internal/cli/scan.go` to call `os.Exit(1)` when findings exist and the flag is set.
-- Consider adding a `--quiet` flag that suppresses the banner and spinner for hook usage
+- You'll need to add exit code support to Portia's CLI. A finished scan exits 0, with or without findings, and exit code 1 means that the scan itself failed. Add an `--exit-code` flag that returns another code, such as 2, when secrets are found, so that the hook can tell a leak from a broken config file. Modify `executeScan` in `internal/cli/scan.go` to call `os.Exit(2)` when findings exist and the flag is set.
+- Consider adding a `--quiet` flag that suppresses the banner and spinner for hook usage. Both go to stderr, but `2>/dev/null` is not a substitute, because it also hides warnings and errors
+- Test the hook with `git add` and `git commit`, with `git commit -a`, and with `git commit <file>`. The last two never touch `.git/index` before the hook runs. Portia handles that through `GIT_INDEX_FILE`, as long as your script does not unset it
 
 **Bonus:** Make it work with the `pre-commit` framework (https://pre-commit.com) by creating a `.pre-commit-hooks.yaml` in the repo root.
 
@@ -40,7 +41,7 @@ rules:
     entropy: 3.5
 ```
 
-**Starting point:** Create `internal/rules/custom.go` with a `LoadCustomRules(path string) ([]*types.Rule, error)` function. Call this from `scan.go` after registering builtins.
+**Starting point:** Create `internal/rules/custom.go` with a `LoadCustomRules(path string) ([]*types.Rule, error)` function. Call this from `newRegistry` in `internal/cli/scan.go` after registering builtins, so that both `scan` and `git` use the custom rules and `rules.disable` accepts their IDs.
 
 **Hints:**
 - Use `gopkg.in/yaml.v3` for YAML parsing
@@ -49,7 +50,7 @@ rules:
 - Check for duplicate rule IDs against the existing registry
 - Consider supporting `allowlist` in the YAML format with path and value patterns
 
-**Gotcha:** Keywords are critical for performance. If a custom rule has no keywords, it'll run its regex against every chunk. Either require at least one keyword or warn the user that empty keywords will be slow.
+**Gotcha:** Keywords decide whether a rule runs at all. `MatchKeywords` only returns rules with a keyword in the chunk, so a custom rule without keywords never finds anything, and neither does one whose keyword is misspelled. Require at least one keyword, and warn the user when the pattern can match text that contains none of them.
 
 ## Challenge 3: Incremental Scanning with Cache
 
@@ -78,12 +79,13 @@ Add a `.portia-cache/scan.json` file that stores SHA-256 hashes of previously sc
 
 After detecting a secret, run `git blame` on the file to determine who committed it and when. Add this information to the finding.
 
-**Starting point:** The `types.Finding` struct already has `Author` and `CommitDate` fields, but they're only populated during git history scans. For directory scans, these fields are empty.
+**Starting point:** The `types.Finding` struct already has `Author` and `CommitDate` fields, but they're only populated during git history scans. For directory scans, these fields are empty. A history scan with `--depth` or `--since` leaves `Author` empty too for what it finds in its oldest commit, and blame could fill that in.
 
 **Hints:**
-- Use go-git's `git.Blame` function: `blame, err := git.BlameCommit(commit, path)`
-- The blame result gives you the commit SHA, author, and date for each line
-- Match the finding's `LineNumber` to the blame result to get attribution
+- Use go-git's `git.Blame` function: `blame, err := git.Blame(commit, path)`
+- Each entry of `blame.Lines` has the commit SHA (`Hash`), the author's email address (`Author`), and the date (`Date`) of one line
+- `blame.Lines` starts at 0 and `LineNumber` at 1, so the line of a finding is `blame.Lines[f.LineNumber-1]`
+- Blame reads the file as it is in the commit. If it was changed since, the line numbers of a directory scan do not fit. Compare the text of the line before you name anyone
 - This should be opt-in (`--blame` flag) since it adds overhead
 - For files outside a git repo, skip blame silently
 - Add blame data to all three reporter formats (terminal, JSON, SARIF)
@@ -111,7 +113,7 @@ branch = "main"
 depth = 50
 ```
 
-**Starting point:** Create `internal/cli/scanall.go` with a new cobra command.
+**Starting point:** Create `internal/cli/scanall.go` with a new cobra command. Give it `PreRunE: initConfig`, like `scan` and `git`. A command without it runs with no config, and `newRegistry` crashes on the `cfg` that is still nil.
 
 **Hints:**
 - Parse the config file with `pelletier/go-toml`
@@ -140,8 +142,8 @@ Build a GitHub Action that runs Portia on pull requests and uploads results to G
 **Hints:**
 - The `action.yml` should accept inputs: `path` (default `.`), `format` (default `sarif`), `exclude` (optional), `hibp` (default false)
 - The Dockerfile should be a multi-stage build: compile Portia in a Go image, copy the binary to a slim runtime image
-- `entrypoint.sh` runs `portia scan --format sarif $INPUT_PATH > results.sarif`, then uploads using `gh api repos/{owner}/{repo}/code-scanning/sarifs`
-- Use `github.sha` for the commit SHA in the SARIF upload
+- `entrypoint.sh` runs `portia scan --format sarif "$INPUT_PATH" > results.sarif`. Leave the upload to a second step with `github/codeql-action/upload-sarif`, or do it yourself with `gh api repos/{owner}/{repo}/code-scanning/sarifs`. The endpoint wants the file compressed and encoded, see the end of [01-CONCEPTS.md](01-CONCEPTS.md)
+- The endpoint also needs a commit and a ref. In a workflow those are `github.sha` and `github.ref`, and every step gets them as `$GITHUB_SHA` and `$GITHUB_REF`
 - The Action should fail (exit 1) if CRITICAL or HIGH findings are detected
 
 **Testing:** Create a `.github/workflows/test-action.yml` that tests the action against `testdata/fixtures/`.

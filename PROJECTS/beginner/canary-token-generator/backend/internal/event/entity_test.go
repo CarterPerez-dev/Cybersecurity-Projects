@@ -4,13 +4,34 @@
 package event_test
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/geoip"
 )
+
+func TestEvent_ToResponse_SendsTimesInUTC(t *testing.T) {
+	t.Parallel()
+	easternTime := time.FixedZone("EST", -5*60*60)
+	at := time.Date(2026, time.December, 22, 20, 35, 24, 0, easternTime)
+
+	body, err := json.Marshal(
+		(&event.Event{TriggeredAt: at, NotifiedAt: &at}).ToResponse(),
+	)
+
+	require.NoError(t, err)
+	require.Contains(
+		t, string(body), `"triggered_at":"2026-12-23T01:35:24Z"`,
+	)
+	require.Contains(
+		t, string(body), `"notified_at":"2026-12-23T01:35:24Z"`,
+	)
+	require.Nil(t, (&event.Event{}).ToResponse().NotifiedAt)
+}
 
 func TestEvent_AttachGeoIP_PopulatesAllFields(t *testing.T) {
 	t.Parallel()
@@ -21,8 +42,11 @@ func TestEvent_AttachGeoIP_PopulatesAllFields(t *testing.T) {
 		City:    "Mountain View",
 		ASN:     15169,
 		ASNOrg:  "Google LLC",
+		Source:  geoip.SourceDBIP,
 	})
 
+	require.NotNil(t, e.GeoSource)
+	require.Equal(t, geoip.SourceDBIP, *e.GeoSource)
 	require.NotNil(t, e.GeoCountry)
 	require.Equal(t, "US", *e.GeoCountry)
 	require.NotNil(t, e.GeoRegion)
@@ -45,6 +69,7 @@ func TestEvent_AttachGeoIP_EmptyLookupLeavesAllNil(t *testing.T) {
 	require.Nil(t, e.GeoCity)
 	require.Nil(t, e.GeoASN)
 	require.Nil(t, e.GeoASNOrg)
+	require.Nil(t, e.GeoSource)
 }
 
 func TestEvent_AttachGeoIP_PartialFieldsPopulated(t *testing.T) {

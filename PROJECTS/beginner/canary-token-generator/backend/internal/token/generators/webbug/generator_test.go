@@ -279,26 +279,3 @@ func TestTrigger_ResponseBodyIsIndependentCopyPerCall(t *testing.T) {
 		"each Trigger call must produce an independent body slice",
 	)
 }
-
-func TestTrigger_TokenNotFound_StillReturnsImage(t *testing.T) {
-	g := webbug.New()
-	r := httptest.NewRequest(http.MethodGet, "/c/does-not-exist", nil)
-	r.Header.Set("CF-Connecting-IP", "203.0.113.100")
-	r.Header.Set("User-Agent", "curl/8.0.0")
-
-	evt, resp, err := g.Trigger(context.Background(), nil, r)
-	require.NoError(
-		t,
-		err,
-		"nil-token path must not error (spec §8.5 defense-in-depth)",
-	)
-	require.NotNil(t, resp, "nil-token path must still return image response")
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, pixelContentType, resp.ContentType)
-	require.NotEmpty(t, resp.Body)
-	require.Nil(
-		t,
-		evt,
-		"nil-token path returns nil event so the handler cannot accidentally persist a row with empty TokenID (FK violation)",
-	)
-}

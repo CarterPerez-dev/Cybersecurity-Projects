@@ -1,11 +1,12 @@
 // ©AngelaMos | 2026
 // useDShieldData.ts
 
-import { useSnapshot } from '@/api/snapshot'
+import { useLatest } from '@/api/snapshot'
 import { type DShieldData, isValidDShieldData } from '@/api/types'
 
+const EMPTY: DShieldData = {}
+
 export function useDShieldData(): DShieldData {
-  const { data } = useSnapshot()
-  const raw = data?.scan_firehose
-  return isValidDShieldData(raw) ? raw : {}
+  const raw = useLatest('scan_firehose')
+  return isValidDShieldData(raw) ? raw : EMPTY
 }

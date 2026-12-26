@@ -5,7 +5,7 @@
 
 ## What This Is
 
-A multi-format steganography tool written in Go. You hand it a message or a file, and it seals that payload in a passphrase-encrypted, compressed, integrity-checked envelope, then hides the envelope inside an ordinary-looking carrier: the low bits of an image or an audio file, the Reed-Solomon slack of a QR code, zero-width characters in a block of text, or the structure of a PDF. Point `reveal` at the result and it auto-detects the carrier and hands the message back. It ships as a single static, dependency-free binary and drives from either a scriptable CLI or a guided terminal wizard.
+A multi-format steganography tool written in Go. You hand it a message or a file, and it packs that payload in an integrity-checked envelope, compressed and encrypted with a passphrase if you ask for it, then hides the envelope inside an ordinary-looking carrier: the low bits of an image or an audio file, the Reed-Solomon slack of a QR code, zero-width characters in a block of text, or the structure of a PDF. Point `reveal` at the result and it auto-detects the carrier and hands the message back. It ships as a single static, dependency-free binary and drives from either a scriptable CLI or a guided terminal wizard.
 
 The point of the project is to understand, by building it, the honest exchange between two adversaries. Steganography hides that a message exists; steganalysis is the statistical hunt that finds it anyway. crypha implements five very different hiding channels, each with its own capacity, fragility, and detection story, and the `learn/` track walks the analysis that breaks each one. Nothing here is a stub. Every carrier round-trips text and random-binary payloads under test, and the QR carrier is differentially tested against reference encoders and decoders.
 
@@ -17,10 +17,10 @@ The technique is not academic. It shows up in real intrusions on both sides of t
 
 - **Witchetty, 2022.** The espionage group concealed a backdoor inside a bitmap of an old Windows logo hosted on a public cloud service, so the payload arrived on the target looking like an ordinary image download rather than malware (Symantec). The image still rendered as a logo. The code rode in the bits underneath.
 - **The Stegano exploit kit, 2016.** Malicious script was hidden in the alpha channel of PNG banner ads served to millions of visitors on mainstream sites (ESET). A tiny per-pixel change to transparency, invisible on the page, carried the redirect logic.
-- **Invoke-PSImage, 2017.** An open-source tool that packs a full PowerShell script into the two least-significant bits of the RGB channels of a PNG. It turned image LSB steganography into a point-and-click red-team primitive, and it is the direct ancestor of crypha's `image` carrier.
+- **Invoke-PSImage, 2017.** An open-source tool that packs a full PowerShell script into the pixels of a PNG, one byte per pixel, in the four least-significant bits of two of the three color values. It turned image LSB steganography into a point-and-click red-team primitive, and it is the direct ancestor of crypha's `image` carrier.
 - **Stegoloader / Gatak, 2015.** This malware family pulled its own components out of images fetched at runtime, keeping the obvious executable code off disk where a scanner would look for it (Dell SecureWorks).
 
-Defenders answer with steganalysis. The chi-square attack, RS analysis, and sample-pair analysis each estimate how much of an image has been touched, without ever needing the key. crypha exists to teach both moves. It encrypts first, so a discovered payload is still unreadable, then hides the ciphertext, and then tells you honestly how each carrier gets caught.
+Defenders answer with steganalysis. The chi-square attack, RS analysis, and sample-pair analysis each estimate how much of an image has been touched, without ever needing the key. crypha exists to teach both moves. Give it a passphrase and it encrypts first, so a discovered payload is still unreadable, then hides the ciphertext. Either way it tells you honestly how each carrier gets caught.
 
 **Real-world scenarios where this applies:**
 - **Covert-channel research.** Understanding how a payload survives, or fails to survive, a copy, a re-encode, a normalization pass, or a PDF save-as.
@@ -38,13 +38,13 @@ Defenders answer with steganalysis. The chi-square attack, RS analysis, and samp
 **Technical skills:**
 - **A plugin architecture in Go.** One `Carrier` interface, a self-registering registry via blank imports, and an engine that dispatches through it without knowing any carrier's internals.
 - **Reimplementing a spec.** The QR carrier rebuilds module placement, mask reversal, block de-interleaving, and Reed-Solomon decode from ISO/IEC 18004, because the available Go library exposes only a finished bitmap.
-- **Bit-level I/O and format quirks.** MSB-first bit packing, the mandatory NRGBA conversion that stops Go's PNG encoder from corrupting your low bits, and the WAV encoder's mandatory seek-back on close.
+- **Bit-level I/O and format quirks.** MSB-first bit packing, a pixel layout in which transparent images keep their low bits too, and a WAV reader that takes no length in a file at its word.
 - **One engine, two frontends.** A shared brain that a cobra CLI and a bubbletea wizard both drive as thin, interchangeable faces, so the terminal UI holds zero carrier logic.
 
 **Tools and techniques:**
 - **`skip2/go-qrcode`** to generate a clean QR matrix, used as a generator and a differential-test oracle, never at runtime for decode.
 - **`golang.org/x/crypto`** for Argon2id and ChaCha20-Poly1305, plus `crypto/aes` for the AES-256-GCM alternate.
-- **`go-audio/wav`** for PCM read and write, and **`mewkiz/flac`** to decode a FLAC cover to samples.
+- **`mewkiz/flac`** to decode a FLAC cover to samples. WAV files are read and written by crypha's own code in `wav.go`, and the tests compare its output with that of **`go-audio/wav`**.
 - **`pdfcpu`** for lossless attachment and metadata techniques, and plain `io` for the append-after-EOF technique.
 
 ## Prerequisites
@@ -57,7 +57,7 @@ You do not need prior steganography experience. You do need some comfort with th
 - **What encryption is, roughly.** That a key turns readable data into unreadable data and back. The envelope chapter in [01-CONCEPTS.md](./01-CONCEPTS.md) explains the rest.
 
 **Tools you'll need:**
-- **A Go toolchain**, 1.25 or newer, only if you build from source. The prebuilt binary needs nothing. The `install.sh` script fetches a toolchain for you if one is missing and you asked to build.
+- **A Go toolchain**, 1.26 or newer, only if you build from source. The prebuilt binary needs nothing. Where there is no prebuilt binary, the `install.sh` script builds one and fetches a toolchain first if yours is missing.
 - **Nothing else to run it.** No API keys, no network, no services. crypha is a one-shot offline file tool.
 
 **Helpful but not required:**
@@ -70,7 +70,7 @@ You do not need prior steganography experience. You do need some comfort with th
 # Install (grabs a prebuilt binary, no Go needed):
 curl -fsSL https://angelamos.com/crypha/install.sh | bash
 # or, with a Go toolchain:
-go install github.com/CarterPerez-dev/crypha/cmd/crypha@latest
+CGO_ENABLED=0 go install github.com/CarterPerez-dev/crypha/cmd/crypha@latest
 
 # Launch the guided wizard:
 crypha
@@ -83,7 +83,7 @@ crypha hide -i photo.png -o secret.png --format image -m "meet at noon"
 crypha reveal secret.png
 ```
 
-Expected output: `capacity` prints a per-carrier table with an exact envelope byte count for the cover you gave it. `hide` prints a short receipt (output file, format, payload bytes, envelope bytes, whether it was encrypted and compressed). `reveal` needs no `--format`; it detects the carrier itself, writes the recovered message to stdout, and prints a one-line status to stderr like `revealed 11 bytes via image -> (stdout)`.
+Expected output: `capacity` prints a per-carrier table with an exact envelope byte count for the cover you gave it. `hide` prints a short receipt (output file, format, payload bytes, envelope bytes, whether it was encrypted and compressed). `reveal` needs no `--format`; it detects the carrier itself, writes the recovered message to stdout, and prints a one-line status to stderr like `revealed 12 bytes via image -> (stdout)`.
 
 Add a passphrase and `reveal` asks for it before it decrypts:
 
@@ -92,7 +92,7 @@ crypha hide -i photo.png -o secret.png --format image -m "coordinates inside" --
 crypha reveal secret.png     # prompts for the passphrase, then decrypts
 ```
 
-A passphrase from any source, the `-k` flag, the `CRYPHA_PASSPHRASE` environment variable, or the no-echo prompt, always means the payload is encrypted. crypha never silently writes plaintext when you asked for a key.
+A passphrase from any source, the `-k` flag, the `CRYPHA_PASSPHRASE` environment variable, or the no-echo prompt, always means the payload is encrypted. crypha never silently writes plaintext when you asked for a key: `--encrypt`, `--cipher`, and `--strength` all need a passphrase, and an empty one is refused. The wizard reads `CRYPHA_PASSPHRASE` too and starts with encryption switched on when it is set.
 
 ## Project Structure
 
@@ -106,9 +106,9 @@ steganography-multi-tool/
 │   ├── carrier/           # the Carrier interface + Register/Get/All/Detect registry
 │   │   ├── all/           # blank-import aggregator that registers every carrier
 │   │   └── image/ audio/ qr/ text/ pdf/
-│   ├── payload/           # the encrypted envelope: Argon2id, AEAD, flate, CRC32, framing
+│   ├── payload/           # the encrypted envelope: Argon2id, AEAD, flate, CRC32, framing, and their constants
 │   ├── bitio/             # MSB-first BitReader / BitWriter
-│   ├── config/            # every constant: magic bytes, KDF params, the format catalog
+│   ├── config/            # name, version, environment variable, and the format catalog
 │   └── report/            # human tables and --json rendering
 ├── learn/                 # this teaching track
 ├── install.sh             # the one-shot curl-able installer
@@ -129,9 +129,13 @@ The single most important thing to understand first is the seam in `internal/eng
 
 **`hide --format image` refuses the cover**
 ```
-crypha: image cover must be an 8-bit PNG or a 24-bit BMP
+crypha/image: 16-bit images are not supported, provide an 8-bit truecolor image
 ```
-Solution: the image carrier refuses paletted and 16-bit PNGs on purpose, because editing palette indices or high bytes would visibly wreck the cover. ImageMagick defaults to a 16-bit PNG for synthetic gradients; force 8-bit truecolor with `-depth 8 PNG24:cover.png`. A normal photo saved as PNG or a 24-bit BMP just works.
+or
+```
+crypha/image: paletted images are not supported, provide a truecolor PNG or 24-bit BMP
+```
+Solution: the image carrier refuses both on purpose. A 16-bit image would lose half of its data on the way to 8 bits, and in a palette the next index can be a completely different color. ImageMagick defaults to a 16-bit PNG for synthetic gradients; force 8-bit truecolor with `-depth 8 PNG24:cover.png`. A normal photo saved as PNG or a 24-bit BMP just works.
 
 **`reveal` says it found nothing**
 ```

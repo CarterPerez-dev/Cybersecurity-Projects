@@ -5,20 +5,29 @@ handler.go
 FTP command handler and data channel management for the honeypot
 
 Implements the FTP control protocol with USER/PASS authentication,
-PASV data channels for directory listings, and STOR upload capture
-limited to 1MB per file. Presents a realistic ProFTPD environment
-with fake directory listings that mirror an Ubuntu server layout.
+PASV and EPSV data channels for directory listings, and STOR upload
+capture limited to 1MB per file. Presents a realistic ProFTPD
+environment with fake directory listings that mirror an Ubuntu server
+layout.
+
+Data ports come from a configured range, because a container has to
+publish them in advance. EPSV names only the port, while PASV also
+names an address, which behind NAT is not the one the client can reach.
 */
 
 package ftpd
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strings"
 	"time"
+
+	"github.com/CarterPerez-dev/hive/internal/config"
+	"github.com/CarterPerez-dev/hive/pkg/types"
 )
 
 const (
@@ -27,21 +36,34 @@ const (
 	stateAuth
 )
 
+const (
+	dataConnectTimeout = 10 * time.Second
+	dataConnFailed     = "Cannot open data connection"
+)
+
 type ftpConn struct {
-	ctrl       net.Conn
-	reader     *bufio.Reader
-	state      int
-	username   string
-	cwd        string
-	binary     bool
-	dataListen net.Listener
+	ctrl            net.Conn
+	reader          *bufio.Reader
+	state           int
+	username        string
+	cwd             string
+	binary          bool
+	passiveIP       net.IP
+	passivePorts    config.PortRange
+	transferTimeout time.Duration
+	passive         *net.TCPListener
 }
 
-func newFTPConn(conn net.Conn) *ftpConn {
+func (s *FTPService) newConn(conn net.Conn) *ftpConn {
 	return &ftpConn{
-		ctrl:   conn,
-		reader: bufio.NewReader(conn),
-		cwd:    "/",
+		ctrl: conn,
+		reader: bufio.NewReaderSize(
+			conn, config.DefaultMaxLineLength,
+		),
+		cwd:             "/",
+		passiveIP:       s.passiveIP,
+		passivePorts:    s.cfg.FTP.PassivePorts,
+		transferTimeout: s.cfg.Timeouts.Transfer,
 	}
 }
 
@@ -50,12 +72,15 @@ func (f *ftpConn) reply(code int, msg string) {
 }
 
 func (f *ftpConn) readLine() (string, string, error) {
-	line, err := f.reader.ReadString('\n')
+	raw, err := f.reader.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		f.reply(500, "Command line too long")
+	}
 	if err != nil {
 		return "", "", err
 	}
 
-	line = strings.TrimRight(line, "\r\n")
+	line := strings.TrimRight(string(raw), "\r\n")
 	parts := strings.SplitN(line, " ", 2)
 	cmd := strings.ToUpper(parts[0])
 
@@ -67,23 +92,16 @@ func (f *ftpConn) readLine() (string, string, error) {
 	return cmd, arg, nil
 }
 
-func (f *ftpConn) close() {
-	if f.dataListen != nil {
-		_ = f.dataListen.Close()
-	}
-}
-
 type cmdResult struct {
 	cmd      string
 	arg      string
 	quit     bool
-	password string
-	upload   []byte
-	filename string
+	loggedIn bool
+	upload   *upload
 }
 
 func (f *ftpConn) dispatch(
-	cmd, arg string,
+	ctx context.Context, cmd, arg string,
 ) cmdResult {
 	res := cmdResult{cmd: cmd, arg: arg}
 
@@ -100,7 +118,7 @@ func (f *ftpConn) dispatch(
 		f.reply(
 			230, "User "+f.username+" logged in",
 		)
-		res.password = arg
+		res.loggedIn = true
 
 	case "SYST":
 		f.reply(215, "UNIX Type: L8")
@@ -109,6 +127,7 @@ func (f *ftpConn) dispatch(
 		fmt.Fprintf(
 			f.ctrl,
 			"211-Features:\r\n"+
+				" EPSV\r\n"+
 				" PASV\r\n"+
 				" UTF8\r\n"+
 				" SIZE\r\n"+
@@ -123,6 +142,10 @@ func (f *ftpConn) dispatch(
 
 	case "CWD", "XCWD":
 		target := resolveFTPPath(arg, f.cwd)
+		if len(target) > config.DefaultMaxPathLength {
+			f.reply(550, arg+": File name too long")
+			break
+		}
 		f.cwd = target
 		f.reply(250, "CWD command successful")
 
@@ -135,27 +158,27 @@ func (f *ftpConn) dispatch(
 		f.reply(200, "Type set")
 
 	case "PASV":
-		f.openPASV()
+		f.enterPassive()
+
+	case "EPSV":
+		f.enterExtendedPassive(arg)
 
 	case "LIST", "NLST":
-		f.sendListing()
+		f.transfer(ctx, func(data net.Conn) {
+			fmt.Fprint(data, fakeDirListing(f.cwd))
+		})
 
 	case "RETR":
-		if f.dataListen != nil {
-			_ = f.dataListen.Close()
-			f.dataListen = nil
-		}
+		f.closePassive()
 		f.reply(
 			550,
 			arg+": No such file or directory",
 		)
 
 	case "STOR":
-		data := f.recvUpload()
-		if data != nil {
-			res.upload = data
-			res.filename = arg
-		}
+		f.transfer(ctx, func(data net.Conn) {
+			res.upload = readUpload(data)
+		})
 
 	case "SIZE":
 		f.reply(550, arg+": No such file")
@@ -195,112 +218,117 @@ func (f *ftpConn) dispatch(
 	return res
 }
 
-func (f *ftpConn) openPASV() {
-	if f.dataListen != nil {
-		_ = f.dataListen.Close()
-	}
-
-	l, err := net.Listen("tcp", ":0")
-	if err != nil {
-		f.reply(425, "Cannot open data connection")
-		return
-	}
-	f.dataListen = l
-
-	tcpAddr, ok := l.Addr().(*net.TCPAddr)
+func (f *ftpConn) enterPassive() {
+	port, ok := f.listenPassive()
 	if !ok {
-		f.reply(425, "Cannot open data connection")
+		f.reply(425, dataConnFailed)
 		return
 	}
-	port := tcpAddr.Port
-	p1 := port / 256
-	p2 := port % 256
 
-	localAddr, ok := f.ctrl.LocalAddr().(*net.TCPAddr)
-	if !ok {
-		f.reply(425, "Cannot open data connection")
-		return
-	}
-	ip := localAddr.IP.To4()
+	ip := f.passiveIP
 	if ip == nil {
-		ip = net.ParseIP("127.0.0.1").To4()
+		ip = localIPv4(f.ctrl)
 	}
-
 	f.reply(227, fmt.Sprintf(
 		"Entering Passive Mode (%d,%d,%d,%d,%d,%d)",
-		ip[0], ip[1], ip[2], ip[3], p1, p2,
+		ip[0], ip[1], ip[2], ip[3], port/256, port%256,
 	))
 }
 
-func (f *ftpConn) acceptData() net.Conn {
-	if f.dataListen == nil {
-		return nil
+func (f *ftpConn) enterExtendedPassive(arg string) {
+	if strings.EqualFold(arg, "ALL") {
+		f.reply(200, "EPSV ALL command successful")
+		return
 	}
-	defer func() {
-		_ = f.dataListen.Close()
-		f.dataListen = nil
-	}()
 
-	tcpL, ok := f.dataListen.(*net.TCPListener)
+	port, ok := f.listenPassive()
 	if !ok {
-		return nil
+		f.reply(425, dataConnFailed)
+		return
 	}
-	_ = tcpL.SetDeadline(
-		time.Now().Add(10 * time.Second),
-	)
-
-	dc, err := f.dataListen.Accept()
-	if err != nil {
-		return nil
-	}
-	return dc
+	f.reply(229, fmt.Sprintf(
+		"Entering Extended Passive Mode (|||%d|)", port,
+	))
 }
 
-func (f *ftpConn) sendListing() {
-	if f.dataListen == nil {
+func (f *ftpConn) listenPassive() (int, bool) {
+	f.closePassive()
+
+	ports := f.passivePorts
+	for port := ports.First; port <= ports.Last; port++ {
+		listener, err := net.ListenTCP(
+			"tcp", &net.TCPAddr{Port: port},
+		)
+		if err != nil {
+			continue
+		}
+		f.passive = listener
+		if addr, ok := listener.Addr().(*net.TCPAddr); ok {
+			return addr.Port, true
+		}
+	}
+	return 0, false
+}
+
+func (f *ftpConn) closePassive() {
+	if f.passive != nil {
+		_ = f.passive.Close()
+		f.passive = nil
+	}
+}
+
+func localIPv4(conn net.Conn) net.IP {
+	if addr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
+		if ip := addr.IP.To4(); ip != nil {
+			return ip
+		}
+	}
+	return net.IPv4(127, 0, 0, 1).To4()
+}
+
+func (f *ftpConn) transfer(
+	ctx context.Context, exchange func(data net.Conn),
+) {
+	if f.passive == nil {
 		f.reply(425, "Use PASV first")
 		return
 	}
-
 	f.reply(150, "Opening data connection")
 
-	dc := f.acceptData()
-	if dc == nil {
-		f.reply(
-			425, "Cannot open data connection",
-		)
+	data := f.acceptData(ctx)
+	if data == nil {
+		f.reply(425, dataConnFailed)
 		return
 	}
 
-	_, _ = fmt.Fprint(dc, fakeDirListing(f.cwd))
-	_ = dc.Close()
+	stop := context.AfterFunc(ctx, func() { _ = data.Close() })
+	exchange(data)
+	stop()
+	_ = data.Close()
 
 	f.reply(226, "Transfer complete")
 }
 
-func (f *ftpConn) recvUpload() []byte {
-	if f.dataListen == nil {
-		f.reply(425, "Use PASV first")
-		return nil
+func (f *ftpConn) acceptData(ctx context.Context) net.Conn {
+	defer f.closePassive()
+
+	listener := f.passive
+	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
+	defer stop()
+	_ = listener.SetDeadline(time.Now().Add(dataConnectTimeout))
+
+	client, _ := types.RemoteAddr(f.ctrl)
+	for {
+		data, err := listener.Accept()
+		if err != nil {
+			return nil
+		}
+		if ip, _ := types.RemoteAddr(data); ip == client {
+			_ = data.SetDeadline(time.Now().Add(f.transferTimeout))
+			return data
+		}
+		_ = data.Close()
 	}
-
-	f.reply(150, "Opening data connection")
-
-	dc := f.acceptData()
-	if dc == nil {
-		f.reply(
-			425, "Cannot open data connection",
-		)
-		return nil
-	}
-
-	data, _ := io.ReadAll(
-		io.LimitReader(dc, 1<<20),
-	)
-	_ = dc.Close()
-
-	f.reply(226, "Transfer complete")
-	return data
 }
 
 func fakeDirListing(cwd string) string {

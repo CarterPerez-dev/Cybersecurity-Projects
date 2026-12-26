@@ -4,20 +4,29 @@
 #
 # Global constants and configuration values
 #
-# Defines the tool version string, CIS benchmark identifier, minimum
-# bash version requirement, process exit codes, ANSI terminal color
+# Defines the tool version string, the CIS benchmark that the numbers in
+# CTRL_CIS_ID belong to, process exit codes, ANSI terminal color
 # escape sequences, audit status labels (PASS/FAIL/WARN/SKIP), the
-# default SYSROOT path for live vs test-mode filesystem access, and
-# the six CIS section names with their display ordering.
+# default SYSROOT path for live vs test-mode filesystem access, the byte
+# pattern that matches the control characters U+0080 to U+009F in UTF-8,
+# the directory where systemd links the services it starts at boot, the
+# sshd_config path with the Include depth sshd allows and the audited
+# keywords it does not accept in a Match block, the file mode rsyslog
+# uses when none is set, and the six section names with their display
+# ordering.
 #
 # Connects to:
 #   cisaudit.sh  - sourced first, values used by all modules
-#   lib/utils.sh - ANSI colors used in logging functions
+#   lib/utils.sh - ANSI colors used in logging functions,
+#                   UTF8_C1_CONTROLS, ENABLED_SERVICES_DIR
 #   lib/engine.sh - SECTION_ORDER drives per-section score iteration
+#   controls/registry_data.sh - CTRL_CIS_ID refers to CIS_BENCHMARK
+#   checks/00_shared.sh - ENABLED_SERVICES_DIR
+#   checks/04_logging.sh - RSYSLOG_DEFAULT_FILE_MODE
+#   checks/05_access.sh - SSHD_* constants for reading sshd_config
 
 declare -gr VERSION="1.0.0"
 declare -gr CIS_BENCHMARK="CIS Debian Linux 12 Benchmark v1.1.0"
-declare -gr MIN_BASH_VERSION=4
 
 declare -gr EXIT_OK=0
 declare -gr EXIT_FAIL=1
@@ -39,6 +48,17 @@ declare -gr STATUS_WARN="WARN"
 declare -gr STATUS_SKIP="SKIP"
 
 declare -g SYSROOT="/"
+
+declare -gr EVIDENCE_LIST_LIMIT=8
+declare -gr UTF8_C1_CONTROLS=$'\xc2[\x80-\x9f]'
+
+declare -gr ENABLED_SERVICES_DIR="/etc/systemd/system/multi-user.target.wants"
+
+declare -gr SSHD_CONFIG="/etc/ssh/sshd_config"
+declare -gr SSHD_INCLUDE_DEPTH=16
+declare -gr SSHD_GLOBAL_KEYWORDS=" ciphers kexalgorithms logingracetime macs permituserenvironment "
+
+declare -gr RSYSLOG_DEFAULT_FILE_MODE="0644"
 
 declare -gr SECTION_INITIAL_SETUP="Initial Setup"
 declare -gr SECTION_SERVICES="Services"

@@ -4,19 +4,23 @@ server.go
 
 HTTP honeypot service emulating a WordPress/phpMyAdmin web server
 
-Routes requests to fake WordPress login pages, phpMyAdmin panels,
-and common vulnerability probe paths like .env, .git/config, and
-wp-config.php. The Server header is spoofed to match Apache on
-Ubuntu. All requests pass through the capture middleware before
-reaching route handlers.
+Serves fake WordPress login pages, phpMyAdmin panels, and common
+vulnerability probe paths like .env, .git/config, and wp-config.php.
+The Server header is spoofed to match Apache on Ubuntu. Every request
+passes through capture, which records it. When the context ends, Start
+closes every connection and returns once their last requests have been
+recorded.
 */
 
 package httpd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"sync"
 
 	"github.com/rs/zerolog"
 
@@ -28,22 +32,23 @@ import (
 
 type HTTPService struct {
 	cfg     *config.Config
-	bus     *event.Bus
+	events  *event.Publisher
 	logger  zerolog.Logger
 	tracker *session.Tracker
 	limiter *ratelimit.IPLimiter
+	open    sync.WaitGroup
 }
 
 func New(
 	cfg *config.Config,
-	bus *event.Bus,
+	events *event.Publisher,
 	logger *zerolog.Logger,
 	tracker *session.Tracker,
 	limiter *ratelimit.IPLimiter,
 ) *HTTPService {
 	return &HTTPService{
 		cfg:     cfg,
-		bus:     bus,
+		events:  events,
 		logger:  logger.With().Str("service", "http").Logger(),
 		tracker: tracker,
 		limiter: limiter,
@@ -53,77 +58,59 @@ func New(
 func (s *HTTPService) Name() string { return "http" }
 
 func (s *HTTPService) Start(ctx context.Context) error {
-	mux := http.NewServeMux()
-	s.setupRoutes(mux)
-
-	handler := requestLogger(
-		s.bus, s.tracker, s.limiter, s.cfg, mux,
+	listener, err := net.ListenTCP(
+		"tcp", &net.TCPAddr{Port: s.cfg.HTTP.Port},
 	)
+	if err != nil {
+		return err
+	}
 
-	addr := s.cfg.Addr(s.cfg.HTTP.Port)
 	srv := &http.Server{
-		Addr:         addr,
-		Handler:      handler,
-		ReadTimeout:  config.DefaultReadTimeout,
-		WriteTimeout: config.DefaultWriteTimeout,
+		Handler:                      http.HandlerFunc(s.capture),
+		ReadTimeout:                  config.DefaultReadTimeout,
+		WriteTimeout:                 config.DefaultWriteTimeout,
+		ConnContext:                  withConnection,
+		ConnState:                    s.followConnection,
+		DisableGeneralOptionsHandler: true,
 	}
 
 	s.logger.Info().
-		Str("addr", addr).
+		Str("addr", s.cfg.Addr(s.cfg.HTTP.Port)).
 		Msg("http honeypot listening")
 
-	go func() {
-		<-ctx.Done()
+	closed := make(chan struct{})
+	context.AfterFunc(ctx, func() {
+		defer close(closed)
 		_ = srv.Close()
-	}()
+	})
 
-	err := srv.ListenAndServe()
-	if err == http.ErrServerClosed {
-		return nil
+	err = srv.Serve(&connectionListener{
+		TCPListener: listener,
+		wrap: func(conn *net.TCPConn) *connection {
+			return s.newConnection(ctx, conn)
+		},
+	})
+	if !errors.Is(err, http.ErrServerClosed) {
+		return err
 	}
-	return err
+
+	<-closed
+	s.open.Wait()
+	return nil
 }
 
-func (s *HTTPService) setupRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("/wp-login.php", handleWPLogin)
-	mux.HandleFunc("/wp-admin/", handleWPAdmin)
-	mux.HandleFunc("/xmlrpc.php", handleXMLRPC)
-
-	mux.HandleFunc("/phpmyadmin/", handlePMA)
-	mux.HandleFunc("/pma/", handlePMA)
-	mux.HandleFunc("/phpMyAdmin/", handlePMA)
-
-	mux.HandleFunc("/.env", handleSensitiveFile)
-	mux.HandleFunc("/.git/config", handleGitConfig)
-	mux.HandleFunc(
-		"/.git/HEAD", handleGitHead,
-	)
-	mux.HandleFunc(
-		"/config.php", handleSensitiveFile,
-	)
-	mux.HandleFunc(
-		"/wp-config.php", handleSensitiveFile,
-	)
-	mux.HandleFunc(
-		"/wp-config.php.bak", handleSensitiveFile,
-	)
-	mux.HandleFunc(
-		"/.aws/credentials", handleSensitiveFile,
-	)
-	mux.HandleFunc(
-		"/server-status", handleServerStatus,
-	)
-	mux.HandleFunc("/robots.txt", handleRobots)
-
-	mux.HandleFunc("/", handleDefault)
-}
-
-func handleSensitiveFile(
-	w http.ResponseWriter, r *http.Request,
-) {
-	http.Error(
-		w, "403 Forbidden", http.StatusForbidden,
-	)
+func (s *HTTPService) newConnection(
+	ctx context.Context, conn *net.TCPConn,
+) *connection {
+	return &connection{
+		TCPConn: conn,
+		refusal: func() []byte {
+			return badRequest(s.cfg.HTTP.ServerHeader, s.cfg.SSH.Hostname)
+		},
+		rejected: func(raw []byte) {
+			s.recordRejected(ctx, conn, raw)
+		},
+	}
 }
 
 func handleGitConfig(
@@ -151,14 +138,6 @@ func handleGitHead(
 	fmt.Fprint(w, "ref: refs/heads/main\n")
 }
 
-func handleServerStatus(
-	w http.ResponseWriter, r *http.Request,
-) {
-	http.Error(
-		w, "403 Forbidden", http.StatusForbidden,
-	)
-}
-
 const robotsTxt = "User-agent: *\n" +
 	"Disallow: /wp-admin/\n" +
 	"Allow: /wp-admin/admin-ajax.php\n\n" +
@@ -171,7 +150,7 @@ func handleRobots(
 	fmt.Fprint(w, robotsTxt)
 }
 
-const defaultHTML = `<!DOCTYPE html>
+const welcomeHTML = `<!DOCTYPE html>
 <html>
 <head><title>Welcome</title></head>
 <body>
@@ -180,15 +159,9 @@ const defaultHTML = `<!DOCTYPE html>
 </body>
 </html>`
 
-func handleDefault(
-	w http.ResponseWriter, r *http.Request,
+func handleWelcome(
+	w http.ResponseWriter, _ *http.Request,
 ) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set(
-		"Content-Type", "text/html; charset=UTF-8",
-	)
-	fmt.Fprint(w, defaultHTML)
+	w.Header().Set("Content-Type", pageType)
+	fmt.Fprint(w, welcomeHTML)
 }

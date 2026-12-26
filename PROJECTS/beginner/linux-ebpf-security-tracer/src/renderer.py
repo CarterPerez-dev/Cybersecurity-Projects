@@ -7,8 +7,9 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import IO, Any, TextIO
+from typing import Any, TextIO
 
+from rich.box import SIMPLE_HEAD
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
@@ -64,18 +65,43 @@ def _event_to_dict(event: TracerEvent) -> dict[str, Any]:
     return d
 
 
+def _printable(text: str) -> str:
+    """
+    Escape characters that a terminal would obey or hide
+    """
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in text
+    )
+
+
+def _format_detail(event: TracerEvent) -> str:
+    """
+    Describe what the event acts on
+    """
+    if event.event_type == "setuid":
+        return f"uid->{event.target_uid}"
+    if event.event_type == "setgid":
+        return f"gid->{event.target_gid}"
+    if event.event_type == "ptrace":
+        return f"req={event.ptrace_request} target={event.target_pid}"
+    if event.addr_v4:
+        return f"{event.addr_v4}:{event.port}"
+    return event.filename
+
+
 class JsonRenderer:
     """
     Outputs one JSON object per line
     """
     def __init__(
         self,
-        stream: TextIO = sys.stdout,
+        stream: TextIO | None = None,
     ) -> None:
         """
         Initialize with output stream
         """
-        self._stream = stream
+        self._stream = stream or sys.stdout
 
     def render(self, event: TracerEvent) -> None:
         """
@@ -108,16 +134,13 @@ class LiveRenderer:
 
         sev = Text(f"{event.severity:8s}", style = color)
 
-        detail = self._format_detail(event)
-
         line = Text()
         line.append(f"[{ts}] ")
         line.append_text(sev)
         line.append(f" {event.event_type:14s} ")
         line.append(f"pid={event.pid} "
-                    f"comm={event.comm} ")
-        if detail:
-            line.append(detail)
+                    f"comm={_printable(event.comm)} ")
+        line.append(_printable(_format_detail(event)))
 
         if event.detection:
             det_text = Text(
@@ -126,25 +149,7 @@ class LiveRenderer:
             )
             line.append_text(det_text)
 
-        self._console.print(line)
-
-    def _format_detail(
-        self,
-        event: TracerEvent,
-    ) -> str:
-        """
-        Build detail string based on event type
-        """
-        if event.filename:
-            return event.filename
-        if event.addr_v4:
-            return f"{event.addr_v4}:{event.port}"
-        if event.target_uid:
-            return f"uid->{event.target_uid}"
-        if event.ptrace_request:
-            return (f"req={event.ptrace_request} "
-                    f"target={event.target_pid}")
-        return ""
+        self._console.print(line, soft_wrap = True)
 
 
 class TableRenderer:
@@ -177,26 +182,19 @@ class TableRenderer:
         if not self._buffer:
             return
 
+        events, self._buffer = self._buffer, []
+
         table = Table(
             title = "eBPF Security Events",
-            show_lines = False,
+            box = SIMPLE_HEAD,
+            padding = 0,
         )
-        table.add_column("Time", width = 8)
-        table.add_column("Severity", width = 8)
-        table.add_column("Type", width = 12)
-        table.add_column("PID", width = 7)
-        table.add_column("Comm", width = 15)
-        table.add_column("Detail", min_width = 20)
-        table.add_column("Detection", width = 18)
+        for name in ("Time", "Severity", "Type", "PID", "Comm", "Detail", "Detection"):
+            table.add_column(name, overflow = "fold")
 
-        for ev in self._buffer:
+        for ev in events:
             color = SEVERITY_COLORS.get(ev.severity, "white")
             ts = ev.timestamp.strftime("%H:%M:%S")
-            detail = ""
-            if ev.filename:
-                detail = ev.filename
-            elif ev.addr_v4:
-                detail = f"{ev.addr_v4}:{ev.port}"
 
             table.add_row(
                 ts,
@@ -204,13 +202,12 @@ class TableRenderer:
                      style = color),
                 ev.event_type,
                 str(ev.pid),
-                ev.comm,
-                detail,
+                Text(_printable(ev.comm)),
+                Text(_printable(_format_detail(ev))),
                 ev.detection or "",
             )
 
         self._console.print(table)
-        self._buffer.clear()
 
     def finalize(self) -> None:
         """
@@ -225,18 +222,14 @@ class FileRenderer:
     """
     def __init__(self, path: Path) -> None:
         """
-        Initialize with output file path
+        Open the output file, creating it if needed
         """
-        self._path = path
-        self._fh: IO[str] | None = None
+        self._fh = open(path, "a")
 
     def render(self, event: TracerEvent) -> None:
         """
         Append a single event as JSON to the file
         """
-        if self._fh is None:
-            self._fh = open(self._path, "a")
-
         d = _event_to_dict(event)
         self._fh.write(json.dumps(d) + "\n")
         self._fh.flush()
@@ -245,9 +238,7 @@ class FileRenderer:
         """
         Close the output file handle
         """
-        if self._fh is not None:
-            self._fh.close()
-            self._fh = None
+        self._fh.close()
 
 
 def create_renderer(

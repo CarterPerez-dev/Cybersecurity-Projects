@@ -7,168 +7,207 @@ Redis command handlers for the RESP protocol honeypot
 Emulates enough Redis commands to engage automated scanners and
 manual attackers. CONFIG SET and SLAVEOF commands are logged as
 exploit attempts since they are commonly used for cryptominer
-deployment and unauthorized replication attacks.
+deployment and unauthorized replication attacks. The identifiers that a
+real server draws at random are random here too, because a fixed one
+would let a single search find every hive.
 */
 
 package redisd
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"strings"
-	"sync"
-
-	"github.com/tidwall/redcon"
+	"time"
 )
 
-type safeStore struct {
-	mu   sync.RWMutex
-	data map[string]string
+const (
+	maxKeyspaceSize = 4 << 20
+	keyOverhead     = 64
+
+	buildIDSize   = 8
+	runIDSize     = 20
+	secondsPerDay = 24 * 60 * 60
+)
+
+type keyStore struct {
+	data  map[string]string
+	bytes int
 }
 
-func newSafeStore() *safeStore {
-	return &safeStore{data: make(map[string]string)}
+func newKeyStore() *keyStore {
+	return &keyStore{data: make(map[string]string)}
 }
 
-func (s *safeStore) set(k, v string) {
-	s.mu.Lock()
+func (s *keyStore) set(k, v string) bool {
+	bytes := s.bytes + len(k) + len(v) + keyOverhead
+	if old, exists := s.data[k]; exists {
+		bytes -= len(k) + len(old) + keyOverhead
+	}
+	if bytes > maxKeyspaceSize {
+		return false
+	}
+
 	s.data[k] = v
-	s.mu.Unlock()
+	s.bytes = bytes
+	return true
 }
 
-func (s *safeStore) get(k string) (string, bool) {
-	s.mu.RLock()
+func (s *keyStore) get(k string) (string, bool) {
 	v, ok := s.data[k]
-	s.mu.RUnlock()
 	return v, ok
 }
 
-func (s *safeStore) size() int {
-	s.mu.RLock()
-	n := len(s.data)
-	s.mu.RUnlock()
-	return n
+func (s *keyStore) size() int {
+	return len(s.data)
 }
 
-func (s *safeStore) flush() {
-	s.mu.Lock()
+func (s *keyStore) flush() {
 	s.data = make(map[string]string)
-	s.mu.Unlock()
+	s.bytes = 0
+}
+
+type identity struct {
+	version string
+	buildID string
+	runID   string
+	started time.Time
+}
+
+func newIdentity(version string) *identity {
+	return &identity{
+		version: version,
+		buildID: randomHex(buildIDSize),
+		runID:   randomHex(runIDSize),
+		started: time.Now(),
+	}
+}
+
+func randomHex(size int) string {
+	id := make([]byte, size)
+	_, _ = rand.Read(id)
+	return hex.EncodeToString(id)
 }
 
 func handleCommand(
-	conn redcon.Conn, cmd redcon.Command,
-	version string, keys *safeStore,
+	w *replyWriter, args []string,
+	server *identity, keys *keyStore,
 ) string {
-	name := strings.ToUpper(string(cmd.Args[0]))
+	name := strings.ToUpper(args[0])
 
 	switch name {
 	case "PING":
-		if len(cmd.Args) > 1 {
-			conn.WriteBulk(cmd.Args[1])
+		if len(args) > 1 {
+			w.WriteBulk(args[1])
 			return name
 		}
-		conn.WriteString("PONG")
+		w.WriteString("PONG")
 		return name
 
-	case "AUTH":
-		conn.WriteError("ERR Client sent AUTH, but no password is set")
+	case cmdAuth:
+		handleAuth(w, args)
 		return name
 
 	case "INFO":
-		conn.WriteBulkString(fakeInfo(version))
+		w.WriteBulk(server.info())
 		return name
 
 	case "CONFIG":
-		return handleConfig(conn, cmd)
+		return handleConfig(w, args)
 
 	case "SET":
-		if len(cmd.Args) < 3 {
-			conn.WriteError(
+		if len(args) < 3 {
+			w.WriteError(
 				"ERR wrong number of arguments for 'set' command",
 			)
 			return name
 		}
-		keys.set(string(cmd.Args[1]), string(cmd.Args[2]))
-		conn.WriteString("OK")
+		if !keys.set(args[1], args[2]) {
+			w.WriteError(
+				"OOM command not allowed when used memory > 'maxmemory'.",
+			)
+			return name
+		}
+		w.WriteString("OK")
 		return name
 
 	case "GET":
-		if len(cmd.Args) < 2 {
-			conn.WriteError(
+		if len(args) < 2 {
+			w.WriteError(
 				"ERR wrong number of arguments for 'get' command",
 			)
 			return name
 		}
-		val, ok := keys.get(string(cmd.Args[1]))
+		val, ok := keys.get(args[1])
 		if ok {
-			conn.WriteBulkString(val)
+			w.WriteBulk(val)
 		} else {
-			conn.WriteNull()
+			w.WriteNull()
 		}
 		return name
 
 	case "KEYS":
-		if len(cmd.Args) < 2 {
-			conn.WriteError(
+		if len(args) < 2 {
+			w.WriteError(
 				"ERR wrong number of arguments for 'keys' command",
 			)
 			return name
 		}
-		conn.WriteArray(0)
+		w.WriteArray(0)
 		return name
 
 	case "DBSIZE":
-		conn.WriteInt(keys.size())
+		w.WriteInt(keys.size())
 		return name
 
 	case "COMMAND":
-		conn.WriteArray(0)
+		w.WriteArray(0)
 		return name
 
 	case "SELECT":
-		conn.WriteString("OK")
+		w.WriteString("OK")
 		return name
 
 	case "FLUSHALL", "FLUSHDB":
 		keys.flush()
-		conn.WriteString("OK")
+		w.WriteString("OK")
 		return name
 
-	case "QUIT":
-		conn.WriteString("OK")
-		_ = conn.Close()
+	case cmdQuit:
+		w.WriteString("OK")
 		return name
 
 	case cmdSlaveOf, cmdReplicaOf:
-		conn.WriteString("OK")
+		w.WriteString("OK")
 		return name
 
 	case "MODULE":
-		conn.WriteError(
+		w.WriteError(
 			"ERR unknown command 'MODULE'",
 		)
 		return name
 
 	case "EVAL", "EVALSHA":
-		conn.WriteError(
+		w.WriteError(
 			"NOSCRIPT No matching script",
 		)
 		return name
 
 	case "DEBUG":
-		conn.WriteError(
+		w.WriteError(
 			"ERR DEBUG command not allowed",
 		)
 		return name
 
 	case "CLUSTER":
-		conn.WriteError(
+		w.WriteError(
 			"ERR This instance has cluster support disabled",
 		)
 		return name
 
 	default:
-		conn.WriteError(
+		w.WriteError(
 			fmt.Sprintf(
 				"ERR unknown command '%s'",
 				strings.ToLower(name),
@@ -178,55 +217,75 @@ func handleCommand(
 	}
 }
 
-func handleConfig(
-	conn redcon.Conn, cmd redcon.Command,
-) string {
-	if len(cmd.Args) < 2 {
-		conn.WriteError(
+func handleAuth(w *replyWriter, args []string) {
+	switch {
+	case len(args) < 2:
+		w.WriteError("ERR wrong number of arguments for 'auth' command")
+	case len(args) == 2:
+		w.WriteError(
+			"ERR AUTH <password> called without any password " +
+				"configured for the default user. Are you sure " +
+				"your configuration is correct?",
+		)
+	case len(args) > 3:
+		w.WriteError("ERR syntax error")
+	case args[1] != defaultUser:
+		w.WriteError(
+			"WRONGPASS invalid username-password pair " +
+				"or user is disabled.",
+		)
+	default:
+		w.WriteString("OK")
+	}
+}
+
+func handleConfig(w *replyWriter, args []string) string {
+	if len(args) < 2 {
+		w.WriteError(
 			"ERR wrong number of arguments for 'config' command",
 		)
 		return "CONFIG"
 	}
 
-	sub := strings.ToUpper(string(cmd.Args[1]))
+	sub := strings.ToUpper(args[1])
 
 	switch sub {
 	case "GET":
-		if len(cmd.Args) < 3 {
-			conn.WriteError(
+		if len(args) < 3 {
+			w.WriteError(
 				"ERR wrong number of arguments for 'config|get' command",
 			)
 			return "CONFIG GET"
 		}
-		param := strings.ToLower(string(cmd.Args[2]))
+		param := strings.ToLower(args[2])
 		switch param {
 		case "dir":
-			conn.WriteArray(2)
-			conn.WriteBulkString("dir")
-			conn.WriteBulkString("/var/lib/redis")
+			w.WriteArray(2)
+			w.WriteBulk("dir")
+			w.WriteBulk("/var/lib/redis")
 		case "dbfilename":
-			conn.WriteArray(2)
-			conn.WriteBulkString("dbfilename")
-			conn.WriteBulkString("dump.rdb")
+			w.WriteArray(2)
+			w.WriteBulk("dbfilename")
+			w.WriteBulk("dump.rdb")
 		case "save":
-			conn.WriteArray(2)
-			conn.WriteBulkString("save")
-			conn.WriteBulkString("3600 1 300 100 60 10000")
+			w.WriteArray(2)
+			w.WriteBulk("save")
+			w.WriteBulk("3600 1 300 100 60 10000")
 		default:
-			conn.WriteArray(0)
+			w.WriteArray(0)
 		}
 		return "CONFIG GET"
 
 	case "SET":
-		conn.WriteString("OK")
+		w.WriteString("OK")
 		return cmdConfigSet
 
 	case "RESETSTAT":
-		conn.WriteString("OK")
+		w.WriteString("OK")
 		return "CONFIG RESETSTAT"
 
 	default:
-		conn.WriteError(
+		w.WriteError(
 			fmt.Sprintf(
 				"ERR Unknown subcommand or wrong number of arguments for 'config|%s' command",
 				strings.ToLower(sub),
@@ -236,23 +295,24 @@ func handleConfig(
 	}
 }
 
-func fakeInfo(version string) string {
+func (id *identity) info() string {
+	uptime := int(time.Since(id.started).Seconds())
 	return fmt.Sprintf(
 		"# Server\r\n"+
 			"redis_version:%s\r\n"+
 			"redis_git_sha1:00000000\r\n"+
 			"redis_git_dirty:0\r\n"+
-			"redis_build_id:abc123def456\r\n"+
+			"redis_build_id:%s\r\n"+
 			"redis_mode:standalone\r\n"+
 			"os:Linux 5.15.0-105-generic x86_64\r\n"+
 			"arch_bits:64\r\n"+
 			"multiplexing_api:epoll\r\n"+
 			"gcc_version:11.4.0\r\n"+
 			"process_id:1024\r\n"+
-			"run_id:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\r\n"+
+			"run_id:%s\r\n"+
 			"tcp_port:6379\r\n"+
-			"uptime_in_seconds:1234567\r\n"+
-			"uptime_in_days:14\r\n"+
+			"uptime_in_seconds:%d\r\n"+
+			"uptime_in_days:%d\r\n"+
 			"hz:10\r\n\r\n"+
 			"# Clients\r\n"+
 			"connected_clients:1\r\n"+
@@ -265,6 +325,6 @@ func fakeInfo(version string) string {
 			"used_memory_peak_human:2.00M\r\n\r\n"+
 			"# Keyspace\r\n"+
 			"db0:keys=0,expires=0,avg_ttl=0\r\n",
-		version,
+		id.version, id.buildID, id.runID, uptime, uptime/secondsPerDay,
 	)
 }

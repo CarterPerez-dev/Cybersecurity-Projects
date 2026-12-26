@@ -6,7 +6,12 @@ package geoip
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"net/netip"
+	"slices"
+	"sync"
+	"time"
 
 	"github.com/oschwald/geoip2-golang/v2"
 )
@@ -17,62 +22,171 @@ type Lookup struct {
 	City    string
 	ASNOrg  string
 	ASN     int
+	Source  string
 }
 
 type Lookuper interface {
 	Lookup(ip string) Lookup
 }
 
-type cityReader interface {
+type Config struct {
+	Dir               string
+	MaxMindAccountID  string
+	MaxMindLicenseKey string
+	Transport         http.RoundTripper
+	Logger            *slog.Logger
+}
+
+type reader interface {
 	City(netip.Addr) (*geoip2.City, error)
+	ASN(netip.Addr) (*geoip2.ASN, error)
 	Close() error
 }
 
-type Service struct {
-	reader cityReader
+type database struct {
+	reader  reader
+	edition string
+	path    string
 }
 
-func Open(path string) (*Service, error) {
-	if path == "" {
-		return nil, errors.New("geoip: path is empty")
+type Service struct {
+	dir     string
+	client  *http.Client
+	logger  *slog.Logger
+	retryAt map[string]time.Time
+
+	// Closing a reader unmaps the memory that its lookups read from
+	mu      sync.RWMutex
+	sources []*source
+}
+
+func Open(cfg Config) *Service {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
+	s := &Service{
+		dir: cfg.Dir,
+		client: &http.Client{
+			Transport: cfg.Transport,
+			Timeout:   downloadTimeout,
+		},
+		logger:  cfg.Logger,
+		retryAt: map[string]time.Time{},
+		sources: byPreference(cfg),
+	}
+	for _, src := range s.sources {
+		s.openNewest(&src.city)
+		s.openNewest(&src.asn)
+		if src.isComplete() {
+			break
+		}
+	}
+	return s
+}
+
+func byPreference(cfg Config) []*source {
+	if cfg.MaxMindAccountID == "" || cfg.MaxMindLicenseKey == "" {
+		return []*source{dbip()}
+	}
+	return []*source{
+		maxMind(cfg.MaxMindAccountID, cfg.MaxMindLicenseKey), dbip(),
+	}
+}
+
+func (s *Service) openNewest(db *database) {
+	files, err := s.filesOf(db.edition)
+	if err != nil {
+		s.logger.Warn("geoip directory unusable", "dir", s.dir, "error", err)
+	}
+	for _, file := range slices.Backward(files) {
+		opened, err := openDatabase(file)
+		if err == nil {
+			s.use(db, file, opened)
+			return
+		}
+		s.logger.Warn("geoip database unreadable", "error", err)
+	}
+}
+
+func openDatabase(path string) (*geoip2.Reader, error) {
 	r, err := geoip2.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("geoip open %q: %w", path, err)
 	}
-	return &Service{reader: r}, nil
+	return r, nil
+}
+
+func (s *Service) use(db *database, path string, opened reader) {
+	s.mu.Lock()
+	err := db.close()
+	db.reader, db.path = opened, path
+	s.mu.Unlock()
+
+	s.logger.Info("geoip database opened", "file", path)
+	if err != nil {
+		s.logger.Warn("geoip close error", "error", err)
+	}
 }
 
 func (s *Service) Lookup(ip string) Lookup {
-	if s == nil || s.reader == nil || ip == "" {
-		return Lookup{}
-	}
 	addr, err := netip.ParseAddr(ip)
-	if err != nil {
+	if s == nil || err != nil {
 		return Lookup{}
 	}
-	rec, err := s.reader.City(addr)
-	if err != nil || rec == nil || !rec.HasData() {
-		return Lookup{}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sourceInUse().lookup(addr)
+}
+
+func (s *Service) sourceInUse() *source {
+	inUse := &source{}
+	for _, src := range s.sources {
+		if len(src.files()) > len(inUse.files()) {
+			inUse = src
+		}
 	}
-	return extractLookup(rec)
+	return inUse
+}
+
+func (s *source) lookup(addr netip.Addr) Lookup {
+	var found Lookup
+	if s.city.reader != nil {
+		if rec, err := s.city.reader.City(addr); err == nil {
+			found = extractLookup(rec)
+		}
+	}
+	if s.asn.reader != nil {
+		if rec, err := s.asn.reader.ASN(addr); err == nil {
+			found.ASN = int(rec.AutonomousSystemNumber)
+			found.ASNOrg = rec.AutonomousSystemOrganization
+		}
+	}
+	if found != (Lookup{}) {
+		found.Source = s.name
+	}
+	return found
 }
 
 func (s *Service) Close() error {
-	if s == nil || s.reader == nil {
+	if s == nil {
 		return nil
 	}
-	return s.reader.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var errs []error
+	for _, src := range s.sources {
+		errs = append(errs, src.city.close(), src.asn.close())
+	}
+	return errors.Join(errs...)
 }
 
-type nopService struct{}
-
-func NopService() Lookuper {
-	return nopService{}
-}
-
-func (nopService) Lookup(string) Lookup {
-	return Lookup{}
+func (db *database) close() error {
+	if db.reader == nil {
+		return nil
+	}
+	err := db.reader.Close()
+	db.reader = nil
+	return err
 }
 
 func extractLookup(rec *geoip2.City) Lookup {

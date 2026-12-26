@@ -10,8 +10,7 @@ require "../http/retry"
 
 module CRE::Notifiers
   # Thin Telegram Bot API client. We hit api.telegram.org/bot<TOKEN>/<METHOD>
-  # directly with HTTP::Client; no tourmaline dependency for the
-  # notification path keeps the footprint small.
+  # directly with HTTP::Client, because four calls do not need a framework.
   #
   # Telegram requires the bot token to live in the URL path. To prevent
   # leaks, error messages substitute the token with '****' before
@@ -19,8 +18,9 @@ module CRE::Notifiers
   # request's URI; operators wiring a logging proxy in front of cre
   # should redact at the proxy layer too.
   class Telegram
-    Log         = ::Log.for("cre.telegram")
-    DEFAULT_API = "https://api.telegram.org"
+    Log           = ::Log.for("cre.telegram")
+    DEFAULT_API   = "https://api.telegram.org"
+    MESSAGE_LIMIT = 4096
 
     class TelegramError < Exception
       getter status : Int32
@@ -37,6 +37,10 @@ module CRE::Notifiers
       text : String?
 
     def initialize(@token : String, @api_base : String = DEFAULT_API)
+    end
+
+    def username : String
+      call("getMe", "{}")["result"]["username"].as_s
     end
 
     def send_message(chat_id : Int64, text : String, parse_mode : String? = nil) : Nil
@@ -72,7 +76,7 @@ module CRE::Notifiers
     end
 
     private def redact(text : String?) : String?
-      return nil if text.nil?
+      return if text.nil?
       text.gsub(@token, "****")
     end
   end

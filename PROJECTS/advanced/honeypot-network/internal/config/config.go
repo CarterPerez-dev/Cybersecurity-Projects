@@ -8,23 +8,30 @@ Loads configuration from a YAML file with environment variable
 overrides using the HIVE_ prefix. Each honeypot service has its
 own sub-config controlling port, enabled state, and protocol-specific
 options. Default() returns a fully populated config suitable for
-local development.
+local development. A setting that does not exist is an error, because
+ignoring it would leave its author believing that it works.
 */
 
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/CarterPerez-dev/hive/pkg/types"
 )
 
 type Config struct {
 	Sensor   SensorConfig   `yaml:"sensor"`
+	Timeouts TimeoutConfig  `yaml:"timeouts"`
 	SSH      SSHConfig      `yaml:"ssh"`
 	HTTP     HTTPConfig     `yaml:"http"`
 	FTP      FTPConfig      `yaml:"ftp"`
@@ -44,6 +51,12 @@ type SensorConfig struct {
 	Region   string `yaml:"region"`
 }
 
+type TimeoutConfig struct {
+	Login    time.Duration `yaml:"login"`
+	Idle     time.Duration `yaml:"idle"`
+	Transfer time.Duration `yaml:"transfer"`
+}
+
 type SSHConfig struct {
 	Enabled     bool          `yaml:"enabled"`
 	Port        int           `yaml:"port"`
@@ -57,14 +70,35 @@ type HTTPConfig struct {
 	Enabled      bool   `yaml:"enabled"`
 	Port         int    `yaml:"port"`
 	ServerHeader string `yaml:"server_header"`
-	TLSEnabled   bool   `yaml:"tls_enabled"`
-	TLSPort      int    `yaml:"tls_port"`
 }
 
 type FTPConfig struct {
-	Enabled bool   `yaml:"enabled"`
-	Port    int    `yaml:"port"`
-	Banner  string `yaml:"banner"`
+	Enabled      bool      `yaml:"enabled"`
+	Port         int       `yaml:"port"`
+	Banner       string    `yaml:"banner"`
+	PassiveIP    string    `yaml:"passive_ip"`
+	PassivePorts PortRange `yaml:"passive_ports"`
+}
+
+type PortRange struct {
+	First int
+	Last  int
+}
+
+func (r *PortRange) UnmarshalText(text []byte) error {
+	first, last, isRange := strings.Cut(string(text), "-")
+	if !isRange {
+		last = first
+	}
+
+	low, lowErr := strconv.ParseUint(first, 10, 16)
+	high, highErr := strconv.ParseUint(last, 10, 16)
+	if lowErr != nil || highErr != nil || low > high {
+		return fmt.Errorf("%q is not a port or a range of ports", text)
+	}
+
+	*r = PortRange{First: int(low), Last: int(high)}
+	return nil
 }
 
 type SMBConfig struct {
@@ -85,12 +119,11 @@ type RedisConfig struct {
 }
 
 type DatabaseConfig struct {
-	DSN            string        `yaml:"dsn"`
-	PoolMin        int           `yaml:"pool_min"`
-	PoolMax        int           `yaml:"pool_max"`
-	ConnTimeout    time.Duration `yaml:"conn_timeout"`
-	IdleTimeout    time.Duration `yaml:"idle_timeout"`
-	MigrationsPath string        `yaml:"migrations_path"`
+	DSN         string        `yaml:"dsn"`
+	PoolMin     int           `yaml:"pool_min"`
+	PoolMax     int           `yaml:"pool_max"`
+	ConnTimeout time.Duration `yaml:"conn_timeout"`
+	IdleTimeout time.Duration `yaml:"idle_timeout"`
 }
 
 type StreamConfig struct {
@@ -101,6 +134,7 @@ type StreamConfig struct {
 }
 
 type APIConfig struct {
+	Host         string        `yaml:"host"`
 	Port         int           `yaml:"port"`
 	CORSOrigins  []string      `yaml:"cors_origins"`
 	ReadTimeout  time.Duration `yaml:"read_timeout"`
@@ -108,7 +142,7 @@ type APIConfig struct {
 }
 
 type GeoIPConfig struct {
-	DBPath string `yaml:"db_path"`
+	Dir string `yaml:"dir"`
 }
 
 type LogConfig struct {
@@ -129,6 +163,11 @@ func Default() *Config {
 			Hostname: hostname,
 			Region:   "local",
 		},
+		Timeouts: TimeoutConfig{
+			Login:    DefaultLoginTimeout,
+			Idle:     DefaultIdleTimeout,
+			Transfer: DefaultTransferTimeout,
+		},
 		SSH: SSHConfig{
 			Enabled:     true,
 			Port:        DefaultSSHPort,
@@ -146,6 +185,10 @@ func Default() *Config {
 			Enabled: true,
 			Port:    DefaultFTPPort,
 			Banner:  FTPBanner,
+			PassivePorts: PortRange{
+				First: DefaultFTPPassiveFirst,
+				Last:  DefaultFTPPassiveLast,
+			},
 		},
 		SMB: SMBConfig{
 			Enabled: true,
@@ -162,19 +205,19 @@ func Default() *Config {
 			ServerVersion: RedisBanner,
 		},
 		Database: DatabaseConfig{
-			DSN:            "postgres://hive:hive@localhost:5432/hive?sslmode=disable",
-			PoolMin:        DefaultDBPoolMin,
-			PoolMax:        DefaultDBPoolMax,
-			ConnTimeout:    DefaultDBTimeout,
-			IdleTimeout:    DefaultDBIdleTimeout,
-			MigrationsPath: "migrations",
+			DSN:         "postgres://hive:hive@localhost:53743/hive?sslmode=disable",
+			PoolMin:     DefaultDBPoolMin,
+			PoolMax:     DefaultDBPoolMax,
+			ConnTimeout: DefaultDBTimeout,
+			IdleTimeout: DefaultDBIdleTimeout,
 		},
 		Stream: StreamConfig{
-			URL:       "redis://localhost:16379",
+			URL:       "redis://localhost:16329",
 			StreamKey: DefaultRedisStreamKey,
 			MaxLen:    DefaultRedisMaxLen,
 		},
 		API: APIConfig{
+			Host: DefaultAPIHost,
 			Port: DefaultAPIPort,
 			CORSOrigins: []string{
 				"http://localhost:5173",
@@ -184,7 +227,7 @@ func Default() *Config {
 			WriteTimeout: DefaultWriteTimeout,
 		},
 		GeoIP: GeoIPConfig{
-			DBPath: DefaultGeoIPPath,
+			Dir: DefaultGeoIPDir,
 		},
 		Log: LogConfig{
 			Level:      "info",
@@ -202,20 +245,21 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("reading config %s: %w", path, err)
 	}
 
-	if err == nil {
-		if parseErr := yaml.Unmarshal(data, cfg); parseErr != nil {
-			return nil, fmt.Errorf(
-				"parsing config %s: %w", path, parseErr,
-			)
-		}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	err = decoder.Decode(cfg)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parsing config %s: %w", path, err)
 	}
 
-	applyEnvOverrides(cfg)
+	if err := applyEnvOverrides(cfg); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
 }
 
-func applyEnvOverrides(cfg *Config) {
+func applyEnvOverrides(cfg *Config) error {
 	if v := os.Getenv("HIVE_SENSOR_ID"); v != "" {
 		cfg.Sensor.ID = v
 	}
@@ -231,8 +275,11 @@ func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("HIVE_REDIS_PASSWORD"); v != "" {
 		cfg.Stream.Password = v
 	}
-	if v := os.Getenv("HIVE_GEOIP_DB_PATH"); v != "" {
-		cfg.GeoIP.DBPath = v
+	if v := os.Getenv("HIVE_GEOIP_DIR"); v != "" {
+		cfg.GeoIP.Dir = v
+	}
+	if v := os.Getenv("HIVE_SSH_HOSTKEY_PATH"); v != "" {
+		cfg.SSH.HostKeyPath = v
 	}
 	if v := os.Getenv("HIVE_LOG_LEVEL"); v != "" {
 		cfg.Log.Level = v
@@ -240,8 +287,20 @@ func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("HIVE_REPLAY_DIR"); v != "" {
 		cfg.Log.ReplayDir = v
 	}
+	if v := os.Getenv("HIVE_API_HOST"); v != "" {
+		cfg.API.Host = v
+	}
 	if v := os.Getenv("HIVE_CORS_ORIGINS"); v != "" {
 		cfg.API.CORSOrigins = strings.Split(v, ",")
+	}
+	if v := os.Getenv("HIVE_FTP_PASSIVE_IP"); v != "" {
+		cfg.FTP.PassiveIP = v
+	}
+	if v := os.Getenv("HIVE_FTP_PASSIVE_PORTS"); v != "" {
+		err := cfg.FTP.PassivePorts.UnmarshalText([]byte(v))
+		if err != nil {
+			return fmt.Errorf("HIVE_FTP_PASSIVE_PORTS: %w", err)
+		}
 	}
 
 	applyPortOverride("HIVE_SSH_PORT", &cfg.SSH.Port)
@@ -258,6 +317,8 @@ func applyEnvOverrides(cfg *Config) {
 	applyBoolOverride("HIVE_SMB_ENABLED", &cfg.SMB.Enabled)
 	applyBoolOverride("HIVE_MYSQL_ENABLED", &cfg.MySQL.Enabled)
 	applyBoolOverride("HIVE_REDIS_ENABLED", &cfg.Redis.Enabled)
+
+	return nil
 }
 
 func applyPortOverride(envKey string, target *int) {
@@ -276,4 +337,24 @@ func applyBoolOverride(envKey string, target *bool) {
 
 func (c *Config) Addr(port int) string {
 	return fmt.Sprintf(":%d", port)
+}
+
+func (c *Config) EnabledServices() []string {
+	var names []string
+	for _, svc := range []struct {
+		kind    types.ServiceType
+		enabled bool
+	}{
+		{types.ServiceSSH, c.SSH.Enabled},
+		{types.ServiceHTTP, c.HTTP.Enabled},
+		{types.ServiceFTP, c.FTP.Enabled},
+		{types.ServiceSMB, c.SMB.Enabled},
+		{types.ServiceMySQL, c.MySQL.Enabled},
+		{types.ServiceRedis, c.Redis.Enabled},
+	} {
+		if svc.enabled {
+			names = append(names, svc.kind.String())
+		}
+	}
+	return names
 }

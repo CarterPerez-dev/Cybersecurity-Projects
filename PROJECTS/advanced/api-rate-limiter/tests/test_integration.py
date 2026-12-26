@@ -7,6 +7,8 @@ End-to-end integration tests across all integration patterns
 Tests:
   RateLimitMiddleware - path exclusion, limit enforcement, headers
   @limiter.limit() decorator - basic flow and rejection
+  Decorated functions - async, plain def, wrapped and streaming ones,
+    and which parameters count as the request
   RateLimitDep dependency injection - per-route limits
   ScopedRateLimiter - prefix matching and burst overrides
   SlowDownMiddleware - progressive delay behavior
@@ -16,10 +18,16 @@ Tests:
 from __future__ import annotations
 
 import asyncio
+import functools
+import threading
+from collections.abc import AsyncIterator, Iterator
+from typing import TYPE_CHECKING, Annotated, Any
 
 import pytest
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, WebSocket
+from fastapi.requests import HTTPConnection
 from httpx import ASGITransport, AsyncClient
+from pydantic import BaseModel
 
 from fastapi_420.config import FingerprintSettings, RateLimiterSettings
 from fastapi_420.dependencies import (
@@ -28,16 +36,25 @@ from fastapi_420.dependencies import (
     create_rate_limit_dep,
     set_global_limiter,
 )
-from fastapi_420.exceptions import HTTP_420_ENHANCE_YOUR_CALM
+from fastapi_420.exceptions import (
+    HTTP_420_ENHANCE_YOUR_CALM,
+    ConfigurationError,
+    EnhanceYourCalm,
+)
 from fastapi_420.limiter import RateLimiter
 from fastapi_420.middleware import RateLimitMiddleware, SlowDownMiddleware
 from fastapi_420.storage import MemoryStorage
 from fastapi_420.types import Algorithm
 
 from tests.conftest import (
+    RequestFactory,
     assert_420_response,
     assert_rate_limit_headers,
+    get_statuses,
 )
+
+if TYPE_CHECKING:
+    from starlette.requests import Request as UnresolvedRequest
 
 
 def create_app_with_middleware(
@@ -129,6 +146,65 @@ def create_app_with_dependency(limiter: RateLimiter) -> FastAPI:
         return {"remaining": result.remaining}
 
     return app
+
+
+class LoginForm(BaseModel):
+    """
+    Request body
+    """
+    username: str
+
+
+async def read_other_name(r: Request) -> str:
+    """
+    Endpoint that does not call the request by its usual name
+    """
+    return r.method
+
+
+async def read_connection(connection: HTTPConnection) -> str:
+    """
+    Endpoint that takes the request as its base class
+    """
+    return connection.url.path
+
+
+def read_annotated(client: Annotated[Request, "whoever is asking"]) -> str:
+    """
+    Endpoint that says more about the request than its type
+    """
+    return client.method
+
+
+async def read_unresolved(request: UnresolvedRequest) -> str:
+    """
+    Endpoint whose type only exists for the type checker
+    """
+    return request.method
+
+
+async def read_nothing() -> None:
+    """
+    Endpoint without parameters
+    """
+
+
+async def read_query(q: str | None = None, tags: list[str] | None = None) -> None:
+    """
+    Endpoint that only reads the query string
+    """
+
+
+async def read_body(request: LoginForm) -> None:
+    """
+    Endpoint that calls the body "request"
+    """
+
+
+async def read_websocket(websocket: WebSocket) -> None:
+    """
+    Endpoint of a connection that is not an HTTP request
+    """
 
 
 class TestMiddlewareIntegration:
@@ -329,6 +405,156 @@ class TestDecoratorIntegration:
         await limiter.close()
 
 
+class TestDecoratedFunctions:
+    """
+    Integration tests for the kinds of functions the decorator accepts
+    """
+    @pytest.mark.asyncio
+    async def test_plain_def_is_limited_and_runs_in_a_worker_thread(self) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+        app = FastAPI()
+        threads: list[int] = []
+
+        @app.get("/reports/{report_id}")
+        @limiter.limit("3/minute")
+        def get_report(request: Request, report_id: int) -> dict[str, int]:
+            threads.append(threading.get_ident())
+            return {"id": report_id}
+
+        async with AsyncClient(transport = ASGITransport(app = app),
+                               base_url = "http://test") as client:
+            responses = [await client.get("/reports/7") for _ in range(5)]
+        await limiter.close()
+
+        statuses = [response.status_code for response in responses]
+        assert statuses == [200] * 3 + [HTTP_420_ENHANCE_YOUR_CALM] * 2
+        assert responses[0].json() == {"id": 7}
+        assert len(threads) == 3
+        assert threading.get_ident() not in threads
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("keeps_metadata", [True, False])
+    async def test_async_endpoint_below_a_plain_wrapper_is_awaited(
+        self,
+        keeps_metadata: bool,
+    ) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        async def endpoint(request: Request) -> str:
+            return request.method
+
+        def wrapper(request: Request) -> Any:
+            return endpoint(request)
+
+        if keeps_metadata:
+            functools.update_wrapper(wrapper, endpoint)
+        limited = limiter.limit("3/minute")(wrapper)
+
+        assert await limited(RequestFactory.create()) == "GET"
+        await limiter.close()
+
+    @pytest.mark.asyncio
+    async def test_plain_wrapper_of_an_async_endpoint_can_start_a_task(self) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        async def endpoint(request: Request) -> str:
+            return request.method
+
+        @limiter.limit("3/minute")
+        @functools.wraps(endpoint)
+        def wrapper(request: Request) -> asyncio.Task[str]:
+            return asyncio.create_task(endpoint(request))
+
+        assert await wrapper(RequestFactory.create()) == "GET"
+        await limiter.close()
+
+    @pytest.mark.asyncio
+    async def test_two_limits_on_a_plain_def(self) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        @limiter.limit("100/hour")
+        @limiter.limit("3/minute")
+        def endpoint(request: Request) -> str:
+            return request.method
+
+        for _ in range(3):
+            assert await endpoint(RequestFactory.create()) == "GET"
+        with pytest.raises(EnhanceYourCalm):
+            await endpoint(RequestFactory.create())
+        await limiter.close()
+
+    @pytest.mark.parametrize("is_async", [True, False])
+    def test_endpoint_that_yields_is_rejected_at_definition(
+        self,
+        is_async: bool,
+    ) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        def stream(request: Request) -> Iterator[int]:
+            yield 1
+
+        async def async_stream(request: Request) -> AsyncIterator[int]:
+            yield 1
+
+        with pytest.raises(ConfigurationError, match = "RateLimitDep"):
+            limiter.limit("3/minute")(async_stream if is_async else stream)
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("frozen_time")
+    @pytest.mark.parametrize(
+        "endpoint",
+        [read_other_name,
+         read_connection,
+         read_annotated],
+    )
+    async def test_request_is_found_under_any_name(self, endpoint: Any) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+        app = FastAPI()
+        app.get("/items")(limiter.limit("2/minute")(endpoint))
+
+        statuses = await get_statuses(app, ["/items"] * 4)
+        await limiter.close()
+
+        assert statuses == [200] * 2 + [HTTP_420_ENHANCE_YOUR_CALM] * 2
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        [read_nothing,
+         read_query,
+         read_body,
+         read_websocket],
+    )
+    def test_endpoint_without_the_request_is_rejected_at_definition(
+        self,
+        endpoint: Any,
+    ) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        with pytest.raises(ConfigurationError, match = endpoint.__name__):
+            limiter.limit("3/minute")(endpoint)
+
+    @pytest.mark.asyncio
+    async def test_request_can_be_optional(self) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        @limiter.limit("3/minute")
+        async def endpoint(request: Request | None = None) -> str:
+            return request.method if request else ""
+
+        assert await endpoint(RequestFactory.create()) == "GET"
+        await limiter.close()
+
+    @pytest.mark.asyncio
+    async def test_type_that_cannot_be_resolved_is_left_to_the_call(self) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+        endpoint = limiter.limit("3/minute")(read_unresolved)
+
+        assert await endpoint(RequestFactory.create()) == "GET"
+        with pytest.raises(ConfigurationError, match = "read_unresolved"):
+            await endpoint("not a request")
+        await limiter.close()
+
+
 class TestDependencyIntegration:
     """
     Integration tests for dependency injection
@@ -489,6 +715,114 @@ class TestSlowDownMiddlewareIntegration:
             assert response.json() == {"ok": True}
 
         await limiter.close()
+
+    @staticmethod
+    async def measure_delays(
+        delays: list[float],
+        path: str,
+        requests: int,
+        copies: int = 1,
+        **options: Any,
+    ) -> list[float]:
+        """
+        Send requests one after the other and list how long each waits
+        """
+        app = FastAPI()
+
+        @app.get(path)
+        async def test_endpoint() -> dict[str, bool]:
+            return {"ok": True}
+
+        limiter = RateLimiter(storage = MemoryStorage())
+        for _ in range(copies):
+            app.add_middleware(SlowDownMiddleware, limiter = limiter, **options)
+
+        measured = []
+        for _ in range(requests):
+            delays.clear()
+            assert await get_statuses(app, [path]) == [200]
+            measured.append(sum(delays))
+        return measured
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("frozen_time")
+    @pytest.mark.parametrize(
+        ("options",
+         "expected"),
+        [
+            ({},
+             [0] * 40 + [step / 2 for step in range(1, 11)] + [5] * 3),
+            (
+                {
+                    "threshold_limit": "5/minute",
+                    "max_delay_seconds": 2
+                },
+                [0,
+                 0.5,
+                 1,
+                 1.5,
+                 2,
+                 2,
+                 2],
+            ),
+            ({
+                "threshold_limit": "5/minute"
+            },
+             [0,
+              1.25,
+              2.5,
+              3.75,
+              5,
+              5,
+              5]),
+        ],
+        ids = ["default",
+               "low maximum",
+               "low threshold"],
+    )
+    async def test_delay_grows_until_the_threshold(
+        self,
+        delays: list[float],
+        options: dict[str,
+                      Any],
+        expected: list[float],
+    ) -> None:
+        measured = await self.measure_delays(
+            delays,
+            "/api/test",
+            len(expected),
+            **options,
+        )
+
+        assert measured == pytest.approx(expected)
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("frozen_time")
+    async def test_two_equal_middlewares_count_a_request_once(
+        self,
+        delays: list[float],
+    ) -> None:
+        measured = await self.measure_delays(
+            delays,
+            "/api/test",
+            5,
+            copies = 2,
+            threshold_limit = "5/minute",
+            max_delay_seconds = 2,
+        )
+
+        assert measured == [0, 1, 2, 3, 4]
+
+    @pytest.mark.asyncio
+    async def test_health_checks_are_not_delayed(self, delays: list[float]) -> None:
+        measured = await self.measure_delays(
+            delays,
+            "/health",
+            5,
+            threshold_limit = "2/minute",
+        )
+
+        assert measured == [0] * 5
 
 
 class TestConcurrentRequests:

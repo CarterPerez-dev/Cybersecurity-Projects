@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -288,6 +289,23 @@ func TestTrigger_RecordsEventWithRequestMetadata(t *testing.T) {
 		require.Equal(t, http.MethodPost, extra.KubectlMethod)
 		require.Equal(t, "dryRun=All", extra.KubectlQuery)
 		require.Equal(t, "kubectl/v1.30.0", extra.KubectlUA)
+	})
+
+	t.Run("extra is bounded and free of NUL", func(t *testing.T) {
+		const long = 20_000
+		r := httptest.NewRequest(
+			http.MethodGet,
+			"/k/token1/api/%00?q="+strings.Repeat("q", long),
+			nil,
+		)
+		r.Header.Set("User-Agent", strings.Repeat("u", long))
+
+		evt, _, err := g.Trigger(context.Background(), tok, r)
+		require.NoError(t, err)
+
+		extra := parseKubectlExtra(t, evt.Extra)
+		require.Equal(t, "/k/token1/api/\ufffd", extra.KubectlPath)
+		require.Less(t, len(evt.Extra), long)
 	})
 
 	t.Run("missing query is empty string in extra", func(t *testing.T) {

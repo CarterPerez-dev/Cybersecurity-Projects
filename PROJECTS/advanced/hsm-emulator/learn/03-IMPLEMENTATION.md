@@ -383,8 +383,8 @@ Constant equality, every constant that exists in both:
 
 ```zig
 test "every hand-coded constant equals its OASIS value" {
-    inline for (@typeInfo(ck).@"struct".decls) |d| {
-        if (@hasDecl(p11c, d.name)) {
+    inline for (@typeInfo(ck).@"struct".decl_names) |name| {
+        if (@hasDecl(p11c, name)) {
             // assert ck.<name> == p11c.<name>, error.ConstantMismatch if not
         }
     }

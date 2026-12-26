@@ -5,13 +5,13 @@
 
 This document explains the ideas the project is built on. If you read only one file to understand *why* nadezhda works the way it does, read this one. Every concept here maps to a package you will meet in [02-ARCHITECTURE.md](./02-ARCHITECTURE.md) and a function you will read in [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md).
 
-## Feeds are a contract, scraping is a fallback
+## Feeds are a contract
 
-Publishers offer RSS and Atom feeds as a machine readable promise: here are my latest items, structured, with a title, a link, a publish time, and a summary. Nadezhda takes that promise at face value and treats feeds as the primary path. It only falls back to parsing raw HTML when a source offers no feed, and even then it does so per source and behind a switch.
+Publishers offer RSS and Atom feeds as a machine readable promise: here are my latest items, structured, with a title, a link, a publish time, and a summary. Nadezhda takes that promise at face value and reads nothing but feeds. It does not download article pages, and a site that offers no feed cannot be a source.
 
-This choice has an ethical edge. Fetching a feed a user configured is user directed retrieval, the same category as a browser loading a page or a feed reader polling for updates. Scraping arbitrary HTML across a site is crawler behavior. The two deserve different rules, and nadezhda enforces that difference: robots.txt is honored on the HTML article scrape path and is deliberately not applied to subscribed feed fetches. Several publishers, The Register among them, blanket disallow generic bots in robots.txt while serving a public feed for exactly this kind of reader. Respecting robots on the feed would mean refusing a document the publisher explicitly built for you.
+This choice has an ethical edge. Fetching a feed a user configured is user directed retrieval, the same category as a browser loading a page or a feed reader polling for updates. Scraping arbitrary HTML across a site is crawler behavior, and robots.txt is written for crawlers. Several publishers, The Register among them, blanket disallow generic bots in robots.txt while serving a public feed for exactly this kind of reader. Respecting robots on the feed would mean refusing a document the publisher explicitly built for you, so nadezhda does not consult robots.txt. The check itself exists, as the `Allowed` method of the fetch client, for the day you add a path that does download pages. [04-CHALLENGES.md](./04-CHALLENGES.md) describes that exercise.
 
-The seven seed feeds (Krebs on Security, The Hacker News, BleepingComputer, SecurityWeek, Dark Reading, The Register, and CISA) were each verified live. A useful thing you learn immediately: only two of the seven ship the full article body in the feed. The other five are summary only. That bounds how many CVEs you can extract, because you can only find a CVE ID in text the feed actually gives you.
+The seven seed feeds (Krebs on Security, The Hacker News, BleepingComputer, SecurityWeek, Dark Reading, The Register, and CISA) were each verified live. A useful thing you learn immediately: only three of the seven (Krebs, The Register, and CISA) ship the full text in the feed. The other four are summary only. That bounds how many CVEs you can extract, because you can only find a CVE ID in text the feed actually gives you.
 
 ## The CVE intelligence stack
 
@@ -33,7 +33,7 @@ Where CVSS scores severity, the Common Weakness Enumeration classifies the *kind
 
 The single most actionable signal in the stack is the CISA Known Exploited Vulnerabilities catalog. A CVE on the KEV catalog is not a theoretical risk. CISA lists it because it has evidence of active exploitation against real targets. A CVSS 6.5 on the KEV catalog frequently deserves your attention before a CVSS 9.8 that nobody has touched.
 
-The catalog is a single JSON download, which makes it cheap to fetch once per run and diff. It carries one field that trips up almost everyone: `knownRansomwareCampaignUse` is not a boolean. It is the string `"Known"` or `"Unknown"`. Treat it as a boolean and every entry looks the same. Map the string explicitly and you recover a genuinely useful signal, because a KEV entry with known ransomware use is about as urgent as security news gets.
+The catalog is a single JSON download, which makes it cheap to fetch once per run and diff against every CVE in the store. That matters because exploitation can start long after a CVE was published: a flaw you stored weeks ago can be added to the catalog today. It carries one field that trips up almost everyone: `knownRansomwareCampaignUse` is not a boolean. It is the string `"Known"` or `"Unknown"`. Treat it as a boolean and every entry looks the same. Map the string explicitly and you recover a genuinely useful signal, because a KEV entry with known ransomware use is about as urgent as security news gets.
 
 ### FIRST EPSS: how likely is exploitation
 
@@ -51,9 +51,13 @@ The NVD API 2.0 is the source most tutorials reach for, and nadezhda supports it
 
 If BleepingComputer, The Hacker News, and Krebs all publish about the same flaw in the same afternoon, that is a stronger signal than any one of them alone. Measuring it requires recognizing that three differently worded headlines describe one story. That is clustering.
 
-Nadezhda clusters with a connected components approach (union-find). Two items join the same cluster when they fall within a time window (72 hours by default) and either share a CVE ID or, if they come from different outlets, have titles similar enough by token set Jaccard overlap. The cross outlet condition on the title match is deliberate. Grouping two same titled items from the *same* source merges a publisher's own follow up posts, which is noise. Requiring the title match to cross outlets is what killed a real false positive during development, where two distinct CISA advisories happened to share a generic title.
+Nadezhda clusters with a connected components approach (union-find). Two items join the same cluster when they fall within a time window (72 hours by default) and either share most of their CVE IDs or, if they come from different outlets, have titles similar enough by token set Jaccard overlap.
 
-The size and growth rate of a cluster become the *velocity* signal in ranking. A story eight outlets picked up in six hours ranks above a story one outlet ran a day ago, even if the second has a scarier CVE.
+"Most" means that the shared IDs are more than half of the IDs each of the two items names. One shared ID is not enough, because of bulletins. A CISA notice or a monthly roundup that names eight CVEs shares one with every story about any of them, and joining on a single ID would pull up to eight unrelated stories into one cluster. The rule has a price: when a story is about two CVEs and one outlet names only the first, that article can join the others only by its title.
+
+The cross outlet condition on the title match is deliberate. A publisher reuses generic titles for its own posts, and CISA has given the same one to two distinct advisories. Two outlets that choose nearly the same words are much more likely to be covering the same story.
+
+The number of outlets and how quickly they followed each other become the *velocity* signal in ranking. A story eight outlets picked up in six hours ranks above a story one outlet ran a day ago, even if the second has a scarier CVE. A follow up by an outlet that is already in the cluster does not raise it, because one publisher writing twice says little about how far a story has spread.
 
 ## Ranking is deterministic and news first
 
@@ -61,7 +65,7 @@ The final score for a cluster is a weighted sum of normalized signals:
 
 ```
 score =  w_recency  * recency_decay(age)
-       + w_velocity * normalized(cluster_size / age)
+       + w_velocity * normalized(outlets / span)
        + w_kev      * is_kev
        + w_cvss     * normalized(max_cvss)
        + w_epss     * max_epss
@@ -69,7 +73,7 @@ score =  w_recency  * recency_decay(age)
        + w_keyword  * keyword_match(watchlist)
 ```
 
-`recency_decay` is an exponential half life function, so a story loses half its recency weight every configured number of hours. Every weight lives in configuration, not in the code, so there are no magic numbers to hunt for and the model is fully tunable.
+`recency_decay` is an exponential half life function, so a story loses half its recency weight every configured number of hours. `span` is the time between the first and the latest article of the story, counted as at least one hour, and a story with a single outlet has no velocity at all. Every weight lives in configuration, not in the code, so there are no magic numbers to hunt for and the model is fully tunable.
 
 The default weights are news first: recency, velocity, source, and keyword together carry 70 percent, and the CVE signals (KEV, CVSS, EPSS) carry the remaining 30. This reflects a specific product decision. Nadezhda is a security *news* tool. A breach or a campaign with no CVE at all should not be buried beneath a routine patch note just because the patch note has a number attached. The CVE data is intelligence that enriches a story, not the reason the story matters.
 
@@ -88,7 +92,8 @@ Because ranking is a pure function of stored inputs, the same corpus always prod
 ## Testing your understanding
 
 - Why does a CVSS 6.5 on the KEV catalog often outrank a CVSS 9.8 that is not? What would you change in the weights to make that happen or stop it?
-- The project extracts fewer CVEs from five of the seven feeds than from the other two. Why, and where in the pipeline is that limit imposed?
+- The project extracts fewer CVEs from four of the seven feeds than from the other three. Why, and where in the pipeline is that limit imposed?
 - If EPSS scores are parsed as zero because of the string typing bug, which ranking signal disappears, and would any test catch it?
 - Why is the title similarity condition restricted to cross outlet pairs? Construct an example where dropping that restriction produces a wrong cluster.
+- A CISA notice names four CVEs, and three outlets each cover a different one of them. How many clusters do you get, and how many would there be if one shared CVE were enough to join two items?
 - Log4Shell's CVSS score is not in the vendor's container of its CVE record. Where is it, and what does a naive parser report instead?

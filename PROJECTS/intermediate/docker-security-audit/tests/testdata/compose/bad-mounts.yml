@@ -5,44 +5,44 @@ services:
     image: nginx:alpine
 
     volumes:
-      # CRITICAL: Container runtime sockets
+      # Container runtime sockets
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/run/containerd/containerd.sock:/containerd.sock
 
-      # CRITICAL: System config directories
+      # System configuration
       - /etc:/host-etc:ro
       - /etc/passwd:/etc/passwd:ro
       - /etc/shadow:/etc/shadow:ro
 
-      # CRITICAL: Root home directory
+      # Root's home directory
       - /root:/host-root
       - /root/.ssh:/ssh-keys
       - /root/.aws:/aws-creds
       - /root/.kube:/kube-config
 
-      # CRITICAL: Kubernetes directories
+      # Kubernetes
       - /etc/kubernetes:/k8s-config
       - /var/lib/kubelet:/kubelet-data
 
-      # HIGH: System directories
+      # Kernel and boot files
       - /boot:/boot:ro
       - /lib/modules:/lib/modules:ro
 
-      # HIGH: Docker data
+      # Data of every other container
       - /var/lib/docker:/docker-data
 
-      # HIGH: User home directories
+      # User home directories
       - /home:/home-dirs
 
-      # CRITICAL: Device files
+      # Devices
       - /dev:/dev
 
-      # CRITICAL: Proc and sys
+      # Kernel interfaces
       - /proc:/proc
       - /sys:/sys
 
-      # HIGH: Logs (can tamper with evidence)
+      # Logs, where an intruder could remove their traces
       - /var/log:/var/log
 
-    # No security restrictions
+    # No user, no limits, and a writable root filesystem
     command: nginx -g 'daemon off;'

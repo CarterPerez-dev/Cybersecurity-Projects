@@ -17,21 +17,14 @@ import (
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/middleware"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators"
-	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/pixel"
 )
 
 const (
-	headerReferer      = "Referer"
-	headerCacheControl = "Cache-Control"
-	headerPragma       = "Pragma"
-
-	cacheControlNoStore = "no-store, no-cache, must-revalidate, max-age=0"
-	pragmaNoCache       = "no-cache"
+	headerReferer = "Referer"
 
 	triggerPathPrefix = "/c/"
 
 	placeholder = "HONEY_TRACK_URL"
-	footerEntry = "word/footer2.xml"
 
 	contentType     = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	defaultFilename = "Document.docx"
@@ -71,27 +64,13 @@ func (g *Generator) Trigger(
 	t *token.Token,
 	r *http.Request,
 ) (*event.Event, *generators.TriggerResponse, error) {
-	resp := &generators.TriggerResponse{
-		StatusCode:  http.StatusOK,
-		ContentType: pixel.ContentType,
-		Body:        pixel.Clone(),
-		ExtraHeaders: map[string]string{
-			headerCacheControl: cacheControlNoStore,
-			headerPragma:       pragmaNoCache,
-		},
-	}
-
-	if t == nil {
-		return nil, resp, nil
-	}
-
 	evt := &event.Event{
 		TokenID:   t.ID,
 		SourceIP:  middleware.RealIP(r),
 		UserAgent: middleware.OptionalHeader(r.UserAgent()),
 		Referer:   middleware.OptionalHeader(r.Header.Get(headerReferer)),
 	}
-	return evt, resp, nil
+	return evt, token.PixelResponse(), nil
 }
 
 func resolveFilename(name *string) string {
@@ -127,21 +106,15 @@ func patchTemplate(template []byte, triggerURL string) ([]byte, error) {
 			return nil, fmt.Errorf("docx: close %s: %w", f.Name, cErr)
 		}
 
-		if f.Name == footerEntry {
-			body = bytes.Replace(
-				body,
-				[]byte(placeholder),
-				[]byte(triggerURL),
-				1,
-			)
-		}
-
-		hdr := &zip.FileHeader{Name: f.Name, Method: f.Method}
-		fw, hErr := w.CreateHeader(hdr)
+		fw, hErr := w.Create(f.Name)
 		if hErr != nil {
 			return nil, fmt.Errorf("docx: create %s: %w", f.Name, hErr)
 		}
-		if _, wErr := fw.Write(body); wErr != nil {
+		if _, wErr := fw.Write(bytes.ReplaceAll(
+			body,
+			[]byte(placeholder),
+			[]byte(triggerURL),
+		)); wErr != nil {
 			return nil, fmt.Errorf("docx: write %s: %w", f.Name, wErr)
 		}
 	}

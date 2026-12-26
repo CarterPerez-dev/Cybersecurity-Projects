@@ -3,7 +3,7 @@
 
 # zingela: Overview
 
-zingela is a stateless, line-rate mass port scanner. You give it a range of addresses and ports, it sends one crafted probe to each, and it classifies every reply as open, closed, or filtered without ever holding a connection table. It is written in Zig 0.16, ships as a single static binary with no libpcap and no libgmp, and it is the direct descendant of two tools: masscan (Robert Graham, 2013) and zmap (Durumeric, Wustrow, and Halderman, USENIX Security 2013).
+zingela is a stateless, line-rate mass port scanner. You give it a range of addresses and ports, it sends one crafted probe to each, and it classifies every reply as open, closed, or filtered without ever holding a connection table. It is written in Zig 0.17, ships as a single static binary with no libpcap and no libgmp, and it is the direct descendant of two tools: masscan (Robert Graham, 2013) and zmap (Durumeric, Wustrow, and Halderman, USENIX Security 2013).
 
 This folder teaches how it works, from the security theory down to the bytes on the wire.
 
@@ -30,7 +30,8 @@ So the defensible win is not "faster." It is: acceleration with no paywall, memo
 - TCP SYN scan over IPv4 and IPv6, using a raw kernel-bypass transmit ring.
 - UDP scan with per-protocol payloads and honest open-versus-filtered reporting.
 - A TCP connect scan that needs no privileges, for locked-down or cloud environments.
-- Automatic detection of hypervisors that silently drop raw sends, with a fallback to connect mode.
+- Interface, source address and next hop taken from the kernel's route to the target.
+- Automatic fallback to the connect scan when the capability is missing or the next hop does not answer, as long as every option you gave also applies to it.
 - Service and banner detection on open ports, opt-in and two-phase.
 - A stealth and evasion suite, gated behind an explicit authorization acknowledgement.
 - SipHash cookie statelessness, cyclic-group address permutation, token-bucket rate control, and a non-overridable exclusion of reserved address ranges.
@@ -45,7 +46,7 @@ zingela scan --target 192.0.2.0/24 --ports 80,443 --rate 20000
 
 The installer lands `zingela` on your PATH and grants the raw-socket capabilities so it runs without sudo. If you are on a box where you cannot or should not send raw packets, add `--connect` for the unprivileged scanner.
 
-The target shown, `192.0.2.0/24`, is a reserved documentation range (RFC 5737) that zingela skips by design, so it reports zero targets. Substitute a range you own or are authorized to scan.
+The target shown, `192.0.2.0/24`, is a reserved documentation range (RFC 5737) that zingela refuses to scan. Substitute a range you own or are authorized to scan. If that range is your own local link, add `--connect`: every host there has its own MAC address, and a raw scan addresses all its frames to one.
 
 ## Prerequisites for reading
 

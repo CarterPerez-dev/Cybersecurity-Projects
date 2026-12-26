@@ -3,11 +3,13 @@
 # justfile
 # =============================================================================
 
+# Recipes read their arguments as "$@", which PowerShell does not have. That is
+# why there is no windows-shell here: on Windows, use Git Bash or WSL
+set positional-arguments
 set shell := ["bash", "-uc"]
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -38,7 +40,7 @@ fe-preview:
 
 [group('frontend')]
 biome *ARGS:
-    cd frontend && pnpm biome check . {{ARGS}}
+    cd frontend && pnpm biome check . "$@"
 
 [group('frontend')]
 biome-fix:
@@ -46,7 +48,7 @@ biome-fix:
 
 [group('frontend')]
 stylelint *ARGS:
-    cd frontend && pnpm stylelint '**/*.scss' {{ARGS}}
+    cd frontend && pnpm stylelint '**/*.scss' "$@"
 
 [group('frontend')]
 stylelint-fix:
@@ -54,7 +56,11 @@ stylelint-fix:
 
 [group('frontend')]
 tsc *ARGS:
-    cd frontend && pnpm tsc --noEmit {{ARGS}}
+    cd frontend && pnpm tsc -b "$@"
+
+[group('frontend')]
+fe-test *ARGS:
+    cd frontend && pnpm test "$@"
 
 # =============================================================================
 # Backend (Go + golangci-lint + air)
@@ -70,7 +76,7 @@ be-vet:
 
 [group('backend')]
 be-lint *ARGS:
-    cd backend && golangci-lint run --timeout=5m {{ARGS}}
+    cd backend && golangci-lint run --timeout=5m "$@"
 
 [group('backend')]
 be-lint-fix:
@@ -78,11 +84,11 @@ be-lint-fix:
 
 [group('backend')]
 be-test *ARGS:
-    cd backend && go test -race ./... {{ARGS}}
+    cd backend && go test -race ./... "$@"
 
 [group('backend')]
 be-test-int *ARGS:
-    cd backend && go test -race -tags=integration ./... {{ARGS}}
+    cd backend && go test -race -tags=integration ./... "$@"
 
 [group('backend')]
 be-cover:
@@ -108,7 +114,7 @@ be-air:
 lint: be-lint biome stylelint tsc
 
 [group('lint')]
-test: be-test
+test: be-test fe-test
 
 [group('lint')]
 ci: lint test
@@ -119,15 +125,15 @@ ci: lint test
 
 [group('compose')]
 up *ARGS:
-    docker compose --env-file .env up {{ARGS}}
+    docker compose --env-file .env up "$@"
 
 [group('compose')]
 start *ARGS:
-    docker compose --env-file .env up -d {{ARGS}}
+    docker compose --env-file .env up -d "$@"
 
 [group('compose')]
 down *ARGS:
-    docker compose --env-file .env down {{ARGS}}
+    docker compose --env-file .env down "$@"
 
 [group('compose')]
 stop:
@@ -135,7 +141,7 @@ stop:
 
 [group('compose')]
 build *ARGS:
-    docker compose --env-file .env build {{ARGS}}
+    docker compose --env-file .env build "$@"
 
 [group('compose')]
 rebuild:
@@ -143,7 +149,7 @@ rebuild:
 
 [group('compose')]
 logs *SERVICE:
-    docker compose --env-file .env logs -f {{SERVICE}}
+    docker compose --env-file .env logs -f "$@"
 
 [group('compose')]
 ps:
@@ -158,19 +164,19 @@ redeploy: (tunnel-down "--remove-orphans") build (tunnel-start "--remove-orphans
 
 [group('tunnel')]
 tunnel-up *ARGS:
-    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml up {{ARGS}}
+    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml up "$@"
 
 [group('tunnel')]
 tunnel-start *ARGS:
-    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml up -d {{ARGS}}
+    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml up -d "$@"
 
 [group('tunnel')]
 tunnel-down *ARGS:
-    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml down {{ARGS}}
+    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml down "$@"
 
 [group('tunnel')]
 tunnel-build *ARGS:
-    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml build {{ARGS}}
+    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml build "$@"
 
 [group('tunnel')]
 tunnel-rebuild:
@@ -186,15 +192,15 @@ tunnel-logs:
 
 [group('dev')]
 dev-up *ARGS:
-    docker compose --env-file .env.development -f dev.compose.yml up {{ARGS}}
+    docker compose --env-file .env.development -f dev.compose.yml up "$@"
 
 [group('dev')]
 dev-start *ARGS:
-    docker compose --env-file .env.development -f dev.compose.yml up -d {{ARGS}}
+    docker compose --env-file .env.development -f dev.compose.yml up -d "$@"
 
 [group('dev')]
 dev-down *ARGS:
-    docker compose --env-file .env.development -f dev.compose.yml down {{ARGS}}
+    docker compose --env-file .env.development -f dev.compose.yml down "$@"
 
 [group('dev')]
 dev-stop:
@@ -202,7 +208,7 @@ dev-stop:
 
 [group('dev')]
 dev-build *ARGS:
-    docker compose --env-file .env.development -f dev.compose.yml build {{ARGS}}
+    docker compose --env-file .env.development -f dev.compose.yml build "$@"
 
 [group('dev')]
 dev-rebuild:
@@ -210,7 +216,7 @@ dev-rebuild:
 
 [group('dev')]
 dev-logs *SERVICE:
-    docker compose --env-file .env.development -f dev.compose.yml logs -f {{SERVICE}}
+    docker compose --env-file .env.development -f dev.compose.yml logs -f "$@"
 
 [group('dev')]
 dev-ps:

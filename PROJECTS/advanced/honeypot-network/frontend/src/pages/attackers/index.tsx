@@ -1,12 +1,18 @@
 // ©AngelaMos | 2026
 // index.tsx
 
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAttackers } from '@/api/hooks'
+import { GeoCredit } from '@/components/geo-credit'
+import { LoadState } from '@/components/load-state'
+import { Pagination } from '@/components/pagination'
+import { PAGINATION } from '@/config'
 import styles from './attackers.module.scss'
 
 export function AttackersPage() {
-  const { data: attackers, isLoading } = useAttackers()
+  const [offset, setOffset] = useState(0)
+  const { data, failureReason } = useAttackers(PAGINATION.DEFAULT_LIMIT, offset)
 
   return (
     <div className={styles.page}>
@@ -15,43 +21,52 @@ export function AttackersPage() {
         <span className={styles.subtitle}>THREAT ACTOR DATABASE</span>
       </header>
 
-      {isLoading ? (
-        <div className={styles.loading}>LOADING ...</div>
-      ) : (
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>IP</th>
-              <th>Country</th>
-              <th>Events</th>
-              <th>Sessions</th>
-              <th>Tool Family</th>
-              <th>Threat Score</th>
-              <th>Last Seen</th>
-            </tr>
-          </thead>
-          <tbody>
-            {attackers?.map((a) => (
-              <tr key={a.id}>
-                <td>
-                  <Link to={`/attackers/${a.id}`} className={styles.link}>
-                    {a.ip}
-                  </Link>
-                </td>
-                <td>
-                  {a.geo.country_code}
-                  {a.geo.city ? ` \u2014 ${a.geo.city}` : ''}
-                </td>
-                <td>{a.total_events}</td>
-                <td>{a.total_sessions}</td>
-                <td>{a.tool_family || '\u2014'}</td>
-                <td className={styles.threat}>{a.threat_score}</td>
-                <td>{new Date(a.last_seen).toLocaleString()}</td>
+      {data ? (
+        <>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>IP</th>
+                <th>Country</th>
+                <th>Events</th>
+                <th>Sessions</th>
+                <th>Tool Family</th>
+                <th>Last Seen</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {data.data.map((a) => (
+                <tr key={a.id}>
+                  <td>
+                    <Link to={`/attackers/${a.id}`} className={styles.link}>
+                      {a.ip}
+                    </Link>
+                  </td>
+                  <td>
+                    {a.geo.country_code || '\u2014'}
+                    {a.geo.city ? ` \u2014 ${a.geo.city}` : ''}
+                  </td>
+                  <td>{a.total_events}</td>
+                  <td>{a.total_sessions}</td>
+                  <td>{a.tool_family || '\u2014'}</td>
+                  <td>{new Date(a.last_seen).toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <Pagination
+            offset={offset}
+            limit={PAGINATION.DEFAULT_LIMIT}
+            total={data.total}
+            onChange={setOffset}
+          />
+        </>
+      ) : (
+        <LoadState error={failureReason} />
       )}
+
+      <GeoCredit />
     </div>
   )
 }

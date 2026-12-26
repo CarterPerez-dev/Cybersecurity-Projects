@@ -9,6 +9,10 @@ requests. Builds minimal negotiate responses that are valid enough
 for network scanners like nmap and masscan to identify the service
 as SMB. Only handles the initial negotiate exchange since full SMB
 session setup requires 15+ message types.
+
+The answers are those of a server that speaks SMB 2.0 and 2.1. A client
+that offers only newer dialects is told so, as MS-SMB2 requires. Clients
+ignore a message without the flag that marks it as a reply.
 */
 
 package smbd
@@ -18,6 +22,30 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	smb2HeaderSize      = 64
+	smb2NegotiationSize = 65
+	smb2ErrorSize       = 9
+	maxDialects         = 32
+
+	dialectSMB20 = 0x0202
+	dialectSMB21 = 0x0210
+
+	statusSuccess      = 0
+	statusNotSupported = 0xC00000BB
+
+	flagServerToClient = 1
+	signingEnabled     = 1
+
+	capabilityDFS      = 1
+	capabilityLeasing  = 2
+	capabilityLargeMTU = 4
 )
 
 var (
@@ -79,53 +107,75 @@ func detectVersion(data []byte) int {
 	return 0
 }
 
-func buildNegotiateResponse(version int) []byte {
+func buildNegotiateResponse(
+	version int, request []byte, guid uuid.UUID,
+) []byte {
 	if version == 2 {
-		return buildSMB2Response()
+		return buildSMB2Response(request, guid)
 	}
 	return buildSMB1Response()
 }
 
-func buildSMB2Response() []byte {
-	resp := make([]byte, 64+65)
-
-	copy(resp[0:4], smb2Magic[:])
-	binary.LittleEndian.PutUint16(resp[4:6], 64)
-	binary.LittleEndian.PutUint16(resp[14:16], 1)
-
-	off := 64
-	binary.LittleEndian.PutUint16(
-		resp[off:off+2], 65,
-	)
-	binary.LittleEndian.PutUint16(
-		resp[off+2:off+4], 1,
-	)
-	binary.LittleEndian.PutUint16(
-		resp[off+4:off+6], 0x0210,
-	)
-
-	guid := [16]byte{
-		0x01, 0x02, 0x03, 0x04,
-		0x05, 0x06, 0x07, 0x08,
-		0x09, 0x0a, 0x0b, 0x0c,
-		0x0d, 0x0e, 0x0f, 0x10,
+func buildSMB2Response(request []byte, guid uuid.UUID) []byte {
+	offered := offeredDialects(request)
+	for _, dialect := range []uint16{dialectSMB21, dialectSMB20} {
+		if slices.Contains(offered, dialect) {
+			return append(
+				smb2Header(request, statusSuccess),
+				smb2Negotiation(dialect, guid)...,
+			)
+		}
 	}
-	copy(resp[off+8:off+24], guid[:])
+	return append(
+		smb2Header(request, statusNotSupported), smb2Error()...,
+	)
+}
 
-	binary.LittleEndian.PutUint32(
-		resp[off+24:off+28], 7,
-	)
-	binary.LittleEndian.PutUint32(
-		resp[off+28:off+32], 1<<20,
-	)
-	binary.LittleEndian.PutUint32(
-		resp[off+32:off+36], 1<<20,
-	)
-	binary.LittleEndian.PutUint32(
-		resp[off+36:off+40], 1<<20,
-	)
+func smb2Header(request []byte, status uint32) []byte {
+	header := make([]byte, smb2HeaderSize)
+	copy(header, smb2Magic[:])
+	binary.LittleEndian.PutUint16(header[4:], smb2HeaderSize)
+	binary.LittleEndian.PutUint32(header[8:], status)
+	binary.LittleEndian.PutUint16(header[14:], 1)
+	binary.LittleEndian.PutUint32(header[16:], flagServerToClient)
+	if len(request) >= smb2HeaderSize {
+		copy(header[24:32], request[24:])
+	}
+	return header
+}
 
-	return resp
+func smb2Negotiation(dialect uint16, guid uuid.UUID) []byte {
+	capabilities, maxSize := uint32(capabilityDFS), uint32(64<<10)
+	if dialect == dialectSMB21 {
+		capabilities |= capabilityLeasing | capabilityLargeMTU
+		maxSize = 1 << 20
+	}
+
+	body := make([]byte, smb2NegotiationSize)
+	binary.LittleEndian.PutUint16(body, smb2NegotiationSize)
+	binary.LittleEndian.PutUint16(body[2:], signingEnabled)
+	binary.LittleEndian.PutUint16(body[4:], dialect)
+	copy(body[8:24], guid[:])
+	binary.LittleEndian.PutUint32(body[24:], capabilities)
+	binary.LittleEndian.PutUint32(body[28:], maxSize)
+	binary.LittleEndian.PutUint32(body[32:], maxSize)
+	binary.LittleEndian.PutUint32(body[36:], maxSize)
+	binary.LittleEndian.PutUint64(body[40:], fileTime(time.Now()))
+	binary.LittleEndian.PutUint16(
+		body[56:], smb2HeaderSize+smb2NegotiationSize-1,
+	)
+	return body
+}
+
+func smb2Error() []byte {
+	body := make([]byte, smb2ErrorSize)
+	binary.LittleEndian.PutUint16(body, smb2ErrorSize)
+	return body
+}
+
+func fileTime(t time.Time) uint64 {
+	epoch := time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+	return uint64(t.Unix()-epoch)*1e7 + uint64(t.Nanosecond()/100)
 }
 
 func buildSMB1Response() []byte {
@@ -157,40 +207,31 @@ func buildSMB1Response() []byte {
 	return resp
 }
 
-func extractDialects(data []byte) []string {
-	if len(data) < 72 {
+func offeredDialects(request []byte) []uint16 {
+	const listOffset = smb2HeaderSize + 36
+	if len(request) < listOffset || detectVersion(request) != 2 {
 		return nil
 	}
 
-	version := detectVersion(data)
-	if version != 2 {
+	count := int(binary.LittleEndian.Uint16(request[smb2HeaderSize+2:]))
+	if count > maxDialects {
 		return nil
 	}
 
-	off := 64
-	if len(data) < off+36 {
-		return nil
-	}
-
-	dialectCount := int(
-		binary.LittleEndian.Uint16(data[off+2 : off+4]),
-	)
-	if dialectCount == 0 || dialectCount > 32 {
-		return nil
-	}
-
-	dialects := make([]string, 0, dialectCount)
-	dOff := off + 36
-
-	for i := 0; i < dialectCount && dOff+2 <= len(data); i++ {
-		d := binary.LittleEndian.Uint16(
-			data[dOff : dOff+2],
-		)
+	list := request[listOffset:]
+	var dialects []uint16
+	for i := range min(count, len(list)/2) {
 		dialects = append(
-			dialects, fmt.Sprintf("0x%04x", d),
+			dialects, binary.LittleEndian.Uint16(list[2*i:]),
 		)
-		dOff += 2
 	}
-
 	return dialects
+}
+
+func dialectNames(dialects []uint16) []string {
+	var names []string
+	for _, dialect := range dialects {
+		names = append(names, fmt.Sprintf("0x%04x", dialect))
+	}
+	return names
 }

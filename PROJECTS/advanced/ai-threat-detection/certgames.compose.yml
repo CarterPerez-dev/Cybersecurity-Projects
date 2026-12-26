@@ -1,0 +1,31 @@
+# ©AngelaMos | 2026
+# certgames.compose.yml
+#
+# Attaches the production stack to CertGames, a site that runs
+# in a Docker Compose stack of its own
+#
+# The nginx of that stack writes its logs to a named volume,
+# which has to exist, and proxies the dashboard over its own
+# network. For another site, copy this file and change the two
+# names. .env then holds the volume in place of a directory:
+#
+#   NGINX_LOG_DIR=certgames_nginx_logs
+#
+# Usage: docker compose -f compose.yml -f certgames.compose.yml up -d
+# With COMPOSE_FILE=compose.yml:certgames.compose.yml in .env
+# as well, every command and recipe reads both files. Connects
+# to compose.yml
+
+services:
+  frontend:
+    networks:
+      - certgames_net
+
+networks:
+  certgames_net:
+    external: true
+    name: certgames_default
+
+volumes:
+  certgames_nginx_logs:
+    external: true

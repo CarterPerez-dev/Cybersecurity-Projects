@@ -5,9 +5,16 @@ routes.py
 
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, status
 
-from core.dependencies import CurrentUser
+from config import settings
+from core.dependencies import (
+    CurrentUser,
+    OptionalUser,
+    PageNumber,
+    PageSize,
+)
+from core.field_types import ProgramSlug
 from core.responses import (
     AUTH_401,
     CONFLICT_409,
@@ -23,8 +30,8 @@ from .schemas import (
     ProgramListResponse,
     ProgramResponse,
     ProgramUpdate,
-    RewardTierCreate,
     RewardTierResponse,
+    RewardTiers,
 )
 from .dependencies import ProgramServiceDep
 
@@ -58,11 +65,8 @@ async def create_program(
 )
 async def list_programs(
     program_service: ProgramServiceDep,
-    page: int = Query(default = 1,
-                      ge = 1),
-    size: int = Query(default = 20,
-                      ge = 1,
-                      le = 100),
+    page: PageNumber = 1,
+    size: PageSize = settings.PAGINATION_DEFAULT_SIZE,
 ) -> ProgramListResponse:
     """
     List active public programs
@@ -78,11 +82,8 @@ async def list_programs(
 async def list_my_programs(
     program_service: ProgramServiceDep,
     current_user: CurrentUser,
-    page: int = Query(default = 1,
-                      ge = 1),
-    size: int = Query(default = 20,
-                      ge = 1,
-                      le = 100),
+    page: PageNumber = 1,
+    size: PageSize = settings.PAGINATION_DEFAULT_SIZE,
 ) -> ProgramListResponse:
     """
     List programs owned by current user
@@ -93,16 +94,20 @@ async def list_my_programs(
 @router.get(
     "/{slug}",
     response_model = ProgramDetailResponse,
-    responses = {**NOT_FOUND_404},
+    responses = {
+        **AUTH_401,
+        **NOT_FOUND_404
+    },
 )
 async def get_program(
     program_service: ProgramServiceDep,
-    slug: str,
+    viewer: OptionalUser,
+    slug: ProgramSlug,
 ) -> ProgramDetailResponse:
     """
     Get program by slug with full details
     """
-    return await program_service.get_program_by_slug(slug)
+    return await program_service.get_program_by_slug(viewer, slug)
 
 
 @router.patch(
@@ -149,16 +154,20 @@ async def delete_program(
 @router.get(
     "/{program_id}/assets",
     response_model = list[AssetResponse],
-    responses = {**NOT_FOUND_404},
+    responses = {
+        **AUTH_401,
+        **NOT_FOUND_404
+    },
 )
 async def list_assets(
     program_service: ProgramServiceDep,
+    viewer: OptionalUser,
     program_id: UUID,
 ) -> list[AssetResponse]:
     """
     List program assets (scope)
     """
-    return await program_service.list_assets(program_id)
+    return await program_service.list_assets(viewer, program_id)
 
 
 @router.post(
@@ -234,16 +243,20 @@ async def delete_asset(
 @router.get(
     "/{program_id}/rewards",
     response_model = list[RewardTierResponse],
-    responses = {**NOT_FOUND_404},
+    responses = {
+        **AUTH_401,
+        **NOT_FOUND_404
+    },
 )
 async def list_reward_tiers(
     program_service: ProgramServiceDep,
+    viewer: OptionalUser,
     program_id: UUID,
 ) -> list[RewardTierResponse]:
     """
     List program reward tiers
     """
-    return await program_service.list_reward_tiers(program_id)
+    return await program_service.list_reward_tiers(viewer, program_id)
 
 
 @router.put(
@@ -259,7 +272,7 @@ async def set_reward_tiers(
     program_service: ProgramServiceDep,
     current_user: CurrentUser,
     program_id: UUID,
-    tiers: list[RewardTierCreate],
+    tiers: RewardTiers,
 ) -> list[RewardTierResponse]:
     """
     Set reward tiers for program (replaces existing)

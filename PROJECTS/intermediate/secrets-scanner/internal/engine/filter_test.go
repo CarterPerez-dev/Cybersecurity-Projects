@@ -5,9 +5,14 @@ filter_test.go
 Tests for engine/filter.go
 
 Tests:
-  IsStopword with exact stopwords, substrings, and per-rule extra words
-  IsPlaceholder with example patterns, template vars, CHANGEME, none, xxxx
-  IsTemplated with shell/Python/JS/Go/Spring/Helm environment read patterns
+  IsStopword with exact stopwords, substrings, random parts, paths, and
+    per-rule extra words
+  IsPlaceholder with example patterns, template vars, CHANGEME, none, xxxx, and
+    descriptions in brackets, against secrets in brackets
+  IsTemplated with shell/Python/JS/Go/Spring/Helm environment read patterns,
+    and with connection strings whose password is filled in later
+  IsReference with paths, URLs, and dotted names of secrets, against passwords
+    and random values that only look like them
   HasAssignmentOperator with =, :, :=, => and negative cases (imports, bare names)
   IsAllowedPath against GlobalPathAllowlist (go.sum, vendor, dist/*.min.js, etc.)
   FilterFinding composing all checks into a single pass/fail decision
@@ -16,6 +21,7 @@ Tests:
 package engine
 
 import (
+	"regexp"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,6 +63,18 @@ func TestIsStopword(t *testing.T) {
 		"real api key not stopped": { //nolint:gosec
 			secret: "AKIAIOSFODNN7EXAMPLE",
 			want:   false,
+		},
+		"random part next to a stopword": {
+			secret: "Kx92-node-Zp71mQ",
+			want:   false,
+		},
+		"one number is not random": {
+			secret: "oauth2_client_v3",
+			want:   true,
+		},
+		"id in a path with a stopword": {
+			secret: "channel/UCxzC4EngIsMrPmbm6Nxvb",
+			want:   true,
 		},
 	}
 
@@ -120,6 +138,38 @@ func TestIsPlaceholder(t *testing.T) { //nolint:dupl
 			secret: "AKIAIOSFODNN7ABCDEFG",
 			want:   false,
 		},
+		"constant in angle brackets": {secret: "<YOUR_API_KEY>", want: true},
+		"request in angle brackets":  {secret: "<REPLACE_ME>", want: true},
+		"words in angle brackets":    {secret: "<your token here>", want: true},
+		"length in angle brackets": {
+			secret: "<a 64 digit hex string>",
+			want:   true,
+		},
+		"name in braces":     {secret: "{your_password}", want: true},
+		"name with a number": {secret: "{password1}", want: true},
+		"position in braces": {secret: "{2}", want: true},
+		"expression in braces": {
+			secret: "{base64.b64encode(self.secret).decode()}",
+			want:   true,
+		},
+		"format verb in braces":    {secret: "{%s}", want: true},
+		"shell variable in braces": {secret: "{$DB_PASSWORD}", want: true},
+		"foreign words in brackets": {
+			secret: "<tu contraseña aquí…>", want: true,
+		},
+		"random text in braces": {secret: "{xK9mP2vL5nQ8jR3t}", want: false},
+		"random text in angle brackets": {
+			secret: "<xK9mP2vL5nQ8jR3t>", want: false,
+		},
+		"uuid in braces": {
+			secret: "{3f2504e0-4f89-11d3-9a0c-0305e82c3301}", want: false,
+		},
+		"symbols in braces":        {secret: "{Winter;Rain!}", want: false},
+		"symbols next to others":   {secret: "{'Q`Sx(!`9KRi}", want: false},
+		"weak password in braces":  {secret: "{Password123!}", want: false},
+		"braces in random text":    {secret: "{xK9m}P2vL5nQ8", want: false},
+		"brackets in random text":  {secret: "xK9m<P2vL>5nQ8", want: false},
+		"random word after a name": {secret: "{key xK9mP2vL5nQ8}", want: false},
 	}
 
 	for name, tc := range tests {
@@ -182,6 +232,24 @@ func TestIsTemplated(t *testing.T) { //nolint:dupl
 			secret: `{{ .Values.secretKey }}`,
 			want:   true,
 		},
+		"erb template":      {secret: `<%=password%>`, want: true},
+		"text put together": {secret: `{" + password + "}`, want: true},
+		"text put together without blanks": {
+			secret: `{'+password+'}`, want: true,
+		},
+		"quote and symbol in braces": {secret: `{"&pjGd_|8}`, want: false},
+		"format verbs in a connection string": {
+			secret: `postgres://%s:%s@db/app`,
+			want:   true,
+		},
+		"shell variable in a connection string": {
+			secret: `redis://:$REDIS_PASSWORD@cache:6379/0`,
+			want:   true,
+		},
+		"real connection string": { //nolint:gosec
+			secret: `postgres://app:s3cRetP4ss@db/app`,
+			want:   false,
+		},
 	}
 
 	for name, tc := range tests {
@@ -189,6 +257,42 @@ func TestIsTemplated(t *testing.T) { //nolint:dupl
 			t.Parallel()
 			got := IsTemplated(tc.secret)
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestIsReference(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		secret string
+		want   bool
+	}{
+		"attribute":            {"settings.db.password_1", true},
+		"constant":             {"Config::API_KEY_2", true},
+		"camel case":           {"page.nextContinuationToken", true},
+		"password with a year": {"Winter.2024", false},
+		"password of a name":   {"john.smith1980", false},
+		"password of words":    {"Monkey.Banana99", false},
+		"secret comes first":   {"Secret.Garden99", false},
+		"secret in the middle": {"My.Secret.Garden99", false},
+		"secret and a year":    {"Password.2024", false},
+		"absolute path":        {"/run/secrets/db_password1", true},
+		"relative path":        {"../keys/server2.pem", true},
+		"home path":            {"~/.ssh/id_rsa", true},
+		"url":                  {"https://auth.acme.io/oauth2/token", true},
+		"url with a token":     {"https://acme.io/h?sig=Zk3vQ9xL", false},
+		"json web token":       {"eyJhbGciOiJ9.eyJzdWIiOjF9.a1b2c3", false},
+		"base64 with a slash":  {"/9j4AAQSkZJRgABAQ1d2", false},
+		"random with a dot":    {"xK9m.P2vL5nQ8jR3t", false},
+		"word":                 {"password", false},
+		"password with spaces": {"correct horse battery", false},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, IsReference(tc.secret))
 		})
 	}
 }
@@ -306,6 +410,14 @@ func TestFilterFinding(t *testing.T) {
 	emptyRule := &types.Rule{
 		Allowlist: types.Allowlist{},
 	}
+	threshold := 3.0
+	fixedFormat := &types.Rule{
+		Pattern:   regexp.MustCompile(`sk_test_\w+`),
+		Allowlist: types.Allowlist{Stopwords: []string{"sandbox"}},
+	}
+	withThreshold := &types.Rule{
+		Pattern: fixedFormat.Pattern, Entropy: &threshold,
+	}
 
 	tests := map[string]struct {
 		finding *types.Finding
@@ -350,6 +462,38 @@ func TestFilterFinding(t *testing.T) {
 				FilePath: "src/config.py",
 			},
 			rule: emptyRule,
+			want: false,
+		},
+		"stopword in a fixed format passes filter": {
+			finding: &types.Finding{
+				Secret:   "sk_test_abcdefghijkl",
+				FilePath: "src/config.py",
+			},
+			rule: fixedFormat,
+			want: true,
+		},
+		"stopword filtered out with an entropy threshold": {
+			finding: &types.Finding{
+				Secret:   "sk_test_abcdefghijkl",
+				FilePath: "src/config.py",
+			},
+			rule: withThreshold,
+			want: false,
+		},
+		"stopword of the rule filtered out in a fixed format": {
+			finding: &types.Finding{
+				Secret:   "sk_test_sandboxijkl",
+				FilePath: "src/config.py",
+			},
+			rule: fixedFormat,
+			want: false,
+		},
+		"reference filtered out": {
+			finding: &types.Finding{
+				Secret:   "settings.database.password",
+				FilePath: "src/config.py",
+			},
+			rule: withThreshold,
 			want: false,
 		},
 	}

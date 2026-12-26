@@ -6,6 +6,8 @@ package alerts
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/lib/pq"
 )
 
 // Rule mirrors the alert_rules table. Predicate is a CEL expression
@@ -26,23 +28,23 @@ type Rule struct {
 // HistoryRow mirrors alert_history. Used both for delivery audit and so
 // the UI can show "last fired".
 type HistoryRow struct {
-	ID             int64           `db:"id"`
-	RuleID         string          `db:"rule_id"`
-	UserID         string          `db:"user_id"`
-	FiredAt        time.Time       `db:"fired_at"`
-	Payload        json.RawMessage `db:"payload"`
-	DeliveredTo    []string        `db:"delivered_to"`
-	DeliveryErrors json.RawMessage `db:"delivery_errors"`
+	ID             int64           `db:"id"              json:"id"`
+	RuleID         string          `db:"rule_id"         json:"rule_id"`
+	UserID         string          `db:"user_id"         json:"-"`
+	FiredAt        time.Time       `db:"fired_at"        json:"fired_at"`
+	Payload        json.RawMessage `db:"payload"         json:"payload"`
+	DeliveredTo    pq.StringArray  `db:"delivered_to"    json:"delivered_to"`
+	DeliveryErrors json.RawMessage `db:"delivery_errors" json:"delivery_errors"`
 }
 
 // DefaultRuleSeed is what registers as the bootstrap rule set for a new
 // user. The predicates come straight from
 // docs/specs/2026-05-01-monitor-the-situation-design.md.
 type DefaultRuleSeed struct {
-	Name        string
-	Topic       string
-	Predicate   string
-	CooldownSec int
+	Name        string `json:"name"`
+	Topic       string `json:"topic"`
+	Predicate   string `json:"predicate"`
+	CooldownSec int    `json:"cooldown_sec"`
 }
 
 // Defaults returns the seed rules. KEV is the highest-priority alarm

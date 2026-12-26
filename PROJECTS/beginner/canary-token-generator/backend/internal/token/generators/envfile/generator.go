@@ -18,16 +18,10 @@ import (
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/envfile/recipes"
-	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/pixel"
 )
 
 const (
-	headerReferer      = "Referer"
-	headerCacheControl = "Cache-Control"
-	headerPragma       = "Pragma"
-
-	cacheControlNoStore = "no-store, no-cache, must-revalidate, max-age=0"
-	pragmaNoCache       = "no-cache"
+	headerReferer = "Referer"
 
 	triggerPathPrefix  = "/c/"
 	metadataIncludeKey = "include_keys"
@@ -40,6 +34,10 @@ const (
 	canaryTokenKey    = "INTERNAL_METRICS_TOKEN"
 	canaryTokenPrefix = "tok_live_"
 	canaryTokenLength = 32
+
+	extraRequestMethod = "request_method"
+	extraRequestPath   = "request_path"
+	extraRequestQuery  = "request_query"
 
 	envfileHeader = "# Production environment\n" +
 		"NODE_ENV=production\n" +
@@ -85,18 +83,9 @@ func (g *Generator) Trigger(
 	t *token.Token,
 	r *http.Request,
 ) (*event.Event, *generators.TriggerResponse, error) {
-	resp := &generators.TriggerResponse{
-		StatusCode:  http.StatusOK,
-		ContentType: pixel.ContentType,
-		Body:        pixel.Clone(),
-		ExtraHeaders: map[string]string{
-			headerCacheControl: cacheControlNoStore,
-			headerPragma:       pragmaNoCache,
-		},
-	}
-
-	if t == nil {
-		return nil, resp, nil
+	extra, err := buildRequestExtra(r)
+	if err != nil {
+		return nil, nil, fmt.Errorf("envfile: build event extra: %w", err)
 	}
 
 	evt := &event.Event{
@@ -104,8 +93,21 @@ func (g *Generator) Trigger(
 		SourceIP:  middleware.RealIP(r),
 		UserAgent: middleware.OptionalHeader(r.UserAgent()),
 		Referer:   middleware.OptionalHeader(r.Header.Get(headerReferer)),
+		Extra:     extra,
 	}
-	return evt, resp, nil
+	return evt, token.PixelResponse(), nil
+}
+
+func buildRequestExtra(r *http.Request) (json.RawMessage, error) {
+	body, err := json.Marshal(map[string]string{
+		extraRequestMethod: middleware.StorableText(r.Method),
+		extraRequestPath:   middleware.StorableText(r.URL.Path),
+		extraRequestQuery:  middleware.StorableText(r.URL.RawQuery),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal request extra: %w", err)
+	}
+	return body, nil
 }
 
 func buildSections(keys []string, triggerURL string) [][]recipes.EnvLine {

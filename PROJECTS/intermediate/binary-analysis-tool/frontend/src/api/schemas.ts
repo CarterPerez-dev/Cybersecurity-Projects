@@ -7,7 +7,8 @@
 //
 // Defines ~40 Zod schemas that map one-to-one with the
 // backend serde output: enum schemas for BinaryFormat,
-// Architecture, Endianness, RiskLevel, Severity,
+// Architecture, Endianness, RiskLevel, RiskLabel (the
+// same levels as the database spells them), Severity,
 // StringEncoding, StringCategory (14 variants),
 // EntropyClassification (5 bands), EntropyFlag,
 // FlowControlType, and CfgEdgeType; object schemas for
@@ -23,19 +24,31 @@
 // YaraMatch (threat pass); and top-level composite
 // schemas FormatResult, ImportResult, StringResult,
 // EntropyResult, DisassemblyResult, ThreatResult,
-// AnalysisPasses (all six optional), AnalysisResponse,
+// AnalysisPasses (all six optional), FailedPass (one for
+// each pass that is missing), AnalysisResponse,
 // UploadResponse, and ApiErrorBody. Every API response
 // is parsed through these schemas before reaching
-// components
+// components. An outdated analysis keeps the shape that an
+// earlier engine gave it, so a field added to a pass result
+// needs a default. An address is hexadecimal text, because
+// a number above 2^53 loses its last digits. AddressSchema
+// also accepts the numbers in outdated analyses and turns
+// them into text
 //
 // Connects to:
-//   api/types    - z.infer exports for each schema
-//   api/hooks    - AnalysisResponseSchema, UploadResponse
-//                  Schema used in parse() calls
-//   Rust types   - mirrors types.rs serde output exactly
+//   api/types       - z.infer exports for each schema
+//   api/hooks       - AnalysisResponseSchema and Upload
+//                     ResponseSchema check the answers
+//   core/api/errors - ApiErrorBodySchema
+//   Rust types      - mirrors types.rs serde output exactly
 // ===================
 
 import { z } from 'zod'
+
+export const AddressSchema = z.union([
+  z.string(),
+  z.number().transform((address) => `0x${address.toString(16)}`),
+])
 
 export const BinaryFormatSchema = z.enum(['Elf', 'Pe', 'MachO'])
 
@@ -52,6 +65,15 @@ export const RiskLevelSchema = z.enum([
   'Medium',
   'High',
   'Critical',
+  'Unknown',
+])
+
+export const RiskLabelSchema = z.enum([
+  'BENIGN',
+  'LOW',
+  'MEDIUM',
+  'HIGH',
+  'CRITICAL',
 ])
 
 export const SeveritySchema = z.enum(['Low', 'Medium', 'High', 'Critical'])
@@ -105,7 +127,6 @@ export const CfgEdgeTypeSchema = z.enum([
   'ConditionalTrue',
   'ConditionalFalse',
   'Unconditional',
-  'Call',
 ])
 
 export const SectionPermissionsSchema = z.object({
@@ -116,7 +137,7 @@ export const SectionPermissionsSchema = z.object({
 
 export const SectionInfoSchema = z.object({
   name: z.string(),
-  virtual_address: z.number(),
+  virtual_address: AddressSchema,
   virtual_size: z.number(),
   raw_offset: z.number(),
   raw_size: z.number(),
@@ -126,7 +147,7 @@ export const SectionInfoSchema = z.object({
 
 export const SegmentInfoSchema = z.object({
   name: z.string().nullable(),
-  virtual_address: z.number(),
+  virtual_address: AddressSchema,
   virtual_size: z.number(),
   file_offset: z.number(),
   file_size: z.number(),
@@ -135,7 +156,7 @@ export const SegmentInfoSchema = z.object({
 
 export const FormatAnomalySchema = z.union([
   z.string(),
-  z.record(z.string(), z.unknown()),
+  z.record(z.string(), z.record(z.string(), z.unknown())),
 ])
 
 export const PeDllCharacteristicsSchema = z.object({
@@ -147,7 +168,7 @@ export const PeDllCharacteristicsSchema = z.object({
 })
 
 export const PeInfoSchema = z.object({
-  image_base: z.number(),
+  image_base: AddressSchema,
   subsystem: z.string(),
   dll_characteristics: PeDllCharacteristicsSchema,
   timestamp: z.number(),
@@ -184,7 +205,7 @@ export const FormatResultSchema = z.object({
   architecture: ArchitectureSchema,
   bits: z.number(),
   endianness: EndiannessSchema,
-  entry_point: z.number(),
+  entry_point: AddressSchema,
   is_stripped: z.boolean(),
   is_pie: z.boolean(),
   has_debug_info: z.boolean(),
@@ -194,13 +215,13 @@ export const FormatResultSchema = z.object({
   pe_info: PeInfoSchema.nullable(),
   elf_info: ElfInfoSchema.nullable(),
   macho_info: MachOInfoSchema.nullable(),
-  function_hints: z.array(z.number()).default([]),
+  function_hints: z.array(AddressSchema).default([]),
 })
 
 export const ImportEntrySchema = z.object({
   library: z.string(),
   function: z.string(),
-  address: z.number().nullable(),
+  address: AddressSchema.nullable(),
   ordinal: z.number().nullable(),
   is_suspicious: z.boolean(),
   threat_tags: z.array(z.string()),
@@ -208,7 +229,7 @@ export const ImportEntrySchema = z.object({
 
 export const ExportEntrySchema = z.object({
   name: z.string().nullable(),
-  address: z.number(),
+  address: AddressSchema,
   ordinal: z.number().nullable(),
   is_forwarded: z.boolean(),
   forward_target: z.string().nullable(),
@@ -270,6 +291,7 @@ export const SectionEntropySchema = z.object({
   name: z.string(),
   entropy: z.number(),
   size: z.number(),
+  virtual_size: z.number().default(0),
   classification: EntropyClassificationSchema,
   virtual_to_raw_ratio: z.number(),
   is_anomalous: z.boolean(),
@@ -292,7 +314,7 @@ export const EntropyResultSchema = z.object({
 })
 
 export const InstructionInfoSchema = z.object({
-  address: z.number(),
+  address: AddressSchema,
   bytes: z.array(z.number()),
   mnemonic: z.string(),
   operands: z.string(),
@@ -301,24 +323,24 @@ export const InstructionInfoSchema = z.object({
 })
 
 export const BasicBlockInfoSchema = z.object({
-  start_address: z.number(),
-  end_address: z.number(),
+  start_address: AddressSchema,
+  end_address: AddressSchema,
   instruction_count: z.number(),
   instructions: z.array(InstructionInfoSchema),
-  successors: z.array(z.number()),
-  predecessors: z.array(z.number()),
+  successors: z.array(AddressSchema),
+  predecessors: z.array(AddressSchema),
 })
 
 export const CfgNodeSchema = z.object({
-  id: z.number(),
+  id: AddressSchema,
   label: z.string(),
   instruction_count: z.number(),
   instructions_preview: z.string(),
 })
 
 export const CfgEdgeSchema = z.object({
-  from: z.number(),
-  to: z.number(),
+  from: AddressSchema,
+  to: AddressSchema,
   edge_type: CfgEdgeTypeSchema,
 })
 
@@ -328,7 +350,7 @@ export const FunctionCfgSchema = z.object({
 })
 
 export const FunctionInfoSchema = z.object({
-  address: z.number(),
+  address: AddressSchema,
   name: z.string().nullable(),
   size: z.number(),
   instruction_count: z.number(),
@@ -342,7 +364,7 @@ export const DisassemblyResultSchema = z.object({
   total_instructions: z.number(),
   total_functions: z.number(),
   architecture_bits: z.number(),
-  entry_function_address: z.number(),
+  entry_function_address: AddressSchema,
 })
 
 export const ScoringDetailSchema = z.object({
@@ -401,18 +423,24 @@ export const AnalysisPassesSchema = z.object({
   threat: ThreatResultSchema.optional(),
 })
 
+export const FailedPassSchema = z.object({
+  pass: z.string(),
+  error: z.string(),
+})
+
 export const AnalysisResponseSchema = z.object({
   id: z.string(),
   sha256: z.string(),
-  file_name: z.string(),
   file_size: z.number(),
   format: z.string(),
   architecture: z.string(),
-  entry_point: z.number().nullable(),
+  entry_point: AddressSchema.nullable(),
   threat_score: z.number().nullable(),
-  risk_level: z.string().nullable(),
+  risk_level: RiskLabelSchema.nullable(),
   slug: z.string(),
   created_at: z.string(),
+  failed_passes: z.array(FailedPassSchema),
+  is_outdated: z.boolean(),
   passes: AnalysisPassesSchema,
 })
 

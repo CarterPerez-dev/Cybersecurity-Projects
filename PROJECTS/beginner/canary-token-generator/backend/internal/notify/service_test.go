@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -63,11 +64,14 @@ type statusUpdate struct {
 }
 
 func (f *fakeStatusWriter) UpdateNotifyStatus(
-	_ context.Context,
+	ctx context.Context,
 	id int64,
 	status event.NotifyStatus,
 	sentAt *time.Time,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.updates = append(
@@ -85,6 +89,63 @@ func (f *fakeStatusWriter) snapshot() []statusUpdate {
 	return out
 }
 
+func (f *fakeStatusWriter) statusOf(id int64) event.NotifyStatus {
+	for _, u := range f.snapshot() {
+		if u.eventID == id {
+			return u.status
+		}
+	}
+	return ""
+}
+
+type gatedSender struct {
+	blocked   map[string]bool
+	release   chan struct{}
+	started   atomic.Int32
+	mu        sync.Mutex
+	delivered []string
+}
+
+func newGatedSender(blockedTokens ...string) *gatedSender {
+	s := &gatedSender{
+		blocked: make(map[string]bool, len(blockedTokens)),
+		release: make(chan struct{}),
+	}
+	for _, id := range blockedTokens {
+		s.blocked[id] = true
+	}
+	return s
+}
+
+func (s *gatedSender) Channel() string { return "webhook" }
+
+func (s *gatedSender) Send(
+	_ context.Context,
+	info event.NotifyInfo,
+	_ *event.Event,
+) error {
+	s.started.Add(1)
+	if s.blocked[info.TokenID] {
+		<-s.release
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delivered = append(s.delivered, info.TokenID)
+	return nil
+}
+
+func (s *gatedSender) deliveredTo(tokenID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Contains(s.delivered, tokenID)
+}
+
+func infoFor(tokenID string) event.NotifyInfo {
+	info := sampleInfo("webhook")
+	info.TokenID = tokenID
+	return info
+}
+
 func sampleEvent(id int64) *event.Event {
 	return &event.Event{
 		ID:          id,
@@ -97,7 +158,7 @@ func sampleEvent(id int64) *event.Event {
 func sampleInfo(channel string) event.NotifyInfo {
 	return event.NotifyInfo{
 		TokenID:      "tokfoo000001",
-		ManageID:     "abcd",
+		ViewID:       "abcd",
 		Type:         "webbug",
 		Memo:         "test",
 		AlertChannel: channel,
@@ -226,6 +287,214 @@ func TestService_DispatchTimeoutBoundsSender(t *testing.T) {
 	require.Len(t, updates, 1)
 	require.Equal(t, event.NotifyFailed, updates[0].status,
 		"timeout should mark event failed")
+}
+
+func TestService_UnstoredEventIsSentWithoutStatus(t *testing.T) {
+	t.Parallel()
+	tg := &fakeSender{channel: "telegram"}
+	status := &fakeStatusWriter{}
+	svc := newService(t, status, tg)
+
+	svc.Notify(sampleInfo("telegram"), sampleEvent(0))
+	svc.Wait()
+
+	require.Equal(t, int32(1), tg.calls.Load())
+	require.Empty(t, status.snapshot(), "there is no row to write back to")
+}
+
+func TestService_HangingReceiverDoesNotHoldEveryWorker(t *testing.T) {
+	t.Parallel()
+	const flood = 300
+	sender := newGatedSender("noisy")
+	status := &fakeStatusWriter{}
+	svc := newService(t, status, sender)
+
+	svc.Notify(infoFor("noisy"), sampleEvent(1))
+	require.Eventually(t, func() bool {
+		return sender.started.Load() == 1
+	}, time.Second, time.Millisecond)
+	for i := range flood {
+		svc.Notify(infoFor("noisy"), sampleEvent(int64(i+2)))
+	}
+	svc.Notify(infoFor("quiet"), sampleEvent(1000))
+
+	require.Eventually(t, func() bool {
+		return sender.deliveredTo("quiet")
+	}, time.Second, time.Millisecond,
+		"another token's alert must not wait for the hanging receiver")
+
+	close(sender.release)
+	svc.Wait()
+	require.Equal(t, event.NotifySent, status.statusOf(1000))
+}
+
+func TestService_FullQueueDropsFromTheBusiestToken(t *testing.T) {
+	t.Parallel()
+	const (
+		workers   = 4
+		queueSize = 8
+	)
+	sender := newGatedSender("noisy-a", "noisy-b")
+	status := &fakeStatusWriter{}
+	svc := notify.NewService(status,
+		notify.WithLogger(slog.New(slog.NewTextHandler(testWriter{t}, nil))),
+		notify.WithMaxConcurrent(workers),
+		notify.WithQueueSize(queueSize),
+	)
+	svc.Register(sender)
+
+	id := int64(0)
+	for range 2 {
+		for _, token := range []string{"noisy-a", "noisy-b"} {
+			id++
+			svc.Notify(infoFor(token), sampleEvent(id))
+		}
+	}
+	require.Eventually(t, func() bool {
+		return sender.started.Load() == workers
+	}, time.Second, time.Millisecond)
+	for range queueSize / 2 {
+		for _, token := range []string{"noisy-a", "noisy-b"} {
+			id++
+			svc.Notify(infoFor(token), sampleEvent(id))
+		}
+	}
+	require.Empty(t, status.snapshot(), "the queue is full but not over")
+
+	svc.Notify(infoFor("quiet"), sampleEvent(1000))
+
+	dropped := status.snapshot()
+	require.Len(t, dropped, 1)
+	require.Equal(t, event.NotifyFailed, dropped[0].status)
+	require.NotEqual(t, int64(1000), dropped[0].eventID,
+		"the token with the longest backlog gives way, not the newcomer")
+
+	close(sender.release)
+	svc.Wait()
+	require.Equal(t, event.NotifySent, status.statusOf(1000))
+}
+
+type undeliveredLog struct {
+	mu     sync.Mutex
+	events []int64
+}
+
+func (l *undeliveredLog) add(_ event.NotifyInfo, evt *event.Event) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, evt.ID)
+}
+
+func (l *undeliveredLog) snapshot() []int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.events)
+}
+
+func TestService_ReportsAlertsThatWereNotDelivered(t *testing.T) {
+	t.Parallel()
+	undelivered := &undeliveredLog{}
+	svc := newService(
+		t,
+		&fakeStatusWriter{},
+		&fakeSender{channel: "telegram"},
+		&fakeSender{channel: "webhook", returnErr: errors.New("api blew up")},
+	)
+	svc.OnFailure(undelivered.add)
+
+	svc.Notify(sampleInfo("telegram"), sampleEvent(1))
+	svc.Notify(sampleInfo("webhook"), sampleEvent(2))
+	svc.Notify(sampleInfo("smoke-signal"), sampleEvent(3))
+	svc.Notify(sampleInfo("webhook"), sampleEvent(0))
+	svc.Wait()
+
+	require.ElementsMatch(t, []int64{2, 3, 0}, undelivered.snapshot())
+}
+
+func TestService_ReportsAlertsDroppedFromTheQueue(t *testing.T) {
+	t.Parallel()
+	undelivered := &undeliveredLog{}
+	sender := newGatedSender("noisy")
+	svc := notify.NewService(&fakeStatusWriter{},
+		notify.WithLogger(slog.New(slog.NewTextHandler(testWriter{t}, nil))),
+		notify.WithMaxConcurrent(1),
+		notify.WithQueueSize(1),
+	)
+	svc.Register(sender)
+	svc.OnFailure(undelivered.add)
+
+	svc.Notify(infoFor("noisy"), sampleEvent(1))
+	require.Eventually(t, func() bool {
+		return sender.started.Load() == 1
+	}, time.Second, time.Millisecond)
+	svc.Notify(infoFor("noisy"), sampleEvent(2))
+	svc.Notify(infoFor("noisy"), sampleEvent(3))
+
+	require.Equal(t, []int64{3}, undelivered.snapshot())
+	close(sender.release)
+	svc.Wait()
+}
+
+func TestService_NotifyAfterShutdownIsMarkedFailed(t *testing.T) {
+	t.Parallel()
+	tg := &fakeSender{channel: "telegram"}
+	status := &fakeStatusWriter{}
+	svc := newService(t, status, tg)
+	require.NoError(t, svc.Shutdown(context.Background()))
+
+	require.NotPanics(t, func() {
+		svc.Notify(sampleInfo("telegram"), sampleEvent(1))
+	})
+
+	require.Equal(t, int32(0), tg.calls.Load())
+	require.Equal(t, event.NotifyFailed, status.statusOf(1))
+}
+
+func TestService_ShutdownDeliversWhatIsQueued(t *testing.T) {
+	t.Parallel()
+	const jobs = 20
+	tg := &fakeSender{channel: "telegram", delay: 5 * time.Millisecond}
+	status := &fakeStatusWriter{}
+	svc := newService(t, status, tg)
+	for i := range jobs {
+		svc.Notify(sampleInfo("telegram"), sampleEvent(int64(i+1)))
+	}
+
+	require.NoError(t, svc.Shutdown(context.Background()))
+
+	require.Equal(t, int32(jobs), tg.calls.Load())
+	require.Len(t, status.snapshot(), jobs)
+}
+
+func TestService_ShutdownFailsWhatItCannotDeliverInTime(t *testing.T) {
+	t.Parallel()
+	const jobs = 5
+	undelivered := &undeliveredLog{}
+	status := &fakeStatusWriter{}
+	svc := newService(t, status, &fakeSender{
+		channel:    "telegram",
+		delay:      time.Minute,
+		respectCtx: true,
+	})
+	svc.OnFailure(undelivered.add)
+	for i := range jobs {
+		svc.Notify(sampleInfo("telegram"), sampleEvent(int64(i+1)))
+	}
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		50*time.Millisecond,
+	)
+	defer cancel()
+
+	start := time.Now()
+	require.ErrorIs(t, svc.Shutdown(ctx), context.DeadlineExceeded)
+
+	require.Less(t, time.Since(start), time.Second)
+	require.Len(t, undelivered.snapshot(), jobs)
+	for i := range jobs {
+		require.Equal(t, event.NotifyFailed, status.statusOf(int64(i+1)),
+			"an alert left pending would never be looked at again")
+	}
 }
 
 func TestService_StatusWriterErrorDoesNotPanic(t *testing.T) {

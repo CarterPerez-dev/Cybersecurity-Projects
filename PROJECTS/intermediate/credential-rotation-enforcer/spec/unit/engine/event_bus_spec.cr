@@ -65,6 +65,56 @@ describe CRE::Engine::EventBus do
     bus.try(&.stop)
   end
 
+  it "gives a subscriber only the events that it asks for" do
+    bus = CRE::Engine::EventBus.new
+    ticks = bus.subscribe(&.is_a?(CRE::Events::SchedulerTick))
+    all = bus.subscribe
+    bus.run
+
+    bus.publish(CRE::Events::SchedulerTick.new)
+    bus.publish(CRE::Events::ShutdownRequested.new)
+
+    2.times { all.receive }
+    bus.stop
+    ticks.receive.should be_a CRE::Events::SchedulerTick
+    ticks.receive?.should be_nil
+  end
+
+  it "lets timers and signals through while a fiber publishes without a pause" do
+    bus = CRE::Engine::EventBus.new
+    bus.run
+    timer_fired = false
+    spawn { sleep 1.millisecond; timer_fired = true }
+
+    published = 0
+    until timer_fired || published == 1_000_000
+      bus.publish(CRE::Events::SchedulerTick.new)
+      published += 1
+    end
+
+    timer_fired.should be_true
+  ensure
+    bus.try(&.stop)
+  end
+
+  it "ends every wait for room with an error when it is stopped" do
+    bus = CRE::Engine::EventBus.new(inbox_capacity: 1)
+    bus.publish(CRE::Events::SchedulerTick.new)
+    outcome = Channel(Exception?).new(1)
+    spawn do
+      bus.publish(CRE::Events::SchedulerTick.new)
+      outcome.send(nil)
+    rescue ex
+      outcome.send(ex)
+    end
+    Fiber.yield
+
+    bus.stop
+
+    outcome.receive.should be_a CRE::Engine::EventBus::Closed
+    expect_raises(CRE::Engine::EventBus::Closed) { bus.publish(CRE::Events::SchedulerTick.new) }
+  end
+
   it "drops on Drop overflow when subscriber is slow" do
     bus = CRE::Engine::EventBus.new
     bus.run

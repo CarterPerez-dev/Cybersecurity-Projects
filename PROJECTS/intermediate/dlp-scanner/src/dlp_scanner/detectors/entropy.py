@@ -10,27 +10,30 @@ from dlp_scanner.constants import DEFAULT_ENTROPY_THRESHOLD
 from dlp_scanner.detectors.base import DetectorMatch
 
 
-WINDOW_SIZE: int = 256
-WINDOW_STEP: int = 128
+WINDOW_SIZE: int = 512
+WINDOW_STEP: int = 256
 
 
 def shannon_entropy(data: bytes) -> float:
     """
     Calculate Shannon entropy in bits per byte
     """
-    if not data:
-        return 0.0
-
-    counts = Counter(data)
-    total = len(data)
-    return -sum((c / total) * math.log2(c / total) for c in counts.values())
+    return _entropy(Counter(data))
 
 
 def shannon_entropy_str(text: str) -> float:
     """
-    Calculate Shannon entropy for a string
+    Calculate Shannon entropy in bits per character
     """
-    return shannon_entropy(text.encode("utf-8"))
+    return _entropy(Counter(text))
+
+
+def _entropy(counts: Counter[int] | Counter[str]) -> float:
+    """
+    Calculate the entropy of symbols that occur this often
+    """
+    total = counts.total()
+    return -sum((c / total) * math.log2(c / total) for c in counts.values())
 
 
 def detect_high_entropy_regions(
@@ -81,6 +84,9 @@ class EntropyDetector:
     """
     Detects high-entropy data that may indicate encrypted
     or compressed content
+
+    It needs the original bytes, since decoding them to text first replaces
+    most of what makes them look random.
     """
     def __init__(
         self,
@@ -88,11 +94,10 @@ class EntropyDetector:
     ) -> None:
         self._threshold = threshold
 
-    def detect(self, text: str) -> list[DetectorMatch]:
+    def detect(self, data: bytes) -> list[DetectorMatch]:
         """
-        Scan text for high-entropy regions
+        Scan raw bytes for high-entropy regions
         """
-        data = text.encode("utf-8")
         regions = detect_high_entropy_regions(
             data,
             threshold = self._threshold,

@@ -372,7 +372,7 @@ test "P-256 generate then hash-then-sign round-trips and detects tamper" {
 test "P-256 raw prehash signing round-trips" {
     const io = std.testing.io;
     const km = try generate(io, .p256);
-    const hash = [_]u8{0xab} ** 32;
+    const hash: [32]u8 = @splat(0xab);
 
     var s = SignState.init(.p256, ck.CKM_ECDSA, km.scalarBytes()).?;
     s.update(&hash);
@@ -404,7 +404,7 @@ test "P-384 generate sign verify round-trips with correct sizes" {
 test "P-384 raw prehash signing round-trips" {
     const io = std.testing.io;
     const km = try generate(io, .p384);
-    const hash = [_]u8{0xcd} ** 48;
+    const hash: [48]u8 = @splat(0xcd);
 
     var s = SignState.init(.p384, ck.CKM_ECDSA, km.scalarBytes()).?;
     s.update(&hash);
@@ -422,7 +422,8 @@ test "wrong-length signature reports len_range" {
     const km = try generate(io, .p256);
     var v = VerifyState.init(.p256, ck.CKM_ECDSA_SHA256, km.pointBytes()).?;
     v.update("data");
-    try std.testing.expectEqual(VerifyResult.len_range, v.finalVerify(&[_]u8{0} ** 63));
+    const short: [63]u8 = @splat(0);
+    try std.testing.expectEqual(VerifyResult.len_range, v.finalVerify(&short));
 }
 
 test "ECDH P-256 shared secret agrees on both sides and rejects a bad point" {
@@ -436,7 +437,7 @@ test "ECDH P-256 shared secret agrees on both sides and rejects a bad point" {
     try std.testing.expectEqual(@as(usize, 32), na);
     try std.testing.expectEqualSlices(u8, sa[0..na], sb[0..nb]);
 
-    const bad = [_]u8{0x04} ++ [_]u8{0xff} ** 64;
+    const bad = [_]u8{0x04} ++ @as([64]u8, @splat(0xff));
     try std.testing.expectError(Error.Crypto, ecdh(.p256, a.scalarBytes(), &bad, &sa));
 }
 
@@ -457,7 +458,7 @@ test "curve OID mapping and EC point DER round-trip" {
     try std.testing.expectEqual(Curve.p384, curveFromParams(&oid_p384).?);
     try std.testing.expect(curveFromParams(&[_]u8{ 0x06, 0x01, 0x00 }) == null);
 
-    const sec1 = [_]u8{0x04} ++ [_]u8{0x11} ** 64;
+    const sec1 = [_]u8{0x04} ++ @as([64]u8, @splat(0x11));
     var buf: [max_ec_point_der]u8 = undefined;
     const der = wrapEcPoint(&buf, &sec1);
     try std.testing.expectEqual(@as(usize, 67), der.len);

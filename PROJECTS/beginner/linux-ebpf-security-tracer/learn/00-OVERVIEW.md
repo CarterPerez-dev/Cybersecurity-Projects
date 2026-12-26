@@ -50,7 +50,7 @@ Traditional security monitoring relies on log aggregation after the fact. By the
 - Root access (eBPF requires CAP_SYS_ADMIN)
 - Python 3.10+
 - uv package manager
-- BCC tools (installed via `install.sh`)
+- BCC and its Python bindings (installed via `install.sh`)
 
 ### Nice to Have
 - Familiarity with strace or ltrace
@@ -67,7 +67,7 @@ cd Cybersecurity-Projects/PROJECTS/beginner/linux-ebpf-security-tracer
 ./install.sh
 
 # Start tracing
-sudo uv run ebpf-tracer
+sudo .venv/bin/ebpf-tracer
 
 # In another terminal, trigger a detection:
 cat /etc/shadow    # triggers "Sensitive File Read"
@@ -94,7 +94,8 @@ src/
 ├── processor.py     # Raw event parsing, enrichment, filtering
 ├── detector.py      # Detection engine (stateless + stateful rules)
 ├── renderer.py      # Output formatters (JSON, live, table)
-└── ebpf/            # eBPF C programs compiled by BCC at runtime
+└── ebpf/            # eBPF C code compiled by BCC at runtime
+    ├── common.c     # event struct, ring buffer and helpers for every tracer
     ├── process_tracer.c
     ├── file_tracer.c
     ├── network_tracer.c
@@ -112,13 +113,19 @@ src/
 ## Common Issues
 
 **"Error: eBPF tracing requires root privileges"**
-Run with sudo: `sudo uv run ebpf-tracer`. eBPF programs need CAP_SYS_ADMIN to load.
+Run with sudo: `sudo .venv/bin/ebpf-tracer`. eBPF programs need CAP_SYS_ADMIN to load.
+
+**"sudo: uv: command not found"**
+sudo resets `PATH` to a fixed list of system directories, and uv installs itself to `~/.local/bin`. Start the tracer with `sudo .venv/bin/ebpf-tracer`, which does not need uv.
 
 **"Kernel X.Y detected. Requires 5.8+"**
 Your kernel is too old for ring buffer support. Upgrade your kernel or use a VM/container with a newer kernel.
 
-**"BCC Python bindings not found"**
-Install the system package: `sudo apt install python3-bpfcc` (Debian/Ubuntu) or `sudo dnf install python3-bcc` (Fedora). BCC is not pip-installable, it must come from your distro's package manager.
+**"Error: The BCC Python bindings are not available here"**
+Run `./install.sh`. BCC comes from your distro's package manager (`python3-bpfcc` on Debian and Ubuntu, `python3-bcc` on Fedora and RHEL, `python-bcc` on Arch) and is installed for the system Python only. `.venv` is isolated from the system Python, so the installer also links the package into it. You see this error when the environment was created with `uv sync` alone. Do not `pip install bcc`: that name on PyPI belongs to an unrelated project.
+
+**"Could not install the headers for kernel ..."**
+The installer continues, because BCC may not need the package: some kernels, such as the 6.6 kernel of WSL2, ship their own headers. If the tracer then fails to compile the probes, update and reboot into a kernel your distribution has headers for.
 
 ## Related Projects
 

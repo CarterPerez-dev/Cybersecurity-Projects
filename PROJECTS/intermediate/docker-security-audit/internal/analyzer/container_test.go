@@ -8,13 +8,28 @@ fixtures
 Verifies that analyzeContainer correctly flags privileged mode, critical
 and high-severity capabilities, Docker socket mounts, sensitive path
 mounts, host namespace modes, missing resource limits, and writable
-root filesystem. Also confirms that a secure fixture produces minimal
-findings with no CRITICAL severity.
+root filesystem. Also confirms that nothing is wrong with a secure
+fixture except its implicit seccomp profile. The default and unconfined
+fixtures are what docker inspect prints for a container started without
+options and for one with its confinement switched off.
 
 Tests:
   TestContainerAnalyzer_PrivilegedContainer - all dangerous flags detected
-  TestContainerAnalyzer_SecureContainer - clean container produces few
-findings
+  TestContainerAnalyzer_SecureContainer - a hardened container has one
+finding
+  TestContainerAnalyzer_DefaultContainer - Docker's own defaults are not
+reported as missing
+  TestContainerAnalyzer_UnconfinedContainer - disabled profiles and all
+capabilities detected
+  TestContainerAnalyzer_AppArmor - only an unconfined profile is a finding
+  TestContainerAnalyzer_NoNewPrivileges - every spelling Docker accepts
+  TestContainerAnalyzer_DaemonWideNoNewPrivileges - the daemon's default
+applies until a container overrides it
+  TestContainerAnalyzer_AllCapabilities - ALL in every spelling is critical
+  TestContainerAnalyzer_RuntimeSockets - each finding names its socket
+  TestContainerAnalyzer_Limits - settings that limit nothing do not count
+  TestContainerAnalyzer_OnlyBindMountsExposeTheHost - volumes are not host
+paths
   TestContainerAnalyzer_TargetInfo - finding target type, name, and ID
 correct
   TestContainerAnalyzer_CategoryAndRemediation - CIS links and remediation
@@ -35,10 +50,14 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/system"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/CarterPerez-dev/docksec/internal/config"
+	"github.com/CarterPerez-dev/docksec/internal/docker"
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
 
@@ -75,7 +94,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 	t.Run("detects privileged mode", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.4" {
+			if f.RuleID == "CIS-5.5" {
 				found = true
 				assert.Equal(t, finding.SeverityCritical, f.Severity)
 				assert.Contains(t, f.Target.Name, "dangerous-container")
@@ -116,7 +135,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 	t.Run("detects docker socket mount", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.31" {
+			if f.RuleID == "CIS-5.32" {
 				found = true
 				assert.Equal(t, finding.SeverityCritical, f.Severity)
 				break
@@ -137,7 +156,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 		for _, path := range sensitivePaths {
 			for _, f := range findings {
 				if containsIgnoreCase(f.Title, path) &&
-					f.RuleID == "CIS-5.5" {
+					f.RuleID == "CIS-5.6" {
 					foundCount++
 					assert.GreaterOrEqual(t, f.Severity, finding.SeverityHigh,
 						"Mount %s should be HIGH or CRITICAL", path)
@@ -152,7 +171,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 	t.Run("detects host PID mode", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.15" {
+			if f.RuleID == "CIS-5.16" {
 				found = true
 				assert.Equal(t, finding.SeverityHigh, f.Severity)
 				break
@@ -164,7 +183,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 	t.Run("detects host IPC mode", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.16" {
+			if f.RuleID == "CIS-5.17" {
 				found = true
 				assert.Equal(t, finding.SeverityHigh, f.Severity)
 				break
@@ -176,7 +195,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 	t.Run("detects host network mode", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.9" {
+			if f.RuleID == "CIS-5.10" {
 				found = true
 				assert.Equal(t, finding.SeverityHigh, f.Severity)
 				break
@@ -188,7 +207,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 	t.Run("detects missing memory limit", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.10" {
+			if f.RuleID == "CIS-5.11" {
 				found = true
 				assert.Equal(t, finding.SeverityMedium, f.Severity)
 				break
@@ -200,7 +219,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 	t.Run("detects missing CPU limit", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.11" {
+			if f.RuleID == "CIS-5.12" {
 				found = true
 				assert.Equal(t, finding.SeverityMedium, f.Severity)
 				break
@@ -212,7 +231,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 	t.Run("detects missing PIDs limit", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.28" {
+			if f.RuleID == "CIS-5.29" {
 				found = true
 				assert.Equal(t, finding.SeverityMedium, f.Severity)
 				break
@@ -224,7 +243,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 	t.Run("detects no read-only root filesystem", func(t *testing.T) {
 		found := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.12" {
+			if f.RuleID == "CIS-5.13" {
 				found = true
 				assert.Equal(t, finding.SeverityMedium, f.Severity)
 				break
@@ -265,7 +284,7 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	t.Run("no privileged mode", func(t *testing.T) {
 		hasPrivileged := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.4" {
+			if f.RuleID == "CIS-5.5" {
 				hasPrivileged = true
 			}
 		}
@@ -275,7 +294,7 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	t.Run("no critical capabilities", func(t *testing.T) {
 		criticalCapCount := 0
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.3" &&
+			if f.RuleID == "CIS-5.4" &&
 				f.Severity == finding.SeverityCritical {
 				criticalCapCount++
 			}
@@ -287,7 +306,7 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	t.Run("no docker socket mount", func(t *testing.T) {
 		hasSocket := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.31" {
+			if f.RuleID == "CIS-5.32" {
 				hasSocket = true
 			}
 		}
@@ -297,7 +316,7 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	t.Run("no sensitive path mounts", func(t *testing.T) {
 		sensitiveMountCount := 0
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.5" && f.Severity >= finding.SeverityHigh {
+			if f.RuleID == "CIS-5.6" && f.Severity >= finding.SeverityHigh {
 				sensitiveMountCount++
 			}
 		}
@@ -306,7 +325,7 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	})
 
 	t.Run("no host namespace modes", func(t *testing.T) {
-		hostNamespaces := []string{"CIS-5.9", "CIS-5.15", "CIS-5.16"}
+		hostNamespaces := []string{"CIS-5.10", "CIS-5.16", "CIS-5.17"}
 		for _, ruleID := range hostNamespaces {
 			found := false
 			for _, f := range findings {
@@ -321,7 +340,7 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	t.Run("has memory limit", func(t *testing.T) {
 		hasNoMemLimit := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.10" {
+			if f.RuleID == "CIS-5.11" {
 				hasNoMemLimit = true
 			}
 		}
@@ -331,7 +350,7 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	t.Run("has CPU limit", func(t *testing.T) {
 		hasNoCPULimit := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.11" {
+			if f.RuleID == "CIS-5.12" {
 				hasNoCPULimit = true
 			}
 		}
@@ -341,7 +360,7 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	t.Run("has PIDs limit", func(t *testing.T) {
 		hasNoPIDsLimit := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.28" {
+			if f.RuleID == "CIS-5.29" {
 				hasNoPIDsLimit = true
 			}
 		}
@@ -351,7 +370,7 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	t.Run("has read-only root filesystem", func(t *testing.T) {
 		hasNoReadOnly := false
 		for _, f := range findings {
-			if f.RuleID == "CIS-5.12" {
+			if f.RuleID == "CIS-5.13" {
 				hasNoReadOnly = true
 			}
 		}
@@ -370,21 +389,308 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 		)
 	})
 
-	t.Run("minimal high findings", func(t *testing.T) {
-		highCount := 0
-		for _, f := range findings {
-			if f.Severity >= finding.SeverityHigh {
-				highCount++
-			}
-		}
-		assert.LessOrEqual(t, highCount, 2,
-			"Secure container should have minimal HIGH findings")
+	t.Run("only the implicit seccomp profile", func(t *testing.T) {
+		require.Len(t, findings, 1, describe(findings))
+		assert.Equal(t, "CIS-5.22", findings[0].RuleID)
+		assert.Equal(t, finding.SeverityMedium, findings[0].Severity)
+	})
+}
+
+func TestContainerAnalyzer_DefaultContainer(t *testing.T) {
+	analyzer := &ContainerAnalyzer{}
+	findings := analyzer.analyzeContainer(
+		loadContainerJSON(t, "default-container.json"),
+	)
+
+	t.Run("docker-default profile is not a finding", func(t *testing.T) {
+		assert.Empty(t, byRule(findings, "CIS-5.2"), describe(findings))
 	})
 
-	t.Run("total findings count", func(t *testing.T) {
-		assert.LessOrEqual(t, len(findings), 5,
-			"Secure container should have very few findings total")
+	t.Run("volume and tmpfs are not host mounts", func(t *testing.T) {
+		assert.Empty(t, byRule(findings, "CIS-5.6"), describe(findings))
 	})
+
+	t.Run("missing no-new-privileges is a finding", func(t *testing.T) {
+		assert.Len(t, byRule(findings, "CIS-5.26"), 1, describe(findings))
+	})
+}
+
+func TestContainerAnalyzer_UnconfinedContainer(t *testing.T) {
+	analyzer := &ContainerAnalyzer{}
+	findings := analyzer.analyzeContainer(
+		loadContainerJSON(t, "unconfined-container.json"),
+	)
+
+	t.Run("disabled AppArmor is high", func(t *testing.T) {
+		disabled := byRule(findings, "CIS-5.2")
+		require.Len(t, disabled, 1, describe(findings))
+		assert.Equal(t, finding.SeverityHigh, disabled[0].Severity)
+	})
+
+	t.Run("disabled seccomp is high", func(t *testing.T) {
+		disabled := byRule(findings, "CIS-5.22")
+		require.Len(t, disabled, 1, describe(findings))
+		assert.Equal(t, finding.SeverityHigh, disabled[0].Severity)
+	})
+
+	t.Run("all capabilities are critical", func(t *testing.T) {
+		added := byRule(findings, "CIS-5.4")
+		require.Len(t, added, 1, describe(findings))
+		assert.Equal(t, finding.SeverityCritical, added[0].Severity)
+	})
+
+	t.Run("no-new-privileges=true is honored", func(t *testing.T) {
+		assert.Empty(t, byRule(findings, "CIS-5.26"), describe(findings))
+	})
+
+	t.Run("reports more than a default container", func(t *testing.T) {
+		defaults := analyzer.analyzeContainer(
+			loadContainerJSON(t, "default-container.json"),
+		)
+		assert.Greater(
+			t,
+			len(findings.AtOrAbove(finding.SeverityHigh)),
+			len(defaults.AtOrAbove(finding.SeverityHigh)),
+		)
+	})
+}
+
+func TestContainerAnalyzer_AppArmor(t *testing.T) {
+	testCases := []struct {
+		name    string
+		profile string
+		options []string
+		want    int
+	}{
+		{"default profile", "docker-default", nil, 0},
+		{"custom profile", "my-nginx", []string{"apparmor=my-nginx"}, 0},
+		{"unconfined", "unconfined", nil, 1},
+		{"not started, unconfined", "", []string{"apparmor=unconfined"}, 1},
+		{"old separator", "", []string{"apparmor:unconfined"}, 1},
+		{"not started, or no AppArmor on the host", "", nil, 0},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctr := loadContainerJSON(t, "secure-container.json")
+			ctr.AppArmorProfile = tc.profile
+			ctr.HostConfig.SecurityOpt = tc.options
+
+			findings := (&ContainerAnalyzer{}).analyzeContainer(ctr)
+			assert.Len(
+				t,
+				byRule(findings, "CIS-5.2"),
+				tc.want,
+				describe(findings),
+			)
+		})
+	}
+}
+
+func TestContainerAnalyzer_NoNewPrivileges(t *testing.T) {
+	restricted := []string{
+		"no-new-privileges",
+		"no-new-privileges=true",
+		"no-new-privileges:true",
+		"no-new-privileges=1",
+	}
+	unrestricted := []string{
+		"no-new-privileges=false",
+		"no-new-privileges:false",
+		"no-new-privileges=0",
+		"label=disable",
+	}
+
+	count := func(t *testing.T, option string) int {
+		ctr := loadContainerJSON(t, "secure-container.json")
+		ctr.HostConfig.SecurityOpt = []string{option}
+		return len(byRule(
+			(&ContainerAnalyzer{}).analyzeContainer(ctr),
+			"CIS-5.26",
+		))
+	}
+
+	for _, option := range restricted {
+		assert.Equal(t, 0, count(t, option), option)
+	}
+	for _, option := range unrestricted {
+		assert.Equal(t, 1, count(t, option), option)
+	}
+}
+
+func TestContainerAnalyzer_DaemonWideNoNewPrivileges(t *testing.T) {
+	restrictByDefault := func() {
+		daemon.ChangeInfo(func(info *system.Info) {
+			info.SecurityOptions = append(
+				info.SecurityOptions,
+				"name=no-new-privileges",
+			)
+		})
+	}
+
+	testCases := []struct {
+		name    string
+		prepare func()
+		options []string
+		want    int
+	}{
+		{"daemon default", restrictByDefault, nil, 0},
+		{
+			"container opts out",
+			restrictByDefault,
+			[]string{"no-new-privileges=false"},
+			1,
+		},
+		{"no daemon default", func() {}, nil, 1},
+		{"info is not available", daemon.BlockInfo, nil, 1},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctr := loadContainerJSON(t, "secure-container.json")
+			ctr.HostConfig.SecurityOpt = tc.options
+			daemon.Reset()
+			daemon.AddContainer(ctr)
+			tc.prepare()
+
+			client, err := docker.NewClient()
+			require.NoError(t, err)
+			findings, err := NewContainerAnalyzer(client, config.New()).
+				Analyze(t.Context())
+			require.NoError(t, err)
+			assert.Len(
+				t,
+				byRule(findings, "CIS-5.26"),
+				tc.want,
+				describe(findings),
+			)
+		})
+	}
+}
+
+func TestContainerAnalyzer_AllCapabilities(t *testing.T) {
+	for _, spelling := range []string{"ALL", "all", "CAP_ALL"} {
+		ctr := loadContainerJSON(t, "secure-container.json")
+		ctr.HostConfig.CapAdd = []string{spelling}
+
+		findings := (&ContainerAnalyzer{}).analyzeContainer(ctr)
+		added := byRule(findings, "CIS-5.4")
+		if assert.Len(t, added, 1, "%s: %s", spelling, describe(findings)) {
+			assert.Equal(t, finding.SeverityCritical, added[0].Severity)
+		}
+	}
+}
+
+func TestContainerAnalyzer_RuntimeSockets(t *testing.T) {
+	sockets := []string{
+		"/var/run/docker.sock",
+		"/run/user/1001/docker.sock",
+		"/run/docker/plugins/example.sock",
+	}
+
+	ctr := loadContainerJSON(t, "secure-container.json")
+	ctr.Mounts = nil
+	for _, socket := range sockets {
+		ctr.Mounts = append(ctr.Mounts, container.MountPoint{
+			Type: mount.TypeBind, Source: socket, Destination: socket,
+		})
+	}
+
+	mounted := byRule(
+		(&ContainerAnalyzer{}).analyzeContainer(ctr),
+		"CIS-5.32",
+	)
+	require.Len(t, mounted, len(sockets), describe(mounted))
+	for i, socket := range sockets {
+		assert.Contains(t, mounted[i].Title, socket)
+		assert.NotEmpty(t, mounted[i].Description, socket)
+	}
+}
+
+func TestContainerAnalyzer_Limits(t *testing.T) {
+	pids := func(limit int64) *int64 { return &limit }
+
+	testCases := []struct {
+		name      string
+		resources container.Resources
+		want      []string
+	}{
+		{"nothing set", container.Resources{}, []string{
+			"CIS-5.11", "CIS-5.12", "CIS-5.29",
+		}},
+		{"set to unlimited", container.Resources{
+			CPUQuota:  -1,
+			PidsLimit: pids(-1),
+		}, []string{"CIS-5.11", "CIS-5.12", "CIS-5.29"}},
+		{"a CPU period alone limits nothing", container.Resources{
+			Memory:    1 << 30,
+			CPUPeriod: 100000,
+			PidsLimit: pids(100),
+		}, []string{"CIS-5.12"}},
+		{"CPU quota", container.Resources{
+			Memory:    1 << 30,
+			CPUQuota:  50000,
+			PidsLimit: pids(100),
+		}, nil},
+		{"CPU shares", container.Resources{
+			Memory:    1 << 30,
+			CPUShares: 512,
+			PidsLimit: pids(100),
+		}, nil},
+		{"CPUs", container.Resources{
+			Memory:    1 << 30,
+			NanoCPUs:  1e9,
+			PidsLimit: pids(100),
+		}, nil},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctr := loadContainerJSON(t, "secure-container.json")
+			ctr.HostConfig.Resources = tc.resources
+
+			findings := (&ContainerAnalyzer{}).analyzeContainer(ctr)
+			var missing []string
+			for _, f := range findings {
+				switch f.RuleID {
+				case "CIS-5.11", "CIS-5.12", "CIS-5.29":
+					missing = append(missing, f.RuleID)
+				}
+			}
+			assert.Equal(t, tc.want, missing, describe(findings))
+		})
+	}
+}
+
+func TestContainerAnalyzer_OnlyBindMountsExposeTheHost(t *testing.T) {
+	const dataRoot = "/var/lib/docker/volumes"
+
+	testCases := []struct {
+		kind   mount.Type
+		source string
+		want   int
+	}{
+		{mount.TypeBind, dataRoot, 1},
+		{mount.TypeVolume, dataRoot + "/web/_data", 0},
+		{mount.TypeTmpfs, "", 0},
+	}
+
+	for _, tc := range testCases {
+		ctr := loadContainerJSON(t, "secure-container.json")
+		ctr.Mounts = []container.MountPoint{
+			{Type: tc.kind, Source: tc.source, Destination: "/data"},
+		}
+
+		findings := (&ContainerAnalyzer{}).analyzeContainer(ctr)
+		assert.Len(
+			t,
+			byRule(findings, "CIS-5.6"),
+			tc.want,
+			"%s: %s",
+			tc.kind,
+			describe(findings),
+		)
+	}
 }
 
 func TestContainerAnalyzer_TargetInfo(t *testing.T) {

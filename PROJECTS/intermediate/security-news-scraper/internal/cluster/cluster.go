@@ -4,6 +4,7 @@
 package cluster
 
 import (
+	"context"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,7 +34,7 @@ type tokenized struct {
 	cves   map[string]struct{}
 }
 
-func Compute(items []Item, jaccardThreshold float64, windowSeconds int64) []Cluster {
+func Compute(ctx context.Context, items []Item, jaccardThreshold float64, windowSeconds int64) ([]Cluster, error) {
 	n := len(items)
 	prepared := make([]tokenized, n)
 	for i, it := range items {
@@ -45,19 +46,22 @@ func Compute(items []Item, jaccardThreshold float64, windowSeconds int64) []Clus
 	}
 
 	uf := newUnionFind(n)
-	for i := 0; i < n; i++ {
+	for i := 0; i < n && ctx.Err() == nil; i++ {
 		for j := i + 1; j < n; j++ {
 			if abs64(prepared[i].item.Time-prepared[j].item.Time) > windowSeconds {
 				continue
 			}
-			sharedCVE := shareAny(prepared[i].cves, prepared[j].cves)
+			sameCVEs := shareMost(prepared[i].cves, prepared[j].cves)
 			crossSource := prepared[i].item.SourceID != prepared[j].item.SourceID
 			titleMatch := crossSource &&
 				jaccard(prepared[i].tokens, prepared[j].tokens) >= jaccardThreshold
-			if sharedCVE || titleMatch {
+			if sameCVEs || titleMatch {
 				uf.union(i, j)
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	groups := make(map[int][]int)
@@ -76,7 +80,7 @@ func Compute(items []Item, jaccardThreshold float64, windowSeconds int64) []Clus
 		}
 		return clusters[a].Members[0] < clusters[b].Members[0]
 	})
-	return clusters
+	return clusters, nil
 }
 
 func buildCluster(prepared []tokenized, members []int) Cluster {
@@ -132,37 +136,26 @@ func jaccard(a, b map[string]struct{}) float64 {
 	if len(a) == 0 || len(b) == 0 {
 		return 0
 	}
-	small, large := a, b
-	if len(small) > len(large) {
-		small, large = large, small
-	}
-	intersection := 0
-	for k := range small {
-		if _, ok := large[k]; ok {
-			intersection++
-		}
-	}
-	union := len(a) + len(b) - intersection
-	if union == 0 {
-		return 0
-	}
-	return float64(intersection) / float64(union)
+	shared := countShared(a, b)
+	return float64(shared) / float64(len(a)+len(b)-shared)
 }
 
-func shareAny(a, b map[string]struct{}) bool {
-	if len(a) == 0 || len(b) == 0 {
-		return false
-	}
+func shareMost(a, b map[string]struct{}) bool {
+	return 2*countShared(a, b) > max(len(a), len(b))
+}
+
+func countShared(a, b map[string]struct{}) int {
 	small, large := a, b
 	if len(small) > len(large) {
 		small, large = large, small
 	}
+	shared := 0
 	for k := range small {
 		if _, ok := large[k]; ok {
-			return true
+			shared++
 		}
 	}
-	return false
+	return shared
 }
 
 func abs64(v int64) int64 {

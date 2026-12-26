@@ -6,14 +6,15 @@ Scan subcommand that runs all persistence scanners
 
 Executes every registered scanner against the target root, filters
 findings by minimum severity, tallies results, and renders output
-in terminal or JSON format.
+in terminal or JSON format. The banner and the progress animation
+belong to a scan and not to the root command, whose other subcommands
+print shell scripts and completions.
 */
 
 package cli
 
 import (
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -32,14 +33,14 @@ func init() {
 var scanCmd = &cobra.Command{
 	Use:   "scan",
 	Short: "Scan for persistence mechanisms",
+	Args:  cobra.NoArgs,
 	RunE:  runScan,
 }
 
-func runScan(cmd *cobra.Command, _ []string) error {
-	minSev := types.ParseSeverity(flagMinSeverity)
-	hostname, err := os.Hostname()
+func runScan(_ *cobra.Command, _ []string) error {
+	root, err := scanner.OpenRoot(flagRoot)
 	if err != nil {
-		hostname = fallbackHostname
+		return err
 	}
 
 	ignoreList, err := config.LoadIgnoreFile(flagIgnoreFile)
@@ -47,50 +48,51 @@ func runScan(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	var sp *ui.Spinner
-	if !flagJSON {
-		sp = ui.NewSpinner("Scanning persistence mechanisms...")
-		sp.Start()
-	}
-
-	start := time.Now()
-	findings := scanner.RunAll(flagRoot)
-	duration := time.Since(start)
-
-	if sp != nil {
-		sp.Stop()
-	}
-
-	findings = ignoreList.Filter(findings)
-	filtered := filterBySeverity(findings, minSev)
-
-	result := types.ScanResult{
-		Version:    types.Version,
-		ScanTime:   start,
-		Hostname:   hostname,
-		Findings:   filtered,
-		Summary:    types.Tally(filtered),
-		DurationMs: duration.Milliseconds(),
-	}
+	result := runScanners(root, "Scanning persistence mechanisms...")
+	result.Findings = filterBySeverity(
+		ignoreList.Filter(result.Findings), flagMinSeverity,
+	)
+	result.Summary = types.Tally(result.Findings)
 
 	if flagJSON {
 		return report.PrintJSON(result)
 	}
 
-	scannerNames := make([]string, 0, len(scanner.All()))
-	for _, s := range scanner.All() {
-		scannerNames = append(scannerNames, s.Name())
-	}
-
 	fmt.Printf(
 		"  %s Scanned %d modules across %s\n\n",
 		ui.GreenBold(ui.Check),
-		len(scannerNames),
+		len(scanner.All()),
 		flagRoot,
 	)
 
 	report.PrintTerminal(result)
 	return nil
+}
+
+func runScanners(
+	root *scanner.Root, message string,
+) types.ScanResult {
+	if !flagJSON {
+		ui.PrintBanner()
+		spinner := ui.NewSpinner(message)
+		spinner.Start()
+		defer spinner.Stop()
+	}
+
+	start := time.Now()
+	findings := scanner.RunAll(root)
+	duration := time.Since(start)
+
+	return types.ScanResult{
+		Version:    types.Version,
+		ScanTime:   start,
+		Hostname:   root.Hostname(),
+		Root:       flagRoot,
+		Findings:   findings,
+		Summary:    types.Tally(findings),
+		Skipped:    root.Skipped(),
+		DurationMs: duration.Milliseconds(),
+	}
 }
 
 func filterBySeverity(

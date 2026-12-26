@@ -11,16 +11,19 @@
 // subsystem, linker version, ASLR/DEP/CFG), ELF info
 // (OS ABI, type, RELRO, bind-now, NX stack, needed
 // libraries list), or Mach-O info (file type, universal,
-// code signature). Below, a sections table shows name,
-// virtual address (formatHex), virtual size, raw size,
-// and R/W/X permissions via PermsBadge (with execute
-// highlighted in a distinct style). Segments are in a
-// collapsible section toggled by showSegments state,
-// showing name, vaddr, vsize, fsize, and permissions
+// code signature). RELRO is only FULL together with
+// bind-now, because without it the loader has to leave
+// the PLT part of the GOT writable. Below, a sections
+// table shows name, virtual address (formatHex), virtual
+// size, raw size, and R/W/X permissions via PermsBadge
+// (with execute highlighted in a distinct style).
+// Segments are in a collapsible section toggled by
+// showSegments state, showing name, vaddr, vsize, fsize,
+// and permissions
 //
 // Connects to:
-//   api/types         - AnalysisResponse, SectionInfo,
-//                        SegmentInfo
+//   api/types         - AnalysisResponse, ElfInfo,
+//                        SectionInfo, SegmentInfo
 //   core/lib          - formatHex
 //   analysis/index    - mounted in renderTab switch
 //   analysis.module
@@ -29,9 +32,14 @@
 // ===================
 
 import { useState } from 'react'
-import type { AnalysisResponse, SectionInfo, SegmentInfo } from '@/api'
+import type { AnalysisResponse, ElfInfo, SectionInfo, SegmentInfo } from '@/api'
 import { formatHex } from '@/core/lib'
 import styles from './analysis.module.scss'
+
+function relroLabel({ gnu_relro, bind_now }: ElfInfo): string {
+  if (!gnu_relro) return 'NO'
+  return bind_now ? 'FULL' : 'PARTIAL'
+}
 
 function PermsBadge({
   r,
@@ -220,7 +228,7 @@ export function TabHeaders({
             <div className={styles.metaField}>
               <span className={styles.metaFieldLabel}>RELRO</span>
               <span className={styles.metaFieldValue}>
-                {fmt.elf_info.gnu_relro ? 'FULL' : 'NO'}
+                {relroLabel(fmt.elf_info)}
               </span>
             </div>
             <div className={styles.metaField}>

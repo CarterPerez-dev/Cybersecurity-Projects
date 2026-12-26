@@ -2,279 +2,206 @@
 ©AngelaMos | 2026
 server.go
 
-Redis RESP protocol honeypot using the redcon library
+Redis RESP protocol honeypot
 
-Listens for Redis client connections and dispatches commands through
-the RESP handler. CONFIG SET and SLAVEOF commands are flagged as
+Reads commands from Redis client connections and dispatches them to
+the command handlers. CONFIG SET and SLAVEOF commands are flagged as
 exploit attempts commonly used for cryptominer deployment and
 unauthorized replication attacks. Every connection and command is
 published to the event bus for analysis.
+
+The server claims to have no password, so an attempt to log in fails.
+The exception is AUTH with the user name default. A real server without
+a password lets that user in with any.
 */
 
 package redisd
 
 import (
 	"context"
-	"encoding/json"
-	"net"
-	"strconv"
+	"errors"
 	"strings"
-	"time"
 
-	"github.com/google/uuid"
 	"github.com/rs/zerolog"
-	"github.com/tidwall/redcon"
 
 	"github.com/CarterPerez-dev/hive/internal/config"
 	"github.com/CarterPerez-dev/hive/internal/event"
+	"github.com/CarterPerez-dev/hive/internal/netutil"
 	"github.com/CarterPerez-dev/hive/internal/ratelimit"
 	"github.com/CarterPerez-dev/hive/internal/session"
 	"github.com/CarterPerez-dev/hive/pkg/types"
 )
 
 const (
+	cmdAuth      = "AUTH"
+	cmdHello     = "HELLO"
+	cmdQuit      = "QUIT"
 	cmdConfigSet = "CONFIG SET"
 	cmdSlaveOf   = "SLAVEOF"
 	cmdReplicaOf = "REPLICAOF"
 	cmdModule    = "MODULE"
+
+	defaultUser = "default"
 )
 
-type connState struct {
-	sessionID string
-	srcIP     string
-	srcPort   int
-	keys      *safeStore
-}
-
 type RedisService struct {
-	cfg     *config.Config
-	bus     *event.Bus
-	logger  zerolog.Logger
-	tracker *session.Tracker
-	limiter *ratelimit.IPLimiter
+	cfg      *config.Config
+	events   *event.Publisher
+	logger   zerolog.Logger
+	tracker  *session.Tracker
+	limiter  *ratelimit.IPLimiter
+	identity *identity
 }
 
 func New(
 	cfg *config.Config,
-	bus *event.Bus,
+	events *event.Publisher,
 	logger *zerolog.Logger,
 	tracker *session.Tracker,
 	limiter *ratelimit.IPLimiter,
 ) *RedisService {
 	return &RedisService{
-		cfg:     cfg,
-		bus:     bus,
-		logger:  logger.With().Str("service", "redis").Logger(),
-		tracker: tracker,
-		limiter: limiter,
+		cfg:      cfg,
+		events:   events,
+		logger:   logger.With().Str("service", "redis").Logger(),
+		tracker:  tracker,
+		limiter:  limiter,
+		identity: newIdentity(cfg.Redis.ServerVersion),
 	}
 }
 
 func (s *RedisService) Name() string { return "redis" }
 
 func (s *RedisService) Start(ctx context.Context) error {
-	addr := s.cfg.Addr(s.cfg.Redis.Port)
-
-	srv := redcon.NewServer(
-		addr, s.handleCmd, s.handleAccept, s.handleClose,
+	return netutil.ListenAndServe(
+		ctx, s.cfg.Addr(s.cfg.Redis.Port),
+		netutil.Timeouts{
+			Login: s.cfg.Timeouts.Login,
+			Idle:  s.cfg.Timeouts.Idle,
+		},
+		s.logger, s.handleConnection,
 	)
-
-	s.logger.Info().
-		Str("addr", addr).
-		Msg("redis honeypot listening")
-
-	go func() {
-		<-ctx.Done()
-		_ = srv.Close()
-	}()
-
-	return srv.ListenAndServe()
 }
 
-func (s *RedisService) handleCmd(
-	conn redcon.Conn, cmd redcon.Command,
+func (s *RedisService) handleConnection(
+	ctx context.Context, conn *netutil.Conn,
 ) {
-	state, ok := conn.Context().(*connState)
-	if !ok {
-		_ = conn.Close()
-		return
-	}
-
-	cmdName := handleCommand(
-		conn, cmd, s.cfg.Redis.ServerVersion,
-		state.keys,
-	)
-
-	s.publishCommand(state, cmd, cmdName)
-
-	if isExploitCommand(cmdName) {
-		s.publishExploit(state, cmd, cmdName)
-	}
-}
-
-func (s *RedisService) handleAccept(
-	conn redcon.Conn,
-) bool {
-	srcIP, srcPort := parseRedconAddr(conn.RemoteAddr())
-
+	srcIP, srcPort := types.RemoteAddr(conn)
 	if !s.limiter.Allow(srcIP) {
-		return false
+		return
 	}
 
 	sess := s.tracker.Start(
 		s.cfg.Sensor.ID, types.ServiceRedis,
 		srcIP, srcPort, s.cfg.Redis.Port,
 	)
+	defer s.tracker.End(sess.ID)
 
-	conn.SetContext(&connState{
-		sessionID: sess.ID,
-		srcIP:     srcIP,
-		srcPort:   srcPort,
-		keys:      newSafeStore(),
-	})
+	_ = s.events.Publish(ctx, event.New(sess, types.EventConnect, nil))
+	defer func() {
+		_ = s.events.Publish(
+			ctx, event.New(sess, types.EventDisconnect, nil),
+		)
+	}()
 
-	s.publishConnect(sess, srcIP, srcPort)
-	return true
-}
+	requests := newRequestReader(conn)
+	replies := newReplyWriter(conn)
+	keys := newKeyStore()
 
-func (s *RedisService) handleClose(
-	conn redcon.Conn, _ error,
-) {
-	state, ok := conn.Context().(*connState)
-	if !ok {
-		return
+	for {
+		args, err := readCommand(requests)
+		if err != nil {
+			var bad protocolError
+			if errors.As(err, &bad) {
+				replies.WriteError("ERR " + bad.Error())
+				_ = replies.Flush()
+			}
+			return
+		}
+		conn.LoginDone()
+
+		cmdName := handleCommand(replies, args, s.identity, keys)
+		err = s.record(ctx, sess, cmdName, args)
+		_ = replies.Flush()
+		if err != nil || cmdName == cmdQuit {
+			return
+		}
 	}
-
-	s.tracker.End(state.sessionID)
-	s.publishDisconnect(state)
 }
 
-func (s *RedisService) publishConnect(
-	sess *types.Session, srcIP string, srcPort int,
-) {
-	s.bus.Publish(config.TopicConnect, &types.Event{
-		ID:            uuid.Must(uuid.NewV7()).String(),
-		SessionID:     sess.ID,
-		SensorID:      s.cfg.Sensor.ID,
-		Timestamp:     time.Now().UTC(),
-		ServiceType:   types.ServiceRedis,
-		EventType:     types.EventConnect,
-		SourceIP:      srcIP,
-		SourcePort:    srcPort,
-		DestPort:      s.cfg.Redis.Port,
-		Protocol:      types.ProtocolTCP,
-		SchemaVersion: config.SchemaVersion,
-	})
-}
-
-func (s *RedisService) publishDisconnect(state *connState) {
-	s.bus.Publish(config.TopicDisconnect, &types.Event{
-		ID:            uuid.Must(uuid.NewV7()).String(),
-		SessionID:     state.sessionID,
-		SensorID:      s.cfg.Sensor.ID,
-		Timestamp:     time.Now().UTC(),
-		ServiceType:   types.ServiceRedis,
-		EventType:     types.EventDisconnect,
-		SourceIP:      state.srcIP,
-		SourcePort:    state.srcPort,
-		DestPort:      s.cfg.Redis.Port,
-		Protocol:      types.ProtocolTCP,
-		SchemaVersion: config.SchemaVersion,
-	})
-}
-
-func (s *RedisService) publishCommand(
-	state *connState,
-	cmd redcon.Command,
+func (s *RedisService) record(
+	ctx context.Context,
+	sess *types.Session,
 	cmdName string,
-) {
-	raw := buildCommandArgs(cmd)
-
-	serviceData, _ := json.Marshal(map[string]string{
+	args []string,
+) error {
+	data := map[string]string{
 		"command": cmdName,
-		"raw":     raw,
-	})
+		"raw":     strings.Join(args, " "),
+	}
+	s.tracker.IncrCommandCount(sess.ID)
+	err := s.events.Publish(
+		ctx, event.New(sess, types.EventCommand, data),
+	)
 
-	s.bus.Publish(config.TopicCommand, &types.Event{
-		ID:            uuid.Must(uuid.NewV7()).String(),
-		SessionID:     state.sessionID,
-		SensorID:      s.cfg.Sensor.ID,
-		Timestamp:     time.Now().UTC(),
-		ServiceType:   types.ServiceRedis,
-		EventType:     types.EventCommand,
-		SourceIP:      state.srcIP,
-		Protocol:      types.ProtocolTCP,
-		SchemaVersion: config.SchemaVersion,
-		ServiceData:   serviceData,
-	})
-}
+	if attempt, ok := submittedLogin(args); ok {
+		kind := types.EventLoginFailed
+		if attempt.granted {
+			kind = types.EventLoginSuccess
+		}
 
-func (s *RedisService) publishExploit(
-	state *connState,
-	cmd redcon.Command,
-	cmdName string,
-) {
-	raw := buildCommandArgs(cmd)
-
-	tags := []string{"redis-exploit"}
-	switch {
-	case cmdName == cmdConfigSet:
-		tags = append(
-			tags, "redis-rce", "mitre:T1059",
+		s.tracker.SetLogin(
+			sess.ID, attempt.granted, attempt.username, "",
 		)
-	case cmdName == cmdSlaveOf || cmdName == cmdReplicaOf:
-		tags = append(
-			tags,
-			"unauthorized-replication",
-			"mitre:T1021",
-		)
-	case cmdName == cmdModule:
-		tags = append(
-			tags, "module-load", "mitre:T1059",
-		)
+		err = errors.Join(err, s.events.Publish(ctx, event.New(
+			sess, kind, map[string]string{
+				"username":    attempt.username,
+				"password":    attempt.password,
+				"auth_method": "password",
+			},
+		)))
 	}
 
-	serviceData, _ := json.Marshal(map[string]string{
-		"command": cmdName,
-		"raw":     raw,
-	})
-
-	s.bus.Publish(config.TopicExploit, &types.Event{
-		ID:            uuid.Must(uuid.NewV7()).String(),
-		SessionID:     state.sessionID,
-		SensorID:      s.cfg.Sensor.ID,
-		Timestamp:     time.Now().UTC(),
-		ServiceType:   types.ServiceRedis,
-		EventType:     types.EventExploit,
-		SourceIP:      state.srcIP,
-		Protocol:      types.ProtocolTCP,
-		SchemaVersion: config.SchemaVersion,
-		Tags:          tags,
-		ServiceData:   serviceData,
-	})
-}
-
-func parseRedconAddr(addr string) (string, int) {
-	host, portStr, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr, 0
+	if tags := exploitTags(cmdName); tags != nil {
+		err = errors.Join(err, s.events.Publish(
+			ctx, event.New(sess, types.EventExploit, data, tags...),
+		))
 	}
-	port, _ := strconv.Atoi(portStr)
-	return host, port
+
+	return err
 }
 
-func isExploitCommand(cmdName string) bool {
+type login struct {
+	username string
+	password string
+	granted  bool
+}
+
+func submittedLogin(args []string) (attempt login, ok bool) {
+	switch name := strings.ToUpper(args[0]); {
+	case name == cmdAuth && len(args) == 2:
+		return login{defaultUser, args[1], false}, true
+	case name == cmdAuth && len(args) == 3:
+		return login{args[1], args[2], args[1] == defaultUser}, true
+	case name == cmdHello && len(args) > 4 &&
+		strings.EqualFold(args[2], cmdAuth):
+		return login{args[3], args[4], false}, true
+	default:
+		return login{}, false
+	}
+}
+
+func exploitTags(cmdName string) []string {
+	const tag = "redis-exploit"
+
 	switch cmdName {
-	case cmdConfigSet, cmdSlaveOf, cmdReplicaOf, cmdModule:
-		return true
+	case cmdConfigSet:
+		return []string{tag, "redis-rce", "mitre:T1059"}
+	case cmdSlaveOf, cmdReplicaOf:
+		return []string{tag, "unauthorized-replication", "mitre:T1021"}
+	case cmdModule:
+		return []string{tag, "module-load", "mitre:T1059"}
+	default:
+		return nil
 	}
-	return false
-}
-
-func buildCommandArgs(cmd redcon.Command) string {
-	parts := make([]string, len(cmd.Args))
-	for i, arg := range cmd.Args {
-		parts[i] = string(arg)
-	}
-	return strings.Join(parts, " ")
 }

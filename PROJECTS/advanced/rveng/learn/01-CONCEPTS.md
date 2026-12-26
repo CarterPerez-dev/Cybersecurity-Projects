@@ -22,13 +22,15 @@ There are two ways to study a binary.
   executes, so nothing can attack you or hide from you by refusing to run.
 
 rveng is entirely static, and that is not a limitation dodge. A large amount of
-real reverse engineering is static. The clearest famous example: in 2017 the
-WannaCry ransomware was slowed worldwide when an analyst found a hardcoded domain
-name inside the sample that it checked before spreading, and registered that
-domain. That domain was a "killswitch" that lived in the binary as a plain
-string, the kind of artifact you recover by reading the file rather than
-guessing. Reading strings and control flow out of a file is a first-class skill,
-and it is the skill rveng grades.
+real reverse engineering is static. A famous example shows why: in 2017 an
+analyst ran the WannaCry ransomware in a test environment, saw it ask for a
+domain that nobody owned, and registered it. That slowed the outbreak worldwide,
+but it took him more than two hours to learn why. The answer was in the code:
+before it encrypted anything, WannaCry tried to reach that domain, and exited if
+it got an answer. This "killswitch" lived in the binary as a plain string, the
+kind of artifact you recover by reading the file rather than guessing. Reading
+strings and control flow out of a file is a first-class skill, and it is the
+skill rveng grades.
 
 ## What a binary actually is
 
@@ -46,17 +48,17 @@ System V ABI's format). It is not a blob. It has a rigid, documented structure:
 | .data   (globals)   |  writable initialized data
 | ...                 |
 +---------------------+
-| section headers     |  a table describing every section above
-+---------------------+
 | .symtab / .strtab   |  function and variable names (removed when stripped)
++---------------------+
+| section headers     |  a table describing every section above
 +---------------------+
 ```
 
 The ELF header at offset 0 is the map to everything else. Its first four bytes
 are always `7f 45 4c 46` (`\x7fELF`). One field, `e_entry`, holds the virtual
 address where execution begins. Another, `e_shoff`, points at the section header
-table. Learning to read those fixed offsets by hand is `02-elf-anatomy`, and the
-engine that does it is `elf.py`.
+table. Learning to read those fixed offsets by hand is `02-find-the-entry`, and
+the engine module that does it is `elf.py`.
 
 ## Addresses, offsets, and why they differ
 
@@ -79,10 +81,12 @@ so the teaching addresses never move.
 ## Symbols, and the world without them
 
 A **symbol** is a name attached to an address: the function `check` lives at
-`0x401146`, the entry `main` at `0x401164`. Symbols live in `.symtab`, and names
-in `.strtab`. They exist to help linkers and debuggers, not to run the program,
-so a release build or a piece of malware usually **strips** them: the `.symtab`
-section is deleted. The code still runs identically. It is just anonymous.
+`0x401146`, `main` at `0x401164`. Execution begins at neither. The entry point is
+`_start` at `0x401060`, a piece of the C runtime that hands the address of `main`
+to libc. Symbols live in `.symtab`, and names in `.strtab`. They exist to help
+linkers and debuggers, not to run the program, so a release build or a piece of
+malware usually **strips** them: the `.symtab` section is deleted. The code still
+runs identically. It is just anonymous.
 
 Stripping is why real reverse engineering is hard, and why rveng has a stripped
 challenge. When `check` is no longer named, you cannot search for it. You have to
@@ -129,8 +133,8 @@ jne   <fail path>                    ; if not equal, take the fail branch
 
 `0x539` is `1337` in decimal, and Intel-syntax capstone prints it as `0x539`.
 Recognizing that the magic number is `1337`, read from the `cmp`, is
-`05-disassembly`. Recognizing that flipping the `jne` (opcode byte `75`) so the
-branch is never taken forces the success path is `03-patching`. The skill in both
+`05-find-the-gate`. Recognizing that the success path always runs once the `jne`
+(opcode byte `75`) can no longer be taken is `03-flip-the-gate`. The skill in both
 cases is reading intent out of instructions.
 
 ## Patching: behavior is just bytes
@@ -143,10 +147,12 @@ software cracks, behind legitimate hot-patching, and behind micro-patching a
 vulnerable function without shipping a whole new build.
 
 rveng grades a patch without running it. Each patch challenge ships the original
-binary and a known-good patched target. Your submitted bytes are applied to the
-original at the given offset, and the result is compared to the known-good target
-with a byte diff. Equal means correct. This grades the exact skill (produce the
-right edit) with zero execution. That is the trick in `patch.py`.
+binary and one known-good edit: a file offset and the bytes to write there. When
+the challenge is loaded, that edit is applied to a copy of the original, which
+gives the known-good patched target. Your bytes are applied to the original at
+the same offset, and the two results are compared byte by byte. Equal means
+correct. This grades the exact skill (produce the right edit) with zero
+execution. That is the trick in `patch.py`.
 
 ## The solve-then-reveal loop
 
@@ -163,9 +169,9 @@ right and why. This is only possible because every answer is machine-checkable,
 which forces every challenge into one of three grading categories:
 
 - **found-value**: locate a number or string in the binary and submit it. The
-  magic `1337`, or the string `the_flag_is_here`. Numbers are normalized so
+  magic `1337`, or the string `hidden_in_rodata`. Numbers are normalized so
   `0x539`, `539h`, and `1337` all match.
-- **identified-symbol**: name a function, section, or symbol. Answer `check`,
+- **identified-symbol**: name a function, section, or symbol. Answer `judge`,
   matched case-insensitively.
 - **patched-bytes**: edit bytes to change behavior, graded by static diff against
   a known-good target.

@@ -4,6 +4,8 @@ main.py
 """
 from __future__ import annotations
 
+import io
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +38,7 @@ app = typer.Typer(
 )
 
 console = Console()
+status = Console(stderr = True)
 
 VERSION = "1.0.0"
 
@@ -47,6 +50,19 @@ def _version_callback(value: bool) -> None:
     if value:
         console.print(f"ebpf-tracer v{VERSION}")
         raise typer.Exit()
+
+
+def _open_log(path: Path) -> FileRenderer:
+    """
+    Open the event file or reject the option that names it
+    """
+    try:
+        return FileRenderer(path)
+    except OSError as error:
+        raise typer.BadParameter(
+            f"cannot write to {path}: {error.strerror}",
+            param_hint = "--output",
+        ) from error
 
 
 @app.command()
@@ -111,20 +127,15 @@ def trace(
     check_privileges()
     check_kernel_version()
 
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors = "backslashreplace")
+
     detector = DetectionEngine()
     renderer = create_renderer(format)
-
-    file_renderer: FileRenderer | None = None
-    if output is not None:
-        file_renderer = FileRenderer(output)
+    file_renderer = _open_log(output) if output is not None else None
 
     def on_event(ctx: Any, data: Any, size: int) -> None:
-        event = parse_raw_event(ctx, data, size)
-
-        if not no_enrich:
-            event = enrich_event(event)
-
-        event = detector.evaluate(event)
+        event = detector.evaluate(parse_raw_event(ctx, data, size))
 
         if not should_include(
                 event,
@@ -136,28 +147,37 @@ def trace(
         ):
             return
 
-        renderer.render(event)
+        if not no_enrich:
+            event = enrich_event(event)
 
         if file_renderer is not None:
             file_renderer.render(event)
 
-    console.print("[bold green]eBPF Security Tracer[/] "
-                  f"v{VERSION}")
-    console.print(
+        renderer.render(event)
+
+    status.print("[bold green]eBPF Security Tracer[/] "
+                 f"v{VERSION}")
+    status.print(
         f"Format: {format} | "
         f"Min severity: {severity} | "
         f"Type: {tracer_type}"
     )
-    console.print("Press Ctrl+C to stop\n")
+    status.print("Press Ctrl+C to stop\n")
 
     loader = TracerLoader(tracer_type, on_event)
 
     try:
-        loader.load()
-        loader.poll()
-    finally:
-        if isinstance(renderer, TableRenderer):
-            renderer.finalize()
-        if file_renderer is not None:
-            file_renderer.close()
-        console.print("\n[bold red]Tracer stopped[/]")
+        try:
+            loader.load()
+            loader.poll()
+        finally:
+            if file_renderer is not None:
+                file_renderer.close()
+            if isinstance(renderer, TableRenderer):
+                renderer.finalize()
+            status.print("\n[bold red]Tracer stopped[/]")
+    except BrokenPipeError:
+        raise
+    except OSError as error:
+        sys.stderr.write(f"Error: {error}\n")
+        raise typer.Exit(1) from error

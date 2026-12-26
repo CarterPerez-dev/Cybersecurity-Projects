@@ -22,14 +22,23 @@
 - Detects unprotected SSH keys, plaintext cloud credentials, browser credential stores, shell history secrets, keyrings, Git tokens, and application credentials
 - Classifies findings by severity based on file permissions and exposure risk
 - Reports in terminal with color-coded output or structured JSON for automation
-- Compiles to a single static binary with zero runtime dependencies
+- Never prints a full secret, and writes report files that only you can read
+- Treats the scanned home as untrusted: file names cannot control your terminal, and special files, huge files and very long lines cannot stall the scan
+- Compiles to a single file, which `just release-static` links statically so that it runs without any dependencies
 
 ## Quick Start
 
 ```bash
 bash install.sh
 credenum
+credenum --dry-run
+credenum --format json --output report.json
+credenum --target /home/bob --exclude archive
 ```
+
+`--dry-run` lists every path the scan would look at. The exit code is 0 when nothing HIGH or CRITICAL was found, 1 when something was, and 2 when the result is incomplete, for example because a directory could not be read. `credenum --help` lists all flags.
+
+`install.sh` needs nothing in advance. It installs gcc if there is none, downloads Nim for the build when yours is missing or too old, and adds `credenum` to your `PATH`. The binary is static only if `musl-gcc` is installed. Otherwise it depends on the C library of your system and may not start on an older one. To copy credenum to other machines, build it with `just release-static`.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
@@ -40,9 +49,9 @@ credenum
 
 **Language:** Nim 2.2+ (ORC memory management)
 
-**Build:** Just, Nimble, musl (static linking), UPX (compression), zigcc (cross-compilation)
+**Build:** Just, Nimble. Optional: musl (small static binary), UPX (compression), Zig (cross-compilation)
 
-**Testing:** Nim unittest, Docker (integration tests with planted credentials)
+**Testing:** Nim unittest (unit tests, scans of throwaway homes, the built binary), Docker (integration tests with planted credentials)
 
 ## Learn
 

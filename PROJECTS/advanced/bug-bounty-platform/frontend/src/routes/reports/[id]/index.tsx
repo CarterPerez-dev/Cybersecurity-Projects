@@ -3,16 +3,15 @@
  * index.tsx
  */
 
-import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { useAddComment, useReport } from '@/api/hooks'
+import { useReport } from '@/api/hooks'
 import {
-  type Comment,
   REPORT_STATUS_LABELS,
   type ReportDetail,
   SEVERITY_LABELS,
 } from '@/api/types'
 import { ROUTES } from '@/config'
+import { Comments } from '@/core/app/comments'
 import styles from './detail.module.scss'
 
 function formatDate(dateString: string): string {
@@ -32,65 +31,6 @@ function formatCurrency(cents: number): string {
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
   }).format(cents / 100)
-}
-
-function CommentItem({ comment }: { comment: Comment }): React.ReactElement {
-  return (
-    <div
-      className={styles.comment}
-      data-internal={comment.is_internal ? 'true' : undefined}
-    >
-      <div className={styles.commentHeader}>
-        <span className={styles.commentAuthor}>User</span>
-        <span className={styles.commentDate}>
-          {formatDate(comment.created_at)}
-        </span>
-        {comment.is_internal && (
-          <span className={styles.internalBadge}>Internal</span>
-        )}
-      </div>
-      <div className={styles.commentContent}>{comment.content}</div>
-    </div>
-  )
-}
-
-function CommentForm({ reportId }: { reportId: string }): React.ReactElement {
-  const [content, setContent] = useState('')
-  const addComment = useAddComment()
-
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault()
-    if (!content.trim()) return
-
-    try {
-      await addComment.mutateAsync({
-        reportId,
-        data: { content, is_internal: false },
-      })
-      setContent('')
-    } catch {
-      // Error handled by mutation
-    }
-  }
-
-  return (
-    <form onSubmit={handleSubmit} className={styles.commentForm}>
-      <textarea
-        value={content}
-        onChange={(e) => setContent(e.target.value)}
-        className={styles.commentInput}
-        placeholder="Add a comment..."
-        rows={3}
-      />
-      <button
-        type="submit"
-        className={styles.commentButton}
-        disabled={addComment.isPending || !content.trim()}
-      >
-        {addComment.isPending ? 'Posting...' : 'Post Comment'}
-      </button>
-    </form>
-  )
 }
 
 function ReportContent({ report }: { report: ReportDetail }): React.ReactElement {
@@ -116,19 +56,7 @@ function ReportContent({ report }: { report: ReportDetail }): React.ReactElement
       )}
 
       <section className={styles.section}>
-        <h2 className={styles.sectionTitle}>
-          Comments ({report.comments.length})
-        </h2>
-        <div className={styles.commentList}>
-          {report.comments.length === 0 ? (
-            <p className={styles.noComments}>No comments yet</p>
-          ) : (
-            report.comments.map((comment) => (
-              <CommentItem key={comment.id} comment={comment} />
-            ))
-          )}
-        </div>
-        <CommentForm reportId={report.id} />
+        <Comments key={report.id} report={report} />
       </section>
     </div>
   )

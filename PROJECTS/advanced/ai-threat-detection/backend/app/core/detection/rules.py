@@ -5,121 +5,78 @@ rules.py
 Cold-start rule-based detection engine inspired by
 ModSecurity Core Rule Set
 
-RuleEngine.score_request evaluates requests against 10
-regex-based _PatternRules (LOG4SHELL 0.95, COMMAND_
-INJECTION 0.90, SQL_INJECTION 0.85, XXE_INJECTION 0.82,
-XSS 0.80, FILE_INCLUSION 0.75, SSRF 0.70, CRLF_INJECTION
-0.65, PATH_TRAVERSAL 0.60, OPEN_REDIRECT 0.55),
-double-encoding detection (0.40), scanner user-agent
-signature matching (0.35), and 2 _ThresholdRules
-(RATE_ANOMALY >100 req/min 0.30, HIGH_ERROR_RATE >50%
-0.25). Final score takes the highest match plus 0.05
-boost per additional rule, capped at 1.0. Returns a
-RuleResult with threat_score, severity, matched_rules,
-and component_scores
+RuleEngine.score_request combines three kinds of rules. The
+PATTERN_RULES in core/features/patterns look for a payload in
+the request (0.55 to 0.95). DOUBLE_ENCODING (0.40) marks an
+evasion technique that is not an alert by itself. The
+behavioral rules judge the client instead of the request:
+SCANNER_UA matches a scanner's user agent, and the
+_ThresholdRules fire on windowed features. RATE_ANOMALY needs
+more than 300 requests per minute, because a visitor who opens
+a few pages made of many files sends over 200. HIGH_ERROR_RATE
+needs more than 50% errors over at least 20 requests in 5
+minutes. Each behavioral rule scores 0.50, the lowest MEDIUM
+score
+
+The final score takes the highest match plus a 0.05 boost per
+additional rule, capped at 1.0. RuleResult.behavioral is set
+when a behavioral rule matched and no payload did, so that the
+dispatcher can raise one alert for a scan or a flood instead
+of one per request
 
 Connects to:
   core/features/
-    patterns       - compiled regex patterns (SQLI,
-                      XSS, LOG4SHELL, CRLF_INJECTION,
-                      OPEN_REDIRECT, etc.)
+    matcher        - matching_rules, request_uri
   core/features/
-    signatures     - SCANNER_USER_AGENTS list
+    patterns       - DOUBLE_ENCODED
+  core/features/
+    signatures     - is_known_scanner
   core/detection/
     ensemble       - classify_severity
   core/ingestion/
     parsers        - ParsedLogEntry
 """
 
-import re
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from app.core.features.patterns import (
-    COMMAND_INJECTION,
-    CRLF_INJECTION,
-    DOUBLE_ENCODED,
-    FILE_INCLUSION,
-    LOG4SHELL,
-    OPEN_REDIRECT,
-    PATH_TRAVERSAL,
-    SQLI,
-    SSRF,
-    XSS,
-    XXE_INJECTION,
-)
-from app.core.features.signatures import SCANNER_USER_AGENTS
+from app.core.features.matcher import matching_rules, request_uri
+from app.core.features.patterns import DOUBLE_ENCODED
+from app.core.features.signatures import is_known_scanner
 from app.core.detection.ensemble import classify_severity as _classify_severity
 from app.core.ingestion.parsers import ParsedLogEntry
 
 
-class _PatternRule(NamedTuple):
-    """
-    A regex based detection rule applied to the request URI
-    """
-
-    name: str
-    pattern: re.Pattern[str]
-    score: float
-
-
 class _ThresholdRule(NamedTuple):
     """
-    A threshold-based detection rule applied to a windowed feature
+    A threshold-based detection rule applied to a windowed feature,
+    once the client has sent enough requests for it to mean something
     """
 
     name: str
     feature_key: str
     threshold: float
     score: float
+    min_requests_5m: int = 0
 
 
-_PATTERN_RULES: list[_PatternRule] = [
-    _PatternRule("LOG4SHELL",
-                 LOG4SHELL,
-                 0.95),
-    _PatternRule("COMMAND_INJECTION",
-                 COMMAND_INJECTION,
-                 0.90),
-    _PatternRule("SQL_INJECTION",
-                 SQLI,
-                 0.85),
-    _PatternRule("XXE_INJECTION",
-                 XXE_INJECTION,
-                 0.82),
-    _PatternRule("XSS",
-                 XSS,
-                 0.80),
-    _PatternRule("FILE_INCLUSION",
-                 FILE_INCLUSION,
-                 0.75),
-    _PatternRule("SSRF",
-                 SSRF,
-                 0.70),
-    _PatternRule("CRLF_INJECTION",
-                 CRLF_INJECTION,
-                 0.65),
-    _PatternRule("PATH_TRAVERSAL",
-                 PATH_TRAVERSAL,
-                 0.60),
-    _PatternRule("OPEN_REDIRECT",
-                 OPEN_REDIRECT,
-                 0.55),
-]
+_BEHAVIORAL_SCORE = 0.50
 
 _THRESHOLD_RULES: list[_ThresholdRule] = [
     _ThresholdRule("RATE_ANOMALY",
                    "req_count_1m",
-                   100.0,
-                   0.30),
-    _ThresholdRule("HIGH_ERROR_RATE",
-                   "error_rate_5m",
-                   0.5,
-                   0.25),
+                   300.0,
+                   _BEHAVIORAL_SCORE),
+    _ThresholdRule(
+        "HIGH_ERROR_RATE",
+        "error_rate_5m",
+        0.5,
+        _BEHAVIORAL_SCORE,
+        min_requests_5m = 20,
+    ),
 ]
 
 _DOUBLE_ENCODING_SCORE = 0.40
-_SCANNER_UA_SCORE = 0.35
 _BOOST_PER_ADDITIONAL_RULE = 0.05
 
 
@@ -133,6 +90,7 @@ class RuleResult:
     severity: str
     matched_rules: list[str] = field(default_factory = list)
     component_scores: dict[str, float] = field(default_factory = dict)
+    behavioral: bool = False
 
 
 class RuleEngine:
@@ -150,27 +108,12 @@ class RuleEngine:
         """
         Evaluate all rules against a request and return a composite score.
         """
-        matched: list[tuple[str, float]] = []
+        payloads = [(rule.name, rule.score) for rule in matching_rules(entry)]
+        behavior = self._match_behavior(features, entry)
 
-        uri = entry.path
-        if entry.query_string:
-            uri = f"{entry.path}?{entry.query_string}"
-
-        for rule in _PATTERN_RULES:
-            if rule.pattern.search(uri):
-                matched.append((rule.name, rule.score))
-
-        if DOUBLE_ENCODED.search(uri):
+        matched = payloads + behavior
+        if DOUBLE_ENCODED.search(request_uri(entry)):
             matched.append(("DOUBLE_ENCODING", _DOUBLE_ENCODING_SCORE))
-
-        ua_lower = entry.user_agent.lower()
-        if any(sig in ua_lower for sig in SCANNER_USER_AGENTS):
-            matched.append(("SCANNER_UA", _SCANNER_UA_SCORE))
-
-        for trule in _THRESHOLD_RULES:
-            value = features.get(trule.feature_key, 0)
-            if isinstance(value, int | float) and value > trule.threshold:
-                matched.append((trule.name, trule.score))
 
         if not matched:
             return RuleResult(threat_score = 0.0, severity = "LOW")
@@ -186,4 +129,26 @@ class RuleEngine:
             severity = _classify_severity(threat_score),
             matched_rules = [name for name, _ in matched],
             component_scores = dict(matched),
+            behavioral = bool(behavior) and not payloads,
         )
+
+    @staticmethod
+    def _match_behavior(
+        features: dict[str,
+                       int | float | bool | str],
+        entry: ParsedLogEntry,
+    ) -> list[tuple[str,
+                    float]]:
+        """
+        Rules that judge the client by its name and recent requests
+        """
+        matched = []
+        if is_known_scanner(entry.user_agent):
+            matched.append(("SCANNER_UA", _BEHAVIORAL_SCORE))
+
+        requests_5m = float(features.get("req_count_5m", 0))
+        for rule in _THRESHOLD_RULES:
+            value = float(features.get(rule.feature_key, 0))
+            if value > rule.threshold and requests_5m >= rule.min_requests_5m:
+                matched.append((rule.name, rule.score))
+        return matched

@@ -20,32 +20,36 @@ export interface Segment {
   mark: CensusMark | null
 }
 
+export type CodepointRange = readonly [low: number, high: number]
+
 export interface CodepointSets {
-  tag: readonly number[]
-  bidi: readonly number[]
-  zero_width: readonly number[]
+  tag: readonly CodepointRange[]
+  bidi: readonly CodepointRange[]
+  zero_width: readonly CodepointRange[]
 }
 
 const encoder = new TextEncoder()
 
 export const FALLBACK_CODEPOINTS: CodepointSets = {
-  tag: [CODEPOINT_CLASSES.TAG.LOW, CODEPOINT_CLASSES.TAG.HIGH],
+  tag: CODEPOINT_CLASSES.TAG,
   bidi: CODEPOINT_CLASSES.BIDI,
   zero_width: CODEPOINT_CLASSES.ZERO_WIDTH,
 }
+
+const within = (code: number, ranges: readonly CodepointRange[]): boolean =>
+  ranges.some(([low, high]) => code >= low && code <= high)
 
 export function markOf(
   code: number,
   sets: CodepointSets = FALLBACK_CODEPOINTS
 ): CensusMark | null {
-  const [low, high] = sets.tag
-  if (low !== undefined && high !== undefined && code >= low && code <= high) {
+  if (within(code, sets.tag)) {
     return CENSUS_MARKS.TAG
   }
-  if (sets.bidi.includes(code)) {
+  if (within(code, sets.bidi)) {
     return CENSUS_MARKS.BIDI
   }
-  if (sets.zero_width.includes(code)) {
+  if (within(code, sets.zero_width)) {
     return CENSUS_MARKS.ZERO_WIDTH
   }
   return null

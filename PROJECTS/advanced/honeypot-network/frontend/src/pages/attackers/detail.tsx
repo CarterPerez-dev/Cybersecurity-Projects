@@ -3,25 +3,28 @@
 
 import { Link, useParams } from 'react-router-dom'
 import { useAttacker } from '@/api/hooks'
+import { GeoCredit } from '@/components/geo-credit'
+import { LoadState } from '@/components/load-state'
 import styles from './attackers.module.scss'
 
 export function AttackerDetailPage() {
   const { id } = useParams<{ id: string }>()
-  const { data: attacker, isLoading } = useAttacker(Number(id))
+  const { data: attacker, failureReason } = useAttacker(Number(id))
 
-  if (isLoading || !attacker) {
-    return <div className={styles.loading}>LOADING ...</div>
+  if (!attacker) {
+    return <LoadState error={failureReason} />
   }
 
+  const { geo } = attacker
   const rows = [
     {
       label: 'COUNTRY',
-      value: `${attacker.geo.country} (${attacker.geo.country_code})`,
+      value: geo.country_code ? `${geo.country} (${geo.country_code})` : '\u2014',
     },
-    { label: 'CITY', value: attacker.geo.city || '\u2014' },
+    { label: 'CITY', value: geo.city || '\u2014' },
     {
       label: 'ASN / ORG',
-      value: `AS${attacker.geo.asn} ${attacker.geo.org}`,
+      value: geo.asn ? `AS${geo.asn} ${geo.org}` : '\u2014',
     },
     {
       label: 'TOTAL EVENTS',
@@ -55,13 +58,6 @@ export function AttackerDetailPage() {
           </div>
         ))}
 
-        <div className={styles.dossierRow}>
-          <span className={styles.dossierLabel}>THREAT SCORE</span>
-          <span className={`${styles.dossierValue} ${styles.threatValue}`}>
-            {attacker.threat_score}
-          </span>
-        </div>
-
         {attacker.tags && attacker.tags.length > 0 && (
           <div className={styles.dossierRow}>
             <span className={styles.dossierLabel}>TAGS</span>
@@ -77,6 +73,8 @@ export function AttackerDetailPage() {
           </div>
         )}
       </div>
+
+      <GeoCredit />
     </div>
   )
 }

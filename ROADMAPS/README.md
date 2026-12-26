@@ -12,8 +12,8 @@ Structured certification paths for different cybersecurity career tracks. Each r
 
 1. **[SOC Analyst](./SOC-ANALYST.md)**
    - Monitor and respond to security incidents
-   - Timeline: 4-6 years to senior level
-   - Key Certs: Security+, CySA+, GCIH, GCIA, CISSP
+   - Timeline: 12-24 months to job-ready
+   - Key Certs: Security+, CySA+, Blue Team Level 1, Splunk Core Certified User, SC-200
 
 2. **[Incident Responder](./INCIDENT-RESPONDER.md)**
    - Investigate and remediate security breaches
@@ -54,7 +54,7 @@ Structured certification paths for different cybersecurity career tracks. Each r
 8. **[Cloud Security Engineer](./CLOUD-SECURITY-ENGINEER.md)**
    - Secure cloud infrastructure and services
    - Timeline: 4-6 years to senior level
-   - Key Certs: Security+, AWS/Azure Security, CCSK, CCSP, SecurityX, CISSP
+   - Key Certs: Security+, AWS Security Specialty, SC-500, CCSK, CCSP, SecurityX, CISSP
 
 9. **[Threat Intelligence Analyst](./THREAT-INTELLIGENCE-ANALYST.md)**
    - Analyze and disseminate threat intelligence
@@ -109,17 +109,17 @@ Structured certification paths for different cybersecurity career tracks. Each r
 ### By Organization
 
 **CompTIA** - Vendor-neutral, broad knowledge, good for entry/mid-level
-**Offensive Security (OffSec)** - Hands-on, practical, highly respected for pentesting
+**OffSec (formerly Offensive Security)** - Hands-on, practical, highly respected for pentesting
 **GIAC/SANS** - Deep technical knowledge, expensive but comprehensive
-**(ISC)²** - Management-focused, industry standard for senior roles
+**ISC2** - Management-focused, industry standard for senior roles
 **EC-Council** - Ethical hacking and security tools
 
 ### By Cost
 
-- **Budget-Friendly:** CompTIA certifications ($300-400 per exam)
-- **Mid-Range:** (ISC)² certifications ($700-750 per exam)
-- **Premium:** SANS/GIAC certifications ($2,000-8,000 including training)
-- **Hands-On:** Offensive Security ($1,000-2,500 with lab time)
+- **Budget-Friendly:** CompTIA certifications ($399-544 per exam)
+- **Mid-Range:** ISC2 certifications ($599-749 per exam)
+- **Premium:** SANS/GIAC certifications ($999 per exam, ~$9,800 including training)
+- **Hands-On:** OffSec ($1,749-2,749 with lab time)
 
 ---
 
@@ -138,6 +138,6 @@ Structured certification paths for different cybersecurity career tracks. Each r
 
 ---
 
-**Last Updated:** January 2026
+**Last Updated:** December 2026
 
 [Back to Main README](../README.md)

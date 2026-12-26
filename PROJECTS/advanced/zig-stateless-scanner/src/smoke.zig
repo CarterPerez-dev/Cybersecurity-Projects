@@ -3,14 +3,21 @@
 
 const std = @import("std");
 const linux = std.os.linux;
+const netutil = @import("netutil");
+const options = @import("options");
 const packet = @import("packet");
+const rawsock = @import("rawsock");
+
+const stop = options.stop;
+
+const default_iface = "lo";
 
 fn build_syn(dst_port: u16) [54]u8 {
     var frame: [54]u8 = undefined;
 
     const eth = packet.EthHdr{
-        .dst = .{0} ** 6,
-        .src = .{0} ** 6,
+        .dst = @splat(0),
+        .src = @splat(0),
         .ethertype = std.mem.nativeToBig(u16, 0x0800),
     };
     @memcpy(frame[0..14], std.mem.asBytes(&eth));
@@ -48,10 +55,19 @@ fn build_syn(dst_port: u16) [54]u8 {
     return frame;
 }
 
-pub fn run(io: std.Io, ifname: []const u8) !void {
-    var buf: [256]u8 = undefined;
-    var fw = std.Io.File.stdout().writer(io, &buf);
-    const out = &fw.interface;
+pub fn run(io: std.Io, args: []const []const u8) !u8 {
+    var obuf: [256]u8 = undefined;
+    var ow = std.Io.File.stdout().writerStreaming(io, &obuf);
+    const out = &ow.interface;
+
+    var ebuf: [256]u8 = undefined;
+    var ew = std.Io.File.stderr().writerStreaming(io, &ebuf);
+    const derr = &ew.interface;
+
+    if (args.len > 1) return stop(derr, options.exit_usage, "smoke: only one interface can be named; see zingela --help", .{});
+    const ifname = if (args.len == 1) args[0] else default_iface;
+    const link = netutil.linkNamed(ifname) catch |e|
+        return stop(derr, options.exit_failed, "smoke: {f}", .{netutil.LinkProblem{ .ifname = ifname, .err = e }});
 
     const rc_sock = linux.socket(
         linux.AF.PACKET,
@@ -60,54 +76,27 @@ pub fn run(io: std.Io, ifname: []const u8) !void {
     );
     switch (linux.errno(rc_sock)) {
         .SUCCESS => {},
-        .PERM, .ACCES => {
-            try out.writeAll("smoke: need CAP_NET_RAW. Grant it once, then re-run (no sudo):\n  sudo setcap cap_net_raw,cap_net_admin=eip ./zig-out/bin/zingela\n  ./zig-out/bin/zingela smoke\nSkipping.\n");
-            try out.flush();
-            return;
-        },
-        else => |e| {
-            try out.print("smoke: socket() failed: {s}\n", .{@tagName(e)});
-            try out.flush();
-            return error.SocketFailed;
-        },
+        .PERM, .ACCES => return stop(derr, options.exit_failed, "smoke: {f}", .{rawsock.need_cap_hint}),
+        else => |e| return stop(derr, options.exit_failed, "smoke: socket() failed: {t}", .{e}),
     }
     const fd: i32 = @intCast(rc_sock);
     defer _ = linux.close(fd);
 
-    var ifr = std.mem.zeroes(linux.ifreq);
-    if (ifname.len >= ifr.ifrn.name.len) {
-        try out.print("smoke: interface name too long: {s}\n", .{ifname});
-        try out.flush();
-        return error.IfNameTooLong;
-    }
-    @memcpy(ifr.ifrn.name[0..ifname.len], ifname);
-    if (linux.errno(linux.ioctl(fd, linux.SIOCGIFINDEX, @intFromPtr(&ifr))) != .SUCCESS) {
-        try out.print("smoke: SIOCGIFINDEX failed for {s}\n", .{ifname});
-        try out.flush();
-        return error.IfIndexFailed;
-    }
-    const ifindex: i32 = ifr.ifru.ivalue;
-
     var sll = std.mem.zeroes(linux.sockaddr.ll);
     sll.family = linux.AF.PACKET;
     sll.protocol = std.mem.nativeToBig(u16, @as(u16, linux.ETH.P.IP));
-    sll.ifindex = ifindex;
-    if (linux.errno(linux.bind(fd, @ptrCast(&sll), @sizeOf(linux.sockaddr.ll))) != .SUCCESS) {
-        try out.writeAll("smoke: bind() failed\n");
-        try out.flush();
-        return error.BindFailed;
-    }
+    sll.ifindex = link.index;
+    if (linux.errno(linux.bind(fd, @ptrCast(&sll), @sizeOf(linux.sockaddr.ll))) != .SUCCESS)
+        return stop(derr, options.exit_failed, "smoke: bind() failed on {s}", .{ifname});
 
     const frame = build_syn(80);
     const rc_send = linux.sendto(fd, &frame, frame.len, 0, @ptrCast(&sll), @sizeOf(linux.sockaddr.ll));
-    if (linux.errno(rc_send) != .SUCCESS) {
-        try out.writeAll("smoke: sendto() failed\n");
-        try out.flush();
-        return error.SendFailed;
-    }
+    if (linux.errno(rc_send) != .SUCCESS)
+        return stop(derr, options.exit_failed, "smoke: sendto() failed on {s}", .{ifname});
 
     try out.print("smoke: OK. Sent {d} bytes (one SYN -> 127.0.0.1:80) on {s} via AF_PACKET.\n", .{ rc_send, ifname });
     try out.flush();
+    return 0;
 }
 
 test "built SYN frame is 54 bytes and IP checksum self-verifies" {

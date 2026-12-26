@@ -270,6 +270,7 @@ func TestCorruptFramesRejected(t *testing.T) {
 		{"zero length field", zeroWidth(append(append([]byte{}, textMagic[:]...), 0, 0, 0, 0))},
 		{"truncated length field", zeroWidth(textMagic[:]) + strings.Repeat(string(zeroRune), 10)},
 		{"length exceeds payload bits", zeroWidth(append(append([]byte{}, textMagic[:]...), 0, 0, 0, 100)) + strings.Repeat(string(oneRune), bitsPerByte)},
+		{"last character missing", zeroWidth(append(append([]byte{}, textMagic[:]...), 0, 0, 0, 1)) + strings.Repeat(string(oneRune), bitsPerByte-1)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -280,25 +281,56 @@ func TestCorruptFramesRejected(t *testing.T) {
 	}
 }
 
-func TestNestedStegoReturnsAppendedFrame(t *testing.T) {
-	first := []byte("first hidden layer")
-	stegoA := hide(t, "public cover text", first)
-	if got := reveal(t, stegoA); !bytes.Equal(got, first) {
-		t.Fatalf("layer A: got %q want %q", got, first)
+func TestPayloadSurvivesWhateverFollowsIt(t *testing.T) {
+	data := []byte("meet at noon")
+	stego := hide(t, "lunch plans", data)
+	tails := map[string]string{
+		"visible text":                   " pasted from a page",
+		"zero width space in that text":  " pasted" + string(zeroRune) + "from a page",
+		"word joiner right behind it":    string(oneRune),
+		"more noise than a frame header": strings.Repeat(string(oneRune)+"x", 100),
+		"a frame that was cut off":       zeroWidth(append(textMagic[:], 0, 0, 0, 100, 'a')),
 	}
-
-	second := []byte("second layer wins")
-	stegoB := hide(t, string(stegoA), second)
-	if got := reveal(t, stegoB); !bytes.Equal(got, second) {
-		t.Fatalf("nested reveal must return the appended frame: got %q want %q", got, second)
+	for name, tail := range tails {
+		t.Run(name, func(t *testing.T) {
+			followed := append(bytes.Clone(stego), tail...)
+			if got, err := (textCarrier{}).Reveal(bytes.NewReader(followed)); err != nil || !bytes.Equal(got, data) {
+				t.Errorf("Reveal = %q, %v, want %q", got, err, data)
+			}
+			if !(textCarrier{}).Sniff(bytes.NewReader(followed)) {
+				t.Error("Sniff does not recognize the payload")
+			}
+		})
 	}
 }
 
-func TestPayloadContainingMagicRoundTrips(t *testing.T) {
-	data := append(append([]byte("head"), textMagic[:]...), []byte("tail after magic bytes")...)
-	got := reveal(t, hide(t, "cover", data))
-	if !bytes.Equal(got, data) {
-		t.Fatalf("payload containing magic bytes corrupted: got %q want %q", got, data)
+func TestOtherFramesDoNotShadowTheNewestPayload(t *testing.T) {
+	frame := string(append(textMagic[:], 0, 0, 0, 3, 'a', 'b', 'c'))
+	old := string(hide(t, "public cover text", bytes.Repeat([]byte("old"), 40)))
+	halfOfOld := string([]rune(old)[:utf8.RuneCountInString(old)/2])
+	cases := []struct {
+		name  string
+		cover string
+		data  string
+	}{
+		{"cover with an older payload", old, "second layer wins"},
+		{"cover with half of an older payload", halfOfOld, "short"},
+		{"cover with half of an older payload, long payload", halfOfOld, strings.Repeat("new", 50)},
+		{"payload with a magic in it", "cover", "head" + string(textMagic[:]) + "tail after magic bytes"},
+		{"payload with a frame in it", "cover", "head" + frame + "tail"},
+		{"payload that ends with a frame", "cover", "head" + frame},
+	}
+	noise := " x" + string(zeroRune) + "y" + string(oneRune)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stego := hide(t, tc.cover, []byte(tc.data))
+			for _, tail := range []string{"", noise} {
+				got, err := (textCarrier{}).Reveal(strings.NewReader(string(stego) + tail))
+				if err != nil || string(got) != tc.data {
+					t.Errorf("followed by %q: Reveal = %q, %v, want %q", tail, got, err, tc.data)
+				}
+			}
+		})
 	}
 }
 

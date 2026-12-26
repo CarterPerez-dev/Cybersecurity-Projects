@@ -256,10 +256,10 @@ Total time to senior level: **4-6 years** with hands-on intelligence analysis ex
 ## Related Projects
 
 Build threat intelligence skills with these projects:
-- [Threat Intelligence Aggregator](../SYNOPSES/intermediate/Threat.Intelligence.Aggregator.md)
-- [OSINT Reconnaissance Framework](../SYNOPSES/intermediate/OSINT.Reconnaissance.Framework.md)
-- [Security News Scraper](../SYNOPSES/beginner/Security.News.Scraper.md)
-- [Phishing URL Detector](../SYNOPSES/beginner/Phishing.URL.Detector.md)
+- ["Monitor the Situation" Dashboard](../PROJECTS/advanced/monitor-the-situation-dashboard)
+- [Honeypot Network](../PROJECTS/advanced/honeypot-network)
+- [Security News Scraper](../PROJECTS/intermediate/security-news-scraper)
+- [Phishing Domain Generator & Quishing Scanner](../SYNOPSES/beginner/Phishing.Domain.Generator.And.Quishing.Scanner.md)
 
 ---
 

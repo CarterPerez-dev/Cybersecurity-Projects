@@ -20,7 +20,6 @@ const (
 	pathMag            = "/json/rtsw/rtsw_mag_1m.json"
 	pathKp             = "/products/noaa-planetary-k-index.json"
 	pathXray           = "/json/goes/primary/xrays-1-day.json"
-	pathAlerts         = "/products/alerts.json"
 	defaultSWPCRate    = 200 * time.Millisecond
 	defaultSWPCBurst   = 5
 	defaultSWPCBudget  = 5
@@ -82,12 +81,6 @@ type XrayTick struct {
 	Flux         float64
 	ObservedFlux float64
 	Energy       string
-}
-
-type AlertItem struct {
-	ProductID     string
-	IssueDatetime time.Time
-	Message       string
 }
 
 type rtswWindRow struct {
@@ -257,29 +250,6 @@ func (c *Client) FetchXray(ctx context.Context) ([]XrayTick, error) {
 			Flux:         r.Flux,
 			ObservedFlux: r.ObservedFlux,
 			Energy:       r.Energy,
-		})
-	}
-	return out, nil
-}
-
-type rawAlert struct {
-	ProductID     string `json:"product_id"`
-	IssueDatetime string `json:"issue_datetime"`
-	Message       string `json:"message"`
-}
-
-func (c *Client) FetchAlerts(ctx context.Context) ([]AlertItem, error) {
-	var rows []rawAlert
-	if err := c.hx.GetJSON(ctx, pathAlerts, nil, &rows); err != nil {
-		return nil, fmt.Errorf("fetch alerts: %w", err)
-	}
-	out := make([]AlertItem, 0, len(rows))
-	for _, r := range rows {
-		ts, _ := ParseTime(r.IssueDatetime)
-		out = append(out, AlertItem{
-			ProductID:     r.ProductID,
-			IssueDatetime: ts,
-			Message:       r.Message,
 		})
 	}
 	return out, nil

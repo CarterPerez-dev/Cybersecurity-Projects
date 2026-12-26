@@ -9,124 +9,118 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cfradar"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
-func setupDB(t *testing.T) *sqlx.DB {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-
-	pg, err := postgres.Run(ctx, "postgres:17-alpine",
-		postgres.WithDatabase("monitor"),
-		postgres.WithUsername("monitor"),
-		postgres.WithPassword("monitor"),
-		postgres.BasicWaitStrategies(),
-	)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = pg.Terminate(context.Background()) })
-
-	dsn, err := pg.ConnectionString(ctx, "sslmode=disable")
-	require.NoError(t, err)
-
-	db, err := sqlx.ConnectContext(ctx, "pgx", dsn)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-
-	_, err = db.ExecContext(ctx, `
-		CREATE TABLE outage_events (
-			id          text PRIMARY KEY,
-			started_at  timestamptz NOT NULL,
-			ended_at    timestamptz,
-			locations   text[] NOT NULL DEFAULT '{}',
-			asns        integer[] NOT NULL DEFAULT '{}',
-			cause       text NOT NULL DEFAULT '',
-			outage_type text NOT NULL DEFAULT '',
-			payload     jsonb NOT NULL
-		);
-		CREATE TABLE bgp_hijack_events (
-			id            bigint PRIMARY KEY,
-			detected_at   timestamptz NOT NULL,
-			started_at    timestamptz NOT NULL,
-			duration_sec  integer NOT NULL DEFAULT 0,
-			confidence    smallint NOT NULL DEFAULT 0,
-			hijacker_asn  integer NOT NULL DEFAULT 0,
-			victim_asns   integer[] NOT NULL DEFAULT '{}',
-			prefixes      cidr[] NOT NULL DEFAULT '{}',
-			payload       jsonb NOT NULL
-		)`)
-	require.NoError(t, err)
-	return db
-}
-
-func TestRepo_UpsertOutageIsIdempotent(t *testing.T) {
-	db := setupDB(t)
-	repo := cfradar.NewRepo(db)
+func TestRepo_UpsertOutageUpdatesAKnownOutage(t *testing.T) {
+	repo := cfradar.NewRepo(testdb.New(t))
 	ctx := context.Background()
 
+	started := time.Date(2026, 5, 1, 9, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Hour)
 	row := cfradar.OutageRow{
-		ID:         "out-1",
-		StartedAt:  time.Now().UTC().Add(-time.Hour),
-		Locations:  pq.StringArray{"DE", "AT"},
-		ASNs:       pq.Int32Array{15169},
-		Cause:      "fiber-cut",
-		OutageType: "regional",
-		Payload:    json.RawMessage(`{"id":"out-1"}`),
+		ID:        "out-1",
+		StartedAt: started,
+		Payload:   json.RawMessage(`{"id":"out-1"}`),
 	}
 	require.NoError(t, repo.UpsertOutage(ctx, row))
+
+	row.EndedAt = &ended
+	row.Locations = pq.StringArray{"DE", "AT"}
+	row.ASNs = pq.Int64Array{4200000001}
+	row.Cause = "CABLE_CUT"
+	row.OutageType = "REGIONAL"
+	row.Payload = json.RawMessage(`{"id": "out-1", "reason": "CABLE_CUT"}`)
 	require.NoError(t, repo.UpsertOutage(ctx, row))
-}
 
-func TestRepo_UpsertHijackAndDiff(t *testing.T) {
-	db := setupDB(t)
-	repo := cfradar.NewRepo(db)
-	ctx := context.Background()
-
-	row := cfradar.HijackRow{
-		ID:          7700001,
-		DetectedAt:  time.Now().UTC(),
-		StartedAt:   time.Now().UTC().Add(-2 * time.Minute),
-		Confidence:  9,
-		HijackerASN: 64500,
-		VictimASNs:  pq.Int32Array{15169, 13335},
-		Prefixes:    []string{"203.0.113.0/24"},
-		Payload:     json.RawMessage(`{"id":7700001}`),
-	}
-	require.NoError(t, repo.UpsertHijack(ctx, row))
-
-	known, err := repo.KnownHijackIDs(ctx, []int64{7700001, 7700002})
+	stored, err := repo.RecentOutages(ctx, 10)
 	require.NoError(t, err)
-	require.Equal(t, map[int64]bool{7700001: true}, known)
+	require.Len(t, stored, 1)
+	require.True(t, ended.Equal(*stored[0].EndedAt))
+	require.Equal(t, row.Locations, stored[0].Locations)
+	require.Equal(t, row.ASNs, stored[0].ASNs)
+	require.Equal(t, "CABLE_CUT", stored[0].Cause)
+	require.Equal(t, "REGIONAL", stored[0].OutageType)
+	require.JSONEq(t, string(row.Payload), string(stored[0].Payload))
 }
 
-func TestRepo_KnownOutageIDs(t *testing.T) {
-	db := setupDB(t)
+func TestRepo_UpsertHijackUpdatesAKnownHijackAndKeepsItsEnrichment(
+	t *testing.T,
+) {
+	db := testdb.New(t)
 	repo := cfradar.NewRepo(db)
 	ctx := context.Background()
 
-	require.NoError(t, repo.UpsertOutage(ctx, cfradar.OutageRow{
-		ID: "out-known", StartedAt: time.Now().UTC(),
-		Payload: json.RawMessage(`{}`),
+	started := time.Date(2026, 5, 1, 17, 21, 50, 0, time.UTC)
+	require.NoError(t, repo.UpsertHijack(ctx, cfradar.HijackRow{
+		ID: 7700001,
+		Payload: json.RawMessage(
+			`{"id": 7700001, "duration": 0, "enrichment": {"isp": "Example"}}`),
+	}))
+	require.NoError(t, repo.UpsertHijack(ctx, cfradar.HijackRow{
+		ID:          7700001,
+		DetectedAt:  started,
+		StartedAt:   started,
+		DurationSec: 600,
+		Confidence:  9,
+		HijackerASN: 4200000001,
+		VictimASNs:  pq.Int64Array{15169, 13335},
+		Prefixes:    []string{"203.0.113.0/24"},
+		Payload:     json.RawMessage(`{"id": 7700001, "duration": 600}`),
 	}))
 
-	known, err := repo.KnownOutageIDs(ctx, []string{"out-known", "out-new"})
+	stored, err := repo.RecentHijacks(ctx, 10)
 	require.NoError(t, err)
-	require.Equal(t, map[string]bool{"out-known": true}, known)
+	require.Len(t, stored, 1)
+	require.True(t, started.Equal(stored[0].DetectedAt))
+	require.True(t, started.Equal(stored[0].StartedAt))
+	require.EqualValues(t, 600, stored[0].DurationSec)
+	require.EqualValues(t, 9, stored[0].Confidence)
+	require.EqualValues(t, 4200000001, stored[0].HijackerASN)
+	require.Equal(t, pq.Int64Array{15169, 13335}, stored[0].VictimASNs)
+	require.JSONEq(t,
+		`{"id": 7700001, "duration": 600, "enrichment": {"isp": "Example"}}`,
+		string(stored[0].Payload))
+
+	var prefixes pq.StringArray
+	require.NoError(t, db.Get(&prefixes,
+		`SELECT prefixes::text[] FROM bgp_hijack_events`))
+	require.Equal(t, pq.StringArray{"203.0.113.0/24"}, prefixes)
 }
 
-func TestRepo_KnownIDsHandlesEmptySlice(t *testing.T) {
-	db := setupDB(t)
-	repo := cfradar.NewRepo(db)
+func TestRepo_KnownReturnsOnlyStoredOnes(t *testing.T) {
+	repo := cfradar.NewRepo(testdb.New(t))
 	ctx := context.Background()
 
-	out, err := repo.KnownOutageIDs(ctx, nil)
+	now := time.Now().UTC()
+	for id, end := range map[string]*time.Time{"active": nil, "over": &now} {
+		require.NoError(t, repo.UpsertOutage(ctx, cfradar.OutageRow{
+			ID: id, StartedAt: now, EndedAt: end,
+			Payload: json.RawMessage(`{}`),
+		}))
+	}
+	require.NoError(t, repo.UpsertHijack(ctx, cfradar.HijackRow{
+		ID: 7700001, Payload: json.RawMessage(`{}`),
+	}))
+
+	hasEnded, err := repo.KnownOutages(ctx, []string{"active", "over", "new"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"active": false, "over": true}, hasEnded)
+
+	hijacks, err := repo.KnownHijackIDs(ctx, []int64{7700001, 7700002})
+	require.NoError(t, err)
+	require.Equal(t, map[int64]bool{7700001: true}, hijacks)
+}
+
+func TestRepo_KnownHandlesEmptySlice(t *testing.T) {
+	repo := cfradar.NewRepo(testdb.New(t))
+	ctx := context.Background()
+
+	out, err := repo.KnownOutages(ctx, nil)
 	require.NoError(t, err)
 	require.Empty(t, out)
 

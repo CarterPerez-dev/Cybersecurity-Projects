@@ -8,11 +8,14 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
+from auth.repository import RefreshTokenRepository
 from config import settings, UserRole
 from core.exceptions import (
     EmailAlreadyExists,
-    InvalidCredentials,
+    LastAdmin,
+    TokenRevokedError,
     UserNotFound,
+    ValidationError,
 )
 from core.security import (
     hash_password,
@@ -43,13 +46,15 @@ class UserService:
     ) -> UserResponse:
         """
         Register a new user
+
+        The configured admin address gets the admin role while nobody else has it
         """
         if await UserRepository.email_exists(self.session, user_data.email):
             raise EmailAlreadyExists(user_data.email)
 
         role = UserRole.USER
-        if settings.ADMIN_EMAIL and user_data.email.lower(
-        ) == settings.ADMIN_EMAIL.lower():
+        if (user_data.email == settings.ADMIN_EMAIL
+                and not await UserRepository.admin_exists(self.session)):
             role = UserRole.ADMIN
 
         hashed = await hash_password(user_data.password)
@@ -73,6 +78,20 @@ class UserService:
         if not user:
             raise UserNotFound(str(user_id))
         return UserResponse.model_validate(user)
+
+    async def get_visible_user(
+        self,
+        viewer: User,
+        user_id: UUID,
+    ) -> UserResponse:
+        """
+        Get user by ID if it is the viewer or the viewer is an admin
+
+        Anyone else gets the answer for an account that does not exist
+        """
+        if viewer.id != user_id and viewer.role != UserRole.ADMIN:
+            raise UserNotFound(str(user_id))
+        return await self.get_user_by_id(user_id)
 
     async def get_user_model_by_id(
         self,
@@ -105,14 +124,27 @@ class UserService:
         new_password: str,
     ) -> None:
         """
-        Change user password
+        Change user password and end every session of the user
+
+        The user is read again after the slow hashing. If the token version is another
+        one by then, somebody was faster and has ended the session behind this request
         """
+        token_version = user.token_version
         is_valid, _ = await verify_password(current_password, user.hashed_password)
         if not is_valid:
-            raise InvalidCredentials()
+            raise ValidationError(
+                "Current password is incorrect",
+                field = "current_password",
+            )
 
         hashed = await hash_password(new_password)
-        await UserRepository.update_password(self.session, user, hashed)
+
+        current = await UserRepository.lock(self.session, user.id)
+        if current is None or current.token_version != token_version:
+            raise TokenRevokedError()
+
+        await UserRepository.update_password(self.session, current, hashed)
+        await RefreshTokenRepository.revoke_all_user_tokens(self.session, current.id)
 
     async def deactivate_user(
         self,
@@ -164,6 +196,13 @@ class UserService:
         )
         return UserResponse.model_validate(user)
 
+    async def require_another_admin(self, user: User) -> None:
+        """
+        Refuse to take away the last admin, because nobody could appoint a new one
+        """
+        if await UserRepository.lock_active_admins(self.session) == [user.id]:
+            raise LastAdmin()
+
     async def admin_update_user(
         self,
         user_id: UUID,
@@ -186,6 +225,10 @@ class UserService:
             if existing and existing.id != user_id:
                 raise EmailAlreadyExists(update_dict["email"])
 
+        role = update_dict.get("role", user.role)
+        if role != UserRole.ADMIN or not update_dict.get("is_active", user.is_active):
+            await self.require_another_admin(user)
+
         updated_user = await UserRepository.update(self.session, user, **update_dict)
         return UserResponse.model_validate(updated_user)
 
@@ -200,4 +243,5 @@ class UserService:
         if not user:
             raise UserNotFound(str(user_id))
 
+        await self.require_another_admin(user)
         await UserRepository.delete(self.session, user)

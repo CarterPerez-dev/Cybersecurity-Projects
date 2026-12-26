@@ -58,7 +58,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/not_sandboxed"]
@@ -115,6 +115,9 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101", "PLR2004", "S104", "S105", "S106"]
 "tests/normalize/*.py" = ["RUF001"]
+"tests/test_cli.py" = ["S603"]
+"tests/test_deployment.py" = ["S603", "S607"]
+"tests/test_installer.py" = ["S603"]
 
 [tool.ruff.lint.mccabe]
 max-complexity = 12

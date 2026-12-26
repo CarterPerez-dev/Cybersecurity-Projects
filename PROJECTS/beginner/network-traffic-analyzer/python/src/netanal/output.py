@@ -5,19 +5,24 @@ output.py
 Rich console output formatting for network traffic analysis
 
 Handles all terminal display for capture sessions and analysis results.
-The console instance is created once with environment-aware settings for
+The console instances are created once with environment-aware settings for
 CI, NO_COLOR, and non-TTY environments. Display functions cover streaming
 packet output, session summary panels, protocol tables, top talkers, and
-bandwidth statistics.
+bandwidth statistics. Warnings and errors go to stderr, so they never mix with
+JSON output.
+
+Text in square brackets is markup to Rich. The names of files and interfaces and
+the filters of a user can contain such text, so they are escaped before printing.
 
 Key exports:
   console - Shared Rich Console instance created by get_console()
-  create_capture_progress() - Returns a Rich Progress bar for live capture display
+  error_console - The same for stderr
   print_packet() - Streams a single packet line with protocol color coding
   print_protocol_table() - Renders protocol distribution as a Rich table
   print_top_talkers() - Renders the busiest endpoints ranked by bytes
   print_capture_summary() - Renders session totals in a bordered panel
   print_bandwidth_stats() - Renders min/max/avg bandwidth as a table
+  print_status(), print_success(), print_warning(), print_error() - Print one line
   format_bytes() - Converts raw byte counts to human-readable strings
   format_duration() - Converts seconds to an hours/minutes/seconds string
 
@@ -29,52 +34,36 @@ Connects to:
 
 import os
 import sys
+from functools import partial
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
-from rich.progress import (
-    BarColumn,
-    Progress,
-    SpinnerColumn,
-    TaskProgressColumn,
-    TextColumn,
-    TimeElapsedColumn,
-)
 from rich.table import Table
 
 from netanal.constants import ByteUnits, ProtocolColors, TimeConstants
 from netanal.models import CaptureStatistics, PacketInfo, Protocol
 
 
-def get_console() -> Console:
+def get_console(stderr: bool = False) -> Console:
     """
     Create console with environment-aware settings
     """
-    if not sys.stdout.isatty():
-        return Console(force_terminal = False, no_color = True)
+    # Rich would turn the ":b:" inside an IPv6 address into an emoji
+    create = partial(Console, stderr = stderr, emoji = False)
+    stream = sys.stderr if stderr else sys.stdout
+
+    if not stream.isatty():
+        return create(force_terminal = False, no_color = True)
     if os.environ.get("CI"):
-        return Console(force_terminal = True, force_interactive = False)
+        return create(force_terminal = True, force_interactive = False)
     if os.environ.get("NO_COLOR"):
-        return Console(no_color = True)
-    return Console()
+        return create(no_color = True)
+    return create()
 
 
 console = get_console()
-
-
-def create_capture_progress() -> Progress:
-    """
-    Create progress display for packet capture
-    """
-    return Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        TimeElapsedColumn(),
-        console = console,
-        transient = True,
-    )
+error_console = get_console(stderr = True)
 
 
 def _get_protocol_color(protocol: Protocol) -> str:
@@ -133,12 +122,14 @@ def print_top_talkers(stats: CaptureStatistics, limit: int = 10) -> None:
     Print top talkers table
     """
     table = Table(title = f"Top {limit} Talkers")
-    table.add_column("IP Address", style = "cyan", justify = "left")
-    table.add_column("Packets Sent", style = "green", justify = "right")
-    table.add_column("Packets Recv", style = "yellow", justify = "right")
-    table.add_column("Bytes Sent", style = "blue", justify = "right")
-    table.add_column("Bytes Recv", style = "magenta", justify = "right")
-    table.add_column("Total", style = "white", justify = "right")
+    # On one line the headers would leave too little of 80 columns for an address
+    add_column = partial(table.add_column, overflow = "fold")
+    add_column("IP Address", style = "cyan", justify = "left")
+    add_column("Packets\nSent", style = "green", justify = "right")
+    add_column("Packets\nRecv", style = "yellow", justify = "right")
+    add_column("Bytes\nSent", style = "blue", justify = "right")
+    add_column("Bytes\nRecv", style = "magenta", justify = "right")
+    add_column("Total", style = "white", justify = "right")
 
     top_talkers = stats.get_top_talkers(limit)
 
@@ -170,6 +161,8 @@ def print_capture_summary(stats: CaptureStatistics) -> None:
         f"Unique Endpoints: {len(stats.endpoints)}",
         f"Protocols Seen: {len(stats.protocol_distribution)}",
     ]
+    if stats.dropped_packets is not None:
+        summary_lines.insert(2, f"Dropped Packets: {stats.dropped_packets:,}")
 
     panel = Panel(
         "\n".join(summary_lines),
@@ -183,14 +176,13 @@ def print_bandwidth_stats(stats: CaptureStatistics) -> None:
     """
     Print bandwidth statistics
     """
-    if not stats.bandwidth_samples:
+    samples = stats.get_comparable_samples()
+    if not samples:
         console.print("[yellow]No bandwidth samples recorded[/yellow]")
         return
 
-    samples = stats.bandwidth_samples
     max_bps = max(s.bytes_per_second for s in samples)
     min_bps = min(s.bytes_per_second for s in samples)
-    avg_bps = sum(s.bytes_per_second for s in samples) / len(samples)
 
     table = Table(title = "Bandwidth Statistics")
     table.add_column("Metric", style = "cyan")
@@ -198,7 +190,7 @@ def print_bandwidth_stats(stats: CaptureStatistics) -> None:
 
     table.add_row("Peak", f"{format_bytes(max_bps)}/s")
     table.add_row("Minimum", f"{format_bytes(min_bps)}/s")
-    table.add_row("Average", f"{format_bytes(avg_bps)}/s")
+    table.add_row("Average", f"{format_bytes(stats.average_bandwidth)}/s")
     table.add_row("Samples", f"{len(samples)}")
 
     console.print(table)
@@ -212,30 +204,40 @@ def print_interfaces(interfaces: list[str]) -> None:
     table.add_column("Interface", style = "cyan")
 
     for iface in interfaces:
-        table.add_row(iface)
+        table.add_row(escape(iface))
 
     console.print(table)
 
 
+def print_status(message: str) -> None:
+    """
+    Print what a command is doing
+    """
+    console.print(f"[cyan]{escape(message)}[/cyan]", soft_wrap = True)
+
+
 def print_error(message: str) -> None:
     """
-    Print error message
+    Print error message to stderr
     """
-    console.print(f"[red]Error:[/red] {message}")
+    error_console.print(f"[red]Error:[/red] {escape(message)}", soft_wrap = True)
 
 
 def print_warning(message: str) -> None:
     """
-    Print warning message
+    Print warning message to stderr
     """
-    console.print(f"[yellow]Warning:[/yellow] {message}")
+    error_console.print(
+        f"[yellow]Warning:[/yellow] {escape(message)}",
+        soft_wrap = True
+    )
 
 
 def print_success(message: str) -> None:
     """
     Print success message
     """
-    console.print(f"[green]Success:[/green] {message}")
+    console.print(f"[green]Success:[/green] {escape(message)}", soft_wrap = True)
 
 
 def format_bytes(num_bytes: int | float) -> str:
@@ -268,7 +270,7 @@ def format_duration(seconds: float) -> str:
 
 __all__ = [
     "console",
-    "create_capture_progress",
+    "error_console",
     "format_bytes",
     "format_duration",
     "get_console",
@@ -278,6 +280,7 @@ __all__ = [
     "print_interfaces",
     "print_packet",
     "print_protocol_table",
+    "print_status",
     "print_success",
     "print_top_talkers",
     "print_warning",

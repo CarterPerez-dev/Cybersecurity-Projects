@@ -12,14 +12,19 @@ structure, scaler.json keys (center, scale, n_features),
 threshold.json float value, per-model metrics presence
 (ae_threshold, rf f1, if n_samples), ensemble validation
 metrics, the MLflow run landing in the store that settings
-configure, and passed_gates boolean type
+configure with files that can be loaded on their own, and the
+threshold percentile and ensemble weights
+coming from settings. A second run on shuffled labels fails
+the quality gates and must leave the output directory alone
 
 Connects to:
-  ml/orchestrator - TrainingOrchestrator, TrainingResult
+  ml/orchestrator          - TrainingOrchestrator,
+                             TrainingResult
+  core/detection/inference - InferenceEngine
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,11 +33,15 @@ import numpy as np
 import pytest
 
 from app.config import settings
+from app.core.detection.inference import InferenceEngine
+from ml import orchestrator as orchestrator_module
 from ml.orchestrator import TrainingOrchestrator, TrainingResult
 
 
 N_FEATURES = 35
 EPOCHS = 3
+PERCENTILE = 90.0
+WEIGHTS = {"ae": 0.2, "rf": 0.5, "if": 0.3}
 EXPECTED_FILES = [
     "ae.onnx",
     "rf.onnx",
@@ -50,6 +59,25 @@ class TrainedRun:
 
     output_dir: Path
     result: TrainingResult
+    autoencoder_options: dict[str, object]
+    gate_options: dict[str, object]
+
+
+def _recording(
+    function: Callable[...,
+                       object],
+    options: dict[str,
+                  object],
+) -> Callable[...,
+              object]:
+    """
+    Wrap a training step so that its keyword arguments are kept
+    """
+    def call(*args: object, **kwargs: object) -> object:
+        options.update(kwargs)
+        return function(*args, **kwargs)
+
+    return call
 
 
 def _make_dataset() -> tuple[np.ndarray, np.ndarray]:
@@ -70,16 +98,35 @@ def trained(
     mlflow_uri: str,
 ) -> Iterator[TrainedRun]:
     """
-    Run the full pipeline once, away from the working tree
+    Run the full pipeline once, away from the working tree and with
+    tuning settings that differ from their defaults
     """
     workdir = tmp_path_factory.mktemp("orchestrator")
     output_dir = workdir / "models"
     X, y = _make_dataset()
+    steps: dict[str,
+                dict[str,
+                     object]] = {
+                         "train_autoencoder": {},
+                         "validate_ensemble": {}
+                     }
     with pytest.MonkeyPatch.context() as patch:
         patch.chdir(workdir)
         patch.setattr(settings, "mlflow_tracking_uri", mlflow_uri)
+        patch.setattr(settings, "ae_threshold_percentile", PERCENTILE)
+        for model, weight in WEIGHTS.items():
+            patch.setattr(settings, f"ensemble_weight_{model}", weight)
+        for step, options in steps.items():
+            function = getattr(orchestrator_module, step)
+            patch.setattr(orchestrator_module, step, _recording(function, options))
         orchestrator = TrainingOrchestrator(output_dir = output_dir, epochs = EPOCHS)
-        yield TrainedRun(output_dir = output_dir, result = orchestrator.run(X, y))
+        yield TrainedRun(
+            output_dir = output_dir,
+            result = orchestrator.run(X,
+                                      y),
+            autoencoder_options = steps["train_autoencoder"],
+            gate_options = steps["validate_ensemble"],
+        )
 
 
 class TestTrainingOrchestrator:
@@ -144,8 +191,72 @@ class TestTrainingOrchestrator:
         assert run.data.params["epochs"] == str(EPOCHS)
         assert run.data.tags["status"] == "completed"
 
-    def test_passed_gates_is_bool(self, trained: TrainedRun) -> None:
+    def test_recorded_models_can_be_used(
+        self,
+        trained: TrainedRun,
+        mlflow_uri: str,
+        tmp_path: Path,
+    ) -> None:
         """
-        passed_gates is a boolean value
+        The files of a run, taken out of MLflow, are the models that were
+        published, and nothing is missing
         """
-        assert isinstance(trained.result.passed_gates, bool)
+        recorded = mlflow.artifacts.download_artifacts(
+            run_id = trained.result.mlflow_run_id,
+            dst_path = str(tmp_path),
+            tracking_uri = mlflow_uri,
+        )
+
+        engine = InferenceEngine(recorded)
+        assert engine.is_loaded
+        assert engine.version == InferenceEngine(str(trained.output_dir)).version
+
+    def test_threshold_percentile_comes_from_settings(
+        self,
+        trained: TrainedRun,
+    ) -> None:
+        """
+        AE_THRESHOLD_PERCENTILE decides where the anomaly threshold lies
+        """
+        assert trained.autoencoder_options["percentile"] == PERCENTILE
+
+    def test_gates_judge_the_configured_weights(self, trained: TrainedRun) -> None:
+        """
+        The quality gates score the ensemble with the weights traffic is scored with
+        """
+        assert trained.gate_options["ensemble_weights"] == WEIGHTS
+
+    def test_models_that_pass_the_gates_are_published(
+        self,
+        trained: TrainedRun,
+    ) -> None:
+        """
+        The output directory holds the models and nothing left over
+        """
+        assert trained.result.passed_gates is True
+        assert {path.name for path in trained.output_dir.iterdir()} == {*EXPECTED_FILES}
+        assert InferenceEngine(str(trained.output_dir)).is_loaded
+
+    @pytest.mark.usefixtures("isolated_mlflow")
+    def test_models_that_fail_the_gates_replace_nothing(self, tmp_path: Path) -> None:
+        """
+        The models in use stay as they are, and the rejected ones can be
+        examined in MLflow
+        """
+        live = tmp_path / "models"
+        live.mkdir()
+        for name in EXPECTED_FILES:
+            (live / name).write_bytes(b"in use")
+        X, y = _make_dataset()
+        np.random.default_rng(0).shuffle(y)
+
+        result = TrainingOrchestrator(output_dir = live, epochs = 1).run(X, y)
+
+        assert result.passed_gates is False
+        assert {
+            path.name: path.read_bytes()
+            for path in live.iterdir()
+        } == dict.fromkeys(EXPECTED_FILES,
+                           b"in use")
+        artifacts = mlflow.artifacts.list_artifacts(run_id = result.mlflow_run_id)
+        assert {artifact.path for artifact in artifacts} == {*EXPECTED_FILES}

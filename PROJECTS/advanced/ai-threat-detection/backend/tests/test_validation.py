@@ -116,6 +116,24 @@ class TestValidateEnsemble:
         assert 0.0 <= result.pr_auc <= 1.0
         assert 0.0 <= result.roc_auc <= 1.0
 
+    def test_each_model_is_measured_alone(
+        self,
+        trained_model_dir: Path,
+        separable_test_data: tuple[np.ndarray,
+                                   np.ndarray],
+    ) -> None:
+        """
+        An untrained autoencoder that flags everything looks as bad as it is,
+        next to a random forest that is right
+        """
+        X_test, y_test = separable_test_data
+        result = validate_ensemble(trained_model_dir, X_test, y_test)
+
+        assert result.model_metrics.keys() == {"ae", "rf", "if"}
+        assert result.model_metrics["ae"]["recall"] == 1.0
+        assert result.model_metrics["ae"]["precision"] == np.mean(y_test)
+        assert result.model_metrics["rf"]["precision"] == 1.0
+
     def test_confusion_matrix_shape(
         self,
         trained_model_dir: Path,

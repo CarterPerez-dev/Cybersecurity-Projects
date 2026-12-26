@@ -14,8 +14,11 @@ import (
 	"io"
 	"math"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/CarterPerez-dev/crypha/internal/config"
 	"github.com/CarterPerez-dev/crypha/internal/engine"
@@ -193,10 +196,37 @@ func Version(w io.Writer, jsonOut bool) error {
 	return err
 }
 
+func TerminalSafe(data []byte) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	return !strings.ContainsFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t'
+	})
+}
+
+func Printable(text string) string {
+	if TerminalSafe([]byte(text)) {
+		return text
+	}
+	quoted := strconv.Quote(text)
+	return quoted[1 : len(quoted)-1]
+}
+
+func Reason(err error) string {
+	text := err.Error()
+	source, reason, found := strings.Cut(text, ": ")
+	if found && strings.HasPrefix(source, config.BinaryName) {
+		text = reason
+	}
+	return strings.Join(strings.Fields(Printable(text)), " ")
+}
+
 func capacityRow(r engine.CapacityRow) capacityLine {
 	l := capacityLine{Format: r.Format}
 	if r.Err != nil {
-		l.Note = reason(r.Err)
+		l.Note = Reason(r.Err)
 		return l
 	}
 	l.Applicable = true
@@ -264,14 +294,6 @@ func boolLabel(b bool) string {
 		return yesLabel
 	}
 	return noLabel
-}
-
-func reason(err error) string {
-	msg := err.Error()
-	if i := strings.Index(msg, ": "); i >= 0 {
-		return msg[i+2:]
-	}
-	return msg
 }
 
 func clampZero(n int) int {

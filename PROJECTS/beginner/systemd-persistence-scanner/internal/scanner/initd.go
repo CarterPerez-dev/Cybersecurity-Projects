@@ -5,8 +5,9 @@ initd.go
 Scans SysV init scripts and rc.local for persistence indicators
 
 Checks /etc/init.d/ for non-standard scripts and /etc/rc.local for
-any executable content beyond comments. Legacy persistence mechanism
-that still works on many modern Linux distributions.
+any executable content beyond comments, and flags those that any user
+can edit. Legacy persistence mechanism that still works on many modern
+Linux distributions.
 
 MITRE ATT&CK:
   T1037.004 - Boot or Logon Initialization Scripts: RC Scripts
@@ -23,6 +24,7 @@ import (
 const (
 	initdScannerName = "initd"
 	mitreInitd       = "T1037.004"
+	rcLocalPath      = "/etc/rc.local"
 )
 
 func init() {
@@ -36,44 +38,56 @@ func (i *InitdScanner) Name() string {
 }
 
 func (i *InitdScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
 	var findings []types.Finding
 
-	initDir := ResolveRoot(root, "/etc/init.d")
-	for _, path := range ListFiles(initDir) {
+	for _, path := range root.ListFiles("/etc/init.d") {
 		findings = append(
 			findings,
 			ScanFileForPatterns(
-				path, initdScannerName, mitreInitd,
+				root, path, initdScannerName, mitreInitd,
 			)...,
 		)
-
-		if IsWorldWritable(path) {
-			findings = append(findings, types.Finding{
-				Scanner:  initdScannerName,
-				Severity: types.SeverityMedium,
-				Title:    "World-writable init.d script",
-				Path:     path,
-				Evidence: "Any user can modify this init script",
-				MITRE:    mitreInitd,
-			})
-		}
+		findings = append(
+			findings,
+			i.checkPermissions(root, path, "init.d script")...,
+		)
 	}
 
-	rcLocal := ResolveRoot(root, "/etc/rc.local")
 	findings = append(
 		findings,
-		i.scanRcLocal(rcLocal)...,
+		i.scanRcLocal(root, rcLocalPath)...,
+	)
+	findings = append(
+		findings,
+		i.checkPermissions(root, rcLocalPath, "rc.local")...,
 	)
 
 	return findings
 }
 
-func (i *InitdScanner) scanRcLocal(
-	path string,
+func (i *InitdScanner) checkPermissions(
+	root *Root, path, kind string,
 ) []types.Finding {
-	lines := ReadLines(path)
+	if !root.IsWorldWritable(path) {
+		return nil
+	}
+
+	return []types.Finding{{
+		Scanner:  initdScannerName,
+		Severity: types.SeverityMedium,
+		Title:    "World-writable " + kind,
+		Path:     path,
+		Evidence: "Any user can modify this init script",
+		MITRE:    mitreInitd,
+	}}
+}
+
+func (i *InitdScanner) scanRcLocal(
+	root *Root, path string,
+) []types.Finding {
+	lines := root.ReadLines(path)
 	if lines == nil {
 		return nil
 	}
@@ -99,14 +113,16 @@ func (i *InitdScanner) scanRcLocal(
 		Severity: types.SeverityMedium,
 		Title:    "rc.local contains executable content",
 		Path:     path,
-		Evidence: "rc.local runs as root at boot",
-		MITRE:    mitreInitd,
+		Evidence: withChecksum(
+			root, path, "rc.local runs as root at boot",
+		),
+		MITRE: mitreInitd,
 	}}
 
 	findings = append(
 		findings,
 		ScanFileForPatterns(
-			path, initdScannerName, mitreInitd,
+			root, path, initdScannerName, mitreInitd,
 		)...,
 	)
 

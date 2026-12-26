@@ -7,10 +7,22 @@ CLI entry point for docksec with scan, version, and benchmark subcommands
 Builds a cobra command tree with three subcommands: scan (the primary
 path), version, and benchmark (list/show CIS controls). Signal handling
 via signal.NotifyContext ensures graceful shutdown on SIGINT/SIGTERM.
-Scan flags map directly to config.Config fields.
+Scan flags map directly to config.Config fields. Only a scanner.ExitError
+exits with 1, so CI can tell findings from every other error.
+
+An empty value is an error for every flag. In a script it is usually a
+variable nobody set, and --file "" next to another --file would scan less
+than asked. pflag only refuses it for numbers and switches, so the text
+flags string and stringSlice get a check of their own. The check hides
+their type from pflag, whose help would then print the default [] of a
+list, so that default is cleared.
+
+The justfile and the Dockerfile set version, commit, and buildDate with
+-ldflags. go install cannot, but Go records which release it installed.
 
 Connects to:
   config/config.go - Config struct populated from cobra flags
+  config/constants.go - ExitIncomplete for errors other than findings
   scanner/scanner.go - Scanner constructed and Run() called from runScan
   benchmark/controls.go - All() and Get() used by benchmark subcommands
 */
@@ -19,30 +31,53 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sort"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/CarterPerez-dev/docksec/internal/benchmark"
 	"github.com/CarterPerez-dev/docksec/internal/config"
 	"github.com/CarterPerez-dev/docksec/internal/scanner"
 )
 
+const (
+	unreleased = "dev"
+	textType   = "string"
+	emptyList  = "[]"
+)
+
 var (
-	version   = "dev"
+	version   = unreleased
 	commit    = "none"
 	buildDate = "unknown"
+
+	errNoValue = errors.New("a value is required")
 )
 
 func main() {
-	os.Exit(run())
+	info, hasInfo := debug.ReadBuildInfo()
+	if version == unreleased && hasInfo {
+		version = moduleVersion(info)
+	}
+	os.Exit(run(os.Args[1:]))
 }
 
-func run() int {
+func moduleVersion(info *debug.BuildInfo) string {
+	if strings.HasPrefix(info.Main.Version, "v") {
+		return info.Main.Version
+	}
+	return unreleased
+}
+
+func run(args []string) int {
 	ctx, cancel := signal.NotifyContext(
 		context.Background(),
 		syscall.SIGINT,
@@ -50,15 +85,25 @@ func run() int {
 	)
 	defer cancel()
 
-	if err := newRootCmd().ExecuteContext(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		return 1
+	root := newRootCmd()
+	root.SetArgs(args)
+
+	err := root.ExecuteContext(ctx)
+	if err == nil {
+		return 0
 	}
-	return 0
+	fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+
+	var exitErr *scanner.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.Code
+	}
+	return config.ExitIncomplete
 }
 
 func newRootCmd() *cobra.Command {
 	cfg := config.New()
+	cfg.Version = version
 
 	root := &cobra.Command{
 		Use:   "docksec",
@@ -84,7 +129,22 @@ func newScanCmd(cfg *config.Config) *cobra.Command {
 		Use:   "scan",
 		Short: "Scan Docker environment for security issues",
 		Long: `Scan running containers, images, Dockerfiles, and docker-compose files
-for security misconfigurations and CIS Docker Benchmark violations.`,
+for security misconfigurations and CIS Docker Benchmark violations.
+
+With --file and no --target, only the files are scanned, and no Docker
+daemon is needed.
+
+Exit code 1 means a finding reached --fail-on. Exit code 2 means the
+scan did not run or could not read every target.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return fmt.Errorf(
+					"unexpected argument %q: use --file for each file to scan",
+					args[0],
+				)
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runScan(cmd.Context(), cfg)
 		},
@@ -92,8 +152,13 @@ for security misconfigurations and CIS Docker Benchmark violations.`,
 
 	flags := cmd.Flags()
 
-	flags.StringSliceVarP(&cfg.Targets, "target", "t", []string{"all"},
-		"Scan targets: all, containers, daemon, images")
+	flags.StringSliceVarP(
+		&cfg.Targets,
+		"target",
+		"t",
+		nil,
+		"Scan targets: all, containers, daemon, images (default all, or none with --file)",
+	)
 
 	flags.StringSliceVarP(&cfg.Files, "file", "f", nil,
 		"Dockerfile or docker-compose.yml files to scan")
@@ -104,41 +169,70 @@ for security misconfigurations and CIS Docker Benchmark violations.`,
 	flags.StringVar(&cfg.OutputFile, "output-file", "",
 		"Write output to file instead of stdout")
 
-	flags.StringSliceVar(&cfg.Severity, "severity", nil,
-		"Filter by severity: info, low, medium, high, critical")
+	flags.StringSliceVar(
+		&cfg.Severity,
+		"severity",
+		nil,
+		"Show only these severities: info, low, medium, high, critical (does not affect --fail-on)",
+	)
 
 	flags.StringSliceVar(&cfg.CISControls, "cis", nil,
-		"Filter by specific CIS control IDs (e.g., 5.4,5.31)")
+		"Scan only for these CIS control IDs (e.g., 5.5,5.32)")
 
 	flags.StringSliceVar(&cfg.ExcludeContainers, "exclude-container", nil,
-		"Exclude containers by name pattern")
+		"Exclude containers by name pattern (e.g., 'test-*')")
 
 	flags.StringSliceVar(&cfg.IncludeContainers, "include-container", nil,
-		"Include only containers matching name pattern")
+		"Include only containers matching name pattern (e.g., 'web-*')")
 
 	flags.StringVar(
 		&cfg.FailOn,
 		"fail-on",
 		"",
-		"Exit with code 1 if findings at or above severity: low, medium, high, critical",
+		"Exit with code 1 if findings at or above severity: info, low, medium, high, critical",
 	)
 
 	flags.BoolVarP(&cfg.Quiet, "quiet", "q", false,
-		"Minimal output (counts only)")
+		"Minimal output (counts only, terminal format)")
 
 	flags.BoolVarP(&cfg.Verbose, "verbose", "v", false,
 		"Verbose output for debugging")
 
 	flags.IntVar(&cfg.Workers, "workers", config.DefaultWorkerCount,
-		"Number of concurrent workers")
+		fmt.Sprintf(
+			"How many files and targets to scan at once, up to %d",
+			config.MaxWorkers,
+		))
+
+	flags.VisitAll(func(flag *pflag.Flag) {
+		if !strings.HasPrefix(flag.Value.Type(), textType) {
+			return
+		}
+		flag.Value = requiredValue{flag.Value}
+		if flag.DefValue == emptyList {
+			flag.DefValue = ""
+		}
+	})
 
 	return cmd
+}
+
+type requiredValue struct {
+	pflag.Value
+}
+
+func (v requiredValue) Set(text string) error {
+	if text == "" {
+		return errNoValue
+	}
+	return v.Value.Set(text)
 }
 
 func newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print version information",
+		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Printf("docksec %s\n", version)
 			fmt.Printf("  commit:  %s\n", commit)
@@ -157,6 +251,7 @@ func newBenchmarkCmd() *cobra.Command {
 		&cobra.Command{
 			Use:   "list",
 			Short: "List all available CIS controls",
+			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				return listBenchmarkControls()
 			},

@@ -3,7 +3,7 @@
 .{
     .name = .zingela,
     .version = "0.0.0",
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .fingerprint = 0xc79d74b14130bdf4,
     .dependencies = .{},
     .paths = .{

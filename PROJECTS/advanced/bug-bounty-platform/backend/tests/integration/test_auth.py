@@ -4,8 +4,10 @@ test_auth.py
 """
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from conftest import RefreshTokenFactory, UserFactory
 from user.User import User
 from auth.RefreshToken import RefreshToken
 
@@ -16,6 +18,14 @@ URL_LOGOUT = "/v1/auth/logout"
 URL_LOGOUT_ALL = "/v1/auth/logout-all"
 URL_ME = "/v1/auth/me"
 URL_CHANGE_PASSWORD = "/v1/auth/change-password"
+
+
+def clears_the_cookie(response: Response) -> bool:
+    """
+    Check if the browser is told to forget its refresh token
+    """
+    cookie = response.headers.get("Set-Cookie", "")
+    return cookie.startswith('refresh_token="";') and "Max-Age=0" in cookie
 
 
 @pytest.mark.asyncio
@@ -168,13 +178,14 @@ async def test_logout_success(
     Logout revokes refresh token and clears cookie.
     """
     _, raw_token = refresh_token_pair
+    cookies = {"refresh_token": raw_token}
 
-    response = await client.post(
-        URL_LOGOUT,
-        cookies = {"refresh_token": raw_token},
-    )
+    response = await client.post(URL_LOGOUT, cookies = cookies)
+    refresh = await client.post(URL_REFRESH, cookies = cookies)
 
     assert response.status_code == 204
+    assert clears_the_cookie(response)
+    assert refresh.status_code == 401
 
 
 @pytest.mark.asyncio
@@ -190,21 +201,33 @@ async def test_logout_missing_token_returns_401(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_logout_all(
     client: AsyncClient,
+    db_session: AsyncSession,
     test_user: User,
     auth_headers: dict[str,
                        str],
 ):
     """
-    Logout all revokes all user sessions.
+    Logout all ends every session of the user at once, and nobody else's
     """
-    response = await client.post(
-        URL_LOGOUT_ALL,
-        headers = auth_headers,
-    )
+    colleague = await UserFactory.create(db_session)
+    tokens = [
+        (await RefreshTokenFactory.create(db_session,
+                                          user))[1]
+        for user in (test_user, test_user, colleague)
+    ]
+
+    response = await client.post(URL_LOGOUT_ALL, headers = auth_headers)
+    me = await client.get(URL_ME, headers = auth_headers)
+    refreshes = [
+        await client.post(URL_REFRESH,
+                          cookies = {"refresh_token": token}) for token in tokens
+    ]
 
     assert response.status_code == 200
-    data = response.json()
-    assert "revoked_sessions" in data
+    assert response.json() == {"revoked_sessions": 2}
+    assert clears_the_cookie(response)
+    assert me.status_code == 401
+    assert [refresh.status_code for refresh in refreshes] == [401, 401, 200]
 
 
 @pytest.mark.asyncio
@@ -246,7 +269,7 @@ async def test_change_password(
                        str],
 ):
     """
-    Password change works with valid current password.
+    Only the new password opens a session after the change
     """
     response = await client.post(
         URL_CHANGE_PASSWORD,
@@ -256,8 +279,20 @@ async def test_change_password(
             "new_password": "NewTestPass456",
         },
     )
+    logins = [
+        await client.post(
+            URL_LOGIN,
+            data = {
+                "username": test_user.email,
+                "password": password
+            },
+        ) for password in ("TestPass123", "NewTestPass456")
+    ]
+    me = await client.get(URL_ME, headers = auth_headers)
 
     assert response.status_code == 204
+    assert [login.status_code for login in logins] == [401, 200]
+    assert me.status_code == 401
 
 
 @pytest.mark.asyncio
@@ -268,7 +303,10 @@ async def test_change_password_wrong_current(
                        str],
 ):
     """
-    Password change fails with wrong current password.
+    A wrong current password is an input error
+
+    A 401 means that the access token is no longer good, and clients react to it by
+    refreshing the session
     """
     response = await client.post(
         URL_CHANGE_PASSWORD,
@@ -279,4 +317,5 @@ async def test_change_password_wrong_current(
         },
     )
 
-    assert response.status_code == 401
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Current password is incorrect"

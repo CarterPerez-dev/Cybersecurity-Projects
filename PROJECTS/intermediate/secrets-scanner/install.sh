@@ -8,7 +8,12 @@ REPO_OWNER="CarterPerez-dev"
 REPO_NAME="portia"
 BINARY="portia"
 INSTALL_DIR="${PORTIA_INSTALL_DIR:-$HOME/.portia/bin}"
-VERSION="${PORTIA_VERSION:-}"
+VERSION="${PORTIA_VERSION:-latest}"
+
+case "$VERSION" in
+    latest) VERSION="" ;;
+    *)      VERSION="v${VERSION#v}" ;;
+esac
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -24,7 +29,7 @@ fail()   { echo -e "  ${RED}x${NC} $1"; exit 1; }
 header() { echo -e "\n${BOLD}${CYAN}--- $1 ---${NC}\n"; }
 
 TMP_DIR=""
-cleanup() { [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"; }
+cleanup() { if [[ -n "$TMP_DIR" ]]; then rm -rf "$TMP_DIR"; fi; }
 trap cleanup EXIT
 
 # =========================================================================
@@ -49,7 +54,7 @@ ARCH="$(uname -m)"
 case "$OS" in
     Linux)  OS="linux" ;;
     Darwin) OS="darwin" ;;
-    MINGW*|MSYS*|CYGWIN*) fail "Windows is not supported. Use: go install github.com/${REPO_OWNER}/${REPO_NAME}/cmd/portia@latest" ;;
+    MINGW*|MSYS*|CYGWIN*) fail "Windows is not supported. Use: go install github.com/${REPO_OWNER}/${REPO_NAME}/cmd/portia@${VERSION:-latest}" ;;
     *) fail "Unsupported OS: $OS" ;;
 esac
 
@@ -124,7 +129,7 @@ if [[ "$INSTALLED" == "false" ]]; then
         GO_VER=$(go version | awk '{print $3}')
         header "Building from source (${GO_VER})"
         info "Running go install..."
-        GOBIN="$INSTALL_DIR" go install "github.com/${REPO_OWNER}/${REPO_NAME}/cmd/portia@latest"
+        GOBIN="$INSTALL_DIR" go install "github.com/${REPO_OWNER}/${REPO_NAME}/cmd/portia@${VERSION:-latest}"
         INSTALLED=true
         info "Installed to ${INSTALL_DIR}/${BINARY}"
     else
@@ -132,7 +137,7 @@ if [[ "$INSTALLED" == "false" ]]; then
         fail "No pre-built binary and Go is not installed.
 
   Option 1 — Install Go, then:
-    go install github.com/${REPO_OWNER}/${REPO_NAME}/cmd/portia@latest
+    go install github.com/${REPO_OWNER}/${REPO_NAME}/cmd/portia@${VERSION:-latest}
 
   Option 2 — Install Go:
     https://go.dev/dl/"
@@ -160,14 +165,14 @@ if [[ "$PATH_UPDATED" == "false" ]]; then
 
     case "$CURRENT_SHELL" in
         zsh)
-            [[ -f "$HOME/.zshrc" ]] && TARGET="$HOME/.zshrc"
+            TARGET="$HOME/.zshrc"
             ;;
         bash)
-            if [[ -f "$HOME/.bashrc" ]]; then
-                TARGET="$HOME/.bashrc"
-            elif [[ -f "$HOME/.bash_profile" ]]; then
-                TARGET="$HOME/.bash_profile"
-            fi
+            # A login bash reads only the first of the last three, so creating
+            # .bash_profile would switch off the user's .bash_login or .profile.
+            for TARGET in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                [[ -f "$TARGET" ]] && break
+            done
             ;;
         fish)
             mkdir -p "$HOME/.config/fish/conf.d"
@@ -175,15 +180,15 @@ if [[ "$PATH_UPDATED" == "false" ]]; then
             info "Added to ~/.config/fish/conf.d/portia.fish"
             PATH_UPDATED=true
             ;;
+        *)
+            TARGET="$HOME/.profile"
+            ;;
     esac
 
-    if [[ "$PATH_UPDATED" == "false" && -z "${TARGET:-}" ]]; then
-        [[ -f "$HOME/.profile" ]] && TARGET="$HOME/.profile"
-    fi
-
-    if [[ "$PATH_UPDATED" == "false" && -n "${TARGET:-}" ]]; then
-        if ! grep -q "$INSTALL_DIR" "$TARGET" 2>/dev/null; then
-            printf '\nexport PATH="%s:$PATH"\n' "$INSTALL_DIR" >> "$TARGET"
+    if [[ "$PATH_UPDATED" == "false" ]]; then
+        PATH_LINE="export PATH=\"$INSTALL_DIR:\$PATH\""
+        if ! grep -qxF "$PATH_LINE" "$TARGET" 2>/dev/null; then
+            printf '\n%s\n' "$PATH_LINE" >> "$TARGET"
             info "Added to ${TARGET}"
         else
             info "Already configured in ${TARGET}"
