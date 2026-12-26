@@ -204,7 +204,8 @@ followStream()                        stream_response()
    │  GET /v1/alerts/stream                │
    │  Authorization: Bearer ...            │
    ├──────────────────────────────────────>│  session check
-   │                                       │  start after the newest message
+   │  : connected                          │  start after the newest message
+   │<──────────────────────────────────────┤
    │  id: 1767323045000-0                  │
    │  event: alert                         │  XREAD, waits up to 2 seconds
    │  data: {...}                          │

@@ -1254,6 +1254,7 @@ The interesting question is where to start. A client that was connected before s
 ### The Generator
 
 ```python
+    yield ": connected\n\n"
     deadline = time.monotonic() + settings.SSE_MAX_SECONDS
     while time.monotonic() < deadline:
         try:
@@ -1285,6 +1286,8 @@ This is `_tail()`. Key details:
 `xread` (not `xreadgroup`) is used here. In a consumer group, each message goes to one consumer. But every browser should see every message, and nobody needs to acknowledge anything.
 
 A line that starts with a colon is a comment in the SSE format. The client ignores it, but it keeps the connection from looking idle, and it makes the server notice when the browser is gone: writing to the closed connection fails, and the generator ends.
+
+The first comment goes out before the first look into Redis. The server sends the response headers together with the first piece of the body, so without it, the browser would wait for two seconds on a quiet system before it knows that it is connected.
 
 The deadline ends every stream after five minutes. A session is checked when a request begins, and this request would otherwise never end. Reconnecting costs the client nothing, because it continues with the last ID, and it's the moment when an expired or deactivated session is turned away.
 

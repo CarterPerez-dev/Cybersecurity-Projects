@@ -23,8 +23,9 @@ from app.config import INSECURE_SECRET_KEY, Settings, settings
 from app.controllers import auth_ctrl
 from app.core.rate_limiting import limiter
 from app.extensions import get_redis, redis_options
+from app.models.Alert import Alert, AlertStatus
 from app.models.CorrelationRule import CorrelationRule
-from app.models.LogEvent import LogEvent
+from app.models.LogEvent import LogEvent, Severity
 from app.models.User import User, UserRole
 from tests.conftest import PASSWORD
 
@@ -456,6 +457,48 @@ def test_a_pivot_finds_what_events_share_one_page_at_a_time(
     assert (len(page["items"]), page["total"], page["pages"]) == (2, 3, 2)
     assert pivot(username = "alice").get_json()["total"] == 4
     assert pivot().status_code == 422
+
+
+def test_the_overview_counts_the_alerts_that_need_somebody(client, analyst) -> None:
+    for status, severity in [
+        (AlertStatus.NEW,
+         Severity.CRITICAL),
+        (AlertStatus.INVESTIGATING,
+         Severity.CRITICAL),
+        (AlertStatus.ACKNOWLEDGED,
+         Severity.HIGH),
+        (AlertStatus.RESOLVED,
+         Severity.CRITICAL),
+        (AlertStatus.FALSE_POSITIVE,
+         Severity.LOW),
+    ]:
+        Alert(
+            rule_id = UNKNOWN_ID,
+            rule_name = "rule",
+            title = "rule",
+            status = status,
+            severity = severity,
+        ).save()
+
+    overview = client.get("/v1/dashboard", headers = analyst).get_json()
+
+    assert overview["total_alerts"] == 5
+    assert overview["open_alerts"] == 3
+    assert overview["critical_alerts"] == 2
+
+
+def test_severities_come_in_order(client, analyst) -> None:
+    for severity in (Severity.INFO, Severity.LOW, Severity.CRITICAL, Severity.HIGH):
+        LogEvent(source_type = "auth", severity = severity).save()
+
+    breakdown = client.get("/v1/dashboard", headers = analyst).get_json()
+
+    assert [group["severity"] for group in breakdown["severity_breakdown"]] == [
+        "critical",
+        "high",
+        "low",
+        "info",
+    ]
 
 
 def test_the_timeline_shows_quiet_periods_as_zero(client, analyst, ingest) -> None:
