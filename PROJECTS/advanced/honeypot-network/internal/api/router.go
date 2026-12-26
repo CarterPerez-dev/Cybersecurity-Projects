@@ -8,15 +8,20 @@ Mounts all REST endpoints and the WebSocket handler behind a
 middleware chain of panic recovery, CORS, and request logging.
 Implements the types.Service interface so the API server
 participates in the errgroup-managed lifecycle alongside the
-honeypot services.
+honeypot services. There is no login, so unlike the honeypots the
+server listens on one address, by default the loopback one. When the
+context ends, requests in progress get a moment to finish.
 */
 
 package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -42,7 +47,7 @@ const (
 
 type Server struct {
 	store     store.Store
-	bus       *event.Bus
+	feed      *event.Bus
 	mitreIdx  *mitre.Index
 	tracker   *session.Tracker
 	cfg       *config.Config
@@ -54,7 +59,7 @@ type Server struct {
 
 func New(
 	db store.Store,
-	bus *event.Bus,
+	feed *event.Bus,
 	mitreIdx *mitre.Index,
 	tracker *session.Tracker,
 	cfg *config.Config,
@@ -62,7 +67,7 @@ func New(
 ) *Server {
 	s := &Server{
 		store:     db,
-		bus:       bus,
+		feed:      feed,
 		mitreIdx:  mitreIdx,
 		tracker:   tracker,
 		cfg:       cfg,
@@ -80,7 +85,9 @@ func (s *Server) Name() string {
 }
 
 func (s *Server) Start(ctx context.Context) error {
-	addr := s.cfg.Addr(s.cfg.API.Port)
+	addr := net.JoinHostPort(
+		s.cfg.API.Host, strconv.Itoa(s.cfg.API.Port),
+	)
 
 	srv := &http.Server{
 		Addr:         addr,
@@ -89,25 +96,29 @@ func (s *Server) Start(ctx context.Context) error {
 		WriteTimeout: s.cfg.API.WriteTimeout,
 	}
 
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(
+	drained := make(chan struct{})
+	context.AfterFunc(ctx, func() {
+		defer close(drained)
+		deadline, cancel := context.WithTimeout(
 			context.WithoutCancel(ctx),
-			config.DefaultShutdownTimeout,
+			config.DefaultAPIDrainTimeout,
 		)
 		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
-	}()
+		if srv.Shutdown(deadline) != nil {
+			_ = srv.Close()
+		}
+	})
 
 	s.logger.Info().
 		Str("addr", addr).
 		Msg("api server listening")
 
-	if err := srv.ListenAndServe(); err != nil &&
-		err != http.ErrServerClosed {
+	err := srv.ListenAndServe()
+	if !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("api server: %w", err)
 	}
 
+	<-drained
 	return nil
 }
 
@@ -137,6 +148,7 @@ func (s *Server) buildRouter() *chi.Mux {
 		r.Route("/sessions", func(r chi.Router) {
 			r.Get("/", s.handleSessions)
 			r.Get("/{id}", s.handleSessionByID)
+			r.Get("/{id}/events", s.handleSessionEvents)
 			r.Get(
 				"/{id}/replay",
 				s.handleSessionReplay,

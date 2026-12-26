@@ -20,32 +20,35 @@ Telnet remains one of the most targeted protocols on the internet. Mirai and its
 
 **Hints:**
 - Telnet negotiation is simple: send `IAC WILL ECHO`, `IAC WILL SUPPRESS_GO_AHEAD`, `IAC WONT LINEMODE` at connect time, then strip IAC sequences from incoming data
-- Reuse `sshd.FakeFS` and `sshd.DispatchCommand` directly, they have no SSH-specific dependencies
+- Reuse `sshd.FakeFS` and `sshd.DispatchCommand` directly, they have no SSH-specific dependencies. `DispatchCommand` sets `Exited` in the context when the attacker logs out
 - The `session.Recorder` works the same way since Telnet and SSH both produce raw terminal I/O
+- Pass your connection handler and the `Timeouts` from the config to `netutil.ListenAndServe`, which the other TCP services use, call `LoginDone` on the connection after the login, and read login lines into a buffer of fixed size
+- Build events with `event.New` and publish them through `event.Publisher`. Leave the command loop when `Publish` returns an error, but not when a write to the client fails. That slows down a client that floods you with commands, and records what a client sent before it hung up
 
 **Test it works:**
 `telnet localhost 2323` should present a login prompt, accept any credentials, and let you run commands like `ls`, `whoami`, and `cat /etc/passwd` with the same fake output as the SSH honeypot.
 
-### Challenge 2: Add GeoIP Enrichment to the Dashboard Map
+### Challenge 2: Keep the GeoIP Databases Up to Date
 
 **What to build:**
-Download the free MaxMind GeoLite2 database and wire up `internal/geo/lookup.go` to return real coordinates, countries, and ASN information for each source IP. The attack map in the dashboard already renders markers from `geo` data in the events; this challenge makes those markers appear at correct locations instead of zeroed-out coordinates.
+Hive opens the two MaxMind databases once, when it starts, and you have to download them by hand. Automate both: a container that fetches new versions, and a lookup in `internal/geo/lookup.go` that switches to a new file while hive is running.
 
 **Why it's useful:**
-Geographic attack distribution is one of the first things SOC teams look at when analyzing honeypot data. GreyNoise publishes daily reports showing that scanning activity concentrates in specific ASNs and countries. Real GeoIP data lets you correlate source regions with attack types.
+Geographic attack distribution is one of the first things SOC teams look at when analyzing honeypot data. GreyNoise publishes daily reports showing that scanning activity concentrates in specific ASNs and countries. Networks change hands, though, so an old database puts attackers in the wrong place. MaxMind's license also obliges you to delete an old GeoLite2 database within 30 days of a new release.
 
 **What you'll learn:**
-- MaxMind GeoLite2 MMDB binary format
+- Replacing a resource while other goroutines are using it
+- Sharing a volume between containers
 - IP geolocation accuracy limitations (city-level is ~50km radius for most IPs)
 
 **Hints:**
-- Sign up for a free MaxMind account to get a license key for GeoLite2-City and GeoLite2-ASN downloads
-- `internal/geo/lookup.go` already has the `Resolve(ip)` signature and `GeoInfo` return type; you need to replace the zero-value return with an actual MMDB lookup
-- The `oschwald/maxminddb-golang` package is already in `go.mod`
-- For Docker, add a `geoip-updater` init container that downloads the database on first start
+- Install the databases by hand first, as described in the [README](../README.md#countries-and-networks), so that you know what the result looks like
+- MaxMind publishes its updater as the image `ghcr.io/maxmind/geoipupdate`. It writes to `/usr/share/GeoIP`, which is where `compose.yml` mounts the `geoipdata` volume for the backend. Your account ID and license key belong in `.env`
+- Compare the modification time of the files every few minutes. Open the new file before you let go of the old one, so that a broken download changes nothing
+- `Resolve` is called by four workers at once. An `atomic.Pointer` to the pair of readers lets them switch without a lock. Do not close the old readers while a worker may still use them, because a reader maps its file into memory
 
 **Test it works:**
-Connect to the SSH honeypot from a machine with a public IP (or use a VPN). The dashboard attack map should show a marker at the correct geographic location. The event detail should display country, city, and ASN fields.
+Start with the small databases in `internal/geo/testdata` and replace them with the real ones while hive is running. The next attacker from a public address should appear on the attack map without a restart.
 
 ### Challenge 3: Add Credential Analytics
 
@@ -90,7 +93,7 @@ Compromised servers are frequently used as spam relays. Attackers scan for open 
 
 2. **Extract IOCs from captured emails**
    - Pull sender domain, all URLs in the body, and SHA-256 hashes of attachments
-   - Publish IOC events to the bus for the intel layer to pick up
+   - The processor runs `intel.Extractor` on every event, and it already finds URLs in a field named `body`. Extend it for the sender domain and the hashes
 
 3. **Test edge cases:**
    - What if the client sends STARTTLS? (respond with 454 and continue plaintext)
@@ -99,7 +102,7 @@ Compromised servers are frequently used as spam relays. Attackers scan for open 
 **Hints:**
 - SMTP is text-based like FTP; the `ftpd` package is a good structural reference
 - The DATA phase ends with a line containing only `.` (RFC 5321 Section 4.5.2)
-- Capture the raw email to disk (capped at 5MB) and publish a file event
+- Publish a file event with the raw email (capped at 5MB) in its `File` field, as `ftpd/upload.go` does. The processor stores it in the `captured_files` table
 
 **Extra credit:**
 Parse the `Received:` headers to trace the email's path through relays. Extract the originating IP and add it as an IOC.
@@ -107,7 +110,7 @@ Parse the `Received:` headers to trace the email's path through relays. Extract 
 ### Challenge 5: Session Threat Scoring
 
 **What to build:**
-A scoring engine that assigns a threat score (0-100) to each session based on the commands executed, MITRE techniques detected, duration, and credential attempts. Store the score on the Session record and expose it in the API.
+A scoring engine that assigns a threat score (0-100) to each session based on the commands executed, MITRE techniques detected, duration, and credential attempts. Sessions and attackers already have a `threat_score` in the database and in the API, but nothing ever sets it, so it is always 0 and the dashboard does not show it.
 
 **Real world application:**
 SOC teams triaging honeypot data need to prioritize which sessions to investigate first. A session where the attacker just connected and disconnected is less interesting than one where they ran discovery commands, downloaded tools, and set up persistence. Automated scoring lets analysts focus on the high-value sessions.
@@ -132,11 +135,12 @@ SOC teams triaging honeypot data need to prioritize which sessions to investigat
    - Add `min_score` query parameter to `GET /api/sessions`
 
 3. **Add a dashboard indicator**
+   - Add a Threat column to the tables in `pages/sessions` and `pages/attackers`, and a row to their detail pages
    - Color-code session rows: green (0-25), yellow (26-50), orange (51-75), red (76-100)
 
 **Hints:**
 - Cap the score at 100 to prevent runaway values from long brute force sessions
-- The `session.Tracker` already has `AddTechnique()`; use a similar pattern for `AddScore(points int)`
+- The `session.Tracker` already has `IncrCommandCount()`; use a similar pattern for `AddScore(points int)`
 - Consider normalizing brute force scores: 100 login attempts should not score 500
 
 **Extra credit:**
@@ -153,7 +157,7 @@ Production honeypots need to alert security teams in real time. Integrating with
 **What you'll learn:**
 - Webhook delivery with retry logic and exponential backoff
 - Alert deduplication to prevent notification floods
-- Fan-out from the event bus to external systems
+- Fan-out from the feed of processed events to external systems
 
 **Implementation approach:**
 
@@ -162,7 +166,7 @@ Production honeypots need to alert security teams in real time. Integrating with
    - Config: URL, secret (for HMAC signing), event types to trigger on, cooldown period
 
 2. **Implement alert rules**
-   - Subscribe to the event bus with topic filters
+   - Subscribe to the feed, where events already carry their techniques as tags, and filter by event type
    - Evaluate conditions: brute force threshold, tool transfer detected, session score above N
    - Deduplicate: same IP + same rule = one alert per cooldown period
 
@@ -172,7 +176,7 @@ Production honeypots need to alert security teams in real time. Integrating with
    - Retry 3 times with exponential backoff (1s, 4s, 16s)
 
 **Hints:**
-- Use a buffered channel and a dedicated goroutine for webhook delivery, same pattern as the event processor
+- Give webhook delivery its own subscription and goroutine, the same pattern as `event.Forwarder`, so a slow receiver delays nothing else
 - The HMAC signing follows the same pattern as GitHub webhook signatures
 - Add a `GET /api/alerts` endpoint to show recent alerts in the dashboard
 
@@ -259,7 +263,9 @@ Each SIEM has its own event schema, field naming conventions, and transport requ
 ```
   Event Bus ─── Processor ─── Store (PostgreSQL)
                     │
-                    ├── Redis Stream (existing)
+                   Feed
+                    │
+                    ├── Forwarder ──→ Redis Stream (existing)
                     │
                     ├── ECS Formatter ──→ Elasticsearch
                     ├── CEF Formatter ──→ Syslog/QRadar
@@ -280,7 +286,7 @@ Each SIEM has its own event schema, field naming conventions, and transport requ
 
 3. **Implementation phase**
    - Create `internal/export/ecs.go`, `internal/export/cef.go`, `internal/export/syslog.go`
-   - Add an `Exporter` interface that the processor calls after persistence
+   - Add an `Exporter` interface and give every exporter its own subscription to the feed, as `event.Forwarder` has
    - Make exporters configurable in the YAML config
 
 4. **Testing phase**
@@ -327,7 +333,7 @@ Before you code, think through:
 ```
   Event Processor
        │
-       ├── Existing: GeoIP → MITRE → Store → Stream
+       ├── Existing: GeoIP → MITRE → Feed → IOCs → Store
        │
        └── New: Feature Extractor
                     │
@@ -499,14 +505,15 @@ Get Hive running on a public-facing VPS to capture real attacker traffic.
 
 **Steps:**
 1. Provision a $5-10/month VPS (DigitalOcean, Vultr, Hetzner)
-2. Configure firewall: allow honeypot ports (22, 80, 21, 445, 3306, 6379) from anywhere, restrict dashboard port (3000) to your IP only
+2. Configure the provider's firewall: allow the honeypot ports (22, 80, 21, 445, 3306, 6379) and the FTP data ports (21280-21299) from anywhere, and your real SSH port
 3. Move the real SSH service to a non-standard port (e.g., 22222) before starting the honeypot on port 22
-4. Deploy with `docker compose up -d`
-5. Set up log rotation and disk monitoring (honeypot data grows fast)
+4. Copy `.env.example` to `.env`, set a database password, the ports from step 2 (`HIVE_SSH_PORT=22` and so on) and `HIVE_FTP_PASSIVE_IP` to the public address of the server, then deploy with `docker compose up -d`
+5. Open the dashboard through an SSH tunnel: run `ssh -p 22222 -L 7119:127.0.0.1:7119 you@your-server` on your own machine and browse to `http://localhost:7119`
+6. Set up log rotation and disk monitoring (honeypot data grows fast)
 
 **Production checklist:**
 - [ ] Real SSH moved to non-standard port with key-only auth
-- [ ] Dashboard accessible only from your IP (firewall rule)
+- [ ] Dashboard not reachable from outside (`curl http://<public address>:7119` must fail)
 - [ ] Automated database backup (pg_dump cron job)
 - [ ] Disk usage alerts (warn at 80%, critical at 90%)
 - [ ] Log rotation for Docker container logs
@@ -514,6 +521,7 @@ Get Hive running on a public-facing VPS to capture real attacker traffic.
 
 **Watch out for:**
 - Do NOT run the honeypot on port 22 while your real SSH is still there. You will lock yourself out.
+- The dashboard has no login. `compose.yml` publishes it on 127.0.0.1, so leave that address in place. A rule in `ufw` would not protect it, because Docker forwards traffic to published ports before `ufw` sees it.
 - Some VPS providers prohibit honeypots in their TOS. Check before deploying.
 - Expect 10,000+ events per day on a public IP. Plan storage accordingly.
 
@@ -546,7 +554,7 @@ Feed Hive's STIX bundles into an OpenCTI instance for threat intelligence correl
 Make Hive sustain 10,000 events per second from concurrent brute force attacks across all six services without dropping events or degrading attacker responsiveness.
 
 **Current bottleneck:**
-The event processor's worker pool (4 goroutines) handles GeoIP lookup, MITRE detection, up to five sequential PostgreSQL writes (events, detections, credentials, attacker upsert, IOC upsert), and Redis publish per event. At roughly 2–5ms per event depending on how many write paths fire, the ceiling is around 800–2,000 events/second across all workers.
+The event processor's worker pool (4 goroutines) handles GeoIP lookup, MITRE detection, IOC extraction, and up to six kinds of sequential PostgreSQL writes per event (events, detections, credentials, files, IOCs, attacker upsert). Every write is its own transaction, so the ceiling depends on how fast the disk confirms a commit. In one test on two CPU cores, the four workers stored 2,400 to 4,700 events per second with the database in memory, but only 80 to 115 on a disk that took about 8 ms per commit.
 
 **Optimization approaches:**
 
@@ -569,9 +577,11 @@ The event processor's worker pool (4 goroutines) handles GeoIP lookup, MITRE det
 ```bash
 for i in $(seq 1 100); do
     ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        root@localhost -p 2222 &
+        root@localhost -p 1262 &
 done
 ```
+
+Port 1262 belongs to `just dev-up`. A backend started with `just dev-serve` listens on port 2222. All these clients have one address, and hive limits what a single address can do. Raise `DefaultRateLimitBurst`, `DefaultMaxConnections`, and `DefaultEventRate` in `internal/config/constants.go` for the benchmark, or the limits are what you measure.
 
 Target metrics:
 - Event processing latency: < 5ms p99
@@ -593,9 +603,9 @@ This protects against:
 
 **Implementation:**
 1. Network isolation: Configure Docker network rules to block outbound connections from the backend container (except to PostgreSQL and Redis)
-2. Resource limits: Set CPU and memory limits in `compose.yml` for the backend container
+2. Resource limits: `compose.yml` limits the CPU and memory of the backend container. Do the same for PostgreSQL, Redis, and the frontend
 3. Anti-fingerprint: Add random delays (10-50ms) to command responses to prevent timing-based honeypot detection
-4. Connection limits: Cap concurrent connections per service (e.g., 50 SSH, 100 HTTP)
+4. Connection limits: One address can hold ten connections to each service except HTTP. Cap the total per service as well (e.g., 50 SSH, 100 HTTP), so that a botnet cannot use up all file descriptors
 
 **Testing the security:**
 - Try to `ping` or `curl` an external host from within the SSH honeypot shell (should appear to work but produce no actual network traffic)
@@ -617,7 +627,7 @@ Read their code, understand their tradeoffs, steal their good ideas.
 Track your progress:
 
 - [ ] Easy 1: Telnet Honeypot
-- [ ] Easy 2: GeoIP Enrichment
+- [ ] Easy 2: GeoIP Updates
 - [ ] Easy 3: Credential Analytics
 - [ ] Intermediate 4: SMTP Honeypot
 - [ ] Intermediate 5: Session Threat Scoring

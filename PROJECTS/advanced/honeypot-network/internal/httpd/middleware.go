@@ -2,36 +2,36 @@
 ©AngelaMos | 2026
 middleware.go
 
-Request capture middleware for the HTTP honeypot
+Request capture for the HTTP honeypot
 
-Wraps every incoming HTTP request to capture the full method, path,
-headers, and body. Publishes request events to the event bus and
-runs user-agent scanner detection. Each request gets its own
-session for tracking in the event pipeline.
+Answers every incoming HTTP request and captures its full method, host,
+path, headers, and body. Publishes request events to the event bus,
+reports submitted credentials as logins and attacks as exploits, and
+runs user-agent scanner detection. Each request gets its own session for
+tracking in the event pipeline, including those that never became valid
+and are recorded as raw text.
 */
 
 package httpd
 
 import (
 	"bytes"
-	"encoding/json"
+	"context"
 	"io"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/CarterPerez-dev/hive/internal/config"
 	"github.com/CarterPerez-dev/hive/internal/event"
-	"github.com/CarterPerez-dev/hive/internal/ratelimit"
-	"github.com/CarterPerez-dev/hive/internal/session"
 	"github.com/CarterPerez-dev/hive/pkg/types"
 )
 
-const maxBodyCapture = 64 * 1024
+const (
+	maxBodyCapture = 64 * 1024
+
+	fieldPath = "path"
+)
 
 type statusWriter struct {
 	http.ResponseWriter
@@ -50,113 +50,144 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func requestLogger(
-	bus *event.Bus,
-	tracker *session.Tracker,
-	limiter *ratelimit.IPLimiter,
-	cfg *config.Config,
-	next http.Handler,
-) http.Handler {
-	return http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			srcIP, srcPort := parseHTTPAddr(r)
+func (s *HTTPService) capture(
+	w http.ResponseWriter, r *http.Request,
+) {
+	claim(r)
+	w.Header().Set(headerServer, s.cfg.HTTP.ServerHeader)
 
-			if !limiter.Allow(srcIP) {
-				http.Error(
-					w,
-					"429 Too Many Requests",
-					http.StatusTooManyRequests,
-				)
-				return
-			}
+	srcIP, srcPort := parseHTTPAddr(r)
+	if !s.limiter.Allow(srcIP) {
+		refuse(w, r, http.StatusTooManyRequests)
+		return
+	}
 
-			sess := tracker.Start(
-				cfg.Sensor.ID, types.ServiceHTTP,
-				srcIP, srcPort, cfg.HTTP.Port,
-			)
-			defer tracker.End(sess.ID)
+	sess := s.startSession(srcIP, srcPort)
+	defer s.tracker.End(sess.ID)
 
-			var body []byte
-			if r.Body != nil {
-				body, _ = io.ReadAll(
-					io.LimitReader(r.Body, maxBodyCapture),
-				)
-				r.Body = io.NopCloser(bytes.NewReader(body))
-			}
+	var body []byte
+	if r.Body != nil {
+		body, _ = io.ReadAll(
+			io.LimitReader(r.Body, maxBodyCapture),
+		)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
 
-			w.Header().Set("Server", cfg.HTTP.ServerHeader)
+	sw := &statusWriter{
+		ResponseWriter: w,
+		status:         http.StatusOK,
+	}
+	pattern, page := route(r)
+	r.Pattern = pattern
+	page(sw, r)
 
-			sw := &statusWriter{
-				ResponseWriter: w,
-				status:         http.StatusOK,
-			}
-			next.ServeHTTP(sw, r)
-
-			headers := make(
-				map[string]string, len(r.Header),
-			)
-			for k, v := range r.Header {
-				headers[k] = strings.Join(v, "; ")
-			}
-
-			serviceData, _ := json.Marshal(
-				map[string]interface{}{
-					"method":     r.Method,
-					"path":       r.URL.Path,
-					"query":      r.URL.RawQuery,
-					"headers":    headers,
-					"body":       string(body),
-					"status":     sw.status,
-					"user_agent": r.UserAgent(),
-				},
-			)
-
-			bus.Publish(config.TopicCommand, &types.Event{
-				ID:            uuid.Must(uuid.NewV7()).String(),
-				SessionID:     sess.ID,
-				SensorID:      cfg.Sensor.ID,
-				Timestamp:     time.Now().UTC(),
-				ServiceType:   types.ServiceHTTP,
-				EventType:     types.EventRequest,
-				SourceIP:      srcIP,
-				SourcePort:    srcPort,
-				DestPort:      cfg.HTTP.Port,
-				Protocol:      types.ProtocolTCP,
-				SchemaVersion: config.SchemaVersion,
-				ServiceData:   serviceData,
-			})
-
-			scanner := DetectScanner(r.UserAgent())
-			if scanner != "" {
-				scanData, _ := json.Marshal(
-					map[string]string{
-						"scanner":    scanner,
-						"user_agent": r.UserAgent(),
-						"path":       r.URL.Path,
-					},
-				)
-				bus.Publish(
-					config.TopicScan,
-					&types.Event{
-						ID:            uuid.Must(uuid.NewV7()).String(),
-						SessionID:     sess.ID,
-						SensorID:      cfg.Sensor.ID,
-						Timestamp:     time.Now().UTC(),
-						ServiceType:   types.ServiceHTTP,
-						EventType:     types.EventScan,
-						SourceIP:      srcIP,
-						Protocol:      types.ProtocolTCP,
-						SchemaVersion: config.SchemaVersion,
-						Tags: []string{
-							"scanner:" + scanner,
-							"mitre:T1595",
-						},
-						ServiceData: scanData,
-					},
-				)
-			}
-		},
+	ctx := r.Context()
+	_ = s.events.Publish(
+		ctx, requestEvent(sess, r, body, sw.status),
 	)
+	s.publishExploit(ctx, sess, map[string]string{
+		"method": r.Method, "target": r.RequestURI,
+	}, requestExploits(r, body))
+	s.publishLogins(
+		ctx, sess, r.URL.Path,
+		submittedLogins(r, body, sw.status),
+	)
+	s.publishScan(ctx, sess, r)
+}
+
+func (s *HTTPService) startSession(
+	srcIP string, srcPort int,
+) *types.Session {
+	return s.tracker.Start(
+		s.cfg.Sensor.ID, types.ServiceHTTP,
+		srcIP, srcPort, s.cfg.HTTP.Port,
+	)
+}
+
+func (s *HTTPService) recordRejected(
+	ctx context.Context, conn net.Conn, raw []byte,
+) {
+	srcIP, srcPort := types.RemoteAddr(conn)
+	if !s.limiter.Allow(srcIP) {
+		return
+	}
+
+	sess := s.startSession(srcIP, srcPort)
+	defer s.tracker.End(sess.ID)
+
+	data := map[string]any{"malformed": true, "raw": string(raw)}
+	_ = s.events.Publish(ctx, event.New(
+		sess, types.EventRequest, data, "malformed-request",
+	))
+	s.publishExploit(ctx, sess, data, exploitTags(string(raw)))
+}
+
+func requestEvent(
+	sess *types.Session, r *http.Request, body []byte, status int,
+) *types.Event {
+	headers := make(
+		map[string]string, len(r.Header),
+	)
+	for k, v := range r.Header {
+		headers[k] = strings.Join(v, "; ")
+	}
+
+	return event.New(sess, types.EventRequest, map[string]any{
+		"method":     r.Method,
+		"host":       r.Host,
+		fieldPath:    r.URL.Path,
+		"query":      r.URL.RawQuery,
+		"headers":    headers,
+		"body":       string(body),
+		"status":     status,
+		"user_agent": r.UserAgent(),
+	})
+}
+
+func (s *HTTPService) publishLogins(
+	ctx context.Context,
+	sess *types.Session,
+	path string,
+	logins []login,
+) {
+	for _, attempt := range logins {
+		kind := types.EventLoginFailed
+		if attempt.granted {
+			kind = types.EventLoginSuccess
+		}
+
+		s.tracker.SetLogin(
+			sess.ID, attempt.granted, attempt.username, "",
+		)
+		if s.events.Publish(ctx, event.New(
+			sess, kind, map[string]string{
+				"username":    attempt.username,
+				"password":    attempt.password,
+				"auth_method": attempt.method,
+				fieldPath:     path,
+			},
+		)) != nil {
+			return
+		}
+	}
+}
+
+func (s *HTTPService) publishScan(
+	ctx context.Context, sess *types.Session, r *http.Request,
+) {
+	scanner := DetectScanner(r.UserAgent())
+	if scanner == "" {
+		return
+	}
+
+	_ = s.events.Publish(ctx, event.New(
+		sess, types.EventScan, map[string]string{
+			"scanner":    scanner,
+			"user_agent": r.UserAgent(),
+			fieldPath:    r.URL.Path,
+		},
+		"scanner:"+scanner, "mitre:T1595",
+	))
 }
 
 func parseHTTPAddr(

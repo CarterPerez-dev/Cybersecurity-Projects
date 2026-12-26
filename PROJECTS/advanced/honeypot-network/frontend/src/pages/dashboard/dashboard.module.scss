@@ -27,10 +27,16 @@
 .metrics {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
+  gap: 1px;
+  background: var(--border-hard);
   border: 1px solid var(--border-hard);
 
-  > *:not(:last-child) {
-    border-right: 1px solid var(--border-hard);
+  > * {
+    background: var(--bg-base);
+  }
+
+  @include narrow {
+    grid-template-columns: repeat(2, 1fr);
   }
 }
 
@@ -38,12 +44,20 @@
   display: grid;
   grid-template-columns: 1.5fr 1fr;
   gap: var(--space-32);
+
+  @include narrow {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .row {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--space-32);
+
+  @include narrow {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .panel {

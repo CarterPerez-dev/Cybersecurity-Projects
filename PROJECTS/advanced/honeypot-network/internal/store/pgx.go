@@ -6,42 +6,137 @@ PostgreSQL implementation of all repository interfaces using pgxpool
 
 Manages a connection pool with tuned settings for high-throughput
 event ingestion. Uses batch inserts for bulk operations and prepared
-statements for frequent queries. Partition creation for time-ranged
-tables is handled automatically on insert.
+statements for frequent queries. Partitioned tables only accept rows
+for the months that EnsurePartitions has created, which are the current
+one and the two after it, so it has to run again before those are over.
+Sensors that share a database may create a partition at the same moment.
+IF NOT EXISTS does not prevent that, and the second one gets an error
+that means the partition is there.
+
+A batch is one transaction. The indicators of an event are written in
+sorted order, so two workers that touch the same rows lock them in the
+same order and cannot deadlock. The content of a captured file is kept
+once per SHA-256 hash.
 */
 
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/CarterPerez-dev/hive/internal/config"
 	"github.com/CarterPerez-dev/hive/pkg/types"
 )
 
+var partitionedTables = []string{"events", "sessions", "credentials"}
+
+const insertEvent = `
+	INSERT INTO events (
+		id, session_id, sensor_id, timestamp, received_at,
+		service_type, event_type, source_ip, source_port,
+		dest_port, protocol, schema_version, tags, service_data,
+		country_code, country, city, latitude, longitude, asn, org
+	) VALUES (
+		$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+		$14, $15, $16, $17, $18, $19, $20, $21
+	)`
+
+const eventColumns = `
+	id, session_id, sensor_id, timestamp, received_at,
+	service_type, event_type, source_ip, source_port,
+	dest_port, schema_version, tags, service_data,
+	country_code IS NOT NULL, COALESCE(country_code, ''),
+	COALESCE(country, ''), COALESCE(city, ''),
+	COALESCE(latitude, 0), COALESCE(longitude, 0),
+	COALESCE(asn, 0), COALESCE(org, '')`
+
+const sessionColumns = `
+	id, sensor_id, started_at, ended_at, service_type,
+	source_ip, source_port, dest_port, client_version,
+	login_success, username, command_count,
+	ARRAY(
+		SELECT DISTINCT technique_id
+		FROM mitre_detections
+		WHERE session_id = sessions.id
+		ORDER BY technique_id
+	), threat_score, tags`
+
+const iocColumns = `
+	id, type, value, first_seen, last_seen,
+	sight_count, confidence, source, tags`
+
+const upsertAttacker = `
+	INSERT INTO attackers (
+		ip, first_seen, last_seen, total_events,
+		total_sessions, country_code, country, city,
+		latitude, longitude, asn, org,
+		threat_score, tool_family, tags
+	) VALUES (
+		$1, $2, $3, $4, $5, $6, $7, $8,
+		$9, $10, $11, $12, $13, $14, $15
+	)
+	ON CONFLICT (ip) DO UPDATE SET
+		last_seen = EXCLUDED.last_seen,
+		total_events = attackers.total_events + EXCLUDED.total_events,
+		total_sessions = attackers.total_sessions + EXCLUDED.total_sessions,
+		country_code = CASE WHEN EXCLUDED.country_code = ''
+			THEN attackers.country_code ELSE EXCLUDED.country_code END,
+		country = CASE WHEN EXCLUDED.country_code = ''
+			THEN attackers.country ELSE EXCLUDED.country END,
+		city = CASE WHEN EXCLUDED.country_code = ''
+			THEN attackers.city ELSE EXCLUDED.city END,
+		latitude = CASE WHEN EXCLUDED.country_code = ''
+			THEN attackers.latitude ELSE EXCLUDED.latitude END,
+		longitude = CASE WHEN EXCLUDED.country_code = ''
+			THEN attackers.longitude ELSE EXCLUDED.longitude END,
+		asn = CASE WHEN EXCLUDED.asn = 0
+			THEN attackers.asn ELSE EXCLUDED.asn END,
+		org = CASE WHEN EXCLUDED.asn = 0
+			THEN attackers.org ELSE EXCLUDED.org END,
+		threat_score = GREATEST(attackers.threat_score, EXCLUDED.threat_score),
+		tool_family = COALESCE(
+			NULLIF(EXCLUDED.tool_family, ''), attackers.tool_family
+		),
+		tags = EXCLUDED.tags`
+
+const upsertIOC = `
+	INSERT INTO iocs (
+		type, value, first_seen, last_seen,
+		sight_count, confidence, source, tags
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	ON CONFLICT (type, value) DO UPDATE SET
+		last_seen = EXCLUDED.last_seen,
+		sight_count = iocs.sight_count + 1,
+		confidence = GREATEST(iocs.confidence, EXCLUDED.confidence),
+		tags = ARRAY(
+			SELECT DISTINCT tag
+			FROM unnest(iocs.tags || EXCLUDED.tags) AS tag
+			ORDER BY tag
+		)`
+
 type PgxStore struct {
 	pool *pgxpool.Pool
 }
 
 func NewPgxStore(
-	ctx context.Context, dsn string,
+	ctx context.Context, cfg config.DatabaseConfig,
 ) (*PgxStore, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
+	poolCfg, err := poolConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("parsing dsn: %w", err)
 	}
 
-	cfg.MinConns = int32(config.DefaultDBPoolMin)
-	cfg.MaxConns = int32(config.DefaultDBPoolMax)
-	cfg.MaxConnIdleTime = config.DefaultDBIdleTimeout
-
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("creating pool: %w", err)
 	}
@@ -54,28 +149,37 @@ func NewPgxStore(
 	return &PgxStore{pool: pool}, nil
 }
 
+func poolConfig(cfg config.DatabaseConfig) (*pgxpool.Config, error) {
+	pool, err := pgxpool.ParseConfig(cfg.DSN)
+	if err != nil {
+		return nil, err
+	}
+
+	pool.MinConns = int32(cfg.PoolMin)
+	pool.MaxConns = int32(cfg.PoolMax)
+	pool.MaxConnIdleTime = cfg.IdleTimeout
+	pool.ConnConfig.ConnectTimeout = cfg.ConnTimeout
+	return pool, nil
+}
+
 func (s *PgxStore) Close() {
 	s.pool.Close()
 }
 
 func (s *PgxStore) EnsurePartitions(
-	ctx context.Context,
+	ctx context.Context, now time.Time,
 ) error {
-	now := time.Now().UTC()
-	months := []time.Time{
-		time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC),
-		time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, time.UTC),
-		time.Date(now.Year(), now.Month()+2, 1, 0, 0, 0, 0, time.UTC),
-	}
+	now = now.UTC()
 
-	for _, start := range months {
-		end := time.Date(
-			start.Year(), start.Month()+1, 1,
+	for ahead := range time.Month(config.DefaultPartitionMonths) {
+		start := time.Date(
+			now.Year(), now.Month()+ahead, 1,
 			0, 0, 0, 0, time.UTC,
 		)
+		end := start.AddDate(0, 1, 0)
 		suffix := start.Format("y2006m01")
 
-		for _, table := range []string{"events", "sessions"} {
+		for _, table := range partitionedTables {
 			query := fmt.Sprintf(
 				`CREATE TABLE IF NOT EXISTS %s_%s
 				PARTITION OF %s
@@ -84,7 +188,8 @@ func (s *PgxStore) EnsurePartitions(
 				start.Format(time.DateOnly),
 				end.Format(time.DateOnly),
 			)
-			if _, err := s.pool.Exec(ctx, query); err != nil {
+			_, err := s.pool.Exec(ctx, query)
+			if err != nil && !isDuplicateTable(err) {
 				return fmt.Errorf(
 					"creating partition %s_%s: %w",
 					table, suffix, err,
@@ -96,53 +201,58 @@ func (s *PgxStore) EnsurePartitions(
 	return nil
 }
 
-func (s *PgxStore) InsertEvent(
-	ctx context.Context, ev *types.Event,
+func isDuplicateTable(err error) bool {
+	const duplicateTable = "42P07"
+
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == duplicateTable
+}
+
+func (s *PgxStore) UpsertSensor(
+	ctx context.Context, sensor *types.Sensor,
 ) error {
-	tags := ev.Tags
-	if tags == nil {
-		tags = []string{}
-	}
-
-	var geoCountryCode, geoCountry, geoCity, geoOrg *string
-	var geoLat, geoLon *float64
-	var geoASN *int
-
-	if ev.Geo != nil {
-		geoCountryCode = &ev.Geo.CountryCode
-		geoCountry = &ev.Geo.Country
-		geoCity = &ev.Geo.City
-		geoLat = &ev.Geo.Latitude
-		geoLon = &ev.Geo.Longitude
-		geoASN = &ev.Geo.ASN
-		geoOrg = &ev.Geo.Org
-	}
-
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO events (
-			id, session_id, sensor_id, timestamp, received_at,
-			service_type, event_type, source_ip, source_port,
-			dest_port, protocol, schema_version,
-			country_code, country, city, latitude, longitude,
-			asn, org, tags, service_data
-		) VALUES (
-			$1, $2, $3, $4, $5,
-			$6, $7, $8, $9,
-			$10, $11, $12,
-			$13, $14, $15, $16, $17,
-			$18, $19, $20, $21
-		)`,
+		INSERT INTO sensors (
+			id, hostname, region, services, started_at, status
+		) VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (id) DO UPDATE SET
+			hostname = EXCLUDED.hostname,
+			region = EXCLUDED.region,
+			services = EXCLUDED.services,
+			started_at = EXCLUDED.started_at,
+			status = EXCLUDED.status`,
+		sensor.ID, sensor.Hostname, sensor.Region,
+		orEmpty(sensor.Services), sensor.StartedAt, sensor.Status,
+	)
+	if err != nil {
+		return fmt.Errorf("upserting sensor: %w", err)
+	}
+	return nil
+}
+
+func eventValues(ev *types.Event) []any {
+	values := []any{
 		ev.ID, ev.SessionID, ev.SensorID,
 		ev.Timestamp, ev.ReceivedAt,
 		ev.ServiceType.String(), ev.EventType.String(),
-		ev.SourceIP, ev.SourcePort,
-		ev.DestPort, ev.Protocol.String(),
-		ev.SchemaVersion,
-		geoCountryCode, geoCountry, geoCity,
-		geoLat, geoLon,
-		geoASN, geoOrg,
-		tags, ev.ServiceData,
+		ev.SourceIP, ev.SourcePort, ev.DestPort,
+		ev.Protocol.String(), ev.SchemaVersion,
+		orEmpty(ev.Tags), cleanJSON(ev.ServiceData),
+	}
+	if ev.Geo == nil {
+		return append(values, nil, nil, nil, nil, nil, nil, nil)
+	}
+	return append(values,
+		ev.Geo.CountryCode, ev.Geo.Country, ev.Geo.City,
+		ev.Geo.Latitude, ev.Geo.Longitude,
+		ev.Geo.ASN, ev.Geo.Org,
 	)
+}
+
+func (s *PgxStore) InsertEvent(
+	ctx context.Context, ev *types.Event,
+) error {
+	_, err := s.pool.Exec(ctx, insertEvent, eventValues(ev)...)
 	if err != nil {
 		return fmt.Errorf("inserting event: %w", err)
 	}
@@ -155,44 +265,7 @@ func (s *PgxStore) InsertBatch(
 ) error {
 	batch := &pgx.Batch{}
 	for _, ev := range evs {
-		var geoCountryCode, geoCountry, geoCity, geoOrg *string
-		var geoLat, geoLon *float64
-		var geoASN *int
-
-		if ev.Geo != nil {
-			geoCountryCode = &ev.Geo.CountryCode
-			geoCountry = &ev.Geo.Country
-			geoCity = &ev.Geo.City
-			geoLat = &ev.Geo.Latitude
-			geoLon = &ev.Geo.Longitude
-			geoASN = &ev.Geo.ASN
-			geoOrg = &ev.Geo.Org
-		}
-
-		batch.Queue(`
-			INSERT INTO events (
-				id, session_id, sensor_id, timestamp,
-				received_at, service_type, event_type,
-				source_ip, source_port, dest_port, protocol,
-				schema_version,
-				country_code, country, city,
-				latitude, longitude, asn, org,
-				tags, service_data
-			) VALUES (
-				$1, $2, $3, $4, $5, $6, $7,
-				$8, $9, $10, $11, $12,
-				$13, $14, $15, $16, $17, $18, $19,
-				$20, $21
-			)`,
-			ev.ID, ev.SessionID, ev.SensorID,
-			ev.Timestamp, ev.ReceivedAt,
-			ev.ServiceType.String(), ev.EventType.String(),
-			ev.SourceIP, ev.SourcePort, ev.DestPort,
-			ev.Protocol.String(), ev.SchemaVersion,
-			geoCountryCode, geoCountry, geoCity,
-			geoLat, geoLon, geoASN, geoOrg,
-			ev.Tags, ev.ServiceData,
-		)
+		batch.Queue(insertEvent, eventValues(ev)...)
 	}
 
 	br := s.pool.SendBatch(ctx, batch)
@@ -207,70 +280,55 @@ func (s *PgxStore) InsertBatch(
 	return nil
 }
 
-func (s *PgxStore) FindByIP(
+func (s *PgxStore) ListEvents(
 	ctx context.Context, ip string, limit, offset int,
-) ([]*types.Event, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, session_id, sensor_id, timestamp,
-			received_at, service_type, event_type,
-			source_ip, source_port, dest_port,
-			tags, service_data
-		FROM events
-		WHERE source_ip = $1
-		ORDER BY timestamp DESC
-		LIMIT $2 OFFSET $3`,
-		ip, limit, offset,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("querying events by ip: %w", err)
+) ([]*types.Event, int64, error) {
+	const newestFirst = "timestamp DESC, id DESC"
+	if ip == "" {
+		return s.pageEvents(ctx, "TRUE", newestFirst, limit, offset)
 	}
-	defer rows.Close()
-
-	return scanEvents(rows)
+	return s.pageEvents(
+		ctx, "source_ip = $1", newestFirst, limit, offset, ip,
+	)
 }
 
-func (s *PgxStore) FindBySession(
-	ctx context.Context, sessionID string,
-) ([]*types.Event, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, session_id, sensor_id, timestamp,
-			received_at, service_type, event_type,
-			source_ip, source_port, dest_port,
-			tags, service_data
-		FROM events
-		WHERE session_id = $1
-		ORDER BY timestamp ASC`,
-		sessionID,
+func (s *PgxStore) ListSessionEvents(
+	ctx context.Context, sessionID string, limit, offset int,
+) ([]*types.Event, int64, error) {
+	return s.pageEvents(
+		ctx, "session_id = $1", "timestamp, id",
+		limit, offset, sessionID,
 	)
-	if err != nil {
-		return nil, fmt.Errorf(
-			"querying events by session: %w", err,
-		)
-	}
-	defer rows.Close()
-
-	return scanEvents(rows)
 }
 
-func (s *PgxStore) RecentEvents(
-	ctx context.Context, limit int,
-) ([]*types.Event, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, session_id, sensor_id, timestamp,
-			received_at, service_type, event_type,
-			source_ip, source_port, dest_port,
-			tags, service_data
-		FROM events
-		ORDER BY timestamp DESC
-		LIMIT $1`,
-		limit,
+func (s *PgxStore) pageEvents(
+	ctx context.Context,
+	where, order string,
+	limit, offset int,
+	args ...any,
+) ([]*types.Event, int64, error) {
+	var total int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM events WHERE `+where, args...,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting events: %w", err)
+	}
+
+	query := fmt.Sprintf(
+		`SELECT %s FROM events WHERE %s
+		ORDER BY %s LIMIT $%d OFFSET $%d`,
+		eventColumns, where, order, len(args)+1, len(args)+2,
+	)
+	rows, err := s.pool.Query(
+		ctx, query, append(args, limit, offset)...,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("querying recent events: %w", err)
+		return nil, 0, fmt.Errorf("listing events: %w", err)
 	}
 	defer rows.Close()
 
-	return scanEvents(rows)
+	events, err := scanEvents(rows)
+	return events, total, err
 }
 
 func (s *PgxStore) CountByService(
@@ -306,11 +364,10 @@ func (s *PgxStore) CountByCountry(
 	ctx context.Context, since time.Time,
 ) (map[string]int64, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT COALESCE(country_code, 'unknown'), COUNT(*)
+		SELECT COALESCE(NULLIF(country_code, ''), 'unknown'), COUNT(*)
 		FROM events
 		WHERE timestamp >= $1
-		GROUP BY country_code
-		ORDER BY COUNT(*) DESC`,
+		GROUP BY 1`,
 		since,
 	)
 	if err != nil {
@@ -341,45 +398,36 @@ func (s *PgxStore) TotalCount(
 	return count, err
 }
 
-func (s *PgxStore) InsertSession(
+func (s *PgxStore) SaveSession(
 	ctx context.Context, sess *types.Session,
 ) error {
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO sessions (
-			id, sensor_id, started_at, service_type,
-			source_ip, source_port, dest_port,
-			client_version, login_success, username
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		sess.ID, sess.SensorID, sess.StartedAt,
+			id, sensor_id, started_at, ended_at, service_type,
+			source_ip, source_port, dest_port, client_version,
+			login_success, username, command_count,
+			threat_score, tags
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7,
+			$8, $9, $10, $11, $12, $13, $14
+		)
+		ON CONFLICT (id, started_at) DO UPDATE SET
+			ended_at = EXCLUDED.ended_at,
+			client_version = EXCLUDED.client_version,
+			login_success = EXCLUDED.login_success,
+			username = EXCLUDED.username,
+			command_count = EXCLUDED.command_count,
+			threat_score = EXCLUDED.threat_score,
+			tags = EXCLUDED.tags`,
+		sess.ID, sess.SensorID, sess.StartedAt, sess.EndedAt,
 		sess.ServiceType.String(),
 		sess.SourceIP, sess.SourcePort, sess.DestPort,
-		sess.ClientVersion, sess.LoginSuccess, sess.Username,
+		cleanText(sess.ClientVersion), sess.LoginSuccess,
+		cleanText(sess.Username), sess.CommandCount,
+		sess.ThreatScore, orEmpty(sess.Tags),
 	)
 	if err != nil {
-		return fmt.Errorf("inserting session: %w", err)
-	}
-	return nil
-}
-
-func (s *PgxStore) UpdateSession(
-	ctx context.Context, sess *types.Session,
-) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE sessions SET
-			ended_at = $2,
-			login_success = $3,
-			username = $4,
-			command_count = $5,
-			mitre_techniques = $6,
-			threat_score = $7,
-			tags = $8
-		WHERE id = $1`,
-		sess.ID, sess.EndedAt, sess.LoginSuccess,
-		sess.Username, sess.CommandCount,
-		sess.MITRETechniques, sess.ThreatScore, sess.Tags,
-	)
-	if err != nil {
-		return fmt.Errorf("updating session: %w", err)
+		return fmt.Errorf("saving session: %w", err)
 	}
 	return nil
 }
@@ -388,10 +436,7 @@ func (s *PgxStore) GetSession(
 	ctx context.Context, id string,
 ) (*types.Session, error) {
 	row := s.pool.QueryRow(ctx, `
-		SELECT id, sensor_id, started_at, ended_at,
-			service_type, source_ip, source_port, dest_port,
-			client_version, login_success, username,
-			command_count, mitre_techniques, threat_score, tags
+		SELECT `+sessionColumns+`
 		FROM sessions
 		WHERE id = $1`,
 		id,
@@ -407,12 +452,7 @@ func (s *PgxStore) ListSessions(
 ) ([]*types.Session, int64, error) {
 	var total int64
 	countQuery := `SELECT COUNT(*) FROM sessions`
-	listQuery := `
-		SELECT id, sensor_id, started_at, ended_at,
-			service_type, source_ip, source_port, dest_port,
-			client_version, login_success, username,
-			command_count, mitre_techniques, threat_score, tags
-		FROM sessions`
+	listQuery := `SELECT ` + sessionColumns + ` FROM sessions`
 
 	if service != "" {
 		countQuery += ` WHERE service_type = $1`
@@ -461,10 +501,7 @@ func (s *PgxStore) ActiveSessions(
 	ctx context.Context,
 ) ([]*types.Session, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, sensor_id, started_at, ended_at,
-			service_type, source_ip, source_port, dest_port,
-			client_version, login_success, username,
-			command_count, mitre_techniques, threat_score, tags
+		SELECT `+sessionColumns+`
 		FROM sessions
 		WHERE ended_at IS NULL
 		ORDER BY started_at DESC`,
@@ -482,33 +519,12 @@ func (s *PgxStore) ActiveSessions(
 func (s *PgxStore) UpsertAttacker(
 	ctx context.Context, a *types.Attacker,
 ) error {
-	tags := a.Tags
-	if tags == nil {
-		tags = []string{}
-	}
-
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO attackers (
-			ip, first_seen, last_seen, total_events,
-			total_sessions, country_code, country, city,
-			latitude, longitude, asn, org,
-			threat_score, tool_family, tags
-		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8,
-			$9, $10, $11, $12, $13, $14, $15
-		)
-		ON CONFLICT (ip) DO UPDATE SET
-			last_seen = EXCLUDED.last_seen,
-			total_events = attackers.total_events + EXCLUDED.total_events,
-			total_sessions = attackers.total_sessions + EXCLUDED.total_sessions,
-			threat_score = GREATEST(attackers.threat_score, EXCLUDED.threat_score),
-			tool_family = COALESCE(EXCLUDED.tool_family, attackers.tool_family),
-			tags = EXCLUDED.tags`,
+	_, err := s.pool.Exec(ctx, upsertAttacker,
 		a.IP, a.FirstSeen, a.LastSeen, a.TotalEvents,
 		a.TotalSessions, a.Geo.CountryCode, a.Geo.Country,
 		a.Geo.City, a.Geo.Latitude, a.Geo.Longitude,
 		a.Geo.ASN, a.Geo.Org,
-		a.ThreatScore, a.ToolFamily, tags,
+		a.ThreatScore, a.ToolFamily, orEmpty(a.Tags),
 	)
 	if err != nil {
 		return fmt.Errorf("upserting attacker: %w", err)
@@ -548,7 +564,14 @@ func (s *PgxStore) GetAttackerByIP(
 
 func (s *PgxStore) TopAttackers(
 	ctx context.Context, since time.Time, limit, offset int,
-) ([]*types.Attacker, error) {
+) ([]*types.Attacker, int64, error) {
+	var total int64
+	if err := s.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM attackers WHERE last_seen >= $1`, since,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("counting attackers: %w", err)
+	}
+
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, ip, first_seen, last_seen, total_events,
 			total_sessions, country_code, country, city,
@@ -556,42 +579,71 @@ func (s *PgxStore) TopAttackers(
 			threat_score, tool_family, tags
 		FROM attackers
 		WHERE last_seen >= $1
-		ORDER BY threat_score DESC, total_events DESC
+		ORDER BY threat_score DESC, total_events DESC, id
 		LIMIT $2 OFFSET $3`,
 		since, limit, offset,
 	)
 	if err != nil {
-		return nil, fmt.Errorf(
+		return nil, 0, fmt.Errorf(
 			"querying top attackers: %w", err,
 		)
 	}
 	defer rows.Close()
 
-	var attackers []*types.Attacker
+	attackers := []*types.Attacker{}
 	for rows.Next() {
 		a, err := scanAttackerRow(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		attackers = append(attackers, a)
 	}
-	return attackers, rows.Err()
+	return attackers, total, rows.Err()
 }
 
 func (s *PgxStore) InsertCredential(
 	ctx context.Context, c *types.Credential,
 ) error {
+	password := c.Password
+	if password != nil {
+		password = new(cleanText(*password))
+	}
+
 	_, err := s.pool.Exec(ctx, `
 		INSERT INTO credentials (
 			session_id, timestamp, service_type, source_ip,
 			username, password, public_key, auth_method, success
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		c.SessionID, c.Timestamp, c.ServiceType.String(),
-		c.SourceIP, c.Username, c.Password,
-		c.PublicKey, c.AuthMethod, c.Success,
+		c.SourceIP, indexedText(c.Username), password,
+		cleanText(c.PublicKey), c.AuthMethod, c.Success,
 	)
 	if err != nil {
 		return fmt.Errorf("inserting credential: %w", err)
+	}
+	return nil
+}
+
+func (s *PgxStore) InsertFile(
+	ctx context.Context, f *types.CapturedFile,
+) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO captured_files (
+			session_id, timestamp, source_ip, service,
+			filename, size, sha256, md5, mime_type, content
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9,
+			CASE WHEN EXISTS (
+				SELECT 1 FROM captured_files
+				WHERE sha256 = $7 AND content IS NOT NULL
+			) THEN NULL ELSE $10::bytea END
+		)`,
+		f.SessionID, f.Timestamp, f.SourceIP, f.Service.String(),
+		cleanText(f.Filename), f.Size, f.SHA256, f.MD5,
+		f.MimeType, f.Content,
+	)
+	if err != nil {
+		return fmt.Errorf("inserting captured file: %w", err)
 	}
 	return nil
 }
@@ -618,6 +670,7 @@ func (s *PgxStore) TopPasswords(
 	rows, err := s.pool.Query(ctx, `
 		SELECT password, COUNT(*) as cnt
 		FROM credentials
+		WHERE password IS NOT NULL
 		GROUP BY password
 		ORDER BY cnt DESC
 		LIMIT $1`, limit)
@@ -648,6 +701,7 @@ func (s *PgxStore) TopPairs(
 	rows, err := s.pool.Query(ctx, `
 		SELECT username, password, COUNT(*) as cnt
 		FROM credentials
+		WHERE password IS NOT NULL
 		GROUP BY username, password
 		ORDER BY cnt DESC
 		LIMIT $1`,
@@ -671,26 +725,35 @@ func (s *PgxStore) TopPairs(
 	return results, rows.Err()
 }
 
-func (s *PgxStore) UpsertIOC(
-	ctx context.Context, ioc *types.IOC,
+func (s *PgxStore) UpsertIOCs(
+	ctx context.Context, iocs []*types.IOC,
 ) error {
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO iocs (
-			type, value, first_seen, last_seen,
-			sight_count, confidence, source, tags
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (type, value) DO UPDATE SET
-			last_seen = EXCLUDED.last_seen,
-			sight_count = iocs.sight_count + 1,
-			confidence = GREATEST(iocs.confidence, EXCLUDED.confidence)`,
-		ioc.Type.String(), ioc.Value, ioc.FirstSeen,
-		ioc.LastSeen, ioc.SightCount,
-		ioc.Confidence, ioc.Source, ioc.Tags,
-	)
-	if err != nil {
-		return fmt.Errorf("upserting ioc: %w", err)
+	batch := &pgx.Batch{}
+	for _, ioc := range slices.SortedFunc(
+		slices.Values(iocs), compareIOCs,
+	) {
+		batch.Queue(upsertIOC,
+			ioc.Type.String(), ioc.Value, ioc.FirstSeen,
+			ioc.LastSeen, ioc.SightCount,
+			ioc.Confidence, ioc.Source, orEmpty(ioc.Tags),
+		)
+	}
+
+	br := s.pool.SendBatch(ctx, batch)
+	defer func() { _ = br.Close() }()
+
+	for range iocs {
+		if _, err := br.Exec(); err != nil {
+			return fmt.Errorf("upserting iocs: %w", err)
+		}
 	}
 	return nil
+}
+
+func compareIOCs(a, b *types.IOC) int {
+	return cmp.Or(
+		cmp.Compare(a.Type, b.Type), cmp.Compare(a.Value, b.Value),
+	)
 }
 
 func (s *PgxStore) ListIOCs(
@@ -704,8 +767,7 @@ func (s *PgxStore) ListIOCs(
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, type, value, first_seen, last_seen,
-			sight_count, confidence, source, tags
+		SELECT `+iocColumns+`
 		FROM iocs
 		ORDER BY last_seen DESC
 		LIMIT $1 OFFSET $2`,
@@ -716,7 +778,35 @@ func (s *PgxStore) ListIOCs(
 	}
 	defer rows.Close()
 
-	var iocs []*types.IOC
+	iocs, err := scanIOCs(rows)
+	return iocs, total, err
+}
+
+func (s *PgxStore) ExportIOCs(
+	ctx context.Context, kinds ...types.IOCType,
+) ([]*types.IOC, error) {
+	names := make([]string, len(kinds))
+	for i, kind := range kinds {
+		names[i] = kind.String()
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+iocColumns+`
+		FROM iocs
+		WHERE cardinality($1::text[]) = 0 OR type::text = ANY($1)
+		ORDER BY last_seen DESC`,
+		names,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("exporting iocs: %w", err)
+	}
+	defer rows.Close()
+
+	return scanIOCs(rows)
+}
+
+func scanIOCs(rows pgx.Rows) ([]*types.IOC, error) {
+	iocs := []*types.IOC{}
 	for rows.Next() {
 		var ioc types.IOC
 		var iocType string
@@ -726,12 +816,12 @@ func (s *PgxStore) ListIOCs(
 			&ioc.SightCount, &ioc.Confidence,
 			&ioc.Source, &ioc.Tags,
 		); err != nil {
-			return nil, 0, fmt.Errorf("scanning ioc: %w", err)
+			return nil, fmt.Errorf("scanning ioc: %w", err)
 		}
 		ioc.Type, _ = types.ParseIOCType(iocType)
 		iocs = append(iocs, &ioc)
 	}
-	return iocs, total, rows.Err()
+	return iocs, rows.Err()
 }
 
 func (s *PgxStore) InsertDetection(
@@ -822,21 +912,28 @@ func (s *PgxStore) RecentDetections(
 }
 
 func scanEvents(rows pgx.Rows) ([]*types.Event, error) {
-	var events []*types.Event
+	events := []*types.Event{}
 	for rows.Next() {
 		var ev types.Event
+		var geo types.GeoInfo
 		var svc, evt string
+		var located bool
 		if err := rows.Scan(
 			&ev.ID, &ev.SessionID, &ev.SensorID,
 			&ev.Timestamp, &ev.ReceivedAt,
 			&svc, &evt,
 			&ev.SourceIP, &ev.SourcePort, &ev.DestPort,
-			&ev.Tags, &ev.ServiceData,
+			&ev.SchemaVersion, &ev.Tags, &ev.ServiceData,
+			&located, &geo.CountryCode, &geo.Country, &geo.City,
+			&geo.Latitude, &geo.Longitude, &geo.ASN, &geo.Org,
 		); err != nil {
 			return nil, fmt.Errorf("scanning event: %w", err)
 		}
 		ev.ServiceType, _ = types.ParseServiceType(svc)
 		ev.EventType, _ = types.ParseEventType(evt)
+		if located {
+			ev.Geo = &geo
+		}
 		events = append(events, &ev)
 	}
 	return events, rows.Err()
@@ -860,7 +957,7 @@ func scanSession(row pgx.Row) (*types.Session, error) {
 }
 
 func scanSessions(rows pgx.Rows) ([]*types.Session, error) {
-	var sessions []*types.Session
+	sessions := []*types.Session{}
 	for rows.Next() {
 		var s types.Session
 		var svc string
@@ -911,6 +1008,13 @@ func scanAttackerRow(
 		return nil, fmt.Errorf("scanning attacker: %w", err)
 	}
 	return &a, nil
+}
+
+func orEmpty(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
 }
 
 var _ json.Marshaler = (*types.ServiceType)(nil)
