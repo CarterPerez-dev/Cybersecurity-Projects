@@ -26,8 +26,12 @@ microsPerSecond = 1_000_000
 httpOkStatusCode :: Int
 httpOkStatusCode = 200
 
+-- Warp closes an HTTP/2 connection that carried no bytes for tcConnectionIdle,
+-- even while a request on it is waiting for the backend. The 504 for a silent
+-- backend gets out only if that is longer than tcUpstreamReadSeconds.
 data TimeoutConfig = TimeoutConfig
-  { tcHttpIdle            :: !Int
+  { tcConnectionIdle      :: !Int
+  , tcHttpIdle            :: !Int
   , tcWebSocketTunnel     :: !Int
   , tcStreamingResponse   :: !Int
   , tcUpstreamReadSeconds :: !Int
@@ -36,7 +40,8 @@ data TimeoutConfig = TimeoutConfig
 
 defaultTimeoutConfig :: TimeoutConfig
 defaultTimeoutConfig = TimeoutConfig
-  { tcHttpIdle            = 60
+  { tcConnectionIdle      = 35
+  , tcHttpIdle            = 60
   , tcWebSocketTunnel     = 3600
   , tcStreamingResponse   = 3600
   , tcUpstreamReadSeconds = 30

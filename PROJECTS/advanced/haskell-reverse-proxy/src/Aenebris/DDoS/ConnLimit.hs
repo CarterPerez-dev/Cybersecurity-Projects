@@ -8,6 +8,7 @@ ConnLimit.hs
 module Aenebris.DDoS.ConnLimit
   ( ConnLimiter
   , ConnLimitConfig(..)
+  , Slot
   , defaultConnLimitConfig
   , newConnLimiter
   , tryAcquire
@@ -28,10 +29,13 @@ import Control.Concurrent.STM
   , readTVar
   , writeTVar
   )
+import Control.Monad (when)
 import Aenebris.Net.IP (sockAddrToIPBytes)
 import Data.ByteString (ByteString)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Set (Set)
+import qualified Data.Set as Set
 import Network.Socket (SockAddr)
 
 defaultPerIPLimit :: Int
@@ -44,45 +48,55 @@ data ConnLimitConfig = ConnLimitConfig
 defaultConnLimitConfig :: ConnLimitConfig
 defaultConnLimitConfig = ConnLimitConfig { clcPerIPLimit = defaultPerIPLimit }
 
+-- The port of the listener and the address of the client. A client can use
+-- one source port for two listeners, so its address alone may stand for two
+-- connections.
+type Slot = (Int, SockAddr)
+
+-- Warp runs the close hook for refused connections as well. Only a slot that
+-- is in here was let in and may be given back.
 data ConnLimiter = ConnLimiter
-  { clCounts :: TVar (Map ByteString Int)
+  { clHeld   :: TVar (Map ByteString (Set Slot))
   , clConfig :: !ConnLimitConfig
   }
 
 newConnLimiter :: ConnLimitConfig -> IO ConnLimiter
 newConnLimiter cfg = do
-  tv <- newTVarIO Map.empty
-  pure ConnLimiter { clCounts = tv, clConfig = cfg }
+  held <- newTVarIO Map.empty
+  pure ConnLimiter { clHeld = held, clConfig = cfg }
 
-tryAcquire :: ConnLimiter -> ByteString -> STM Bool
-tryAcquire ConnLimiter{..} ip = do
-  m <- readTVar clCounts
-  let current = Map.findWithDefault 0 ip m
-      limit = clcPerIPLimit clConfig
-  if current >= limit
-    then pure False
-    else do
-      writeTVar clCounts (Map.insert ip (current + 1) m)
-      pure True
+tryAcquire :: ConnLimiter -> Slot -> STM Bool
+tryAcquire ConnLimiter{..} slot = do
+  held <- readTVar clHeld
+  let ip     = slotIP slot
+      others = Map.findWithDefault Set.empty ip held
+      isFree = Set.size others < clcPerIPLimit clConfig
+  when isFree $
+    writeTVar clHeld (Map.insert ip (Set.insert slot others) held)
+  pure isFree
 
-release :: ConnLimiter -> ByteString -> STM ()
-release ConnLimiter{..} ip =
-  modifyTVar' clCounts (Map.update decrement ip)
+release :: ConnLimiter -> Slot -> STM ()
+release ConnLimiter{..} slot =
+  modifyTVar' clHeld (Map.update without (slotIP slot))
   where
-    decrement n
-      | n <= 1 = Nothing
-      | otherwise = Just (n - 1)
+    without slots =
+      let left = Set.delete slot slots
+      in if Set.null left then Nothing else Just left
 
 currentCount :: ConnLimiter -> ByteString -> STM Int
-currentCount ConnLimiter{..} ip = do
-  m <- readTVar clCounts
-  pure (Map.findWithDefault 0 ip m)
+currentCount ConnLimiter{..} ip =
+  maybe 0 Set.size . Map.lookup ip <$> readTVar clHeld
 
-connLimitOnOpen :: ConnLimiter -> SockAddr -> IO Bool
-connLimitOnOpen cl sa = atomically (tryAcquire cl (sockAddrToIPBytes sa))
+connLimitOnOpen :: ConnLimiter -> Int -> SockAddr -> IO Bool
+connLimitOnOpen limiter port client =
+  atomically (tryAcquire limiter (port, client))
 
-connLimitOnClose :: ConnLimiter -> SockAddr -> IO ()
-connLimitOnClose cl sa = atomically (release cl (sockAddrToIPBytes sa))
+connLimitOnClose :: ConnLimiter -> Int -> SockAddr -> IO ()
+connLimitOnClose limiter port client =
+  atomically (release limiter (port, client))
+
+slotIP :: Slot -> ByteString
+slotIP = sockAddrToIPBytes . snd
 
 ipBytesFromSockAddr :: SockAddr -> ByteString
 ipBytesFromSockAddr = sockAddrToIPBytes

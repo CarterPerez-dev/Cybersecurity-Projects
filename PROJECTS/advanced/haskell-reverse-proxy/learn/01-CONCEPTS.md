@@ -165,7 +165,7 @@ A proxy that ends such an answer politely has turned half a file into a complete
 
 Each wait has its own clock, and every piece that arrives starts a new one. An answer that does not announce its length may be a live stream, so over HTTP/1.1 its pauses may last an hour.
 
-An HTTP/2 connection has one more clock. When no byte has moved for 30 seconds, the connection ends, whatever it was waiting for. (`slowloris_seconds` in the file changes the number.) A live stream with longer pauses therefore has to send a comment line (`:`) now and then. If a server needs 30 seconds for its first byte, the connection is gone before the proxy can send an error.
+An HTTP/2 connection has one more clock. When no byte has moved for 35 seconds, the connection ends, whatever it was waiting for. (`slowloris_seconds` in the file changes the number.) A live stream with longer pauses therefore has to send a comment line (`:`) now and then. The 35 seconds are five more than a server gets for its first byte. Otherwise the connection would be gone before the proxy could send an error.
 
 On the other side, a trickle from a client must not count as progress. With `slowloris_seconds: 3`, a client that sent one header line per second was disconnected after three seconds.
 

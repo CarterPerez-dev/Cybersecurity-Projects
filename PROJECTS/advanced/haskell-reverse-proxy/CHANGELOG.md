@@ -52,8 +52,11 @@ and this project adheres to the
   as a failure.
 - The JA4H fingerprint goes to the backend in the `X-JA4H` request header, not to
   the client, and is correct for HTTP/2.
-- The `ddos` limits apply to TLS listeners as well. HTTP/2 is off when
-  `ddos.slowloris_seconds` is below 30.
+- The `ddos` limits apply to TLS listeners as well. `per_ip_connections` is exact:
+  the end of a refused connection no longer frees a slot.
+- A quiet connection is closed after 35 seconds instead of 30, so that the `504`
+  for a silent backend gets out over HTTP/2 too. HTTP/2 is off when
+  `ddos.slowloris_seconds` is 30 or less.
 - An address stays in the jail for `ddos.jail_cooldown_seconds` unless the
   honeypot or the geo rules have a time of their own.
 - Startup stops on a key that the proxy does not know or that stands twice in one

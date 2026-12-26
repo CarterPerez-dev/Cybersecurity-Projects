@@ -45,7 +45,7 @@ import Aenebris.TLS
 import Control.Concurrent (forkIO)
 import Control.Concurrent.Async (replicateConcurrently, withAsync)
 import Control.Concurrent.STM (atomically, newTVarIO, readTVarIO)
-import Control.Exception (bracket, finally, try)
+import Control.Exception (IOException, bracket, finally, try)
 import Control.Monad
   ( forM
   , forM_
@@ -83,6 +83,7 @@ import Network.HTTP2.Frame (ErrorCode(..), SettingsKey(..))
 import Network.Socket
   ( ShutdownCmd(..)
   , SockAddr(..)
+  , Socket
   , SocketOption(Linger)
   , StructLinger(..)
   , close
@@ -90,7 +91,7 @@ import Network.Socket
   , shutdown
   , tupleToHostAddress
   )
-import Network.Socket.ByteString (sendAll)
+import Network.Socket.ByteString (recv, sendAll)
 import qualified Network.TLS as TLS
 import qualified Network.TLS.Extra.Cipher as Cipher
 import Network.Wai (remoteHost, requestHeaderHost, responseLBS)
@@ -546,6 +547,17 @@ streamingSpec = describe "streaming" $ do
         `shouldReturn` replicate 20 "504"
       http2Status <$> http2 port [] [] Nothing `shouldReturn` Just "504"
 
+  it "gives a connection more time than a backend, so that the 504 gets out" $
+    tcConnectionIdle defaultTimeoutConfig
+      `shouldSatisfy` (> tcUpstreamReadSeconds defaultTimeoutConfig)
+
+  it "closes a connection that stays quiet for longer than that" $
+    withBackend stored $ \backend -> do
+      config <- proxyConfig backend []
+      withProxyTimeouts defaultTimeoutConfig { tcConnectionIdle = 1 } config $
+        \port -> connected port $ \sock ->
+          within 4 (recv sock 1) `shouldReturn` Just ""
+
   it "answers 504 when the backend does not accept the connection" $
     withFullQueue $ \crowded -> do
       backend <- Backend (loopback crowded) <$> newTVarIO []
@@ -606,7 +618,7 @@ streamingSpec = describe "streaming" $ do
     finallyMark reply released sock request =
       reply sock request `finally` writeIORef released True
 
-    shortListenerTimeout = ["ddos: {slowloris_seconds: 1}"]
+    shortListenerTimeout = ["ddos: {slowloris_seconds: 2}"]
 
     plainGet = "GET / HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n\r\n"
 
@@ -814,6 +826,15 @@ limitSpec = describe "configured limits" $ do
         eventually "the sweep" (mapM (atomically . bucketCount) limiters)
           (== [0, 0])
 
+  it "keeps exactly as many connections of an address as the limit says" $
+    withBackend ok $ \backend -> do
+      config <- proxyConfig backend ["ddos: {per_ip_connections: 2}"]
+      withProxy config $ \port -> do
+        let answered = holding 6 port $ fmap (length . filter (== "200"))
+              . mapM (fmap (either lost status) . try . (`exchange` plainGet))
+        answered `shouldReturn` 2
+        eventually "the slots to be free again" answered (== 2)
+
   it "refuses a memory budget it has no heap statistics for" $
     withBackend ok $ \backend -> do
       config <- proxyConfig backend ["ddos: {memory_shed_bytes: 1000000}"]
@@ -842,6 +863,16 @@ limitSpec = describe "configured limits" $ do
       map isJust <$> stillJailed (", " <> ownTime <> ": 15")
         `shouldReturn` [True, False, False]
   where
+    holding :: Int -> Port -> ([Socket] -> IO a) -> IO a
+    holding 0 _ action = action []
+    holding n port action = connected port $ \sock ->
+      holding (n - 1) port (action . (sock :))
+
+    plainGet = "GET / HTTP/1.1\r\nHost: app.test\r\n\r\n"
+
+    lost :: IOException -> ByteString
+    lost _ = ""
+
     jailers =
       [ ( "honeypot"
         , "use_default_traps: false, extra_exact_paths: [/trap]"
@@ -1161,7 +1192,8 @@ tlsSpec = describe "TLS listeners" $ aroundAll withKeyPairs $ do
             withListener (tlsConfig (oneCertificate rsa) extra) $ \port ->
               withTLS offeringHttp2 port TLS.getNegotiatedProtocol
       negotiated [] `shouldReturn` Just "h2"
-      negotiated ["ddos: {slowloris_seconds: 5}"] `shouldReturn` Nothing
+      negotiated ["ddos: {slowloris_seconds: 31}"] `shouldReturn` Just "h2"
+      negotiated ["ddos: {slowloris_seconds: 30}"] `shouldReturn` Nothing
 
   it "promises the browser HTTPS for the visits to come" $ \(rsa, _) ->
     withListener (tlsConfig (oneCertificate rsa) []) $ \port -> do
