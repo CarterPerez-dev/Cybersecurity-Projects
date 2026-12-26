@@ -12,6 +12,7 @@ module Aenebris.LoadBalancer
   ) where
 
 import Aenebris.Backend
+import Aenebris.Config (LoadBalancerStrategy(..))
 import Control.Concurrent.STM
 import Control.Monad (filterM, forM_)
 import Data.IORef
@@ -22,12 +23,6 @@ import Data.Vector (Vector, (!))
 
 initialRoundRobinIndex :: Int
 initialRoundRobinIndex = 0
-
-data LoadBalancerStrategy
-  = RoundRobin
-  | LeastConnections
-  | WeightedRoundRobin
-  deriving (Eq, Show)
 
 data LoadBalancer = LoadBalancer
   { lbBackends  :: !(Vector RuntimeBackend)
@@ -51,17 +46,14 @@ selectBackend lb = case lbStrategy lb of
   LeastConnections   -> selectLeastConnections lb
   WeightedRoundRobin -> selectWeightedRR lb
 
+nextTurn :: LoadBalancer -> IO Int
+nextTurn LoadBalancer{..} = atomicModifyIORef' lbRRCounter $ \i ->
+  ((i + 1) `mod` max 1 (V.length lbBackends), i)
+
 selectRoundRobin :: LoadBalancer -> IO (Maybe RuntimeBackend)
-selectRoundRobin LoadBalancer{..} = do
-  let backends = lbBackends
-      len      = V.length backends
-  if len == 0
-    then pure Nothing
-    else do
-      idx <- atomicModifyIORef' lbRRCounter $ \i ->
-        let next = (i + 1) `mod` len
-        in (next, i)
-      findHealthyBackend backends idx len
+selectRoundRobin lb = do
+  idx <- nextTurn lb
+  findHealthyBackend (lbBackends lb) idx (V.length (lbBackends lb))
 
 findHealthyBackend
   :: Vector RuntimeBackend -> Int -> Int -> IO (Maybe RuntimeBackend)
@@ -78,15 +70,16 @@ findHealthyBackend backends startIdx totalBackends = go startIdx totalBackends
             else go ((currentIdx + 1) `mod` len) (remaining - 1)
 
 selectLeastConnections :: LoadBalancer -> IO (Maybe RuntimeBackend)
-selectLeastConnections LoadBalancer{..} = atomically $ do
-  let backends = V.toList lbBackends
-  healthy <- filterM isHealthy backends
-  case healthy of
-    [] -> pure Nothing
-    chosen -> do
-      counts <- mapM getConnectionCount chosen
-      let (_, minBackend) = minimumBy (comparing fst) (zip counts chosen)
-      pure (Just minBackend)
+selectLeastConnections lb = do
+  (before, after) <- (`splitAt` V.toList (lbBackends lb)) <$> nextTurn lb
+  atomically $ do
+    healthy <- filterM isHealthy (after <> before)
+    case healthy of
+      [] -> pure Nothing
+      chosen -> do
+        counts <- mapM getConnectionCount chosen
+        let (_, minBackend) = minimumBy (comparing fst) (zip counts chosen)
+        pure (Just minBackend)
 
 selectWeightedRR :: LoadBalancer -> IO (Maybe RuntimeBackend)
 selectWeightedRR LoadBalancer{..} = atomically $ do

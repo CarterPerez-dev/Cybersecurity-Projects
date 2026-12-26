@@ -20,12 +20,13 @@ module Aenebris.DDoS.MemoryShed
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (Async, async)
-import Control.Monad (forever)
+import Control.Monad (forever, when)
 import Control.Concurrent.STM (STM, TVar, atomically, newTVarIO, readTVar, writeTVar)
 import Data.Word (Word64)
 import GHC.Stats (RTSStats(..), GCDetails(..), getRTSStats, getRTSStatsEnabled)
 import Network.HTTP.Types (status503)
 import Network.Wai (Middleware, responseLBS)
+import System.IO (hPutStrLn, stderr)
 
 defaultPollIntervalMicros :: Int
 defaultPollIntervalMicros = 1_000_000
@@ -57,18 +58,23 @@ isShedding = readTVar . msFlag
 updateShedding :: MemoryShed -> Bool -> STM ()
 updateShedding (MemoryShed tv) = writeTVar tv
 
-startMemoryShedPoller :: MemoryShedConfig -> MemoryShed -> IO (Async ())
-startMemoryShedPoller cfg shed = async $ do
+startMemoryShedPoller
+  :: MemoryShedConfig -> MemoryShed -> IO (Maybe (Async ()))
+startMemoryShedPoller cfg shed = do
   enabled <- getRTSStatsEnabled
-  if not enabled
-    then pure ()
-    else forever $ do
+  if enabled
+    then Just <$> async (forever poll)
+    else pure Nothing
+  where
+    threshold = floor (fromIntegral (mscHeapBudgetBytes cfg) * mscHighWaterFraction cfg :: Double) :: Word64
+    poll = do
       threadDelay (mscPollIntervalMicros cfg)
-      stats <- getRTSStats
-      let live = gcdetails_live_bytes (gc stats)
-          threshold = floor (fromIntegral (mscHeapBudgetBytes cfg) * mscHighWaterFraction cfg :: Double) :: Word64
-          shedNow = live > threshold
-      atomically (updateShedding shed shedNow)
+      live <- gcdetails_live_bytes . gc <$> getRTSStats
+      let shedNow = live > threshold
+      shedBefore <- atomically (isShedding shed <* updateShedding shed shedNow)
+      when (shedNow /= shedBefore) $ hPutStrLn stderr $
+        "[SHED] live heap is " ++ show live ++ " bytes, "
+          ++ (if shedNow then "refusing requests" else "accepting requests again")
 
 memoryShedMiddleware :: MemoryShed -> Middleware
 memoryShedMiddleware shed app req respond = do

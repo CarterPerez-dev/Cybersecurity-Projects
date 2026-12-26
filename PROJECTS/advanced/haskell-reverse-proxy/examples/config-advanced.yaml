@@ -33,12 +33,6 @@ upstreams:
       path: /
       interval: 30s
 
-  # Honeypot for suspicious traffic (future feature)
-  - name: honeypot
-    servers:
-      - host: "127.0.0.1:9999"
-        weight: 1
-
 # Virtual host routing
 routes:
   # API subdomain

@@ -6,7 +6,7 @@ regen_lgbm_fixture.py
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "lightgbm>=4.0,<5",
+#     "lightgbm==4.6.0",
 #     "numpy>=1.26",
 # ]
 # ///
@@ -16,50 +16,63 @@ import numpy as np
 from pathlib import Path
 
 
-OUTPUT_PATH = (
-    Path(__file__).resolve().parent.parent / "test" / "fixtures" / "ml" /
-    "regen_sample_v4.txt"
-)
+FIXTURE_DIR = Path(__file__).resolve().parent.parent / "test" / "fixtures" / "ml"
+ZERO_AS_MISSING = {"lightgbm_missing_nan": False, "lightgbm_missing_zero": True}
 NUM_FEATURES = 4
-NUM_SAMPLES = 200
+NUM_SAMPLES = 400
+NUM_PROBES = 60
 NUM_LEAVES = 7
-NUM_BOOST_ROUND = 3
+NUM_BOOST_ROUND = 4
 RANDOM_SEED = 42
 CAT_FEATURE_COL = 3
-CAT_VALUES = [0, 1, 2, 3]
-NOISE_SCALE = 0.5
-LEARNING_RATE = 0.1
+CAT_VALUES = [0, 1, 2, 3, 4, 5]
+CAT_POSITIVE = [0, 2, 5]
+CAT_PROBES = [*CAT_VALUES, 40, -1]
+GAP_FEATURE_COL = 2
+GAP_SHARE = 0.25
+PROBE_GAP_SHARE = 0.2
+NOISE_SCALE = 0.4
+LEARNING_RATE = 0.3
 MIN_DATA_IN_LEAF = 5
 MIN_DATA_PER_GROUP = 5
-WEIGHT_FEAT_0 = 1.0
-WEIGHT_FEAT_1 = 0.5
-WEIGHT_FEAT_2 = -1.0
+WEIGHT_CATEGORY = 1.5
+WEIGHT_GAP = 2.0
+
+Dataset = tuple[np.ndarray, np.ndarray]
 
 
-def make_dataset() -> tuple[np.ndarray, np.ndarray]:
+def make_dataset(rng: np.random.Generator, missing: float) -> Dataset:
     """
-    Build a deterministic synthetic dataset with one categorical feature
+    Build a dataset whose labels depend on a category and on a missing value
     """
-    rng = np.random.default_rng(RANDOM_SEED)
     features = rng.normal(0, 1, (NUM_SAMPLES, NUM_FEATURES))
     features[:, CAT_FEATURE_COL] = rng.choice(CAT_VALUES, size = NUM_SAMPLES)
-    signal = (
-        WEIGHT_FEAT_0 * features[:,
-                                 0] + WEIGHT_FEAT_1 * features[:,
-                                                               1] +
-        WEIGHT_FEAT_2 * features[:,
-                                 2]
-    )
+    gaps = rng.random(NUM_SAMPLES) < GAP_SHARE
+    features[gaps, GAP_FEATURE_COL] = missing
+    positive = np.isin(features[:, CAT_FEATURE_COL], CAT_POSITIVE)
+    signal = features[:, 0] + WEIGHT_GAP * gaps + WEIGHT_CATEGORY * positive
     noise = rng.normal(0, NOISE_SCALE, NUM_SAMPLES)
-    labels = ((signal + noise) > 0).astype(int)
+    labels = ((signal + noise) > np.median(signal)).astype(int)
     return features, labels
 
 
-def train_model(features: np.ndarray, labels: np.ndarray) -> lgb.Booster:
+def make_probes(rng: np.random.Generator) -> np.ndarray:
+    """
+    Build rows with gaps, zeros and unknown categories
+    """
+    probes = rng.normal(0, 1, (NUM_PROBES, NUM_FEATURES))
+    probes[:, CAT_FEATURE_COL] = rng.choice(CAT_PROBES, size = NUM_PROBES)
+    probes[rng.random(probes.shape) < PROBE_GAP_SHARE] = np.nan
+    probes[rng.random(probes.shape) < PROBE_GAP_SHARE] = 0.0
+    return probes
+
+
+def train_model(dataset: Dataset, zero_as_missing: bool) -> lgb.Booster:
     """
     Train a tiny binary GBDT with one categorical feature
     """
-    dataset = lgb.Dataset(
+    features, labels = dataset
+    training_set = lgb.Dataset(
         features,
         label = labels,
         categorical_feature = [CAT_FEATURE_COL],
@@ -70,21 +83,37 @@ def train_model(features: np.ndarray, labels: np.ndarray) -> lgb.Booster:
         "num_leaves": NUM_LEAVES,
         "learning_rate": LEARNING_RATE,
         "verbose": -1,
+        "num_threads": 1,
+        "deterministic": True,
         "min_data_in_leaf": MIN_DATA_IN_LEAF,
         "min_data_per_group": MIN_DATA_PER_GROUP,
+        "zero_as_missing": zero_as_missing,
     }
-    return lgb.train(params, dataset, num_boost_round = NUM_BOOST_ROUND)
+    return lgb.train(params, training_set, num_boost_round = NUM_BOOST_ROUND)
+
+
+def format_number(value: float) -> str:
+    """
+    Write a float the way Haskell reads it back
+    """
+    return "NaN" if np.isnan(value) else repr(float(value))
 
 
 def main() -> None:
     """
-    Train the booster and save it to the regen fixture path
+    Save each model next to the raw scores LightGBM gives its probe rows
     """
-    features, labels = make_dataset()
-    booster = train_model(features, labels)
-    OUTPUT_PATH.parent.mkdir(parents = True, exist_ok = True)
-    booster.save_model(str(OUTPUT_PATH))
-    print(f"Wrote {OUTPUT_PATH}")
+    for name, zero_as_missing in ZERO_AS_MISSING.items():
+        rng = np.random.default_rng(RANDOM_SEED)
+        missing = 0.0 if zero_as_missing else np.nan
+        booster = train_model(make_dataset(rng, missing), zero_as_missing)
+        probes = make_probes(rng)
+        scores = booster.predict(probes, raw_score = True)
+        rows = np.column_stack([probes, scores])
+        text = "".join(" ".join(map(format_number, row)) + "\n" for row in rows)
+        booster.save_model(str(FIXTURE_DIR / f"{name}.txt"))
+        (FIXTURE_DIR / f"{name}.scores").write_text(text)
+        print(f"Wrote {name}.txt and {name}.scores to {FIXTURE_DIR}")
 
 
 if __name__ == "__main__":
