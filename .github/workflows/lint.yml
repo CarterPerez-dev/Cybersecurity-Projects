@@ -329,9 +329,10 @@ jobs:
           ${{ runner.os }}-shards-${{ matrix.name }}-
           ${{ runner.os }}-shards-
 
+    # Clones from GitHub, which now and then refuses one of many requests
     - name: Install shards
       if: matrix.type == 'crystal'
-      run: shards install
+      run: shards install || { sleep 20; shards install; } || { sleep 60; shards install; }
 
     - name: Build ameba binary
       if: matrix.type == 'crystal'
@@ -344,7 +345,7 @@ jobs:
     - name: Install V 0.5.1
       if: matrix.type == 'v'
       run: |
-        curl -fsSL -o /tmp/v.zip https://github.com/vlang/v/releases/download/0.5.1/v_linux.zip
+        curl -fsSL --retry 3 -o /tmp/v.zip https://github.com/vlang/v/releases/download/0.5.1/v_linux.zip
         echo '0c35c79343b308e0415619d8e6d8da340c6a24c18331123553cc686ffb18abf4  /tmp/v.zip' | sha256sum --check
         unzip -q /tmp/v.zip -d "$HOME"
         echo "$HOME/v" >> "$GITHUB_PATH"
