@@ -77,6 +77,8 @@ bash install.sh
 credenum
 ```
 
+The terminal you installed from may not find `credenum` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before the second command.
+
 Expected output: A colored terminal report showing findings grouped by module (SSH, browser, cloud, history, keyring, git, apptoken). Each finding shows a severity badge, file path, permissions, and modification timestamp. The summary at the bottom shows total findings by severity.
 
 To see every path a scan looks at, without reading any of them:

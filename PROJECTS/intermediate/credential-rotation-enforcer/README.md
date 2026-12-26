@@ -49,6 +49,8 @@ Or use the install script:
 curl -fsSL https://raw.githubusercontent.com/CarterPerez-dev/Cybersecurity-Projects/main/PROJECTS/intermediate/credential-rotation-enforcer/scripts/install.sh | bash
 ```
 
+The script needs no Crystal. If there is none, or only an old one, it downloads one for the build and deletes it afterwards. `shards build` and the `just` recipes below need [Crystal 1.20 or newer](https://crystal-lang.org/install/) on your machine.
+
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available recipes.
 >
@@ -73,6 +75,8 @@ cp policies/production.cr.example policies/production.cr
 shards build cre --release
 ./bin/cre policy list
 ```
+
+Without Crystal, run `./scripts/install.sh` instead of `shards build`. It compiles your policies into the `cre` on your PATH.
 
 `cre run` and `cre watch` require two 32-byte secrets — the seed key for the audit-log HMAC ratchet and the KEK that wraps per-row data keys. Generate fresh values once and store them somewhere durable (password manager, secrets manager, sealed env file):
 

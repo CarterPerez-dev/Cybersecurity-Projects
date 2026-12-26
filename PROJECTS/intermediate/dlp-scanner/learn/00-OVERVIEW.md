@@ -68,8 +68,15 @@ This project builds a DLP engine from scratch, teaching you the same detection t
 
 ```bash
 bash install.sh
+
+mkdir data
+echo "SSN: 456-78-9012" > data/people.txt
+
 dlp-scan file ./data
 dlp-scan file ./data -f json -o results.json
-dlp-scan db sqlite:///path/to/database.db
 dlp-scan report summary results.json
 ```
+
+The terminal you installed from may not find `dlp-scan` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before `dlp-scan`.
+
+A database is scanned the same way: `dlp-scan db sqlite:///path/to/database.db`.

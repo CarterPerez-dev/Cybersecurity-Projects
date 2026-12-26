@@ -72,6 +72,8 @@ cd Cybersecurity-Projects/PROJECTS/beginner/firewall-rule-engine
 fwrule analyze testdata/iptables_conflicts.rules
 ```
 
+The terminal you installed from may not find `fwrule` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before the second command.
+
 The `analyze` command parses the ruleset and reports three conflicts:
 
 - **Rules 5 and 6 are duplicates.** Both accept TCP port 80 from anywhere.

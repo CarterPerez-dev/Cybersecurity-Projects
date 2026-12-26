@@ -29,8 +29,10 @@
 
 ```bash
 ./install.sh
-fwrule analyze /etc/iptables.rules
+fwrule analyze testdata/iptables_conflicts.rules
 ```
+
+The terminal you installed from may not find `fwrule` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before the second command.
 
 `install.sh` needs nothing in advance. It brings the V compiler if you have none or an older one, and installs a C compiler and `unzip` if they are missing.
 

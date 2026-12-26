@@ -30,8 +30,12 @@ $$$$$$$  |$$$$$$$$\ $$ |            \$$$$$$  |\$$$$$$  |$$ |  $$ |$$ | \$$ |$$ |
 
 ```bash
 curl -fsSL https://angelamos.com/dlp-scan/install.sh | bash
-dlp-scan file ./data
+
+echo "SSN: 456-78-9012" > sample.txt
+dlp-scan file sample.txt
 ```
+
+The terminal you installed from may not find `dlp-scan` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before `dlp-scan`.
 
 In a clone of this repository, `./install.sh` installs the version you have. You need no Python for either, because `uv` brings its own.
 

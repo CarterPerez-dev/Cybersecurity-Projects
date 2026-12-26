@@ -63,10 +63,12 @@ cd PROJECTS/beginner/systemd-persistence-scanner
 
 ./install.sh
 
-./bin/sentinel scan
+sentinel scan
 ```
 
-Or install globally:
+The terminal you installed from may not find `sentinel` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before `sentinel scan`.
+
+Or without a clone, if you have Go:
 
 ```bash
 CGO_ENABLED=0 go install github.com/CarterPerez-dev/sentinel/cmd/sentinel@latest
@@ -108,10 +110,10 @@ systemd-persistence-scanner/
 You need Go 1.26 or later. Download from https://go.dev/dl/. Since Go 1.21 the `go` command normally fetches the version a project needs. This message means that is switched off with `GOTOOLCHAIN=local`, as in the official Docker images.
 
 **No findings on a minimal container or VM**
-That's expected. Clean systems have few persistence mechanisms. Run `./bin/sentinel scan --root testdata` to scan the bundled test fixtures and see the detection engine in action. The `etc`, `home`, `root` and `var` directories in there hold links that put each fixture where it would be on a real system: root's account is backdoored in several ways, and alice's is an ordinary one.
+That's expected. Clean systems have few persistence mechanisms. Run `sentinel scan --root testdata` to scan the bundled test fixtures and see the detection engine in action. The `etc`, `home`, `root` and `var` directories in there hold links that put each fixture where it would be on a real system: root's account is backdoored in several ways, and alice's is an ordinary one.
 
 **"[INCOMPLETE] These locations were not read in full"**
-Each line below it names a location and the reason. `permission denied` means the scan needs root, because root's home, other users' homes and the crontab spool are private: run `sudo ./bin/sentinel scan`. A mounted image keeps its file permissions, so `--root` needs root for them as well. `not a regular file` points at something that has no business there, such as a named pipe in place of a `.bashrc`.
+Each line below it names a location and the reason. `permission denied` means the scan needs root, because root's home, other users' homes and the crontab spool are private: run `sudo "$(command -v sentinel)" scan`. A mounted image keeps its file permissions, so `--root` needs root for them as well. `not a regular file` points at something that has no business there, such as a named pipe in place of a `.bashrc`.
 
 ## Related Projects
 

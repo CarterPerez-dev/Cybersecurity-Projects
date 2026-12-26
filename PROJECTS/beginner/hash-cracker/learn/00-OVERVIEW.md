@@ -66,6 +66,8 @@ hashcracker --hash 5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d154
   --wordlist wordlists/10k-most-common.txt
 ```
 
+The terminal you installed from may not find `hashcracker` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before the second command.
+
 Expected output: The tool auto-detects the hash as SHA256, searches the 10,000-word dictionary, and finds the password `password` in under a second. If your terminal supports it, you'll see a progress bar with speed and ETA while it runs.
 
 Try brute force:

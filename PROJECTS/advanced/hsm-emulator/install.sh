@@ -216,11 +216,12 @@ main() {
   ${DIM}list the slot:${RESET}      pkcs11-tool --module $PWD/$MODULE -L
   ${DIM}list mechanisms:${RESET}    pkcs11-tool --module $PWD/$MODULE -M
 FOOTER
+    if [ "$ZIG_IS_PRIVATE" -eq 1 ]; then
+        printf '\n%s\n\n%s\n\n' "  ${DIM}to build it yourself, run this first:${RESET}" \
+            "      export PATH=\"$ZIG_CACHE:\$PATH\"" >&2
+    fi
     if have just; then
         printf '%s\n' "  ${DIM}trace every call:${RESET}   just spy -L" >&2
-    fi
-    if [ "$ZIG_IS_PRIVATE" -eq 1 ]; then
-        printf '\n%s\n' "  ${DIM}to build it yourself:${RESET}  export PATH=\"$ZIG_CACHE:\$PATH\"" >&2
     fi
 }
 

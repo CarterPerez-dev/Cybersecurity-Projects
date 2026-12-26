@@ -317,11 +317,13 @@ main() {
     path_hint
     cat >&2 <<FOOTER
   ${DIM}zero-deps demo:${RESET}      ${CYAN}${BINARY} demo${RESET}
-  ${DIM}run the enforcer:${RESET}    ${CYAN}${BINARY} run --db sqlite:cre.db${RESET}
-  ${DIM}list policies:${RESET}       ${CYAN}${BINARY} policy list${RESET}
   ${DIM}every command:${RESET}       ${CYAN}${BINARY} --help${RESET}
+  ${DIM}your own policies:${RESET}   put them in $project/policies
+                       and run this installer again, they are compiled in
 FOOTER
-    if have just; then printf '%s\n' "  ${DIM}dev commands:${RESET}        ${CYAN}just${RESET} in $project" >&2; fi
+    if (PATH="$START_PATH"; have just && have crystal && have shards); then
+        printf '%s\n' "  ${DIM}dev commands:${RESET}        ${CYAN}just${RESET} in $project" >&2
+    fi
     printf '\n%s\n' "  ${DIM}docs: https://github.com/${REPO_OWNER}/${REPO_NAME}/tree/${DEFAULT_BRANCH}/${SUBDIR}${RESET}" >&2
 }
 

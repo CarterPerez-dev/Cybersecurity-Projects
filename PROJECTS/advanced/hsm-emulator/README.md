@@ -84,6 +84,8 @@ pkcs11-tool --module $MOD --init-token --label demo --so-pin 12345678
 pkcs11-tool --module $MOD --init-pin --so-pin 12345678 --pin 1234
 pkcs11-tool --module $MOD -l --pin 1234 \
     --keypairgen --key-type rsa:2048 --label signer
+
+echo "sign me" > message.bin
 pkcs11-tool --module $MOD -l --pin 1234 \
     --sign --mechanism SHA256-RSA-PKCS --label signer \
     --input-file message.bin --output-file sig.bin
@@ -96,7 +98,7 @@ Slot 0 (0x0): AngelaMos HSM Emulator Slot 0
 ```
 
 > [!TIP]
-> This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see everything. `just spy -L` wraps the module in `pkcs11-spy.so` and logs every Cryptoki call with its arguments and return code. It is the fastest way to watch the ABI work.
+> This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see everything. `just spy -L` wraps the module in `pkcs11-spy.so` and logs every Cryptoki call with its arguments and return code. It is the fastest way to watch the ABI work. The recipes that build need Zig 0.17.1 on your PATH. If `install.sh` downloaded it for you, run the `export PATH=...` line it prints at the end.
 >
 > Install: `curl -sSf https://just.systems/install.sh | bash -s -- --to ~/.local/bin`
 

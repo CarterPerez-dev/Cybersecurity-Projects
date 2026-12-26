@@ -44,6 +44,8 @@ curl -fsSL https://angelamos.com/zingela/install.sh | bash
 zingela scan --target 192.0.2.0/24 --ports 80,443 --rate 20000
 ```
 
+The terminal you installed from may not find `zingela` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before the second command.
+
 The installer lands `zingela` on your PATH and grants the raw-socket capabilities so it runs without sudo. If you are on a box where you cannot or should not send raw packets, add `--connect` for the unprivileged scanner.
 
 The target shown, `192.0.2.0/24`, is a reserved documentation range (RFC 5737) that zingela refuses to scan. Substitute a range you own or are authorized to scan. If that range is your own local link, add `--connect`: every host there has its own MAC address, and a raw scan addresses all its frames to one.

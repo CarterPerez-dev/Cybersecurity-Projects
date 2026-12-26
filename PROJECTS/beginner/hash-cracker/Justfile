@@ -4,6 +4,9 @@
 set positional-arguments
 set shell := ["bash", "-uc"]
 
+# On Ubuntu 24.04, g++ is GCC 13, which is too old, and GCC 14 goes by this name
+export CXX := env("CXX", `command -v g++-14 || echo c++`)
+
 default:
     @just --list --unsorted
 

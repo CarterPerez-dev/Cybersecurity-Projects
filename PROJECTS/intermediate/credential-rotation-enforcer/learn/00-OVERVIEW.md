@@ -89,6 +89,8 @@ shards build cre --release
 ./bin/cre policy list
 ```
 
+If you installed `cre` with `scripts/install.sh` and have no Crystal, run the script again instead of `shards build`. It compiles your policies into the `cre` on your PATH.
+
 Then set the AWS and Vault env vars from `CONFIGURATION.md`, and run `cre run` headless or `cre watch` for the live TUI. Without `CRE_SIGNING_KEY_HEX`, the daemon still runs but skips Layer 3 of the audit log, and `cre export` refuses to write a bundle that nobody could trace back to you.
 
 ## Subcommand Cheat Sheet

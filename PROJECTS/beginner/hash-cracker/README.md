@@ -34,7 +34,9 @@ hashcracker --hash 5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d154
 # CRACKED: password
 ```
 
-The installer brings what the build needs, puts `hashcracker` on your PATH, and copies the wordlists to `~/.local/share/hashcracker/wordlists`. It is written in C++23 and needs GCC 14 or newer. On Ubuntu 24.04, where the default is older, the installer adds GCC 14 next to it.
+The terminal you installed from may not find `hashcracker` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before the second command.
+
+The installer brings what the build needs, puts `hashcracker` on your PATH, and copies the wordlists to `~/.local/share/hashcracker/wordlists`. It is written in C++23 and needs GCC 14 or newer. On Ubuntu 24.04, where the default is older, the installer adds GCC 14 next to it, and the `just` recipes use that one.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
