@@ -4,7 +4,10 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -12,8 +15,6 @@ import (
 )
 
 const (
-	defaultDBPath = "nadezhda.db"
-
 	defaultUserAgent            = "nadezhda/0.1 (+https://github.com/CarterPerez-dev/nadezhda)"
 	defaultPerHostRate          = 0.5
 	defaultPerHostBurst         = 1
@@ -42,13 +43,18 @@ const (
 	defaultWeightKeyword  = 0.10
 	defaultWeightEPSS     = 0.08
 
-	defaultAIProvider   = "qwen"
+	providerQwen      = "qwen"
+	providerOpenAI    = "openai"
+	providerGemini    = "gemini"
+	providerAnthropic = "anthropic"
+
+	defaultAIProvider   = providerQwen
 	defaultQwenBaseURL  = "http://localhost:39847/v1"
 	defaultQwenModel    = "qwen2.5:7b"
 	defaultOpenAIURL    = "https://api.openai.com/v1"
-	defaultOpenAIModel  = "gpt-4o-mini"
+	defaultOpenAIModel  = "gpt-6-luna"
 	defaultGeminiURL    = "https://generativelanguage.googleapis.com/v1beta/openai/"
-	defaultGeminiModel  = "gemini-2.5-flash"
+	defaultGeminiModel  = "gemini-3.5-flash-lite"
 	defaultAnthropicURL = "https://api.anthropic.com/v1"
 	defaultClaudeModel  = "claude-sonnet-4-6"
 
@@ -116,6 +122,19 @@ type AI struct {
 	Anthropic Provider `yaml:"anthropic"`
 }
 
+func (a *AI) Selected() *Provider {
+	switch a.Provider {
+	case providerOpenAI:
+		return &a.OpenAI
+	case providerGemini:
+		return &a.Gemini
+	case providerAnthropic:
+		return &a.Anthropic
+	default:
+		return &a.Qwen
+	}
+}
+
 type Watch struct {
 	Interval       string  `yaml:"interval"`
 	WebhookURL     string  `yaml:"webhook_url"`
@@ -138,7 +157,6 @@ type Config struct {
 
 func Default() Config {
 	return Config{
-		DBPath: defaultDBPath,
 		Fetch: Fetch{
 			UserAgent:            defaultUserAgent,
 			PerHostRate:          defaultPerHostRate,
@@ -188,19 +206,18 @@ func Default() Config {
 	}
 }
 
-func Load(path string) (Config, error) {
-	cfg := Default()
+func Load(path string, base Config) (Config, error) {
+	cfg := base
 	if path == "" {
 		return cfg, nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return cfg, nil
-		}
-		return Config{}, fmt.Errorf("read config %s: %w", path, err)
+		return Config{}, fmt.Errorf("read config: %w", err)
 	}
-	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return Config{}, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	if err := cfg.validate(); err != nil {
@@ -210,9 +227,6 @@ func Load(path string) (Config, error) {
 }
 
 func (c Config) validate() error {
-	if c.DBPath == "" {
-		return fmt.Errorf("config: db_path must not be empty")
-	}
 	if c.Fetch.Workers < 1 {
 		return fmt.Errorf("config: fetch.workers must be >= 1, got %d", c.Fetch.Workers)
 	}
@@ -221,6 +235,9 @@ func (c Config) validate() error {
 	}
 	if c.Fetch.PerHostBurst < 1 {
 		return fmt.Errorf("config: fetch.per_host_burst must be >= 1, got %d", c.Fetch.PerHostBurst)
+	}
+	if c.Fetch.MaxRetries < 0 {
+		return fmt.Errorf("config: fetch.max_retries must be >= 0, got %d", c.Fetch.MaxRetries)
 	}
 	if c.Fetch.TimeoutSeconds < 1 {
 		return fmt.Errorf("config: fetch.timeout_seconds must be >= 1, got %d", c.Fetch.TimeoutSeconds)
@@ -250,7 +267,7 @@ func (c Config) validate() error {
 		return fmt.Errorf("config: rank.velocity_norm must be > 0, got %v", c.Rank.VelocityNorm)
 	}
 	switch c.AI.Provider {
-	case "qwen", "openai", "gemini", "anthropic":
+	case providerQwen, providerOpenAI, providerGemini, providerAnthropic:
 	default:
 		return fmt.Errorf("config: ai.provider must be one of qwen|openai|gemini|anthropic, got %q", c.AI.Provider)
 	}

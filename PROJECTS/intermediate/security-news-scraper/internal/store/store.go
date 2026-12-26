@@ -4,25 +4,40 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
+	"time"
 
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-var ErrDuplicate = errors.New("store: article already exists")
-
 const (
-	EnrichStatusOK       = "ok"
-	EnrichStatusNotFound = "not_found"
+	busyTimeout       = 5 * time.Second
+	busyPause         = 10 * time.Millisecond
+	primaryResultCode = 0xff
 )
 
+var dsnOptions = fmt.Sprintf(
+	"?_txlock=immediate&_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)",
+	busyTimeout.Milliseconds())
+
+var ErrDuplicate = errors.New("store: article already exists")
+
 type Store struct {
+	writer
 	db      *sql.DB
 	version int
+}
+
+type writer struct {
+	db interface {
+		Exec(query string, args ...any) (sql.Result, error)
+	}
 }
 
 type SourceInput struct {
@@ -67,12 +82,12 @@ type FetchState struct {
 }
 
 func Open(path string) (*Store, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", path)
-	db, err := sql.Open("sqlite", dsn)
+	file := url.URL{Path: path}
+	db, err := sql.Open("sqlite", "file:"+file.EscapedPath()+dsnOptions)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
-	if err := db.Ping(); err != nil {
+	if err := connect(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite %s: %w", path, err)
 	}
@@ -81,25 +96,63 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{db: db, version: version}, nil
+	return &Store{writer: writer{db: db}, db: db, version: version}, nil
+}
+
+// SQLite ignores busy_timeout while it switches a new database to WAL
+func connect(db *sql.DB) error {
+	deadline := time.Now().Add(busyTimeout)
+	for {
+		err := db.Ping()
+		var se *sqlite.Error
+		busy := errors.As(err, &se) && se.Code()&primaryResultCode == sqlite3.SQLITE_BUSY
+		if !busy || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(busyPause)
+	}
 }
 
 func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) Version() int { return s.version }
 func (s *Store) DB() *sql.DB  { return s.db }
 
+func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = fn(tx); err == nil {
+		err = tx.Commit()
+	}
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 func (s *Store) UpsertSource(in SourceInput) (int64, error) {
 	tags := strings.Join(in.Tags, ",")
 	var id int64
-	err := s.db.QueryRow(`
-		INSERT INTO sources (name, title, url, type, weight, tags, enabled)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(name) DO UPDATE SET
-			title = excluded.title, url = excluded.url, type = excluded.type,
-			weight = excluded.weight, tags = excluded.tags, enabled = excluded.enabled
-		RETURNING id`,
-		in.Name, in.Title, in.URL, in.Type, in.Weight, tags, boolToInt(in.Enabled),
-	).Scan(&id)
+	err := s.inTx(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`
+			DELETE FROM fetch_state
+			WHERE source_id IN (SELECT id FROM sources WHERE name = ? AND url <> ?)`,
+			in.Name, in.URL,
+		); err != nil {
+			return err
+		}
+		return tx.QueryRow(`
+			INSERT INTO sources (name, title, url, type, weight, tags, enabled)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(name) DO UPDATE SET
+				title = excluded.title, url = excluded.url, type = excluded.type,
+				weight = excluded.weight, tags = excluded.tags, enabled = excluded.enabled
+			RETURNING id`,
+			in.Name, in.Title, in.URL, in.Type, in.Weight, tags, boolToInt(in.Enabled),
+		).Scan(&id)
+	})
 	if err != nil {
 		return 0, fmt.Errorf("upsert source %q: %w", in.Name, err)
 	}
@@ -124,8 +177,75 @@ func (s *Store) GetSourceByName(name string) (SourceRow, error) {
 	return r, nil
 }
 
-func (s *Store) InsertArticle(a Article) (int64, error) {
-	res, err := s.db.Exec(`
+type FeedItem struct {
+	Article  Article
+	Anchored *Article
+	CVEs     []string
+}
+
+type FeedCounts struct {
+	New        int
+	Duplicates int
+	CVEs       int
+}
+
+func (s *Store) StoreFeed(ctx context.Context, sourceID int64, items []FeedItem, state FetchState) (FeedCounts, error) {
+	var counts FeedCounts
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		w := writer{db: tx}
+		for _, item := range items {
+			article, err := atItsOwnAddress(tx, item)
+			if err != nil {
+				return err
+			}
+			id, err := w.InsertArticle(article)
+			if errors.Is(err, ErrDuplicate) {
+				counts.Duplicates++
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			counts.New++
+			for _, cveID := range item.CVEs {
+				if err := w.UpsertCVEStub(cveID); err != nil {
+					return err
+				}
+				if err := w.LinkArticleCVE(id, cveID); err != nil {
+					return err
+				}
+				counts.CVEs++
+			}
+		}
+		return w.UpsertFetchState(sourceID, state)
+	})
+	if err != nil {
+		return FeedCounts{}, fmt.Errorf("store feed: %w", err)
+	}
+	return counts, nil
+}
+
+func atItsOwnAddress(tx *sql.Tx, item FeedItem) (Article, error) {
+	if item.Anchored == nil {
+		return item.Article, nil
+	}
+	var needsAnchor bool
+	if err := tx.QueryRow(`
+		SELECT EXISTS (
+			SELECT 1 FROM articles
+			WHERE canonical_url = ? OR (canonical_url = ? AND title_hash <> ?)
+		)`, item.Anchored.CanonicalURL, item.Article.CanonicalURL, item.Article.TitleHash,
+	).Scan(&needsAnchor); err != nil {
+		return Article{}, fmt.Errorf("look up %q: %w", item.Article.CanonicalURL, err)
+	}
+	if needsAnchor {
+		return *item.Anchored, nil
+	}
+	return item.Article, nil
+}
+
+func (w writer) InsertArticle(a Article) (int64, error) {
+	res, err := w.db.Exec(`
 		INSERT INTO articles
 			(source_id, canonical_url, content_hash, title_hash, title, summary, body, author, published_at, fetched_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -169,8 +289,8 @@ func (s *Store) GetFetchState(sourceID int64) (FetchState, bool, error) {
 	return fs, true, nil
 }
 
-func (s *Store) UpsertFetchState(sourceID int64, fs FetchState) error {
-	_, err := s.db.Exec(`
+func (w writer) UpsertFetchState(sourceID int64, fs FetchState) error {
+	_, err := w.db.Exec(`
 		INSERT INTO fetch_state (source_id, etag, last_modified, last_fetched, last_status)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(source_id) DO UPDATE SET
@@ -220,47 +340,6 @@ type ListFilter struct {
 	Limit   int
 }
 
-func (s *Store) CVEsNeedingEnrichment(now, positiveTTL, negativeTTL int64) ([]string, error) {
-	rows, err := s.db.Query(`
-		SELECT id FROM cves
-		WHERE enriched_at = 0
-		   OR (enrich_status = ? AND enriched_at < ?)
-		   OR (enrich_status = ? AND enriched_at < ?)
-		ORDER BY id`, EnrichStatusOK, now-positiveTTL, EnrichStatusNotFound, now-negativeTTL)
-	if err != nil {
-		return nil, fmt.Errorf("cves needing enrichment: %w", err)
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("cves needing enrichment: scan: %w", err)
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
-}
-
-func (s *Store) UpdateCVEEnrichment(c CVE) error {
-	_, err := s.db.Exec(`
-		UPDATE cves SET
-			description = ?, cvss_score = ?, cvss_version = ?, cvss_severity = ?, cvss_vector = ?,
-			cwe = ?, is_kev = ?, kev_date_added = ?, kev_ransomware = ?,
-			epss = ?, epss_percentile = ?, nvd_published = ?, nvd_modified = ?,
-			enriched_at = ?, enrich_status = ?
-		WHERE id = ?`,
-		c.Description, c.CVSSScore, c.CVSSVersion, c.CVSSSeverity, c.CVSSVector,
-		c.CWE, boolToInt(c.IsKEV), c.KEVDateAdded, boolToInt(c.KEVRansomware),
-		c.EPSS, c.EPSSPercentile, c.NVDPublished, c.NVDModified,
-		c.EnrichedAt, c.EnrichStatus, c.ID,
-	)
-	if err != nil {
-		return fmt.Errorf("update cve enrichment %q: %w", c.ID, err)
-	}
-	return nil
-}
-
 func (s *Store) GetCVE(id string) (CVE, error) {
 	var c CVE
 	var isKEV, ransomware int
@@ -287,7 +366,7 @@ func (s *Store) ArticlesForCVE(id string) ([]ArticleSummary, error) {
 		JOIN articles a ON a.id = ac.article_id
 		JOIN sources s ON s.id = a.source_id
 		WHERE ac.cve_id = ?
-		ORDER BY a.published_at DESC`, id)
+		ORDER BY COALESCE(NULLIF(a.published_at, 0), a.fetched_at) DESC`, id)
 	if err != nil {
 		return nil, fmt.Errorf("articles for cve %q: %w", id, err)
 	}
@@ -319,18 +398,40 @@ type DigestCluster struct {
 	LastSeen  int64
 	Articles  []DigestArticle
 	CVEs      []DigestCVE
+	Notes     []AINote
+}
+
+func (c DigestCluster) OutletCount() int {
+	outlets := make(map[string]struct{}, len(c.Articles))
+	for _, a := range c.Articles {
+		outlets[a.SourceName] = struct{}{}
+	}
+	return len(outlets)
 }
 
 func (s *Store) DigestClusters(since int64) ([]DigestCluster, error) {
-	byID, order, err := s.digestClusterRows(since)
+	return s.digest(`
+		SELECT id, cluster_key, size, first_seen, last_seen
+		FROM clusters WHERE last_seen >= ? ORDER BY id`, since)
+}
+
+func (s *Store) digest(clusterQuery string, since int64) ([]DigestCluster, error) {
+	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("digest: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	byID, order, err := digestClusterRows(tx, clusterQuery, since)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.digestAttachArticles(byID); err != nil {
-		return nil, err
-	}
-	if err := s.digestAttachCVEs(byID); err != nil {
-		return nil, err
+	for _, attach := range []func(*sql.Tx, map[int64]*DigestCluster) error{
+		digestAttachArticles, digestAttachCVEs, digestAttachNotes,
+	} {
+		if err := attach(tx, byID); err != nil {
+			return nil, err
+		}
 	}
 	out := make([]DigestCluster, 0, len(order))
 	for _, id := range order {
@@ -339,10 +440,8 @@ func (s *Store) DigestClusters(since int64) ([]DigestCluster, error) {
 	return out, nil
 }
 
-func (s *Store) digestClusterRows(since int64) (map[int64]*DigestCluster, []int64, error) {
-	rows, err := s.db.Query(`
-		SELECT id, cluster_key, size, first_seen, last_seen
-		FROM clusters WHERE last_seen >= ? ORDER BY id`, since)
+func digestClusterRows(tx *sql.Tx, query string, since int64) (map[int64]*DigestCluster, []int64, error) {
+	rows, err := tx.Query(query, since)
 	if err != nil {
 		return nil, nil, fmt.Errorf("digest clusters: %w", err)
 	}
@@ -365,8 +464,8 @@ func scanClusterRows(rows *sql.Rows) (map[int64]*DigestCluster, []int64, error) 
 	return byID, order, rows.Err()
 }
 
-func (s *Store) digestAttachArticles(byID map[int64]*DigestCluster) error {
-	rows, err := s.db.Query(`
+func digestAttachArticles(tx *sql.Tx, byID map[int64]*DigestCluster) error {
+	rows, err := tx.Query(`
 		SELECT cm.cluster_id, a.id, s.name, s.weight, a.title, a.canonical_url, a.published_at
 		FROM cluster_members cm
 		JOIN articles a ON a.id = cm.article_id
@@ -389,8 +488,8 @@ func (s *Store) digestAttachArticles(byID map[int64]*DigestCluster) error {
 	return rows.Err()
 }
 
-func (s *Store) digestAttachCVEs(byID map[int64]*DigestCluster) error {
-	rows, err := s.db.Query(`
+func digestAttachCVEs(tx *sql.Tx, byID map[int64]*DigestCluster) error {
+	rows, err := tx.Query(`
 		SELECT DISTINCT cm.cluster_id, c.id, c.cvss_score, c.epss, c.is_kev
 		FROM cluster_members cm
 		JOIN article_cves ac ON ac.article_id = cm.article_id
@@ -415,16 +514,16 @@ func (s *Store) digestAttachCVEs(byID map[int64]*DigestCluster) error {
 	return rows.Err()
 }
 
-func (s *Store) UpsertCVEStub(id string) error {
-	_, err := s.db.Exec(`INSERT INTO cves (id) VALUES (?) ON CONFLICT(id) DO NOTHING`, id)
+func (w writer) UpsertCVEStub(id string) error {
+	_, err := w.db.Exec(`INSERT INTO cves (id) VALUES (?) ON CONFLICT(id) DO NOTHING`, id)
 	if err != nil {
 		return fmt.Errorf("upsert cve %q: %w", id, err)
 	}
 	return nil
 }
 
-func (s *Store) LinkArticleCVE(articleID int64, cveID string) error {
-	_, err := s.db.Exec(`
+func (w writer) LinkArticleCVE(articleID int64, cveID string) error {
+	_, err := w.db.Exec(`
 		INSERT INTO article_cves (article_id, cve_id) VALUES (?, ?)
 		ON CONFLICT(article_id, cve_id) DO NOTHING`, articleID, cveID)
 	if err != nil {
@@ -451,8 +550,8 @@ func (s *Store) ClusterCandidates(since int64) ([]CandidateArticle, error) {
 	rows, err := s.db.Query(`
 		SELECT id, source_id, title, COALESCE(NULLIF(published_at, 0), fetched_at) AS t
 		FROM articles
-		WHERE COALESCE(NULLIF(published_at, 0), fetched_at) >= ?
-		ORDER BY id`, since)
+		WHERE published_at >= ? OR fetched_at >= ?
+		ORDER BY id`, since, since)
 	if err != nil {
 		return nil, fmt.Errorf("cluster candidates: %w", err)
 	}
@@ -489,40 +588,42 @@ func (s *Store) ArticleCVEMap() (map[int64][]string, error) {
 }
 
 func (s *Store) ReplaceClusters(rows []ClusterRow) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf("replace clusters: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.Exec(`DELETE FROM cluster_members`); err != nil {
-		return fmt.Errorf("replace clusters: clear members: %w", err)
-	}
-	if _, err := tx.Exec(`DELETE FROM clusters`); err != nil {
-		return fmt.Errorf("replace clusters: clear clusters: %w", err)
-	}
-
-	for _, r := range rows {
-		var clusterID int64
-		if err := tx.QueryRow(`
-			INSERT INTO clusters (cluster_key, first_seen, last_seen, size)
-			VALUES (?, ?, ?, ?) RETURNING id`,
-			r.Key, r.FirstSeen, r.LastSeen, len(r.Members),
-		).Scan(&clusterID); err != nil {
-			return fmt.Errorf("replace clusters: insert cluster %q: %w", r.Key, err)
+	err := s.inTx(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM cluster_members`); err != nil {
+			return fmt.Errorf("clear members: %w", err)
 		}
-		for _, articleID := range r.Members {
-			if _, err := tx.Exec(`
-				INSERT INTO cluster_members (cluster_id, article_id) VALUES (?, ?)`,
-				clusterID, articleID,
-			); err != nil {
-				return fmt.Errorf("replace clusters: insert member %d: %w", articleID, err)
+		if _, err := tx.Exec(`DELETE FROM clusters`); err != nil {
+			return fmt.Errorf("clear clusters: %w", err)
+		}
+		for _, r := range rows {
+			if err := insertCluster(tx, r); err != nil {
+				return err
 			}
 		}
+		return shareAlertsWithinClusters(tx)
+	})
+	if err != nil {
+		return fmt.Errorf("replace clusters: %w", err)
 	}
+	return nil
+}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("replace clusters: commit: %w", err)
+func insertCluster(tx *sql.Tx, r ClusterRow) error {
+	var clusterID int64
+	if err := tx.QueryRow(`
+		INSERT INTO clusters (cluster_key, first_seen, last_seen, size)
+		VALUES (?, ?, ?, ?) RETURNING id`,
+		r.Key, r.FirstSeen, r.LastSeen, len(r.Members),
+	).Scan(&clusterID); err != nil {
+		return fmt.Errorf("insert cluster %q: %w", r.Key, err)
+	}
+	for _, articleID := range r.Members {
+		if _, err := tx.Exec(`
+			INSERT INTO cluster_members (cluster_id, article_id) VALUES (?, ?)`,
+			clusterID, articleID,
+		); err != nil {
+			return fmt.Errorf("insert member %d: %w", articleID, err)
+		}
 	}
 	return nil
 }
@@ -540,7 +641,7 @@ func (s *Store) ListArticles(f ListFilter) ([]ArticleSummary, error) {
 		args = append(args, f.Source)
 	}
 	if f.Since > 0 {
-		query += ` AND a.published_at >= ?`
+		query += ` AND COALESCE(NULLIF(a.published_at, 0), a.fetched_at) >= ?`
 		args = append(args, f.Since)
 	}
 	if f.Keyword != "" {
@@ -559,7 +660,7 @@ func (s *Store) ListArticles(f ListFilter) ([]ArticleSummary, error) {
 			SELECT 1 FROM article_cves ac JOIN cves c ON c.id = ac.cve_id
 			WHERE ac.article_id = a.id AND c.is_kev = 1)`
 	}
-	query += ` ORDER BY a.published_at DESC`
+	query += ` ORDER BY COALESCE(NULLIF(a.published_at, 0), a.fetched_at) DESC`
 	if f.Limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, f.Limit)

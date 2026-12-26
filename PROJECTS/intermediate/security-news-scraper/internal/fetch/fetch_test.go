@@ -5,6 +5,8 @@ package fetch
 
 import (
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -139,26 +141,79 @@ func TestFetch429IsRetried(t *testing.T) {
 	}
 }
 
-func TestFetchTimeoutNotRetried(t *testing.T) {
-	var calls atomic.Int32
+type countingTransport struct {
+	http.Transport
+	requests atomic.Int32
+}
+
+func (c *countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	c.requests.Add(1)
+	return c.Transport.RoundTrip(req)
+}
+
+func stallAfter(t *testing.T, body string) string {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		time.Sleep(100 * time.Millisecond)
+		if body != "" {
+			_, _ = io.WriteString(w, body)
+			w.(http.Flusher).Flush()
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func stallInHandshake(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	return "https://" + listener.Addr().String()
+}
+
+func TestTimeoutIsNotRetried(t *testing.T) {
+	const patience = 50 * time.Millisecond
+	for _, tc := range []struct {
+		name      string
+		url       string
+		client    time.Duration
+		handshake time.Duration
+	}{
+		{"no answer", stallAfter(t, ""), patience, 0},
+		{"stalled body", stallAfter(t, "<rss>"), patience, 0},
+		{"stalled TLS handshake", stallInHandshake(t), 100 * patience, patience},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := &countingTransport{Transport: http.Transport{TLSHandshakeTimeout: tc.handshake}}
+			c := testClient()
+			c.http.Timeout = tc.client
+			c.http.Transport = transport
+			_, err := c.Fetch(context.Background(), Request{URL: tc.url})
+			if err == nil {
+				t.Fatal("no error from a server that never finishes")
+			}
+			if got := transport.requests.Load(); got != 1 {
+				t.Errorf("%d requests, want 1: %v", got, err)
+			}
+		})
+	}
+}
+
+func TestBrokenBodyIsRetried(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Content-Length", "100")
+		}
+		_, _ = io.WriteString(w, "<rss>")
 	}))
 	defer srv.Close()
-
-	c := New(Options{
-		UserAgent: "nadezhda-test/1.0", PerHostRate: 1e6, PerHostBurst: 1,
-		Timeout: 15 * time.Millisecond, MaxRetries: 3,
-	})
-	c.backoffBase = time.Millisecond
-
-	_, err := c.Fetch(context.Background(), Request{URL: srv.URL + "/feed"})
-	if err == nil {
-		t.Fatal("expected timeout error")
-	}
-	if calls.Load() != 1 {
-		t.Errorf("calls = %d, want 1 (timeout must not be retried)", calls.Load())
+	res, err := testClient().Fetch(context.Background(), Request{URL: srv.URL})
+	if err != nil || string(res.Body) != "<rss>" || requests.Load() != 2 {
+		t.Errorf("body = %q, %v after %d requests; want the second one to succeed", res.Body, err, requests.Load())
 	}
 }
 

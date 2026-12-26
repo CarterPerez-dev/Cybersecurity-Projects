@@ -46,7 +46,7 @@ func TestLoadEnvWins(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "fromenv")
 	defer os.Unsetenv("NADEZHDA_TEST_ONLY")
 
-	if err := Load(); err != nil {
+	if _, err := Load(); err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if got := os.Getenv("OPENAI_API_KEY"); got != "fromenv" {
@@ -124,11 +124,50 @@ func TestLoadRespectsSetEmptyEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("OPENAI_API_KEY", "")
-	if err := Load(); err != nil {
+	if _, err := Load(); err != nil {
 		t.Fatal(err)
 	}
 	if got := os.Getenv("OPENAI_API_KEY"); got != "" {
 		t.Errorf("an explicitly-cleared env var was overridden from file: %q", got)
+	}
+}
+
+func TestLoadReturnsWhatTheConfigFileCanOverride(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	settings := map[string]string{EnvProvider: "qwen", EnvQwenURL: "http://localhost:1/v1", envNVDKey: "nvd-1"}
+	if err := Save(settings); err != nil {
+		t.Fatal(err)
+	}
+	for key := range settings {
+		t.Setenv(key, "")
+		os.Unsetenv(key)
+	}
+	saved, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Saved{Provider: "qwen", QwenURL: "http://localhost:1/v1", NVDKey: "nvd-1"}); saved != want {
+		t.Errorf("saved = %+v, want %+v", saved, want)
+	}
+	for key := range settings {
+		if value, exported := os.LookupEnv(key); exported {
+			t.Errorf("%s=%q was exported, so it would beat the config file", key, value)
+		}
+		t.Setenv(key, "")
+	}
+	if saved, err := Load(); err != nil || saved != (Saved{}) {
+		t.Errorf("saved = %+v, %v; want nothing while the shell clears all three", saved, err)
+	}
+}
+
+func TestOnlySavingNeedsAConfigDirectory(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	if saved, err := Load(); err != nil || saved != (Saved{}) {
+		t.Errorf("Load = %+v, %v; want nothing saved and no error", saved, err)
+	}
+	if err := Save(map[string]string{EnvProvider: "qwen"}); err == nil {
+		t.Error("Save reported success without a place for the file")
 	}
 }
 
@@ -147,7 +186,7 @@ func TestLoadBlocksDisallowedAndEmptyKeys(t *testing.T) {
 	defer os.Unsetenv("LD_PRELOAD")
 	defer os.Unsetenv("OPENAI_API_KEY")
 
-	if err := Load(); err != nil {
+	if _, err := Load(); err != nil {
 		t.Fatalf("Load must tolerate an empty-key line, got: %v", err)
 	}
 	if _, set := os.LookupEnv("LD_PRELOAD"); set {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -152,10 +153,7 @@ func (c *Client) do(ctx context.Context, req Request) (Result, time.Duration, bo
 
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return Result{}, 0, false, fmt.Errorf("fetch %s: %w", req.URL, err)
-		}
-		return Result{}, 0, true, fmt.Errorf("fetch %s: %w", req.URL, err)
+		return Result{}, 0, worthRetrying(err), fmt.Errorf("fetch %s: %w", req.URL, err)
 	}
 	defer resp.Body.Close()
 
@@ -170,7 +168,7 @@ func (c *Client) do(ctx context.Context, req Request) (Result, time.Duration, bo
 	case resp.StatusCode == http.StatusOK:
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 		if err != nil {
-			return Result{}, 0, true, fmt.Errorf("fetch %s: read body: %w", req.URL, err)
+			return Result{}, 0, worthRetrying(err), fmt.Errorf("fetch %s: read body: %w", req.URL, err)
 		}
 		return Result{
 			Status:       resp.StatusCode,
@@ -185,6 +183,12 @@ func (c *Client) do(ctx context.Context, req Request) (Result, time.Duration, bo
 		drain(resp.Body)
 		return Result{}, 0, false, fmt.Errorf("fetch %s: status %d", req.URL, resp.StatusCode)
 	}
+}
+
+func worthRetrying(err error) bool {
+	var ne net.Error
+	timedOut := errors.As(err, &ne) && ne.Timeout()
+	return !timedOut && !errors.Is(err, context.Canceled)
 }
 
 func drain(body io.Reader) {

@@ -82,10 +82,10 @@ func (c *CVEListClient) Fetch(ctx context.Context, cveID string) (CoreResult, er
 				return CoreResult{}, err
 			}
 		}
-		if err := c.limiter.Wait(ctx); err != nil {
+		if err := waitTurn(ctx, c.limiter); err != nil {
 			return CoreResult{}, err
 		}
-		err := getJSON(ctx, c.http, endpoint, nil, &rec)
+		_, err := getJSON(ctx, c.http, endpoint, nil, &rec)
 		if err == nil {
 			return rec.toResult(), nil
 		}

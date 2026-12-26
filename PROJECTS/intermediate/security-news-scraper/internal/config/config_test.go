@@ -6,14 +6,21 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
+func loadYAML(t *testing.T, content string, base Config) (Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Load(path, base)
+}
+
 func TestDefaultHasSaneValues(t *testing.T) {
 	c := Default()
-	if c.DBPath != defaultDBPath {
-		t.Errorf("db_path = %q, want %q", c.DBPath, defaultDBPath)
-	}
 	if c.AI.Enabled {
 		t.Error("ai.enabled must default to false (opt-in)")
 	}
@@ -31,13 +38,71 @@ func TestDefaultHasSaneValues(t *testing.T) {
 	}
 }
 
-func TestLoadMissingFileReturnsDefaults(t *testing.T) {
-	c, err := Load(filepath.Join(t.TempDir(), "nope.yaml"))
-	if err != nil {
-		t.Fatalf("Load missing file: %v", err)
+func TestDefaultModelsHaveNoShutdownDate(t *testing.T) {
+	shutdowns := map[string]string{
+		"gemini-2.5-flash": "2026-12-01",
+		"gpt-4o-mini":      "2027-01-14",
 	}
-	if c.DBPath != defaultDBPath {
-		t.Errorf("missing file should yield defaults, got db_path %q", c.DBPath)
+	ai := Default().AI
+	for _, p := range []Provider{ai.OpenAI, ai.Gemini, ai.Anthropic} {
+		if date, found := shutdowns[p.Model]; found {
+			t.Errorf("default model %s is shut down on %s", p.Model, date)
+		}
+	}
+}
+
+func TestLoadWithoutAPathReturnsTheBase(t *testing.T) {
+	base := Default()
+	base.AI.Provider = "gemini"
+	c, err := Load("", base)
+	if err != nil || c.AI.Provider != "gemini" {
+		t.Errorf("Load(\"\") = provider %q, %v; want the base unchanged", c.AI.Provider, err)
+	}
+}
+
+func TestLoadReportsAMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nadezda.yaml")
+	if _, err := Load(path, Default()); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("err = %v, want one that names %s", err, path)
+	}
+}
+
+func TestLoadReportsUnknownKeys(t *testing.T) {
+	_, err := loadYAML(t, "watch:\n  webhook: https://hooks.example/x\n", Default())
+	if err == nil || !strings.Contains(err.Error(), "webhook") {
+		t.Errorf("err = %v, want one that names the unknown key", err)
+	}
+}
+
+func TestLoadAcceptsAnEmptyFile(t *testing.T) {
+	for _, content := range []string{"", "# nothing here yet\n"} {
+		if c, err := loadYAML(t, content, Default()); err != nil || c.Fetch != Default().Fetch {
+			t.Errorf("Load(%q) = %+v, %v; want the defaults", content, c.Fetch, err)
+		}
+	}
+}
+
+func TestLoadKeepsWhatTheFileDoesNotSet(t *testing.T) {
+	base := Default()
+	base.AI.Enabled, base.AI.Provider = true, "openai"
+	c, err := loadYAML(t, "ai:\n  provider: qwen\n", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.AI.Enabled || c.AI.Provider != "qwen" {
+		t.Errorf("ai = enabled %v, provider %q; want the base's true and the file's qwen", c.AI.Enabled, c.AI.Provider)
+	}
+}
+
+func TestSelectedProvider(t *testing.T) {
+	ai := Default().AI
+	for name, want := range map[string]*Provider{
+		"qwen": &ai.Qwen, "openai": &ai.OpenAI, "gemini": &ai.Gemini, "anthropic": &ai.Anthropic,
+	} {
+		ai.Provider = name
+		if got := ai.Selected(); got != want {
+			t.Errorf("Selected() for %s = %+v, want %+v", name, got, want)
+		}
 	}
 }
 
@@ -58,7 +123,7 @@ ai:
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Load(path)
+	c, err := Load(path, Default())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -83,24 +148,22 @@ ai:
 }
 
 func TestValidateRejectsBadProvider(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "bad.yaml")
-	if err := os.WriteFile(path, []byte("ai:\n  provider: llama\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(path); err == nil {
+	if _, err := loadYAML(t, "ai:\n  provider: llama\n", Default()); err == nil {
 		t.Error("expected error for invalid ai.provider")
 	}
 }
 
 func TestValidateRejectsLookbackBelowWindow(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "lb.yaml")
-	body := "cluster:\n  window_hours: 72\n  lookback_hours: 24\n"
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Load(path); err == nil {
+	if _, err := loadYAML(t, "cluster:\n  window_hours: 72\n  lookback_hours: 24\n", Default()); err == nil {
 		t.Error("expected error when lookback_hours < window_hours")
+	}
+}
+
+func TestValidateRejectsNegativeRetries(t *testing.T) {
+	if _, err := loadYAML(t, "fetch:\n  max_retries: -1\n", Default()); err == nil {
+		t.Error("expected error for max_retries: -1, with which no feed is ever requested")
+	}
+	if _, err := loadYAML(t, "fetch:\n  max_retries: 0\n", Default()); err != nil {
+		t.Errorf("max_retries: 0 means one attempt and is valid: %v", err)
 	}
 }

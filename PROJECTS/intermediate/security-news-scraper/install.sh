@@ -3,9 +3,10 @@
 # install.sh
 #
 # One-shot installer for nadezhda. Takes a fresh machine to `nadezhda` runnable
-# by its bare name, with zero further steps, whether run from a clone or piped
-# from a domain via curl. Prefers a prebuilt release binary (no Go needed);
-# falls back to building from source (auto-installs the Go toolchain if absent).
+# by its bare name in every new terminal, whether run from a clone or piped from
+# a domain via curl. Prefers a prebuilt release binary (no Go needed); falls
+# back to building from source, with a verified Go from a temporary directory if
+# yours is missing or too old.
 
 set -euo pipefail
 
@@ -19,6 +20,7 @@ TAGLINE="Security news + CVE intelligence in your terminal. Keyless by default."
 REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 INSTALL_DIR="${NADEZHDA_INSTALL_DIR:-$HOME/.local/bin}"
 DEFAULT_BRANCH="main"
+# The oldest Go that fetches the version go.mod asks for by itself
 GO_MIN="1.21"
 PREBUILT=1
 
@@ -39,10 +41,13 @@ die()  { printf '%s\n' "  ${RED}x $*${RESET}" >&2; exit 1; }
 header(){ printf '\n%s\n\n' "${BOLD}${CYAN}--- $* ---${RESET}" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-trap 'printf "%s\n" "${RED}x install failed${RESET}" >&2' ERR
 TMP_DIR=""
-cleanup() { [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"; return 0; }
-trap cleanup EXIT
+finish() {
+    local status=$?
+    if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
+    if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
+}
+trap finish EXIT
 
 banner() {
     printf '%s' "${CYAN}${BOLD}" >&2
@@ -72,12 +77,16 @@ pkg_install() {
     elif have apk;     then $SUDO apk add "$@"
     elif have brew;    then brew install "$@"
     else die "no known package manager. Install manually: $*"; fi
-}
+} >&2
 
 download() {
     if   have curl; then curl -fsSL "$1" -o "$2" || return 1
     elif have wget; then wget -qO "$2" "$1" || return 1
     else die "need curl or wget"; fi
+}
+
+sha256_of() {
+    if have sha256sum; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
 
 # ============================================================================
@@ -97,12 +106,17 @@ USAGE
 }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --prefix) INSTALL_DIR="$2"; shift 2 ;;
+        --prefix) shift; INSTALL_DIR="${1:-}"; shift || true ;;
         --prefix=*) INSTALL_DIR="${1#*=}"; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (try --help)" ;;
     esac
 done
+case "$INSTALL_DIR" in
+    "") die "--prefix needs a directory" ;;
+    /*) ;;
+    *)  INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+esac
 
 # ============================================================================
 # OS / arch
@@ -122,7 +136,7 @@ esac
 # Bootstrap
 # ============================================================================
 resolve_repo() {
-    if [ -f "./go.mod" ]; then pwd; return; fi
+    if grep -qxF "module github.com/${REPO_OWNER}/${REPO_NAME}" ./go.mod 2>/dev/null; then pwd; return; fi
     have git || { warn "git missing — installing it"; pkg_install git; }
     have git || die "could not install git; install it then re-run"
     local cache="${XDG_CACHE_HOME:-$HOME/.cache}/${BINARY}"
@@ -140,41 +154,51 @@ resolve_repo() {
 # ============================================================================
 # Toolchain (Go) + build from source
 # ============================================================================
-install_go() {
-    info "installing a current Go toolchain"
-    local latest tgz
-    latest="$(download "https://go.dev/VERSION?m=text" /dev/stdout 2>/dev/null | head -n1)" || latest=""
-    case "$latest" in go*) ;; *) latest="go1.25.5" ;; esac
-    tgz="${latest}.${OS}-${ARCH}.tar.gz"
+fetch_go() {
+    local latest archive wanted
     TMP_DIR="${TMP_DIR:-$(mktemp -d)}"
-    download "https://go.dev/dl/${tgz}" "$TMP_DIR/go.tgz" || die "failed to download ${tgz} from go.dev/dl"
-    rm -rf "$HOME/.local/go"
-    mkdir -p "$HOME/.local"
-    tar -C "$HOME/.local" -xzf "$TMP_DIR/go.tgz" || die "failed to extract Go"
-    export PATH="$HOME/.local/go/bin:$PATH"
-    export GOTOOLCHAIN=auto
-    have go || die "Go toolchain install failed"
-    ok "go $(go env GOVERSION 2>/dev/null | sed 's/^go//') at ~/.local/go"
+    download "https://go.dev/VERSION?m=text" "$TMP_DIR/version" \
+        || die "cannot reach go.dev to download Go"
+    latest="$(head -n1 "$TMP_DIR/version")"
+    archive="${latest}.${OS}-${ARCH}.tar.gz"
+
+    info "downloading ${latest} for this build only"
+    download "https://dl.google.com/go/${archive}" "$TMP_DIR/go.tgz" \
+        || die "failed to download ${archive}"
+    download "https://dl.google.com/go/${archive}.sha256" "$TMP_DIR/go.sha256" \
+        || die "failed to download the checksum of ${archive}"
+    wanted="$(cut -d' ' -f1 "$TMP_DIR/go.sha256")"
+    [ "$(sha256_of "$TMP_DIR/go.tgz")" = "$wanted" ] \
+        || die "${archive} does not match its checksum"
+
+    tar -C "$TMP_DIR" -xzf "$TMP_DIR/go.tgz" || die "failed to extract Go"
+    export PATH="$TMP_DIR/go/bin:$PATH"
+    export GOPATH="$TMP_DIR/gopath" GOCACHE="$TMP_DIR/gocache" GOFLAGS="-modcacherw"
+    export XDG_CONFIG_HOME="$TMP_DIR/config"
+    ok "$(go env GOVERSION), checksum verified"
 }
 
 need_toolchain() {
-    local cur
+    export GOTOOLCHAIN=auto
+    local current=""
     if have go; then
-        cur="$(go env GOVERSION 2>/dev/null | sed 's/^go//')"
-        if [ -n "$cur" ] && [ "$(printf '%s\n%s\n' "$GO_MIN" "$cur" | sort -V | head -n1)" = "$GO_MIN" ]; then
-            export GOTOOLCHAIN=auto
-            ok "go $cur (auto-toolchain fetches the go.mod-pinned version if newer)"
-            return
-        fi
-        warn "go ${cur:-unknown} predates toolchain auto-download; installing a current Go"
+        current="$(cd / && go env GOVERSION 2>/dev/null | sed 's/^go//')" || current=""
     fi
-    install_go
+    if [ -n "$current" ] \
+        && [ "$(printf '%s\n%s\n' "$GO_MIN" "$current" | sort -V | head -n1)" = "$GO_MIN" ]; then
+        ok "go $current"
+        return
+    fi
+    if [ -n "$current" ]; then
+        warn "go $current is older than ${GO_MIN} and cannot build this"
+    fi
+    fetch_go
 }
 
 build_from_source() {
     info "building ${BINARY} (compiles the pure-Go SQLite driver; give it a minute)"
     mkdir -p "$INSTALL_DIR"
-    GOBIN="$INSTALL_DIR" go install ./cmd/nadezhda || die "go install failed"
+    CGO_ENABLED=0 GOBIN="$INSTALL_DIR" go install ./cmd/nadezhda || die "go install failed"
     ok "installed ${BINARY} -> ${INSTALL_DIR}/${BINARY}"
 }
 
@@ -189,30 +213,38 @@ try_prebuilt() {
     TMP_DIR="$(mktemp -d)"
     download "$url" "$TMP_DIR/a.tgz" || { warn "no prebuilt for ${OS}/${ARCH}; will build from source"; return 1; }
     tar -xzf "$TMP_DIR/a.tgz" -C "$TMP_DIR" || return 1
-    mkdir -p "$INSTALL_DIR"; install -m 0755 "$TMP_DIR/$BINARY" "$INSTALL_DIR/$BINARY"
+    { mkdir -p "$INSTALL_DIR" && install -m 0755 "$TMP_DIR/$BINARY" "$INSTALL_DIR/$BINARY"; } \
+        || die "cannot write ${BINARY} to ${INSTALL_DIR}"
     ok "installed prebuilt ${ver} -> ${INSTALL_DIR}/${BINARY}"
 }
 
 # ============================================================================
 # PATH wiring
 # ============================================================================
+PATH_COMMAND=""
+
 wire_path() {
     case ":$PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
     local shell rc=""
     shell="$(basename "${SHELL:-bash}")"
+    PATH_COMMAND="export PATH=\"$INSTALL_DIR:\$PATH\""
     case "$shell" in
         zsh)  rc="$HOME/.zshrc" ;;
-        fish) mkdir -p "$HOME/.config/fish/conf.d"
-              echo "fish_add_path $INSTALL_DIR" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
+        fish) PATH_COMMAND="fish_add_path \"$INSTALL_DIR\""
+              mkdir -p "$HOME/.config/fish/conf.d"
+              echo "$PATH_COMMAND" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
               ok "added to fish conf.d" ;;
-        bash) rc="$HOME/.bashrc"; [ -f "$rc" ] || rc="$HOME/.bash_profile" ;;
+        bash) # A login bash reads only the first of the last three, so creating
+              # .bash_profile would switch off the user's .bash_login or .profile.
+              for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  [ -f "$rc" ] && break
+              done ;;
         *)    rc="$HOME/.profile" ;;
     esac
-    if [ -n "$rc" ] && ! grep -q "$INSTALL_DIR" "$rc" 2>/dev/null; then
-        printf '\nexport PATH="%s:$PATH"\n' "$INSTALL_DIR" >> "$rc"
+    if [ -n "$rc" ] && ! grep -qxF "$PATH_COMMAND" "$rc" 2>/dev/null; then
+        printf '\n%s\n' "$PATH_COMMAND" >> "$rc"
         ok "added $INSTALL_DIR to PATH in $rc"
     fi
-    export PATH="$INSTALL_DIR:$PATH"
 }
 
 # ============================================================================
@@ -230,17 +262,15 @@ main() {
         build_from_source
     fi
 
+    header "Verify"
+    "$INSTALL_DIR/$BINARY" version || die "${INSTALL_DIR}/${BINARY} does not run on this machine"
     wire_path
 
-    header "Verify"
-    if have "$BINARY"; then
-        ok "$BINARY -> $(command -v "$BINARY")"
-        "$BINARY" version 2>/dev/null || true
-    else
-        warn "installed to $INSTALL_DIR but not yet on PATH — open a new shell"
-    fi
-
     printf '\n%s\n\n' "  ${GREEN}${BOLD}${BINARY} is ready.${RESET}" >&2
+    if [ -n "$PATH_COMMAND" ]; then
+        warn "this terminal does not find ${BINARY} yet. open a new one, or run:"
+        printf '%s\n\n' "      ${CYAN}${PATH_COMMAND}${RESET}" >&2
+    fi
     if have just && [ -n "$REPO" ] && [ -f "${REPO}/justfile" ]; then
         printf '%s\n' "  ${DIM}dev commands:${RESET}  just" >&2
     fi

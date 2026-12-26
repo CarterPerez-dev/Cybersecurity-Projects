@@ -25,9 +25,6 @@ const (
 	envAnthropicKey = "ANTHROPIC_API_KEY"
 	envNVDKey       = "NVD_API_KEY"
 
-	composeQwenURL = "http://localhost:39847/v1"
-	nativeQwenURL  = "http://localhost:11434/v1"
-
 	detectTimeout = 3 * time.Second
 	ollamaInstall = "https://ollama.com/download"
 )
@@ -86,31 +83,38 @@ func setupOllama(out io.Writer) error {
 
 	if base := DetectOllama(client); base != "" {
 		fmt.Fprintf(out, "Found a running Ollama at %s — using it.\n", base)
-		return saveOllama(out, base+"/v1")
+		return saveOllama(out, base)
 	}
 
-	fmt.Fprintln(out, "No running Ollama found.")
+	fmt.Fprintf(out, "No running Ollama found at %s or %s.\n", composeURL(), nativeURL)
+	fmt.Fprintf(out, "If yours uses another port, set %s and re-run `nadezhda ai`.\n", envHostPort)
 	switch {
 	case HasBinary("docker"):
 		dir, _ := os.Getwd()
-		path, err := WriteCompose(dir)
+		path, created, err := WriteCompose(dir)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Wrote %s. Start it with:\n  docker compose -f %s up -d\n", path, path)
+		if created {
+			fmt.Fprintf(out, "Wrote %s.", path)
+		} else {
+			fmt.Fprintf(out, "Kept your %s, delete it to get the default one.", path)
+		}
+		fmt.Fprintf(out, " Start it with:\n  docker compose -f %s up -d\n", path)
 		fmt.Fprintln(out, "(first run pulls qwen2.5:7b, a few minutes), then re-run `nadezhda ai` and pick 4.")
-		return saveOllama(out, composeQwenURL)
+		return saveOllama(out, composeURL())
 	case HasBinary("ollama"):
 		fmt.Fprintln(out, "Ollama is installed but not running. Start it and pull the model:")
 		fmt.Fprintln(out, "  ollama serve &   then:   ollama pull qwen2.5:7b")
-		return saveOllama(out, nativeQwenURL)
+		return saveOllama(out, nativeURL)
 	default:
 		fmt.Fprintf(out, "Install Ollama (%s) or Docker, then re-run `nadezhda ai`.\n", ollamaInstall)
-		return saveOllama(out, composeQwenURL)
+		return saveOllama(out, composeURL())
 	}
 }
 
-func saveOllama(out io.Writer, baseURL string) error {
+func saveOllama(out io.Writer, base string) error {
+	baseURL := base + apiV1Suffix
 	if err := Save(map[string]string{EnvProvider: ProviderQwen, EnvQwenURL: baseURL}); err != nil {
 		return err
 	}

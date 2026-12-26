@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	EPSSEndpoint = "https://api.first.org/data/v1/epss"
+	EPSSEndpoint  = "https://api.first.org/data/v1/epss"
+	EPSSBatchSize = 100
 
-	epssBatchSize = 100
-	epssRate      = 5
+	epssRate = 5
 )
 
 type EPSSScore struct {
@@ -39,39 +39,25 @@ func NewEPSSClient(client *http.Client, baseURL string) *EPSSClient {
 	}
 }
 
-func (c *EPSSClient) Fetch(ctx context.Context, cveIDs []string) (map[string]EPSSScore, error) {
-	out := make(map[string]EPSSScore, len(cveIDs))
-	for _, batch := range chunk(cveIDs, epssBatchSize) {
-		if err := c.limiter.Wait(ctx); err != nil {
-			return out, err
+func (c *EPSSClient) Fetch(ctx context.Context, batch []string) (map[string]EPSSScore, error) {
+	if err := waitTurn(ctx, c.limiter); err != nil {
+		return nil, err
+	}
+	endpoint := c.baseURL + "?" + url.Values{"cve": {strings.Join(batch, ",")}}.Encode()
+	var raw epssRaw
+	if _, err := getJSON(ctx, c.http, endpoint, nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make(map[string]EPSSScore, len(raw.Data))
+	for _, d := range raw.Data {
+		epss, err1 := strconv.ParseFloat(d.EPSS, 64)
+		percentile, err2 := strconv.ParseFloat(d.Percentile, 64)
+		if err1 != nil || err2 != nil {
+			continue
 		}
-		endpoint := c.baseURL + "?" + url.Values{"cve": {strings.Join(batch, ",")}}.Encode()
-		var raw epssRaw
-		if err := getJSON(ctx, c.http, endpoint, nil, &raw); err != nil {
-			return out, err
-		}
-		for _, d := range raw.Data {
-			epss, err1 := strconv.ParseFloat(d.EPSS, 64)
-			percentile, err2 := strconv.ParseFloat(d.Percentile, 64)
-			if err1 != nil || err2 != nil {
-				continue
-			}
-			out[d.CVE] = EPSSScore{EPSS: epss, Percentile: percentile}
-		}
+		out[d.CVE] = EPSSScore{EPSS: epss, Percentile: percentile}
 	}
 	return out, nil
-}
-
-func chunk(ids []string, size int) [][]string {
-	var out [][]string
-	for i := 0; i < len(ids); i += size {
-		end := i + size
-		if end > len(ids) {
-			end = len(ids)
-		}
-		out = append(out, ids[i:end])
-	}
-	return out
 }
 
 type epssRaw struct {

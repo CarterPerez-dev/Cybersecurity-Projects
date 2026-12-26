@@ -57,6 +57,16 @@ func TestParseResultIgnoresPreJSONBraces(t *testing.T) {
 	}
 }
 
+func TestParseResultHasNoControlCharacters(t *testing.T) {
+	res, err := parseResult(`{"summary":"a\u001b]52;c;ZQ==\u0007 b","why":"one\n\ntwo\u009b","angles":["\u001b[2Jhook"],"format":"blog"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Summary != "a]52;c;ZQ== b" || res.Why != "one\n\ntwo" || res.Angles[0] != "[2Jhook" {
+		t.Errorf("got %q", res)
+	}
+}
+
 func TestParseResultErrors(t *testing.T) {
 	cases := []string{
 		"no json here",

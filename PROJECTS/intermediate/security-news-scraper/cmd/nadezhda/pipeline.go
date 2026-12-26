@@ -22,7 +22,7 @@ func ingestAndCluster(ctx context.Context, fc *fetch.Client, st *store.Store, cf
 	}
 	sinceUnix := start.Unix() - int64(cfg.Cluster.LookbackHours)*secondsPerHour
 	windowSeconds := int64(cfg.Cluster.WindowHours) * secondsPerHour
-	stats, err := cluster.Rebuild(st, cfg.Cluster.TitleJaccard, windowSeconds, sinceUnix)
+	stats, err := cluster.Rebuild(ctx, st, cfg.Cluster.TitleJaccard, windowSeconds, sinceUnix)
 	if err != nil {
 		return summary, cluster.Stats{}, err
 	}

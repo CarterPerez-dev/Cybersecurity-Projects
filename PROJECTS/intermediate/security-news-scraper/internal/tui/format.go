@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/CarterPerez-dev/nadezhda/internal/store"
 )
 
@@ -173,25 +175,10 @@ func relativeAge(unix int64, now time.Time) string {
 	}
 }
 
-func truncate(s string, max int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	r := []rune(s)
-	if max <= 0 {
-		return ""
-	}
-	if len(r) <= max {
-		return s
-	}
-	if max == 1 {
-		return ellipsis
-	}
-	return string(r[:max-1]) + ellipsis
+func truncate(s string, cells int) string {
+	return ansi.Truncate(strings.Join(strings.Fields(s), " "), cells, ellipsis)
 }
 
-func padRight(s string, width int) string {
-	w := len([]rune(s))
-	if w >= width {
-		return s
-	}
-	return s + strings.Repeat(" ", width-w)
+func padRight(s string, cells int) string {
+	return s + strings.Repeat(" ", max(0, cells-ansi.StringWidth(s)))
 }

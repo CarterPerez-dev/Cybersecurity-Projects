@@ -5,11 +5,15 @@ package cve
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,7 +52,15 @@ func TestExtract(t *testing.T) {
 		{[]string{"CVE-2021-44228 and CVE-2021-44228 again"}, []string{"CVE-2021-44228"}},
 		{[]string{"CVE-2026-1 too short", "CVE-2026-12345 ok"}, []string{"CVE-2026-12345"}},
 		{[]string{"CVE-2021-45046, CVE-2021-44228"}, []string{"CVE-2021-44228", "CVE-2021-45046"}},
+		{[]string{"CVE-2026-1234567 has the longest number in use"}, []string{"CVE-2026-1234567"}},
+		{[]string{"CVE-2026-123420260701 ran into a date"}, nil},
+		{[]string{"exploit CVE-2026-1234_poc.py"}, []string{"CVE-2026-1234"}},
 		{[]string{"no identifiers here"}, nil},
+		{[]string{"CVE-2026-1234" + edge + "9.8"}, nil},
+		{[]string{"CVE-2026-12345" + edge + "1 and CVE-2026-5678"}, []string{"CVE-2026-5678"}},
+		{[]string{"cve-20" + edge + "26-1" + edge + "23" + edge + "45"}, []string{"CVE-2026-12345"}},
+		{[]string{"CVE-2026-1" + edge + "23420260701"}, nil},
+		{[]string{"CVE-2026-1234" + edge + ", patched"}, []string{"CVE-2026-1234"}},
 	}
 	for _, tc := range cases {
 		if got := Extract(tc.in...); !reflect.DeepEqual(got, tc.want) {
@@ -154,6 +166,95 @@ func TestKEVParsesSample(t *testing.T) {
 	}
 }
 
+func TestKEVReusesAnUnchangedCatalog(t *testing.T) {
+	for name, validator := range map[string][2]string{
+		"ETag":          {"ETag", "If-None-Match"},
+		"Last-Modified": {"Last-Modified", "If-Modified-Since"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const version = "Wed, 01 Jul 2026 00:00:00 GMT"
+			downloads := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get(validator[1]) == version {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				downloads++
+				w.Header().Set(validator[0], version)
+				_, _ = w.Write([]byte(`{"vulnerabilities":[{"cveID":"CVE-2026-0001"}]}`))
+			}))
+			t.Cleanup(srv.Close)
+			c := NewKEVClient(srv.Client(), srv.URL)
+			for range 3 {
+				catalog, err := c.Fetch(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := catalog.Lookup("CVE-2026-0001"); !ok {
+					t.Error("the listed CVE is missing from the catalog")
+				}
+			}
+			if downloads != 1 {
+				t.Errorf("the unchanged catalog was downloaded %d times", downloads)
+			}
+		})
+	}
+}
+
+func TestKEVRejectsAnswersWithoutACatalog(t *testing.T) {
+	for name, handler := range map[string]http.HandlerFunc{
+		"error document": func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"error":"maintenance"}`)) },
+		"304 to a first request": func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotModified)
+		},
+	} {
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		if catalog, err := NewKEVClient(srv.Client(), srv.URL).Fetch(context.Background()); err == nil {
+			t.Errorf("%s was taken for a catalog with %d entries", name, len(catalog.Entries))
+		}
+	}
+}
+
+func TestLookupsWaitingForTheirTurnEndWithTheContext(t *testing.T) {
+	busy := rate.NewLimiter(rate.Every(time.Hour), 1)
+	busy.Allow()
+	list := NewCVEListClient(http.DefaultClient, "http://unused.example")
+	nvd := NewNVDClient(http.DefaultClient, "http://unused.example", "")
+	epss := NewEPSSClient(http.DefaultClient, "http://unused.example")
+	list.limiter, nvd.limiter, epss.limiter = busy, busy, busy
+	for name, fetch := range map[string]func(context.Context) error{
+		"cvelistV5": func(ctx context.Context) error { _, err := list.Fetch(ctx, "CVE-2026-0001"); return err },
+		"NVD":       func(ctx context.Context) error { _, err := nvd.Fetch(ctx, "CVE-2026-0001"); return err },
+		"EPSS":      func(ctx context.Context) error { _, err := epss.Fetch(ctx, []string{"CVE-2026-0001"}); return err },
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		err := fetch(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() == nil {
+			t.Errorf("%s: err = %v while the context says %v, want both to be the deadline", name, err, ctx.Err())
+		}
+		cancel()
+	}
+}
+
+func TestLookupErrorsStayShort(t *testing.T) {
+	ids := make([]string, EPSSBatchSize)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("CVE-2026-%04d", 1000+i)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	_, refused := NewEPSSClient(srv.Client(), srv.URL).Fetch(context.Background(), ids)
+	srv.Close()
+	_, unreachable := NewEPSSClient(srv.Client(), srv.URL).Fetch(context.Background(), ids)
+	for want, err := range map[string]error{"status 503": refused, "connection refused": unreachable} {
+		if err == nil || !strings.Contains(err.Error(), want) || len(err.Error()) > 300 {
+			t.Errorf("error for a request with %d ids = %v, want a short one with %q", len(ids), err, want)
+		}
+	}
+}
+
 func TestEPSSParsesQuotedStrings(t *testing.T) {
 	srv := fileServer(t, "../../testdata/epss/CVE-2021-44228.json")
 	c := NewEPSSClient(srv.Client(), srv.URL)
@@ -173,14 +274,36 @@ func TestEPSSParsesQuotedStrings(t *testing.T) {
 	}
 }
 
-func TestChunk(t *testing.T) {
-	got := chunk([]string{"a", "b", "c", "d", "e"}, 2)
-	want := [][]string{{"a", "b"}, {"c", "d"}, {"e"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("chunk = %v, want %v", got, want)
-	}
-	if chunk(nil, 2) != nil {
-		t.Error("chunk(nil) should be nil")
+type countingTransport struct {
+	http.Transport
+	requests atomic.Int32
+}
+
+func (c *countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	c.requests.Add(1)
+	return c.Transport.RoundTrip(req)
+}
+
+func TestStalledRecordIsRequestedOnce(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{`))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	transport := &countingTransport{}
+	impatient := &http.Client{Timeout: 50 * time.Millisecond, Transport: transport}
+	list := NewCVEListClient(impatient, srv.URL)
+	nvd := NewNVDClient(impatient, srv.URL, "key")
+	list.backoffBase, nvd.backoffBase = time.Millisecond, time.Millisecond
+	for name, source := range map[string]CVESource{"cvelistV5": list, "NVD": nvd} {
+		transport.requests.Store(0)
+		if _, err := source.Fetch(context.Background(), "CVE-2026-0001"); !TimedOut(err) {
+			t.Errorf("%s: err = %v, want a timeout", name, err)
+		}
+		if got := transport.requests.Load(); got != 1 {
+			t.Errorf("%s: %d requests for a record that never arrives, want 1", name, got)
+		}
 	}
 }
 

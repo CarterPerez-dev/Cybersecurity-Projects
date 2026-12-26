@@ -60,10 +60,10 @@ func (c *NVDClient) Fetch(ctx context.Context, cveID string) (CoreResult, error)
 				return CoreResult{}, err
 			}
 		}
-		if err := c.limiter.Wait(ctx); err != nil {
+		if err := waitTurn(ctx, c.limiter); err != nil {
 			return CoreResult{}, err
 		}
-		err := getJSON(ctx, c.http, endpoint, header, &env)
+		_, err := getJSON(ctx, c.http, endpoint, header, &env)
 		if err == nil {
 			break
 		}
@@ -83,7 +83,7 @@ func retriable(err error) bool {
 	if errors.As(err, &se) {
 		return se.code == http.StatusTooManyRequests || se.code >= http.StatusInternalServerError
 	}
-	return true
+	return !TimedOut(err) && !errors.Is(err, context.Canceled)
 }
 
 type nvdEnvelope struct {
