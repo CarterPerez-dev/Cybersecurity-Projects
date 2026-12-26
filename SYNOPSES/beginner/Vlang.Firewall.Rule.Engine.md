@@ -5,11 +5,11 @@ Build a firewall rule parser, generator, and validator written in V (Vlang) that
 
 ## Step-by-Step Instructions
 
-1. **Learn V language fundamentals and firewall concepts** by working through V's documentation (simple syntax, compiles to C, no null, no undefined behavior) while studying iptables and nftables rule structure. Understand chains (INPUT, OUTPUT, FORWARD), tables (filter, nat, mangle), targets (ACCEPT, DROP, REJECT, LOG), and match criteria (source/destination IP, port, protocol, interface, state).
+1. **Learn V language fundamentals and firewall concepts** by working through V's documentation (simple syntax, compiles to C, no null, defined integer overflow) while studying iptables and nftables rule structure. Understand chains (INPUT, OUTPUT, FORWARD), tables (filter, nat, mangle), targets (ACCEPT, DROP, REJECT, LOG), and match criteria (source/destination IP, port, protocol, interface, state).
 
 2. **Build the iptables rule parser** that reads iptables-save output format and parses each rule into a structured representation: table, chain, protocol, source/destination addresses and ports, match extensions (state, conntrack, multiport, limit), target action, and any logging options. Handle all common match modules and special syntax (negation with !, ranges, CIDR notation).
 
-3. **Add nftables rule parsing** for the modern Linux firewall format, handling nftables list ruleset output with its different syntax: table and chain declarations, rule expressions with matches and statements, sets and maps, and verdict statements (accept, drop, reject, queue, continue). Map nftables concepts to the same internal representation used for iptables.
+3. **Add nftables rule parsing** for the modern Linux firewall format, handling nftables list ruleset output with its different syntax: table and chain declarations, rule expressions with matches and statements, sets and maps, verdict statements (accept, drop, continue, return, jump, goto), and the reject and queue statements. Map nftables concepts to the same internal representation used for iptables.
 
 4. **Implement conflict detection** that identifies problematic rule combinations: rules that can never match because an earlier rule handles all their traffic (shadowed rules), rules with contradictory criteria, duplicate rules, and rules that together create unintended allow/deny behavior. For each detected conflict, explain which rules conflict and why.
 

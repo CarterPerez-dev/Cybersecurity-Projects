@@ -19,7 +19,7 @@ Build a Security Information and Event Management (SIEM) dashboard that ingests 
 
 7. **Add forensic investigation capabilities** enabling analysts to pivot between related events: click on a source IP to see all events from that IP, click on a user to see all their activities, view full event details with all available metadata, and export events in various formats (CSV, JSON) for external analysis. Implement search functionality allowing complex queries across multiple fields and text search within log messages.
 
-8. **Build comprehensive documentation** explaining SIEM concepts and log correlation methodology, providing deployment and configuration guidance, and including examples of detecting real security incidents through correlation. Discuss limitations (SIEM effectiveness depends on quality of ingested logs and rule quality), compare to commercial SIEM platforms (Splunk, Elastic Stack, ArcSight), and explain how SIEM fits into broader security operations centers (SOCs) and incident response workflows.
+8. **Build comprehensive documentation** explaining SIEM concepts and log correlation methodology, providing deployment and configuration guidance, and including examples of detecting real security incidents through correlation. Discuss limitations (SIEM effectiveness depends on quality of ingested logs and rule quality), compare to commercial SIEM platforms (Splunk, Elastic Stack, OpenText Enterprise Security Manager, formerly ArcSight), and explain how SIEM fits into broader security operations centers (SOCs) and incident response workflows.
 
 ## Key Concepts to Learn
 - Log aggregation and normalization

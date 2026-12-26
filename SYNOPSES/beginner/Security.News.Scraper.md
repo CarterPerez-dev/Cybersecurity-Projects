@@ -1,7 +1,7 @@
 # Basic Web Scraper for Security News
 
 ## Overview
-Build a web scraper that automatically collects cybersecurity news and vulnerability information from reputable sources like Krebs on Security, The Hacker News, and Bleaching Computer, extracting CVEs and displaying a dashboard of latest threats. This project teaches web scraping, data parsing, database storage, and demonstrates how to build automated threat monitoring systems.
+Build a web scraper that automatically collects cybersecurity news and vulnerability information from reputable sources like Krebs on Security, The Hacker News, and Bleeping Computer, extracting CVEs and displaying a dashboard of latest threats. This project teaches web scraping, data parsing, database storage, and demonstrates how to build automated threat monitoring systems.
 
 ## Step-by-Step Instructions
 
@@ -9,7 +9,7 @@ Build a web scraper that automatically collects cybersecurity news and vulnerabi
 
 2. **Implement web scraping using BeautifulSoup** by installing `beautifulsoup4` and `requests` libraries, then creating functions that fetch website HTML and parse it to extract article titles, URLs, publication dates, and content summaries. Use CSS selectors or find methods to locate relevant elements, handling variations in HTML structure across different websites and implementing error handling for failed requests or malformed HTML.
 
-3. **Build CVE extraction functionality** by implementing regex patterns or text matching to identify CVE identifiers (format: CVE-YYYY-XXXXX) within article text and titles. Extract associated vulnerability descriptions, affected software names, severity information, and CVSS scores where available, creating structured records linking articles to the CVEs they mention.
+3. **Build CVE extraction functionality** by implementing regex patterns or text matching to identify CVE identifiers (format: CVE-YYYY-NNNN with four or more digits at the end) within article text and titles. Extract associated vulnerability descriptions, affected software names, severity information, and CVSS scores where available, creating structured records linking articles to the CVEs they mention.
 
 4. **Create a SQLite database** to store scraped articles with fields for source URL, publication date, article title, summary, full text, associated CVEs, severity scores, and scrape timestamp. Design the database schema to support efficient querying and prevent duplicate articles through unique constraints—implement database transactions to ensure data integrity even if scraping is interrupted.
 

@@ -5,7 +5,7 @@ Build a security tool that monitors system authentication logs for SSH brute for
 
 ## Step-by-Step Instructions
 
-1. **Understand SSH authentication logs** on different systems—on Linux, failed SSH attempts are typically logged to `/var/log/auth.log` (Debian/Ubuntu) or `/var/log/secure` (RedHat/CentOS) with entries showing source IP, username attempted, and authentication status. Learn the log format patterns for successful logins, failed password attempts, and invalid usernames, then build log line parsers that extract relevant information (timestamp, source IP, username, result status).
+1. **Understand SSH authentication logs** on different systems—on Linux, failed SSH attempts are typically logged to `/var/log/auth.log` (Ubuntu and older Debian), `/var/log/secure` (RedHat/CentOS), or only the systemd journal (Debian since version 12) with entries showing source IP, username attempted, and authentication status. Learn the log format patterns for successful logins, failed password attempts, and invalid usernames, then build log line parsers that extract relevant information (timestamp, source IP, username, result status).
 
 2. **Implement log file monitoring and parsing** using Python to read log files and extract failed SSH login attempts, including source IP addresses and timestamps. Handle the complexity of log rotation (logs are archived and new ones created) and ensure continuous monitoring even as log files change, implementing state tracking to avoid re-reading lines already processed.
 

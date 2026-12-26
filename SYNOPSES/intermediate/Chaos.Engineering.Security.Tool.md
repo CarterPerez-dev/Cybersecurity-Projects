@@ -32,7 +32,7 @@ Build a security-focused chaos engineering platform in Go that injects controlle
 
 ## Deliverables
 - Go CLI tool with pluggable experiment framework and safety controls
-- Four experiment categories: TLS, DNS, credentials, firewall, and authentication
+- Five experiment categories: TLS, DNS, credentials, firewall, and authentication
 - Real-time observation system with Prometheus metrics and Grafana dashboards
 - Post-experiment reports with timeline visualization
 - Experiment orchestrator with blast radius control and plan mode
