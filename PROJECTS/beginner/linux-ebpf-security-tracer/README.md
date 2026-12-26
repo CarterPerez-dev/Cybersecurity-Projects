@@ -33,7 +33,7 @@
 sudo .venv/bin/ebpf-tracer
 ```
 
-The installer gets BCC and the kernel headers from your distribution, creates `.venv` with uv, and links the BCC Python package into it. It exits with an error if the environment cannot import `bcc` at the end.
+The installer gets BCC and the kernel headers from your distribution, creates `.venv` with uv, and links the BCC Python package into it. It knows the packages of Debian, Ubuntu, Fedora, RHEL, Arch, openSUSE, Alpine, and the distributions based on them. Anywhere else, install BCC and its Python bindings first. It exits with an error if the environment cannot import `bcc` at the end.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.

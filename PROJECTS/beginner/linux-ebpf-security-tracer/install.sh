@@ -33,9 +33,21 @@ options:
 USAGE
 }
 
+as_root() {
+    if [[ $(id -u) -eq 0 ]]; then
+        "$@"
+    elif command -v sudo &>/dev/null; then
+        sudo "$@"
+    elif command -v doas &>/dev/null; then
+        doas "$@"
+    else
+        fail "Installing packages takes root. Install sudo, or run this as root."
+    fi
+}
+
 check_root() {
-    if [[ $EUID -ne 0 ]]; then
-        warn "Some steps require root. You may be prompted for sudo."
+    if [[ $(id -u) -ne 0 ]]; then
+        warn "Some steps require root. You may be prompted for your password."
     fi
 }
 
@@ -62,6 +74,8 @@ detect_family() {
         *" debian "*|*" ubuntu "*) echo "debian" ;;
         *" fedora "*|*" rhel "*) echo "fedora" ;;
         *" arch "*) echo "arch" ;;
+        *" suse "*) echo "suse" ;;
+        *" alpine "*) echo "alpine" ;;
         *) echo "unknown" ;;
     esac
 }
@@ -78,23 +92,36 @@ install_system_deps() {
     case "$(detect_family)" in
         debian)
             info "Detected Debian-based system"
-            sudo apt-get update -qq \
+            as_root apt-get update -qq \
                 || warn "Not all package lists could be updated. Continuing with the ones that are there."
-            sudo apt-get install -y -qq python3-bpfcc
-            sudo apt-get install -y -qq "linux-headers-$kernel" \
+            as_root apt-get install -y -qq python3-bpfcc
+            as_root apt-get install -y -qq "linux-headers-$kernel" \
                 || warn_headers "$kernel"
             ;;
         fedora)
             info "Detected Fedora or RHEL-based system"
-            sudo dnf install -y python3-bcc
-            sudo dnf install -y "kernel-devel-$kernel" \
+            as_root dnf install -y python3-bcc
+            as_root dnf install -y "kernel-devel-$kernel" \
                 || warn_headers "$kernel"
             ;;
         arch)
             info "Detected Arch-based system"
             pkgbase=$(cat "/usr/lib/modules/$kernel/pkgbase" 2>/dev/null || echo linux)
-            sudo pacman -S --needed --noconfirm python-bcc
-            sudo pacman -S --needed --noconfirm "$pkgbase-headers" \
+            as_root pacman -S --needed --noconfirm python-bcc \
+                || fail "If the package lists are too old, update the system with 'pacman -Syu', then run this again."
+            as_root pacman -S --needed --noconfirm "$pkgbase-headers" \
+                || warn_headers "$kernel"
+            ;;
+        suse)
+            info "Detected SUSE-based system"
+            as_root zypper --non-interactive install python3-bcc
+            as_root zypper --non-interactive install "kernel-${kernel##*-}-devel" \
+                || warn_headers "$kernel"
+            ;;
+        alpine)
+            info "Detected Alpine-based system"
+            as_root apk add py3-bcc
+            as_root apk add "linux-${kernel##*-}-dev" \
                 || warn_headers "$kernel"
             ;;
         *)

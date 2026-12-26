@@ -48,9 +48,9 @@ Network visibility is how defenders catch attackers. If you can't see what's cro
 
 **Tools you'll need:**
 
-- **Linux (Ubuntu/Debian/Arch/Fedora)** — The capture engine uses Linux-specific headers (`netinet/tcp.h`, `netinet/ip.h`). macOS will work with minor changes; Windows will not.
+- **Linux (Ubuntu/Debian/Arch/Fedora/openSUSE/Alpine)** — The capture engine uses Linux-specific headers (`netinet/tcp.h`, `netinet/ip.h`). macOS will work with minor changes; Windows will not.
 
-- **GCC 13 and CMake 3.20 or newer** — `std::format` first appears in GCC 13. Ubuntu 24.04, Debian 13, and current Fedora and Arch releases ship both. Ubuntu 22.04 and Debian 12 have a CMake that is new enough, but an older GCC. `install.sh` checks the compiler before it builds.
+- **GCC 13 and CMake 3.20 or newer** — `std::format` first appears in GCC 13. Ubuntu 24.04, Debian 13, Alpine 3.21, and current Fedora, Arch, and openSUSE Tumbleweed releases ship both. Ubuntu 22.04 and Debian 12 have a CMake that is new enough, but an older GCC. `install.sh` checks the compiler before it builds.
 
 - **Root or CAP_NET_RAW** — Packet capture requires this. Either run with `sudo` or grant the binary the capability: `sudo setcap cap_net_raw,cap_net_admin=eip ./build/release/network-traffic-analyzer`.
 

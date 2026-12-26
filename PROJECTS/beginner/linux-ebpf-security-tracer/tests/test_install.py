@@ -21,6 +21,8 @@ RUN_COMMAND = "sudo .venv/bin/ebpf-tracer"
 APT_BINDINGS = "apt-get install -y -qq python3-bpfcc"
 DNF_BINDINGS = "dnf install -y python3-bcc"
 PACMAN_BINDINGS = "pacman -S --needed --noconfirm python-bcc"
+ZYPPER_BINDINGS = "zypper --non-interactive install python3-bcc"
+APK_BINDINGS = "apk add py3-bcc"
 
 BINDINGS_BY_OS_RELEASE = {
     "ID=debian": APT_BINDINGS,
@@ -31,6 +33,24 @@ BINDINGS_BY_OS_RELEASE = {
     'ID="almalinux"\nID_LIKE="rhel centos fedora"': DNF_BINDINGS,
     "ID=arch": PACMAN_BINDINGS,
     "ID=endeavouros\nID_LIKE=arch": PACMAN_BINDINGS,
+    'ID="opensuse-tumbleweed"\nID_LIKE="opensuse suse"': ZYPPER_BINDINGS,
+    'ID="sles"\nID_LIKE="suse"': ZYPPER_BINDINGS,
+    "ID=alpine": APK_BINDINGS,
+}
+
+HEADERS_BY_KERNEL = {
+    ("ID=debian",
+     "6.12.48-amd64"): "linux-headers-6.12.48-amd64",
+    ("ID=fedora",
+     "6.17.1-300.fc45.x86_64"): "kernel-devel-6.17.1-300.fc45.x86_64",
+    ("ID=arch",
+     "6.17.1-arch1-1"): "linux-headers",
+    ("ID=sles\nID_LIKE=suse",
+     "6.17.1-1-default"): "kernel-default-devel",
+    ("ID=alpine",
+     "6.18.2-0-lts"): "linux-lts-dev",
+    ("ID=alpine",
+     "6.18.2-0-virt"): "linux-virt-dev",
 }
 
 TRACING_BY_MOUNT = {
@@ -39,12 +59,19 @@ TRACING_BY_MOUNT = {
     "tmpfs /srv/tracefs tmpfs rw,nosuid 0 0": "not mounted",
 }
 
-SUDO = """#!/bin/sh
-echo "$@" >> commands.log
-case "$*" in
+PACKAGE_MANAGERS = ("apt-get", "dnf", "pacman", "zypper", "apk")
+PACKAGE_MANAGER = """#!/bin/sh
+call="${0##*/} $*"
+echo "$call" >> commands.log
+case "$call" in
     *"$MISSING_PACKAGE"*) echo "Unable to locate package" >&2; exit 100 ;;
 esac
 """
+SUDO = """#!/bin/sh
+exec "$@"
+"""
+ORDINARY_USER = "#!/bin/sh\necho 1000\n"
+ROOT = "#!/bin/sh\necho 0\n"
 UV = f"""#!/bin/sh
 case "$*" in
     "sync --no-dev") exec {sys.executable} -m venv --without-pip .venv ;;
@@ -74,7 +101,9 @@ class Machine:
         self.bindings.parent.mkdir()
         shutil.copy(INSTALLER, root)
         for name, script in {
+                **dict.fromkeys(PACKAGE_MANAGERS, PACKAGE_MANAGER),
                 "sudo": SUDO,
+                "id": ORDINARY_USER,
                 "uv": UV,
                 "uname": UNAME,
                 "system-python": SYSTEM_PYTHON,
@@ -248,6 +277,45 @@ class TestSystemPackages:
 
         assert command in machine.requested()
 
+    @pytest.mark.parametrize(
+        ("system",
+         "package"),
+        HEADERS_BY_KERNEL.items(),
+    )
+    def test_headers_belong_to_the_running_kernel(self, machine, system, package):
+        """
+        Finds the package in the name that the kernel gives itself
+        """
+        os_release, kernel = system
+        machine.provide_bcc()
+        (machine.commands / "uname").write_text(f"#!/bin/sh\necho {kernel}\n")
+
+        machine.install(os_release)
+
+        assert machine.requested()[-1].split()[-1] == package
+
+    def test_root_needs_no_sudo(self, machine):
+        """
+        Works in a container that has no sudo
+        """
+        machine.provide_bcc()
+        (machine.commands / "id").write_text(ROOT)
+        (machine.commands / "sudo").write_text("#!/bin/sh\nexit 1\n")
+
+        result = machine.install()
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert APT_BINDINGS in machine.requested()
+
+    def test_outdated_package_lists_are_explained(self, machine):
+        """
+        Leaves the update of the whole system to the user of an Arch machine
+        """
+        result = machine.install("ID=arch", missing_package = "python-bcc")
+
+        assert result.returncode == 1
+        assert "pacman -Syu" in result.stdout
+
     def test_failed_update_is_a_warning(self, machine):
         """
         Is not stopped by a broken package source of another program
@@ -287,7 +355,7 @@ class TestSystemPackages:
         """
         machine.provide_bcc()
 
-        result = machine.install('ID="opensuse-leap"\nID_LIKE="suse opensuse"')
+        result = machine.install("ID=nixos")
 
         assert result.returncode == 0
         assert machine.environment_imports_bcc()

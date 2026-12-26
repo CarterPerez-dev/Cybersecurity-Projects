@@ -73,7 +73,7 @@ Without `-i` it captures from the first interface that `just interfaces` lists.
 - CMake
 
 # Setup
-You need Linux with GCC 13 and CMake 3.20 or newer. Ubuntu 24.04, Debian 13, and current Fedora and Arch releases have both. On Ubuntu 22.04 and Debian 12 the CMake is new enough and the compiler is not. If you have installed GCC 13 next to it, for example from the `ubuntu-toolchain-r/test` PPA on Ubuntu, start the build with `CXX=g++-13 ./install.sh`.
+You need Linux with GCC 13 and CMake 3.20 or newer. Ubuntu 24.04, Debian 13, Alpine 3.21, and current Fedora, Arch, and openSUSE Tumbleweed releases have both. On Ubuntu 22.04 and Debian 12 the CMake is new enough and the compiler is not. If you have installed GCC 13 next to it, for example from the `ubuntu-toolchain-r/test` PPA on Ubuntu, start the build with `CXX=g++-13 ./install.sh`.
 
 ## 1. clone the repo then
 ```bash
