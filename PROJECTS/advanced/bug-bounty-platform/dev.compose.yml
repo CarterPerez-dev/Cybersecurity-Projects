@@ -6,7 +6,7 @@ name: bug-bounty-platform-dev
 services:
   # Nginx
   nginx:
-    image: nginx:1.30-alpine
+    image: nginx:1.31-alpine
     container_name: bug-bounty-platform-nginx-dev
     ports:
       - "127.0.0.1:${NGINX_HOST_PORT:-8420}:80"

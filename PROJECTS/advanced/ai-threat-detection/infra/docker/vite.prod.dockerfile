@@ -5,7 +5,7 @@
 #
 # Builder stage: node:26-alpine with a pinned pnpm, runs
 # frozen-lockfile install and pnpm build to produce the
-# dist output. Runtime stage: nginx:alpine, removes the
+# dist output. Runtime stage: nginx 1.31, removes the
 # default config, installs vigil.conf as a template in which
 # only API_KEY is replaced at startup, and copies the built
 # assets to the nginx html root. Includes a HEALTHCHECK on
@@ -23,7 +23,7 @@ RUN pnpm install --frozen-lockfile
 COPY frontend/ .
 RUN pnpm build
 
-FROM nginx:alpine
+FROM nginx:1.31-alpine
 
 RUN rm /etc/nginx/conf.d/default.conf
 
