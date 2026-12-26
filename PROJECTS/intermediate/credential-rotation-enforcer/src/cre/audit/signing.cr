@@ -27,41 +27,46 @@ module CRE::Audit::Signing
 
   class Error < OpenSSL::Error; end
 
+  def self.public_key_for(private_key : Bytes) : Bytes
+    pkey = LibCrypto.evp_pkey_new_raw_private_key_cre(NID_ED25519, Pointer(Void).null, private_key.to_unsafe, ED25519_KEY_SIZE.to_u64)
+    raise Error.new("EVP_PKEY_new_raw_private_key failed") if pkey.null?
+    begin
+      public_key = Bytes.new(ED25519_PUBKEY_SIZE)
+      len = ED25519_PUBKEY_SIZE.to_u64
+      rc = LibCrypto.evp_pkey_get_raw_public_key_cre(pkey, public_key.to_unsafe, pointerof(len))
+      raise Error.new("EVP_PKEY_get_raw_public_key failed (rc=#{rc})") unless rc == 1
+      public_key
+    ensure
+      LibCrypto.evp_pkey_free_cre(pkey)
+    end
+  end
+
   class Ed25519Keypair
-    getter version : Int32
     getter private_key : Bytes
     getter public_key : Bytes
 
-    def initialize(@private_key : Bytes, @public_key : Bytes, @version : Int32)
+    def initialize(@private_key : Bytes, @public_key : Bytes)
       raise ArgumentError.new("private key must be 32 bytes") unless @private_key.size == ED25519_KEY_SIZE
       raise ArgumentError.new("public key must be 32 bytes") unless @public_key.size == ED25519_PUBKEY_SIZE
     end
 
-    def self.generate(version : Int32 = 1) : Ed25519Keypair
+    def self.generate : Ed25519Keypair
       private_key = ::Random::Secure.random_bytes(ED25519_KEY_SIZE)
-      pkey = LibCrypto.evp_pkey_new_raw_private_key_cre(NID_ED25519, Pointer(Void).null, private_key.to_unsafe, ED25519_KEY_SIZE.to_u64)
-      raise Error.new("EVP_PKEY_new_raw_private_key failed") if pkey.null?
-      begin
-        pubkey_buf = Bytes.new(ED25519_PUBKEY_SIZE)
-        len = ED25519_PUBKEY_SIZE.to_u64
-        rc = LibCrypto.evp_pkey_get_raw_public_key_cre(pkey, pubkey_buf.to_unsafe, pointerof(len))
-        raise Error.new("EVP_PKEY_get_raw_public_key failed (rc=#{rc})") unless rc == 1
-        Ed25519Keypair.new(private_key, pubkey_buf, version)
-      ensure
-        LibCrypto.evp_pkey_free_cre(pkey)
-      end
+      Ed25519Keypair.new(private_key, Signing.public_key_for(private_key))
     end
   end
 
   class Ed25519Signer
-    getter version : Int32
-
-    def initialize(@private_key : Bytes, @version : Int32)
+    def initialize(@private_key : Bytes)
       raise ArgumentError.new("private key must be 32 bytes") unless @private_key.size == ED25519_KEY_SIZE
     end
 
     def self.from_keypair(kp : Ed25519Keypair) : Ed25519Signer
-      Ed25519Signer.new(kp.private_key, kp.version)
+      Ed25519Signer.new(kp.private_key)
+    end
+
+    def public_key : Bytes
+      Signing.public_key_for(@private_key)
     end
 
     def sign(message : Bytes) : Bytes

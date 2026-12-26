@@ -19,7 +19,6 @@ describe "Policy DSL" do
       warn_at 25.days
       enforce :rotate_immediately
       notify_via :telegram, :structured_log
-      on_rotation_failure :quarantine
     end
 
     CRE::Policy.registry.size.should eq 1
@@ -29,8 +28,7 @@ describe "Policy DSL" do
     p.max_age.should eq 30.days
     p.warn_at.should eq 25.days
     p.enforce_action.should eq CRE::Policy::Action::RotateImmediately
-    p.notify_channels.should contain(CRE::Policy::Channel::Telegram)
-    p.trigger_action_for(CRE::Policy::Trigger::OnRotationFailure).should eq CRE::Policy::Action::Quarantine
+    p.notify_channels.should eq [CRE::Policy::Channel::Telegram, CRE::Policy::Channel::StructuredLog]
   end
 
   it "supports symbol autocast for enum params" do
@@ -38,12 +36,11 @@ describe "Policy DSL" do
       match { |_c| true }
       max_age 1.day
       enforce :notify_only
-      notify_via :email, :pagerduty
     end
 
     p = CRE::Policy.registry.first
     p.enforce_action.should eq CRE::Policy::Action::NotifyOnly
-    p.notify_channels.should eq [CRE::Policy::Channel::Email, CRE::Policy::Channel::PagerDuty]
+    p.notify_channels.should be_empty
   end
 
   it "matcher is a real Crystal closure that captures state" do

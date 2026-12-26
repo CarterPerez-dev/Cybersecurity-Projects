@@ -10,7 +10,10 @@ module CRE::Rotators
   class RotatorError < Exception; end
 
   abstract class Rotator
-    REGISTRY = {} of Symbol => Rotator.class
+    # A rotation that began longer ago was cut off by a crash or a kill, and another one may start.
+    # The slowest rotator sends five requests, which take nine minutes when every one of them runs
+    # into its timeout and its retries (see http/retry.cr).
+    TIME_LIMIT = 15.minutes
 
     abstract def kind : Symbol
     abstract def can_rotate?(c : Domain::Credential) : Bool
@@ -24,16 +27,16 @@ module CRE::Rotators
     def rollback_apply(c : Domain::Credential, s : Domain::NewSecret) : Nil
     end
 
-    macro register_as(kind)
-      ::CRE::Rotators::Rotator::REGISTRY[{{ kind }}] = self
+    # True when the new secret is in no place its consumer reads. Such a rotation has to store the
+    # secret and deliver it before commit revokes the old one, or the consumer is locked out.
+    def needs_delivery? : Bool
+      false
     end
 
-    def self.for(kind : Symbol) : Rotator.class | Nil
-      REGISTRY[kind]?
-    end
-
-    def self.registered_kinds : Array(Symbol)
-      REGISTRY.keys
+    # The tags that tell the next rotation what to revoke: the secret issued here and, unless commit
+    # succeeded, the old ones that are still valid.
+    def next_tags(s : Domain::NewSecret, committed : Bool) : Hash(String, String)
+      {} of String => String
     end
   end
 end

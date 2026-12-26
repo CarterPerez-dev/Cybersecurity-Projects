@@ -3,75 +3,73 @@
 # check.cr
 # ===================
 
-require "../../engine/event_bus"
-require "../../persistence/sqlite/sqlite_persistence"
-require "../../policy/evaluator"
+require "../bootstrap"
+require "../../policy/finding"
 
 module CRE::Cli::Commands
   class Check
+    record Problem, credential_id : String, policy : String?, reason : String, occurred_at : Time
+
     def execute(argv : Array(String), io : IO) : Int32
       _help_requested = false
       output_format = OutputFormat::Human
-      db_path = ":memory:"
+      db_flag = nil
 
       OptionParser.parse(argv) do |parser|
         parser.banner = "Usage: cre check [options]"
         parser.on("--output=FORMAT", "human|json|ndjson") { |f| output_format = Output.parse_format(f) }
-        parser.on("--db=PATH", "SQLite path (default :memory:)") { |p| db_path = p }
-        parser.on("-h", "--help") { _help_requested = true; io.puts parser }
+        parser.on("--db=URL", Bootstrap::DB_OPTION_HELP) { |u| db_flag = u }
+        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
       end
       return 0 if _help_requested
 
-      persist = CRE::Persistence::Sqlite::SqlitePersistence.new(db_path)
-      persist.migrate!
+      if CRE::Policy.registry.empty?
+        raise Bootstrap::ConfigError.new("no policy is compiled into this binary, so check could never report a violation; add one under policies/ and rebuild")
+      end
 
-      bus = CRE::Engine::EventBus.new
-      ch = bus.subscribe(buffer: 256)
-      bus.run
+      Bootstrap.log_to_stderr
+      problems = Bootstrap.with_existing_database(db_flag) do |persist|
+        violations(persist) + unreadable(persist)
+      end
+      print(io, output_format, problems)
+      problems.empty? ? 0 : 1
+    end
 
-      CRE::Policy::Evaluator.new(bus, persist).evaluate_all
-      sleep 0.1.seconds
+    private def violations(persist : CRE::Persistence::Persistence) : Array(Problem)
+      now = Time.utc
+      CRE::Policy::Finding.all(persist.credentials.all, CRE::Policy.registry, now).select(&.violation?).map do |finding|
+        Problem.new(finding.credential.id.to_s, finding.policies.map(&.name).join(", "), finding.reason, now)
+      end
+    end
 
-      violations = drain(ch).select(CRE::Events::PolicyViolation).map(&.as(CRE::Events::PolicyViolation))
-      bus.stop
-      persist.close
+    private def unreadable(persist : CRE::Persistence::Persistence) : Array(Problem)
+      persist.credentials.unreadable.map do |row|
+        Problem.new(row.id, nil, "row cannot be read, so no policy was applied: #{row.error}", Time.utc)
+      end
+    end
 
+    private def print(io : IO, output_format : OutputFormat, problems : Array(Problem)) : Nil
       case output_format
       in OutputFormat::Human
-        if violations.empty?
+        if problems.empty?
           io.puts "OK: no policy violations"
         else
-          io.puts "VIOLATIONS (#{violations.size}):"
-          violations.each do |v|
-            io.puts "  - credential=#{v.credential_id} policy=#{v.policy_name} reason=#{v.reason}"
+          io.puts "VIOLATIONS (#{problems.size}):"
+          problems.each do |p|
+            io.puts "  - credential=#{p.credential_id} policy=#{p.policy || "(none)"} reason=#{p.reason}"
           end
         end
       in OutputFormat::Json, OutputFormat::Ndjson
-        rows = violations.map do |v|
+        rows = problems.map do |p|
           {
-            "credential_id" => v.credential_id.to_s,
-            "policy"        => v.policy_name,
-            "reason"        => v.reason,
-            "occurred_at"   => v.occurred_at.to_rfc3339,
+            "credential_id" => p.credential_id,
+            "policy"        => p.policy,
+            "reason"        => p.reason,
+            "occurred_at"   => p.occurred_at.to_rfc3339,
           }
         end
         Output.print(io, output_format, rows)
       end
-
-      violations.empty? ? 0 : 1
-    end
-
-    private def drain(ch : ::Channel(CRE::Events::Event)) : Array(CRE::Events::Event)
-      out = [] of CRE::Events::Event
-      loop do
-        select
-        when ev = ch.receive
-          out << ev
-        else
-          break
-        end
-      end
-      out
     end
   end
 end

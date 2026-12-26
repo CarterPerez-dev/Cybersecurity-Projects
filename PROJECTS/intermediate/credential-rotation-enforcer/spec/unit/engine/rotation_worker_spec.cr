@@ -4,11 +4,19 @@
 # ===================
 
 require "../../spec_helper"
+require "../../support/daemon"
+require "../../support/fake_vault"
+require "../../support/stub_rotator"
+require "../../../src/cre/crypto/envelope"
+require "../../../src/cre/crypto/kek"
 require "../../../src/cre/engine/event_bus"
 require "../../../src/cre/engine/rotation_worker"
 require "../../../src/cre/engine/rotation_orchestrator"
 require "../../../src/cre/persistence/sqlite/sqlite_persistence"
 require "../../../src/cre/rotators/env_file"
+require "../../../src/cre/rotators/vault_dynamic"
+
+WebMock.allow_net_connect = false
 
 private def env_credential(path : String, key : String) : CRE::Domain::Credential
   CRE::Domain::Credential.new(
@@ -30,44 +38,50 @@ private def setup_worker
   {persist, bus, worker}
 end
 
-class StubRotator < CRE::Rotators::Rotator
-  property generate_count = 0
-  property apply_count = 0
-  property commit_count = 0
-  property declined_credentials = [] of UUID
+private def in_flight_since(credential : CRE::Domain::Credential, started_at : Time) : CRE::Persistence::RotationRecord
+  CRE::Persistence::RotationRecord.new(
+    id: UUID.random, credential_id: credential.id, rotator_kind: :env_file, state: :verifying,
+    started_at: started_at, completed_at: nil, failure_reason: nil,
+  )
+end
 
-  def initialize(@kind_sym : Symbol = :env_file, @can_rotate : Bool = true)
-  end
+private def states(persist) : Array(String)
+  persist.db.query_all("SELECT state FROM rotations ORDER BY started_at", as: String)
+end
 
-  def kind : Symbol
-    @kind_sym
-  end
-
-  def can_rotate?(c : CRE::Domain::Credential) : Bool
-    @declined_credentials << c.id unless @can_rotate
-    @can_rotate
-  end
+private class GatedRotator < StubRotator
+  getter gate = ::Channel(Nil).new
 
   def generate(c : CRE::Domain::Credential) : CRE::Domain::NewSecret
-    _ = c
-    @generate_count += 1
-    CRE::Domain::NewSecret.new(ciphertext: "x".to_slice)
+    secret = super
+    @gate.receive?
+    secret
   end
+end
 
-  def apply(c : CRE::Domain::Credential, s : CRE::Domain::NewSecret) : Nil
-    _ = {c, s}
-    @apply_count += 1
+# The bus has to wait for a subscriber for an hour, or it would hide one that does not take its events.
+private def during_a_rotation(others = [] of CRE::Domain::Credential, & : CRE::Engine::EventBus, CRE::Engine::RotationWorker, GatedRotator, CRE::Persistence::Sqlite::SqlitePersistence ->) : Nil
+  first = DaemonSpec.credential
+  DaemonSpec.database(first) do |persist|
+    others.each { |credential| persist.credentials.insert(credential) }
+    bus = CRE::Engine::EventBus.new(block_send_timeout: 1.hour)
+    worker = CRE::Engine::RotationWorker.new(bus, CRE::Engine::RotationOrchestrator.new(bus, persist), persist)
+    rotator = GatedRotator.new
+    worker.register(:env_file, rotator)
+    worker.start
+    bus.run
+    bus.publish CRE::Events::RotationScheduled.new(first.id, "manual")
+    DaemonSpec.wait_until { rotator.generated_for == [first.id] }
+    yield bus, worker, rotator, persist
+  ensure
+    rotator.try(&.gate.close)
+    worker.try(&.stop)
+    bus.try(&.stop)
   end
+end
 
-  def verify(c : CRE::Domain::Credential, s : CRE::Domain::NewSecret) : Bool
-    _ = {c, s}
-    true
-  end
-
-  def commit(c : CRE::Domain::Credential, s : CRE::Domain::NewSecret) : Nil
-    _ = {c, s}
-    @commit_count += 1
-  end
+private def request(credential : CRE::Domain::Credential, anchor : Time? = credential.rotation_anchor) : CRE::Events::RotationScheduled
+  CRE::Events::RotationScheduled.new(credential.id, "env_file", anchor: anchor)
 end
 
 describe CRE::Engine::RotationWorker do
@@ -100,6 +114,37 @@ describe CRE::Engine::RotationWorker do
 
     persist.rotations.in_flight.size.should eq 0
   ensure
+    worker.try(&.stop)
+    bus.try(&.stop)
+    persist.try(&.close)
+  end
+
+  it "rotates a login that only cre would hold once deliver_to says who gets it" do
+    WebMock.reset
+    vault = FakeVault.new
+    target = File.tempfile("cre_worker_", &.<<("old login"))
+    ENV["TEST_KEK_WORKER"] = "0" * 64
+    envelope = CRE::Crypto::Envelope.new(CRE::Crypto::Kek::EnvKek.new("TEST_KEK_WORKER", version: 1))
+    persist, bus, _ = setup_worker
+    worker = CRE::Engine::RotationWorker.new(bus, CRE::Engine::RotationOrchestrator.new(bus, persist, envelope), persist)
+    worker.register(:vault_dynamic, CRE::Rotators::VaultDynamicRotator.new(CRE::Vault::Client.new(addr: FakeVault::ADDRESS, token: "t")))
+    worker.start
+    undelivered = FakeVault.credential({"current_lease_id" => "in-use"})
+    persist.credentials.insert(undelivered)
+
+    bus.publish CRE::Events::RotationScheduled.new(undelivered.id, "vault_dynamic")
+    sleep 0.1.seconds
+    vault.issued.should be_empty
+    vault.revoked.should be_empty
+
+    persist.db.exec("UPDATE credentials SET tags = ?", undelivered.tags.merge({"deliver_to" => target.path}).to_json)
+    bus.publish CRE::Events::RotationScheduled.new(undelivered.id, "vault_dynamic")
+    sleep 0.1.seconds
+    File.read(target.path).should contain "v-app-1"
+    vault.revoked.should eq ["in-use"]
+  ensure
+    ENV.delete("TEST_KEK_WORKER")
+    target.try(&.delete)
     worker.try(&.stop)
     bus.try(&.stop)
     persist.try(&.close)
@@ -142,34 +187,153 @@ describe CRE::Engine::RotationWorker do
     persist.try(&.close)
   end
 
-  it "deduplicates: a duplicate schedule while one is in_flight is dropped" do
-    persist, bus, worker = setup_worker
-    persist.credentials.insert(env_credential("/tmp/dedup.env", "K"))
-    cred = persist.credentials.all.first
+  it "leaves a credential alone while another process is rotating it" do
+    credential = DaemonSpec.credential
+    DaemonSpec.database(credential) do |persist|
+      persist.rotations.insert(in_flight_since(credential, Time.utc - 1.minute))
+      rotator = StubRotator.new
 
-    record = CRE::Persistence::RotationRecord.new(
-      id: UUID.random,
-      credential_id: cred.id,
-      rotator_kind: CRE::Persistence::RotatorKind::EnvFile,
-      state: CRE::Persistence::RotationState::Generating,
-      started_at: Time.utc,
-      completed_at: nil,
-      failure_reason: nil,
-    )
-    persist.rotations.insert(record)
+      DaemonSpec.run(persist, [DaemonSpec.policy], rotator) { sleep DaemonSpec::TICK * 4 }
 
-    rotator = StubRotator.new
-    worker.register(:env_file, rotator)
-    worker.start
+      rotator.generate_count.should eq 0
+      states(persist).should eq ["Verifying"]
+    end
+  end
 
-    bus.publish CRE::Events::RotationScheduled.new(cred.id, "env_file")
-    sleep 0.1.seconds
+  it "rotates a credential again whose rotation was cut off by a crash" do
+    credential = DaemonSpec.credential
+    DaemonSpec.database(credential) do |persist|
+      interrupted = in_flight_since(credential, Time.utc - 2.days)
+      persist.rotations.insert(interrupted)
+      rotator = StubRotator.new
 
-    rotator.generate_count.should eq 0 # blocked by in_flight check
-  ensure
-    worker.try(&.stop)
-    bus.try(&.stop)
-    persist.try(&.close)
+      DaemonSpec.run(persist, [DaemonSpec.policy], rotator) do
+        DaemonSpec.wait_until { rotator.generate_count == 1 }
+      end
+
+      states(persist).should eq ["Inconsistent", "Completed"]
+      about_it = persist.audit.range(1_i64, persist.audit.latest_seq).select(&.payload.includes?(interrupted.id.to_s))
+      about_it.map(&.event_type).should eq ["rotation.failed", "alert.raised"]
+    end
+  end
+
+  it "rotates each credential once when the queue is longer than a tick" do
+    credentials = {DaemonSpec.credential, DaemonSpec.credential, DaemonSpec.credential, DaemonSpec.credential}
+    DaemonSpec.database(*credentials) do |persist|
+      rotator = StubRotator.new(duration: DaemonSpec::TICK)
+
+      DaemonSpec.run(persist, [DaemonSpec.policy], rotator) do
+        DaemonSpec.wait_until { rotator.generate_count >= credentials.size }
+        sleep DaemonSpec::TICK * 6
+      end
+
+      rotator.generated_for.tally.should eq credentials.to_h { |credential| {credential.id, 1} }
+    end
+  end
+
+  it "does not try a rotation that failed again on every tick" do
+    credential = DaemonSpec.credential
+    DaemonSpec.database(credential) do |persist|
+      rotator = StubRotator.new(verified: false)
+
+      DaemonSpec.run(persist, [DaemonSpec.policy], rotator) do |bus|
+        DaemonSpec.wait_until { rotator.generate_count == 1 }
+        sleep DaemonSpec::TICK * 6
+        rotator.generate_count.should eq 1
+
+        bus.publish CRE::Events::RotationScheduled.new(credential.id, "manual")
+        DaemonSpec.wait_until { rotator.generate_count == 2 }
+      end
+    end
+  end
+
+  it "finishes the rotation that is running before it stops" do
+    credential = DaemonSpec.credential
+    DaemonSpec.database(credential) do |persist|
+      rotator = StubRotator.new(duration: DaemonSpec::TICK * 4)
+
+      DaemonSpec.run(persist, [DaemonSpec.policy], rotator) do
+        DaemonSpec.wait_until { rotator.generate_count == 1 }
+      end
+
+      states(persist).should eq ["Completed"]
+      persist.audit.newest.not_nil!.event_type.should eq "rotation.completed"
+    end
+  end
+
+  describe "while a rotation is running" do
+    it "does not hold up the bus, whatever is published" do
+      others = Array.new(100) { DaemonSpec.credential }
+      during_a_rotation(others) do |bus, _worker, _rotator|
+        behind_them = bus.subscribe(&.is_a?(CRE::Events::ShutdownRequested))
+        others.each do |credential|
+          bus.publish request(credential)
+          bus.publish CRE::Events::RotationFailed.new(UUID.random, UUID.random, "unrelated")
+        end
+        bus.publish CRE::Events::ShutdownRequested.new
+
+        select
+        when behind_them.receive
+        when timeout(5.seconds)
+          fail "the bus waits for the worker"
+        end
+      end
+    end
+
+    it "takes any number of requests and rotates each credential once" do
+      others = Array.new(100) { DaemonSpec.credential }
+      during_a_rotation(others) do |bus, _worker, rotator, persist|
+        3.times { others.each { |credential| bus.publish request(credential) } }
+        rotator.gate.close
+
+        DaemonSpec.wait_until(30.seconds) { rotator.generate_count > others.size && persist.rotations.in_flight.empty? }
+        rotator.generated_for.skip(1).should eq others.map(&.id)
+      end
+    end
+
+    it "lets timers and signals through between two rotations, however many are waiting" do
+      others = Array.new(100) { DaemonSpec.credential }
+      during_a_rotation(others) do |bus, _worker, rotator|
+        others.each { |credential| bus.publish request(credential) }
+        rotated_by_then = nil
+        spawn do
+          sleep 1.millisecond
+          rotated_by_then = rotator.generate_count
+        end
+        rotator.gate.close
+
+        DaemonSpec.wait_until(30.seconds) { !rotated_by_then.nil? }
+        rotated_by_then.not_nil!.should be < others.size
+      end
+    end
+
+    {"before" => 0, "behind" => 1}.each do |position, turn|
+      it "keeps a person's request that comes #{position} an outdated one of a policy" do
+        credential = DaemonSpec.credential
+        during_a_rotation([credential]) do |bus, _worker, rotator|
+          requests = [request(credential, anchor: nil), request(credential, anchor: Time.utc - 900.days)]
+          requests.rotate(turn).each { |event| bus.publish event }
+          sleep DaemonSpec::TICK
+          rotator.gate.close
+
+          DaemonSpec.wait_until { rotator.generated_for.last == credential.id }
+        end
+      end
+    end
+
+    it "starts none of the waiting rotations once it is told to stop" do
+      credential = DaemonSpec.credential
+      during_a_rotation([credential]) do |bus, worker, rotator, persist|
+        bus.publish request(credential, anchor: nil)
+        sleep DaemonSpec::TICK
+        spawn { sleep DaemonSpec::TICK; rotator.gate.close }
+
+        worker.stop
+
+        rotator.generate_count.should eq 1
+        states(persist).should eq ["Completed"]
+      end
+    end
   end
 
   it "warns and skips when credential is missing from persistence" do

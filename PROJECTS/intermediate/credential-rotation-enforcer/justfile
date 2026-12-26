@@ -3,15 +3,15 @@
 # Justfile - Credential Rotation Enforcer (cre)
 # =============================================================================
 
-set export
-set shell         := ["bash", "-uc"]
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+set positional-arguments
+set shell := ["bash", "-uc"]
 
 project        := file_name(justfile_directory())
-version        := `git describe --tags --always 2>/dev/null || echo "dev"`
+version        := `git describe --tags --match 'v[0-9]*' --always 2>/dev/null || echo "dev"`
 binary         := "bin/cre"
 db_default     := "sqlite:cre.db"
-test_db_url    := "postgres://cre_test:cre_test@localhost:5432/cre_test"
+test_db_port   := env("CRE_TEST_PG_PORT", "47133")
+test_db_url    := "postgres://cre_test:cre_test@127.0.0.1:" + test_db_port + "/cre_test"
 
 # =============================================================================
 # Default
@@ -49,23 +49,31 @@ rebuild: clean deps build
 
 [group('run')]
 run db=db_default:
-    shards build cre && {{binary}} run --db={{db}}
+    shards build cre && {{binary}} run --db={{quote(db)}}
 
 [group('run')]
 watch db=db_default:
-    shards build cre && {{binary}} watch --db={{db}}
+    shards build cre && {{binary}} watch --db={{quote(db)}}
 
 [group('run')]
-check db=":memory:":
-    shards build cre && {{binary}} check --db={{db}}
+check db=db_default:
+    shards build cre && {{binary}} check --db={{quote(db)}}
 
 [group('run')]
 rotate ID db=db_default:
-    shards build cre && {{binary}} rotate {{ID}} --db={{db}}
+    shards build cre && {{binary}} rotate {{quote(ID)}} --db={{quote(db)}}
+
+[group('run')]
+secret-show ID db=db_default:
+    shards build cre && {{binary}} secret show {{quote(ID)}} --db={{quote(db)}}
+
+[group('run')]
+migrate db=db_default:
+    shards build cre && {{binary}} migrate --db={{quote(db)}}
 
 [group('run')]
 audit-verify db=db_default:
-    shards build cre && {{binary}} audit verify --db={{db}}
+    shards build cre && {{binary}} audit verify --db={{quote(db)}}
 
 [group('run')]
 policy-list:
@@ -73,11 +81,11 @@ policy-list:
 
 [group('run')]
 policy-show name:
-    shards build cre && {{binary}} policy show {{name}}
+    shards build cre && {{binary}} policy show {{quote(name)}}
 
 [group('run')]
 export framework="soc2" out="evidence.zip" db=db_default:
-    shards build cre && {{binary}} export --framework={{framework}} --out={{out}} --db={{db}}
+    shards build cre && {{binary}} export --framework={{quote(framework)}} --out={{quote(out)}} --db={{quote(db)}}
 
 # =============================================================================
 # Demos (Tier 1 / Tier 2 / Tier 3)
@@ -89,23 +97,26 @@ demo:
 
 [group('demo')]
 tui-demo seconds="8":
-    shards build cre && {{binary}} tui-demo --seconds={{seconds}}
+    shards build cre && {{binary}} tui-demo --seconds={{quote(seconds)}}
 
 [group('demo')]
 demo-full:
-    docker compose -f docker/docker-compose.yml up -d
-    @echo "Waiting for services to be healthy..."
-    @sleep 8
-    shards build cre
+    docker/demo/demo.sh up
     @echo ""
-    @echo "Stack up. Daemon will run against Postgres on port 6022."
+    @echo "Stack up. Four credentials rotate once a minute; the files among them are in tmp/demo."
     @echo "Press Ctrl+C to stop the daemon, then 'just demo-full-down' to tear down the stack."
     @echo ""
-    DATABASE_URL=postgres://cre:cre@localhost:6022/cre \
-      AWS_ENDPOINT=http://localhost:45666 \
-      VAULT_ADDR=http://localhost:18201 \
-      GITHUB_API_BASE=http://localhost:7115 \
-      {{binary}} run --db=postgres://cre:cre@localhost:6022/cre
+    docker/demo/demo.sh cre run --interval=5
+
+# Run any cre command against the demo, for example: just demo-cre audit verify
+[group('demo')]
+demo-cre *ARGS:
+    docker/demo/demo.sh cre "$@"
+
+# Start the demo, wait until every rotator has done its work, and verify the audit log
+[group('demo')]
+demo-full-check:
+    docker/demo/demo.sh check
 
 [group('demo')]
 demo-full-down:
@@ -123,6 +134,7 @@ demo-full-status:
 # Test
 # =============================================================================
 
+# Everything that works without a server; specs that need Postgres are pending (see test-integration)
 [group('test')]
 test:
     crystal spec --order=random
@@ -131,9 +143,10 @@ test:
 test-unit:
     crystal spec spec/unit --order=random
 
+# The integration specs against the database that db-up starts
 [group('test')]
 test-integration:
-    DATABASE_URL={{test_db_url}} crystal spec spec/integration --order=random
+    DATABASE_URL={{quote(test_db_url)}} crystal spec spec/integration --order=random
 
 [group('test')]
 test-watch:
@@ -161,11 +174,10 @@ format-check:
 
 [group('quality')]
 lint:
-    @if [ -x ./bin/ameba ]; then \
-      ./bin/ameba; \
-    else \
-      echo "ameba not installed (requires libpcre3-dev on Debian 13+); skipping lint"; \
-    fi
+    shards check > /dev/null || shards install
+    mkdir -p bin
+    [ bin/ameba -nt shard.lock ] || crystal build lib/ameba/bin/ameba.cr -o bin/ameba
+    bin/ameba
 
 [group('quality')]
 check-all: format-check lint test
@@ -179,7 +191,8 @@ ci: check-all
 
 [group('db')]
 db-up:
-    docker run -d --rm --name cre-pg -e POSTGRES_USER=cre_test -e POSTGRES_PASSWORD=cre_test -e POSTGRES_DB=cre_test -p 5432:5432 postgres:16
+    docker run -d --rm --name cre-pg -e POSTGRES_USER=cre_test -e POSTGRES_PASSWORD=cre_test -e POSTGRES_DB=cre_test -p 127.0.0.1:{{quote(test_db_port)}}:5432 postgres:16
+    @for _ in $(seq 60); do docker exec cre-pg pg_isready -q -h 127.0.0.1 -U cre_test && exit 0; sleep 1; done; echo "Postgres did not get ready in 60 seconds"; exit 1
 
 [group('db')]
 db-down:
@@ -195,7 +208,7 @@ db-shell:
 
 [group('util')]
 version:
-    @echo "{{project}} {{version}}"
+    @echo {{quote(project + " " + version)}}
 
 [group('util')]
 loc:
