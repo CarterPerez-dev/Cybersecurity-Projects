@@ -2,24 +2,33 @@
 ©AngelaMos | 2026
 lookup.go
 
-GeoIP resolution using the MaxMind GeoLite2 databases
+GeoIP resolution using databases in the MaxMind format
 
-MaxMind publishes the location of an address in GeoLite2-City and the
-network it belongs to in GeoLite2-ASN. Both files are optional, so that
-the system runs without a MaxMind account, and a missing one is named in
-the log. A file that is there but cannot be read is an error. Resolve
-returns nil when neither database knows the address.
+One database knows the location of an address and another one the network
+it belongs to. Hive gets both from DB-IP, which needs no account. A file
+from MaxMind in the same folder takes precedence, because only the owner
+of the sensor can have put it there. For the same reason it is an error
+if hive cannot read that file, while one from DB-IP is simply downloaded
+again. Resolve returns nil when neither database knows the address.
+
+Both suppliers want to be credited wherever their data is shown. The
+pages show stored locations, so the files in use do not tell whose data
+that is. The source of a database is therefore recorded before the first
+lookup in it, and without that, the database is not used. Credits has
+the text and the link for each source.
 */
 
 package geo
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
+	"time"
 
-	"github.com/oschwald/maxminddb-golang"
 	"github.com/rs/zerolog"
 
 	"github.com/CarterPerez-dev/hive/internal/config"
@@ -27,6 +36,17 @@ import (
 )
 
 const language = "en"
+
+var credits = map[string]types.GeoCredit{
+	config.DBIP: {
+		Text: "IP Geolocation by DB-IP",
+		URL:  "https://db-ip.com",
+	},
+	config.MaxMind: {
+		Text: "This product includes GeoLite Data created by MaxMind",
+		URL:  "https://www.maxmind.com",
+	},
+}
 
 type cityRecord struct {
 	Country struct {
@@ -47,40 +67,85 @@ type asnRecord struct {
 	Organization string `maxminddb:"autonomous_system_organization"`
 }
 
+type SourceStore interface {
+	AddGeoSource(ctx context.Context, name string) error
+}
+
 type Lookup struct {
-	city *maxminddb.Reader
-	asn  *maxminddb.Reader
+	city    *database
+	asn     *database
+	client  *http.Client
+	sources SourceStore
+	logger  zerolog.Logger
 }
 
 func NewLookup(
-	cfg config.GeoIPConfig, logger zerolog.Logger,
+	ctx context.Context,
+	cfg config.GeoIPConfig,
+	sources SourceStore,
+	logger zerolog.Logger,
 ) (*Lookup, error) {
-	var l Lookup
+	l := &Lookup{
+		client:  &http.Client{},
+		sources: sources,
+		logger:  logger,
+	}
 	var err error
 
-	if l.city, err = open(cfg.DBPath, logger); err != nil {
+	if l.city, err = l.choose(
+		newDatabase(config.MaxMind, cfg.Dir, config.MaxMindCity),
+		newDatabase(config.DBIP, cfg.Dir, config.DBIPCity),
+	); err != nil {
 		return nil, err
 	}
-	if l.asn, err = open(cfg.ASNDBPath, logger); err != nil {
-		return nil, errors.Join(err, l.Close())
+	if l.asn, err = l.choose(
+		newDatabase(config.MaxMind, cfg.Dir, config.MaxMindASN),
+		newDatabase(config.DBIP, cfg.Dir, config.DBIPASN),
+	); err != nil {
+		return nil, errors.Join(err, l.city.replace(nil))
 	}
-	return &l, nil
+
+	for _, db := range l.databases() {
+		if !db.isLoaded() {
+			continue
+		}
+		if err := sources.AddGeoSource(ctx, db.source); err != nil {
+			return nil, errors.Join(err, l.Close())
+		}
+	}
+	return l, nil
 }
 
-func open(
-	path string, logger zerolog.Logger,
-) (*maxminddb.Reader, error) {
-	reader, err := maxminddb.Open(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		logger.Warn().
-			Str("path", path).
-			Msg("geoip database not found")
-		return nil, nil
+func (l *Lookup) choose(maxMind, dbip *database) (*database, error) {
+	err := maxMind.open()
+	if err == nil {
+		l.report(maxMind, "geoip database opened")
+		return maxMind, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("opening %s: %w", path, err)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
-	return reader, nil
+
+	err = dbip.open()
+	if err == nil {
+		l.report(dbip, "geoip database opened")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		l.logger.Warn().Err(err).Msg("geoip database is unreadable")
+	}
+	return dbip, nil
+}
+
+func (l *Lookup) report(db *database, msg string) {
+	metadata := db.metadata()
+	l.logger.Info().
+		Str("path", db.path).
+		Str("type", metadata.DatabaseType).
+		Time("built", time.Unix(int64(metadata.BuildEpoch), 0).UTC()).
+		Msg(msg)
+}
+
+func (l *Lookup) databases() []*database {
+	return []*database{l.city, l.asn}
 }
 
 func (l *Lookup) Resolve(
@@ -91,13 +156,13 @@ func (l *Lookup) Resolve(
 		return nil, fmt.Errorf("invalid ip: %s", ip)
 	}
 
-	city, err := find[cityRecord](l.city, addr)
-	if err != nil {
+	var city cityRecord
+	if err := l.city.find(addr, &city); err != nil {
 		return nil, fmt.Errorf("location lookup: %w", err)
 	}
 
-	asn, err := find[asnRecord](l.asn, addr)
-	if err != nil {
+	var asn asnRecord
+	if err := l.asn.find(addr, &asn); err != nil {
 		return nil, fmt.Errorf("network lookup: %w", err)
 	}
 
@@ -116,21 +181,18 @@ func (l *Lookup) Resolve(
 	return &info, nil
 }
 
-func find[T any](
-	database *maxminddb.Reader, addr net.IP,
-) (record T, err error) {
-	if database != nil {
-		err = database.Lookup(addr, &record)
+func Credits(sources []string) []types.GeoCredit {
+	owed := make([]types.GeoCredit, len(sources))
+	for i, source := range sources {
+		owed[i] = credits[source]
 	}
-	return record, err
+	return owed
 }
 
 func (l *Lookup) Close() error {
 	var errs []error
-	for _, database := range []*maxminddb.Reader{l.city, l.asn} {
-		if database != nil {
-			errs = append(errs, database.Close())
-		}
+	for _, db := range l.databases() {
+		errs = append(errs, db.replace(nil))
 	}
 	return errors.Join(errs...)
 }

@@ -28,27 +28,27 @@ Telnet remains one of the most targeted protocols on the internet. Mirai and its
 **Test it works:**
 `telnet localhost 2323` should present a login prompt, accept any credentials, and let you run commands like `ls`, `whoami`, and `cat /etc/passwd` with the same fake output as the SSH honeypot.
 
-### Challenge 2: Keep the GeoIP Databases Up to Date
+### Challenge 2: Rank the Networks Behind the Attacks
 
 **What to build:**
-Hive opens the two MaxMind databases once, when it starts, and you have to download them by hand. Automate both: a container that fetches new versions, and a lookup in `internal/geo/lookup.go` that switches to a new file while hive is running.
+A new API endpoint `GET /api/stats/networks` and a "Top Networks" list on the dashboard, next to "Top Countries". Hive stores the number and the owner of the network with every event, but only the page of a single attacker shows them.
 
 **Why it's useful:**
-Geographic attack distribution is one of the first things SOC teams look at when analyzing honeypot data. GreyNoise publishes daily reports showing that scanning activity concentrates in specific ASNs and countries. Networks change hands, though, so an old database puts attackers in the wrong place. MaxMind's license also obliges you to delete an old GeoLite2 database within 30 days of a new release.
+Geographic attack distribution is one of the first things SOC teams look at when analyzing honeypot data. The network often says more. Attackers rent servers where they are cheap, so the same provider can turn up in several countries, and a provider has somebody you can send a complaint to. A country does not.
 
 **What you'll learn:**
-- Replacing a resource while other goroutines are using it
-- Sharing a volume between containers
+- Taking a new number through all layers, from the SQL query to the React component
+- What an autonomous system is, and why its number identifies a network better than its name
 - IP geolocation accuracy limitations (city-level is ~50km radius for most IPs)
 
 **Hints:**
-- Install the databases by hand first, as described in the [README](../README.md#countries-and-networks), so that you know what the result looks like
-- MaxMind publishes its updater as the image `ghcr.io/maxmind/geoipupdate`. It writes to `/usr/share/GeoIP`, which is where `compose.yml` mounts the `geoipdata` volume for the backend. Your account ID and license key belong in `.env`
-- Compare the modification time of the files every few minutes. Open the new file before you let go of the old one, so that a broken download changes nothing
-- `Resolve` is called by four workers at once. An `atomic.Pointer` to the pair of readers lets them switch without a lock. Do not close the old readers while a worker may still use them, because a reader maps its file into memory
+- Follow the countries. `CountByCountry` in `internal/store/pgx.go`, `handleStatsCountries` in `internal/api/handlers.go`, and `useStatsCountries` in the frontend each do one step of the way
+- Group by `asn` and pick one `org` per group, for example with `max(org)`. The databases are renewed every month, so your data can hold two names for one network
+- `asn` is 0 if only the location of an address is known, and `NULL` if nothing is. Decide what the list says about those events
+- The `Ranking` component of the dashboard page shows any list of values with their counts
 
 **Test it works:**
-Start with the small databases in `internal/geo/testdata` and replace them with the real ones while hive is running. The next attacker from a public address should appear on the attack map without a restart.
+The small GeoIP databases for the tests know a network for 127.0.0.1, so a connection from your own machine is enough. Extend `TestLocationsReachTheDashboard` in `internal/cli/serve_test.go` and run it with `just test-db -test.run Locations`.
 
 ### Challenge 3: Add Credential Analytics
 
@@ -603,7 +603,7 @@ This protects against:
 - Resource exhaustion (fork bombs, memory floods)
 
 **Implementation:**
-1. Network isolation: Configure Docker network rules to block outbound connections from the backend container (except to PostgreSQL and Redis)
+1. Network isolation: Configure Docker network rules to block outbound connections from the backend container (except to PostgreSQL, Redis, and `download.db-ip.com`, where the GeoIP databases come from)
 2. Resource limits: `compose.yml` limits the CPU and memory of the backend container. Do the same for PostgreSQL, Redis, and the frontend
 3. Anti-fingerprint: Add random delays (10-50ms) to command responses to prevent timing-based honeypot detection
 4. Connection limits: One address can hold ten connections to each service except HTTP. Cap the total per service as well (e.g., 50 SSH, 100 HTTP), so that a botnet cannot use up all file descriptors
@@ -628,7 +628,7 @@ Read their code, understand their tradeoffs, steal their good ideas.
 Track your progress:
 
 - [ ] Easy 1: Telnet Honeypot
-- [ ] Easy 2: GeoIP Updates
+- [ ] Easy 2: Network Ranking
 - [ ] Easy 3: Credential Analytics
 - [ ] Intermediate 4: SMTP Honeypot
 - [ ] Intermediate 5: Session Threat Scoring

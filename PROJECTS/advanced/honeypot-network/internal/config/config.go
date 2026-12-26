@@ -142,8 +142,7 @@ type APIConfig struct {
 }
 
 type GeoIPConfig struct {
-	DBPath    string `yaml:"db_path"`
-	ASNDBPath string `yaml:"asn_db_path"`
+	Dir string `yaml:"dir"`
 }
 
 type LogConfig struct {
@@ -228,8 +227,7 @@ func Default() *Config {
 			WriteTimeout: DefaultWriteTimeout,
 		},
 		GeoIP: GeoIPConfig{
-			DBPath:    DefaultGeoIPPath,
-			ASNDBPath: DefaultGeoIPASNPath,
+			Dir: DefaultGeoIPDir,
 		},
 		Log: LogConfig{
 			Level:      "info",
@@ -277,11 +275,8 @@ func applyEnvOverrides(cfg *Config) error {
 	if v := os.Getenv("HIVE_REDIS_PASSWORD"); v != "" {
 		cfg.Stream.Password = v
 	}
-	if v := os.Getenv("HIVE_GEOIP_DB_PATH"); v != "" {
-		cfg.GeoIP.DBPath = v
-	}
-	if v := os.Getenv("HIVE_GEOIP_ASN_DB_PATH"); v != "" {
-		cfg.GeoIP.ASNDBPath = v
+	if v := os.Getenv("HIVE_GEOIP_DIR"); v != "" {
+		cfg.GeoIP.Dir = v
 	}
 	if v := os.Getenv("HIVE_SSH_HOSTKEY_PATH"); v != "" {
 		cfg.SSH.HostKeyPath = v

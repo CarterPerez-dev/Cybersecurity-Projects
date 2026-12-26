@@ -348,13 +348,14 @@ func TestQuickStartsNameThePublishedPorts(t *testing.T) {
 	}
 }
 
-func TestHostKeyAndReplaysAreKeptInVolumes(t *testing.T) {
+func TestFilesOfTheBackendAreKeptInVolumes(t *testing.T) {
 	dev := services(t, devCompose)["backend"]
 	assert.Subset(t, dev.Volumes, []string{
 		"dev-hostkeys:" + path.Dir(
 			dev.Environment["HIVE_SSH_HOSTKEY_PATH"],
 		),
 		"dev-replays:" + dev.Environment["HIVE_REPLAY_DIR"],
+		"dev-geoipdata:" + dev.Environment["HIVE_GEOIP_DIR"],
 	})
 
 	const imageWorkdir = "/"
@@ -366,22 +367,20 @@ func TestHostKeyAndReplaysAreKeptInVolumes(t *testing.T) {
 				path.Join(imageWorkdir, cfg.SSH.HostKeyPath),
 			),
 			"replays:" + path.Join(imageWorkdir, cfg.Log.ReplayDir),
+			"geoipdata:" + path.Join(imageWorkdir, cfg.GeoIP.Dir),
 		},
 	)
 }
 
-func TestGeoIPDatabasesAreReadFromAVolume(t *testing.T) {
-	geoIP := config.Default().GeoIP
-	for name, volume := range map[string]string{
-		devCompose: "dev-geoipdata", prodCompose: "geoipdata",
-	} {
-		backend := services(t, name)["backend"]
-		for _, database := range []string{geoIP.DBPath, geoIP.ASNDBPath} {
-			assert.Contains(t,
-				backend.Volumes, volume+":"+path.Dir(database), name,
-			)
-		}
-	}
+func TestProductionImageCanDownloadOverHTTPS(t *testing.T) {
+	_, image, found := strings.Cut(
+		read(t, "infra/docker/go.prod.dockerfile"), "\nFROM scratch\n",
+	)
+	require.True(t, found)
+	assert.Contains(t, image,
+		" /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/",
+		"without certificates, no GeoIP database can be downloaded",
+	)
 }
 
 func TestBackendCannotExhaustTheHost(t *testing.T) {

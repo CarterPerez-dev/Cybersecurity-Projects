@@ -155,6 +155,11 @@ type GeoInfo struct {
 	Org         string  `json:"org"`
 }
 
+type GeoCredit struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
+
 type Event struct {
 	ID            string          `json:"id"`
 	SessionID     string          `json:"session_id"`

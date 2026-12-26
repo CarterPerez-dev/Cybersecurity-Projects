@@ -587,6 +587,20 @@ func TestAttackerKeepsTheLatestKnownLocation(t *testing.T) {
 	}
 }
 
+func TestSourcesOfLocationsAreNotForgotten(t *testing.T) {
+	s := openStore(t)
+	ctx := context.Background()
+
+	for _, name := range []string{
+		config.MaxMind, config.DBIP, config.DBIP,
+	} {
+		require.NoError(t, s.AddGeoSource(ctx, name))
+	}
+	sources, err := s.GeoSources(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []string{config.DBIP, config.MaxMind}, sources)
+}
+
 func TestAttackersAreCountedBeyondOnePage(t *testing.T) {
 	s := openStore(t)
 	ctx := context.Background()

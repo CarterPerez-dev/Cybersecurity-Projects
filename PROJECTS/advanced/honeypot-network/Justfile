@@ -64,6 +64,10 @@ test-db *ARGS:
             for suite in /tests/*.test; do "$suite" "$@" || exit 1; done' sh "$@"
 
 [group('test')]
+test-frontend *ARGS:
+    cd frontend && pnpm install --frozen-lockfile && pnpm test "$@"
+
+[group('test')]
 cover:
     go test -race -cover ./...
 

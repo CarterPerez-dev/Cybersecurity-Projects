@@ -120,11 +120,29 @@ const (
 )
 
 const (
-	DefaultReplayDir    = "data/replays"
-	DefaultGeoIPPath    = "/usr/share/GeoIP/GeoLite2-City.mmdb"
-	DefaultGeoIPASNPath = "/usr/share/GeoIP/GeoLite2-ASN.mmdb"
-	DefaultHostKeyPath  = "data/hostkey_ed25519"
-	DefaultConfigPath   = "config.yaml"
+	DBIP            = "DB-IP"
+	DBIPCity        = "dbip-city-lite"
+	DBIPASN         = "dbip-asn-lite"
+	DBIPDownloadURL = "https://download.db-ip.com/free/%s-%s.mmdb.gz"
+
+	MaxMind     = "MaxMind"
+	MaxMindCity = "GeoLite2-City"
+	MaxMindASN  = "GeoLite2-ASN"
+)
+
+const (
+	DefaultGeoIPMaxAge          = 30 * 24 * time.Hour
+	DefaultGeoIPCheckInterval   = time.Hour
+	DefaultGeoIPDownloadTimeout = 30 * time.Minute
+	DefaultGeoIPStartupWait     = 30 * time.Second
+	DefaultMaxGeoIPSize         = 1 << 30
+)
+
+const (
+	DefaultReplayDir   = "data/replays"
+	DefaultGeoIPDir    = "data/geoip"
+	DefaultHostKeyPath = "data/hostkey_ed25519"
+	DefaultConfigPath  = "config.yaml"
 )
 
 const (

@@ -45,6 +45,12 @@ func (s *failingStore) GetAttacker(
 	return nil, s.err
 }
 
+func (s *failingStore) GeoSources(
+	context.Context,
+) ([]string, error) {
+	return nil, s.err
+}
+
 func TestOnlyMissingRecordsAreReportedAsNotFound(t *testing.T) {
 	cfg := config.Default()
 	cfg.Log.ReplayDir = t.TempDir()
@@ -77,6 +83,10 @@ func TestOnlyMissingRecordsAreReportedAsNotFound(t *testing.T) {
 			http.StatusInternalServerError, "connection refused",
 		},
 		{"/api/attackers/NaN", nil, http.StatusBadRequest, ""},
+		{
+			"/api/geo/credits", outage,
+			http.StatusInternalServerError, "connection refused",
+		},
 		{"/api/sessions/unrecorded/replay", nil, http.StatusNotFound, ""},
 		{
 			"/api/sessions/unreadable/replay", nil,
@@ -96,4 +106,39 @@ func TestOnlyMissingRecordsAreReportedAsNotFound(t *testing.T) {
 			assert.Contains(t, log.String(), tt.logged, tt.path)
 		}
 	}
+}
+
+type locatedStore struct {
+	store.Store
+	sources []string
+}
+
+func (s *locatedStore) GeoSources(
+	context.Context,
+) ([]string, error) {
+	return s.sources, nil
+}
+
+func TestEverySourceOfTheLocationsIsCredited(t *testing.T) {
+	db := &locatedStore{sources: []string{config.DBIP, config.MaxMind}}
+	logger := zerolog.Nop()
+	answer := httptest.NewRecorder()
+	New(
+		db, event.NewBus(), mitre.NewIndex(),
+		session.NewTracker(), config.Default(), &logger,
+	).router.ServeHTTP(answer, httptest.NewRequest(
+		http.MethodGet, "/api/geo/credits", nil,
+	))
+
+	assert.Equal(t, http.StatusOK, answer.Code)
+	assert.JSONEq(t, `{"data": [
+		{
+			"text": "IP Geolocation by DB-IP",
+			"url": "https://db-ip.com"
+		},
+		{
+			"text": "This product includes GeoLite Data created by MaxMind",
+			"url": "https://www.maxmind.com"
+		}
+	]}`, answer.Body.String())
 }

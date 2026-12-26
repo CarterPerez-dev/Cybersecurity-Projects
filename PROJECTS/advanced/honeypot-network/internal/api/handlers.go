@@ -27,6 +27,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/CarterPerez-dev/hive/internal/geo"
 	"github.com/CarterPerez-dev/hive/internal/intel"
 	"github.com/CarterPerez-dev/hive/pkg/types"
 )
@@ -428,6 +429,20 @@ func (s *Server) handleAttackerByID(
 	s.writeJSON(
 		w, http.StatusOK, apiResponse{Data: attacker},
 	)
+}
+
+func (s *Server) handleGeoCredits(
+	w http.ResponseWriter, r *http.Request,
+) {
+	sources, err := s.store.GeoSources(r.Context())
+	if err != nil {
+		s.writeFailure(w, err, "failed to query geo sources")
+		return
+	}
+
+	s.writeJSON(w, http.StatusOK, apiResponse{
+		Data: geo.Credits(sources),
+	})
 }
 
 func (s *Server) handleMITRETechniques(

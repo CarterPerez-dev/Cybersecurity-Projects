@@ -3,6 +3,9 @@
 serve_test.go
 
 Runs the complete sensor against a real PostgreSQL
+
+A sensor without GeoIP databases tries to download them. TestMain names
+a proxy that cannot exist, so no test gets any from the internet.
 */
 
 package cli
@@ -47,18 +50,24 @@ import (
 )
 
 const (
-	sshClient = "SSH-2.0-paramiko_3.4.0"
+	sshClient    = "SSH-2.0-paramiko_3.4.0"
+	missingProxy = "http://127.0.0.1:0"
 
 	storedEvents   = `SELECT count(*) FROM events`
 	storedCommands = `
 		SELECT count(*) FROM events WHERE event_type = 'command.input'`
 	endedSessions = `
 		SELECT count(*) FROM sessions WHERE ended_at IS NOT NULL`
+	attackerEvents = `
+		SELECT COALESCE(sum(total_events), 0) FROM attackers`
 )
 
 var sharedDir string
 
 func TestMain(m *testing.M) {
+	if err := os.Setenv("HTTPS_PROXY", missingProxy); err != nil {
+		panic(err)
+	}
 	os.Exit(runWithSharedDir(m))
 }
 
@@ -95,6 +104,14 @@ type credentialCount struct {
 func startSensor(t *testing.T) *sensor {
 	t.Helper()
 
+	s := newSensor(t)
+	s.start()
+	return s
+}
+
+func newSensor(t *testing.T) *sensor {
+	t.Helper()
+
 	dsn := testkit.EmptyDatabase(t)
 	dir := t.TempDir()
 	s := &sensor{t: t, dsn: dsn, ports: make(map[string]int)}
@@ -114,6 +131,7 @@ func startSensor(t *testing.T) *sensor {
 	t.Setenv("HIVE_FTP_PASSIVE_PORTS", "0")
 	t.Setenv("HIVE_DATABASE_URL", dsn)
 	t.Setenv("HIVE_REPLAY_DIR", filepath.Join(dir, "replays"))
+	t.Setenv("HIVE_GEOIP_DIR", testkit.GeoIPDir(t))
 	t.Setenv("HIVE_LOG_LEVEL", "error")
 	flagConfig = filepath.Join(dir, "none.yaml")
 
@@ -121,6 +139,11 @@ func startSensor(t *testing.T) *sensor {
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	s.db = pool
+	return s
+}
+
+func (s *sensor) start() {
+	s.t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
@@ -129,21 +152,21 @@ func startSensor(t *testing.T) *sensor {
 		cancel()
 		return <-stopped
 	})
-	t.Cleanup(func() { assert.NoError(t, s.stop()) })
+	s.t.Cleanup(func() { assert.NoError(s.t, s.stop()) })
 
 	for deadline := time.Now().Add(testkit.Timeout); ; {
 		resp, err := http.Get(s.url("/api/health"))
 		if err == nil {
-			require.NoError(t, resp.Body.Close())
-			return s
+			require.NoError(s.t, resp.Body.Close())
+			return
 		}
 
 		select {
 		case err := <-stopped:
 			stopped <- err
-			require.NoError(t, err, "serve ended early")
+			require.NoError(s.t, err, "serve ended early")
 		case <-time.After(testkit.Tick):
-			require.True(t, time.Now().Before(deadline), "no API")
+			require.True(s.t, time.Now().Before(deadline), "no API")
 		}
 	}
 }
@@ -334,6 +357,9 @@ func TestServePreparesAnEmptyDatabase(t *testing.T) {
 	assert.Contains(t, testkit.Stacks(), "event.(*Bus).ReportDrops(",
 		"nobody would notice that events are lost",
 	)
+	assert.Contains(t, testkit.Stacks(), "geo.(*Lookup).KeepCurrent(",
+		"the GeoIP databases would never be downloaded",
+	)
 
 	for _, path := range []string{
 		"/api/events", "/api/sessions", "/api/attackers", "/api/iocs",
@@ -380,6 +406,121 @@ func TestPartitionsAreCreatedEveryDay(t *testing.T) {
 			strings.Count(log.String(), "connection refused"),
 		)
 	})
+}
+
+type serviceFunc func()
+
+func (serviceFunc) Name() string {
+	return "test"
+}
+
+func (f serviceFunc) Start(context.Context) error {
+	f()
+	return nil
+}
+
+func TestServicesWaitForLocationsButNotForLong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		logger := zerolog.New(&log).Level(zerolog.WarnLevel)
+		startsAfter := func(
+			ctx context.Context, geoReady <-chan struct{},
+		) (wait time.Duration) {
+			begin := time.Now()
+			service := serviceFunc(func() { wait = time.Since(begin) })
+			require.NoError(t, runServices(
+				ctx, []types.Service{service}, geoReady, &logger,
+			))
+			return wait
+		}
+
+		soon, never := make(chan struct{}), make(chan struct{})
+		time.AfterFunc(5*time.Second, func() { close(soon) })
+		assert.Equal(t, 5*time.Second, startsAfter(t.Context(), soon))
+		assert.Empty(t, log.String())
+
+		assert.Equal(t,
+			config.DefaultGeoIPStartupWait,
+			startsAfter(t.Context(), never),
+		)
+		assert.Contains(t, log.String(), "starting without it")
+
+		stopping, stop := context.WithCancel(t.Context())
+		stop()
+		assert.Zero(t, startsAfter(stopping, never))
+	})
+}
+
+func TestLocationsReachTheDashboard(t *testing.T) {
+	s := startSensor(t)
+
+	s.ftp("USER anonymous")
+	s.awaitRows(3, attackerEvents)
+
+	var attackers page[struct{ Geo types.GeoInfo }]
+	s.get("/api/attackers", &attackers)
+	require.Len(t, attackers.Data, 1)
+	assert.Equal(t, testkit.Loopback, attackers.Data[0].Geo)
+	assert.JSONEq(t,
+		`{"data": {"SE": 3}}`, s.download("/api/stats/countries"),
+	)
+	credits := s.download("/api/geo/credits")
+	assert.Contains(t, credits, "DB-IP")
+	assert.NotContains(t, credits, "MaxMind")
+}
+
+func maxMindDir(t *testing.T) string {
+	t.Helper()
+
+	dir := testkit.GeoIPDir(t)
+	for dbip, maxMind := range map[string]string{
+		config.DBIPCity: config.MaxMindCity,
+		config.DBIPASN:  config.MaxMindASN,
+	} {
+		require.NoError(t, os.Rename(
+			filepath.Join(dir, dbip+".mmdb"),
+			filepath.Join(dir, maxMind+".mmdb"),
+		))
+	}
+	return dir
+}
+
+func TestSensorWithoutDatabasesOwesNoCredit(t *testing.T) {
+	s := newSensor(t)
+	t.Setenv("HIVE_GEOIP_DIR", t.TempDir())
+	s.start()
+
+	s.ftp("USER anonymous")
+	s.awaitRows(3, attackerEvents)
+	assert.JSONEq(t,
+		`{"data": {"unknown": 3}}`, s.download("/api/stats/countries"),
+	)
+	assert.JSONEq(t, `{"data": []}`, s.download("/api/geo/credits"))
+	require.NoError(t, s.stop())
+
+	t.Setenv("HIVE_GEOIP_DIR", maxMindDir(t))
+	s.start()
+	credits := s.download("/api/geo/credits")
+	assert.Contains(t, credits, "MaxMind")
+	assert.NotContains(t, credits, "DB-IP")
+}
+
+func TestStoredLocationsKeepTheirCredit(t *testing.T) {
+	s := startSensor(t)
+
+	s.ftp("USER anonymous")
+	s.awaitRows(3, attackerEvents)
+	require.NoError(t, s.stop())
+
+	t.Setenv("HIVE_GEOIP_DIR", maxMindDir(t))
+	s.start()
+
+	assert.Contains(t,
+		s.download("/api/attackers"), testkit.Loopback.City,
+	)
+	credits := s.download("/api/geo/credits")
+	assert.Contains(t, credits, "DB-IP")
+	assert.Contains(t, credits, "MaxMind")
 }
 
 func TestLoginIsStoredWithItsSession(t *testing.T) {
