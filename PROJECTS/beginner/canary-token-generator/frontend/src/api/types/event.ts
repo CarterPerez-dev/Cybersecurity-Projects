@@ -16,12 +16,17 @@ export const notifyStatusSchema = z.enum([
 
 export type NotifyStatus = z.infer<typeof notifyStatusSchema>
 
+export const geoSourceSchema = z.enum(['dbip', 'maxmind'])
+
+export type GeoSource = z.infer<typeof geoSourceSchema>
+
 export const geoViewSchema = z.object({
   country: z.string().nullable(),
   region: z.string().nullable(),
   city: z.string().nullable(),
   asn: z.number().int().nullable(),
   asn_org: z.string().nullable(),
+  source: geoSourceSchema.nullable(),
 })
 
 export type GeoView = z.infer<typeof geoViewSchema>

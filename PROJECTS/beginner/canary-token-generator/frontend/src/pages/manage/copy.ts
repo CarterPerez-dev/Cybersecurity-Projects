@@ -3,6 +3,8 @@
 // copy.ts
 // ===================
 
+import type { GeoSource } from '@/api'
+
 export const MANAGE_COPY = {
   HEADLINE_QUIET: 'NO MOVEMENT YET',
   HEADLINE_LIVE: 'TRAP TRIPPED',
@@ -34,6 +36,17 @@ export const MANAGE_COPY = {
   ERROR_HEADLINE: 'CANNOT REACH ARCHIVE',
   ERROR_BODY: 'Something went wrong fetching this dossier.',
 } as const
+
+export const GEO_CREDIT: Record<GeoSource, { text: string; href: string }> = {
+  dbip: {
+    text: 'IP Geolocation by DB-IP',
+    href: 'https://db-ip.com',
+  },
+  maxmind: {
+    text: 'This product includes GeoLite Data created by MaxMind',
+    href: 'https://www.maxmind.com',
+  },
+}
 
 export const NOTIFY_TONE = {
   sent: 'signal',

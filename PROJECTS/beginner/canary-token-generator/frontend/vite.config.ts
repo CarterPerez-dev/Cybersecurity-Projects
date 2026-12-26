@@ -73,6 +73,9 @@ export default defineConfig(({ mode }) => {
 
     test: {
       environment: 'happy-dom',
+      css: true,
+      // The cache does not notice when only a Sass partial has changed
+      fsModuleCache: false,
     },
   }
 })

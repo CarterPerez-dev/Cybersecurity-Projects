@@ -27,7 +27,7 @@
 - Seven token types, each disguised as something an attacker would actually try to use: `webbug`, `slowredirect`, `pdf`, `docx`, `envfile`, `kubeconfig`, and a real `mysql` listener that speaks the MySQL v10 handshake
 - Per-token Telegram or webhook alerts the instant a token fires (HMAC-signed for webhooks, see [Production](#production))
 - Async notification worker pool with a 30-second limit per alert, a fair share of the workers for every token, and dedup gating (15-minute Redis silence window per token and source network, so a curious attacker reloading the page doesn't spam you). If an alert cannot be delivered, the window closes after 30 seconds, so the next hit from that network tries again
-- GeoIP enrichment via MaxMind GeoLite2 (country, region, city, ASN, ASN org) attached to every event, once you add a free MaxMind key (see [Production](#production))
+- GeoIP enrichment (country, region, city, ASN, ASN org) attached to every event, without an account or a key: the backend downloads the free databases of [DB-IP](https://db-ip.com) itself and renews them every month
 - Browser fingerprint capture for `slowredirect` tokens: a blank page collects the screen size, time zone, languages, CPU cores, plugins and WebGL renderer with JavaScript, and redirects as soon as they are sent
 - Manage URL (UUID-gated) to follow a token without operator credentials. It can also delete the token and its events, so keep it private. Every alert carries a second link that opens the same page read-only, and that one is safe to share
 - Operator-only admin API (constant-time bearer comparison) for global stats, token listing, and muting a token while its events keep being recorded
@@ -71,7 +71,7 @@ These settings decide what can reach what. `.env.example` describes all of them.
 
 **Webhook signatures.** `just init` also generates `WEBHOOK_HMAC_SECRET`, and every webhook alert is signed with it. Copy the value to your receiver and check the `X-Canary-Signature` header there, or anyone who learns the receiver's URL can send you forged alerts. [learn/03](learn/03-IMPLEMENTATION.md#webhook-sender-backendinternalnotifywebhooksendergo) shows how.
 
-**GeoIP.** Set `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY` in `.env` ([free account](https://www.maxmind.com/en/geolite2/signup)), run `just init` again and restart. It downloads the City and ASN databases into `data/`, which the production and the dev stack both read.
+**GeoIP.** There is nothing to set up. On its first start the backend downloads the [City](https://db-ip.com/db/download/ip-to-city-lite) and ASN Lite databases of DB-IP, about 65 MB, into a Docker volume. It does so in the background: hits are recorded from the first second on, only without a location until the files are there. A new file replaces the old one once a month, and if a download fails, the old one stays. To use MaxMind's GeoLite2 instead, set `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY` in `.env` and run `just up` again. The locations go on coming from DB-IP until MaxMind has delivered both of its databases, and if it refuses the key, the log says so. The manage page credits the source of the locations it shows, which both licenses ask for.
 
 ## Token Types
 
@@ -111,7 +111,7 @@ The MySQL listener does not run on HTTP and is off by default (see [Production](
 
 ## Stack
 
-**Backend:** Go 1.26, chi router, pgx + sqlx, goose migrations, koanf config, slog, validator/v10, OpenTelemetry, pdfcpu, MaxMind GeoLite2, miniredis (tests), testcontainers (integration)
+**Backend:** Go 1.26, chi router, pgx + sqlx, goose migrations, koanf config, slog, validator/v10, OpenTelemetry, pdfcpu, geoip2-golang with the DB-IP Lite databases, miniredis (tests), testcontainers (integration)
 
 **Frontend:** React 19, TypeScript, Vite, TanStack Query, Zod, Axios, Biome, Stylelint
 
@@ -124,7 +124,7 @@ The MySQL listener does not run on HTTP and is off by default (see [Production](
 ```
 canary-token-generator/
 ├── backend/
-│   ├── cmd/canary/                main.go — wiring, signal handling, MySQL listener spawn, retention loop
+│   ├── cmd/canary/                main.go — wiring, signal handling, MySQL listener spawn, retention and GeoIP update loops
 │   └── internal/
 │       ├── token/                 Service, repository, handler, generator interface
 │       │   └── generators/
@@ -143,16 +143,17 @@ canary-token-generator/
 │       │   └── telegram/          Bot API client
 │       ├── middleware/            anymethod, tracing, request_id, logging, recovery, realip, fingerprint, ratelimit, turnstile, operator_bearer, headers
 │       ├── clientip/              Address parsing and the network key used by rate limits and dedup
-│       ├── geoip/                 MaxMind City and ASN lookups, each used only if its database is there
+│       ├── geoip/                 City and ASN lookups, and the monthly download of the two databases
 │       ├── turnstile/             Cloudflare Turnstile siteverify
 │       ├── admin/                 Stats, listing, disable and enable
 │       ├── core/                  DB pool, Redis client, migrations, telemetry, errors, validation, response envelopes
 │       ├── health/                /healthz and /readyz handlers with readiness/shutdown flags
 │       └── server/                chi router shell with graceful shutdown + drain delay
 ├── frontend/
+│   ├── public/fonts/              Departure Mono, Space Grotesk and Archivo Black with their licenses
 │   └── src/
 │       ├── pages/landing/         Token creation form (type-aware metadata, Turnstile widget, artifact reveal)
-│       └── pages/manage/          Token detail + event table (cursor paginated, GeoIP cells, dedup silence)
+│       └── pages/manage/          Token detail + event table (cursor paginated, GeoIP cells and credit, dedup silence)
 ├── infra/
 │   ├── nginx/                     prod.nginx, dev.nginx (Vite proxy)
 │   └── docker/                    Dockerfiles for prod binary, Air hot-reload, Vite HMR
@@ -179,3 +180,5 @@ This project includes step-by-step learning materials covering deception theory,
 ## License
 
 AGPL 3.0
+
+Two things that come with it have licenses of their own. The fonts in `frontend/public/fonts/` are under the SIL Open Font License 1.1, and the text is next to each font. The DB-IP Lite databases, which the backend downloads, are under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

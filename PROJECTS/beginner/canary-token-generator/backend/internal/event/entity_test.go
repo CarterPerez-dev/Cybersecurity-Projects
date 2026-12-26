@@ -42,8 +42,11 @@ func TestEvent_AttachGeoIP_PopulatesAllFields(t *testing.T) {
 		City:    "Mountain View",
 		ASN:     15169,
 		ASNOrg:  "Google LLC",
+		Source:  geoip.SourceDBIP,
 	})
 
+	require.NotNil(t, e.GeoSource)
+	require.Equal(t, geoip.SourceDBIP, *e.GeoSource)
 	require.NotNil(t, e.GeoCountry)
 	require.Equal(t, "US", *e.GeoCountry)
 	require.NotNil(t, e.GeoRegion)
@@ -66,6 +69,7 @@ func TestEvent_AttachGeoIP_EmptyLookupLeavesAllNil(t *testing.T) {
 	require.Nil(t, e.GeoCity)
 	require.Nil(t, e.GeoASN)
 	require.Nil(t, e.GeoASNOrg)
+	require.Nil(t, e.GeoSource)
 }
 
 func TestEvent_AttachGeoIP_PartialFieldsPopulated(t *testing.T) {

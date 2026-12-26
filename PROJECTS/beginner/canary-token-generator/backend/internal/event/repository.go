@@ -35,11 +35,11 @@ func NewRepository(db *sqlx.DB) *Repository {
 const insertSQL = `
 INSERT INTO events (
     token_id, source_ip, user_agent, referer,
-    geo_country, geo_region, geo_city, geo_asn, geo_asn_org,
+    geo_country, geo_region, geo_city, geo_asn, geo_asn_org, geo_source,
     extra, notify_status
 ) VALUES (
     :token_id, :source_ip, :user_agent, :referer,
-    :geo_country, :geo_region, :geo_city, :geo_asn, :geo_asn_org,
+    :geo_country, :geo_region, :geo_city, :geo_asn, :geo_asn_org, :geo_source,
     :extra, :notify_status
 )
 RETURNING id, triggered_at`
@@ -72,7 +72,7 @@ func (r *Repository) Insert(ctx context.Context, e *Event) error {
 const selectColumns = `
     id, token_id, triggered_at,
     source_ip, user_agent, referer,
-    geo_country, geo_region, geo_city, geo_asn, geo_asn_org,
+    geo_country, geo_region, geo_city, geo_asn, geo_asn_org, geo_source,
     extra, notify_status, notified_at`
 
 type ListOptions struct {

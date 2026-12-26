@@ -99,7 +99,8 @@ func run(configPath string) error {
 	}
 	logger.Info("redis connected")
 
-	geo, geoCloser := openGeoIP(cfg, logger)
+	var wg sync.WaitGroup
+	geo, geoCloser := startGeoIP(ctx, cfg, logger, &wg)
 	defer geoCloser()
 
 	whSender := newWebhookSender(cfg)
@@ -112,7 +113,6 @@ func run(configPath string) error {
 	adminH := admin.NewHandler(tokenRepo, eventRepo, tokenSvc, logger)
 	srv := mountRouter(cfg, logger, rdb, healthH, tokenH, adminH, verifier)
 
-	var wg sync.WaitGroup
 	spawnMySQLListener(ctx, cfg, logger, &wg, tokenSvc, eventSvc)
 	spawnRetentionLoop(ctx, cfg, &wg, eventSvc)
 
@@ -226,17 +226,19 @@ func buildEventStack(
 	return notifySvc, eventSvc
 }
 
-func openGeoIP(
+func startGeoIP(
+	ctx context.Context,
 	cfg *config.Config,
 	logger *slog.Logger,
+	wg *sync.WaitGroup,
 ) (geoip.Lookuper, func()) {
-	svc, err := geoip.Open(cfg.GeoIP.Path, cfg.GeoIP.ASNPath)
-	if err != nil {
-		logger.Warn("geoip database missing, its fields stay empty",
-			"error", err)
-	} else {
-		logger.Info("geoip databases opened")
-	}
+	svc := geoip.Open(geoip.Config{
+		Dir:               cfg.GeoIP.Dir,
+		MaxMindAccountID:  cfg.GeoIP.MaxMindAccountID,
+		MaxMindLicenseKey: cfg.GeoIP.MaxMindLicenseKey,
+		Logger:            logger,
+	})
+	wg.Go(func() { svc.RunUpdateLoop(ctx) })
 	return svc, func() {
 		if cErr := svc.Close(); cErr != nil {
 			logger.Warn("geoip close error", "error", cErr)

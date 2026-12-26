@@ -17,10 +17,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
@@ -182,7 +184,13 @@ func bootStack(t *testing.T, tweak func(*config.Config)) *intgStack {
 
 	tokenRepo := token.NewRepository(db.DB)
 	eventRepo := event.NewRepository(db.DB)
-	geo, closeGeo := openGeoIP(cfg, logger)
+	// The loop that downloads databases ends at once if its context is over, so
+	// these tests stay off the network
+	var updates sync.WaitGroup
+	over, cancel := context.WithCancel(context.Background())
+	cancel()
+	geo, closeGeo := startGeoIP(over, cfg, logger, &updates)
+	updates.Wait()
 	t.Cleanup(closeGeo)
 	whSender := newWebhookSender(cfg)
 	notifySvc, eventSvc := buildEventStack(
@@ -432,15 +440,25 @@ func TestIntegration_LongRequestsCannotBloatTheEventsTable(t *testing.T) {
 
 func TestIntegration_EventsNameTheNetworkTheyCameFrom(t *testing.T) {
 	const telstraIP = "1.128.0.9"
-	s := bootStack(t, func(c *config.Config) {
-		c.GeoIP.ASNPath = "../../internal/geoip/testdata/GeoLite2-ASN-Test.mmdb"
-	})
+	dir := t.TempDir()
+	networks, err := os.ReadFile(
+		"../../internal/geoip/testdata/GeoLite2-ASN-Test.mmdb",
+	)
+	require.NoError(t, err)
+	require.NoError(t, os.CopyFS(dir, fstest.MapFS{
+		"dbip-asn-lite-2026-12.mmdb": {Data: networks},
+	}))
+	s := bootStack(t, func(c *config.Config) { c.GeoIP.Dir = dir })
 	tok := s.mint(t, "webbug")
 
 	s.do(t, http.MethodGet, "/c/"+tok.ID, "", fromClient(telstraIP))
 
 	_, body := s.do(t, http.MethodGet, "/api/m/"+tok.ManageID, "", nil)
-	require.Contains(t, body, `"asn":1221,"asn_org":"Telstra Pty Ltd"`)
+	require.Contains(
+		t,
+		body,
+		`"asn":1221,"asn_org":"Telstra Pty Ltd","source":"dbip"`,
+	)
 }
 
 func TestIntegration_ForwardedGarbageFallsBackToAKnownAddress(t *testing.T) {

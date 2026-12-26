@@ -16,14 +16,14 @@ This is the file you read first to understand how the pieces connect. `run()` do
 4. **Initialise telemetry.** `initTelemetry(ctx, cfg, logger)` builds the OpenTelemetry SDK + OTLP gRPC exporter if `OTEL_ENABLED` is true and `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and makes it the global tracer provider. The spans come from the `Tracing` middleware, which uses the global provider. The exporter uses TLS unless `OTEL_INSECURE` is true.
 5. **Open Postgres.** `core.NewDatabase(ctx, cfg.Database)` creates the connection pool (pgx + sqlx). `core.RunMigrations(db.SQLDB())` runs the goose migrations in `backend/internal/core/migrations/`.
 6. **Open Redis.** `core.NewRedis(ctx, cfg.Redis)` returns a `*core.Redis`, a thin wrapper around the go-redis client, after a ping has worked. It sets `ContextTimeoutEnabled`, because go-redis otherwise ignores the deadline of a context while it waits for an answer, and the dedup gate depends on that deadline.
-7. **Open GeoIP.** `openGeoIP(cfg, logger)` returns a `geoip.Lookuper` and a closer. `geoip.Open` takes the paths of two databases, one for country, region and city, one for the ASN and its owner. MaxMind ships them separately. If one of them does not open, the event service keeps working and only the fields from that one stay empty.
+7. **Start GeoIP.** `startGeoIP(ctx, cfg, logger, &wg)` returns a `geoip.Lookuper` and a closer. `geoip.Open` opens what an earlier start has left in the directory: one database for country, region and city, one for the ASN and its owner. On the very first start there is nothing, and that is no error. The event service works without them, and only the fields of a missing database stay empty. `RunUpdateLoop` then downloads the databases that are missing or from an earlier month, see [GeoIP](#geoip-backendinternalgeoip). It runs in a goroutine, so a slow or failed download doesn't hold up anything else.
 8. **Build event + notify stacks.** `newWebhookSender` comes first, because two parts share it. `buildEventStack` constructs the `notify.Service` worker pool, registers the Telegram and webhook senders, and builds the `event.Service` that ties everything together.
 9. **Build HTTP deps.** `buildHTTPDeps` constructs the Turnstile verifier, the health handler, the token service (with the generator registry and the webhook sender's URL check), and the token HTTP handler.
 10. **Mount the router.** `mountRouter` builds the `*server.Server` (chi router shell) and registers every route under the right middleware chain.
 11. **Spawn the MySQL listener.** `spawnMySQLListener` opens a TCP listener if `cfg.MySQL.Enabled` is true and runs the accept loop in a goroutine.
 12. **Spawn the retention loop.** `spawnRetentionLoop` starts the `event.Service.RunRetentionLoop` goroutine, which runs every `cfg.Notify.RetentionInterval` (five minutes) unless that or `cfg.Notify.RetentionLimit` is 0.
 13. **Serve.** `srv.Start()` runs in a goroutine; the main goroutine waits on the signal context (`signal.NotifyContext(SIGINT, SIGTERM)`).
-14. **Graceful shutdown.** When a signal arrives, `stopServing` calls `srv.Shutdown(ctx, drainDelay)`, which flips the health endpoint to not-ready, waits `drainDelay` for load balancers to stop sending traffic, then shuts down the HTTP server. The MySQL listener and retention loop are bound to the signal's context and stop by themselves. Then `drainAndClose` takes over.
+14. **Graceful shutdown.** When a signal arrives, `stopServing` calls `srv.Shutdown(ctx, drainDelay)`, which flips the health endpoint to not-ready, waits `drainDelay` for load balancers to stop sending traffic, then shuts down the HTTP server. The MySQL listener and the two loops are bound to the signal's context and stop by themselves. Then `drainAndClose` takes over.
 
 The order inside `drainAndClose` matters, because each step still needs what the next one closes. First it waits for the MySQL logins that are in progress; they end within their 10 seconds and may record one more event. Then `notifySvc.Shutdown` sends the queued alerts for up to 15 seconds, cancels what is left, and stores how each one went. Only after that does it flush the traces and close Redis and Postgres. If the database were closed first, an alert that had been delivered would stay `pending` in the table for good.
 
@@ -485,6 +485,61 @@ The retention loop runs in its own goroutine (`RunRetentionLoop`) on a ticker, e
 
 ---
 
+## GeoIP (`backend/internal/geoip/`)
+
+`enrichGeo` asks a `geoip.Service` where an address is, and `AttachGeoIP` in `event/entity.go` copies the answer into the event. The package has three files:
+
+- `service.go` — `Open` opens the files that are there. `Lookup` puts together what the two databases know about an address, and adds the name of their source.
+- `source.go` — who publishes the databases and at which URL: `dbip()`, and `maxMind()` if there is an account ID and a license key. The two also pack their files differently: DB-IP compresses the database, MaxMind puts it into an archive together with its license.
+- `update.go` — gets the files and keeps them current.
+
+Each file is stored with its month in the name, for example `dbip-city-lite-2026-12.mmdb`. That makes "is there something newer?" a comparison of two names, which costs nothing, so `RunUpdateLoop` can ask every hour:
+
+```go
+func (s *Service) renew(ctx context.Context, src *source, db *database) {
+    newest := time.Now().UTC().Add(-publishingTime)    // a day ago
+    for age := range src.monthsToTry {                 // that month, then the one before
+        month := ...
+        path := s.pathOf(db.edition, month)
+        if path <= db.path || ctx.Err() != nil {
+            return                                     // the file in use is as good
+        }
+        if time.Now().Before(s.retryAt[path]) {
+            continue
+        }
+        received, err := s.download(ctx, src, db, month, path)
+        if err == nil || ctx.Err() != nil {
+            return
+        }
+        wait := updateInterval                         // an hour
+        if received {
+            wait = repeatInterval                      // a day
+            s.retryAt[path] = time.Now().Add(wait)
+        }
+        s.logger.WarnContext(ctx, "geoip download failed", ...)
+    }
+}
+```
+
+`publishingTime` is there because DB-IP puts the files of a month online in the course of its first day. Should one still be missing after that, the file of the month before has to do, and an hour later the loop tries again.
+
+**How long to wait after a failure** depends on what the attempt has cost. A server that can't be reached or answers 404 has cost nobody anything, so an hour is enough. Once the file has begun to arrive, which is what `received` says, the attempt costs DB-IP up to 60 MB of traffic, even if nothing comes of it because the connection breaks off, the file is damaged or the disk is full. Repeated every hour, that would be up to 1.4 GB a day, taken from somebody who gives the files away. So the loop leaves this one file alone for a day. The month before is still worth a try.
+
+**With a MaxMind account** there are two sources. `Service` keeps them in the order of preference, each with two databases of its own. `Open` and `update` start with MaxMind and stop there if it has delivered both. Otherwise they go on with DB-IP, so a mistyped key doesn't cost you the locations. `sourceInUse` picks the source that has more databases, and MaxMind if both have as many. A lookup never mixes the two: an event has one `geo_source`, and the manage page gives the credit to that one.
+
+**Replacing a file that is in use.** `download` takes four steps, and their order is the point:
+
+1. Write to another name, `dbip-city-lite.part`. If the process is killed in the middle, what is left is half a file under a name that nobody opens, and the next attempt starts it over.
+2. Open the result as a database. Unpacking it already fails if the end is missing. But a server can also deliver something complete that is no database at all, and only opening it shows that.
+3. Rename it. Within one directory that is a single step for the file system, so there is no moment at which the final name holds half a file.
+4. Put it into use with `use`, and delete the older ones.
+
+If any of the first three fails, `download` deletes what it has written. The old database has not been touched, and lookups go on with it. The two limits in `update.go` bound the rest: three hours for a server that stops sending, 512 MB for one that doesn't. Three hours are a lot, but the limit can't tell a server that hangs from a line that is slow, and at 8 KB/s the city file takes two.
+
+**The lock in `Service`** looks like overkill for data that is only read. But the library maps a file into memory instead of loading it, which keeps 135 MB out of the heap, and closing a database takes that memory away. A lookup that is still reading at that moment does not get an error. The process crashes with a segmentation fault, and Go can't recover from that one. So `Lookup` holds `mu` for reading and `use` holds it for writing. Lookups never wait for each other, only for the instant in which a database is replaced. `TestLookup_AnswersWhileADatabaseIsReplaced` crashes without it.
+
+---
+
 ## Notification Service (`backend/internal/notify/service.go`)
 
 The structure:
@@ -698,13 +753,15 @@ The Zod schema is the source of truth for the response shape. `apiGet` in `api/c
 - `kind: "text"` → render the content in a `<pre>` plus a download link
 - `kind: "connection_string"` → render `<CopyField>` with the connection string
 
-**The manage page** is a single TanStack Query reading the paginated event feed. Pagination is cursor-based — the response includes `page.next_cursor` and `page.has_more`. The cursor is the ID of the last event on the page, and the "Load older events" button runs the same query for the events with a lower ID. Each event row renders source IP, GeoIP (city, region, country), ASN, user agent, referer, timestamps, and `notify_status` as a coloured badge. Whatever the event has in `extra` can be unfolded below.
+**The manage page** is a single TanStack Query reading the paginated event feed. Pagination is cursor-based — the response includes `page.next_cursor` and `page.has_more`. The cursor is the ID of the last event on the page, and the "Load older events" button runs the same query for the events with a lower ID. Each event row renders source IP, GeoIP (city, region, country), ASN, user agent, referer, timestamps, and `notify_status` as a coloured badge. Whatever the event has in `extra` can be unfolded below. The strip at the bottom credits every source that the events on the page have in `geo.source`. `GEO_CREDIT` in `pages/manage/copy.ts` has the words and the link that DB-IP and MaxMind each ask for.
 
 `triggers` is the larger of two numbers: the token's own counter and the events that are still there. The counter keeps growing while the retention loop deletes events, so the events alone would make a busy token look calmer than it was. The backend also writes the two separately, so after a database error either one can be missing, and that must not look like a quiet trap. The headline says that the trap was tripped if the number is above zero. The delete section is there only if the response says `can_delete`.
 
 The error page appears only if there is nothing to show yet. When a later refresh fails, TanStack Query still has the last answer, so the page leaves the events on the screen and the failure becomes a toast. The exception is a 404: then somebody has deleted the token, and the page says so.
 
 Turning the page follows the same rule. The buttons for older events and for the way back don't move the cursor themselves. They call `useLoadManagePage`, which puts the other page into the query cache, and the cursor moves only once it is there. Until then, and also if the request fails, you keep the events you were looking at. The hook is a mutation although it changes nothing on the server, because a mutation does what a button needs: it starts on a click, it says whether it is still running, its failure becomes a toast in `query.config.ts`, and a late answer is ignored if you have clicked something else in the meantime.
+
+**The fonts** come with the site. `frontend/public/fonts/` has the files that [Departure Mono](https://github.com/rektdeckard/departure-mono), [Space Grotesk](https://github.com/floriankarsten/space-grotesk) and [Archivo Black](https://github.com/Omnibus-Type/ArchivoBlack) publish, unchanged and with their licenses, and `styles/_font-faces.scss` declares them. Loaded from a font service instead, they would tell that service the address of your canary server on every visit, and they would be missing on a network without internet access. nginx lets browsers keep a font for a year, so a new version needs a new file name. `styles/fonts.test.ts` compiles all stylesheets and checks that the first choice of every `font-family` is a font we ship. A name that nobody delivers causes no error anywhere: the browser just takes the next one in the list.
 
 ---
 
@@ -715,11 +772,12 @@ The test stack is opinionated:
 - **`stretchr/testify`** for assertions.
 - **`miniredis/v2`** for in-memory Redis. Every test that touches Redis spins up a fresh miniredis on a random port — no shared state across tests.
 - **`testcontainers-go` + `modules/postgres`** for Postgres integration tests. Tests that need a real Postgres get a real Postgres in Docker. `testutil.NewTestDB` starts a container, runs the migrations, and removes the container after the test. These files have the build tag `integration`, so a plain `go test` leaves them out.
+- **`testing/synctest`** for the GeoIP update loop. The clock in there is not real: it jumps ahead whenever all goroutines are waiting, so a test can let a month go by in no time. The downloads come from a stand-in for the HTTP transport, and `mmdb_test.go` makes the tiny databases it delivers. `cmd/canary/main_test.go` uses such a stand-in to check that `startGeoIP` really starts the downloads, and with the account from the settings.
 - **A `testdata/` directory** next to the code for fixture files, such as MaxMind's small test database in `backend/internal/geoip/testdata/`. Go tools skip directories with that name.
 
 Each generator package has a unit test (`generator_test.go`) for what its `Generate` and `Trigger` return. The MySQL package has the most thorough protocol tests — `protocol_test.go` builds packets from spec values and reads them back field by field.
 
-`cmd/canary/integration_test.go` puts the service together with the functions `run` uses (`newWebhookSender`, `buildEventStack`, `buildHTTPDeps`, `mountRouter`) and then behaves like an attacker: forged forwarding headers, bytes Postgres refuses, unexpected methods and paths, requests of extreme length, a changing User-Agent. Each test looks at what ended up in the database and what was sent to a stub of the Telegram API.
+`cmd/canary/integration_test.go` puts the service together with the functions `run` uses (`startGeoIP`, `newWebhookSender`, `buildEventStack`, `buildHTTPDeps`, `mountRouter`) and then behaves like an attacker: forged forwarding headers, bytes Postgres refuses, unexpected methods and paths, requests of extreme length, a changing User-Agent. Each test looks at what ended up in the database and what was sent to a stub of the Telegram API.
 
 `cmd/canary/e2e_test.go` runs on the same stack and covers every token type once. It mints a token, takes the URL or the login out of the artifact as its finder would, uses it, and checks that the alert arrived and that the manage page shows the hit. That's the test you run to catch routing/middleware integration bugs. Because both files get their router from `mountRouter`, a route or a middleware that is missing in the shipped program is missing in the tests as well.
 
@@ -741,7 +799,7 @@ A short cheat-sheet:
 | Event in DB but `notify_status = pending` forever | The backend stopped before it delivered the alert, or it could not store the result. Check logs for `notify: status writeback failed`. |
 | Event in DB but `notify_status = failed` | Check logs for `notify: send failed`, which has the reason, or `notify: queue full or closed`. Webhook URL bad? Telegram chat ID wrong? |
 | Event in DB but `notify_status = muted` | The token is disabled. `POST /api/admin/tokens/{id}/enable` turns its alerts back on. |
-| Country, city or ASN is empty on every event | Look for `geoip database missing` at the start of the log. It names the file that `openGeoIP` in `backend/cmd/canary/main.go` could not open. |
+| Country, city or ASN is empty on every event | Look for `geoip download failed` in the log, which has the reason. `geoip database opened` names the files that are there. Both come from `backend/internal/geoip/`. Private addresses never have a location. |
 | Trigger response is the wrong content type | Generator's `Trigger` function — every type sets `ContentType` differently. |
 | Manage page says `CANNOT REACH ARCHIVE` | Postgres could not be read. Check logs for `manage: get by link id` and `manage: read events`. |
 | Manage page shows 0 events but they're in the DB | Cursor pagination bug. Check `parseCursor` in the handler and the `WHERE id < cursor` in `event/repository.go::ListByToken`. |

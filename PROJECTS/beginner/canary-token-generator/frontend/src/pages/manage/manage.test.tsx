@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   apiClient,
   type EventResponse,
+  type GeoSource,
   type ManageResponse,
   type ManageTokenView,
 } from '@/api'
@@ -44,7 +45,14 @@ const EVENT: EventResponse = {
   source_ip: '203.0.113.9',
   user_agent: 'curl/8.17.0',
   referer: null,
-  geo: { country: null, region: null, city: null, asn: null, asn_org: null },
+  geo: {
+    country: null,
+    region: null,
+    city: null,
+    asn: null,
+    asn_org: null,
+    source: null,
+  },
   extra: {},
   notify_status: 'sent',
   notified_at: '2026-12-23T06:01:01Z',
@@ -384,6 +392,55 @@ describe('the event log', () => {
 
     expect(page()).toContain(MANAGE_COPY.PURPOSE_DISABLED)
     expect(page()).toContain(EVENT.source_ip)
+  })
+})
+
+describe('the locations', () => {
+  const DBIP = ['https://db-ip.com', 'IP Geolocation by DB-IP']
+  const MAXMIND = [
+    'https://www.maxmind.com',
+    'This product includes GeoLite Data created by MaxMind',
+  ]
+
+  const locatedBy = (source: GeoSource, id: number): EventResponse => ({
+    ...EVENT,
+    id,
+    geo: {
+      country: 'PT',
+      region: 'Norte',
+      city: 'Porto',
+      asn: 64500,
+      asn_org: 'Example Net',
+      source,
+    },
+  })
+
+  const credits = (): (string | null)[][] =>
+    [...document.querySelectorAll('a[href^="https:"]')].map((link) => [
+      link.getAttribute('href'),
+      link.textContent,
+    ])
+
+  it.each([
+    ['DB-IP', 'dbip', DBIP],
+    ['MaxMind', 'maxmind', MAXMIND],
+  ] as const)('credit %s once, with a link', async (_, source, credit) => {
+    await open(TOKEN, [locatedBy(source, 2), locatedBy(source, 1)])
+
+    expect(page()).toContain('Porto · Norte · PT')
+    expect(credits()).toEqual([credit])
+  })
+
+  it('credit every source that one of them comes from', async () => {
+    await open(TOKEN, [locatedBy('dbip', 2), locatedBy('maxmind', 1)])
+
+    expect(credits()).toEqual([DBIP, MAXMIND])
+  })
+
+  it('credit nobody when there are none', async () => {
+    await open(TOKEN, [EVENT])
+
+    expect(credits()).toEqual([])
   })
 })
 

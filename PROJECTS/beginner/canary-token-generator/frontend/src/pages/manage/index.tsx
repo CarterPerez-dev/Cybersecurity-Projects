@@ -26,7 +26,7 @@ import {
   StripItem,
 } from '@/components'
 import { ApiError, ApiErrorCode } from '@/core/api'
-import { MANAGE_COPY } from './copy'
+import { GEO_CREDIT, MANAGE_COPY } from './copy'
 import { EventRow } from './event-row'
 import styles from './manage.module.scss'
 
@@ -140,9 +140,34 @@ function ManageView({
             new specimen ↗
           </Link>
         </StripItem>
+        <GeoCredits events={events} />
         <StripItem label="LICENSE">©AngelaMos 2026</StripItem>
       </Strip>
     </div>
+  )
+}
+
+type GeoCreditsProps = {
+  events: ManageResponse['events']
+}
+
+function GeoCredits({ events }: GeoCreditsProps): React.ReactElement {
+  const sources = new Set(events.flatMap(({ geo }) => geo.source ?? []))
+  return (
+    <>
+      {[...sources].map((source) => (
+        <StripItem key={source} label="GEO">
+          <a
+            href={GEO_CREDIT[source].href}
+            target="_blank"
+            rel="noreferrer"
+            className={styles.footerLink}
+          >
+            {GEO_CREDIT[source].text}
+          </a>
+        </StripItem>
+      ))}
+    </>
   )
 }
 

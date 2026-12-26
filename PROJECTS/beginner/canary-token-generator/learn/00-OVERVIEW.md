@@ -8,7 +8,7 @@ A self-hosted honeytoken service. You mint a token through the web UI, drop the 
 
 It is the open-source spiritual cousin of Thinkst Canary and the Canarytokens.org service. Seven token types ship in the box: a web bug, a slow-redirect link that captures a fingerprint before forwarding the victim onward, booby-trapped PDF and DOCX files, fake `.env` and kubeconfig credentials, and a real MySQL listener that completes the v10 handshake so an attacker's `mysql` CLI shows a plausible "Access denied" error while we log the login.
 
-The backend is Go on chi, with PostgreSQL for tokens and events, Redis for dedup and rate limiting, MaxMind GeoLite2 for IP geolocation, and an async worker pool for outbound notifications. The frontend is React 19 with TanStack Query.
+The backend is Go on chi, with PostgreSQL for tokens and events, Redis for dedup and rate limiting, the free databases of DB-IP for IP geolocation, and an async worker pool for outbound notifications. The frontend is React 19 with TanStack Query.
 
 ## Why This Matters
 
@@ -26,7 +26,7 @@ If you work on a blue team, this project shows you exactly how the primitives wo
 
 **Technical Skills:** Idiomatic Go service design — domain layout (`token/`, `event/`, `notify/`), generator interface with seven implementations, repository pattern over pgx/sqlx, slog for structured logging, koanf for layered config, goose for migrations, chi for routing. Async worker pools with bounded queues. Redis as a coordination primitive (dedup in one atomic Lua script, token-bucket rate limiting via `go-redis/redis_rate`). MySQL wire-protocol implementation from the spec. PDF byte-exact patching that preserves cross-reference offsets. DOCX manipulation as a ZIP archive. React 19 with TanStack Query, Zod, and a TypeScript-strict build. Docker Compose multi-service orchestration with health checks, drain delays, and a Cloudflare Tunnel overlay for zero-port-exposure deployments.
 
-**Tools:** chi (router), pgx + sqlx (Postgres), goose (migrations), koanf (config), slog (logging), validator/v10 (request validation), pdfcpu (PDF parsing for the build-template command), MaxMind GeoLite2 (IP geolocation), Cloudflare Turnstile (bot mitigation on token creation), Cloudflare Tunnel (publication), miniredis + testcontainers (tests), OpenTelemetry + Jaeger (tracing), TanStack Query + Zod + Vite (frontend), Biome + Stylelint (frontend linting), Air (Go hot reload in dev).
+**Tools:** chi (router), pgx + sqlx (Postgres), goose (migrations), koanf (config), slog (logging), validator/v10 (request validation), pdfcpu (PDF parsing for the build-template command), geoip2-golang with the DB-IP Lite databases (IP geolocation), Cloudflare Turnstile (bot mitigation on token creation), Cloudflare Tunnel (publication), miniredis + testcontainers (tests), OpenTelemetry + Jaeger (tracing), TanStack Query + Zod + Vite (frontend), Biome + Stylelint (frontend linting), Air (Go hot reload in dev).
 
 ## Prerequisites
 
@@ -45,7 +45,6 @@ If you work on a blue team, this project shows you exactly how the primitives wo
 ### Optional But Useful
 
 - A Telegram bot token + chat ID, or a webhook receiver (e.g. https://webhook.site), so you can see alerts arrive on a real channel
-- A free MaxMind GeoLite2 account to download the City and ASN databases — without it, events still record but the `geo_*` columns stay null. [Common Issues](#common-issues) says how to switch it on
 - A Cloudflare Turnstile site key + secret if you want to test the bot-mitigation flow on `POST /api/tokens`
 - A Cloudflare Tunnel token if you want to expose your local instance to the public internet through `just tunnel-up`
 
@@ -64,6 +63,15 @@ Visit that URL. You'll land on the token creation form. Pick `Web Bug` from the 
 
 Open the manage URL in a second tab. Open the trigger URL in a third tab — you should see a small photo of a cat, the JPEG that every web bug serves. Refresh the manage tab, or wait: it refreshes itself every 30 seconds. The event log now has one entry with a private IP address (your request came in through Docker's network), your user-agent, no location (private addresses have none), and the status `sent`. It says `pending` until the webhook has answered.
 
+To see a location, send a hit that claims to come from somewhere else. The backend believes such a claim only if a proxy it trusts makes it, and its own container counts as one:
+
+```bash
+docker exec canary-token-generator-canary-dev \
+    curl -s -o /dev/null -H 'X-Forwarded-For: 1.1.1.1' http://localhost:8080/c/your-token-id
+```
+
+Replace `your-token-id` with the last part of the trigger URL. The new event names a city, a region, a country and the network `AS13335 · Cloudflare, Inc.`, and the bottom of the page credits DB-IP, whose free databases know all that. From outside the trick doesn't work, because nginx overwrites the header with the address it sees.
+
 Check webhook.site. You should see a POST with the token ID, timestamp, source IP, user agent, and an HMAC-SHA256 signature in the `X-Canary-Signature` header. The key for that signature is `WEBHOOK_HMAC_SECRET`, which `just init` wrote to `.env.development`; [03 - Implementation](03-IMPLEMENTATION.md#webhook-sender-backendinternalnotifywebhooksendergo) shows how a receiver checks it. The alert also carries a link to the token. Open it: it is the manage page without the delete button, so it does no harm if somebody else reads your alerts.
 
 Try the other token types. The page shows the `.env` and kubeconfig artifacts as text, with a download button. The PDF and DOCX arrive as base64-encoded content the UI converts to file downloads. The `slowredirect` token asks you for a destination URL; trigger it in another tab and you land there almost at once. The blank page in between has run a fingerprinting script. Open the manage tab afterward — the event now has an `extra fingerprint` section with what the script found out about your browser.
@@ -73,7 +81,7 @@ Try the other token types. The page shows the `.env` and kubeconfig artifacts as
 ```
 canary-token-generator/
 ├── backend/
-│   ├── cmd/canary/main.go            Wiring: config → DB → Redis → GeoIP → notify worker pool → router → MySQL listener → retention loop
+│   ├── cmd/canary/main.go            Wiring: config → DB → Redis → GeoIP → notify worker pool → router → MySQL listener → retention and GeoIP update loops
 │   ├── cmd/buildpdftemplate/         One-shot tool: bakes the PDF placeholder into template.pdf
 │   ├── cmd/builddocxtemplate/        One-shot tool: bakes the DOCX placeholder into the footer and its image link
 │   ├── cmd/healthcheck/              Tiny Docker HEALTHCHECK binary (no curl needed in the image)
@@ -105,12 +113,13 @@ canary-token-generator/
 │       │   └── telegram/             Bot sendMessage client
 │       ├── middleware/               anymethod, tracing, request_id, logging, recovery, realip, fingerprint, ratelimit, turnstile, operator_bearer, headers
 │       ├── clientip/                 Address parsing and the network key used by rate limits and dedup
-│       ├── geoip/                    MaxMind City and ASN lookups, each used only if its database is there
+│       ├── geoip/                    City and ASN lookups, and the monthly download of the two databases
 │       ├── turnstile/                Cloudflare siteverify
 │       ├── admin/                    Stats, listing, disable and enable
 │       ├── core/                     DB pool, Redis client, migrations driver, telemetry init, errors, response envelopes
 │       ├── health/                   Liveness + readiness flags
 │       └── server/                   chi router shell with drain delay + graceful shutdown
+├── frontend/public/fonts/            The three fonts of the page and their licenses
 ├── frontend/src/
 │   ├── api/                          Axios client, hooks, types (Zod schemas)
 │   ├── pages/landing/                Token creation form, type-aware metadata, Turnstile widget, artifact reveal
@@ -169,7 +178,7 @@ canary-token-generator/
                                 │
                                 ▼
                          geo.Lookup(IP)
-                         (GeoLite2)
+                         (DB-IP Lite)
                                 │
                                 ▼
                          token disabled?  ──yes──►  muted
@@ -210,7 +219,7 @@ The flow is deliberately small. The trigger handler does almost no work synchron
 
 **The Vite dev server logs `optimizing dependencies` forever:** First-run Vite cold start. Wait. Subsequent starts are fast.
 
-**Manage page shows empty GeoIP fields for an IP that's clearly not localhost:** There are no GeoLite2 databases. Create a [free MaxMind account](https://www.maxmind.com/en/geolite2/signup) and a license key, put both into `.env` as `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY`, run `just init` again and restart the stack. That downloads `data/GeoLite2-City.mmdb` (country, region, city) and `data/GeoLite2-ASN.mmdb` (ASN and its owner). Both stacks mount `data/`, and either file works without the other. If the fields stay empty, look for `geoip database missing` in the canary logs. MaxMind's license wants old copies gone within 30 days of a new release. To refresh them, delete the two files and repeat the last two steps.
+**Manage page shows empty GeoIP fields for an IP that's clearly not localhost:** The hit came in before the databases did, or they could not be downloaded. The canary logs (`just logs canary`, `just dev-logs canary` for the dev stack) say which. `geoip database opened` names a file that is there and the month it is from. There are two, one for country, region and city and one for the ASN and its owner, and either works without the other. `geoip download failed` comes with the reason and with the time until the next attempt. Usually the container can't reach `download.db-ip.com`, and the backend tries again every hour. It waits for a day if the download failed after the file had begun to arrive, for example because the connection broke off (`unexpected EOF`), the file is damaged or the disk is full. When you restart it, it tries again right away. A hit that is already stored keeps its empty fields.
 
 **Notification never arrives but `notify_status` says `sent`:** `sent` means that Telegram or your webhook receiver took the alert and answered with a 2xx status, so look on that side: is it the right chat, is it muted, does the receiver drop messages after it has said yes? The canary logs (`just logs canary`, `just dev-logs canary` for the dev stack) won't help here. They only have a line for an alert that failed, `notify: send failed`, with the reason.
 
