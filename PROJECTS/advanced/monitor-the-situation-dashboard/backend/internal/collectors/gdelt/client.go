@@ -19,12 +19,18 @@ import (
 const (
 	defaultGDELTBaseURL = "https://api.gdeltproject.org"
 	pathDoc             = "/api/v2/doc/doc"
-	defaultGDELTRate    = 500 * time.Millisecond
-	defaultGDELTBurst   = 2
+	defaultGDELTBurst   = 1
 	defaultGDELTBudget  = 5
 	defaultGDELTBreaker = 60 * time.Second
 
 	gdeltDateFormat = "20060102T150405Z"
+
+	// GDELT answers 429 to a second request within five seconds.
+	defaultGDELTRate = 5 * time.Second
+
+	// The other volume mode answers with a percentage of all articles, which
+	// is close to zero for every theme.
+	modeArticleCount = "timelinevolraw"
 )
 
 var DefaultThemes = []string{
@@ -80,7 +86,7 @@ func (c *Client) FetchTheme(
 ) ([]ThemeBucket, error) {
 	q := url.Values{}
 	q.Set("query", "theme:"+theme)
-	q.Set("mode", "timelinevol")
+	q.Set("mode", modeArticleCount)
 	q.Set("TIMELINESMOOTH", "5")
 	q.Set("format", "json")
 	q.Set("timespan", "1d")

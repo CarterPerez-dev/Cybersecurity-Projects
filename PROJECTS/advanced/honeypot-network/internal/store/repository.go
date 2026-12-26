@@ -5,9 +5,11 @@ repository.go
 Repository interfaces for all persistent data access
 
 Defines the contracts that the pgx implementation fulfills. Each
-interface is scoped to a single domain: events, sessions, attackers,
-credentials, IOCs, and MITRE detections. Consumers depend on
-interfaces, never on concrete implementations.
+interface is scoped to a single domain: sensors, events, sessions,
+attackers, credentials, captured files, IOCs, and MITRE detections.
+Consumers depend on interfaces, never on concrete implementations.
+Methods that return one page of a list also return the size of the
+whole list.
 */
 
 package store
@@ -19,20 +21,23 @@ import (
 	"github.com/CarterPerez-dev/hive/pkg/types"
 )
 
+type SensorRepository interface {
+	UpsertSensor(
+		ctx context.Context, sensor *types.Sensor,
+	) error
+}
+
 type EventRepository interface {
 	InsertEvent(ctx context.Context, ev *types.Event) error
 	InsertBatch(
 		ctx context.Context, evs []*types.Event,
 	) error
-	FindByIP(
+	ListEvents(
 		ctx context.Context, ip string, limit, offset int,
-	) ([]*types.Event, error)
-	FindBySession(
-		ctx context.Context, sessionID string,
-	) ([]*types.Event, error)
-	RecentEvents(
-		ctx context.Context, limit int,
-	) ([]*types.Event, error)
+	) ([]*types.Event, int64, error)
+	ListSessionEvents(
+		ctx context.Context, sessionID string, limit, offset int,
+	) ([]*types.Event, int64, error)
 	CountByService(
 		ctx context.Context, since time.Time,
 	) (map[types.ServiceType]int64, error)
@@ -43,10 +48,7 @@ type EventRepository interface {
 }
 
 type SessionRepository interface {
-	InsertSession(
-		ctx context.Context, s *types.Session,
-	) error
-	UpdateSession(
+	SaveSession(
 		ctx context.Context, s *types.Session,
 	) error
 	GetSession(
@@ -74,8 +76,7 @@ type AttackerRepository interface {
 	) (*types.Attacker, error)
 	TopAttackers(
 		ctx context.Context, since time.Time, limit, offset int,
-	) ([]*types.Attacker, error)
-	TotalCount(ctx context.Context) (int64, error)
+	) ([]*types.Attacker, int64, error)
 }
 
 type CredentialRepository interface {
@@ -93,11 +94,20 @@ type CredentialRepository interface {
 	) ([]CredentialPairCount, error)
 }
 
+type FileRepository interface {
+	InsertFile(
+		ctx context.Context, f *types.CapturedFile,
+	) error
+}
+
 type IOCRepository interface {
-	UpsertIOC(ctx context.Context, ioc *types.IOC) error
+	UpsertIOCs(ctx context.Context, iocs []*types.IOC) error
 	ListIOCs(
 		ctx context.Context, limit, offset int,
 	) ([]*types.IOC, int64, error)
+	ExportIOCs(
+		ctx context.Context, kinds ...types.IOCType,
+	) ([]*types.IOC, error)
 }
 
 type MITRERepository interface {
@@ -130,10 +140,12 @@ type TechniqueCount struct {
 }
 
 type Store interface {
+	SensorRepository
 	EventRepository
 	SessionRepository
 	AttackerRepository
 	CredentialRepository
+	FileRepository
 	IOCRepository
 	MITRERepository
 	Close()

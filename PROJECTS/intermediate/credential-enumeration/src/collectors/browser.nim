@@ -4,63 +4,58 @@
 # Browser credential store collector
 #
 # Detects Firefox and Chromium-family browser credential databases.
-# scanFirefox parses profiles.ini to discover profile directories,
-# then checks each for logins.json (stored passwords), cookies.sqlite,
-# and key4.db (master key database). scanChromium iterates four
-# browser paths (Chrome, Chromium, Brave, Vivaldi) and their Default/
-# Profile N subdirectories looking for Login Data, Cookies, and Web
-# Data (autofill and payment methods) SQLite databases. Severity
-# escalates based on file permissions (world-readable = critical,
-# group-readable = high, owner-only = medium).
+# scanFirefox checks both directories Firefox uses, ~/.mozilla/firefox
+# and since version 147 ~/.config/mozilla/firefox. scanFirefoxRoot
+# parses profiles.ini to discover profile directories, then checks each
+# for logins.json (stored passwords), cookies.sqlite, and key4.db (master
+# key database). A directory is checked once, however often and in
+# whatever spelling the file names it, and MaxProfilesBytes bounds the
+# number of names that lead nowhere, because each of those is an error.
+# scanChromium iterates four browser paths (Chrome, Chromium, Brave,
+# Vivaldi) and their Default/Profile N subdirectories looking for Login
+# Data, Cookies, and Web Data (autofill and payment methods) SQLite
+# databases. Severity escalates based on file permissions (world-readable
+# = critical, group-readable = high, owner-only = medium).
 #
 # Connects to:
-#   collectors/base.nim - expandHome, safeFileExists, safeDirExists,
-#                          isWorldReadable, isGroupReadable, makeFinding
-#   config.nim          - FirefoxDir, FirefoxProfilesIni, FirefoxLoginsFile,
+#   collectors/base.nim - expandHome, safeDirExists, walkEntries,
+#                          readFileContent, realPath, addStoreFinding
+#   config.nim          - FirefoxDirs, FirefoxProfilesIni, FirefoxLoginsFile,
 #                          FirefoxCookiesDb, FirefoxKeyDb, ChromiumDirs,
-#                          ChromiumLoginData, ChromiumCookies, ChromiumWebData
+#                          ChromiumLoginData, ChromiumCookies,
+#                          ChromiumWebData, MaxProfilesBytes
 
 {.push raises: [].}
 
-import std/[os, strutils, monotimes, times]
+import std/[monotimes, options, os, sets, strutils, times]
 import ../types
 import ../config
 import base
 
-proc scanFirefox(config: HarvestConfig, result: var CollectorResult) =
-  let firefoxPath = expandHome(config, FirefoxDir)
-  if not safeDirExists(firefoxPath):
+proc scanFirefoxRoot(
+    config: HarvestConfig, firefoxPath: string, result: var CollectorResult
+) =
+  let profilesIni =
+    readFileContent(config, firefoxPath / FirefoxProfilesIni, result, MaxProfilesBytes)
+  if profilesIni.isNone:
     return
 
-  let profilesIniPath = firefoxPath / FirefoxProfilesIni
-  if not safeFileExists(profilesIniPath):
-    return
+  var seen: HashSet[string]
 
-  let lines = readFileLines(profilesIniPath)
-  var profiles: seq[string] = @[]
-  var currentPath = ""
+  for line in profilesIni.get.splitLines():
+    let entry = line.strip()
+    if not entry.toLowerAscii().startsWith("path="):
+      continue
 
-  for line in lines:
-    let stripped = line.strip()
-    if stripped.startsWith("[Profile"):
-      if currentPath.len > 0:
-        profiles.add(currentPath)
-      currentPath = ""
-
-    if stripped.toLowerAscii().startsWith("path="):
-      currentPath = stripped.split("=", maxsplit = 1)[1]
-
-  if currentPath.len > 0:
-    profiles.add(currentPath)
-
-  for profile in profiles:
+    let profile = entry.split('=', maxsplit = 1)[1]
     let profileDir =
       if profile.startsWith("/"):
         profile
       else:
         firefoxPath / profile
 
-    if not safeDirExists(profileDir):
+    if not safeDirExists(config, profileDir, result) or
+        seen.containsOrIncl(realPath(profileDir)):
       continue
 
     let credFiles = [
@@ -70,22 +65,16 @@ proc scanFirefox(config: HarvestConfig, result: var CollectorResult) =
     ]
 
     for (fileName, desc) in credFiles:
-      let filePath = profileDir / fileName
-      if safeFileExists(filePath):
-        let sev =
-          if isWorldReadable(filePath):
-            svCritical
-          elif isGroupReadable(filePath):
-            svHigh
-          else:
-            svMedium
+      addStoreFinding(config, profileDir / fileName, desc, catBrowser, result)
 
-        result.findings.add(makeFinding(filePath, desc, catBrowser, sev))
+proc scanFirefox(config: HarvestConfig, result: var CollectorResult) =
+  for firefoxDir in FirefoxDirs:
+    scanFirefoxRoot(config, expandHome(config, firefoxDir), result)
 
 proc scanChromium(config: HarvestConfig, result: var CollectorResult) =
   for chromiumDir in ChromiumDirs:
     let basePath = expandHome(config, chromiumDir)
-    if not safeDirExists(basePath):
+    if not safeDirExists(config, basePath, result):
       continue
 
     let browserName = chromiumDir.split("/")[^1]
@@ -93,15 +82,12 @@ proc scanChromium(config: HarvestConfig, result: var CollectorResult) =
     let defaultProfile = basePath / "Default"
     var profileDirs: seq[string] = @[]
 
-    if safeDirExists(defaultProfile):
+    if safeDirExists(config, defaultProfile, result):
       profileDirs.add(defaultProfile)
 
-    try:
-      for kind, path in walkDir(basePath):
-        if kind == pcDir and path.extractFilename().startsWith("Profile "):
-          profileDirs.add(path)
-    except CatchableError as e:
-      result.errors.add("Error walking " & browserName & " profiles: " & e.msg)
+    for kind, path in walkEntries(config, basePath, result):
+      if kind in {pcDir, pcLinkToDir} and path.extractFilename().startsWith("Profile "):
+        profileDirs.add(path)
 
     for profileDir in profileDirs:
       let credFiles = [
@@ -111,17 +97,7 @@ proc scanChromium(config: HarvestConfig, result: var CollectorResult) =
       ]
 
       for (fileName, desc) in credFiles:
-        let filePath = profileDir / fileName
-        if safeFileExists(filePath):
-          let sev =
-            if isWorldReadable(filePath):
-              svCritical
-            elif isGroupReadable(filePath):
-              svHigh
-            else:
-              svMedium
-
-          result.findings.add(makeFinding(filePath, desc, catBrowser, sev))
+        addStoreFinding(config, profileDir / fileName, desc, catBrowser, result)
 
 proc collect*(config: HarvestConfig): CollectorResult =
   result = newCollectorResult("browser", catBrowser)

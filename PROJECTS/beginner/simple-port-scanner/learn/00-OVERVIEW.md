@@ -22,17 +22,17 @@ This project teaches you how network reconnaissance works at the TCP layer. By b
 
 **Security Concepts:**
 
-- **Port states and their meanings** - The difference between open, closed, and filtered ports tells you about both the service and the firewall. Open means a service is listening, closed means nothing is there but the host responded, filtered means a firewall dropped your packets silently.
+- **Port states and their meanings** - The difference between open, closed, and filtered ports tells you about both the service and the firewall. Open means a service is listening, closed means nothing is there but the host responded, filtered means something on the way, usually a firewall, dropped or rejected your packets.
 
 - **TCP connection mechanics** - Port scanning exploits the TCP three-way handshake. Understanding SYN, SYN-ACK, and RST packets is fundamental to network security.
 
-- **Banner grabbing for fingerprinting** - Services often announce themselves (SSH version strings, HTTP server headers). This information helps attackers select exploits and helps defenders identify outdated software.
+- **Banner grabbing for fingerprinting** - Services often announce themselves (SSH version strings, FTP and SMTP greetings). This information helps attackers select exploits and helps defenders identify outdated software.
 
 **Technical Skills:**
 
-- **Asynchronous I/O programming** - Scanning tens of thousands of ports sequentially would take hours. This project uses async operations to probe hundreds of ports concurrently, completing full scans in seconds.
+- **Asynchronous I/O programming** - Scanning tens of thousands of ports sequentially would take hours. This project uses async operations to probe hundreds of ports concurrently. A full scan of a nearby host that answers every probe finishes in seconds, while a host that silently drops them takes about 22 minutes at the default settings.
 
-- **Concurrent programming patterns** - Managing multiple async operations with shared state requires careful coordination. You'll use strand executors and shared pointers to prevent race conditions.
+- **Concurrent programming patterns** - A single thread keeps hundreds of connections going at once. You'll see how shared pointers keep each connection's data alive until its handlers have run, and what a strand protects once more than one thread runs those handlers.
 
 - **Network socket programming** - Direct TCP socket operations teach you what happens below HTTP and other application protocols. This low-level knowledge is essential for network security work.
 
@@ -48,7 +48,7 @@ Before starting, you should understand:
 
 **Required knowledge:**
 
-- **Basic C++ programming** - You need familiarity with classes, smart pointers (`std::shared_ptr`), and lambda functions. This project uses C++20 features like structured bindings.
+- **Basic C++ programming** - You need familiarity with classes, smart pointers (`std::shared_ptr`), and lambda functions. A few C++17 features appear too, such as structured bindings and `std::from_chars`.
 
 - **Networking fundamentals** - Know what an IP address and port number are, understand the difference between TCP and UDP, and have a basic grasp of the TCP handshake (SYN, SYN-ACK, ACK).
 
@@ -56,9 +56,9 @@ Before starting, you should understand:
 
 **Tools you'll need:**
 
-- **CMake 3.31+** - Build system for C++ projects. Install via package manager (`apt install cmake` on Ubuntu, `brew install cmake` on macOS).
+- **CMake 3.16+** - Build system for C++ projects. Install via package manager (`apt install cmake` on Ubuntu, `brew install cmake` on macOS).
 
-- **C++20 compiler** - GCC 10+, Clang 12+, or MSVC 2019+. The project uses C++20 standard library features.
+- **C++20 compiler** - GCC 10+, Clang 12+, or MSVC 2019+. The build file asks for the C++20 standard.
 
 - **Boost libraries** - Specifically Boost.Asio for async I/O and Boost.Program_options for CLI parsing. Install with `apt install libboost-all-dev` or `brew install boost`.
 
@@ -66,7 +66,7 @@ Before starting, you should understand:
 
 - **Wireshark or tcpdump** - Packet capture tools let you see the actual TCP packets your scanner sends. Watching SYN packets fly helps understand what's happening on the wire.
 
-- **Nmap familiarity** - If you've used Nmap before, you'll recognize concepts like SYN scans and service detection. This project implements simplified versions of those techniques.
+- **Nmap familiarity** - If you've used Nmap before, you'll recognize the port states. This project does what `nmap -sT` does, a TCP connect scan, plus basic banner grabbing. SYN scans and service detection are left as challenges.
 
 ## Quick Start
 
@@ -89,16 +89,21 @@ make
 ./simplePortScanner -i scanme.nmap.org -p 80,443,8080 -t 50 -e 3
 ```
 
-Expected output: A table showing port number, state (OPEN/CLOSED/FILTERED), service name if recognized, and any banner grabbed from the service. Open ports appear in green, closed in red.
+Expected output: One line naming the address being scanned, then a table showing port number, state (OPEN/CLOSED/FILTERED), service name if recognized, and any banner grabbed from the service. When the network reports why a port could not be reached, the last column shows that reason instead. Open ports appear in green, closed in red. Rows appear in the order the ports answer.
+
+`-i localhost` scans the IPv4 address 127.0.0.1. To check services that listen only on the IPv6 loopback address, use `-i ::1`.
 
 ## Project Structure
 ```
 simple-port-scanner/
 ├── src/
-│   ├── PortScanner.hpp      # Class definition, member variables, method signatures
-│   └── PortScanner.cpp      # Core scanning logic, async operations, banner grabbing
-├── main.cpp                 # Entry point, CLI argument parsing with boost::program_options
-└── CMakeLists.txt           # Build configuration, dependencies (Boost)
+│   ├── PortScanner.hpp         # Class definition, member variables, method signatures
+│   └── PortScanner.cpp         # Core scanning logic, async operations, banner grabbing
+├── tests/
+│   └── test_port_scanner.cpp   # Runs the built scanner against sockets on the loopback interface
+├── main.cpp                    # Entry point, CLI argument parsing with boost::program_options
+├── CMakeLists.txt              # Build configuration, dependencies (Boost)
+└── Justfile                    # Shortcuts: just build, just run, just test, just clean
 ```
 
 ## Next Steps
@@ -113,26 +118,33 @@ simple-port-scanner/
 
 ## Common Issues
 
-**"boost/asio.hpp: No such file or directory"**
+**CMake cannot find Boost**
 ```
-fatal error: boost/asio.hpp: No such file or directory
+Could NOT find Boost (missing: Boost_INCLUDE_DIR program_options)
 ```
+Newer CMake versions word this as `Could not find a package configuration file provided by "Boost"`.
+
 Solution: Install Boost development libraries. On Ubuntu/Debian: `sudo apt install libboost-all-dev`. On macOS: `brew install boost`. On Windows, download from boost.org and configure CMake with `-DBOOST_ROOT=C:\path\to\boost`.
 
-**"Connection refused" on all ports**
+**Every port is CLOSED**
 ```
 1	CLOSED	---	---
 22	CLOSED	SSH	---
 80	CLOSED	HTTP	---
 ```
-Solution: This is normal if scanning a machine with no services running. Try scanning `scanme.nmap.org` which has intentional open ports for testing, or scan your own machine after starting a web server (`python3 -m http.server 8000`).
+Solution: This is normal if scanning a machine with no services running. Try scanning `scanme.nmap.org` which has intentional open ports for testing, or scan your own machine after starting a web server (`python3 -m http.server 8000`, then `-p 8000`).
 
-**Scanner hangs or runs very slowly**
-Solution: Your firewall might be rate-limiting you. Reduce the thread count (`-t 10` instead of default 100) and increase timeout (`-e 5`). Also ensure you're not scanning from a network that blocks outbound connections.
+**The scan takes minutes**
+
+Solution: Every port that never answers holds a connection for the full timeout, so such a scan takes about (ports / `-t`) x `-e` seconds. That is 22 seconds for 1024 filtered ports at the default settings. Raise `-t` or lower `-e` to go faster.
+
+**Ports you know are open show as FILTERED**
+
+Solution: Something may be rate-limiting you. Open fewer connections at once and wait longer for each (`-t 10 -e 5`). Also ensure you're not scanning from a network that blocks outbound connections.
 
 ## Related Projects
 
 If you found this interesting, check out:
 
-- **packet-sniffer** - Captures and analyzes raw network packets. Port scanning makes more sense when you can see the SYN/ACK exchanges.
-- **basic-firewall** - Implements rules to block port scans. Understanding both sides (scanning and blocking) gives you complete network security perspective.
+- [network-traffic-analyzer](../../network-traffic-analyzer/) - Captures and analyzes network packets. Port scanning makes more sense when you can see the SYN/ACK exchanges.
+- [firewall-rule-engine](../../firewall-rule-engine/) - Checks and generates firewall rulesets. Understanding both sides (scanning and blocking) gives you complete network security perspective.

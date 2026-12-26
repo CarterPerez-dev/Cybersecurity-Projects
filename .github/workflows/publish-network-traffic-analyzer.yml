@@ -18,8 +18,17 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/test-package.yml
+    with:
+      directory: PROJECTS/beginner/network-traffic-analyzer/python
+      pythons: '["3.14"]'
+      smoke: netanal --help
+
   pypi-publish:
     name: Upload network-traffic-analyzer to PyPI
+    needs: test
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -51,7 +60,7 @@ jobs:
 
       - name: Install uv
         if: steps.version_check.outputs.exists != 'true'
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Build package
         if: steps.version_check.outputs.exists != 'true'

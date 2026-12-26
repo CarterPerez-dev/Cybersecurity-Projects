@@ -3,38 +3,40 @@
 archive.py
 """
 
+import bz2
+import gzip
 import tarfile
 import zipfile
-
-import structlog
+from collections.abc import Iterator
+from functools import partial
+from typing import IO, BinaryIO, cast
 
 from dlp_scanner.constants import (
-    MAX_ARCHIVE_DEPTH,
+    ARCHIVE_EXTENSIONS,
     MAX_ARCHIVE_MEMBER_SIZE_MB,
-    ZIP_BOMB_RATIO_THRESHOLD,
+    MB_BYTES,
 )
-from dlp_scanner.models import Location, TextChunk
+from dlp_scanner.errors import ExtractionError
+from dlp_scanner.extractors.base import Source
+from dlp_scanner.extractors.members import Member, MemberExtractor
+from dlp_scanner.limits import ExpansionLimit
+from dlp_scanner.models import TextChunk
 
 
-log = structlog.get_logger()
+MAX_MEMBER_BYTES: int = MAX_ARCHIVE_MEMBER_SIZE_MB * MB_BYTES
 
-ARCHIVE_EXTENSIONS: frozenset[str] = frozenset(
-    {
-        ".zip",
-        ".tar",
-        ".tar.gz",
-        ".tgz",
-        ".tar.bz2",
-    }
-)
-
-MAX_MEMBER_BYTES: int = MAX_ARCHIVE_MEMBER_SIZE_MB * 1024 * 1024
+GZIP_MAGIC: bytes = b"\x1f\x8b"
+BZIP2_MAGIC: bytes = b"BZh"
+ZIP_ENCRYPTED_FLAG: int = 0x1
 
 
 class ArchiveExtractor:
     """
     Extracts text content from archive files with security guards
     """
+    def __init__(self, members: MemberExtractor) -> None:
+        self._members = members
+
     @property
     def supported_extensions(self) -> frozenset[str]:
         """
@@ -42,148 +44,95 @@ class ArchiveExtractor:
         """
         return ARCHIVE_EXTENSIONS
 
-    def extract(
-        self,
-        path: str,
-        depth: int = 0,
-    ) -> list[TextChunk]:
+    def extract(self, source: Source) -> Iterator[TextChunk]:
         """
-        Extract text from archive members
+        Extract text from archive members and raise if any were not read
         """
-        if depth >= MAX_ARCHIVE_DEPTH:
-            log.warning(
-                "archive_depth_exceeded",
-                path = path,
-                depth = depth,
-            )
-            return []
+        is_zip = source.location.uri.lower().endswith(".zip")
+        list_members = _zip_members if is_zip else _tar_members
+        yield from self._members.extract(source, list_members(source))
 
-        if path.endswith(".zip"):
-            return self._extract_zip(path, depth)
 
-        if any(path.endswith(ext) for ext in (".tar", ".tar.gz", ".tgz", ".tar.bz2")):
-            return self._extract_tar(path, depth)
+class CappedReader:
+    """
+    Reads a decompressed archive until it has expanded past its limit
+    """
+    def __init__(self, stream: BinaryIO, expansion: ExpansionLimit) -> None:
+        self._stream = stream
+        self._expansion = expansion
 
-        return []
-
-    def _extract_zip(self, path: str, depth: int) -> list[TextChunk]:
+    def read(self, size: int) -> bytes:
         """
-        Extract from ZIP with bomb and traversal protection
+        Read the next bytes and count them towards the limit
         """
-        chunks: list[TextChunk] = []
+        data = self._stream.read(size)
+        self._expansion.count(len(data))
+        return data
 
-        try:
-            with zipfile.ZipFile(path, "r") as zf:
-                for info in zf.infolist():
-                    if not self._is_safe_zip_member(info):
-                        continue
 
-                    data = zf.read(info.filename)
-                    if not data:
-                        continue
+def _zip_members(source: Source) -> Iterator[Member]:
+    """
+    List the files in a ZIP archive with a way to read them
 
-                    try:
-                        text = data.decode("utf-8", errors = "replace")
-                    except Exception:
-                        continue
+    A member that is too large to be read is never decompressed, so it does
+    not count towards the limit.
+    """
+    with zipfile.ZipFile(source.file) as archive:
+        for info in archive.infolist():
+            if info.file_size <= MAX_MEMBER_BYTES:
+                source.expansion.count(info.file_size)
+            if not info.is_dir():
+                yield info.filename, partial(_read_zip, archive, info)
 
-                    if text.strip():
-                        chunks.append(
-                            TextChunk(
-                                text = text,
-                                location = Location(
-                                    source_type = "archive",
-                                    uri = f"{path}!{info.filename}",
-                                ),
-                            )
-                        )
 
-        except Exception:
-            log.warning("zip_extract_failed", path = path)
+def _read_zip(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    """
+    Read one ZIP member
+    """
+    if info.flag_bits & ZIP_ENCRYPTED_FLAG:
+        raise ExtractionError("encrypted")
+    _check_size(info.file_size)
+    return archive.read(info)
 
-        return chunks
 
-    def _extract_tar(self, path: str, depth: int) -> list[TextChunk]:
-        """
-        Extract from TAR with traversal protection
-        """
-        chunks: list[TextChunk] = []
+def _tar_members(source: Source) -> Iterator[Member]:
+    """
+    List the files in a TAR archive with a way to read them
+    """
+    with _open_tar(source.file) as stream:
+        reader = cast(IO[bytes], CappedReader(stream, source.expansion))
+        with tarfile.open(fileobj = reader, mode = "r|") as archive:
+            for info in archive:
+                if info.isfile():
+                    yield info.name, partial(_read_tar, archive, info)
 
-        try:
-            with tarfile.open(path) as tf:
-                for member in tf.getmembers():
-                    if not member.isfile():
-                        continue
 
-                    if not self._is_safe_tar_member(member):
-                        continue
+def _read_tar(archive: tarfile.TarFile, info: tarfile.TarInfo) -> bytes:
+    """
+    Read one TAR member
+    """
+    _check_size(info.size)
+    content = archive.extractfile(info)
+    return content.read() if content is not None else b""
 
-                    if member.size > MAX_MEMBER_BYTES:
-                        continue
 
-                    extracted = tf.extractfile(member)
-                    if extracted is None:
-                        continue
+def _open_tar(file: BinaryIO) -> BinaryIO:
+    """
+    Decompress a TAR file if its first bytes ask for that
+    """
+    magic = file.read(len(BZIP2_MAGIC))
+    file.seek(0)
 
-                    data = extracted.read()
-                    try:
-                        text = data.decode("utf-8", errors = "replace")
-                    except Exception:
-                        continue
+    if magic.startswith(GZIP_MAGIC):
+        return cast(BinaryIO, gzip.open(file))
+    if magic.startswith(BZIP2_MAGIC):
+        return cast(BinaryIO, bz2.open(file))
+    return file
 
-                    if text.strip():
-                        chunks.append(
-                            TextChunk(
-                                text = text,
-                                location = Location(
-                                    source_type = "archive",
-                                    uri = f"{path}!{member.name}",
-                                ),
-                            )
-                        )
 
-        except Exception:
-            log.warning("tar_extract_failed", path = path)
-
-        return chunks
-
-    def _is_safe_zip_member(self, info: zipfile.ZipInfo) -> bool:
-        """
-        Check a ZIP member for path traversal and bomb indicators
-        """
-        if ".." in info.filename or info.filename.startswith("/"):
-            log.warning(
-                "zip_path_traversal_blocked",
-                filename = info.filename,
-            )
-            return False
-
-        if "\x00" in info.filename:
-            return False
-
-        if info.file_size > MAX_MEMBER_BYTES:
-            return False
-
-        if (info.compress_size > 0
-                and info.file_size / info.compress_size > ZIP_BOMB_RATIO_THRESHOLD):
-            log.warning(
-                "zip_bomb_detected",
-                filename = info.filename,
-                ratio = info.file_size / info.compress_size,
-            )
-            return False
-
-        return True
-
-    def _is_safe_tar_member(self, member: tarfile.TarInfo) -> bool:
-        """
-        Check a TAR member for path traversal
-        """
-        if ".." in member.name or member.name.startswith("/"):
-            log.warning(
-                "tar_path_traversal_blocked",
-                filename = member.name,
-            )
-            return False
-
-        return not (member.issym() or member.islnk())
+def _check_size(size: int) -> None:
+    """
+    Refuse to load a member that is too large
+    """
+    if size > MAX_MEMBER_BYTES:
+        raise ExtractionError(f"over {MAX_ARCHIVE_MEMBER_SIZE_MB} MB")

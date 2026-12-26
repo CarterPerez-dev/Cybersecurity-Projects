@@ -43,7 +43,7 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/intel"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/middleware"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/notifications"
-	"github.com/carterperez-dev/monitor-the-situation/backend/internal/redisring"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/retention"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/server"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/snapshot"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/user"
@@ -55,14 +55,14 @@ const (
 )
 
 type abuseipdbEnricher struct {
-	client *abuseipdb.Client
+	abuse *abuseipdb.Cached
 }
 
 func (a abuseipdbEnricher) Lookup(
 	ctx context.Context,
 	ip string,
 ) (cfradar.Enrichment, error) {
-	v, err := a.client.Lookup(ctx, ip)
+	v, err := a.abuse.Lookup(ctx, ip)
 	if err != nil {
 		return cfradar.Enrichment{}, err
 	}
@@ -74,7 +74,7 @@ func (a abuseipdbEnricher) Lookup(
 }
 
 type compositeDshieldEnricher struct {
-	abuse *abuseipdb.Client
+	abuse *abuseipdb.Cached
 	gn    *greynoise.Cached
 }
 
@@ -104,13 +104,25 @@ func main() {
 		false,
 		"probe local /healthz and exit 0 if healthy, 1 otherwise",
 	)
+	adminEmail := flag.String(
+		"create-admin",
+		"",
+		"give the account with this email the admin role and a new password, "+
+			"creating it if needed, print the password and exit",
+	)
 	flag.Parse()
 
 	if *healthcheck {
 		os.Exit(runHealthcheck())
 	}
 
-	if err := run(*configPath); err != nil {
+	var err error
+	if *adminEmail != "" {
+		err = createAdmin(*configPath, *adminEmail)
+	} else {
+		err = run(*configPath)
+	}
+	if err != nil {
 		slog.Error("application error", "error", err)
 		os.Exit(1)
 	}
@@ -174,6 +186,14 @@ func run(configPath string) error {
 		"max_idle_conns", cfg.Database.MaxIdleConns,
 	)
 
+	if migrateErr := core.RunMigrations(
+		ctx,
+		db.DB.DB,
+		logger,
+	); migrateErr != nil {
+		return migrateErr
+	}
+
 	redis, err := core.NewRedis(ctx, cfg.Redis)
 	if err != nil {
 		return err
@@ -205,7 +225,6 @@ func run(configPath string) error {
 		JWT:          jwtManager,
 		UserProvider: userSvc,
 		Redis:        redis.Client,
-		AdminEmail:   cfg.App.AdminEmail,
 	})
 	authVerifier := auth.NewVerifier(jwtManager, authSvc, userSvc)
 	authHandler := auth.NewHandlerWithConfig(auth.HandlerConfig{
@@ -214,8 +233,7 @@ func run(configPath string) error {
 		SecureCookies:    cfg.IsProduction(),
 	})
 
-	var notifHandler *notifications.Handler
-	var notifBridge *notifications.Bridge
+	var notifSvc *notifications.Service
 	if cfg.Notifications.EncryptionKey != "" {
 		enc, encErr := notifications.NewEncryptor(
 			cfg.Notifications.EncryptionKey,
@@ -226,21 +244,12 @@ func run(configPath string) error {
 				"error", encErr,
 			)
 		} else {
-			notifRepo := notifications.NewRepository(db.DB)
-			notifSender := notifications.NewSender()
-			notifSvc := notifications.NewService(
-				notifRepo,
+			notifSvc = notifications.NewService(
+				notifications.NewRepository(db.DB),
 				enc,
-				notifSender,
+				notifications.NewSender(notifications.SenderConfig{}),
 				cfg.App.PublicURL,
 				logger.With("service", "notifications"),
-			)
-			notifHandler = notifications.NewHandler(notifSvc)
-			notifBridge = notifications.NewBridge(
-				notifRepo,
-				enc,
-				notifSender,
-				logger.With("service", "alerts"),
 			)
 		}
 	} else {
@@ -248,6 +257,7 @@ func run(configPath string) error {
 			"notifications disabled: NOTIFICATION_ENCRYPTION_KEY not set",
 		)
 	}
+	notifHandler := notifications.NewHandler(notifSvc)
 
 	alertsRepo := alerts.NewRepository(db.DB)
 	authSvc.SetRuleSeeder(func(ctx context.Context, userID string) error {
@@ -278,6 +288,7 @@ func run(configPath string) error {
 		CFRadar:    cfradarRepo,
 		Ransomware: ransomwareRepo,
 		USGS:       usgsRepo,
+		News:       wikipedia.NewRepo(db.DB),
 	})
 
 	hub := ws.NewHub(ws.HubConfig{
@@ -290,9 +301,10 @@ func run(configPath string) error {
 		TrustedProxyHops: cfg.Server.TrustedProxyHops,
 	})
 
+	snapPersister := snapshot.NewPersister(snapStore, logger)
 	eventBus := bus.New(bus.Config{
 		BufferSize:  512,
-		Persister:   snapshot.StorePersister{Store: snapStore},
+		Persister:   snapPersister,
 		Broadcaster: ws.HubBroadcaster{Hub: hub},
 		Logger:      logger,
 	})
@@ -303,22 +315,31 @@ func run(configPath string) error {
 	})
 
 	collectorState := state.NewRepo(db.DB)
+	stateHandler := state.NewHandler(
+		collectorState,
+		pollIntervals(cfg.Collectors),
+	)
 
 	collectorGroup, collectorCtx := errgroup.WithContext(ctx)
 	collectorGroup.Go(func() error { return eventBus.Run(collectorCtx) })
+	collectorGroup.Go(func() error { return snapPersister.Run(collectorCtx) })
 	collectorGroup.Go(func() error { return beat.Run(collectorCtx) })
+	collectorGroup.Go(
+		func() error { return retention.Run(collectorCtx, db.DB, logger) },
+	)
 
-	if notifBridge != nil {
-		alertsEngine, err := alerts.NewEngine(alerts.EngineConfig{
+	if notifSvc != nil {
+		notifBridge := notifications.NewBridge(
+			notifSvc,
+			logger.With("service", "alerts"),
+		)
+		alertsEngine := alerts.NewEngine(alerts.EngineConfig{
 			Repo:      alertsRepo,
 			Notifier:  notifBridge,
 			Loader:    notifBridge,
 			Cooldowns: alerts.NewRedisCooldown(redis.Client),
 			Logger:    logger.With("component", "alerts.engine"),
 		})
-		if err != nil {
-			return err
-		}
 		dispatcher := alerts.NewDispatcher(
 			eventBus.Subscribe(),
 			alertsEngine,
@@ -334,16 +355,20 @@ func run(configPath string) error {
 		)
 	}
 
+	var abuse *abuseipdb.Cached
+	if cfg.Collectors.AbuseIPDB.Enabled &&
+		cfg.Collectors.AbuseIPDB.APIKey != "" {
+		abuse = abuseipdb.NewCached(
+			abuseipdb.NewClient(
+				abuseipdb.ClientConfig{APIKey: cfg.Collectors.AbuseIPDB.APIKey},
+			),
+			redis.Client,
+		)
+	}
+
 	if cfg.Collectors.DShield.Enabled {
 		var dsEnricher dshield.Enricher
-		var abuseClient *abuseipdb.Client
 		var gnCached *greynoise.Cached
-		if cfg.Collectors.AbuseIPDB.Enabled &&
-			cfg.Collectors.AbuseIPDB.APIKey != "" {
-			abuseClient = abuseipdb.NewClient(
-				abuseipdb.ClientConfig{APIKey: cfg.Collectors.AbuseIPDB.APIKey},
-			)
-		}
 		if cfg.Collectors.GreyNoise.Enabled &&
 			cfg.Collectors.GreyNoise.APIKey != "" {
 			gnCached = greynoise.NewCached(
@@ -355,9 +380,9 @@ func run(configPath string) error {
 				redis.Client,
 			)
 		}
-		if abuseClient != nil || gnCached != nil {
+		if abuse != nil || gnCached != nil {
 			dsEnricher = compositeDshieldEnricher{
-				abuse: abuseClient,
+				abuse: abuse,
 				gn:    gnCached,
 			}
 		}
@@ -375,15 +400,8 @@ func run(configPath string) error {
 
 	if cfg.Collectors.CFRadar.Enabled {
 		var enricher cfradar.Enricher
-		if cfg.Collectors.AbuseIPDB.Enabled &&
-			cfg.Collectors.AbuseIPDB.APIKey != "" {
-			enricher = abuseipdbEnricher{
-				client: abuseipdb.NewClient(
-					abuseipdb.ClientConfig{
-						APIKey: cfg.Collectors.AbuseIPDB.APIKey,
-					},
-				),
-			}
+		if abuse != nil {
+			enricher = abuseipdbEnricher{abuse: abuse}
 		}
 		coll := cfradar.NewCollector(cfradar.CollectorConfig{
 			Interval:      cfg.Collectors.CFRadar.Interval,
@@ -404,8 +422,8 @@ func run(configPath string) error {
 
 	if cfg.Collectors.CVE.Enabled {
 		coll := cve.NewCollector(cve.CollectorConfig{
-			Interval: cfg.Collectors.CVE.Interval,
-			Window:   cfg.Collectors.CVE.Window,
+			Interval:     cfg.Collectors.CVE.Interval,
+			EPSSInterval: cfg.Collectors.CVE.EPSSInterval,
 			NVD: cve.NewNVDClient(
 				cve.NVDClientConfig{APIKey: cfg.Collectors.CVE.NVDAPIKey},
 			),
@@ -468,15 +486,10 @@ func run(configPath string) error {
 	}
 
 	if cfg.Collectors.SWPC.Enabled {
-		ring := redisring.New(
-			redis.Client,
-			redisring.Config{Retention: 24 * time.Hour},
-		)
 		coll := swpc.NewCollector(swpc.CollectorConfig{
 			FastInterval: cfg.Collectors.SWPC.FastInterval,
 			SlowInterval: cfg.Collectors.SWPC.SlowInterval,
 			Fetcher:      swpc.NewClient(swpc.ClientConfig{}),
-			Ring:         ring,
 			Emitter:      eventBus,
 			State:        collectorState,
 			Logger:       logger.With("collector", "swpc"),
@@ -488,7 +501,7 @@ func run(configPath string) error {
 		coll := wikipedia.NewCollector(wikipedia.CollectorConfig{
 			Interval: cfg.Collectors.Wikipedia.Interval,
 			Fetcher:  wikipedia.NewClient(wikipedia.ClientConfig{}),
-			Repo:     wikipedia.NewRepo(db.DB, redis.Client),
+			Repo:     wikipedia.NewRepo(db.DB),
 			Emitter:  eventBus,
 			State:    collectorState,
 			Logger:   logger.With("collector", "wikipedia"),
@@ -557,7 +570,7 @@ func run(configPath string) error {
 			FailOpen: true,
 		}).Handler,
 	)
-	router.Use(middleware.SecurityHeaders(cfg.App.Environment == "production"))
+	router.Use(middleware.SecurityHeaders(cfg.IsProduction()))
 	router.Use(middleware.CORS(cfg.CORS))
 
 	healthHandler.RegisterRoutes(router)
@@ -575,6 +588,7 @@ func run(configPath string) error {
 		r.Get("/ws", wsHandler.ServeHTTP)
 
 		intelHandler.RegisterRoutes(r)
+		stateHandler.RegisterRoutes(r)
 
 		authHandler.RegisterRoutes(r, authenticator)
 
@@ -582,12 +596,8 @@ func run(configPath string) error {
 		userHandler.RegisterAdminRoutes(r, authenticator, adminOnly)
 		adminHandler.RegisterRoutes(r, authenticator, adminOnly)
 
-		if notifHandler != nil {
-			notifHandler.RegisterRoutes(r, authenticator)
-		}
-		if alertsHandler != nil {
-			alertsHandler.RegisterRoutes(r, authenticator)
-		}
+		notifHandler.RegisterRoutes(r, authenticator)
+		alertsHandler.RegisterRoutes(r, authenticator)
 	})
 
 	errChan := make(chan error, 1)
@@ -659,6 +669,32 @@ func ensureJWTKeys(cfg config.JWTConfig, logger *slog.Logger) error {
 		"public", cfg.PublicKeyPath,
 	)
 	return auth.GenerateKeyPair(cfg.PrivateKeyPath, cfg.PublicKeyPath)
+}
+
+func pollIntervals(cfg config.CollectorsConfig) map[string]time.Duration {
+	intervals := map[string]time.Duration{}
+	for _, collector := range []struct {
+		name     string
+		enabled  bool
+		interval time.Duration
+	}{
+		{dshield.Name, cfg.DShield.Enabled, cfg.DShield.Interval},
+		{cfradar.Name, cfg.CFRadar.Enabled, cfg.CFRadar.Interval},
+		{cve.Name, cfg.CVE.Enabled, cfg.CVE.Interval},
+		{kev.Name, cfg.KEV.Enabled, cfg.KEV.Interval},
+		{ransomware.Name, cfg.Ransomware.Enabled, cfg.Ransomware.Interval},
+		{coinbase.Name, cfg.Coinbase.Enabled, coinbase.StateInterval},
+		{usgs.Name, cfg.USGS.Enabled, cfg.USGS.Interval},
+		{swpc.Name, cfg.SWPC.Enabled, cfg.SWPC.FastInterval},
+		{wikipedia.Name, cfg.Wikipedia.Enabled, cfg.Wikipedia.Interval},
+		{gdelt.Name, cfg.GDELT.Enabled, cfg.GDELT.Interval},
+		{iss.Name, cfg.ISS.Enabled, cfg.ISS.PositionInterval},
+	} {
+		if collector.enabled {
+			intervals[collector.name] = collector.interval
+		}
+	}
+	return intervals
 }
 
 func setupLogger(cfg config.LogConfig) *slog.Logger {

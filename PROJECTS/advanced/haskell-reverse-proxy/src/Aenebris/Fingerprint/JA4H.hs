@@ -8,7 +8,6 @@ module Aenebris.Fingerprint.JA4H
   ( JA4H(..)
   , computeJA4H
   , renderJA4H
-  , ja4hMiddleware
   , ja4hHeaderName
   , methodCode
   , versionCode
@@ -19,6 +18,7 @@ module Aenebris.Fingerprint.JA4H
   ) where
 
 import Crypto.Hash (Digest, SHA256, hash)
+import Data.Bifunctor (first)
 import Data.ByteArray.Encoding (Base(Base16), convertToBase)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -27,14 +27,19 @@ import Data.CaseInsensitive (CI)
 import qualified Data.CaseInsensitive as CI
 import Data.Char (toLower, isAlphaNum)
 import Data.List (sortBy, sortOn)
-import Network.HTTP.Types (HttpVersion, http10, http11, http20, Method)
+import Network.HTTP.Types
+  ( Header
+  , HttpVersion
+  , Method
+  , http10
+  , http11
+  , http20
+  )
 import Network.Wai
-  ( Middleware
-  , Request
+  ( Request
   , requestHeaders
   , requestMethod
   , httpVersion
-  , mapResponseHeaders
   )
 
 data JA4H = JA4H
@@ -79,6 +84,9 @@ padTwo n
   | n < 10 = BC.pack ('0' : show n)
   | otherwise = BC.pack (show n)
 
+hostHeaderName :: CI ByteString
+hostHeaderName = "host"
+
 cookieHeaderName :: CI ByteString
 cookieHeaderName = "cookie"
 
@@ -120,9 +128,19 @@ parseCookiePairs hs =
   concatMap (parseCookieHeader . snd)
   $ filter ((== cookieHeaderName) . fst) hs
 
+-- HTTP/2 sends every name in lower case. Warp gives the common ones capitals and
+-- puts a Host in front that it has made from :authority.
+sentHeaders :: Request -> [Header]
+sentHeaders req
+  | httpVersion req /= http20 = requestHeaders req
+  | otherwise = map (first (CI.mk . CI.foldedCase)) $
+      case requestHeaders req of
+        (name, _) : sent | name == hostHeaderName -> sent
+        sent                                      -> sent
+
 computeJA4H :: Request -> JA4H
 computeJA4H req =
-  let rawHeaders = requestHeaders req
+  let rawHeaders = sentHeaders req
       method = methodCode (requestMethod req)
       version = versionCode (httpVersion req)
       cookieFlag = if any ((== cookieHeaderName) . fst) rawHeaders then "c" else "n"
@@ -155,9 +173,3 @@ renderJA4H (JA4H a b c d) = BS.intercalate "_" [a, b, c, d]
 
 ja4hHeaderName :: CI ByteString
 ja4hHeaderName = "x-ja4h"
-
-ja4hMiddleware :: Middleware
-ja4hMiddleware app req respond =
-  let fp = renderJA4H (computeJA4H req)
-      addFp = mapResponseHeaders ((ja4hHeaderName, fp) :)
-   in app req (respond . addFp)

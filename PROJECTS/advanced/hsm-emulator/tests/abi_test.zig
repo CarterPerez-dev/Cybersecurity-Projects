@@ -64,11 +64,11 @@ test "key return codes have canonical values" {
 fn expectSameLayout(comptime A: type, comptime B: type) !void {
     try std.testing.expectEqual(@sizeOf(A), @sizeOf(B));
     try std.testing.expectEqual(@alignOf(A), @alignOf(B));
-    const fa = @typeInfo(A).@"struct".fields;
-    const fb = @typeInfo(B).@"struct".fields;
-    try std.testing.expectEqual(fa.len, fb.len);
-    inline for (fa) |f| {
-        try std.testing.expectEqual(@offsetOf(A, f.name), @offsetOf(B, f.name));
+    const ours = @typeInfo(A).@"struct".field_names;
+    const theirs = @typeInfo(B).@"struct".field_names;
+    try std.testing.expectEqual(ours.len, theirs.len);
+    inline for (ours) |name| {
+        try std.testing.expectEqual(@offsetOf(A, name), @offsetOf(B, name));
     }
 }
 
@@ -96,17 +96,17 @@ test "hand-coded CK_FUNCTION_LIST matches OASIS 68-entry order and size" {
 test "every hand-coded constant equals its OASIS value" {
     @setEvalBranchQuota(20000);
     comptime var checked: usize = 0;
-    inline for (@typeInfo(ck).@"struct".decls) |d| {
-        if (@hasDecl(p11c, d.name)) {
-            const value = @field(ck, d.name);
+    inline for (@typeInfo(ck).@"struct".decl_names) |name| {
+        if (@hasDecl(p11c, name)) {
+            const value = @field(ck, name);
             const T = @TypeOf(value);
             if (T == type) continue;
             const info = @typeInfo(T);
             if (info != .int and info != .comptime_int) continue;
             const ours: u64 = @intCast(value);
-            const theirs: u64 = @intCast(@field(p11c, d.name));
+            const theirs: u64 = @intCast(@field(p11c, name));
             if (ours != theirs) {
-                std.debug.print("constant {s}: ck=0x{X} oasis=0x{X}\n", .{ d.name, ours, theirs });
+                std.debug.print("constant {s}: ck=0x{X} oasis=0x{X}\n", .{ name, ours, theirs });
                 return error.ConstantMismatch;
             }
             checked += 1;
@@ -115,7 +115,7 @@ test "every hand-coded constant equals its OASIS value" {
     try std.testing.expect(checked >= 100);
 }
 
-fn fnInfo(comptime FnPtr: type) std.builtin.Type.Fn {
+fn fnInfo(comptime FnPtr: type) std.lang.Type.Fn {
     const fn_ptr = @typeInfo(FnPtr).optional.child;
     return @typeInfo(@typeInfo(fn_ptr).pointer.child).@"fn";
 }
@@ -123,17 +123,17 @@ fn fnInfo(comptime FnPtr: type) std.builtin.Type.Fn {
 fn expectSameFnAbi(comptime name: []const u8, comptime A: type, comptime B: type) !void {
     const fa = fnInfo(A);
     const fb = fnInfo(B);
-    if (fa.params.len != fb.params.len) {
-        std.debug.print("fn {s}: param count ck={d} oasis={d}\n", .{ name, fa.params.len, fb.params.len });
+    if (fa.param_types.len != fb.param_types.len) {
+        std.debug.print("fn {s}: param count ck={d} oasis={d}\n", .{ name, fa.param_types.len, fb.param_types.len });
         return error.FnAbiMismatch;
     }
     if (@sizeOf(fa.return_type.?) != @sizeOf(fb.return_type.?)) {
         std.debug.print("fn {s}: return-type size ck={d} oasis={d}\n", .{ name, @sizeOf(fa.return_type.?), @sizeOf(fb.return_type.?) });
         return error.FnAbiMismatch;
     }
-    inline for (0..@min(fa.params.len, fb.params.len)) |i| {
-        const ours = fa.params[i].type.?;
-        const theirs = fb.params[i].type.?;
+    inline for (0..@min(fa.param_types.len, fb.param_types.len)) |i| {
+        const ours = fa.param_types[i].?;
+        const theirs = fb.param_types[i].?;
         if (@sizeOf(ours) != @sizeOf(theirs) or @alignOf(ours) != @alignOf(theirs)) {
             std.debug.print("fn {s}: param {d} ck={d}/{d} oasis={d}/{d}\n", .{ name, i, @sizeOf(ours), @alignOf(ours), @sizeOf(theirs), @alignOf(theirs) });
             return error.FnAbiMismatch;
@@ -142,13 +142,13 @@ fn expectSameFnAbi(comptime name: []const u8, comptime A: type, comptime B: type
 }
 
 test "every CK_FUNCTION_LIST entry matches the OASIS C ABI signature" {
-    try std.testing.expectEqual(@as(usize, 3), fnInfo(ck.CK_C_GetSlotList).params.len);
-    const cf = @typeInfo(ck.CK_FUNCTION_LIST).@"struct".fields;
-    const pf = @typeInfo(p11c.CK_FUNCTION_LIST).@"struct".fields;
-    inline for (cf, pf) |a, b| {
-        comptime std.debug.assert(std.mem.eql(u8, a.name, b.name));
-        if (comptime !std.mem.eql(u8, a.name, "version")) {
-            try expectSameFnAbi(a.name, a.type, b.type);
+    try std.testing.expectEqual(@as(usize, 3), fnInfo(ck.CK_C_GetSlotList).param_types.len);
+    const ours = @typeInfo(ck.CK_FUNCTION_LIST).@"struct";
+    const theirs = @typeInfo(p11c.CK_FUNCTION_LIST).@"struct";
+    inline for (ours.field_names, theirs.field_names, ours.field_types, theirs.field_types) |name, their_name, Ours, Theirs| {
+        comptime std.debug.assert(std.mem.eql(u8, name, their_name));
+        if (comptime !std.mem.eql(u8, name, "version")) {
+            try expectSameFnAbi(name, Ours, Theirs);
         }
     }
 }

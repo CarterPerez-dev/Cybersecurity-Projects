@@ -10,16 +10,19 @@
  * plugins, resolves @ alias to ./src, enables SCSS
  * preprocessing, and sets up a dev server on port 5173
  * with /api proxy to VITE_API_TARGET (fallback localhost
- * :8000) that strips the /api prefix. Production builds
- * target esnext with oxc minification, hidden sourcemaps,
- * and manual chunks splitting react-dom/react-router into
- * vendor-react, @tanstack/react-query into vendor-query,
- * and zustand into vendor-state. Environment variables are
- * loaded from the parent directory via loadEnv
+ * :36968, where dev.compose.yml publishes the backend).
+ * The backend serves its routes under /api, so the proxy
+ * keeps the path. Production builds target esnext with oxc
+ * minification, hidden sourcemaps, and manual chunks
+ * splitting react-dom/react-router into vendor-react,
+ * @tanstack/react-query into vendor-query, and zustand
+ * into vendor-state. Environment variables are loaded from
+ * the parent directory via loadEnv
  *
  * Connects to:
  *   src/App.tsx     - root application component
- *   src/config.ts   - VITE_API_URL consumed at runtime
+ *   src/core/api    - VITE_API_URL consumed at runtime
+ *   dev.compose.yml - sets VITE_API_TARGET
  *   tsconfig.json   - path aliases resolved by plugin
  */
 
@@ -52,9 +55,8 @@ export default defineConfig(({ mode }) => {
       host: '0.0.0.0',
       proxy: {
         '/api': {
-          target: env.VITE_API_TARGET || 'http://localhost:8000',
+          target: env.VITE_API_TARGET || 'http://localhost:36968',
           changeOrigin: true,
-          rewrite: (p) => p.replace(/^\/api/, ''),
         },
       },
     },

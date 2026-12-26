@@ -1,5 +1,11 @@
 # ©AngelaMos | 2026
 # dev.compose.yml
+#
+# Compose reads .env for this stack as well, but the file belongs to
+# compose.yml. The variables below therefore need names that are not in
+# .env.example.
+
+name: honeypot-network-dev
 
 services:
   postgres:
@@ -9,22 +15,24 @@ services:
       POSTGRES_PASSWORD: hive
       POSTGRES_DB: hive
     ports:
-      - "53743:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-53743}:5432"
     volumes:
       - dev-pgdata:/var/lib/postgresql
+    # Over TCP, because the image prepares the database with a server that
+    # listens on the Unix socket only.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U hive"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U hive"]
       interval: 5s
       timeout: 5s
       retries: 5
 
   redis:
-    image: redis:8.0-alpine
-    command: redis-server /usr/local/etc/redis/redis.conf
+    build:
+      context: .
+      dockerfile: infra/docker/redis.dockerfile
     ports:
-      - "16329:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-16329}:6379"
     volumes:
-      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
       - dev-redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -45,23 +53,35 @@ services:
       HIVE_DATABASE_URL: postgres://hive:hive@postgres:5432/hive?sslmode=disable
       HIVE_REDIS_URL: redis://redis:6379
       HIVE_SENSOR_ID: hive-dev
+      HIVE_SSH_HOSTKEY_PATH: /data/hostkey_ed25519
+      HIVE_REPLAY_DIR: /data/replays
       HIVE_LOG_LEVEL: debug
-      HIVE_GEOIP_DB_PATH: /usr/share/GeoIP/GeoLite2-City.mmdb
+      HIVE_API_HOST: 0.0.0.0
       HIVE_CORS_ORIGINS: "http://localhost:5173,http://localhost:3000"
+      HIVE_SSH_ENABLED: ${SSH_ENABLED:-true}
+      HIVE_HTTP_ENABLED: ${HTTP_ENABLED:-true}
+      HIVE_FTP_ENABLED: ${FTP_ENABLED:-true}
+      HIVE_SMB_ENABLED: ${SMB_ENABLED:-true}
+      HIVE_MYSQL_ENABLED: ${MYSQL_ENABLED:-true}
+      HIVE_REDIS_ENABLED: ${REDIS_ENABLED:-true}
+      HIVE_FTP_PASSIVE_IP: ${FTP_PASSIVE_IP:-}
+      HIVE_FTP_PASSIVE_PORTS: ${FTP_PASSIVE_PORTS:-21380-21399}
     ports:
-      - "1262:2222"
-      - "8339:8080"
-      - "2633:2121"
-      - "4459:4450"
-      - "3344:3307"
-      - "6355:6380"
-      - "8184:8000"
+      - "${HONEYPOT_ADDRESS:-127.0.0.1}:1262:2222"
+      - "${HONEYPOT_ADDRESS:-127.0.0.1}:8339:8080"
+      - "${HONEYPOT_ADDRESS:-127.0.0.1}:2633:2121"
+      - "${HONEYPOT_ADDRESS:-127.0.0.1}:${FTP_PASSIVE_PORTS:-21380-21399}:${FTP_PASSIVE_PORTS:-21380-21399}"
+      - "${HONEYPOT_ADDRESS:-127.0.0.1}:4459:4450"
+      - "${HONEYPOT_ADDRESS:-127.0.0.1}:3344:3307"
+      - "${HONEYPOT_ADDRESS:-127.0.0.1}:6355:6380"
+      - "127.0.0.1:${API_HOST_PORT:-8184}:8000"
     volumes:
       - .:/app
       - dev-gomod:/go/pkg/mod
       - dev-gocache:/root/.cache/go-build
       - dev-replays:/data/replays
       - dev-hostkeys:/data
+      - dev-geoipdata:/usr/share/GeoIP
 
   frontend:
     build:
@@ -73,15 +93,17 @@ services:
       VITE_API_TARGET: http://backend:8000
       VITE_WS_TARGET: ws://backend:8000
     ports:
-      - "56722:5173"
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-56722}:5173"
     volumes:
       - ./frontend:/app
-      - /app/node_modules
+      - dev-node-modules:/app/node_modules
 
 volumes:
   dev-pgdata:
   dev-redisdata:
+  dev-node-modules:
   dev-gomod:
   dev-gocache:
   dev-replays:
   dev-hostkeys:
+  dev-geoipdata:

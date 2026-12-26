@@ -10,21 +10,29 @@
 // via Kahn's algorithm (panics on cycles), and run_all()
 // executes them in dependency order, continuing through
 // failures and recording each PassOutcome with timing and
-// error info. PassReport aggregates outcomes with
-// all_succeeded() and failed_passes() query methods.
-// Includes unit tests using MockPass to verify topological
-// ordering, diamond dependencies, failure continuation,
-// cycle detection, and duration tracking.
+// the start of the error message. A pass that panics counts
+// as failed, because the parsers index into untrusted input
+// and a malformed file must not cost the results of the
+// other passes.
+// PassReport aggregates outcomes with all_succeeded() and
+// failed_passes() query methods. Includes unit tests using
+// MockPass to verify topological ordering, diamond
+// dependencies, failure and panic continuation, cycle
+// detection, and duration tracking.
 //
 // Connects to:
-//   context.rs - AnalysisContext (passed to each pass)
-//   error.rs   - EngineError (returned by pass::run)
+//   context.rs     - AnalysisContext (passed to each pass)
+//   error.rs       - EngineError (returned by pass::run)
+//   formats/mod.rs - stored_text
 
+use std::any::Any;
 use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 use crate::context::AnalysisContext;
 use crate::error::EngineError;
+use crate::formats::stored_text;
 
 mod private {
     pub trait Sealed {}
@@ -76,7 +84,13 @@ impl PassManager {
         for &idx in &self.order {
             let pass = &self.passes[idx];
             let start = Instant::now();
-            let result = pass.run(ctx);
+            let result =
+                catch_unwind(AssertUnwindSafe(|| pass.run(ctx))).unwrap_or_else(|payload| {
+                    Err(EngineError::PassPanicked {
+                        pass: pass.name(),
+                        reason: panic_message(payload.as_ref()),
+                    })
+                });
             let duration_ms = start.elapsed().as_millis() as u64;
 
             let outcome = match result {
@@ -90,17 +104,13 @@ impl PassManager {
                     }
                 }
                 Err(e) => {
-                    tracing::error!(
-                        pass = pass.name(),
-                        error = %e,
-                        duration_ms,
-                        "pass failed"
-                    );
+                    let error = stored_text(&e.to_string());
+                    tracing::error!(pass = pass.name(), %error, duration_ms, "pass failed");
                     PassOutcome {
                         name: pass.name(),
                         success: false,
                         duration_ms,
-                        error_message: Some(e.to_string()),
+                        error_message: Some(error),
                     }
                 }
             };
@@ -110,6 +120,14 @@ impl PassManager {
 
         PassReport { outcomes }
     }
+}
+
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_string()))
+        .unwrap_or_else(|| "unknown cause".into())
 }
 
 fn topological_order(passes: &[Box<dyn AnalysisPass>]) -> Vec<usize> {
@@ -275,6 +293,50 @@ mod tests {
         assert!(!report.all_succeeded());
         assert_eq!(report.failed_passes().len(), 1);
         assert_eq!(report.failed_passes()[0].name, "second");
+    }
+
+    struct PanickingPass;
+
+    impl Sealed for PanickingPass {}
+
+    impl AnalysisPass for PanickingPass {
+        fn name(&self) -> &'static str {
+            "panics"
+        }
+
+        fn dependencies(&self) -> &[&'static str] {
+            &[]
+        }
+
+        fn run(&self, _ctx: &mut AnalysisContext) -> Result<(), EngineError> {
+            panic!("mock parser bug");
+        }
+    }
+
+    #[test]
+    fn continues_after_a_panic() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+
+        let passes: Vec<Box<dyn AnalysisPass>> = vec![
+            Box::new(PanickingPass),
+            Box::new(MockPass {
+                name: "next",
+                deps: vec![],
+                log: Arc::clone(&log),
+                should_fail: false,
+            }),
+        ];
+
+        let manager = PassManager::new(passes);
+        let mut ctx = make_ctx();
+        let report = manager.run_all(&mut ctx);
+
+        assert_eq!(*log.lock().unwrap(), vec!["next"]);
+        assert_eq!(report.failed_passes().len(), 1);
+        assert_eq!(
+            report.failed_passes()[0].error_message.as_deref(),
+            Some("pass 'panics' panicked: mock parser bug")
+        );
     }
 
     #[test]

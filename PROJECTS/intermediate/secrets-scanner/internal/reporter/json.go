@@ -49,6 +49,7 @@ type jsonSummary struct {
 	Duration      string `json:"duration"`
 	HIBPChecked   int    `json:"hibp_checked,omitempty"`
 	HIBPBreached  int    `json:"hibp_breached,omitempty"`
+	HIBPFailed    int    `json:"hibp_failed,omitempty"`
 }
 
 func (j *JSON) Report(
@@ -62,6 +63,7 @@ func (j *JSON) Report(
 			Duration:      result.Duration.String(),
 			HIBPChecked:   result.HIBPChecked,
 			HIBPBreached:  result.HIBPBreached,
+			HIBPFailed:    result.HIBPFailed,
 		},
 	}
 
@@ -84,5 +86,6 @@ func (j *JSON) Report(
 
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
 	return enc.Encode(output)
 }

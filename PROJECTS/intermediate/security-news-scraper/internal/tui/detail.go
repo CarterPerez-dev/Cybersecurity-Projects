@@ -67,7 +67,7 @@ func (m Model) detailMeta(s rank.Scored) string {
 	c := s.Cluster
 	parts := []string{
 		t.spectrumBar(s.Score, colScoreBarW) + " " + t.Meta.Bold(true).Render(fmt.Sprintf("%.2f", s.Score)),
-		t.Muted.Render(fmt.Sprintf("%d outlets", outletCount(c))),
+		t.Muted.Render(fmt.Sprintf("%d outlets", c.OutletCount())),
 	}
 	if mx := clusterMaxCVSS(c); mx != nil {
 		b := cvssBand(mx)

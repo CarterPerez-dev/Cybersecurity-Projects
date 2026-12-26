@@ -136,6 +136,7 @@ class TestFileScan:
     def test_scan_console_output(self, pii_dir: Path) -> None:
         result = runner.invoke(app, ["file", str(pii_dir)])
         assert result.exit_code == 0
+        assert "critical: 2" in result.stdout
 
     def test_scan_json_output(self, pii_dir: Path) -> None:
         result = runner.invoke(
@@ -147,7 +148,7 @@ class TestFileScan:
         )
         assert result.exit_code == 0
         data = json.loads(result.output)
-        assert "findings" in data
+        assert [f["rule_id"] for f in data["findings"]] == ["PII_SSN"] * 2
 
     def test_scan_to_file(self, pii_dir: Path) -> None:
         with tempfile.NamedTemporaryFile(suffix = ".json", delete = False) as f:
@@ -186,16 +187,19 @@ class TestFileScan:
         assert result.exit_code == 1
 
     def test_with_config_flag(self, pii_dir: Path) -> None:
+        config_path = pii_dir / "custom.yml"
+        config_path.write_text("output:\n  format: json\n")
         result = runner.invoke(
             app,
             [
                 "--config",
-                "nonexistent.yml",
+                str(config_path),
                 "file",
-                str(pii_dir),
+                str(pii_dir / "employees.csv"),
             ],
         )
         assert result.exit_code == 0
+        assert "findings" in json.loads(result.stdout)
 
     def test_with_verbose_flag(self, pii_dir: Path) -> None:
         result = runner.invoke(
@@ -305,3 +309,60 @@ class TestReportCommands:
             ],
         )
         assert result.exit_code == 1
+
+    def test_conversion_to_json_returns_the_same_report(self, pii_dir: Path) -> None:
+        runner.invoke(app, ["file", str(pii_dir), "-f", "json", "-o", "saved.json"])
+        saved = json.loads(Path("saved.json").read_text())
+        assert len(saved["findings"]) == 2
+        saved["scan_metadata"] |= {
+            "tool_version": "0.0.9",
+            "scan_started_at": "2026-01-01T00:00:00+00:00",
+            "errors": ["Not fully scanned: a.pdf (damaged page 2)"],
+        }
+        Path("saved.json").write_text(json.dumps(saved))
+        result = runner.invoke(
+            app,
+            ["report",
+             "convert",
+             "saved.json",
+             "-f",
+             "json"],
+        )
+        assert json.loads(result.stdout) == saved
+
+    @pytest.mark.parametrize("command", ["summary", "convert"])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "",
+            "not JSON",
+            "[" * 100_000,
+            "[]",
+            "null",
+            '"text"',
+            "{}",
+            '{"version": "2.1.0", "runs": []}',
+            '{"scan_metadata": {}}',
+            '{"findings": []}',
+            '{"scan_metadata": [], "findings": []}',
+            '{"scan_metadata": {}, "findings": 7}',
+            '{"scan_metadata": {}, "findings": [{"severity": "urgent"}]}',
+            '{"scan_metadata": {"scan_started_at": "today"}, "findings": []}',
+        ],
+    )
+    def test_file_that_is_not_a_report_is_refused(
+        self,
+        command: str,
+        content: str,
+    ) -> None:
+        Path("other.json").write_text(content)
+        result = runner.invoke(app, ["report", command, "other.json"])
+        assert result.exit_code == 1
+        assert result.stderr == "Not a dlp-scan JSON report: other.json\n"
+        assert result.stdout == ""
+
+    @pytest.mark.parametrize("command", ["summary", "convert"])
+    def test_file_that_cannot_be_read_is_named(self, command: str) -> None:
+        result = runner.invoke(app, ["report", command, "."])
+        assert result.exit_code == 1
+        assert result.stderr == "Cannot read .: Is a directory\n"

@@ -3,15 +3,15 @@
 # Justfile - Aenebris (Haskell Reverse Proxy)
 # =============================================================================
 
-set export
-set shell        := ["bash", "-uc"]
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+set shell := ["bash", "-uc"]
+set positional-arguments
 
 project        := file_name(justfile_directory())
-version        := `git describe --tags --always 2>/dev/null || echo "dev"`
+version        := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 default_config := "examples/config.yaml"
 log_file       := "aenebris.log"
 backend_log    := "backend.log"
+proxy_process  := '\.stack-work/.*/bin/[a]enebris '
 
 # =============================================================================
 # Default
@@ -36,9 +36,10 @@ build-fast:
 build-watch:
     stack build --fast --file-watch
 
+# Compiles every module again, because GHC warns only about what it compiles
 [group('build')]
 build-pedantic:
-    stack build --pedantic
+    stack build --pedantic --test --no-run-tests --force-dirty --ghc-options=-fforce-recomp
 
 [group('build')]
 deps:
@@ -50,7 +51,7 @@ install:
 
 [group('build')]
 ghci *ARGS:
-    stack ghci {{ARGS}}
+    stack ghci "$@"
 
 # =============================================================================
 # Run (Proxy Lifecycle)
@@ -58,14 +59,12 @@ ghci *ARGS:
 
 [group('run')]
 run config=default_config:
-    stack run -- {{config}}
+    stack run -- {{quote(config)}}
 
 [group('run')]
 run-bg config=default_config:
-    @echo "Starting Aenebris with {{config}}..."
-    @nohup stack run -- {{config}} > {{log_file}} 2>&1 &
-    @sleep 2
-    @echo "PID: $(pgrep -f '[a]enebris examples' | head -1)"
+    @echo "Starting Aenebris with" {{quote(config)}}
+    @nohup stack run -- {{quote(config)}} > {{log_file}} 2>&1 & echo "PID: $!"
     @echo "Use 'just logs' to follow output, 'just stop' to halt"
 
 [group('run')]
@@ -86,17 +85,22 @@ advanced:
 
 [group('run')]
 ws-sse:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+    uv run examples/websockets/ws_echo_server.py &
+    python3 examples/websockets/sse_server.py &
     stack run -- examples/websockets/config_ws_sse.yaml
 
 [group('run')]
 stop:
-    @pkill -f '[a]enebris examples' && echo "Proxy stopped" || echo "Proxy not running"
+    @pkill -f '{{proxy_process}}' && echo "Proxy stopped" || echo "Proxy not running"
 
 [group('run')]
 restart config=default_config:
     @just stop
     @sleep 1
-    @just run-bg {{config}}
+    @just run-bg {{quote(config)}}
 
 [group('run')]
 logs:
@@ -104,7 +108,7 @@ logs:
 
 [group('run')]
 status:
-    @pgrep -af '[a]enebris examples' || echo "Proxy not running"
+    @pgrep -af '{{proxy_process}}' || echo "Proxy not running"
 
 # =============================================================================
 # Backends (Python Test Servers)
@@ -116,9 +120,7 @@ backend:
 
 [group('backend')]
 backend-bg:
-    @nohup python3 examples/test_backend.py > {{backend_log}} 2>&1 &
-    @sleep 1
-    @echo "Backend on :8000 (PID: $(pgrep -f '[t]est_backend.py' | head -1))"
+    @nohup python3 -u examples/test_backend.py > {{backend_log}} 2>&1 & echo "Backend on :8000 (PID: $!)"
 
 [group('backend')]
 backends:
@@ -126,7 +128,7 @@ backends:
 
 [group('backend')]
 ws-server:
-    python3 examples/websockets/ws_echo_server.py
+    uv run examples/websockets/ws_echo_server.py
 
 [group('backend')]
 sse-server:
@@ -151,7 +153,7 @@ kill-all:
 
 [group('test')]
 test *ARGS:
-    stack test {{ARGS}}
+    stack test "$@"
 
 [group('test')]
 test-fast:
@@ -163,7 +165,7 @@ test-watch:
 
 [group('test')]
 test-match PATTERN:
-    stack test --test-arguments='--match="{{PATTERN}}"'
+    HSPEC_MATCH={{quote(PATTERN)}} HSPEC_FAIL_ON=empty stack test
 
 [group('test')]
 test-cov:
@@ -199,7 +201,7 @@ test-ratelimit:
 
 [group('test')]
 test-ddos:
-    stack test --test-arguments='--match="EarlyData" --match="IPJail" --match="MemoryShed" --match="ConnLimit"'
+    stack test --test-arguments='--match=EarlyData --match=IPJail --match=MemoryShed --match=ConnLimit'
 
 [group('test')]
 test-ja4h:
@@ -219,11 +221,11 @@ test-geo:
 
 [group('test')]
 test-ml:
-    stack test --test-arguments='--match="ML.Features" --match="ML.Model"'
+    @just test-match "ML."
 
 [group('test')]
 ws-test host='localhost' port='8081':
-    python3 examples/websockets/test_client.py {{host}} {{port}}
+    uv run examples/websockets/test_client.py {{quote(host)}} {{quote(port)}}
 
 # =============================================================================
 # TLS / Certificates
@@ -240,7 +242,7 @@ clean-certs:
 
 [group('tls')]
 tls-headers:
-    curl -kI https://localhost:8443/
+    curl -ks -o /dev/null -D - https://localhost:8443/
 
 [group('tls')]
 tls13:
@@ -248,14 +250,14 @@ tls13:
 
 [group('tls')]
 sni-curl domain='api.localhost':
-    curl -k -H "Host: {{domain}}" -v https://localhost:8443/
+    curl -kv {{quote('https://' + domain + ':8443/')}}
 
 # =============================================================================
 # CI / Quality
 # =============================================================================
 
 [group('ci')]
-ci: build test
+ci: build-pedantic test
 
 [group('ci')]
 check: build

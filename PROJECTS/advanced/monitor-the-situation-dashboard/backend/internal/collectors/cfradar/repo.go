@@ -18,7 +18,7 @@ type OutageRow struct {
 	StartedAt  time.Time       `db:"started_at"`
 	EndedAt    *time.Time      `db:"ended_at"`
 	Locations  pq.StringArray  `db:"locations"`
-	ASNs       pq.Int32Array   `db:"asns"`
+	ASNs       pq.Int64Array   `db:"asns"`
 	Cause      string          `db:"cause"`
 	OutageType string          `db:"outage_type"`
 	Payload    json.RawMessage `db:"payload"`
@@ -30,8 +30,8 @@ type HijackRow struct {
 	StartedAt   time.Time       `db:"started_at"`
 	DurationSec int32           `db:"duration_sec"`
 	Confidence  int16           `db:"confidence"`
-	HijackerASN int32           `db:"hijacker_asn"`
-	VictimASNs  pq.Int32Array   `db:"victim_asns"`
+	HijackerASN int64           `db:"hijacker_asn"`
+	VictimASNs  pq.Int64Array   `db:"victim_asns"`
 	Prefixes    []string        `db:"-"`
 	Payload     json.RawMessage `db:"payload"`
 }
@@ -47,7 +47,7 @@ func (r *Repo) UpsertOutage(ctx context.Context, o OutageRow) error {
 		o.Locations = pq.StringArray{}
 	}
 	if o.ASNs == nil {
-		o.ASNs = pq.Int32Array{}
+		o.ASNs = pq.Int64Array{}
 	}
 	_, err := r.db.ExecContext(
 		ctx,
@@ -76,9 +76,11 @@ func (r *Repo) UpsertOutage(ctx context.Context, o OutageRow) error {
 	return nil
 }
 
+// UpsertHijack merges the payload of a stored hijack instead of replacing it:
+// only the first poll looks up the enrichment, and later polls must keep it.
 func (r *Repo) UpsertHijack(ctx context.Context, h HijackRow) error {
 	if h.VictimASNs == nil {
-		h.VictimASNs = pq.Int32Array{}
+		h.VictimASNs = pq.Int64Array{}
 	}
 	if h.Prefixes == nil {
 		h.Prefixes = []string{}
@@ -91,9 +93,13 @@ func (r *Repo) UpsertHijack(ctx context.Context, h HijackRow) error {
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8::cidr[], $9)
 		ON CONFLICT (id) DO UPDATE SET
 			detected_at  = EXCLUDED.detected_at,
+			started_at   = EXCLUDED.started_at,
 			duration_sec = EXCLUDED.duration_sec,
 			confidence   = EXCLUDED.confidence,
-			payload      = EXCLUDED.payload`,
+			hijacker_asn = EXCLUDED.hijacker_asn,
+			victim_asns  = EXCLUDED.victim_asns,
+			prefixes     = EXCLUDED.prefixes,
+			payload      = bgp_hijack_events.payload || EXCLUDED.payload`,
 		h.ID,
 		h.DetectedAt,
 		h.StartedAt,
@@ -110,27 +116,26 @@ func (r *Repo) UpsertHijack(ctx context.Context, h HijackRow) error {
 	return nil
 }
 
-func (r *Repo) KnownOutageIDs(
+func (r *Repo) KnownOutages(
 	ctx context.Context,
 	ids []string,
 ) (map[string]bool, error) {
-	if len(ids) == 0 {
-		return map[string]bool{}, nil
+	var stored []struct {
+		ID       string `db:"id"`
+		HasEnded bool   `db:"has_ended"`
 	}
-	var found []string
-	if err := r.db.SelectContext(
-		ctx,
-		&found,
-		`SELECT id FROM outage_events WHERE id = ANY($1::text[])`,
+	if err := r.db.SelectContext(ctx, &stored, `
+		SELECT id, ended_at IS NOT NULL AS has_ended
+		  FROM outage_events WHERE id = ANY($1::text[])`,
 		pq.Array(ids),
 	); err != nil {
-		return nil, fmt.Errorf("known outage ids: %w", err)
+		return nil, fmt.Errorf("known outages: %w", err)
 	}
-	out := make(map[string]bool, len(found))
-	for _, id := range found {
-		out[id] = true
+	hasEnded := make(map[string]bool, len(stored))
+	for _, outage := range stored {
+		hasEnded[outage.ID] = outage.HasEnded
 	}
-	return out, nil
+	return hasEnded, nil
 }
 
 func (r *Repo) KnownHijackIDs(

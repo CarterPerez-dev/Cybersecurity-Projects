@@ -10,8 +10,9 @@ Validates run ID is set on context entry and None before,
 log_params writes string values, log_metrics stores floats,
 log_artifact uploads files to the artifact list,
 python_version and platform system metadata tags are auto-
-logged, successful exit tags status='completed', and
-exception exit tags status='failed' with the error message
+logged, successful exit tags status='completed',
+exception exit tags status='failed' with the error message,
+and the default store keeps everything in one directory
 
 Connects to:
   ml/experiment - VigilExperiment
@@ -21,6 +22,7 @@ from pathlib import Path
 
 import mlflow
 import pytest
+from sqlalchemy import make_url
 
 from ml.experiment import VigilExperiment
 
@@ -110,3 +112,14 @@ class TestVigilExperiment:
         run = mlflow.get_run(run_id)
         assert run.data.tags["status"] == "failed"
         assert "boom" in run.data.tags["error"]
+
+    def test_history_is_in_one_directory(self, isolated_mlflow: str) -> None:
+        """
+        A volume for mlruns is enough to keep the database and the files
+        """
+        database = Path(make_url(isolated_mlflow).database)
+        installation = database.parents[1]
+
+        assert [path.name for path in installation.iterdir()] == ["mlruns"]
+        assert database.parent.name == "mlruns"
+        assert [*database.parent.glob("*/*/artifacts/conftest.py")]

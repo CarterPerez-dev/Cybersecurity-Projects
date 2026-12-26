@@ -40,15 +40,8 @@ module CRE::Persistence::Postgres
       @audit ||= AuditRepo.new(@db)
     end
 
-    def transaction(& : ->) : Nil
-      @db.transaction { yield }
-    end
-
-    def with_advisory_lock(key : Int64, & : ->) : Nil
-      @db.transaction do |tx|
-        tx.connection.exec("SELECT pg_advisory_xact_lock($1)", key)
-        yield
-      end
+    def migrated? : Bool
+      @db.query_one("SELECT to_regclass('audit_events') IS NOT NULL", as: Bool)
     end
 
     def migrate! : Nil

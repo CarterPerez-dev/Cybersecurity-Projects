@@ -7,7 +7,8 @@ ASCII art banner renderer with optional anime art decoration
 Defines the "portia" ASCII wordmark and an optional decorative block-art panel.
 PrintBanner renders just the wordmark with a subtitle rule; PrintBannerWithArt
 adds the full art block beneath it. Banner and art lines cycle through color
-arrays for alternating red/blue styling.
+arrays for alternating red/blue styling. The caller picks the stream: help
+goes to stdout, a scan keeps stdout for its report and uses stderr.
 
 Key exports:
   PrintBanner - wordmark banner for subcommand help pages and scan start
@@ -22,7 +23,11 @@ Connects to:
 
 package ui
 
-import "fmt"
+import (
+	"fmt"
+	"io"
+	"strings"
+)
 
 var portiaBanner = []string{
 	"                                             ",
@@ -66,39 +71,34 @@ var artColors = []func(a ...any) string{
 	Blue,
 }
 
-func PrintBanner() {
-	fmt.Println()
-	fmt.Println()
-	for i, line := range portiaBanner {
-		c := bannerColors[i%len(bannerColors)]
-		fmt.Printf("  %s\n", c(line))
-	}
-	fmt.Printf("  %s\n", HiWhite(HRule(52)))
-	fmt.Printf(
-		"  %s\n\n",
-		WhiteItalic(
-			"Secrets scanner for git repos and config files",
-		),
-	)
+const tagline = "Secrets scanner for git repos and config files"
+
+func PrintBanner(w io.Writer) {
+	var b strings.Builder
+	b.WriteString("\n\n")
+	writeColored(&b, portiaBanner, bannerColors)
+	fmt.Fprintf(&b, "  %s\n", HiWhite(HRule(52)))
+	fmt.Fprintf(&b, "  %s\n\n", WhiteItalic(tagline))
+	fmt.Fprint(w, b.String()) //nolint:errcheck
 }
 
-func PrintBannerWithArt() {
-	fmt.Println()
-	for i, line := range portiaBanner {
-		c := bannerColors[i%len(bannerColors)]
-		fmt.Printf("  %s\n", c(line))
+func PrintBannerWithArt(w io.Writer) {
+	var b strings.Builder
+	b.WriteString("\n")
+	writeColored(&b, portiaBanner, bannerColors)
+	fmt.Fprintf(&b, "  %s\n", White(HRule(64)))
+	fmt.Fprintf(&b, "  %s\n\n", WhiteItalic(tagline))
+	writeColored(&b, animeArt, artColors)
+	b.WriteString("\n")
+	fmt.Fprint(w, b.String()) //nolint:errcheck
+}
+
+func writeColored(
+	b *strings.Builder,
+	lines []string,
+	colors []func(a ...any) string,
+) {
+	for i, line := range lines {
+		fmt.Fprintf(b, "  %s\n", colors[i%len(colors)](line))
 	}
-	fmt.Printf("  %s\n", White(HRule(64)))
-	fmt.Printf(
-		"  %s\n",
-		WhiteItalic(
-			"Secrets scanner for git repos and config files",
-		),
-	)
-	fmt.Println()
-	for i, line := range animeArt {
-		c := artColors[i%len(artColors)]
-		fmt.Printf("  %s\n", c(line))
-	}
-	fmt.Println()
 }

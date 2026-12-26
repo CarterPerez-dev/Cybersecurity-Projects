@@ -3,10 +3,60 @@
 # sqlite_persistence_spec.cr
 # ===================
 
+require "file_utils"
 require "../../../spec_helper"
+require "../../../support/seed_examples"
 require "../../../../src/cre/persistence/sqlite/sqlite_persistence"
 
 describe CRE::Persistence::Sqlite::SqlitePersistence do
+  it "opens the file it is given, whatever characters the path contains" do
+    {"plain.db", "a+b.db", "a b.db", "100%41.db", "a?b#c.db"}.each do |name|
+      directory = File.tempname("cre_sqlite_")
+      Dir.mkdir(directory)
+      persist = CRE::Persistence::Sqlite::SqlitePersistence.new(File.join(directory, name))
+      persist.migrate!
+      persist.close
+
+      Dir.children(directory).should eq [name]
+    ensure
+      FileUtils.rm_rf(directory) if directory
+    end
+  end
+
+  it "waits for another process that is writing instead of failing at once" do
+    persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
+    persist.db.query_one("PRAGMA busy_timeout", as: Int64).should be > 0
+  ensure
+    persist.try(&.close)
+  end
+
+  it "has every commit on disk before it goes on" do
+    persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
+    full = 2
+    persist.db.query_one("PRAGMA synchronous", as: Int64).should eq full
+  ensure
+    persist.try(&.close)
+  end
+
+  it "undoes a migration step that fails part way, so the next start can run it again" do
+    persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
+    persist.db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+    CRE::Persistence::Sqlite::Migrations::MIGRATIONS.first(2).each do |step|
+      step.statements.each { |statement| persist.db.exec(statement) }
+      persist.db.exec("INSERT INTO schema_migrations (version) VALUES (?)", step.version)
+    end
+    persist.db.exec("INSERT INTO credentials (id, external_id, kind, name, created_at, updated_at) VALUES ('a', 'a', 'EnvFile', 'a', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')")
+    persist.db.exec("CREATE TRIGGER not_now BEFORE UPDATE ON credentials BEGIN SELECT RAISE(ABORT, 'not now'); END")
+    expect_raises(Exception, "not now") { persist.migrate! }
+    persist.db.exec("DROP TRIGGER not_now")
+
+    persist.migrate!
+
+    persist.db.query_one("SELECT last_rotated_at FROM credentials", as: String).should eq "2026-01-01T00:00:00Z"
+  ensure
+    persist.try(&.close)
+  end
+
   describe "credentials repo" do
     it "round-trips a credential" do
       persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
@@ -45,6 +95,37 @@ describe CRE::Persistence::Sqlite::SqlitePersistence do
         CRE::Domain::CredentialKind::GithubPat, "uniq-x",
       ).not_nil!
       found.id.should eq c.id
+    ensure
+      persist.try(&.close)
+    end
+
+    it "takes the seed statements of the configuration guide, and each one can be rotated" do
+      persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
+      persist.migrate!
+      SeedExamples::STATEMENTS.each { |sql| persist.db.exec(sql) }
+      SeedExamples.should_be_rotatable(persist)
+    ensure
+      persist.try(&.close)
+    end
+
+    it "separates rows it cannot read from the ones it can" do
+      persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
+      persist.migrate!
+      time = "'2020-01-01T00:00:00Z'"
+      unreadable = Array.new(4) { UUID.random.to_s } << UUID.random.to_s.upcase
+      {
+        "'#{unreadable[0]}', 'a', 'EnvFile', 'x', '{\"bytes\":32}', #{time}, #{time}",
+        "'#{unreadable[1]}', 'b', 'Nonsense', 'x', '{}', #{time}, #{time}",
+        "'#{unreadable[2]}', 'c', 'EnvFile', 'x', '{}', '2020-01-01 00:00:00', #{time}",
+        "'#{unreadable[3]}', 'd', 'EnvFile', 'x', x'00ff', #{time}, #{time}",
+        "'#{unreadable[4]}', 'h', 'EnvFile', 'x', '{}', #{time}, #{time}",
+        "NULL, 'e', 'EnvFile', 'x', '{}', #{time}, #{time}",
+        "x'00ff', 'f', 'EnvFile', 'x', '{}', #{time}, #{time}",
+        "'#{UUID.random}', 'g', 'EnvFile', 'good', '{}', #{time}, #{time}",
+      }.each { |values| persist.db.exec("INSERT INTO credentials (id, external_id, kind, name, tags, created_at, updated_at) VALUES (#{values})") }
+
+      persist.credentials.all.map(&.name).should eq ["good"]
+      persist.credentials.unreadable.map(&.id).should eq unreadable + ["", "Bytes[0, 255]"]
     ensure
       persist.try(&.close)
     end
@@ -166,12 +247,33 @@ describe CRE::Persistence::Sqlite::SqlitePersistence do
         rotator_kind: :env_file, state: :completed,
         started_at: Time.utc, completed_at: Time.utc, failure_reason: nil,
       )
-      persist.rotations.insert(r1)
-      persist.rotations.insert(r2)
+      persist.rotations.insert(r2).should be_true
+      persist.rotations.insert(r1).should be_true
 
-      persist.rotations.in_flight.size.should eq 1
+      persist.rotations.in_flight.map(&.id).should eq [r1.id]
       persist.rotations.update_state(r1.id, :completed)
       persist.rotations.in_flight.size.should eq 0
+    ensure
+      persist.try(&.close)
+    end
+
+    it "refuses a second rotation of a credential while one is in flight" do
+      persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
+      persist.migrate!
+      rotation = ->(credential_id : UUID) do
+        CRE::Persistence::RotationRecord.new(
+          id: UUID.random, credential_id: credential_id, rotator_kind: :env_file, state: :generating,
+          started_at: Time.utc, completed_at: nil, failure_reason: nil,
+        )
+      end
+      credential_id = UUID.random
+      first = rotation.call(credential_id)
+
+      persist.rotations.insert(first).should be_true
+      persist.rotations.insert(rotation.call(credential_id)).should be_false
+      persist.rotations.insert(rotation.call(UUID.random)).should be_true
+      persist.rotations.update_state(first.id, :failed)
+      persist.rotations.insert(rotation.call(credential_id)).should be_true
     ensure
       persist.try(&.close)
     end

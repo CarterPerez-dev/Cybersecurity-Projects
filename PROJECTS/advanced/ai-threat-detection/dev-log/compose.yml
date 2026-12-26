@@ -6,10 +6,16 @@
 #
 # Runs two services on a bridge network: app (FastAPI target
 # built from the local Dockerfile with a /health check) and
-# nginx (alpine image reverse-proxying port 58319 to the
+# nginx (alpine image reverse-proxying 127.0.0.1:58319 to the
 # app, writing combined-format access logs to a named volume
 # vigil_dev_nginx_logs). The nginx container clears stale
 # log files on startup for clean sessions
+#
+# DEVLOG_HOST_PORT in .env changes the port on the host. The
+# devlog recipes send their traffic to it as well. simulate.py
+# run by itself needs --target http://localhost:<port> then
+
+name: ai-threat-detection-dev-log
 
 services:
   app:
@@ -25,11 +31,11 @@ services:
       start_period: 5s
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.31-alpine
     container_name: vigil-devlog-nginx
     command: sh -c "rm -f /var/log/nginx/access.log /var/log/nginx/error.log && exec nginx -g 'daemon off;'"
     ports:
-      - "58319:80"
+      - "127.0.0.1:${DEVLOG_HOST_PORT:-58319}:80"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - nginx_logs:/var/log/nginx

@@ -3,125 +3,127 @@
 
 package store
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
-func insertTestCluster(t *testing.T, s *Store, id int64, key string) {
+func addArticles(t *testing.T, s *Store, n int) []int64 {
 	t.Helper()
-	_, err := s.DB().Exec(
-		`INSERT INTO clusters (id, cluster_key, first_seen, last_seen, size) VALUES (?, ?, 0, 0, 1)`,
-		id, key,
-	)
+	src, err := s.UpsertSource(SourceInput{Name: "a", URL: "https://a/f", Type: "rss", Weight: 1, Enabled: true})
 	if err != nil {
-		t.Fatalf("insert cluster: %v", err)
+		t.Fatal(err)
+	}
+	stored, err := s.CountArticles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]int64, n)
+	for i := range ids {
+		url := fmt.Sprintf("https://a/%d", stored+i)
+		if ids[i], err = s.InsertArticle(Article{SourceID: src, CanonicalURL: url, ContentHash: url, Title: url}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ids
+}
+
+func setStories(t *testing.T, s *Store, stories ...[]int64) {
+	t.Helper()
+	rows := make([]ClusterRow, len(stories))
+	for i, members := range stories {
+		rows[i] = ClusterRow{Key: fmt.Sprint(i), Members: members}
+	}
+	if err := s.ReplaceClusters(rows); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestAINoteRoundTrip(t *testing.T) {
+func notesByFirstArticle(t *testing.T, s *Store) map[int64][]string {
+	t.Helper()
+	clusters, err := s.DigestClusters(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[int64][]string)
+	for _, c := range clusters {
+		for _, n := range c.Notes {
+			out[c.Articles[0].ID] = append(out[c.Articles[0].ID], n.Provider+": "+n.Summary)
+		}
+	}
+	return out
+}
+
+func addNote(t *testing.T, s *Store, articleID int64, provider, summary string, at int64) {
+	t.Helper()
+	if err := s.InsertAINote(AINote{ArticleID: articleID, Provider: provider, Summary: summary, AnglesJSON: "[]", Format: "blog", CreatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAINoteFollowsItsArticleThroughRebuilds(t *testing.T) {
 	s := openTemp(t)
-	insertTestCluster(t, s, 1, "k1")
+	ids := addArticles(t, s, 3)
+	setStories(t, s, ids[:1], ids[1:2], ids[2:])
+	addNote(t, s, ids[1], "qwen", "about the second story", 1)
 
-	note := AINote{
-		ClusterID: 1, Provider: "qwen",
-		Summary: "s", Why: "w", AnglesJSON: `["a","b"]`, Format: "blog", CreatedAt: 100,
-	}
-	if err := s.InsertAINote(note); err != nil {
-		t.Fatalf("InsertAINote: %v", err)
-	}
-
-	ok, err := s.AINoteExists(1, "qwen")
-	if err != nil || !ok {
-		t.Fatalf("AINoteExists(1,qwen) = %v, %v; want true", ok, err)
-	}
-	if ok, _ := s.AINoteExists(1, "openai"); ok {
-		t.Error("AINoteExists(1,openai) = true, want false")
-	}
-	if ok, _ := s.AINoteExists(2, "qwen"); ok {
-		t.Error("AINoteExists(2,qwen) = true, want false")
-	}
-
-	notes, err := s.AINotesForCluster(1)
-	if err != nil || len(notes) != 1 {
-		t.Fatalf("AINotesForCluster = %v, %v; want 1 note", notes, err)
-	}
-	if notes[0].Summary != "s" || notes[0].Format != "blog" || notes[0].AnglesJSON != `["a","b"]` {
-		t.Errorf("note = %+v", notes[0])
+	for _, stories := range [][][]int64{
+		{ids[:1], ids[1:2], ids[2:]},
+		{ids[2:], ids[1:2], ids[:1]},
+		{ids[:1], ids[1:]},
+	} {
+		setStories(t, s, stories...)
+		got := notesByFirstArticle(t, s)
+		if len(got) != 1 || len(got[ids[1]]) != 1 {
+			t.Errorf("notes = %v after regrouping into %v, want one on article %d", got, stories, ids[1])
+		}
 	}
 }
 
 func TestAINoteUpsertOverwrites(t *testing.T) {
 	s := openTemp(t)
-	insertTestCluster(t, s, 1, "k1")
-
-	if err := s.InsertAINote(AINote{ClusterID: 1, Provider: "qwen", Summary: "first", AnglesJSON: "[]", Format: "blog", CreatedAt: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.InsertAINote(AINote{ClusterID: 1, Provider: "qwen", Summary: "second", AnglesJSON: "[]", Format: "video", CreatedAt: 2}); err != nil {
-		t.Fatal(err)
-	}
-	notes, err := s.AINotesForCluster(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(notes) != 1 {
-		t.Fatalf("got %d notes, want 1 (upsert should overwrite)", len(notes))
-	}
-	if notes[0].Summary != "second" || notes[0].Format != "video" || notes[0].CreatedAt != 2 {
-		t.Errorf("upsert did not overwrite: %+v", notes[0])
+	ids := addArticles(t, s, 1)
+	setStories(t, s, ids)
+	addNote(t, s, ids[0], "qwen", "first", 1)
+	addNote(t, s, ids[0], "qwen", "second", 2)
+	if got := notesByFirstArticle(t, s)[ids[0]]; len(got) != 1 || got[0] != "qwen: second" {
+		t.Errorf("notes = %q, want only the second one", got)
 	}
 }
 
-func TestLatestAINotesNewestPerCluster(t *testing.T) {
+func TestDigestListsNotesOldestFirst(t *testing.T) {
 	s := openTemp(t)
-	insertTestCluster(t, s, 1, "k1")
-	insertTestCluster(t, s, 2, "k2")
-
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(s.InsertAINote(AINote{ClusterID: 1, Provider: "qwen", Summary: "old", AnglesJSON: "[]", Format: "blog", CreatedAt: 10}))
-	must(s.InsertAINote(AINote{ClusterID: 1, Provider: "anthropic", Summary: "new", AnglesJSON: "[]", Format: "video", CreatedAt: 20}))
-	must(s.InsertAINote(AINote{ClusterID: 2, Provider: "qwen", Summary: "two", AnglesJSON: "[]", Format: "blog", CreatedAt: 5}))
-
-	notes, err := s.LatestAINotes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(notes) != 2 {
-		t.Fatalf("got %d clusters, want 2", len(notes))
-	}
-	if notes[1].Summary != "new" {
-		t.Errorf("cluster 1 latest = %q, want new (highest created_at)", notes[1].Summary)
-	}
-	if notes[2].Summary != "two" {
-		t.Errorf("cluster 2 = %q, want two", notes[2].Summary)
+	ids := addArticles(t, s, 2)
+	setStories(t, s, ids)
+	addNote(t, s, ids[0], "openai", "newest", 30)
+	addNote(t, s, ids[1], "qwen", "oldest", 10)
+	addNote(t, s, ids[1], "anthropic", "middle", 20)
+	got := notesByFirstArticle(t, s)[ids[0]]
+	want := []string{"qwen: oldest", "anthropic: middle", "openai: newest"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("notes = %q, want %q", got, want)
 	}
 }
 
 func TestAINoteForeignKeyRejectsOrphan(t *testing.T) {
 	s := openTemp(t)
-	err := s.InsertAINote(AINote{ClusterID: 99, Provider: "qwen", AnglesJSON: "[]", Format: "blog", CreatedAt: 1})
+	err := s.InsertAINote(AINote{ArticleID: 99, Provider: "qwen", AnglesJSON: "[]", Format: "blog", CreatedAt: 1})
 	if err == nil {
-		t.Error("insert for a nonexistent cluster should be rejected by the foreign key")
+		t.Error("insert for a nonexistent article should be rejected by the foreign key")
 	}
 }
 
-func TestAINoteCascadesOnClusterDelete(t *testing.T) {
-	s := openTemp(t)
-	insertTestCluster(t, s, 1, "k1")
-	if err := s.InsertAINote(AINote{ClusterID: 1, Provider: "qwen", AnglesJSON: "[]", Format: "blog", CreatedAt: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB().Exec(`DELETE FROM clusters WHERE id = 1`); err != nil {
-		t.Fatal(err)
-	}
-	notes, err := s.AINotesForCluster(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(notes) != 0 {
-		t.Errorf("notes should cascade on cluster delete, %d remain", len(notes))
+func TestUpgradeKeepsNotesWithTheirStories(t *testing.T) {
+	const versionWithNotesPerCluster = 3
+	s := upgradeFrom(t, versionWithNotesPerCluster,
+		`INSERT INTO sources (id, name, url, type) VALUES (1, 'a', 'https://a/f', 'rss')`,
+		`INSERT INTO articles (id, source_id, canonical_url, content_hash) VALUES (7, 1, 'u7', 'h7'), (8, 1, 'u8', 'h8'), (9, 1, 'u9', 'h9')`,
+		`INSERT INTO clusters (id, cluster_key) VALUES (1, 'x'), (2, 'y')`,
+		`INSERT INTO cluster_members (cluster_id, article_id) VALUES (1, 7), (1, 8), (2, 9)`,
+		`INSERT INTO ai_notes (cluster_id, provider, summary) VALUES (1, 'openai', 'paid'), (1, 'qwen', 'free'), (2, 'qwen', 'other story')`)
+	setStories(t, s, []int64{9}, []int64{8})
+	got := notesByFirstArticle(t, s)
+	if len(got[8]) != 2 || len(got[9]) != 1 || got[9][0] != "qwen: other story" {
+		t.Errorf("notes after article 7 aged out = %v, want two on article 8's story and one on article 9's", got)
 	}
 }

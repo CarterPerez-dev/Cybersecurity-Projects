@@ -1,0 +1,151 @@
+// ===================
+// © AngelaMos | 2026
+// comments.module.scss
+// ===================
+
+@use '@/styles' as *;
+
+.title {
+  font-size: $font-size-base;
+  font-weight: $font-weight-semibold;
+  color: $text-default;
+  margin-bottom: $space-4;
+}
+
+.list {
+  @include flex-column;
+  gap: $space-4;
+}
+
+.empty {
+  font-size: $font-size-sm;
+  color: $text-muted;
+  padding: $space-4;
+  text-align: center;
+}
+
+.comment {
+  padding: $space-4;
+  background: $bg-surface-75;
+  border: 1px solid $border-muted;
+  border-radius: $radius-md;
+
+  &[data-internal] {
+    background: hsl(38 92% 50% / 5%);
+    border-color: hsl(38 92% 50% / 20%);
+  }
+}
+
+.header {
+  @include flex-between;
+  margin-bottom: $space-3;
+  gap: $space-2;
+  flex-wrap: wrap;
+}
+
+.author {
+  font-size: $font-size-sm;
+  font-weight: $font-weight-medium;
+  color: $text-default;
+}
+
+.date {
+  font-size: $font-size-xs;
+  color: $text-muted;
+}
+
+.badge {
+  display: inline-flex;
+  padding: $space-0-5 $space-2;
+  background: hsl(38 92% 50% / 20%);
+  border-radius: $radius-full;
+  font-size: $font-size-xs;
+  font-weight: $font-weight-medium;
+  color: hsl(38, 92%, 60%);
+}
+
+.content {
+  font-size: $font-size-sm;
+  color: $text-light;
+  line-height: $line-height-relaxed;
+  white-space: pre-wrap;
+}
+
+.form {
+  @include flex-column;
+  gap: $space-3;
+  margin-top: $space-5;
+  padding-top: $space-4;
+  border-top: 1px solid $border-muted;
+}
+
+.input {
+  width: 100%;
+  padding: $space-3;
+  background: $bg-control;
+  border: 1px solid $border-default;
+  border-radius: $radius-md;
+  font-size: $font-size-sm;
+  color: $text-default;
+  resize: vertical;
+  min-height: 80px;
+  font-family: inherit;
+  line-height: $line-height-relaxed;
+  @include transition-fast;
+
+  &::placeholder {
+    color: $text-muted;
+  }
+
+  &:focus {
+    outline: none;
+    border-color: $border-strong;
+  }
+}
+
+.actions {
+  @include flex-between;
+  gap: $space-3;
+  flex-wrap: wrap;
+}
+
+.internalCheck {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  font-size: $font-size-sm;
+  color: $text-light;
+  cursor: pointer;
+
+  input {
+    width: 16px;
+    height: 16px;
+    accent-color: $accent-orange;
+  }
+}
+
+.button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  margin-left: auto;
+  padding: 0 $space-4;
+  background: $accent-orange;
+  border: none;
+  border-radius: $radius-md;
+  font-size: $font-size-sm;
+  font-weight: $font-weight-medium;
+  color: $white;
+  cursor: pointer;
+  @include transition-fast;
+
+  @include hover {
+    filter: brightness(1.1);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}

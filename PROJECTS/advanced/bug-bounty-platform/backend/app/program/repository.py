@@ -8,7 +8,8 @@ from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
+from sqlalchemy.orm.interfaces import ORMOption
 
 from config import ProgramStatus, ProgramVisibility
 from core.base_repository import BaseRepository
@@ -22,6 +23,18 @@ class ProgramRepository(BaseRepository[Program]):
     Repository for Program model database operations
     """
     model = Program
+
+    @classmethod
+    def summary(cls) -> list[ORMOption]:
+        """
+        Options for every list, which leave the long texts in the database
+        """
+        return [
+            defer(Program.description,
+                  raiseload = True),
+            defer(Program.rules,
+                  raiseload = True),
+        ]
 
     @classmethod
     async def get_by_slug(
@@ -92,7 +105,7 @@ class ProgramRepository(BaseRepository[Program]):
         Get active public programs
         """
         result = await session.execute(
-            select(Program).where(
+            select(Program).options(*cls.summary()).where(
                 Program.status == ProgramStatus.ACTIVE,
                 Program.visibility == ProgramVisibility.PUBLIC,
             ).order_by(Program.created_at.desc()).offset(skip).limit(limit)
@@ -127,9 +140,9 @@ class ProgramRepository(BaseRepository[Program]):
         Get programs by company/owner
         """
         result = await session.execute(
-            select(Program).where(Program.company_id == company_id).order_by(
-                Program.created_at.desc()
-            ).offset(skip).limit(limit)
+            select(Program).options(*cls.summary()).where(
+                Program.company_id == company_id
+            ).order_by(Program.created_at.desc()).offset(skip).limit(limit)
         )
         return result.scalars().all()
 
@@ -170,6 +183,21 @@ class AssetRepository(BaseRepository[Asset]):
                                            Asset.created_at)
         )
         return result.scalars().all()
+
+    @classmethod
+    async def count_by_program(
+        cls,
+        session: AsyncSession,
+        program_id: UUID,
+    ) -> int:
+        """
+        Count assets for a program
+        """
+        result = await session.execute(
+            select(func.count()
+                   ).select_from(Asset).where(Asset.program_id == program_id)
+        )
+        return result.scalar_one()
 
 
 class RewardTierRepository(BaseRepository[RewardTier]):

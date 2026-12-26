@@ -59,26 +59,27 @@ Human-readable text (variable names, comments, URLs) has entropy around 2.5-3.5 
 
 ### How It Works
 
-The implementation at `internal/rules/entropy.go` works in three steps:
+The implementation is the `ShannonEntropy` function in `internal/rules/entropy.go`. It works in two steps:
 
-**Step 1: Charset detection** - Determine whether the string looks like hex (`0-9a-f`), base64 (`A-Za-z0-9+/=`), or general alphanumeric. This matters because the entropy threshold differs: a hex string needs lower entropy to be suspicious (since hex only has 16 possible characters), while alphanumeric strings need higher entropy.
+**Step 1: Character frequency counting** - Count how many times each character appears. For `aabbcc`, the frequencies are: `a=2, b=2, c=2`. Each character has probability 2/6 = 0.333.
 
-**Step 2: Character frequency counting** - Count how many times each character appears. For `aabbcc`, the frequencies are: `a=2, b=2, c=2`. Each character has probability 2/6 = 0.333.
-
-**Step 3: Entropy calculation** - For each unique character, compute `-p * log₂(p)` and sum them. For `aabbcc`: `-0.333 * log₂(0.333) * 3 unique chars = 1.585 bits`. For a random 20-character string with all unique characters: `-0.05 * log₂(0.05) * 20 = 4.322 bits`.
+**Step 2: Entropy calculation** - For each unique character, compute `-p * log₂(p)` and sum them. For `aabbcc`: `-0.333 * log₂(0.333) * 3 unique chars = 1.585 bits`. For a random 20-character string with all unique characters: `-0.05 * log₂(0.05) * 20 = 4.322 bits`.
 
 **Thresholds used in Portia:**
-- Hex strings (charset `0-9a-f`): 3.0 bits minimum
-- Base64 strings (charset `A-Za-z0-9+/=`): 4.0 bits minimum
-- Alphanumeric strings: 3.5 bits minimum
+- `generic-password` and `generic-secret`: 3.0 bits minimum
+- 27 rules for keys without a distinctive format, such as `generic-api-key` and `cloudflare-api-token`: 3.5 bits minimum
+- The entropy scan, which looks for random strings of 20 or more characters that no rule covers: 4.5 bits for the base64 alphabet, 3.5 bits for hex
+- The other 121 rules: none, because a format like `ghp_` plus 36 characters says enough
 
-These thresholds are configured per-rule in `internal/rules/builtin.go`. Rules like `generic-password` and `generic-secret` use entropy thresholds to filter out low-randomness false positives like `password = "admin"`.
+Rule thresholds are set in `internal/rules/builtin.go`, the ones of the entropy scan in `internal/engine/detector.go`. They filter out low-randomness false positives like `password = "password"` (2.75 bits).
 
 ### Common Pitfalls
 
 **Low entropy doesn't mean safe.** The string `aaaaaaaaAAAAAAAA` has low entropy but could still be a valid API key for a poorly designed system. Entropy is one signal, not the only signal.
 
-**Charset matters.** A hex string `deadbeef` has low absolute entropy but might be suspicious in a hex context. Portia's `DetectCharset` function (`internal/rules/entropy.go`) adjusts thresholds based on the character set.
+**The alphabet and the length set a ceiling.** Lowercase hex has 16 characters, so such a string never exceeds log₂(16) = 4 bits, however random it is. That is why the entropy scan asks less of hex than of base64. The same goes for length: 16 characters never exceed log₂(16) = 4 bits either, so a perfectly random 16-character password can never reach a 4.5-bit threshold. The generic rules catch it because its name gives it away.
+
+**Measure the whole value.** It is tempting to strip a password down to letters and digits before measuring, since that is what most keys are made of. Symbols are where a strong password hides its randomness: `k#9$L!2@x^7&` has 3.58 bits, but only 2.58 without its symbols, which is below the threshold.
 
 ## Regular Expression-Based Detection
 
@@ -94,13 +95,13 @@ Prefix-based detection works because cloud providers intentionally design their 
 
 Each rule in `internal/rules/builtin.go` has four components that work together:
 
-**Keywords** - Fast string matching to eliminate ~95% of chunks before regex. If a chunk doesn't contain the keyword `AKIA`, there's no point running the AWS key regex against it. This is a performance optimization. See `internal/rules/registry.go` MatchKeywords function.
+**Keywords** - Fast string matching to eliminate ~95% of chunks before regex. If a chunk doesn't contain any of the keywords `AKIA`, `ABIA`, `ACCA`, or `ASIA`, there's no point running the AWS key regex against it. This is a performance optimization, but it decides what is found: a prefix that is in the regex and missing from the keywords is never detected. See `internal/rules/registry.go` MatchKeywords function.
 
-**Pattern** - The actual regex. For AWS keys: `\b((?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16})\b`. The `\b` word boundaries prevent matching substrings of longer tokens. The capture group `(...)` extracts just the secret portion.
+**Pattern** - The actual regex. For AWS keys: `\b((?:AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16})\b`. The `\b` word boundaries prevent matching substrings of longer tokens. The capture group `(...)` extracts just the secret portion. A closing `\b` only works for tokens made of letters and digits. A Google API key may end in `-`, and between `-` and a quote there is no word boundary, so such patterns end in `endOfKey` (`internal/rules/builtin.go`) instead.
 
 **SecretGroup** - Which regex capture group contains the secret value. Group 0 is the entire match; group 1 is the first parenthesized group. Most rules use group 1 to extract the key without surrounding context.
 
-**Allowlist** - Per-rule patterns that suppress known false positives. AWS keys have an allowlist for `AKIAIOSFODNN7EXAMPLE` (the AWS documentation example key).
+**Allowlist** - Per-rule patterns that suppress known false positives. The built-in rules get by without one. `AKIAIOSFODNN7EXAMPLE`, the example key from the AWS documentation, is reported like a real key, because nothing about its format is wrong.
 
 ### 150 Rules Organized by Provider
 
@@ -135,29 +136,40 @@ GitGuardian's 2023 State of Secrets Sprawl report found that teams using secrets
 
 ### How It Works
 
-Portia uses a 5-layer filter chain at `internal/engine/filter.go` and `internal/engine/detector.go`:
+Portia filters in layers, at `internal/engine/filter.go` and `internal/engine/detector.go`:
 
 **Layer 1: Keyword pre-filtering** (`internal/rules/registry.go` MatchKeywords)
-Before running any regex, check if the chunk even contains keywords relevant to any rule. A file full of HTML with no instance of `password`, `secret`, `key`, `token`, or any provider-specific prefix won't match any rules. This eliminates ~95% of chunks immediately and is a pure performance optimization.
+Before running any regex, check if the chunk even contains keywords relevant to any rule. A file full of HTML with no instance of `password`, `secret`, `key`, `token`, or any provider-specific prefix won't match any rules. This eliminates ~95% of chunks immediately. It loses nothing as long as every string a pattern can match contains one of its rule's keywords.
 
 **Layer 2: Structural validation** (`internal/engine/detector.go` extractSecret)
 After regex matches, extract the secret using the capture group. If the capture group is empty or the match is just whitespace, discard it. This handles edge cases where a regex matches surrounding syntax but captures nothing meaningful.
 
 **Layer 3: Placeholder detection** (`internal/engine/filter.go` IsPlaceholder)
-Check the secret value against known placeholder patterns: `example`, `test`, `dummy`, `fake`, `placeholder`, `YOUR_API_KEY`, `xxxx...`, `****...`, `${VARIABLE}`, `{{TEMPLATE}}`, `TODO`, `CHANGEME`, `REPLACE_ME`. These are defined in `internal/rules/registry.go` GlobalValueAllowlist.
+Check the secret value against known placeholder patterns: `example`, `test`, `dummy`, `fake`, `placeholder`, `YOUR_API_KEY`, `xxxx...`, `****...`, `${VARIABLE}`, `{{TEMPLATE}}`, `TODO`, `CHANGEME`. These are defined in `internal/rules/registry.go` GlobalValueAllowlist. A description in brackets is a placeholder too, such as `{your_password}` and `<REPLACE_ME>`.
 
-**Layer 4: Template detection** (`internal/engine/filter.go` IsTemplated)
-Check if the secret is a template variable: `${ENV_VAR}`, `{{handlebars}}`, `os.getenv(...)`, `process.env.X`, `System.getenv(...)`, `ENV[...]`. These aren't real secrets; they're references to secrets stored elsewhere.
+**Layer 4: Template and reference detection** (`internal/engine/filter.go` IsTemplated and IsReference)
+Check if the value says where a secret is kept instead of being one. That is a template variable, such as `${ENV_VAR}`, `{{handlebars}}`, `os.getenv(...)`, `process.env.X`, `System.getenv(...)`, `ENV[...]`, or `postgres://%s:%s@host/db`. Or it is a path, a URL, or a dotted name that ends in the name of a secret, such as `/run/secrets/db_password` and `settings.database.password`.
 
 **Layer 5: Stopword filtering** (`internal/engine/filter.go` IsStopword)
 Check if the secret, when split on delimiters (`_`, `-`, `.`, `/`), contains common programming words like `function`, `controller`, `database`, `config`, etc. The stopword list at `internal/engine/filter.go` has 700+ words. This catches false positives like `module_controller_factory` that regex might match as a generic token.
 
 **Layer 6: Path allowlisting** (`internal/rules/registry.go` GlobalPathAllowlist)
-Skip files that are known to contain non-sensitive data: `go.mod`, `go.sum`, `package-lock.json`, `yarn.lock`, `.min.js` files, `node_modules/`, `vendor/`, binary formats.
+Skip files that are known to contain non-sensitive data: `go.mod`, `go.sum`, lock files such as `package-lock.json`, `yarn.lock`, and `uv.lock`, `.min.js` files, `node_modules/`, `vendor/`, build output in `build/`, `dist/`, `out/`, and `target/`, and binary formats. A directory scan does not even open them. The list applies below the directory you name: `portia scan ./dist` scans `dist/`.
+
+On top of these, the `[allowlist]` section of the config file takes your own paths, values, and stopwords. It applies to every rule.
 
 ### Common Pitfall
 
-The biggest mistake with false positive reduction: being too aggressive. If you filter out too many results, you'll miss real secrets. Portia's approach is conservative by default. Each filter layer targets a specific class of false positives with high precision. The stopword list only matches on delimiter-split parts (not substrings) to avoid filtering out real secrets that happen to contain common words as substrings.
+The biggest mistake with false positive reduction: being too aggressive. If you filter out too many results, you'll miss real secrets, and nobody notices, because a missed secret looks exactly like a clean repository.
+
+The stopword list shows how easily that happens. It only matches delimiter-split parts, not substrings, so `AKIAIOSFODNN7EXAMPLE` survives although it ends in a common word. That is not enough. `github_pat_...` starts with `github`, `sk_test_...` contains `test`, and many database URLs have a host or a database called `internal`, `cluster`, or `test`. A list applied to those would hide every GitHub fine-grained token there is. So the dictionary has two limits:
+
+- Rules that match a fixed format skip it. The format is better evidence than the words in it.
+- For the other rules, a part that switches between letters and digits like random text outweighs a dictionary word. `Kx92-node-Zp71mQ` is reported, `module_controller_factory` is not. In a value with a slash the dictionary word wins, because a URL often has a random ID in it.
+
+The same goes for filters that look at the shape of a value. `Winter.2024` is built like `settings.password`, and `{xK9m;P2vL!5nQ8}` like `{your_password}`. A filter that drops every dotted name or everything in braces would hide both passwords. So a dotted name has to name a secret, and what is in braces has to read like a description, before Portia ignores it.
+
+A lock file shows the opposite mistake. Every hash in a `uv.lock` looks like a secret to an entropy scan, so one missing file name on the path allowlist can bury a handful of real findings under thousands of false ones.
 
 ## HIBP k-Anonymity
 
@@ -167,7 +179,7 @@ Have I Been Pwned (HIBP) is Troy Hunt's database of billions of passwords and cr
 
 ### Why It Matters
 
-If Portia finds `password = "P@ssw0rd123"` in your code, knowing it appears in 47,000 known breaches adds urgency. A unique, randomly-generated password that hasn't been breached is less urgent than a commonly-used password that's in every credential stuffing wordlist.
+If Portia finds `password = "P@ssw0rd123"` in your code, knowing that it turned up in known breaches adds urgency. A unique, randomly-generated password that hasn't been breached is less urgent than a commonly-used password that's in every credential stuffing wordlist.
 
 The 2019 Collection #1 breach dump contained 773 million unique email addresses and 21 million unique passwords. The 2021 RockYou2021 leak contained 8.4 billion passwords. If your detected secret appears in these datasets, attackers already have it.
 
@@ -175,17 +187,19 @@ The 2019 Collection #1 breach dump contained 773 million unique email addresses 
 
 Implementation at `internal/hibp/client.go`:
 
-1. **SHA-1 hash**: Compute `SHA-1(secret)`. For "P@ssw0rd123": `a94a8fe5ccb19ba61c4c0873d391e987982fbbd3`
-2. **Prefix extraction**: Take the first 5 hex characters: `a94a8`
-3. **API query**: `GET https://api.pwnedpasswords.com/range/a94a8`
-4. **Response**: The API returns ~500-800 hash suffixes with occurrence counts
+1. **SHA-1 hash**: Compute `SHA-1(secret)`. For "P@ssw0rd123": `0f0d959bca569bf2b0a8bff3e2f1e88920ee7c5f`. You can check that with `printf 'P@ssw0rd123' | sha1sum`
+2. **Prefix extraction**: Take the first 5 hex characters: `0f0d9`
+3. **API query**: `GET https://api.pwnedpasswords.com/range/0f0d9`
+4. **Response**: The API returns the suffix of every known hash that starts like this, with the number of times the password occurs in breaches. Portia sends the header `Add-Padding`, so the API adds made-up entries with the count 0 until there are 800 to 1,000. Otherwise the size of the encrypted response could tell an eavesdropper which prefix was asked for
 5. **Local matching**: Check if the remaining 35 characters of your hash appear in the response
 
 The API never sees the full hash, so it can't determine which password you're checking. This is the k-anonymity guarantee.
 
-**LRU cache** (`internal/hibp/client.go`): Results are cached in a 10,000-entry LRU cache. If the same prefix has been queried before, the cached result is returned. This avoids redundant API calls when scanning large codebases with similar secrets.
+**LRU cache** (`internal/hibp/client.go`): The result of each lookup is kept in a 10,000-entry LRU cache under the full hash. A password that occurs in ten files is looked up once. Two passwords that only share a prefix are two lookups, since the client keeps the answer for one hash and not the whole list.
 
-**Circuit breaker** (`internal/hibp/client.go`): Using Sony's gobreaker library, the client tracks API failures. After 5 consecutive errors, the circuit opens and requests are rejected immediately for 60 seconds. This prevents cascading failures if the HIBP API is down or rate-limited.
+**Circuit breaker** (`internal/hibp/client.go`): Using Sony's gobreaker library, the client tracks API failures. After 5 failed lookups in a row, the circuit opens and lookups fail immediately for 60 seconds. Then one request may try again, and its result decides whether the circuit closes. Without it, a scan with 100 passwords would run into the same dead API 100 times. If the API answers 429 (too many requests), each of those lookups would take 6 seconds of waiting and retrying.
+
+**Unknown is not clean**: A lookup that fails says nothing about the password, so Portia reports it as failed and never as "not found in breaches". The same goes for a response that is cut off halfway. The hash may be in the part that is missing, so the client only trusts a response it has read to the end.
 
 ### Common Pitfall
 
@@ -207,8 +221,8 @@ Portia's SARIF reporter at `internal/reporter/sarif.go` produces a v2.1.0 compli
 
 ```json
 {
-  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
   "version": "2.1.0",
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
   "runs": [{
     "tool": {
       "driver": {
@@ -225,13 +239,27 @@ Each finding maps to a SARIF `result` with:
 - `ruleId` - The Portia rule ID (e.g., `aws-access-key-id`)
 - `level` - Mapped from Portia severity (CRITICAL/HIGH = `error`, MEDIUM = `warning`, LOW = `note`)
 - `message` - The finding description
-- `locations` - File path and line number
-- `properties` - Portia-specific metadata (entropy, HIBP status, masked secret)
+- `locations` - File path and line number. The path is written as a URI, so `my file#1.py` becomes `my%20file%231.py`. Unescaped, everything after the `#` would not count as part of the file name
+- `properties` - Portia-specific metadata (commit, entropy, HIBP result)
 
-To upload to GitHub Code Scanning:
+The secret is not in there, not even masked. SARIF files get uploaded and archived, and the rule, the file, and the line are enough to find it.
+
+To upload to GitHub Code Scanning from a workflow, let GitHub's own action do it. The job needs the permission `security-events: write`:
+```yaml
+- run: portia scan --format sarif . > results.sarif
+- uses: github/codeql-action/upload-sarif@v4
+  with:
+    sarif_file: results.sarif
+```
+
+The action calls a REST endpoint that you can also use directly. It takes the file compressed with gzip and encoded as Base64, and it needs to know the commit and the branch:
 ```bash
 portia scan --format sarif . > results.sarif
+gzip -c results.sarif | base64 | tr -d '\n' > results.b64
 gh api repos/{owner}/{repo}/code-scanning/sarifs \
-  -f sarif=@results.sarif \
-  -f commit_sha=$(git rev-parse HEAD)
+  -F sarif=@results.b64 \
+  -f commit_sha="$(git rev-parse HEAD)" \
+  -f ref="refs/heads/$(git branch --show-current)"
 ```
+
+`-F` reads the value from the file after the `@`. The similar `-f` would send the text `@results.b64`.

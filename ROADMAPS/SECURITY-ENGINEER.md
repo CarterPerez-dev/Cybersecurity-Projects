@@ -19,8 +19,8 @@ Security Engineers build and maintain the technical security infrastructure that
 | **Foundation** | **Security+** | CompTIA | [Website](https://www.comptia.org/certifications/security) |
 | **Intermediate** | **CySA+** | CompTIA | [Website](https://www.comptia.org/certifications/cysa) |
 | **Advanced** | **SecurityX** (formerly CASP+) | CompTIA | [Website](https://www.comptia.org/certifications/securityx) |
-| **Advanced/Expert** | **CISSP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CISSP) |
-| **Expert (Cloud-focused)** | **CCSP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CCSP) |
+| **Advanced/Expert** | **CISSP** | ISC2 | [Website](https://www.isc2.org/Certifications/CISSP) |
+| **Expert (Cloud-focused)** | **CCSP** | ISC2 | [Website](https://www.isc2.org/Certifications/CCSP) |
 
 ---
 
@@ -174,9 +174,9 @@ Total time to senior level: **5-7 years** with progressive responsibility and ha
 
 Build security engineering skills with these projects:
 - [API Rate Limiter](../PROJECTS/advanced/api-rate-limiter)
-- [Web Application Firewall](../SYNOPSES/intermediate/Web.Application.Firewall.md)
+- [Haskell Reverse Proxy](../PROJECTS/advanced/haskell-reverse-proxy)
 - [Container Security Scanner](../SYNOPSES/intermediate/Container.Security.Scanner.md)
-- [Cloud Security Posture Management](../SYNOPSES/advanced/Cloud.Security.Posture.Management.md)
+- [Cloud Security Compliance Dashboard](../SYNOPSES/advanced/Cloud.Security.Compliance.Dashboard.md)
 
 ---
 

@@ -14,8 +14,10 @@ Extension challenges organized by difficulty. Each builds on the existing codeba
 
 **Hints:**
 - Look at how `YaraScanner::new()` in `yara.rs` compiles the built-in rules string
-- `yara-x` supports compiling multiple rule sources into a single scanner
-- Store uploaded rules in a directory and recompile the scanner when rules change
+- `YaraScanner::with_custom_rules()` compiles the rules in a directory together with the built-in ones. Nothing calls it yet
+- Store uploaded rules in a directory. Each upload is analyzed in a new process that compiles the rules again, so it can read them from there, but `env_clear` in `worker.rs` means that you have to tell it where they are
+- Compile an uploaded rule before you accept it. A rule with a mistake makes `AnalysisEngine::new()` fail, and with it every analysis
+- `queries::find_slug_by_sha256()` returns the stored analysis of a known file as long as `ENGINE_VERSION` is the same. A new rule has to make stored analyses outdated as well
 - Add a `GET /api/rules` endpoint to list active rules
 
 **How to verify it works:**
@@ -31,7 +33,7 @@ rule detect_hello_world {
 EOF
 
 # Upload the rule (you'll need to build this endpoint)
-curl -X POST -F "rule=@/tmp/custom.yar" http://localhost:3000/api/rules
+curl -F "rule=@/tmp/custom.yar" http://localhost:22784/api/rules
 
 # Upload a binary containing "Hello, world" and check YARA results
 ```
@@ -48,7 +50,7 @@ curl -X POST -F "rule=@/tmp/custom.yar" http://localhost:3000/api/rules
 - Client-side: use `jspdf` or `@react-pdf/renderer` to generate PDFs in the browser
 - Server-side: add a `GET /api/analysis/{slug}/report` endpoint that returns `application/pdf`
 - Prioritize the most important findings — a 50-page PDF of every string isn't useful
-- Include the ASCII threat score breakdown from the overview tab
+- Include the score of each category, as in the bars at the top of the analysis page
 
 **How to verify it works:**
 - Upload a test binary, navigate to the analysis page
@@ -57,23 +59,23 @@ curl -X POST -F "rule=@/tmp/custom.yar" http://localhost:3000/api/rules
 
 ### 3. Add File Type Detection Beyond Executables
 
-**What to build:** When a non-executable file is uploaded (PDF, ZIP, Office document), return a helpful error message that identifies the file type and suggests what to do instead of a generic "unsupported format" error.
+**What to build:** A file that is not an executable (PDF, ZIP, Office document) is rejected with the message `The file is not an ELF, PE, or Mach-O executable`. Make the message name the type of the file and suggest what to do instead.
 
-**Why it's useful:** Users will upload all sorts of files. Telling them "this is a PDF, not an executable — try extracting embedded objects first" is more helpful than "parse error."
+**Why it's useful:** Users will upload all sorts of files. Telling them "this is a PDF, not an executable — try extracting embedded objects first" is more helpful than telling them what the file is not.
 
 **What you'll learn:** Magic byte detection for common file types, user-facing error design.
 
 **Hints:**
 - Common magic bytes: PDF (`%PDF`), ZIP/DOCX/XLSX (`PK\x03\x04`), GZIP (`\x1f\x8b`), Java class (`\xca\xfe\xba\xbe`)
-- Add detection in `formats::parse_format()` before the `goblin` parse attempt
-- Return a structured error with the detected file type and guidance
+- A universal Mach-O starts with the same four bytes as a Java class. See how `formats::detect_format()` tells them apart
+- The upload route returns `ApiError::InvalidBinary` when `detect_format()` finds no executable. That is the place for the better message
 - Office documents (DOCX, XLSX) are ZIP archives — mention that macros can be extracted as separate analysis targets
 
 **How to verify it works:**
 ```bash
 # Upload a PDF
-curl -X PUT -F "file=@test.pdf" http://localhost:3000/api/upload
-# Should return: { "error": "Detected PDF file. Binary analysis requires an executable (ELF, PE, or Mach-O)." }
+curl -F "file=@test.pdf" http://localhost:22784/api/upload
+# Should return: { "error": { "code": "INVALID_BINARY", "message": "This is a PDF, not an executable. ..." } }
 ```
 
 ## Intermediate Challenges
@@ -106,7 +108,7 @@ curl -X PUT -F "file=@test.pdf" http://localhost:3000/api/upload
 
 **What to build:** Allow uploading two binaries and comparing their analysis results side-by-side. Highlight differences in sections, imports, strings, and threat scores.
 
-**Why it's useful:** Diffing is fundamental to malware analysis. Comparing a known-good binary to a suspected-trojanized version reveals exactly what changed. This is how the CCleaner and 3CX supply chain attacks were analyzed — by diffing the legitimate binary against the compromised one.
+**Why it's useful:** Diffing is fundamental to malware analysis. Comparing a known-good binary to a suspected-trojanized version reveals exactly what changed. [ESET's analysis](https://www.eset.com/blog/en/business-topics/prevention-and-awareness/analysis-of-telebots-cunning-backdoor) of the backdoor that opened the way for NotPetya does it with the classes of a clean and a backdoored DLL, and the additional class is easy to spot.
 
 **What you'll learn:** Diff algorithms, UI design for comparison views, efficient database queries for multi-binary analysis.
 
@@ -189,7 +191,7 @@ curl -X PUT -F "file=@test.pdf" http://localhost:3000/api/upload
 1. Store raw binary data (or a reference to it) in addition to analysis results
 2. Build a background job system that processes re-scans
 3. Implement partial pass re-execution (re-run only ThreatPass with new YARA rules)
-4. Update the database schema to track which rule version produced each result
+4. Extend the `engine_version` column, which changes only with the source code, to a version that also covers rules added at run time
 5. Add a `POST /api/retrohunt` endpoint that triggers re-scanning
 
 **Implementation phases:**
@@ -385,9 +387,9 @@ Create a CLI mode for AXUMORTEM that analyzes binaries produced by a build pipel
 
 ## Performance Challenges
 
-### Handle 50MB Binaries in Under 10 Seconds
+### Halve the Time for a 50 MB Binary
 
-Profile the current analysis pipeline. Identify which passes are slowest for large binaries. Optimize the critical path:
+A program of 45 MB takes about 0.8 seconds, and 50 MB of nothing but short strings about 5. [Performance Considerations](02-ARCHITECTURE.md#performance-considerations) says where the time goes. Profile the pipeline yourself, then optimize the critical path:
 - Can entropy calculation use SIMD instructions?
 - Can string extraction run in parallel across sections?
 - Can the disassembler use multiple threads for independent functions?

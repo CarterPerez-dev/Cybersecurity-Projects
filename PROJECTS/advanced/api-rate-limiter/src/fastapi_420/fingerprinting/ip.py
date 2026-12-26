@@ -11,6 +11,7 @@ IPv4-mapped IPv6 addresses get unwrapped to plain IPv4.
 For proxied requests, parses X-Forwarded-For using the
 rightmost-trusted approach (trusting the entry closest to
 your infrastructure, not the client-supplied leftmost one).
+The header only counts when a trusted proxy sent the request.
 
 Key exports:
   IPExtractor - extracts and normalizes client IPs with
@@ -19,8 +20,12 @@ Key exports:
 
 from __future__ import annotations
 
+import logging
 from ipaddress import (
+    IPv4Address,
+    IPv4Network,
     IPv6Address,
+    IPv6Network,
     ip_address,
     ip_network,
 )
@@ -28,6 +33,56 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from starlette.requests import Request
+
+
+logger = logging.getLogger("fastapi_420")
+
+UNKNOWN_ADDRESS = "0.0.0.0"
+MAPPED_PREFIX_LENGTH = 96
+
+
+def _parse_address(value: str) -> IPv4Address | IPv6Address | None:
+    """
+    Read an address, unwrapping IPv4 that is mapped into IPv6
+    """
+    try:
+        address = ip_address(value)
+    except ValueError:
+        return None
+
+    if isinstance(address, IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped
+
+    return address
+
+
+def _parse_network(entry: str) -> IPv4Network | IPv6Network:
+    """
+    Read an address or a network, unwrapping IPv4 that is mapped into IPv6
+    """
+    network = ip_network(entry)
+    if isinstance(network, IPv6Network) and network.network_address.ipv4_mapped:
+        return ip_network(
+            (
+                network.network_address.ipv4_mapped,
+                network.prefixlen - MAPPED_PREFIX_LENGTH,
+            )
+        )
+
+    return network
+
+
+def _parse_forwarded_entry(entry: str) -> IPv4Address | IPv6Address | None:
+    """
+    Read the address from "ip", "ip:port" or "[ipv6]:port"
+    """
+    host = entry.strip()
+    if host.startswith("["):
+        host = host[1 :].partition("]")[0]
+    elif host.count(":") == 1:
+        host = host.partition(":")[0]
+
+    return _parse_address(host)
 
 
 class IPExtractor:
@@ -45,8 +100,17 @@ class IPExtractor:
         trust_x_forwarded_for: bool = False,
     ) -> None:
         self.ipv6_prefix_length = ipv6_prefix_length
-        self.trusted_proxies = set(trusted_proxies or [])
+        self.trusted_proxies = [
+            _parse_network(entry) for entry in trusted_proxies or []
+        ]
         self.trust_x_forwarded_for = trust_x_forwarded_for
+
+        if trust_x_forwarded_for and not self.trusted_proxies:
+            logger.warning(
+                "TRUST_X_FORWARDED_FOR is on without TRUSTED_PROXIES: anyone who "
+                "can reach this app directly can choose the address they are "
+                "limited by"
+            )
 
     def extract(self, request: Request) -> tuple[str, str]:
         """
@@ -61,45 +125,55 @@ class IPExtractor:
     def _get_client_ip(self, request: Request) -> str:
         """
         Get client IP address, handling proxy headers if configured
+
+        A server that listens on a unix socket reports no peer. Only
+        a local proxy can connect there, so it counts as trusted.
         """
-        if self.trust_x_forwarded_for:
-            forwarded_for = request.headers.get("X-Forwarded-For")
-            if forwarded_for:
-                return self._parse_x_forwarded_for(forwarded_for, request)
+        peer = request.client.host if request.client else None
+        sent_by_proxy = peer is None or self._is_trusted_proxy(_parse_address(peer))
 
-        x_real_ip = request.headers.get("X-Real-IP")
-        if x_real_ip and self._is_trusted_proxy(
-                request.client.host if request.client else ""):
-            return x_real_ip.strip()
+        if self.trust_x_forwarded_for and (sent_by_proxy or not self.trusted_proxies):
+            chain = ",".join(request.headers.getlist("X-Forwarded-For"))
+            forwarded = self._parse_x_forwarded_for(chain)
+            if forwarded:
+                return forwarded
 
-        if request.client:
-            return request.client.host
+        if self.trusted_proxies and sent_by_proxy:
+            real_ip = _parse_forwarded_entry(request.headers.get("X-Real-IP", ""))
+            if real_ip:
+                return str(real_ip)
 
-        return "0.0.0.0"
+        return peer or UNKNOWN_ADDRESS
 
-    def _parse_x_forwarded_for(self, header: str, request: Request) -> str:
+    def _parse_x_forwarded_for(self, chain: str) -> str | None:
         """
         Parse X-Forwarded-For header safely
 
-        Uses rightmost-trusted approach: walk backwards through
-        the chain and return the first IP not in trusted proxies
+        Every proxy appends the address that contacted it, so the
+        chain is read from the right and ends at the first address
+        that is not a trusted proxy. An entry that is not an address
+        ends it as well: whatever comes before was sent by the client.
         """
-        ips = [ip.strip() for ip in header.split(",")]
+        client = None
 
-        if not self.trusted_proxies:
-            return ips[0]
+        for entry in reversed(chain.split(",")):
+            address = _parse_forwarded_entry(entry)
+            if address is None:
+                return None
 
-        for ip in reversed(ips):
-            if ip not in self.trusted_proxies:
-                return ip
+            client = str(address)
+            if not self._is_trusted_proxy(address):
+                break
 
-        return ips[0] if ips else (request.client.host if request.client else "0.0.0.0")
+        return client
 
-    def _is_trusted_proxy(self, ip: str) -> bool:
+    def _is_trusted_proxy(self, address: IPv4Address | IPv6Address | None) -> bool:
         """
-        Check if IP is in trusted proxies list
+        Check if an address belongs to a trusted proxy
         """
-        return ip in self.trusted_proxies
+        return address is not None and any(
+            address in network for network in self.trusted_proxies
+        )
 
     def _normalize_ip(self, ip_str: str) -> str:
         """
@@ -108,17 +182,13 @@ class IPExtractor:
         IPv6 addresses are normalized to their /64 network prefix
         since users typically control entire /64 blocks.
         """
-        try:
-            addr = ip_address(ip_str)
-        except ValueError:
+        addr = _parse_address(ip_str)
+        if addr is None:
             return ip_str
 
         if isinstance(addr, IPv6Address):
-            if addr.ipv4_mapped:
-                return str(addr.ipv4_mapped)
-
             network = ip_network(
-                f"{ip_str}/{self.ipv6_prefix_length}",
+                f"{addr}/{self.ipv6_prefix_length}",
                 strict = False,
             )
             return str(network.network_address)

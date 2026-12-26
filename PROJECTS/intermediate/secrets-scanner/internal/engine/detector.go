@@ -10,14 +10,19 @@ catches high-entropy strings not covered by any specific rule. Both phases
 call FilterFinding to drop false positives. Already-caught findings on the
 same line are checked to avoid double-reporting.
 
+The base64 alphabet contains = and _, so an unquoted NAME=value is one token
+to the entropy scan. The name counts towards the length and entropy that make
+a token a candidate, but only the value is filtered and reported, and only if
+it would qualify without the name or mixes letters and digits like random text.
+
 Key exports:
   Detector - wraps a Registry and applies detection to a single Chunk
   NewDetector - constructs a Detector
 
 Connects to:
   engine/filter.go - calls FilterFinding and HasAssignmentOperator
-  rules/registry.go - calls MatchKeywords; reads charset constants
-  rules/entropy.go - calls ShannonEntropy, DetectCharset, ExtractHighEntropyTokens
+  rules/registry.go - calls MatchKeywords, IsDisabled, and Allowlist
+  rules/entropy.go - calls ShannonEntropy and ExtractHighEntropyTokens
   engine/pipeline.go - calls Detector.Detect() per chunk
 */
 
@@ -70,32 +75,19 @@ func (d *Detector) Detect(chunk types.Chunk) []types.Finding { //nolint:gocognit
 					LineNumber:  chunk.LineStart + i,
 					LineContent: line,
 					CommitSHA:   chunk.CommitSHA,
+					CommitIndex: chunk.CommitIndex,
 					Author:      chunk.Author,
 					CommitDate:  chunk.CommitDate,
 				}
 
 				if rule.Entropy != nil {
-					charset := rules.DetectCharset(secret)
-					var charsetStr string
-					switch charset {
-					case rules.CharsetNameHex:
-						charsetStr = rules.HexCharset
-					case rules.CharsetNameBase64:
-						charsetStr = rules.Base64Charset
-					default:
-						charsetStr = rules.AlphanumericCharset
-					}
-					entropy := rules.ShannonEntropy(
-						secret, charsetStr,
-					)
-					finding.Entropy = entropy
-
-					if entropy < *rule.Entropy {
+					finding.Entropy = rules.ShannonEntropy(secret)
+					if finding.Entropy < *rule.Entropy {
 						continue
 					}
 				}
 
-				if !FilterFinding(&finding, rule) {
+				if !d.accepts(&finding, rule) {
 					continue
 				}
 
@@ -112,6 +104,13 @@ func (d *Detector) Detect(chunk types.Chunk) []types.Finding { //nolint:gocognit
 	return findings
 }
 
+func (d *Detector) accepts(
+	finding *types.Finding, rule *types.Rule,
+) bool {
+	return FilterFinding(finding, rule) &&
+		!matchesAllowlist(finding, d.registry.Allowlist())
+}
+
 var entropyCharsets = []struct {
 	charset   string
 	threshold float64
@@ -125,9 +124,12 @@ func (d *Detector) detectHighEntropy(
 	lines []string,
 	existing []types.Finding,
 ) []types.Finding {
-	var findings []types.Finding
-	dummyRule := &types.Rule{}
+	rule := rules.EntropyRule
+	if d.registry.IsDisabled(rule.ID) {
+		return nil
+	}
 
+	var findings []types.Finding
 	for i, line := range lines {
 		if !HasAssignmentOperator(line) {
 			continue
@@ -139,33 +141,33 @@ func (d *Detector) detectHighEntropy(
 				line, cs.charset, cs.threshold, 20,
 			)
 			for _, token := range tokens {
-				if isAlreadyCaught(
-					token.Value, lineNum, existing,
-				) {
+				secret := assignedValue(token.Value)
+				entropy := rules.ShannonEntropy(secret)
+				if entropy < cs.threshold && !hasRandomPart(secret) {
 					continue
 				}
-				if isAlreadyCaught(
-					token.Value, lineNum, findings,
-				) {
+				if isAlreadyCaught(secret, lineNum, existing) ||
+					isAlreadyCaught(secret, lineNum, findings) {
 					continue
 				}
 
 				finding := types.Finding{
-					RuleID:      "high-entropy-string",
-					Description: "High Entropy String",
-					Severity:    types.SeverityMedium,
+					RuleID:      rule.ID,
+					Description: rule.Description,
+					Severity:    rule.Severity,
 					Match:       token.Value,
-					Secret:      token.Value,
-					Entropy:     token.Entropy,
+					Secret:      secret,
+					Entropy:     entropy,
 					FilePath:    chunk.FilePath,
 					LineNumber:  lineNum,
 					LineContent: line,
 					CommitSHA:   chunk.CommitSHA,
+					CommitIndex: chunk.CommitIndex,
 					Author:      chunk.Author,
 					CommitDate:  chunk.CommitDate,
 				}
 
-				if !FilterFinding(&finding, dummyRule) {
+				if !d.accepts(&finding, rule) {
 					continue
 				}
 
@@ -175,6 +177,11 @@ func (d *Detector) detectHighEntropy(
 	}
 
 	return findings
+}
+
+func assignedValue(token string) string {
+	unpadded := strings.TrimRight(token, "=")
+	return token[strings.LastIndexByte(unpadded, '=')+1:]
 }
 
 func isAlreadyCaught(
@@ -193,11 +200,11 @@ func isAlreadyCaught(
 func extractSecret(
 	line string, loc []int, group int,
 ) string {
-	if group > 0 && len(loc) > group*2+1 {
-		start := loc[group*2]
-		end := loc[group*2+1]
-		if start >= 0 && end >= 0 {
-			return line[start:end]
+	if group > 0 {
+		for i := group * 2; i+1 < len(loc); i += 2 {
+			if loc[i] >= 0 {
+				return line[loc[i]:loc[i+1]]
+			}
 		}
 	}
 	if len(loc) >= 2 {

@@ -23,18 +23,21 @@
 
 - Multi-format binary parsing (ELF, PE, Mach-O) with section analysis and import table extraction
 - YARA rule scanning with 14 built-in detection rules for malware, packers, and crypto patterns
-- x86/x86_64 disassembly with control flow graph generation from entry points and symbol tables
+- x86/x86_64 disassembly with control flow graph generation from entry points, exports, and symbol tables
 - Shannon entropy analysis for detecting packed or encrypted sections
 - 8-category threat scoring system (max 100 points) with MITRE ATT&CK technique mapping
+- Results cached by SHA-256, and analyzed again on the next upload once the rules or the scoring have changed
 - Pass-based analysis pipeline with topological ordering and dependency resolution
+- One process per upload with a memory and time limit, so a file built to crash the parser does not take the server down
 
 ## Quick Start
 
 ```bash
+cp .env.example .env
 docker compose up -d
 ```
 
-Visit `http://localhost:22784`
+Visit `http://localhost:22784`. The port is bound to `127.0.0.1`, so the page opens only on the machine that runs it. [Common Issues](learn/00-OVERVIEW.md#common-issues) says how to change that.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.

@@ -745,7 +745,7 @@ X3DH authenticates with Diffie-Hellman and not with signatures. DH1 combines Ali
 
 **Why it matters:** The biggest UX problem with E2E encryption is that losing your device means losing your message history forever. In this project, signing out is enough, and so is a browser that clears the site's data by itself. This is inevitable if key material only exists in one place.
 
-WhatsApp's encrypted backups use a random key, which the user either keeps as a 64-digit number or protects with a password. In the second case, the key sits in a hardware security module that allows only a limited number of guesses. Signal's backups use a 64-character recovery key that is shown to the user and that Signal never sees. Both approaches have tradeoffs.
+WhatsApp's encrypted backups use a random key, which the user keeps as a 64-digit hexadecimal number or protects with a password or, since late 2025, a passkey. With a password, the key sits in a hardware security module that allows only a limited number of guesses. Signal's backups use a 64-character recovery key that is shown to the user and that Signal never sees. Both approaches have tradeoffs.
 
 **Planning questions you must answer before writing code:**
 

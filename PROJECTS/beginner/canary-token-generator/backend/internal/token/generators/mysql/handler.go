@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/clientip"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 )
@@ -37,15 +39,23 @@ type EventRecorder interface {
 }
 
 type Handler struct {
-	tokens TokenLookup
-	events EventRecorder
+	tokens      TokenLookup
+	events      EventRecorder
+	connections atomic.Uint32
 }
 
 func NewHandler(tokens TokenLookup, events EventRecorder) *Handler {
-	return &Handler{tokens: tokens, events: events}
+	h := &Handler{tokens: tokens, events: events}
+	h.connections.Store(randomConnectionCount())
+	return h
 }
 
 func (h *Handler) HandleConnection(ctx context.Context, conn net.Conn) {
+	ctx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		connectionDeadline,
+	)
+	defer cancel()
 	defer func() {
 		if err := conn.Close(); err != nil {
 			slog.WarnContext(ctx, "mysql: close connection", "error", err)
@@ -66,53 +76,45 @@ func (h *Handler) HandleConnection(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	if !strings.HasPrefix(auth.Username, mysqlUsernamePrefix) {
-		return
-	}
-	tokenID := strings.TrimPrefix(auth.Username, mysqlUsernamePrefix)
-
-	tok, err := h.tokens.GetByID(ctx, tokenID)
-	if err != nil || tok == nil {
-		return
-	}
-
 	sourceHost := remoteHost(conn)
-
-	if h.events != nil {
-		if recErr := h.recordEvent(ctx, tok, sourceHost, auth); recErr != nil {
-			slog.WarnContext(
-				ctx,
-				"mysql: record event",
-				"error", recErr,
-				"token_id", tok.ID,
-			)
-		}
+	if tokenID, ok := strings.CutPrefix(
+		auth.Username,
+		mysqlUsernamePrefix,
+	); ok {
+		h.recordHit(ctx, tokenID, sourceHost, auth)
 	}
 
-	if wErr := h.writeAccessDenied(
-		conn,
-		auth.Username,
-		sourceHost,
-	); wErr != nil {
-		slog.WarnContext(
-			ctx,
-			"mysql: write err packet",
-			"error", wErr,
-			"token_id", tok.ID,
-		)
+	if err := h.writeAccessDenied(conn, auth, sourceHost); err != nil {
+		slog.WarnContext(ctx, "mysql: write err packet", "error", err)
+	}
+}
+
+func (h *Handler) recordHit(
+	ctx context.Context,
+	tokenID, sourceHost string,
+	auth *ClientAuth,
+) {
+	tok, err := h.tokens.GetByID(ctx, tokenID)
+	if err != nil {
+		slog.WarnContext(ctx, "mysql: token lookup",
+			"error", err, "token_id", tokenID)
+		return
+	}
+	if tok == nil || h.events == nil {
+		return
+	}
+	if err := h.recordEvent(ctx, tok, sourceHost, auth); err != nil {
+		slog.WarnContext(ctx, "mysql: record event",
+			"error", err, "token_id", tok.ID)
 	}
 }
 
 func (h *Handler) writeHandshake(conn net.Conn) error {
-	connID, err := NewRandomConnectionID()
-	if err != nil {
-		return fmt.Errorf("connection id: %w", err)
-	}
 	authData, err := NewRandomAuthData()
 	if err != nil {
 		return fmt.Errorf("auth data: %w", err)
 	}
-	pkt, err := BuildHandshakeV10(connID, authData)
+	pkt, err := BuildHandshakeV10(h.connections.Add(1), authData)
 	if err != nil {
 		return fmt.Errorf("build handshake: %w", err)
 	}
@@ -124,9 +126,10 @@ func (h *Handler) writeHandshake(conn net.Conn) error {
 
 func (h *Handler) writeAccessDenied(
 	conn net.Conn,
-	username, sourceHost string,
+	auth *ClientAuth,
+	sourceHost string,
 ) error {
-	pkt, err := BuildAccessDeniedErr(username, sourceHost)
+	pkt, err := BuildAccessDeniedErr(auth, sourceHost)
 	if err != nil {
 		return fmt.Errorf("build err packet: %w", err)
 	}
@@ -178,9 +181,9 @@ func remoteHost(conn net.Conn) string {
 	if addr == nil {
 		return ""
 	}
-	host, _, err := net.SplitHostPort(addr.String())
-	if err != nil {
+	ip, ok := clientip.Parse(addr.String())
+	if !ok {
 		return addr.String()
 	}
-	return host
+	return ip.String()
 }

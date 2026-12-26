@@ -1,7 +1,7 @@
 // ©AngelaMos | 2026
 // SpaceWeatherPanel.tsx
 
-import { useSpaceWeather } from '@/api/hooks'
+import { useCollectorStatus, useSpaceWeather } from '@/api/hooks'
 import { Panel } from './Panel'
 import styles from './SpaceWeatherPanel.module.scss'
 
@@ -17,7 +17,6 @@ const KP_SEGMENT_KEYS = [
   'kp-8',
 ] as const
 const KP_ELEVATED_THRESHOLD = 7
-const STALE_AFTER_MS = 600_000
 const KP_DECIMALS = 1
 const DENSITY_DECIMALS = 2
 const XRAY_FLUX_DECIMALS = 1
@@ -25,10 +24,8 @@ const XRAY_ELEVATED_PATTERN = /^[MX]/
 
 export function SpaceWeatherPanel(): React.ReactElement {
   const sw = useSpaceWeather()
+  const { isStale, lastTickAt } = useCollectorStatus('swpc')
 
-  const lastTickAt = sw.ts ? new Date(sw.ts).getTime() : undefined
-  const isStaleByTime =
-    lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
   const kpElevated = sw.kp !== undefined && sw.kp >= KP_ELEVATED_THRESHOLD
   const xrayElevated =
     sw.xray_class !== undefined && XRAY_ELEVATED_PATTERN.test(sw.xray_class)
@@ -40,7 +37,7 @@ export function SpaceWeatherPanel(): React.ReactElement {
       accent="spacewx"
       rawHref="https://services.swpc.noaa.gov/"
       rawLabel="NOAA SWPC"
-      isStale={lastTickAt === undefined ? undefined : isStaleByTime}
+      isStale={isStale}
       lastTickAt={lastTickAt}
       batch
     >

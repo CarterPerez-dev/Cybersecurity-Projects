@@ -23,7 +23,7 @@ type Repository interface {
 	UpdatePassword(ctx context.Context, id, passwordHash string) error
 	UpdateEmail(ctx context.Context, id, email string) error
 	IncrementTokenVersion(ctx context.Context, id string) error
-	SoftDelete(ctx context.Context, id string) error
+	Delete(ctx context.Context, id string) error
 	List(ctx context.Context, params ListUsersParams) ([]User, int, error)
 	ExistsByEmail(ctx context.Context, email string) (bool, error)
 }
@@ -63,9 +63,9 @@ func (r *repository) Create(ctx context.Context, user *User) error {
 func (r *repository) GetByID(ctx context.Context, id string) (*User, error) {
 	query := `
 		SELECT id, email, password_hash, name, role, tier, token_version,
-		       created_at, updated_at, deleted_at
+		       created_at, updated_at
 		FROM users
-		WHERE id = $1 AND deleted_at IS NULL`
+		WHERE id = $1`
 
 	var user User
 	err := r.db.GetContext(ctx, &user, query, id)
@@ -85,9 +85,9 @@ func (r *repository) GetByEmail(
 ) (*User, error) {
 	query := `
 		SELECT id, email, password_hash, name, role, tier, token_version,
-		       created_at, updated_at, deleted_at
+		       created_at, updated_at
 		FROM users
-		WHERE email = $1 AND deleted_at IS NULL`
+		WHERE email = $1`
 
 	var user User
 	err := r.db.GetContext(ctx, &user, query, email)
@@ -105,7 +105,7 @@ func (r *repository) Update(ctx context.Context, user *User) error {
 	query := `
 		UPDATE users
 		SET name = $2, role = $3, tier = $4, updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL
+		WHERE id = $1
 		RETURNING updated_at`
 
 	err := r.db.GetContext(ctx, &user.UpdatedAt, query,
@@ -131,7 +131,7 @@ func (r *repository) UpdatePassword(
 	query := `
 		UPDATE users
 		SET password_hash = $2, updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL`
+		WHERE id = $1`
 
 	result, err := r.db.ExecContext(ctx, query, id, passwordHash)
 	if err != nil {
@@ -154,7 +154,7 @@ func (r *repository) UpdateEmail(ctx context.Context, id, email string) error {
 	query := `
 		UPDATE users
 		SET email = $2, updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL`
+		WHERE id = $1`
 
 	result, err := r.db.ExecContext(ctx, query, id, email)
 	if err != nil {
@@ -181,7 +181,7 @@ func (r *repository) IncrementTokenVersion(
 	query := `
 		UPDATE users
 		SET token_version = token_version + 1, updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL`
+		WHERE id = $1`
 
 	result, err := r.db.ExecContext(ctx, query, id)
 	if err != nil {
@@ -200,11 +200,10 @@ func (r *repository) IncrementTokenVersion(
 	return nil
 }
 
-func (r *repository) SoftDelete(ctx context.Context, id string) error {
-	query := `
-		UPDATE users
-		SET deleted_at = NOW(), updated_at = NOW()
-		WHERE id = $1 AND deleted_at IS NULL`
+// Delete removes the account. The foreign keys on it cascade, so its rules,
+// channels, history and sessions go with it.
+func (r *repository) Delete(ctx context.Context, id string) error {
+	query := `DELETE FROM users WHERE id = $1`
 
 	result, err := r.db.ExecContext(ctx, query, id)
 	if err != nil {
@@ -227,13 +226,9 @@ func (r *repository) List(
 	ctx context.Context,
 	params ListUsersParams,
 ) ([]User, int, error) {
-	params.Normalize()
-
-	var conditions []string
+	conditions := []string{"true"}
 	var args []any
 	argIdx := 1
-
-	conditions = append(conditions, "deleted_at IS NULL")
 
 	if params.Search != "" {
 		conditions = append(conditions, fmt.Sprintf(
@@ -268,7 +263,7 @@ func (r *repository) List(
 
 	query := fmt.Sprintf(`
 		SELECT id, email, name, role, tier, token_version,
-		       created_at, updated_at, deleted_at
+		       created_at, updated_at
 		FROM users
 		WHERE %s
 		ORDER BY created_at DESC
@@ -289,7 +284,7 @@ func (r *repository) ExistsByEmail(
 	ctx context.Context,
 	email string,
 ) (bool, error) {
-	query := `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1 AND deleted_at IS NULL)`
+	query := `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)`
 
 	var exists bool
 	if err := r.db.GetContext(ctx, &exists, query, email); err != nil {

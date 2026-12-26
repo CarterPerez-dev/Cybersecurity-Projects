@@ -13,6 +13,12 @@ from collections.abc import Callable
 class DetectionRule:
     """
     A single detection rule combining regex, validation, and context
+
+    A pattern that also covers the label in front of a value names the
+    value itself with a group called "value". Set boost_needs_context for
+    a number that means little without its label. Until a context keyword
+    is found, its checksum counts for nothing, and a finding nearby does
+    not lift it over the reporting threshold.
     """
     rule_id: str
     rule_name: str
@@ -20,14 +26,16 @@ class DetectionRule:
     base_score: float
     context_keywords: list[str] = field(default_factory = list)
     validator: Callable[[str], bool] | None = None
+    boost_needs_context: bool = False
     compliance_frameworks: list[str] = field(default_factory = list)
-    severity_override: str | None = None
 
 
 @dataclass(frozen = True, slots = True)
 class DetectorMatch:
     """
     A raw match from a detector before scoring
+
+    The pending boost is added once a context keyword is found.
     """
     rule_id: str
     rule_name: str
@@ -37,6 +45,8 @@ class DetectorMatch:
     score: float
     context_keywords: list[str] = field(default_factory = list)
     compliance_frameworks: list[str] = field(default_factory = list)
+    boost_needs_context: bool = False
+    pending_boost: float = 0.0
 
 
 class Detector(Protocol):

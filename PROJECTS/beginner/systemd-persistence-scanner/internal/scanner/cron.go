@@ -5,8 +5,12 @@ cron.go
 Scans all cron locations for persistence indicators
 
 Checks per-user crontabs, system crontab, cron.d drop-ins, periodic
-cron directories, and anacron. Parses crontab entries to extract
-commands and runs them through the suspicious pattern engine.
+cron directories, and anacron. Each kind of file puts a different
+number of fields in front of the command: a system crontab has a user
+column that a per-user crontab lacks, an anacrontab has a period, a
+delay and a job name, and the periodic directories hold plain scripts.
+Runs the commands, and any environment settings around them, through
+the suspicious pattern engine, and flags files that any user can edit.
 
 MITRE ATT&CK:
   T1053.003 - Scheduled Task/Job: Cron
@@ -15,6 +19,7 @@ MITRE ATT&CK:
 package scanner
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/CarterPerez-dev/sentinel/pkg/types"
@@ -23,20 +28,31 @@ import (
 const (
 	cronScannerName = "cron"
 	mitreCron       = "T1053.003"
+	cronTitle       = "Suspicious cron entry: "
 )
 
-var cronDirs = []string{
-	"/etc/cron.d",
-	"/etc/cron.daily",
+const (
+	nicknameFields      = 1
+	anacrontabFields    = 3
+	userCrontabFields   = 5
+	systemCrontabFields = 6
+)
+
+var cronScriptDirs = []string{
 	"/etc/cron.hourly",
+	"/etc/cron.daily",
 	"/etc/cron.weekly",
 	"/etc/cron.monthly",
+	"/etc/cron.yearly",
 }
 
 var cronSpoolDirs = []string{
 	"/var/spool/cron/crontabs",
+	"/var/spool/cron/tabs",
 	"/var/spool/cron",
 }
+
+var cronAssignment = regexp.MustCompile(`^\s*[^\s=]+\s*=`)
 
 func init() {
 	Register(&CronScanner{})
@@ -49,55 +65,72 @@ func (c *CronScanner) Name() string {
 }
 
 func (c *CronScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
-	var findings []types.Finding
-
-	etcCrontab := ResolveRoot(root, "/etc/crontab")
+	findings := c.scanCrontab(
+		root, "/etc/crontab", systemCrontabFields,
+	)
 	findings = append(
 		findings,
-		c.scanCrontab(etcCrontab)...,
+		c.scanCrontab(
+			root, "/etc/anacrontab", anacrontabFields,
+		)...,
 	)
 
-	anacrontab := ResolveRoot(root, "/etc/anacrontab")
 	findings = append(
 		findings,
-		c.scanCrontab(anacrontab)...,
+		c.scanDir(root, "/etc/cron.d", systemCrontabFields)...,
 	)
-
-	for _, dir := range cronDirs {
-		resolved := ResolveRoot(root, dir)
-		for _, path := range ListFiles(resolved) {
-			findings = append(
-				findings,
-				c.scanCrontab(path)...,
-			)
-			findings = append(
-				findings,
-				c.checkPermissions(path)...,
-			)
-		}
+	for _, dir := range cronScriptDirs {
+		findings = append(findings, c.scanScripts(root, dir)...)
 	}
-
 	for _, dir := range cronSpoolDirs {
-		resolved := ResolveRoot(root, dir)
-		for _, path := range ListFiles(resolved) {
-			findings = append(
-				findings,
-				c.scanCrontab(path)...,
-			)
-		}
+		findings = append(
+			findings,
+			c.scanDir(root, dir, userCrontabFields)...,
+		)
 	}
 
 	return findings
 }
 
-func (c *CronScanner) scanCrontab(
-	path string,
+func (c *CronScanner) scanDir(
+	root *Root, dir string, leading int,
 ) []types.Finding {
-	lines := ReadLines(path)
-	if lines == nil {
-		return nil
+	var findings []types.Finding
+	for _, path := range root.ListFiles(dir) {
+		findings = append(
+			findings,
+			c.scanCrontab(root, path, leading)...,
+		)
+	}
+	return findings
+}
+
+func (c *CronScanner) scanScripts(
+	root *Root, dir string,
+) []types.Finding {
+	var findings []types.Finding
+	for _, path := range root.ListFiles(dir) {
+		for _, f := range ScanFileForPatterns(
+			root, path, cronScannerName, mitreCron,
+		) {
+			f.Title = cronTitle + f.Title
+			findings = append(findings, f)
+		}
+		findings = append(
+			findings, c.checkPermissions(root, path)...,
+		)
+	}
+	return findings
+}
+
+func (c *CronScanner) scanCrontab(
+	root *Root, path string, leading int,
+) []types.Finding {
+	lines := root.ReadLines(path)
+	if leading == anacrontabFields {
+		lines = joinContinuations(lines, " ")
 	}
 
 	var findings []types.Finding
@@ -106,9 +139,9 @@ func (c *CronScanner) scanCrontab(
 			continue
 		}
 
-		cmd := extractCronCommand(line)
+		cmd := extractCronCommand(line, leading)
 		if cmd == "" {
-			continue
+			cmd = line
 		}
 
 		matched, sev, label := MatchLine(cmd)
@@ -116,49 +149,20 @@ func (c *CronScanner) scanCrontab(
 			findings = append(findings, types.Finding{
 				Scanner:  cronScannerName,
 				Severity: sev,
-				Title:    "Suspicious cron entry: " + label,
+				Title:    cronTitle + label,
 				Path:     path,
 				Evidence: strings.TrimSpace(line),
 				MITRE:    mitreCron,
 			})
 		}
 	}
-	return findings
-}
-
-func extractCronCommand(line string) string {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-		return ""
-	}
-
-	firstField := strings.Fields(trimmed)[0]
-	if strings.Contains(firstField, "=") {
-		return ""
-	}
-
-	if strings.HasPrefix(trimmed, "@") {
-		parts := strings.Fields(trimmed)
-		if len(parts) >= 2 {
-			return strings.Join(parts[1:], " ")
-		}
-		return ""
-	}
-
-	fields := strings.Fields(trimmed)
-	if len(fields) >= 7 {
-		return strings.Join(fields[6:], " ")
-	}
-	if len(fields) >= 6 {
-		return strings.Join(fields[5:], " ")
-	}
-	return trimmed
+	return append(findings, c.checkPermissions(root, path)...)
 }
 
 func (c *CronScanner) checkPermissions(
-	path string,
+	root *Root, path string,
 ) []types.Finding {
-	if !IsWorldWritable(path) {
+	if !root.IsWorldWritable(path) {
 		return nil
 	}
 
@@ -170,4 +174,19 @@ func (c *CronScanner) checkPermissions(
 		Evidence: "Any user can modify this cron entry",
 		MITRE:    mitreCron,
 	}}
+}
+
+func extractCronCommand(line string, leading int) string {
+	if IsCommentOrEmpty(line) || cronAssignment.MatchString(line) {
+		return ""
+	}
+
+	fields := strings.Fields(line)
+	if strings.HasPrefix(fields[0], "@") {
+		leading = nicknameFields
+	}
+	if len(fields) <= leading {
+		return strings.TrimSpace(line)
+	}
+	return strings.Join(fields[leading:], " ")
 }

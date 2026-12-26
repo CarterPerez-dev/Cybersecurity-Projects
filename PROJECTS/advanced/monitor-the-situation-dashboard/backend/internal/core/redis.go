@@ -27,6 +27,7 @@ func NewRedis(ctx context.Context, cfg config.RedisConfig) (*Redis, error) {
 	opts.MinIdleConns = cfg.MinIdleConns
 	opts.PoolTimeout = 30 * time.Second
 	opts.ConnMaxIdleTime = 5 * time.Minute
+	opts.ContextTimeoutEnabled = true
 
 	client := redis.NewClient(opts)
 

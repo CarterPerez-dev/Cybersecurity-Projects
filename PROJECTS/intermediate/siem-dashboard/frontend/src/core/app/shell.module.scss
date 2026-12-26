@@ -81,10 +81,10 @@ $header-height: 56px;
   height: 20px;
   color: $accent;
   flex-shrink: 0;
-  
+
   .sidebar.collapsed & {
     display: none;
-  }  
+  }
 }
 
 .logo {
@@ -316,6 +316,15 @@ $header-height: 56px;
   display: flex;
   align-items: center;
   gap: $space-3;
+}
+
+.live {
+  font-size: $font-size-sm;
+  color: $text-muted;
+
+  &.connected {
+    color: $text-light;
+  }
 }
 
 .avatar {

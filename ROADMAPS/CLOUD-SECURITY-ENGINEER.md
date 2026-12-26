@@ -18,11 +18,11 @@ Cloud Security Engineers design, implement, and maintain security controls for c
 |-------|--------------|--------------|------|
 | **Foundation** | **Security+** | CompTIA | [Website](https://www.comptia.org/certifications/security) |
 | **AWS Cloud Security** | **AWS Security Specialty** | AWS | [Website](https://aws.amazon.com/certification/certified-security-specialty/) |
-| **Azure Cloud Security** | **Azure Security Engineer** | Microsoft | [Website](https://learn.microsoft.com/en-us/certifications/azure-security-engineer/) |
+| **Azure Cloud Security** | **Cloud and AI Security Engineer** (replaces Azure Security Engineer) | Microsoft | [Website](https://learn.microsoft.com/en-us/credentials/certifications/cloud-and-ai-security-engineer-associate/) |
 | **Vendor-Neutral** | **CCSK** | Cloud Security Alliance | [Website](https://cloudsecurityalliance.org/education/ccsk) |
-| **Advanced** | **CCSP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CCSP) |
+| **Advanced** | **CCSP** | ISC2 | [Website](https://www.isc2.org/Certifications/CCSP) |
 | **Advanced Practice** | **SecurityX** (formerly CASP+) | CompTIA | [Website](https://www.comptia.org/certifications/securityx) |
-| **Expert/Management** | **CISSP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CISSP) |
+| **Expert/Management** | **CISSP** | ISC2 | [Website](https://www.isc2.org/Certifications/CISSP) |
 
 ---
 
@@ -44,23 +44,24 @@ Build fundamental security knowledge:
 - Linux fundamentals
 
 ### Phase 2: Cloud Platform Specialization (4-8 months)
-**Target:** AWS Security Specialty OR Azure Security Engineer
+**Target:** AWS Security Specialty OR Microsoft Cloud and AI Security Engineer
 
 Choose your primary cloud platform:
 
 **AWS Security Specialty:**
 - Incident response in AWS
-- Logging and monitoring
+- Detection, logging, and monitoring
 - Infrastructure security
 - Identity and access management
 - Data protection
+- Security foundations and governance
 - AWS security services (GuardDuty, Security Hub, etc.)
 
-**Azure Security Engineer:**
-- Manage identity and access
-- Secure networking
-- Secure compute, storage, and databases
-- Manage security operations
+**Microsoft Cloud and AI Security Engineer:**
+- Manage identity, access, and governance
+- Secure storage, databases, and networking
+- Secure compute
+- Manage and monitor security posture
 - Azure security services (Sentinel, Defender, etc.)
 
 **Resources:**
@@ -78,8 +79,10 @@ Master cloud security fundamentals:
 - Governance and enterprise risk
 - Legal and compliance
 - Information management and data security
-- Interoperability and portability
-- Traditional security in cloud
+- Organization management
+- Identity and access management
+- Security monitoring
+- Infrastructure and networking
 - Cloud application security
 - Incident response
 - Virtualization and containers
@@ -87,7 +90,7 @@ Master cloud security fundamentals:
 
 **Resources:**
 - Cloud Security Alliance materials
-- CSA Security Guidance
+- CCSK v5 Study Guide and CSA Security Guidance
 - Multi-cloud security patterns
 
 ### Phase 4: Advanced Cloud Security (2-3 years experience)
@@ -238,10 +241,10 @@ Total time to senior level: **4-6 years** with hands-on cloud security implement
 ## Related Projects
 
 Build cloud security skills with these projects:
-- [Cloud Asset Inventory](../SYNOPSES/intermediate/Cloud.Asset.Inventory.md)
-- [Cloud Security Posture Management](../SYNOPSES/advanced/Cloud.Security.Posture.Management.md)
-- [Container Security Scanner](../SYNOPSES/intermediate/Container.Security.Scanner.md)
 - [Docker Security Audit](../PROJECTS/intermediate/docker-security-audit)
+- [SBOM Generator & Vulnerability Matcher](../PROJECTS/intermediate/sbom-generator-vulnerability-matcher)
+- [Container Security Scanner](../SYNOPSES/intermediate/Container.Security.Scanner.md)
+- [Cloud Security Compliance Dashboard](../SYNOPSES/advanced/Cloud.Security.Compliance.Dashboard.md)
 
 ---
 

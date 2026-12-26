@@ -5,24 +5,59 @@ secrets.go
 Secret detection patterns, sensitive env names, and Shannon entropy
 analysis
 
-SecretPatterns covers 80+ regex patterns for cloud providers (AWS,
+SecretPatterns covers 100+ regex patterns for cloud providers (AWS,
 GCP, Azure), CI/CD platforms, payment processors, AI APIs, databases,
 and generic credentials. SensitiveEnvNames is a lookup set for
 variable names that should never hold hardcoded values. Entropy
-functions catch secrets that don't match any known pattern.
+functions catch secrets that don't match any known pattern. They only
+judge strings shaped like a token: URLs and option lists can score just
+as high, but contain spaces, colons, or variables.
+
+Entropy per character is never more than the binary logarithm of the
+length. A limit of 4.5 is out of reach up to 22 characters, and of random
+tokens with 32 letters and digits a third still misses it. What gives a
+random token away at any length is that it keeps changing between upper
+case, lower case, and digits. Names, versions, and paths do so far less
+often, and hex has only one case, so checksums stay quiet and hex keys
+are found by pattern or name alone.
+
+A pattern must not match a checksum or a UUID. A token without a prefix
+of its own can only be told apart by the variable that holds it.
+
+A name counts as sensitive when it holds a credential (DB_PASSWORD), not
+when it says something about one (PASSWORD_MIN_LENGTH) or where to find
+one (POSTGRES_PASSWORD_FILE). KEY, AUTH, PASS, and PWD are too common
+inside other names to count anywhere. They have to come last, except for
+words that say which one it is or how it is encoded (SIGNING_KEY_V2,
+JWT_KEY_BASE64).
+
+A value counts unless it is empty, a switch, a file name, or an address.
+An address counts if it has a password, in front of the host or as a
+parameter. For http and https a path or a parameter is enough, because
+that is where webhooks have their token. Base64 has slashes too, so a
+value with other signs of base64 is not taken for a path.
+
+An address in the parameter of another one is not followed. It would mean
+reading the rest of the value again for every level, and a hostile file
+can have thousands of levels. A password in front of any of the hosts is
+found anyway, because that pattern searches the whole value.
 
 Key exports:
   SecretPatterns - slice of compiled regex patterns with type and
 description
   SensitiveEnvNames - set of environment variable names to flag
-  DetectSecrets - scans a string against all patterns
-  IsSensitiveEnvName - checks against known sensitive names with substring
-fallback
+  DetectSecrets - returns the patterns that match any of the given texts
+  IsSensitiveEnvName - checks against known sensitive names and naming
+patterns
+  MayBeSecret - whether a complete value can be a credential
+  HoldsCredential - whether an address, or what is known of it, has a
+password in it
   CalculateEntropy, IsHighEntropyString - Shannon entropy detection
 
 Connects to:
   analyzer/dockerfile.go - scans ENV, ARG, RUN, and LABEL instructions
   analyzer/compose.go - scans service environment variable values
+  analyzer/image.go - scans variables and the build history
   config/constants.go - reads MinSecretLength and MinEntropyForSecret
 */
 
@@ -31,7 +66,9 @@ package rules
 import (
 	"math"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 type SecretType string
@@ -69,12 +106,20 @@ type SecretPattern struct {
 	Description string
 }
 
+const (
+	assignedPassword = `(?:password|passwd|pwd)['"]?(?:=|\s+=\s*|\s*:\s*)['"]?`
+	passwordOption   = `--(?:password|passwd|pwd)\s+['"]?`
+	netrcPassword    = `\blogin\s+\S+\s+password\s+['"]?`
+	quotedPassword   = `(?:^|[^\w-])password\s+['"]`
+	literalPassword  = `[^\s'"$/-][^\s'"]{7,}`
+)
+
 var SecretPatterns = []SecretPattern{
 	// ==================== AWS ====================
 	{
 		Type: SecretTypeAWSKey,
 		Pattern: regexp.MustCompile(
-			`(?i)(AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}`,
+			`\b(AKIA|ABIA|ACCA|ASIA)[0-9A-Z]{16}\b`,
 		),
 		Description: "AWS Access Key ID",
 	},
@@ -127,7 +172,7 @@ var SecretPatterns = []SecretPattern{
 		Pattern: regexp.MustCompile(
 			`(?i)azure[_-]?(storage[_-]?)?key\s*[=:]\s*['"]?([A-Za-z0-9+/=]{88})['"]?`,
 		),
-		Description: "Azure Key in variable",
+		Description: "Azure Key",
 	},
 	{
 		Type: SecretTypeAzureKey,
@@ -150,7 +195,7 @@ var SecretPatterns = []SecretPattern{
 		Pattern: regexp.MustCompile(
 			`(?i)github[_-]?token\s*[=:]\s*['"]?([A-Za-z0-9_]{36,255})['"]?`,
 		),
-		Description: "GitHub Token in variable",
+		Description: "GitHub Token",
 	},
 	{
 		Type: SecretTypeGitHub,
@@ -165,11 +210,6 @@ var SecretPatterns = []SecretPattern{
 		Type:        SecretTypeGitLab,
 		Pattern:     regexp.MustCompile(`(?i)glpat-[A-Za-z0-9\-_]{20,}`),
 		Description: "GitLab Personal Access Token",
-	},
-	{
-		Type:        SecretTypeGitLab,
-		Pattern:     regexp.MustCompile(`(?i)glsa-[A-Za-z0-9\-_]{20,}`),
-		Description: "GitLab Service Account Token",
 	},
 	{
 		Type:        SecretTypeGitLab,
@@ -325,7 +365,7 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeDatabase,
 		Pattern: regexp.MustCompile(
-			`(?i)(postgres|postgresql|mysql|mongodb|redis|amqp|mssql):\/\/[^\s'"]+:[^\s'"]+@[^\s'"]+`,
+			`(?i)(?:(?:postgres|postgresql|mysql|mssql)(?:\+\w+)?|mongodb|redis|amqps?):\/\/[^\s'"]+:[^\s'"]+@[^\s'"]+`,
 		),
 		Description: "Database Connection URL with credentials",
 	},
@@ -382,13 +422,6 @@ var SecretPatterns = []SecretPattern{
 		),
 		Description: "Heroku API Key",
 	},
-	{
-		Type: SecretTypeAPIKey,
-		Pattern: regexp.MustCompile(
-			`(?i)HEROKU_API_KEY\s*[=:]\s*['"]?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?`,
-		),
-		Description: "Heroku API Key Variable",
-	},
 
 	// ==================== DigitalOcean ====================
 	{
@@ -401,7 +434,7 @@ var SecretPatterns = []SecretPattern{
 		Pattern: regexp.MustCompile(
 			`(?i)digitalocean[_-]?token\s*[=:]\s*['"]?([a-f0-9]{64})['"]?`,
 		),
-		Description: "DigitalOcean Token Variable",
+		Description: "DigitalOcean Token",
 	},
 
 	// ==================== Linode ====================
@@ -462,13 +495,6 @@ var SecretPatterns = []SecretPattern{
 		),
 		Description: "CircleCI Personal API Token",
 	},
-	{
-		Type: SecretTypeAPIKey,
-		Pattern: regexp.MustCompile(
-			`(?i)CIRCLE_TOKEN\s*[=:]\s*['"]?([a-f0-9]{40})['"]?`,
-		),
-		Description: "CircleCI Token Variable",
-	},
 
 	// ==================== Travis CI ====================
 	{
@@ -477,13 +503,6 @@ var SecretPatterns = []SecretPattern{
 			`(?i)travis[_-]?token\s*[=:]\s*['"]?([A-Za-z0-9\-_]{22})['"]?`,
 		),
 		Description: "Travis CI API Token",
-	},
-	{
-		Type: SecretTypeAPIKey,
-		Pattern: regexp.MustCompile(
-			`(?i)TRAVIS_TOKEN\s*[=:]\s*['"]?([A-Za-z0-9\-_]{22})['"]?`,
-		),
-		Description: "Travis CI Token Variable",
 	},
 
 	// ==================== Buildkite ====================
@@ -570,8 +589,10 @@ var SecretPatterns = []SecretPattern{
 		Description: "PayPal Client Secret",
 	},
 	{
-		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`(?i)A[A-Z0-9]{79}`),
+		Type: SecretTypeAPIKey,
+		Pattern: regexp.MustCompile(
+			`(?i)paypal[_-]?access[_-]?token\s*[=:]\s*['"]?A[A-Z0-9_\-]{79,}`,
+		),
 		Description: "PayPal Access Token",
 	},
 
@@ -609,16 +630,9 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}`,
+			`(?i)postmark[_-]?(api|server)[_-]?token\s*[=:]\s*['"]?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?`,
 		),
-		Description: "Postmark Server Token (Generic UUID format)",
-	},
-	{
-		Type: SecretTypeAPIKey,
-		Pattern: regexp.MustCompile(
-			`(?i)postmark[_-]?api[_-]?token\s*[=:]\s*['"]?([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})['"]?`,
-		),
-		Description: "Postmark API Token",
+		Description: "Postmark Token",
 	},
 
 	// ==================== SparkPost ====================
@@ -667,8 +681,10 @@ var SecretPatterns = []SecretPattern{
 		Description: "Splunk Authentication Token",
 	},
 	{
-		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`Splunk\s+[A-Za-z0-9\-]{73}`),
+		Type: SecretTypeAPIKey,
+		Pattern: regexp.MustCompile(
+			`(?i)Splunk\s+[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}`,
+		),
 		Description: "Splunk HEC Token",
 	},
 
@@ -685,7 +701,7 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)elastic[_-]?api[_-]?key\s*[=:]\s*['"]?([A-Za-z0-9\-_=]{100,})['"]?`,
+			`(?i)elastic[_-]?api[_-]?key\s*[=:]\s*['"]?([A-Za-z0-9\-_=]{60,})['"]?`,
 		),
 		Description: "Elastic API Key",
 	},
@@ -701,9 +717,16 @@ var SecretPatterns = []SecretPattern{
 	{
 		Type: SecretTypeAPIKey,
 		Pattern: regexp.MustCompile(
-			`(?i)grafana[_-]?api[_-]?key\s*[=:]\s*['"]?([A-Za-z0-9\-_=]{100,})['"]?`,
+			`(?i)grafana[_-]?api[_-]?key\s*[=:]\s*['"]?([A-Za-z0-9\-_=]{76,})['"]?`,
 		),
 		Description: "Grafana Cloud API Key",
+	},
+	{
+		Type: SecretTypeAPIKey,
+		Pattern: regexp.MustCompile(
+			`\bglsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}\b`,
+		),
+		Description: "Grafana Service Account Token",
 	},
 	{
 		Type:        SecretTypeAPIKey,
@@ -826,14 +849,14 @@ var SecretPatterns = []SecretPattern{
 	// ==================== HuggingFace ====================
 	{
 		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`hf_[A-Za-z0-9]{38}`),
+		Pattern:     regexp.MustCompile(`\bhf_[A-Za-z0-9]{34}\b`),
 		Description: "HuggingFace Access Token",
 	},
 
 	// ==================== Replicate ====================
 	{
 		Type:        SecretTypeAPIKey,
-		Pattern:     regexp.MustCompile(`r8_[A-Za-z0-9]{40}`),
+		Pattern:     regexp.MustCompile(`\br8_[A-Za-z0-9_\-]{37}\b`),
 		Description: "Replicate API Token",
 	},
 
@@ -987,14 +1010,16 @@ var SecretPatterns = []SecretPattern{
 		Pattern: regexp.MustCompile(
 			`(?i)(api[_-]?key|apikey|api[_-]?secret|apisecret)['":\s=]+[A-Za-z0-9\-_]{32,}`,
 		),
-		Description: "Generic API Key Pattern",
+		Description: "API Key",
 	},
 	{
 		Type: SecretTypePassword,
 		Pattern: regexp.MustCompile(
-			`(?i)(password|passwd|pwd)['":\s=]+[^\s'"]{8,}`,
+			`(?i)(?:` + assignedPassword + `|` + passwordOption +
+				`|` + netrcPassword + `|` + quotedPassword + `)` +
+				literalPassword,
 		),
-		Description: "Generic Password Pattern",
+		Description: "Password",
 	},
 }
 
@@ -1003,7 +1028,6 @@ var SensitiveEnvNames = map[string]struct{}{
 	"PASSWORD":        {},
 	"PASSWD":          {},
 	"PASS":            {},
-	"PWD":             {},
 	"SECRET":          {},
 	"SECRET_KEY":      {},
 	"SECRETKEY":       {},
@@ -1176,8 +1200,7 @@ var SensitiveEnvNames = map[string]struct{}{
 	"VULTR_API_KEY": {},
 
 	// ==================== Oracle Cloud ====================
-	"OCI_CLI_KEY_FILE": {},
-	"OCI_CLI_USER":     {},
+	"OCI_CLI_USER": {},
 
 	// ==================== IBM Cloud ====================
 	"IBM_CLOUD_API_KEY": {},
@@ -1341,29 +1364,104 @@ var SensitiveEnvNames = map[string]struct{}{
 	"ENCRYPTION_PASSWORD": {},
 	"CRYPTO_KEY":          {},
 	"AES_KEY":             {},
+	"GPG_PRIVATE_KEY":     {},
+	"GPG_SIGNING_KEY":     {},
 }
+
+const (
+	allMatches = -1
+
+	joinedKey = `(?:^|[^A-Z]|ACCESS|AUTH|ENCRYPTION|MASTER|SIGNING)KEYS?`
+	whichOne  = `(?:[^A-Z](?:BASE64|B64|HEX|PEM|JSON|DATA|HEADER|VALUE` +
+		`|USERS|SALT|V\d|OLD|NEW|CURRENT|PREVIOUS|PRIMARY|SECONDARY` +
+		`|PROD|PRODUCTION|STAGING|DEV|TEST|LIVE))*[_\d]*$`
+)
+
+var (
+	credentialName = regexp.MustCompile(
+		`PASSWORD|PASSWD|PASSPHRASE|SECRET|CREDENTIAL` +
+			`|API_?KEY|PRIVATE_?KEY` +
+			`|(?:^|[^A-Z])TOKEN(?:[^A-Z]|$)` +
+			`|(?:ACCESS|API|AUTH)_?TOKENS?(?:[^A-Z]|$)` +
+			`|(?:` + joinedKey + `|(?:^|[^A-Z]|BASIC)AUTH` +
+			`|(?:^|[^A-Z])PASS|[^A-Z]PWD)` + whichOne,
+	)
+	settingName = regexp.MustCompile(
+		`[^A-Z](?:FILE|PATH|DIR|URL|URI|ENDPOINT|REGION` +
+			`|NAME|VAR|PREFIX|HEADER|REALM|ISSUER|AUDIENCE` +
+			`|TYPE|MODE|METHOD|ALGORITHM|POLICY|PROVIDER|BACKEND` +
+			`|ENABLED|REQUIRED|LENGTH|SIZE|LIMIT|ROUNDS` +
+			`|TTL|TIMEOUT|LIFETIME|SECONDS|MINUTES|HOURS|DAYS` +
+			`|EXPIR[A-Z_]*)$` +
+			`|(?:PUBLIC|PUBLISHABLE|SITE|AUTHORIZED|GPG(?:_[A-Z]+)?)` +
+			`_?KEYS?` + whichOne,
+	)
+
+	switchValue = regexp.MustCompile(
+		`(?i)^(?:true|false|yes|no|on|off|0|1|none|null` +
+			`|enabled|disabled|basic|htpasswd)$`,
+	)
+	fileExtension = regexp.MustCompile(
+		`(?i)\.(?:json|key|pem|crt|p12|pfx|jks|txt)$`,
+	)
+	filePath = regexp.MustCompile(`^(?:~|\.{0,2})/\S+/\S`)
+
+	addressShape = regexp.MustCompile(
+		`(?i)^(?:(?:jdbc|file|sqlite):|[a-z][a-z\d+.-]*://)`,
+	)
+	addressPassword = regexp.MustCompile(
+		`(?i)//[^/?#@:]*:[^@]+@|^jdbc:oracle:\w+:[^/@]+/[^@]+@`,
+	)
+	addressParameter = regexp.MustCompile(
+		`(?:^|[?&;])([^=&;?]+)=([^&;]+)`,
+	)
+	webToken = regexp.MustCompile(
+		`(?i)^https?://[^/?#]*(?:@|/*\?.|/+[^/?#])`,
+	)
+)
 
 func IsSensitiveEnvName(name string) bool {
 	normalized := strings.ToUpper(strings.TrimSpace(name))
 	if _, exists := SensitiveEnvNames[normalized]; exists {
 		return true
 	}
-	sensitiveSubstrings := []string{
-		"PASSWORD", "PASSWD", "SECRET", "TOKEN", "KEY", "CREDENTIAL",
-		"AUTH", "PRIVATE", "APIKEY", "API_KEY", "ACCESS",
-	}
-	for _, substr := range sensitiveSubstrings {
-		if strings.Contains(normalized, substr) {
-			return true
-		}
-	}
-	return false
+	return credentialName.MatchString(normalized) &&
+		!settingName.MatchString(normalized)
 }
 
-func DetectSecrets(content string) []SecretPattern {
+func MayBeSecret(value string) bool {
+	if addressShape.MatchString(value) {
+		return webToken.MatchString(value) || HoldsCredential(value)
+	}
+	return value != "" && !switchValue.MatchString(value) &&
+		!isFileName(value)
+}
+
+func isFileName(value string) bool {
+	if fileExtension.MatchString(value) {
+		return true
+	}
+	isBase64 := strings.Contains(value, "+") ||
+		strings.HasSuffix(value, "=") || keepsChangingKind(value)
+	return filePath.MatchString(value) && !isBase64
+}
+
+func HoldsCredential(address string) bool {
+	if addressPassword.MatchString(address) {
+		return true
+	}
+	parameters := addressParameter.FindAllStringSubmatch(address, allMatches)
+	return slices.ContainsFunc(parameters, func(parameter []string) bool {
+		name, value := parameter[1], parameter[2]
+		return IsSensitiveEnvName(name) &&
+			!addressShape.MatchString(value) && MayBeSecret(value)
+	})
+}
+
+func DetectSecrets(texts ...string) []SecretPattern {
 	var matches []SecretPattern
 	for _, pattern := range SecretPatterns {
-		if pattern.Pattern.MatchString(content) {
+		if slices.ContainsFunc(texts, pattern.Pattern.MatchString) {
 			matches = append(matches, pattern)
 		}
 	}
@@ -1387,9 +1485,45 @@ func CalculateEntropy(s string) float64 {
 	return entropy
 }
 
+const minKindChangeShare = 0.45
+
+var (
+	tokenShape  = regexp.MustCompile(`^[A-Za-z0-9+/=_.~-]+$`)
+	kinds       = []string{"a", "A", "0"}
+	kindChanges = []string{"aA", "Aa", "a0", "0a", "A0", "0A"}
+)
+
 func IsHighEntropyString(s string, minLength int, minEntropy float64) bool {
-	if len(s) < minLength {
+	if len(s) < minLength || !tokenShape.MatchString(s) {
 		return false
 	}
-	return CalculateEntropy(s) >= minEntropy
+	return CalculateEntropy(s) >= minEntropy || keepsChangingKind(s)
+}
+
+func keepsChangingKind(s string) bool {
+	shape := strings.Map(kindOf, s)
+	for _, kind := range kinds {
+		if !strings.Contains(shape, kind) {
+			return false
+		}
+	}
+
+	changes := 0
+	for _, change := range kindChanges {
+		changes += strings.Count(shape, change)
+	}
+	return float64(changes) >= minKindChangeShare*float64(len(shape)-1)
+}
+
+func kindOf(c rune) rune {
+	switch {
+	case unicode.IsLower(c):
+		return 'a'
+	case unicode.IsUpper(c):
+		return 'A'
+	case unicode.IsDigit(c):
+		return '0'
+	default:
+		return c
+	}
 }

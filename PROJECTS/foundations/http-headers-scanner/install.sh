@@ -7,11 +7,17 @@
 # regardless of whether they have uv or just installed yet.
 #
 # What this script does, in order:
-#   1. Verifies Python 3.13+ is installed (we need modern type-hint syntax)
+#   1. Checks that curl is installed, if there is something to download
 #   2. Installs uv if it is missing (uv is the Python package manager we use)
 #   3. Installs just if it is missing (just is the command runner)
 #   4. Calls `just setup` to create the venv and install dependencies
-#   5. Prints next steps
+#   5. Calls `just test` to prove that the tool works on this machine
+#   6. Makes sure your terminal can find uv and just
+#   7. Prints next steps
+#
+# It does not check your Python version, because it does not matter. uv
+# looks for a Python that satisfies `requires-python` in pyproject.toml,
+# and downloads one if this machine has none.
 #
 # Run with:  ./install.sh
 # Or:        bash install.sh
@@ -43,42 +49,35 @@ error()   { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 success() { echo -e "${GREEN}[OK]${NC} $1"; }
 
 # -----------------------------------------------------------------------------
-# Step 1 — Confirm Python 3.13+ is on the system
+# PATH — the list of folders a shell searches when you type a command
 # -----------------------------------------------------------------------------
-check_python() {
-    info "Checking for Python 3.13+..."
+# uv and just both get installed into this one folder.
+INSTALL_DIR="$HOME/.local/bin"
 
+# Remember the list YOUR terminal uses. At the end it tells us whether
+# you will be able to run what we installed. Then add our folder to the
+# copy this script uses, so it finds uv and just right away.
+STARTING_PATH="$PATH"
+export PATH="$PATH:$INSTALL_DIR"
+
+# -----------------------------------------------------------------------------
+# Step 1 — Confirm curl is on the system
+# -----------------------------------------------------------------------------
+check_curl() {
+    # Nothing to download? Then it does not matter.
     # `command -v <name>` prints the path of <name> if it exists, nothing
     # otherwise. `&>/dev/null` discards both stdout and stderr — we only
     # care about the exit code (0 = found, non-zero = missing).
-    if ! command -v python3 &>/dev/null; then
-        error "python3 not found. Please install Python 3.13 or newer."
-        error "  macOS:  brew install python@3.13"
-        error "  Linux:  sudo apt install python3.13   (Debian/Ubuntu)"
-        error "  Windows: download from python.org"
-        exit 1
+    if command -v uv &>/dev/null && command -v just &>/dev/null; then
+        return 0
     fi
 
-    # Read the version from Python itself — the most reliable source.
-    # `local` makes these variables function-scoped instead of leaking
-    # into the rest of the script.
-    local version
-    version=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-
-    local major minor
-    # `cut -d. -f1` splits the string on `.` and takes field 1.
-    major=$(echo "$version" | cut -d. -f1)
-    minor=$(echo "$version" | cut -d. -f2)
-
-    # `(( ... ))` is bash arithmetic context — lets us write `<` `>` etc.
-    # The compound condition fails if major < 3, OR if major == 3 and
-    # minor < 13. So Python 3.12 fails, 3.13 passes, 4.0 passes.
-    if (( major < 3 )) || { (( major == 3 )) && (( minor < 13 )); }; then
-        error "Python 3.13+ is required, found Python $version"
+    if ! command -v curl &>/dev/null; then
+        error "This script downloads with curl, and curl is not installed. To get it:"
+        error "  Debian/Ubuntu:  sudo apt update && sudo apt install curl"
+        error "  Fedora:         sudo dnf install curl"
         exit 1
     fi
-
-    success "Python $version detected"
 }
 
 # -----------------------------------------------------------------------------
@@ -98,18 +97,8 @@ install_uv() {
     #   -s : silent (no progress meter)
     #   -S : show errors even when silent
     #   -f : fail on HTTP errors instead of writing them to disk
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-
-    # The installer drops uv into ~/.local/bin or ~/.cargo/bin.
-    # Add both to PATH for the rest of THIS script's run.
-    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-
-    # If we still cannot find uv, something went wrong.
-    if ! command -v uv &>/dev/null; then
-        error "uv install completed but \`uv\` is still not on PATH."
-        error "Restart your shell and re-run this script, or add uv to PATH manually."
-        exit 1
-    fi
+    # UV_INSTALL_DIR controls where the binary lands.
+    curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$INSTALL_DIR" sh
     success "uv installed"
 }
 
@@ -124,14 +113,12 @@ install_just() {
 
     info "Installing just (command runner)..."
     # Make sure the install destination exists first.
-    mkdir -p "$HOME/.local/bin"
+    mkdir -p "$INSTALL_DIR"
     # Official install script. `--to <dir>` controls where the binary lands.
     # `--proto '=https'` rejects any protocol but HTTPS.
     # `--tlsv1.2` insists on a modern TLS version.
     curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh \
-        | bash -s -- --to "$HOME/.local/bin"
-
-    export PATH="$HOME/.local/bin:$PATH"
+        | bash -s -- --to "$INSTALL_DIR"
     success "just installed"
 }
 
@@ -145,6 +132,78 @@ project_setup() {
 }
 
 # -----------------------------------------------------------------------------
+# Step 5 — Run the tests, to prove that the tool works on this machine
+# -----------------------------------------------------------------------------
+check_project() {
+    info "Running 'just test'..."
+    if just test; then
+        return 0
+    fi
+
+    # Repairing the project takes uv and just, so make sure that your
+    # terminal can find them (step 6) before we give up.
+    wire_path
+    error "uv and just are installed, but some of the project's tests failed."
+    error "See \"Tests fail right after install\" in learn/00-OVERVIEW.md."
+    exit 1
+}
+
+# -----------------------------------------------------------------------------
+# Step 6 — Make sure your terminal can find uv and just
+# -----------------------------------------------------------------------------
+wire_path() {
+    # Look for both with the PATH your terminal started us with. The
+    # parentheses run this in a copy of the shell, so changing PATH in
+    # there changes nothing out here.
+    if (PATH="$STARTING_PATH"; command -v uv && command -v just) &>/dev/null; then
+        return 0
+    fi
+
+    # Every new terminal runs a startup file, and which one depends on
+    # your shell. The line we add to it is in single quotes on purpose:
+    # $HOME and $PATH have to be filled in by that terminal, not by us.
+    # `local` keeps these variables inside this function instead of
+    # leaking them into the rest of the script.
+    # shellcheck disable=SC2016
+    local startup_file path_line='export PATH="$HOME/.local/bin:$PATH"'
+    case "$(basename "${SHELL:-bash}")" in
+        zsh)  startup_file="$HOME/.zshrc" ;;
+        fish) startup_file="$HOME/.config/fish/config.fish" ;;
+        bash) startup_file="$HOME/.bashrc"
+              if [ "$(uname)" = "Darwin" ]; then
+                  # A new Mac terminal skips .bashrc. It reads
+                  # .bash_profile, or .profile when there is none.
+                  startup_file="$HOME/.bash_profile"
+                  [ -f "$startup_file" ] || startup_file="$HOME/.profile"
+              fi ;;
+        *)    startup_file="$HOME/.profile" ;;
+    esac
+
+    # A script cannot change the terminal it was started from, so the
+    # terminal that is open right now needs a little help.
+    local advice="This terminal does not search ~/.local/bin yet. Open a new one, or run this first:"
+
+    # Add the line once. `-x` matches whole lines and `-F` takes the text
+    # literally, so a comment that mentions the folder does not count.
+    if ! grep -qxF "$path_line" "$startup_file" 2>/dev/null; then
+        # Writing fails when the file belongs to root, for example. A
+        # command that fails as the condition of an `if` does not stop the
+        # script, so we get to explain what to do instead.
+        if { mkdir -p "$(dirname "$startup_file")" &&
+             printf '\n%s\n' "$path_line" >> "$startup_file"; } 2>/dev/null; then
+            success "Added $INSTALL_DIR to your PATH in $startup_file"
+        else
+            advice="Could not write to $startup_file. Add this line to it yourself, or run it in every terminal:"
+        fi
+    fi
+
+    warn "$advice"
+    echo ""
+    echo "  $path_line"
+    echo ""
+}
+
+# -----------------------------------------------------------------------------
 # Main — orchestrate the steps and print next instructions
 # -----------------------------------------------------------------------------
 main() {
@@ -154,16 +213,18 @@ main() {
     echo "================================================"
     echo ""
 
-    check_python
+    check_curl
     install_uv
     install_just
     project_setup
+    check_project
 
     echo ""
     echo "================================================"
     success "Install complete!"
     echo "================================================"
     echo ""
+    wire_path
     echo "Next steps:"
     echo "  just run -- https://example.com   # scan a real URL"
     echo "  just run -- --help                # see options"

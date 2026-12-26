@@ -32,7 +32,13 @@ Master password handling
 We use getpass.getpass() so the password never appears on screen as
 the user types. We never accept the master password as a CLI flag —
 that would leak it into shell history (`history` command) and into
-process listings (`ps`). Pass-through-stdin is fine for scripting
+process listings (`ps`)
+
+getpass talks to the terminal itself, not to stdin. So a password
+that is piped in, as in `echo secret | pv list`, is ignored, and pv
+still waits for somebody to type. Only when there is no terminal at
+all, for example in a cron job, does getpass read stdin instead. It
+then warns that the input may be echoed
 
 ────────────────────────────────────────────────────────────────────
 Commands exposed
@@ -67,12 +73,15 @@ import typer
 # Third-party (rich): the printer that draws colored output to the
 # terminal — every user-facing message goes through this.
 from rich.console import Console
-# Third-party (rich): draws a bordered box — used for the welcome
-# banner and the "vault created" confirmation panel.
+# Third-party (rich): draws a bordered box — `get` shows the fields of
+# an entry in one.
 from rich.panel import Panel
 # Third-party (rich): builds the colored ASCII table that lists
 # vault entries in the `list` command.
 from rich.table import Table
+# Third-party (rich): a string plus styling. We use it wherever one
+# piece of output needs more than one style.
+from rich.text import Text
 
 # Local: pull every prompt string, error message, and default value
 # from constants — main.py never holds magic strings of its own.
@@ -84,14 +93,20 @@ from password_manager.constants import (
     MSG_ENTRY_ALREADY_EXISTS,
     MSG_ENTRY_DELETED,
     MSG_ENTRY_NOT_FOUND,
+    MSG_ENTRY_PASSWORD,
+    MSG_GENERATED_PASSWORD,
     MSG_MASTER_PASSWORD_CHANGED,
     MSG_MASTER_PASSWORD_EMPTY,
     MSG_MASTER_PASSWORD_TOO_SHORT,
     MSG_PASSWORDS_DO_NOT_MATCH,
     MSG_VAULT_ALREADY_EXISTS,
+    MSG_VAULT_CHANGED,
     MSG_VAULT_CREATED,
     MSG_VAULT_EMPTY,
+    MSG_VAULT_NOT_CREATED,
     MSG_VAULT_NOT_FOUND,
+    MSG_VAULT_NOT_OPENED,
+    MSG_VAULT_NOT_SAVED,
     MSG_WRONG_MASTER_PASSWORD,
     PROMPT_ENTRY_NOTES,
     PROMPT_ENTRY_URL,
@@ -100,9 +115,10 @@ from password_manager.constants import (
     PROMPT_MASTER_PASSWORD_CONFIRM,
     PROMPT_MASTER_PASSWORD_NEW,
 )
-# Local: the one crypto-layer error we want to translate into a
-# friendly "wrong master password" message for the user.
-from password_manager.crypto import WrongPasswordError
+# Local: the two crypto-layer errors we want to translate into a
+# friendly message for the user — Argon2 could not run, or the master
+# password is wrong.
+from password_manager.crypto import KeyDerivationError, WrongPasswordError
 # Local: the password generator — its custom error type and the
 # function that actually builds a random password.
 from password_manager.generator import (
@@ -117,6 +133,7 @@ from password_manager.vault import (
     EntryNotFoundError,
     UnlockedVault,
     VaultAlreadyExistsError,
+    VaultChangedError,
     VaultError,
     VaultFormatError,
     VaultNotFoundError,
@@ -139,7 +156,18 @@ from password_manager.vault import (
 # Splitting them lets users redirect cleanly. `pv gen 32 | pbcopy`
 # pipes ONLY the password into the clipboard, even if pv prints an
 # error. `pv get foo 2>/dev/null` swallows error chatter without
-# also swallowing the panel of credentials
+# also swallowing the credentials
+#
+# Both consoles have markup and emoji turned OFF. By default rich
+# reads every string you print as a small markup language: `[red]` is
+# a color and `:key:` is a picture of a key. We print entry names, file
+# paths, and notes, and those can contain anything. With markup off, a
+# name like `[work] mail` stays whole, and we pass colors through the
+# `style` argument instead
+#
+# Passwords do not go through a console at all. rich would still fit
+# them into the terminal: a long one gets broken into several lines,
+# and a tab becomes spaces. Plain print() leaves every character alone
 
 app = typer.Typer(
     name = "pv",
@@ -147,18 +175,23 @@ app = typer.Typer(
     no_args_is_help = True,
     add_completion = False,
 )
-console = Console()
-error_console = Console(stderr = True)
+console = Console(markup = False, emoji = False)
+error_console = Console(stderr = True, markup = False, emoji = False)
 
 
 # =============================================================================
-# Shared option type — every command takes --vault
+# Shared option type — every command that opens a vault takes --vault
 # =============================================================================
 # Annotated[T, typer.Option(...)] is how Typer reads option metadata
 # without polluting the function signature. The Annotated wrapper is
 # fully transparent at runtime — it only matters to Typer at startup
 #
-# We define the type alias once so every command takes the same flag
+# We define the type alias once so all of them take the same flag.
+# `gen` is the one command without it, because it never opens a vault
+#
+# dir_okay=False makes Typer refuse a directory before the command
+# runs. Pointing at the folder that holds the vault, instead of the
+# vault itself, is an easy mistake
 
 VaultPath = Annotated[
     Path,
@@ -167,6 +200,7 @@ VaultPath = Annotated[
         "-v",
         help = "Path to the vault file",
         envvar = "PV_VAULT",
+        dir_okay = False,
     ),
 ]
 
@@ -180,11 +214,11 @@ def _prompt_master_password(prompt: str = PROMPT_MASTER_PASSWORD) -> str:
     """
     Read a master password from the terminal without echoing it
 
-    Wraps getpass so we can swap implementations later (e.g. read
-    from stdin in non-interactive scripts) without touching every
-    command. getpass falls back to a noisy "echo enabled" warning
-    if the terminal does not support hidden input — that is the
-    library's behavior, not ours
+    Wraps getpass so we can swap implementations later (e.g. add a
+    way to read the password from stdin in scripts) without touching
+    every command. If getpass cannot hide the input, it prints a
+    warning and reads it anyway — that is the library's behavior, not
+    ours
     """
     return getpass.getpass(prompt)
 
@@ -212,20 +246,21 @@ def _prompt_master_password_with_confirmation() -> str:
     first = _prompt_master_password(PROMPT_MASTER_PASSWORD_NEW)
 
     if not first:
-        error_console.print(f"[red]{MSG_MASTER_PASSWORD_EMPTY}[/red]")
+        error_console.print(MSG_MASTER_PASSWORD_EMPTY, style = "red")
         raise typer.Exit(code = 1)
 
     if len(first) < MINIMUM_MASTER_PASSWORD_LENGTH:
         error_console.print(
-            f"[red]"
-            f"{MSG_MASTER_PASSWORD_TOO_SHORT.format(minimum=MINIMUM_MASTER_PASSWORD_LENGTH)}"
-            f"[/red]"
+            MSG_MASTER_PASSWORD_TOO_SHORT.format(
+                minimum = MINIMUM_MASTER_PASSWORD_LENGTH
+            ),
+            style = "red",
         )
         raise typer.Exit(code = 1)
 
     second = _prompt_master_password(PROMPT_MASTER_PASSWORD_CONFIRM)
     if first != second:
-        error_console.print(f"[red]{MSG_PASSWORDS_DO_NOT_MATCH}[/red]")
+        error_console.print(MSG_PASSWORDS_DO_NOT_MATCH, style = "red")
         raise typer.Exit(code = 1)
 
     return first
@@ -246,42 +281,69 @@ def _unlock_or_exit(path: Path, master_password: str) -> UnlockedVault:
     try:
         return UnlockedVault.unlock(path, master_password)
     except VaultNotFoundError:
-        error_console.print(f"[red]{MSG_VAULT_NOT_FOUND.format(path=path)}[/red]")
+        error_console.print(MSG_VAULT_NOT_FOUND.format(path = path), style = "red")
         raise typer.Exit(code = 1) from None
     except WrongPasswordError:
-        error_console.print(f"[red]{MSG_WRONG_MASTER_PASSWORD}[/red]")
+        error_console.print(MSG_WRONG_MASTER_PASSWORD, style = "red")
         raise typer.Exit(code = 1) from None
     except VaultFormatError as exc:
-        error_console.print(f"[red]Vault file is invalid: {exc}[/red]")
+        error_console.print(f"Vault file is invalid: {exc}", style = "red")
         raise typer.Exit(code = 1) from None
     except VaultError as exc:
-        error_console.print(f"[red]Vault error: {exc}[/red]")
+        error_console.print(f"Vault error: {exc}", style = "red")
+        raise typer.Exit(code = 1) from None
+    except (KeyDerivationError, OSError) as exc:
+        # Not enough memory for Argon2, or the operating system does not
+        # let us read the file. The vault itself may be perfectly fine,
+        # so the message must not call it invalid
+        error_console.print(MSG_VAULT_NOT_OPENED.format(reason = exc), style = "red")
+        raise typer.Exit(code = 1) from None
+
+
+def _save_or_exit(unlocked: UnlockedVault) -> None:
+    """
+    Save a vault, exiting cleanly when it cannot be saved
+
+    The counterpart of _unlock_or_exit. Two things can go wrong through
+    no fault of the user: another `pv` saved the vault while this
+    command was waiting at a prompt, or the disk refused the write.
+    Either way the file on disk is fine, and the message says so,
+    because "did I just lose my passwords?" is the first question a
+    user will have
+    """
+    try:
+        unlocked.save()
+    except VaultChangedError:
+        error_console.print(MSG_VAULT_CHANGED, style = "red")
+        raise typer.Exit(code = 1) from None
+    except OSError as exc:
+        error_console.print(MSG_VAULT_NOT_SAVED.format(reason = exc), style = "red")
         raise typer.Exit(code = 1) from None
 
 
 def _render_entry(name: str, entry: Entry) -> Panel:
     """
-    Format an entry as a rich Panel for terminal display
+    Format everything but the password as a rich Panel
 
-    A Panel is a bordered box. We list each field on its own line and
-    let the terminal handle long values. The password is shown
-    verbatim — this is a CLI tool, the user already trusts the screen
+    A Panel is a bordered box. We list each field on its own line, and
+    rich makes sure that it fits: a value that is too long for one line
+    continues on the next. That is fine for a URL or a note, but it
+    would break a password, so `get` prints that one by itself
+
+    We build the content as a Text, piece by piece, because the labels
+    and the values have different styles. The title has to be a Text
+    as well: a Panel reads a plain string title as markup, no matter
+    how the console is set up
     """
-    body_lines = [
-        f"[bold]username[/bold]   {entry.username}",
-        f"[bold]password[/bold]   {entry.password}",
-    ]
+    body = Text()
+    body.append("username", style = "bold").append(f"   {entry.username}\n")
     if entry.url:
-        body_lines.append(f"[bold]url[/bold]        {entry.url}")
+        body.append("url", style = "bold").append(f"        {entry.url}\n")
     if entry.notes:
-        body_lines.append(f"[bold]notes[/bold]      {entry.notes}")
-    body_lines.append(f"[dim]created    {entry.created_at}[/dim]")
-    body_lines.append(f"[dim]updated    {entry.updated_at}[/dim]")
-    return Panel(
-        "\n".join(body_lines),
-        title = name,
-        border_style = "cyan",
-    )
+        body.append("notes", style = "bold").append(f"      {entry.notes}\n")
+    body.append(f"created    {entry.created_at}\n", style = "dim")
+    body.append(f"updated    {entry.updated_at}", style = "dim")
+    return Panel(body, title = Text(name), border_style = "cyan")
 
 
 # =============================================================================
@@ -296,27 +358,33 @@ def init(vault: VaultPath = DEFAULT_VAULT_PATH) -> None:
     """
     Create a new empty vault at --vault (or PV_VAULT or default path)
     """
-    # The pre-check is a UX nicety: it lets us refuse without
-    # prompting for a password we would only throw away. The check
-    # inside create() is the AUTHORITATIVE one — between this check
-    # and the prompts finishing, another process could have created
-    # the vault, and we still need to handle that race
-    if vault.exists():
-        error_console.print(f"[red]{MSG_VAULT_ALREADY_EXISTS.format(path=vault)}[/red]")
-        raise typer.Exit(code = 1)
-
-    master = _prompt_master_password_with_confirmation()
     try:
+        # The pre-check is a UX nicety: it lets us refuse without
+        # prompting for a password we would only throw away. The
+        # AUTHORITATIVE check runs at the moment the file is written,
+        # deep inside create(). Another process can create the vault
+        # while the user is typing or while Argon2 is running, and we
+        # still need to handle that race. Both checks raise the same
+        # error, so the answer to it below is needed only once
+        if vault.exists():
+            raise VaultAlreadyExistsError
+        master = _prompt_master_password_with_confirmation()
         # The create() call writes the empty vault and returns an
         # UnlockedVault. We have nothing else to do with it, so we
         # use `with` purely to drop the AES key right away
         with UnlockedVault.create(vault, master):
             pass
     except VaultAlreadyExistsError:
-        error_console.print(f"[red]{MSG_VAULT_ALREADY_EXISTS.format(path=vault)}[/red]")
+        error_console.print(
+            MSG_VAULT_ALREADY_EXISTS.format(path = vault),
+            style = "red",
+        )
+        raise typer.Exit(code = 1) from None
+    except (KeyDerivationError, OSError) as exc:
+        error_console.print(MSG_VAULT_NOT_CREATED.format(reason = exc), style = "red")
         raise typer.Exit(code = 1) from None
 
-    console.print(f"[green]{MSG_VAULT_CREATED.format(path=vault)}[/green]")
+    console.print(MSG_VAULT_CREATED.format(path = vault), style = "green")
 
 
 @app.command(name = "list")
@@ -331,7 +399,7 @@ def list_entries(vault: VaultPath = DEFAULT_VAULT_PATH) -> None:
     with _unlock_or_exit(vault, master) as unlocked:
         names = unlocked.names()
         if not names:
-            console.print(f"[yellow]{MSG_VAULT_EMPTY}[/yellow]")
+            console.print(MSG_VAULT_EMPTY, style = "yellow")
             return
 
         table = Table(title = f"Entries in {vault}", show_lines = False)
@@ -358,12 +426,17 @@ def get(
         try:
             entry = unlocked.get_entry(name)
         except EntryNotFoundError:
-            error_console.print(f"[red]{MSG_ENTRY_NOT_FOUND.format(name=name)}[/red]")
+            error_console.print(MSG_ENTRY_NOT_FOUND.format(name = name), style = "red")
             raise typer.Exit(code = 1) from None
         # entry is a frozen Entry instance — its fields remain
         # readable after the vault closes, but we still render
         # inside the block to keep the lifecycle obvious
         console.print(_render_entry(name, entry))
+        # Shown as it is — this is a CLI tool, the user already trusts
+        # the screen. Alone on the last line it is easy to copy, and
+        # `pv get github | tail -n 1` hands it to another program
+        console.print(MSG_ENTRY_PASSWORD, style = "bold")
+        print(entry.password)
 
 
 @app.command()
@@ -399,21 +472,31 @@ def add(
     """
     master = _prompt_master_password()
     with _unlock_or_exit(vault, master) as unlocked:
+        # Refuse what we can refuse before we ask the first question.
+        # Later it would throw away everything the user has typed
+        try:
+            unlocked.require_addable(name, force = force)
+            generated = generate_password(length) if generate else None
+        except EntryAlreadyExistsError:
+            error_console.print(
+                MSG_ENTRY_ALREADY_EXISTS.format(name = name),
+                style = "red",
+            )
+            raise typer.Exit(code = 1) from None
+        except ValueError as exc:
+            # An empty name, a name with whitespace around it, or a
+            # --length that is too short (PasswordTooShortError is a
+            # kind of ValueError). Surface it as a clean error
+            error_console.print(str(exc), style = "red")
+            raise typer.Exit(code = 1) from None
+
         # Collect entry fields. We use plain input() for
         # username/url/notes because they are not secret — getpass
-        # for the entry's password
+        # for the entry's password, unless we have just generated one
         username = input(PROMPT_ENTRY_USERNAME.format(entry = name))
-
-        if generate:
-            try:
-                password = generate_password(length)
-            except PasswordTooShortError as exc:
-                error_console.print(f"[red]{exc}[/red]")
-                raise typer.Exit(code = 1) from None
-            console.print(f"[green]Generated password:[/green] {password}")
-        else:
-            password = _prompt_master_password(f"Password for {name} (hidden): ")
-
+        password = generated or _prompt_master_password(
+            f"Password for {name} (hidden): "
+        )
         url = input(PROMPT_ENTRY_URL).strip()
         notes = input(PROMPT_ENTRY_NOTES).strip()
 
@@ -423,22 +506,18 @@ def add(
             url = url,
             notes = notes,
         )
+        unlocked.add_entry(name, entry, force = force)
+        _save_or_exit(unlocked)
+    console.print(MSG_ENTRY_ADDED.format(name = name), style = "green")
 
-        try:
-            unlocked.add_entry(name, entry, force = force)
-        except EntryAlreadyExistsError:
-            error_console.print(
-                f"[red]{MSG_ENTRY_ALREADY_EXISTS.format(name=name)}[/red]"
-            )
-            raise typer.Exit(code = 1) from None
-        except ValueError as exc:
-            # Empty / whitespace entry name caught by add_entry's
-            # validation. Surface it as a clean error
-            error_console.print(f"[red]{exc}[/red]")
-            raise typer.Exit(code = 1) from None
-
-        unlocked.save()
-    console.print(f"[green]{MSG_ENTRY_ADDED.format(name=name)}[/green]")
+    if generated:
+        # Shown last, once it is safely stored. A password on the screen
+        # gets pasted into a website right away, so we never show one
+        # that might not make it into the vault
+        console.print(MSG_GENERATED_PASSWORD, style = "green")
+        # Plain print(), like `gen`. console.print() would break a
+        # long password into lines at the edge of the terminal
+        print(generated)
 
 
 @app.command()
@@ -455,11 +534,11 @@ def delete(
         try:
             unlocked.delete_entry(name)
         except EntryNotFoundError:
-            error_console.print(f"[red]{MSG_ENTRY_NOT_FOUND.format(name=name)}[/red]")
+            error_console.print(MSG_ENTRY_NOT_FOUND.format(name = name), style = "red")
             raise typer.Exit(code = 1) from None
 
-        unlocked.save()
-    console.print(f"[green]{MSG_ENTRY_DELETED.format(name=name)}[/green]")
+        _save_or_exit(unlocked)
+    console.print(MSG_ENTRY_DELETED.format(name = name), style = "green")
 
 
 @app.command()
@@ -496,7 +575,7 @@ def gen(
             use_symbols = not no_symbols,
         )
     except (PasswordTooShortError, ValueError) as exc:
-        error_console.print(f"[red]{exc}[/red]")
+        error_console.print(str(exc), style = "red")
         raise typer.Exit(code = 1) from None
 
     # Plain print() so the output is pipe-friendly:
@@ -521,10 +600,13 @@ def change_password(vault: VaultPath = DEFAULT_VAULT_PATH) -> None:
     current = _prompt_master_password("Current master password: ")
     with _unlock_or_exit(vault, current) as unlocked:
         new_password = _prompt_master_password_with_confirmation()
-        unlocked.change_master_password(new_password)
-        unlocked.save()
-    console.print(
-        f"[green]"
-        f"{MSG_MASTER_PASSWORD_CHANGED.format(path=vault)}"
-        f"[/green]"
-    )
+        try:
+            unlocked.change_master_password(new_password)
+        except KeyDerivationError as exc:
+            error_console.print(
+                MSG_VAULT_NOT_SAVED.format(reason = exc),
+                style = "red",
+            )
+            raise typer.Exit(code = 1) from None
+        _save_or_exit(unlocked)
+    console.print(MSG_MASTER_PASSWORD_CHANGED.format(path = vault), style = "green")

@@ -54,8 +54,8 @@ a separate design that keeps this posture.
 - Function discovery in stripped binaries by scanning executable sections for
   the standard function prologue, so a binary with its symbol table removed is
   still navigable.
-- Six gradeable challenges over one sample binary, spanning the five core RE
-  skills, with solve-then-reveal grading.
+- Six gradeable challenges, spanning the five core RE skills, with
+  solve-then-reveal grading. Each has its own build of one small program.
 - Progress persisted in SQLite behind a small interface, so it swaps cleanly for
   a host application's own store.
 - A React web app and a read-only FastAPI, served together for self-hosting with
@@ -80,11 +80,12 @@ just dev-up
 # open http://localhost:8791
 ```
 
-To run the engine's tests and the frontend type check without any server:
+To run the tests and the type checks without any server, you need `uv` and `pnpm`.
+Both recipes install the packages they use:
 
 ```
-just test        # uv run pytest -q
-just typecheck   # cd frontend && pnpm typecheck
+just test        # pytest for the engine and the API, vitest for the React app
+just typecheck   # mypy for the engine and the API, tsc for the React app
 ```
 
 ## The sample binary
@@ -92,9 +93,12 @@ just typecheck   # cd frontend && pnpm typecheck
 Every example in these docs uses `gate`, a small program compiled with
 `gcc -no-pie -fno-stack-protector -O0`. It reads a number from `argv`, compares
 it against `1337` in a function called `check`, and prints a secret string when
-the number matches. That one binary is enough to teach hex reading, the ELF
+the number matches. That one program is enough to teach hex reading, the ELF
 skeleton, symbol and string recovery, reading a disassembled gate, patching the
 gate, and doing all of it again once the symbols are stripped.
+
+Challenge 05 ships `gate` itself. The other five ship builds of the same program
+with a function name, number and secret of their own.
 
 ## Where to go next
 

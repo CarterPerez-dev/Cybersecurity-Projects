@@ -2,6 +2,8 @@
 // attack-map.module.scss
 
 .wrapper {
+  // Leaflet numbers its layers up to 1000, above the header of the page
+  isolation: isolate;
   border: 1px solid var(--border-hard);
   overflow: hidden;
 }

@@ -5,13 +5,6 @@
 
 require "./cre/version"
 require "./cre/cli/cli"
+require "../policies/*"
 
-module CRE
-  def self.main(argv : Array(String)) : Int32
-    Cli.dispatch(argv)
-  end
-end
-
-if PROGRAM_NAME.includes?("cre")
-  exit CRE.main(ARGV)
-end
+exit CRE::Cli.dispatch(ARGV)

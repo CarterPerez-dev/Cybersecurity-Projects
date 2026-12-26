@@ -1,178 +1,324 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # install.sh
+#
+# One-shot installer for credenum. Takes a fresh machine to `credenum` runnable
+# by its bare name, whether run from a clone or piped from a domain via curl.
+# Nim is only needed for the build. If it is missing or too old, a verified copy
+# is used from a temporary directory and removed again.
 
 set -euo pipefail
 
+# ============================================================================
+# CONFIG
+# ============================================================================
 REPO_OWNER="CarterPerez-dev"
-REPO_NAME="credential-enumeration"
+REPO_NAME="Cybersecurity-Projects"
+PROJECT_SUBDIR="PROJECTS/intermediate/credential-enumeration"
 BINARY="credenum"
+TAGLINE="Post-access credential exposure detection for Linux"
+REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
+DEFAULT_BRANCH="main"
 INSTALL_DIR="${CREDENUM_INSTALL_DIR:-$HOME/.credenum/bin}"
-VERSION="${CREDENUM_VERSION:-}"
-MIN_NIM_MAJOR=2
-MIN_NIM_MINOR=2
+START_PATH="$PATH"
+NIM_MIN="2.2"
+NIM_VERSION="2.4.4"
+NIM_SHA256_X64="8b6b8f7c633d2dd90051dbf22ab3b7cbac24a59d33dcf9a6426dceac2ac4ecd2"
+NIM_SHA256_ARM64="b951de829180147c75f53cc253b0e10129a538d986de26d11096412612df879b"
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-MAGENTA='\033[0;35m'
-BOLD='\033[1m'
-DIM='\033[2m'
-NC='\033[0m'
+# ============================================================================
+# Colors
+# ============================================================================
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+    BOLD=$'\033[1m'; DIM=$'\033[2m'; RED=$'\033[31m'; GREEN=$'\033[32m'
+    YELLOW=$'\033[33m'; CYAN=$'\033[36m'; RESET=$'\033[0m'
+else
+    BOLD=""; DIM=""; RED=""; GREEN=""; YELLOW=""; CYAN=""; RESET=""
+fi
 
-info()   { echo -e "  ${GREEN}+${NC} $1"; }
-warn()   { echo -e "  ${YELLOW}!${NC} $1"; }
-fail()   { echo -e "  ${RED}x${NC} $1"; exit 1; }
-header() { echo -e "\n${BOLD}${CYAN}--- $1 ---${NC}\n"; }
+info() { printf '%s\n' "  ${CYAN}+${RESET} $*" >&2; }
+ok()   { printf '%s\n' "  ${GREEN}+${RESET} $*" >&2; }
+warn() { printf '%s\n' "  ${YELLOW}!${RESET} $*" >&2; }
+die()  { printf '%s\n' "  ${RED}x $*${RESET}" >&2; exit 1; }
+header(){ printf '\n%s\n\n' "${BOLD}${CYAN}--- $* ---${RESET}" >&2; }
+have() { command -v "$1" >/dev/null 2>&1; }
 
 TMP_DIR=""
-cleanup() { [[ -n "$TMP_DIR" ]] && rm -rf "$TMP_DIR"; }
-trap cleanup EXIT
+finish() {
+    local status=$?
+    if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
+    if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
+}
+trap finish EXIT
 
-echo -e "${BOLD}"
-echo -e "  ${RED} ▄▀▀ █▀▄ ██▀ █▀▄ ██▀ █▄ █ █ █ █▄▄▀▄${NC}"
-echo -e "  ${CYAN} ▀▄▄ █▀▄ █▄▄ █▄▀ █▄▄ █ ▀█ ▀▄█ █  ▀▄${NC}"
-echo -e "${NC}"
-echo -e "  ${DIM}Post-access credential exposure detection for Linux${NC}"
+banner() {
+    printf '\n%s\n' "${BOLD}${RED}   ▄▀▀ █▀▄ ██▀ █▀▄ ██▀ █▄ █ █ █ █▄▄▀▄${RESET}" >&2
+    printf '%s\n\n' "${BOLD}${CYAN}   ▀▄▄ █▀▄ █▄▄ █▄▀ █▄▄ █ ▀█ ▀▄█ █  ▀▄${RESET}" >&2
+    printf '%s\n\n' "  ${DIM}${TAGLINE}${RESET}" >&2
+}
 
-header "Detecting system"
-
-OS="$(uname -s)"
-ARCH="$(uname -m)"
-
-case "$OS" in
-    Linux)  OS="linux" ;;
-    Darwin) OS="darwin" ;;
-    MINGW*|MSYS*|CYGWIN*) fail "Windows is not supported. This tool targets Linux credential stores." ;;
-    *) fail "Unsupported OS: $OS" ;;
-esac
-
-case "$ARCH" in
-    x86_64|amd64)  ARCH="amd64" ;;
-    aarch64|arm64) ARCH="arm64" ;;
-    *) fail "Unsupported architecture: $ARCH" ;;
-esac
-
-info "System: ${OS}/${ARCH}"
-
-header "Checking Nim"
-
-if ! command -v nim &>/dev/null; then
-    fail "Nim is not installed.
-
-  Install via choosenim:
-    curl https://nim-lang.org/choosenim/init.sh -sSf | sh
-
-  Or visit: https://nim-lang.org/install.html"
+# ============================================================================
+# Privilege + package-manager fan
+# ============================================================================
+SUDO=""
+if [ "$(id -u)" -ne 0 ] && have sudo; then
+    SUDO="sudo"
 fi
 
-NIM_VER=$(nim --version | head -1 | grep -oP '\d+\.\d+\.\d+')
-NIM_MAJOR=$(echo "$NIM_VER" | cut -d. -f1)
-NIM_MINOR=$(echo "$NIM_VER" | cut -d. -f2)
+pkg_install() {
+    if   have apt-get; then $SUDO apt-get update -y || warn "apt update had errors; continuing"
+                            $SUDO apt-get install -y --no-install-recommends "$@"
+    elif have dnf;     then $SUDO dnf install -y "$@"
+    elif have pacman;  then $SUDO pacman -S --needed --noconfirm "$@"
+    elif have zypper;  then $SUDO zypper install -y "$@"
+    elif have apk;     then $SUDO apk add "$@"
+    elif have brew;    then brew install "$@"
+    else die "no known package manager. Install manually: $*"; fi
+}
 
-if [[ "$NIM_MAJOR" -lt "$MIN_NIM_MAJOR" ]] || { [[ "$NIM_MAJOR" -eq "$MIN_NIM_MAJOR" ]] && [[ "$NIM_MINOR" -lt "$MIN_NIM_MINOR" ]]; }; then
-    fail "Nim ${MIN_NIM_MAJOR}.${MIN_NIM_MINOR}+ required (found ${NIM_VER}).
-  Run: choosenim stable"
-fi
+download() {
+    if   have curl; then curl -fsSL "$1" -o "$2" || return 1
+    elif have wget; then wget -qO "$2" "$1" || return 1
+    else die "need curl or wget"; fi
+}
 
-info "Nim ${NIM_VER}"
+sha256_of() {
+    if have sha256sum; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
 
-header "Building from source"
+at_least() {
+    [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]
+}
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC_DIR="$SCRIPT_DIR"
+# ============================================================================
+# Args
+# ============================================================================
+usage() {
+    cat >&2 <<USAGE
+install.sh: install ${BINARY}
 
-if [[ ! -f "$SRC_DIR/credenum.nimble" ]]; then
-    fail "Run install.sh from the project root directory."
-fi
+  ./install.sh [options]
+  curl -fsSL https://angelamos.com/${BINARY}/install.sh | bash
 
-info "Compiling credenum..."
-
-mkdir -p "$SRC_DIR/bin"
-
-STATIC_FLAGS=""
-if command -v musl-gcc &>/dev/null; then
-    STATIC_FLAGS="-d:musl"
-    info "Using musl for static binary"
-fi
-
-nim c -d:release ${STATIC_FLAGS} --opt:size -o:"$SRC_DIR/bin/credenum" "$SRC_DIR/src/harvester.nim"
-strip -s "$SRC_DIR/bin/credenum" 2>/dev/null || true
-
-info "Built: bin/credenum ($(du -h "$SRC_DIR/bin/credenum" | cut -f1))"
-
-header "Installing"
-
-mkdir -p "$INSTALL_DIR"
-cp "$SRC_DIR/bin/credenum" "$INSTALL_DIR/"
-chmod +x "$INSTALL_DIR/$BINARY"
-info "Installed to ${INSTALL_DIR}/${BINARY}"
-
-header "Configuring PATH"
-
-PATH_UPDATED=false
-
-case ":$PATH:" in
-    *":${INSTALL_DIR}:"*)
-        info "${INSTALL_DIR} already in PATH"
-        PATH_UPDATED=true
-        ;;
-esac
-
-if [[ "$PATH_UPDATED" == "false" ]]; then
-    CURRENT_SHELL="$(basename "${SHELL:-/bin/bash}")"
-    TARGET=""
-
-    case "$CURRENT_SHELL" in
-        zsh)
-            [[ -f "$HOME/.zshrc" ]] && TARGET="$HOME/.zshrc"
-            ;;
-        bash)
-            if [[ -f "$HOME/.bashrc" ]]; then
-                TARGET="$HOME/.bashrc"
-            elif [[ -f "$HOME/.bash_profile" ]]; then
-                TARGET="$HOME/.bash_profile"
-            fi
-            ;;
-        fish)
-            mkdir -p "$HOME/.config/fish/conf.d"
-            echo "set -gx PATH \"$INSTALL_DIR\" \$PATH" > "$HOME/.config/fish/conf.d/credenum.fish"
-            info "Added to ~/.config/fish/conf.d/credenum.fish"
-            PATH_UPDATED=true
-            ;;
+options:
+  --prefix DIR   install dir (default: ${INSTALL_DIR})
+  -h, --help     this help
+USAGE
+}
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --prefix) INSTALL_DIR="${2:?--prefix needs a directory}"; shift 2 ;;
+        --prefix=*) INSTALL_DIR="${1#*=}"; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown option: $1 (try --help)" ;;
     esac
+done
+case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
 
-    if [[ "$PATH_UPDATED" == "false" && -z "${TARGET:-}" ]]; then
-        [[ -f "$HOME/.profile" ]] && TARGET="$HOME/.profile"
+# ============================================================================
+# OS / arch
+# ============================================================================
+OS="$(uname -s)"; ARCH="$(uname -m)"
+case "$OS" in
+    Linux) OS="linux" ;;
+    Darwin) OS="darwin" ;;
+    MINGW*|MSYS*|CYGWIN*) die "Windows is not supported. This tool targets Linux credential stores." ;;
+    *) die "unsupported OS: $OS" ;;
+esac
+case "$ARCH" in
+    x86_64|amd64) ARCH="x64"; NIM_SHA256="$NIM_SHA256_X64" ;;
+    aarch64|arm64) ARCH="arm64"; NIM_SHA256="$NIM_SHA256_ARM64" ;;
+    *) die "unsupported arch: $ARCH" ;;
+esac
+
+# ============================================================================
+# Bootstrap
+# ============================================================================
+clone_repo() {
+    if git clone --depth 1 --filter=blob:none --sparse --branch "$DEFAULT_BRANCH" --quiet "$REPO_URL" "$1" \
+        && git -C "$1" sparse-checkout set "$PROJECT_SUBDIR" >&2; then
+        return
     fi
+    rm -rf "$1"
+    git clone --depth 1 --branch "$DEFAULT_BRANCH" --quiet "$REPO_URL" "$1"
+}
 
-    if [[ "$PATH_UPDATED" == "false" && -n "${TARGET:-}" ]]; then
-        if ! grep -q "$INSTALL_DIR" "$TARGET" 2>/dev/null; then
-            printf '\nexport PATH="%s:$PATH"\n' "$INSTALL_DIR" >> "$TARGET"
-            info "Added to ${TARGET}"
+resolve_repo() {
+    local here
+    here="$(dirname "${BASH_SOURCE[0]:-.}")"
+    if [ -f "$here/${BINARY}.nimble" ]; then (cd "$here" && pwd); return; fi
+    if [ -f "./${BINARY}.nimble" ]; then pwd; return; fi
+
+    have git || { warn "git missing, installing it"; pkg_install git >&2; }
+    have git || die "could not install git; install it then re-run"
+    local cache="${XDG_CACHE_HOME:-$HOME/.cache}/${BINARY}-src"
+    if [ -d "$cache/.git" ]; then
+        info "updating cached clone at $cache"
+        git -C "$cache" pull --ff-only --quiet 2>/dev/null || warn "pull failed; using existing clone"
+    else
+        info "cloning ${REPO_URL} (only ${PROJECT_SUBDIR})"
+        clone_repo "$cache" || die "clone failed from ${REPO_URL}"
+    fi
+    printf '%s\n' "$cache/$PROJECT_SUBDIR"
+}
+
+# ============================================================================
+# Toolchain (a C compiler and Nim) + build from source
+# ============================================================================
+compiles_c() {
+    printf '#include <stdio.h>\nint main(void) { return 0; }\n' \
+        | "$1" -x c - -o "$TMP_DIR/check" 2>/dev/null
+}
+
+need_c_compiler() {
+    if [ "$OS" = darwin ]; then
+        compiles_c clang || die "no C compiler; run 'xcode-select --install', then re-run"
+        return
+    fi
+    if compiles_c gcc; then return; fi
+    info "installing gcc, because Nim builds through C"
+    if   have apt-get; then pkg_install gcc libc6-dev
+    elif have apk;     then pkg_install gcc musl-dev
+    else                    pkg_install gcc; fi
+    compiles_c gcc || die "gcc cannot build a C program; install it with the C headers, then re-run"
+}
+
+nim_version() {
+    nim --version 2>/dev/null | sed -nE 's/^Nim Compiler Version ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p'
+}
+
+fetch_nim() {
+    # nim-lang.org offers no macOS build, and its Linux build does not run on musl
+    if [ "$OS" = darwin ] || have apk; then
+        pkg_install nim
+        return
+    fi
+    local root="nim-${NIM_VERSION}"
+    local archive="${root}-linux_${ARCH}.tar.xz"
+    if ! have xz; then
+        if have apt-get; then pkg_install xz-utils; else pkg_install xz; fi
+    fi
+    info "downloading Nim ${NIM_VERSION} for this build only"
+    download "https://nim-lang.org/download/${archive}" "$TMP_DIR/nim.tar.xz" \
+        || die "failed to download ${archive} from nim-lang.org"
+    [ "$(sha256_of "$TMP_DIR/nim.tar.xz")" = "$NIM_SHA256" ] \
+        || die "${archive} does not match its checksum"
+    tar -C "$TMP_DIR" -xJf "$TMP_DIR/nim.tar.xz" "$root/bin/nim" "$root/config" "$root/lib" \
+        || die "failed to extract Nim"
+    export PATH="$TMP_DIR/$root/bin:$PATH"
+}
+
+need_nim() {
+    local current=""
+    if have nim; then
+        current="$(nim_version)" || current=""
+        if [ -z "$current" ]; then
+            warn "$(command -v nim) does not work: $(nim --version 2>&1 | head -n1)"
+        elif at_least "$NIM_MIN" "$current"; then
+            ok "nim $current"
+            return
         else
-            info "Already configured in ${TARGET}"
+            warn "nim $current is older than ${NIM_MIN} and cannot build this"
         fi
     fi
-fi
+    fetch_nim
+    hash -r
+    current="$(nim_version)" || current=""
+    if [ -z "$current" ] || ! at_least "$NIM_MIN" "$current"; then
+        die "Nim ${NIM_MIN} or newer is needed (found ${current:-none})"
+    fi
+    ok "nim $current"
+}
 
-echo ""
-echo -e "  ${GREEN}${BOLD}credenum installed successfully${NC}"
-echo ""
+build_from_source() {
+    local flags=(-d:release --opt:size --hints:off --warnings:off)
+    if have musl-gcc; then
+        info "using musl-gcc for a static binary"
+        flags+=(-d:musl)
+    fi
+    info "building ${BINARY}"
+    nim c "${flags[@]}" --nimcache:"$TMP_DIR/nimcache" -o:"$TMP_DIR/$BINARY" src/harvester.nim >&2 \
+        || die "the build failed"
+    strip -s "$TMP_DIR/$BINARY" 2>/dev/null || true
+    { mkdir -p "$INSTALL_DIR" && install -m 0755 "$TMP_DIR/$BINARY" "$INSTALL_DIR/$BINARY"; } \
+        || die "cannot write to $INSTALL_DIR; choose another directory with --prefix"
+    ok "installed ${INSTALL_DIR}/${BINARY} ($(du -h "$INSTALL_DIR/$BINARY" | cut -f1))"
+}
 
-if ! command -v credenum &>/dev/null; then
-    warn "Restart your shell or run:"
-    echo -e "    ${BOLD}export PATH=\"${INSTALL_DIR}:\$PATH\"${NC}"
-    echo ""
-fi
+# ============================================================================
+# PATH wiring
+# ============================================================================
+wire_path() {
+    case ":$PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
+    local shell rc=""
+    shell="$(basename "${SHELL:-bash}")"
+    case "$shell" in
+        zsh)  rc="$HOME/.zshrc" ;;
+        fish) mkdir -p "$HOME/.config/fish/conf.d"
+              echo "fish_add_path \"$INSTALL_DIR\"" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
+              ok "added to fish conf.d" ;;
+        bash) # A login bash reads only the first of the last three, so creating
+              # .bash_profile would switch off the user's .bash_login or .profile.
+              for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  [ -f "$rc" ] && break
+              done ;;
+        *)    rc="$HOME/.profile" ;;
+    esac
+    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
+    if [ -n "$rc" ] && ! grep -qxF "$line" "$rc" 2>/dev/null; then
+        printf '\n%s\n' "$line" >> "$rc"
+        ok "added $INSTALL_DIR to PATH in $rc"
+    fi
+    export PATH="$INSTALL_DIR:$PATH"
+}
 
-echo -e "  ${DIM}Quick start:${NC}"
-echo ""
-echo -e "    ${CYAN}credenum${NC}                   Scan current user"
-echo -e "    ${CYAN}credenum --format json${NC}      JSON output"
-echo -e "    ${CYAN}credenum --modules ssh,git${NC}  Scan specific modules"
-echo -e "    ${CYAN}credenum --dry-run${NC}          Preview scan paths"
-echo ""
-echo -e "  ${DIM}Docs: https://github.com/${REPO_OWNER}/Cybersecurity-Projects${NC}"
-echo ""
+path_hint() {
+    local found
+    found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
+    if [ -z "$found" ]; then
+        warn "this terminal does not find $BINARY yet; open a new one, or run:"
+        printf '\n%s\n\n' "      export PATH=\"$INSTALL_DIR:\$PATH\"" >&2
+    elif ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then
+        warn "$found comes first on your PATH, so typing $BINARY still runs that one"
+    fi
+}
+
+# ============================================================================
+# Main
+# ============================================================================
+main() {
+    banner
+    if have "$BINARY"; then
+        info "existing install at $(command -v "$BINARY"), updating"
+    fi
+
+    local repo version
+    repo="$(resolve_repo)"
+    cd "$repo"
+    TMP_DIR="$(mktemp -d)"
+    need_c_compiler
+    need_nim
+    build_from_source
+    wire_path
+
+    header "Verify"
+    version="$("$INSTALL_DIR/$BINARY" --version)" || die "${BINARY} does not start"
+    ok "$version -> $INSTALL_DIR/$BINARY"
+
+    printf '\n%s\n\n' "  ${GREEN}${BOLD}${BINARY} is ready.${RESET}" >&2
+    path_hint
+    if have just && [ -f "${repo}/Justfile" ]; then
+        printf '%s\n' "  ${DIM}dev commands:${RESET}  just" >&2
+    fi
+    cat >&2 <<FOOTER
+  ${DIM}quick start:${RESET}
+    ${CYAN}${BINARY}${RESET}                     scan the current user
+    ${CYAN}${BINARY} --dry-run${RESET}           list the paths a scan looks at
+    ${CYAN}${BINARY} --modules ssh,git${RESET}   only some of the modules
+    ${CYAN}${BINARY} --format json${RESET}       JSON output
+
+  ${DIM}docs: https://github.com/${REPO_OWNER}/${REPO_NAME}/tree/${DEFAULT_BRANCH}/${PROJECT_SUBDIR}${RESET}
+FOOTER
+}
+
+main "$@" </dev/null

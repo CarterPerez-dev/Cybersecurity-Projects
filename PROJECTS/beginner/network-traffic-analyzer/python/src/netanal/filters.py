@@ -7,28 +7,33 @@ BPF filter builder for kernel-level packet filtering
 Provides a fluent FilterBuilder that assembles Berkeley Packet Filter
 expressions from typed method calls rather than raw strings. All inputs
 are validated before being added. The build() method joins accumulated
-expressions with a logical AND or OR operator.
+expressions with a logical AND or OR operator. BPF gives both operators the
+same precedence, so whatever can contain one is added in parentheses.
 
 Key exports:
   FilterBuilder - Fluent builder for BPF filter strings with input validation
   BPF_PROTOCOL_MAP - Maps Protocol enum values to their BPF expressions
   combine_filters() - Joins a list of BPF strings with a logical operator
   protocol_to_bpf() - Converts a single Protocol to its BPF expression
-  validate_bpf_filter() - Checks BPF syntax by compiling with Scapy
+  validate_bpf_filter() - Checks a filter by compiling it for an interface
 
 Connects to:
   models.py - imports Protocol for the BPF mapping
   constants.py - imports PortRange for validation bounds, Ports for DNS filter
-  exceptions.py - raises ValidationError for invalid ports, IPs, and networks
-  main.py - calls validate_bpf_filter() before starting a live capture
+  exceptions.py - raises ValidationError for ports, IPs, networks, and protocols that cannot be filtered, CaptureError without libpcap
+  capture.py - calls validate_bpf_filter() before it opens the capture socket
 """
 
 import ipaddress
 from dataclasses import dataclass
 from typing import Literal, Self
 
+from scapy.arch.common import compile_filter
+from scapy.data import DLT_EN10MB
+from scapy.error import Scapy_Exception
+
 from netanal.constants import PortRange, Ports
-from netanal.exceptions import ValidationError
+from netanal.exceptions import CaptureError, ValidationError, describe
 from netanal.models import Protocol
 
 
@@ -36,7 +41,7 @@ BPF_PROTOCOL_MAP: dict[Protocol,
                        str] = {
                            Protocol.TCP: "tcp",
                            Protocol.UDP: "udp",
-                           Protocol.ICMP: "icmp",
+                           Protocol.ICMP: "icmp or icmp6",
                            Protocol.ARP: "arp",
                            Protocol.DNS:
                            f"udp port {Ports.DNS} or tcp port {Ports.DNS}",
@@ -55,6 +60,14 @@ def _validate_port(port_number: int) -> None:
         )
 
 
+def _reject_ipv6_zone(address: str) -> None:
+    """
+    Refuse the zone in an address like fe80::1%eth0, which no packet contains
+    """
+    if "%" in address:
+        raise ValidationError(f"BPF cannot filter by IPv6 zone: {address}")
+
+
 def _validate_ip_address(ip_address: str) -> None:
     """
     Validate IP address format
@@ -63,16 +76,29 @@ def _validate_ip_address(ip_address: str) -> None:
         ipaddress.ip_address(ip_address)
     except ValueError as e:
         raise ValidationError(f"Invalid IP address: {ip_address}") from e
+    _reject_ipv6_zone(ip_address)
 
 
-def _validate_network(network: str) -> None:
+def _normalize_network(network: str) -> str:
     """
-    Validate network CIDR notation
+    Get a network in the only notation BPF accepts, without host bits or a netmask
     """
     try:
-        ipaddress.ip_network(network, strict = False)
+        normalized = ipaddress.ip_network(network, strict = False)
     except ValueError as e:
         raise ValidationError(f"Invalid network: {network}") from e
+    _reject_ipv6_zone(network)
+    return str(normalized)
+
+
+def _protocol_expression(proto: Protocol) -> str:
+    """
+    Get the BPF expression for a protocol in parentheses
+    """
+    bpf_expr = BPF_PROTOCOL_MAP.get(proto)
+    if bpf_expr is None:
+        raise ValidationError(f"BPF cannot filter by protocol {proto}")
+    return f"({bpf_expr})"
 
 
 @dataclass(slots = True)
@@ -92,18 +118,15 @@ class FilterBuilder:
         """
         Filter by protocol type using the Protocol enum
         """
-        bpf_expr = BPF_PROTOCOL_MAP.get(proto)
-        if bpf_expr:
-            self._expressions.append(f"({bpf_expr})")
+        self._expressions.append(_protocol_expression(proto))
         return self
 
     def protocols(self, protos: list[Protocol]) -> Self:
         """
         Filter by multiple protocols (OR logic)
         """
-        bpf_exprs = [BPF_PROTOCOL_MAP[p] for p in protos if p in BPF_PROTOCOL_MAP]
-        if bpf_exprs:
-            combined = " or ".join(f"({expr})" for expr in bpf_exprs)
+        if protos:
+            combined = " or ".join(_protocol_expression(proto) for proto in protos)
             self._expressions.append(f"({combined})")
         return self
 
@@ -159,8 +182,7 @@ class FilterBuilder:
         """
         Filter by network (CIDR notation)
         """
-        _validate_network(network)
-        self._expressions.append(f"net {network}")
+        self._expressions.append(f"net {_normalize_network(network)}")
         return self
 
     def port_range(self, start: int, end: int) -> Self:
@@ -194,7 +216,8 @@ class FilterBuilder:
         """
         Add raw BPF expression for advanced filtering
         """
-        self._expressions.append(expression)
+        if expression.strip():
+            self._expressions.append(f"({expression})")
         return self
 
     def build(self, operator: Literal["and", "or"] = "and") -> str | None:
@@ -228,7 +251,7 @@ def combine_filters(
     """
     Combine multiple BPF filter strings with logical operator
     """
-    valid_filters = [f for f in filters if f]
+    valid_filters = [f for f in filters if f.strip()]
     if not valid_filters:
         return None
     if len(valid_filters) == 1:
@@ -237,17 +260,20 @@ def combine_filters(
     return f" {operator} ".join(wrapped)
 
 
-def validate_bpf_filter(filter_str: str) -> bool:
+def validate_bpf_filter(filter_str: str, interface: str | None = None) -> bool:
     """
-    Validate BPF filter syntax using Scapy
+    Check whether a BPF filter compiles for an interface, or for Ethernet without one
     """
+    linktype = None if interface else DLT_EN10MB
     try:
-        from scapy.arch import compile_filter
-
-        compile_filter(filter_str)
+        compile_filter(filter_str, iface = interface, linktype = linktype)
         return True
-    except Exception:
+    except Scapy_Exception:
         return False
+    except ImportError as e:
+        raise CaptureError("BPF filters need libpcap, which is not installed") from e
+    except (OSError, ValueError) as e:
+        raise CaptureError(f"Cannot check the BPF filter: {describe(e)}") from e
 
 
 __all__ = [

@@ -28,10 +28,12 @@ jwt:
   refresh_token_expire: 168h
   issuer: "go-backend"
 
+# Opening the dashboard takes ten requests at once, and visitors of one mobile
+# network can share an address, so the burst has room for several of them.
 rate_limit:
   requests: 100
   window: 1m
-  burst: 20
+  burst: 60
 
 cors:
   allowed_origins:

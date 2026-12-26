@@ -5,7 +5,11 @@
 
 import { Link } from 'react-router-dom'
 import { useMyReports, useReportStats } from '@/api/hooks'
-import { REPORT_STATUS_LABELS, type Report, SEVERITY_LABELS } from '@/api/types'
+import {
+  REPORT_STATUS_LABELS,
+  type ReportSummary,
+  SEVERITY_LABELS,
+} from '@/api/types'
 import { ROUTES } from '@/config'
 import { useUser } from '@/core/lib'
 import styles from './dashboard.module.scss'
@@ -74,7 +78,7 @@ function RecentReports(): React.ReactElement {
 
   return (
     <div className={styles.reportsList}>
-      {reports.map((report: Report) => (
+      {reports.map((report: ReportSummary) => (
         <Link
           key={report.id}
           to={ROUTES.REPORTS.DETAIL(report.id)}

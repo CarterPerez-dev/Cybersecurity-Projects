@@ -9,14 +9,17 @@
 # timestamp, a bordered summary card showing overall score and
 # pass/fail/warn/skip totals, a section breakdown table with inline
 # progress bars and color-coded percentages, and detailed per-control
-# results grouped by section with status symbols, evidence lines for
-# failures, and remediation hints. All color output uses the ANSI
-# escape sequences from constants.sh.
+# results grouped by section with status symbols, CIS numbers, evidence
+# lines for everything that did not pass, and remediation hints for
+# failures. All color output uses the ANSI escape sequences from
+# constants.sh.
 #
 # Connects to:
 #   lib/constants.sh - ANSI colors, VERSION, CIS_BENCHMARK, STATUS_*
+#   lib/utils.sh     - printable
 #   lib/registry.sh  - RESULT_ORDER, RESULT_STATUS, RESULT_EVIDENCE,
-#                       CTRL_TITLE, CTRL_SECTION, CTRL_REMEDIATION
+#                       CTRL_CIS_ID, CTRL_TITLE, CTRL_SECTION,
+#                       CTRL_SCORED, CTRL_REMEDIATION
 #   lib/engine.sh    - SCORE_OVERALL, SCORE_LEVEL1, SCORE_LEVEL2,
 #                       SCORE_BY_SECTION, SECTION_PASS/FAIL/WARN/SKIP
 
@@ -107,7 +110,7 @@ _print_banner() {
     printf '   \\____|___|____/_/   \\_\\__,_|\\__,_|_|\\__|\n'
     printf '%b' "$RESET"
     printf '\n'
-    printf '  %b%s%b\n' "$BOLD" "$CIS_BENCHMARK" "$RESET"
+    printf '  %bMapped to %s%b\n' "$BOLD" "$CIS_BENCHMARK" "$RESET"
     printf '  %bcisaudit v%s%b  |  %s  |  %s\n' "$DIM" "$VERSION" "$RESET" "$hostname" "$timestamp"
     printf '\n'
 }
@@ -118,11 +121,11 @@ _print_summary_cards() {
     score_clr=$(_score_color "$SCORE_OVERALL")
 
     printf '  %b┌─────────────────────────────────────────────────────────────────────┐%b\n' "$DIM" "$RESET"
-    printf '  %b│%b  %bOVERALL SCORE%b                                                     %b│%b\n' "$DIM" "$RESET" "$BOLD" "$RESET" "$DIM" "$RESET"
+    printf '  %b│%b  %b%-67s%b%b│%b\n' "$DIM" "$RESET" "$BOLD" "OVERALL SCORE" "$RESET" "$DIM" "$RESET"
     printf '  %b│%b                                                                     %b│%b\n' "$DIM" "$RESET" "$DIM" "$RESET"
-    printf '  %b│%b       %b%s%%%b                                                      %b│%b\n' "$DIM" "$RESET" "${score_clr}${BOLD}" "$SCORE_OVERALL" "$RESET" "$DIM" "$RESET"
+    printf '  %b│%b       %b%-62s%b%b│%b\n' "$DIM" "$RESET" "${score_clr}${BOLD}" "${SCORE_OVERALL}%" "$RESET" "$DIM" "$RESET"
     printf '  %b│%b                                                                     %b│%b\n' "$DIM" "$RESET" "$DIM" "$RESET"
-    printf '  %b│%b  %bTotal:%b %-6d %b%bPass:%b %-6d %b%bFail:%b %-6d %b%bWarn:%b %-6d %b%bSkip:%b %-4d %b│%b\n' \
+    printf '  %b│%b  %bTotal:%b %-6d %b%bPass:%b %-6d %b%bFail:%b %-6d %b%bWarn:%b %-6d %b%bSkip:%b %-8d%b│%b\n' \
         "$DIM" "$RESET" \
         "$BOLD" "$RESET" "$total" \
         "$GREEN" "$BOLD" "$RESET" "$TOTAL_PASS" \
@@ -155,7 +158,7 @@ _print_section_table() {
 
         local score_display
         if [[ "$score" == "N/A" ]]; then
-            score_display="  N/A"
+            score_display="   N/A"
         else
             score_display=$(printf '%5s%%' "$score")
         fi
@@ -204,30 +207,28 @@ _print_detail_results() {
             clr=$(_status_color "$status")
 
             local suffix=""
+            if [[ "${CTRL_CIS_ID[$id]:-none}" != "none" ]]; then
+                suffix+=" (CIS ${CTRL_CIS_ID[$id]})"
+            fi
+            if [[ "${CTRL_SCORED[$id]}" != "yes" ]]; then
+                suffix+=" [NOT SCORED]"
+            fi
             if [[ "$status" == "$STATUS_SKIP" ]]; then
-                suffix=" [SKIPPED]"
+                suffix+=" [SKIPPED]"
             fi
 
             printf "  ${clr} %s ${BOLD}%-9s ${RESET}${clr}%s%s${RESET}\n" \
                 "$symbol" "$id" "$title" "$suffix"
 
-            if [[ "$status" == "$STATUS_FAIL" ]]; then
-                local evidence="${RESULT_EVIDENCE[$id]:-}"
-                local remediation="${CTRL_REMEDIATION[$id]:-}"
+            local evidence
+            evidence=$(printable "${RESULT_EVIDENCE[$id]:-}")
+            local remediation="${CTRL_REMEDIATION[$id]:-}"
 
-                if [[ -n "$evidence" ]]; then
-                    printf '  %b             Evidence: %s%b\n' "$DIM" "$evidence" "$RESET"
-                fi
-                if [[ -n "$remediation" ]]; then
-                    printf '  %b             Fix: %s%b\n' "$YELLOW" "$remediation" "$RESET"
-                fi
+            if [[ "$status" != "$STATUS_PASS" && -n "$evidence" ]]; then
+                printf '  %b             Evidence: %s%b\n' "$DIM" "$evidence" "$RESET"
             fi
-
-            if [[ "$status" == "$STATUS_WARN" ]]; then
-                local evidence="${RESULT_EVIDENCE[$id]:-}"
-                if [[ -n "$evidence" ]]; then
-                    printf '  %b             Evidence: %s%b\n' "$DIM" "$evidence" "$RESET"
-                fi
+            if [[ "$status" == "$STATUS_FAIL" && -n "$remediation" ]]; then
+                printf '  %b             Fix: %s%b\n' "$YELLOW" "$remediation" "$RESET"
             fi
         done
         printf '\n'

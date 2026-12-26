@@ -11,7 +11,13 @@
 .terminal {
   padding: var(--space-8);
   min-height: 300px;
+  overflow-x: auto;
   background: var(--bg-void);
+}
+
+.screen {
+  width: max-content;
+  min-width: 100%;
 }
 
 .controls {

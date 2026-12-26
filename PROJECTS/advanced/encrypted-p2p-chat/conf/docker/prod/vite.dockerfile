@@ -15,7 +15,7 @@ COPY frontend/ .
 
 RUN pnpm run build
 
-FROM nginx:1.30-alpine
+FROM nginx:1.31-alpine
 
 COPY --from=builder /app/dist /usr/share/nginx/html
 COPY conf/nginx/prod.nginx /etc/nginx/nginx.conf

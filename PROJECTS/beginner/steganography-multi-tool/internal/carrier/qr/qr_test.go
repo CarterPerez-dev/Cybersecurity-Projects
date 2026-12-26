@@ -128,21 +128,40 @@ func TestCleanBlocksAreValidRSCodewords(t *testing.T) {
 	}
 }
 
-func TestReadWriteSymmetry(t *testing.T) {
+func TestSymbolRebuiltFromItsDataMatchesSkip2(t *testing.T) {
 	for version := minSupportedVersion; version <= maxSupportedVersion; version++ {
 		clean := skip2Clean(t, testCover, version)
-		maskID, _, _ := parseFormat(clean)
+		maskID, _, ok := parseFormat(clean)
+		if !ok {
+			t.Fatalf("v%d: parseFormat failed", version)
+		}
 		spec := versionTable[version]
-		order := placementOrder(version, functionModules(version))
-		serial := readSerial(clean, order, maskID, spec.totalCodewords())
-		dataBlocks, ecBlocks, _ := spec.deinterleave(serial)
+		isFunc := functionModules(version)
+		order := placementOrder(version, isFunc)
+		dataBlocks, ecBlocks, ok := spec.deinterleave(readSerial(clean, order, maskID, spec.totalCodewords()))
+		if !ok {
+			t.Fatalf("v%d: deinterleave failed", version)
+		}
+		for b, data := range dataBlocks {
+			ecBlocks[b] = rsEncode(data, spec.ecPerBlock())[len(data):]
+		}
 
 		rebuilt := clean.clone()
+		for y := range rebuilt.grid {
+			for x := range rebuilt.grid[y] {
+				if !isFunc[y][x] {
+					rebuilt.grid[y][x] = !clean.grid[y][x]
+				}
+			}
+		}
 		writeSerial(rebuilt, order, maskID, spec.interleave(dataBlocks, ecBlocks))
-		for y := 0; y < clean.size; y++ {
-			for x := 0; x < clean.size; x++ {
+		for _, p := range order[spec.totalCodewords()*bitsPerCodeword:] {
+			rebuilt.grid[p.y][p.x] = maskBit(maskID, p.y, p.x)
+		}
+		for y := range clean.grid {
+			for x := range clean.grid[y] {
 				if rebuilt.grid[y][x] != clean.grid[y][x] {
-					t.Fatalf("v%d: re-render differs at (%d,%d)", version, x, y)
+					t.Fatalf("v%d: the rebuilt symbol differs from skip2 at (%d,%d)", version, x, y)
 				}
 			}
 		}

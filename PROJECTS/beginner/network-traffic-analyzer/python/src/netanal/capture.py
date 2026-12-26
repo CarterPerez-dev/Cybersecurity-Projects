@@ -6,45 +6,75 @@ Scapy-based packet capture engine with BPF filtering and producer-consumer patte
 
 Runs Scapy's AsyncSniffer as the producer and a daemon thread as the consumer.
 Captured packets are queued and processed off the sniffer thread to avoid
-dropping packets under load. GracefulCapture wraps CaptureEngine as a context
-manager that installs SIGINT/SIGTERM handlers for clean shutdown on Ctrl+C.
+dropping packets under load. When a capture ends, the packets still queued are
+processed before the statistics are returned, and the packets that were lost on
+the way, in the kernel or on a full queue, are counted. GracefulCapture wraps
+CaptureEngine as a context manager that turns SIGINT and SIGTERM into requests to
+stop, so Ctrl+C ends the capture and keeps its results. The next Ctrl+C ends the
+work on the queue as well, and what is left in it counts as lost.
+
+Whatever makes a capture impossible is raised as a CaptureError or
+InvalidFilterError when the engine is created or started, not from a thread later.
 
 Key exports:
-  CaptureEngine - Producer-consumer capture engine with start(), stop(), and wait()
-  GracefulCapture - Context manager that handles signals and stops the engine on exit
+  CaptureEngine - Producer-consumer capture engine with start(), request_stop(), stop(), and wait()
+  GracefulCapture - Context manager that turns signals into requests to stop until it is left
   capture_packets() - Convenience function for one-shot captures with default settings
+  resolve_interface() - Returns the name of the interface a capture will run on
   get_available_interfaces() - Returns available network interface names from Scapy
   check_capture_permissions() - Checks OS-level permissions for raw packet capture
 
 Connects to:
   models.py - imports CaptureConfig, CaptureStatistics, PacketInfo
   analyzer.py - calls extract_packet_info() in the consumer thread
-  constants.py - imports CaptureDefaults, NpcapPaths
+  constants.py - imports NPCAP_MISSING, CaptureDefaults, NpcapPaths, PacketSocket
+  exceptions.py - raises CaptureError, CapturePermissionError, InvalidFilterError, NpcapNotFoundError
+  filters.py - calls validate_bpf_filter() for the interface of the capture
   statistics.py - creates StatisticsCollector and drives record_packet()
   main.py - imports CaptureEngine, GracefulCapture, check_capture_permissions, get_available_interfaces
 """
 
 import contextlib
+import math
 import os
 import platform
 import signal
 import socket
-import sys
+import struct
 import threading
+import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
-from queue import Empty, Full, Queue
+from queue import Full, Queue
 from typing import TYPE_CHECKING
 
+from scapy.config import conf
+from scapy.error import Scapy_Exception
+from scapy.interfaces import resolve_iface
 from scapy.sendrecv import AsyncSniffer
 
 from netanal.analyzer import extract_packet_info
-from netanal.constants import CaptureDefaults, NpcapPaths
+from netanal.constants import (
+    NPCAP_MISSING,
+    CaptureDefaults,
+    NpcapPaths,
+    PacketSocket,
+)
+from netanal.exceptions import (
+    CaptureError,
+    CapturePermissionError,
+    InvalidFilterError,
+    NpcapNotFoundError,
+    describe,
+)
+from netanal.filters import validate_bpf_filter
 from netanal.models import CaptureConfig, CaptureStatistics, PacketInfo
 from netanal.statistics import StatisticsCollector
 
 if TYPE_CHECKING:
     from scapy.packet import Packet
+    from scapy.supersocket import SuperSocket
 
 
 class CaptureEngine:
@@ -62,56 +92,79 @@ class CaptureEngine:
         Initialize capture engine with
         configuration and optional packet callback
         """
+        if platform.system() == "Windows" and not _check_npcap_installed():
+            raise NpcapNotFoundError(NPCAP_MISSING)
+
         self._config = config
+        self._interface = resolve_interface(config.interface)
+        bpf_filter = config.bpf_filter
+        if bpf_filter and not validate_bpf_filter(bpf_filter, self._interface):
+            raise InvalidFilterError(f"Invalid BPF filter: {bpf_filter}")
+
         self._on_packet = on_packet
-        self._queue: Queue[Packet] = Queue(maxsize = queue_size)
+        self._queue: Queue[Packet | None] = Queue(maxsize = queue_size)
         self._stats = StatisticsCollector()
+        self._socket: SuperSocket | None = None
         self._sniffer: AsyncSniffer | None = None
         self._processor_thread: threading.Thread | None = None
-        self._stop_event = threading.Event()
-        self._packet_count = 0
+        self._processing_error: BaseException | None = None
+        self._stop_requested = False
+        self._backlog_skipped = False
+        self._deadline = math.inf
         self._dropped_packets = 0
         self._running = False
         self._count_lock = threading.Lock()
+
+    def _is_over(self) -> bool:
+        """
+        Check if the capture was asked to stop or has reached its timeout
+        """
+        return self._stop_requested or time.monotonic() >= self._deadline
 
     def _enqueue_packet(self, packet: Packet) -> None:
         """
         Callback for AsyncSniffer to enqueue captured packets
         """
+        if self._is_over():
+            return
+
         try:
             self._queue.put_nowait(packet)
         except Full:
-            with self._count_lock:
-                self._dropped_packets += 1
+            self._count_dropped_packet()
+
+    def _count_dropped_packet(self) -> None:
+        """
+        Count a packet that was captured and will not be in the statistics
+        """
+        with self._count_lock:
+            self._dropped_packets += 1
 
     def _process_packets(self) -> None:
         """
-        Consumer thread that processes packets from the queue
+        Consumer thread that processes queued packets until the end marker
         """
-        while not self._stop_event.is_set():
-            try:
-                packet = self._queue.get(
-                    timeout = CaptureDefaults.QUEUE_TIMEOUT_SECONDS
-                )
-            except Empty:
-                continue
+        try:
+            while (packet := self._queue.get()) is not None:
+                if self._backlog_skipped:
+                    self._count_dropped_packet()
+                    continue
 
-            info = extract_packet_info(packet)
-            if info is None:
-                continue
+                info = extract_packet_info(packet)
+                self._stats.record_packet(info)
+                if self._on_packet:
+                    self._on_packet(info)
+        except BaseException as e:
+            self._processing_error = e
+            self.request_stop()
+            self._discard_packets()
 
-            self._stats.record_packet(info)
-
-            with self._count_lock:
-                self._packet_count += 1
-                current_count = self._packet_count
-
-            if self._on_packet:
-                self._on_packet(info)
-
-            if self._config.packet_count and current_count >= self._config.packet_count:
-                self._stop_event.set()
-                break
+    def _discard_packets(self) -> None:
+        """
+        Empty the queue up to the end marker so that wait() never blocks on it
+        """
+        while self._queue.get() is not None:
+            pass
 
     def start(self) -> None:
         """
@@ -120,11 +173,15 @@ class CaptureEngine:
         if self._running:
             return
 
+        self._socket = self._open_socket()
+        self._stop_requested = False
+        self._backlog_skipped = False
+        self._processing_error = None
         self._running = True
-        self._stop_event.clear()
 
         with self._count_lock:
-            self._packet_count = 0
+            # What the kernel dropped while the socket was set up is not a loss
+            self._read_kernel_drops()
             self._dropped_packets = 0
 
         self._stats.reset()
@@ -136,68 +193,150 @@ class CaptureEngine:
         )
         self._processor_thread.start()
 
-        sniffer_kwargs: dict[str,
-                             object] = {
-                                 "prn": self._enqueue_packet,
-                                 "store": self._config.store_packets,
-                             }
-
-        if self._config.interface:
-            sniffer_kwargs["iface"] = self._config.interface
-
-        if self._config.bpf_filter:
-            sniffer_kwargs["filter"] = self._config.bpf_filter
-
-        if self._config.packet_count:
-            sniffer_kwargs["count"] = self._config.packet_count
-
-        if self._config.timeout_seconds:
-            sniffer_kwargs["timeout"] = self._config.timeout_seconds
-
-        self._sniffer = AsyncSniffer(**sniffer_kwargs)
+        self._deadline = time.monotonic() + (self._config.timeout_seconds or math.inf)
+        self._sniffer = AsyncSniffer(
+            opened_socket = self._socket,
+            prn = self._enqueue_packet,
+            store = False,
+            count = self._config.packet_count or 0,
+        )
         self._sniffer.start()
+
+    def _open_socket(self) -> SuperSocket:
+        """
+        Open the capture socket, or explain why there is no capture
+        """
+        # Linux loopback delivers every packet twice, leaving and arriving. Scapy's
+        # class for sending ignores the leaving copies, and the option keeps those
+        # that the kernel has no room for out of its drop count
+        on_linux = platform.system() == "Linux"
+        loopback = on_linux and self._interface == conf.loopback_name
+        try:
+            interface = resolve_iface(self._interface)
+            socket_class = interface.l2socket() if loopback else interface.l2listen()
+            capture_socket = socket_class(
+                iface = self._interface,
+                filter = self._config.bpf_filter,
+                promisc = self._config.promiscuous,
+            )
+            if loopback:
+                with contextlib.suppress(AttributeError, OSError):
+                    capture_socket.ins.setsockopt(
+                        PacketSocket.LEVEL,
+                        PacketSocket.IGNORE_OUTGOING,
+                        1,
+                    )
+            return capture_socket
+        except PermissionError as e:
+            raise CapturePermissionError(self._explain(e)) from e
+        except (OSError, ValueError, Scapy_Exception) as e:
+            raise CaptureError(self._explain(e)) from e
+
+    def _explain(self, error: Exception) -> str:
+        """
+        Get the message for an error that ends or prevents the capture
+        """
+        return f"Cannot capture on {self._interface}: {describe(error)}"
+
+    def _read_kernel_drops(self) -> int:
+        """
+        Get the packets Linux had no room for since the last call, 0 on other systems
+        """
+        if self._socket is None:
+            return 0
+
+        try:
+            counters = self._socket.ins.getsockopt(
+                PacketSocket.LEVEL,
+                PacketSocket.STATISTICS,
+                struct.calcsize(PacketSocket.STATISTICS_FORMAT),
+            )
+        except (AttributeError, OSError):
+            return 0
+        _received, dropped = struct.unpack(PacketSocket.STATISTICS_FORMAT, counters)
+        return int(dropped)
+
+    def _close_socket(self) -> None:
+        """
+        Close the capture socket after a last look at its drop count
+        """
+        with self._count_lock:
+            self._dropped_packets += self._read_kernel_drops()
+            if self._socket is not None:
+                self._socket.close()
+                self._socket = None
+
+    def request_stop(self, skip_backlog: bool = False) -> None:
+        """
+        Ask the running capture to end without waiting for it, and with skip_backlog
+        to count the packets still queued as dropped instead of processing them
+        """
+        # Signal handlers call this, and one can interrupt another at any point. Taking
+        # a lock here, as threading.Event does, would block the second one forever
+        if skip_backlog:
+            self._backlog_skipped = True
+        self._stop_requested = True
 
     def stop(self) -> CaptureStatistics:
         """
         Stop packet capture and return statistics
         """
-        self._stop_event.set()
-
-        if self._sniffer and self._sniffer.running:
-            self._sniffer.stop()
-
-        if self._processor_thread and self._processor_thread.is_alive():
-            self._processor_thread.join(
-                timeout = CaptureDefaults.THREAD_JOIN_TIMEOUT_SECONDS
-            )
-
-        self._running = False
-        return self._stats.get_statistics()
+        self.request_stop()
+        return self.wait()
 
     def wait(self) -> CaptureStatistics:
         """
         Wait for capture to complete and return statistics
         """
-        if self._sniffer:
-            with contextlib.suppress(AttributeError):
-                self._sniffer.join()
-
-        self._stop_event.set()
+        self._wait_for_sniffer()
+        ended = time.time()
+        self._close_socket()
 
         if self._processor_thread and self._processor_thread.is_alive():
-            self._processor_thread.join(
-                timeout = CaptureDefaults.THREAD_JOIN_TIMEOUT_SECONDS
-            )
+            self._queue.put(None)
+            self._processor_thread.join()
 
+        if self._running:
+            self._stats.finish(ended)
         self._running = False
-        return self._stats.get_statistics()
+
+        if self._processing_error is not None:
+            raise self._processing_error
+        if self._sniffer and self._sniffer.exception is not None:
+            error = self._sniffer.exception
+            raise CaptureError(self._explain(error)) from error
+
+        return self.statistics
+
+    def _wait_for_sniffer(self) -> None:
+        """
+        Wait for the sniffer, repeating a stop that Scapy ignores until its loop runs
+        """
+        if self._sniffer is None or self._sniffer.thread is None:
+            return
+
+        while self._sniffer.thread.is_alive():
+            if self._is_over():
+                with contextlib.suppress(Scapy_Exception):
+                    self._sniffer.stop(join = False)
+            self._sniffer.thread.join(CaptureDefaults.POLL_INTERVAL_SECONDS)
+
+    @property
+    def interface(self) -> str:
+        """
+        Get the name of the interface that is captured
+        """
+        return self._interface
 
     @property
     def statistics(self) -> CaptureStatistics:
         """
         Get current statistics snapshot
         """
-        return self._stats.get_statistics()
+        return replace(
+            self._stats.get_statistics(),
+            dropped_packets = self.dropped_packets,
+        )
 
     @property
     def is_running(self) -> bool:
@@ -209,9 +348,10 @@ class CaptureEngine:
     @property
     def dropped_packets(self) -> int:
         """
-        Get count of packets dropped due to full queue
+        Get count of packets lost in the Linux kernel or on a full queue
         """
         with self._count_lock:
+            self._dropped_packets += self._read_kernel_drops()
             return self._dropped_packets
 
 
@@ -224,6 +364,7 @@ class GracefulCapture:
         Initialize with capture engine
         """
         self._engine = engine
+        self._interrupted = False
         self._original_sigint: object = None
         self._original_sigterm: object = None
 
@@ -231,9 +372,17 @@ class GracefulCapture:
         """
         Set up signal handlers and start capture
         """
+        self._interrupted = False
         self._original_sigint = signal.signal(signal.SIGINT, self._handle_signal)
         self._original_sigterm = signal.signal(signal.SIGTERM, self._handle_signal)
-        self._engine.start()
+        try:
+            self._engine.start()
+        except BaseException:
+            self._restore_handlers()
+            raise
+        # start() forgets the requests that arrive before the capture is running
+        if self._interrupted:
+            self._engine.request_stop()
         return self._engine
 
     def __exit__(
@@ -243,20 +392,30 @@ class GracefulCapture:
         exc_tb: object,
     ) -> None:
         """
-        Restore signal handlers and stop capture
+        Stop capture and restore signal handlers
         """
-        if self._original_sigint:
+        try:
+            if self._engine.is_running:
+                self._engine.stop()
+        finally:
+            self._restore_handlers()
+
+    def _restore_handlers(self) -> None:
+        """
+        Put back the signal handlers that were active before the capture
+        """
+        if self._original_sigint is not None:
             signal.signal(signal.SIGINT, self._original_sigint)  # type: ignore[arg-type]
-        if self._original_sigterm:
+        if self._original_sigterm is not None:
             signal.signal(signal.SIGTERM, self._original_sigterm)  # type: ignore[arg-type]
-        self._engine.stop()
 
     def _handle_signal(self, _signum: int, _frame: object) -> None:
         """
-        Handle interrupt signals gracefully
+        End the capture on the first signal and the work on its backlog on the next
         """
-        self._engine.stop()
-        sys.exit(0)
+        is_repeated = self._interrupted
+        self._interrupted = True
+        self._engine.request_stop(skip_backlog = is_repeated)
 
 
 def capture_packets(
@@ -281,6 +440,16 @@ def capture_packets(
 
     with GracefulCapture(engine):
         return engine.wait()
+
+
+def resolve_interface(name: str | None = None) -> str:
+    """
+    Get the interface with the given name, or the one with the default route
+    """
+    try:
+        return str(resolve_iface(name or conf.iface).name)
+    except ValueError as e:
+        raise CaptureError(f"Network interface not found: {name or 'default'}") from e
 
 
 def get_available_interfaces() -> list[str]:
@@ -354,7 +523,7 @@ def _check_windows_permissions() -> tuple[bool, str]:
     npcap_installed = _check_npcap_installed()
 
     if not npcap_installed:
-        return False, "Npcap is not installed (download from npcap.com)"
+        return False, NPCAP_MISSING
 
     is_admin = _check_windows_admin()
 
@@ -391,4 +560,5 @@ __all__ = [
     "capture_packets",
     "check_capture_permissions",
     "get_available_interfaces",
+    "resolve_interface",
 ]

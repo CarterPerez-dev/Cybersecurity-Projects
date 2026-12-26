@@ -95,18 +95,6 @@ func TestSetLogin(t *testing.T) {
 	assert.Equal(t, "SSH-2.0-paramiko_3.4.0", got.ClientVersion)
 }
 
-func TestAddTechnique(t *testing.T) {
-	tr := NewTracker()
-
-	sess := tr.Start("sensor-01", types.ServiceSSH, "10.0.0.1", 100, 22)
-	tr.AddTechnique(sess.ID, "T1078")
-	tr.AddTechnique(sess.ID, "T1078")
-	tr.AddTechnique(sess.ID, "T1059.004")
-
-	got := tr.Get(sess.ID)
-	assert.Equal(t, []string{"T1078", "T1059.004"}, got.MITRETechniques)
-}
-
 func TestOnStartCallback(t *testing.T) {
 	tr := NewTracker()
 

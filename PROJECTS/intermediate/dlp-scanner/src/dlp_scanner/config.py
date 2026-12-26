@@ -6,10 +6,12 @@ config.py
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from dlp_scanner.constants import (
+    COMPLIANCE_FRAMEWORKS,
     DEFAULT_CONTEXT_WINDOW_TOKENS,
     DEFAULT_DB_MAX_ROWS,
     DEFAULT_DB_SAMPLE_PERCENTAGE,
@@ -20,13 +22,22 @@ from dlp_scanner.constants import (
     DEFAULT_MAX_FILE_SIZE_MB,
     DEFAULT_MIN_CONFIDENCE,
     SCANNABLE_EXTENSIONS,
+    ComplianceFramework,
+    LogLevel,
     OutputFormat,
     RedactionStyle,
     Severity,
 )
 
 
-class FileScanConfig(BaseModel):
+class ConfigSection(BaseModel):
+    """
+    Base for every config section, where an unknown setting is an error
+    """
+    model_config = ConfigDict(extra = "forbid")
+
+
+class FileScanConfig(ConfigSection):
     """
     Configuration for file scanning
     """
@@ -40,7 +51,7 @@ class FileScanConfig(BaseModel):
     )
 
 
-class DatabaseScanConfig(BaseModel):
+class DatabaseScanConfig(ConfigSection):
     """
     Configuration for database scanning
     """
@@ -51,17 +62,16 @@ class DatabaseScanConfig(BaseModel):
     include_tables: list[str] = Field(default_factory = list)
 
 
-class NetworkScanConfig(BaseModel):
+class NetworkScanConfig(ConfigSection):
     """
     Configuration for network traffic scanning
     """
-    bpf_filter: str = ""
     entropy_threshold: float = DEFAULT_ENTROPY_THRESHOLD
     dns_label_entropy_threshold: float = (DEFAULT_DNS_ENTROPY_THRESHOLD)
     max_packets: int = 0
 
 
-class AllowlistConfig(BaseModel):
+class AllowlistConfig(ConfigSection):
     """
     Allowlists for suppressing known false positives
     """
@@ -70,7 +80,7 @@ class AllowlistConfig(BaseModel):
     file_patterns: list[str] = Field(default_factory = list)
 
 
-class DetectionConfig(BaseModel):
+class DetectionConfig(ConfigSection):
     """
     Configuration for detection behavior
     """
@@ -82,20 +92,16 @@ class DetectionConfig(BaseModel):
     allowlists: AllowlistConfig = Field(default_factory = AllowlistConfig)
 
 
-class ComplianceConfig(BaseModel):
+class ComplianceConfig(ConfigSection):
     """
     Configuration for compliance framework mapping
     """
-    frameworks: list[str] = Field(
-        default_factory = lambda: [
-            "HIPAA",
-            "PCI_DSS",
-            "GDPR",
-            "CCPA",]
+    frameworks: list[ComplianceFramework] = Field(
+        default_factory = lambda: list(COMPLIANCE_FRAMEWORKS)
     )
 
 
-class OutputConfig(BaseModel):
+class OutputConfig(ConfigSection):
     """
     Configuration for output and reporting
     """
@@ -106,16 +112,19 @@ class OutputConfig(BaseModel):
     color: bool = True
 
 
-class LoggingConfig(BaseModel):
+class LoggingConfig(ConfigSection):
     """
     Configuration for logging behavior
+
+    Without a level, console reports log progress and other formats only
+    log warnings.
     """
-    level: str = "INFO"
+    level: LogLevel | None = None
     json_output: bool = False
     log_file: str = ""
 
 
-class ScanConfig(BaseModel):
+class ScanConfig(ConfigSection):
     """
     Root configuration model for the DLP scanner
     """
@@ -127,42 +136,53 @@ class ScanConfig(BaseModel):
     output: OutputConfig = Field(default_factory = OutputConfig)
     logging: LoggingConfig = Field(default_factory = LoggingConfig)
 
+    @property
+    def log_level(self) -> LogLevel:
+        """
+        Pick the level to log at for the chosen report format
+        """
+        if self.output.verbose:
+            return "DEBUG"
+        if self.logging.level is not None:
+            return self.logging.level
+        return "INFO" if self.output.format == "console" else "WARNING"
+
+
+def find_config() -> Path | None:
+    """
+    Look for a config file in the working directory, then the home directory
+    """
+    candidates = [
+        Path(".dlp-scanner.yml"),
+        Path(".dlp-scanner.yaml"),
+        Path.home() / ".dlp-scanner.yml",
+    ]
+    return next((path for path in candidates if path.is_file()), None)
+
 
 def load_config(path: Path | None = None) -> ScanConfig:
     """
     Load configuration from a YAML file or return defaults
     """
-    if path is None:
-        candidates = [
-            Path(".dlp-scanner.yml"),
-            Path(".dlp-scanner.yaml"),
-            Path.home() / ".dlp-scanner.yml",
-        ]
-        for candidate in candidates:
-            if candidate.exists():
-                path = candidate
-                break
-
+    path = path or find_config()
     if path is None or not path.exists():
         return ScanConfig()
 
-    yaml = YAML(typ = "safe")
-    raw: dict[str, Any] = yaml.load(path) or {}
+    try:
+        raw = YAML(typ = "safe").load(path)
+    except YAMLError as exc:
+        raise ValueError(f"not valid YAML: {exc}") from exc
 
-    scan_section = raw.get("scan", {})
-    return ScanConfig(
-        file = FileScanConfig(**scan_section.get("file",
-                                                 {})),
-        database = DatabaseScanConfig(**scan_section.get("database",
-                                                         {})),
-        network = NetworkScanConfig(**scan_section.get("network",
-                                                       {})),
-        detection = DetectionConfig(**raw.get("detection",
-                                              {})),
-        compliance = ComplianceConfig(**raw.get("compliance",
-                                                {})),
-        output = OutputConfig(**raw.get("output",
-                                        {})),
-        logging = LoggingConfig(**raw.get("logging",
-                                          {})),
-    )
+    settings = _drop_empty(raw or {})
+    if not isinstance(settings, dict):
+        raise TypeError("expected a mapping of settings")
+    return ScanConfig(**{**settings.pop("scan", {}), **settings})
+
+
+def _drop_empty(node: Any) -> Any:
+    """
+    Remove keys without a value, so they fall back to the default
+    """
+    if not isinstance(node, dict):
+        return node
+    return {key: _drop_empty(value) for key, value in node.items() if value is not None}

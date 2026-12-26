@@ -7,10 +7,15 @@ from uuid import UUID
 
 from fastapi import (
     APIRouter,
+    Request,
+    Response,
     status,
 )
+from slowapi.util import get_remote_address
 
+from config import settings
 from core.dependencies import CurrentUser
+from core.rate_limit import limiter
 from core.responses import (
     AUTH_401,
     CONFLICT_409,
@@ -33,7 +38,10 @@ router = APIRouter(prefix = "/users", tags = ["users"])
     status_code = status.HTTP_201_CREATED,
     responses = {**CONFLICT_409},
 )
+@limiter.limit(settings.RATE_LIMIT_AUTH, key_func = get_remote_address)
 async def create_user(
+    request: Request,
+    response: Response,
     user_service: UserServiceDep,
     user_data: UserCreate,
 ) -> UserResponse:
@@ -54,12 +62,12 @@ async def create_user(
 async def get_user(
     user_service: UserServiceDep,
     user_id: UUID,
-    _: CurrentUser,
+    current_user: CurrentUser,
 ) -> UserResponse:
     """
-    Get user by ID
+    Get your own account by ID, or any account as an admin
     """
-    return await user_service.get_user_by_id(user_id)
+    return await user_service.get_visible_user(current_user, user_id)
 
 
 @router.patch(

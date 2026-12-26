@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"time"
@@ -22,8 +23,10 @@ const nvdAPIKeyEnv = "NVD_API_KEY"
 var enrichCmd = &cobra.Command{
 	Use:   "enrich",
 	Short: "Refresh CVE intelligence (CVE List / NVD, CISA KEV, EPSS) for extracted CVEs",
-	Long:  "Refresh CVE intelligence for extracted CVEs. Keyless by default (CVE Program, CISA KEV, EPSS); uses NVD only when NVD_API_KEY is set. scrape already runs this automatically, so this command is for manually refreshing.",
-	RunE:  runEnrich,
+	Long: "Refresh CVE intelligence for extracted CVEs. Keyless by default (CVE Program, CISA KEV, EPSS); uses NVD only when an NVD API key is set. " +
+		"Every run applies the current KEV catalog to all stored CVEs. CVE records and EPSS scores are fetched again once they are older than enrich.cache_ttl_hours. " +
+		"scrape already runs this automatically, so this command is for manually refreshing.",
+	RunE: runEnrich,
 }
 
 func init() {
@@ -46,10 +49,20 @@ func runEnrich(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(),
-		"enriched %d/%d CVEs (%d not found, %d KEV, %d errors)\n",
-		stats.Enriched, stats.Total, stats.NotFound, stats.KEVHits, stats.Errors)
+	printEnriched(cmd.OutOrStdout(), stats)
+	printEnrichErrors(cmd.OutOrStdout(), "  ", stats)
 	return nil
+}
+
+func printEnriched(out io.Writer, stats enrich.Stats) {
+	fmt.Fprintf(out, "enriched %d/%d CVEs (%d KEV, %d not found)\n",
+		stats.Enriched, stats.Total, stats.KEVHits, stats.NotFound)
+}
+
+func printEnrichErrors(out io.Writer, prefix string, stats enrich.Stats) {
+	if stats.Errors > 0 {
+		fmt.Fprintf(out, "%senrichment errors: %d, first: %v\n", prefix, stats.Errors, stats.FirstError)
+	}
 }
 
 func buildEnrichClients(cfg config.Config) enrich.Clients {

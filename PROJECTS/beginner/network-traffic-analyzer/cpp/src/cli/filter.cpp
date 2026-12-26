@@ -1,108 +1,117 @@
 #include "../../include/cli/filter.hpp"
+#include <algorithm>
+#include <array>
 #include <map>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 
-filter parse(const std::string &str) {
-	const auto pos = str.find(':');
-	if (pos == std::string::npos) {
-		throw std::invalid_argument("Invalid filter format: '" + str + "' (expected key:value)");
-	}
+namespace {
+constexpr std::array<std::pair<std::string_view, filter_type>, 7> KEYS{{
+	{"proto", PROTOCOL},
+	{"protocol", PROTOCOL},
+	{"port", PORT},
+	{"ip", IP_TYPE},
+	{"src", IP_SRC},
+	{"dst", IP_DEST},
+	{"dest", IP_DEST},
+}};
 
-	const std::string type = str.substr(0, pos);
-	const std::string value = str.substr(pos + 1);
+constexpr std::array<std::pair<std::string_view, std::string_view>, 6> SERVICES{{
+	{"dns", "port 53"},
+	{"http", "port 80"},
+	{"https", "port 443"},
+	{"ssh", "port 22"},
+	{"ftp", "port 21"},
+	{"smtp", "port 25"},
+}};
 
-	if (type == "protocol") {
-		return {.type = PROTOCOL, .val = value};
-	}
-	if (type == "port") {
-		return {.type = PORT, .val = value};
-	}
-	if (type == "dest") {
-		return {.type = IP_DEST, .val = value};
-	}
-	if (type == "src") {
-		return {.type = IP_SRC, .val = value};
-	}
-	if (type == "ip") {
-		return {.type = IP_TYPE, .val = value};
-	}
-	return {.type = NONE, .val = value};
+template <typename Table> auto look_up(const Table &table, std::string_view name) {
+	return std::ranges::find(table, name, &Table::value_type::first);
 }
 
-std::string get_bpf_filter(const std::vector<filter> &f) {
-	std::map<filter_type, std::vector<std::string>> groups;
+bool is_word(std::string_view text) {
+	return std::ranges::all_of(text, [](char c) { return c >= 'a' && c <= 'z'; });
+}
 
-	for (const auto &x : f) {
-		switch (x.type) {
-		case PROTOCOL:
-			if (x.val == "dns") {
-				groups[PROTOCOL].emplace_back("port 53");
-			} else if (x.val == "http") {
-				groups[PROTOCOL].emplace_back("port 80");
-			} else if (x.val == "https") {
-				groups[PROTOCOL].emplace_back("port 443");
-			} else if (x.val == "ssh") {
-				groups[PROTOCOL].emplace_back("port 22");
-			} else if (x.val == "ftp") {
-				groups[PROTOCOL].emplace_back("port 21");
-			} else if (x.val == "smtp") {
-				groups[PROTOCOL].emplace_back("port 25");
-			} else {
-				groups[PROTOCOL].push_back(x.val);
-			}
-			break;
-
-		case IP_DEST:
-			groups[IP_DEST].push_back("dst host " + x.val);
-			break;
-
-		case IP_SRC:
-			groups[IP_SRC].push_back("src host " + x.val);
-			break;
-
-		case PORT:
-			groups[PORT].push_back("port " + x.val);
-			break;
-		case IP_TYPE: {
-			if (x.val == "v4" || x.val == "4" || x.val == "ipv4") {
-				groups[IP_TYPE].emplace_back("ip");
-			} else if (x.val == "v6" || x.val == "6" || x.val == "ipv6") {
-				groups[IP_TYPE].emplace_back("ip6");
-			} else {
-				throw std::invalid_argument("Unknown IP type: '" + x.val + "'");
-			}
-			break;
-		}
-
-		default:
-			break;
-		}
+std::string to_bpf(const filter &f) {
+	switch (f.type) {
+	case PROTOCOL: {
+		const auto *const service = look_up(SERVICES, f.val);
+		return service == SERVICES.end() ? f.val : std::string(service->second);
 	}
+	case PORT:
+		return "port " + f.val;
+	case IP_SRC:
+		return "src host " + f.val;
+	case IP_DEST:
+		return "dst host " + f.val;
+	case IP_TYPE:
+		if (f.val == "v4" || f.val == "4" || f.val == "ipv4") {
+			return "ip";
+		}
+		if (f.val == "v6" || f.val == "6" || f.val == "ipv6") {
+			return "ip6";
+		}
+		throw std::invalid_argument("Unknown IP type: '" + f.val + "'");
+	default:
+		return f.val;
+	}
+}
 
+/* "and" and "or" have the same precedence in BPF, so every part needs its own parentheses */
+std::string join(const std::vector<std::string> &parts, const std::string &word) {
+	if (parts.size() == 1) {
+		return parts.front();
+	}
 	std::string result;
-	bool first_group = true;
-
-	for (auto &[type, parts] : groups) {
-		if (!first_group) {
-			result += " and ";
+	for (const std::string &part : parts) {
+		if (!result.empty()) {
+			result += " " + word + " ";
 		}
-		first_group = false;
+		result += "(" + part + ")";
+	}
+	return result;
+}
+} // namespace
 
-		if (parts.size() > 1) {
-			result += "(";
-		}
-
-		for (size_t i = 0; i < parts.size(); ++i) {
-			result += parts[i];
-			if (i + 1 < parts.size()) {
-				result += " or ";
-			}
-		}
-
-		if (parts.size() > 1) {
-			result += ")";
-		}
+/* without a single word in front of the first ':', as in "ether host 02:00:00:00:00:01", it is a BPF expression */
+filter parse(const std::string &str) {
+	const auto pos = str.find(':');
+	const std::string key = str.substr(0, pos);
+	if (pos == std::string::npos || !is_word(key)) {
+		return {.type = BPF, .val = str};
 	}
 
-	return result;
+	const auto *const known = look_up(KEYS, key);
+	if (known == KEYS.end()) {
+		throw std::invalid_argument("Unknown filter key '" + key + "' in '" + str +
+									"', use proto, port, ip, src, dst, or a BPF expression");
+	}
+	const std::string value = str.substr(pos + 1);
+	if (value.find_first_not_of(' ') == std::string::npos) {
+		throw std::invalid_argument("Nothing follows the colon in filter '" + str + "'");
+	}
+	return {.type = known->second, .val = value};
+}
+
+/**
+ * Filters with the same key are alternatives, everything else has to match as well.
+ *
+ * The BPF expressions stay in front: "vlan" makes the rest of the filter look behind the VLAN tag.
+ */
+std::string get_bpf_filter(const std::vector<filter> &f) {
+	std::map<filter_type, std::vector<std::string>> alternatives;
+	std::vector<std::string> conditions;
+	for (const filter &x : f) {
+		if (x.type == BPF) {
+			conditions.push_back(x.val);
+		} else {
+			alternatives[x.type].push_back(to_bpf(x));
+		}
+	}
+	for (const auto &[_, parts] : alternatives) {
+		conditions.push_back(join(parts, "or"));
+	}
+	return join(conditions, "and");
 }

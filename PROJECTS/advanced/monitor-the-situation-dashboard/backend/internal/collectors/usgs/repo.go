@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/lib/pq"
 )
 
 type Row struct {
@@ -30,8 +29,15 @@ type Repo struct {
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
-func (r *Repo) Upsert(ctx context.Context, row Row) error {
-	_, err := r.db.ExecContext(ctx, `
+// The mag column rounds to one decimal, so a small revision only shows in the
+// payload.
+func (r *Repo) Upsert(ctx context.Context, row Row) (bool, error) {
+	var changed bool
+	err := r.db.GetContext(ctx, &changed, `
+		WITH previous AS (
+			SELECT payload #> '{properties,mag}' AS mag
+			  FROM earthquakes WHERE id = $1
+		)
 		INSERT INTO earthquakes (id, occurred_at, mag, place, geom_lon, geom_lat, depth_km, payload)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (id) DO UPDATE SET
@@ -41,36 +47,16 @@ func (r *Repo) Upsert(ctx context.Context, row Row) error {
 			geom_lon    = EXCLUDED.geom_lon,
 			geom_lat    = EXCLUDED.geom_lat,
 			depth_km    = EXCLUDED.depth_km,
-			payload     = EXCLUDED.payload`,
+			payload     = EXCLUDED.payload
+		RETURNING payload #> '{properties,mag}'
+		          IS DISTINCT FROM (SELECT mag FROM previous)`,
 		row.ID, row.OccurredAt, row.Mag, row.Place,
 		row.GeomLon, row.GeomLat, row.DepthKm, []byte(row.Payload),
 	)
 	if err != nil {
-		return fmt.Errorf("upsert earthquake %s: %w", row.ID, err)
+		return false, fmt.Errorf("upsert earthquake %s: %w", row.ID, err)
 	}
-	return nil
-}
-
-func (r *Repo) KnownIDs(
-	ctx context.Context,
-	ids []string,
-) (map[string]bool, error) {
-	out := make(map[string]bool, len(ids))
-	if len(ids) == 0 {
-		return out, nil
-	}
-	var found []string
-	err := r.db.SelectContext(ctx, &found,
-		`SELECT id FROM earthquakes WHERE id = ANY($1)`,
-		pq.Array(ids),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("known earthquake ids: %w", err)
-	}
-	for _, id := range found {
-		out[id] = true
-	}
-	return out, nil
+	return changed, nil
 }
 
 func (r *Repo) RecentByMag(ctx context.Context, limit int) ([]Row, error) {

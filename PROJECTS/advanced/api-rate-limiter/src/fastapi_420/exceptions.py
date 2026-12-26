@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
-from fastapi_420.types import Layer, StorageType
+from fastapi_420.types import RETRY_AFTER, Layer, StorageType
 
 if TYPE_CHECKING:
     from fastapi_420.types import RateLimitResult
@@ -51,6 +51,9 @@ class RateLimitError(Exception):
 class EnhanceYourCalm(HTTPException):
     """
     HTTP 420 response - the signature rate limit response
+
+    Without include_headers it still says when to come back, because a
+    client that does not know that would try again at once
     """
     def __init__(
         self,
@@ -59,10 +62,14 @@ class EnhanceYourCalm(HTTPException):
         detail: str = "Rate limit exceeded. Take a breather.",
         headers: dict[str,
                       str] | None = None,
+        include_headers: bool = True,
     ) -> None:
-        final_headers = {}
-        if result:
-            final_headers.update(result.headers)
+        limit_info = result.headers if result else {}
+        final_headers = {
+            name: value
+            for name, value in limit_info.items()
+            if include_headers or name == RETRY_AFTER
+        }
         if headers:
             final_headers.update(headers)
 
@@ -71,7 +78,7 @@ class EnhanceYourCalm(HTTPException):
             detail = {
                 "message": message,
                 "detail": detail,
-                "limit_info": result.headers if result else {}
+                "limit_info": limit_info,
             },
             headers = final_headers if final_headers else None,
         )

@@ -18,14 +18,17 @@ import (
 const (
 	defaultNVDBaseURL    = "https://services.nvd.nist.gov"
 	pathNVDCVE2          = "/rest/json/cves/2.0"
-	defaultNVDRate       = 600 * time.Millisecond
-	defaultNVDBurst      = 5
 	defaultNVDBudget     = 5
 	defaultNVDBreakerWin = 120 * time.Second
 	nvdTimeFormat        = "2006-01-02T15:04:05.000"
 	nvdAPIKeyHeader      = "apiKey"
 	nvdResultsPerPage    = 2000
-	nvdMaxPages          = 50
+
+	// NVD allows 50 requests in 30 seconds with an API key and 5 without.
+	nvdRate         = 600 * time.Millisecond
+	nvdBurst        = 5
+	nvdKeylessRate  = 6 * time.Second
+	nvdKeylessBurst = 1
 )
 
 type NVDClientConfig struct {
@@ -41,14 +44,18 @@ func NewNVDClient(cfg NVDClientConfig) *NVDClient {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultNVDBaseURL
 	}
+	interval, burst := nvdRate, nvdBurst
+	if cfg.APIKey == "" {
+		interval, burst = nvdKeylessRate, nvdKeylessBurst
+	}
 	return &NVDClient{
 		hx: httpx.New(httpx.Config{
 			Name:                     "nvd",
 			BaseURL:                  cfg.BaseURL,
 			APIKey:                   cfg.APIKey,
 			APIKeyHeader:             nvdAPIKeyHeader,
-			Rate:                     rate.Every(defaultNVDRate),
-			Burst:                    defaultNVDBurst,
+			Rate:                     rate.Every(interval),
+			Burst:                    burst,
 			ConsecutiveFailureBudget: defaultNVDBudget,
 			BreakerTimeout:           defaultNVDBreakerWin,
 		}),
@@ -102,6 +109,7 @@ func (t *NVDTime) UnmarshalJSON(b []byte) error {
 type NVDMetrics struct {
 	CVSSv31 []NVDMetricEntry `json:"cvssMetricV31"`
 	CVSSv30 []NVDMetricEntry `json:"cvssMetricV30"`
+	CVSSv40 []NVDMetricEntry `json:"cvssMetricV40"`
 }
 
 type NVDMetricEntry struct {
@@ -116,7 +124,7 @@ type NVDCVSSData struct {
 // Fetch returns every NVD CVE updated in [start, end], paging through the
 // API as needed. NVD caps a single response at 2000 vulns; without
 // pagination, big-disclosure days (Patch Tuesday) silently drop everything
-// past the first page. This is what the audit's Finding 4 was about.
+// past the first page.
 func (c *NVDClient) Fetch(
 	ctx context.Context,
 	start, end time.Time,
@@ -124,7 +132,7 @@ func (c *NVDClient) Fetch(
 	combined := NVDResponse{}
 	startIdx := 0
 
-	for page := 0; page < nvdMaxPages; page++ {
+	for page := 0; ; page++ {
 		q := url.Values{
 			"lastModStartDate": []string{start.UTC().Format(nvdTimeFormat)},
 			"lastModEndDate":   []string{end.UTC().Format(nvdTimeFormat)},
@@ -155,12 +163,17 @@ func (c *NVDClient) Fetch(
 	return combined, nil
 }
 
+// PrimarySeverity takes the CVSS 4.0 rating only if there is no CVSS 3 one,
+// so that a threshold means the same for every CVE that has a CVSS 3 rating.
 func (v NVDVulnRoot) PrimarySeverity() (float64, string) {
-	if len(v.CVE.Metrics.CVSSv31) > 0 {
-		return v.CVE.Metrics.CVSSv31[0].CVSSData.BaseScore, v.CVE.Metrics.CVSSv31[0].CVSSData.BaseSeverity
-	}
-	if len(v.CVE.Metrics.CVSSv30) > 0 {
-		return v.CVE.Metrics.CVSSv30[0].CVSSData.BaseScore, v.CVE.Metrics.CVSSv30[0].CVSSData.BaseSeverity
+	m := v.CVE.Metrics
+	for _, ratings := range [][]NVDMetricEntry{
+		m.CVSSv31, m.CVSSv30, m.CVSSv40,
+	} {
+		if len(ratings) > 0 {
+			rating := ratings[0].CVSSData
+			return rating.BaseScore, rating.BaseSeverity
+		}
 	}
 	return 0, ""
 }

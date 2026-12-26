@@ -44,23 +44,23 @@ func (n *NetIfHookScanner) Name() string {
 }
 
 func (n *NetIfHookScanner) Scan(
-	root string,
+	root *Root,
 ) []types.Finding {
 	var findings []types.Finding
 
 	for _, dir := range netHookDirs {
-		resolved := ResolveRoot(root, dir)
-		for _, path := range ListFiles(resolved) {
+		for _, path := range root.ListFiles(dir) {
 			findings = append(
 				findings,
 				ScanFileForPatterns(
+					root,
 					path,
 					netifhookScannerName,
 					mitreNetifhook,
 				)...,
 			)
 
-			if IsWorldWritable(path) {
+			if root.IsWorldWritable(path) {
 				findings = append(findings, types.Finding{
 					Scanner:  netifhookScannerName,
 					Severity: types.SeverityMedium,

@@ -5,13 +5,19 @@ processor.py
 from __future__ import annotations
 
 import ctypes
+import os
 import pwd
+import socket
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .config import (
+    CUT_NAME_SUFFIX,
+    DIR_DEPTH,
+    DIR_NAME_LEN,
     EVENT_TYPE_CATEGORIES,
     EVENT_TYPE_NAMES,
     MAX_FILENAME_LEN,
@@ -59,6 +65,10 @@ class RawEvent(ctypes.Structure):
          ctypes.c_uint32),
         ("target_pid",
          ctypes.c_uint32),
+        ("socket_type",
+         ctypes.c_uint32),
+        ("dir",
+         ctypes.c_char * DIR_NAME_LEN * DIR_DEPTH),
     ]
 
 
@@ -80,6 +90,7 @@ class TracerEvent:
     addr_v4: str
     port: int
     protocol: int
+    socket_type: int
     target_uid: int
     target_gid: int
     ptrace_request: int
@@ -106,12 +117,37 @@ def _decode_filename(raw: bytes) -> str:
     return raw.split(b"\x00", 1)[0].decode("utf-8", errors = "replace")
 
 
+def _decode_directory(raw: bytes) -> str:
+    """
+    Decode a directory name and mark one that the probe may have cut off
+    """
+    name = _decode_filename(raw)
+    if len(raw) == DIR_NAME_LEN - 1:
+        name += CUT_NAME_SUFFIX
+    return name
+
+
+def _resolve_path(name: str, raw: RawEvent) -> str:
+    """
+    Join a relative name to the event's directory and normalize the path
+    """
+    path = name
+    if not name.startswith("/"):
+        parents = [_decode_directory(part.value) for part in raw.dir]
+        path = "/".join(part for part in (*reversed(parents), name) if part)
+        if not path.startswith("/"):
+            return path
+
+    resolved = "/" + os.path.normpath(path).lstrip("/")
+    if name.endswith("/") and resolved != "/":
+        return resolved + "/"
+    return resolved
+
+
 def _ipv4_to_str(addr: int) -> str:
     """
     Convert a 32-bit network-order IPv4 address to string
     """
-    if addr == 0:
-        return ""
     return ".".join(str((addr >> (i * 8)) & 0xFF) for i in range(4))
 
 
@@ -134,26 +170,12 @@ def _resolve_username(uid: int) -> str:
     return name
 
 
-def _boot_time_ns() -> int:
-    """
-    Read system boot time for timestamp conversion
-    """
-    stat_path = Path("/proc/stat")
-    if not stat_path.exists():
-        return 0
-
-    for line in stat_path.read_text().splitlines():
-        if line.startswith("btime"):
-            return int(line.split()[1]) * 1_000_000_000
-    return 0
-
-
-_BOOT_NS = _boot_time_ns()
+_BOOT_NS = time.time_ns() - time.clock_gettime_ns(time.CLOCK_BOOTTIME)
 
 
 def _ktime_to_datetime(ktime_ns: int) -> datetime:
     """
-    Convert kernel monotonic timestamp to wall clock
+    Convert kernel time since boot to wall clock
     """
     epoch_ns = _BOOT_NS + ktime_ns
     return datetime.fromtimestamp(epoch_ns / 1_000_000_000, tz = timezone.utc)
@@ -173,6 +195,14 @@ def parse_raw_event(
     type_name = EVENT_TYPE_NAMES.get(etype, f"unknown_{etype}")
     category = EVENT_TYPE_CATEGORIES.get(etype, "unknown")
 
+    filename = _decode_filename(raw.filename)
+    if category in ("process", "file"):
+        filename = _resolve_path(filename, raw)
+
+    addr_v4 = ""
+    if raw.protocol == socket.AF_INET:
+        addr_v4 = _ipv4_to_str(raw.addr_v4)
+
     return TracerEvent(
         timestamp = _ktime_to_datetime(raw.timestamp_ns),
         event_type = type_name,
@@ -183,10 +213,11 @@ def parse_raw_event(
         gid = raw.gid,
         username = _resolve_username(raw.uid),
         comm = _decode_comm(raw.comm),
-        filename = _decode_filename(raw.filename),
-        addr_v4 = _ipv4_to_str(raw.addr_v4),
+        filename = filename,
+        addr_v4 = addr_v4,
         port = raw.port,
         protocol = raw.protocol,
+        socket_type = raw.socket_type,
         target_uid = raw.target_uid,
         target_gid = raw.target_gid,
         ptrace_request = raw.ptrace_request,
@@ -201,8 +232,8 @@ def _resolve_parent_comm(ppid: int) -> str:
     """
     comm_path = Path(f"/proc/{ppid}/comm")
     try:
-        return comm_path.read_text().strip()
-    except (FileNotFoundError, PermissionError):
+        return _decode_comm(comm_path.read_bytes().removesuffix(b"\n"))
+    except OSError:
         return ""
 
 
@@ -214,6 +245,13 @@ def enrich_event(event: TracerEvent) -> TracerEvent:
     if parent_comm:
         event.extra["parent_comm"] = parent_comm
     return event
+
+
+def _kernel_comm(name: str) -> str:
+    """
+    Shorten a process name to the bytes the kernel keeps of it
+    """
+    return _decode_comm(os.fsencode(name)[: TASK_COMM_LEN - 1])
 
 
 def should_include(
@@ -238,7 +276,7 @@ def should_include(
     if pid_filter is not None and event.pid != pid_filter:
         return False
 
-    if (comm_filter is not None and event.comm != comm_filter):
+    if comm_filter is not None and event.comm != _kernel_comm(comm_filter):
         return False
 
     if tracer_type != "all" and event.category != tracer_type:

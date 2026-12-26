@@ -36,16 +36,9 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(host.exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
     const run_step = b.step("run", "Run zingela");
     run_step.dependOn(&run_cmd.step);
-
-    const smoke_cmd = b.addSystemCommand(&.{b.getInstallPath(.bin, "zingela")});
-    smoke_cmd.addArg("smoke");
-    if (b.args) |args| smoke_cmd.addArgs(args);
-    smoke_cmd.step.dependOn(b.getInstallStep());
-    const smoke_step = b.step("smoke", "AF_PACKET ground-truth smoke on the installed binary (setcap it first)");
-    smoke_step.dependOn(&smoke_cmd.step);
 
     const test_step = b.step("test", "Run unit tests");
     for (host.test_mods) |mod| {
@@ -54,11 +47,22 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&rt.step);
     }
 
-    const bench_src = buildZingela(b, target, .ReleaseFast, xdp_enabled);
+    const e2e_cmd = b.addSystemCommand(&.{ "unshare", "--user", "--map-root-user", "python3" });
+    e2e_cmd.addFileArg(b.path("tests/run.py"));
+    e2e_cmd.addArtifactArg(buildZingela(b, target, .safe, false).exe);
+    e2e_cmd.addArtifactArg(buildZingela(b, target, .safe, true).exe);
+    e2e_cmd.addPassthruArgs();
+    e2e_cmd.setEnvironmentVariable("PYTHONDONTWRITEBYTECODE", "1");
+    e2e_cmd.has_side_effects = true;
+    e2e_cmd.stdio = .inherit;
+    const e2e_step = b.step("e2e", "Scan end to end inside a private network namespace (no root needed)");
+    e2e_step.dependOn(&e2e_cmd.step);
+
+    const bench_src = buildZingela(b, target, .fast, xdp_enabled);
     const bench_mod = b.createModule(.{
         .root_source_file = b.path("src/bench.zig"),
         .target = target,
-        .optimize = .ReleaseFast,
+        .optimize = .fast,
     });
     bench_mod.addImport("packet", bench_src.packet);
     bench_mod.addImport("cookie", bench_src.cookie);
@@ -67,14 +71,14 @@ pub fn build(b: *std.Build) void {
     bench_mod.addImport("dedup", bench_src.dedup);
     const bench_exe = b.addExecutable(.{ .name = "zingela-bench", .root_module = bench_mod });
     const bench_run = b.addRunArtifact(bench_exe);
-    if (b.args) |args| bench_run.addArgs(args);
+    bench_run.addPassthruArgs();
     const bench_step = b.step("bench", "Run the hot-path microbenchmarks (ReleaseFast, measured on this host)");
     bench_step.dependOn(&bench_run.step);
 
     const release_step = b.step("release", "Build static musl release binaries for every distribution target");
     for (release_targets) |rt| {
         const resolved = b.resolveTargetQuery(rt.query);
-        const built = buildZingela(b, resolved, .ReleaseSafe, xdp_enabled);
+        const built = buildZingela(b, resolved, .safe, xdp_enabled);
         const inst = b.addInstallArtifact(built.exe, .{
             .dest_dir = .{ .override = .{ .custom = "release" } },
             .dest_sub_path = rt.asset,
@@ -86,7 +90,7 @@ pub fn build(b: *std.Build) void {
 fn buildZingela(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     xdp_enabled: bool,
 ) Built {
     const opts = b.addOptions();
@@ -100,12 +104,26 @@ fn buildZingela(
         .optimize = optimize,
     });
 
+    const netutil_mod = b.createModule(.{
+        .root_source_file = b.path("src/netutil.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const rawsock_mod = b.createModule(.{
+        .root_source_file = b.path("src/rawsock.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    rawsock_mod.addImport("netutil", netutil_mod);
+
     const cli_mod = b.createModule(.{
         .root_source_file = b.path("src/cli.zig"),
         .target = target,
         .optimize = optimize,
     });
     cli_mod.addImport("build_config", build_config_mod);
+    cli_mod.addImport("rawsock", rawsock_mod);
 
     const smoke_mod = b.createModule(.{
         .root_source_file = b.path("src/smoke.zig"),
@@ -113,6 +131,8 @@ fn buildZingela(
         .optimize = optimize,
     });
     smoke_mod.addImport("packet", packet_mod);
+    smoke_mod.addImport("netutil", netutil_mod);
+    smoke_mod.addImport("rawsock", rawsock_mod);
 
     const cookie_mod = b.createModule(.{
         .root_source_file = b.path("src/cookie.zig"),
@@ -132,6 +152,7 @@ fn buildZingela(
         .optimize = optimize,
     });
     targets_mod.addImport("numtheory", numtheory_mod);
+    targets_mod.addImport("packet", packet_mod);
 
     const ratelimit_mod = b.createModule(.{
         .root_source_file = b.path("src/ratelimit.zig"),
@@ -176,6 +197,7 @@ fn buildZingela(
     service_mod.addImport("cookie", cookie_mod);
     service_mod.addImport("segment", segment_mod);
     service_mod.addImport("probe", probe_mod);
+    service_mod.addImport("rawsock", rawsock_mod);
 
     const payloads_mod = b.createModule(.{
         .root_source_file = b.path("src/payloads.zig"),
@@ -197,7 +219,7 @@ fn buildZingela(
         .target = target,
         .optimize = optimize,
     });
-    afpacket_mod.addImport("packet", packet_mod);
+    afpacket_mod.addImport("netutil", netutil_mod);
 
     const xdp_mod = b.createModule(.{
         .root_source_file = b.path("src/xdp.zig"),
@@ -211,6 +233,7 @@ fn buildZingela(
         .optimize = optimize,
     });
     afxdp_mod.addImport("xdp", xdp_mod);
+    afxdp_mod.addImport("netutil", netutil_mod);
 
     const packet_io_mod = b.createModule(.{
         .root_source_file = b.path("src/packet_io.zig"),
@@ -219,6 +242,7 @@ fn buildZingela(
     });
     packet_io_mod.addImport("afpacket", afpacket_mod);
     packet_io_mod.addImport("afxdp", afxdp_mod);
+    packet_io_mod.addImport("rawsock", rawsock_mod);
     packet_io_mod.addImport("build_config", build_config_mod);
 
     const tx_mod = b.createModule(.{
@@ -239,6 +263,7 @@ fn buildZingela(
     });
     classify_mod.addImport("packet", packet_mod);
     classify_mod.addImport("cookie", cookie_mod);
+    classify_mod.addImport("template", template_mod);
 
     const output_mod = b.createModule(.{
         .root_source_file = b.path("src/output.zig"),
@@ -274,21 +299,32 @@ fn buildZingela(
     rx_mod.addImport("classify", classify_mod);
     rx_mod.addImport("dedup", dedup_mod);
     rx_mod.addImport("cookie", cookie_mod);
-
-    const netutil_mod = b.createModule(.{
-        .root_source_file = b.path("src/netutil.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-
-    const rawprobe_mod = b.createModule(.{
-        .root_source_file = b.path("src/rawprobe.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
+    rx_mod.addImport("rawsock", rawsock_mod);
 
     targets_mod.addImport("netutil", netutil_mod);
     tx_mod.addImport("netutil", netutil_mod);
+
+    const netlink_mod = b.createModule(.{
+        .root_source_file = b.path("src/netlink.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const route_mod = b.createModule(.{
+        .root_source_file = b.path("src/route.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    route_mod.addImport("packet", packet_mod);
+    route_mod.addImport("netlink", netlink_mod);
+
+    const arp_mod = b.createModule(.{
+        .root_source_file = b.path("src/arp.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    arp_mod.addImport("packet", packet_mod);
+    arp_mod.addImport("rawsock", rawsock_mod);
 
     const ndp_mod = b.createModule(.{
         .root_source_file = b.path("src/ndp.zig"),
@@ -296,6 +332,27 @@ fn buildZingela(
         .optimize = optimize,
     });
     ndp_mod.addImport("packet", packet_mod);
+    ndp_mod.addImport("rawsock", rawsock_mod);
+
+    const nexthop_mod = b.createModule(.{
+        .root_source_file = b.path("src/nexthop.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    nexthop_mod.addImport("packet", packet_mod);
+    nexthop_mod.addImport("netutil", netutil_mod);
+    nexthop_mod.addImport("output", output_mod);
+    nexthop_mod.addImport("rawsock", rawsock_mod);
+    nexthop_mod.addImport("route", route_mod);
+    nexthop_mod.addImport("arp", arp_mod);
+    nexthop_mod.addImport("ndp", ndp_mod);
+
+    const nftables_mod = b.createModule(.{
+        .root_source_file = b.path("src/nftables.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    nftables_mod.addImport("netlink", netlink_mod);
 
     const stealth_mod = b.createModule(.{
         .root_source_file = b.path("src/stealth.zig"),
@@ -304,6 +361,19 @@ fn buildZingela(
     });
     stealth_mod.addImport("packet", packet_mod);
     stealth_mod.addImport("netutil", netutil_mod);
+    stealth_mod.addImport("route", route_mod);
+    stealth_mod.addImport("targets", targets_mod);
+
+    const options_mod = b.createModule(.{
+        .root_source_file = b.path("src/options.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    options_mod.addImport("netutil", netutil_mod);
+    cli_mod.addImport("options", options_mod);
+    smoke_mod.addImport("options", options_mod);
+    connect_mod.addImport("options", options_mod);
+    connect_mod.addImport("route", route_mod);
 
     const txcmd_mod = b.createModule(.{
         .root_source_file = b.path("src/txcmd.zig"),
@@ -317,6 +387,9 @@ fn buildZingela(
     txcmd_mod.addImport("cookie", cookie_mod);
     txcmd_mod.addImport("tx", tx_mod);
     txcmd_mod.addImport("netutil", netutil_mod);
+    txcmd_mod.addImport("nexthop", nexthop_mod);
+    txcmd_mod.addImport("nftables", nftables_mod);
+    txcmd_mod.addImport("options", options_mod);
     txcmd_mod.addImport("stealth", stealth_mod);
 
     const scancmd_mod = b.createModule(.{
@@ -338,8 +411,10 @@ fn buildZingela(
     scancmd_mod.addImport("stealth", stealth_mod);
     scancmd_mod.addImport("service", service_mod);
     scancmd_mod.addImport("connect", connect_mod);
-    scancmd_mod.addImport("rawprobe", rawprobe_mod);
-    scancmd_mod.addImport("ndp", ndp_mod);
+    scancmd_mod.addImport("nexthop", nexthop_mod);
+    scancmd_mod.addImport("nftables", nftables_mod);
+    scancmd_mod.addImport("options", options_mod);
+    scancmd_mod.addImport("rawsock", rawsock_mod);
 
     const exe = b.addExecutable(.{
         .name = "zingela",
@@ -347,9 +422,10 @@ fn buildZingela(
             .root_source_file = b.path("src/main.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = optimize != .Debug,
+            .strip = optimize != .debug,
         }),
     });
+    exe.root_module.addImport("options", options_mod);
     exe.root_module.addImport("cli", cli_mod);
     exe.root_module.addImport("smoke", smoke_mod);
     exe.root_module.addImport("txcmd", txcmd_mod);
@@ -360,8 +436,10 @@ fn buildZingela(
         targets_mod,  ratelimit_mod, template_mod,  segment_mod, regex_mod,
         probe_mod,    service_mod,   payloads_mod,  udp_mod,     afpacket_mod,
         xdp_mod,      afxdp_mod,     packet_io_mod, tx_mod,      txcmd_mod,
-        classify_mod, dedup_mod,     rx_mod,        netutil_mod, rawprobe_mod,
-        ndp_mod,      stealth_mod,   output_mod,    connect_mod, scancmd_mod,
+        classify_mod, dedup_mod,     rx_mod,        netutil_mod, rawsock_mod,
+        netlink_mod,  route_mod,     arp_mod,       ndp_mod,     nexthop_mod,
+        nftables_mod, options_mod,   stealth_mod,   output_mod,  connect_mod,
+        scancmd_mod,
     }) catch @panic("OOM");
 
     return .{

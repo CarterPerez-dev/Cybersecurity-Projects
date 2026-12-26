@@ -14,7 +14,7 @@ COPY frontend/ .
 
 RUN pnpm build
 
-FROM nginx:1.29-alpine
+FROM nginx:1.31-alpine
 
 COPY --from=builder /build/dist /usr/share/nginx/html
 COPY infra/nginx/hive.conf /etc/nginx/conf.d/default.conf

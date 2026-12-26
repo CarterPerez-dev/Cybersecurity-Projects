@@ -2,6 +2,7 @@
   "name": "api-security-scanner",
   "packageManager": "pnpm@10.29.1",
   "version": "1.0.1",
+  "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,25 +16,28 @@
     "format:prettier": "prettier --write \"**/*.{ts,tsx,scss}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,scss}\"",
     "typecheck": "tsc -b",
+    "test": "vitest run",
     "lint:scss": "stylelint \"src/**/*.css\" --max-warnings 0",
     "lint:scss:fix": "stylelint \"src/**/*.css\" --fix"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",
     "@tanstack/react-query-devtools": "^5.108.7",
-    "axios": "^1.22.0",
-    "immer": "^11.2.14",
+    "axios": "^1.23.0",
+    "immer": "^11.2.26",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-icons": "^5.7.0",
     "react-router-dom": "^7.18.7",
     "sonner": "^2.0.8",
     "zod": "^4.6.7",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
     "@eslint/js": "^9.39.5",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -46,6 +50,7 @@
     "eslint-plugin-react-refresh": "^0.5.8",
     "globals": "^17.15.0",
     "husky": "^9.1.7",
+    "jsdom": "^31.3.0",
     "prettier": "^3.10.1",
     "stylelint": "^17.16.0",
     "stylelint-config-prettier-scss": "^1.0.0",
@@ -53,6 +58,7 @@
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.74.0",
     "vite": "^7.3.7",
-    "vite-tsconfig-paths": "^6.1.1"
+    "vite-tsconfig-paths": "^6.1.1",
+    "vitest": "^5.1.2"
   }
 }

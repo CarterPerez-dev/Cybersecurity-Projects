@@ -12,9 +12,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
+)
+
+const maxRulesPerUser = 25
+
+var ErrRuleLimit = fmt.Errorf(
+	"an account can have at most %d alert rules",
+	maxRulesPerUser,
 )
 
 type Repository interface {
@@ -96,7 +102,8 @@ func (r *repository) Create(ctx context.Context, rule *Rule) error {
 		&rule.CreatedAt,
 		`
 		INSERT INTO alert_rules (id, user_id, name, topic, predicate, cooldown_sec, enabled)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		SELECT $1, $2, $3, $4, $5, $6, $7
+		 WHERE (SELECT count(*) FROM alert_rules WHERE user_id = $2) < $8
 		RETURNING created_at`,
 		rule.ID,
 		rule.UserID,
@@ -105,7 +112,11 @@ func (r *repository) Create(ctx context.Context, rule *Rule) error {
 		rule.Predicate,
 		rule.CooldownSec,
 		rule.Enabled,
+		maxRulesPerUser,
 	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrRuleLimit
+	}
 	if err != nil {
 		return fmt.Errorf("alerts create: %w", err)
 	}
@@ -160,33 +171,30 @@ func (r *repository) Delete(ctx context.Context, id, userID string) error {
 	return nil
 }
 
-// SeedDefaults inserts the default rule set for a user, skipping rules
-// they already have. Dedup is by (user_id, name) — not (user_id, topic) —
-// so multiple defaults can target the same topic. BTC and ETH both fire
-// on `coinbase_price`, and the original (user_id, topic) check would
-// have inserted only the first one. Idempotent: safe to call on every
-// login, which is how existing accounts pick up newly-added defaults.
+// SeedDefaults runs at every login, which is how existing accounts get a new
+// default. A rule that its owner removed or renamed must not come back.
 func (r *repository) SeedDefaults(ctx context.Context, userID string) error {
-	for _, def := range Defaults() {
-		_, err := r.db.ExecContext(
-			ctx,
-			`
-			INSERT INTO alert_rules (id, user_id, name, topic, predicate, cooldown_sec, enabled)
-			SELECT $1, $2, $3, $4, $5, $6, true
-			 WHERE NOT EXISTS (
-				 SELECT 1 FROM alert_rules WHERE user_id = $2 AND name = $3
-			 )`,
-			uuid.New().
-				String(),
-			userID,
-			def.Name,
-			def.Topic,
-			def.Predicate,
-			def.CooldownSec,
+	defaults, err := json.Marshal(Defaults())
+	if err != nil {
+		return fmt.Errorf("seed default rules: %w", err)
+	}
+	if _, err := r.db.ExecContext(ctx, `
+		WITH defaults AS (
+			SELECT *
+			  FROM jsonb_to_recordset($2)
+			       AS d (name text, topic text, predicate text, cooldown_sec int)
+		), offered AS (
+			INSERT INTO alert_rule_seeds (user_id, name)
+			SELECT $1, name FROM defaults
+			ON CONFLICT DO NOTHING
+			RETURNING name
 		)
-		if err != nil {
-			return fmt.Errorf("seed default %s: %w", def.Name, err)
-		}
+		INSERT INTO alert_rules (user_id, name, topic, predicate, cooldown_sec)
+		SELECT $1, name, topic, predicate, cooldown_sec
+		  FROM defaults JOIN offered USING (name)`,
+		userID, defaults,
+	); err != nil {
+		return fmt.Errorf("seed default rules: %w", err)
 	}
 	return nil
 }
@@ -198,7 +206,6 @@ func (r *repository) RecordFire(ctx context.Context, h HistoryRow) error {
 	if len(h.Payload) == 0 {
 		h.Payload = json.RawMessage("{}")
 	}
-	delivered := pq.StringArray(h.DeliveredTo)
 	_, err := r.db.ExecContext(
 		ctx,
 		`
@@ -208,7 +215,7 @@ func (r *repository) RecordFire(ctx context.Context, h HistoryRow) error {
 		h.UserID,
 		h.FiredAt,
 		[]byte(h.Payload),
-		delivered,
+		h.DeliveredTo,
 		[]byte(h.DeliveryErrors),
 	)
 	if err != nil {
@@ -225,9 +232,10 @@ func (r *repository) RecentHistory(
 	if limit <= 0 {
 		limit = 50
 	}
-	var rows []HistoryRow
+	rows := []HistoryRow{}
 	err := r.db.SelectContext(ctx, &rows, `
-		SELECT id, rule_id, user_id, fired_at, payload, delivered_to, delivery_errors
+		SELECT id, rule_id, user_id, fired_at, payload, delivered_to,
+		       COALESCE(delivery_errors, '{}') AS delivery_errors
 		  FROM alert_history
 		 WHERE user_id = $1
 		 ORDER BY fired_at DESC

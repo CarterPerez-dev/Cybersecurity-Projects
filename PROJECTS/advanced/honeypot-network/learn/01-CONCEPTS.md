@@ -24,13 +24,13 @@ Each protocol Hive simulates has specific elements that must be realistic enough
 
 ### SSH (RFC 4253)
 
-The SSH handshake starts with both sides exchanging version strings. The server sends something like `SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5`. Automated tools check this string to determine what exploits to try. Hive uses a realistic Ubuntu OpenSSH banner rather than something obviously fake.
+The SSH handshake starts with both sides exchanging version strings. The server sends something like `SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10`. Automated tools check this string to determine what exploits to try. Hive uses a realistic Ubuntu OpenSSH banner rather than something obviously fake. The banner also has to fit everything else an attacker can read. This one belongs to Ubuntu 22.04, and so do the login message, the files in `/etc`, and the version of Apache that the web server claims to be.
 
 After the version exchange, the protocol negotiates key exchange algorithms, generates session keys, and handles authentication. The critical decision is authentication policy: Hive accepts all passwords and records the credentials. This is how Cowrie and other SSH honeypots work. In the 2019 study by Wagener et al., they found that 78% of SSH brute force bots stop after a successful login, run a small set of reconnaissance commands, then disconnect. The remaining 22% download additional tools, typically cryptocurrency miners.
 
 ### MySQL Wire Protocol
 
-MySQL uses a binary protocol with packet framing. The server initiates with a Greeting packet containing the server version, a connection ID, and an authentication salt. Hive implements just enough of this handshake to capture credentials. When attackers attempt SQL queries, the honeypot returns plausible responses (server version, database lists) to keep the session alive.
+MySQL uses a binary protocol with packet framing. The server initiates with a Greeting packet containing the server version, a connection ID, and a random salt. The client answers with its username, but it never sends the password. It sends a hash of the password and the salt instead. Hive stores that hash with its salt, so a weak password can be found offline by trying candidates. When attackers attempt SQL queries, the honeypot returns plausible responses (server version, database lists) to keep the session alive.
 
 The MySQL protocol is particularly interesting because botnets like MiraiSQL specifically target exposed MySQL servers. In 2022, Aqua Security documented a campaign that scanned for MySQL servers, brute forced credentials, then used `SELECT ... INTO OUTFILE` to write web shells.
 
@@ -44,11 +44,15 @@ The MITRE ATT&CK framework catalogs adversary tactics, techniques, and procedure
 
 Hive detects techniques from several tactics:
 
-**Reconnaissance (TA0043)**: Port scanning (T1595) and vulnerability scanning (T1595.002) are detected when a single IP connects to multiple honeypot services within a short window.
+**Reconnaissance (TA0043)**: Active Scanning (T1595) is detected when a web request carries the user agent of a scanner such as sqlmap, nikto, or masscan, and when a client sends an SMB negotiate request.
 
-**Credential Access (TA0006)**: Brute force attacks (T1110) are detected by counting authentication attempts per IP. Five or more login attempts within five minutes from the same source triggers a T1110 detection. This threshold comes from analysis of Cowrie honeypot logs where legitimate SSH users average 1.2 attempts per session while brute force tools average 20-50 per minute.
+**Initial Access (TA0001)**: An SSH connection counts as External Remote Services (T1133), and a successful login to any service as Valid Accounts (T1078). Exploit Public-Facing Application (T1190) means an attack on the service itself. That is a web request for a file nobody should publish, such as `/.env` or `/.git/config`, or one that contains a path traversal, a NUL byte, or a JNDI lookup. It is also a Redis command such as `CONFIG SET`, and an attempt to open a tunnel through the SSH server.
 
-**Execution (TA0002)**: When an attacker runs commands in the SSH shell, each command is classified. Running `uname -a` or `cat /proc/cpuinfo` maps to System Information Discovery (T1082). Running `wget` or `curl` to download tools maps to Ingress Tool Transfer (T1105). Running `crontab` maps to Scheduled Task/Job: Cron (T1053.003).
+**Discovery (TA0007)**: When a single IP contacts three different honeypot services within 60 seconds, Hive reports Network Service Discovery (T1046). A web request counts as a contact just like a connection to any other service.
+
+**Credential Access (TA0006)**: Brute force attacks (T1110) are detected by counting authentication attempts per IP. Five or more login attempts within five minutes from the same source triggers a T1110 detection. Attempts on all services count together: SSH, FTP, and MySQL logins, Redis `AUTH`, and on the web HTTP Basic credentials, the WordPress and phpMyAdmin login forms, and WordPress XML-RPC calls. This threshold comes from analysis of Cowrie honeypot logs where legitimate SSH users average 1.2 attempts per session while brute force tools average 20-50 per minute.
+
+**Execution (TA0002)**: When an attacker runs commands in the SSH shell, each command is classified. Running `uname -a` or `cat /proc/cpuinfo` maps to System Information Discovery (T1082). Running `wget` or `curl` to download tools maps to Ingress Tool Transfer (T1105). Running `crontab` maps to Scheduled Task/Job: Cron (T1053.003). Commands sent to FTP, MySQL, and Redis are stored but not classified, because none of them reaches a Unix shell.
 
 **Impact (TA0040)**: Cryptocurrency mining commands (xmrig, stratum+tcp, cryptonight) map to Resource Hijacking (T1496). According to the 2023 Trend Micro report, crypto mining is the most common post-exploitation activity observed on compromised Linux servers, found in 42% of incidents.
 
@@ -58,11 +62,11 @@ An IOC is any artifact observed during an attack that can be used for detection.
 
 **IP addresses**: Every source IP connecting to a honeypot is an IOC. Private/loopback addresses are filtered out. IPv4 and IPv6 are tracked separately with STIX indicator patterns (`[ipv4-addr:value = '..']`).
 
-**URLs**: Commands like `wget http://malicious.com/payload.sh` contain URLs that can be blocklisted. The regex pattern pulls URLs from command strings, HTTP request bodies, and FTP file transfer paths.
+**URLs and domains**: Commands like `wget http://malicious.com/payload.sh` contain URLs that can be blocklisted. The regex pattern pulls URLs from shell commands, SQL and Redis commands, and the path, query, and body of web requests. The domain of each URL becomes an IOC of its own. URLs that point to private addresses or to names without a dot are left out, because nobody else could act on them.
 
-**Tool signatures**: SSH client version strings and HTTP user-agent headers reveal the attacker's tooling. Hydra, Medusa, and ncrack each have distinct signatures. Identifying the tool family helps correlate attacks from the same campaign even when source IPs differ.
+**Tool signatures**: SSH client version strings and HTTP user-agent headers reveal the attacker's tooling. The user agent of a known attack tool such as sqlmap or nikto is stored as an IOC. The tool family, which includes SSH libraries like paramiko, is stored with the attacker. Identifying it helps correlate attacks from the same campaign even when source IPs differ.
 
-**Credentials**: Captured username/password pairs reveal which credential lists are in active use by botnets. The most common SSH credentials in 2024 honeypot data were root/admin, root/password, and admin/admin, according to SANS ISC reports.
+Captured credentials are not IOCs, because a password such as `root/admin` identifies no attacker. They are still worth studying, so Hive keeps them in a table of their own. Username/password pairs reveal which credential lists are in active use by botnets. The most common SSH credentials in 2024 honeypot data were root/admin, root/password, and admin/admin, according to SANS ISC reports.
 
 ## Threat Intelligence Standards
 
@@ -74,7 +78,7 @@ Platforms like MISP, OpenCTI, and TheHive can directly ingest STIX bundles. This
 
 ### Firewall Blocklists
 
-For immediate defensive action, Hive generates IP blocklists in formats directly consumable by common infrastructure: iptables rules, nginx deny directives, plain text (one IP per line), and CSV with metadata. A SOC team can export a blocklist from the dashboard and apply it to perimeter firewalls within minutes of observing an attack.
+For immediate defensive action, Hive generates IP blocklists in formats directly consumable by common infrastructure: iptables rules (ip6tables for IPv6 addresses), nginx deny directives, plain text (one IP per line), and CSV with metadata. A SOC team can export a blocklist from the dashboard and apply it to perimeter firewalls within minutes of observing an attack.
 
 ## Real World Incidents
 

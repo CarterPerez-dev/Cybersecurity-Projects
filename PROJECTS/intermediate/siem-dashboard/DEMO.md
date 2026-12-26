@@ -17,18 +17,18 @@
 <br>
 
 <a href="https://siem.carterperez-dev.com">
-  <img src="https://img.shields.io/badge/▶_TRY_IT_LIVE-siem.carterperez--dev.com-DC143C?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Live Demo"/>
+  <img src="https://img.shields.io/badge/TRY_IT_LIVE-siem.carterperez--dev.com-DC143C?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Live Demo"/>
 </a>
 
 <br>
 
 ```ruby
-docker compose up -d    →    localhost:8431
+docker compose -f dev.compose.yml up --build    # http://localhost:8431
 ```
 
 <br>
 
-[Dashboard](#dashboard) · [Log Viewer](#log-viewer) · [Alert Investigation](#alert-investigation) · [Correlation Rules](#correlation-rules) · [Attack Scenarios](#attack-scenarios) · [User Management](#user-management)
+[Dashboard](#dashboard) | [Log Viewer](#log-viewer) | [Alert Investigation](#alert-investigation) | [Correlation Rules](#correlation-rules) | [Attack Scenarios](#attack-scenarios) | [User Management](#user-management)
 
 </div>
 
@@ -36,7 +36,7 @@ docker compose up -d    →    localhost:8431
 
 ### Dashboard
 
-Real-time event counters, severity breakdown by donut chart, event timeline, and top source IP ranking
+Event and alert counters, an event timeline, a severity breakdown as a donut chart, and the ten busiest source IPs. Refreshes every 15 seconds, and at once when a new alert arrives
 
 ![Dashboard](assets/images/dashboard.png)
 
@@ -44,7 +44,7 @@ Real-time event counters, severity breakdown by donut chart, event timeline, and
 
 ### Log Viewer
 
-Paginated event stream filterable by source, severity, and event type with timestamp correlation
+Paginated event list that refreshes as events arrive, with filters for source, severity, and event type, and a detail panel with the normalized and raw fields of an event
 
 ![Log Viewer](assets/images/log-viewer.png)
 
@@ -52,7 +52,7 @@ Paginated event stream filterable by source, severity, and event type with times
 
 ### Alert Investigation
 
-Correlated alert drill-down with matched event timeline and lifecycle controls — Acknowledge, Investigate, Resolve, False Positive
+An alert with the events that caused it and a button for each step of its lifecycle: Acknowledge, Investigate, Resolve, False Positive
 
 ![Alert Detail](assets/images/alert-detail.png)
 
@@ -60,7 +60,7 @@ Correlated alert drill-down with matched event timeline and lifecycle controls �
 
 ### Correlation Rules
 
-Threshold, Sequence, and Aggregation rule types with inline JSON condition editing and severity classification
+Threshold, sequence, and aggregation rules with their conditions as JSON, a form to create new ones, and a test run against the last 24 hours of events
 
 ![Rules](assets/images/rules.png)
 
@@ -68,7 +68,7 @@ Threshold, Sequence, and Aggregation rule types with inline JSON condition editi
 
 ### Attack Scenarios
 
-Four MITRE ATT&CK mapped playbooks generating realistic multi-stage events — brute force with lateral movement, DNS tunneling exfiltration, phishing to C2 beaconing, privilege escalation with persistence
+Four playbooks mapped to MITRE ATT&CK that generate multi-stage events: brute force with lateral movement, data exfiltration via DNS tunneling, phishing to C2 beaconing, and privilege escalation with persistence. A running scenario can be paused, stopped, slowed down, or sped up
 
 ![Scenarios](assets/images/scenarios.png)
 
@@ -76,6 +76,6 @@ Four MITRE ATT&CK mapped playbooks generating realistic multi-stage events — b
 
 ### User Management
 
-Role-based access control with Admin and Analyst roles, account provisioning, and status management
+Two roles, Admin and Analyst. Admins can change roles, deactivate and reactivate accounts, and delete them
 
 ![Users](assets/images/users.png)

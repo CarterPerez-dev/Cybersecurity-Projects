@@ -12,6 +12,7 @@ from collections.abc import (
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -20,8 +21,37 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm.exc import StaleDataError
 
-from config import settings
+from config import (
+    settings,
+    SQLSTATE_DEADLOCK_DETECTED,
+    SQLSTATE_FOREIGN_KEY_VIOLATION,
+    SQLSTATE_UNIQUE_VIOLATION,
+)
+from .exceptions import ConflictError
+
+
+CONFLICT_STATES = {
+    SQLSTATE_DEADLOCK_DETECTED,
+    SQLSTATE_FOREIGN_KEY_VIOLATION,
+    SQLSTATE_UNIQUE_VIOLATION,
+}
+
+
+def is_conflict(error: Exception) -> bool:
+    """
+    Check if another request got in the way, so that trying again can help
+
+    It has taken a unique value, deleted a row that is needed, or both have waited for
+    each other. SQLAlchemy raises StaleDataError if the row to update is the deleted one.
+    Every other error is a bug in the app, which has to end in a 500 and in the log
+    """
+    if isinstance(error, StaleDataError):
+        return True
+    if not isinstance(error, DBAPIError):
+        return False
+    return getattr(error.orig, "sqlstate", None) in CONFLICT_STATES
 
 
 class DatabaseSessionManager:
@@ -95,6 +125,9 @@ class DatabaseSessionManager:
         Async context manager for database sessions
 
         Handles commit on success, rollback on exception
+
+        Raises:
+            ConflictError: If another request changed the same data first
         """
         if self._async_sessionmaker is None:
             raise RuntimeError("DatabaseSessionManager is not initialized")
@@ -103,8 +136,12 @@ class DatabaseSessionManager:
         try:
             yield session
             await session.commit()
-        except Exception:
+        except Exception as error:
             await session.rollback()
+            if is_conflict(error):
+                raise ConflictError(
+                    "Another request changed the same data first, try again"
+                ) from error
             raise
         finally:
             await session.close()
@@ -154,6 +191,9 @@ sessionmanager = DatabaseSessionManager()
 async def get_db_session() -> AsyncIterator[AsyncSession]:
     """
     FastAPI dependency for database sessions
+
+    Depend on DBSession instead. Its function scope makes the commit happen before the
+    response is sent, and all dependencies of a request share the one session
     """
     async with sessionmanager.session() as session:
         yield session

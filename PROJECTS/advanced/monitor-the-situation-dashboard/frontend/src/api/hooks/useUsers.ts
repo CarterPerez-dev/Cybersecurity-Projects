@@ -19,7 +19,7 @@ import {
   type UserUpdateRequest,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
-import { apiClient } from '@/core/api'
+import { apiClient, describeFailure } from '@/core/api'
 import { useAuthStore } from '@/core/lib'
 import { authQueries } from './useAuth'
 
@@ -135,7 +135,7 @@ export const useUpdateEmail = (): UseMutationResult<
       const message =
         error instanceof UserResponseError
           ? error.message
-          : 'Failed to update email'
+          : describeFailure('Failed to update email', error)
       toast.error(message)
     },
   })

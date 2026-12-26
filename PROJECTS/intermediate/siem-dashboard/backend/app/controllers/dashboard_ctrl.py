@@ -4,8 +4,8 @@ dashboard_ctrl.py
 
 Business logic for dashboard aggregations
 
-Provides the overview summary (event and alert counts, open alert
-count, severity breakdown), time-bucketed event timeline, per-severity
+Provides the overview summary (event and alert counts, open and
+critical alerts, severity breakdown), time-bucketed event timeline, per-severity
 event counts, and top source IPs. All calls are read-only MongoDB
 aggregation queries with no side effects.
 
@@ -22,8 +22,8 @@ from typing import Any
 
 from flask import g
 
-from app.models.Alert import Alert, AlertStatus
-from app.models.LogEvent import LogEvent
+from app.models.Alert import Alert, OPEN_STATUSES
+from app.models.LogEvent import LogEvent, Severity
 
 
 def overview() -> dict[str, Any]:
@@ -51,11 +51,11 @@ def overview() -> dict[str, Any]:
         "total_alerts":
         Alert.objects.count(),
         "open_alerts":
-        alerts_by_status.get(AlertStatus.NEW,
-                             0) + alerts_by_status.get(AlertStatus.ACKNOWLEDGED,
-                                                       0) +
-        alerts_by_status.get(AlertStatus.INVESTIGATING,
-                             0),
+        sum(alerts_by_status.get(status,
+                                 0) for status in OPEN_STATUSES),
+        "critical_alerts":
+        Alert.objects(status__in = OPEN_STATUSES,
+                      severity = Severity.CRITICAL).count(),
         "alerts_by_status":
         alerts_by_status,
         "severity_breakdown":

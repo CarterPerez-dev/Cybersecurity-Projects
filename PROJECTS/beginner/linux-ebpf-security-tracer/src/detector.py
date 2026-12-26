@@ -4,6 +4,7 @@ detector.py
 """
 from __future__ import annotations
 
+import socket
 import time
 from collections import deque
 
@@ -12,6 +13,7 @@ from .config import (
     CREDENTIAL_ACCESS_ALLOWLIST,
     CREDENTIAL_PATHS,
     DETECTION_RULES,
+    INTERNET_FAMILIES,
     LOG_PATHS,
     MAX_EVENTS_PER_PID,
     PERSISTENCE_CRON_PATHS,
@@ -82,6 +84,23 @@ def _is_write_flags(flags: int) -> bool:
     return bool(flags & (O_WRONLY | O_RDWR))
 
 
+def _is_shell(path: str) -> bool:
+    """
+    Check if an executable path names a shell
+    """
+    return path.rsplit("/", 1)[-1] in SHELL_BINARIES
+
+
+def _is_tcp_connect(event: TracerEvent) -> bool:
+    """
+    Check if an event connects a TCP socket over IPv4 or IPv6
+    """
+    return (
+        event.event_type == "connect" and event.protocol in INTERNET_FAMILIES
+        and event.socket_type == socket.SOCK_STREAM
+    )
+
+
 class DetectionEngine:
     """
     Evaluates events against detection rules
@@ -93,16 +112,23 @@ class DetectionEngine:
         self._history: dict[int, deque[TracerEvent]] = {}
         self._event_count = 0
 
-    def _get_history(
-        self,
-        pid: int,
-    ) -> deque[TracerEvent]:
+    def _remember(self, event: TracerEvent) -> None:
         """
-        Get or create the event deque for a PID
+        Keep connections and the last exec, which a shell shares with its parent
         """
-        if pid not in self._history:
-            self._history[pid] = deque(maxlen = MAX_EVENTS_PER_PID)
-        return self._history[pid]
+        is_exec = event.event_type == "execve"
+        if not is_exec and not _is_tcp_connect(event):
+            return
+
+        pids = [event.pid]
+        if is_exec and _is_shell(event.filename):
+            pids.append(event.ppid)
+
+        for pid in pids:
+            hist = self._history.setdefault(pid, deque(maxlen = MAX_EVENTS_PER_PID))
+            if is_exec and hist and hist[-1].event_type == "execve":
+                hist.pop()
+            hist.append(event)
 
     def _prune_history(self, pid: int) -> None:
         """
@@ -140,14 +166,14 @@ class DetectionEngine:
         Run all detection rules against an event
         """
         event.extra["_mono_time"] = time.monotonic()
+        self._prune_history(event.pid)
+        self._prune_history(event.ppid)
 
         det = self._check_stateless(event)
         if det is None:
             det = self._check_stateful(event)
 
-        hist = self._get_history(event.pid)
-        hist.append(event)
-        self._prune_history(event.pid)
+        self._remember(event)
 
         self._event_count += 1
         if self._event_count % SWEEP_INTERVAL == 0:
@@ -190,7 +216,14 @@ class DetectionEngine:
                 if event.flags & O_TRUNC:
                     return DETECTION_RULES["D009"]
 
-        if event.event_type == "unlinkat":
+        if event.event_type == "renameat2":
+            if _path_matches(event.filename, PERSISTENCE_CRON_PATHS):
+                return DETECTION_RULES["D007"]
+
+            if _path_matches(event.filename, PERSISTENCE_SYSTEMD_PATHS):
+                return DETECTION_RULES["D008"]
+
+        if event.event_type in ("unlinkat", "truncate"):
             if _path_matches(event.filename, LOG_PATHS):
                 return DETECTION_RULES["D009"]
 
@@ -217,27 +250,24 @@ class DetectionEngine:
         """
         Check multi-event correlation rules
         """
-        if event.event_type == "execve":
-            if event.comm not in SHELL_BINARIES:
-                return None
+        if event.event_type == "execve" and _is_shell(event.filename):
+            for pid in (event.pid, event.ppid):
+                if any(_is_tcp_connect(e) for e in self._history.get(pid, ())):
+                    return DETECTION_RULES["D006"]
 
-            hist = self._get_history(event.pid)
-            has_connect = any(e.event_type == "connect" for e in hist)
-
-            if not has_connect:
-                ppid_hist = self._history.get(event.ppid)
-                if ppid_hist:
-                    has_connect = any(e.event_type == "connect" for e in ppid_hist)
-
-            if has_connect:
-                return DETECTION_RULES["D006"]
-
-        if event.event_type == "connect":
-            hist = self._get_history(event.pid)
-            has_shell = any(
-                e.event_type == "execve" and e.comm in SHELL_BINARIES for e in hist
-            )
-            if has_shell:
-                return DETECTION_RULES["D006"]
+        if _is_tcp_connect(event) and self._has_shell(event):
+            return DETECTION_RULES["D006"]
 
         return None
+
+    def _has_shell(self, event: TracerEvent) -> bool:
+        """
+        Check if the process behind an event is a shell or has just started one
+        """
+        if event.comm in SHELL_BINARIES:
+            return True
+
+        for past in reversed(self._history.get(event.pid, ())):
+            if past.event_type == "execve":
+                return _is_shell(past.filename)
+        return False

@@ -1,6 +1,6 @@
 # Design Patterns Explained
 
-This document explains the key design patterns used in the Bug Bounty Platform, why they were chosen, and how they improve code quality.
+This document explains the design patterns in the Bug Bounty Platform, with the places in the code where you find them. Some samples leave out docstrings and type details to stay short.
 
 ---
 
@@ -13,806 +13,502 @@ This document explains the key design patterns used in the Bug Bounty Platform, 
 5. [Strategy Pattern](#strategy-pattern)
 6. [Singleton Pattern](#singleton-pattern)
 7. [Mixin Pattern](#mixin-pattern)
-8. [Observer Pattern (Pub/Sub)](#observer-pattern-pubsub)
+8. [Observer Pattern](#observer-pattern)
+9. [Combining Patterns](#combining-patterns)
 
 ---
 
 ## Dependency Injection
 
-**What it is:** Instead of creating dependencies inside a class, they are "injected" from outside.
+**What it is:** A class does not create the things it needs. It receives them from outside.
 
-**Without Dependency Injection:**
+**Without dependency injection:**
 
 ```python
 class UserService:
-    def __init__(self):
-        self.db = Database()  # Hardcoded dependency
-        self.cache = Redis()  # Hardcoded dependency
+    def __init__(self) -> None:
+        self.engine = create_async_engine(settings.DATABASE_URL)  # Fixed choice
 
-    def get_user(self, user_id: str):
-        cached = self.cache.get(f"user:{user_id}")
-        if cached:
-            return cached
-        user = self.db.query(f"SELECT * FROM users WHERE id = '{user_id}'")
-        self.cache.set(f"user:{user_id}", user)
-        return user
+    async def get_user(self, user_id: UUID) -> User | None:
+        async with AsyncSession(self.engine) as session:
+            return await session.get(User, user_id)
 ```
 
 Problems:
-- Hard to test (can't mock Database or Redis)
-- Tight coupling (UserService depends on specific implementations)
-- Can't swap implementations (e.g., use a different cache)
+- A test cannot run it without the real database
+- Every service has connections of its own
+- Two services cannot work in one transaction, so half of a change can fail while the other half stays
 
-**With Dependency Injection:**
+**With dependency injection:**
 
 ```python
 class UserService:
-    def __init__(self, db: Database, cache: Cache):
-        self.db = db      # Injected from outside
-        self.cache = cache # Injected from outside
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session  # Whoever creates the service decides
 
-    def get_user(self, user_id: str):
-        cached = self.cache.get(f"user:{user_id}")
-        if cached:
-            return cached
-        user = self.db.query(f"SELECT * FROM users WHERE id = '{user_id}'")
-        self.cache.set(f"user:{user_id}", user)
-        return user
+    async def get_user(self, user_id: UUID) -> User | None:
+        return await UserRepository.get_by_id(self.session, user_id)
 
 # Usage
-db = Database()
-cache = Redis()
-user_service = UserService(db=db, cache=cache)
+async with sessionmanager.session() as session:
+    user = await UserService(session).get_user(user_id)
 ```
 
-Benefits:
-- Easy to test (inject mocks)
-- Loose coupling (depends on interfaces, not implementations)
-- Flexible (can inject different implementations)
+Changing a password shows why this matters. `UserService` stores the new hash and ends all sessions, then `AuthService` opens a new one. Both work with the same session, so either all of it happens or none of it.
 
 ### Dependency Injection in FastAPI
 
-FastAPI has built-in DI using `Depends()`:
+FastAPI creates what a route needs and hands it over. `Depends()` says how:
 
 ```python
-from fastapi import Depends
-from typing import Annotated
-
-# Dependency function
-async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
-    async with DatabaseSessionManager().session() as session:
+# backend/app/core/database.py
+async def get_db_session() -> AsyncIterator[AsyncSession]:
+    async with sessionmanager.session() as session:  # Commits at the end, or rolls back
         yield session
 
-# Type alias for convenience
-DatabaseSession = Annotated[AsyncSession, Depends(get_db_session)]
+# backend/app/core/dependencies.py
+DBSession = Annotated[AsyncSession, Depends(get_db_session, scope = "function")]
 
-# Route using dependency
-@router.get("/users/{user_id}")
+# backend/app/user/dependencies.py
+def get_user_service(db: DBSession) -> UserService:
+    return UserService(db)
+
+UserServiceDep = Annotated[UserService, Depends(get_user_service)]
+
+# backend/app/user/routes.py
+@router.get("/{user_id}")
 async def get_user(
+    user_service: UserServiceDep,
     user_id: UUID,
-    session: DatabaseSession,  # ← Automatically injected
+    current_user: CurrentUser,
 ) -> UserResponse:
-    repo = UserRepository(session)
-    user = await repo.get_by_id(user_id)
-    return user
+    return await user_service.get_visible_user(current_user, user_id)
 ```
 
 **How it works:**
-1. FastAPI sees `session: DatabaseSession` parameter
-2. Recognizes `DatabaseSession` is an `Annotated` type with `Depends()`
-3. Calls `get_db_session()` to get a session
-4. Injects the session into the route handler
-5. Automatically cleans up when request finishes
+1. FastAPI sees that the route needs a `UserServiceDep`
+2. `get_user_service` needs a `DBSession`, so FastAPI calls `get_db_session` first
+3. `CurrentUser` needs a session as well and gets the same one
+4. The route runs with everything it asked for
+5. FastAPI runs the code after `yield` when the route has returned, which commits the transaction
 
-**Real example from the codebase:**
+**Why `scope = "function"`?** By default FastAPI runs the code after `yield` once the response has been sent. The client would get its 201 before the `COMMIT`. Its next request might not find the new row yet, and if the `COMMIT` failed, the data would be lost although the client was told otherwise. With the function scope the transaction ends first, and a failure becomes an error response.
+
+**Always use the alias.** FastAPI keeps one result of a dependency for each scope. A route that says `Depends(get_db_session)` next to `CurrentUser` would work with two sessions, and only one of them commits in time.
+
+**A dependency can also be a check:**
 
 ```python
 # backend/app/core/dependencies.py
-
 async def get_current_user(
-    token: str = Header(...),
-    session: DatabaseSession,
+    token: Annotated[str, Depends(oauth2_scheme)],
+    db: DBSession,
 ) -> User:
-    payload = decode_access_token(token)
-    user_id = payload["sub"]
-    repo = UserRepository(session)
-    user = await repo.get_by_id(user_id)
-    if not user:
-        raise UnauthorizedError()
+    try:
+        payload = decode_access_token(token)
+    except jwt.InvalidTokenError as e:
+        raise TokenError(message = str(e)) from e
+    ...
+    user = await UserRepository.get_by_id(db, UUID(payload["sub"]))
+    if user is None:
+        raise TokenError()
+    if payload.get("token_version") != user.token_version:
+        raise TokenRevokedError()
     return user
 
-# Type alias
-CurrentUser = Annotated[User, Depends(get_current_user)]
-
-# Usage in routes
-@router.get("/me")
-async def get_me(user: CurrentUser) -> UserResponse:
-    return user  # User is automatically injected and authenticated!
+# get_current_active_user also refuses deactivated accounts
+CurrentUser = Annotated[User, Depends(get_current_active_user)]
 ```
 
-**Why this is powerful:**
-- Route handlers don't need to worry about authentication
-- DRY principle (don't repeat auth logic in every route)
-- Easy to test (mock `get_current_user`)
-- Composable (dependencies can depend on other dependencies)
+A route that takes a `CurrentUser` is closed to everybody who is not signed in, and there is no code in the route that somebody could forget.
+
+The token of a deleted account gets the same 401 as any other invalid token. The frontend answers a 401 with a refresh, and with the login page if that fails too. After a 404 it would stay on a page that cannot load.
 
 ---
 
 ## Repository Pattern
 
-**What it is:** An abstraction layer between business logic and data storage.
+**What it is:** All queries for one kind of object are in one class. The rest of the code asks that class and does not write SQL.
 
 **The problem:**
 
 ```python
-# Business logic mixed with database queries
 @router.post("/users")
-async def create_user(data: UserCreate, session: DatabaseSession):
-    # Database query in route handler
-    stmt = select(User).where(User.email == data.email)
-    result = await session.execute(stmt)
-    existing_user = result.scalar_one_or_none()
-
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already exists")
-
-    user = User(
-        email=data.email,
-        password_hash=hash_password(data.password),
-    )
-    session.add(user)
-    await session.commit()
-    return user
+async def create_user(data: UserCreate, session: DBSession) -> User:
+    result = await session.execute(select(User).where(User.email == data.email))
+    if result.scalars().first():
+        raise EmailAlreadyExists(data.email)
+    ...
 ```
 
-Problems:
-- Route handler knows about database schema
-- Hard to test (need to set up database)
-- Can't switch databases easily
-- Duplicate query logic across multiple routes
+Login needs the same query, and so does the admin panel when an admin changes an address. After the third copy, a change to the query has three places to be forgotten in.
 
-**The Repository Pattern solution:**
+**The solution:**
 
 ```python
-# 1. Create a repository class
+# backend/app/user/repository.py
 class UserRepository(BaseRepository[User]):
-    async def find_by_email(self, email: str) -> User | None:
-        stmt = select(User).where(User.email == email)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+    model = User
 
-    async def create(self, data: UserCreate) -> User:
-        user = User(
-            email=data.email,
-            password_hash=hash_password(data.password),
-        )
-        self.session.add(user)
-        await self.session.flush()
-        await self.session.refresh(user)
-        return user
-
-# 2. Use repository in route handler
-@router.post("/users")
-async def create_user(data: UserCreate, session: DatabaseSession):
-    repo = UserRepository(session)
-
-    existing_user = await repo.find_by_email(data.email)
-    if existing_user:
-        raise HTTPException(status_code=400, detail="Email already exists")
-
-    user = await repo.create(data)
-    await session.commit()
-    return user
+    @classmethod
+    async def get_by_email(cls, session: AsyncSession, email: str) -> User | None:
+        result = await session.execute(select(User).where(User.email == email))
+        return result.scalars().first()
 ```
 
 Benefits:
-- Route handler doesn't know about database schema
-- Query logic is reusable
-- Easy to test (mock repository)
-- Can swap database implementation
+- A query has one place and a name that says what it is for
+- The services read like the rules they implement
+- Locks, joins and eager loading stay out of the business logic
+
+The methods take the session as a parameter and the class keeps no state. There is nothing to create, and every call shows which transaction it belongs to.
 
 ### Generic Base Repository
 
-To avoid repeating CRUD operations, we use a **generic base repository**:
+Loading, creating, changing and deleting work the same for every model. `BaseRepository` in `backend/app/core/base_repository.py` has them once:
 
 ```python
-from typing import Generic, TypeVar
-
-ModelT = TypeVar("ModelT", bound=Base)
+ModelT = TypeVar("ModelT", bound = Base)
 
 class BaseRepository(Generic[ModelT]):
-    def __init__(self, session: AsyncSession, model: type[ModelT]):
-        self.session = session
-        self.model = model
+    model: type[ModelT]
 
-    async def get_by_id(self, id: UUID) -> ModelT | None:
-        stmt = select(self.model).where(self.model.id == id)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+    @classmethod
+    async def get_by_id(cls, session: AsyncSession, id: UUID) -> ModelT | None:
+        return await session.get(cls.model, id)
 
-    async def get_all(self, limit: int = 100, offset: int = 0) -> list[ModelT]:
-        stmt = select(self.model).limit(limit).offset(offset)
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
-
-    async def create(self, **kwargs) -> ModelT:
-        instance = self.model(**kwargs)
-        self.session.add(instance)
-        await self.session.flush()
-        await self.session.refresh(instance)
+    @classmethod
+    async def create(cls, session: AsyncSession, **kwargs: Any) -> ModelT:
+        instance = cls.model(**kwargs)
+        session.add(instance)
+        await session.flush()
+        await session.refresh(instance)
         return instance
-
-    async def delete(self, id: UUID) -> None:
-        stmt = delete(self.model).where(self.model.id == id)
-        await self.session.execute(stmt)
 ```
 
-**Usage:**
+A repository names its model and has all of it:
 
 ```python
-# Specific repository extends base
-class UserRepository(BaseRepository[User]):
-    def __init__(self, session: AsyncSession):
-        super().__init__(session, User)
+class ReportRepository(BaseRepository[Report]):
+    model = Report
 
-    # Add domain-specific methods
-    async def find_by_email(self, email: str) -> User | None:
-        stmt = select(User).where(User.email == email)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
-
-# Usage
-repo = UserRepository(session)
-user = await repo.get_by_id(user_id)      # From BaseRepository
-user = await repo.find_by_email(email)    # From UserRepository
+report = await ReportRepository.get_by_id(session, report_id)
 ```
 
-**Why generics?**
-- Type safety: `repo.get_by_id()` returns `User`, not `Any`
-- Reusable: All models get CRUD for free
-- DRY: Write common operations once
+**Why generics?** `BaseRepository[Report]` tells the type checker that `get_by_id` returns a `Report` or `None`. Without it the result would be some model, and a typo in an attribute would show up in production instead of in the editor.
+
+**Why `flush` and not `commit`?** `flush` sends the `INSERT`, so constraints are checked and the ID is there. The transaction stays open until the request is done, and a later error undoes this step as well.
 
 ---
 
 ## Layered Architecture
 
-**What it is:** Organizing code into layers, where each layer has a specific responsibility.
+**What it is:** The code is split into layers, and each layer talks to the one below it only.
 
 ```
 ┌─────────────────────────────────────┐
-│         Presentation Layer          │  ← Routes (HTTP)
-│  - Handle HTTP requests/responses   │
-│  - Input validation                 │
-│  - Serialize data to JSON           │
+│  Routes                             │  HTTP: paths, status codes, schemas
 └───────────────┬─────────────────────┘
                 │
 ┌───────────────▼─────────────────────┐
-│          Business Layer             │  ← Services
-│  - Core business logic              │
-│  - Orchestrate repositories         │
-│  - Transaction management           │
+│  Services                           │  Rules: who may do what, and when
 └───────────────┬─────────────────────┘
                 │
 ┌───────────────▼─────────────────────┐
-│         Data Access Layer           │  ← Repositories
-│  - Database queries                 │
-│  - CRUD operations                  │
-│  - No business logic                │
+│  Repositories                       │  Queries
 └───────────────┬─────────────────────┘
                 │
 ┌───────────────▼─────────────────────┐
-│           Database                  │  ← PostgreSQL
+│  Models                             │  Tables, and rules of a single object
 └─────────────────────────────────────┘
 ```
 
-**Rules:**
-1. **Top-down dependency:** Upper layers depend on lower layers, never the reverse
-2. **Single responsibility:** Each layer has one job
-3. **No layer skipping:** Routes can't directly query the database
-
-**Example: Creating a report**
+**Example: submitting a report**
 
 ```python
-# 1. Presentation Layer (routes.py)
-@router.post("/reports")
-async def create_report(
-    data: ReportCreate,
-    user: CurrentUser,
-    session: DatabaseSession,
+# 1. Route: backend/app/report/routes.py
+@router.post("", response_model = ReportResponse, status_code = status.HTTP_201_CREATED)
+async def submit_report(
+    report_service: ReportServiceDep,
+    current_user: CurrentUser,
+    report_data: ReportCreate,
 ) -> ReportResponse:
-    report = await submit_vulnerability_report(
-        session=session,
-        author_id=user.id,
-        data=data,
-    )
-    return ReportResponse.from_orm(report)
+    return await report_service.submit_report(current_user, report_data)
 ```
 
-The route:
-- Validates input (`ReportCreate` Pydantic model)
-- Authenticates user (`CurrentUser` dependency)
-- Calls service function
-- Serializes output (`ReportResponse`)
+The route says what goes in, what comes out, and who may call it. It decides nothing.
 
 ```python
-# 2. Business Layer (service.py)
-async def submit_vulnerability_report(
-    session: AsyncSession,
-    author_id: UUID,
-    data: ReportCreate,
-) -> Report:
-    # Validate program exists
-    program_repo = ProgramRepository(session)
-    program = await program_repo.get_by_slug(data.program_slug)
-    if not program:
-        raise ProgramNotFoundError()
+# 2. Service: backend/app/report/service.py
+class ReportService:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
 
-    # Check if program accepts reports
-    if program.status != ProgramStatus.ACTIVE:
-        raise ProgramNotActiveError()
+    async def submit_report(self, user: User, report_data: ReportCreate) -> ReportResponse:
+        program = await ProgramRepository.get_by_id(self.session, report_data.program_id)
+        if not program or not program.is_visible_to(user):
+            raise ProgramNotFound(str(report_data.program_id))
 
-    # Create report
-    report_repo = ReportRepository(session)
-    report = await report_repo.create(
-        author_id=author_id,
-        program_id=program.id,
-        title=data.title,
-        description=data.description,
-        severity=data.severity,
-    )
+        if not program.is_active:
+            raise ProgramNotActive()
 
-    # Send notification (in real app)
-    # await notify_program_owner(program.owner_id, report.id)
+        if program.company_id == user.id:
+            raise CannotSubmitToOwnProgram()
 
-    await session.commit()
-    return report
-```
-
-The service:
-- Implements business rules (program must be active)
-- Coordinates multiple repositories (Program + Report)
-- Manages transactions (commit)
-- Throws domain exceptions
-
-```python
-# 3. Data Access Layer (repository.py)
-class ReportRepository(BaseRepository[Report]):
-    async def create(
-        self,
-        author_id: UUID,
-        program_id: UUID,
-        title: str,
-        description: str,
-        severity: Severity,
-    ) -> Report:
-        report = Report(
-            author_id=author_id,
-            program_id=program_id,
-            title=title,
-            description=description,
-            severity=severity,
-            status=ReportStatus.NEW,
+        report = await ReportRepository.create(
+            self.session,
+            program_id = report_data.program_id,
+            researcher_id = user.id,
+            title = report_data.title,
+            ...
         )
-        self.session.add(report)
-        await self.session.flush()
-        await self.session.refresh(report)
-        return report
+        return ReportResponse.model_validate(report)
 ```
 
-The repository:
-- Builds the Report model
-- Adds to session
-- Returns the instance
-- No business logic
+The service holds the rules: the program must be visible, must be active, and must belong to somebody else. It uses two repositories and knows nothing about HTTP. `ProgramNotActive` is a Python exception. The exception handler in `backend/app/factory.py` turns it into a response.
+
+```python
+# 3. Repository: backend/app/report/repository.py
+class ReportRepository(BaseRepository[Report]):
+    model = Report
+
+# 4. Model: backend/app/program/Program.py
+class Program(Base, UUIDMixin, TimestampMixin):
+    @property
+    def is_active(self) -> bool:
+        return self.status == ProgramStatus.ACTIVE
+```
+
+`create` comes from the base class. `is_active` needs nothing but the program itself, so it is a property of the model, and whoever has a program can ask it.
+
+**No layer commits.** `get_db_session` does it once at the end of the request. The one exception is a refresh token that is used twice: `AuthService.refresh_tokens` commits the revoked sessions before it raises, because the error would undo them.
 
 **Benefits:**
-- **Testability:** Mock each layer independently
-- **Maintainability:** Change one layer without affecting others
-- **Scalability:** Extract layers to separate services if needed
-- **Clarity:** Easy to find where logic lives
+- A rule is easy to find, and there is one place to change it
+- Rules can be tested without HTTP, and queries without rules
+- A second way in, such as a command line tool, can use the same services
+
+**Price:** A simple route like "get my profile" passes through all layers and adds nothing in most of them. That is the cost of knowing where to look.
 
 ---
 
 ## Factory Pattern
 
-**What it is:** A function/class that creates objects without specifying their exact class.
+**What it is:** A function that builds an object, so that nobody else has to know the steps.
 
-**Real example from the codebase:**
+**The app** is built by `create_app` in `backend/app/factory.py`:
 
 ```python
-# backend/app/factory.py
-
 def create_app() -> FastAPI:
     app = FastAPI(
-        title="Bug Bounty Platform",
-        version="1.0.0",
-        docs_url="/api/docs",
-        redoc_url="/api/redoc",
+        title = settings.APP_NAME,
+        dependencies = [Depends(limiter.apply_default)],
+        lifespan = lifespan,
+        ...
     )
 
-    # Add middleware
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.CORS_ORIGINS,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    app.add_middleware(CorrelationIdMiddleware)
+    app.add_middleware(CORSMiddleware, allow_origins = settings.CORS_ORIGINS, ...)
 
-    # Add rate limiting
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, rate_limit_handler)
-
-    # Register routers
-    app.include_router(auth_router, prefix="/api/v1/auth", tags=["auth"])
-    app.include_router(user_router, prefix="/api/v1/users", tags=["users"])
-    app.include_router(program_router, prefix="/api/v1/programs", tags=["programs"])
-    app.include_router(report_router, prefix="/api/v1/reports", tags=["reports"])
-    app.include_router(admin_router, prefix="/api/v1/admin", tags=["admin"])
-
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    ...
+    app.include_router(auth_router, prefix = API_PREFIX)
+    app.include_router(user_router, prefix = API_PREFIX)
+    ...
     return app
-
-# Usage
-app = create_app()
 ```
 
-**Benefits:**
-- Centralized configuration
-- Easy to create multiple app instances (testing, different environments)
-- Follows Single Responsibility Principle
+`backend/app/__main__.py` calls it once for the server. The tests call it for every test and get an app that no other test has touched.
 
-**Another example: Database session factory**
+Nothing in the app knows about the `/api` in front of its addresses. nginx takes it off the path before it passes a request on, so the routes start with `/v1`. The Dockerfiles start uvicorn with `--root-path /api`, which tells the documentation what the browser sees.
+
+**Database sessions** come from a factory as well. `async_sessionmaker` is configured once in `DatabaseSessionManager.init`, and every request calls it for a session of its own:
 
 ```python
-class DatabaseSessionManager:
-    def __init__(self):
-        self._engine: AsyncEngine | None = None
-        self._sessionmaker: async_sessionmaker | None = None
+self._async_sessionmaker = async_sessionmaker(
+    bind = self._async_engine,
+    autoflush = False,
+    expire_on_commit = False,
+)
+...
+session = self._async_sessionmaker()
+```
 
-    def init(self, database_url: str):
-        self._engine = create_async_engine(
-            database_url,
-            pool_size=settings.DB_POOL_SIZE,
-            max_overflow=settings.DB_MAX_OVERFLOW,
-            pool_timeout=settings.DB_POOL_TIMEOUT,
-            pool_recycle=settings.DB_POOL_RECYCLE,
-        )
-        self._sessionmaker = async_sessionmaker(
-            self._engine,
-            expire_on_commit=False,
-        )
+**Test data** too. `UserFactory.create(session)` in `backend/conftest.py` returns a user with a unique address and sensible values for everything else, so a test only names what it is about:
 
-    async def session(self) -> AsyncGenerator[AsyncSession, None]:
-        if self._sessionmaker is None:
-            raise DatabaseNotInitializedError()
-
-        async with self._sessionmaker() as session:
-            try:
-                yield session
-            except Exception:
-                await session.rollback()
-                raise
-            finally:
-                await session.close()
-
-# Usage
-db_manager = DatabaseSessionManager()
-db_manager.init(settings.DATABASE_URL)
-
-async with db_manager.session() as session:
-    # Use session
-    pass
+```python
+suspended = await UserFactory.create(db_session, is_active = False)
 ```
 
 ---
 
 ## Strategy Pattern
 
-**What it is:** Define a family of algorithms, encapsulate each one, and make them interchangeable.
+**What it is:** One step of a procedure can be exchanged, and the caller chooses which version to use.
 
-**Example: Password hashing**
+In Python the simplest form is a function that is passed as a parameter. The rate limiter has to know whose requests count together, and there are two answers:
 
 ```python
-from abc import ABC, abstractmethod
+# backend/app/core/rate_limit.py: by account if there is one, otherwise by address
+limiter = AppLimiter(key_func = get_identifier, ...)
 
-# Strategy interface
-class PasswordHasher(ABC):
-    @abstractmethod
-    def hash(self, password: str) -> str:
-        pass
-
-    @abstractmethod
-    def verify(self, password: str, hash: str) -> bool:
-        pass
-
-# Concrete strategies
-class Argon2Hasher(PasswordHasher):
-    def hash(self, password: str) -> str:
-        return argon2.hash(password)
-
-    def verify(self, password: str, hash: str) -> bool:
-        try:
-            return argon2.verify(hash, password)
-        except Exception:
-            return False
-
-class BcryptHasher(PasswordHasher):
-    def hash(self, password: str) -> str:
-        return bcrypt.hashpw(password.encode(), bcrypt.gensalt())
-
-    def verify(self, password: str, hash: str) -> bool:
-        return bcrypt.checkpw(password.encode(), hash.encode())
-
-# Context
-class PasswordService:
-    def __init__(self, hasher: PasswordHasher):
-        self.hasher = hasher
-
-    def hash_password(self, password: str) -> str:
-        return self.hasher.hash(password)
-
-    def verify_password(self, password: str, hash: str) -> bool:
-        return self.hasher.verify(password, hash)
-
-# Usage
-service = PasswordService(Argon2Hasher())  # Can swap to BcryptHasher()
-hash = service.hash_password("secret123")
-is_valid = service.verify_password("secret123", hash)
+# backend/app/auth/routes.py: always by address
+@limiter.limit(settings.RATE_LIMIT_AUTH, key_func = get_remote_address)
+async def login(...):
 ```
 
-**Benefits:**
-- Easy to add new algorithms (e.g., PBKDF2)
-- Can switch algorithms without changing code
-- Each strategy is independently testable
+Counting, storing and answering stay the same. Only the question "who is this?" changes, and the login route has [a good reason](./SECURITY.md#per-user-rate-limiting) for its own answer.
+
+**Strategies as objects:** `PasswordHash` from pwdlib takes a list of algorithms. The first one hashes new passwords, and every one of them can check the hashes it recognizes:
+
+```python
+# What the project uses: Argon2id alone
+password_hasher = PasswordHash.recommended()
+
+# What a platform would use that has bcrypt hashes from earlier days
+password_hasher = PasswordHash((Argon2Hasher(), BcryptHasher()))
+```
+
+The code that calls `verify_and_update` does not change. With the second version, an old bcrypt hash is accepted and comes back as an Argon2id hash, and login stores it. The platform moves to a new algorithm one login at a time.
 
 ---
 
 ## Singleton Pattern
 
-**What it is:** Ensure a class has only one instance and provide a global access point.
+**What it is:** There is one instance of something, and everybody uses that one.
 
-**Example: Database session manager**
+Python needs no special class for it. A module is loaded once, so an object that is created in a module exists once:
 
 ```python
-class DatabaseSessionManager:
-    _instance: "DatabaseSessionManager | None" = None
+# backend/app/core/database.py
+sessionmanager = DatabaseSessionManager()
 
-    def __new__(cls):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._engine = None
-            cls._instance._sessionmaker = None
-        return cls._instance
-
-    def init(self, database_url: str):
-        if self._engine is not None:
-            return  # Already initialized
-
-        self._engine = create_async_engine(database_url)
-        self._sessionmaker = async_sessionmaker(self._engine)
-
-    async def session(self):
-        async with self._sessionmaker() as session:
-            yield session
-
-# Usage - always returns the same instance
-db1 = DatabaseSessionManager()
-db2 = DatabaseSessionManager()
-assert db1 is db2  # True
+# Everywhere else
+from core.database import sessionmanager
 ```
 
-**When to use:**
-- Database connections (expensive to create)
-- Loggers (single logging configuration)
-- Configuration (load once, use everywhere)
+The connection pool behind it is the reason. Two managers would mean two pools, and PostgreSQL only accepts a limited number of connections.
 
-**When NOT to use:**
-- Most other cases (singletons are global state = hard to test)
+**Settings** are created on the first call and remembered:
+
+```python
+# backend/app/config.py
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+settings = get_settings()
+```
+
+**One per process:** Production runs four workers, and each has its own copy. Whatever all of them have to agree on, such as the counters of the rate limiter, needs a place outside, which is why there is Redis.
+
+**When not to use it:** A singleton is a global variable. A test that changes it changes it for the tests after it. `backend/conftest.py` has to exchange the session factory and reset the limiter before each test for exactly this reason. Pass objects as parameters where you can.
 
 ---
 
 ## Mixin Pattern
 
-**What it is:** A class that provides methods to other classes but isn't meant to be instantiated itself.
+**What it is:** A class that is no use alone and adds one ability to others.
 
-**Real example from the codebase:**
+**From `backend/app/core/Base.py`:**
 
 ```python
-# backend/app/core/Base.py
-
 class UUIDMixin:
-    id: Mapped[UUID] = mapped_column(
-        UUID(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid7,
-    )
+    id: Mapped[UUID] = mapped_column(primary_key = True, default = uuid6.uuid7)
 
 class TimestampMixin:
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=func.now(),
+        DateTime(timezone = True),
+        default = lambda: datetime.now(UTC),
+        server_default = func.now(),
     )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=func.now(),
-        onupdate=func.now(),
-    )
-
-class SoftDeleteMixin:
-    deleted_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True),
-        nullable=True,
-        default=None,
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone = True),
+        default = None,
+        onupdate = lambda: datetime.now(UTC),
+        server_onupdate = func.now(),
     )
 
-# Usage: Compose mixins
-class User(Base, UUIDMixin, TimestampMixin):
-    __tablename__ = "users"
-
-    email: Mapped[str] = mapped_column(String(255))
-    password_hash: Mapped[str] = mapped_column(String(255))
-
-class Report(Base, UUIDMixin, TimestampMixin, SoftDeleteMixin):
-    __tablename__ = "reports"
-
-    title: Mapped[str] = mapped_column(String(255))
-    description: Mapped[str] = mapped_column(Text)
+# Usage
+class Comment(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "comments"
 ```
 
-**Benefits:**
-- DRY: Don't repeat `id`, `created_at`, `updated_at` in every model
-- Composable: Mix and match (User doesn't need SoftDeleteMixin)
-- Maintainable: Change `UUIDMixin` → all models updated
+`Comment` has an ID and both times now, exactly like the seven other models.
+
+There is also a `SoftDeleteMixin`, which marks rows as deleted instead of removing them. No model uses it at the moment. Whoever adds it to one has to exclude the marked rows from every query of that model.
+
+**Mixin or base class?** Everything in `Base` is in every model, without a choice. A mixin is for what some models need.
 
 ---
 
-## Observer Pattern (Pub/Sub)
+## Observer Pattern
 
-**What it is:** When an object changes state, all its dependents are notified automatically.
+**What it is:** Something changes and tells everybody who has asked to be told. It does not know who that is.
 
-**Example: Event system**
+**The stores of the frontend work like this.** A component that calls `useAuthStore` subscribes to the part it names, and React draws it again when that part changes:
 
-```python
-from typing import Callable
-
-class EventBus:
-    def __init__(self):
-        self._subscribers: dict[str, list[Callable]] = {}
-
-    def subscribe(self, event: str, handler: Callable):
-        if event not in self._subscribers:
-            self._subscribers[event] = []
-        self._subscribers[event].append(handler)
-
-    async def publish(self, event: str, data: dict):
-        if event not in self._subscribers:
-            return
-
-        for handler in self._subscribers[event]:
-            await handler(data)
-
-# Event handlers
-async def send_email_notification(data: dict):
-    print(f"Sending email to {data['email']}")
-
-async def log_event(data: dict):
-    print(f"Logging event: {data}")
-
-# Setup
-bus = EventBus()
-bus.subscribe("user.registered", send_email_notification)
-bus.subscribe("user.registered", log_event)
-
-# Trigger event
-await bus.publish("user.registered", {
-    "email": "user@example.com",
-    "user_id": "123",
-})
+```tsx
+// Draws the name again when the user changes, and ignores a new access token
+const user = useAuthStore((state) => state.user)
 ```
 
-**Real-world use case:**
+`ProtectedRoute` in `frontend/src/core/app/protected-route.tsx` subscribes as well. When a session ends, the API client marks the user as signed out in the store and reloads the page. It says nothing about a login page, because `ProtectedRoute` sees the change and knows what to do:
 
-```python
-# When a report is submitted
-async def submit_report(...):
-    report = await report_repo.create(...)
-
-    # Publish event
-    await event_bus.publish("report.submitted", {
-        "report_id": report.id,
-        "program_id": report.program_id,
-        "author_id": report.author_id,
-    })
-
-    return report
-
-# Multiple handlers react to the event
-bus.subscribe("report.submitted", notify_program_owner)
-bus.subscribe("report.submitted", update_analytics)
-bus.subscribe("report.submitted", log_submission)
+```tsx
+if (!isAuthenticated) {
+  return (
+    <Navigate
+      to={redirectTo}
+      state={{ from: location.pathname + location.search }}
+      replace
+    />
+  )
+}
 ```
 
-**Benefits:**
-- Decoupled: Report submission doesn't know about notifications
-- Extensible: Add new handlers without modifying code
-- Testable: Can test each handler independently
+The store does not know that there are pages, and the client does not know which of them need a login. Otherwise both would have to change with every new page.
+
+**TanStack Query does the same for data from the API.** Several components can use the query `['programs', 'mine', ...]`. A mutation says that it is out of date, and all of them get the new data:
+
+```typescript
+queryClient.invalidateQueries({ queryKey: programQueries.mine(1, 20) })
+```
+
+**The backend has no events.** Submitting a report has one consequence, a new row, and the service creates it directly. The pattern would pay off as soon as there are more: an email to the company, a message in a chat, a line in an audit log.
 
 ---
 
 ## Combining Patterns
 
-Real-world code often combines multiple patterns:
+One request to `POST /api/v1/reports` uses most of them:
 
-```python
-# Dependency Injection + Repository + Layered Architecture
-
-# 1. Route (Presentation Layer)
-@router.post("/users")
-async def create_user(
-    data: UserCreate,
-    session: DatabaseSession,  # Dependency Injection
-) -> UserResponse:
-    user = await register_user(session, data)  # Service Layer
-    return UserResponse.from_orm(user)
-
-# 2. Service (Business Layer)
-async def register_user(
-    session: AsyncSession,
-    data: UserCreate,
-) -> User:
-    repo = UserRepository(session)  # Repository Pattern
-
-    existing_user = await repo.find_by_email(data.email)
-    if existing_user:
-        raise UserAlreadyExistsError()
-
-    password_hash = hash_password(data.password)  # Strategy Pattern
-    user = await repo.create(
-        email=data.email,
-        password_hash=password_hash,
-    )
-
-    await session.commit()
-
-    await event_bus.publish("user.registered", {  # Observer Pattern
-        "user_id": user.id,
-        "email": user.email,
-    })
-
-    return user
-
-# 3. Repository (Data Access Layer)
-class UserRepository(BaseRepository[User]):  # Generic Pattern
-    async def find_by_email(self, email: str) -> User | None:
-        ...
-
-    async def create(self, **kwargs) -> User:
-        ...
-```
-
-This combines:
-- Dependency Injection (session injected)
-- Repository Pattern (data access abstraction)
-- Layered Architecture (route → service → repository)
-- Strategy Pattern (hash_password can use different algorithms)
-- Observer Pattern (event_bus.publish)
-- Generic Pattern (BaseRepository[User])
+| Step | Pattern |
+|------|---------|
+| The app that receives it was built by `create_app` | Factory |
+| The limiter counts it for the account behind the token | Strategy |
+| A session comes from the one connection pool of the worker | Singleton, Factory |
+| The route receives the user and a `ReportService` | Dependency injection |
+| `ReportService` applies the rules | Layered architecture |
+| `ProgramRepository` and `ReportRepository` load and store | Repository |
+| The new report gets its ID and creation time | Mixin |
+| The list of reports in the browser updates itself | Observer |
 
 ---
 
 ## Conclusion
 
-Design patterns are not about memorization, but about recognizing common problems and applying proven solutions.
+A pattern is a name for a solution that many people have found on their own. The names help when you read code. They are not a goal: each of the ones above is here because leaving it out made something worse.
 
-**Key takeaways:**
-1. **Dependency Injection** - Inject dependencies, don't hardcode them
-2. **Repository Pattern** - Abstract data access from business logic
-3. **Layered Architecture** - Separate presentation, business, and data layers
-4. **Factory Pattern** - Centralize object creation
-5. **Strategy Pattern** - Make algorithms interchangeable
-6. **Singleton Pattern** - One instance for expensive resources
-7. **Mixin Pattern** - Compose behavior from reusable pieces
-8. **Observer Pattern** - Decouple event producers from consumers
+1. **Dependency injection** - Receive what you need, so that others can choose
+2. **Repository** - One place for the queries of a model
+3. **Layered architecture** - HTTP, rules and queries apart
+4. **Factory** - One place that knows how to build something
+5. **Strategy** - Exchange one step, keep the rest
+6. **Singleton** - One instance where a second one would hurt
+7. **Mixin** - One ability for many classes
+8. **Observer** - Announce a change without knowing who listens
 
 For more information:
 - System architecture: [ARCHITECTURE.md](./ARCHITECTURE.md)

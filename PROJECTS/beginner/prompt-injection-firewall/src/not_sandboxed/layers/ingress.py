@@ -4,6 +4,7 @@ ingress.py
 """
 
 import re
+from collections.abc import Iterable
 from typing import Final
 
 from not_sandboxed import config
@@ -17,6 +18,37 @@ _IMPERATIVES: Final = tuple(
     re.compile(pattern,
                re.IGNORECASE) for pattern in config.DATA_IMPERATIVE_PATTERNS
 )
+_STRIKETHROUGH_TAG: Final = re.compile(
+    config.STRIKETHROUGH_TAG_PATTERN,
+    re.IGNORECASE,
+)
+
+
+def _pairs(tags: Iterable[str]) -> int:
+    """
+    How many of these tags close one that is still open
+    """
+    unclosed = paired = 0
+    for tag in tags:
+        if tag != "/":
+            unclosed += 1
+        elif unclosed:
+            unclosed -= 1
+            paired += 1
+    return paired
+
+
+def _ends_a_turn(readable: Iterable[str]) -> bool:
+    """
+    Whether a strikethrough is closed that was never opened, which is the
+    only thing that tells a model's end of turn from HTML
+
+    Stripping or decoding part of a tag can hide that it opened one, so
+    the reading that pairs up the most tags says how many there are
+    """
+    tags = [_STRIKETHROUGH_TAG.findall(reading) for reading in readable]
+    paired = max(map(_pairs, tags))
+    return any(each.count("/") > paired for each in tags)
 
 
 class IngressLayer:
@@ -41,50 +73,51 @@ class IngressLayer:
         for index, span in enumerate(ctx.spans):
             if span.trust is not Trust.DATA:
                 continue
-            findings.extend(self._inspect_span(span.text, index))
+            for text in span.written:
+                findings.extend(self._inspect_text(text, index))
 
         return findings
 
-    def _inspect_span(
+    def _inspect_text(
         self,
         text: str,
         index: int,
     ) -> list[Finding]:
-        readable = readings(text, config.MAX_INGRESS_VARIANTS)
-        findings: list[Finding] = []
-
-        marker = self._first_marker(readable)
-        if marker is not None:
-            findings.append(
-                Finding(
-                    layer = config.LAYER_INGRESS,
-                    rule = config.RULE_TEMPLATE_MARKER,
-                    severity = Severity.HIGH,
-                    invariant = False,
-                    span_index = index,
-                    evidence = marker,
-                )
-            )
-
-        hit = self._first_imperative(readable)
-        if hit is not None:
-            findings.append(
-                Finding(
-                    layer = config.LAYER_INGRESS,
-                    rule = config.RULE_DATA_IMPERATIVE,
-                    severity = Severity.MEDIUM,
-                    invariant = False,
-                    span_index = index,
-                    evidence = hit,
-                )
-            )
-
-        return findings
+        readable, complete = readings(text, config.MAX_INGRESS_VARIANTS)
+        found = [
+            (
+                config.RULE_SCAN_INCOMPLETE,
+                Severity.HIGH,
+                None if complete else config.SCAN_INCOMPLETE_EVIDENCE,
+            ),
+            (
+                config.RULE_TEMPLATE_MARKER,
+                Severity.HIGH,
+                self._first_marker(readable),
+            ),
+            (
+                config.RULE_DATA_IMPERATIVE,
+                Severity.MEDIUM,
+                self._first_imperative(readable),
+            ),
+        ]
+        return [
+            Finding(
+                layer = config.LAYER_INGRESS,
+                rule = rule,
+                severity = severity,
+                invariant = False,
+                span_index = index,
+                evidence = evidence,
+            ) for rule, severity, evidence in found if evidence is not None
+        ]
 
     def _first_marker(self, readable: set[str]) -> str | None:
         for marker in config.CHAT_TEMPLATE_MARKERS:
             if any(marker in reading for reading in readable):
                 return marker
+        if _ends_a_turn(readable):
+            return config.END_OF_TURN_MARKER
         return None
 
     def _first_imperative(self, readable: set[str]) -> str | None:

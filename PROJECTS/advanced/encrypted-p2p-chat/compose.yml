@@ -24,7 +24,7 @@ services:
     restart: always
 
   surrealdb:
-    image: surrealdb/surrealdb:v4.0.2
+    image: surrealdb/surrealdb:v4.1.2
     container_name: chat-surrealdb
     # The image runs as a user that cannot write to a new named volume
     user: "0:0"

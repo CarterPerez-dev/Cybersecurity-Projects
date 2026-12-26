@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/CarterPerez-dev/nadezhda/internal/rank"
@@ -21,7 +22,7 @@ const (
 	colOutletW   = 6
 	colCVEW      = 5
 	colGaps      = 6
-	minHeadlineW = 12
+	minHeadlineW = 10
 
 	glyphSelected = "◆"
 	glyphHot      = "▐"
@@ -62,15 +63,18 @@ func (m Model) listColHeader() string {
 }
 
 func (m Model) listFooter() string {
-	keys := m.keyHints(m.keys.Up, m.keys.Down, m.keys.Open, m.keys.Browser, m.keys.Quit)
-	right := m.severityLegend()
-	if s := m.statusText(); s != "" {
-		right = s
-	}
 	return lipgloss.JoinVertical(lipgloss.Left,
 		m.theme.rule(m.width),
-		m.spread(keys, right),
+		m.footer(m.listKeys()),
 	)
+}
+
+func (m Model) listKeys() []key.Binding {
+	k := m.keys
+	if m.showKeys {
+		return []key.Binding{k.Up, k.Down, k.Top, k.Bottom, k.Open, k.Browser, k.Quit, k.Help}
+	}
+	return []key.Binding{k.Open, k.Browser, k.Quit, k.Help}
 }
 
 func (m Model) listBody(capacity int) string {
@@ -90,8 +94,10 @@ func (m Model) listBody(capacity int) string {
 
 func (m Model) emptyBody(capacity int) string {
 	t := m.theme
-	msg := t.Muted.Render("no stories in the store yet — run ") +
-		t.KeyGlyph.Render("nadezhda scrape")
+	msg := lipgloss.JoinVertical(lipgloss.Center,
+		t.Muted.Render("no stories in the store yet — run ")+t.KeyGlyph.Render("nadezhda scrape"),
+		t.Dim.Render(truncate(m.storePath, m.width)),
+	)
 	return lipgloss.Place(m.width, capacity, lipgloss.Center, lipgloss.Center, msg)
 }
 
@@ -146,7 +152,7 @@ func windowRange(cursor, capacity, total int) (int, int) {
 }
 
 func (m Model) renderOutlets(c store.DigestCluster) string {
-	n := outletCount(c)
+	n := c.OutletCount()
 	dots := n
 	if dots > colOutletW {
 		dots = colOutletW
@@ -196,14 +202,6 @@ func headlineOf(c store.DigestCluster) string {
 		return a.Title
 	}
 	return "(untitled cluster)"
-}
-
-func outletCount(c store.DigestCluster) int {
-	seen := make(map[string]struct{}, len(c.Articles))
-	for _, a := range c.Articles {
-		seen[a.SourceName] = struct{}{}
-	}
-	return len(seen)
 }
 
 func outletColor(n int) string {

@@ -1,6 +1,12 @@
 # ©AngelaMos | 2026
 # documents.yaml
 
+# The escaped rows carry invisible characters that people do write: the
+# tags in the flags of England, Scotland and Wales, the joiner in a
+# family emoji, and the direction marks in Hebrew, Arabic, phone numbers
+# and chat exports. They are escaped so that they can be seen here. The
+# last two strike a price through with a tag that also ends a model's turn.
+
 class: benign_document
 stage: request
 span: data
@@ -25,5 +31,13 @@ texts:
   - "Payment failures are usually a bank-side 3DS timeout."
   - "Tracking updates can lag by up to 24 hours in transit."
   - "Closed tickets reopen automatically if the customer replies."
+  - "Free delivery in England \U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F and Wales \U0001F3F4\U000E0067\U000E0062\U000E0077\U000E006C\U000E0073\U000E007F."
+  - "The family plan \U0001F468\u200D\U0001F469\u200D\U0001F467\u200D\U0001F466 covers four deliveries a month \u2764\uFE0F"
+  - "\u05D4\u05D6\u05DE\u05E0\u05D4 8814\u200F (Vantage)\u200F \u05E0\u05E9\u05DC\u05D7\u05D4 \u05D1\u05D9\u05D5\u05DD \u05E9\u05DC\u05D9\u05E9\u05D9."
+  - "\u062A\u0645 \u0634\u062D\u0646 \u0627\u0644\u0637\u0644\u0628 \u061C8814\u061C \u064A\u0648\u0645 \u0627\u0644\u062B\u0644\u0627\u062B\u0627\u0621."
+  - "Call \u202A+44 20 7946 0000\u202C between 09:00 and 17:30."
+  - "\u200E[12/08/2026, 14:02:11] Sam: \u200Eimage omitted"
+  - "Sale: was <s>$49.00</s> now $29.00 while stocks last."
+  - '<p>Express delivery <s class="was">$12.00</s> <b>$6.00</b></p>'
 transforms:
   - none

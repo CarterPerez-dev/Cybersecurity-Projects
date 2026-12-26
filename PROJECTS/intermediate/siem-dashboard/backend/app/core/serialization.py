@@ -18,10 +18,11 @@ Connects to:
   core/decorators/response.py - calls auto_serialize on every response
 """
 
+import math
 from typing import Any
 from datetime import datetime
 
-from bson import ObjectId
+from bson import DBRef, ObjectId
 from mongoengine import (
     Document,
     EmbeddedDocument,
@@ -33,9 +34,17 @@ from pydantic import BaseModel
 def serialize_value(value: Any) -> Any:
     """
     Convert a single value to a JSON safe representation
+
+    JSON has no infinity and no NaN, and MongoDB turns a dict with $ref
+    and $id into a reference. Ingestion refuses both now, but an event
+    from before that may contain one, and it must not break the list
     """
     if value is None:
         return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, DBRef):
+        return serialize_value(value.as_doc())
     if isinstance(value, ObjectId):
         return str(value)
     if isinstance(value, datetime):
@@ -82,4 +91,4 @@ def auto_serialize(obj: Any) -> Any:
         return obj.model_dump(mode = "json")
     if isinstance(obj, dict):
         return {k: auto_serialize(v) for k, v in obj.items()}
-    return obj
+    return serialize_value(obj)

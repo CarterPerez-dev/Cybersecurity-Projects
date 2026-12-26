@@ -36,9 +36,9 @@ Essential tools for security professionals, organized by category.
 
 **Web Application Scanners:**
 - [Burp Suite](https://portswigger.net/burp) - Web application security testing
-- [OWASP ZAP](https://www.zaproxy.org/) - Web app security scanner
+- [ZAP by Checkmarx](https://www.zaproxy.org/) - Web app security scanner
 - [Nikto](https://cirt.net/Nikto2) - Web server scanner
-- [Acunetix](https://www.acunetix.com/) - Automated web vulnerability scanner
+- [Invicti Web + API (formerly Acunetix)](https://www.acunetix.com/) - Automated web vulnerability scanner
 
 **Dependency & Container Scanning:**
 - [Snyk](https://snyk.io/) - Developer security platform
@@ -65,7 +65,7 @@ Essential tools for security professionals, organized by category.
 **Wireless Security:**
 - [Aircrack-ng](https://www.aircrack-ng.org/) - WiFi security auditing
 - [Kismet](https://www.kismetwireless.net/) - Wireless network detector
-- [Wifite](https://github.com/derv82/wifite2) - Automated wireless attack tool
+- [Wifite](https://github.com/kimocoder/wifite2) - Automated wireless attack tool
 
 ---
 
@@ -75,7 +75,7 @@ Essential tools for security professionals, organized by category.
 - [Splunk](https://www.splunk.com/) - Data analytics and SIEM
 - [ELK Stack](https://www.elastic.co/elastic-stack) - Elasticsearch, Logstash, Kibana
 - [QRadar](https://www.ibm.com/qradar) - IBM security intelligence
-- [ArcSight](https://www.microfocus.com/en-us/products/siem-security-information-event-management/overview) - Security analytics
+- [OpenText Enterprise Security Manager (ArcSight)](https://www.opentext.com/products/enterprise-security-manager) - Security analytics
 
 **Log Management:**
 - [Graylog](https://www.graylog.org/) - Log management
@@ -87,9 +87,9 @@ Essential tools for security professionals, organized by category.
 ## Endpoint Detection & Response (EDR)
 
 **EDR Solutions:**
-- [CrowdStrike Falcon](https://www.crowdstrike.com/products/endpoint-security/falcon-platform/) - Cloud-native endpoint protection
+- [CrowdStrike Falcon](https://www.crowdstrike.com/en-us/platform/) - Cloud-native endpoint protection
 - [SentinelOne](https://www.sentinelone.com/) - Autonomous endpoint protection
-- [Carbon Black](https://www.vmware.com/products/carbon-black-cloud.html) - Endpoint security
+- [Carbon Black](https://www.broadcom.com/products/carbon-black) - Endpoint security
 - [Microsoft Defender for Endpoint](https://www.microsoft.com/en-us/security/business/endpoint-security/microsoft-defender-endpoint) - Enterprise endpoint security
 
 **Open-Source EDR:**
@@ -104,16 +104,16 @@ Essential tools for security professionals, organized by category.
 **Static Application Security Testing (SAST):**
 - [SonarQube](https://www.sonarqube.org/) - Code quality and security
 - [Checkmarx](https://www.checkmarx.com/) - Application security testing
-- [Fortify](https://www.microfocus.com/en-us/products/static-code-analysis-sast/overview) - Static code analyzer
+- [Fortify](https://www.opentext.com/products/static-application-security-testing) - Static code analyzer
 - [Semgrep](https://semgrep.dev/) - Lightweight static analysis
 
 **Dynamic Application Security Testing (DAST):**
 - [Burp Suite Pro](https://portswigger.net/burp/pro) - Web vulnerability scanner
-- [OWASP ZAP](https://www.zaproxy.org/) - Dynamic security testing
-- [Acunetix](https://www.acunetix.com/) - Automated DAST
+- [ZAP by Checkmarx](https://www.zaproxy.org/) - Dynamic security testing
+- [Invicti Web + API (formerly Acunetix)](https://www.acunetix.com/) - Automated DAST
 
 **Malware Analysis:**
-- [Cuckoo Sandbox](https://cuckoosandbox.org/) - Automated malware analysis
+- [Cuckoo3](https://github.com/cert-ee/cuckoo3) - Automated malware analysis
 - [Any.run](https://any.run/) - Interactive malware sandbox
 - [VirusTotal](https://www.virustotal.com/) - File and URL analysis
 - [Hybrid Analysis](https://www.hybrid-analysis.com/) - Free malware analysis
@@ -125,20 +125,20 @@ Essential tools for security professionals, organized by category.
 **Forensic Tools:**
 - [Autopsy](https://www.autopsy.com/) - Digital forensics platform
 - [Volatility](https://www.volatilityfoundation.org/) - Memory forensics
-- [FTK Imager](https://www.exterro.com/ftk-imager) - Forensic imaging
-- [EnCase](https://www.opentext.com/products/encase-forensic) - Digital investigation
+- [FTK Imager](https://www.exterro.com/digital-forensics-software/ftk-imager) - Forensic imaging
+- [OpenText Forensic (EnCase)](https://www.opentext.com/products/forensic) - Digital investigation
 
 **Incident Response:**
-- [TheHive](https://thehive-project.org/) - Incident response platform
+- [TheHive](https://strangebee.com/thehive/) - Incident response platform
 - [GRR Rapid Response](https://github.com/google/grr) - Incident response framework
-- [Velociraptor](https://www.velocidex.com/) - Endpoint visibility and collection
+- [Velociraptor](https://docs.velociraptor.app/) - Endpoint visibility and collection
 
 ---
 
 ## Cloud Security
 
 **Cloud Security Tools:**
-- [Prowler](https://github.com/prowler-cloud/prowler) - AWS security assessment
+- [Prowler](https://github.com/prowler-cloud/prowler) - Multi-cloud security assessment
 - [ScoutSuite](https://github.com/nccgroup/ScoutSuite) - Multi-cloud security auditing
 - [CloudSploit](https://github.com/aquasecurity/cloudsploit) - Cloud security configuration scanner
 - [Cloud Custodian](https://cloudcustodian.io/) - Cloud security and governance
@@ -154,8 +154,8 @@ Essential tools for security professionals, organized by category.
 
 **Threat Intel Platforms:**
 - [MISP](https://www.misp-project.org/) - Threat intelligence sharing
-- [OpenCTI](https://www.opencti.io/) - Cyber threat intelligence platform
-- [ThreatConnect](https://threatconnect.com/) - Threat intelligence operations
+- [OpenCTI](https://filigran.io/products/opencti) - Cyber threat intelligence platform
+- [Dataminr Agentic Threat Intelligence Platform (formerly ThreatConnect)](https://www.dataminr.com/products/cyber-defense/agentic-threat-intelligence-platform/) - Threat intelligence operations
 - [Anomali](https://www.anomali.com/) - Threat intelligence management
 
 **Threat Hunting:**

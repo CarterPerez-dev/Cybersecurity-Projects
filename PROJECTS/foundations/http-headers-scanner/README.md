@@ -15,7 +15,7 @@
 [![Lint](https://img.shields.io/badge/lint-ruff%20%2B%20mypy%20%2B%20pylint-D7FF64?style=flat)](https://github.com/astral-sh/ruff)
 [![HTTP Client](https://img.shields.io/badge/httpx-0.28+-1f5582?style=flat)](https://www.python-httpx.org/)
 
-> Fetch a URL once and grade its HTTP security headers A through F using the same weighted-rubric model as Mozilla Observatory.
+> Fetch a URL once and grade its HTTP security headers A through F with a small weighted rubric.
 
 *This is a quick overview, security theory, architecture, and full walkthroughs are in the [learn modules](#learn).*
 
@@ -24,14 +24,15 @@
 
 ## What It Does
 
-- Performs one polite HTTPS request to the URL you provide and inspects the response headers
+- Performs one polite HTTPS request to the URL you provide and inspects the response headers, without downloading the page
 - Grades six security-critical headers against a weighted rubric (high = 30 pts, medium = 15 pts, low = 5 pts)
 - Reports each finding as `ok`, `weak`, or `missing` with a one-line explanation of why
 - Computes a 0 to 100 score and maps it to an A through F letter grade (90+ = A, 80+ = B, etc.)
-- Catches subtly broken values like `Strict-Transport-Security: max-age=0` (header present, actively disabled) and flags them as `weak`, not `ok`
+- Catches values that look fine but do nothing, like `Strict-Transport-Security: max-age=0` or `X-Frame-Options: ALLOW-FROM ...`, and flags them as `weak`, not `ok`
+- Grades `frame-ancestors` in the Content-Security-Policy instead of `X-Frame-Options` when a site sends it, because browsers do the same
 - Follows redirects and grades the **final** URL, the one your browser would actually land on
 - Prints a colored Rich table plus a grade panel plus a recommendation list for every non-`ok` finding
-- Returns meaningful exit codes: `0` for A/B, `1` for C/D, `2` for F or network error, useful in CI pipelines
+- Returns meaningful exit codes: `0` for A/B, `1` for C/D, `2` for F or a failed scan, useful in CI pipelines
 
 ## The Headers It Grades
 
@@ -41,7 +42,7 @@
 | `Content-Security-Policy` | high | XSS via injected `<script>` tags |
 | `X-Content-Type-Options` | medium | MIME-sniffing of uploaded files |
 | `X-Frame-Options` | medium | Clickjacking via hidden iframes |
-| `Referrer-Policy` | low | Leaking secret tokens via the Referer header |
+| `Referrer-Policy` | low | Leaking full URLs to other sites via the Referer header, the default in older browsers |
 | `Permissions-Policy` | low | Compromised third-party scripts abusing camera/mic/etc. |
 
 Every header maps to a real attack class with a real history. The [`01-CONCEPTS.md`](learn/01-CONCEPTS.md) module walks through each one with concrete attack examples.
@@ -51,8 +52,10 @@ Every header maps to a real attack class with a real history. The [`01-CONCEPTS.
 ```bash
 ./install.sh
 just run -- https://example.com
-# Grade: B, Score: 85 / 100  (example.com is missing CSP and Permissions-Policy)
+# prints a table of six headers, a grade from A to F, and what to fix
 ```
+
+If `./install.sh` had to install `uv` or `just`, the terminal you ran it in cannot find them yet. Open a new terminal, or run the `export PATH=...` line the script prints, before the second command.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
@@ -61,15 +64,16 @@ just run -- https://example.com
 
 ## Demo URLs
 
-Try these, each demonstrates a different grading path:
+Start with these four and compare what they send:
 
-| URL | Expected grade | Why |
-|---|---|---|
-| `https://github.com` | A | Comprehensive CSP, HSTS with `includeSubDomains`, almost every header set |
-| `https://web.dev` | A | Google's own developer-docs site, full modern header set |
-| `https://mozilla.org` | A | Mozilla practices what Observatory preaches |
-| `https://example.com` | B / C | Has HSTS, but missing CSP, Permissions-Policy, and others |
-| `http://neverssl.com` | F | Intentionally serves plain HTTP, no security headers at all |
+| URL | What to look for |
+|---|---|
+| `https://github.com` | A large site with a lot to protect. How many of the six does it send? |
+| `https://web.dev` | Google's guide to building websites. Does it follow its own advice? |
+| `https://example.com` | A page with no logins and no scripts. Do missing headers matter here? |
+| `http://neverssl.com` | Plain HTTP on purpose. Look for the note under the table |
+
+The table does not promise any grades, because sites change their headers whenever they like.
 
 ```bash
 just run -- https://github.com
@@ -83,25 +87,34 @@ just run -- http://neverssl.com
 
 ## Sample Output
 
-```
-                  Headers for https://github.com/ (HTTP 200)
-┌─────────────────────────────┬─────────┬──────────┬─────────────────────────┐
-│ header                      │ status  │ severity │ note                    │
-├─────────────────────────────┼─────────┼──────────┼─────────────────────────┤
-│ Strict-Transport-Security   │ ok      │ high     │ Present and contains... │
-│ Content-Security-Policy     │ ok      │ high     │ Present                 │
-│ X-Content-Type-Options      │ ok      │ medium   │ Present and contains... │
-│ X-Frame-Options             │ ok      │ medium   │ Present                 │
-│ Referrer-Policy             │ ok      │ low      │ Present                 │
-│ Permissions-Policy          │ missing │ low      │ Header ... is not set   │
-└─────────────────────────────┴─────────┴──────────┴─────────────────────────┘
-╭─ Result ───────────────────╮
-│ Grade: A                   │
-│ Score: 95 / 100            │
-╰────────────────────────────╯
-```
+A made-up shop with two headers left to fix:
 
-Followed by a `Recommendations:` block for every non-`ok` finding, with the exact header value to add.
+```
+Headers for https://shop.example.com/ (HTTP 200)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ header                    ┃ status  ┃ severity ┃ note                        ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Strict-Transport-Security │ ok      │ high     │ Present                     │
+│ Content-Security-Policy   │ ok      │ high     │ Present                     │
+│ X-Content-Type-Options    │ ok      │ medium   │ Present                     │
+│ X-Frame-Options           │ ok      │ medium   │ Browsers use the CSP        │
+│                           │         │          │ instead: `frame-ancestors   │
+│                           │         │          │ 'none'`                     │
+│ Referrer-Policy           │ weak    │ low      │ Present but not a safe      │
+│                           │         │          │ value (got `unsafe-url`)    │
+│ Permissions-Policy        │ missing │ low      │ Header `Permissions-Policy` │
+│                           │         │          │ is not set                  │
+└───────────────────────────┴─────────┴──────────┴─────────────────────────────┘
+╭─────────────────────────────────── Result ───────────────────────────────────╮
+│ Grade: A                                                                     │
+│ Score: 93 / 100                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+Recommendations:
+  - Referrer-Policy -> Add: Referrer-Policy: strict-origin-when-cross-origin
+  - Permissions-Policy -> Add: Permissions-Policy: camera=(), microphone=(),
+geolocation=()
+```
 
 ## Exit Codes
 
@@ -111,31 +124,33 @@ The scanner returns shell-friendly exit codes so you can wire it into CI:
 |---|---|---|
 | A, B | `0` | Green light, no action needed |
 | C, D | `1` | Worth investigating, often acceptable depending on context |
-| F or network error | `2` | Hard fail, must fix |
+| F, or the scan failed | `2` | Hard fail, must fix. When there is no grade at all, the reason is on stderr |
 
 ```bash
-just run -- https://my-deployed-site.com
-if [ $? -gt 1 ]; then exit 1; fi   # fail the build only on F or error
+just run -- https://my-deployed-site.com || [ $? -eq 1 ]   # fail the build only on F or error
 ```
+
+GitHub Actions and most other CI systems stop at the first command that does not exit with `0`. The part after `||` lets a C or D through.
 
 ## Tooling
 
 ```bash
 just            # list available recipes
-just test       # run pytest (11 tests, runs in under a second, network-mocked with respx)
-just lint       # ruff + mypy --strict + pylint
-just format     # yang
+just test       # run pytest (takes about a second, no network needed)
+just lint       # ruff + pylint + mypy in strict mode
+just ci         # lint and test in one command
+just format     # yang (needs the internet, because it comes from GitHub)
 just run -- <url>  # scan a URL
 ```
 
 ## Requirements
 
-- **Python 3.13+**, the install script will check.
 - [`uv`](https://github.com/astral-sh/uv), modern Python package manager (auto-installed by `./install.sh`).
 - [`just`](https://github.com/casey/just), command runner (auto-installed by `./install.sh`).
-- A working internet connection at runtime (the scanner makes one real HTTPS request per scan, but the test suite mocks the network with `respx` and runs fully offline).
+- **Python 3.13+**, which uv finds on your computer or downloads for you. An older Python next to it does no harm.
+- A working internet connection to install, to scan, and to run `just format` (the scanner makes one real HTTPS request per scan, but the test suite mocks the network with `respx` and runs fully offline).
 
-No compilers, no system libraries. The project is one Python file plus tests.
+No git, no compilers, no system libraries. The project is one Python file plus tests.
 
 ## Learn
 
@@ -153,7 +168,7 @@ This project includes step-by-step learning materials covering security theory, 
 
 This scanner is a teaching-scale version of tools that do the same job at production scale:
 
-- **[Mozilla Observatory](https://observatory.mozilla.org/)**, the canonical version. Same weighted-rubric approach, deeper CSP analysis, cookie checks, TLS configuration grading.
+- **[Mozilla's HTTP Observatory](https://developer.mozilla.org/en-US/observatory)**, the canonical version, with deeper CSP analysis and checks for cookies and redirects. It starts every site at 100 and takes points off, so its grades and ours are not comparable: a score of 65 is a D here and a B- there.
 - **[securityheaders.com](https://securityheaders.com)**, simpler UI, same idea.
 - **[nmap http-security-headers script](https://nmap.org/nsedoc/scripts/http-security-headers.html)**, for command-line workflows.
 

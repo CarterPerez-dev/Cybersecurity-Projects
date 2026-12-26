@@ -31,6 +31,8 @@ type TelegramWebhook struct {
 	BotTokenNonce []byte    `db:"bot_token_nonce"`
 	ChatID        *int64    `db:"chat_id"`
 	PendingLink   bool      `db:"pending_link"`
+	LinkCode      *string   `db:"link_code"`
+	Invalid       bool      `db:"invalid"`
 	CreatedAt     time.Time `db:"created_at"`
 }
 

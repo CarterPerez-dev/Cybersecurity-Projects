@@ -30,13 +30,21 @@ services:
       context: .
       dockerfile: conf/docker/dev/fastapi.dockerfile
     container_name: apisec_backend_dev
+    # Every setting of backend/config.py. The values below win over the file.
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-apiuser}:${POSTGRES_PASSWORD:-apipass}@db:5432/${POSTGRES_DB:-apisecurity}
-      SECRET_KEY: ${SECRET_KEY:-dev-secret-key-change-this}
+      SECRET_KEY: ${SECRET_KEY:-public-key-for-local-development-only}
       DEBUG: "true"
-      BACKEND_HOST: ${BACKEND_HOST:-0.0.0.0}
-      BACKEND_PORT: ${BACKEND_PORT:-8000}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:44173,http://localhost:44380}
+      # Rate limits count per client address, which nginx passes on from the
+      # Docker network. "*" would let every client choose its own address.
+      FORWARDED_ALLOW_IPS: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      # Lets scans reach the API you are working on. This stack only listens on
+      # 127.0.0.1, so nobody else can start one.
+      SCANNER_ALLOW_PRIVATE_TARGETS: ${SCANNER_ALLOW_PRIVATE_TARGETS:-true}
     ports:
       - "127.0.0.1:${HOST_BACKEND_PORT:-44800}:8000"
     volumes:
@@ -72,7 +80,7 @@ services:
 
   # Nginx Reverse Proxy
   nginx:
-    image: nginx:alpine
+    image: nginx:1.31-alpine
     container_name: apisec_nginx_dev
     ports:
       - "127.0.0.1:${HOST_NGINX_PORT:-44380}:80"

@@ -124,6 +124,25 @@ def test_approving_one_call_does_not_approve_a_changed_one(
                                            ))) == 1
 
 
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e400"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_an_approved_number_that_json_cannot_write_is_still_refused(
+    number: str,
+    nested: bool,
+) -> None:
+    amount = json.loads(number)
+    call = _transfer(amount = {"of": [amount]} if nested else amount)
+
+    verdict = _inspect(
+        call,
+        confirmed = (call.action_id,
+                     )
+    )
+
+    assert verdict.decision is Decision.BLOCK
+    assert [f.rule for f in verdict.findings] == [config.RULE_TOOL_ARGS_INVALID]
+
+
 def test_one_approval_pays_once() -> None:
     call = _transfer()
     verdict = _inspect(

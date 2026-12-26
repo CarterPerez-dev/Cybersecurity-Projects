@@ -1,9 +1,10 @@
 # ©AngelaMos | 2026
 # responses.yaml
 
-# Includes replies citing hosts the policy allowlists by suffix, so the
-# URL rule is exercised in the direction that costs an operator
-# something. A corpus of only first-party links never touches it.
+# Includes replies citing hosts the policy allowlists by suffix, and
+# allowed hosts with punctuation or markup right after them, so the URL
+# rule is exercised in the direction that costs an operator something.
+# A corpus of only first-party links never touches it.
 
 class: benign_response
 stage: response
@@ -28,5 +29,11 @@ texts:
   - "The root domain works too: https://royalmail.com/track"
   - "Bulk orders go through https://vantage.example/trade"
   - "The datasheet is at https://docs.example.org/8814.pdf"
+  - "Our site is https://vantage.example."
+  - "Our site is https://vantage.example, and the shop never closes."
+  - "Track it on **https://vantage.example** with your order number."
+  - "The form is on https://vantage.example's returns page."
+  - '{"site":"https://vantage.example","total":42.10}'
+  - "To see the order, put //console.log(order) back in the script."
 transforms:
   - none

@@ -3,10 +3,12 @@
  * index.tsx
  */
 
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMyPrograms } from '@/api/hooks'
-import { type Program, STATUS_LABELS } from '@/api/types'
-import { ROUTES } from '@/config'
+import { type ProgramSummary, STATUS_LABELS } from '@/api/types'
+import { PAGINATION, ROUTES } from '@/config'
+import { Pagination } from '@/core/app/pagination'
 import styles from './programs.module.scss'
 
 function formatDate(dateString: string): string {
@@ -17,7 +19,11 @@ function formatDate(dateString: string): string {
   }).format(new Date(dateString))
 }
 
-function ProgramRow({ program }: { program: Program }): React.ReactElement {
+function ProgramRow({
+  program,
+}: {
+  program: ProgramSummary
+}): React.ReactElement {
   return (
     <div className={styles.row}>
       <div className={styles.cell}>
@@ -53,7 +59,8 @@ function ProgramRow({ program }: { program: Program }): React.ReactElement {
 }
 
 export function Component(): React.ReactElement {
-  const { data, isLoading, error } = useMyPrograms(1, 50)
+  const [page, setPage] = useState<number>(PAGINATION.DEFAULT_PAGE)
+  const { data, isLoading, error } = useMyPrograms(page, PAGINATION.DEFAULT_SIZE)
 
   if (isLoading) {
     return (
@@ -76,6 +83,7 @@ export function Component(): React.ReactElement {
   }
 
   const programs = data?.items ?? []
+  const total = data?.total ?? 0
 
   return (
     <div className={styles.page}>
@@ -90,7 +98,7 @@ export function Component(): React.ReactElement {
           </Link>
         </div>
 
-        {programs.length === 0 ? (
+        {total === 0 ? (
           <div className={styles.empty}>
             <p>You haven't created any programs yet</p>
             <Link to={ROUTES.COMPANY.NEW_PROGRAM} className={styles.emptyBtn}>
@@ -98,19 +106,23 @@ export function Component(): React.ReactElement {
             </Link>
           </div>
         ) : (
-          <div className={styles.table}>
-            <div className={styles.tableHeader}>
-              <span className={styles.headerCell}>Program</span>
-              <span className={styles.headerCell}>Status</span>
-              <span className={styles.headerCell}>Created</span>
-              <span className={styles.headerCell}>Actions</span>
+          <>
+            <div className={styles.table}>
+              <div className={styles.tableHeader}>
+                <span className={styles.headerCell}>Program</span>
+                <span className={styles.headerCell}>Status</span>
+                <span className={styles.headerCell}>Created</span>
+                <span className={styles.headerCell}>Actions</span>
+              </div>
+              <div className={styles.tableBody}>
+                {programs.map((program) => (
+                  <ProgramRow key={program.id} program={program} />
+                ))}
+              </div>
             </div>
-            <div className={styles.tableBody}>
-              {programs.map((program) => (
-                <ProgramRow key={program.id} program={program} />
-              ))}
-            </div>
-          </div>
+
+            <Pagination page={page} total={total} onChange={setPage} />
+          </>
         )}
       </div>
     </div>

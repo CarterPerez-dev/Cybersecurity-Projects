@@ -5,17 +5,25 @@ geoip.py
 Async GeoIP lookup service backed by MaxMind GeoLite2-City
 database
 
-GeoIPService loads a .mmdb reader on init, returning None
-for missing databases. lookup resolves an IP to a GeoResult
-(country ISO code, city, lat, lon), skipping private/
-loopback addresses and unknown entries. swap_reader
-atomically replaces the database reader for hot-reload
-after .mmdb updates. All blocking geoip2 calls run in a
-thread via asyncio.to_thread
+lookup resolves an IP to a GeoResult (country ISO code, city,
+lat, lon), skipping private/loopback addresses and unknown
+entries. Without a database, every lookup returns None. All
+blocking geoip2 calls run in a thread via asyncio.to_thread
+
+geoipupdate downloads the database into a shared volume, in a
+new installation possibly after the backend has started, and
+replaces it every week. start therefore looks at the file
+every RELOAD_INTERVAL_SECONDS and loads it whenever it is
+another one than before. A file that cannot be used is
+reported once and leaves the database in use alone
+
+A database that was replaced is not closed, because lookups
+in other threads may still be reading it. Python frees it
+after the last one
 
 Connects to:
   config.py             - settings.geoip_db_path
-  factory.py            - initialized and closed in
+  factory.py            - created, started, and stopped in
                            lifespan
   core/ingestion/
     pipeline            - lookup called in feature_worker
@@ -29,9 +37,12 @@ from pathlib import Path
 
 import geoip2.database
 from geoip2.errors import AddressNotFoundError
+from maxminddb import InvalidDatabaseError
 
 
 logger = logging.getLogger(__name__)
+
+RELOAD_INTERVAL_SECONDS = 60.0
 
 
 @dataclass(frozen = True, slots = True)
@@ -51,14 +62,31 @@ class GeoIPService:
     Async GeoIP lookup service backed by a local MaxMind GeoLite2-City database.
     """
     def __init__(self, db_path: str) -> None:
+        self._db_path = Path(db_path)
         self._reader: geoip2.database.Reader | None = None
-        self._db_path = db_path
+        self._file_version: tuple[int, int] | None = None
+        self._task: asyncio.Task[None] | None = None
 
-        if Path(db_path).is_file():
-            self._reader = geoip2.database.Reader(db_path)
-            logger.info("GeoIP database loaded from %s", db_path)
-        else:
-            logger.warning("GeoIP database not found at %s — lookups disabled", db_path)
+        self._load()
+        if self._reader is None:
+            logger.warning("No GeoIP database at %s — locations are unknown", db_path)
+
+    def start(self) -> None:
+        """
+        Load new versions of the database from now on
+        """
+        self._task = asyncio.create_task(self._watch(), name = "geoip")
+
+    async def stop(self) -> None:
+        """
+        Stop looking for new versions, and close the database
+        """
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions = True)
+        if self._reader is not None:
+            self._reader.close()
+            self._reader = None
 
     async def lookup(self, ip: str) -> GeoResult | None:
         """
@@ -86,22 +114,28 @@ class GeoIPService:
             lon = response.location.longitude,
         )
 
-    def swap_reader(self, new_path: str) -> None:
+    async def _watch(self) -> None:
         """
-        Atomically replace the database reader after a .mmdb file update.
+        Load the database again whenever its file has changed
         """
-        old_reader = self._reader
-        self._reader = geoip2.database.Reader(new_path)
-        self._db_path = new_path
-        logger.info("GeoIP reader swapped to %s", new_path)
+        while True:
+            await asyncio.sleep(RELOAD_INTERVAL_SECONDS)
+            self._load()
 
-        if old_reader is not None:
-            old_reader.close()
-
-    def close(self) -> None:
+    def _load(self) -> None:
         """
-        Close the underlying database reader.
+        Open the database, unless this version of the file was tried before
         """
-        if self._reader is not None:
-            self._reader.close()
-            self._reader = None
+        if not self._db_path.exists():
+            return
+        try:
+            status = self._db_path.stat()
+            version = (status.st_ino, status.st_ctime_ns)
+            if version == self._file_version:
+                return
+            self._file_version = version
+            self._reader = geoip2.database.Reader(self._db_path)
+        except (OSError, ValueError, InvalidDatabaseError) as exc:
+            logger.warning("GeoIP database not loaded: %s", exc)
+        else:
+            logger.info("GeoIP database loaded from %s", self._db_path)

@@ -3,7 +3,10 @@
 
 package normalize
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 var params = []string{"utm_*", "gclid", "fbclid", "ref", "mc_cid", "mc_eid"}
 
@@ -92,6 +95,21 @@ func TestStripHTML(t *testing.T) {
 		{"<script>bad()</script>visible", "visible"},
 		{"plain text", "plain text"},
 		{"<a href='x'>link</a> and text", "link and text"},
+		{"<div>a</div><div>b</div>", "a b"},
+		{"<table><tr><td>CVE-2026-1234</td><td>9.8</td></tr><tr><td>next</td></tr></table>", "CVE-2026-1234 9.8 next"},
+		{"CVE-2026-1234<br>2026-07-01", "CVE-2026-1234 2026-07-01"},
+		{"<ul><li>CVE-2026-1234</li><li>7 products</li></ul>", "CVE-2026-1234 7 products"},
+		{"CVE-2026-1234<sup>1</sup>", "CVE-2026-1234 1"},
+		{"<details><summary>CVE-2026-1234</summary>9 hosts</details>", "CVE-2026-1234 9 hosts"},
+		{"CVE-<wbr>2026-<b>1234</b> and <em>un</em>related", "CVE-2026-1234 and unrelated"},
+		{"a&#27;[2Jb", "a[2Jb"},
+		{"<p>Numbers</p><svg><template><rect/></template></svg>", "Numbers"},
+		{"<math><template><section>x</section></template></math>", "x"},
+		{"before<style>p { margin: 0 }</style>after", "before after"},
+		{"<iframe src='x'/><p>after</p>", "after"},
+		{"<svg><style/></svg><p>after</p>", "after"},
+		{"AT&amp;T <!-- hidden -->pays<!-- hidden -->out", "AT&T paysout"},
+		{"2 < 3 and <b>unclosed", "2 < 3 and unclosed"},
 	}
 	for _, tc := range cases {
 		if got := StripHTML(tc.in); got != tc.want {
@@ -100,12 +118,52 @@ func TestStripHTML(t *testing.T) {
 	}
 }
 
-func TestContentHashDeterministic(t *testing.T) {
-	const u = "https://example.com/a"
-	if ContentHash(u) != ContentHash(u) {
-		t.Error("ContentHash not deterministic")
+func TestStripHTMLMarksWhereANumberRunsThroughMarkup(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"<span>1234</span><span>9.8</span>", "1234|9.8"},
+		{"1234<a href='#fn1'>1</a>", "1234|1"},
+		{"<strong>1234</strong>5 hosts", "1234|5 hosts"},
+		{"<b>1<i>2</i></b><u></u>3", "1|2|3"},
+		{"<b>12</b>&#27;34", "12|34"},
+		{"12<!-- hidden -->34", "12|34"},
+		{"12<!doctype html>34", "12|34"},
+		{"12<wbr>34", "1234"},
+		{"<b>x</b> 12<wbr>34", "x 1234"},
+		{"<b>12</b> <b>34</b><br>56", "12 34 56"},
+		{"<b>2</b>nd and v<b>2</b>", "2nd and v2"},
 	}
-	if len(ContentHash(u)) != 64 {
-		t.Errorf("ContentHash length = %d, want 64 hex chars", len(ContentHash(u)))
+	for _, tc := range cases {
+		if got := strings.ReplaceAll(StripHTML(tc.in), MarkupEdge, "|"); got != tc.want {
+			t.Errorf("StripHTML(%q) = %q with | for the mark, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCleanTextRemovesControlAndBidiCharacters(t *testing.T) {
+	cases := []struct {
+		name, in, text, line string
+	}{
+		{"clipboard sequence", "Patch\x1b]52;c;ZQ==\x07 now", "Patch]52;c;ZQ== now", "Patch]52;c;ZQ== now"},
+		{"C1 control", "a\u009b2Jb", "a2Jb", "a2Jb"},
+		{"DEL and NUL", "a\x7f\x00b", "ab", "ab"},
+		{"bidi override", "safe\u202egpj.exe\u202c \u2066x\u2069", "safegpj.exe x", "safegpj.exe x"},
+		{"paragraphs", "one\n\n\ttwo", "one\n\n\ttwo", "one two"},
+		{"carriage return", "real\rfake", "real fake", "real fake"},
+		{"other scripts", "Café 脆弱性 नमस्ते", "Café 脆弱性 नमस्ते", "Café 脆弱性 नमस्ते"},
+	}
+	for _, tc := range cases {
+		if got := CleanText(tc.in); got != tc.text {
+			t.Errorf("%s: CleanText = %q, want %q", tc.name, got, tc.text)
+		}
+		if got := CleanLine(tc.in); got != tc.line {
+			t.Errorf("%s: CleanLine = %q, want %q", tc.name, got, tc.line)
+		}
+	}
+}
+
+func TestContentHashMatchesHashesAlreadyInTheDatabase(t *testing.T) {
+	const want = "2dce0a4c50441bfccfa9caf4b58c3cba6e06c420505dd829f0436de1aa44baac"
+	if got := ContentHash("https://example.com/a"); got != want {
+		t.Errorf("ContentHash = %s, want %s", got, want)
 	}
 }

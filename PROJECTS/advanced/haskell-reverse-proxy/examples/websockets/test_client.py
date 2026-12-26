@@ -1,37 +1,30 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 """
 Test client for WebSocket and SSE through Aenebris proxy
 """
+
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "httpx>=0.28",
+#     "websockets>=15.0",
+# ]
+# ///
 
 import asyncio
 import sys
 import json
 
-try:
-    import websockets
-except ImportError:
-    print("Install websockets: pip install websockets")
-    websockets = None
-
-try:
-    import httpx
-except ImportError:
-    print("Install httpx: pip install httpx")
-    httpx = None
+import httpx
+import websockets
 
 
 async def test_websocket(host = "localhost", port = 8081):
-    if websockets is None:
-        print("SKIP: websockets not installed")
-        return False
-
     uri = f"ws://{host}:{port}/ws"
     print(f"\n[TEST] WebSocket: {uri}")
 
     try:
-        async with websockets.connect(uri,
-                                      additional_headers = {"Host":
-                                                            "ws.localhost"}) as ws:
+        async with websockets.connect(uri) as ws:
             print("[OK] WebSocket connected")
 
             await ws.send("ping")
@@ -58,10 +51,6 @@ async def test_websocket(host = "localhost", port = 8081):
 
 
 async def test_sse(host = "localhost", port = 8081):
-    if httpx is None:
-        print("SKIP: httpx not installed")
-        return False
-
     url = f"http://{host}:{port}/events"
     print(f"\n[TEST] SSE: {url}")
 
@@ -125,4 +114,4 @@ if __name__ == "__main__":
     print("=" * 50)
     print(f"Target: {host}:{port}")
 
-    asyncio.run(test_both_simultaneously(host, port))
+    sys.exit(0 if asyncio.run(test_both_simultaneously(host, port)) else 1)

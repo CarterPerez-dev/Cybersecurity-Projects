@@ -9,7 +9,7 @@
 
 [![Cybersecurity Projects](https://img.shields.io/badge/Cybersecurity--Projects-Project%20%231-red?style=flat&logo=github)](https://github.com/CarterPerez-dev/Cybersecurity-Projects/tree/main/PROJECTS/intermediate/api-security-scanner)
 [![Python](https://img.shields.io/badge/Python-3.13+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org)
-[![React](https://img.shields.io/badge/React-18+-61DAFB?style=flat&logo=react&logoColor=black)](https://react.dev)
+[![React](https://img.shields.io/badge/React-19-61DAFB?style=flat&logo=react&logoColor=black)](https://react.dev)
 [![License: AGPLv3](https://img.shields.io/badge/License-AGPL_v3-purple.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ED?style=flat&logo=docker)](https://www.docker.com)
 [![OWASP](https://img.shields.io/badge/OWASP-API_Top_10-orange?style=flat)](https://owasp.org/API-Security/)
@@ -23,26 +23,40 @@
 - Scans REST APIs against OWASP API Security Top 10 vulnerability categories
 - Tests for authentication bypass, injection flaws, IDOR, and rate limiting weaknesses
 - SQLi, authentication, IDOR, and rate limit scanner modules with configurable payloads
-- JWT auth with bcrypt password hashing and session management
+- JWT auth with bcrypt password hashing
 - Scan history tracking with detailed vulnerability reports per endpoint
 - Full React dashboard for configuring scans and reviewing results
 
 ## Quick Start
 
 ```bash
+echo "SECRET_KEY=$(openssl rand -hex 32)" >> .env
 docker compose up -d
 ```
 
-Visit `http://localhost:8080` to open the dashboard.
+Visit `http://localhost:44380` to open the dashboard.
+
+The first command creates the key that signs login tokens. Anyone who knows it can log in as any user, so the stack does not start without one. Run it once: a new key logs everybody out. [`.env.example`](.env.example) lists the other settings. The stack needs Docker Compose 2.24 or newer.
+
+Scans only reach public addresses, so nobody who registers can use the scanner to look around in your network. To scan an API in that network, add `SCANNER_ALLOW_PRIVATE_TARGETS=true` to `.env` and run `docker compose up -d` again, but only where you trust everybody who can open the dashboard. If the API runs on this machine, use its address in the network. For the scanner, `localhost` is its own container.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
 >
 > Install: `curl -sSf https://just.systems/install.sh | bash -s -- --to ~/.local/bin`
 
+## Tests
+
+```bash
+(cd backend && uv run --all-extras pytest)
+(cd frontend && pnpm install && pnpm test)
+```
+
+The backend tests need neither Docker nor the network. They use SQLite instead of PostgreSQL and a fake target that answers the scanners. The frontend tests run the whole app in jsdom and answer its API requests themselves.
+
 ## Stack
 
-**Backend:** FastAPI, SQLAlchemy, PostgreSQL, Alembic, httpx, aiohttp
+**Backend:** FastAPI, SQLAlchemy, PostgreSQL, requests
 
 **Frontend:** React, TypeScript, Vite
 

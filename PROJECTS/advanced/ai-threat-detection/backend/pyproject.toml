@@ -6,9 +6,9 @@
 #
 # Declares the angelusvigil package (Python 3.14+) with
 # core dependencies (FastAPI, uvicorn, SQLAlchemy, asyncpg,
-# Redis, Pydantic, watchdog, geoip2, typer), dev extras
-# (pytest, ruff, mypy, pylint, coverage, fakeredis), and ml
-# extras (torch, scikit-learn, onnxruntime, mlflow, pandas,
+# Redis, Pydantic, geoip2, typer), dev extras (pytest, ruff,
+# mypy, pylint, coverage, fakeredis), and ml extras (torch,
+# scikit-learn, onnxruntime, mlflow, pandas,
 # imbalanced-learn). Uses hatchling as the build backend
 # with app, cli, and ml packages. Configures ruff (line 88,
 # Python 3.14 target), mypy (strict mode), pylint (4 jobs
@@ -34,7 +34,6 @@ dependencies = [
     "asyncpg>=0.31.0",
     "pydantic>=2.12.5",
     "pydantic-settings>=2.12.0",
-    "watchdog>=6.0.0",
     "geoip2>=5.2.0",
     "typer>=0.23.0",
     "httpx>=0.28.1",
@@ -62,7 +61,7 @@ ml = [
     "skl2onnx>=1.20.0",
     "mlflow>=3.15.0",
     "numpy>=2.4.2",
-    "pandas>=2.2.0,<3",
+    "pandas>=2.2.0,<4",
     "imbalanced-learn>=0.14.1",
     "onnxscript>=0.6.2",
 ]
@@ -74,8 +73,16 @@ vigil = "cli.main:app"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# Everything runs on the CPU. The torch from PyPI would bring 5 GB of CUDA
+# libraries on Linux
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+torch = { index = "pytorch-cpu" }
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["app", "cli", "ml"]

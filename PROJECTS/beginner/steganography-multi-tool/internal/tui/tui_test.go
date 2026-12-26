@@ -16,9 +16,16 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/CarterPerez-dev/crypha/internal/config"
 	"github.com/CarterPerez-dev/crypha/internal/engine"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+func TestMain(m *testing.M) {
+	_ = os.Unsetenv(config.EnvPassphrase)
+	_ = os.Setenv("NO_COLOR", "1")
+	os.Exit(m.Run())
+}
 
 func ready() Model {
 	m := New()
@@ -56,11 +63,16 @@ func drain(cmd tea.Cmd) []tea.Msg {
 	return []tea.Msg{msg}
 }
 
-func finishRun(t *testing.T, m Model, cmd tea.Cmd) Model {
-	t.Helper()
+func settle(m Model, cmd tea.Cmd) Model {
 	for _, msg := range drain(cmd) {
 		m, _ = step(m, msg)
 	}
+	return m
+}
+
+func finishRun(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	m = settle(m, cmd)
 	for i := 0; i < 60 && m.stage == stageRunning; i++ {
 		m, _ = step(m, tickMsg{})
 	}
@@ -124,12 +136,12 @@ func TestHideRevealRoundTripPlaintext(t *testing.T) {
 		t.Fatalf("after secure: stage = %v", m.stage)
 	}
 	m.outPath.SetValue(out)
-	m, _ = step(m, keyEnter())
+	m = settle(step(m, keyEnter()))
 	if m.stage != stageReview {
 		t.Fatalf("after save: stage = %v", m.stage)
 	}
-	if !m.hideFits() {
-		t.Fatalf("payload should fit a 64x64 cover")
+	if problem := m.hideProblem(); problem != nil {
+		t.Fatalf("payload should fit a 64x64 cover: %v", problem)
 	}
 	m, cmd := step(m, keyEnter())
 	if m.stage != stageRunning {
@@ -211,7 +223,7 @@ func TestHideRevealRoundTripEncrypted(t *testing.T) {
 		t.Fatalf("passphrase not captured")
 	}
 	m.outPath.SetValue(out)
-	m, _ = step(m, keyEnter())
+	m = settle(step(m, keyEnter()))
 	m, cmd := step(m, keyEnter())
 	m = finishRun(t, m, cmd)
 	if m.engineErr != nil {
@@ -273,7 +285,7 @@ func TestWrongPassphraseReprompts(t *testing.T) {
 	m, _ = step(m, typeText("realpass"))
 	m, _ = step(m, keyEnter())
 	m.outPath.SetValue(out)
-	m, _ = step(m, keyEnter())
+	m = settle(step(m, keyEnter()))
 	m, cmd := step(m, keyEnter())
 	m = finishRun(t, m, cmd)
 	if m.engineErr != nil {
@@ -311,7 +323,7 @@ func TestCapacityFlow(t *testing.T) {
 	if m.op != opCapacity || m.stage != stageCover {
 		t.Fatalf("capacity setup: op=%v stage=%v", m.op, m.stage)
 	}
-	m, _ = step(m, fileLoadedMsg{origin: stageCover, path: "cover.png", data: cover})
+	m = settle(step(m, fileLoadedMsg{origin: stageCover, path: "cover.png", data: cover}))
 	if m.stage != stageReview {
 		t.Fatalf("after cover: stage = %v", m.stage)
 	}

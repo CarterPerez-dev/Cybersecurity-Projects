@@ -35,6 +35,8 @@ interface EventTimelineProps {
   isLoading: boolean
 }
 
+const NARROW_CHART = 480
+
 const xAccessor = (d: TimelineBucket) => new Date(d.bucket)
 const yAccessor = (d: TimelineBucket) => d.count
 
@@ -65,7 +67,10 @@ export function EventTimeline({
               theme={chartTheme}
             >
               <AnimatedGrid columns={false} numTicks={4} />
-              <AnimatedAxis orientation="bottom" numTicks={6} />
+              <AnimatedAxis
+                orientation="bottom"
+                numTicks={width < NARROW_CHART ? 3 : 6}
+              />
               <AnimatedAxis orientation="left" numTicks={4} />
               <AnimatedAreaSeries
                 dataKey="Events"

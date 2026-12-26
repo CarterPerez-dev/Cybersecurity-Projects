@@ -36,8 +36,6 @@ const (
 	shortFile       = "f"
 	shortPassphrase = "k"
 
-	envPassphrase = "CRYPHA_PASSPHRASE"
-
 	stdioPath   = "-"
 	stdoutName  = "(stdout)"
 	outFilePerm = 0o600

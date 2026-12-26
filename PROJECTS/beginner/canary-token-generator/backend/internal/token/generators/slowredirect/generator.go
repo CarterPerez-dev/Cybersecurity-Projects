@@ -37,8 +37,6 @@ const (
 
 	schemeHTTP  = "http://"
 	schemeHTTPS = "https://"
-
-	enumerationDecoyDestination = "/"
 )
 
 var (
@@ -90,14 +88,6 @@ func (g *Generator) Trigger(
 	t *token.Token,
 	r *http.Request,
 ) (*event.Event, *generators.TriggerResponse, error) {
-	if t == nil {
-		resp, err := renderDecoyResponse()
-		if err != nil {
-			return nil, nil, err
-		}
-		return nil, resp, nil
-	}
-
 	dest, err := extractDestination(t.Metadata)
 	if err != nil {
 		return nil, nil, err
@@ -120,22 +110,10 @@ func (g *Generator) Trigger(
 func renderResponse(
 	destination, tokenID string,
 ) (*generators.TriggerResponse, error) {
-	return renderWith(pageData{
+	data := pageData{
 		Destination:    destination,
 		FingerprintURL: triggerPathPrefix + tokenID + fingerprintPathSuffix,
-	})
-}
-
-func renderDecoyResponse() (*generators.TriggerResponse, error) {
-	return renderWith(pageData{
-		Destination:    enumerationDecoyDestination,
-		FingerprintURL: enumerationDecoyDestination,
-	})
-}
-
-func renderWith(
-	data pageData,
-) (*generators.TriggerResponse, error) {
+	}
 	var body bytes.Buffer
 	if err := pageTemplate.Execute(&body, data); err != nil {
 		return nil, fmt.Errorf("render slowredirect template: %w", err)

@@ -10,13 +10,13 @@ percentages using a chi-squared test. Lower scores indicate text that
 more closely matches natural English.
 
 Connects to:
-  constants.py - imports ENGLISH_LETTER_FREQUENCIES
+  constants.py - imports ALL_LETTERS, ENGLISH_LETTER_FREQUENCIES
   main.py - crack command passes CaesarCipher.crack() output to rank_candidates()
 """
 
 from collections import Counter
 
-from caesar_cipher.constants import ENGLISH_LETTER_FREQUENCIES
+from caesar_cipher.constants import ALL_LETTERS, ENGLISH_LETTER_FREQUENCIES
 
 
 class FrequencyAnalyzer:
@@ -29,17 +29,23 @@ class FrequencyAnalyzer:
         """
         self.reference_frequencies = ENGLISH_LETTER_FREQUENCIES
 
+    @staticmethod
+    def count_letters(text: str) -> Counter[str]:
+        """
+        Count the letters the cipher shifts, treating both cases of a letter as one
+        """
+        return Counter(char.upper() for char in text if char in ALL_LETTERS)
+
     def calculate_chi_squared(self, text: str) -> float:
         """
         Calculate chi-squared statistic comparing text to expected English frequencies
         """
-        text_upper = text.upper()
-        letter_counts = Counter(char for char in text_upper if char.isalpha())
+        letter_counts = self.count_letters(text)
 
         if not letter_counts:
             return float("inf")
 
-        total_letters = sum(letter_counts.values())
+        total_letters = letter_counts.total()
         chi_squared = 0.0
 
         for letter, expected_freq in self.reference_frequencies.items():

@@ -138,8 +138,6 @@ func GenerateKeyPair(privateKeyPath, publicKeyPath string) error {
 
 type AccessTokenClaims struct {
 	UserID       string `json:"sub"`
-	Role         string `json:"role"`
-	Tier         string `json:"tier"`
 	TokenVersion int    `json:"token_version"`
 }
 
@@ -156,8 +154,6 @@ func (m *JWTManager) CreateAccessToken(
 		IssuedAt(now).
 		Expiration(now.Add(m.config.AccessTokenExpire)).
 		NotBefore(now).
-		Claim("role", claims.Role).
-		Claim("tier", claims.Tier).
 		Claim("token_version", claims.TokenVersion).
 		Claim("type", "access").
 		Build()
@@ -208,22 +204,6 @@ func (m *JWTManager) VerifyAccessToken(
 		)
 	}
 
-	var roleStr string
-	if err := token.Get("role", &roleStr); err != nil {
-		return nil, fmt.Errorf(
-			"verify token: missing role claim: %w",
-			core.ErrTokenInvalid,
-		)
-	}
-
-	var tierStr string
-	if err := token.Get("tier", &tierStr); err != nil {
-		return nil, fmt.Errorf(
-			"verify token: missing tier claim: %w",
-			core.ErrTokenInvalid,
-		)
-	}
-
 	var versionFloat float64
 	if err := token.Get("token_version", &versionFloat); err != nil {
 		return nil, fmt.Errorf(
@@ -237,8 +217,6 @@ func (m *JWTManager) VerifyAccessToken(
 
 	return &middleware.AccessTokenClaims{
 		UserID:       subject,
-		Role:         roleStr,
-		Tier:         tierStr,
 		TokenVersion: int(versionFloat),
 		JTI:          jti,
 		ExpiresAt:    expiresAt,

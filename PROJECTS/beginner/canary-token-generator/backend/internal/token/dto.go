@@ -5,9 +5,15 @@ package token
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
+)
+
+const (
+	jsonNull      = "null"
+	emptyMetadata = "{}"
 )
 
 type CreateRequest struct {
@@ -20,6 +26,17 @@ type CreateRequest struct {
 	WebhookURL    string          `json:"webhook_url"           validate:"required_if=AlertChannel webhook,omitempty,url"`
 	Metadata      json.RawMessage `json:"metadata"`
 	TurnstileResp string          `json:"cf_turnstile_response"`
+}
+
+func (r CreateRequest) normalized() CreateRequest {
+	r.Filename = strings.TrimSpace(r.Filename)
+	r.TelegramBot = strings.TrimSpace(r.TelegramBot)
+	r.TelegramChat = strings.TrimSpace(r.TelegramChat)
+	r.WebhookURL = strings.TrimSpace(r.WebhookURL)
+	if len(r.Metadata) == 0 || string(r.Metadata) == jsonNull {
+		r.Metadata = json.RawMessage(emptyMetadata)
+	}
+	return r
 }
 
 type Response struct {
@@ -46,14 +63,29 @@ func (t *Token) ToResponse(triggerURL, manageURL string) Response {
 		Memo:          t.Memo,
 		Filename:      t.Filename,
 		AlertChannel:  t.AlertChannel,
-		CreatedAt:     t.CreatedAt,
+		CreatedAt:     t.CreatedAt.UTC(),
 		TriggerCount:  t.TriggerCount,
-		LastTriggered: t.LastTriggered,
+		LastTriggered: inUTC(t.LastTriggered),
 		Enabled:       t.Enabled,
-		TriggerURL:    triggerURL,
+		TriggerURL:    t.httpTrigger(triggerURL),
 		ManageURL:     manageURL,
 		Metadata:      t.Metadata,
 	}
+}
+
+func inUTC(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
+}
+
+func (t *Token) httpTrigger(url string) string {
+	if t.Type == TypeMySQL {
+		return ""
+	}
+	return url
 }
 
 type ManageTokenView struct {
@@ -67,6 +99,7 @@ type ManageTokenView struct {
 	LastTriggered *time.Time   `json:"last_triggered"`
 	Enabled       bool         `json:"enabled"`
 	TriggerURL    string       `json:"trigger_url"`
+	CanDelete     bool         `json:"can_delete"`
 }
 
 type ManagePage struct {
@@ -89,10 +122,10 @@ func (t *Token) ToManageView(triggerURL string) ManageTokenView {
 		Memo:          t.Memo,
 		Filename:      t.Filename,
 		AlertChannel:  t.AlertChannel,
-		CreatedAt:     t.CreatedAt,
+		CreatedAt:     t.CreatedAt.UTC(),
 		TriggerCount:  t.TriggerCount,
-		LastTriggered: t.LastTriggered,
+		LastTriggered: inUTC(t.LastTriggered),
 		Enabled:       t.Enabled,
-		TriggerURL:    triggerURL,
+		TriggerURL:    t.httpTrigger(triggerURL),
 	}
 }

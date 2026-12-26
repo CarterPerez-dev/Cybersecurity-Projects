@@ -6,10 +6,11 @@
 # =============================================================================
 
 set export
+set positional-arguments
 set shell := ["bash", "-uc"]
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -24,7 +25,7 @@ default:
 
 [group('lint')]
 lint *ARGS:
-    golangci-lint run --timeout=5m {{ARGS}}
+    golangci-lint run --timeout=5m "$@"
 
 [group('lint')]
 lint-fix:
@@ -48,11 +49,11 @@ vet:
 
 [group('test')]
 test *ARGS:
-    go test -race ./... {{ARGS}}
+    go test -race ./... "$@"
 
 [group('test')]
 test-v *ARGS:
-    go test -race -v ./... {{ARGS}}
+    go test -race -v ./... "$@"
 
 [group('test')]
 cover:
@@ -81,7 +82,7 @@ check: lint vet
 
 [group('dev')]
 run *ARGS:
-    go run ./cmd/portia {{ARGS}}
+    go run ./cmd/portia "$@"
 
 [group('dev')]
 dev-scan:

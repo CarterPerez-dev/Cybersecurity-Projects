@@ -2,62 +2,28 @@
 # ©AngelaMos | 2026
 # 01_initial_setup.sh
 #
-# CIS Section 1 checks: Initial Setup
+# Section 1 checks: Initial Setup
 #
 # Implements controls 1.1.1-1.5.3 covering filesystem hardening and
 # kernel protections. Checks kernel module disabling for eight legacy
 # filesystems (cramfs, freevxfs, jffs2, hfs, hfsplus, squashfs, udf,
-# vfat) via modprobe.d configs and lsmod. Verifies /tmp as a separate
-# partition with noexec, nosuid, and nodev mount options through fstab
-# and findmnt. Validates package repository configuration, GPG key
-# presence, GRUB bootloader password, grub.cfg permissions and
-# ownership, single-user mode authentication (sulogin), ASLR
+# vfat). Verifies /tmp as a separate partition with noexec, nosuid, and
+# nodev mount options, from the kernel's mount table when there is one
+# and from fstab otherwise. Validates package repository configuration,
+# GPG key presence, GRUB bootloader password (a superuser and a password
+# in the configuration GRUB loads), grub.cfg permissions and ownership,
+# single-user mode authentication (sulogin in the start command that
+# rescue.service and emergency.service end up with), ASLR
 # (kernel.randomize_va_space=2), core dump restrictions (limits.conf
 # + fs.suid_dumpable), and prelink removal.
 #
 # Connects to:
 #   lib/registry.sh          - record_result for each control
-#   lib/utils.sh             - get_sysctl, read_file, run_cmd, file_exists
-#   controls/registry_data.sh - defines CIS IDs 1.x.x
-
-_check_module_disabled() {
-    local id="$1"
-    local module="$2"
-
-    local status="$STATUS_PASS"
-    local evidence=""
-    local modprobe_conf="${SYSROOT}/etc/modprobe.d/${module}.conf"
-
-    if run_cmd lsmod | grep -q "^${module} "; then
-        status="$STATUS_FAIL"
-        evidence="${module} module is currently loaded"
-    elif [[ -f "$modprobe_conf" ]] && grep -q "install ${module} /bin/true\|install ${module} /bin/false" "$modprobe_conf"; then
-        evidence="${module} disabled via ${modprobe_conf}"
-    elif run_cmd modprobe -n -v "$module" 2>/dev/null | grep -q "install /bin/true\|install /bin/false"; then
-        evidence="${module} disabled via modprobe config"
-    else
-        local found_disabled="false"
-        for conf in "${SYSROOT}"/etc/modprobe.d/*.conf; do
-            [[ -f "$conf" ]] || continue
-            if grep -q "install ${module} /bin/true\|install ${module} /bin/false\|blacklist ${module}" "$conf"; then
-                found_disabled="true"
-                evidence="${module} disabled via ${conf}"
-                break
-            fi
-        done
-        if [[ "$found_disabled" == "false" ]]; then
-            if [[ "$SYSROOT" != "/" ]]; then
-                status="$STATUS_FAIL"
-                evidence="No modprobe config found disabling ${module}"
-            else
-                status="$STATUS_FAIL"
-                evidence="${module} is not disabled"
-            fi
-        fi
-    fi
-
-    record_result "$id" "$status" "$evidence"
-}
+#   lib/utils.sh             - get_sysctl, read_file, run_cmd,
+#                               file_exists, package_is_installed
+#   checks/00_shared.sh      - _require_readable, _check_module_disabled,
+#                               _check_file_permissions
+#   controls/registry_data.sh - defines control IDs 1.x.x
 
 check_1_1_1() { _check_module_disabled "1.1.1" "cramfs"; }
 check_1_1_2() { _check_module_disabled "1.1.2" "freevxfs"; }
@@ -68,25 +34,32 @@ check_1_1_6() { _check_module_disabled "1.1.6" "squashfs"; }
 check_1_1_7() { _check_module_disabled "1.1.7" "udf"; }
 check_1_1_8() { _check_module_disabled "1.1.8" "vfat"; }
 
+_tmp_options_in() {
+    awk '
+        $1 !~ /^#/ && $2 == "/tmp" { options = $4 ? $4 : "defaults" }
+        END { print options }' <<< "$(read_file "$1")"
+}
+
+_mount_table() {
+    if file_exists "/proc/mounts"; then
+        echo "/proc/mounts"
+    else
+        echo "/etc/fstab"
+    fi
+}
+
 check_1_2_1() {
     local id="1.2.1"
     local status="$STATUS_PASS"
     local evidence=""
 
-    local fstab_content
-    fstab_content=$(read_file "/etc/fstab" 2>/dev/null) || true
+    _require_readable "$id" "$(_mount_table)" || return 0
 
-    if [[ -n "$fstab_content" ]]; then
-        local tmp_line
-        tmp_line=$(echo "$fstab_content" | grep -E '\s/tmp\s' || true)
-        if [[ -n "$tmp_line" ]]; then
-            evidence="/tmp is a separate partition in fstab"
-        else
-            status="$STATUS_FAIL"
-            evidence="/tmp is not configured as a separate partition in fstab"
-        fi
-    elif run_cmd findmnt -n /tmp > /dev/null 2>&1; then
-        evidence="/tmp is a separate partition (findmnt)"
+    if [[ -n "$(_tmp_options_in "$(_mount_table)")" ]]; then
+        evidence="/tmp is a separate partition"
+    elif [[ -n "$(_tmp_options_in "/etc/fstab")" ]]; then
+        status="$STATUS_FAIL"
+        evidence="/tmp is listed in fstab but not mounted"
     else
         status="$STATUS_FAIL"
         evidence="/tmp is not configured as a separate partition"
@@ -101,26 +74,16 @@ _check_tmp_mount_option() {
 
     local status="$STATUS_PASS"
     local evidence=""
-    local fstab_content
-    fstab_content=$(read_file "/etc/fstab" 2>/dev/null) || true
-    local options=""
 
-    if [[ -n "$fstab_content" ]]; then
-        local tmp_line
-        tmp_line=$(echo "$fstab_content" | grep -E '\s/tmp\s' || true)
-        if [[ -n "$tmp_line" ]]; then
-            options=$(echo "$tmp_line" | awk '{print $4}')
-        fi
-    fi
+    _require_readable "$id" "$(_mount_table)" || return 0
 
-    if [[ -z "$options" ]]; then
-        options=$(run_cmd findmnt -n -o OPTIONS /tmp 2>/dev/null) || true
-    fi
+    local options
+    options=$(_tmp_options_in "$(_mount_table)")
 
     if [[ -z "$options" ]]; then
         status="$STATUS_SKIP"
         evidence="/tmp partition not found or not accessible"
-    elif echo "$options" | grep -q "$option"; then
+    elif [[ ",${options}," == *",${option},"* ]]; then
         evidence="${option} is set on /tmp (${options})"
     else
         status="$STATUS_FAIL"
@@ -139,35 +102,20 @@ check_1_3_1() {
     local status="$STATUS_PASS"
     local evidence=""
 
-    local sources_list="${SYSROOT}/etc/apt/sources.list"
-    local sources_dir="${SYSROOT}/etc/apt/sources.list.d"
-    local found_repos="false"
+    local apt_dir="${SYSROOT}/etc/apt"
+    local entries files
+    entries=$(grep -scE '^\s*deb\s' "${apt_dir}/sources.list") || true
+    files=$(grep -slE '^\s*(deb\s|URIs:)' "$apt_dir"/sources.list.d/*.{list,sources} | wc -l) || true
 
-    if [[ -f "$sources_list" ]]; then
-        local active_lines
-        active_lines=$(grep -cE '^\s*deb\s' "$sources_list" 2>/dev/null) || true
-        if [[ "$active_lines" -gt 0 ]]; then
-            found_repos="true"
-            evidence="Found ${active_lines} repo(s) in sources.list"
-        fi
+    if (( entries > 0 )); then
+        evidence="Found ${entries} repo(s) in sources.list"
+    fi
+    if (( files > 0 )); then
+        evidence="${evidence:+${evidence}; }${files} source file(s) in sources.list.d"
     fi
 
-    if [[ -d "$sources_dir" ]]; then
-        local source_files
-        source_files=$(find "$sources_dir" -maxdepth 1 -name "*.list" -o -name "*.sources" 2>/dev/null | head -20) || true
-        if [[ -n "$source_files" ]]; then
-            local file_count
-            file_count=$(echo "$source_files" | wc -l)
-            found_repos="true"
-            if [[ -n "$evidence" ]]; then
-                evidence="${evidence}; ${file_count} source file(s) in sources.list.d"
-            else
-                evidence="${file_count} source file(s) in sources.list.d"
-            fi
-        fi
-    fi
-
-    if [[ "$found_repos" == "false" ]]; then
+    if [[ -z "$evidence" ]]; then
+        _require_readable "$id" "/etc/apt/sources.list" "/etc/apt/sources.list.d/*" || return 0
         status="$STATUS_FAIL"
         evidence="No package repositories configured"
     fi
@@ -219,6 +167,7 @@ check_1_3_2() {
     fi
 
     if [[ "$found_keys" == "false" ]]; then
+        _require_readable "$id" "/etc/apt/trusted.gpg.d" "/etc/apt/keyrings" || return 0
         status="$STATUS_FAIL"
         evidence="No GPG keys configured for package verification"
     fi
@@ -231,39 +180,27 @@ check_1_4_1() {
     local status="$STATUS_PASS"
     local evidence=""
 
-    local grub_dir="${SYSROOT}/etc/grub.d"
-    local grub_default="${SYSROOT}/etc/default/grub"
-    local found_password="false"
+    local location="/boot/grub/grub.cfg"
+    local config=""
+    local script
 
-    if [[ -d "$grub_dir" ]]; then
-        for grub_file in "${grub_dir}"/*; do
-            [[ -f "$grub_file" ]] || continue
-            if grep -q "password" "$grub_file" 2>/dev/null; then
-                found_password="true"
-                evidence="Bootloader password set in ${grub_file}"
-                break
-            fi
+    _require_readable "$id" "$location" || return 0
+
+    if file_exists "$location"; then
+        config=$(read_file "$location")
+    else
+        location="/etc/grub.d"
+        _require_readable "$id" "${location}/*" || return 0
+        for script in "${SYSROOT}${location}"/*; do
+            [[ -f "$script" ]] || continue
+            config+="$(< "$script")"$'\n'
         done
     fi
 
-    if [[ "$found_password" == "false" && -f "$grub_default" ]]; then
-        if grep -q "GRUB_PASSWORD\|GRUB_USERS" "$grub_default" 2>/dev/null; then
-            found_password="true"
-            evidence="Bootloader password configured in /etc/default/grub"
-        fi
-    fi
-
-    if [[ "$found_password" == "false" ]]; then
-        local grub_cfg="${SYSROOT}/boot/grub/grub.cfg"
-        if [[ -f "$grub_cfg" ]]; then
-            if grep -q "password_pbkdf2\|password " "$grub_cfg" 2>/dev/null; then
-                found_password="true"
-                evidence="Bootloader password found in grub.cfg"
-            fi
-        fi
-    fi
-
-    if [[ "$found_password" == "false" ]]; then
+    if grep -qE '^\s*(set\s+)?superusers=' <<< "$config" \
+        && grep -qE '^\s*password(_pbkdf2)?\s+\S+\s+\S' <<< "$config"; then
+        evidence="Bootloader password set in ${location}"
+    else
         status="$STATUS_FAIL"
         evidence="Bootloader password is not set"
     fi
@@ -272,62 +209,37 @@ check_1_4_1() {
 }
 
 check_1_4_2() {
-    local id="1.4.2"
-    local status="$STATUS_PASS"
-    local evidence=""
+    _check_file_permissions "1.4.2" "/boot/grub/grub.cfg" "600" "root" "root"
+}
 
-    local grub_cfg="${SYSROOT}/boot/grub/grub.cfg"
+_unit_start_commands() {
+    local unit="$1"
+    local prefix path name
+    local files=()
+    local -A drop_ins=()
 
-    if [[ ! -f "$grub_cfg" ]]; then
-        status="$STATUS_SKIP"
-        evidence="/boot/grub/grub.cfg not found"
-        record_result "$id" "$status" "$evidence"
-        return
+    for prefix in "/usr/lib" "/run" "/etc"; do
+        path="${SYSROOT}${prefix}/systemd/system/${unit}"
+        [[ -f "$path" ]] && files=("$path")
+        for path in "${path}.d"/*.conf; do
+            [[ -f "$path" ]] && drop_ins["${path##*/}"]="$path"
+        done
+    done
+
+    (( ${#files[@]} > 0 )) || return 1
+
+    if (( ${#drop_ins[@]} > 0 )); then
+        while IFS= read -r name; do
+            files+=("${drop_ins[$name]}")
+        done < <(printf '%s\n' "${!drop_ins[@]}" | LC_ALL=C sort)
     fi
 
-    local file_stat
-    if file_stat=$(run_cmd stat -c '%a %U %G' "$grub_cfg" 2>/dev/null); then
-        local perms owner group
-        perms=$(echo "$file_stat" | awk '{print $1}')
-        owner=$(echo "$file_stat" | awk '{print $2}')
-        group=$(echo "$file_stat" | awk '{print $3}')
-
-        if [[ "$owner" != "root" || "$group" != "root" ]]; then
-            status="$STATUS_FAIL"
-            evidence="grub.cfg owned by ${owner}:${group} (expected root:root)"
-        elif (( 8#$perms > 8#0600 )); then
-            status="$STATUS_FAIL"
-            evidence="grub.cfg permissions ${perms} (expected 600 or more restrictive)"
-        else
-            evidence="grub.cfg permissions ${perms}, owned by ${owner}:${group}"
-        fi
-    else
-        local ls_output
-        ls_output=$(ls -l "$grub_cfg" 2>/dev/null) || true
-        if [[ -n "$ls_output" ]]; then
-            local perm_str
-            perm_str=$(echo "$ls_output" | awk '{print $1}')
-            local file_owner
-            file_owner=$(echo "$ls_output" | awk '{print $3}')
-            local file_group
-            file_group=$(echo "$ls_output" | awk '{print $4}')
-
-            if [[ "$file_owner" != "root" || "$file_group" != "root" ]]; then
-                status="$STATUS_FAIL"
-                evidence="grub.cfg owned by ${file_owner}:${file_group} (expected root:root)"
-            elif echo "$perm_str" | grep -q "......r\|.......w\|........x"; then
-                status="$STATUS_FAIL"
-                evidence="grub.cfg has excessive permissions (${perm_str})"
-            else
-                evidence="grub.cfg permissions ${perm_str}, owned by ${file_owner}:${file_group}"
-            fi
-        else
-            status="$STATUS_SKIP"
-            evidence="Unable to determine grub.cfg permissions"
-        fi
-    fi
-
-    record_result "$id" "$status" "$evidence"
+    awk '
+        /^[[:space:]]*ExecStart[[:space:]]*=/ {
+            sub(/^[^=]*=[[:space:]]*/, "")
+            commands = $0 == "" ? "" : commands $0 "\n"
+        }
+        END { printf "%s", commands }' "${files[@]}"
 }
 
 check_1_4_3() {
@@ -335,56 +247,28 @@ check_1_4_3() {
     local status="$STATUS_PASS"
     local evidence=""
 
-    local rescue_service="${SYSROOT}/usr/lib/systemd/system/rescue.service"
-    local emergency_service="${SYSROOT}/usr/lib/systemd/system/emergency.service"
-    local found_sulogin="false"
+    local unit commands
+    local authenticated=""
+    local open=""
 
-    if [[ -f "$rescue_service" ]]; then
-        if grep -q "sulogin" "$rescue_service" 2>/dev/null; then
-            found_sulogin="true"
-            evidence="sulogin required for rescue mode"
+    for unit in rescue.service emergency.service; do
+        _require_readable "$id" {/usr/lib,/run,/etc}/systemd/system/"$unit"{,".d/*.conf"} || return 0
+        commands=$(_unit_start_commands "$unit") || continue
+        if [[ "$commands" == *sulogin* ]]; then
+            authenticated="${authenticated:+${authenticated}, }${unit}"
+        else
+            open="${open:+${open}, }${unit}"
         fi
-    fi
+    done
 
-    if [[ -f "$emergency_service" ]]; then
-        if grep -q "sulogin" "$emergency_service" 2>/dev/null; then
-            if [[ "$found_sulogin" == "true" ]]; then
-                evidence="sulogin required for rescue and emergency modes"
-            else
-                found_sulogin="true"
-                evidence="sulogin required for emergency mode"
-            fi
-        fi
-    fi
-
-    if [[ "$found_sulogin" == "false" ]]; then
-        local inittab="${SYSROOT}/etc/inittab"
-        if [[ -f "$inittab" ]]; then
-            if grep -q "sulogin" "$inittab" 2>/dev/null; then
-                found_sulogin="true"
-                evidence="sulogin required via /etc/inittab"
-            fi
-        fi
-    fi
-
-    if [[ "$found_sulogin" == "false" ]]; then
-        local override_rescue="${SYSROOT}/etc/systemd/system/rescue.service.d"
-        local override_emergency="${SYSROOT}/etc/systemd/system/emergency.service.d"
-
-        for override_dir in "$override_rescue" "$override_emergency"; do
-            [[ -d "$override_dir" ]] || continue
-            for override_file in "${override_dir}"/*.conf; do
-                [[ -f "$override_file" ]] || continue
-                if grep -q "sulogin" "$override_file" 2>/dev/null; then
-                    found_sulogin="true"
-                    evidence="sulogin required via systemd override"
-                    break 2
-                fi
-            done
-        done
-    fi
-
-    if [[ "$found_sulogin" == "false" ]]; then
+    if [[ -n "$open" ]]; then
+        status="$STATUS_FAIL"
+        evidence="Authentication not required for single-user mode: ${open}"
+    elif [[ -n "$authenticated" ]]; then
+        evidence="sulogin required by ${authenticated}"
+    elif grep -qsE '^[^#]*sulogin' "${SYSROOT}/etc/inittab"; then
+        evidence="sulogin required via /etc/inittab"
+    else
         status="$STATUS_FAIL"
         evidence="Authentication not required for single-user mode"
     fi
@@ -427,7 +311,7 @@ check_1_5_2() {
     local limits_dir="${SYSROOT}/etc/security/limits.d"
 
     if [[ -f "$limits_file" ]]; then
-        if grep -qE '^\s*\*\s+hard\s+core\s+0' "$limits_file" 2>/dev/null; then
+        if grep -qE '^\s*\*\s+hard\s+core\s+0\s*(#.*)?$' "$limits_file" 2>/dev/null; then
             limits_ok="true"
         fi
     fi
@@ -435,7 +319,7 @@ check_1_5_2() {
     if [[ "$limits_ok" == "false" && -d "$limits_dir" ]]; then
         for lconf in "${limits_dir}"/*.conf; do
             [[ -f "$lconf" ]] || continue
-            if grep -qE '^\s*\*\s+hard\s+core\s+0' "$lconf" 2>/dev/null; then
+            if grep -qE '^\s*\*\s+hard\s+core\s+0\s*(#.*)?$' "$lconf" 2>/dev/null; then
                 limits_ok="true"
                 break
             fi
@@ -447,6 +331,10 @@ check_1_5_2() {
 
     if [[ "$dumpable" == "0" ]]; then
         sysctl_ok="true"
+    fi
+
+    if [[ "$limits_ok" == "false" && "$sysctl_ok" == "true" ]]; then
+        _require_readable "$id" "/etc/security/limits.conf" "/etc/security/limits.d/*.conf" || return 0
     fi
 
     if [[ "$limits_ok" == "true" && "$sysctl_ok" == "true" ]]; then
@@ -470,17 +358,15 @@ check_1_5_3() {
     local status="$STATUS_PASS"
     local evidence=""
 
-    if run_cmd dpkg-query -W prelink > /dev/null 2>&1; then
+    if package_is_installed "prelink"; then
         status="$STATUS_FAIL"
         evidence="prelink is installed"
+    elif file_exists "/usr/sbin/prelink"; then
+        status="$STATUS_FAIL"
+        evidence="prelink binary found at /usr/sbin/prelink"
     else
-        local prelink_bin="${SYSROOT}/usr/sbin/prelink"
-        if [[ -f "$prelink_bin" ]]; then
-            status="$STATUS_FAIL"
-            evidence="prelink binary found at /usr/sbin/prelink"
-        else
-            evidence="prelink is not installed"
-        fi
+        _require_readable "$id" "/usr/sbin/prelink" || return 0
+        evidence="prelink is not installed"
     fi
 
     record_result "$id" "$status" "$evidence"

@@ -23,7 +23,7 @@
     "react-router-dom": "^7.18.7",
     "sonner": "^2.0.8",
     "zod": "^4.6.7",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",

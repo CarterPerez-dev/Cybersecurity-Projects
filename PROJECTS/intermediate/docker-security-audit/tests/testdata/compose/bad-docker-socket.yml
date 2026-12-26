@@ -1,35 +1,37 @@
 version: '3.8'
 
 services:
-  # CRITICAL: Multiple severe security issues
+  # Each of the first three settings alone gives the host away
   dangerous-app:
     image: nginx:latest
     container_name: dangerous-container
 
-    # CRITICAL: Privileged mode - full host access
+    # Full host access
     privileged: true
 
-    # CRITICAL: Docker socket mounted - container escape possible
+    # The Docker socket, and files that belong to the host
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /etc/passwd:/host-passwd:ro
       - /root/.ssh:/ssh-keys:ro
 
-    # CRITICAL: Dangerous capabilities
+    # Dangerous capabilities
     cap_add:
       - SYS_ADMIN
       - NET_ADMIN
       - SYS_PTRACE
 
-    # MEDIUM: Running on host network
+    # No network isolation
     network_mode: host
 
-    # MEDIUM: No security options
+    # Ports below 1024
     ports:
       - "80:80"
       - "443:443"
 
     environment:
-      # CRITICAL: Hardcoded secrets
+      # Hardcoded secrets
       - AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
       - DATABASE_PASSWORD=SuperSecret123
+
+    # No user, no limits, and a writable root filesystem

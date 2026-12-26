@@ -24,6 +24,7 @@ class ScanRepository:
         db: Session,
         user_id: int,
         target_url: str,
+        scan_date: datetime | None = None,
         commit: bool = True
     ) -> Scan:
         """
@@ -33,6 +34,7 @@ class ScanRepository:
             db: Database session
             user_id: User ID who initiated the scan
             target_url: Target URL to scan
+            scan_date: When the scan was initiated (now if None)
             commit: Whether to commit the transaction
 
         Returns:
@@ -41,7 +43,7 @@ class ScanRepository:
         scan = Scan(
             user_id = user_id,
             target_url = target_url,
-            scan_date = datetime.now(UTC),
+            scan_date = scan_date or datetime.now(UTC),
         )
         db.add(scan)
         if commit:

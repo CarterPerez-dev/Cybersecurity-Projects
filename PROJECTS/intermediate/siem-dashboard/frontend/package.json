@@ -12,6 +12,7 @@
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
     "typecheck": "tsc -b",
+    "test": "vitest run",
     "lint:scss": "stylelint '**/*.scss'",
     "lint:scss:fix": "stylelint '**/*.scss' --fix"
   },
@@ -22,7 +23,7 @@
     "@visx/responsive": "^3.12.0",
     "@visx/shape": "^3.12.0",
     "@visx/xychart": "^3.12.0",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",
@@ -30,7 +31,7 @@
     "react-router-dom": "^7.18.7",
     "sonner": "^2.0.8",
     "zod": "^4.6.7",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
@@ -46,7 +47,8 @@
     "stylelint-config-standard-scss": "^17.0.0",
     "typescript": "~5.9.3",
     "vite": "^8.4.4",
-    "vite-tsconfig-paths": "^6.1.1"
+    "vite-tsconfig-paths": "^6.1.1",
+    "vitest": "^5.1.2"
   },
   "pnpm": {
     "peerDependencyRules": {

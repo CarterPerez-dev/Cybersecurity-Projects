@@ -36,9 +36,9 @@ setup:
     uv venv --allow-existing
     @echo ""
     @echo "Installing dependencies (including dev tools)..."
-    uv sync --all-extras
+    uv sync
     @echo ""
-    @echo "✓ Setup complete!"
+    @echo "Setup complete!"
     @echo ""
     @echo "Try it out:"
     @echo "  just run -- --help"
@@ -47,12 +47,12 @@ setup:
 # Install runtime dependencies only (no dev tools)
 [group('setup')]
 install:
-    uv sync
+    uv sync --no-dev
 
 # Install runtime + dev dependencies
 [group('setup')]
 install-dev:
-    uv sync --all-extras
+    uv sync
 
 
 # =============================================================================
@@ -83,14 +83,19 @@ lint:
     @echo "=== Mypy ==="
     uv run mypy src/password_manager
     @echo ""
-    @echo "✓ All linters passed"
+    @echo "All linters passed"
 
 # Auto-format every Python file with yang
 [group('test')]
 format:
     @echo "Formatting code with yang..."
-    uv run yang -i -r src tests
-    @echo "✓ Code formatted"
+    # uvx comes with uv. It downloads a tool and runs it, without adding
+    # it to our project. yang is not on PyPI, where uvx would look for
+    # it, so we hand it the address of the source code on GitHub.
+    # -i = in place, -r = also in the folders below.
+    uvx --from https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz \
+        yang -i -r src tests
+    @echo "Code formatted"
 
 # Auto-fix what ruff can fix on its own (unused imports, etc.)
 [group('test')]
@@ -127,19 +132,21 @@ run *args:
       just run -- list
       just run -- add github
       just run -- get github
-      just run -- remove github
+      just run -- delete github
 
     See all commands:
       just run -- --help
     EOF
         exit 0
     fi
-    # Forward args via "$@" — NOT via {{args}}. Why: {{args}} is a
-    # TEXTUAL substitution done by just before bash runs the script,
-    # so a password with $ in it would get those $-references expanded
-    # as bash variables and arrive at pv mangled. "$@" hands bash the
-    # original argv unchanged.
-    uv run pv "$@"
+    # "$@" hands over what you typed, unchanged. Never write args in double
+    # braces in this recipe, not even in a comment: just pastes the text in
+    # before bash reads the script, and a line break in a pasted name would
+    # end the comment and run the rest as a command.
+    # `uv run` brings the environment up to date first, and that includes
+    # the dev tools. --no-dev keeps it from adding them after someone
+    # chose `just install`. It does not remove them if they are there.
+    uv run --no-dev pv "$@"
 
 
 # =============================================================================
@@ -154,7 +161,7 @@ clean:
     rm -rf .mypy_cache .ruff_cache .pytest_cache
     rm -rf *.egg-info build dist
     rm -rf .coverage htmlcov
-    @echo "✓ Cleaned"
+    @echo "Cleaned"
 
 # Lock the exact dependency versions to uv.lock
 [group('utility')]
@@ -165,7 +172,7 @@ lock:
 [group('utility')]
 update:
     uv lock --upgrade
-    uv sync --all-extras
+    uv sync
 
 
 # =============================================================================
@@ -176,9 +183,9 @@ update:
 [group('ci')]
 all: setup lint test
     @echo ""
-    @echo "✓ Setup, lint, and tests all passed"
+    @echo "Setup, lint, and tests all passed"
 
 # Lint + test only — what CI runs after dependencies are installed
 [group('ci')]
 ci: lint test
-    @echo "✓ CI checks passed"
+    @echo "CI checks passed"

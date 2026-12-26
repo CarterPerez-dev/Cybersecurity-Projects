@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/CarterPerez-dev/crypha/internal/config"
 	"github.com/CarterPerez-dev/crypha/internal/engine"
 	"github.com/CarterPerez-dev/crypha/internal/payload"
 	"github.com/CarterPerez-dev/crypha/internal/report"
@@ -29,9 +30,8 @@ func newHideCmd() *cobra.Command {
 		format, technique string
 		in, out           string
 		message, file     string
-		passphrase        string
 		cipher, strength  string
-		encrypt, compress bool
+		compress          bool
 	)
 
 	cmd := &cobra.Command{
@@ -44,12 +44,11 @@ func newHideCmd() *cobra.Command {
 				return err
 			}
 
-			pass, err := resolveHidePassphrase(passphrase, encrypt)
+			opts, err := buildOptions(compress, cipher, strength)
 			if err != nil {
 				return err
 			}
-
-			opts, err := buildOptions(pass, compress, cipher, strength)
+			opts.Passphrase, err = resolveHidePassphrase(cmd)
 			if err != nil {
 				return err
 			}
@@ -85,18 +84,18 @@ func newHideCmd() *cobra.Command {
 	f.StringVarP(&out, flagOut, shortOut, "", "stego output path")
 	f.StringVarP(&message, flagMessage, shortMessage, "", "inline message payload")
 	f.StringVarP(&file, flagFile, shortFile, "", "payload file path (- for stdin)")
-	f.BoolVar(&encrypt, flagEncrypt, false, "encrypt the payload with a passphrase")
-	f.StringVarP(&passphrase, flagPassphrase, shortPassphrase, "", "passphrase (prefer the prompt or "+envPassphrase+")")
+	f.Bool(flagEncrypt, false, "encrypt the payload with a passphrase")
+	f.StringP(flagPassphrase, shortPassphrase, "", "passphrase, implies --encrypt (prefer the prompt or "+config.EnvPassphrase+")")
 	f.BoolVar(&compress, flagCompress, false, "compress the payload before hiding")
-	f.StringVar(&cipher, flagCipher, string(payload.CipherChaCha20), "cipher: chacha20 or aes256gcm")
-	f.StringVar(&strength, flagStrength, string(payload.StrengthDefault), "key-derivation strength: default or high")
+	f.StringVar(&cipher, flagCipher, string(payload.CipherChaCha20), "cipher: chacha20 or aes256gcm, implies --encrypt")
+	f.StringVar(&strength, flagStrength, string(payload.StrengthDefault), "key-derivation strength: default or high, implies --encrypt")
 	f.StringVar(&technique, flagTechnique, "", "pdf technique: attachment, metadata, or append")
 	markRequired(cmd, flagFormat, flagIn, flagOut)
 
 	return cmd
 }
 
-func buildOptions(pass []byte, compress bool, cipher, strength string) (payload.Options, error) {
+func buildOptions(compress bool, cipher, strength string) (payload.Options, error) {
 	c := payload.Cipher(cipher)
 	if c != payload.CipherChaCha20 && c != payload.CipherAES256GCM {
 		return payload.Options{}, fmt.Errorf("%w: %q", errUnknownCipher, cipher)
@@ -106,9 +105,8 @@ func buildOptions(pass []byte, compress bool, cipher, strength string) (payload.
 		return payload.Options{}, fmt.Errorf("%w: %q", errUnknownStrength, strength)
 	}
 	return payload.Options{
-		Passphrase: pass,
-		Compress:   compress,
-		Cipher:     c,
-		Strength:   s,
+		Compress: compress,
+		Cipher:   c,
+		Strength: s,
 	}, nil
 }

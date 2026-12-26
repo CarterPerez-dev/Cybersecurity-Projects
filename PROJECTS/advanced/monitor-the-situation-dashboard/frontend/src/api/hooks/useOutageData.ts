@@ -1,42 +1,19 @@
 // ©AngelaMos | 2026
 // useOutageData.ts
 
-import { useQuery } from '@tanstack/react-query'
-import { useEffect } from 'react'
 import { type InternetOutage, isValidInternetOutage } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
-import { apiClient } from '@/core/api'
 import { useOutageStore } from '@/stores/outage'
-
-interface OutageData {
-  items: InternetOutage[]
-}
+import { type FeedData, useFeed } from './useFeed'
 
 const INTEL_LIMIT = 100
-const STALE_MS = 60_000
 
-const fetchRecentOutages = async (): Promise<InternetOutage[]> => {
-  const res = await apiClient.get<unknown>(API_ENDPOINTS.INTEL.OUTAGES, {
-    params: { limit: INTEL_LIMIT },
-  })
-  if (!Array.isArray(res.data)) return []
-  return res.data.filter(isValidInternetOutage)
-}
-
-export function useOutageData(): OutageData {
-  const items = useOutageStore((s) => s.items)
-  const push = useOutageStore((s) => s.push)
-
-  const { data } = useQuery({
+export function useOutageData(): FeedData<InternetOutage> {
+  return useFeed({
+    useStore: useOutageStore,
     queryKey: QUERY_KEYS.INTEL.OUTAGES(),
-    queryFn: fetchRecentOutages,
-    staleTime: STALE_MS,
+    endpoint: API_ENDPOINTS.INTEL.OUTAGES,
+    limit: INTEL_LIMIT,
+    isValid: isValidInternetOutage,
   })
-
-  useEffect(() => {
-    if (!data) return
-    for (const ev of data) push(ev)
-  }, [data, push])
-
-  return { items }
 }

@@ -5,9 +5,12 @@ test_csv_report.py
 
 import csv
 import io
+from pathlib import Path
 
 import pytest
 
+from dlp_scanner.config import ScanConfig
+from dlp_scanner.engine import ScanEngine
 from dlp_scanner.models import (
     Finding,
     Location,
@@ -92,3 +95,59 @@ class TestCsvReporter:
         next(reader)
         row = next(reader)
         assert row[12] == "HIPAA;CCPA"
+
+
+class TestCellsAreNotFormulas:
+    @staticmethod
+    def _row(text: str) -> dict[str, str]:
+        """
+        Write a finding with the same text in every field the scan fills in
+        """
+        location = Location(
+            source_type = "file",
+            uri = text,
+            sheet_name = text,
+            table_name = text,
+            column_name = text,
+        )
+        finding = Finding(location = location, redacted_snippet = text)
+        report = CsvReporter().generate(ScanResult(findings = [finding]))
+        return next(csv.DictReader(io.StringIO(report, newline = "")))
+
+    @pytest.mark.parametrize(
+        "start",
+        ["=",
+         "+",
+         "-",
+         "@",
+         "\t",
+         "\r",
+         "\n",
+         "\uff1d",
+         "\uff0b",
+         "\uff0d",
+         "\uff20"],
+    )
+    def test_text_that_a_spreadsheet_would_run_gets_a_quote(self, start: str) -> None:
+        text = f"{start}cmd|'/C calc'!A0"
+        row = self._row(text)
+        for column in (
+                "uri",
+                "sheet_name",
+                "table_name",
+                "column_name",
+                "redacted_snippet",
+        ):
+            assert row[column] == f"'{text}"
+
+    @pytest.mark.parametrize("text", ["data.csv", "a=b", "/srv/-x", "...ssn: *", "'"])
+    def test_other_text_stays_as_it_is(self, text: str) -> None:
+        assert self._row(text)["uri"] == text
+
+    def test_formula_in_a_scanned_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "payload.txt"
+        path.write_text("=cmd|'/C calc'!A0&\"456-78-9012\"\n")
+        result = ScanEngine(ScanConfig()).scan_files(str(path))
+        report = CsvReporter().generate(result)
+        row = next(csv.DictReader(io.StringIO(report, newline = "")))
+        assert row["redacted_snippet"].startswith("'=")

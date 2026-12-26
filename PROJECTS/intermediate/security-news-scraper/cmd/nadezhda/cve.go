@@ -49,16 +49,21 @@ func runCVE(cmd *cobra.Command, args []string) error {
 
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "%s\n", c.ID)
-	if c.EnrichedAt == 0 {
-		fmt.Fprintln(out, "  not enriched yet; run 'nadezhda enrich'")
-	} else {
+	hasRecord := c.EnrichedAt > 0
+	if hasRecord {
 		fmt.Fprintf(out, "  CVSS: %s\n", cvssLine(c))
 		fmt.Fprintf(out, "  CWE:  %s\n", orNA(c.CWE))
+	} else {
+		fmt.Fprintln(out, "  no CVE record yet; run 'nadezhda enrich'")
+	}
+	if hasRecord || c.IsKEV {
 		fmt.Fprintf(out, "  KEV:  %s\n", kevLine(c))
+	}
+	if hasRecord || c.EPSS != nil {
 		fmt.Fprintf(out, "  EPSS: %s\n", epssLine(c))
-		if c.Description != "" {
-			fmt.Fprintf(out, "\n  %s\n", c.Description)
-		}
+	}
+	if c.Description != "" {
+		fmt.Fprintf(out, "\n  %s\n", c.Description)
 	}
 
 	articles, err := st.ArticlesForCVE(id)

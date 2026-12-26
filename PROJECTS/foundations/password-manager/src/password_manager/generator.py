@@ -15,11 +15,12 @@ Python has TWO modules that produce random numbers
   random  — fast, predictable, fine for games and simulations
   secrets — slow-ish, unpredictable, made for cryptography
 
-If we used `random.choice` to pick characters, an attacker who saw
-ONE password could deduce the internal state of the random generator
-and predict every other password it produced. The `secrets` module
-pulls bytes from the operating system's cryptographic source, which
-is unpredictable by design
+`random` was never designed to resist prediction. Every value it hands
+out reveals a little of its internal state. An attacker who collects
+enough output from one running program can rebuild that state and
+predict everything the program generates from then on. The `secrets`
+module pulls bytes from the operating system's cryptographic source,
+which is unpredictable by design
 
 Rule of thumb: any time the output is meant to be hard to guess by
 humans OR computers, use `secrets`

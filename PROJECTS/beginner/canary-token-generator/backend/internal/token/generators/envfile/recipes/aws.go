@@ -30,7 +30,7 @@ func (AWS) Generate() []EnvLine {
 		{Comment: "AWS S3 production bucket (" + awsBucketName + ")"},
 		{
 			Key:   "AWS_ACCESS_KEY_ID",
-			Value: awsAccessKeyPrefix + RandomAlnumUpper(awsAccessKeyBodyLen),
+			Value: awsAccessKeyPrefix + RandomBase32(awsAccessKeyBodyLen),
 		},
 		{
 			Key:   "AWS_SECRET_ACCESS_KEY",

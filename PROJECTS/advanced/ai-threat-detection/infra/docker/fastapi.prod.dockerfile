@@ -3,19 +3,20 @@
 #
 # Multi-stage production Dockerfile for the FastAPI backend
 #
-# Builder stage: python:3.14-slim with uv, exports the ml
-# requirements pinned in uv.lock and installs them to
-# /app/deps. Runtime stage: python:3.14-slim
-# with libpq5 and curl, copies the dependency tree to a
-# non-root appuser site-packages path, copies backend source
-# and entrypoint, creates model directory, and runs uvicorn
-# without --reload. Includes a HEALTHCHECK on /health.
+# Builder stage: python:3.14-slim with uv, installs the ml
+# extra at the versions and from the sources in uv.lock into
+# /opt/venv. Runtime stage: python:3.14-slim with libpq5 and
+# curl, copies that environment, the backend source and the
+# entrypoint, creates the directories that volumes cover,
+# because Docker gives a new volume the owner of the
+# directory it covers, and runs uvicorn without --reload as
+# the non-root appuser. Includes a HEALTHCHECK on /ready,
+# which fails when Redis or the database cannot be used.
 # Connects to compose.yml, entrypoint.sh
 
 FROM python:3.14-slim AS builder
 
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv
 
 WORKDIR /app
 
@@ -28,8 +29,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 COPY backend/pyproject.toml backend/uv.lock ./
-RUN uv export --frozen --no-emit-project --no-dev --extra ml -o requirements.txt && \
-    uv pip install --target /app/deps -r requirements.txt
+RUN uv sync --frozen --no-cache --extra ml --no-install-project
 
 FROM python:3.14-slim
 
@@ -42,14 +42,13 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/* && \
     useradd -m -u 1000 appuser
 
-COPY --from=builder /app/deps /home/appuser/.local/lib/python3.14/site-packages
-ENV PYTHONPATH=/home/appuser/.local/lib/python3.14/site-packages:$PYTHONPATH \
-    PATH=/home/appuser/.local/lib/python3.14/site-packages/bin:$PATH
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
 
 COPY backend/ .
 COPY infra/docker/entrypoint.sh /app/entrypoint.sh
 
-RUN mkdir -p /app/data/models && \
+RUN mkdir -p /app/data/models /app/mlruns && \
     chmod +x /app/entrypoint.sh && \
     chown -R appuser:appuser /app
 USER appuser
@@ -57,7 +56,7 @@ USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
+    CMD curl -f http://localhost:8000/ready || exit 1
 
 ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["uvicorn", "app.factory:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

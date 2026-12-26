@@ -5,15 +5,22 @@
 
 import type { UseQueryResult } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
-import type { ApiResponse, PaginatedResponse, Session } from '@/api/types'
+import type {
+  ApiResponse,
+  HoneypotEvent,
+  PaginatedResponse,
+  Session,
+} from '@/api/types'
 import { API_ENDPOINTS, PAGINATION, QUERY_KEYS } from '@/config'
-import { apiClient, QUERY_STRATEGIES } from '@/core/api'
+import { ApiError, ApiErrorCode, apiClient, QUERY_STRATEGIES } from '@/core/api'
 
 export const sessionQueries = {
   all: () => QUERY_KEYS.SESSIONS.ALL,
   list: (limit: number, offset: number, service?: string) =>
     QUERY_KEYS.SESSIONS.LIST(limit, offset, service),
   byId: (id: string) => QUERY_KEYS.SESSIONS.BY_ID(id),
+  events: (id: string, limit: number, offset: number) =>
+    QUERY_KEYS.SESSIONS.EVENTS(id, limit, offset),
   replay: (id: string) => QUERY_KEYS.SESSIONS.REPLAY(id),
 } as const
 
@@ -48,15 +55,42 @@ export const useSession = (id: string): UseQueryResult<Session, Error> => {
   })
 }
 
-export const useSessionReplay = (id: string): UseQueryResult<string, Error> => {
+export const useSessionEvents = (
+  id: string,
+  limit = PAGINATION.DEFAULT_LIMIT,
+  offset = 0
+): UseQueryResult<PaginatedResponse<HoneypotEvent[]>, Error> => {
+  return useQuery({
+    queryKey: sessionQueries.events(id, limit, offset),
+    queryFn: async () => {
+      const response = await apiClient.get<PaginatedResponse<HoneypotEvent[]>>(
+        API_ENDPOINTS.SESSIONS.EVENTS(id),
+        { params: { limit, offset } }
+      )
+      return response.data
+    },
+    enabled: id.length > 0,
+  })
+}
+
+export const useSessionReplay = (
+  id: string
+): UseQueryResult<string | null, Error> => {
   return useQuery({
     queryKey: sessionQueries.replay(id),
     queryFn: async () => {
-      const response = await apiClient.get<string>(
-        API_ENDPOINTS.SESSIONS.REPLAY(id),
-        { responseType: 'text' }
-      )
-      return response.data
+      try {
+        const response = await apiClient.get<string>(
+          API_ENDPOINTS.SESSIONS.REPLAY(id),
+          { responseType: 'text' }
+        )
+        return response.data
+      } catch (error) {
+        const unrecorded =
+          error instanceof ApiError && error.code === ApiErrorCode.NOT_FOUND
+        if (unrecorded) return null
+        throw error
+      }
     },
     enabled: id.length > 0,
   })

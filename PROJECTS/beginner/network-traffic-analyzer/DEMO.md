@@ -18,7 +18,7 @@
 
 ```ruby
 cd python && uv sync
-sudo netanal capture -i eth0
+sudo .venv/bin/netanal capture -i eth0
 ```
 
 ```ruby
@@ -32,6 +32,6 @@ just run -i eth0
 
 ### Live Capture & Analysis
 
-Real-time packet capture with per-packet logging, capture summary stats, protocol distribution breakdown, and top talker ranking by bytes
+Every packet as it arrives with `--verbose`, and at the end of the capture a summary, the protocol distribution, the top talkers by bytes, and the bandwidth
 
 ![Capture](assets/capture.png)

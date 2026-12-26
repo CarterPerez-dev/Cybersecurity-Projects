@@ -41,7 +41,7 @@ openssl req -x509 -newkey rsa:2048 -nodes \
   -days 365 \
   -subj "/CN=default.localhost/O=Aenebris Test/C=US"
 
-echo "✓ All test certificates generated successfully!"
+echo "All test certificates generated."
 echo ""
 echo "Files created:"
 echo "  examples/certs/localhost.{crt,key}        - Single cert for localhost"

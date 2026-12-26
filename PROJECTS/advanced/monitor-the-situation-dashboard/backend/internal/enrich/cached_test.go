@@ -1,0 +1,79 @@
+// ©AngelaMos | 2026
+// cached_test.go
+
+package enrich_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/enrich"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
+)
+
+type verdict struct {
+	Country string `json:"country"`
+}
+
+func TestCached_AsksTheServiceOncePerAddress(t *testing.T) {
+	errUnknown, errRefused := errors.New("unknown"), errors.New("refused")
+	asked := map[string]int{}
+	service := func(_ context.Context, ip string) (verdict, error) {
+		asked[ip]++
+		switch {
+		case ip == "192.0.2.1":
+			return verdict{Country: "DE"}, nil
+		case ip == "192.0.2.2":
+			return verdict{}, errUnknown
+		case asked[ip] == 1:
+			return verdict{}, errRefused
+		}
+		return verdict{Country: "FR"}, nil
+	}
+	rdb := testdb.Redis(t)
+	cached := enrich.NewCached(rdb, "test:", service, errUnknown)
+
+	for range 3 {
+		v, err := cached.Lookup(t.Context(), "192.0.2.1")
+		require.NoError(t, err)
+		require.Equal(t, verdict{Country: "DE"}, v)
+
+		_, err = cached.Lookup(t.Context(), "192.0.2.2")
+		require.ErrorIs(t, err, errUnknown)
+	}
+	require.Equal(t, map[string]int{"192.0.2.1": 1, "192.0.2.2": 1}, asked)
+
+	_, err := cached.Lookup(t.Context(), "192.0.2.3")
+	require.ErrorIs(t, err, errRefused)
+	v, err := cached.Lookup(t.Context(), "192.0.2.3")
+	require.NoError(t, err)
+	require.Equal(t, verdict{Country: "FR"}, v)
+
+	require.NoError(t, rdb.Close())
+	v, err = cached.Lookup(t.Context(), "192.0.2.1")
+	require.NoError(t, err)
+	require.Equal(t, verdict{Country: "DE"}, v)
+	require.Equal(t, 2, asked["192.0.2.1"])
+}
+
+func TestCached_ForgetsVerdictsAfterAWhile(t *testing.T) {
+	errUnknown := errors.New("unknown")
+	rdb := testdb.Redis(t)
+	cached := enrich.NewCached(rdb, "test:",
+		func(_ context.Context, ip string) (verdict, error) {
+			if ip == "192.0.2.2" {
+				return verdict{}, errUnknown
+			}
+			return verdict{}, nil
+		}, errUnknown)
+
+	for _, ip := range []string{"192.0.2.1", "192.0.2.2"} {
+		_, _ = cached.Lookup(t.Context(), ip)
+		ttl, err := rdb.TTL(t.Context(), "test:"+ip).Result()
+		require.NoError(t, err)
+		require.Positive(t, ttl, ip)
+	}
+}

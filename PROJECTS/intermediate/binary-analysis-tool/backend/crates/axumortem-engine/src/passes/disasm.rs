@@ -12,43 +12,53 @@
 // through function addresses with caps of 1000 functions
 // and 50000 total instructions. disassemble_function
 // performs worklist-driven linear sweep within a single
-// function, decoding instructions and tracking block
-// leaders from branch targets and fallthroughs.
+// function, decoding each instruction once and tracking
+// block leaders from branch targets and fallthroughs.
 // Conditional branches split into taken/fallthrough
 // successors, unconditional branches follow the target,
-// and returns/interrupts terminate the block. Call
-// instructions discover new function entry points added
-// to the outer queue. build_basic_blocks partitions
+// and returns/interrupts terminate the block. An interrupt
+// that enters the kernel (int 0x80, int 0x2e) comes back,
+// so flow_control treats it like the syscall instruction.
+// Call instructions discover new function entry points
+// added to the outer queue. build_basic_blocks partitions
 // decoded instructions by block leaders and terminators,
 // computing successor and predecessor edges.
 // finalize_block determines successors from branch targets
 // and fallthroughs. build_cfg emits CfgNode and CfgEdge
 // structs with ConditionalTrue/ConditionalFalse/
 // Unconditional/Fallthrough edge types, limited to
-// functions with 500 or fewer instructions.
-// vaddr_to_offset translates virtual addresses to file
-// offsets via section mappings. disassemble_code provides
-// a standalone linear disassembly API. Unit tests verify
-// simple function disassembly, basic block splitting on
-// conditional branches, CFG edge generation, non-x86
+// functions with 500 or fewer instructions. code_at returns
+// the file bytes from a virtual address to the end of its
+// executable region. disassemble_code provides a standalone
+// linear disassembly API. describe writes an instruction as
+// text, with prefixes such as rep and lock as part of the
+// mnemonic. Unit tests verify simple function disassembly,
+// instruction prefixes, system calls and traps, basic block
+// splitting on conditional branches, CFG edge generation,
+// region bounds, files without an entry point, non-x86
 // empty results, ELF disassembly, and context population.
 //
 // Connects to:
+//   address.rs     - JSON form of every address
 //   pass.rs        - AnalysisPass trait, Sealed
 //   context.rs     - AnalysisContext
-//   formats/mod.rs - SectionInfo
+//   formats/mod.rs - SectionInfo, analysis_regions,
+//                     file_range
 //   types.rs       - Architecture, CfgEdgeType,
 //                     FlowControlType
 //   error.rs       - EngineError
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Formatter, Instruction, IntelFormatter};
+use iced_x86::{
+    Code, Decoder, DecoderOptions, FlowControl, Formatter, Instruction, IntelFormatter,
+};
 use serde::{Deserialize, Serialize};
 
+use crate::address;
 use crate::context::AnalysisContext;
 use crate::error::EngineError;
-use crate::formats::SectionInfo;
+use crate::formats::{SectionInfo, file_range};
 use crate::pass::{AnalysisPass, Sealed};
 use crate::types::{Architecture, CfgEdgeType, FlowControlType};
 
@@ -56,17 +66,21 @@ const MAX_FUNCTIONS: usize = 1000;
 const MAX_INSTRUCTIONS: usize = 50_000;
 const CFG_INSTRUCTION_LIMIT: usize = 500;
 
+const SYSTEM_CALL_VECTORS: &[u8] = &[0x80, 0x2e];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DisassemblyResult {
     pub functions: Vec<FunctionInfo>,
     pub total_instructions: usize,
     pub total_functions: usize,
     pub architecture_bits: u8,
+    #[serde(with = "address")]
     pub entry_function_address: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FunctionInfo {
+    #[serde(with = "address")]
     pub address: u64,
     pub name: Option<String>,
     pub size: u64,
@@ -78,16 +92,21 @@ pub struct FunctionInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BasicBlockInfo {
+    #[serde(with = "address")]
     pub start_address: u64,
+    #[serde(with = "address")]
     pub end_address: u64,
     pub instruction_count: usize,
     pub instructions: Vec<InstructionInfo>,
+    #[serde(with = "address::list")]
     pub successors: Vec<u64>,
+    #[serde(with = "address::list")]
     pub predecessors: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstructionInfo {
+    #[serde(with = "address")]
     pub address: u64,
     pub bytes: Vec<u8>,
     pub mnemonic: String,
@@ -104,6 +123,7 @@ pub struct FunctionCfg {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CfgNode {
+    #[serde(with = "address")]
     pub id: u64,
     pub label: String,
     pub instruction_count: usize,
@@ -112,7 +132,9 @@ pub struct CfgNode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CfgEdge {
+    #[serde(with = "address")]
     pub from: u64,
+    #[serde(with = "address")]
     pub to: u64,
     pub edge_type: CfgEdgeType,
 }
@@ -151,13 +173,13 @@ impl AnalysisPass for DisasmPass {
         };
 
         let data = ctx.data();
-        let sections = &format_result.sections;
+        let regions = format_result.analysis_regions();
         let entry_point = format_result.entry_point;
 
         let mut seeds = vec![entry_point];
         seeds.extend_from_slice(&format_result.function_hints);
 
-        let result = disassemble(data, sections, bits, entry_point, &seeds);
+        let result = disassemble(data, &regions, bits, entry_point, &seeds);
         ctx.disassembly_result = Some(result);
         Ok(())
     }
@@ -180,10 +202,8 @@ fn disassemble(
     entry_point: u64,
     seeds: &[u64],
 ) -> DisassemblyResult {
-    let exec_sections: Vec<&SectionInfo> = sections
-        .iter()
-        .filter(|s| s.permissions.execute && s.raw_size > 0)
-        .collect();
+    let code_sections: Vec<&SectionInfo> =
+        sections.iter().filter(|s| s.permissions.execute).collect();
 
     let mut functions = Vec::new();
     let mut visited_functions = HashSet::new();
@@ -197,17 +217,16 @@ fn disassemble(
         if !visited_functions.insert(func_addr) {
             continue;
         }
-        if vaddr_to_offset(sections, func_addr).is_none() {
+        if code_at(data, &code_sections, func_addr).is_none() {
             continue;
         }
 
         let (func_info, discovered_calls) = disassemble_function(
             data,
-            sections,
-            &exec_sections,
+            &code_sections,
             bits,
             func_addr,
-            func_addr == entry_point,
+            entry_point != 0 && func_addr == entry_point,
             MAX_INSTRUCTIONS - total_instructions,
         );
 
@@ -234,8 +253,7 @@ fn disassemble(
 
 fn disassemble_function(
     data: &[u8],
-    all_sections: &[SectionInfo],
-    exec_sections: &[&SectionInfo],
+    code_sections: &[&SectionInfo],
     bits: u32,
     func_addr: u64,
     is_entry_point: bool,
@@ -244,7 +262,6 @@ fn disassemble_function(
     let mut decoded: BTreeMap<u64, DecodedInstruction> = BTreeMap::new();
     let mut block_leaders: HashSet<u64> = HashSet::new();
     let mut worklist: VecDeque<u64> = VecDeque::new();
-    let mut visited: HashSet<u64> = HashSet::new();
     let mut discovered_calls: Vec<u64> = Vec::new();
     let mut formatter = IntelFormatter::new();
 
@@ -252,68 +269,30 @@ fn disassemble_function(
     worklist.push_back(func_addr);
 
     while let Some(addr) = worklist.pop_front() {
-        if !visited.insert(addr) {
-            continue;
-        }
         if decoded.len() >= instruction_budget {
             break;
         }
-
-        let offset = match vaddr_to_offset(all_sections, addr) {
-            Some(o) => o as usize,
-            None => continue,
+        let Some(code) = code_at(data, code_sections, addr) else {
+            continue;
         };
 
-        if !is_in_exec_section(exec_sections, addr) {
-            continue;
-        }
-
-        let remaining = data.len().saturating_sub(offset);
-        if remaining == 0 {
-            continue;
-        }
-
-        let slice = &data[offset..];
-        let mut decoder = Decoder::with_ip(bits, slice, addr, DecoderOptions::NONE);
+        let mut decoder = Decoder::with_ip(bits, code, addr, DecoderOptions::NONE);
         let mut instr = Instruction::default();
 
         while decoder.can_decode() && decoded.len() < instruction_budget {
             decoder.decode_out(&mut instr);
             let ip = instr.ip();
 
-            if ip != addr && visited.contains(&ip) {
+            if decoded.contains_key(&ip) || (ip != addr && block_leaders.contains(&ip)) {
                 break;
             }
 
-            if ip != addr && block_leaders.contains(&ip) {
-                break;
-            }
-
-            let fc = instr.flow_control();
-            let mnemonic = format!("{:?}", instr.mnemonic()).to_ascii_lowercase();
-
-            let mut operands_str = String::new();
-            formatter.format(&instr, &mut operands_str);
-            let operands = operands_str
-                .split_once(' ')
-                .map_or(String::new(), |(_, ops)| ops.to_string());
-
-            let instr_bytes =
-                &data[offset + (ip - addr) as usize..offset + (ip - addr) as usize + instr.len()];
-
-            let flow_type = map_flow_control(fc);
+            let fc = flow_control(&instr);
 
             decoded.insert(
                 ip,
                 DecodedInstruction {
-                    info: InstructionInfo {
-                        address: ip,
-                        bytes: instr_bytes.to_vec(),
-                        mnemonic,
-                        operands,
-                        size: instr.len() as u8,
-                        flow_control: flow_type,
-                    },
+                    info: describe(&instr, &code[(ip - addr) as usize..], &mut formatter),
                     next_ip: instr.next_ip(),
                     branch_target: None,
                     fallthrough: None,
@@ -577,23 +556,19 @@ fn build_cfg(blocks: &[BasicBlockInfo]) -> FunctionCfg {
     FunctionCfg { nodes, edges }
 }
 
-fn vaddr_to_offset(sections: &[SectionInfo], vaddr: u64) -> Option<u64> {
-    sections.iter().find_map(|s| {
-        if s.raw_size > 0
-            && vaddr >= s.virtual_address
-            && vaddr < s.virtual_address + s.virtual_size
-        {
-            Some(s.raw_offset + (vaddr - s.virtual_address))
-        } else {
-            None
-        }
-    })
+fn code_at<'a>(data: &'a [u8], code_sections: &[&SectionInfo], vaddr: u64) -> Option<&'a [u8]> {
+    let section = code_sections.iter().find(|s| s.contains_address(vaddr))?;
+    let mapped_size = section.raw_size.min(section.virtual_size);
+    file_range(data, section.raw_offset, mapped_size)
+        .get((vaddr - section.virtual_address) as usize..)
+        .filter(|code| !code.is_empty())
 }
 
-fn is_in_exec_section(exec_sections: &[&SectionInfo], vaddr: u64) -> bool {
-    exec_sections
-        .iter()
-        .any(|s| vaddr >= s.virtual_address && vaddr < s.virtual_address + s.virtual_size)
+fn flow_control(instr: &Instruction) -> FlowControl {
+    if instr.code() == Code::Int_imm8 && SYSTEM_CALL_VECTORS.contains(&instr.immediate8()) {
+        return FlowControl::Call;
+    }
+    instr.flow_control()
 }
 
 fn map_flow_control(fc: FlowControl) -> FlowControlType {
@@ -615,28 +590,27 @@ pub fn disassemble_code(code: &[u8], base_addr: u64, bits: u32) -> Vec<Instructi
 
     while decoder.can_decode() {
         decoder.decode_out(&mut instr);
-        let mnemonic = format!("{:?}", instr.mnemonic()).to_ascii_lowercase();
-
-        let mut full = String::new();
-        formatter.format(&instr, &mut full);
-        let operands = full
-            .split_once(' ')
-            .map_or(String::new(), |(_, ops)| ops.to_string());
-
         let start = (instr.ip() - base_addr) as usize;
-        let bytes = code[start..start + instr.len()].to_vec();
-
-        result.push(InstructionInfo {
-            address: instr.ip(),
-            bytes,
-            mnemonic,
-            operands,
-            size: instr.len() as u8,
-            flow_control: map_flow_control(instr.flow_control()),
-        });
+        result.push(describe(&instr, &code[start..], &mut formatter));
     }
 
     result
+}
+
+fn describe(instr: &Instruction, code: &[u8], formatter: &mut IntelFormatter) -> InstructionInfo {
+    let mut mnemonic = String::new();
+    formatter.format_mnemonic(instr, &mut mnemonic);
+    let mut operands = String::new();
+    formatter.format_all_operands(instr, &mut operands);
+
+    InstructionInfo {
+        address: instr.ip(),
+        bytes: code[..instr.len()].to_vec(),
+        mnemonic,
+        operands,
+        size: instr.len() as u8,
+        flow_control: map_flow_control(flow_control(instr)),
+    }
 }
 
 #[cfg(test)]
@@ -670,6 +644,26 @@ mod tests {
         assert_eq!(instrs[0].mnemonic, "push");
         assert_eq!(instrs[4].mnemonic, "ret");
         assert_eq!(instrs[4].flow_control, FlowControlType::Return);
+    }
+
+    #[test]
+    fn prefixes_belong_to_the_mnemonic_and_operands_stand_alone() {
+        for (code, mnemonic, operands) in [
+            (&[0xA4][..], "movsb", "[rdi],[rsi]"),
+            (&[0xF3, 0xA4], "rep movsb", "[rdi],[rsi]"),
+            (&[0xF0, 0x0F, 0xB1, 0x37], "lock cmpxchg", "[rdi],esi"),
+            (&[0xF2, 0xE9, 0, 0, 0, 0], "bnd jmp", "0000000000001006h"),
+            (&[0x3E, 0xFF, 0xE0], "notrack jmp", "rax"),
+            (&[0xC3], "ret", ""),
+        ] {
+            let standalone = &disassemble_code(code, 0x1000, 64)[0];
+            let function = &disassemble_bytes(code, 64).functions[0];
+            for instruction in [standalone, &function.basic_blocks[0].instructions[0]] {
+                assert_eq!(instruction.mnemonic, mnemonic);
+                assert_eq!(instruction.operands, operands, "{mnemonic}");
+                assert_eq!(instruction.bytes, code, "{mnemonic}");
+            }
+        }
     }
 
     #[test]
@@ -724,6 +718,94 @@ mod tests {
         assert!(!func.cfg.nodes.is_empty(), "CFG should have nodes");
     }
 
+    fn disassemble_bytes(code: &[u8], bits: u32) -> DisassemblyResult {
+        let sections = vec![SectionInfo {
+            name: ".text".into(),
+            virtual_address: 0x1000,
+            virtual_size: code.len() as u64,
+            raw_offset: 0,
+            raw_size: code.len() as u64,
+            permissions: SectionPermissions {
+                read: true,
+                write: false,
+                execute: true,
+            },
+            sha256: String::new(),
+        }];
+        disassemble(code, &sections, bits, 0x1000, &[0x1000])
+    }
+
+    #[test]
+    fn system_call_interrupt_continues_the_function() {
+        const MOV_EAX_1: [u8; 5] = [0xB8, 0x01, 0x00, 0x00, 0x00];
+        const RET: u8 = 0xC3;
+        for vector in [0x80, 0x2E] {
+            let mut code = Vec::new();
+            for _ in 0..2 {
+                code.extend(MOV_EAX_1);
+                code.extend([0xCD, vector]);
+            }
+            code.push(RET);
+            let function = &disassemble_bytes(&code, 32).functions[0];
+
+            assert_eq!(function.instruction_count, 5, "int {vector:#x}");
+            assert_eq!(function.basic_blocks.len(), 1, "int {vector:#x}");
+        }
+    }
+
+    #[test]
+    fn trap_interrupt_ends_the_function() {
+        for trap in [&[0xCC][..], &[0xCD, 0x29], &[0x0F, 0x0B]] {
+            let code = [trap, &[0x90, 0xC3]].concat();
+            let function = &disassemble_bytes(&code, 32).functions[0];
+            assert_eq!(function.instruction_count, 1, "{trap:02x?}");
+        }
+    }
+
+    #[test]
+    fn branches_into_one_long_run_decode_it_once() {
+        const RUN: usize = 4_000;
+        const JE_SIZE: usize = 6;
+        let mut code = Vec::new();
+        for branch in 0..RUN {
+            let distance = RUN * JE_SIZE + branch - (branch + 1) * JE_SIZE;
+            code.extend([0x0F, 0x84]);
+            code.extend((distance as i32).to_le_bytes());
+        }
+        code.resize(code.len() + RUN, 0x90);
+        code.push(0xC3);
+
+        let started = std::time::Instant::now();
+        let function = &disassemble_bytes(&code, 64).functions[0];
+
+        assert_eq!(function.instruction_count, 2 * RUN + 1);
+        assert_eq!(function.basic_blocks.len(), 2 * RUN);
+        assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn decoding_stops_at_the_end_of_the_section() {
+        let mut data = vec![0x90; 8];
+        data.extend([0xC3; 8]);
+        let sections = vec![SectionInfo {
+            name: ".text".into(),
+            virtual_address: 0x1000,
+            virtual_size: 0x1000,
+            raw_offset: 0,
+            raw_size: 8,
+            permissions: SectionPermissions {
+                read: true,
+                write: false,
+                execute: true,
+            },
+            sha256: String::new(),
+        }];
+        let result = disassemble(&data, &sections, 64, 0x1000, &[0x1000, 0x1009]);
+
+        assert_eq!(result.functions.len(), 1);
+        assert_eq!(result.functions[0].instruction_count, 8);
+    }
+
     #[test]
     fn non_x86_returns_empty() {
         let data = vec![0u8; 64];
@@ -767,14 +849,30 @@ mod tests {
         );
         assert!(result.total_instructions > 0);
 
-        let entry_func = result
-            .functions
-            .iter()
-            .find(|f| f.address == result.entry_function_address);
-        assert!(
-            entry_func.is_some() || !result.functions.is_empty(),
-            "should have disassembled functions"
-        );
+        let entry_function = &result.functions[0];
+        assert_eq!(entry_function.address, result.entry_function_address);
+        assert!(entry_function.is_entry_point);
+        let first_instruction = &entry_function.basic_blocks[0].instructions[0];
+        assert_eq!(first_instruction.mnemonic, "xor");
+        assert_eq!(first_instruction.operands, "ebp,ebp");
+    }
+
+    #[test]
+    fn file_without_an_entry_point_lists_only_its_functions() {
+        for (fixture, count) in [("libexports.so", 3), ("macho_object", 10)] {
+            let mut ctx = make_ctx(load_fixture(fixture));
+
+            crate::passes::format::FormatPass.run(&mut ctx).unwrap();
+            DisasmPass.run(&mut ctx).unwrap();
+
+            let functions = ctx.disassembly_result.unwrap().functions;
+            assert_eq!(functions.len(), count, "{fixture}");
+            for function in functions {
+                let address = function.address;
+                assert!(function.instruction_count > 0, "{fixture} {address:#x}");
+                assert!(!function.is_entry_point, "{fixture} {address:#x}");
+            }
+        }
     }
 
     #[test]

@@ -1,7 +1,6 @@
 // ©AngelaMos | 2026
 // BottomTicker.tsx
 
-import { useLayoutEffect, useRef } from 'react'
 import { useTicker } from '@/stores/ticker'
 import { useUIStore } from '@/stores/ui'
 import styles from './BottomTicker.module.scss'
@@ -19,37 +18,39 @@ function measureDuration(el: HTMLDivElement): number {
   return Math.max(MIN_DURATION_S, (w + vw) / TICKER_PX_PER_SECOND)
 }
 
+// The longer the text, the longer a round has to take. Where the strip is
+// depends on the time and the duration, so it would jump if only one changed.
+function keepReadingSpeed(track: HTMLDivElement): () => void {
+  const update = (): void => {
+    const [animation] = track.getAnimations()
+    const progress = animation?.effect?.getComputedTiming().progress ?? 0
+    const seconds = measureDuration(track)
+    track.style.animationDuration = `${seconds}s`
+    if (animation) animation.currentTime = progress * seconds * MS_PER_SECOND
+  }
+
+  update()
+
+  const ro = new ResizeObserver(update)
+  ro.observe(track)
+  window.addEventListener('resize', update)
+
+  return () => {
+    ro.disconnect()
+    window.removeEventListener('resize', update)
+  }
+}
+
 export function BottomTicker(): React.ReactElement | null {
   const items = useTicker((s) => s.items)
   const isPresentation = useUIStore((s) => s.presentationMode)
-  const trackRef = useRef<HTMLDivElement | null>(null)
-
-  useLayoutEffect(() => {
-    const el = trackRef.current
-    if (!el) return
-
-    const update = (): void => {
-      el.style.animationDuration = `${measureDuration(el)}s`
-    }
-
-    update()
-
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-    window.addEventListener('resize', update)
-
-    return () => {
-      ro.disconnect()
-      window.removeEventListener('resize', update)
-    }
-  }, [])
 
   if (isPresentation) return null
   if (items.length === 0) return <div className={styles.ticker} />
 
   return (
     <div className={styles.ticker}>
-      <div ref={trackRef} className={styles.track}>
+      <div ref={keepReadingSpeed} className={styles.track}>
         {Array.from({ length: COPY_COUNT }, (_, r) =>
           items.map((item, i) => (
             <span key={`${item.id}-${r}-${i}`} className={styles.item}>

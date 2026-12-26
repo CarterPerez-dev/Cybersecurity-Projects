@@ -23,10 +23,12 @@ module CRE::Audit
 
     def self.verify(pairs : Array({Bytes, Bytes}), payloads : Array(Bytes)) : Bool
       return false unless pairs.size == payloads.size
+      link = genesis
       pairs.each_with_index do |entry, i|
         prev, current = entry
-        expected = next_hash(prev, payloads[i])
-        return false unless CRE::Crypto::Random.constant_time_equal?(expected, current)
+        return false unless CRE::Crypto::Random.constant_time_equal?(prev, link)
+        return false unless CRE::Crypto::Random.constant_time_equal?(next_hash(prev, payloads[i]), current)
+        link = current
       end
       true
     end

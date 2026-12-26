@@ -1,16 +1,12 @@
 FROM ubuntu:22.04
 
-# MEDIUM: No USER directive - runs as root
-# MEDIUM: Using latest tag implicitly (ubuntu:22.04 is ok, but shows pattern)
-
 RUN apt-get update && \
     apt-get install -y nginx curl && \
     rm -rf /var/lib/apt/lists/*
 
-# HIGH: Installing sudo (not needed in containers)
+# Not checked by docksec: sudo is installed, but no RUN uses it
 RUN apt-get update && apt-get install -y sudo
 
-# Creating files as root
 RUN mkdir -p /app/data && \
     echo "config" > /app/config.txt
 
@@ -19,8 +15,7 @@ RUN chmod +x /app/app.sh
 
 WORKDIR /app
 
-# MEDIUM: No HEALTHCHECK defined
 EXPOSE 8080
 
-# Running as root (uid 0)
+# No USER, so this runs as root, and no HEALTHCHECK
 CMD ["/app/app.sh"]

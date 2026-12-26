@@ -12,14 +12,14 @@ type TypeDescriptor struct {
 	DisabledReason string `json:"disabled_reason,omitempty"`
 }
 
-const mysqlDisabledReason = "Requires direct TCP exposure (port 3306). Not reachable via Cloudflare Tunnel — only enable on a VPS with raw TCP access."
+const mysqlDisabledReason = "Needs the MySQL listener (MYSQL_FAKE_ENABLED=true) and a TCP port attackers can reach. Cloudflare Tunnel does not carry raw TCP."
 
 func TypeDescriptors(mysqlEnabled bool) []TypeDescriptor {
 	descriptors := []TypeDescriptor{
 		{
 			Type:         TypeWebbug,
-			Name:         "Web Bug Pixel",
-			Description:  "1x1 transparent GIF that fires when fetched. Embed in HTML emails or web pages.",
+			Name:         "Web Bug",
+			Description:  "Small visible JPEG that fires when fetched. Embed in HTML emails or web pages.",
 			ArtifactKind: string(KindURL),
 			Enabled:      true,
 		},
@@ -33,7 +33,7 @@ func TypeDescriptors(mysqlEnabled bool) []TypeDescriptor {
 		{
 			Type:         TypeDocx,
 			Name:         "Microsoft Word Document",
-			Description:  "DOCX with an embedded INCLUDEPICTURE field that calls home when the document opens.",
+			Description:  "DOCX whose footer links an image on this server, fetched when the document opens.",
 			ArtifactKind: string(KindFile),
 			Enabled:      true,
 		},

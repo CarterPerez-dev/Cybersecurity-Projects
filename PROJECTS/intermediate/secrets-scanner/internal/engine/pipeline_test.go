@@ -9,7 +9,15 @@ Tests:
   Clean file produces no findings
   Multiple secrets in one file are all detected
   Pre-cancelled context returns an error
-  Deduplication limits repeated identical secrets to one finding per chunk
+  A secret repeated in a file is one finding, at the first line that has it
+  Two scans of the same files report the same findings in the same order
+  A secret in several versions of a file is one finding, of the commit that
+    added it, even if a later commit has an earlier author date, for the rules
+    as well as for the entropy scan
+  Commits of a source that does not number them are ordered by date and SHA
+
+The workers finish in a different order each time. A test that depends on the
+order scans the same files many times over.
 */
 
 package engine
@@ -18,13 +26,18 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/portia/internal/rules"
 	"github.com/CarterPerez-dev/portia/internal/source"
+	"github.com/CarterPerez-dev/portia/pkg/types"
 )
 
 func TestPipelineDirectoryScan(t *testing.T) {
@@ -127,32 +140,160 @@ func TestPipelineContextCancel(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestPipelineDedup(t *testing.T) {
-	t.Parallel()
+const (
+	racyRuns     = 30
+	passwordLine = `password = "xK9mP2vL5nQ8jR3t"` + "\n"
+)
 
+func builtinPipeline() *Pipeline {
 	reg := rules.NewRegistry()
 	rules.RegisterBuiltins(reg)
-	p := NewPipeline(reg)
+	return NewPipeline(reg)
+}
 
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile( //nolint:gosec
-		filepath.Join(dir, "dup.txt"),
-		[]byte(
-			`AKIAIOSFODNN7EXAMPLE`+"\n"+
-				`AKIAIOSFODNN7EXAMPLE`+"\n",
-		),
-		0o644,
-	))
-
-	src := source.NewDirectory(dir, 0, nil)
+func findingsOf(
+	t *testing.T, p *Pipeline, src source.Source,
+) []types.Finding {
+	t.Helper()
 	result, err := p.Run(context.Background(), src)
 	require.NoError(t, err)
+	return result.Findings
+}
 
-	awsCount := 0
-	for _, f := range result.Findings {
-		if f.Secret == "AKIAIOSFODNN7EXAMPLE" { //nolint:gosec
-			awsCount++
+func TestPipelineReportsARepeatedSecretOnceAtItsFirstLine(t *testing.T) {
+	t.Parallel()
+
+	const filler = "x = 1\n"
+	dir := t.TempDir()
+	content := strings.Repeat(filler, 9) + passwordLine +
+		strings.Repeat(filler, 499) + passwordLine +
+		strings.Repeat(filler, 479) + passwordLine
+	for _, name := range []string{"a.py", "b.py"} {
+		require.NoError(t, os.WriteFile(
+			filepath.Join(dir, name), []byte(content), 0o644,
+		))
+	}
+
+	p := builtinPipeline()
+	for range racyRuns {
+		findings := findingsOf(t, p, source.NewDirectory(dir, 0, nil))
+		require.Len(t, findings, 2)
+		for i, file := range []string{"a.py", "b.py"} {
+			require.Equal(t, file, findings[i].FilePath)
+			require.Equal(t, 10, findings[i].LineNumber)
 		}
 	}
-	assert.LessOrEqual(t, awsCount, 2)
+}
+
+func TestPipelineReportsFindingsInAFixedOrder(t *testing.T) {
+	t.Parallel()
+
+	fixtures := filepath.Join("..", "..", "testdata", "fixtures")
+	p := builtinPipeline()
+	first := findingsOf(t, p, source.NewDirectory(fixtures, 0, nil))
+	require.Greater(t, len(first), 2)
+
+	for range racyRuns {
+		again := findingsOf(t, p, source.NewDirectory(fixtures, 0, nil))
+		require.Equal(t, first, again)
+	}
+}
+
+type chunkList []types.Chunk
+
+func (l chunkList) String() string { return "chunks" }
+
+func (l chunkList) TooLarge() int { return 0 }
+
+func (l chunkList) Chunks(
+	ctx context.Context, out chan<- types.Chunk,
+) error {
+	for _, chunk := range l {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case out <- chunk:
+		}
+	}
+	return nil
+}
+
+func TestPipelineOrdersCommitsWithoutAnIndexByDate(t *testing.T) {
+	t.Parallel()
+
+	version := func(sha string, day int) types.Chunk {
+		return types.Chunk{
+			Content: passwordLine, FilePath: "app.py", LineStart: 1,
+			CommitSHA:  sha,
+			CommitDate: time.Date(2024, 1, day, 0, 0, 0, 0, time.UTC),
+		}
+	}
+	p := builtinPipeline()
+	for range racyRuns {
+		findings := findingsOf(t, p, chunkList{
+			version("d", 3), version("c", 2), version("a", 9), version("b", 2),
+		})
+		require.Len(t, findings, 1)
+		require.Equal(t, "b", findings[0].CommitSHA)
+	}
+}
+
+func TestPipelineNamesTheCommitThatAddedASecret(t *testing.T) {
+	t.Parallel()
+
+	for rule, line := range map[string]string{
+		"generic-password":   passwordLine,
+		rules.EntropyRule.ID: "MASTER_KEY=Zk3vQ9xLm2Rt7Yb8Nc4Wd6Hf1Jg5Kp0S\n",
+	} {
+		t.Run(rule, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			commit := committer(t, dir)
+			commit("carol", 1, 1, "x = 1\n")
+			commit("alice", 5, 5, "x = 1\n"+line)
+			commit("rebased-by-bob", 3, 6, "x = 1\n"+line+"y = 2\n")
+			commit("carol", 7, 7, line+"y = 2\n")
+
+			p := builtinPipeline()
+			for range racyRuns {
+				findings := findingsOf(
+					t, p, source.NewGit(dir, "", "", 0, false, 0, nil),
+				)
+				require.Len(t, findings, 1)
+				require.Equal(t, rule, findings[0].RuleID)
+				require.Equal(t, "alice@corp.test", findings[0].Author)
+				require.Equal(t, 2, findings[0].LineNumber)
+			}
+		})
+	}
+}
+
+func committer(
+	t *testing.T, dir string,
+) func(author string, written, committed int, content string) {
+	t.Helper()
+	repo, err := git.PlainInit(dir, false)
+	require.NoError(t, err)
+	tree, err := repo.Worktree()
+	require.NoError(t, err)
+
+	return func(author string, written, committed int, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(
+			filepath.Join(dir, "app.py"), []byte(content), 0o644,
+		))
+		_, err := tree.Add("app.py")
+		require.NoError(t, err)
+		signature := func(day int) *object.Signature {
+			return &object.Signature{
+				Name: author, Email: author + "@corp.test",
+				When: time.Date(2024, 1, day, 0, 0, 0, 0, time.UTC),
+			}
+		}
+		_, err = tree.Commit("edit", &git.CommitOptions{
+			Author: signature(written), Committer: signature(committed),
+		})
+		require.NoError(t, err)
+	}
 }

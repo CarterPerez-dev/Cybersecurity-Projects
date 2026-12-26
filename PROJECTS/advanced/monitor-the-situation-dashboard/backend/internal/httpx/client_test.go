@@ -5,12 +5,14 @@ package httpx_test
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sony/gobreaker/v2"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 
@@ -84,6 +86,108 @@ func TestClient_RetriesOn429WithRetryAfter(t *testing.T) {
 	require.NoError(t, c.GetJSON(ctx, "/", nil, &out))
 	require.True(t, out.Ok)
 	require.EqualValues(t, 2, hits.Load())
+}
+
+func newRefusingServer(
+	t *testing.T,
+	refusals int32,
+	retryAfter string,
+) (srv *httptest.Server, hits *atomic.Int32) {
+	t.Helper()
+	hits = &atomic.Int32{}
+	srv = httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if hits.Add(1) > refusals {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		}),
+	)
+	t.Cleanup(srv.Close)
+	return srv, hits
+}
+
+func TestClient_FailsAtOnceWhileTheUpstreamRefusesRequests(t *testing.T) {
+	const always = math.MaxInt32
+	for name, tc := range map[string]struct {
+		retryAfter string
+		pause      time.Duration
+	}{
+		"for a minute":   {"70", 70 * time.Second},
+		"until midnight": {"54000", time.Hour},
+		"for ages":       {"99999999999999", time.Hour},
+		"until a date": {
+			time.Now().UTC().AddDate(1, 0, 0).Format(http.TimeFormat),
+			time.Hour,
+		},
+		"without saying when":  {"", 5 * time.Minute},
+		"until a time gone by": {"-60", 5 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, hits := newRefusingServer(t, always, tc.retryAfter)
+			c := httpx.New(httpx.Config{
+				Name:            "refused",
+				BaseURL:         srv.URL,
+				Rate:            rate.Inf,
+				MaxRetryElapsed: 100 * time.Millisecond,
+			})
+			ctx, cancel := context.WithTimeout(
+				context.Background(), 20*time.Second)
+			defer cancel()
+
+			var out struct{}
+			var refusal *httpx.RateLimitError
+			require.ErrorAs(t, c.GetJSON(ctx, "/", nil, &out), &refusal)
+			require.WithinDuration(t,
+				time.Now().Add(tc.pause), refusal.Until, 20*time.Second)
+
+			requests := hits.Load()
+			require.ErrorAs(t, c.GetJSON(ctx, "/", nil, &out), &refusal)
+			require.Equal(t, requests, hits.Load())
+		})
+	}
+}
+
+func TestClient_AsksAgainOnceTheRefusalIsOver(t *testing.T) {
+	srv, hits := newRefusingServer(t, 1, "1")
+	c := httpx.New(httpx.Config{
+		Name:            "recovers",
+		BaseURL:         srv.URL,
+		Rate:            rate.Inf,
+		MaxRetryElapsed: 100 * time.Millisecond,
+	})
+
+	var out struct{}
+	require.Error(t, c.GetJSON(context.Background(), "/", nil, &out))
+	require.Eventually(t, func() bool {
+		return c.GetJSON(context.Background(), "/", nil, &out) == nil
+	}, 20*time.Second, 50*time.Millisecond)
+	require.EqualValues(t, 2, hits.Load())
+}
+
+func TestClient_FailsAtOnceWhileTheBreakerIsOpen(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	c := httpx.New(httpx.Config{
+		Name:                     "gone",
+		BaseURL:                  gone.URL,
+		Rate:                     rate.Inf,
+		ConsecutiveFailureBudget: 1,
+		BreakerTimeout:           time.Hour,
+		MaxRetryElapsed:          time.Hour,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	var out struct{}
+	for range 2 {
+		require.ErrorIs(t,
+			c.GetJSON(ctx, "/", nil, &out), gobreaker.ErrOpenState)
+	}
 }
 
 func TestClient_RetriesOn5xx(t *testing.T) {

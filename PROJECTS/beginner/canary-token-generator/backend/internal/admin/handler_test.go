@@ -439,6 +439,55 @@ func TestAdmin_DisableToken_HappyPath(t *testing.T) {
 	require.Equal(t, []string{"disok0001a"}, repo.disabledCalls)
 }
 
+func TestAdmin_EnableToken_ReversesDisable(t *testing.T) {
+	repo := newFakeTokenRepo()
+	repo.tokens = []token.Token{
+		seedToken("enaok0001a", token.TypeWebbug, token.ChannelWebhook),
+	}
+	h := admin.NewHandler(
+		repo,
+		&fakeEventRepo{},
+		fakeURLBuilder{},
+		quietLogger(),
+	)
+	r := newRouter(h)
+
+	for _, step := range []struct {
+		action  string
+		enabled bool
+	}{
+		{"disable", false},
+		{"enable", true},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(
+			http.MethodPost,
+			"/tokens/enaok0001a/"+step.action,
+			nil,
+		))
+		require.Equal(t, http.StatusNoContent, w.Code, step.action)
+		require.Equal(t, step.enabled, repo.tokens[0].Enabled)
+	}
+}
+
+func TestAdmin_EnableToken_NotFound_404(t *testing.T) {
+	h := admin.NewHandler(
+		newFakeTokenRepo(),
+		&fakeEventRepo{},
+		fakeURLBuilder{},
+		quietLogger(),
+	)
+
+	w := httptest.NewRecorder()
+	newRouter(h).ServeHTTP(w, httptest.NewRequest(
+		http.MethodPost,
+		"/tokens/missing/enable",
+		nil,
+	))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Contains(t, w.Body.String(), `"NOT_FOUND"`)
+}
+
 func TestAdmin_DisableToken_NotFound_404(t *testing.T) {
 	repo := newFakeTokenRepo()
 	h := admin.NewHandler(

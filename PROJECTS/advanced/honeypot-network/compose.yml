@@ -1,6 +1,8 @@
 # ©AngelaMos | 2026
 # compose.yml
 
+name: honeypot-network
+
 services:
   postgres:
     image: postgres:18-alpine
@@ -11,18 +13,20 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-hive}
     volumes:
       - pgdata:/var/lib/postgresql
+    # Over TCP, because the image prepares the database with a server that
+    # listens on the Unix socket only.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hive}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-hive}"]
       interval: 5s
       timeout: 5s
       retries: 5
 
   redis:
-    image: redis:8.0-alpine
+    build:
+      context: .
+      dockerfile: infra/docker/redis.dockerfile
     restart: unless-stopped
-    command: redis-server /usr/local/etc/redis/redis.conf
     volumes:
-      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
       - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -35,23 +39,39 @@ services:
       context: .
       dockerfile: infra/docker/go.prod.dockerfile
     restart: unless-stopped
+    stop_grace_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     environment:
+      GOMEMLIMIT: 448MiB
       HIVE_DATABASE_URL: postgres://${POSTGRES_USER:-hive}:${POSTGRES_PASSWORD:-hive}@postgres:5432/${POSTGRES_DB:-hive}?sslmode=disable
       HIVE_REDIS_URL: redis://redis:6379
       HIVE_SENSOR_ID: ${HIVE_SENSOR_ID:-hive-01}
       HIVE_SENSOR_REGION: ${HIVE_SENSOR_REGION:-local}
       HIVE_LOG_LEVEL: ${HIVE_LOG_LEVEL:-info}
-      HIVE_GEOIP_DB_PATH: /usr/share/GeoIP/GeoLite2-City.mmdb
-      HIVE_CORS_ORIGINS: ${HIVE_CORS_ORIGINS:-http://localhost,http://localhost:3000}
+      HIVE_API_HOST: 0.0.0.0
+      HIVE_CORS_ORIGINS: ${HIVE_CORS_ORIGINS:-http://localhost,http://localhost:3000,http://localhost:7119}
+      HIVE_SSH_ENABLED: ${HIVE_SSH_ENABLED:-true}
+      HIVE_HTTP_ENABLED: ${HIVE_HTTP_ENABLED:-true}
+      HIVE_FTP_ENABLED: ${HIVE_FTP_ENABLED:-true}
+      HIVE_SMB_ENABLED: ${HIVE_SMB_ENABLED:-true}
+      HIVE_MYSQL_ENABLED: ${HIVE_MYSQL_ENABLED:-true}
+      HIVE_REDIS_ENABLED: ${HIVE_REDIS_ENABLED:-true}
+      HIVE_FTP_PASSIVE_IP: ${HIVE_FTP_PASSIVE_IP:-}
+      HIVE_FTP_PASSIVE_PORTS: ${HIVE_FTP_PASSIVE_PORTS:-21280-21299}
     ports:
       - "${HIVE_SSH_PORT:-2211}:2222"
       - "${HIVE_HTTP_PORT:-8055}:8080"
       - "${HIVE_FTP_PORT:-21272}:2121"
+      - "${HIVE_FTP_PASSIVE_PORTS:-21280-21299}:${HIVE_FTP_PASSIVE_PORTS:-21280-21299}"
       - "${HIVE_SMB_PORT:-46353}:4450"
       - "${HIVE_MYSQL_PORT:-33077}:3307"
       - "${HIVE_REDIS_PORT:-44801}:6380"
@@ -68,7 +88,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "${DASHBOARD_PORT:-7119}:80"
+      - "127.0.0.1:${DASHBOARD_PORT:-7119}:80"
 
 volumes:
   pgdata:

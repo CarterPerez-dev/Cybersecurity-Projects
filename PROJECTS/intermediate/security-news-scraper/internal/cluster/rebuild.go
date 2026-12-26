@@ -4,6 +4,8 @@
 package cluster
 
 import (
+	"context"
+
 	"github.com/CarterPerez-dev/nadezhda/internal/store"
 )
 
@@ -13,7 +15,7 @@ type Stats struct {
 	LargestSize int
 }
 
-func Rebuild(st *store.Store, jaccardThreshold float64, windowSeconds, sinceUnix int64) (Stats, error) {
+func Rebuild(ctx context.Context, st *store.Store, jaccardThreshold float64, windowSeconds, sinceUnix int64) (Stats, error) {
 	candidates, err := st.ClusterCandidates(sinceUnix)
 	if err != nil {
 		return Stats{}, err
@@ -28,7 +30,10 @@ func Rebuild(st *store.Store, jaccardThreshold float64, windowSeconds, sinceUnix
 		items[i] = Item{ID: c.ID, SourceID: c.SourceID, Title: c.Title, Time: c.Time, CVEs: cveMap[c.ID]}
 	}
 
-	clusters := Compute(items, jaccardThreshold, windowSeconds)
+	clusters, err := Compute(ctx, items, jaccardThreshold, windowSeconds)
+	if err != nil {
+		return Stats{}, err
+	}
 
 	rows := make([]store.ClusterRow, len(clusters))
 	stats := Stats{Total: len(clusters)}

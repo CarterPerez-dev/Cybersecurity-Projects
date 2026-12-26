@@ -2,17 +2,15 @@
 // CVEVelocityPanel.tsx
 
 import { useMemo } from 'react'
-import { useCveData } from '@/api/hooks'
+import { useCollectorStatus, useCveData, useCveVelocity } from '@/api/hooks'
 import type { CveEvent } from '@/api/types'
-import { useFreshness } from '@/stores/freshness'
 import styles from './CVEVelocityPanel.module.scss'
 import { Panel } from './Panel'
 import { KPI } from './shared/KPI'
 import { Sparkline } from './shared/Sparkline'
 
-const RECENT_ROW_LIMIT = 5
-const SPARKLINE_HOURS = 24
-const STALE_AFTER_MS = 900_000
+const CVE_ROW_LIMIT = 5
+const UNSCORED = -1
 const SPARKLINE_WIDTH = 280
 const SPARKLINE_HEIGHT = 28
 const MS_PER_HOUR = 3_600_000
@@ -21,29 +19,13 @@ const HOURS_PER_DAY = 24
 
 export function CVEVelocityPanel(): React.ReactElement {
   const { items } = useCveData()
-  const nowMinute = Math.floor(Date.now() / MS_PER_MINUTE) * MS_PER_MINUTE
-
-  const counts = useMemo(() => {
-    return {
-      h1: countWithin(items, 1, nowMinute),
-      h6: countWithin(items, 6, nowMinute),
-      h24: countWithin(items, SPARKLINE_HOURS, nowMinute),
-    }
-  }, [items, nowMinute])
-
-  const hourly = useMemo(
-    () => hourlyBuckets(items, SPARKLINE_HOURS, nowMinute),
-    [items, nowMinute]
+  const hourly = useCveVelocity()
+  const { isStale, lastTickAt } = useCollectorStatus('cve')
+  const likeliest = useMemo(
+    () => [...items].sort(byExploitLikelihood).slice(0, CVE_ROW_LIMIT),
+    [items]
   )
-
-  const recent = items.slice(0, RECENT_ROW_LIMIT)
   const now = Date.now()
-
-  const lastTickAt = useFreshness((s) => s.ts.cve)
-  const isStale =
-    items.length === 0
-      ? undefined
-      : lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
 
   return (
     <Panel
@@ -58,13 +40,13 @@ export function CVEVelocityPanel(): React.ReactElement {
       batch
     >
       <div className={styles.kpis}>
-        <KPI label="1H" value={counts.h1} />
-        <KPI label="6H" value={counts.h6} />
-        <KPI label="24H" value={counts.h24} />
+        <KPI label="1H" value={countLast(hourly, 1)} />
+        <KPI label="6H" value={countLast(hourly, 6)} />
+        <KPI label="24H" value={countLast(hourly, HOURS_PER_DAY)} />
       </div>
       <div className={styles.spark}>
         <Sparkline
-          data={hourly}
+          data={hourly ?? []}
           width={SPARKLINE_WIDTH}
           height={SPARKLINE_HEIGHT}
         />
@@ -79,9 +61,16 @@ export function CVEVelocityPanel(): React.ReactElement {
           </tr>
         </thead>
         <tbody>
-          {recent.map((c) => (
+          {likeliest.map((c) => (
             <tr key={c.CveID}>
-              <td className={styles.cveId}>{c.CveID}</td>
+              <td className={styles.cveId}>
+                {c.CveID}
+                {c.InKEV && (
+                  <span className={styles.kev} title="In the CISA KEV catalog">
+                    KEV
+                  </span>
+                )}
+              </td>
               <td className={styles.severity}>{c.Severity}</td>
               <td className={styles.epss}>{fmtEpss(c.EPSSPercentile)}</td>
               <td className={styles.ago}>{fmtAgo(c.Published, now)}</td>
@@ -95,26 +84,13 @@ export function CVEVelocityPanel(): React.ReactElement {
 
 CVEVelocityPanel.displayName = 'CVEVelocityPanel'
 
-function countWithin(items: CveEvent[], hours: number, now: number): number {
-  const cutoff = now - hours * MS_PER_HOUR
-  return items.reduce((acc, item) => {
-    const ts = parseTs(item.Published)
-    return ts !== null && ts >= cutoff ? acc + 1 : acc
-  }, 0)
+function byExploitLikelihood(a: CveEvent, b: CveEvent): number {
+  return (b.EPSSPercentile ?? UNSCORED) - (a.EPSSPercentile ?? UNSCORED)
 }
 
-function hourlyBuckets(items: CveEvent[], hours: number, now: number): number[] {
-  const buckets = new Array<number>(hours).fill(0)
-  for (const item of items) {
-    const ts = parseTs(item.Published)
-    if (ts === null) continue
-    const hoursAgo = Math.floor((now - ts) / MS_PER_HOUR)
-    if (hoursAgo >= 0 && hoursAgo < hours) {
-      const idx = hours - 1 - hoursAgo
-      buckets[idx] = (buckets[idx] ?? 0) + 1
-    }
-  }
-  return buckets
+function countLast(hourly: number[] | undefined, hours: number): number | string {
+  if (!hourly) return '—'
+  return hourly.slice(-hours).reduce((sum, count) => sum + count, 0)
 }
 
 function parseTs(iso: string): number | null {

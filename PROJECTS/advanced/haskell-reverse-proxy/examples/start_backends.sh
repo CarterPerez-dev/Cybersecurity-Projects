@@ -9,15 +9,15 @@ pkill -f "test_backend_multi.py" || true
 echo "Starting 3 test backends..."
 
 # Start backend on port 8000
-python3 "$SCRIPT_DIR/test_backend_multi.py" 8000 > /tmp/backend-8000.log 2>&1 &
+python3 -u "$SCRIPT_DIR/test_backend_multi.py" 8000 > /tmp/backend-8000.log 2>&1 &
 echo "Backend 1 started on port 8000 (PID: $!)"
 
 # Start backend on port 8001
-python3 "$SCRIPT_DIR/test_backend_multi.py" 8001 > /tmp/backend-8001.log 2>&1 &
+python3 -u "$SCRIPT_DIR/test_backend_multi.py" 8001 > /tmp/backend-8001.log 2>&1 &
 echo "Backend 2 started on port 8001 (PID: $!)"
 
 # Start backend on port 8002
-python3 "$SCRIPT_DIR/test_backend_multi.py" 8002 > /tmp/backend-8002.log 2>&1 &
+python3 -u "$SCRIPT_DIR/test_backend_multi.py" 8002 > /tmp/backend-8002.log 2>&1 &
 echo "Backend 3 started on port 8002 (PID: $!)"
 
 echo ""

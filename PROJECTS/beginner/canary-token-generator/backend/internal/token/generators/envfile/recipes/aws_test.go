@@ -44,15 +44,17 @@ func TestAWSRecipe_GeneratesExpectedKeys(t *testing.T) {
 	}
 }
 
-func TestAWSRecipe_AccessKeyMatchesAKIAFormat(t *testing.T) {
-	lines := recipes.AWS{}.Generate()
-	byKey := linesByKey(t, lines)
-	require.Regexp(
-		t,
-		`^AKIA[A-Z0-9]{16}$`,
-		byKey["AWS_ACCESS_KEY_ID"].Value,
-		"AWS_ACCESS_KEY_ID must match the AKIA + 16 base32-upper-alnum format gitleaks expects",
-	)
+func TestAWSRecipe_AccessKeyIsAlwaysBase32(t *testing.T) {
+	const samples = 200
+	for range samples {
+		byKey := linesByKey(t, recipes.AWS{}.Generate())
+		require.Regexp(
+			t,
+			`^AKIA[A-Z2-7]{16}$`,
+			byKey["AWS_ACCESS_KEY_ID"].Value,
+			"scanners such as gitleaks ignore a key ID with any other character",
+		)
+	}
 }
 
 func TestAWSRecipe_SecretAccessKeyIsBase64Like(t *testing.T) {

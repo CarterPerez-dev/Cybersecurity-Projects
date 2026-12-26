@@ -28,13 +28,18 @@ const (
 	DefaultMySQLPort = 3307
 	DefaultRedisPort = 6380
 	DefaultAPIPort   = 8000
+	DefaultAPIHost   = "127.0.0.1"
+
+	DefaultFTPPassiveFirst = 21280
+	DefaultFTPPassiveLast  = 21299
 )
 
 const (
-	SSHBanner   = "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5"
-	HTTPServer  = "Apache/2.4.57 (Ubuntu)"
+	SSHBanner   = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10"
+	HTTPServer  = "Apache/2.4.52 (Ubuntu)"
+	PHPVersion  = "PHP/8.1.2-1ubuntu2.19"
 	FTPBanner   = "220 ProFTPD 1.3.8b Server ready."
-	MySQLBanner = "5.7.42-0ubuntu0.18.04.1"
+	MySQLBanner = "5.7.42"
 	RedisBanner = "7.0.11"
 	SMBDialect  = "SMB 2.1"
 )
@@ -59,16 +64,19 @@ const SSHMOTDTemplate = "Welcome to Ubuntu 22.04.4 LTS (GNU/Linux 5.15.0-105-gen
 const SchemaVersion = 1
 
 const (
-	DefaultDBPoolMin     = 2
-	DefaultDBPoolMax     = 10
-	DefaultDBTimeout     = 30 * time.Second
-	DefaultDBIdleTimeout = 5 * time.Minute
+	DefaultDBPoolMin         = 2
+	DefaultDBPoolMax         = 10
+	DefaultDBTimeout         = 30 * time.Second
+	DefaultDBIdleTimeout     = 5 * time.Minute
+	DefaultPartitionMonths   = 3
+	DefaultPartitionInterval = 24 * time.Hour
 )
 
 const (
-	DefaultRedisStreamKey = "honeypot:events"
-	DefaultRedisMaxLen    = 100000
-	DefaultRedisTTL       = 24 * time.Hour
+	DefaultRedisStreamKey     = "honeypot:events"
+	DefaultRedisMaxLen        = 100000
+	DefaultRedisTTL           = 24 * time.Hour
+	DefaultStreamDrainTimeout = time.Second
 )
 
 const (
@@ -78,23 +86,45 @@ const (
 )
 
 const (
+	DefaultEventRate  = 50
+	DefaultEventBurst = 200
+	DefaultEventUnit  = 4 << 10
+)
+
+const (
+	DefaultMaxLineLength    = 8 << 10
+	DefaultMaxPathLength    = 4 << 10
+	DefaultMaxRecordingSize = 1 << 20
+	DefaultMaxIndexedSize   = 2 << 10
+	DefaultMaxQueuedBytes   = 32 << 20
+	DefaultMaxSSHSessions   = 10
+	DefaultMaxConnections   = 10
+)
+
+const (
 	DefaultMaxUploadSize   = 1 << 20
 	DefaultSessionTimeout  = 30 * time.Minute
+	DefaultLoginTimeout    = time.Minute
+	DefaultIdleTimeout     = 5 * time.Minute
+	DefaultTransferTimeout = time.Minute
 	DefaultShutdownTimeout = 10 * time.Second
+	DefaultAPIDrainTimeout = 2 * time.Second
 	DefaultReadTimeout     = 30 * time.Second
 	DefaultWriteTimeout    = 30 * time.Second
 )
 
 const (
-	DefaultEventBusBuffer   = 10000
-	DefaultProcessorWorkers = 4
+	DefaultEventBusBuffer     = 10000
+	DefaultProcessorWorkers   = 4
+	DefaultDropReportInterval = 10 * time.Second
 )
 
 const (
-	DefaultReplayDir   = "/data/replays"
-	DefaultGeoIPPath   = "/usr/share/GeoIP/GeoLite2-City.mmdb"
-	DefaultHostKeyPath = "data/hostkey_ed25519"
-	DefaultConfigPath  = "config.yaml"
+	DefaultReplayDir    = "data/replays"
+	DefaultGeoIPPath    = "/usr/share/GeoIP/GeoLite2-City.mmdb"
+	DefaultGeoIPASNPath = "/usr/share/GeoIP/GeoLite2-ASN.mmdb"
+	DefaultHostKeyPath  = "data/hostkey_ed25519"
+	DefaultConfigPath   = "config.yaml"
 )
 
 const (

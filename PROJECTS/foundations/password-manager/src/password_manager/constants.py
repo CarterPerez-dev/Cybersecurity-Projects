@@ -15,9 +15,9 @@ Three big buckets live here
 
 1. Crypto parameters — sizes and tuning knobs for Argon2id (the key
    derivation function) and AES-256-GCM (the encryption). These are
-   chosen based on current OWASP and NIST guidance. If you ever
-   need to bump them in five years, you change them HERE and nowhere
-   else
+   chosen based on RFC 9106 and current OWASP and NIST guidance. If
+   you ever need to bump them in five years, you change them HERE and
+   nowhere else
 
 2. Vault file format — the schema version, JSON keys, and default
    file location. Storing the format version means future versions
@@ -47,14 +47,19 @@ from typing import Final
 # It is deliberately slow and memory-hungry to defeat brute-force
 # attacks. These three knobs control HOW slow and HOW memory-hungry
 #
-# These values are informed by the OWASP Password Storage Cheat
-# Sheet, but tuned for a single-user local password manager. OWASP's
-# server-oriented configurations use parallelism=1 because a server
-# parallelizes ACROSS many simultaneous logins. We use parallelism=4
-# because a single user benefits from the speedup on their own
-# machine — and an attacker gets the same speedup, so the security
-# trade-off is net-neutral. Memory at 64 MiB is comfortably above
-# every OWASP profile, which is what makes GPU brute-force expensive
+# Together with the salt and key sizes below, these values are exactly
+# the second recommended option of RFC 9106, the Argon2 specification.
+# Its first option needs 2 GiB of memory for every unlock, which is a
+# lot to ask of a small machine
+#
+# The OWASP Password Storage Cheat Sheet is another common reference.
+# Its server-oriented configurations use parallelism=1 because a
+# server parallelizes ACROSS many simultaneous logins. We use
+# parallelism=4, which spreads the same amount of work over four
+# cores. That makes one unlock faster for a single user, and it does
+# not help an attacker, who keeps every core busy with other guesses
+# anyway. Memory at 64 MiB is comfortably above every OWASP profile,
+# which is what makes GPU brute-force expensive
 
 # Number of passes Argon2 makes over its memory buffer
 # More passes = slower derivation = harder to brute-force
@@ -84,9 +89,24 @@ SALT_LENGTH_BYTES: Final[int] = 16
 #   - parallelism >= 1: at least one lane
 #   - memory_cost >= 8 * parallelism: Argon2's hard floor (each lane
 #     needs at least 8 KiB of memory to function)
+#   - salt >= 8 bytes: Argon2 refuses to run with less
 ARGON2_TIME_COST_MIN: Final[int] = 1
 ARGON2_PARALLELISM_MIN: Final[int] = 1
 ARGON2_MEMORY_KIB_PER_LANE_MIN: Final[int] = 8
+SALT_LENGTH_BYTES_MIN: Final[int] = 8
+
+# Upper limits for the same three knobs. Opening a vault means doing
+# whatever work the file asks for, BEFORE we know whether the password
+# is right. Without a limit, a damaged or hostile file could ask for
+# terabytes of memory
+#
+# The exact numbers are our choice, not a rule of Argon2. They only
+# have to leave room for every sensible setting. The most expensive
+# one that RFC 9106 recommends uses 1 pass, 2 GiB of memory, and
+# 4 lanes
+ARGON2_TIME_COST_MAX: Final[int] = 1024
+ARGON2_PARALLELISM_MAX: Final[int] = 255
+ARGON2_MEMORY_KIB_MAX: Final[int] = 4 * 1024 * 1024  # 4 GiB
 
 
 # =============================================================================
@@ -165,6 +185,14 @@ CIPHER_NAME_AES_256_GCM: Final[str] = "aes-256-gcm"
 # the vault file the moment we create it
 VAULT_FILE_MODE: Final[int] = 0o600
 
+# Directory mode: 0o700 means "only the owner can look inside or enter."
+# The file mode above protects what is IN the vault. It cannot hide the
+# vault itself: whoever may list the directory sees that the file
+# exists, how large it is, and when it was last changed. We use this
+# mode when we create the directory. One that already exists keeps the
+# mode it has, because it may hold other things than our vault
+VAULT_DIRECTORY_MODE: Final[int] = 0o700
+
 # Default location: ~/.password-vault/vault.json
 # Path.home() resolves to /home/<user> on Linux, C:/Users/<user>
 # on Windows, /Users/<user> on macOS
@@ -191,8 +219,14 @@ MINIMUM_GENERATED_PASSWORD_LENGTH: Final[int] = 8
 # should pick something much longer. We reject anything shorter
 # than this to prevent the obvious footgun of an empty or trivial
 # master password silently "encrypting" the vault under no real
-# secret. 8 mirrors NIST SP 800-63B's minimum for memorized secrets
-MINIMUM_MASTER_PASSWORD_LENGTH: Final[int] = 8
+# secret
+#
+# 15 is what NIST SP 800-63B-4 requires of a password that is used on
+# its own. The guideline does allow 8 characters, but only next to a
+# second factor, such as a code from your phone. We have no second
+# factor. We check the length of NEW master passwords only, so a vault
+# that already has a shorter one still opens
+MINIMUM_MASTER_PASSWORD_LENGTH: Final[int] = 15
 
 # Character pools the generator can pick from
 LOWERCASE_LETTERS: Final[str] = "abcdefghijklmnopqrstuvwxyz"
@@ -200,8 +234,9 @@ UPPERCASE_LETTERS: Final[str] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 DIGITS: Final[str] = "0123456789"
 
 # Symbols deliberately exclude characters that confuse copy-paste
-# (quotes, backticks) or get eaten by shells (backslash, dollar)
-SAFE_SYMBOLS: Final[str] = "!@#$%^&*()-_=+[]{};:,.<>/?"
+# (quotes, space) or that a shell replaces even inside double quotes
+# (backtick, backslash, dollar, exclamation mark)
+SAFE_SYMBOLS: Final[str] = "@#%^&*()-_=+[]{};:,.<>/?"
 
 
 # =============================================================================
@@ -222,6 +257,17 @@ PROMPT_ENTRY_NOTES: Final[str] = "Notes (optional, press Enter to skip): "
 MSG_VAULT_CREATED: Final[str] = "Vault created at {path}"
 MSG_VAULT_ALREADY_EXISTS: Final[str] = "Vault already exists at {path}"
 MSG_VAULT_NOT_FOUND: Final[str] = ("No vault at {path}. Run `pv init` to create one")
+MSG_VAULT_NOT_OPENED: Final[str] = "Could not open the vault: {reason}"
+MSG_VAULT_CHANGED: Final[str] = (
+    "The vault file changed while this command was running, "
+    "so nothing was saved. Run the command again"
+)
+MSG_VAULT_NOT_CREATED: Final[str] = "Could not create the vault: {reason}"
+MSG_VAULT_NOT_SAVED: Final[str] = (
+    "Could not save the vault: {reason}. The file on disk is still intact"
+)
+MSG_GENERATED_PASSWORD: Final[str] = "Generated password:"
+MSG_ENTRY_PASSWORD: Final[str] = "Password:"
 MSG_ENTRY_ADDED: Final[str] = "Added entry: {name}"
 MSG_ENTRY_DELETED: Final[str] = "Deleted entry: {name}"
 MSG_ENTRY_NOT_FOUND: Final[str] = "No entry named: {name}"

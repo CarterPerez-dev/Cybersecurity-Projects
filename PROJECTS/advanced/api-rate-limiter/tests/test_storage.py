@@ -9,6 +9,7 @@ Tests:
   Sliding window increment and state retrieval
   Token bucket consume, refill, and state
   LRU eviction when max keys is reached
+  Length of the keys that client input ends up in
   Background cleanup of expired entries
   create_storage() factory function
   Concurrent access safety under asyncio
@@ -17,16 +18,33 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
+from typing import Any
 
 import pytest
+import time_machine
+from fastapi import Request
 
-from fastapi_420.storage import MemoryStorage, create_storage
-from fastapi_420.config import StorageSettings
-from fastapi_420.types import StorageType
+from fastapi_420.algorithms import create_algorithm
+from fastapi_420.limiter import RateLimiter
+from fastapi_420.storage import MemoryStorage, Storage, create_storage
+from fastapi_420.storage.memory import WindowEntry
+from fastapi_420.config import (
+    FingerprintSettings,
+    RateLimiterSettings,
+    StorageSettings,
+)
+from fastapi_420.types import Algorithm, StorageType
 
 from tests.conftest import (
+    ALGORITHMS,
     WINDOW_MINUTE,
+    RequestFactory,
+    RuleFactory,
 )
+
+
+LONG_TEXT = "x" * 8192
 
 
 class TestMemoryStorageBasic:
@@ -170,8 +188,6 @@ class TestMemoryStorageSlidingWindow:
 
         prev_key = f"{key}:{previous_window}"
 
-        storage._windows[prev_key] = storage._windows.__class__().__class__
-        from fastapi_420.storage.memory import WindowEntry
         storage._windows[prev_key] = WindowEntry(
             count = 50,
             window_start = previous_window,
@@ -186,6 +202,7 @@ class TestMemoryStorageSlidingWindow:
         )
 
         assert result.allowed is True
+        assert result.remaining == limit - 50 // 2 - 1
         await storage.close()
 
 
@@ -293,30 +310,128 @@ class TestMemoryStorageMaxKeys:
     Tests for key eviction when max_keys is exceeded
     """
     @pytest.mark.asyncio
-    async def test_max_keys_eviction(self) -> None:
+    @pytest.mark.parametrize("algorithm", ALGORITHMS)
+    async def test_max_keys_eviction(self, algorithm: Algorithm) -> None:
         storage = MemoryStorage(max_keys = 5)
+        rule = RuleFactory.per_minute(100)
 
         for i in range(10):
-            await storage.increment(f"key_{i}", WINDOW_MINUTE, 100)
+            await create_algorithm(algorithm).check(storage, f"key_{i}", rule)
 
-        assert len(storage._windows) <= 6
+        assert len(storage._windows) + len(storage._buckets) == 5
 
         await storage.close()
 
     @pytest.mark.asyncio
-    async def test_lru_eviction_order(self) -> None:
+    @pytest.mark.usefixtures("frozen_time")
+    @pytest.mark.parametrize("algorithm", ALGORITHMS)
+    async def test_least_recently_used_key_is_evicted(
+        self,
+        algorithm: Algorithm,
+    ) -> None:
         storage = MemoryStorage(max_keys = 3)
+        algo = create_algorithm(algorithm)
+        rule = RuleFactory.per_minute(1)
 
-        await storage.increment("key_a", WINDOW_MINUTE, 100)
-        await storage.increment("key_b", WINDOW_MINUTE, 100)
-        await storage.increment("key_c", WINDOW_MINUTE, 100)
-
-        await storage.increment("key_d", WINDOW_MINUTE, 100)
-
-        keys = list(storage._windows.keys())
-        assert not any("key_a" in k for k in keys)
-
+        for key in ("blocked", "idle", "other", "blocked", "new"):
+            await algo.check(storage, key, rule)
+        blocked = await algo.check(storage, "blocked", rule)
+        idle = await algo.check(storage, "idle", rule)
         await storage.close()
+
+        assert (blocked.allowed, idle.allowed) == (False, True)
+
+
+class TestKeyLength:
+    """
+    Tests that a client cannot make its counters expensive to store
+    """
+    @staticmethod
+    async def count_key_characters(
+        request: Request,
+        key_func: Callable[[Request],
+                           str] | None = None,
+    ) -> int:
+        """
+        Send one request and measure the longest key it leaves behind
+        """
+        storage = MemoryStorage()
+        settings = RateLimiterSettings(
+            fingerprint = FingerprintSettings(IP_LIMIT_MULTIPLIER = 2)
+        )
+        limiter = RateLimiter(settings, storage)
+        await limiter.check(request, "5/minute", key_func = key_func)
+        longest = max(len(key) for key in storage._windows)
+        await limiter.close()
+        return longest
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "request_options",
+        [
+            {
+                "headers": {
+                    "user-agent": LONG_TEXT
+                }
+            },
+            {
+                "path": f"/static/{LONG_TEXT}"
+            },
+        ],
+        ids = ["user agent",
+               "path"],
+    )
+    async def test_long_input_does_not_make_a_long_key(
+        self,
+        request_options: dict[str,
+                              Any],
+    ) -> None:
+        request = RequestFactory.create(**request_options)
+
+        assert await self.count_key_characters(request) < 512
+
+    @pytest.mark.asyncio
+    async def test_key_function_does_not_make_a_long_key(self) -> None:
+        length = await self.count_key_characters(
+            RequestFactory.create(),
+            key_func = lambda _: LONG_TEXT,
+        )
+
+        assert length < 512
+
+    @pytest.mark.asyncio
+    async def test_long_input_still_tells_clients_apart(self) -> None:
+        limiter = RateLimiter(storage = MemoryStorage())
+
+        results = [
+            await limiter.check(
+                RequestFactory.create(headers = {"x-name": name}),
+                "1/minute",
+                key_func = lambda request: LONG_TEXT + request.headers["x-name"],
+                raise_on_limit = False,
+            ) for name in ("a", "b", "a")
+        ]
+        await limiter.close()
+
+        assert [result.allowed for result in results] == [True, True, False]
+
+    @pytest.mark.asyncio
+    async def test_text_that_cannot_be_encoded_is_counted(
+        self,
+        storage: Storage,
+    ) -> None:
+        limiter = RateLimiter(storage = storage)
+
+        results = [
+            await limiter.check(
+                RequestFactory.create(),
+                "1/minute",
+                key_func = lambda _: "\ud800",
+                raise_on_limit = False,
+            ) for _ in range(2)
+        ]
+
+        assert [result.allowed for result in results] == [True, False]
 
 
 class TestMemoryStorageCleanup:
@@ -327,7 +442,6 @@ class TestMemoryStorageCleanup:
     async def test_cleanup_expired_entries(self) -> None:
         storage = MemoryStorage(cleanup_interval = 60)
 
-        from fastapi_420.storage.memory import WindowEntry
         storage._windows["expired_key"] = WindowEntry(
             count = 10,
             window_start = 1,
@@ -364,6 +478,27 @@ class TestMemoryStorageCleanup:
         await storage.close()
 
         assert storage._cleanup_task is None
+
+    @pytest.mark.asyncio
+    async def test_limiter_forgets_old_clients_after_every_start(
+        self,
+        frozen_time: time_machine.Traveller,
+    ) -> None:
+        storage = MemoryStorage(cleanup_interval = 0)
+        limiter = RateLimiter(RateLimiterSettings(), storage)
+        counters = []
+
+        for _ in range(2):
+            await limiter.init()
+            await limiter.check(RequestFactory.create(), "5/minute")
+            counters.append(len(storage._windows))
+
+            frozen_time.shift(2 * WINDOW_MINUTE + 1)
+            await asyncio.sleep(0.01)
+            counters.append(len(storage._windows))
+            await limiter.close()
+
+        assert counters == [1, 0, 1, 0]
 
 
 class TestStorageFactory:

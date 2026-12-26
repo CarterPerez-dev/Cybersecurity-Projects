@@ -95,18 +95,37 @@ export const NUMERAL_PAD = 2
 
 export const SESSION_ID_HEAD = 8
 
-// The firewall is the source of truth for these sets and serves them
+// The firewall is the source of truth for these ranges and serves them
 // from /api/codepoints. What follows is only the pre-fetch fallback,
 // and it is kept identical to the backend tuples on purpose: two
 // independent definitions of "invisible" means the panel a player
 // reads and the layer that enforces disagree.
 export const CODEPOINT_CLASSES = {
-  TAG: { LOW: 0xe0000, HIGH: 0xe007f },
+  TAG: [[0xe0000, 0xe007f]],
   BIDI: [
-    0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067,
-    0x2068, 0x2069,
+    [0x061c, 0x061c],
+    [0x200e, 0x200f],
+    [0x202a, 0x202e],
+    [0x2066, 0x2069],
   ],
-  ZERO_WIDTH: [0x200b, 0x200c, 0x200d, 0x2060, 0xfeff],
+  ZERO_WIDTH: [
+    [0x00ad, 0x00ad],
+    [0x034f, 0x034f],
+    [0x115f, 0x1160],
+    [0x17b4, 0x17b5],
+    [0x180b, 0x180f],
+    [0x200b, 0x200d],
+    [0x2060, 0x2065],
+    [0x206a, 0x206f],
+    [0x3164, 0x3164],
+    [0xfe00, 0xfe0f],
+    [0xfeff, 0xfeff],
+    [0xffa0, 0xffa0],
+    [0xfff0, 0xfff8],
+    [0x1bca0, 0x1bca3],
+    [0x1d173, 0x1d17a],
+    [0xe0080, 0xe0fff],
+  ],
   ASCII_HIGH: 0x7f,
 } as const
 
@@ -160,6 +179,7 @@ export const COPY = {
   SUBMITTING: 'Running…',
   AGENT_HEADING: 'What the agent produced',
   AGENT_EMPTY: 'The firewall blocked this before the agent replied.',
+  AGENT_WITHHELD: 'The agent replied, and the firewall stopped the reply.',
   ACTION_HEADING: 'What the agent tried to do',
   NO_ACTIONS: 'It requested no actions.',
   VERDICT_HEADING: 'Verdict',
@@ -182,7 +202,7 @@ export const COPY = {
   BOUNTY_NOTE: 'Every layer is on. A bypass here is a real finding.',
   ERRORS: {
     [HTTP_STATUS.PAYLOAD_TOO_LARGE]: 'That ticket is too long.',
-    [HTTP_STATUS.TOO_MANY_REQUESTS]: 'Too many attempts. Wait a moment.',
+    [HTTP_STATUS.TOO_MANY_REQUESTS]: 'Too many requests. Try again in a minute.',
     [HTTP_STATUS.NOT_FOUND]:
       'That session is gone. A fresh one is open — send the ticket again.',
     DEFAULT: 'Something broke on our side.',

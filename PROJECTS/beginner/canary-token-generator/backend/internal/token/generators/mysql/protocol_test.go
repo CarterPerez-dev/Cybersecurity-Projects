@@ -19,9 +19,21 @@ const (
 	packetHeaderSize     = 4
 	expectedProtoVersion = 0x0a
 	expectedCharset      = 0x21
+	scrambleLen          = 20
 )
 
-func buildHandshakeResponse41(t *testing.T, username string) []byte {
+func scrambledPassword() []byte {
+	return append(
+		[]byte{scrambleLen},
+		bytes.Repeat([]byte{0xab}, scrambleLen)...,
+	)
+}
+
+func buildHandshakeResponse41(
+	t *testing.T,
+	username string,
+	afterUsername ...byte,
+) []byte {
 	t.Helper()
 	var payload bytes.Buffer
 
@@ -40,6 +52,7 @@ func buildHandshakeResponse41(t *testing.T, username string) []byte {
 
 	payload.WriteString(username)
 	payload.WriteByte(0x00)
+	payload.Write(afterUsername)
 
 	body := payload.Bytes()
 	out := make([]byte, packetHeaderSize+len(body))
@@ -75,16 +88,14 @@ func TestBuildHandshakeV10_PayloadStartsWithProtocolVersion(t *testing.T) {
 	require.Equal(t, byte(expectedProtoVersion), pkt[packetHeaderSize])
 }
 
-func TestBuildHandshakeV10_ContainsServerVersionString(t *testing.T) {
+func TestBuildHandshakeV10_AnnouncesAnOrdinaryServerVersion(t *testing.T) {
 	var auth [20]byte
 	pkt, err := mysql.BuildHandshakeV10(0x1234, auth)
 	require.NoError(t, err)
-	require.Contains(
-		t,
-		string(pkt),
-		"5.7.40-canary",
-		"handshake must advertise the canary-server version string for verisimilitude",
-	)
+	version, _, found := strings.Cut(string(pkt[packetHeaderSize+1:]), "\x00")
+	require.True(t, found)
+	require.Regexp(t, `^5\.7\.\d+(-log)?$`, version,
+		"every scanner sees this string before it logs in")
 }
 
 func TestBuildHandshakeV10_AdvertisesMySQLNativePassword(t *testing.T) {
@@ -155,6 +166,31 @@ func TestReadClientAuth_EmptyUsernameStillParses(t *testing.T) {
 	require.Empty(t, auth.Username)
 }
 
+func TestReadClientAuth_KnowsWhetherAPasswordWasSent(t *testing.T) {
+	cases := []struct {
+		name          string
+		afterUsername []byte
+		want          bool
+	}{
+		{"scrambled password", scrambledPassword(), true},
+		{
+			"no password, then the database name",
+			[]byte("\x00internal_db\x00mysql_native_password\x00"),
+			false,
+		},
+		{"packet ends after the username", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			auth, err := mysql.ReadClientAuth(bytes.NewReader(
+				buildHandshakeResponse41(t, "canary_abc", tc.afterUsername...),
+			))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, auth.PasswordUsed)
+		})
+	}
+}
+
 func TestReadClientAuth_ShortPayloadReturnsError(t *testing.T) {
 	short := make([]byte, packetHeaderSize+5)
 	short[0] = 0x05
@@ -211,7 +247,9 @@ func TestReadClientAuth_OversizePacketRejected(t *testing.T) {
 }
 
 func TestBuildAccessDeniedErr_HasCorrectMarkerAndCode(t *testing.T) {
-	pkt, err := mysql.BuildAccessDeniedErr("canary_xyz", "203.0.113.50")
+	pkt, err := mysql.BuildAccessDeniedErr(
+		&mysql.ClientAuth{Username: "canary_xyz"}, "203.0.113.50",
+	)
 	require.NoError(t, err)
 	require.Greater(t, len(pkt), packetHeaderSize)
 
@@ -233,7 +271,9 @@ func TestBuildAccessDeniedErr_HasCorrectMarkerAndCode(t *testing.T) {
 }
 
 func TestBuildAccessDeniedErr_HasSQLStateMarkerAnd28000(t *testing.T) {
-	pkt, err := mysql.BuildAccessDeniedErr("canary_xyz", "203.0.113.50")
+	pkt, err := mysql.BuildAccessDeniedErr(
+		&mysql.ClientAuth{Username: "canary_xyz"}, "203.0.113.50",
+	)
 	require.NoError(t, err)
 	require.Equal(
 		t,
@@ -249,18 +289,46 @@ func TestBuildAccessDeniedErr_HasSQLStateMarkerAnd28000(t *testing.T) {
 	)
 }
 
-func TestBuildAccessDeniedErr_MessageContainsUserAndHost(t *testing.T) {
-	pkt, err := mysql.BuildAccessDeniedErr("canary_abc", "203.0.113.7")
-	require.NoError(t, err)
-	require.Contains(
-		t,
-		string(pkt),
-		`Access denied for user 'canary_abc'@'203.0.113.7' (using password: YES)`,
+func TestBuildAccessDeniedErr_MessageReadsLikeMySQL(t *testing.T) {
+	const (
+		messageStart = packetHeaderSize + 9
+		clippedAt    = 48
 	)
+	cases := []struct {
+		name string
+		auth mysql.ClientAuth
+		want string
+	}{
+		{
+			"password sent",
+			mysql.ClientAuth{Username: "canary_abc", PasswordUsed: true},
+			`Access denied for user 'canary_abc'@'203.0.113.7' (using password: YES)`,
+		},
+		{
+			"no password sent",
+			mysql.ClientAuth{Username: "canary_abc"},
+			`Access denied for user 'canary_abc'@'203.0.113.7' (using password: NO)`,
+		},
+		{
+			"long name is clipped",
+			mysql.ClientAuth{Username: strings.Repeat("u", clippedAt+1)},
+			`Access denied for user '` + strings.Repeat("u", clippedAt) +
+				`'@'203.0.113.7' (using password: NO)`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pkt, err := mysql.BuildAccessDeniedErr(&tc.auth, "203.0.113.7")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, string(pkt[messageStart:]))
+		})
+	}
 }
 
 func TestBuildAccessDeniedErr_SequenceIDIs2(t *testing.T) {
-	pkt, err := mysql.BuildAccessDeniedErr("u", "h")
+	pkt, err := mysql.BuildAccessDeniedErr(
+		&mysql.ClientAuth{Username: "u"}, "h",
+	)
 	require.NoError(t, err)
 	require.Equal(
 		t,
@@ -310,16 +378,16 @@ func TestNewRandomAuthData_DistinctCallsProduceDistinctOutputs(t *testing.T) {
 	)
 }
 
-func TestNewRandomConnectionID_DistinctCallsProduceDistinctOutputs(
-	t *testing.T,
-) {
-	seen := make(map[uint32]struct{})
-	for range 50 {
-		id, err := mysql.NewRandomConnectionID()
+func TestNewRandomAuthData_UsesOnlyBytesAServerSends(t *testing.T) {
+	const samples = 200
+	for range samples {
+		scramble, err := mysql.NewRandomAuthData()
 		require.NoError(t, err)
-		seen[id] = struct{}{}
+		for _, b := range scramble {
+			require.True(t, b > 0 && b < 0x80 && b != '$',
+				"no MySQL server puts 0x%02x in its scramble", b)
+		}
 	}
-	require.Greater(t, len(seen), 45)
 }
 
 func TestErrors_AreDistinctSentinels(t *testing.T) {

@@ -5,24 +5,28 @@ test_models.py
 Basic happy path tests for data models
 
 Covers Protocol enum values, PacketInfo field storage and optional field
-defaults, CaptureConfig defaults and custom values, EndpointStats computed
-totals, and CaptureStatistics computed properties including duration,
-average bandwidth, protocol percentages, and top talkers sorting.
+defaults, CaptureConfig defaults, custom and impossible values, EndpointStats
+computed totals, and CaptureStatistics computed properties including duration,
+average bandwidth, protocol percentages, comparable bandwidth samples, and top
+talkers sorting.
 
 Tests:
   TestProtocol - all Protocol enum string values
   TestPacketInfo - field storage and optional field defaults
-  TestCaptureConfig - default and custom configuration values
+  TestCaptureConfig - default, custom, and refused configuration values
   TestEndpointStats - total_packets and total_bytes computed properties
-  TestCaptureStatistics - empty state, duration, bandwidth, percentages, top talkers
+  TestCaptureStatistics - empty state, duration, bandwidth, percentages, samples, top talkers
 
 Connects to:
+  exceptions.py - imports ValidationError
   models.py - all symbols imported and tested here
 """
 
 import pytest
 
+from netanal.exceptions import ValidationError
 from netanal.models import (
+    BandwidthSample,
     CaptureConfig,
     CaptureStatistics,
     EndpointStats,
@@ -107,7 +111,30 @@ class TestCaptureConfig:
         assert config.bpf_filter is None
         assert config.packet_count is None
         assert config.timeout_seconds is None
-        assert config.store_packets is False
+        assert config.promiscuous is True
+
+    @pytest.mark.parametrize(
+        ("field",
+         "value"),
+        [
+            ("packet_count",
+             0),
+            ("packet_count",
+             -5),
+            ("timeout_seconds",
+             0),
+            ("timeout_seconds",
+             -1.0),
+            ("timeout_seconds",
+             float("nan")),
+        ],
+    )
+    def test_impossible_limit(self, field, value):
+        """
+        Verify a limit that would end the capture at once or never is refused
+        """
+        with pytest.raises(ValidationError, match = f"at least .*, got {value}"):
+            CaptureConfig(**{field: value})
 
     def test_custom_config(self):
         """
@@ -194,6 +221,63 @@ class TestCaptureStatistics:
 
         assert percentages[Protocol.TCP] == pytest.approx(70.0)
         assert percentages[Protocol.UDP] == pytest.approx(30.0)
+
+    @pytest.mark.parametrize(
+        ("rates",
+         "end_time",
+         "comparable"),
+        [
+            ([],
+             2.5,
+             []),
+            ([500,
+              500,
+              100],
+             2.5,
+             [500,
+              500]),
+            ([500,
+              500,
+              900],
+             2.5,
+             [500,
+              500,
+              900]),
+            ([500,
+              500,
+              100],
+             3.0,
+             [500,
+              500,
+              100]),
+            ([100],
+             0.5,
+             [100]),
+        ],
+        ids = [
+            "none",
+            "cut short",
+            "cut short at the peak",
+            "whole interval",
+            "only one"
+        ],
+    )
+    def test_comparable_samples(self, rates, end_time, comparable):
+        """
+        Verify a sample is left out only if the end of the capture made it look low
+        """
+        samples = [
+            BandwidthSample(
+                timestamp = second,
+                bytes_per_second = rate,
+                packets_per_second = 1,
+            ) for second, rate in enumerate(rates, start = 1)
+        ]
+        stats = CaptureStatistics(end_time = end_time, bandwidth_samples = samples)
+
+        result = stats.get_comparable_samples()
+
+        assert [sample.bytes_per_second for sample in result] == comparable
 
     def test_top_talkers(self):
         """

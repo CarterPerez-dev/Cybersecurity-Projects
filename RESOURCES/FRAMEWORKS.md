@@ -8,14 +8,14 @@ The National Institute of Standards and Technology (NIST) publishes comprehensiv
 
 ### Core Frameworks
 
-- [NIST Cybersecurity Framework](https://www.nist.gov/cyberframework) - Framework for improving critical infrastructure cybersecurity
+- [NIST Cybersecurity Framework](https://www.nist.gov/cyberframework) - Framework for managing cybersecurity risk in all organizations
 - [NIST Privacy Framework](https://www.nist.gov/privacy-framework) - Privacy risk management framework
 - [NIST 800-37 Risk Management Framework](https://csrc.nist.gov/publications/detail/sp/800-37/rev-2/final) - RMF for information systems and organizations
 
 ### Security Controls
 
 - [NIST 800-53 Security Controls](https://csrc.nist.gov/publications/detail/sp/800-53/rev-5/final) - Security and privacy controls for information systems
-- [NIST 800-171](https://csrc.nist.gov/publications/detail/sp/800-171/rev-2/final) - Protecting Controlled Unclassified Information (CUI)
+- [NIST 800-171](https://csrc.nist.gov/pubs/sp/800/171/r3/final) - Protecting Controlled Unclassified Information (CUI)
 
 ### Risk Management
 
@@ -23,8 +23,8 @@ The National Institute of Standards and Technology (NIST) publishes comprehensiv
 
 ### Specialized Guidelines
 
-- [NIST 800-61 Incident Handling Guide](https://csrc.nist.gov/publications/detail/sp/800-61/rev-2/final) - Computer security incident handling
-- [NIST 800-63 Digital Identity Guidelines](https://pages.nist.gov/800-63-3/) - Digital identity framework
+- [NIST 800-61 Incident Response Recommendations](https://csrc.nist.gov/pubs/sp/800/61/r3/final) - Incident response as part of cybersecurity risk management
+- [NIST 800-63 Digital Identity Guidelines](https://pages.nist.gov/800-63-4/) - Digital identity framework
 - [NIST 800-207 Zero Trust Architecture](https://csrc.nist.gov/publications/detail/sp/800-207/final) - Zero trust security model
 - [NIST 800-218 Secure Software Development Framework](https://csrc.nist.gov/publications/detail/sp/800-218/final) - Secure SDLC practices
 
@@ -37,13 +37,13 @@ International Organization for Standardization (ISO) and International Electrote
 ### Information Security Management
 
 - [ISO/IEC 27001](https://www.iso.org/isoiec-27001-information-security.html) - Information security management systems (ISMS) requirements
-- [ISO/IEC 27002](https://www.iso.org/standard/73906.html) - Code of practice for information security controls
+- [ISO/IEC 27002](https://www.iso.org/standard/75652.html) - Information security controls
 
 ### Specialized ISO Standards
 
-- [ISO/IEC 27032](https://www.iso.org/standard/44375.html) - Guidelines for cybersecurity
-- [ISO/IEC 27033](https://www.iso.org/standard/63411.html) - Network security management
-- [ISO/IEC 27034](https://www.iso.org/standard/44379.html) - Application security guidelines
+- [ISO/IEC 27032](https://www.iso.org/standard/76070.html) - Guidelines for Internet security
+- [ISO/IEC 27033](https://www.iso.org/standard/63461.html) - Network security management
+- [ISO/IEC 27034](https://www.iso.org/standard/44378.html) - Application security guidelines
 - [ISO 22301](https://www.iso.org/iso-22301-business-continuity.html) - Business continuity management systems
 
 ---
@@ -54,7 +54,6 @@ International Organization for Standardization (ISO) and International Electrote
 
 **MITRE Corporation:**
 - [MITRE ATT&CK Framework](https://attack.mitre.org/) - Adversary tactics, techniques, and common knowledge
-- [MITRE Shield](https://shield.mitre.org/) - Active defense knowledge base
 - [MITRE Engage](https://engage.mitre.org/) - Framework for adversary engagement operations
 
 **Attack Models:**
@@ -92,7 +91,7 @@ International Organization for Standardization (ISO) and International Electrote
   - Applies to all entities that store, process, or transmit cardholder data
 
 **Banking & Finance:**
-- [SOX (Sarbanes-Oxley Act)](https://www.sarbanes-oxley-101.com/sarbanes-oxley-compliance.htm) - Financial reporting and IT controls
+- [SOX (Sarbanes-Oxley Act)](https://www.govinfo.gov/app/details/COMPS-1883) - Financial reporting and IT controls
 - [GLBA (Gramm-Leach-Bliley Act)](https://www.ftc.gov/business-guidance/privacy-security/gramm-leach-bliley-act) - Financial privacy requirements
 
 ### Healthcare
@@ -106,12 +105,12 @@ International Organization for Standardization (ISO) and International Electrote
 
 **International:**
 - [GDPR (General Data Protection Regulation)](https://gdpr.eu/) - European Union data protection and privacy
-  - Applies to all organizations processing EU citizen data
+  - Applies to organizations in the EU and to others that target or monitor people in the EU
   - Data protection by design and default
 
 **United States:**
 - [CCPA (California Consumer Privacy Act)](https://oag.ca.gov/privacy/ccpa) - California privacy law
-- [CPRA (California Privacy Rights Act)](https://cpra.ca.gov/) - Enhanced California privacy protections
+- [CPRA (California Privacy Rights Act)](https://cppa.ca.gov/regulations/) - Enhanced California privacy protections
 
 **Canada:**
 - [PIPEDA](https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/) - Personal Information Protection and Electronic Documents Act
@@ -119,18 +118,18 @@ International Organization for Standardization (ISO) and International Electrote
 ### Federal & Government
 
 **United States Federal:**
-- [FISMA (Federal Information Security Management Act)](https://www.cisa.gov/fisma) - Federal information security requirements
+- [FISMA (Federal Information Security Modernization Act)](https://www.cisa.gov/topics/cyber-threats-and-advisories/federal-information-security-modernization-act) - Federal information security requirements
 - [FedRAMP (Federal Risk and Authorization Management Program)](https://www.fedramp.gov/) - Cloud security assessment for federal agencies
 - [NIST SP 800-53](https://csrc.nist.gov/publications/detail/sp/800-53/rev-5/final) - Security controls for federal systems
 
 **Defense:**
-- [CMMC (Cybersecurity Maturity Model Certification)](https://www.acq.osd.mil/cmmc/) - DoD cybersecurity framework
-  - Required for defense contractors
+- [CMMC (Cybersecurity Maturity Model Certification)](https://dowcio.war.gov/CMMC/) - DoD cybersecurity framework
+  - Required for defense contractors (since July 2026 only self-assessments at Levels 1 and 2)
   - Tiered maturity model (Levels 1-3)
 
 ### Industry Standards
 
-- [SOC 2 Type II](https://www.vanta.com/products/soc-2) - Service Organization Control 2
+- [SOC 2 Type II](https://www.vanta.com/products/soc-2) - System and Organization Controls 2
   - Trust Services Criteria: Security, Availability, Processing Integrity, Confidentiality, Privacy
   - Common for SaaS and cloud service providers
 
@@ -141,10 +140,9 @@ International Organization for Standardization (ISO) and International Electrote
 ### Response Methodologies
 
 **NIST Incident Response:**
-- Preparation
-- Detection and Analysis
-- Containment, Eradication, and Recovery
-- Post-Incident Activity
+- Preparation (Govern, Identify, Protect)
+- Incident Response (Detect, Respond, Recover)
+- Lessons Learned (Identify: Improvement)
 
 **SANS Incident Response:**
 - Preparation
@@ -161,12 +159,12 @@ International Organization for Standardization (ISO) and International Electrote
 ### Enterprise Risk
 
 - [ISO 31000](https://www.iso.org/iso-31000-risk-management.html) - Risk management guidelines
-- [COSO ERM Framework](https://www.coso.org/guidance-on-enterprise-risk-management) - Enterprise risk management
+- [COSO ERM Framework](https://www.coso.org/guidance-erm) - Enterprise risk management
 - [FAIR (Factor Analysis of Information Risk)](https://www.fairinstitute.org/) - Quantitative risk analysis
 
 ### IT Risk
 
-- [OCTAVE (Operationally Critical Threat, Asset, and Vulnerability Evaluation)](https://insights.sei.cmu.edu/library/octave-threat-based-risk-assessment/) - Risk-based strategic assessment
+- [OCTAVE (Operationally Critical Threat, Asset, and Vulnerability Evaluation)](https://www.sei.cmu.edu/library/octave-related-assets/) - Risk-based strategic assessment
 - [NIST RMF](https://csrc.nist.gov/projects/risk-management/about-rmf) - Risk Management Framework for information systems
 
 ---
@@ -177,7 +175,7 @@ International Organization for Standardization (ISO) and International Electrote
 
 - [SABSA (Sherwood Applied Business Security Architecture)](https://sabsa.org/) - Business-driven security architecture framework
 - [TOGAF (The Open Group Architecture Framework)](https://www.opengroup.org/togaf) - Enterprise architecture methodology
-- [Zachman Framework](https://www.zachman.com/about-the-zachman-framework) - Enterprise architecture framework
+- [Zachman Framework](https://zachman-feac.com/zachman/about-the-zachman-framework) - Enterprise architecture framework
 
 ### Zero Trust
 
@@ -192,12 +190,12 @@ International Organization for Standardization (ISO) and International Electrote
 ### Critical Infrastructure
 
 - [NERC CIP](https://www.nerc.com/pa/Stand/Pages/CIPstandards.aspx) - North American Electric Reliability Corporation Critical Infrastructure Protection
-- [TSA Security Directives](https://www.tsa.gov/for-industry/security-directives) - Transportation security requirements
+- [TSA Security Directives](https://www.tsa.gov/sd-and-ea) - Transportation security requirements
 
 ### Manufacturing & IoT
 
 - [IEC 62443](https://www.isa.org/standards-and-publications/isa-standards/isa-iec-62443-series-of-standards) - Industrial automation and control systems security
-- [NIST Cybersecurity for IoT](https://www.nist.gov/programs-projects/nist-cybersecurity-iot-program) - IoT security guidance
+- [NIST Cybersecurity for IoT](https://www.nist.gov/itl/applied-cybersecurity/nist-cybersecurity-iot-program) - IoT security guidance
 
 ---
 
@@ -205,9 +203,9 @@ International Organization for Standardization (ISO) and International Electrote
 
 ### Vulnerability Databases
 
-- [CVE (Common Vulnerabilities and Exposures)](https://cve.mitre.org/) - Vulnerability naming standard
+- [CVE (Common Vulnerabilities and Exposures)](https://www.cve.org/) - Vulnerability naming standard
 - [NVD (National Vulnerability Database)](https://nvd.nist.gov/) - US government vulnerability database
-- [CWE (Common Weakness Enumeration)](https://cwe.mitre.org/) - Software security weakness taxonomy
+- [CWE (Common Weakness Enumeration)](https://cwe.mitre.org/) - Software and hardware weakness taxonomy
 
 ### Scoring Systems
 
@@ -220,7 +218,7 @@ International Organization for Standardization (ISO) and International Electrote
 
 ### Incident Documentation
 
-- [VERIS (Vocabulary for Event Recording and Incident Sharing)](http://veriscommunity.net/) - Framework for describing security incidents
+- [VERIS (Vocabulary for Event Recording and Incident Sharing)](https://verisframework.org/) - Framework for describing security incidents
 - [STIX/TAXII](https://oasis-open.github.io/cti-documentation/) - Structured Threat Information Expression / Trusted Automated Exchange of Intelligence Information
 
 ---
@@ -230,7 +228,7 @@ International Organization for Standardization (ISO) and International Electrote
 ### Security Maturity
 
 - [OWASP SAMM](https://owaspsamm.org/) - Software Assurance Maturity Model
-- [CMMC](https://www.acq.osd.mil/cmmc/) - Cybersecurity Maturity Model Certification
+- [CMMC](https://dowcio.war.gov/CMMC/) - Cybersecurity Maturity Model Certification
 - [C2M2 (Cybersecurity Capability Maturity Model)](https://www.energy.gov/ceser/cybersecurity-capability-maturity-model-c2m2) - Energy sector cybersecurity maturity
 
 ### Governance Maturity
@@ -245,13 +243,13 @@ International Organization for Standardization (ISO) and International Electrote
 
 ### Framework Implementation Guides
 
-- [NIST Cybersecurity Framework Implementation Guide](https://www.nist.gov/cyberframework/getting-started)
+- [NIST Cybersecurity Framework Implementation Guide](https://www.nist.gov/cyberframework/quick-start-guides)
 - [CIS Controls Implementation Groups](https://www.cisecurity.org/controls/cis-controls-implementation-groups)
-- [ISO 27001 Implementation Guide](https://www.iso.org/standard/73906.html)
+- [ISO 27001 Implementation Guide](https://www.iso.org/standard/63417.html)
 
 ### Framework Mapping
 
-- [NIST-to-ISO Mapping](https://www.nist.gov/cyberframework/nist-cybersecurity-framework-and-iso-27001)
+- [NIST-to-ISO Mapping](https://www.nist.gov/cyberframework/informative-references)
 - [CIS Controls to NIST CSF Mapping](https://www.cisecurity.org/controls/cis-controls-navigator)
 
 ---

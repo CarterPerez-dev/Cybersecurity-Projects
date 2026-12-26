@@ -38,10 +38,10 @@ services:
     restart: unless-stopped
 
   nginx:
-    image: nginx:1.29-alpine
+    image: nginx:1.31-alpine
     container_name: rveng-nginx-dev
     ports:
-      - "${NGINX_HOST_PORT:-8791}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-8791}:80"
     volumes:
       - ./infra/nginx/dev.nginx:/etc/nginx/nginx.conf:ro
     depends_on:

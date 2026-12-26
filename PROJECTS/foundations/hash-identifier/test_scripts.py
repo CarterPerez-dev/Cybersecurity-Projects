@@ -1,0 +1,452 @@
+"""
+©AngelaMos | 2026
+test_scripts.py
+
+Tests for the shell half of the project: install.sh and `just run`
+
+New to the project? Read test_hash_identifier.py first and come back
+later. This file exists because a broken install script stops a
+beginner before the first hash is ever identified
+
+────────────────────────────────────────────────────────────────────
+How you test a script that installs software
+────────────────────────────────────────────────────────────────────
+Not on your own machine. Every install.sh test builds a PRETEND
+COMPUTER in a temporary folder: a fresh home directory, plus one
+folder of commands that is the only thing on its PATH. uv, just, and
+curl are tiny stand-ins, so nothing is downloaded and nothing on your
+real machine changes. The install.sh that runs is the real one
+
+The `just run` tests need no pretending. They call the real recipe,
+exactly like you do
+"""
+
+# Standard library: `os.environ` is the set of environment variables
+# our own process got, and `os.name` tells Windows from everything else.
+import os
+
+# Standard library: `shutil.which("just")` answers "where is this
+# command?", or None when it is not installed.
+import shutil
+
+# Standard library: starts other programs and captures what they print.
+import subprocess
+
+# Standard library: `sys.prefix` is the folder of the virtual
+# environment these tests run in.
+import sys
+
+# Standard library: reads TOML, the file format of uv.lock.
+import tomllib
+
+# Standard library: file paths as objects.
+from pathlib import Path
+
+# Third-party: the test runner.
+import pytest
+
+
+PROJECT = Path(__file__).parent
+MD5_SAMPLE = "5f4dcc3b5aa765d61d8327deb882cf99"
+BCRYPT_SAMPLE = "$2b$12$EixZaYVK1fsbw1ZfbX3OXePaWxn96p36WQoeG6Lruj3vjPGga31lW"
+
+# =============================================================================
+# just run
+# =============================================================================
+
+needs_just = pytest.mark.skipif(
+    not (shutil.which("just") and shutil.which("uv")),
+    reason = "just and uv are not installed",
+)
+
+
+def just_run(*arguments: str) -> subprocess.CompletedProcess[str]:
+    """
+    Call the real `just run` recipe with these arguments after it
+    """
+    command = ["just", "run", *arguments]
+    environment = os.environ | {
+        # Use the environment we are already in, and do not reinstall it
+        "UV_PROJECT_ENVIRONMENT": sys.prefix,
+        "UV_NO_SYNC": "1",
+        # Tell rich it is printing to a wide screen with no color support,
+        # so no color code or line break lands in the middle of a hash
+        "TTY_COMPATIBLE": "0",
+        "COLUMNS": "200",
+    }
+    return subprocess.run(
+        command,
+        cwd = PROJECT,
+        env = environment,
+        capture_output = True,
+        text = True,
+        check = False,
+    )
+
+
+@needs_just
+def test_just_run_shows_the_help_page() -> None:
+    """
+    `just run -- --help` reaches the tool as an option, not as a hash
+    """
+    result = just_run("--", "--help")
+    assert result.returncode == 0
+    assert "Identify a hash string by prefix" in result.stdout
+
+
+@needs_just
+@pytest.mark.parametrize("typed", [f"-- --top 1 {MD5_SAMPLE}", f"-- {MD5_SAMPLE} -n 1"])
+def test_just_run_accepts_options(typed: str) -> None:
+    """
+    Options work before and after the hash
+    """
+    result = just_run(*typed.split())
+    assert result.returncode == 0
+    assert "MD5" in result.stdout
+    assert "NTLM" not in result.stdout
+
+
+@needs_just
+@pytest.mark.parametrize("typed", ["", "--"])
+def test_just_run_without_a_hash_explains_itself(typed: str) -> None:
+    """
+    No hash means usage instructions, with or without the `--`
+    """
+    result = just_run(*typed.split())
+    assert result.returncode == 0
+    assert "Usage: just run -- <hash>" in result.stdout
+
+
+@needs_just
+def test_just_run_does_not_expand_dollar_signs() -> None:
+    """
+    The hash arrives with every `$` still in it
+    """
+    result = just_run("--", BCRYPT_SAMPLE)
+    assert result.returncode == 0
+    assert BCRYPT_SAMPLE in result.stdout
+
+
+@needs_just
+def test_just_run_does_not_execute_the_hash() -> None:
+    """
+    A line break in the text does not turn the rest of it into a command
+
+    The text may come out of a file somebody else wrote, so this is the
+    difference between looking at a hash and running a stranger's code
+    """
+    result = just_run("--", "$6$salt$hash\necho this line ran #")
+    assert "this line ran" not in result.stdout.splitlines()
+    # The tool got all of it, and spells the line break out as `\n`
+    assert r"$6$salt$hash\necho this line ran #" in result.stdout
+
+
+# =============================================================================
+# install.sh
+# =============================================================================
+
+needs_unix = pytest.mark.skipif(
+    os.name == "nt",
+    reason = "the pretend computer needs a Unix system (use WSL)",
+)
+
+# The ordinary commands our scripts use. The pretend computer borrows
+# these from the real one
+SYSTEM_COMMANDS = ("basename", "bash", "cat", "chmod", "dirname", "grep", "mkdir", "sh")
+
+# A stand-in command that repeats what it was told to do
+ECHO = '#!/bin/sh\necho "$(basename "$0") $*"\n'
+
+# `uname` prints the name of the operating system. These two stand-ins
+# let us test the Mac branch on Linux and the other way round
+LINUX = "#!/bin/sh\necho Linux\n"
+MAC = "#!/bin/sh\necho Darwin\n"
+
+# A stand-in for curl. The real one downloads the install scripts of uv
+# and just. This one prints a script that creates a stand-in uv or just.
+# Like the real scripts, just's refuses to overwrite an existing copy
+CURL = """#!/bin/sh
+case "$*" in
+    *astral.sh/uv*) name=uv ;;
+    *just.systems*) name=just; echo '[ ! -e "$HOME/.local/bin/just" ] || exit 1' ;;
+    *) exit 0 ;;
+esac
+cat <<EOF
+mkdir -p "$HOME/.local/bin"
+echo '#!/bin/sh' > "$HOME/.local/bin/$name"
+chmod +x "$HOME/.local/bin/$name"
+EOF
+"""
+
+# Plenty of startup files mention our folder in a comment, which does
+# nothing. The installer must not mistake that for the real thing
+STARTUP_FILE = "# export PATH=$HOME/.local/bin:$PATH\n"
+
+FIND_BOTH = "command -v uv; command -v just"
+
+
+def add_command(computer: Path, name: str, script: str = ECHO) -> None:
+    """
+    Put an executable script on the PATH of the pretend computer
+    """
+    command = computer / "bin" / name
+    command.write_text(script)
+    command.chmod(0o755)
+
+
+def run_on(
+    computer: Path,
+    *command: str,
+    shell: str = "/bin/bash",
+) -> subprocess.CompletedProcess[str]:
+    """
+    Run a command on the pretend computer, as if typed into its terminal
+    """
+    environment = {
+        "HOME": str(computer / "home"),
+        "PATH": str(computer / "bin"),
+        "SHELL": shell,
+    }
+    return subprocess.run(
+        command,
+        cwd = PROJECT,
+        env = environment,
+        capture_output = True,
+        text = True,
+        check = False,
+        # Cut the tie to your real terminal, so an interactive shell in
+        # here cannot take control of it
+        start_new_session = True,
+    )
+
+
+def assert_found_both(
+    terminal: subprocess.CompletedProcess[str],
+    computer: Path,
+) -> None:
+    """
+    FIND_BOTH printed the pretend computer's own uv and just
+
+    A terminal may print a greeting first, so we look at the last two
+    lines. Checking the folder makes sure we did not find a uv or just
+    that is installed on your real machine
+    """
+    uv, just = terminal.stdout.splitlines()[-2 :]
+    assert uv.startswith(str(computer)) and uv.endswith("/uv")
+    assert just.startswith(str(computer)) and just.endswith("/just")
+
+
+@pytest.fixture
+def computer(tmp_path: Path) -> Path:
+    """
+    Build a pretend computer that has curl, but not uv, just, or git
+    """
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / ".bashrc").write_text(STARTUP_FILE)
+    (tmp_path / "bin").mkdir()
+    for name in SYSTEM_COMMANDS:
+        (tmp_path / "bin" / name).symlink_to(shutil.which(name) or name)
+    add_command(tmp_path, "uname", LINUX)
+    add_command(tmp_path, "curl", CURL)
+    return tmp_path
+
+
+@needs_unix
+def test_installer_works_with_an_old_python3(computer: Path) -> None:
+    """
+    The version of `python3` does not matter, because uv finds its own
+    """
+    add_command(computer, "uv")
+    add_command(computer, "just")
+    add_command(computer, "python3", "#!/bin/sh\necho 3.12\n")
+    result = run_on(computer, "bash", "install.sh")
+    assert result.returncode == 0
+    assert "just setup" in result.stdout.splitlines()
+
+
+@needs_unix
+def test_installer_runs_the_tests_before_it_says_complete(computer: Path) -> None:
+    """
+    "Install complete!" means that the tool works, not only that it is there
+    """
+    add_command(computer, "just")
+    output = run_on(computer, "bash", "install.sh").stdout
+    assert output.index("\njust test\n") < output.index("Install complete!")
+
+
+@needs_unix
+def test_installer_reports_failing_tests(computer: Path) -> None:
+    """
+    When the tests fail, the installer fails too and says what to do next
+
+    The advice needs uv and just, so a new terminal still has to find them
+    """
+    # A stand-in for just whose every recipe works, except for `just test`
+    add_command(computer, "just", '#!/bin/sh\n[ "$1" != test ]\n')
+    result = run_on(computer, "bash", "install.sh")
+    assert result.returncode == 1
+    assert "Install complete!" not in result.stdout
+    assert "Tests fail right after install" in result.stderr
+    new_terminal = run_on(computer, "bash", "-ic", FIND_BOTH)
+    assert_found_both(new_terminal, computer)
+
+
+def test_no_package_needs_git() -> None:
+    """
+    Many people download this project as a ZIP and do not have git
+
+    uv needs git for a package that comes from a git repository. That is
+    true for ANY package in uv.lock, even one that `just setup` skips,
+    because uv looks at all of them when you add or update a package
+    """
+    lock_file = tomllib.loads((PROJECT / "uv.lock").read_text(encoding = "utf-8"))
+    from_git = [p["name"] for p in lock_file["package"] if "git" in p["source"]]
+    assert from_git == []
+
+
+@needs_unix
+def test_installer_says_how_to_get_curl(computer: Path) -> None:
+    """
+    A missing curl stops the installer before it changes anything
+    """
+    (computer / "bin" / "curl").unlink()
+    result = run_on(computer, "bash", "install.sh")
+    assert result.returncode == 1
+    assert "apt install curl" in result.stderr
+    assert not (computer / "home" / ".local").exists()
+
+
+@needs_unix
+def test_installer_needs_curl_only_to_download(computer: Path) -> None:
+    """
+    With uv and just in place there is nothing to download
+    """
+    add_command(computer, "uv")
+    add_command(computer, "just")
+    (computer / "bin" / "curl").unlink()
+    assert run_on(computer, "bash", "install.sh").returncode == 0
+
+
+@needs_unix
+@pytest.mark.parametrize("already_there", ["", "uv", "just"])
+def test_terminals_find_the_tools_after_install(
+    computer: Path,
+    already_there: str,
+) -> None:
+    """
+    A new terminal just works, and the open one does after the printed line
+    """
+    if already_there:
+        add_command(computer, already_there)
+    result = run_on(computer, "bash", "install.sh")
+    assert result.returncode == 0
+
+    new_terminal = run_on(computer, "bash", "-ic", FIND_BOTH)
+    assert_found_both(new_terminal, computer)
+
+    # The brackets on the left unpack a list that must hold ONE item, so
+    # this also fails when the line is missing or printed twice
+    [advice] = [line for line in result.stdout.splitlines() if "export PATH" in line]
+    open_terminal = run_on(computer, "bash", "-c", f"{advice}\n{FIND_BOTH}")
+    assert_found_both(open_terminal, computer)
+
+
+@needs_unix
+@pytest.mark.parametrize("already_there", ["", "uv"])
+def test_installer_can_run_twice(computer: Path, already_there: str) -> None:
+    """
+    A second run in the same terminal succeeds and adds nothing
+    """
+    if already_there:
+        add_command(computer, already_there)
+    startup_file = computer / "home" / ".bashrc"
+    run_on(computer, "bash", "install.sh")
+    after_first_run = startup_file.read_text()
+
+    assert run_on(computer, "bash", "install.sh").returncode == 0
+    assert startup_file.read_text() == after_first_run
+
+
+@needs_unix
+def test_installer_leaves_a_working_path_alone(computer: Path) -> None:
+    """
+    No startup file is edited when the terminal already finds both tools
+    """
+    add_command(computer, "uv")
+    add_command(computer, "just")
+    result = run_on(computer, "bash", "install.sh")
+    assert result.returncode == 0
+    assert "export PATH" not in result.stdout
+    assert (computer / "home" / ".bashrc").read_text() == STARTUP_FILE
+
+
+# Which file each shell reads when a new terminal opens
+STARTUP_FILES = {
+    "/bin/zsh": ".zshrc",
+    "/usr/bin/fish": ".config/fish/config.fish",
+    "/bin/dash": ".profile",
+}
+
+
+@needs_unix
+@pytest.mark.parametrize("shell,startup_file", STARTUP_FILES.items())
+def test_installer_edits_the_startup_file_of_your_shell(
+    computer: Path,
+    shell: str,
+    startup_file: str,
+) -> None:
+    """
+    The PATH line goes into a file that your shell actually reads
+    """
+    result = run_on(computer, "bash", "install.sh", shell = shell)
+    assert result.returncode == 0
+    assert "/.local/bin" in (computer / "home" / startup_file).read_text()
+
+
+@needs_unix
+@pytest.mark.parametrize("blocked", [".config", ".config/fish/config.fish"])
+def test_installer_finishes_without_the_startup_file(
+    computer: Path,
+    blocked: str,
+) -> None:
+    """
+    A startup file we cannot write to costs you some typing, not the install
+
+    The script says which file it is and prints the line to add. It must
+    not send you to a new terminal, because that one would not work either
+    """
+    # With fish two steps can fail: making the folder, and writing the
+    # file in it. A link that leads nowhere stops either one. Taking away
+    # the permission to write would not, because root may write anywhere
+    in_the_way = computer / "home" / blocked
+    in_the_way.parent.mkdir(parents = True, exist_ok = True)
+    in_the_way.symlink_to("/no/such/folder/file")
+
+    result = run_on(computer, "bash", "install.sh", shell = "/usr/bin/fish")
+    startup_file = computer / "home" / ".config/fish/config.fish"
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert f"Could not write to {startup_file}" in result.stdout
+    assert "export PATH" in result.stdout
+    assert "Open a new one" not in result.stdout
+    assert "Next steps:" in result.stdout
+
+
+@needs_unix
+@pytest.mark.parametrize("startup_file", [".bash_profile", ".profile"])
+def test_new_mac_terminal_running_bash_finds_the_tools(
+    computer: Path,
+    startup_file: str,
+) -> None:
+    """
+    On a Mac, a new bash terminal reads one of these two and skips .bashrc
+
+    `-l` starts bash the way a Mac terminal does. It must also still run
+    whatever was in the file before
+    """
+    add_command(computer, "uname", MAC)
+    (computer / "home" / startup_file).write_text("echo still here\n")
+    run_on(computer, "bash", "install.sh")
+    new_terminal = run_on(computer, "bash", "-lic", FIND_BOTH)
+    assert_found_both(new_terminal, computer)
+    assert "still here" in new_terminal.stdout

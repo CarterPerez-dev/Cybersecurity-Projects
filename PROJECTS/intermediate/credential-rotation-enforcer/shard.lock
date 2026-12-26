@@ -2,19 +2,11 @@ version: 2.0
 shards:
   ameba:
     git: https://github.com/crystal-ameba/ameba.git
-    version: 1.6.4
+    version: 1.7.1
 
   db:
     git: https://github.com/crystal-lang/crystal-db.git
     version: 0.11.0
-
-  html5:
-    git: https://github.com/naqvis/crystal-html5.git
-    version: 0.4.0
-
-  http_proxy:
-    git: https://github.com/mamantoha/http_proxy.git
-    version: 0.14.0+git.commit.5a02af05c5531c639efdf651431a86ec90905f71
 
   pg:
     git: https://github.com/will/crystal-pg.git
@@ -24,14 +16,6 @@ shards:
     git: https://github.com/crystal-lang/crystal-sqlite3.git
     version: 0.19.0
 
-  tourmaline:
-    git: https://github.com/protoncr/tourmaline.git
-    version: 0.28.0
-
   webmock:
     git: https://github.com/manastech/webmock.cr.git
     version: 0.14.0
-
-  xpath2:
-    git: https://github.com/naqvis/crystal-xpath2.git
-    version: 0.2.0

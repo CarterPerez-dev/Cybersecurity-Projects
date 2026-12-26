@@ -4,12 +4,13 @@ Proxy.hs
 -}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
-{-# LANGUAGE ScopedTypeVariables #-}
 
 module Aenebris.Proxy
   ( ProxyState(..)
   , initProxyState
   , startProxy
+  , listenerApp
+  , listenerSettings
   , proxyApp
   , selectUpstream
   ) where
@@ -17,23 +18,34 @@ module Aenebris.Proxy
 import Aenebris.Backend
 import Aenebris.Config
 import Aenebris.Connection
-  ( ConnectionType(..)
-  , defaultTimeoutConfig
-  , detectConnectionType
+  ( TimeoutConfig
+  , isWebSocketUpgrade
   , microsPerSecond
+  , tcConnectionIdle
+  , tcRateLimitSweep
   , tcUpstreamReadSeconds
   )
 import Aenebris.HealthCheck
 import Aenebris.LoadBalancer
+import Aenebris.Net.Host (withoutPort)
 import Aenebris.TLS
-import Aenebris.Tunnel
+import Aenebris.Upstream
+import Aenebris.Middleware.Framing (framingGuard, reportingRefusals)
 import Aenebris.Middleware.Security
-import Aenebris.Middleware.Redirect
+  ( addSecurityHeaders
+  , announcedServer
+  , securityConfigFor
+  , withSecurityHeaders
+  )
+import Aenebris.Middleware.Redirect (httpsRedirect, standardHttpsPort)
 import Aenebris.RateLimit
   ( RateLimiter
+  , RateSpec
   , createRateLimiter
   , parseRateSpec
+  , rateLimitBy
   , rateLimitMiddleware
+  , startRateLimitSweeper
   )
 import Aenebris.DDoS.EarlyData (earlyDataGuard)
 import Aenebris.DDoS.MemoryShed
@@ -58,17 +70,19 @@ import Aenebris.DDoS.ConnLimit
   , connLimitOnOpen
   , newConnLimiter
   )
-import Aenebris.Fingerprint.JA4H (ja4hMiddleware)
 import Aenebris.WAF.Engine (wafMiddleware)
 import Aenebris.WAF.Patterns (defaultRuleSet)
 import Aenebris.WAF.Rule (RuleSet)
 import Aenebris.Honeypot
   ( HoneypotConfig(..)
+  , HoneypotConfigYaml(..)
   , buildHoneypotConfig
   , honeypotMiddleware
   )
 import Aenebris.Geo
   ( Geo
+  , GeoConfig
+  , GeoConfigYaml(..)
   , buildGeoConfig
   , geoConfig
   , gcCountryDb
@@ -79,48 +93,41 @@ import Aenebris.Geo
   , startAsnSweeper
   , geoMiddleware
   )
+import Control.Applicative ((<|>))
 import Control.Concurrent.STM (TVar, newTVarIO)
 import Control.Concurrent.Async (Async, async, waitAnyCancel)
-import Control.Exception (SomeException, try)
-import Control.Monad (unless, zipWithM)
+import Control.Monad (forM, unless, when, zipWithM)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Char8 as BS8
-import Data.ByteString.Builder (byteString)
 import qualified Data.ByteString.Lazy as LBS
+import qualified Data.CaseInsensitive as CI
 import Data.Function ((&))
-import Data.List (sortBy)
+import Data.List (find, nub, sortBy)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Ord (comparing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Network.HTTP.Client
-  ( Manager
-  , RequestBody(..)
-  , brRead
-  , parseRequest
-  , withResponse
-  )
-import qualified Network.HTTP.Client as HTTP
 import Network.HTTP.Types
 import Network.Wai
 import Network.Wai.Handler.Warp
   ( Settings
   , defaultSettings
+  , getPort
   , runSettings
+  , setHTTP2Disabled
   , setMaxTotalHeaderLength
   , setOnClose
   , setOnOpen
   , setPort
+  , setServerName
   , setTimeout
   )
 import Network.Wai.Handler.WarpTLS (runTLS)
 import System.Exit (exitFailure)
 import System.IO (hPutStrLn, stderr)
-import System.Timeout (timeout)
 
 memoryShedPollIntervalMicros :: Int
 memoryShedPollIntervalMicros = microsPerSecond
@@ -137,49 +144,16 @@ bodyUpstreamMisconfigured = "Internal Server Error: Upstream configuration error
 bodyNoHealthyBackends :: LBS.ByteString
 bodyNoHealthyBackends = "Service Unavailable: No healthy backends available"
 
-bodyBadGateway :: LBS.ByteString
-bodyBadGateway = "Bad Gateway: Could not connect to backend server"
-
-bodyGatewayTimeout :: LBS.ByteString
-bodyGatewayTimeout = "504 Gateway Timeout: upstream did not respond in time"
-
-bodyWebSocketUpgradeFailed :: LBS.ByteString
-bodyWebSocketUpgradeFailed = "WebSocket upgrade failed"
-
-hopByHopRequestHeaders :: [HeaderName]
-hopByHopRequestHeaders =
-  [ "Connection"
-  , "Keep-Alive"
-  , "Proxy-Authenticate"
-  , "Proxy-Authorization"
-  , "TE"
-  , "Trailers"
-  , "Transfer-Encoding"
-  , "Upgrade"
-  ]
-
-hopByHopResponseHeaders :: [HeaderName]
-hopByHopResponseHeaders =
-  [ "Transfer-Encoding"
-  , "Connection"
-  , "Keep-Alive"
-  ]
-
-eventStreamContentType :: ByteString
-eventStreamContentType = "text/event-stream"
-
-chunkedEncoding :: ByteString
-chunkedEncoding = "chunked"
-
-httpScheme :: String
-httpScheme = "http://"
+type RouteKey = (Text, Text)
 
 data ProxyState = ProxyState
   { psConfig         :: !Config
   , psLoadBalancers  :: !(Map Text LoadBalancer)
   , psHealthCheckers :: ![Async ()]
-  , psManager        :: !Manager
+  , psManagers       :: !UpstreamManagers
+  , psTimeouts       :: !TimeoutConfig
   , psRateLimiter    :: !(Maybe RateLimiter)
+  , psRouteLimiters  :: !(Map RouteKey RateLimiter)
   , psMemoryShed     :: !(Maybe MemoryShed)
   , psIPJail         :: !(Maybe IPJail)
   , psConnLimiter    :: !(Maybe ConnLimiter)
@@ -187,16 +161,24 @@ data ProxyState = ProxyState
   , psGeo            :: !(Maybe Geo)
   }
 
-initProxyState :: Config -> Manager -> IO ProxyState
-initProxyState config manager = do
-  lbs <- mapM createUpstreamLoadBalancer (configUpstreams config)
-  let lbMap = Map.fromList (zip (map upstreamName (configUpstreams config)) lbs)
+initProxyState :: TimeoutConfig -> Config -> IO ProxyState
+initProxyState timeouts config = do
+  managers <- newUpstreamManagers timeouts
 
-  checkers <- mapM startUpstreamHealthChecker (configUpstreams config)
+  upstreams <- forM (configUpstreams config) $ \upstream -> do
+    backends <- zipWithM createRuntimeBackend [0..] (upstreamServers upstream)
+    balancer <- createLoadBalancer (strategyFor upstream) backends
+    checker  <- forM (upstreamHealthCheck upstream) $ \hc ->
+      startHealthChecker (umFresh managers)
+        defaultHealthCheckConfig
+          { hcEndpoint = healthCheckPath hc
+          , hcInterval = intervalSeconds (healthCheckInterval hc)
+          }
+        backends
+    pure (upstreamName upstream, balancer, checker)
 
-  rateLimiter <- case configRateLimit config >>= parseRateSpec of
-    Just spec -> Just <$> createRateLimiter spec
-    Nothing -> pure Nothing
+  rateLimiter   <- mapM startLimiter (configRateLimit config >>= parseRateSpec)
+  routeLimiters <- mapM startLimiter (routeRateSpecs config)
 
   let ddos = configDDoS config
 
@@ -209,11 +191,15 @@ initProxyState config manager = do
                 (ddos >>= ddosMemoryShedHighWater)
             , mscPollIntervalMicros = memoryShedPollIntervalMicros
             }
-      _ <- startMemoryShedPoller cfg ms
+      poller <- startMemoryShedPoller cfg ms
+      when (isNothing poller) $ do
+        hPutStrLn stderr
+          "ERROR: ddos.memory_shed_bytes needs heap statistics (+RTS -T)"
+        exitFailure
       pure (Just ms)
     Nothing -> pure Nothing
 
-  ipJail <- case ddos >>= ddosJailCooldownSeconds of
+  ipJail <- case jailCooldown config of
     Just _ -> do
       j <- newIPJail
       _ <- startJailSweeper defaultIPJailConfig j
@@ -226,7 +212,7 @@ initProxyState config manager = do
 
   wafVar <- newTVarIO defaultRuleSet
 
-  geoHandle <- case buildGeoConfig (configGeo config) of
+  geoHandle <- case geoFor config of
     Just gcfg -> do
       g <- openGeo gcfg
       _ <- startAsnSweeper g
@@ -235,10 +221,12 @@ initProxyState config manager = do
 
   return ProxyState
     { psConfig         = config
-    , psLoadBalancers  = lbMap
-    , psHealthCheckers = checkers
-    , psManager        = manager
+    , psLoadBalancers  = Map.fromList [(name, lb) | (name, lb, _) <- upstreams]
+    , psHealthCheckers = catMaybes [checker | (_, _, checker) <- upstreams]
+    , psManagers       = managers
+    , psTimeouts       = timeouts
     , psRateLimiter    = rateLimiter
+    , psRouteLimiters  = routeLimiters
     , psMemoryShed     = memShed
     , psIPJail         = ipJail
     , psConnLimiter    = connLimiter
@@ -246,33 +234,52 @@ initProxyState config manager = do
     , psGeo            = geoHandle
     }
   where
-    createUpstreamLoadBalancer :: Upstream -> IO LoadBalancer
-    createUpstreamLoadBalancer upstream = do
-      backends <- zipWithM createRuntimeBackend [0..] (upstreamServers upstream)
-      let weights = map serverWeight (upstreamServers upstream)
-          strategy = case weights of
-            [] -> RoundRobin
-            (w:ws)
-              | all (== w) ws -> RoundRobin
-              | otherwise     -> WeightedRoundRobin
-      createLoadBalancer strategy backends
+    strategyFor :: Upstream -> LoadBalancerStrategy
+    strategyFor upstream = fromMaybe fromWeights (upstreamStrategy upstream)
+      where
+        fromWeights = case nub (map serverWeight (upstreamServers upstream)) of
+          _ : _ : _ -> WeightedRoundRobin
+          _         -> RoundRobin
 
-    startUpstreamHealthChecker :: Upstream -> IO (Async ())
-    startUpstreamHealthChecker upstream = do
-      backends <- zipWithM createRuntimeBackend [0..] (upstreamServers upstream)
-      let hcConfig = case upstreamHealthCheck upstream of
-            Just hc -> defaultHealthCheckConfig
-              { hcEndpoint = healthCheckPath hc
-              }
-            Nothing -> defaultHealthCheckConfig
-      startHealthChecker manager hcConfig backends
+    startLimiter :: RateSpec -> IO RateLimiter
+    startLimiter spec = do
+      limiter <- createRateLimiter spec
+      limiter <$ startRateLimitSweeper (tcRateLimitSweep timeouts) limiter
+
+jailCooldown :: Config -> Maybe Int
+jailCooldown config = configDDoS config >>= ddosJailCooldownSeconds
+
+honeypotFor :: Config -> Maybe HoneypotConfig
+honeypotFor config = buildHoneypotConfig (withCooldown <$> configHoneypot config)
+  where
+    withCooldown honeypot = honeypot
+      { hpyCooldownSeconds = hpyCooldownSeconds honeypot <|> jailCooldown config }
+
+geoFor :: Config -> Maybe GeoConfig
+geoFor config = buildGeoConfig (withCooldown <$> configGeo config)
+  where
+    withCooldown geo = geo
+      { gcyJailCooldownSeconds =
+          gcyJailCooldownSeconds geo <|> jailCooldown config }
+
+routeRateSpecs :: Config -> Map RouteKey RateSpec
+routeRateSpecs config = Map.fromList
+  [ (routeKey route pathRoute, spec)
+  | route <- configRoutes config
+  , pathRoute <- routePaths route
+  , Just spec <- [pathRouteRateLimit pathRoute >>= parseRateSpec]
+  ]
+
+routeKey :: Route -> PathRoute -> RouteKey
+routeKey route pathRoute = (routeHost route, pathRoutePath pathRoute)
 
 startProxy :: ProxyState -> IO ()
-startProxy ProxyState{..} = do
+startProxy state@ProxyState{..} = do
   putStrLn "Starting Aenebris reverse proxy"
   putStrLn $ "Loaded " ++ show (length (configUpstreams psConfig)) ++ " upstream(s)"
   putStrLn $ "Loaded " ++ show (length (configRoutes psConfig)) ++ " route(s)"
-  putStrLn "Health checking enabled for all upstreams"
+  putStrLn $ "Health checking enabled for " ++ show (length psHealthCheckers)
+    ++ " upstream(s)"
 
   case configListen psConfig of
     [] -> do
@@ -282,9 +289,18 @@ startProxy ProxyState{..} = do
       case psRateLimiter of
         Just _  -> putStrLn "Rate limiting enabled"
         Nothing -> pure ()
+      unless (Map.null psRouteLimiters) $ putStrLn $
+        "Rate limiting enabled for " ++ show (Map.size psRouteLimiters)
+          ++ " route path(s)"
+      when (isJust psMemoryShed) $ putStrLn "Memory shedding enabled"
+      putStrLn $ if http2Enabled state
+        then "HTTP/2 enabled"
+        else "HTTP/2 disabled: slowloris_seconds is not above the "
+          ++ show (tcUpstreamReadSeconds psTimeouts)
+          ++ " s a backend may take to answer"
 
       putStrLn "WAF enabled (Phase 1: paranoia level 2, default rule pack)"
-      case buildHoneypotConfig (configHoneypot psConfig) of
+      case honeypotFor psConfig of
         Just hp -> putStrLn $
           "Honeypot enabled ("
             ++ show (length (hpPatterns hp))
@@ -304,75 +320,24 @@ startProxy ProxyState{..} = do
           in putStrLn $ "Geo/ASN enabled (" ++ unwords parts ++ ")"
         Nothing -> pure ()
 
-      servers <- mapM
-        (launchServer psConfig psLoadBalancers psManager
-                      psRateLimiter psMemoryShed psIPJail
-                      psConnLimiter psWafRuleSet psGeo)
-        listenConfigs
+      servers <- mapM (launchServer state) listenConfigs
 
       _ <- waitAnyCancel servers
       putStrLn "All servers stopped"
 
-launchServer
-  :: Config
-  -> Map Text LoadBalancer
-  -> Manager
-  -> Maybe RateLimiter
-  -> Maybe MemoryShed
-  -> Maybe IPJail
-  -> Maybe ConnLimiter
-  -> TVar RuleSet
-  -> Maybe Geo
-  -> ListenConfig
-  -> IO (Async ())
-launchServer config loadBalancers manager mRateLimiter mMemShed mIPJail mConnLim wafVar mGeo listenConfig =
+launchServer :: ProxyState -> ListenConfig -> IO (Async ())
+launchServer state listenConfig =
   async $ do
-    let port = listenPort listenConfig
-        shouldRedirect = fromMaybe False (listenRedirectHTTPS listenConfig)
-        ddosCfg = fromMaybe defaultDDoSConfig (configDDoS config)
-
-        baseApp          = proxyApp config loadBalancers manager
-        fingerprintedApp = ja4hMiddleware baseApp
-        wafApp           = wafMiddleware wafVar fingerprintedApp
-        securedApp       = addSecurityHeaders defaultSecurityConfig wafApp
-
-        earlyDataApp     = if ddosEarlyDataReject ddosCfg
-                             then earlyDataGuard securedApp
-                             else securedApp
-
-        mHoneypotCfg     = buildHoneypotConfig (configHoneypot config)
-        honeypotApp      = case mHoneypotCfg of
-          Just hp -> honeypotMiddleware hp mIPJail earlyDataApp
-          Nothing -> earlyDataApp
-
-        geoApp = case mGeo of
-          Just g  -> geoMiddleware g mIPJail honeypotApp
-          Nothing -> honeypotApp
-
-        jailedApp = case mIPJail of
-          Just j  -> ipJailMiddleware j geoApp
-          Nothing -> geoApp
-
-        shedApp = case mMemShed of
-          Just ms -> memoryShedMiddleware ms jailedApp
-          Nothing -> jailedApp
-
-        limitedApp = case mRateLimiter of
-          Just rl -> rateLimitMiddleware rl shedApp
-          Nothing -> shedApp
-
-        warpSettings = applyDDoSSettings ddosCfg mConnLim
-                                        (defaultSettings & setPort port)
+    let app          = listenerApp state listenConfig
+        warpSettings = listenerSettings state listenConfig
+                         & setPort (listenPort listenConfig)
 
     case listenTLS listenConfig of
       Nothing -> do
-        let app = if shouldRedirect
-                    then httpsRedirect limitedApp
-                    else limitedApp
-        putStrLn $ "* HTTP server listening on :" ++ show port
-        if shouldRedirect
-          then putStrLn "  Redirecting all traffic to HTTPS"
-          else pure ()
+        putStrLn $ "* HTTP server listening on :" ++ show (getPort warpSettings)
+        when (redirectsToHTTPS listenConfig) $
+          putStrLn $ "  Redirecting all traffic to HTTPS on :"
+            ++ show (redirectPortFor (psConfig state) listenConfig)
         runSettings warpSettings app
 
       Just tlsConfig -> do
@@ -380,25 +345,90 @@ launchServer config loadBalancers manager mRateLimiter mMemShed mIPJail mConnLim
               Just domains -> not (null domains)
               Nothing      -> False
         if isSNI
-          then launchHTTPSWithSNI port tlsConfig limitedApp
-          else launchHTTPS port tlsConfig limitedApp
+          then launchHTTPSWithSNI warpSettings tlsConfig app
+          else launchHTTPS warpSettings tlsConfig app
 
-applyDDoSSettings :: DDoSConfig -> Maybe ConnLimiter -> Settings -> Settings
-applyDDoSSettings ddos mConnLim s0 =
-  let s1Inner = case ddosSlowlorisSeconds ddos of
-        Just n  -> setTimeout n s0
-        Nothing -> s0
-      s1 = case ddosMaxHeaderBytes ddos of
-        Just n  -> setMaxTotalHeaderLength n s1Inner
-        Nothing -> s1Inner
-      s2 = case mConnLim of
-        Just cl -> setOnClose (connLimitOnClose cl)
-                     (setOnOpen (connLimitOnOpen cl) s1)
+listenerApp :: ProxyState -> ListenConfig -> Application
+listenerApp state@ProxyState{..} listenConfig =
+  let ddosCfg = fromMaybe defaultDDoSConfig (configDDoS psConfig)
+
+      wafApp           = wafMiddleware psWafRuleSet (proxyApp state)
+
+      earlyDataApp     = if ddosEarlyDataReject ddosCfg
+                           then earlyDataGuard wafApp
+                           else wafApp
+
+      honeypotApp      = case honeypotFor psConfig of
+        Just hp -> honeypotMiddleware hp psIPJail earlyDataApp
+        Nothing -> earlyDataApp
+
+      geoApp = case psGeo of
+        Just g  -> geoMiddleware g psIPJail honeypotApp
+        Nothing -> honeypotApp
+
+      jailedApp = case psIPJail of
+        Just j  -> ipJailMiddleware j geoApp
+        Nothing -> geoApp
+
+      shedApp = case psMemoryShed of
+        Just ms -> memoryShedMiddleware ms jailedApp
+        Nothing -> jailedApp
+
+      limitedApp = case psRateLimiter of
+        Just rl -> rateLimitMiddleware rl shedApp
+        Nothing -> shedApp
+
+      redirectedApp = if redirectsToHTTPS listenConfig
+                        then httpsRedirect (redirectPortFor psConfig listenConfig)
+                               limitedApp
+                        else limitedApp
+
+  in maybe id addSecurityHeaders
+       (securityConfigFor (configSecurityHeaders psConfig))
+       (framingGuard redirectedApp)
+
+redirectsToHTTPS :: ListenConfig -> Bool
+redirectsToHTTPS listenConfig =
+  isNothing (listenTLS listenConfig)
+    && fromMaybe False (listenRedirectHTTPS listenConfig)
+
+redirectPortFor :: Config -> ListenConfig -> Int
+redirectPortFor config listenConfig = fromMaybe standardHttpsPort $
+  listenRedirectPort listenConfig
+    <|> listenPort <$> find (isJust . listenTLS) (configListen config)
+
+listenerSettings :: ProxyState -> ListenConfig -> Settings
+listenerSettings state@ProxyState{..} listenConfig =
+  let ddos = fromMaybe defaultDDoSConfig (configDDoS psConfig)
+      preset = configSecurityHeaders psConfig
+      secured = maybe id
+        (`withSecurityHeaders` isJust (listenTLS listenConfig))
+        (securityConfigFor preset)
+      named = defaultSettings
+        & setServerName (announcedServer preset)
+        & reportingRefusals secured
+      s0 = if http2Enabled state then named else setHTTP2Disabled named
+      s1 = setTimeout (connectionIdle state) s0
+      s2 = case ddosMaxHeaderBytes ddos of
+        Just n  -> setMaxTotalHeaderLength n s1
         Nothing -> s1
-  in s2
+      s3 = case psConnLimiter of
+        Just cl -> setOnClose (connLimitOnClose cl (listenPort listenConfig))
+                     (setOnOpen (connLimitOnOpen cl (listenPort listenConfig)) s2)
+        Nothing -> s2
+  in s3
 
-launchHTTPS :: Int -> TLSConfig -> Application -> IO ()
-launchHTTPS port tlsConfig app =
+connectionIdle :: ProxyState -> Int
+connectionIdle ProxyState{..} =
+  fromMaybe (tcConnectionIdle psTimeouts)
+    (configDDoS psConfig >>= ddosSlowlorisSeconds)
+
+http2Enabled :: ProxyState -> Bool
+http2Enabled state =
+  connectionIdle state > tcUpstreamReadSeconds (psTimeouts state)
+
+launchHTTPS :: Settings -> TLSConfig -> Application -> IO ()
+launchHTTPS warpSettings tlsConfig app =
   case (tlsCert tlsConfig, tlsKey tlsConfig) of
     (Just certFile, Just keyFile) -> do
       tlsResult <- createTLSSettings certFile keyFile
@@ -408,19 +438,17 @@ launchHTTPS port tlsConfig app =
           hPutStrLn stderr $ "  " ++ show err
           exitFailure
         Right tlsSettings -> do
-          let warpSettings = defaultSettings & setPort port
-          putStrLn $ "* HTTPS server listening on :" ++ show port
+          putStrLn $ "* HTTPS server listening on :" ++ show (getPort warpSettings)
           putStrLn $ "  Certificate: " ++ certFile
           putStrLn   "  TLS 1.2 + TLS 1.3 enabled"
-          putStrLn   "  HTTP/2 enabled (ALPN)"
           putStrLn   "  Strong cipher suites enforced"
           runTLS tlsSettings warpSettings app
     _ -> do
       hPutStrLn stderr "ERROR: TLS configuration requires both cert and key"
       exitFailure
 
-launchHTTPSWithSNI :: Int -> TLSConfig -> Application -> IO ()
-launchHTTPSWithSNI port tlsConfig app =
+launchHTTPSWithSNI :: Settings -> TLSConfig -> Application -> IO ()
+launchHTTPSWithSNI warpSettings tlsConfig app =
   case (tlsSNI tlsConfig, tlsDefaultCert tlsConfig, tlsDefaultKey tlsConfig) of
     (Just sniDomains, Just defaultCert, Just defaultKey) -> do
       let domainList = [(sniDomain d, sniCert d, sniKey d) | d <- sniDomains]
@@ -431,8 +459,8 @@ launchHTTPSWithSNI port tlsConfig app =
           hPutStrLn stderr $ "  " ++ show err
           exitFailure
         Right tlsSettings -> do
-          let warpSettings = defaultSettings & setPort port
-          putStrLn $ "* HTTPS server with SNI listening on :" ++ show port
+          putStrLn $ "* HTTPS server with SNI listening on :"
+            ++ show (getPort warpSettings)
           putStrLn $ "  SNI domains: " ++ show (length sniDomains) ++ " configured"
           mapM_
             (\d -> putStrLn $
@@ -440,21 +468,18 @@ launchHTTPSWithSNI port tlsConfig app =
             sniDomains
           putStrLn $ "  Default certificate: " ++ defaultCert
           putStrLn   "  TLS 1.2 + TLS 1.3 enabled"
-          putStrLn   "  HTTP/2 enabled (ALPN)"
           putStrLn   "  Strong cipher suites enforced"
           runTLS tlsSettings warpSettings app
     _ -> do
       hPutStrLn stderr "ERROR: SNI requires sni, default_cert, and default_key"
       exitFailure
 
-proxyApp :: Config -> Map Text LoadBalancer -> Manager -> Application
-proxyApp config loadBalancers manager req respond = do
+proxyApp :: ProxyState -> Application
+proxyApp state@ProxyState{..} req respond = do
   let hostHeader  = lookup "Host" (requestHeaders req)
       requestPath = rawPathInfo req
-      headers     = requestHeaders req
-      connType    = detectConnectionType headers
 
-  case selectRoute config hostHeader requestPath of
+  case selectRoute psConfig hostHeader requestPath of
     Nothing -> do
       hPutStrLn stderr "ERROR: No route found for request"
       respond $ responseLBS
@@ -462,195 +487,61 @@ proxyApp config loadBalancers manager req respond = do
         [(hContentType, contentTypePlain)]
         bodyNotFound
 
-    Just (upstreamName, _pathRoute) ->
-      case Map.lookup upstreamName loadBalancers of
-        Nothing -> do
-          hPutStrLn stderr $
-            "ERROR: Load balancer not found: " ++ T.unpack upstreamName
-          respond $ responseLBS
-            status500
-            [(hContentType, contentTypePlain)]
-            bodyUpstreamMisconfigured
+    Just (route, pathRoute) -> do
+      let routePath = TE.encodeUtf8 (pathRoutePath pathRoute)
+          limited   = maybe id (rateLimitBy (const routePath))
+            (Map.lookup (routeKey route pathRoute) psRouteLimiters)
+      limited (upstreamApp state (pathRouteUpstream pathRoute)) req respond
 
-        Just loadBalancer -> do
-          mBackend <- selectBackend loadBalancer
-          case mBackend of
-            Nothing -> do
-              hPutStrLn stderr "ERROR: No healthy backends available"
-              respond $ responseLBS
-                status503
-                [(hContentType, contentTypePlain)]
-                bodyNoHealthyBackends
-
-            Just backend -> case connType of
-              WebSocket -> do
-                hPutStrLn stderr "[WS] WebSocket upgrade detected"
-                handleWebSocketUpgrade req respond backend
-              _ ->
-                forwardRegular manager backend req respond
-
-forwardRegular
-  :: Manager
-  -> RuntimeBackend
-  -> Request
-  -> (Response -> IO ResponseReceived)
-  -> IO ResponseReceived
-forwardRegular manager backend req respond = do
-  result <- try $ trackConnection backend $
-    forwardRequest manager req (rbHost backend) respond
-  case result of
-    Left (err :: SomeException) -> do
-      hPutStrLn stderr $ "ERROR: " ++ show err
+upstreamApp :: ProxyState -> Text -> Application
+upstreamApp ProxyState{..} name req respond =
+  case Map.lookup name psLoadBalancers of
+    Nothing -> do
+      hPutStrLn stderr $
+        "ERROR: Load balancer not found: " ++ T.unpack name
       respond $ responseLBS
-        status502
+        status500
         [(hContentType, contentTypePlain)]
-        bodyBadGateway
-    Right responseReceived ->
-      pure responseReceived
+        bodyUpstreamMisconfigured
 
-handleWebSocketUpgrade
-  :: Request
-  -> (Response -> IO ResponseReceived)
-  -> RuntimeBackend
-  -> IO ResponseReceived
-handleWebSocketUpgrade req respond backend = do
-  let backendHost = rbHost backend
-      backupResponse = responseLBS
-        status502
-        [(hContentType, contentTypePlain)]
-        bodyWebSocketUpgradeFailed
-  respond $ responseRaw (wsHandler req backendHost) backupResponse
+    Just loadBalancer -> do
+      mBackend <- selectBackend loadBalancer
+      case mBackend of
+        Nothing -> do
+          hPutStrLn stderr "ERROR: No healthy backends available"
+          respond $ responseLBS
+            status503
+            [(hContentType, contentTypePlain)]
+            bodyNoHealthyBackends
 
-wsHandler
-  :: Request
-  -> Text
-  -> IO ByteString
-  -> (ByteString -> IO ())
-  -> IO ()
-wsHandler req backendHost recv send = do
-  hPutStrLn stderr $ "[WS] Starting WebSocket tunnel to " ++ T.unpack backendHost
-  tunnelWebSocket req backendHost send recv
+        Just backend ->
+          trackConnection backend $ forward psTimeouts (rbHost backend) req respond
+  where
+    forward
+      | isWebSocketUpgrade (requestHeaders req) = forwardUpgrade
+      | otherwise                               = forwardRequest psManagers
 
 selectRoute
   :: Config
-  -> Maybe BS.ByteString
-  -> BS.ByteString
-  -> Maybe (Text, PathRoute)
-selectRoute config hostHeader requestPath = case hostHeader of
-  Nothing   -> Nothing
-  Just host -> do
-    let hostText        = TE.decodeUtf8 host
-        matchingRoutes  = filter (\r -> routeHost r == hostText)
-                                 (configRoutes config)
-    route <- listToMaybe matchingRoutes
-    let requestPathText = TE.decodeUtf8 requestPath
-        sortedPaths     = sortBy
-                            (comparing (negate . T.length . pathRoutePath))
-                            (routePaths route)
-        matchingPaths   = filter
-                            (\p -> pathMatches (pathRoutePath p) requestPathText)
-                            sortedPaths
-    pathRoute <- listToMaybe matchingPaths
-    return (pathRouteUpstream pathRoute, pathRoute)
+  -> Maybe ByteString
+  -> ByteString
+  -> Maybe (Route, PathRoute)
+selectRoute config hostHeader requestPath = do
+  host      <- hostHeader
+  route     <- routeFor host <|> routeFor (withoutPort host)
+  pathRoute <- find (pathMatches requestPath . pathRoutePath)
+                    (sortBy (comparing (negate . T.length . pathRoutePath))
+                            (routePaths route))
+  pure (route, pathRoute)
+  where
+    routeFor host = find
+      ((== CI.mk host) . CI.mk . TE.encodeUtf8 . routeHost)
+      (configRoutes config)
 
-pathMatches :: Text -> Text -> Bool
-pathMatches pattern requestPath =
-  pattern == "/" || T.isPrefixOf pattern requestPath
+pathMatches :: ByteString -> Text -> Bool
+pathMatches requestPath pattern =
+  pattern == "/" || TE.encodeUtf8 pattern `BS.isPrefixOf` requestPath
 
-selectUpstream
-  :: Config -> Maybe BS.ByteString -> BS.ByteString -> Maybe Text
+selectUpstream :: Config -> Maybe ByteString -> ByteString -> Maybe Text
 selectUpstream config hostHeader requestPath =
-  fst <$> selectRoute config hostHeader requestPath
-
-forwardRequest
-  :: Manager
-  -> Request
-  -> Text
-  -> (Response -> IO ResponseReceived)
-  -> IO ResponseReceived
-forwardRequest manager clientReq backendHost respond = do
-  let backendUrl = httpScheme ++ T.unpack backendHost
-                ++ BS8.unpack (rawPathInfo clientReq)
-                ++ BS8.unpack (rawQueryString clientReq)
-
-  initReq <- parseRequest backendUrl
-
-  let streamingBody = case requestBodyLength clientReq of
-        ChunkedBody ->
-          RequestBodyStreamChunked $ \needsPopper ->
-            needsPopper (getRequestBodyChunk clientReq)
-        KnownLength len ->
-          RequestBodyStream (fromIntegral len) $ \needsPopper ->
-            needsPopper (getRequestBodyChunk clientReq)
-
-      backendReq = initReq
-        { HTTP.method = requestMethod clientReq
-        , HTTP.requestHeaders = filterRequestHeaders (requestHeaders clientReq)
-        , HTTP.requestBody = streamingBody
-        }
-
-      upstreamMicros = tcUpstreamReadSeconds defaultTimeoutConfig
-                     * microsPerSecond
-
-  mResult <- timeout upstreamMicros $
-    withResponse backendReq manager $ \backendResponse -> do
-      let status     = HTTP.responseStatus backendResponse
-          headers    = HTTP.responseHeaders backendResponse
-          bodyReader = HTTP.responseBody backendResponse
-      if shouldStreamResponse headers
-        then do
-          hPutStrLn stderr "[STREAM] Streaming response detected"
-          respond $ responseStream status (filterResponseHeaders headers) $
-            \write flush -> do
-              let loop = do
-                    chunk <- brRead bodyReader
-                    unless (BS.null chunk) $ do
-                      write (byteString chunk)
-                      flush
-                      loop
-              loop
-        else do
-          body <- readFullBody bodyReader
-          respond $ responseLBS status (filterResponseHeaders headers) body
-
-  case mResult of
-    Just rr -> pure rr
-    Nothing -> respond $ responseLBS
-      status504
-      [(hContentType, contentTypePlain)]
-      bodyGatewayTimeout
-
-shouldStreamResponse :: [(HeaderName, BS.ByteString)] -> Bool
-shouldStreamResponse headers = isSSE || isChunkedWithoutLength
-  where
-    isSSE = case lookup "Content-Type" headers of
-      Just ct -> eventStreamContentType `BS.isInfixOf` ct
-      Nothing -> False
-    isChunkedWithoutLength = hasChunkedEncoding && not hasContentLength
-    hasChunkedEncoding = case lookup "Transfer-Encoding" headers of
-      Just te -> chunkedEncoding `BS.isInfixOf` te
-      Nothing -> False
-    hasContentLength = case lookup "Content-Length" headers of
-      Just _  -> True
-      Nothing -> False
-
-readFullBody :: HTTP.BodyReader -> IO LBS.ByteString
-readFullBody bodyReader = LBS.fromChunks <$> go
-  where
-    go = do
-      chunk <- brRead bodyReader
-      if BS.null chunk
-        then pure []
-        else do
-          rest <- go
-          pure (chunk : rest)
-
-filterResponseHeaders
-  :: [(HeaderName, BS.ByteString)] -> [(HeaderName, BS.ByteString)]
-filterResponseHeaders =
-  filter (\(name, _) -> name `notElem` hopByHopResponseHeaders)
-
-filterRequestHeaders
-  :: [(HeaderName, BS.ByteString)] -> [(HeaderName, BS.ByteString)]
-filterRequestHeaders =
-  filter (\(name, _) -> name `notElem` hopByHopRequestHeaders)
+  pathRouteUpstream . snd <$> selectRoute config hostHeader requestPath

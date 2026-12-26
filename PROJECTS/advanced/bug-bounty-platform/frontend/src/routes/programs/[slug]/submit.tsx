@@ -7,7 +7,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useProgram, useSubmitReport } from '@/api/hooks'
 import { SEVERITY_LABELS, Severity } from '@/api/types'
-import { ROUTES } from '@/config'
+import { REPORT_CONSTRAINTS, ROUTES } from '@/config'
 import styles from './submit.module.scss'
 
 export function Component(): React.ReactElement {
@@ -91,7 +91,7 @@ export function Component(): React.ReactElement {
               className={styles.input}
               placeholder="Brief, descriptive title"
               required
-              maxLength={500}
+              maxLength={REPORT_CONSTRAINTS.TITLE_MAX_LENGTH}
             />
           </div>
 
@@ -128,6 +128,7 @@ export function Component(): React.ReactElement {
               placeholder="Detailed description of the vulnerability..."
               required
               rows={6}
+              maxLength={REPORT_CONSTRAINTS.DESCRIPTION_MAX_LENGTH}
             />
           </div>
 
@@ -142,6 +143,7 @@ export function Component(): React.ReactElement {
               className={styles.textarea}
               placeholder="1. Go to...&#10;2. Click on...&#10;3. Observe that..."
               rows={6}
+              maxLength={REPORT_CONSTRAINTS.STEPS_MAX_LENGTH}
             />
             <span className={styles.hint}>
               Clear, numbered steps to reproduce the issue
@@ -159,6 +161,7 @@ export function Component(): React.ReactElement {
               className={styles.textarea}
               placeholder="What is the security impact? What can an attacker do?"
               rows={4}
+              maxLength={REPORT_CONSTRAINTS.IMPACT_MAX_LENGTH}
             />
             <span className={styles.hint}>
               Explain the potential damage or risk this vulnerability poses
@@ -175,7 +178,9 @@ export function Component(): React.ReactElement {
             <button
               type="submit"
               className={styles.submitButton}
-              disabled={submitReport.isPending || !title || !description}
+              disabled={
+                submitReport.isPending || !title.trim() || !description.trim()
+              }
             >
               {submitReport.isPending ? 'Submitting...' : 'Submit Report'}
             </button>

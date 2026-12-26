@@ -37,6 +37,35 @@ if TYPE_CHECKING:
     from user.User import User
 
 
+NEXT_STATUSES = {
+    ReportStatus.NEW: {ReportStatus.TRIAGING},
+    ReportStatus.TRIAGING: {
+        ReportStatus.NEEDS_MORE_INFO,
+        ReportStatus.ACCEPTED,
+        ReportStatus.DUPLICATE,
+        ReportStatus.INFORMATIVE,
+        ReportStatus.NOT_APPLICABLE,
+    },
+    ReportStatus.NEEDS_MORE_INFO: {ReportStatus.TRIAGING},
+    ReportStatus.ACCEPTED: {ReportStatus.RESOLVED},
+    ReportStatus.RESOLVED: {ReportStatus.DISCLOSED},
+}
+
+ACCEPTED_STATUSES = (
+    ReportStatus.ACCEPTED,
+    ReportStatus.RESOLVED,
+    ReportStatus.DISCLOSED,
+)
+
+REPUTATION_POINTS = {
+    Severity.CRITICAL: 40,
+    Severity.HIGH: 20,
+    Severity.MEDIUM: 10,
+    Severity.LOW: 5,
+    Severity.INFORMATIONAL: 1,
+}
+
+
 class Report(Base, UUIDMixin, TimestampMixin):
     """
     Vulnerability report submitted by a researcher
@@ -125,11 +154,13 @@ class Report(Base, UUIDMixin, TimestampMixin):
     comments: Mapped[list[Comment]] = relationship(
         back_populates = "report",
         cascade = "all, delete-orphan",
+        passive_deletes = True,
         lazy = "raise",
     )
     attachments: Mapped[list[Attachment]] = relationship(
         back_populates = "report",
         cascade = "all, delete-orphan",
+        passive_deletes = True,
         lazy = "raise",
     )
 
@@ -138,26 +169,56 @@ class Report(Base, UUIDMixin, TimestampMixin):
         lazy = "raise",
     )
 
-    def mark_triaging(self) -> None:
+    def can_move_to(self, status: ReportStatus) -> bool:
         """
-        Transition report to triaging status
+        Check if the workflow allows this status now, which includes keeping the current
         """
-        self.status = ReportStatus.TRIAGING
-        self.triaged_at = datetime.now(UTC)
+        return status == self.status or status in NEXT_STATUSES.get(self.status, set())
 
-    def mark_resolved(self) -> None:
+    def move_to(self, status: ReportStatus) -> None:
         """
-        Transition report to resolved status
-        """
-        self.status = ReportStatus.RESOLVED
-        self.resolved_at = datetime.now(UTC)
+        Set the status and the time each stage was reached
 
-    def mark_disclosed(self) -> None:
+        Does not check the workflow, because admins can override it. A report that goes
+        back loses the times of the stages it has left
         """
-        Transition report to disclosed status
+        if status == self.status:
+            return
+
+        now = datetime.now(UTC)
+        self.status = status
+
+        if status == ReportStatus.NEW:
+            self.triaged_at = None
+        elif status == ReportStatus.TRIAGING:
+            self.triaged_at = self.triaged_at or now
+
+        if status == ReportStatus.RESOLVED:
+            self.resolved_at = self.resolved_at or now
+        elif status != ReportStatus.DISCLOSED:
+            self.resolved_at = None
+
+        self.disclosed_at = now if status == ReportStatus.DISCLOSED else None
+
+    @property
+    def is_duplicate(self) -> bool:
         """
-        self.status = ReportStatus.DISCLOSED
-        self.disclosed_at = datetime.now(UTC)
+        Check if report repeats another one
+        """
+        return (
+            self.status == ReportStatus.DUPLICATE or self.duplicate_of_id is not None
+        )
+
+    def can_duplicate(self, original: Report) -> bool:
+        """
+        Check if this report can be linked to another one as its duplicate
+
+        An original that is a duplicate itself is refused, so links cannot form a circle
+        """
+        return (
+            original.id != self.id and original.program_id == self.program_id
+            and not original.is_duplicate
+        )
 
     @property
     def is_open(self) -> bool:

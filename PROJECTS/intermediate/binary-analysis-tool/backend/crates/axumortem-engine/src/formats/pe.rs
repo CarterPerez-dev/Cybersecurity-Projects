@@ -14,22 +14,23 @@
 // timestamps, TLS callback presence, empty import tables,
 // and overlay data beyond the last section. detect_rich_header
 // scans for the "Rich" signature in the DOS stub. Function
-// hints are collected from PE export RVAs for disassembly
-// seeding.
+// hints are the RVAs of all exports that are not forwarded
+// to another DLL. Every address in a PE FormatResult is an
+// RVA, including the entry point and the sections.
 //
 // Connects to:
 //   formats/mod.rs - FormatResult, PeInfo,
 //                     PeDllCharacteristics, FormatAnomaly,
 //                     SectionInfo, detect_common_anomalies,
-//                     compute_section_hash
+//                     SectionHasher, stored_text
 //   types.rs       - Architecture, BinaryFormat, Endianness,
 //                     SectionPermissions
 
 use goblin::pe::PE;
 
 use super::{
-    FormatAnomaly, FormatResult, PeDllCharacteristics, PeInfo, SectionInfo, SegmentInfo,
-    compute_section_hash, detect_common_anomalies,
+    FormatAnomaly, FormatResult, PeDllCharacteristics, PeInfo, SectionHasher, SectionInfo,
+    SegmentInfo, detect_common_anomalies, stored_text,
 };
 use crate::error::EngineError;
 use crate::types::{Architecture, BinaryFormat, Endianness, SectionPermissions};
@@ -94,8 +95,7 @@ pub fn parse_pe(pe: &PE, data: &[u8]) -> Result<FormatResult, EngineError> {
         },
     );
 
-    let has_tls = pe.tls_data.is_some();
-    let tls_callback_count = usize::from(has_tls);
+    let tls_callback_count = pe.tls_data.as_ref().map_or(0, |tls| tls.callbacks.len());
 
     let max_section_end = pe
         .sections
@@ -137,7 +137,7 @@ pub fn parse_pe(pe: &PE, data: &[u8]) -> Result<FormatResult, EngineError> {
         &mut anomalies,
         pe,
         timestamp,
-        has_tls,
+        tls_callback_count,
         has_overlay,
         max_section_end,
         file_size,
@@ -146,9 +146,9 @@ pub fn parse_pe(pe: &PE, data: &[u8]) -> Result<FormatResult, EngineError> {
     let function_hints: Vec<u64> = pe
         .exports
         .iter()
-        .filter(|e| e.rva != 0)
-        .map(|e| image_base + e.rva as u64)
-        .filter(|&addr| addr != entry_point)
+        .filter(|e| e.rva != 0 && e.reexport.is_none())
+        .map(|e| e.rva as u64)
+        .filter(|&rva| rva != entry_point)
         .collect();
 
     Ok(FormatResult {
@@ -197,10 +197,11 @@ fn subsystem_name(subsystem: u16) -> String {
 }
 
 fn build_sections(pe: &PE, data: &[u8]) -> Vec<SectionInfo> {
+    let mut hasher = SectionHasher::new(data);
     pe.sections
         .iter()
         .map(|section| {
-            let name = section.name().unwrap_or_default().to_string();
+            let name = stored_text(section.name().unwrap_or_default());
             let raw_offset = section.pointer_to_raw_data as u64;
             let raw_size = section.size_of_raw_data as u64;
             let chars = section.characteristics;
@@ -209,7 +210,7 @@ fn build_sections(pe: &PE, data: &[u8]) -> Vec<SectionInfo> {
                 write: (chars & IMAGE_SCN_MEM_WRITE) != 0,
                 execute: (chars & IMAGE_SCN_MEM_EXECUTE) != 0,
             };
-            let sha256 = compute_section_hash(data, raw_offset, raw_size);
+            let sha256 = hasher.hash(raw_offset, raw_size);
 
             SectionInfo {
                 name,
@@ -239,7 +240,7 @@ fn detect_pe_anomalies(
     anomalies: &mut Vec<FormatAnomaly>,
     pe: &PE,
     timestamp: u32,
-    has_tls: bool,
+    tls_callback_count: usize,
     has_overlay: bool,
     overlay_offset: u64,
     file_size: u64,
@@ -261,8 +262,10 @@ fn detect_pe_anomalies(
         });
     }
 
-    if has_tls {
-        anomalies.push(FormatAnomaly::TlsCallbacksPresent { count: 1 });
+    if tls_callback_count > 0 {
+        anomalies.push(FormatAnomaly::TlsCallbacksPresent {
+            count: tls_callback_count,
+        });
     }
 
     if pe.imports.is_empty() {

@@ -9,18 +9,10 @@ import (
 	"net/http"
 )
 
-const (
-	fingerprintHexLen = 16
-
-	rateLimitKeyByFingerprintPrefix = "ratelimit:fp:"
-)
+const fingerprintHexLen = 16
 
 func ExtractFingerprint(r *http.Request) string {
 	raw := RealIP(r) + "|" + r.UserAgent()
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])[:fingerprintHexLen]
-}
-
-func KeyByFingerprint(r *http.Request) string {
-	return rateLimitKeyByFingerprintPrefix + ExtractFingerprint(r)
 }

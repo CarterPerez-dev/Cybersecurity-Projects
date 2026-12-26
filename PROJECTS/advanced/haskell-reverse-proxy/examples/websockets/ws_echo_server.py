@@ -1,17 +1,20 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
 """
 WebSocket Echo Server for Aenebris testing
 """
+
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "websockets>=15.0",
+# ]
+# ///
 
 import asyncio
 import json
 from datetime import datetime
 
-try:
-    import websockets
-except ImportError:
-    print("Install websockets: pip install websockets")
-    exit(1)
+import websockets
 
 
 async def echo_handler(websocket):
@@ -47,7 +50,7 @@ async def echo_handler(websocket):
 
 
 async def main():
-    port = 8002
+    port = 48204
     async with websockets.serve(echo_handler, "localhost", port):
         print(f"WebSocket echo server running on ws://localhost:{port}")
         print("Commands: 'ping' -> 'pong', 'time' -> timestamp, 'info' -> server info")

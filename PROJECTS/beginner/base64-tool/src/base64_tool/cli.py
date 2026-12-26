@@ -16,7 +16,7 @@ Key exports:
 
 Connects to:
   __init__.py - imports __version__
-  constants.py - imports EncodingFormat, ExitCode, PEEL_MAX_DEPTH
+  constants.py - imports EncodingFormat, ExitCode, PEEL_MAX_DEPTH, PEEL_MIN_DEPTH
   encoders.py - imports encode, decode, encode_url, decode_url
   detector.py - imports detect_encoding, score_all_formats
   peeler.py - imports peel
@@ -29,13 +29,13 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from rich.console import Console
 
 from base64_tool import __version__
 from base64_tool.constants import (
     EncodingFormat,
     ExitCode,
     PEEL_MAX_DEPTH,
+    PEEL_MIN_DEPTH,
 )
 from base64_tool.detector import detect_encoding, score_all_formats
 from base64_tool.encoders import (
@@ -49,6 +49,7 @@ from base64_tool.formatter import (
     print_decoded,
     print_detection,
     print_encoded,
+    print_error,
     print_peel_result,
 )
 from base64_tool.peeler import peel
@@ -66,12 +67,10 @@ app = typer.Typer(
     pretty_exceptions_show_locals = False,
 )
 
-_console = Console(stderr = True)
-
 
 def _version_callback(value: bool) -> None:
     if value:
-        _console.print(f"b64tool v{__version__}")
+        typer.echo(f"b64tool v{__version__}")
         raise typer.Exit()
 
 
@@ -128,10 +127,10 @@ def encode_cmd(
         else:
             result = encode(raw, fmt)
         print_encoded(result, fmt)
-    except typer.BadParameter:
+    except (typer.BadParameter, BrokenPipeError):
         raise
     except Exception as exc:
-        _console.print(f"[red]Error:[/red] {exc}")
+        print_error(exc)
         raise typer.Exit(code = ExitCode.ERROR) from None
 
 
@@ -172,10 +171,10 @@ def decode_cmd(
         else:
             result = decode(text, fmt)
         print_decoded(result)
-    except typer.BadParameter:
+    except (typer.BadParameter, BrokenPipeError):
         raise
     except Exception as exc:
-        _console.print(f"[red]Error:[/red] {exc}")
+        print_error(exc)
         raise typer.Exit(code = ExitCode.ERROR) from None
 
 
@@ -207,10 +206,10 @@ def detect_cmd(
         results = detect_encoding(text)
         scores = score_all_formats(text) if verbose else None
         print_detection(results, verbose_scores = scores)
-    except typer.BadParameter:
+    except (typer.BadParameter, BrokenPipeError):
         raise
     except Exception as exc:
-        _console.print(f"[red]Error:[/red] {exc}")
+        print_error(exc)
         raise typer.Exit(code = ExitCode.ERROR) from None
 
 
@@ -233,6 +232,7 @@ def peel_cmd(
         typer.Option(
             "--max-depth",
             "-d",
+            min = PEEL_MIN_DEPTH,
             help = "Maximum decoding layers.",
         ),
     ] = PEEL_MAX_DEPTH,
@@ -249,10 +249,10 @@ def peel_cmd(
         text = resolve_input_text(data, file)
         result = peel(text, max_depth = max_depth, verbose = verbose)
         print_peel_result(result, verbose = verbose)
-    except typer.BadParameter:
+    except (typer.BadParameter, BrokenPipeError):
         raise
     except Exception as exc:
-        _console.print(f"[red]Error:[/red] {exc}")
+        print_error(exc)
         raise typer.Exit(code = ExitCode.ERROR) from None
 
 
@@ -293,10 +293,10 @@ def chain_cmd(
 
         final = intermediates[-1][1] if intermediates else ""
         print_chain_result(intermediates, final)
-    except typer.BadParameter:
+    except (typer.BadParameter, BrokenPipeError):
         raise
     except Exception as exc:
-        _console.print(f"[red]Error:[/red] {exc}")
+        print_error(exc)
         raise typer.Exit(code = ExitCode.ERROR) from None
 
 

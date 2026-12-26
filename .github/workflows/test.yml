@@ -1,0 +1,187 @@
+# ©AngelaMos | 2026
+# test.yml
+
+name: Tests
+
+on:
+  push:
+    branches: [ 'main' ]
+  pull_request:
+    branches: [ '*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pick:
+    name: Pick projects
+    runs-on: ubuntu-latest
+    outputs:
+      projects: ${{ steps.pick.outputs.projects }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 2
+
+    # A pull request is checked out as its merge into main, so the first
+    # parent is main and the difference is exactly what the request changes
+    - name: Pick the projects to test
+      id: pick
+      env:
+        EVENT: ${{ github.event_name }}
+      run: |
+        projects=$(yq --output-format=json --indent=0 'explode(.) | del(.[].run)' .github/test-projects.yml)
+        if [[ "$EVENT" == "pull_request" ]]; then
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          if ! grep -qxE '\.github/(test-projects\.yml|workflows/test\.yml|scripts/.*)' <<< "$changed"; then
+            projects=$(jq --compact-output --arg changed "$changed" '
+              ($changed | split("\n")) as $files
+              | map(select(.root as $root | any($files[]; startswith($root + "/"))))
+            ' <<< "$projects")
+          fi
+        fi
+        jq --raw-output '"\(length) to run", .[].name' <<< "$projects"
+        echo "projects=$projects" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test ${{ matrix.name }}
+    needs: pick
+    if: needs.pick.outputs.projects != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.pick.outputs.projects) }}
+
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir || matrix.root }}
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Install system packages
+      if: matrix.apt
+      env:
+        WANTED: ${{ matrix.apt }}
+      run: |
+        sudo apt-get update -qq
+        read -ra packages <<< "$WANTED"
+        sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+    - name: Install uv
+      if: matrix.tool == 'uv'
+      uses: astral-sh/setup-uv@v10.4.0
+
+    # Tests of a justfile skip themselves where just is missing
+    - name: Install just
+      uses: extractions/setup-just@v4
+
+    - name: Set up Go
+      if: matrix.tool == 'go'
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: ${{ matrix.dir || matrix.root }}/go.mod
+        cache-dependency-path: ${{ matrix.dir || matrix.root }}/go.sum
+
+    - name: Install Rust 1.97.0
+      if: matrix.tool == 'rust'
+      uses: dtolnay/rust-toolchain@1.97.0
+
+    - name: Cache Cargo registry and target
+      if: matrix.tool == 'rust'
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ matrix.dir || matrix.root }} -> target
+
+    - name: Install Zig
+      if: matrix.tool == 'zig'
+      uses: mlugg/setup-zig@v2
+      with:
+        version: 0.17.1
+
+    - name: Install Stack
+      if: matrix.tool == 'haskell'
+      uses: haskell-actions/setup@v2
+      with:
+        enable-stack: true
+        stack-no-global: true
+
+    - name: Cache Haskell dependencies
+      if: matrix.tool == 'haskell'
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.stack
+          ${{ matrix.root }}/.stack-work
+        key: ${{ runner.os }}-stack-${{ hashFiles(format('{0}/stack.yaml.lock', matrix.root), format('{0}/*.cabal', matrix.root)) }}
+        restore-keys: ${{ runner.os }}-stack-
+
+    # The release that install.sh gives a new user. lint.yml compiles with the
+    # oldest one that shard.yml allows
+    - name: Install Crystal
+      if: matrix.tool == 'crystal'
+      uses: crystal-lang/install-crystal@v1
+      with:
+        crystal: 1.22.3
+
+    # Nim and V come in the release that lint.yml checks the code with
+    - name: Install Nim 2.4.4
+      if: matrix.tool == 'nim'
+      run: |
+        curl -fsSL --retry 3 -o /tmp/nim.tar.xz https://nim-lang.org/download/nim-2.4.4-linux_x64.tar.xz
+        echo '8b6b8f7c633d2dd90051dbf22ab3b7cbac24a59d33dcf9a6426dceac2ac4ecd2  /tmp/nim.tar.xz' | sha256sum --check
+        tar -xJf /tmp/nim.tar.xz -C "$HOME"
+        echo "$HOME/nim-2.4.4/bin" >> "$GITHUB_PATH"
+
+    - name: Install V 0.5.1
+      if: matrix.tool == 'v'
+      run: |
+        curl -fsSL --retry 3 -o /tmp/v.zip https://github.com/vlang/v/releases/download/0.5.1/v_linux.zip
+        echo '0c35c79343b308e0415619d8e6d8da340c6a24c18331123553cc686ffb18abf4  /tmp/v.zip' | sha256sum --check
+        unzip -q /tmp/v.zip -d "$HOME"
+        echo "$HOME/v" >> "$GITHUB_PATH"
+
+    - name: Install Ruby
+      if: matrix.tool == 'ruby'
+      uses: ruby/setup-ruby@v1
+      with:
+        ruby-version: ${{ matrix.version }}
+        bundler-cache: true
+        working-directory: ${{ matrix.root }}
+
+    # Read here and not passed on by the first job, because GitHub drops an
+    # output that looks like a secret, and some commands hold database URLs
+    - name: Run the tests
+      env:
+        NAME: ${{ matrix.name }}
+        START_STACK: ${{ github.workspace }}/.github/scripts/start-stack.sh
+      run: |
+        command=$(yq 'explode(.) | .[] | select(.name == strenv(NAME)) | .run' "$GITHUB_WORKSPACE/.github/test-projects.yml")
+        bash -euo pipefail -c "$command"
+
+  # One name that stays the same, for a branch protection rule to require
+  result:
+    name: All tests passed
+    if: always()
+    needs: [ pick, test ]
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Check the results
+      env:
+        PICK: ${{ needs.pick.result }}
+        TEST: ${{ needs.test.result }}
+      run: |
+        echo "pick: $PICK, tests: $TEST"
+        [[ "$PICK" == "success" && ( "$TEST" == "success" || "$TEST" == "skipped" ) ]]

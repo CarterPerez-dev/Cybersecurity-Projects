@@ -2,21 +2,20 @@
 // RansomwarePanel.tsx
 
 import { useEffect, useRef, useState } from 'react'
-import { useRansomwareData } from '@/api/hooks'
-import { useFreshness } from '@/stores/freshness'
+import { useCollectorStatus, useRansomwareData } from '@/api/hooks'
 import { victimKey } from '@/stores/ransomware'
 import { Panel } from './Panel'
 import styles from './RansomwarePanel.module.scss'
 
 const VICTIM_ROW_LIMIT = 6
 const FLASH_DURATION_MS = 600
-const STALE_AFTER_MS = 3_600_000
 const MS_PER_HOUR = 3_600_000
 const MS_PER_MINUTE = 60_000
 const HOURS_PER_DAY = 24
 
 export function RansomwarePanel(): React.ReactElement {
   const { items } = useRansomwareData()
+  const { isStale, lastTickAt } = useCollectorStatus('ransomware')
   const seenKeys = useRef<Set<string>>(new Set())
   const [flashKeys, setFlashKeys] = useState<Set<string>>(new Set())
 
@@ -41,12 +40,6 @@ export function RansomwarePanel(): React.ReactElement {
 
   const recent = items.slice(0, VICTIM_ROW_LIMIT)
   const now = Date.now()
-
-  const lastTickAt = useFreshness((s) => s.ts.ransomware)
-  const isStale =
-    items.length === 0
-      ? undefined
-      : lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
 
   return (
     <Panel

@@ -23,17 +23,15 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 COPY frontend/ .
 
 ARG VITE_API_URL=/api
-ARG VITE_APP_TITLE="My App"
 
-ENV VITE_API_URL=${VITE_API_URL} \
-    VITE_APP_TITLE=${VITE_APP_TITLE}
+ENV VITE_API_URL=${VITE_API_URL}
 
 RUN pnpm build
 
 # ============================================================================
 # PRODUCTION STAGE
 # ============================================================================
-FROM nginx:1.29-alpine AS production
+FROM nginx:1.31-alpine AS production
 
 RUN rm -rf /usr/share/nginx/html/* && \
     rm /etc/nginx/conf.d/default.conf
@@ -41,9 +39,11 @@ RUN rm -rf /usr/share/nginx/html/* && \
 COPY --from=builder /app/dist /usr/share/nginx/html
 
 COPY --chown=nginx:nginx infra/nginx/nginx.prod.conf /etc/nginx/nginx.conf
-COPY --chown=nginx:nginx infra/nginx/prod.nginx /etc/nginx/conf.d/default.conf
+COPY --chown=nginx:nginx infra/nginx/prod.nginx /etc/nginx/templates/default.conf.template
 
-RUN chown -R nginx:nginx /usr/share/nginx/html && \
+# conf.d has to be writable, because the entrypoint of the image writes the
+# filled-in template there
+RUN chown -R nginx:nginx /usr/share/nginx/html /etc/nginx/conf.d && \
     chown -R nginx:nginx /var/cache/nginx && \
     chown -R nginx:nginx /var/log/nginx && \
     touch /var/run/nginx.pid && \

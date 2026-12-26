@@ -4,9 +4,11 @@
 package middleware_test
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/middleware"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/turnstile"
 )
 
 type fakeVerifier struct {
@@ -86,17 +89,64 @@ func TestTurnstileVerify_BodyPreservedForDownstream(t *testing.T) {
 		"downstream handler must still read the original body")
 }
 
-func TestTurnstileVerify_FailureReturns400(t *testing.T) {
-	v := &fakeVerifier{returnError: errors.New("bad")}
-	h := middleware.TurnstileVerify(v)(okHandler())
+func TestTurnstileVerify_FailedChallengeIsABadRequest(t *testing.T) {
+	for _, failure := range []error{
+		turnstile.ErrEmptyToken,
+		fmt.Errorf("%w: [timeout-or-duplicate]", turnstile.ErrVerifyFailed),
+	} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			v := &fakeVerifier{returnError: failure}
+			h := middleware.TurnstileVerify(v)(okHandler())
 
-	r := httptest.NewRequest(http.MethodPost, "/", nil)
-	r.Header.Set("CF-Turnstile-Response", "tok")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", nil))
 
-	require.Equal(t, http.StatusBadRequest, w.Code)
-	require.Contains(t, w.Body.String(), `"TURNSTILE_FAILED"`)
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.Contains(t, w.Body.String(), `"TURNSTILE_FAILED"`)
+		})
+	}
+}
+
+func TestTurnstileVerify_BrokenCheckIsLoggedAndUnavailable(t *testing.T) {
+	refusingTheSecret := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if _, err := io.WriteString(
+				w,
+				`{"success":false,"error-codes":["invalid-input-secret"]}`,
+			); err != nil {
+				t.Errorf("write siteverify answer: %v", err)
+			}
+		}),
+	)
+	t.Cleanup(refusingTheSecret.Close)
+	unreachable := httptest.NewServer(http.NotFoundHandler())
+	unreachable.Close()
+
+	for name, tc := range map[string]struct{ url, cause string }{
+		"wrong secret": {refusingTheSecret.URL, "invalid-input-secret"},
+		"unreachable":  {unreachable.URL, "call siteverify"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			verifier := turnstile.NewVerifier(
+				turnstile.Config{SecretKey: "secret", VerifyURL: tc.url},
+				nil,
+			)
+			h := middleware.Logger(logger)(
+				middleware.TurnstileVerify(verifier)(okHandler()),
+			)
+
+			r := httptest.NewRequest(http.MethodPost, "/", nil)
+			r.Header.Set("CF-Turnstile-Response", "solved")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+
+			require.Equal(t, http.StatusServiceUnavailable, w.Code)
+			require.Contains(t, w.Body.String(), `"SERVICE_UNAVAILABLE"`)
+			require.Contains(t, logs.String(), tc.cause)
+		})
+	}
 }
 
 func TestTurnstileVerify_HeaderWinsOverBody(t *testing.T) {

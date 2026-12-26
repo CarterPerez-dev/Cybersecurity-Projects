@@ -8,6 +8,7 @@ QR module geometry from ISO/IEC 18004: function map, format info, masks, placeme
 package qr
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"image/color"
@@ -315,21 +316,25 @@ func renderPNG(m matrix, out io.Writer) error {
 }
 
 func readGrid(r io.Reader) (matrix, int, error) {
-	img, _, err := image.Decode(r)
+	var header bytes.Buffer
+	cfg, _, err := image.DecodeConfig(io.TeeReader(r, &header))
 	if err != nil {
-		return matrix{}, 0, fmt.Errorf("crypha/qr: decode stego: %w", err)
+		return matrix{}, 0, fmt.Errorf("crypha/qr: decode stego header: %w", err)
 	}
-	b := img.Bounds()
-	width, height := b.Dx(), b.Dy()
-	if width != height || width%modulePixels != 0 {
+	if cfg.Width != cfg.Height || cfg.Width%modulePixels != 0 {
 		return matrix{}, 0, ErrNotQR
 	}
-	across := width / modulePixels
+	across := cfg.Width / modulePixels
 	size := across - 2*quietZoneModules
 	version, ok := versionForSize(size)
 	if !ok {
 		return matrix{}, 0, ErrNotQR
 	}
+	img, _, err := image.Decode(io.MultiReader(&header, r))
+	if err != nil {
+		return matrix{}, 0, fmt.Errorf("crypha/qr: decode stego: %w", err)
+	}
+	b := img.Bounds()
 	m := newMatrix(size)
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {

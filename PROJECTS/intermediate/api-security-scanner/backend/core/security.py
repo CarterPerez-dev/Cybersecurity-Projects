@@ -9,7 +9,7 @@ from datetime import (
 import bcrypt
 from jose import JWTError, jwt
 
-from config import settings
+from config import BCRYPT_MAX_PASSWORD_BYTES, settings
 
 
 def hash_password(password: str) -> str:
@@ -25,9 +25,16 @@ def hash_password(password: str) -> str:
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
     Verify a plain text password against a hashed password
+
+    No stored hash belongs to a password bcrypt cannot hash, and checkpw
+    raises an error for one.
     """
     password_bytes = plain_password.encode("utf-8")
     hashed_bytes = hashed_password.encode("utf-8")
+
+    if len(password_bytes) > BCRYPT_MAX_PASSWORD_BYTES:
+        return False
+
     return bcrypt.checkpw(password_bytes, hashed_bytes)
 
 

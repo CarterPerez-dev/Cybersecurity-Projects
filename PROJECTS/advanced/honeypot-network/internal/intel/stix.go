@@ -7,14 +7,20 @@ STIX 2.1 threat intelligence export for honeypot IOCs
 Generates standards-compliant STIX bundles containing indicator
 objects for each IOC extracted from honeypot traffic. Compatible
 with MISP, OpenCTI, and other threat intelligence platforms that
-consume STIX 2.1 JSON feeds.
+consume STIX 2.1 JSON feeds. Values are escaped in patterns, because
+attackers choose them and a quote would let them rewrite the pattern.
+A bundle is written object by object, since a busy sensor collects more
+indicators than fit in its memory as one JSON document.
 */
 
 package intel
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,11 +35,7 @@ const (
 	identityClass = "system"
 )
 
-type stixBundle struct {
-	Type    string        `json:"type"`
-	ID      string        `json:"id"`
-	Objects []interface{} `json:"objects"`
-}
+var patternEscapes = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
 
 type stixIdentity struct {
 	Type          string `json:"type"`
@@ -60,16 +62,20 @@ type stixIndicator struct {
 	CreatedByRef string   `json:"created_by_ref"`
 }
 
-func GenerateSTIXBundle(
-	iocs []*types.IOC,
-) ([]byte, error) {
+func WriteSTIXBundle(w io.Writer, iocs []*types.IOC) error {
 	identityID := fmt.Sprintf(
 		"identity--%s",
 		uuid.New().String(),
 	)
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	identity := stixIdentity{
+	out := bufio.NewWriter(w)
+	objects := json.NewEncoder(out)
+	fmt.Fprintf(
+		out, "{\"type\":\"bundle\",\"id\":\"bundle--%s\",\"objects\":[\n",
+		uuid.New().String(),
+	)
+	if err := objects.Encode(stixIdentity{
 		Type:          "identity",
 		SpecVersion:   stixSpecVer,
 		ID:            identityID,
@@ -77,9 +83,9 @@ func GenerateSTIXBundle(
 		Modified:      now,
 		Name:          identityName,
 		IdentityClass: identityClass,
+	}); err != nil {
+		return err
 	}
-
-	objects := []interface{}{identity}
 
 	for _, ioc := range iocs {
 		pattern := iocToSTIXPattern(ioc)
@@ -87,7 +93,8 @@ func GenerateSTIXBundle(
 			continue
 		}
 
-		indicator := stixIndicator{
+		fmt.Fprint(out, ",")
+		if err := objects.Encode(stixIndicator{
 			Type:        "indicator",
 			SpecVersion: stixSpecVer,
 			ID: fmt.Sprintf(
@@ -106,60 +113,54 @@ func GenerateSTIXBundle(
 			Labels:       stixLabels(ioc),
 			Confidence:   ioc.Confidence,
 			CreatedByRef: identityID,
+		}); err != nil {
+			return err
 		}
-
-		objects = append(objects, indicator)
 	}
 
-	bundle := stixBundle{
-		Type: "bundle",
-		ID: fmt.Sprintf(
-			"bundle--%s",
-			uuid.New().String(),
-		),
-		Objects: objects,
-	}
-
-	return json.MarshalIndent(bundle, "", "  ")
+	fmt.Fprint(out, "]}\n")
+	return out.Flush()
 }
 
 func iocToSTIXPattern(ioc *types.IOC) string {
+	value := patternEscapes.Replace(ioc.Value)
+
 	switch ioc.Type {
 	case types.IOCIPv4:
 		return fmt.Sprintf(
-			"[ipv4-addr:value = '%s']", ioc.Value,
+			"[ipv4-addr:value = '%s']", value,
 		)
 	case types.IOCIPv6:
 		return fmt.Sprintf(
-			"[ipv6-addr:value = '%s']", ioc.Value,
+			"[ipv6-addr:value = '%s']", value,
 		)
 	case types.IOCDomain:
 		return fmt.Sprintf(
-			"[domain-name:value = '%s']", ioc.Value,
+			"[domain-name:value = '%s']", value,
 		)
 	case types.IOCURL:
 		return fmt.Sprintf(
-			"[url:value = '%s']", ioc.Value,
+			"[url:value = '%s']", value,
 		)
 	case types.IOCHashSHA256:
 		return fmt.Sprintf(
 			"[file:hashes.'SHA-256' = '%s']",
-			ioc.Value,
+			value,
 		)
 	case types.IOCHashMD5:
 		return fmt.Sprintf(
-			"[file:hashes.MD5 = '%s']", ioc.Value,
+			"[file:hashes.MD5 = '%s']", value,
 		)
 	case types.IOCUserAgent:
 		return fmt.Sprintf(
 			"[network-traffic:extensions."+
 				"'http-request-ext'."+
 				"request_header.'User-Agent' = '%s']",
-			ioc.Value,
+			value,
 		)
 	case types.IOCEmail:
 		return fmt.Sprintf(
-			"[email-addr:value = '%s']", ioc.Value,
+			"[email-addr:value = '%s']", value,
 		)
 	default:
 		return ""

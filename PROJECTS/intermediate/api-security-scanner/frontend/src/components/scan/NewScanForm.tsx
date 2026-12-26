@@ -39,17 +39,11 @@ export const NewScanForm = (): React.ReactElement => {
   useEffect(() => {
     clearExpiredData()
     setTargetUrl(scanFormState.targetUrl)
-    setAuthToken(scanFormState.authToken)
-    setSelectedTests(
-      scanFormState.selectedTests.length > 0
-        ? scanFormState.selectedTests
-        : [SCAN_TEST_TYPES.RATE_LIMIT]
-    )
+    setSelectedTests(scanFormState.selectedTests)
     setMaxRequests(scanFormState.maxRequests)
   }, [
     clearExpiredData,
     scanFormState.targetUrl,
-    scanFormState.authToken,
     scanFormState.selectedTests,
     scanFormState.maxRequests,
   ])
@@ -90,11 +84,6 @@ export const NewScanForm = (): React.ReactElement => {
   const handleTargetUrlChange = (value: string): void => {
     setTargetUrl(value)
     setScanFormField('targetUrl', value)
-  }
-
-  const handleAuthTokenChange = (value: string): void => {
-    setAuthToken(value)
-    setScanFormField('authToken', value)
   }
 
   const handleMaxRequestsChange = (value: string): void => {
@@ -154,9 +143,10 @@ export const NewScanForm = (): React.ReactElement => {
             label="Auth Token (Optional)"
             type="text"
             value={authToken}
-            onChange={(e) => handleAuthTokenChange(e.target.value)}
+            onChange={(e) => setAuthToken(e.target.value)}
             error={errors.authToken}
-            placeholder="Bearer token or API key"
+            placeholder="Bearer token"
+            autoComplete="off"
           />
 
           <div className="scan-form__field">
