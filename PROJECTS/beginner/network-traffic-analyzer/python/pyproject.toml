@@ -1,8 +1,13 @@
 [project]
 name = "netanal"
-version = "0.1.0"
+version = "0.2.0"
 description = "Network traffic analyzer CLI - capture and analyze packets with protocol distribution, top talkers, and bandwidth visualization"
+readme = "README.md"
 requires-python = ">=3.14"
+license = "AGPL-3.0-or-later"
+authors = [
+    { name = "CarterPerez-dev", email = "support@certgames.com" },
+]
 dependencies = [
     "typer>=0.21.1",
     "rich>=14.3.2",
@@ -10,7 +15,21 @@ dependencies = [
     "matplotlib>=3.10.8",
 ]
 
-[project.optional-dependencies]
+[project.urls]
+Homepage = "https://github.com/CarterPerez-dev/Cybersecurity-Projects"
+Repository = "https://github.com/CarterPerez-dev/Cybersecurity-Projects"
+Issues = "https://github.com/CarterPerez-dev/Cybersecurity-Projects/issues"
+
+[project.scripts]
+netanal = "netanal.main:app"
+
+[build-system]
+requires = [
+    "hatchling>=1.27",
+]
+build-backend = "hatchling.build"
+
+[dependency-groups]
 dev = [
     "pytest>=9.0.2,<10.0.0",
     "pytest-cov>=7.0.0,<8.0.0",
@@ -19,22 +38,11 @@ dev = [
     "ty>=0.0.14",
     "pre-commit>=4.5.1",
     "pylint>=4.0.4,<5.0.0",
+    "yang-fmt>=1.0.0",
 ]
 
-[project.urls]
-Homepage = "https://github.com/CarterPerez-dev/Cybersecurity-Projects"
-Repository = "https://github.com/CarterPerez-dev/Cybersecurity-Projects"
-Issues = "https://github.com/CarterPerez-dev/Cybersecurity-Projects/issues"
-Changelog = "https://github.com/CarterPerez-dev/Cybersecurity-Projects/blob/main/CHANGELOG.md"
-
-[project.scripts]
-netanal = "netanal.main:app"
-
-[build-system]
-requires = [
-    "hatchling",
-]
-build-backend = "hatchling.build"
+[tool.uv.sources]
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 packages = [
@@ -81,6 +89,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = [
     "S101",
+    "S603",
     "ARG001",
 ]
 "conftest.py" = [

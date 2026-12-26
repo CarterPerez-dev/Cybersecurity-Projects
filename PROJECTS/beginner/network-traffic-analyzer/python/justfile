@@ -1,15 +1,13 @@
 # =============================================================================
-# ⒸAngelaMos | 2026 | 2026
+# ©AngelaMos | 2026
 # justfile
 # =============================================================================
 
-set dotenv-load
-set export
+set positional-arguments
 set shell := ["bash", "-uc"]
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
 
 # =============================================================================
 # Default
@@ -21,30 +19,33 @@ default:
 # =============================================================================
 # Run
 # =============================================================================
+# Never write {{ARGS}} or {{file}} in a recipe: just pastes them into the command
+# line, where bash splits a file name at its spaces and runs what follows a
+# semicolon. "$@" passes every argument of the recipe as it was typed.
 
 [group('run')]
 run *ARGS:
-    uv run netanal {{ARGS}}
+    uv run netanal "$@"
 
 [group('run')]
 capture *ARGS:
-    uv run netanal capture {{ARGS}}
+    uv run netanal capture "$@"
 
 [group('run')]
 analyze file *ARGS:
-    uv run netanal analyze {{file}} {{ARGS}}
+    uv run netanal analyze "$@"
 
 [group('run')]
 stats file *ARGS:
-    uv run netanal stats {{file}} {{ARGS}}
+    uv run netanal stats "$@"
 
 [group('run')]
 export file *ARGS:
-    uv run netanal export {{file}} {{ARGS}}
+    uv run netanal export "$@"
 
 [group('run')]
 chart file *ARGS:
-    uv run netanal chart {{file}} {{ARGS}}
+    uv run netanal chart "$@"
 
 [group('run')]
 interfaces:
@@ -56,19 +57,22 @@ interfaces:
 
 [group('lint')]
 ruff *ARGS:
-    uv run ruff check src/netanal/ {{ARGS}}
+    uv run ruff check . "$@"
 
 [group('lint')]
-ruff-fix:
-    uv run ruff check src/netanal/ --fix
-    uv run ruff format src/netanal/
+ruff-fix: && format
+    uv run ruff check . --fix
 
 [group('lint')]
-ruff-format:
-    uv run ruff format src/netanal/
+format:
+    uv run yang -r -i src/ tests/
 
 [group('lint')]
-lint: ruff
+format-check:
+    uv run yang -r -d src/ tests/
+
+[group('lint')]
+lint: ruff format-check
 
 # =============================================================================
 # Type Checking
@@ -76,7 +80,7 @@ lint: ruff
 
 [group('types')]
 mypy *ARGS:
-    uv run mypy src/netanal/ {{ARGS}}
+    uv run mypy src/netanal/ "$@"
 
 [group('types')]
 typecheck: mypy
@@ -87,7 +91,7 @@ typecheck: mypy
 
 [group('test')]
 test *ARGS:
-    uv run pytest {{ARGS}}
+    uv run pytest "$@"
 
 [group('test')]
 test-cov:
@@ -109,15 +113,15 @@ check: ruff mypy
 
 [group('setup')]
 setup:
-    uv sync --all-extras
-
-[group('setup')]
-install:
     uv sync
 
 [group('setup')]
+install:
+    uv sync --no-dev
+
+[group('setup')]
 install-dev:
-    uv sync --all-extras
+    uv sync
 
 # =============================================================================
 # Utilities

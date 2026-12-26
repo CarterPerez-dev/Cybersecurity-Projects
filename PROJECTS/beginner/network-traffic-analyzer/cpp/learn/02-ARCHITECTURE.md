@@ -34,17 +34,22 @@
 
 There are three concurrent execution contexts:
 
-**Capture thread** — spawned by `PcapCapture::start()` at `pcapCapture.cpp:80`. Runs `pcap_loop()` which calls `callback()` → `got_packet()` for each packet. Calls `Stats::add_packet()` and `Stats::push()`. Never touches the UI.
+**Capture thread** — spawned by `PcapCapture::start()`. Runs `pcap_loop()` which calls `callback()` → `got_packet()` for each packet. Calls `Stats::add_packet()` and `Stats::push()`. Never touches the UI.
 
-**UI update thread** (`application_thread`, `main.cpp:107`) — runs a loop that:
-1. Advances the elapsed timer
-2. Checks stop conditions (time limit, capture finished)
+**UI update thread** (`application_thread` in `run()` in `main.cpp`) — runs a loop that:
+1. Computes the elapsed time
+2. Checks stop conditions (time limit, capture finished) and stops the capture if one is met
 3. Calls all `Stats::update_*()` methods to rebuild snapshot tables
-4. Calls `view.render(stats.get_snapshot(), ...)` to build a new FTXUI element tree
+4. Calls `View::render(stats.get_snapshot(), ...)` to build a new FTXUI element tree
 5. Stores the element in `current_render` under `render_mtx`
 6. Posts a `Custom` event to the FTXUI screen to trigger a repaint
+7. Sleeps until 200 ms (`REFRESH_INTERVAL`) after the start of the round, or until the time limit if that comes first
 
-**FTXUI event loop** — runs on the main thread via `screen.Loop(component)` at `main.cpp:139`. The `Renderer` lambda (`main.cpp:92`) reads `current_render` under `render_mtx` and returns it. The `CatchEvent` lambda handles `q` and `Escape` to set `ui_running = false` and call `screen.Exit()`.
+Step 2 stops the capture before step 3 reads the statistics. Otherwise packets that arrive between the time limit and the `q` key would still be counted and end up in the export.
+
+**FTXUI event loop** — runs on the main thread via `screen.Loop(component)`. The `Renderer` lambda reads `current_render` under `render_mtx` and returns it. The `CatchEvent` lambda handles `q` and `Escape` to set `ui_running = false` and call `screen.Exit()`, and hands every other event to `ScrollPosition::move()`, which reacts to the arrow and page keys. FTXUI draws the element again after each event, so scrolling does not have to wait for the update thread.
+
+Ctrl+C and SIGTERM close the screen as well, through signal handlers that FTXUI installs while the screen is open. After that it puts back what was there before, and `run()` still has to wait for the update thread, stop the capture, and write the exports. So `run()` tells the system to ignore both signals right before the screen opens. Without that, somebody who presses Ctrl+C twice would lose the exports.
 
 ### Synchronization Points
 
@@ -54,7 +59,9 @@ There are three concurrent execution contexts:
 | `StatsSnapshot` inside Stats | `Stats::mtx` | Both threads; snapshot is updated in place under lock |
 | `current_render` | `render_mtx` | UI thread writes; FTXUI renderer reads |
 | `capture_finished`, `ui_running` | `std::atomic<bool>` | Multiple threads read/write |
-| `timer` | `std::atomic<std::chrono::seconds>` | UI thread writes; render lambda reads |
+| `PcapCapture::running` | `std::atomic<bool>` | Capture thread clears it at the end; UI thread reads |
+| `PcapCapture::error` | `stop()`, which joins the capture thread | Capture thread writes; others read after `stop()` |
+| `ScrollPosition` | None, only the main thread uses it | Key events change it; drawing reads and corrects it |
 
 ## Components
 
@@ -64,23 +71,30 @@ Wraps the entire libpcap lifecycle. Owns the pcap handle as a `unique_ptr<pcap_t
 
 Key responsibilities:
 - `initialize()` — discover all network interfaces via `pcap_findalldevs()`
+- `default_interface()` — the first of them, used without `-i`
 - `datalink_type()` — detect the link-layer header type and set the byte offset + EtherType extractor
-- `start()` — open device in promiscuous mode, compile and install BPF filter, spawn capture thread
-- `start_offline()` — open pcap file, process synchronously (no extra thread)
-- `got_packet()` — parse each raw frame: extract EtherType, construct `IPv4` or `IPv6`, build `Packet`, forward to `Stats`
-- `~PcapCapture()` — calls `stop()`: breaks pcap loop, joins thread, frees filter program and interface list
+- `apply_filter()` — compile and install the BPF filter, for a device as well as for a file
+- `start()` — open device in promiscuous mode, set link type and filter, spawn capture thread
+- `start_offline()` — open pcap file, set link type and filter, process synchronously (no extra thread)
+- `got_packet()` — parse each raw frame: extract EtherType, step over VLAN tags, construct `IPv4` or `IPv6`, pass it to `record()`
+- `record()` — build `Packet`, forward to `Stats`, or count the frame as skipped if its IP header is unreadable
+- `update_dropped()` — pass on how many packets the kernel had no room for, once a second and at the end of a live capture
+- `stop()` — break the pcap loop and join the thread, also called by the destructor
+- `get_error()` — why the capture ended early, empty if it did not
 
-The C-style `pcap_loop` callback requires a static function. `callback()` (line 132) uses the `user` pointer (which holds `this` cast to `u_char*`) to forward to the instance method `got_packet()`.
+The C-style `pcap_loop` callback requires a static function. `callback()` uses the `user` pointer (which holds `this` cast to `u_char*`) to forward to the instance method `got_packet()`.
 
 ### IP_class / IPv4 / IPv6 (`include/packet/IP.hpp`, `src/packet/IP.cpp`)
 
-Polymorphic IP header parser. `IP_class` is an abstract base declaring pure virtual transport handlers (`handle_tcp()`, `handle_udp()`, etc.). Both `IPv4` and `IPv6` inherit from it.
+IP header parser. `IPv4` and `IPv6` read their own header and hand what follows to `IP_class`, their common base, which parses the transport layer the same way for both.
 
-Parsing is constructor-based: both `IPv4(const u_char *data)` and `IPv6(const u_char *data)` accept a pointer to the IP header (already offset past the link-layer header) and complete all parsing in the constructor. After construction, the object exposes only pure accessors: `get_source()`, `get_dest()`, `get_src_port()`, `get_dest_port()`, `get_protocol()`, `get_payload_len()`, `get_payload_ptr()`.
+Parsing is constructor-based: `IPv4(data, wire_len)` and `IPv6(data, wire_len)` accept the captured bytes from the IP header on (already past the link-layer header) and the number of bytes that were on the wire from there on. They complete all parsing in the constructor. After construction, the object exposes only pure accessors: `is_valid()`, `get_source()`, `get_dest()`, `get_src_port()`, `get_dest_port()`, `get_protocol()`, `get_payload_len()`, `get_payload()`.
 
-IPv4 transport dispatch: `switch(ip_hdr->ip_p)` at line 28, dispatching to `handle_tcp/udp/icmp/icmpv6/igmp`.
+Between the two layers travels a `Segment`: the transport protocol, the length according to the headers, the captured part of it, and whether it is a later fragment. IPv4 fills it from one header. IPv6 starts with the fixed header and then moves it past every extension header.
 
-IPv6 transport dispatch: a `while(true)` loop at line 94 that either handles a transport protocol (and returns) or walks past a known extension header and continues.
+No constructor throws, no byte is read before the span was checked to contain it, and no length counts beyond `wire_len`, whatever the headers claim. A packet that contradicts itself ends the parsing early, with the values found up to that point.
+
+There are no virtual functions. `got_packet()` knows from the EtherType which class it needs, so nothing has to be decided at run time through a base pointer.
 
 ### Packet (`include/packet/packet.hpp`, `src/packet/packet.cpp`)
 
@@ -92,9 +106,8 @@ A value type holding everything extracted from a single frame:
 - `src_port`, `dst_port` — port numbers
 - `total_len` — full frame length from pcap header
 - `payload_len` — transport payload length
-- `payload_ptr` — pointer into pcap's buffer, nulled after `get_application_protocol()` runs
 
-The constructor computes `application_protocol` via `get_application_protocol()` (packet.cpp:4) then immediately nulls `payload_ptr`. This prevents callers from dereferencing a pointer that's only valid during the callback.
+The constructor also takes the captured payload, uses it to compute `application_protocol` via `get_application_protocol()`, and does not store it. The bytes belong to pcap and are only valid during the callback.
 
 `get_application_protocol()` uses payload inspection first (HTTP verbs, TLS record header bytes), then falls back to port-based identification.
 
@@ -105,41 +118,54 @@ Thread-safe statistics engine. Internal state:
 - `application_map` — `unordered_map<ApplicationProtocol, protocolStats>`
 - `ip_map` — `unordered_map<string, IPStats>` (per-IP bidirectional counters)
 - `pairs` — `map<pair<string,string>, protocolStats>` (per src→dst pair)
-- `packets` — `deque<Packet>` (bounded ring of recent packets)
-- `snapshot` — `StatsSnapshot` (pre-built display rows, updated by `update_*` methods)
-- `bandwidth_history` — `vector<BandwidthPoint>` (time-series)
+- `packets` — `deque<Packet>` (the most recent packets, newest first, at most as many as `--limit` says)
+- `snapshot` — `StatsSnapshot` (packet, byte, skipped and dropped totals, bandwidth, and pre-built display rows, updated by `update_*` methods)
+- `snapshot.bandwidth_history` — `vector<BandwidthPoint>` (time-series, each point with the measured and the smoothed value)
 
-`add_packet()` (line 19) takes a lock and updates all raw maps in a single critical section. The `update_*()` methods take the lock, sort/format the data, and rebuild the corresponding `snapshot.*_rows` vectors. `get_snapshot()` returns a copy of the snapshot under the lock.
+Every packet and byte counter is a `uint64_t`. A 32-bit byte counter would start over after 4 GiB, which a full 1 Gbit/s link transfers in about 35 seconds.
+
+`add_packet()` takes a lock and updates all raw maps in a single critical section. The `update_*()` methods take the lock, sort/format the data, and rebuild the corresponding `snapshot.*_rows` vectors. `get_snapshot()` returns a copy of the snapshot under the lock.
+
+`update_ip_stats()` sorts the hosts the way `--sort` and `--order` ask for. Hosts with equal traffic are put in the order of their addresses. The hosts come out of a hash map in no particular order, and without this rule equal ones could change places from one refresh to the next.
+
+Bandwidth is sampled in one of two ways, never both: `update_bandwidth()` by the clock during a live capture, `sample_arrivals()` by the packet timestamps of a file. Both end in `record_bandwidth()`. For a file, `add_arrival()` keeps the time and size of every frame until the end, because the frames may have to be sorted. That takes 16 bytes per frame.
+
+`export_csv()` and `export_json()` throw if their file cannot be written. `main.cpp` calls `check_export_path()` before the screen opens, so a wrong path is reported at the start and not after an hour of capturing. It opens the file for appending, which leaves the content alone, and removes it again if it was not there before. A named pipe is not checked: its reader would take the end of the check for the end of the data. The times in both exports are seconds since 1970. Seconds on `steady_clock` count from an arbitrary moment, often the last boot, and nobody could tell later when a sample was taken.
 
 ### View (`include/TUI/view.hpp`, `src/TUI/view.cpp`)
 
-Stateless FTXUI layout composer. `render()` (view.cpp:5) builds the full terminal layout from a `StatsSnapshot`:
+FTXUI layout composer. `render()` builds the full terminal layout from a `StatsSnapshot`, the source and filter as text, a `CaptureState` (elapsed time, whether the capture is over, why it ended early), and a `ScrollPosition`:
 
 ```
-┌─────── header ──────────────────────────────────────┐
-│ title | interface | filter  │  traffic summary       │
-├─────────────────────────────────────────────────────┤
-│ transport table │ app table │ pairs table            │  ← hbox, bordered
-├──────────────────────────────────────────────────────┤
-│ IP table (scrollable)  │  bandwidth graph            │  ← hbox
-├─────────────────────────────────────────────────────┤
-│ packets table (right panel, scrollable, width=100)   │
-├─────────────────────────────────────────────────────┤
-│ footer: timer + exit hint                            │
-└─────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────┐
+│ title, source, filter               │ traffic summary     │  ← header
+├───────────────────────────────────────────────────────────┤
+│ ┌───────────┐ ┌─────────────┐ ┌──────────────────────┐    │
+│ │ transport │ │ application │ │ pairs                │    │  ← hflow of six panels
+│ └───────────┘ └─────────────┘ │                      │    │    inside a Viewport
+│                               └──────────────────────┘    │
+│ ┌─────────┐ ┌─────────────────┐ ┌────────────────────┐    │
+│ │ top IPs │ │ bandwidth graph │ │ packets            │    │
+├───────────────────────────────────────────────────────────┤
+│ timer or error, keys                                      │  ← footer
+└───────────────────────────────────────────────────────────┘
 ```
 
-`render_bandwidth()` (line 138) defines a `GraphFunction` — a lambda that receives the graph widget's pixel dimensions and returns a `vector<int>` mapping each x-pixel to a y-height. It interpolates between the last 50 bandwidth samples and scales by `max_bandwidth`.
+`hflow` places the panels like words in a text: next to each other as long as there is room, the rest in the next row. The same code puts two of them side by side on a terminal with 80 columns and five on one with 230.
 
-All table sections use `ftxui::Table` with header row styling (`DOUBLE` border on row 0, `LIGHT` on rest).
+`Viewport` is a small FTXUI node in `view.cpp`. It gives the panels all the room they need, shows the part that starts at the `ScrollPosition`, and keeps the position inside the panels. FTXUI's own `frame` only scrolls to an element that has the focus, and a table has none.
+
+`render_table()` draws all five tables with `ftxui::Table` and header row styling (`DOUBLE` border on row 0, `LIGHT` on rest).
+
+`render_bandwidth()` defines a `GraphFunction` — a lambda that receives the graph widget's pixel dimensions and returns a `vector<int>` mapping each x-pixel to a y-height. It interpolates between the last 50 smoothed bandwidth samples and scales by the highest of them.
 
 ### Filter (`include/cli/filter.hpp`, `src/cli/filter.cpp`)
 
 Two-function module:
 
-`parse(str)` (filter.cpp:5) — splits a `key:value` string at the first `:`. Maps known key names (`protocol`, `port`, `src`, `dst`, `ip`) to the `filter_type` enum. Throws `std::invalid_argument` if no `:` is present.
+`parse(str)` — splits a `key:value` string at the first `:` and looks the key up in a table (`proto`, `protocol`, `port`, `src`, `dst`, `dest`, `ip`). Text without a single word in front of a `:` is a BPF expression and stays as it is. Throws `std::invalid_argument` for an unknown key and for a key without a value: a filter that is ignored would let all traffic through while the header still shows it.
 
-`get_bpf_filter(filters)` (filter.cpp:27) — groups multiple filters by type into a `map<filter_type, vector<string>>`. Maps user-facing values to BPF syntax (e.g., `protocol:dns` → `port 53`, `ip:v4` → `ip`). Combines same-type filters with `or`, different types with `and`. Returns the resulting BPF expression string.
+`get_bpf_filter(filters)` — translates each filter to BPF (e.g., `proto:dns` → `port 53`, `ip:v4` → `ip`), combines those with the same key with `or` and everything else with `and`, and puts every part in parentheses. BPF expressions come first, because `vlan` changes what the words after it look at. Returns the resulting BPF expression string.
 
 ### argsParser (`include/cli/argsParse.hpp`, `src/cli/argsParse.cpp`)
 
@@ -147,72 +173,94 @@ Thin wrapper around `Boost.Program_options`. Defines all CLI options in the cons
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-i`, `--interface` | `wlan0` | Network interface |
+| `-i`, `--interface` | first one that `--interfaces` lists | Network interface |
 | `-c`, `--count` | `0` (unlimited) | Packet count limit |
-| `--time`, `-t` | `INT_MAX` | Capture duration (seconds) |
+| `-t`, `--time` | `INT_MAX` | Capture duration (seconds) |
 | `-r`, `--offline` | — | Read from pcap file |
-| `-f`, `--filter` | — | Filter expressions (composing, multiple) |
-| `-n`, `--limit` | `43` | Max displayed entries |
+| `-f`, `--filter` | — | Filters as `key:value` or BPF expressions (composing, multiple) |
+| `-s`, `--sort` | `bytes` | Sort the top IP addresses by `bytes`, `packets`, or `ip` |
+| `-o`, `--order` | `desc` | `asc` or `desc` |
+| `-n`, `--limit` | `43` | Number of packets in the packet list |
 | `--csv` / `--json` | — | Export paths |
+
+Values that make no sense are rejected while the options are parsed. `--count`, `--time`, and `--limit` have a notifier that refuses negative numbers. `--sort` and `--order` are read directly into the enums `SortField` and `SortOrder`, so no other part of the program can meet an unknown value.
+
+A word without an option in front of it is an error too. Boost skips it by default, and `sudo ./network-traffic-analyzer traffic.pcap` would then start a live capture instead of reading the file.
 
 ## Data Flow
 
 ### Live Capture
 
 ```
-User: just run -i eth0 -f protocol:tcp
+User: just run -i eth0 -f proto:tcp
   ↓
-main.cpp:33-47   Parse args, build filter vector
-main.cpp:49      get_bpf_filter() → "tcp" BPF string
-main.cpp:54      capture.set_capabilities(interface, count, "tcp", limit, &stats)
-main.cpp:73      capture.start()
+main.cpp, run()
+  argsParser parser(argc, argv)      parse args
+  parse() + get_bpf_filter()         "proto:tcp" → "tcp" BPF string
+  capture.set_capabilities(source, count, "tcp", limit, &stats)
+  capture.start()
   ↓
-pcapCapture.cpp:52-64  pcap_lookupnet → pcap_open_live (promiscuous, SNAP_LEN=1518)
-pcapCapture.cpp:64     datalink_type() → set offset + get_ether_type lambda
-pcapCapture.cpp:68-75  pcap_compile + pcap_setfilter (BPF "tcp" installed in kernel)
-pcapCapture.cpp:80-87  spawn thread → pcap_loop(callback)
+PcapCapture::start()
+  pcap_lookupnet → pcap_open_live    promiscuous, SNAP_LEN=1518
+  datalink_type()                    set offset + get_ether_type lambda
+  apply_filter()                     pcap_compile + pcap_setfilter (BPF "tcp" installed in kernel)
+  spawn thread → run_loop()          pcap_loop(callback)
   ↓
 [Capture thread: per-packet]
-pcapCapture.cpp:132-136  callback() → got_packet()
-pcapCapture.cpp:158      get_ether_type(packet) → ETHERTYPE_IP or ETHERTYPE_IPV6
-pcapCapture.cpp:162      IPv4 ip(packet + offset)  — constructor parses headers
-  IP.cpp:18-50              extract src/dst, walk to TCP/UDP handler
-  IP.cpp:52-61              handle_tcp: ports, payload_ptr, payload_len
-pcapCapture.cpp:165-168  Packet packetView(...) — constructor runs get_application_protocol()
-  packet.cpp:4-57            memcmp payload bytes, port-based fallback
-                             payload_ptr = nullptr
-pcapCapture.cpp:167      stats->add_packet(packetView) — lock, update all maps
-pcapCapture.cpp:168      stats->push(packetView)       — lock, push to deque
+PcapCapture::callback() → got_packet()
+  get_ether_type(packet)             ETHERTYPE_IP or ETHERTYPE_IPV6, after any VLAN tags
+  IPv4(captured, wire_len)           constructor parses headers
+    IP_class::parse_transport()        choose the TCP/UDP/ICMPv6 handler
+    IP_class::handle_tcp()             ports, payload, payload_len
+PcapCapture::record()
+  Packet packetView(...)             constructor runs get_application_protocol(payload)
+                                       memcmp payload bytes, port-based fallback
+  stats->add_packet(packetView)      lock, update all maps
+  stats->push(packetView)            lock, push to the front of the deque
   ↓
-[UI update thread: every loop iteration]
-main.cpp:117-121  update_transport_stats(), update_application_stats(),
-                  update_ip_stats(10), update_pairs(), update_bandwidth()
-main.cpp:124-126  view.render(stats.get_snapshot(), ...) → Element
-main.cpp:127-130  store in current_render under render_mtx, PostEvent to FTXUI
+[UI update thread: every 200 ms]
+main.cpp, application_thread
+  update_tables()                    update_packets(), update_transport_stats(), ...
+  stats.update_bandwidth()           takes a sample once a second
+  View::render(stats.get_snapshot(), ...) → Element
+  store in current_render under render_mtx, PostEvent to FTXUI
   ↓
-[FTXUI main thread: on Custom event]
-main.cpp:92-95  Renderer lambda reads current_render under render_mtx → display
+[FTXUI main thread: on Custom event or key]
+  Renderer lambda reads current_render under render_mtx → display
+  Viewport shows the part of the panels at the scroll position
+  ↓
+User: q
+main.cpp, run()
+  join application_thread, capture.stop(), write the exports
 ```
 
 ### Offline Analysis
 
 ```
-main.cpp:61-70   capture.start_offline(pcap_file)   — runs synchronously
-  pcapCapture.cpp:199-211  pcap_open_offline → pcap_loop (no thread)
-  [same per-packet flow as above]
-main.cpp:64-69   stats.update_packets() + update_application_stats() + ...
+main.cpp, run()
+  capture.start_offline(source)      runs synchronously
+    pcap_open_offline → datalink_type() → apply_filter() → run_loop() (no thread)
+    [same per-packet flow as above, got_packet() also calls add_arrival()]
+    stats->sample_arrivals()         sort the arrivals and sample every second of the file
+  update_tables()
   ↓
-main.cpp:86-88   view.render(stats.get_snapshot(), ...) → initial current_render
-screen.Loop()    FTXUI displays static result (no UI update thread spawned)
+  View::render(stats.get_snapshot(), ...) → initial current_render
+  screen.Loop()                      FTXUI displays static result (no UI update thread spawned)
 ```
+
+### Errors
+
+Everything that keeps the program from doing its job is thrown as an exception, from wherever it is found: an unknown option, a filter that does not compile, a missing file, a device that cannot be opened, an export that cannot be written. `main()` has the only handler. It prints `Error: ` with the message and returns 1.
+
+A capture that breaks off in the middle is different, because the packets before the break are worth keeping. `run_loop()` stores the reason, the footer shows it, the exports are written, and only then does `run()` throw an exception with it.
 
 ## Design Decisions
 
 ### Decision: Constructor-Based Parsing vs Lazy Getters
 
-The original `IP_class` design had `get_protocol()` as the entry point to all parsing — a getter with side effects. This creates hidden order dependencies: `get_src_port()` before `get_protocol()` returns 0 on IPv4 or garbage on IPv6.
+A parser could also do its work in the getters: `get_protocol()` reads the protocol, `get_src_port()` the port. Then a getter has side effects and callers have to know the order. A port asked for before the protocol is not known yet.
 
-The merged code (visible in the current `IPv4`/`IPv6` constructors) parses everything at construction time. Getters return already-computed values. No ordering requirements for callers.
+The `IPv4`/`IPv6` constructors parse everything at construction time. Getters return already-computed values. No ordering requirements for callers.
 
 ### Decision: StatsSnapshot as Value Type
 
@@ -222,10 +270,12 @@ The alternative — having the renderer lock Stats directly — would mean the r
 
 ### Decision: RAII Handle for pcap_t
 
-`pcap_t*` is a C resource with `pcap_close()` as its destructor. Storing it as `unique_ptr<pcap_t, decltype(&pcap_close)>` means it's released automatically when `PcapCapture` is destroyed, even if exceptions fly. `handle.reset()` in `stop()` explicitly releases it early when the capture ends.
+`pcap_t*` is a C resource with `pcap_close()` as its destructor. Storing it as `unique_ptr<pcap_t, decltype(&pcap_close)>` means it's released automatically when `PcapCapture` is destroyed, even if exceptions fly. The interface list is held the same way, with `pcap_freealldevs()` as the deleter.
+
+The capture thread uses the handle, so it has to end first. The destructor body calls `stop()`, which joins the thread, and members are only destroyed after that body has run.
 
 ### Decision: Offset + Lambda for Link Types
 
-Rather than if-chains scattered across `got_packet()`, the `datalink_type()` method sets both the `offset` integer and the `get_ether_type` function object once when the device opens. `got_packet()` stays clean: `uint16_t ether_type = get_ether_type(packet)`.
+Rather than if-chains scattered across `got_packet()`, the `datalink_type()` method sets both the `offset` integer and the `get_ether_type` function object once when the device opens. `got_packet()` stays clean: `uint16_t ether_type = get_ether_type(packet)`. VLAN tags look the same behind every link-layer header, so `got_packet()` handles them once for all types.
 
 This makes adding a new link type a single `case` addition in `datalink_type()` rather than a change to the hot path.

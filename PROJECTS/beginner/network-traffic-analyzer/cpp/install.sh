@@ -1,6 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+BIN_DIR="$HOME/.local/bin"
+
+install_deps() {
+    echo "==> Installing build dependencies..."
+    if command -v apt &>/dev/null; then
+        sudo apt update || echo "==> Continuing with the package lists that are already there."
+        sudo apt install -y libboost-program-options-dev libpcap-dev cmake ninja-build g++ clang-tidy clang-format
+    elif command -v dnf &>/dev/null; then
+        sudo dnf install -y boost-devel libpcap-devel cmake ninja-build gcc-c++ clang-tools-extra
+    elif command -v pacman &>/dev/null; then
+        sudo pacman -S --needed boost libpcap cmake ninja gcc clang
+    else
+        echo "Unsupported package manager. Install manually: just, boost, libpcap, cmake 3.20+, ninja, g++ 13+, clang-tidy, clang-format"
+        echo "Then run 'just build'."
+        exit 1
+    fi
+    echo "==> Dependencies ready."
+}
+
 install_just() {
     if command -v just &>/dev/null; then
         echo "==> just already installed, skipping."
@@ -9,42 +28,43 @@ install_just() {
 
     echo "==> Installing just..."
     if command -v apt &>/dev/null; then
-        sudo apt install -y just || {
-            curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin
-        }
+        sudo apt install -y just || download_just
     elif command -v dnf &>/dev/null; then
         sudo dnf install -y just
     elif command -v pacman &>/dev/null; then
         sudo pacman -S --needed just
-    else
-        curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to /usr/local/bin
     fi
 }
 
-install_deps() {
-    echo "==> Installing build dependencies..."
-    if command -v apt &>/dev/null; then
-        sudo apt install -y libboost-program-options-dev libpcap-dev cmake ninja-build g++ clang-tidy clang-format
-    elif command -v dnf &>/dev/null; then
-        sudo dnf install -y boost-devel libpcap-devel cmake ninja-build gcc-c++ clang-tools-extra
-    elif command -v pacman &>/dev/null; then
-        sudo pacman -S --needed boost libpcap cmake ninja gcc clang
-    else
-        echo "Unsupported package manager. Install manually: boost, libpcap, cmake, ninja, g++, clang-tidy, clang-format"
+download_just() {
+    mkdir -p "$BIN_DIR"
+    curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to "$BIN_DIR"
+}
+
+check_compiler() {
+    local compiler="${CXX:-g++}"
+    if ! echo '#include <format>' | "$compiler" -std=c++20 -fsyntax-only -x c++ - &>/dev/null; then
+        echo "$compiler cannot compile this. The code uses <format>, which needs GCC 13 or newer."
+        echo "Ubuntu 24.04, Debian 13, and current Fedora and Arch releases have it."
+        echo "If you have it next to an older one, run: CXX=g++-13 ./install.sh"
         exit 1
     fi
-    echo "==> Dependencies ready."
 }
 
 build() {
     echo "==> Configuring..."
-    cmake -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --preset release
     echo "==> Building..."
-    cmake --build build/release
+    cmake --build build/release --target network-traffic-analyzer
     echo ""
     echo "Setup complete! Run 'just' to see available commands."
+    if ! command -v just &>/dev/null; then
+        echo "just was installed to $BIN_DIR, which is not in your PATH. Add it with:"
+        echo "  export PATH=\"$BIN_DIR:\$PATH\""
+    fi
 }
 
-install_just
 install_deps
+install_just
+check_compiler
 build

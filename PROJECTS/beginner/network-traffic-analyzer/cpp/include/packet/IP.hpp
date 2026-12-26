@@ -1,90 +1,72 @@
 #ifndef IP_HPP
 #define IP_HPP
 #include "packet.hpp"
-#include <netinet/igmp.h>
-#include <netinet/ip.h>
-#include <netinet/ip6.h>
+#include <cstddef>
+#include <cstdint>
+#include <span>
 #include <string>
 
-/* virtual class for our IPv4, IPv6 classes */
+/**
+ * What IPv4 and IPv6 packets have in common: addresses, transport protocol, ports and payload.
+ *
+ * Every length field in a packet is chosen by its sender, and a capture can hold less of a
+ * packet than there was on the wire. No byte is read before the span of captured bytes was
+ * checked to contain it, and no length counts beyond wire_len, which comes from the capture
+ * and is at least the size of that span.
+ */
 class IP_class {
-  protected:
-	virtual void handle_tcp() = 0;
-	virtual void handle_udp() = 0;
-	virtual void handle_icmp() = 0;
-	virtual void handle_icmpv6() = 0;
-	virtual void handle_igmp() = 0;
+  public:
+	/* false if the IP header is incomplete or contradicts itself, the other values are empty then */
+	bool is_valid() const { return valid; }
 
-	uint16_t payload_len = 0;
-	TransportProtocol protocol = TransportProtocol::UNKNOWN;
+	const std::string &get_source() const { return src; }
+	const std::string &get_dest() const { return dst; }
+	uint16_t get_src_port() const { return src_port; }
+	uint16_t get_dest_port() const { return dest_port; }
+	TransportProtocol get_protocol() const { return protocol; }
+
+	/* payload length according to the headers, and the part of the payload that was captured */
+	uint32_t get_payload_len() const { return payload_len; }
+	std::span<const uint8_t> get_payload() const { return payload; }
+
+  protected:
+	/* what an IP packet carries: its declared length and the captured part of it */
+	struct Segment {
+		uint8_t protocol;
+		bool later_fragment;
+		std::size_t length;
+		std::span<const uint8_t> captured;
+	};
+
+	IP_class() = default;
+	void parse_transport(const Segment &segment);
+
+	bool valid = false;
 	std::string src;
 	std::string dst;
 
-  public:
-	const std::string &get_source() const;
-	const std::string &get_dest() const;
-	// getters
-	/*virtual std::string get_source() = 0;
-	virtual std::string get_dest() = 0;*/
-	virtual uint16_t get_src_port() = 0;
-	virtual uint16_t get_dest_port() = 0;
-
-	TransportProtocol get_protocol() const;
-	uint16_t get_payload_len() const;
-
-	const uint8_t *payload_ptr = nullptr;
-	const uint8_t *get_payload_ptr() const { return payload_ptr; }
-
-	virtual ~IP_class() = default;
-};
-/*** ip4 ***/
-class IPv4 : public IP_class {
   private:
-	const ip *ip_hdr = nullptr;
-	int ip_hdr_len = 0;
+	void handle_tcp(const Segment &segment);
+	void handle_udp(Segment segment);
+	void set_payload(const Segment &segment, std::size_t header_len);
+
+	TransportProtocol protocol = TransportProtocol::UNKNOWN;
 	uint16_t src_port = 0;
 	uint16_t dest_port = 0;
+	uint32_t payload_len = 0;
+	std::span<const uint8_t> payload;
+};
 
-  protected:
-	void handle_tcp() override;
-	void handle_udp() override;
-	void handle_icmp() override;
-	void handle_icmpv6() override;
-	void handle_igmp() override;
-
+/*** ip4 ***/
+class IPv4 : public IP_class {
   public:
-	uint16_t get_src_port() override;
-	uint16_t get_dest_port() override;
-
-	explicit IPv4(const u_char *data);
+	IPv4(std::span<const uint8_t> data, std::size_t wire_len);
 };
 
 /*** ipv6 ***/
 class IPv6 : public IP_class {
-  protected:
-	void handle_tcp() override;
-	void handle_udp() override;
-	void handle_icmp() override;
-	void handle_icmpv6() override;
-	void handle_igmp() override;
-
-  private:
-	const ip6_hdr *ip_hdr = nullptr;
-	int ip_hdr_len = 40;
-
-	in6_addr ip_source = {};
-	in6_addr ip_dest = {};
-
-	uint16_t src_port = 0;
-	uint16_t dest_port = 0;
-
-	const uint8_t *ptr = nullptr;
-
   public:
-	explicit IPv6(const u_char *data);
-
-	uint16_t get_src_port() override;
-	uint16_t get_dest_port() override;
+	IPv6(std::span<const uint8_t> data, std::size_t wire_len);
 };
 
 #endif // IP_HPP

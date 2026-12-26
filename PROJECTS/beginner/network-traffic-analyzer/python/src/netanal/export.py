@@ -8,7 +8,7 @@ Serializes CaptureStatistics and PacketInfo to disk. JSON export is
 selective — ExportOptions flags control whether packets, endpoints, and
 conversations are included. Separate CSV helpers write endpoint stats and
 protocol summaries as standalone files. load_from_json() reconstructs
-statistics from a previously exported file.
+everything that a JSON export contains, and refuses a file it cannot read in full.
 
 Key exports:
   statistics_to_dict() - Converts CaptureStatistics to a JSON-serializable dict
@@ -17,24 +17,65 @@ Key exports:
   export_to_csv() - Writes packet rows to a CSV file
   export_endpoints_csv() - Writes per-endpoint stats to a CSV file
   export_protocol_summary_csv() - Writes protocol distribution to a CSV file
+  check_export_path() - Finds out whether a file can be written without creating or changing it
   load_from_json() - Reads a JSON export and reconstructs CaptureStatistics and packets
 
 Connects to:
-  models.py - imports CaptureStatistics, ExportOptions, PacketInfo, Protocol
-  main.py - calls export_to_json() and export_to_csv() from the export and capture commands
+  models.py - imports CaptureStatistics and the classes it consists of, ExportOptions, PacketInfo
+  exceptions.py - raises ExportError for files that cannot be written or read back
+  main.py - calls export_to_json() and export_to_csv() from the export and capture commands, check_export_path() before a capture
 """
 
 import csv
 import json
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TextIO
 
+from netanal.exceptions import ExportError, describe
 from netanal.models import (
+    BandwidthSample,
     CaptureStatistics,
+    ConversationStats,
+    EndpointStats,
     ExportOptions,
     PacketInfo,
     Protocol,
 )
+
+
+@contextmanager
+def _open_export(
+    filepath: Path,
+    mode: Literal["w",
+                  "a"] = "w",
+    newline: str | None = None,
+) -> Generator[TextIO]:
+    """
+    Open an export file, and raise ExportError if it cannot be written in full
+    """
+    try:
+        with filepath.open(mode, newline = newline, encoding = "utf-8") as f:
+            yield f
+    except OSError as e:
+        raise ExportError(f"Cannot write {filepath}: {describe(e)}") from e
+
+
+def check_export_path(filepath: Path) -> None:
+    """
+    Raise ExportError if a file cannot be written, and leave everything as it was
+    """
+    # Opening a named pipe waits for its reader, who takes the closing for the end
+    if filepath.is_fifo():
+        return
+
+    is_new = not filepath.exists()
+    with _open_export(filepath, mode = "a"):
+        pass
+    if is_new:
+        with suppress(OSError):
+            filepath.resolve().unlink()
 
 
 def statistics_to_dict(stats: CaptureStatistics) -> dict[str, Any]:
@@ -85,6 +126,7 @@ def statistics_to_dict(stats: CaptureStatistics) -> dict[str, Any]:
         "duration_seconds": stats.duration_seconds,
         "total_packets": stats.total_packets,
         "total_bytes": stats.total_bytes,
+        "dropped_packets": stats.dropped_packets,
         "average_bandwidth": stats.average_bandwidth,
         "protocol_distribution": protocol_dist,
         "protocol_bytes": protocol_bytes,
@@ -138,7 +180,7 @@ def export_to_json(
 
     indent = 2 if options.pretty_print else None
 
-    with filepath.open("w", encoding = "utf-8") as f:
+    with _open_export(filepath) as f:
         json.dump(data, f, indent = indent)
 
 
@@ -162,7 +204,7 @@ def export_to_csv(
         "dst_mac",
     ]
 
-    with filepath.open("w", newline = "", encoding = "utf-8") as f:
+    with _open_export(filepath, newline = "") as f:
         writer = csv.DictWriter(f, fieldnames = fieldnames)
         writer.writeheader()
 
@@ -185,7 +227,7 @@ def export_endpoints_csv(stats: CaptureStatistics, filepath: Path) -> None:
         "total_bytes",
     ]
 
-    with filepath.open("w", newline = "", encoding = "utf-8") as f:
+    with _open_export(filepath, newline = "") as f:
         writer = csv.DictWriter(f, fieldnames = fieldnames)
         writer.writeheader()
 
@@ -210,7 +252,7 @@ def export_protocol_summary_csv(stats: CaptureStatistics, filepath: Path) -> Non
     fieldnames = ["protocol", "packets", "bytes", "percentage"]
     percentages = stats.get_protocol_percentages()
 
-    with filepath.open("w", newline = "", encoding = "utf-8") as f:
+    with _open_export(filepath, newline = "") as f:
         writer = csv.DictWriter(f, fieldnames = fieldnames)
         writer.writeheader()
 
@@ -226,63 +268,68 @@ def export_protocol_summary_csv(stats: CaptureStatistics, filepath: Path) -> Non
             )
 
 
+def _statistics_from_dict(data: dict[str, Any]) -> CaptureStatistics:
+    """
+    Rebuild CaptureStatistics, with its defaults for what the export left out
+    """
+    totals = (
+        "start_time",
+        "end_time",
+        "total_packets",
+        "total_bytes",
+        "dropped_packets",
+    )
+    stats = CaptureStatistics(**{name: data[name] for name in totals if name in data})
+
+    for name, count in data.get("protocol_distribution", {}).items():
+        stats.protocol_distribution[Protocol(name)] = count
+    for name, count in data.get("protocol_bytes", {}).items():
+        stats.protocol_bytes[Protocol(name)] = count
+
+    for entry in data.get("endpoints", []):
+        stats.endpoints[entry["ip_address"]] = EndpointStats(
+            ip_address = entry["ip_address"],
+            packets_sent = entry["packets_sent"],
+            packets_received = entry["packets_received"],
+            bytes_sent = entry["bytes_sent"],
+            bytes_received = entry["bytes_received"],
+        )
+    for entry in data.get("conversations", []):
+        key = (entry["endpoint_a"], entry["endpoint_b"])
+        stats.conversations[key] = ConversationStats(**entry)
+    for entry in data.get("bandwidth_samples", []):
+        stats.bandwidth_samples.append(BandwidthSample(**entry))
+
+    return stats
+
+
+def _packet_from_dict(data: dict[str, Any]) -> PacketInfo:
+    """
+    Rebuild PacketInfo from the dictionary that packet_to_dict() returns
+    """
+    return PacketInfo(**{**data, "protocol": Protocol(data["protocol"])})
+
+
 def load_from_json(filepath: Path) -> tuple[CaptureStatistics | None, list[PacketInfo]]:
     """
     Load capture data from JSON file
     """
-    with filepath.open(encoding = "utf-8") as f:
-        data = json.load(f)
+    try:
+        with filepath.open(encoding = "utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ExportError(f"Cannot read {filepath}: {describe(e)}") from e
 
-    stats = None
-    packets: list[PacketInfo] = []
-
-    if "statistics" in data:
-        stats_data = data["statistics"]
-        stats = CaptureStatistics(
-            start_time = stats_data.get("start_time",
-                                        0.0),
-            end_time = stats_data.get("end_time",
-                                      0.0),
-            total_packets = stats_data.get("total_packets",
-                                           0),
-            total_bytes = stats_data.get("total_bytes",
-                                         0),
-        )
-
-        for proto_name, count in stats_data.get("protocol_distribution", {}).items():
-            try:
-                proto = Protocol(proto_name)
-                stats.protocol_distribution[proto] = count
-            except ValueError:
-                pass
-
-    if "packets" in data:
-        for pkt_data in data["packets"]:
-            try:
-                proto = Protocol(pkt_data.get("protocol", "OTHER"))
-                packet = PacketInfo(
-                    timestamp = pkt_data.get("timestamp",
-                                             0.0),
-                    src_ip = pkt_data.get("src_ip",
-                                          ""),
-                    dst_ip = pkt_data.get("dst_ip",
-                                          ""),
-                    protocol = proto,
-                    size = pkt_data.get("size",
-                                        0),
-                    src_port = pkt_data.get("src_port"),
-                    dst_port = pkt_data.get("dst_port"),
-                    src_mac = pkt_data.get("src_mac"),
-                    dst_mac = pkt_data.get("dst_mac"),
-                )
-                packets.append(packet)
-            except (KeyError, ValueError):
-                pass
-
-    return stats, packets
+    try:
+        statistics = data.get("statistics")
+        stats = None if statistics is None else _statistics_from_dict(statistics)
+        return stats, [_packet_from_dict(entry) for entry in data.get("packets", [])]
+    except (AttributeError, KeyError, TypeError, ValueError) as e:
+        raise ExportError(f"Cannot read {filepath}: not a netanal export") from e
 
 
 __all__ = [
+    "check_export_path",
     "export_endpoints_csv",
     "export_protocol_summary_csv",
     "export_to_csv",

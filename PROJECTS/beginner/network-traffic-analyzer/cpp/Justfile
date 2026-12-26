@@ -1,20 +1,28 @@
 set shell := ["bash", "-uc"]
+set positional-arguments
 
 default:
     @just --list --unsorted
 
 build:
-    cmake -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --preset release
+    cmake --build build/release
+
+build-debug:
+    cmake --preset debug
     cmake --build build/debug
 
+test: build-debug
+    ctest --test-dir build/debug --output-on-failure
+
 run *ARGS:
-    sudo ./build/release/network-traffic-analyzer {{ARGS}}
+    sudo ./build/release/network-traffic-analyzer "$@"
 
 run-debug *ARGS:
-    sudo ./build/debug/network-traffic-analyzer {{ARGS}}
+    sudo ./build/debug/network-traffic-analyzer "$@"
 
 capture interface="eth0":
-    sudo ./build/release/network-traffic-analyzer -i {{interface}}
+    sudo ./build/release/network-traffic-analyzer -i {{quote(interface)}}
 
 interfaces:
     sudo ./build/release/network-traffic-analyzer --interfaces
@@ -24,7 +32,7 @@ lint:
     clang-tidy -p build/release src/**/*.cpp 2>/dev/null
 
 format:
-    find src include \( -name '*.cpp' -o -name '*.hpp' \) | xargs clang-format -i
+    find main.cpp src include tests \( -name '*.cpp' -o -name '*.hpp' \) | xargs clang-format -i
 
 clean:
     rm -rf build/
