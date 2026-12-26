@@ -5,7 +5,7 @@ Build a comprehensive CIS (Center for Internet Security) benchmark compliance ch
 
 ## Step-by-Step Instructions
 
-1. **Study the CIS benchmark structure** by reviewing the CIS Benchmark for your target distribution (Debian/Ubuntu). Understand the control categories: initial setup (filesystem, updates, boot), services (inetd, special purpose, service clients), network configuration (network parameters, firewall, wireless), logging and auditing (configure logging, ensure auditing), access/authentication (cron, SSH, PAM, user accounts), and system maintenance (file permissions, user settings).
+1. **Study the CIS benchmark structure** by reviewing the CIS Benchmark for your target distribution (Debian/Ubuntu). Understand the control categories: initial setup (filesystem, updates, boot), services (server services, client services, time synchronization, cron), network (devices, kernel modules, kernel parameters), host based firewall, access control (SSH, sudo, PAM, user accounts), logging and auditing (system logging, auditd, file integrity), and system maintenance (file permissions, user settings).
 
 2. **Build the audit framework** as a modular Bash script with a consistent check pattern: each control is a function that tests a specific configuration, returns pass/fail/warn/skip with evidence, and logs the result. Implement color-coded terminal output, a scoring engine that tracks compliance percentage, and structured output (JSON) for programmatic consumption.
 
@@ -13,7 +13,7 @@ Build a comprehensive CIS (Center for Internet Security) benchmark compliance ch
 
 4. **Add service and network auditing** checking: unnecessary services disabled (avahi, cups, DHCP, LDAP, NFS, DNS, FTP, HTTP, IMAP, Samba, squid, SNMP, rsync), network parameters hardened (IP forwarding disabled, ICMP redirects rejected, suspicious packet logging, TCP SYN cookies, IPv6 router advertisements), and firewall (iptables/nftables) rules ensuring default deny policy.
 
-5. **Implement access control and authentication checks** for: cron job permissions, SSH hardening (Protocol 2, MaxAuthTries, PermitRootLogin, PermitEmptyPasswords, X11Forwarding, AllowUsers/Groups, cipher suites, MACs, key exchange algorithms), PAM configuration (password quality, failed login lockout, password reuse), password policy (maxdays, mindays, warndays, inactive), and root account restrictions.
+5. **Implement access control and authentication checks** for: cron job permissions, SSH hardening (MaxAuthTries, PermitRootLogin, PermitEmptyPasswords, X11Forwarding, AllowUsers/Groups, cipher suites, MACs, key exchange algorithms), PAM configuration (password quality, failed login lockout, password reuse), password policy (maxdays, mindays, warndays, inactive), and root account restrictions.
 
 6. **Build logging and audit checks** verifying: rsyslog or journald configured with appropriate retention, auditd installed and running with rules for privileged commands, file access monitoring, user/group changes, and system administration actions. Check log file permissions prevent unauthorized access.
 

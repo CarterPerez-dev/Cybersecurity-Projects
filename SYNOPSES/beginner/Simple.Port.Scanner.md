@@ -5,7 +5,7 @@ Build a Python script that efficiently scans common ports on a target IP address
 
 ## Step-by-Step Instructions
 
-1. **Set up your Python environment** by installing any required libraries (primarily `socket`, which comes built-in, but you may want `asyncio` for concurrent operations). Create a new project directory and start with a basic script that imports these modules and validates command-line arguments for target IP and port range.
+1. **Set up your Python environment** by installing any required libraries (primarily `socket`, and `asyncio` for concurrent operations, which both come built-in). Create a new project directory and start with a basic script that imports these modules and validates command-line arguments for target IP and port range.
 
 2. **Implement sequential socket connections** to individual ports by creating a function that attempts to connect to a specific IP and port combination using the `socket` library. Set a timeout value (2-3 seconds) so the script doesn't hang on unresponsive ports, and catch connection exceptions to gracefully handle failures.
 

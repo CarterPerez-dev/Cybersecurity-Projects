@@ -5,13 +5,13 @@ Create a comprehensive tool that extracts and removes metadata from various file
 
 ## Step-by-Step Instructions
 
-1. **Research metadata in different file types** by understanding what information is embedded in common files: EXIF data in JPEG/PNG images (camera info, GPS coordinates, timestamps), XMP metadata, IPTC data, PDF properties (author, creation date, edit history), and Office document metadata (author names, edit history, tracked changes). Install libraries like `Pillow`, `piexif`, `pdf-metadata`, `python-pptx`, and `openpyxl` to work with different formats.
+1. **Research metadata in different file types** by understanding what information is embedded in common files: EXIF data in JPEG/PNG images (camera info, GPS coordinates, timestamps), XMP metadata, IPTC data, PDF properties (author, creation date, edit history), and Office document metadata (author names, edit history, tracked changes). Install libraries like `Pillow`, `piexif`, `pypdf`, `python-pptx`, and `openpyxl` to work with different formats.
 
-2. **Build extraction functionality** that reads metadata from files and displays it in human-readable format, organized by metadata type and field. Start with EXIF data from images using `piexif`, then expand to PDF metadata using `PyPDF2` or `pdfplumber`, and Office documents using their respective libraries. Show users exactly what information is being exposed in their files.
+2. **Build extraction functionality** that reads metadata from files and displays it in human-readable format, organized by metadata type and field. Start with EXIF data from images using `piexif` (or `Pillow` for PNG files, which `piexif` cannot read), then expand to PDF metadata using `pypdf` or `pdfplumber`, and Office documents using their respective libraries. Show users exactly what information is being exposed in their files.
 
 3. **Implement image metadata scrubbing** using `Pillow` to create new image files that contain only the pixel data, stripping all EXIF, XMP, and IPTC metadata. Preserve the image quality and format while removing sensitive information like GPS coordinates, camera models, software versions, and creation timestamps—test that scrubbed images display identically to originals.
 
-4. **Add PDF metadata removal** using `PyPDF2` or similar libraries to create new PDF files without metadata properties like author, subject, creator application, creation date, and modification date. Handle potential issues with encrypted PDFs and protected content, providing appropriate error messages and warnings.
+4. **Add PDF metadata removal** using `pypdf` or similar libraries to create new PDF files without metadata properties like author, subject, creator application, creation date, and modification date. Handle potential issues with encrypted PDFs and protected content, providing appropriate error messages and warnings.
 
 5. **Implement Office document metadata removal** for Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) files by modifying the underlying XML structure or using libraries that provide metadata manipulation APIs. Remove author information, company names, tracked changes, comments, and revision history that could reveal sensitive business information.
 
