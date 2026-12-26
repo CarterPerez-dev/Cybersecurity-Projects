@@ -11,6 +11,7 @@ import unittest
 
 import netlab
 
+
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUBDIR = "PROJECTS/advanced/zig-stateless-scanner"
 INSTALLED = ".local/bin/zingela"
@@ -46,12 +47,26 @@ OTHER_ZIGS = (
     "0.16.0 0.17.0 0.17.2-dev.7+3f1a9c2b1 0.18.0-dev.1+3f1a9c2b1 0.18.0 0.170.1 1.17.1"
 ).split()
 
-PROFILE_FOR = {
-    ".bashrc .profile": ".bashrc",
-    ".bash_profile .profile": ".bash_profile",
-    ".bash_login .profile": ".bash_login",
-    ".profile": ".profile",
-    "": ".profile",
+FAKE_SETCAP = """
+if [ "$1" = -r ]; then rm "$HOME/capabilities"; else echo "$1" > "$HOME/capabilities"; fi
+"""
+
+ZIG_FOR_A_CONTAINER = ZIG.replace(
+    "echo zingela",
+    '[ ! -e "$HOME/capabilities" ] || exit 126\\necho zingela',
+)
+
+FILES_FOR = {
+    ".bashrc .profile": {".bashrc",
+                         ".profile"},
+    ".bash_profile .profile": {".bashrc",
+                               ".bash_profile"},
+    ".bash_login .profile": {".bashrc",
+                             ".bash_login"},
+    ".profile": {".bashrc",
+                 ".profile"},
+    "": {".bashrc",
+         ".profile"},
 }
 
 
@@ -174,8 +189,16 @@ class Setup(Sandbox):
         installed = os.path.join(self.home, INSTALLED)
         self.assertTrue(os.getxattr(installed, "security.capability"))
 
-    def test_the_path_goes_into_a_file_that_bash_reads(self):
-        for number, (existing, expected) in enumerate(PROFILE_FOR.items()):
+    def test_capabilities_that_keep_zingela_from_starting_are_taken_away(self):
+        self.stub("bin/setcap", FAKE_SETCAP)
+        self.stub("bin/zig", ZIG_FOR_A_CONTAINER)
+        ran = self.install()
+        self.assertIn("does not let programs have CAP_NET_RAW", ran.stderr)
+        self.assertNotIn("granted CAP_NET_RAW", ran.stderr)
+        self.assertNotIn("capabilities", os.listdir(self.home))
+
+    def test_the_path_goes_into_a_file_of_the_terminal_and_one_of_the_login(self):
+        for number, (existing, written) in enumerate(FILES_FOR.items()):
             with self.subTest(existing):
                 home = f"home{number}"
                 self.write(f"{home}/.keep", "")
@@ -186,9 +209,21 @@ class Setup(Sandbox):
                 self.install(home = home)
                 after = set(os.listdir(os.path.join(self.home, home)))
                 created = after - before - {".cache", ".local"}
-                self.assertEqual(created, {expected} - before)
+                self.assertEqual(created, written - before)
                 line = f'export PATH="{self.home}/{home}/.local/bin:$PATH"'
-                self.assertEqual(self.read(f"{home}/{expected}").count(line), 1)
+                for name in {*existing.split(), *written}:
+                    count = self.read(f"{home}/{name}").count(line)
+                    self.assertEqual(count, int(name in written), name)
+
+    def test_a_login_file_that_reads_bashrc_stays_as_it_is(self):
+        reads_bashrc = "[ -f ~/.bashrc ] && . ~/.bashrc"
+        self.write(".bash_profile", f"{reads_bashrc}\n")
+        self.install()
+        self.assertEqual(self.read(".bash_profile"), [reads_bashrc])
+        self.assertIn(
+            f'export PATH="{self.home}/.local/bin:$PATH"',
+            self.read(".bashrc")
+        )
 
     def test_a_login_shell_keeps_its_settings_and_finds_the_binary(self):
         self.write(".profile", "export SETTING=kept\n")

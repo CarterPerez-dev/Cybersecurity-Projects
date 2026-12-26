@@ -328,6 +328,29 @@ def test_installer_needs_curl_only_to_download(computer: Path) -> None:
 
 
 @needs_unix
+@pytest.mark.parametrize("option", ["-h", "--help"])
+def test_installer_explains_itself(computer: Path, option: str) -> None:
+    """
+    Asking what the installer does must not start it
+    """
+    result = run_on(computer, "bash", "install.sh", option)
+    assert result.returncode == 0
+    assert "Usage: ./install.sh" in result.stdout
+    assert not (computer / "home" / ".local").exists()
+
+
+@needs_unix
+def test_installer_stops_at_a_typo(computer: Path) -> None:
+    """
+    An option it does not know is no reason to go ahead and install
+    """
+    result = run_on(computer, "bash", "install.sh", "--hlep")
+    assert result.returncode == 1
+    assert "--hlep" in result.stderr
+    assert not (computer / "home" / ".local").exists()
+
+
+@needs_unix
 @pytest.mark.parametrize("already_there", ["", "uv", "just"])
 def test_terminals_find_the_tools_after_install(
     computer: Path,

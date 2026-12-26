@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
@@ -71,6 +72,9 @@ case "$*" in
         ;;
 esac
 """
+UV_FROM_THE_WEB: Final = """#!/bin/sh
+echo 'mkdir -p "$HOME/.local/bin" && cp "{programs}/spare-uv" "$HOME/.local/bin/uv"'
+"""
 APT_THAT_WORKS: Final = """#!/bin/sh
 echo "Reading package lists..."
 case "$*" in
@@ -85,8 +89,8 @@ exit 100
 
 def _install(
     tmp_path: Path,
-    programs: dict[str,
-                   str],
+    programs: Mapping[str,
+                      str | None],
     *arguments: str,
     dotfiles: dict[str,
                    str] | None = None,
@@ -108,9 +112,10 @@ def _install(
         "spare-git": GIT,
         "sudo": '#!/bin/sh\nexec "$@"\n',
     }
-    for name, script in (stubs | programs).items():
-        (tools / name).write_text(script.replace("{programs}", str(tools)))
-        (tools / name).chmod(0o755)
+    for name, script in {**stubs, **programs}.items():
+        if script is not None:
+            (tools / name).write_text(script.replace("{programs}", str(tools)))
+            (tools / name).chmod(0o755)
 
     return subprocess.run(
         [tools / "bash",
@@ -264,18 +269,23 @@ def test_asking_for_help_is_not_a_failure(tmp_path: Path) -> None:
     [
         ((".bashrc",
           ".profile"),
-         ".bashrc"),
+         {".bashrc",
+          ".profile"}),
         ((".bash_profile",
           ".profile"),
-         ".bash_profile"),
+         {".bashrc",
+          ".bash_profile"}),
         ((".bash_login",
           ".profile"),
-         ".bash_login"),
+         {".bashrc",
+          ".bash_login"}),
         ((".profile",
           ),
-         ".profile"),
+         {".bashrc",
+          ".profile"}),
         ((),
-         ".profile"),
+         {".bashrc",
+          ".profile"}),
     ],
     ids = ["bashrc",
            "bash-profile",
@@ -283,18 +293,40 @@ def test_asking_for_help_is_not_a_failure(tmp_path: Path) -> None:
            "profile",
            "none"],
 )
-def test_the_path_goes_into_a_file_that_bash_reads_already(
+def test_the_path_goes_into_a_file_of_the_terminal_and_one_of_the_login(
     dotfiles: tuple[str,
                     ...],
-    written: str,
+    written: set[str],
     tmp_path: Path,
 ) -> None:
     _install(tmp_path, {"git": GIT}, dotfiles = dict.fromkeys(dotfiles, ""))
     home = tmp_path / "home"
     found = {file.name: file.read_text() for file in home.iterdir() if file.is_file()}
 
-    assert found.keys() == {*dotfiles, written}
-    assert [name for name, text in found.items() if ".local/bin" in text] == [written]
+    assert found.keys() == {*dotfiles, *written}
+    assert {name for name, text in found.items() if ".local/bin" in text} == written
+
+
+def test_a_login_file_that_reads_bashrc_stays_as_it_is(tmp_path: Path) -> None:
+    reads_bashrc = "[ -f ~/.bashrc ] && . ~/.bashrc\n"
+
+    _install(tmp_path, {"git": GIT}, dotfiles = {".bash_profile": reads_bashrc})
+    home = tmp_path / "home"
+
+    assert (home / ".bash_profile").read_text() == reads_bashrc
+    assert ".local/bin" in (home / ".bashrc").read_text()
+
+
+def test_a_folder_that_only_the_installer_has_on_its_path_is_added(
+    tmp_path: Path,
+) -> None:
+    programs = {"git": GIT, "curl": UV_FROM_THE_WEB, "spare-uv": UV, "uv": None}
+
+    finished = _install(tmp_path, programs)
+
+    assert finished.returncode == 0, finished.stderr
+    assert (tmp_path / "home" / ".local" / "bin" / "uv").exists()
+    assert ".local/bin" in (tmp_path / "home" / ".bashrc").read_text()
 
 
 @pytest.mark.parametrize(
