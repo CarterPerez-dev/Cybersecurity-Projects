@@ -14,7 +14,6 @@ import subprocess
 import netlab
 from netlab import SILENT_NET, TARGET_IP, Capture, LabCase, ip
 
-
 TARGET = f"--target {TARGET_IP}/32"
 TARGET6 = f"--target {netlab.TARGET_IP6}/128"
 USAGE = 2

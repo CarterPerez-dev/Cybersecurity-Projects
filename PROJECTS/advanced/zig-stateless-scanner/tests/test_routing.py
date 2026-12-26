@@ -8,7 +8,6 @@ import socket
 import netlab
 from netlab import TARGET_IP, TARGET_IP6, Capture, LabCase, ip
 
-
 TARGET = f"--target {TARGET_IP}/32"
 TARGET6 = f"--target {TARGET_IP6}/128"
 FIN_SCAN = "--authorized-scan --scan-type fin"

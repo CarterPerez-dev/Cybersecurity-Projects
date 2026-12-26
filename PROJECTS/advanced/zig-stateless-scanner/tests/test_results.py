@@ -13,7 +13,6 @@ import time
 import netlab
 from netlab import HOST_IP, TARGET_IP, TARGET_IP6, Capture, LabCase, ip, sent
 
-
 TARGET = f"--target {TARGET_IP}/32"
 CLOSED = '"state":"closed"'
 SCAN_TYPES = ("syn", "fin", "null", "xmas", "maimon", "ack", "window")

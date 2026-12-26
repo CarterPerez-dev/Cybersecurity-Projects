@@ -3,10 +3,10 @@
 Server-Sent Events (SSE) Streaming Server for Aenebris testing
 """
 
-import time
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import time
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class SSEHandler(BaseHTTPRequestHandler):
@@ -66,10 +66,10 @@ class SSEHandler(BaseHTTPRequestHandler):
 
                 self.wfile.write(b"event: done\ndata: complete\n\n")
                 self.wfile.flush()
-                print(f"[SSE-FAST] Stream complete")
+                print("[SSE-FAST] Stream complete")
 
             except (BrokenPipeError, ConnectionResetError):
-                print(f"[SSE-FAST] Client disconnected early")
+                print("[SSE-FAST] Client disconnected early")
             return
 
         self.send_response(200)

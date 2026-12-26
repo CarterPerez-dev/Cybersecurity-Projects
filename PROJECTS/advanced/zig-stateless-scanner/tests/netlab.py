@@ -18,7 +18,6 @@ import threading
 import time
 import unittest
 
-
 SBIN = "/usr/sbin:/sbin:/usr/bin:/bin"
 PROGRAMS = ("ip", "nft", "openssl", "setpriv")
 

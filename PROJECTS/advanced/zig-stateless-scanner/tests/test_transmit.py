@@ -9,7 +9,6 @@ import socket
 import netlab
 from netlab import SILENT_NET, TARGET_IP, Capture, LabCase, ip, sent
 
-
 TARGET = f"--target {TARGET_IP}/32"
 
 
