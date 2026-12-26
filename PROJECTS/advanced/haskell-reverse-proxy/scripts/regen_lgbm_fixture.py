@@ -11,10 +11,10 @@ regen_lgbm_fixture.py
 # ]
 # ///
 
-import lightgbm as lgb
-import numpy as np
 from pathlib import Path
 
+import lightgbm as lgb
+import numpy as np
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / "test" / "fixtures" / "ml"
 ZERO_AS_MISSING = {"lightgbm_missing_nan": False, "lightgbm_missing_zero": True}

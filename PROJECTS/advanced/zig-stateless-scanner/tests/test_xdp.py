@@ -10,7 +10,6 @@ import time
 import netlab
 from netlab import TARGET_IP, LabCase, sent
 
-
 TARGET = f"--target {TARGET_IP}/32"
 BLAST = "tx --backend xdp --target 13.0.0.0/16 --count 20000"
 DEFAULT_MEMLOCK = 8 << 20

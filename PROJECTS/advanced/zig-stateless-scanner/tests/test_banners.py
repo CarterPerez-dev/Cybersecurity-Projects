@@ -11,7 +11,6 @@ import subprocess
 import netlab
 from netlab import TARGET_IP, LabCase, nft
 
-
 SCAN = f"scan --target {TARGET_IP}/32 --banners"
 HTTP_REPLY = b"HTTP/1.0 200 OK\r\nServer: nginx/1.24.0\r\n\r\nhi"
 MAKE_CERT = "openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=netlab"

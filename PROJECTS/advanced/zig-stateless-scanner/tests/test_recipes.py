@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 import unittest
 
-
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JUST = shutil.which("just")
 GRANT = "setcap cap_net_raw,cap_net_admin=eip"

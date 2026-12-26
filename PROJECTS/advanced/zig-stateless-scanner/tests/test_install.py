@@ -11,7 +11,6 @@ import unittest
 
 import netlab
 
-
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUBDIR = "PROJECTS/advanced/zig-stateless-scanner"
 INSTALLED = ".local/bin/zingela"

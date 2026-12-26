@@ -12,8 +12,8 @@ Test client for WebSocket and SSE through Aenebris proxy
 # ///
 
 import asyncio
-import sys
 import json
+import sys
 
 import httpx
 import websockets
