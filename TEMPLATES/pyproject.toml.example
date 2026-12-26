@@ -78,8 +78,10 @@ dev = [
     "pre-commit>=4.7.0",
 ]
 
+# yang is not on PyPI. The archive of the tag installs without git, which slim
+# images lack.
 [tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 
 # ── Build System ──────────────────────────────────────────────────────────────
