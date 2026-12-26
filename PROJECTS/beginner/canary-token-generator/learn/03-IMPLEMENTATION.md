@@ -10,34 +10,36 @@ This document walks through the actual code that implements the architecture in 
 
 This is the file you read first to understand how the pieces connect. `run()` does the following, in order:
 
-1. **Load config.** `config.Load(configPath)` reads `config.yaml`, overlays env vars via koanf, validates with `validator/v10`, returns a `*config.Config`.
+1. **Load config.** `config.Load(configPath)` starts from defaults in the code, reads `config.yaml`, overlays env vars via koanf, checks the result in `validate`, and returns a `*config.Config`.
 2. **Set up logger.** `setupLogger(cfg.Log)` builds a `*slog.Logger` configured for JSON or text output at the configured level, then `slog.SetDefault(logger)` makes it the package-default.
 3. **Configure trusted proxies.** `middleware.SetTrustedProxyCIDRs(cfg.Server.TrustedProxyCIDRs)` parses and stores the CIDRs that `RealIP` is allowed to trust.
-4. **Initialise telemetry.** `initTelemetry(ctx, cfg, logger)` builds the OpenTelemetry SDK + OTLP gRPC exporter if `OTEL_EXPORTER_OTLP_ENDPOINT` is set; otherwise returns a nop tracer.
+4. **Initialise telemetry.** `initTelemetry(ctx, cfg, logger)` builds the OpenTelemetry SDK + OTLP gRPC exporter if `OTEL_ENABLED` is true and `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and makes it the global tracer provider. The spans come from the `Tracing` middleware, which uses the global provider. The exporter uses TLS unless `OTEL_INSECURE` is true.
 5. **Open Postgres.** `core.NewDatabase(ctx, cfg.Database)` creates the connection pool (pgx + sqlx). `core.RunMigrations(db.SQLDB())` runs the goose migrations in `backend/internal/core/migrations/`.
-6. **Open Redis.** `core.NewRedis(ctx, cfg.Redis)` returns a `*redis.Client` with health-check ping at startup.
-7. **Open GeoIP.** `openGeoIP(cfg, logger)` returns a `geoip.Lookuper` and a closer. If `GEOLITE_PATH` is unset or the MMDB fails to open, it returns `geoip.NopService()` so the event service keeps working with empty geo fields.
-8. **Build event + notify stacks.** `buildEventStack` constructs the `notify.Service` worker pool, registers Telegram and webhook senders, and builds the `event.Service` that ties everything together.
-9. **Build HTTP deps.** `buildHTTPDeps` constructs the Turnstile verifier, the health handler, the token service (with the generator registry), and the token HTTP handler.
+6. **Open Redis.** `core.NewRedis(ctx, cfg.Redis)` returns a `*core.Redis`, a thin wrapper around the go-redis client, after a ping has worked. It sets `ContextTimeoutEnabled`, because go-redis otherwise ignores the deadline of a context while it waits for an answer, and the dedup gate depends on that deadline.
+7. **Open GeoIP.** `openGeoIP(cfg, logger)` returns a `geoip.Lookuper` and a closer. `geoip.Open` takes the paths of two databases, one for country, region and city, one for the ASN and its owner. MaxMind ships them separately. If one of them does not open, the event service keeps working and only the fields from that one stay empty.
+8. **Build event + notify stacks.** `newWebhookSender` comes first, because two parts share it. `buildEventStack` constructs the `notify.Service` worker pool, registers the Telegram and webhook senders, and builds the `event.Service` that ties everything together.
+9. **Build HTTP deps.** `buildHTTPDeps` constructs the Turnstile verifier, the health handler, the token service (with the generator registry and the webhook sender's URL check), and the token HTTP handler.
 10. **Mount the router.** `mountRouter` builds the `*server.Server` (chi router shell) and registers every route under the right middleware chain.
-11. **Spawn the MySQL listener.** `spawnMySQLListener` opens a TCP listener if `cfg.MySQL.FakeEnabled` is true and runs the accept loop in a goroutine.
-12. **Spawn the retention loop.** `spawnRetentionLoop` starts the periodic `event.Service.RunRetentionLoop` goroutine if `cfg.Event.RetentionPerToken > 0`.
+11. **Spawn the MySQL listener.** `spawnMySQLListener` opens a TCP listener if `cfg.MySQL.Enabled` is true and runs the accept loop in a goroutine.
+12. **Spawn the retention loop.** `spawnRetentionLoop` starts the `event.Service.RunRetentionLoop` goroutine, which runs every `cfg.Notify.RetentionInterval` (five minutes) unless that or `cfg.Notify.RetentionLimit` is 0.
 13. **Serve.** `srv.Start()` runs in a goroutine; the main goroutine waits on the signal context (`signal.NotifyContext(SIGINT, SIGTERM)`).
-14. **Graceful shutdown.** When a signal arrives, `srv.Shutdown(ctx, drainDelay)` flips the health endpoint to not-ready, waits `drainDelay` for load balancers to stop sending traffic, then shuts down the HTTP server. The MySQL listener and retention loop bound to the same context exit on their own.
+14. **Graceful shutdown.** When a signal arrives, `stopServing` calls `srv.Shutdown(ctx, drainDelay)`, which flips the health endpoint to not-ready, waits `drainDelay` for load balancers to stop sending traffic, then shuts down the HTTP server. The MySQL listener and retention loop are bound to the signal's context and stop by themselves. Then `drainAndClose` takes over.
+
+The order inside `drainAndClose` matters, because each step still needs what the next one closes. First it waits for the MySQL logins that are in progress; they end within their 10 seconds and may record one more event. Then `notifySvc.Shutdown` sends the queued alerts for up to 15 seconds, cancels what is left, and stores how each one went. Only after that does it flush the traces and close Redis and Postgres. If the database were closed first, an alert that had been delivered would stay `pending` in the table for good.
 
 If you only read one file in the codebase, this is the one.
 
 ---
 
-## Generator Interface (`backend/internal/token/generators/generator.go`)
+## Generator Interface (`backend/internal/token/contract.go`)
 
 Every token type implements this interface:
 
 ```go
 type Generator interface {
-    Type() token.Type
-    Generate(ctx context.Context, t *token.Token, baseURL string) (Artifact, error)
-    Trigger(ctx context.Context, t *token.Token, r *http.Request) (*event.Event, *TriggerResponse, error)
+    Type() Type
+    Generate(ctx context.Context, t *Token, baseURL string) (Artifact, error)
+    Trigger(ctx context.Context, t *Token, r *http.Request) (*event.Event, *TriggerResponse, error)
 }
 
 type Artifact struct {
@@ -47,19 +49,23 @@ type Artifact struct {
     Content          []byte
     ContentType      string
     ConnectionString string
+    DestinationURL   string        // slowredirect only
 }
 
 type TriggerResponse struct {
     StatusCode   int
     ContentType  string
     Body         []byte
+    RedirectURL  string            // sent as Location, if set
     ExtraHeaders map[string]string
 }
 ```
 
+`backend/internal/token/generators/generator.go` repeats these names as aliases, so the packages below it can write `generators.Artifact`.
+
 Generators are stateless beyond a few config values baked at construction (e.g. `mysql.Generator` keeps `publicHost`/`publicPort`/`database`). The registry at `backend/internal/token/generators/registry/registry.go` is just a `map[token.Type]Generator` populated at startup.
 
-The same generator handles both creation (`Generate`) and trigger (`Trigger`). That keeps each type's logic in one file. The exceptions are `mysql` (HTTP `Trigger` returns `ErrHTTPTriggerNotSupported`; real triggering happens via TCP) and `slowredirect` (which adds a separate `POST /c/{id}/fingerprint` handler for capturing the fingerprint JSON after the interstitial).
+The same generator handles both creation (`Generate`) and trigger (`Trigger`). That keeps each type's logic in one file. The exceptions are `mysql` (HTTP `Trigger` returns `ErrHTTPTriggerNotSupported`; real triggering happens via TCP) and `slowredirect` (whose page sends the fingerprint in a second request, `POST /c/{id}/fingerprint`, which `HandleFingerprint` in `token/handler.go` answers).
 
 ---
 
@@ -74,9 +80,7 @@ The same generator handles both creation (`Generate`) and trigger (`Trigger`). T
 var pixelBytes []byte
 ```
 
-`Generate` returns a `KindURL` artifact pointing at `{baseURL}/c/{t.ID}`. `Trigger` returns the embedded JPEG with `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` and `Pragma: no-cache`. The event captures `SourceIP` (via `middleware.RealIP(r)`), `UserAgent`, and `Referer`.
-
-If `t == nil` (unknown token ID), `Trigger` still returns the pixel response but with no event — that's the enumeration-resistance behaviour described in 01-CONCEPTS.md.
+`Generate` returns a `KindURL` artifact pointing at `{baseURL}/c/{t.ID}`. `Trigger` returns the embedded JPEG (a visible 368x368 picture, whatever its file name says) with `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` and `Pragma: no-cache`. The event captures `SourceIP` (via `middleware.RealIP(r)`), `UserAgent`, and `Referer`.
 
 This is the template every other HTTP-triggered generator follows.
 
@@ -84,9 +88,11 @@ This is the template every other HTTP-triggered generator follows.
 
 **File:** `backend/internal/token/generators/pixel/pixel.go`
 
-Not a generator; a shared 43-byte transparent GIF that every "visited" response body uses (PDF, DOCX, envfile, slowredirect-after-fingerprint, kubeconfig). The package exposes `ContentType = "image/gif"` and a `Clone()` helper that returns a fresh `[]byte` copy so handlers don't accidentally mutate the shared slice.
+Not a generator; a shared 43-byte transparent GIF that the PDF, DOCX and envfile generators use as their response body. The package exposes `ContentType = "image/gif"` and a `Clone()` helper that returns a fresh `[]byte` copy so handlers don't accidentally mutate the shared slice.
 
-Why separate from webbug's JPEG? Two-pixel hygiene: the visible web bug is JPEG because some content-blocking heuristics treat 1x1 GIFs specifically as advertiser pixels; the "you opened a file" response is GIF because it's already an HTTP image response and nobody is going to render it anyway.
+`token.PixelResponse()` in `backend/internal/token/pixel.go` wraps it into a complete response. The trigger handler sends the same one for a token ID that does not exist, so for these three types the answer doesn't show whether an ID is real. That is the enumeration resistance described in [01 - Concepts](01-CONCEPTS.md#enumeration-resistance), which also says where it ends. `TestBuild_QuietTokensAnswerLikeAnUnknownID` compares the status, headers and bodies.
+
+Why separate from webbug's JPEG? A web bug is planted as a picture and is meant to be seen. The other three responses turn up where nobody asked for one: in the footer of a document, in a PDF reader, in the output of a metrics client. A single transparent pixel is the least conspicuous thing to send there.
 
 ### `pdf` (byte-exact substitution)
 
@@ -106,7 +112,7 @@ const (
 var pdfTemplate []byte
 ```
 
-The template (built by `cmd/buildpdftemplate/main.go` with pdfcpu) has the literal `HONEY_TRACK_URL_PADDED_TO_FIXED_WIDTH___________________________________________________` (76 bytes) baked into a `/AA /O /URI` page-open action.
+The template (written by `cmd/buildpdftemplate/main.go`, which has pdfcpu check the result) has the literal `HONEY_TRACK_URL_PADDED_TO_FIXED_WIDTH___________________________________________________` (76 bytes) baked into a `/AA /O /URI` page-open action.
 
 `Generate` builds `triggerURL`, refuses to proceed if it exceeds 76 bytes, pads it with `?p=____...` to be exactly 76 bytes, and runs `bytes.Replace(pdfTemplate, placeholder, padded, 1)`. Two defensive checks then guard against template corruption:
 
@@ -142,13 +148,15 @@ The whole thing is `patchTemplate(docxTemplate, triggerURL)`. It:
 1. Opens the embedded `template.docx` as a `zip.Reader`.
 2. Opens a `bytes.Buffer` and a `zip.Writer` writing into it.
 3. Iterates every entry in the input ZIP.
-4. If the entry name is `word/footer2.xml`, does a single `bytes.Replace(body, "HONEY_TRACK_URL", triggerURL, 1)` on its contents. Otherwise leaves the body alone.
-5. Calls `w.CreateHeader(&zip.FileHeader{Name: f.Name, Method: f.Method})` and writes the body.
+4. Replaces `HONEY_TRACK_URL` with the trigger URL wherever it occurs in the entry. The template has it in two parts: in the `INCLUDEPICTURE` field of `word/footer2.xml`, and in `word/_rels/footer2.xml.rels`, as the target of the external image that the footer draws.
+5. Calls `w.Create(f.Name)` and writes the body.
 6. Closes the writer (which finalises the central directory).
 
-The `Method: f.Method` part matters. ZIP entries can be `Store` (no compression) or `Deflate` (DEFLATE-compressed). DOCX uses Deflate for most XML entries. If you accidentally rewrite an entry under a different method, Word can usually open it but loses the streaming-decompress fast-path. Preserving the original method keeps the output byte-shape close to a normal DOCX.
+Step 5 looks trivial, but the compression method decides who can open the file. ZIP entries can be `Store` (no compression) or `Deflate` (DEFLATE-compressed). `zip.Writer` writes an entry before it knows its size, so it flags the entry and puts the size behind it, in a data descriptor. LibreOffice refuses the whole document if a `Store` entry has that flag. `w.Create` always compresses with Deflate, and so does `cmd/builddocxtemplate`. `TestGenerate_EveryEntryIsDeflated` keeps it that way.
 
-Why no length check like in PDF? DOCX is forgiving — the central directory records sizes per-entry, so changing one entry's length doesn't break offsets in other entries. The `zip.Writer` recomputes the central directory from scratch. Word doesn't care.
+Why no length check like in PDF? DOCX is forgiving — the central directory records sizes per-entry, so changing one entry's length doesn't break offsets in other entries. The `zip.Writer` recomputes the central directory from scratch.
+
+The template itself is generated. Its XML lives in `cmd/builddocxtemplate/main.go`; after changing it, run `go run ./cmd/builddocxtemplate -out internal/token/generators/docx/template/template.docx` in `backend/`. A test compares the two, so a forgotten rebuild fails.
 
 ### `envfile` (recipes + canary line)
 
@@ -156,12 +164,12 @@ Why no length check like in PDF? DOCX is forgiving — the central directory rec
 
 `Generate` workflow:
 
-```
-keys      = ExtractIncludeKeys(t.Metadata)    // default ["aws", "db"] if absent
-trigger   = baseURL + "/c/" + t.ID
-sections  = BuildSections(keys, trigger)      // per-recipe blocks + canary block
-shuffle   = ShuffleSections(sections)         // crypto/rand Fisher-Yates
-body      = RenderSections(sections)          // adds NODE_ENV=production header
+```go
+keys := extractIncludeKeys(t.Metadata)          // ["aws", "db"] if absent
+triggerURL := baseURL + "/c/" + t.ID
+sections := buildSections(keys, triggerURL)     // per-recipe blocks + canary block
+shuffleSections(sections)                       // crypto/rand Fisher-Yates
+body := renderSections(sections)                // puts NODE_ENV=production on top
 ```
 
 The canary block is:
@@ -175,18 +183,22 @@ sections = append(sections, []recipes.EnvLine{
 })
 ```
 
-Note that the comment uses "Datadog-style integration" specifically — the burn-in is the comment that explains *why* this `.env` would contain a `INTERNAL_METRICS_ENDPOINT`, so an attacker reading the file accepts it as a plausible production config detail and tries to ping it.
+Note that the comment uses "Datadog-style integration" specifically. It explains *why* this `.env` would contain a `INTERNAL_METRICS_ENDPOINT`, so an attacker reading the file accepts it as a plausible production config detail and tries to ping it.
+
+A comment that promises a metrics integration also invites a real client, and those send POST requests to paths like `/api/v1/series`. So `/c/{id}` and everything below it fires for every HTTP method that nginx lets through, and `Trigger` puts `request_method`, `request_path` and `request_query` in the event's `extra`. They tell a person with `curl` from an application that loaded the file.
 
 **Recipes** (`backend/internal/token/generators/envfile/recipes/`):
 
 | File | Produces |
 |------|----------|
-| `aws.go` | `AWS_ACCESS_KEY_ID=AKIA...` (20 chars), `AWS_SECRET_ACCESS_KEY=` (40 base64-ish chars), `AWS_REGION=us-east-1` etc. |
-| `db.go` | `DATABASE_URL=postgresql://...:5432/...`, `REDIS_URL=redis://...`, etc. |
-| `github.go` | `GITHUB_TOKEN=ghp_...` (36-char personal access token shape) |
-| `stripe.go` | `STRIPE_SECRET_KEY=sk_live_...`, `STRIPE_PUBLISHABLE_KEY=pk_live_...` |
+| `aws.go` | `AWS_ACCESS_KEY_ID=AKIA...` (`AKIA` and 16 base32 chars), `AWS_SECRET_ACCESS_KEY=` (30 random bytes, 40 base64 chars), `AWS_REGION=`, `AWS_S3_BUCKET=prod-data-backups` |
+| `db.go` | `DATABASE_URL=postgres://...@db.internal:5432/...`, `REDIS_URL=redis://...@cache-prod.internal:6379/0` |
+| `github.go` | `GITHUB_TOKEN=ghp_...` (`ghp_`, 30 random chars and their 6-char checksum: 40 in all), `GITHUB_DEPLOY_KEY=`, `GITHUB_OWNER=`, `GITHUB_REPO=` |
+| `stripe.go` | `STRIPE_SECRET_KEY=sk_live_...`, `STRIPE_PUBLISHABLE_KEY=pk_live_...`, `STRIPE_WEBHOOK_SECRET=whsec_...` |
 
-The fake values are deliberately constructed to *look* legitimate (AKIA-prefix for AWS, ghp_-prefix for GitHub, sk_live_-prefix for Stripe) without being valid credentials. An attacker who validates them against the real service gets a 401 from the real provider — which actually helps the deception, because their next move is usually "the creds are stale, let me try the next one in this file" and the next one is our canary.
+The fake values are deliberately constructed to *look* legitimate (AKIA-prefix for AWS, ghp_-prefix for GitHub, sk_live_-prefix for Stripe) without being valid credentials. They are scenery and set off nothing: an attacker who tries them hears from the real provider that they are invalid, and this server hears nothing. With luck the next thought is "the creds are stale, let me try the next one in this file", and the next one is our canary.
+
+Two of the formats have a detail that a plain random string gets wrong, and anybody can check both without a network connection. AWS key IDs are base32, so the digits 0, 1, 8 and 9 never occur; the gitleaks rule is `AKIA[A-Z2-7]{16}`, and a key with a 9 in it is not reported. The last six characters of a GitHub token are the CRC32 of the 30 before them, written in base62 (`githubChecksum`).
 
 `shuffleSections` is a crypto/rand-driven Fisher-Yates over the section slice. Using crypto/rand instead of `math/rand` is overkill for this purpose, but it gives an unpredictable section order that doesn't reveal a generator seed if an attacker collected many sample artifacts and pattern-analysed them.
 
@@ -194,41 +206,42 @@ The fake values are deliberately constructed to *look* legitimate (AKIA-prefix f
 
 **File:** `backend/internal/token/generators/kubeconfig/generator.go`, with template at `template.yaml.tmpl`
 
-The template (simplified):
+The template:
 
 ```yaml
 apiVersion: v1
 kind: Config
+current-context: {{.ClusterName}}
 clusters:
 - name: {{.ClusterName}}
   cluster:
     server: {{.APIServerURL}}
-    insecure-skip-tls-verify: true
 contexts:
-- name: {{.ContextName}}
+- name: {{.ClusterName}}
   context:
     cluster: {{.ClusterName}}
     user: {{.UserName}}
-current-context: {{.ContextName}}
 users:
 - name: {{.UserName}}
   user:
     token: {{.Token}}
 ```
 
-`Generate` fills in `ClusterName` (default `prod-cluster`, overridable via metadata), `UserName` (default `svc-backup-reader`), `APIServerURL = baseURL + "/k/" + t.ID`, and `Token = t.ID`. The default user name is the burn-in — `svc-backup-reader` sounds like a real service account, not "honeypot-user".
+`Generate` fills in `APIServerURL = baseURL + "/k/" + t.ID` and `Token = t.ID`. `ClusterName` and `UserName` are the constants `prod-cluster` and `svc-backup-reader`, the same in every token. The names matter: `svc-backup-reader` sounds like a real service account, "honeypot-user" would not. There is no `insecure-skip-tls-verify` in there, so `kubectl` checks the certificate of an `https` URL. With a certificate it doesn't trust, it gives up before it sends a request, and nothing is recorded. Give your `PUBLIC_BASE_URL` a publicly trusted one.
+
+The template file starts with the project's usual file header, written as a template comment (`{{- /* ... */ -}}`). `text/template` drops those, while a YAML comment would be copied into every kubeconfig and tell the intruder who made it. `TestBuild_NothingAnIntruderSeesNamesTheProject` checks the artifact and the response of every generator for such leftovers.
 
 **The wildcard handler** (`handler.go` + `token/handler.go`):
 
 ```go
 // in token/handler.go RegisterTriggerRoutes:
-r.HandleFunc("/k/{tokenID}", h.HandleTrigger)
-r.HandleFunc("/k/{tokenID}/*", h.HandleTrigger)
+r.HandleFunc("/k/{id}", h.HandleTrigger)
+r.HandleFunc("/k/{id}/*", h.HandleTrigger)
 ```
 
-kubectl with a kubeconfig pointing at `https://canary.example.com/k/abc123xyz789` won't hit that path directly — it'll hit `https://canary.example.com/k/abc123xyz789/api/v1/namespaces/default/pods` or similar, depending on the command. The `/*` wildcard catches everything kubectl appends. The kubeconfig generator's `Trigger` returns the same pixel response as webbug (just to satisfy the contract — kubectl ignores the response body once it gets a non-2xx).
+kubectl with a kubeconfig pointing at `https://canary.example.com/k/abc123xyz789` never asks for that path itself. `kubectl get pods` first wants to know what the cluster offers and sends `GET /k/abc123xyz789/api?timeout=32s`, five times in a row, before it gives up. That makes five events and one alert. `kubectl auth can-i --list` sends a POST to `/k/abc123xyz789/apis/authorization.k8s.io/v1/selfsubjectrulesreviews`. The `/*` wildcard and `HandleFunc`, which takes every method, catch whatever kubectl appends. nginx has to let all of it through as well: `prod.nginx` declares the location as `^~ /k/`, because its rules for dot files and images would otherwise answer a request for `/k/{tokenID}/.well-known/openid-configuration` or for a config map called `logo.png`, and the backend would never hear of it.
 
-Actually, look at the response status more carefully: the handler returns 200 OK with a GIF body. kubectl typically expects JSON; it'll fail to parse and emit a connection error. From the attacker's perspective, the kubeconfig "works" enough to suggest the cluster is real but their auth is being rejected — same trick as the MySQL token.
+The kubeconfig generator's `Trigger` answers the way a Kubernetes API server answers somebody without permissions: status 403 and a JSON `Status` object whose message says that the user cannot list the resource. From the attacker's perspective, the cluster is real and the account just lacks the rights — same trick as the MySQL token. A token ID that does not exist gets the same answer.
 
 ### `mysql` (real wire protocol)
 
@@ -237,7 +250,7 @@ Actually, look at the response status more carefully: the handler returns 200 OK
 The four files split cleanly:
 
 - `protocol.go` — pure functions: `BuildHandshakeV10`, `ReadClientAuth`, `BuildAccessDeniedErr`, `wrapPacket`, `readPacket`. No I/O dependencies; everything takes `io.Reader`/`io.Writer` or `[]byte`. This is testable in isolation and the test file (`protocol_test.go`) does exactly that — round-trips packets and checks every field.
-- `server.go` — `Server.Run(ctx)` is the accept loop. It dials `net.Listen("tcp", addr)`, then loops `listener.Accept()` and spawns `go handler.HandleConnection(ctx, conn)` per connection. Shutdown is via `listener.Close()` from the parent goroutine.
+- `server.go` — `Run(ctx, addr, handler)` opens the listener and hands it to `serve`, the accept loop, which runs `handler.HandleConnection(ctx, conn)` in a goroutine per connection. A buffered channel holds the 128 slots for open connections; when they are taken, the next connection is closed at once. After a failed `Accept` the loop waits before it tries again. When the context ends, the listener is closed and `serve` waits for the connections that are still open.
 - `handler.go` — `Handler.HandleConnection(ctx, conn)` is the per-connection logic.
 - `generator.go` — `Generate` produces the connection string artifact. `Trigger` returns `ErrHTTPTriggerNotSupported` because MySQL doesn't go through the HTTP trigger path.
 
@@ -245,39 +258,45 @@ The four files split cleanly:
 
 ```go
 func (h *Handler) HandleConnection(ctx context.Context, conn net.Conn) {
+    ctx, cancel := context.WithTimeout(
+        context.WithoutCancel(ctx), connectionDeadline,    // 10s
+    )
+    defer cancel()
     defer conn.Close()
-    conn.SetDeadline(time.Now().Add(10 * time.Second))
+    conn.SetDeadline(time.Now().Add(connectionDeadline))
 
     h.writeHandshake(conn)                  // send HandshakeV10
-    auth, _ := ReadClientAuth(conn)         // read client auth response
-
-    if !strings.HasPrefix(auth.Username, "canary_") {
-        return                              // not our token, just drop
-    }
-    tokenID := strings.TrimPrefix(auth.Username, "canary_")
-
-    tok, _ := h.tokens.GetByID(ctx, tokenID)
-    if tok == nil {
-        return                              // unknown token, just drop
+    auth, err := ReadClientAuth(conn)       // read client auth response
+    if err != nil {
+        return
     }
 
     sourceHost := remoteHost(conn)
-    h.recordEvent(ctx, tok, sourceHost, auth)
-    h.writeAccessDenied(conn, auth.Username, sourceHost)
+    if tokenID, ok := strings.CutPrefix(auth.Username, "canary_"); ok {
+        h.recordHit(ctx, tokenID, sourceHost, auth)    // only if the token exists
+    }
+    h.writeAccessDenied(conn, auth, sourceHost)        // everybody gets this
 }
 ```
 
-Notice the `canary_` prefix gate. Any client that doesn't send a `canary_*` username gets dropped silently — no handshake response, no error. That keeps generic MySQL scanners from extracting our `5.7.40-canary` server version banner via casual probing.
+Two decisions in there are easy to undo by accident:
 
-The `extra` JSONB stored on the event records the client's reported capabilities (e.g. `0x81bea285` for a typical `mysql` CLI) and charset (`0x21` for utf8mb4). Different attackers' tools have different capability fingerprints — a `mysql-cli` connection from a Linux host looks different from a Python `mysql-connector` connection looks different from a Go `database/sql` connection. The capability fingerprint is forensic gold.
+- **The refusal comes last and has no condition.** `root`, an unknown `canary_` name and a real token all end in `writeAccessDenied`. If only real tokens got an answer, one try with `root` would expose the decoy, and nobody would be told about it. The server version is out before any username comes in, so it can't depend on one either; it has to be a string that ordinary servers send.
+- **The connection has a context of its own.** The one that is passed in ends with the first `SIGTERM`. A login that is halfway through at that moment still has to be recorded, so `WithoutCancel` detaches it and the 10 seconds take over.
+
+The `extra` JSONB stored on the event records the username, the client's reported capabilities and its charset. Different attackers' tools have different capability fingerprints: with a database name in the command, the `mysql` 8.4 CLI reports `0x19bfa28d`, MariaDB's 11.4 client `0x00bfa28d`, and Go's `go-sql-driver/mysql` 1.9 `0x001aa28d`. The capability fingerprint is forensic gold.
 
 **The error packet** in `protocol.go`:
 
 ```go
-func BuildAccessDeniedErr(username, sourceHost string) ([]byte, error) {
+func BuildAccessDeniedErr(auth *ClientAuth, sourceHost string) ([]byte, error) {
+    usingPassword := "NO"
+    if auth.PasswordUsed {                            // the client sent a hash
+        usingPassword = "YES"
+    }
     msg := fmt.Sprintf(
-        `Access denied for user '%s'@'%s' (using password: YES)`,
-        username, sourceHost,
+        `Access denied for user '%.48s'@'%s' (using password: %s)`,
+        auth.Username, sourceHost, usingPassword,
     )
     var payload bytes.Buffer
     payload.WriteByte(0xff)                           // ERR packet marker
@@ -290,29 +309,32 @@ func BuildAccessDeniedErr(username, sourceHost string) ([]byte, error) {
 }
 ```
 
-Error code 1045 with SQL state 28000 is the standard MySQL auth-failure code. The message format is verbatim what a real MySQL server emits. If you ran a real MySQL and connected with a wrong password, you'd see the same text byte-for-byte.
+Error code 1045 with SQL state 28000 is the standard MySQL auth-failure code. The message format is verbatim what a real MySQL server emits. If you ran a real MySQL and connected with a wrong password, you'd see the same text byte-for-byte. That includes the last word, which depends on whether the client sent a password at all, and `%.48s`, because MySQL cuts a long username at 48 characters in this message.
 
 ### `slowredirect` (HTML interstitial + fingerprint)
 
-**Files:** `backend/internal/token/generators/slowredirect/generator.go`, `fingerprint_handler.go`
+**Files:** `backend/internal/token/generators/slowredirect/generator.go`, `template.html`, and `HandleFingerprint` in `backend/internal/token/handler.go`
 
-**`Generate`** builds a `KindURL` artifact pointing at `/c/{tokenID}` (same as webbug). The interesting part is `Trigger`.
+**`Generate`** builds a `KindURL` artifact pointing at `/c/{tokenID}` (same as webbug) and adds the destination, so that the operator can check it. The interesting part is `Trigger`.
 
-**`Trigger`** renders an HTML template (not embedded as a `[]byte` — embedded as `text/template.Template` parsed at startup) with:
+**`Trigger`** renders `template.html`, which is embedded in the binary and parsed at startup, with two values:
 
-```
-{
-  "FingerprintURL": "/c/{tokenID}/fingerprint",
-  "Destination":    "<operator-supplied destination URL>"
+```go
+type pageData struct {
+    Destination    string    // the operator's destination URL
+    FingerprintURL string    // "/c/{tokenID}/fingerprint"
 }
 ```
 
-The template includes inline JS that:
+The parser is `html/template`, not the `text/template` that the kubeconfig uses. The destination is text from a request, and here it lands in a script and in an attribute. `html/template` knows both places and escapes the value for each. With `text/template`, the destination `https://example.com/</script><script>alert(1)</script>` would run its own code in this page.
 
-1. Collects browser fingerprint signals (canvas, WebGL, fonts, timezone, etc.) using a small fingerprinting helper.
-2. POSTs the JSON blob to `{FingerprintURL}`.
-3. Waits a few seconds (template constant) so the fingerprint POST has time to complete.
-4. Runs `window.location.replace(Destination)`.
+The page's inline script:
+
+1. Collects what a browser tells any script: screen and window size, colour depth, time zone, languages, platform, CPU cores, plugin names, Do Not Track, the referrer, and the vendor and renderer that WebGL reports.
+2. POSTs it as JSON to `FingerprintURL` and waits for the answer. The request has `keepalive` set, which tells the browser to finish it even if the visitor closes the page meanwhile.
+3. Runs `window.location.replace(Destination)`, whether the POST worked or not.
+
+So there is no fixed pause. The visitor waits for one small request and moves on, usually before they notice the page. A browser without JavaScript follows the `<meta http-equiv="refresh">` in the `<noscript>` part. That hit is recorded as well, only without a fingerprint.
 
 The CSP header is set explicitly:
 
@@ -322,39 +344,46 @@ Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; connect
 
 This locks the page down so that even if the destination is an attacker-controlled URL passed through the operator's `metadata.destination_url`, the interstitial cannot be coerced into loading external scripts or making cross-origin XHRs.
 
-**`fingerprint_handler.go`** is the POST handler:
+**`HandleFingerprint`** in `backend/internal/token/handler.go` receives the POST:
 
 ```go
-func (g *Generator) HandleFingerprint(w http.ResponseWriter, r *http.Request) {
-    tokenID := chi.URLParam(r, urlParamTokenID)
-
-    body, _ := io.ReadAll(io.LimitReader(r.Body, maxFingerprintBytes))
-
-    // Sanity-check that it's valid JSON; we don't parse the structure.
-    var dummy json.RawMessage
-    if err := json.Unmarshal(body, &dummy); err != nil {
+func (h *Handler) HandleFingerprint(w http.ResponseWriter, r *http.Request) {
+    id := chi.URLParam(r, urlParamTokenID)
+    if id == "" || h.fingerprintRecorder == nil || !isDeclaredJSON(r) {
         w.WriteHeader(http.StatusNoContent)
         return
     }
 
-    g.fingerprintRecorder.AttachFingerprint(
-        r.Context(), tokenID, middleware.RealIP(r), body,
-    )
+    limited := http.MaxBytesReader(w, r.Body, fingerprintBodyMaxBytes)
+    var raw json.RawMessage
+    if err := json.NewDecoder(limited).Decode(&raw); err != nil ||
+        !isFilledObject(raw) {
+        w.WriteHeader(http.StatusNoContent)
+        return
+    }
+
+    ctx, cancel := outliveClient(r)         // the visitor is about to leave
+    defer cancel()
+    h.fingerprintRecorder.AttachFingerprint(ctx, id, middleware.RealIP(r), raw)
     w.WriteHeader(http.StatusNoContent)
 }
 ```
 
 The fingerprint always returns 204 No Content — even on error. That's deliberate: if the attacker's network panel shows the fingerprint POST returning 400 or 500, they might notice. 204 with empty body is the most boring response possible.
 
-`AttachFingerprint` writes the JSON blob to the *same event row* that the original trigger created, by updating `events.extra` for the most recent event matching `(token_id, source_ip)` within a short time window. That's why the manage page can show a fingerprint column alongside the trigger event: it's the same row.
+`AttachFingerprint` writes the JSON blob to the *same event row* that the original trigger created, by updating `events.extra` for the most recent event matching `(token_id, source_ip)` within the last 30 seconds. That's why the manage page shows the fingerprint together with the hit, folded up under `extra fingerprint`: it's the same row.
 
-**Enumeration resistance for slowredirect:** if the token ID is unknown, the response still renders a slowredirect HTML page — but with `Destination = "/"`. The attacker sees a redirect-to-root, which is indistinguishable from a token whose operator chose `/` as the destination. They can't tell the token is fake without seeing our alert side.
+`isDeclaredJSON` asks for `Content-Type: application/json`, which the page's script sends. Any website can make its visitors' browsers send a form or plain text to this address, but for JSON the browser first asks the server for permission, and this one doesn't give it. So another site can't write into your evidence through somebody else's browser.
+
+The page's script is not the only thing that can call this endpoint; the attacker can too, with any body. In Postgres, merging an object with `[]` or `1` gives an array, and the manage page expects an object. `isFilledObject` therefore lets nothing else through, and the UPDATE in `event/repository.go` checks again with `jsonb_typeof`. It merges as `$3::jsonb || extra`, so on a name clash the value the server recorded wins. Size is limited twice: a body may have 8 KB, more than any browser sends here, and the UPDATE skips a row whose `extra` already holds 4 KB. One full fingerprint fits, and repeated calls cannot make the row grow without end.
+
+**No enumeration resistance for slowredirect:** an unknown token ID gets the 1x1 GIF, a real one gets this page. They can't look the same, because the page exists to send the visitor somewhere.
 
 ---
 
 ## The Trigger Handler (`backend/internal/token/handler.go`)
 
-`HandleTrigger` is the function called for every `GET /c/{id}` and `* /k/{id}`. The shape:
+`HandleTrigger` is the function called for every request to `/c/{id}` or `/k/{id}` and to any path below them, whatever the method: `HandleFunc` registers a route for every method chi knows, and the `AnyMethod` middleware brings the others there as well. The one exception is `POST /c/{id}/fingerprint`, a more specific route that chi prefers. The shape:
 
 ```go
 func (h *Handler) HandleTrigger(w http.ResponseWriter, r *http.Request) {
@@ -364,25 +393,13 @@ func (h *Handler) HandleTrigger(w http.ResponseWriter, r *http.Request) {
         return
     }
 
-    tok, _ := h.svc.GetByID(r.Context(), id)
-    if tok != nil && !tok.Enabled {
-        tok = nil   // treat disabled tokens like unknown ones
-    }
+    ctx, cancel := outliveClient(r)         // 5s, detached from the request
+    defer cancel()
 
-    gen, ok := h.resolveGenerator(tok, r)   // picks generator by path (/c/ vs /k/)
-    if !ok {
-        http.NotFound(w, r)
-        return
-    }
-
-    evt, resp, _ := gen.Trigger(r.Context(), tok, r)
-    if resp == nil {
-        http.NotFound(w, r)
-        return
-    }
-
-    if tok != nil && evt != nil {
-        h.events.Record(r.Context(), tok, evt)
+    tok, _ := h.svc.GetByID(ctx, id)        // nil if there is no such token
+    evt, resp := h.answer(ctx, tok, r)      // the generator's answer, or the GIF
+    if evt != nil {
+        h.events.Record(ctx, tok, evt)
     }
 
     h.writeTriggerResponse(w, r, resp)
@@ -391,11 +408,21 @@ func (h *Handler) HandleTrigger(w http.ResponseWriter, r *http.Request) {
 
 Several things to note:
 
+**The client's connection doesn't matter.** `r.Context()` is cancelled the moment the client hangs up, and a query that uses it fails. An attacker could send the request, close the connection and never be recorded. `outliveClient` detaches the context from the request and gives it 5 seconds instead. `HandleFingerprint` does the same.
+
+**There is always an answer.** `answer` falls back to `PixelResponse()` when there is no generator for the request and when the generator returns an error, as `mysql` does for every HTTP request. An error page would tell the attacker that this ID is special.
+
 **Trailing underscore trim.** `strings.TrimRight(id, "_")` handles the PDF padded URL — recall that PDF tokens have `?p=____` padding appended. Most readers strip the query string but some malformed readers send the underscores as part of the path. Trimming `_` is a tolerance for that.
 
-**Disabled tokens look unknown.** When the operator soft-disables a token (`DELETE /api/m/{manageId}`), the row stays in the DB but `enabled=false`. The trigger handler sets `tok = nil` for disabled tokens, which causes `resolveGenerator` to pick the default (webbug) and produces a pixel response with no event recorded — exactly the same behaviour as for a completely unknown token. From the attacker's perspective, there's no way to tell if a token was never minted or was minted-then-disabled.
+**A disabled token still records.** `POST /api/admin/tokens/{id}/disable` mutes a token, and `enable` undoes it. The handler doesn't look at the flag at all, so the attacker gets the same response as before. `Token.NotifyInfo` passes it on as `Muted`, and `event.Service.Record` stores the event as `muted` and sends no alert. The decision sits there because the MySQL listener calls the same function, so one rule covers both protocols.
 
-**`resolveGenerator` picks by path prefix.** If `r.URL.Path` starts with `/k/`, the kubeconfig generator handles it. Otherwise the generator is looked up by `tok.Type`. This is how the wildcard `/k/.../*` route plumbs through to the kubeconfig generator without an explicit type lookup.
+**DELETE is something else.** `DELETE /api/m/{manageId}` removes the token's row, and `ON DELETE CASCADE` removes every event with it. There is no undo. During an incident, disable the token instead.
+
+**The link in an alert cannot delete.** Each token has two UUIDs, `ManageID` and `ViewID`. `GetManage` takes either one and sets `can_delete` in the response, so the page knows whether to show the delete button. `DeleteManage` takes only the `ManageID`. `Token.NotifyInfo` hands the `ViewID` to the senders and leaves the `ManageID` out, which means that a new alert channel can't leak it by mistake.
+
+**The manage routes tell "not found" from "broken".** An ID that is not a UUID gets a 404 without a query, since Postgres would answer with an error that looks like an outage. If the token is there but its events can't be read, `GetManage` answers 500. An empty list would tell the operator that nothing has touched the trap.
+
+**`resolveGenerator` looks at the path first.** Under `/k/` the kubeconfig generator answers every ID, whatever the token's type is and whether it exists or not. If a `docx` token answered with its GIF there, one request would show that the ID is real. Under `/c/` the token's type decides, and an ID that doesn't exist has no generator, which leads to the GIF.
 
 **Event recording is synchronous.** As covered in the architecture doc, `h.events.Record` runs *before* `writeTriggerResponse`. The trade-off is bounded by Postgres insert latency (typically sub-10ms).
 
@@ -407,38 +434,54 @@ Several things to note:
 
 ```go
 func (s *Service) Record(ctx context.Context, info NotifyInfo, evt *Event) error {
+    ctx, cancel := context.WithTimeout(
+        context.WithoutCancel(ctx), recordTimeout,    // 5s
+    )
+    defer cancel()
+
     s.enrichGeo(evt)                              // attach GeoIP if available
-    s.repo.Insert(ctx, evt)                       // assigns evt.ID
+    evt.TriggeredAt = time.Now().UTC()
+    evt.NotifyStatus = s.initialStatus(ctx, info, evt.SourceIP)
+    alert := evt.NotifyStatus == NotifyPending && s.notifier != nil
+
+    insertErr := s.repo.Insert(ctx, evt)          // assigns evt.ID
     s.tokens.IncrementTriggerCount(ctx, info.TokenID)
-    first := s.dedupGate(ctx, info.TokenID, evt.SourceIP)
-    if !first {
-        s.repo.UpdateNotifyStatus(ctx, evt.ID, NotifyDeduped, nil)
-        return nil
-    }
-    if s.notifier != nil {
+    if alert {
         s.notifier.Notify(info, evt)              // enqueue, returns immediately
+    }
+    if insertErr != nil {
+        return fmt.Errorf("insert event: %w", insertErr)
     }
     return nil
 }
 ```
 
-A subtle correctness property: the event row is inserted *before* the dedup gate check. That means even duplicate-suppressed events are persisted (with `notify_status = deduped`). The manage page can show "3 silenced triggers from 1.2.3.4" because the rows exist; it's just that no alerts fired for them.
+`initialStatus` answers one question: should this hit alert somebody? A muted token gives `muted`. Otherwise the dedup gate decides between `pending` and `deduped`. Two properties follow from the order of the steps:
 
-The `dedupGate` function uses Redis `SETNX` for atomic first-acquire semantics:
+- **Suppressed hits are persisted too.** The status is only a column in the row. The manage page lists them like any other hit, with the status `deduped` or `muted`; it's just that no alerts fired for them.
+- **A failed insert does not swallow the alert.** `Notify` runs either way, and the caller logs the error. The event has no ID in that case, so `notify.Service` skips the status write for it.
 
-```go
-key := DedupKey(tokenID, sourceIP)           // "dedup:trigger:abc:1.2.3.4"
-set, _ := s.rdb.SetNX(ctx, key, 1, 15*time.Minute).Result()
-if set { return true }                       // first hit
-s.rdb.Incr(ctx, key)
-s.rdb.SAdd(ctx, "dedup:active:"+tokenID, sourceIP)
-s.rdb.Expire(ctx, "dedup:active:"+tokenID, 15*time.Minute)
-return false                                 // duplicate
+The `dedupGate` function runs one Lua script in Redis, `claimWindow`:
+
+```lua
+if redis.call('SET', KEYS[1], 1, 'NX', 'PX', ARGV[1]) then
+    return 1                                  -- first hit
+end
+redis.call('INCR', KEYS[1])                   -- duplicate
+redis.call('SADD', KEYS[2], ARGV[2])
+redis.call('PEXPIRE', KEYS[2], ARGV[1])
+return 0
 ```
 
-The second Redis operation (`Incr` + `SAdd` + `Expire`) only runs on duplicates. The active-tracking set lets `CountActiveDedup` return a meaningful "N duplicate triggers silenced" badge to the manage page via `SCARD`.
+`KEYS[1]` is `DedupKey(tokenID, sourceIP)`, for example `dedup:trigger:abc:1.2.3.4`, `KEYS[2]` is `dedup:active:abc`, and the arguments are the window in milliseconds and the source network. Redis runs a script from start to end without letting another command in, and keys don't expire halfway through it. That is the reason for the script. As two separate commands, the `INCR` could arrive just after the key had expired and create it again without an expiry, and then this source would be silent for good. `TestService_Record_WindowAlwaysCloses` lets the key expire at exactly that point.
 
-The retention loop runs in its own goroutine (`RunRetentionLoop`) on a ticker. On each tick it calls `repo.PruneToLimit(perTokenLimit)` which deletes oldest events past the limit for each token. That bounds Postgres storage for high-volume tokens.
+`DedupKey` runs the address through `clientip.Network`, which returns an IPv4 address unchanged and shortens an IPv6 address to its /64 (`dedup:trigger:abc:2001:db8:1:2::/64`). The rate limiters use the same function.
+
+The lines after the `if` only run on duplicates. They collect the source networks in a set, and `CountActiveDedup` asks for its size via `SCARD`. That is the number of `silenced sources` on the manage page: networks, not hits.
+
+`DeliveryFailed` is the other end of the gate. `notify.Service` calls it for every alert that did not get through, and it cuts the key's remaining time to 30 seconds with `EXPIRE key 30 LT`. `LT` means "only if that is less than now", so a window that is about to end is not made longer, and a key that is already gone stays gone.
+
+The retention loop runs in its own goroutine (`RunRetentionLoop`) on a ticker, every five minutes. On each tick it calls `repo.PruneToLimit(perTokenLimit)`, which cuts every token back to that many events. That bounds Postgres storage for high-volume tokens. The query numbers a token's events from both ends and deletes a row only if it is outside the newest nine tenths and outside the oldest tenth. If it kept only the newest, an attacker who noticed the canary could send a hundred more requests and have the record of the first visit deleted for them.
 
 ---
 
@@ -450,9 +493,10 @@ The structure:
 type Service struct {
     senders     map[string]Sender   // "telegram" → telegramSender, "webhook" → webhookSender
     status      StatusWriter        // writes back to event.notify_status
+    onFailure   func(...)           // event.Service.DeliveryFailed, set in main.go
     sendTimeout time.Duration       // 30s default
     workers     int                 // 8 default
-    queue       chan dispatchJob    // 256 buffered
+    queue       *fairQueue          // holds 256 waiting jobs by default
     workerWg    sync.WaitGroup      // tracks running workers
     jobWg       sync.WaitGroup      // tracks in-flight + queued jobs
 }
@@ -463,31 +507,41 @@ type Service struct {
 ```go
 func (s *Service) Notify(info event.NotifyInfo, evt *event.Event) {
     s.jobWg.Add(1)
-    select {
-    case s.queue <- dispatchJob{info, evt}:
-        // queued
-    default:
-        s.jobWg.Done()
-        s.markStatus(ctx, evt.ID, NotifyFailed, nil)
+    dropped := s.queue.push(dispatchJob{info: info, evt: evt})
+    if dropped == nil {
+        return
     }
+    defer s.jobWg.Done()
+    s.markFailed(dropped.info, dropped.evt)    // onFailure, then status "failed"
 }
 ```
 
-The non-blocking send is the load-shedding mechanism. If the queue is full (suggesting all 8 workers are stuck on slow senders), we drop the job and mark it failed rather than block the trigger handler.
+Dropping is the load-shedding mechanism. If the queue is full (suggesting all 8 workers are stuck on slow senders), a job is dropped and marked failed rather than blocking the trigger handler. Which job goes is the interesting part, because `push` may return another one than it was given.
+
+**The queue** (`queue.go`) is not a channel. A channel is a single line, and one token with a hanging receiver could fill the line and hold every worker. `fairQueue` keeps a lane per token instead, behind one mutex:
+
+- `pop` picks the lane that has waited longest for its turn, and passes over a lane that already has `workersPerToken` (2) jobs running.
+- `push` goes over the limit for a moment and then removes the newest job from the longest lane. A token with one alert is not the longest lane when another has two hundred waiting.
+- Workers sleep on a `sync.Cond` while there is nothing they are allowed to take.
 
 Each worker is a simple consumer:
 
 ```go
 func (s *Service) worker() {
     defer s.workerWg.Done()
-    for job := range s.queue {
+    for {
+        job, ok := s.queue.pop()
+        if !ok {
+            return
+        }
         s.dispatch(job.info, job.evt)
+        s.queue.done(job)
         s.jobWg.Done()
     }
 }
 
 func (s *Service) dispatch(info, evt) {
-    ctx, cancel := context.WithTimeout(bg, 30*time.Second)
+    ctx, cancel := context.WithTimeout(s.sendCtx, s.sendTimeout)
     defer cancel()
     sender, ok := s.senders[info.AlertChannel]
     if !ok { mark failed; return }
@@ -496,17 +550,76 @@ func (s *Service) dispatch(info, evt) {
 }
 ```
 
-The `closeOnce.Do(func() { close(s.queue) })` pattern in `Shutdown` ensures the queue is closed exactly once even if shutdown is called twice. After `close(queue)`, workers drain remaining jobs and exit when the channel reads return zero values.
+`markStatus` does not use the `ctx` from `dispatch`. When a send fails because its 30 seconds are over, that context is over as well, and a database write with it would fail too. So `markStatus` starts a new one with 5 seconds.
+
+`Shutdown` closes the queue. After that `push` turns every new job away, while the workers drain the jobs that are left and exit when `pop` returns false. If they are not done in time, `Shutdown` cancels `sendCtx`, the parent of every send's context, so each remaining alert fails at once and is stored as `failed` while the database is still open.
 
 `Wait()` is provided for test code to flush all pending notifications before assertions, via `jobWg.Wait()`.
 
 ### Webhook Sender (`backend/internal/notify/webhook/sender.go`)
 
-POSTs a JSON body with `token_id`, `event_id`, `triggered_at`, `source_ip`, `user_agent`, GeoIP fields, and `extra`. If `WEBHOOK_HMAC_SECRET` is set in env, the body is signed with HMAC-SHA256 and the signature goes into `X-Canary-Signature: sha256={hex}`. Retries are via `cenkalti/backoff/v5` — exponential backoff with jitter, max 3 attempts within the 30-second timeout window, only retrying on transient errors (5xx, network errors, but not 4xx).
+POSTs one JSON object per alert, put together by `buildEnvelope`:
+
+```json
+{
+  "version": "1",
+  "event": "canary.triggered",
+  "token": {
+    "id": "k7m2p9x4q1ab",
+    "type": "envfile",
+    "memo": "prod-creds",
+    "manage_url": "https://canary.example.com/m/abcd1111-2222-3333-4444-555555555555"
+  },
+  "trigger": {
+    "triggered_at": "2026-05-14T12:30:00Z",
+    "source_ip": "203.0.113.45",
+    "user_agent": "curl/8.7.1",
+    "geo": { "country": "CA", "city": "Toronto", "asn_org": "Example Hosting" },
+    "extra": {
+      "request_method": "GET",
+      "request_path": "/c/k7m2p9x4q1ab",
+      "request_query": ""
+    }
+  }
+}
+```
+
+`manage_url` is the read-only link from [the trigger handler section](#the-trigger-handler-backendinternaltokenhandlergo). `extra` depends on the token type.
+
+**Checking the signature.** If `WEBHOOK_HMAC_SECRET` is set, the body is signed with HMAC-SHA256 and the signature goes into `X-Canary-Signature: sha256={hex}`. `just init` writes a random secret into both env files. Give the same value to your receiver and check every request there. Without that check, whoever learns the receiver's URL can send it forged alerts, for instance to hide a real one among them. In Python:
+
+```python
+import hashlib
+import hmac
+
+
+def is_from_canary(secret: str, body: bytes, signature: str) -> bool:
+    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(f"sha256={digest}".encode(), signature.encode())
+```
+
+`body` has to be the bytes as they arrived. Parsing the JSON and writing it out again changes the spacing, and with it the digest. `compare_digest` instead of `==` keeps the time of the comparison from telling a sender how much of a guessed signature was right.
+
+**Retries** are via `cenkalti/backoff/v5` — exponential backoff with jitter, max 3 attempts within the 30-second timeout window, only retrying on transient errors.
+
+What counts as transient is decided in one place for both senders, `ClassifyHTTPFailure` in `backend/internal/notify/retry.go`. A 5xx is worth another try, and so are 408, 425 and 429, which mean "not now". Any other 4xx means the request itself is wrong, so it is wrapped in `backoff.Permanent` and the sender gives up. If the reply names a wait, the error carries a `backoff.RetryAfterError` and the next attempt waits that long.
+
+Every attempt starts with `validateURL`, which resolves the host and refuses private, loopback and link-local addresses. A failed lookup (`*net.DNSError`) counts as a network error and is retried. A blocked address is permanent. `token.Service.Create` calls the same check through `Sender.Validate`, so a URL that could never work is refused when the token is made. It still has to run again before each send, because the owner of the domain can change where the name points.
+
+`followWhilePosting` decides about redirects. A 307 or 308 repeats the POST at the new address and is followed, five times at most. For a 301, 302 or 303 Go's client would switch to a GET without a body, so the sender stops there and reports the failure. The function also removes the `Referer` header. Go would pass the first address on in it, and the next server would have the secret in its access log.
+
+**The secret stays out of the log.** For many receivers the URL is the password (Slack, Discord, webhook.site), and for Telegram it contains the bot's token. It could get into the log in two ways, and `backend/internal/notify/secrets.go` deals with both:
+
+- Go puts the URL into every error that `http.Client` returns. `WithoutURL` takes it out again.
+- The receiver repeats it. An error page often names the path it was asked for, or only the last part of it, and Go quotes a reply that it can't parse. So a sender never logs what it got back. It returns the error, and `dispatch` runs the whole text through `withoutSecretsOf`, which replaces every part of the token's webhook path and query, and of its bot token, that has at least eight characters with `[hidden]`. Shorter parts are usually words like `hooks` or `v1`, and without them the message would be hard to read.
+
+After a redirect the page can also name the address it was reached at, which the token doesn't have. `ClassifyHTTPFailure` hides that one in the same way. The host name stays visible, because "no such host" doesn't help anybody without it. So use a receiver that has its secret in the path or the query, and not in the host name.
 
 ### Telegram Sender (`backend/internal/notify/telegram/sender.go`)
 
-POSTs to `https://api.telegram.org/bot{TelegramBot}/sendMessage` with `chat_id={TelegramChat}` and a Markdown-formatted message. Retries are limited because Telegram returns proper status codes — a 403 means the bot doesn't have access to the chat, no amount of retries will help.
+POSTs to `https://api.telegram.org/bot{TelegramBot}/sendMessage` with `chat_id={TelegramChat}` and a Markdown-formatted message. Retries are limited because Telegram returns proper status codes — a 403 means the bot doesn't have access to the chat, no amount of retries will help. A 429 is different: its body says in `retry_after` how many seconds to wait, and the sender does.
+
+The message is MarkdownV2, and most of the values in it come from outside: the memo, the User-Agent, the names from the GeoIP database. `EscapeMD` puts a backslash in front of every character that MarkdownV2 reserves, and in front of backslashes themselves. That last one is easy to forget. Without it, the User-Agent `x\_y` would become `x\\_y`, which reads as an escaped backslash followed by the start of an italic passage that never ends, and Telegram would answer 400 to the whole alert.
 
 ---
 
@@ -516,23 +629,27 @@ Each file is small and single-purpose:
 
 | File | What It Does |
 |------|--------------|
-| `request_id.go` | Generates a UUID per request, attaches to context, exposes via `RequestID(ctx)` |
-| `logging.go` | slog request_start / request_end with method, path, status, duration |
+| `anymethod.go` | Has chi route a method it doesn't know, such as `PROPFIND`, to the routes that take every method. For all other routes it stays a 405 |
+| `tracing.go` | Starts one OpenTelemetry span per request, health checks excepted, and names it after the chi route |
+| `request_id.go` | Takes the client's `X-Request-ID` or generates a UUID, attaches it to the context, exposes it via `GetRequestID(ctx)` |
+| `logging.go` | One slog line per request when it is done, with method, path, status, bytes and latency, plus the trace ID if there is a span. `GetLogger(ctx)` returns a logger whose lines carry the request ID, the path and the trace ID as well |
 | `recovery.go` | `defer recover()` panic catcher; logs stack + returns 500 |
 | `headers.go` | CSP, HSTS (prod only), X-Frame-Options, Referrer-Policy, X-Content-Type-Options; CORS middleware reads `cfg.CORS` |
-| `realip.go` | Parses `X-Forwarded-For` and `X-Real-IP` only if the immediate peer is in `TRUSTED_PROXY_CIDRS` |
-| `fingerprint.go` | `ExtractFingerprint(r) = sha256(RealIP(r) + r.UserAgent())[:16]` hex |
-| `ratelimit.go` | Token bucket via Redis (`go-redis/redis_rate`) keyed by a `KeyFunc`; fail-open if Redis is down |
-| `turnstile.go` | Reads response token from header `CF-Turnstile-Response` or JSON body field; calls `Verifier.Verify` |
+| `realip.go` | Finds the client address. Reads `CF-Connecting-IP`, `X-Forwarded-For` (from the right, skipping trusted proxies) and `X-Real-IP`, only if the immediate peer is in `TRUSTED_PROXY_CIDRS`, and returns nothing but valid addresses |
+| `fingerprint.go` | `ExtractFingerprint(r)` = the first 16 hex digits of `sha256(RealIP(r) + "\|" + r.UserAgent())` |
+| `ratelimit.go` | Token bucket via Redis (`go-redis/redis_rate`) keyed by a `KeyFunc`, `KeyByIP` being the client's network; counts in memory while Redis is down |
+| `turnstile.go` | Reads response token from header `CF-Turnstile-Response` or JSON body field; calls `Verifier.Verify`. A failed challenge gives a 400, a check that didn't work a 503 and a log line |
 | `operator_bearer.go` | Constant-time compare against `OPERATOR_TOKEN`; returns 404 on miss (not 401, to avoid revealing the endpoint exists) |
 
 A few patterns worth absorbing:
 
-**`OptionalHeader`** in `realip.go` (or wherever) returns `*string` — `nil` if empty, pointer to the value otherwise. This is for nullable DB columns (`user_agent`, `referer`) where an empty string is semantically different from "header was absent".
+**`OptionalHeader`** in `realip.go` returns `*string` — `nil` if empty, pointer to the value otherwise. This is for nullable DB columns (`user_agent`, `referer`), where NULL means that the client sent nothing. The value goes through `StorableText` first, which cuts it at 1024 bytes and replaces what a Postgres TEXT column rejects (NUL and invalid UTF-8) with U+FFFD. Use it for anything from a request that ends up in the database: a single `0xff` byte in a User-Agent is enough to make the INSERT fail.
 
 **Bearer middleware returns 404, not 401.** This is a small but deliberate choice. A 401 confirms the endpoint exists and just rejects your credentials. A 404 makes the endpoint look like it doesn't exist at all. An attacker scanning your service for admin endpoints can't distinguish "no admin endpoint here" from "I don't have the bearer". The cost is that legitimate operator typos look like 404s in logs — but operators don't make many typos on the admin endpoint URL.
 
-**Rate limit fail-open.** If Redis is unreachable, the rate limiter logs a warning and lets the request through. The alternative (fail-closed) would mean a Redis outage immediately produces a service outage. For a canary service the trade-off is the right way around: a Redis outage shouldn't suppress real attacker activity.
+**A rate limit without Redis is still a rate limit.** If Redis can't be reached, `allow` in `ratelimit.go` goes on with `localLimiter`, which applies the same limits but counts in the memory of the process. Refusing everything would turn a Redis outage into a service outage, and letting everything through would remove the limit just when something is wrong. The trigger routes have no rate limit in the first place, so neither state of Redis suppresses real attacker activity.
+
+**`Tracing` goes first, but knows the route last.** A span is best named after the route (`GET /c/{id}`), because the path would give every token a name of its own. chi finds the route deep inside the chain, and it only sees a copy of the request, since `RequestID` and `Logger` add values to the context. So `Tracing` reads the pattern from chi's route context after the handler has run and writes it into its own request, where the OpenTelemetry middleware looks for it.
 
 ---
 
@@ -549,30 +666,45 @@ The shape is two routes:
 
 ```typescript
 // frontend/src/api/hooks/useManageToken.ts
-export function useManageToken(manageId: string, cursor?: number) {
-  return useQuery({
-    queryKey: ['manage', manageId, cursor],
-    queryFn: async () => {
-      const res = await api.get(`/m/${manageId}`, { params: { cursor } });
-      return ManageResponseSchema.parse(res.data);
-    },
-    refetchInterval: 5_000,            // poll every 5s for new events
-  });
+function manageTokenQuery(manageId: string, params?: UseManageTokenParams) {
+  const search = buildSearch(params)     // "?cursor=...&limit=..."
+  const path = `${MANAGE_PATH_PREFIX}${encodeURIComponent(manageId)}${search}`
+  return queryOptions({
+    queryKey: [
+      ...MANAGE_KEY_PREFIX,
+      manageId,
+      params?.cursor ?? null,
+      params?.limit ?? null,
+    ],
+    queryFn: () => apiGet(path, manageResponseSchema),
+    enabled: manageId.length > 0,
+    ...QUERY_STRATEGIES.frequent,        // asks again every 30 seconds
+  })
+}
+
+export function useManageToken(manageId: string, params?: UseManageTokenParams) {
+  return useQuery(manageTokenQuery(manageId, params))
 }
 ```
 
-The Zod schema is the source of truth for the response shape. If the backend drifts, Zod throws on parse and the component error-boundary catches it — much better than silent type mismatches.
+The Zod schema is the source of truth for the response shape. `apiGet` in `api/client.ts` parses every response with it. If the backend drifts, `apiGet` throws an `ApiError` with the code `PARSE_ERROR`, and the manage page says `CANNOT REACH ARCHIVE` instead of showing half a dossier — much better than silent type mismatches.
 
-**Form state on the landing page** is plain `useState` per field. There's no `react-hook-form` or formal validation library; the input controls are typed (`<input type="url">`) and the backend re-validates on submit anyway. Beginner-readable.
+**Form state on the landing page** is one `useState` object, `FormState` in `pages/landing/form-state.ts`. There's no `react-hook-form`. `validateForm` turns the object into the request body and checks it with `createTokenRequestSchema`, the schema that also gives the request its TypeScript type. The backend re-validates on submit anyway, and `buildSubmissionState` puts its messages under the fields they belong to. Beginner-readable.
 
 **The artifact reveal** after `useCreateToken` mutates is conditional rendering on the artifact `kind`:
 
-- `kind: "url"` → render `<CopyField>` with the URL
+- `kind: "url"` → render `<CopyField>` with the URL, and a second one with the destination for `slowredirect`
 - `kind: "file"` → render a base64 → Blob download link
-- `kind: "text"` → render an `<textarea readonly>` with the content plus a download button
+- `kind: "text"` → render the content in a `<pre>` plus a download link
 - `kind: "connection_string"` → render `<CopyField>` with the connection string
 
-**The manage page** is a single TanStack Query reading the paginated event feed. Pagination is cursor-based — the response includes `page.next_cursor` and `page.has_more`, and the "load more" button calls the same query with a higher cursor. Each event row renders source IP, GeoIP (country flag + city), user agent, timestamp, and `notify_status` as a coloured badge.
+**The manage page** is a single TanStack Query reading the paginated event feed. Pagination is cursor-based — the response includes `page.next_cursor` and `page.has_more`. The cursor is the ID of the last event on the page, and the "Load older events" button runs the same query for the events with a lower ID. Each event row renders source IP, GeoIP (city, region, country), ASN, user agent, referer, timestamps, and `notify_status` as a coloured badge. Whatever the event has in `extra` can be unfolded below.
+
+`triggers` is the larger of two numbers: the token's own counter and the events that are still there. The counter keeps growing while the retention loop deletes events, so the events alone would make a busy token look calmer than it was. The backend also writes the two separately, so after a database error either one can be missing, and that must not look like a quiet trap. The headline says that the trap was tripped if the number is above zero. The delete section is there only if the response says `can_delete`.
+
+The error page appears only if there is nothing to show yet. When a later refresh fails, TanStack Query still has the last answer, so the page leaves the events on the screen and the failure becomes a toast. The exception is a 404: then somebody has deleted the token, and the page says so.
+
+Turning the page follows the same rule. The buttons for older events and for the way back don't move the cursor themselves. They call `useLoadManagePage`, which puts the other page into the query cache, and the cursor moves only once it is there. Until then, and also if the request fails, you keep the events you were looking at. The hook is a mutation although it changes nothing on the server, because a mutation does what a button needs: it starts on a click, it says whether it is still running, its failure becomes a toast in `query.config.ts`, and a late answer is ignored if you have clicked something else in the meantime.
 
 ---
 
@@ -582,12 +714,18 @@ The test stack is opinionated:
 
 - **`stretchr/testify`** for assertions.
 - **`miniredis/v2`** for in-memory Redis. Every test that touches Redis spins up a fresh miniredis on a random port — no shared state across tests.
-- **`testcontainers-go` + `modules/postgres`** for Postgres integration tests. Tests that need a real Postgres get a real Postgres in Docker, migrated fresh per test package.
-- **`testdata/` directories** alongside production code for fixture files (e.g. `backend/internal/token/generators/pdf/testdata/sample.pdf`).
+- **`testcontainers-go` + `modules/postgres`** for Postgres integration tests. Tests that need a real Postgres get a real Postgres in Docker. `testutil.NewTestDB` starts a container, runs the migrations, and removes the container after the test. These files have the build tag `integration`, so a plain `go test` leaves them out.
+- **A `testdata/` directory** next to the code for fixture files, such as MaxMind's small test database in `backend/internal/geoip/testdata/`. Go tools skip directories with that name.
 
-Each generator package has both a unit test (`generator_test.go`) that exercises the pure logic against fixtures and an integration test where applicable. The MySQL package has the most thorough protocol tests — `protocol_test.go` builds packets from spec values and reads them back, asserting on every byte.
+Each generator package has a unit test (`generator_test.go`) for what its `Generate` and `Trigger` return. The MySQL package has the most thorough protocol tests — `protocol_test.go` builds packets from spec values and reads them back field by field.
 
-The `server` package has an `e2e_test.go` that spins up a real HTTP server with the full middleware chain and exercises the whole CRUD-and-trigger flow. That's the test you run to catch routing/middleware integration bugs.
+`cmd/canary/integration_test.go` puts the service together with the functions `run` uses (`newWebhookSender`, `buildEventStack`, `buildHTTPDeps`, `mountRouter`) and then behaves like an attacker: forged forwarding headers, bytes Postgres refuses, unexpected methods and paths, requests of extreme length, a changing User-Agent. Each test looks at what ended up in the database and what was sent to a stub of the Telegram API.
+
+`cmd/canary/e2e_test.go` runs on the same stack and covers every token type once. It mints a token, takes the URL or the login out of the artifact as its finder would, uses it, and checks that the alert arrived and that the manage page shows the hit. That's the test you run to catch routing/middleware integration bugs. Because both files get their router from `mountRouter`, a route or a middleware that is missing in the shipped program is missing in the tests as well.
+
+`internal/config/deployment_test.go` keeps the settings honest. It compares `.env.example`, the Compose files, the README and these documents (up to this one; the next proposes settings of its own) with the names the code reads, so a renamed or invented setting fails there.
+
+The frontend has a small Vitest suite next to the pages it covers. It renders them in happy-dom and answers the API calls with canned responses. `just test` runs it together with the backend's unit tests; `just be-test-int` adds the tests that need Docker.
 
 ---
 
@@ -597,16 +735,20 @@ A short cheat-sheet:
 
 | Symptom | First file |
 |---------|------------|
-| Token creation 400s with a strange message | `backend/internal/token/dto.go` (validator tags) |
-| Token created but trigger 404s | `backend/internal/token/handler.go::HandleTrigger`, `resolveGenerator` |
-| Trigger fires but no event in DB | `backend/internal/event/service.go::Record`, then `repository.go::Insert` |
-| Event in DB but `notify_status = pending` forever | Worker pool is stuck. Check logs for `notify: send failed`. |
-| Event in DB but `notify_status = failed` | Look at sender logs. Webhook URL bad? Telegram chat ID wrong? |
+| Token creation 400s with a strange message | `backend/internal/token/dto.go` (validator tags). If it is about the webhook URL: `validateURL` in `backend/internal/notify/webhook/sender.go` |
+| A trigger URL answers with the 1x1 GIF and records nothing | The backend did not find the token, or its generator failed. Check logs for `trigger lookup failed` and `trigger generator failed`. For a `mysql` token this is normal: it only reacts to a MySQL login. |
+| Trigger fires but no event in DB | Check logs for `record event failed`. Then `backend/internal/event/service.go::Record` and `repository.go::Insert` |
+| Event in DB but `notify_status = pending` forever | The backend stopped before it delivered the alert, or it could not store the result. Check logs for `notify: status writeback failed`. |
+| Event in DB but `notify_status = failed` | Check logs for `notify: send failed`, which has the reason, or `notify: queue full or closed`. Webhook URL bad? Telegram chat ID wrong? |
+| Event in DB but `notify_status = muted` | The token is disabled. `POST /api/admin/tokens/{id}/enable` turns its alerts back on. |
+| Country, city or ASN is empty on every event | Look for `geoip database missing` at the start of the log. It names the file that `openGeoIP` in `backend/cmd/canary/main.go` could not open. |
 | Trigger response is the wrong content type | Generator's `Trigger` function — every type sets `ContentType` differently. |
+| Manage page says `CANNOT REACH ARCHIVE` | Postgres could not be read. Check logs for `manage: get by link id` and `manage: read events`. |
 | Manage page shows 0 events but they're in the DB | Cursor pagination bug. Check `parseCursor` in the handler and the `WHERE id < cursor` in `event/repository.go::ListByToken`. |
-| `RealIP` middleware returns the proxy IP | `TRUSTED_PROXY_CIDRS` env var isn't set or is wrong. |
+| `RealIP` middleware returns the proxy IP | `TRUSTED_PROXY_CIDRS` env var isn't set or is wrong. If the proxy sits in front of nginx, nginx has to know it too: see `configs` in `cloudflared.compose.yml`. |
 | PDF token won't open in Acrobat | Did the template change without re-running `cmd/buildpdftemplate`? Check `Generate`'s byte-length and contains-URL assertions. |
-| DOCX opens but doesn't fire | Check the footer XML actually contains the placeholder. Different Word templates use different footer paths. |
+| DOCX opens but doesn't fire | Unzip it and look for the trigger URL in `word/footer2.xml` and `word/_rels/footer2.xml.rels`. If it is there, the reader does not load linked images, or asks first. |
+| Nothing can connect to the MySQL decoy | `MYSQL_FAKE_ENABLED`, then `MYSQL_BIND_ADDR` and `MYSQL_HOST_PORT` in `.env`. By default it is off, and published on `127.0.0.1` only. |
 | MySQL listener won't bind | Port collision. `MYSQL_FAKE_ADDR` is what the listener binds to. |
 
 The next document, [04 - Challenges](04-CHALLENGES.md), proposes extensions you can build on top of this codebase.

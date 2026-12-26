@@ -47,6 +47,7 @@ func (c AlertChannel) Valid() bool {
 type Token struct {
 	ID            string          `db:"id"             json:"id"`
 	ManageID      string          `db:"manage_id"      json:"manage_id"`
+	ViewID        string          `db:"view_id"        json:"-"`
 	Type          Type            `db:"type"           json:"type"`
 	Memo          string          `db:"memo"           json:"memo"`
 	Filename      *string         `db:"filename"       json:"filename"`

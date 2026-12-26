@@ -31,19 +31,21 @@ export const PAGE_COPY = {
   SECTION_05_INDEX: '05 / VERIFY',
   SECTION_05_BODY:
     'A one-touch human check from Cloudflare. Skipped in development.',
+  SUBMIT_NOTE:
+    'This server stores your alert channel details and every hit on the token. Whoever runs it can read them.',
   SUBMIT_LABEL: 'Release specimen',
   ISSUE_ANOTHER_LABEL: 'Release another',
   RESULT_HEADLINE: 'SPECIMEN ISSUED',
   RESULT_BODY:
-    'The trap is live. Keep the manage URL safe — it is the only way back to this dossier.',
+    'The trap is live. Save the manage URL and keep it private: it is the only link that can delete this dossier. Alerts carry a read-only one.',
 } as const
 
 export const TOKEN_BLURB: Record<TokenType, string> = {
   webbug:
-    '1×1 transparent pixel. Embed anywhere an <img> works — emails, wiki pages, slide decks.',
+    'A small visible picture. Embed anywhere an <img> works — emails, wiki pages, slide decks.',
   slowredirect:
     'A redirect that pauses to fingerprint the visitor before delivering them. Drop-in short link replacement.',
-  docx: 'A Word document that phones home the moment Word renders its footer.',
+  docx: 'A Word document that phones home when the editor loads the linked image in its footer.',
   pdf: 'A PDF whose embedded URI action fires in Adobe Reader. Quiet against Chromium / PDF.js.',
   kubeconfig:
     'A kubeconfig pointing at a fake Kubernetes API. kubectl calls trigger and are recorded with their verb + path.',

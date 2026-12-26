@@ -6,6 +6,7 @@ package mysql_test
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -123,6 +124,60 @@ func TestRun_HandlesMultipleConcurrentConnections(t *testing.T) {
 		return h.called.Load() >= before+int32(n)
 	}, 2*time.Second, 25*time.Millisecond,
 		"all %d connections must be dispatched", n)
+
+	cancel()
+	require.NoError(t, <-done)
+}
+
+type parkingHandler struct {
+	served  atomic.Int32
+	parked  atomic.Int32
+	release chan struct{}
+}
+
+func (p *parkingHandler) HandleConnection(_ context.Context, _ net.Conn) {
+	p.served.Add(1)
+	p.parked.Add(1)
+	defer p.parked.Add(-1)
+	<-p.release
+}
+
+func TestRun_LimitsOpenConnections(t *testing.T) {
+	const (
+		limit   = 128
+		clients = 200
+		waitFor = 2 * time.Second
+		tick    = 25 * time.Millisecond
+	)
+	h := &parkingHandler{release: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr, done := runServer(t, ctx, h)
+
+	var last net.Conn
+	for range clients {
+		conn, err := net.DialTimeout("tcp", addr, waitFor)
+		require.NoError(t, err)
+		t.Cleanup(func() { closeQuietly(t, conn) })
+		last = conn
+	}
+	require.NoError(t, last.SetReadDeadline(time.Now().Add(waitFor)))
+	_, err := last.Read(make([]byte, 1))
+	require.ErrorIs(t, err, io.EOF,
+		"a client above the limit is hung up on, it does not wait")
+	require.Eventually(t, func() bool {
+		return h.parked.Load() == limit
+	}, waitFor, tick)
+
+	close(h.release)
+	require.Eventually(t, func() bool {
+		return h.parked.Load() == 0
+	}, waitFor, tick)
+	served := h.served.Load()
+	require.NoError(t, dialOnce(addr))
+	require.Eventually(t, func() bool {
+		return h.served.Load() > served
+	}, waitFor, tick, "finished connections make room for new ones")
 
 	cancel()
 	require.NoError(t, <-done)

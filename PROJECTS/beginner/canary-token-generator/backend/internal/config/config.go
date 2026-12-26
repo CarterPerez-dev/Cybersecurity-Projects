@@ -49,20 +49,22 @@ type OperatorConfig struct {
 }
 
 type GeoIPConfig struct {
-	Path string `koanf:"path"`
+	Path    string `koanf:"path"`
+	ASNPath string `koanf:"asn_path"`
 }
 
 type NotifyConfig struct {
-	DedupTTL          time.Duration `koanf:"dedup_ttl"`
-	SendTimeout       time.Duration `koanf:"send_timeout"`
-	MaxTries          uint          `koanf:"max_tries"`
-	MaxElapsed        time.Duration `koanf:"max_elapsed"`
-	InitialInterval   time.Duration `koanf:"initial_interval"`
-	RetentionInterval time.Duration `koanf:"retention_interval"`
-	RetentionLimit    int           `koanf:"retention_limit"`
-	WebhookHMACSecret string        `koanf:"webhook_hmac_secret"`
-	TelegramAPIBase   string        `koanf:"telegram_api_base"`
-	FingerprintWindow time.Duration `koanf:"fingerprint_window"`
+	DedupTTL                 time.Duration `koanf:"dedup_ttl"`
+	SendTimeout              time.Duration `koanf:"send_timeout"`
+	MaxTries                 uint          `koanf:"max_tries"`
+	MaxElapsed               time.Duration `koanf:"max_elapsed"`
+	InitialInterval          time.Duration `koanf:"initial_interval"`
+	RetentionInterval        time.Duration `koanf:"retention_interval"`
+	RetentionLimit           int           `koanf:"retention_limit"`
+	WebhookHMACSecret        string        `koanf:"webhook_hmac_secret"`
+	WebhookAllowPrivateHosts bool          `koanf:"webhook_allow_private_hosts"`
+	TelegramAPIBase          string        `koanf:"telegram_api_base"`
+	FingerprintWindow        time.Duration `koanf:"fingerprint_window"`
 }
 
 type CanaryConfig struct {
@@ -72,7 +74,6 @@ type CanaryConfig struct {
 
 type TurnstileConfig struct {
 	SecretKey string `koanf:"secret_key"`
-	SiteKey   string `koanf:"site_key"`
 }
 
 type MySQLConfig struct {
@@ -266,7 +267,7 @@ func loadDefaults(k *koanf.Koanf) error {
 		"log.format": "json",
 
 		"otel.enabled":      false,
-		"otel.insecure":     true,
+		"otel.insecure":     false,
 		"otel.sample_rate":  0.1,
 		"otel.service_name": "canary-token-generator",
 
@@ -274,27 +275,28 @@ func loadDefaults(k *koanf.Koanf) error {
 		"canary.manage_url": defaultCanaryBaseURL,
 
 		keyTurnstileSecretKey: "",
-		"turnstile.site_key":  "",
 
 		keyMySQLEnabled:     false,
 		keyMySQLAddr:        "0.0.0.0:3306",
 		"mysql.public_host": "localhost",
 		"mysql.public_port": 3306,
 
-		"notify.dedup_ttl":           "15m",
-		"notify.send_timeout":        defaultTimeout,
-		"notify.max_tries":           3,
-		"notify.max_elapsed":         defaultTimeout,
-		"notify.initial_interval":    "500ms",
-		"notify.retention_interval":  "1h",
-		"notify.retention_limit":     100,
-		"notify.webhook_hmac_secret": "",
-		"notify.telegram_api_base":   "https://api.telegram.org",
-		"notify.fingerprint_window":  defaultTimeout,
+		"notify.dedup_ttl":                   "15m",
+		"notify.send_timeout":                defaultTimeout,
+		"notify.max_tries":                   3,
+		"notify.max_elapsed":                 defaultTimeout,
+		"notify.initial_interval":            "500ms",
+		"notify.retention_interval":          "5m",
+		"notify.retention_limit":             100,
+		"notify.webhook_hmac_secret":         "",
+		"notify.webhook_allow_private_hosts": false,
+		"notify.telegram_api_base":           "https://api.telegram.org",
+		"notify.fingerprint_window":          defaultTimeout,
 
 		"operator.token": "",
 
-		"geoip.path": "/data/GeoLite2-City.mmdb",
+		"geoip.path":     "/data/GeoLite2-City.mmdb",
+		"geoip.asn_path": "/data/GeoLite2-ASN.mmdb",
 	}
 
 	for key, value := range defaults {
@@ -329,7 +331,6 @@ var envKeyMap = map[string]string{
 	"TRUSTED_PROXY_CIDRS":          keyTrustedProxyCIDRs,
 	"TURNSTILE_SECRET_KEY":         keyTurnstileSecretKey,
 	"TURNSTILE_SECRET":             keyTurnstileSecretKey,
-	"TURNSTILE_SITE_KEY":           "turnstile.site_key",
 	"MYSQL_ENABLED":                keyMySQLEnabled,
 	"MYSQL_FAKE_ENABLED":           keyMySQLEnabled,
 	"MYSQL_ADDR":                   keyMySQLAddr,
@@ -348,10 +349,12 @@ var envKeyMap = map[string]string{
 	"NOTIFY_RETENTION_INTERVAL":    "notify.retention_interval",
 	"NOTIFY_RETENTION_LIMIT":       "notify.retention_limit",
 	"WEBHOOK_HMAC_SECRET":          "notify.webhook_hmac_secret",
+	"WEBHOOK_ALLOW_PRIVATE_HOSTS":  "notify.webhook_allow_private_hosts",
 	"NOTIFY_TELEGRAM_API_BASE":     "notify.telegram_api_base",
 	"NOTIFY_FINGERPRINT_WINDOW":    "notify.fingerprint_window",
 	"OPERATOR_TOKEN":               "operator.token",
 	"GEOLITE_PATH":                 "geoip.path",
+	"GEOLITE_ASN_PATH":             "geoip.asn_path",
 }
 
 var envSliceKeys = map[string]struct{}{
@@ -365,9 +368,11 @@ func envKeyReplacer(s string) string {
 	return ""
 }
 
+// A blank value has to leave the default alone: Compose passes a variable that
+// is missing from .env as an empty string
 func envCallback(key, value string) (string, any) {
 	mapped := envKeyReplacer(key)
-	if mapped == "" {
+	if mapped == "" || strings.TrimSpace(value) == "" {
 		return "", nil
 	}
 	if _, isSlice := envSliceKeys[mapped]; isSlice {
@@ -379,7 +384,7 @@ func envCallback(key, value string) (string, any) {
 			}
 		}
 		if len(out) == 0 {
-			return "", nil // blank/empty: leave the configured default intact
+			return "", nil
 		}
 		return mapped, out
 	}
@@ -417,6 +422,25 @@ func validate(c *Config) error {
 
 	if c.Server.WriteTimeout <= 0 {
 		return fmt.Errorf("server.write_timeout must be positive")
+	}
+
+	limits := c.RateLimit
+	if limits.Window <= 0 || min(
+		limits.Requests, limits.Burst,
+		limits.CreateMinRate, limits.CreateMinBurst,
+		limits.CreateHourRate, limits.CreateHourBurst,
+	) <= 0 {
+		return fmt.Errorf("every RATE_LIMIT_* setting must be positive")
+	}
+
+	if c.Notify.DedupTTL < time.Millisecond {
+		return fmt.Errorf(
+			"NOTIFY_DEDUP_TTL must be at least 1ms, Redis counts in milliseconds",
+		)
+	}
+
+	if c.Notify.SendTimeout <= 0 {
+		return fmt.Errorf("NOTIFY_SEND_TIMEOUT must be positive")
 	}
 
 	return nil

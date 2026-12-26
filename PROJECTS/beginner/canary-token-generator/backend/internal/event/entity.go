@@ -17,11 +17,12 @@ const (
 	NotifySent    NotifyStatus = "sent"
 	NotifyFailed  NotifyStatus = "failed"
 	NotifyDeduped NotifyStatus = "deduped"
+	NotifyMuted   NotifyStatus = "muted"
 )
 
 func (s NotifyStatus) Valid() bool {
 	switch s {
-	case NotifyPending, NotifySent, NotifyFailed, NotifyDeduped:
+	case NotifyPending, NotifySent, NotifyFailed, NotifyDeduped, NotifyMuted:
 		return true
 	}
 	return false

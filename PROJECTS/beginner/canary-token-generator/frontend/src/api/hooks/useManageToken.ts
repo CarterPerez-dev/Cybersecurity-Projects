@@ -3,10 +3,15 @@
 // useManageToken.ts
 // ===================
 
-import { useQuery } from '@tanstack/react-query'
+import {
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { QUERY_STRATEGIES } from '@/core/api'
 import { apiGet } from '../client'
-import { manageResponseSchema } from '../types/event'
+import { type ManageResponse, manageResponseSchema } from '../types/event'
 
 const MANAGE_PATH_PREFIX = '/m/'
 const MANAGE_KEY_PREFIX = ['canary', 'manage'] as const
@@ -31,10 +36,10 @@ function buildSearch(params: UseManageTokenParams | undefined): string {
   return query.length > 0 ? `?${query}` : ''
 }
 
-export function useManageToken(manageId: string, params?: UseManageTokenParams) {
+function manageTokenQuery(manageId: string, params?: UseManageTokenParams) {
   const search = buildSearch(params)
   const path = `${MANAGE_PATH_PREFIX}${encodeURIComponent(manageId)}${search}`
-  return useQuery({
+  return queryOptions({
     queryKey: [
       ...MANAGE_KEY_PREFIX,
       manageId,
@@ -44,5 +49,21 @@ export function useManageToken(manageId: string, params?: UseManageTokenParams) 
     queryFn: () => apiGet(path, manageResponseSchema),
     enabled: manageId.length > 0,
     ...QUERY_STRATEGIES.frequent,
+  })
+}
+
+export function useManageToken(manageId: string, params?: UseManageTokenParams) {
+  return useQuery(manageTokenQuery(manageId, params))
+}
+
+export function useLoadManagePage(manageId: string) {
+  const queryClient = useQueryClient()
+  return useMutation<ManageResponse, Error, UseManageTokenParams>({
+    mutationFn: (params) =>
+      queryClient.query({
+        ...manageTokenQuery(manageId, params),
+        staleTime: 'static',
+      }),
+    networkMode: 'always',
   })
 }

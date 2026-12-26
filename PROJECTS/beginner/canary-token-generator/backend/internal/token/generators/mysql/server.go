@@ -14,8 +14,11 @@ import (
 )
 
 const (
-	acceptShutdownGrace = 2 * time.Second
-	tcpNetwork          = "tcp"
+	tcpNetwork     = "tcp"
+	maxConnections = 128
+
+	minAcceptDelay = 5 * time.Millisecond
+	maxAcceptDelay = time.Second
 )
 
 type ConnectionHandler interface {
@@ -62,23 +65,51 @@ func Run(
 		}
 	}()
 
-	var wg sync.WaitGroup
+	serve(ctx, listener, h)
+	return nil
+}
+
+func serve(
+	ctx context.Context,
+	listener net.Listener,
+	h ConnectionHandler,
+) {
+	var connections sync.WaitGroup
+	defer connections.Wait()
+
+	slots := make(chan struct{}, maxConnections)
+	var delay time.Duration
 	for {
-		conn, aErr := listener.Accept()
-		if aErr != nil {
-			if errors.Is(ctx.Err(), context.Canceled) ||
-				errors.Is(aErr, net.ErrClosed) {
-				wg.Wait()
-				return nil
+		conn, err := listener.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
 			}
-			slog.WarnContext(ctx, "mysql: accept", "error", aErr)
+			delay = min(max(2*delay, minAcceptDelay), maxAcceptDelay)
+			slog.WarnContext(ctx, "mysql: accept",
+				"error", err, "retry_in", delay)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
 			continue
 		}
+		delay = 0
 
-		wg.Add(1)
-		go func(c net.Conn) {
-			defer wg.Done()
-			h.HandleConnection(ctx, c)
-		}(conn)
+		select {
+		case slots <- struct{}{}:
+		default:
+			slog.WarnContext(ctx, "mysql: connection limit reached",
+				"limit", maxConnections)
+			if cErr := conn.Close(); cErr != nil {
+				slog.WarnContext(ctx, "mysql: close connection", "error", cErr)
+			}
+			continue
+		}
+		connections.Go(func() {
+			defer func() { <-slots }()
+			h.HandleConnection(ctx, conn)
+		})
 	}
 }

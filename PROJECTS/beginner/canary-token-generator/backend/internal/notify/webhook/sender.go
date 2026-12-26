@@ -12,17 +12,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v5"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/notify"
 )
 
 const (
@@ -36,10 +37,14 @@ const (
 	defaultInitialInterval = 500 * time.Millisecond
 	defaultOverallTimeout  = 10 * time.Second
 	defaultDialTimeout     = 5 * time.Second
+	lookupTimeout          = 5 * time.Second
+	maxRedirects           = 5
 
-	contentTypeJSON     = "application/json"
-	signatureHeaderName = "X-Canary-Signature"
-	signaturePrefix     = "sha256="
+	contentTypeJSON      = "application/json"
+	signatureHeaderName  = "X-Canary-Signature"
+	signaturePrefix      = "sha256="
+	retryAfterHeaderName = "Retry-After"
+	refererHeaderName    = "Referer"
 )
 
 var (
@@ -146,7 +151,8 @@ func defaultHTTPClient(allowPrivateHosts bool) *http.Client {
 		}
 	}
 	return &http.Client{
-		Timeout: defaultOverallTimeout,
+		Timeout:       defaultOverallTimeout,
+		CheckRedirect: followWhilePosting,
 		Transport: &http.Transport{
 			DialContext:           dialFn,
 			TLSHandshakeTimeout:   defaultDialTimeout,
@@ -155,6 +161,14 @@ func defaultHTTPClient(allowPrivateHosts bool) *http.Client {
 			IdleConnTimeout:       30 * time.Second,
 		},
 	}
+}
+
+func followWhilePosting(req *http.Request, via []*http.Request) error {
+	if req.Method != http.MethodPost || len(via) > maxRedirects {
+		return http.ErrUseLastResponse
+	}
+	req.Header.Del(refererHeaderName)
+	return nil
 }
 
 func preDialIPCheck(addr string) error {
@@ -185,8 +199,8 @@ func postDialIPCheck(conn net.Conn) error {
 
 func (s *Sender) Channel() string { return Channel }
 
-func (s *Sender) Validate(raw string) error {
-	return validateURL(raw, s.allowPrivateHosts)
+func (s *Sender) Validate(ctx context.Context, raw string) error {
+	return validateURL(ctx, raw, s.allowPrivateHosts)
 }
 
 func (s *Sender) Send(
@@ -196,9 +210,6 @@ func (s *Sender) Send(
 ) error {
 	if strings.TrimSpace(info.WebhookURL) == "" {
 		return ErrChannelNotConfigured
-	}
-	if err := validateURL(info.WebhookURL, s.allowPrivateHosts); err != nil {
-		return err
 	}
 
 	body, err := json.Marshal(buildEnvelope(info, evt, s.manageURL))
@@ -213,13 +224,28 @@ func (s *Sender) Send(
 	_, err = backoff.Retry(
 		ctx,
 		func() (struct{}, error) {
-			return struct{}{}, s.doRequest(ctx, info.WebhookURL, body)
+			return struct{}{}, s.attempt(ctx, info.WebhookURL, body)
 		},
 		backoff.WithBackOff(expBackoff),
 		backoff.WithMaxTries(s.maxTries),
 		backoff.WithMaxElapsedTime(s.maxElapsed),
 	)
 	return err
+}
+
+func (s *Sender) attempt(
+	ctx context.Context,
+	endpoint string,
+	body []byte,
+) error {
+	if err := s.Validate(ctx, endpoint); err != nil {
+		var lookupErr *net.DNSError
+		if errors.As(err, &lookupErr) {
+			return err
+		}
+		return backoff.Permanent(err)
+	}
+	return s.doRequest(ctx, endpoint, body)
 }
 
 func (s *Sender) doRequest(
@@ -235,7 +261,7 @@ func (s *Sender) doRequest(
 	)
 	if err != nil {
 		return backoff.Permanent(
-			fmt.Errorf("webhook: build request: %w", err),
+			fmt.Errorf("webhook: build request: %w", notify.WithoutURL(err)),
 		)
 	}
 	req.Header.Set("Content-Type", contentTypeJSON)
@@ -248,7 +274,7 @@ func (s *Sender) doRequest(
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("webhook: do request: %w", err)
+		return fmt.Errorf("webhook: do request: %w", notify.WithoutURL(err))
 	}
 	defer func() {
 		if cErr := resp.Body.Close(); cErr != nil {
@@ -257,31 +283,40 @@ func (s *Sender) doRequest(
 		}
 	}()
 
-	respBody, rErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if rErr != nil {
-		slog.WarnContext(ctx, "webhook: read body", "error", rErr)
-	}
-
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+	reply := notify.ReadReply(resp)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
-		return backoff.Permanent(fmt.Errorf(
-			"%w: status=%d body=%s",
-			ErrWebhookAPI, resp.StatusCode, string(respBody),
-		))
-	default:
-		return fmt.Errorf(
-			"%w: status=%d body=%s",
-			ErrWebhookAPI, resp.StatusCode, string(respBody),
-		)
 	}
+	return notify.ClassifyHTTPFailure(
+		ErrWebhookAPI,
+		resp,
+		reply,
+		retryAfter(resp.Header.Get(retryAfterHeaderName)),
+	)
 }
 
-func validateURL(raw string, allowPrivateHosts bool) error {
+func retryAfter(value string) time.Duration {
+	if seconds, err := strconv.Atoi(value); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return time.Until(at)
+	}
+	return 0
+}
+
+func validateURL(
+	ctx context.Context,
+	raw string,
+	allowPrivateHosts bool,
+) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("%w: parse: %w", ErrInvalidWebhookURL, err)
+		return fmt.Errorf(
+			"%w: parse: %w",
+			ErrInvalidWebhookURL,
+			notify.WithoutURL(err),
+		)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
@@ -309,7 +344,9 @@ func validateURL(raw string, allowPrivateHosts bool) error {
 		}
 		return nil
 	}
-	ips, lookupErr := net.LookupIP(host)
+	lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	ips, lookupErr := net.DefaultResolver.LookupIP(lookupCtx, "ip", host)
 	if lookupErr != nil {
 		return fmt.Errorf(
 			"%w: lookup %s: %w",
@@ -401,7 +438,7 @@ func buildEnvelope(
 			ID:        info.TokenID,
 			Type:      info.Type,
 			Memo:      info.Memo,
-			ManageURL: buildManageURL(manageURL, info.ManageID),
+			ManageURL: buildManageURL(manageURL, info.ViewID),
 		},
 		Trigger: triggerSection{
 			TriggeredAt: evt.TriggeredAt.UTC(),

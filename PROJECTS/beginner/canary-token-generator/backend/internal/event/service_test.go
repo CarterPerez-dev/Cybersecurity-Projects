@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
@@ -27,48 +28,19 @@ type fakeStore struct {
 	mu             sync.Mutex
 	inserted       []*event.Event
 	insertErr      error
-	statusUpdates  []statusUpdate
-	statusErr      error
 	pruneCount     int64
 	pruneErr       error
 	pruneLastLimit int
 }
 
-type statusUpdate struct {
-	id     int64
-	status event.NotifyStatus
-	sentAt *time.Time
-}
-
-func (f *fakeStore) Insert(_ context.Context, e *event.Event) error {
+func (f *fakeStore) Insert(ctx context.Context, e *event.Event) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.insertErr != nil {
-		return f.insertErr
+	if err := errors.Join(ctx.Err(), f.insertErr); err != nil {
+		return err
 	}
 	e.ID = int64(len(f.inserted) + 1)
-	if e.TriggeredAt.IsZero() {
-		e.TriggeredAt = time.Now().UTC()
-	}
-	if e.NotifyStatus == "" {
-		e.NotifyStatus = event.NotifyPending
-	}
 	f.inserted = append(f.inserted, e)
-	return nil
-}
-
-func (f *fakeStore) UpdateNotifyStatus(
-	_ context.Context,
-	id int64,
-	status event.NotifyStatus,
-	sentAt *time.Time,
-) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.statusErr != nil {
-		return f.statusErr
-	}
-	f.statusUpdates = append(f.statusUpdates, statusUpdate{id, status, sentAt})
 	return nil
 }
 
@@ -85,14 +57,12 @@ func (f *fakeStore) PruneToLimit(
 	return f.pruneCount, nil
 }
 
-func (f *fakeStore) snapshot() ([]*event.Event, []statusUpdate) {
+func (f *fakeStore) snapshot() []*event.Event {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	ev := make([]*event.Event, len(f.inserted))
-	copy(ev, f.inserted)
-	su := make([]statusUpdate, len(f.statusUpdates))
-	copy(su, f.statusUpdates)
-	return ev, su
+	out := make([]*event.Event, len(f.inserted))
+	copy(out, f.inserted)
+	return out
 }
 
 type fakeIncrementer struct {
@@ -177,7 +147,7 @@ func setupRedis(t *testing.T) (*redis.Client, *miniredis.Miniredis) {
 func sampleInfo() event.NotifyInfo {
 	return event.NotifyInfo{
 		TokenID:      testTokenID,
-		ManageID:     "abcd-1234",
+		ViewID:       "abcd-1234",
 		Type:         "webbug",
 		Memo:         "test",
 		AlertChannel: "telegram",
@@ -239,7 +209,7 @@ func TestService_Record_InsertsEvent(t *testing.T) {
 	evt := sampleEvent("203.0.113.1")
 	require.NoError(t, svc.Record(context.Background(), sampleInfo(), evt))
 
-	inserted, _ := store.snapshot()
+	inserted := store.snapshot()
 	require.Len(t, inserted, 1)
 	require.Equal(t, "203.0.113.1", inserted[0].SourceIP)
 	require.NotZero(t, evt.ID, "Insert assigns ID")
@@ -281,11 +251,13 @@ func TestService_Record_FirstTriggerNotifies(t *testing.T) {
 	)
 	require.Equal(t, 1, notifier.callCount())
 
-	_, statusUpdates := store.snapshot()
-	require.Empty(
+	inserted := store.snapshot()
+	require.Len(t, inserted, 1)
+	require.Equal(
 		t,
-		statusUpdates,
-		"first trigger should not write 'deduped' status; notify.Service handles sent/failed writeback async",
+		event.NotifyPending,
+		inserted[0].NotifyStatus,
+		"notify.Service writes sent or failed once delivery ends",
 	)
 }
 
@@ -316,11 +288,10 @@ func TestService_Record_DuplicateMarksDeduped(t *testing.T) {
 
 	require.Equal(t, 1, notifier.callCount(), "duplicate must not notify")
 
-	inserted, statusUpdates := store.snapshot()
+	inserted := store.snapshot()
 	require.Len(t, inserted, 2, "both events still recorded")
-	require.Len(t, statusUpdates, 1, "duplicate writes deduped status")
-	require.Equal(t, event.NotifyDeduped, statusUpdates[0].status)
-	require.Equal(t, inserted[1].ID, statusUpdates[0].id)
+	require.Equal(t, event.NotifyPending, inserted[0].NotifyStatus)
+	require.Equal(t, event.NotifyDeduped, inserted[1].NotifyStatus)
 
 	dedupKey := "dedup:trigger:" + testTokenID + ":203.0.113.1"
 	val, err := mr.Get(dedupKey)
@@ -393,6 +364,128 @@ func TestService_Record_DedupTTLExpiry(t *testing.T) {
 	)
 }
 
+type expireBetweenCommands struct {
+	mr    *miniredis.Miniredis
+	after time.Duration
+	armed bool
+	seen  int
+}
+
+func (h *expireBetweenCommands) DialHook(next redis.DialHook) redis.DialHook {
+	return next
+}
+
+func (h *expireBetweenCommands) ProcessPipelineHook(
+	next redis.ProcessPipelineHook,
+) redis.ProcessPipelineHook {
+	return next
+}
+
+func (h *expireBetweenCommands) ProcessHook(
+	next redis.ProcessHook,
+) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if h.armed {
+			h.seen++
+		}
+		if h.seen == 2 {
+			h.mr.FastForward(h.after)
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestService_Record_WindowAlwaysCloses(t *testing.T) {
+	t.Parallel()
+	const (
+		window = 15 * time.Minute
+		later  = 10 * 24 * time.Hour
+		source = "203.0.113.1"
+	)
+	rdb, mr := setupRedis(t)
+	hook := &expireBetweenCommands{mr: mr, after: window + time.Second}
+	rdb.AddHook(hook)
+	notifier := &fakeNotifier{}
+	svc := newSvc(t, &fakeStore{}, &fakeIncrementer{}, rdb, notifier)
+	hit := func() {
+		require.NoError(t, svc.Record(
+			context.Background(), sampleInfo(), sampleEvent(source),
+		))
+	}
+
+	hit()
+	hook.armed = true
+	hit()
+	hook.armed = false
+
+	key := event.DedupKey(testTokenID, source)
+	require.True(t, !mr.Exists(key) || mr.TTL(key) > 0,
+		"a key without a TTL would mute this source for good")
+	alerts := notifier.callCount()
+	mr.FastForward(later)
+	hit()
+	require.Equal(t, alerts+1, notifier.callCount())
+}
+
+func TestService_DeliveryFailed_ShortensTheWindow(t *testing.T) {
+	t.Parallel()
+	const reopensAfter = 30 * time.Second
+	rdb, mr := setupRedis(t)
+	notifier := &fakeNotifier{}
+	svc := newSvc(t, &fakeStore{}, &fakeIncrementer{}, rdb, notifier)
+	hitFrom := func(source string) *event.Event {
+		evt := sampleEvent(source)
+		require.NoError(t, svc.Record(
+			context.Background(), sampleInfo(), evt,
+		))
+		return evt
+	}
+	undelivered := hitFrom("203.0.113.1")
+	hitFrom("203.0.113.2")
+	require.Equal(t, 2, notifier.callCount())
+
+	svc.DeliveryFailed(sampleInfo(), undelivered)
+
+	hitFrom("203.0.113.1")
+	require.Equal(t, 2, notifier.callCount(),
+		"a receiver that stays broken must not get a job for every hit")
+	mr.FastForward(reopensAfter + time.Second)
+	hitFrom("203.0.113.2")
+	require.Equal(t, 2, notifier.callCount(),
+		"the source whose alert arrived stays silenced")
+	hitFrom("203.0.113.1")
+	require.Equal(t, 3, notifier.callCount(),
+		"the operator has not heard of this source yet")
+}
+
+func TestService_DeliveryFailed_NeverLengthensTheWindow(t *testing.T) {
+	t.Parallel()
+	const window = 5 * time.Second
+	rdb, mr := setupRedis(t)
+	notifier := &fakeNotifier{}
+	svc := event.NewService(
+		&fakeStore{},
+		&fakeIncrementer{},
+		rdb,
+		notifier,
+		event.ServiceConfig{DedupTTL: window},
+	)
+	evt := sampleEvent("203.0.113.1")
+	require.NoError(t, svc.Record(context.Background(), sampleInfo(), evt))
+
+	svc.DeliveryFailed(sampleInfo(), evt)
+
+	require.Equal(
+		t,
+		window,
+		mr.TTL(event.DedupKey(testTokenID, evt.SourceIP)),
+	)
+	mr.FastForward(window + time.Second)
+	svc.DeliveryFailed(sampleInfo(), evt)
+	require.False(t, mr.Exists(event.DedupKey(testTokenID, evt.SourceIP)),
+		"a window that is over must not come back")
+}
+
 func TestService_Record_DedupKeyShape(t *testing.T) {
 	t.Parallel()
 	store := &fakeStore{}
@@ -434,26 +527,134 @@ func TestService_Record_RedisDownFailsOpen(t *testing.T) {
 		"redis down → fail open → still notify so we don't miss alerts")
 }
 
-func TestService_Record_InsertErrorReturns(t *testing.T) {
+type hangingRedis struct{}
+
+func (hangingRedis) DialHook(next redis.DialHook) redis.DialHook {
+	return next
+}
+
+func (hangingRedis) ProcessPipelineHook(
+	next redis.ProcessPipelineHook,
+) redis.ProcessPipelineHook {
+	return next
+}
+
+func (hangingRedis) ProcessHook(redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, _ redis.Cmder) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+}
+
+func TestService_Record_RedisThatHangsLeavesTimeForTheEvent(t *testing.T) {
+	store := &fakeStore{}
+	notifier := &fakeNotifier{}
+	rdb, _ := setupRedis(t)
+	rdb.AddHook(hangingRedis{})
+	svc := newSvc(t, store, &fakeIncrementer{}, rdb, notifier)
+
+	synctest.Test(t, func(t *testing.T) {
+		require.NoError(t, svc.Record(
+			context.Background(), sampleInfo(), sampleEvent("203.0.113.1"),
+		))
+	})
+
+	require.Len(t, store.snapshot(), 1)
+	require.Equal(t, 1, notifier.callCount())
+}
+
+func TestService_Record_AlertsWhenTheInsertFails(t *testing.T) {
 	t.Parallel()
-	store := &fakeStore{insertErr: errors.New("db down")}
+	insertErr := errors.New("db down")
+	store := &fakeStore{insertErr: insertErr}
 	inc := &fakeIncrementer{}
 	rdb, _ := setupRedis(t)
 	notifier := &fakeNotifier{}
 	svc := newSvc(t, store, inc, rdb, notifier)
 
-	err := svc.Record(
-		context.Background(),
-		sampleInfo(),
-		sampleEvent("203.0.113.1"),
-	)
-	require.Error(t, err)
-	require.Equal(
-		t,
-		0,
-		notifier.callCount(),
-		"insert failure prevents notify — we don't have an event id to write back to",
-	)
+	for range 2 {
+		require.ErrorIs(
+			t,
+			svc.Record(
+				context.Background(),
+				sampleInfo(),
+				sampleEvent("203.0.113.1"),
+			),
+			insertErr,
+		)
+	}
+
+	require.Equal(t, 1, notifier.callCount(),
+		"losing the row must not lose the alert, and the window still applies")
+	alerted := notifier.calls[0].evt
+	require.Zero(t, alerted.ID)
+	require.WithinDuration(t, time.Now(), alerted.TriggeredAt, time.Minute)
+	require.Equal(t, 2, inc.callCount(),
+		"without a row, only the counter shows that the trap was touched")
+}
+
+func TestService_Record_OutlivesTheRequest(t *testing.T) {
+	t.Parallel()
+	store := &fakeStore{}
+	rdb, _ := setupRedis(t)
+	notifier := &fakeNotifier{}
+	svc := newSvc(t, store, &fakeIncrementer{}, rdb, notifier)
+	hungUp, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for range 2 {
+		require.NoError(
+			t,
+			svc.Record(hungUp, sampleInfo(), sampleEvent("203.0.113.1")),
+		)
+	}
+
+	require.Len(t, store.snapshot(), 2)
+	require.Equal(t, 1, notifier.callCount(),
+		"a client that hangs up must not dodge the record or the window")
+}
+
+func TestService_Record_MutedTokenIsStoredWithoutAlert(t *testing.T) {
+	t.Parallel()
+	store := &fakeStore{}
+	inc := &fakeIncrementer{}
+	rdb, _ := setupRedis(t)
+	notifier := &fakeNotifier{}
+	svc := newSvc(t, store, inc, rdb, notifier)
+
+	muted := sampleInfo()
+	muted.Muted = true
+	require.NoError(t, svc.Record(
+		context.Background(), muted, sampleEvent("203.0.113.1"),
+	))
+	require.Equal(t, 0, notifier.callCount())
+	require.Equal(t, 1, inc.callCount())
+	require.Equal(t, event.NotifyMuted, store.snapshot()[0].NotifyStatus)
+
+	require.NoError(t, svc.Record(
+		context.Background(), sampleInfo(), sampleEvent("203.0.113.1"),
+	))
+	require.Equal(t, 1, notifier.callCount(),
+		"a muted hit must not use up the dedup window")
+}
+
+func TestService_Record_IPv6NeighboursShareOneWindow(t *testing.T) {
+	t.Parallel()
+	store := &fakeStore{}
+	rdb, _ := setupRedis(t)
+	notifier := &fakeNotifier{}
+	svc := newSvc(t, store, &fakeIncrementer{}, rdb, notifier)
+
+	for i := range 5 {
+		evt := sampleEvent("2001:db8:0:1::" + strconv.Itoa(i+1))
+		require.NoError(t, svc.Record(context.Background(), sampleInfo(), evt))
+	}
+
+	require.Equal(t, 1, notifier.callCount(),
+		"one host can use every address of its /64")
+	silenced, err := svc.CountActiveDedup(context.Background(), testTokenID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), silenced)
 }
 
 func TestService_Record_IncrementErrorDoesNotPropagate(t *testing.T) {
@@ -584,6 +785,28 @@ func TestService_CountActiveDedup_CountsSilencedAcrossIPs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(2), n,
 		"two distinct IPs were silenced (203.0.113.1 and 203.0.113.2)")
+}
+
+func TestService_CountActiveDedup_ForgetsSourcesAfterTheWindow(t *testing.T) {
+	t.Parallel()
+	const window = 15 * time.Minute
+	rdb, mr := setupRedis(t)
+	svc := newSvc(t, &fakeStore{}, &fakeIncrementer{}, rdb, nil)
+	silenced := func() int64 {
+		n, err := svc.CountActiveDedup(context.Background(), testTokenID)
+		require.NoError(t, err)
+		return n
+	}
+	for range 2 {
+		require.NoError(t, svc.Record(
+			context.Background(), sampleInfo(), sampleEvent("203.0.113.1"),
+		))
+	}
+	require.Equal(t, int64(1), silenced())
+
+	mr.FastForward(window + time.Second)
+
+	require.Zero(t, silenced())
 }
 
 func TestService_CountActiveDedup_IgnoresOtherTokens(t *testing.T) {
@@ -742,7 +965,7 @@ func TestService_Record_EnrichesGeoBeforeInsert(t *testing.T) {
 	require.Equal(t, []string{"203.0.113.1"}, geo.calls(),
 		"Record must invoke Lookup exactly once with the event's source IP")
 
-	inserted, _ := store.snapshot()
+	inserted := store.snapshot()
 	require.Len(t, inserted, 1)
 	got := inserted[0]
 	require.NotNil(t, got.GeoCountry)
@@ -763,7 +986,7 @@ func TestService_Record_NoGeoConfigured_LeavesGeoNil(t *testing.T) {
 	evt := sampleEvent("203.0.113.1")
 	require.NoError(t, svc.Record(context.Background(), sampleInfo(), evt))
 
-	inserted, _ := store.snapshot()
+	inserted := store.snapshot()
 	require.Len(t, inserted, 1)
 	require.Nil(t, inserted[0].GeoCountry)
 	require.Nil(t, inserted[0].GeoCity)
@@ -784,23 +1007,22 @@ func TestService_Record_EmptySourceIP_SkipsLookup(t *testing.T) {
 	require.Empty(t, geo.calls(),
 		"empty source IP must short-circuit the geo lookup "+
 			"(no useful enrichment possible)")
-	inserted, _ := store.snapshot()
+	inserted := store.snapshot()
 	require.Nil(t, inserted[0].GeoCountry)
 }
 
-func TestService_Record_NopLookuper_LeavesGeoNil(t *testing.T) {
+func TestService_Record_NoGeoDatabase_LeavesGeoNil(t *testing.T) {
 	t.Parallel()
 	store := &fakeStore{}
 	inc := &fakeIncrementer{}
 	rdb, _ := setupRedis(t)
-	svc := newSvcWithGeo(t, store, inc, rdb, geoip.NopService())
+	svc := newSvcWithGeo(t, store, inc, rdb, &geoip.Service{})
 
 	evt := sampleEvent("203.0.113.1")
 	require.NoError(t, svc.Record(context.Background(), sampleInfo(), evt))
 
-	inserted, _ := store.snapshot()
-	require.Nil(t, inserted[0].GeoCountry,
-		"NopService returns empty Lookup; AttachGeoIP leaves all fields nil")
+	inserted := store.snapshot()
+	require.Nil(t, inserted[0].GeoCountry)
 }
 
 func TestService_Record_GeoEnrichmentBestEffort_InsertErrorBubbles(

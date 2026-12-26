@@ -564,6 +564,23 @@ func TestTrigger_RecordsEventWithRequestMetadata(t *testing.T) {
 	)
 }
 
+func TestTrigger_RecordsWhatTheClientAskedFor(t *testing.T) {
+	g := envfile.New()
+	r := httptest.NewRequest(
+		http.MethodPost,
+		"/c/abc/api/v1/series%00?api_key=tok_live_stolen",
+		nil,
+	)
+
+	evt, _, err := g.Trigger(context.Background(), newEnvfileToken("abc"), r)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"request_method": "POST",
+		"request_path": "/c/abc/api/v1/series\ufffd",
+		"request_query": "api_key=tok_live_stolen"
+	}`, string(evt.Extra))
+}
+
 func TestTrigger_ResponseBodyIsIndependentCopyPerCall(t *testing.T) {
 	g := envfile.New()
 	tok := newEnvfileToken("abc")
@@ -576,19 +593,4 @@ func TestTrigger_ResponseBodyIsIndependentCopyPerCall(t *testing.T) {
 
 	resp1.Body[0] = 0x00
 	require.Equal(t, byte(0x47), resp2.Body[0])
-}
-
-func TestTrigger_TokenNotFound_StillReturnsGIF(t *testing.T) {
-	g := envfile.New()
-	r := httptest.NewRequest(http.MethodGet, "/c/does-not-exist", nil)
-	r.Header.Set("CF-Connecting-IP", "203.0.113.100")
-	r.Header.Set("User-Agent", "curl/8.0.0")
-
-	evt, resp, err := g.Trigger(context.Background(), nil, r)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	require.Equal(t, pixel.ContentType, resp.ContentType)
-	require.Equal(t, pixel.Clone(), resp.Body)
-	require.Nil(t, evt)
 }

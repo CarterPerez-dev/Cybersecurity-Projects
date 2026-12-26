@@ -1,0 +1,12 @@
+# =============================================================================
+# ©AngelaMos | 2026
+# compose.override.yml
+# =============================================================================
+# Publishes nginx on this host. Compose adds this file to compose.yml by itself
+# when no -f is given, so `just up` has the port and the tunnel overlay does not
+# =============================================================================
+
+services:
+  nginx:
+    ports:
+      - "${NGINX_BIND_ADDR:-127.0.0.1}:${NGINX_HOST_PORT:-22784}:80"

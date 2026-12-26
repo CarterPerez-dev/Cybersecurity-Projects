@@ -14,6 +14,7 @@ import (
 
 const (
 	defaultSendTimeout = 30 * time.Second
+	statusWriteTimeout = 5 * time.Second
 	defaultWorkers     = 8
 	defaultQueueSize   = 256
 )
@@ -21,18 +22,15 @@ const (
 type Service struct {
 	senders     map[string]Sender
 	status      StatusWriter
+	onFailure   func(info event.NotifyInfo, evt *event.Event)
 	logger      *slog.Logger
 	sendTimeout time.Duration
+	sendCtx     context.Context
+	stopSending context.CancelFunc
 	workers     int
-	queue       chan dispatchJob
+	queue       *fairQueue
 	workerWg    sync.WaitGroup
 	jobWg       sync.WaitGroup
-	closeOnce   sync.Once
-}
-
-type dispatchJob struct {
-	info event.NotifyInfo
-	evt  *event.Event
 }
 
 type Option func(*Service)
@@ -56,7 +54,7 @@ func WithMaxConcurrent(n int) Option {
 func WithQueueSize(n int) Option {
 	return func(s *Service) {
 		if n > 0 {
-			s.queue = make(chan dispatchJob, n)
+			s.queue = newFairQueue(n)
 		}
 	}
 }
@@ -73,8 +71,9 @@ func NewService(status StatusWriter, opts ...Option) *Service {
 		o(s)
 	}
 	if s.queue == nil {
-		s.queue = make(chan dispatchJob, defaultQueueSize)
+		s.queue = newFairQueue(defaultQueueSize)
 	}
+	s.sendCtx, s.stopSending = context.WithCancel(context.Background())
 	for range s.workers {
 		s.workerWg.Add(1)
 		go s.worker()
@@ -91,24 +90,25 @@ func (s *Service) Register(senders ...Sender) {
 	}
 }
 
+func (s *Service) OnFailure(
+	report func(info event.NotifyInfo, evt *event.Event),
+) {
+	s.onFailure = report
+}
+
 func (s *Service) Notify(info event.NotifyInfo, evt *event.Event) {
 	s.jobWg.Add(1)
-	select {
-	case s.queue <- dispatchJob{info: info, evt: evt}:
-	default:
-		s.jobWg.Done()
-		s.logger.Warn("notify: queue full, dropping",
-			"event_id", evt.ID,
-			"token_id", info.TokenID,
-			"channel", info.AlertChannel,
-		)
-		s.markStatus(
-			context.Background(),
-			evt.ID,
-			event.NotifyFailed,
-			nil,
-		)
+	dropped := s.queue.push(dispatchJob{info: info, evt: evt})
+	if dropped == nil {
+		return
 	}
+	defer s.jobWg.Done()
+	s.logger.Warn("notify: queue full or closed, dropping",
+		"event_id", dropped.evt.ID,
+		"token_id", dropped.info.TokenID,
+		"channel", dropped.info.AlertChannel,
+	)
+	s.markFailed(dropped.info, dropped.evt)
 }
 
 func (s *Service) Wait() {
@@ -116,7 +116,7 @@ func (s *Service) Wait() {
 }
 
 func (s *Service) Shutdown(ctx context.Context) error {
-	s.closeOnce.Do(func() { close(s.queue) })
+	s.queue.close()
 	done := make(chan struct{})
 	go func() {
 		s.workerWg.Wait()
@@ -126,23 +126,30 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
 	}
+	s.stopSending()
+	select {
+	case <-done:
+	case <-time.After(statusWriteTimeout):
+	}
+	return ctx.Err()
 }
 
 func (s *Service) worker() {
 	defer s.workerWg.Done()
-	for job := range s.queue {
+	for {
+		job, ok := s.queue.pop()
+		if !ok {
+			return
+		}
 		s.dispatch(job.info, job.evt)
+		s.queue.done(job)
 		s.jobWg.Done()
 	}
 }
 
 func (s *Service) dispatch(info event.NotifyInfo, evt *event.Event) {
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		s.sendTimeout,
-	)
+	ctx, cancel := context.WithTimeout(s.sendCtx, s.sendTimeout)
 	defer cancel()
 
 	sender, ok := s.senders[info.AlertChannel]
@@ -152,7 +159,7 @@ func (s *Service) dispatch(info event.NotifyInfo, evt *event.Event) {
 			"event_id", evt.ID,
 			"token_id", info.TokenID,
 		)
-		s.markStatus(ctx, evt.ID, event.NotifyFailed, nil)
+		s.markFailed(info, evt)
 		return
 	}
 
@@ -161,25 +168,36 @@ func (s *Service) dispatch(info event.NotifyInfo, evt *event.Event) {
 			"channel", info.AlertChannel,
 			"event_id", evt.ID,
 			"token_id", info.TokenID,
-			"error", err,
+			"error", withoutSecretsOf(info, err.Error()),
 		)
-		s.markStatus(ctx, evt.ID, event.NotifyFailed, nil)
+		s.markFailed(info, evt)
 		return
 	}
 
 	now := time.Now().UTC()
-	s.markStatus(ctx, evt.ID, event.NotifySent, &now)
+	s.markStatus(evt.ID, event.NotifySent, &now)
+}
+
+func (s *Service) markFailed(info event.NotifyInfo, evt *event.Event) {
+	if s.onFailure != nil {
+		s.onFailure(info, evt)
+	}
+	s.markStatus(evt.ID, event.NotifyFailed, nil)
 }
 
 func (s *Service) markStatus(
-	ctx context.Context,
 	eventID int64,
 	status event.NotifyStatus,
 	sentAt *time.Time,
 ) {
-	if s.status == nil {
+	if s.status == nil || eventID == 0 {
 		return
 	}
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		statusWriteTimeout,
+	)
+	defer cancel()
 	if err := s.status.UpdateNotifyStatus(
 		ctx,
 		eventID,

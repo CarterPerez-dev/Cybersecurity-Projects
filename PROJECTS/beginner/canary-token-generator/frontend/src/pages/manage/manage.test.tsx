@@ -1,0 +1,402 @@
+// ===================
+// ©AngelaMos | 2026
+// manage.test.tsx
+// ===================
+
+import { onlineManager, QueryClientProvider } from '@tanstack/react-query'
+import {
+  AxiosError,
+  type AxiosResponse,
+  type InternalAxiosRequestConfig,
+} from 'axios'
+import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Toaster, toast } from 'sonner'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  apiClient,
+  type EventResponse,
+  type ManageResponse,
+  type ManageTokenView,
+} from '@/api'
+import { manageRoute, QUERY_CONFIG, ROUTES } from '@/config'
+import { ApiErrorCode, queryClient } from '@/core/api'
+import { MANAGE_COPY } from './copy'
+import { Component as Manage } from './index'
+
+const TOKEN: ManageTokenView = {
+  id: 'abcdefghijkl',
+  type: 'webbug',
+  memo: 'wiki page',
+  filename: null,
+  alert_channel: 'telegram',
+  created_at: '2026-12-23T06:00:00Z',
+  trigger_count: 2,
+  last_triggered: '2026-12-23T06:02:00Z',
+  enabled: true,
+  trigger_url: 'https://canary.example.com/c/abcdefghijkl',
+  can_delete: true,
+}
+
+const EVENT: EventResponse = {
+  id: 1,
+  triggered_at: '2026-12-23T06:01:00Z',
+  source_ip: '203.0.113.9',
+  user_agent: 'curl/8.17.0',
+  referer: null,
+  geo: { country: null, region: null, city: null, asn: null, asn_org: null },
+  extra: {},
+  notify_status: 'sent',
+  notified_at: '2026-12-23T06:01:01Z',
+}
+
+type Counts = Partial<
+  Pick<ManageResponse, 'events_total' | 'events_silenced_active'>
+>
+
+let root: Root
+
+const page = (): string => document.body.textContent ?? ''
+
+const eventually = (check: () => void): Promise<void> =>
+  vi.waitFor(check, { timeout: 4000 })
+
+function render(): void {
+  root.render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[manageRoute('some-manage-id')]}>
+        <Routes>
+          <Route path={ROUTES.MANAGE} element={<Manage />} />
+        </Routes>
+      </MemoryRouter>
+      <Toaster />
+    </QueryClientProvider>
+  )
+}
+
+function reply(
+  config: InternalAxiosRequestConfig,
+  token: ManageTokenView,
+  events: unknown[],
+  rest: Partial<ManageResponse>
+): AxiosResponse {
+  return {
+    data: {
+      success: true,
+      data: {
+        token,
+        events,
+        events_total: events.length,
+        events_silenced_active: 0,
+        page: { next_cursor: '', has_more: false },
+        ...rest,
+      },
+    },
+    status: 200,
+    statusText: '',
+    headers: {},
+    config,
+  }
+}
+
+function answer(token: ManageTokenView, events: unknown[], counts: Counts): void {
+  apiClient.defaults.adapter = async (config) =>
+    reply(config, token, events, counts)
+}
+
+function refuse(status: number, code: ApiErrorCode, message: string): void {
+  apiClient.defaults.adapter = async (config) => {
+    throw new AxiosError(message, undefined, config, null, {
+      data: { success: false, error: { code, message } },
+      status,
+      statusText: '',
+      headers: {},
+      config,
+    })
+  }
+}
+
+async function open(
+  token: ManageTokenView,
+  events: unknown[],
+  counts: Counts = {}
+): Promise<void> {
+  answer(token, events, counts)
+  render()
+  await eventually(() => expect(page()).toContain(MANAGE_COPY.EVENT_LOG_TITLE))
+}
+
+beforeEach(() => {
+  queryClient.clear()
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  onlineManager.setOnline(true)
+  toast.dismiss()
+  root.unmount()
+  document.body.replaceChildren()
+})
+
+describe('the headline', () => {
+  it('gives the all-clear while nothing has happened', async () => {
+    await open({ ...TOKEN, trigger_count: 0, last_triggered: null }, [])
+
+    expect(page()).toContain(MANAGE_COPY.HEADLINE_QUIET)
+    expect(page()).toContain(MANAGE_COPY.EVENT_LOG_EMPTY)
+  })
+
+  it('reports a hit whose details were never stored', async () => {
+    await open({ ...TOKEN, trigger_count: 1 }, [])
+
+    expect(page()).toContain(MANAGE_COPY.HEADLINE_LIVE)
+    expect(page()).toContain(MANAGE_COPY.EVENT_LOG_LOST)
+  })
+
+  it('reports a stored hit that the counter missed', async () => {
+    await open({ ...TOKEN, trigger_count: 0 }, [EVENT])
+
+    expect(page()).toContain(MANAGE_COPY.HEADLINE_LIVE)
+  })
+})
+
+describe('the counters', () => {
+  it('include the hits whose events were pruned', async () => {
+    await open({ ...TOKEN, trigger_count: 250 }, [EVENT], { events_total: 100 })
+
+    expect(page()).toMatch(/triggers\s*250/)
+  })
+
+  it('include a stored hit that the token did not count', async () => {
+    await open({ ...TOKEN, trigger_count: 0 }, [EVENT])
+
+    expect(page()).toMatch(/triggers\s*1/)
+  })
+
+  it('say that silenced means sources, not hits', async () => {
+    await open(TOKEN, [EVENT], { events_silenced_active: 1 })
+
+    expect(page()).toMatch(/silenced sources\s*1/)
+  })
+})
+
+describe('a refresh in the background', () => {
+  it('leaves the evidence on screen when it fails', async () => {
+    await open(TOKEN, [EVENT])
+    refuse(429, ApiErrorCode.RATE_LIMITED, 'slow down')
+
+    await queryClient.refetchQueries()
+
+    await eventually(() => expect(page()).toContain('slow down'))
+    expect(page()).toContain(EVENT.source_ip)
+  })
+
+  it('says so when the token has been deleted', async () => {
+    await open(TOKEN, [EVENT])
+    refuse(404, ApiErrorCode.NOT_FOUND, 'not found')
+
+    await queryClient.refetchQueries()
+
+    await eventually(() =>
+      expect(page()).toContain(MANAGE_COPY.NOT_FOUND_HEADLINE)
+    )
+  })
+})
+
+describe('turning the page', () => {
+  const OLDER = MANAGE_COPY.EVENT_LOAD_MORE
+  const NEWEST = 'back to most recent'
+  const SOURCES = ['203.0.113.9', '198.51.100.4', '192.0.2.7']
+
+  function answerByPage(arrival: Promise<void> = Promise.resolve()): void {
+    apiClient.defaults.adapter = async (config) => {
+      await arrival
+      const query = new URLSearchParams(config.url?.split('?')[1])
+      const index = Number(query.get('cursor'))
+      const next = index + 1
+      return reply(config, TOKEN, [{ ...EVENT, source_ip: SOURCES[index] }], {
+        page: { next_cursor: String(next), has_more: next < SOURCES.length },
+      })
+    }
+  }
+
+  function answerLater(): () => void {
+    let deliver = (): void => undefined
+    answerByPage(
+      new Promise((resolve) => {
+        deliver = resolve
+      })
+    )
+    return deliver
+  }
+
+  function click(label: string): void {
+    const button = [...document.querySelectorAll('button')].find((candidate) =>
+      candidate.textContent?.includes(label)
+    )
+    if (button === undefined) {
+      throw new Error(`there is no button "${label}"`)
+    }
+    button.click()
+  }
+
+  const showsPage = (index: number): Promise<void> =>
+    eventually(() => expect(page()).toContain(SOURCES[index]))
+
+  async function openPage(index: number): Promise<void> {
+    answerByPage()
+    render()
+    await showsPage(0)
+    for (let turned = 1; turned <= index; turned++) {
+      click(OLDER)
+      await showsPage(turned)
+    }
+  }
+
+  it('keeps the events on screen until the older ones are there', async () => {
+    await openPage(0)
+    const deliver = answerLater()
+
+    click(OLDER)
+    await eventually(() =>
+      expect(document.querySelector('[data-busy="true"]')).not.toBeNull()
+    )
+    expect(page()).toContain(SOURCES[0])
+    deliver()
+
+    await showsPage(1)
+    expect(page()).not.toContain(SOURCES[0])
+  })
+
+  it('stays where it is when the older events cannot be loaded', async () => {
+    await openPage(0)
+    refuse(429, ApiErrorCode.RATE_LIMITED, 'slow down')
+
+    click(OLDER)
+    await eventually(() => expect(page()).toContain('slow down'))
+    expect(document.querySelectorAll('[data-sonner-toast]')).toHaveLength(1)
+    expect(page()).toContain(SOURCES[0])
+
+    answerByPage()
+    click(OLDER)
+    await showsPage(1)
+  })
+
+  it('stays where it is when the newest events cannot be loaded again', async () => {
+    await openPage(1)
+    queryClient.removeQueries({ type: 'inactive' })
+    refuse(429, ApiErrorCode.RATE_LIMITED, 'slow down')
+
+    click(NEWEST)
+
+    await eventually(() => expect(page()).toContain('slow down'))
+    expect(page()).toContain(SOURCES[1])
+  })
+
+  it('says so when the token has been deleted', async () => {
+    await openPage(0)
+    refuse(404, ApiErrorCode.NOT_FOUND, 'not found')
+
+    click(OLDER)
+
+    await eventually(() =>
+      expect(page()).toContain(MANAGE_COPY.NOT_FOUND_HEADLINE)
+    )
+  })
+
+  it('goes back at once to events it still has, even offline', async () => {
+    await openPage(1)
+    vi.setSystemTime(Date.now() + QUERY_CONFIG.STALE_TIME.FREQUENT)
+    onlineManager.setOnline(false)
+
+    click(NEWEST)
+
+    await showsPage(0)
+  })
+
+  it('follows the last click when an earlier one is answered late', async () => {
+    await openPage(1)
+    const deliver = answerLater()
+
+    click(OLDER)
+    click(NEWEST)
+    await showsPage(0)
+    deliver()
+
+    await eventually(() => expect(queryClient.isMutating()).toBe(0))
+    expect(page()).toContain(SOURCES[0])
+  })
+})
+
+describe('the first load', () => {
+  it('shows an error page when it fails', async () => {
+    refuse(429, ApiErrorCode.RATE_LIMITED, 'slow down')
+    render()
+
+    await eventually(() => expect(page()).toContain(MANAGE_COPY.ERROR_HEADLINE))
+  })
+})
+
+describe('times', () => {
+  it('are shown in UTC, whatever zone the backend runs in', async () => {
+    await open({ ...TOKEN, created_at: '2026-12-23T01:20:30.907485-05:00' }, [
+      { ...EVENT, triggered_at: '2026-12-23T07:21:00+01:00' },
+    ])
+
+    expect(page()).toContain('2026-12-23 06:20:30Z')
+    expect(page()).toContain('2026-12-23 06:21:00Z')
+  })
+})
+
+describe('deleting the token', () => {
+  it('is offered to whoever has the manage URL', async () => {
+    await open(TOKEN, [EVENT])
+
+    expect(page()).toContain(MANAGE_COPY.DELETE_TITLE)
+    expect(page()).not.toContain(MANAGE_COPY.READ_ONLY)
+  })
+
+  it('is not offered on the link from an alert', async () => {
+    await open({ ...TOKEN, can_delete: false }, [EVENT])
+
+    expect(page()).toContain(EVENT.source_ip)
+    expect(page()).not.toContain(MANAGE_COPY.DELETE_TITLE)
+    expect(page()).toContain(MANAGE_COPY.READ_ONLY)
+  })
+})
+
+describe('the event log', () => {
+  it('lists every event when the extra of one is not an object', async () => {
+    await open(TOKEN, [
+      { ...EVENT, id: 2, source_ip: '198.51.100.4', extra: [{}] },
+      EVENT,
+    ])
+
+    expect(page()).toContain('198.51.100.4')
+    expect(page()).toContain(EVENT.source_ip)
+  })
+
+  it('lists what a disabled token recorded without alerting', async () => {
+    await open({ ...TOKEN, enabled: false }, [
+      { ...EVENT, notify_status: 'muted', notified_at: null },
+    ])
+
+    expect(page()).toContain(MANAGE_COPY.PURPOSE_DISABLED)
+    expect(page()).toContain(EVENT.source_ip)
+  })
+})
+
+describe('the trigger URL', () => {
+  it('is shown for a token that fires over HTTP', async () => {
+    await open(TOKEN, [])
+
+    expect(page()).toContain(TOKEN.trigger_url)
+  })
+
+  it('has no field on a token that does not', async () => {
+    await open({ ...TOKEN, type: 'mysql', trigger_url: '' }, [])
+
+    expect(document.querySelector('[aria-label="Copy TRIGGER"]')).toBeNull()
+  })
+})

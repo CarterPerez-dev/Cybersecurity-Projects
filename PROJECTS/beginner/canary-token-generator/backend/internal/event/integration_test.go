@@ -222,7 +222,7 @@ func TestIntegration_FullCreateAndTriggerFlow(t *testing.T) {
 		tw := httptest.NewRecorder()
 		st.router.ServeHTTP(tw, trigReq)
 		require.Equal(t, http.StatusOK, tw.Code)
-		require.Equal(t, "image/gif", tw.Header().Get("Content-Type"))
+		require.Equal(t, "image/jpeg", tw.Header().Get("Content-Type"))
 	}
 
 	require.Eventually(t, func() bool {
@@ -714,7 +714,7 @@ func TestIntegration_GeoEnrichmentLeavesColumnsNullWhenLookupEmpty(
 		event.ServiceConfig{
 			DedupTTL: 15 * time.Minute,
 			Logger:   logger,
-			GeoIP:    geoip.NopService(),
+			GeoIP:    &geoip.Service{},
 		},
 	)
 

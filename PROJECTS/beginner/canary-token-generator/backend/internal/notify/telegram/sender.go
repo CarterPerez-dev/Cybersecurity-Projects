@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,6 +18,7 @@ import (
 	"github.com/cenkalti/backoff/v5"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/notify"
 )
 
 const (
@@ -36,7 +36,7 @@ const (
 	parseModeMarkdownV2 = "MarkdownV2"
 	contentTypeJSON     = "application/json"
 
-	v2SpecialChars = "_*[]()~`>#+-=|{}.!"
+	v2SpecialChars = "\\_*[]()~`>#+-=|{}.!"
 )
 
 var (
@@ -174,14 +174,14 @@ func (s *Sender) doRequest(
 	)
 	if err != nil {
 		return backoff.Permanent(
-			fmt.Errorf("telegram: build request: %w", err),
+			fmt.Errorf("telegram: build request: %w", notify.WithoutURL(err)),
 		)
 	}
 	req.Header.Set("Content-Type", contentTypeJSON)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("telegram: do request: %w", err)
+		return fmt.Errorf("telegram: do request: %w", notify.WithoutURL(err))
 	}
 	defer func() {
 		if cErr := resp.Body.Close(); cErr != nil {
@@ -190,25 +190,28 @@ func (s *Sender) doRequest(
 		}
 	}()
 
-	respBody, rErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if rErr != nil {
-		slog.WarnContext(ctx, "telegram: read body", "error", rErr)
-	}
-
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+	reply := notify.ReadReply(resp)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
-		return backoff.Permanent(fmt.Errorf(
-			"%w: status=%d body=%s",
-			ErrTelegramAPI, resp.StatusCode, string(respBody),
-		))
-	default:
-		return fmt.Errorf(
-			"%w: status=%d body=%s",
-			ErrTelegramAPI, resp.StatusCode, string(respBody),
-		)
 	}
+	return notify.ClassifyHTTPFailure(
+		ErrTelegramAPI,
+		resp,
+		reply,
+		retryAfter(reply),
+	)
+}
+
+func retryAfter(body []byte) time.Duration {
+	var reply struct {
+		Parameters struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil {
+		return 0
+	}
+	return time.Duration(reply.Parameters.RetryAfter) * time.Second
 }
 
 func buildMessage(
@@ -217,7 +220,7 @@ func buildMessage(
 	manageURL string,
 ) string {
 	var b strings.Builder
-	b.WriteString("🚨 *Canary triggered:* ")
+	b.WriteString("*Canary triggered:* ")
 	b.WriteString(EscapeMD(info.Memo))
 	b.WriteString("\n\n*Type:* ")
 	b.WriteString(EscapeMD(info.Type))
@@ -233,9 +236,9 @@ func buildMessage(
 		b.WriteString("\n*UA:* ")
 		b.WriteString(EscapeMD(truncateRunes(*evt.UserAgent, uaTruncateRunes)))
 	}
-	if manageURL != "" && info.ManageID != "" {
+	if manageURL != "" && info.ViewID != "" {
 		b.WriteString("\n\n[View full event timeline](")
-		b.WriteString(manageURL + "/m/" + info.ManageID)
+		b.WriteString(manageURL + "/m/" + info.ViewID)
 		b.WriteString(")")
 	}
 	return b.String()

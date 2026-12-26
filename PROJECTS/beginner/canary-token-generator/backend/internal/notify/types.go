@@ -10,6 +10,8 @@ import (
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 )
 
+// Send returns what the receiver answered and never logs it: the text can
+// repeat a bot token or a webhook URL, and only dispatch hides them
 type Sender interface {
 	Channel() string
 	Send(
