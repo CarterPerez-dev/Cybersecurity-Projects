@@ -658,7 +658,7 @@ AXUMORTEM maps findings to these ATT&CK tactics and techniques:
 | Credential Access | T1003 (OS Credential Dumping) |
 | Command and Control | T1071 (Application Layer Protocol), T1105 (Ingress Tool Transfer) |
 
-A technique can serve several tactics. Stealth is what older books and reports call Defense Evasion; it kept the ID TA0005.
+A technique can serve several tactics. Older books and reports say Defense Evasion where this table says Stealth. MITRE split that tactic in April 2026 into Stealth, which kept the ID TA0005, and Defense Impairment.
 
 ### CWE
 

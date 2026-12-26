@@ -174,7 +174,7 @@ A **dict** (dictionary) is a mapping from keys to values. You write it with curl
 
 `HEX_LENGTH_RULES` maps "length-in-hex-chars" to "list of algorithm names that produce that length." So `HEX_LENGTH_RULES[32]` is `["MD5", "NTLM", "MD4", "RIPEMD-128"]` — the four algorithms that produce a 32-hex-character output.
 
-`_HEX_UPPER_CHARSET` starts with an underscore. Convention: **leading underscore means module-private.** It's saying "this is an implementation detail, not part of the public interface." Python doesn't enforce this, but every linter does. The uppercase variant exists because MySQL5 prints its hex in uppercase only (`%02X` C format), so we use a tighter charset to avoid false positives on hand-typed inputs.
+`_HEX_UPPER_CHARSET` starts with an underscore. Convention: **leading underscore means module-private.** It's saying "this is an implementation detail, not part of the public interface." Python doesn't enforce this, but every linter does. The uppercase variant exists because MySQL5 prints its hex in uppercase only, so we use a tighter charset to avoid false positives on hand-typed inputs.
 
 ## 7. The `_is_hex` helper
 
@@ -258,7 +258,7 @@ def _is_descrypt(text: str) -> bool:
     )
 ```
 
-DES crypt is the *original* Unix password hash format from the 1970s. No prefix, no salt marker, just 13 characters from a specific 64-character alphabet.
+DES crypt is the *classic* Unix password hash format. It arrived with Version 7 Unix in 1979. No prefix, no salt marker, just 13 characters from a specific 64-character alphabet.
 
 The charset definition uses **string literal concatenation**: three string literals sitting next to each other are automatically joined by Python at parse time. So this:
 

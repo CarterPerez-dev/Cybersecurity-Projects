@@ -6,7 +6,7 @@ AngelusVigil is a real-time threat detection engine that analyzes nginx web serv
 
 ## Why This Matters
 
-Web application firewalls (WAFs) catch known attack patterns, but they miss novel attacks and struggle with behavioral anomalies. In the 2017 Equifax breach (CVE-2017-5638), attackers exploited an Apache Struts vulnerability that signature-based tools missed for months. The 2021 Log4Shell vulnerability (CVE-2021-44228) spread across millions of servers before WAF rules were updated. The Capital One breach in 2019 involved a misconfigured WAF that an insider exploited to exfiltrate 100 million customer records.
+Web application firewalls (WAFs) catch known attack patterns, but they miss novel attacks and struggle with behavioral anomalies. In the 2017 Equifax breach, the intrusion detection system had a signature for the Apache Struts vulnerability (CVE-2017-5638), but an expired certificate kept it from reading the encrypted traffic, and nobody noticed the attackers for 76 days ([House Oversight Committee](https://oversight.house.gov/wp-content/uploads/2018/12/Equifax-Report.pdf)). Cloudflare found three attempts to exploit or scan for Log4Shell (CVE-2021-44228) on December 1, 2021, [eight days before the vulnerability was made public](https://blog.cloudflare.com/exploitation-of-cve-2021-44228-before-public-disclosure-and-evolution-of-waf-evasion-patterns/). Its WAF got the [first rule on December 10](https://blog.cloudflare.com/how-cloudflare-security-responded-to-log4j2-vulnerability/). The Capital One breach in 2019 involved a misconfigured WAF that an outsider, a former Amazon employee, used to steal the data of about 100 million people in the United States and 6 million in Canada.
 
 ML-based detection fills these gaps by learning what "normal" looks like for your specific traffic and flagging deviations. This project builds that system from scratch.
 
@@ -32,7 +32,7 @@ This project teaches you how ML-powered threat detection works at the infrastruc
 - Writing a file tailer that delivers every log line once, through log rotations, restarts, and backlogs
 
 **Tools and Techniques:**
-- ONNX Runtime for cross-framework model serving (27% faster than native PyTorch inference)
+- ONNX Runtime for cross-framework model serving (27% faster than PyTorch on a CPU in [one published test](https://opensource.microsoft.com/blog/2022/04/19/scaling-up-pytorch-inference-serving-billions-of-daily-nlp-inferences-with-onnx-runtime/) with a language model)
 - MLflow experiment tracking for model versioning and metric logging
 - Redis pub/sub for real-time WebSocket relay across multiple backend workers
 - Docker Compose orchestration of a 5-service production stack

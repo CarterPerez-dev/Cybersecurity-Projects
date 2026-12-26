@@ -75,13 +75,13 @@ This requires:
   - `Trigger` is unused on the HTTP side; the DNS server records the event directly via `event.Service.Record` when a query lands.
 - A new handler that the DNS server calls per-query, extracting the token ID from the leftmost subdomain label.
 
-**The clever part:** DNS queries are very chatty and most of them come from recursive resolvers, not the original querier. The event record should capture both the resolver's IP (from the query packet) and any EDNS Client Subnet (ECS) data, which leaks a /24 of the original querier in many cases. Most real-world canary tokens for DNS use this.
+**The clever part:** DNS queries are very chatty and most of them come from recursive resolvers, not the original querier. The event record should capture both the resolver's IP (from the query packet) and any EDNS Client Subnet (ECS) data, which leaks a /24 of the original querier in many cases. Thinkst's [open-source server](https://github.com/thinkst/canarytokens/blob/master/canarytokens/channel_dns.py) records only the resolver's address, so this would be a step beyond it.
 
 **Why it matters:** DNS canaries catch attackers using `nslookup` or `dig` against hostnames they find in a `.env` or config file. They also catch a class of pre-authentication enumeration tooling that resolves before connecting. Thinkst Canary's DNS token is one of their highest-value primitives.
 
 ### 6. New token type: AWS credential canary
 
-A real AWS credential canary is a real `AKIA*` access key + matching secret. The "trigger" is a CloudTrail event for the IAM principal using that key. Real Thinkst tokens use AWS API Gateway + Lambda to detect the access attempts.
+A real AWS credential canary is a real `AKIA*` access key + matching secret. The "trigger" is a CloudTrail event for the IAM principal using that key. [Thinkst's tokens](https://blog.thinkst.com/2017/09/canarytokens-new-member-aws-api-key.html) send the CloudTrail logs to CloudWatch, where a filter starts a Lambda function that raises the alert.
 
 For this project, the simplified version is:
 
@@ -131,7 +131,7 @@ A determined attacker who studies one of your tokens can identify others. Harden
 
 The exercise: pick one artifact type and design a configuration system that lets the operator dial how unique the per-token artifact should be (uniform vs randomised). Track the randomisation seed per token so you can reproduce the artifact later if needed.
 
-**Why it matters:** Thinkst's commercial product is hardened against attacker fingerprinting in exactly this way. Open-source canaries are easier to fingerprint by definition (the source code is public), so this kind of work is the bridge between "educational project" and "operational deployment".
+**Why it matters:** This happens to real canaries. In February 2024, [TruffleHog learned to recognize the AWS keys of canarytokens.org](https://trufflesecurity.com/blog/canaries) without trying them, by the account number that is encoded in the key ID. Open-source canaries are easier to fingerprint by definition (the source code is public), so this kind of work is the bridge between "educational project" and "operational deployment".
 
 ### 10. Operator-side retry pipeline for failed notifications
 
@@ -209,7 +209,7 @@ Set `MYSQL_FAKE_ENABLED=true` in `.env.development`, restart the dev stack, and 
 2. Client `HandshakeResponse`
 3. Server ERR packet (error 1045)
 
-The point is to see how protocol-level the implementation really is. Read the bytes against the [MySQL Internals — Client/Server Protocol](https://dev.mysql.com/doc/internals/en/client-server-protocol.html) documentation.
+The point is to see how protocol-level the implementation really is. Read the bytes against the [Client/Server Protocol](https://dev.mysql.com/doc/dev/mysql-server/latest/PAGE_PROTOCOL.html) chapter of the MySQL source code documentation.
 
 ### D. Try to enumerate
 
@@ -245,13 +245,13 @@ Use the answer to inform the worker pool sizing for your real deployment.
 
 If you want to deepen the conceptual side rather than the implementation side, these are the resources that informed the design of this project:
 
-- **Thinkst Canary Tokens** documentation and Haroon Meer's talks (DEFCON, BSidesLV) — the modern canary canon.
+- **Thinkst Canary Tokens** documentation and Haroon Meer's talks, such as ["Bring Back the Honeypots"](https://thinkst.com/stuff/bh2015/thinkst_BH_2015_notes.pdf) (Black Hat USA 2015) — the modern canary canon.
 - **MITRE Engage** matrix and example deployments — defensive deception taxonomy.
 - **Richard I. Cook's ["How Complex Systems Fail"](https://how.complexsystems.fail/)** — relevant when designing the dedup gate and failure modes.
-- **The MySQL Internals docs** (Oracle) — needed if you want to extend the MySQL token to support more protocol features.
+- **The MySQL source code documentation** (Oracle), chapter Client/Server Protocol — needed if you want to extend the MySQL token to support more protocol features.
 - **PDF 1.7 reference (ISO 32000-1)** — needed if you want to extend the PDF token beyond the URI page-open action.
 - **Office Open XML format (ECMA-376)** — needed if you want to extend the DOCX token beyond the footer URI.
-- **2024 Mandiant M-Trends report** and **2024 Verizon DBIR** — dwell-time numbers that make the case for deception.
+- **2024 Mandiant M-Trends report** and **2024 IBM Cost of a Data Breach report** — dwell-time numbers that make the case for deception.
 
 ---
 

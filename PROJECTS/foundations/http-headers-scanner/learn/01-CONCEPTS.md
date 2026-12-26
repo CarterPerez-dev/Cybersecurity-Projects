@@ -26,7 +26,7 @@ Both the request and the response are just **text**, with a specific layout.
 
 ### What a real response looks like
 
-If you stripped away the encryption and watched the bytes coming back from `https://example.com`, you would see something like this:
+If you stripped away the encryption and watched the bytes coming back from a website, you would see something like this:
 
 ```
 HTTP/2 200
@@ -35,7 +35,7 @@ content-length: 1256
 strict-transport-security: max-age=31536000
 x-frame-options: DENY
 cache-control: max-age=600
-date: Tue, 13 May 2026 12:00:00 GMT
+date: Wed, 13 May 2026 12:00:00 GMT
 
 <!doctype html>
 <html>
@@ -76,7 +76,7 @@ The scanner checks six headers. Each one stops a specific class of attack. We wi
 
 **The attack it stops: SSL stripping**
 
-Imagine you are at a coffee shop and you type `github.com` into your browser (no `https://` prefix). Your browser, by default, tries `http://github.com` first. GitHub's server then says "actually, please use HTTPS" and redirects you. The browser follows the redirect, switches to HTTPS, and now everything is encrypted.
+Imagine you are at a coffee shop and you type `github.com` into your browser (no `https://` prefix). An older browser tries `http://github.com` first. (Current ones try HTTPS first, but can fall back to HTTP if it does not answer, and an attacker in the middle can make sure that it does not. GitHub itself is on the preload list, so take its name as a stand-in here.) GitHub's server then says "actually, please use HTTPS" and redirects you. The browser follows the redirect, switches to HTTPS, and now everything is encrypted.
 
 In the gap between "you sent a plain HTTP request" and "the redirect came back," an attacker on the same wifi (running a laptop with `bettercap` or `sslstrip`) can intercept everything. They sit in the middle:
 
@@ -104,7 +104,7 @@ Strict-Transport-Security: max-age=31536000; includeSubDomains
 
 Browsers are picky about the rest of the value too, and the scanner looks for the usual mistakes. Quotes around the number are fine (`max-age="31536000"`). A missing semicolon is not (`max-age=31536000; includeSubDomains preload`), and neither is a comma in its place (`max-age=31536000; includeSubDomains, preload`) or a second `max-age`. Browsers ignore the whole header then, so the scanner reports `weak`. And when a server sends the header twice, only the first one counts, even if it says `max-age=0`.
 
-**Real example.** Moxie Marlinspike's sslstrip demo at Black Hat 2009 made this attack famous. Every major bank moved to enforce HTTPS-only after that talk. As of 2026 almost every serious site sends HSTS. Sites that do not are usually old internal systems.
+**Real example.** Moxie Marlinspike's sslstrip demo at Black Hat 2009 made this attack famous. HSTS became a standard in 2012, but sites were slow to pick it up. In 2016, Netcraft found it on only 1 in 20 HTTPS servers, and many banks were among those without it. In June 2026, about 31% of the top million sites that answered a scan sent the header.
 
 ### 3.2 Content-Security-Policy (CSP): severity HIGH
 
@@ -123,7 +123,7 @@ Site displays it verbatim.
 Now every user who loads the comment runs the attacker's JS in their session.
 ```
 
-That JS runs with the full trust of the website, so it can read cookies, read the page's session token, send requests to the API as the user, and so on. This is bug class number 7 in the OWASP Top 10 for years.
+That JS runs with the full trust of the website, so it can read cookies, read the page's session token, send requests to the API as the user, and so on. XSS was number 7 in the OWASP Top 10 of 2017. Since 2021 it counts as a kind of Injection, which is number 5 in the 2025 list.
 
 **How CSP stops it.** The website tells the browser "scripts may only come from `https://my-site.com` or from `https://cdn.my-site.com`." When the browser sees `<script>steal_cookie()</script>` embedded inline in the HTML, it goes "that script does not come from one of the allowed origins, I refuse to run it." The injected XSS just becomes inert text.
 
@@ -138,7 +138,7 @@ Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.examp
 
 A real CSP is much longer because real sites pull in fonts, analytics, embeds, etc. A good CSP **never** contains `'unsafe-inline'` for scripts (which would allow the inline `<script>` tags an XSS attack relies on).
 
-**Real example.** GitHub's CSP is one of the longest in the industry. After their 2018 GitHub-Pages XSS, they tightened it significantly. You can see it yourself: load github.com in your browser, open dev tools, look at the response headers.
+**Real example.** GitHub's CSP is long, and they tightened it step by step. The first version from 2013 still allowed scripts from github.com itself. By 2016, scripts could only come from GitHub's separate domain for assets, so a script that an attacker manages to store on github.com does not run. You can see it yourself: load github.com in your browser, open dev tools, look at the response headers.
 
 **Why we only check for presence.** Parsing CSP properly is hard. Mozilla's HTTP Observatory does a much deeper analysis (checks for `unsafe-inline`, wildcard origins, missing `default-src`, etc.). Our scanner only checks that the header is there and not blank. That is the right call for a foundations project: graduate to the Observatory once you want the deeper analysis. The one directive we do read is `frame-ancestors`, and it counts toward clickjacking (section 3.4), not toward the CSP row.
 
@@ -166,7 +166,7 @@ That is literally the only allowed value. The header is the most boring of the s
 
 **Why the scanner requires `nosniff`.** Some misconfigured servers send `X-Content-Type-Options: off` or other garbage. Browsers accept the word `nosniff` (in capitals or not) and nothing else. Even a stray semicolon, `nosniff;`, makes them ignore the header. So we report `weak` unless the value is exactly `nosniff`.
 
-**Real example.** Most of the MIME sniffing vulnerabilities were in IE 6 through 9, but the header still matters in current browsers. Without it, an ordinary `<script>` tag will run a file even if the server labels that file as plain text. An attacker who can upload `notes.txt` can then load it as a script. With `nosniff`, a `<script>` tag only runs files that the server labels as JavaScript.
+**Real example.** The picture attack above worked up to IE 7. IE 8 (2009) stopped treating images as HTML and introduced `nosniff`. The header still matters in current browsers. Without it, an ordinary `<script>` tag will run a file even if the server labels that file as plain text. An attacker who can upload `notes.txt` can then load it as a script. With `nosniff`, a `<script>` tag only runs files that the server labels as JavaScript.
 
 ### 3.4 X-Frame-Options: severity MEDIUM
 
@@ -196,7 +196,7 @@ Imagine the attacker makes a webpage that says:
 
 You are logged into GitHub in another tab. You see the "free iPhone" page on attacker's site. You click. The click does not land on the visible "Click here" button. It passes through the transparent iframe and lands on GitHub's "Delete repo" button. Your session cookie travels with the click. GitHub thinks you wanted to delete the repo, so it deletes it.
 
-This is **clickjacking**. The CSS to set up the overlay is trivial. The only thing stopping it from working on every login session everywhere is the victim site refusing to be framed.
+This is **clickjacking**. The CSS to set up the overlay is trivial. What stops it is the victim site refusing to be framed. (A session cookie marked `SameSite=Lax` or `SameSite=Strict` helps too, because browsers do not send it to a page inside somebody else's iframe.)
 
 **How the header stops it.** `X-Frame-Options: DENY` tells the browser "if you see me being loaded inside an iframe on any other page, refuse to render me." The clickjacking iframe stays blank. Click goes nowhere harmful.
 
@@ -219,7 +219,7 @@ Content-Security-Policy: frame-ancestors https://partner.com      # what ALLOW-F
 
 When a site sends both, browsers obey `frame-ancestors` and ignore `X-Frame-Options`, so the scanner does too. If the CSP has a `frame-ancestors` directive, the `X-Frame-Options` row shows how good that directive is. A site that only sends `frame-ancestors 'none'` gets `ok`. A site that sends `frame-ancestors *` gets `weak`, even with `X-Frame-Options: DENY` right next to it, because `*` lets everyone in.
 
-**Real example.** Adobe's Flash settings page in 2008 was clickjackable. Twitter's "Follow this user" button got clickjacked into "Re-tweet anything" attacks in 2009. Facebook had a clickjacking worm in 2010 that spread via "likes" on rigged pages. The pattern is the same every time.
+**Real example.** Adobe's Flash settings page in 2008 was clickjackable. In 2009, a page with a button that said "Don't Click" had Twitter's own "Update" button lying invisibly on top of it, and everybody who clicked while logged in to Twitter posted a link to that page. Facebook had a clickjacking worm in 2010 that spread via "likes" on rigged pages. The pattern is the same every time.
 
 ### 3.5 Referrer-Policy: severity LOW
 

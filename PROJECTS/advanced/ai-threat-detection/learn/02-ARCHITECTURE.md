@@ -527,7 +527,7 @@ To handle higher throughput, run multiple backend instances each tailing a parti
 Export all three models to ONNX and use ONNX Runtime for inference.
 
 **Alternatives considered:**
-- Native PyTorch inference: Works but 27% slower on CPU, requires the full PyTorch dependency in the backend container
+- Native PyTorch inference: Works, but requires the full PyTorch dependency in the backend container and tends to be slower on a CPU. In [one published test](https://opensource.microsoft.com/blog/2022/04/19/scaling-up-pytorch-inference-serving-billions-of-daily-nlp-inferences-with-onnx-runtime/) with a language model, ONNX Runtime was 27% faster
 - TorchScript: Better than raw PyTorch but still requires the PyTorch runtime. ONNX is framework-agnostic
 - TensorFlow Lite: Good inference performance but adds a second ML framework dependency alongside sklearn
 
@@ -664,7 +664,7 @@ Current architectural limitations:
 
 1. **Single log file source** - The tailer watches one file. Multi-server deployments would need a log aggregation layer (Fluentd, Filebeat) feeding into a shared bus. Not hard to add, but not built yet.
 
-2. **No request body analysis** - Nginx access logs don't contain POST bodies or custom headers. Attacks hidden in request bodies (like the original Struts2 CVE-2017-5638 exploit via Content-Type header) are invisible. Extending to nginx error logs or application-level logs would close this gap.
+2. **No request body analysis** - Nginx access logs don't contain POST bodies or custom headers. Attacks hidden there (like the Struts2 exploit for CVE-2017-5638, which sits in the Content-Type header) are invisible. An nginx `log_format` with `$request_body` and `$content_type` would close most of this gap, but `$request_body` stays empty when a body does not fit in nginx's memory buffer (8 KB by default on x86-64). Application-level logs are another way. The error log of nginx is not one, because it normally contains neither.
 
 3. **Retraining requires restart** - After training new models, the backend must restart to load the new ONNX sessions. Hot-reloading ONNX sessions without downtime would require a model registry and version-swap mechanism.
 

@@ -14,7 +14,7 @@ Linux has no central "startup programs" list. Code can be triggered by dozens of
 
 Without persistence, an attacker loses access the moment the compromised process dies or the system reboots. With persistence, they can survive reboots, kernel updates, password changes, and even partial incident response cleanup (if the responder misses one of the many locations).
 
-The 2022 Orbit Linux malware demonstrated this perfectly. It installed itself via LD_PRELOAD in /etc/ld.so.preload, which meant every single process on the system loaded the malware's shared library. It hooked libc functions to hide its own files, network connections, and processes from tools like ls, netstat, and ps. Even if you knew what to look for, the malware was invisible because it controlled the libraries those tools depend on.
+The 2022 Orbit Linux malware demonstrated this perfectly. It entered its shared library in /etc/ld.so.preload, so every dynamically linked program loaded it. It also patched the dynamic loader to find the library without that file, so a responder who cleaned only /etc/ld.so.preload had not removed it. It hooked libc functions to hide its own files, network connections, and processes from tools like ls, netstat, and ps. Even if you knew what to look for, the malware was invisible because it controlled the libraries those tools depend on.
 
 ### The Persistence Lifecycle
 
@@ -77,7 +77,7 @@ OnCalendar=*:0/5
 Persistent=true
 ```
 
-This fires every 5 minutes and catches up on missed runs. Attackers prefer timers over cron because timers integrate with systemd's dependency system and logging, making them harder to distinguish from legitimate system timers.
+This fires every 5 minutes and catches up on missed runs. Timers integrate with systemd's dependency system and logging, which makes a malicious one hard to distinguish from the legitimate timers. Cron is still the more common choice: ATT&CK names many more groups and programs that use it.
 
 `/etc/systemd/system` is only the best known place for units. systemd also loads system units from `/usr/local/lib/systemd/system` and `/usr/lib/systemd/system`. On top of that it runs a second manager for each user who logs in, with directories of its own: `/etc/systemd/user` holds units for all users, `~/.config/systemd/user` and `~/.local/share/systemd/user` for one. Planting a unit in the last two needs no root.
 
@@ -345,7 +345,7 @@ Tagging findings with MITRE IDs serves three purposes:
 
 1. **Communication:** Security teams use technique IDs as a shared vocabulary. "We found T1574.006" is immediately understood across organizations
 2. **Coverage mapping:** Organizations can map their detection capabilities against the ATT&CK matrix to identify blind spots. That takes current IDs, and MITRE revokes one now and then. T1053.001, for example, was At on Linux until T1053.002 came to cover every platform
-3. **Threat intelligence correlation:** If threat intelligence says APT29 uses T1053.003 and T1546.004, defenders can prioritize detection for those techniques
+3. **Threat intelligence correlation:** ATT&CK lists T1543.002 and T1546.004 for RotaJakiro, a Linux backdoor used by APT32. Defenders who expect that group can prioritize detection for those techniques
 
 ## Heuristic Detection
 
@@ -417,7 +417,7 @@ Before moving to the architecture, make sure you can answer:
 
 **Essential:**
 - [MITRE ATT&CK Persistence Tactic](https://attack.mitre.org/tactics/TA0003/) - The authoritative reference for every technique sentinel detects
-- [The Orbit Linux Malware Analysis](https://www.intezer.com/blog/research/orbit-new-undetected-linux-threat/) - Intezer's writeup on LD_PRELOAD-based rootkit evasion
+- [The Orbit Linux Malware Analysis](https://www.intezer.com/blog/research/orbit-new-undetected-linux-threat/) - Intezer's writeup on the two ways it gets loaded and on what it hides
 
 **Deep dives:**
 - [Linux Persistence Techniques](https://hadess.io/the-art-of-linux-persistence/) - Comprehensive catalog of persistence locations

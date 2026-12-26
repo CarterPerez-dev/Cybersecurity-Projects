@@ -12,7 +12,7 @@ This document covers the security theory behind canary tokens — what they are,
 
 The standard mental model for defense is a perimeter: walls, gates, guards. Stop the attacker at the edge. The problem is that real adversaries get past the edge routinely. Phishing works. Vulnerable web apps get pwned. Insiders go rogue. By the time a sophisticated attacker is in your network, the perimeter is no longer the question — the question is how long they get to wander around before someone notices.
 
-The industry numbers on that question are bad. The 2024 IBM "Cost of a Data Breach" report puts the global mean time to identify a breach at 194 days. The 2024 Verizon DBIR shows that for breaches involving stolen credentials — the most common pattern — the median time from compromise to detection is measured in months. The 2024 Mandiant M-Trends report puts the global median dwell time at 10 days, which is the first time it's dropped below two weeks, and even that improvement is mostly attributed to ransomware actors who detonate quickly enough to be loud. For stealthy financially-motivated and state-sponsored intrusions, dwell times of 6-12 months are still routine.
+The industry numbers on that question are bad. The 2024 IBM "Cost of a Data Breach" report puts the global mean time to identify a breach at 194 days. The same report names stolen credentials as the most common way in, and says that those breaches took the longest to identify and contain: 292 days. The 2024 Mandiant M-Trends report puts the global median dwell time at 10 days, which is the first time it's dropped below two weeks, and part of that improvement comes from ransomware, which announces itself: the median was 5 days for those intrusions and 13 days for all others. The long tail is still there. In about one in nine of Mandiant's investigations of 2023, the intruder had been inside for more than six months.
 
 That gap is what deception is designed to close. The pitch is straightforward: plant artifacts that no legitimate user has any reason to touch, then watch them. If anyone touches one, you have a high-confidence signal that someone is in your environment who shouldn't be, and you have it independent of whether your EDR, SIEM, or NIDS produced anything.
 
@@ -76,7 +76,7 @@ Each token type relies on a specific behaviour of a specific format or protocol.
 
 **Who you catch:** Anyone who renders an HTML email that contains the URL, anyone who follows a link from a Slack/Teams preview-bot, anyone running a vulnerability scanner that follows URLs. The technique is exactly the same as marketing email pixel-trackers — both sides of the deception/surveillance fence use it.
 
-**Real-world parallel:** In 2016, Mossack Fonseca (the Panama Papers law firm) was breached, and one of the post-mortem recommendations from multiple sources was deploying tracker pixels on internal documents so that exfiltrated copies would phone home when the attackers opened them. Web bugs in the Thinkst Canary product fire this signal routinely in customer environments.
+**Real-world parallel:** In 2006, Hewlett-Packard used this technique to look for a leak in its own board. Its investigators sent a reporter an email from an invented insider, with a document that reported back when somebody opened it, and hoped that she would forward it to her source. It did not work, and [Congress questioned HP about it in a hearing](https://www.govinfo.gov/content/pkg/CHRG-109hhrg31472/html/CHRG-109hhrg31472.htm). Web bugs in the Thinkst Canary product fire this signal routinely in customer environments.
 
 ### 2. Slow Redirect (HTML interstitial with fingerprint capture)
 
@@ -102,7 +102,7 @@ Each token type relies on a specific behaviour of a specific format or protocol.
 
 **Why 76 bytes:** Long enough to hold `https://canary.example.com/c/abc123xyz789` plus some headroom for longer hostnames. If the operator's `PUBLIC_BASE_URL` makes the URL exceed 76 characters, the generator returns `ErrTriggerURLTooLong` rather than corrupt the file.
 
-**Caveat:** Chrome and Firefox's built-in PDF viewers (PDFium and PDF.js) deliberately strip Action objects. So plan for this token type to fire in Adobe Acrobat and Acrobat Reader only. Foxit, macOS Preview, and other readers have not been tested with this template; drill A in [04 - Challenges](04-CHALLENGES.md) is a quick way to check the ones you care about.
+**Caveat:** Chrome and Firefox's built-in PDF viewers (PDFium and PDF.js) do not fetch the URL of a page-open action. PDFium runs a `/URI` action only after a click or a key press. So plan for this token type to fire in Adobe Acrobat and Acrobat Reader only. Foxit, macOS Preview, and other readers have not been tested with this template; drill A in [04 - Challenges](04-CHALLENGES.md) is a quick way to check the ones you care about.
 
 **Real-world parallel:** Page-open URI actions are also the mechanism behind a class of PDF malware delivery, which is why some EDR products treat them as suspicious. We're using the same primitive defensively.
 
@@ -258,17 +258,17 @@ The admin API is gated by a single bearer token in `OPERATOR_TOKEN`. If that tok
 
 ---
 
-## Real-World Incidents Where Honeytokens Mattered (Or Would Have)
+## Real-World Incidents Where Honeytokens Could Have Mattered
 
 A short selection from public post-mortems:
 
-**The DNC breach (2016).** APT28 (Fancy Bear) had access to the DNC's network for months. The breach was eventually detected via CrowdStrike's response, not through DNC's own monitoring. Multiple public analyses noted that honey credentials in service accounts and file-share locations would have provided detection signal months earlier; service-account credentials in particular are textbook honeytoken candidates because no human ever logs in with them.
+**The DNC breach (2016).** APT29 (Cozy Bear) had been in the DNC's network since the summer of 2015, and APT28 (Fancy Bear) got in as well in April 2016. The FBI first called in August 2015, but the DNC's staff found nothing. What gave APT28 away, on April 28, was that somebody accessed the password vaults of several users, [which nobody on the staff would do](https://docs.house.gov/meetings/IG/IG00/CPRT-116-IG00-D080.pdf). CrowdStrike, called in two days later, identified both groups. Honey credentials in service accounts and on file shares could have given that kind of signal months earlier; service-account credentials in particular are textbook honeytoken candidates because no human ever logs in with them.
 
-**SolarWinds / SUNBURST (2020).** The supply-chain compromise of the Orion update channel gave APT29 persistent access to thousands of customer networks for an average of ~9 months before public disclosure. The attack relied heavily on legitimate-looking outbound C2 traffic and credentialed lateral movement. Honey credentials in Active Directory service accounts and honey URLs in internal wikis would have given many of the victim networks a high-confidence detection. FireEye's own breach disclosure noted that one of the indicators that ultimately surfaced the campaign was unexpected access to a controlled account, which is functionally equivalent to a honeytoken trip.
+**SolarWinds / SUNBURST (2020).** The supply-chain compromise of the Orion update channel put a backdoor into updates that about 18,000 customers downloaded from March 2020 on. APT29 went further in a small part of those networks, by the [White House's count](https://bidenwhitehouse.archives.gov/briefing-room/press-briefings/2021/02/17/press-briefing-by-press-secretary-jen-psaki-and-deputy-national-security-advisor-for-cyber-and-emerging-technology-anne-neuberger-february-17-2021/) 9 federal agencies and about 100 companies, and nobody made it public until December. The attack relied heavily on legitimate-looking outbound C2 traffic and credentialed lateral movement. Honey credentials in Active Directory service accounts and honey URLs in internal wikis would have given many of the victim networks a high-confidence detection. The campaign surfaced through one small alert: an employee's account at FireEye had registered a second phone for two-factor login, and [the employee knew nothing about it](https://www.intelligence.senate.gov/wp-content/uploads/2024/08/sites-default-files-documents-os-kmandia-022321.pdf). A honeytoken gives the same kind of signal, and there is nobody you have to ask first.
 
-**Twilio breach (2022).** A phishing campaign compromised employees' credentials and gave the attackers access to internal systems for several days. Honey credentials in internal tooling — and honey URLs in internal docs that the attackers would have browsed during reconnaissance — were among the post-mortem recommendations Twilio published.
+**Twilio breach (2022).** A phishing campaign compromised employees' credentials and gave the attackers access to internal systems for several days. The measures that [Twilio published](https://www.twilio.com/en-us/blog/archive/2022/august-2022-social-engineering-attack) were FIDO2 tokens for all employees, more layers of control in the VPN, fewer functions in its admin tools, shorter token lifetimes, and training. None of them raises an alarm about an attacker who is already in. Honey credentials in internal tooling and honey URLs in internal docs would.
 
-**Uber breach (2022).** A social-engineering compromise of an Uber contractor's account let the attacker pivot to internal admin tools and dump credentials from a PowerShell script that contained a privileged Thycotic password. The attacker reportedly took several hours to escalate, during which honey credentials in the same PowerShell scripts they were combing through would have fired immediately.
+**Uber breach (2022).** A social-engineering compromise of an Uber contractor's account let the attacker pivot to internal admin tools and dump credentials from a PowerShell script that contained a privileged Thycotic password. By their [own account](https://www.bleepingcomputer.com/news/security/uber-hacked-internal-systems-breached-and-vulnerability-reports-stolen/), the attacker found that script on a network share while scanning the internal network. A honey credential in another script on that share would have raised an alert as soon as they tried it.
 
 The pattern: in every case, the attackers spent meaningful time inside the network looking for credentials, files, and infrastructure to pivot through. Every minute of that is a minute a planted honeytoken could fire.
 
@@ -281,11 +281,11 @@ Honeytokens don't map cleanly to ATT&CK because ATT&CK catalogues attacker behav
 | Token | Attacker Techniques Detected |
 |-------|------------------------------|
 | `webbug` | T1213 (Data from Information Repositories) — anyone reading planted internal docs; T1114 (Email Collection) if planted in email |
-| `slowredirect` | T1566.002 (Spearphishing Link triage) — anyone clicking your honey-link; T1190 (Exploit Public-Facing Application) — scanners hitting fake admin URLs |
+| `slowredirect` | T1213 (Data from Information Repositories): anyone who follows a link in a planted document or message; T1595.003 (Active Scanning: Wordlist Scanning): scanners hitting fake admin URLs |
 | `pdf`, `docx` | T1213 (Data from Information Repositories); T1005 (Data from Local System) — anyone exfiltrating planted files |
 | `envfile` | T1552.001 (Credentials in Files) — anyone who found the file and requests the URL in it. Not T1078 (Valid Accounts): nobody notices the fake credentials being tried |
 | `kubeconfig` | T1552.001 (Credentials in Files); T1078.004 (Cloud Accounts); T1613 (Container and Resource Discovery) |
-| `mysql` | T1552.001; T1078; T1110.001 (Brute Force: Password Guessing) — the password-spray after the first failure |
+| `mysql` | T1552.001; T1078; T1110.001 (Brute Force: Password Guessing) — the other passwords tried after the first failure |
 
 A defender mapping their detection coverage against ATT&CK can use this table to claim coverage on credential-access and discovery techniques that other detection sources (EDR, NIDS, SIEM) often miss because the attacker behaviour is too quiet to register on signature- or anomaly-based monitoring.
 
@@ -294,11 +294,11 @@ A defender mapping their detection coverage against ATT&CK can use this table to
 ## Further Reading
 
 - Thinkst Canary product documentation: [https://docs.canary.tools/](https://docs.canary.tools/) — the commercial reference for how this technology gets used in mature environments.
-- Canarytokens (open-source predecessor): [https://canarytokens.org/generate](https://canarytokens.org/generate) — Thinkst's free hosted version, with a wider token catalogue than this project.
+- Canarytokens (open source, released two months after Canary): [https://canarytokens.org/generate](https://canarytokens.org/generate) — Thinkst's free hosted version, with a wider token catalogue than this project.
 - MITRE Engage: [https://engage.mitre.org/matrix/](https://engage.mitre.org/matrix/) — the defensive deception matrix.
-- Honeytokens chapter in *The Cuckoo's Egg* by Clifford Stoll (1989) — the original.
-- "Practical Deception Engineering" by Haroon Meer (talks at BSidesLV and DEFCON over the past decade) — the modern doctrine, from the person who built Thinkst.
-- Verizon 2024 DBIR: [https://www.verizon.com/business/resources/reports/dbir/](https://www.verizon.com/business/resources/reports/dbir/) — annual data on dwell time, breach causes, detection sources.
-- IBM Cost of a Data Breach 2024: [https://www.ibm.com/reports/data-breach](https://www.ibm.com/reports/data-breach) — annual MTTI/MTTD numbers.
+- The invented SDINET files in *The Cuckoo's Egg* by Clifford Stoll (1989) — the original.
+- ["Bring Back the Honeypots"](https://thinkst.com/stuff/bh2015/thinkst_BH_2015_notes.pdf) by Haroon Meer and Marco Slaviero (talk at Black Hat USA 2015, slides with notes) — the modern doctrine, from the person who built Thinkst.
+- Verizon 2024 DBIR: [https://www.verizon.com/business/resources/reports/dbir/](https://www.verizon.com/business/resources/reports/dbir/) — annual data on breach causes, attackers, and attack patterns.
+- IBM Cost of a Data Breach 2024: [https://www.ibm.com/reports/data-breach](https://www.ibm.com/reports/data-breach) — annual MTTI/MTTC numbers (mean time to identify and to contain).
 
 The architecture and code-walkthrough modules ([02 - Architecture](02-ARCHITECTURE.md), [03 - Implementation](03-IMPLEMENTATION.md)) take the theory above and show you exactly how each piece is implemented.

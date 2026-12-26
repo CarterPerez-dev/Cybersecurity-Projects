@@ -100,7 +100,7 @@ redis-cli keys "*"
 Allow different requests to consume different amounts of rate limit "budget." A simple GET might cost 1 point, while an expensive report generation costs 10 points. Clients with 100 points/minute can make 100 simple requests or 10 expensive ones.
 
 **Real world application:**
-OpenAI's API uses this pattern. Different models cost different amounts of "tokens." GPT-4 is more expensive than GPT-3.5. Same concept applies to APIs where some endpoints are computationally expensive.
+OpenAI's API uses this pattern. Its [limits](https://developers.openai.com/api/docs/guides/rate-limits) count tokens per minute as well as requests per minute, so one long prompt can use up as much of the budget as many short ones. Same concept applies to APIs where some endpoints are computationally expensive.
 
 **What you'll learn:**
 - Extending rate limiting beyond simple request counting
@@ -137,7 +137,7 @@ Make cost configurable per endpoint via decorator: `@limiter.limit("100/minute",
 When a client hits rate limits repeatedly, instead of blocking them completely, return a CAPTCHA challenge. If they solve it, allow the request through. Track CAPTCHA success rate per client.
 
 **Real world application:**
-Cloudflare's "I'm Under Attack" mode works this way. Suspicious traffic gets CAPTCHA challenges instead of hard blocks. Reduces false positives (blocking legitimate users) while still stopping bots.
+Cloudflare's [Managed Challenge](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/) works this way. A firewall or rate limiting rule can answer with a challenge page instead of a hard block, and most people pass it without having to do anything. Reduces false positives (blocking legitimate users) while still stopping bots.
 
 **What you'll learn:**
 - Integrating third-party services (hCaptcha, reCAPTCHA)
@@ -166,7 +166,7 @@ Cloudflare's "I'm Under Attack" mode works this way. Suspicious traffic gets CAP
    - If present and valid, skip rate limit check
 
 **Hints:**
-- Use hCaptcha (simpler API than reCAPTCHA)
+- Use hCaptcha (its API is compatible with reCAPTCHA, so you can switch later)
 - Store bypass tokens with 5-minute expiration
 - Track CAPTCHA solve rate: `captcha_solved / captcha_presented`
 
@@ -591,7 +591,7 @@ Export rate limiting metrics to Prometheus for visualization in Grafana. Track r
 **Watch out for:**
 - High cardinality labels (don't include user IDs in labels, use <10 unique values per label)
 - Metric name conventions (use underscores, suffix with unit)
-- Performance impact (prometheus_client is fast but not free, adds ~50μs per metric update)
+- Performance impact (prometheus_client is fast but not free, adds ~1μs per metric update)
 
 ### Deploy to Kubernetes
 

@@ -221,7 +221,7 @@ Should show both successful and failed queries with latency measurements.
 Track distribution of packet sizes and generate histogram chart. Useful for detecting unusual traffic patterns.
 
 **Real world application:**
-Packet size distributions reveal application types. VoIP has consistent small packets. File transfers have large packets. DDoS attacks often use specific sizes (tiny for amplification, large for volumetric).
+Packet size distributions reveal application types. VoIP has consistent small packets. File transfers have large packets. DDoS attacks often use specific sizes (tiny for SYN floods, large for amplification attacks).
 
 **What you'll learn:**
 - Histogram generation with bins
@@ -668,10 +668,10 @@ def encrypt_pcap(filepath: Path, password: str):
 - Verify password required for decryption
 - Check that weak passwords are rejected
 
-### Challenge: Pass CIS Benchmark Checklist
+### Challenge: Apply the CIS Controls
 
 **The goal:**
-Make this project compliant with relevant CIS (Center for Internet Security) controls for network monitoring tools.
+Apply the CIS (Center for Internet Security) Controls that fit a tool like this one, such as number 8, Audit Log Management, and number 16, Application Software Security.
 
 **Current gaps:**
 
@@ -856,7 +856,7 @@ Track your progress:
 
 **Security:**
 - [ ] PCAP Encryption
-- [ ] CIS Benchmark Compliance
+- [ ] CIS Controls
 
 **Integration:**
 - [ ] SIEM Integration
@@ -878,7 +878,7 @@ Use the concepts you learned here to build:
 Compare your implementation to production tools:
 - **Wireshark/tshark** - Look at display filters vs BPF, protocol dissectors
 - **Zeek (formerly Bro)** - Study event-driven architecture, script extensibility
-- **Suricata** - Examine multi-threading approach, GPU acceleration
+- **Suricata** - Examine multi-threading approach, capture through AF_PACKET or DPDK
 
 Read their code, understand their tradeoffs, steal their good ideas.
 
