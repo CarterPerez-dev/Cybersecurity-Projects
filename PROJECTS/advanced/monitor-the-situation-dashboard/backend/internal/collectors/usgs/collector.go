@@ -23,8 +23,7 @@ type Fetcher interface {
 }
 
 type Repository interface {
-	Upsert(ctx context.Context, row Row) error
-	KnownIDs(ctx context.Context, ids []string) (map[string]bool, error)
+	Upsert(ctx context.Context, row Row) (changed bool, err error)
 }
 
 type Emitter interface {
@@ -84,17 +83,7 @@ func (c *Collector) tick(ctx context.Context) {
 		return
 	}
 
-	ids := make([]string, 0, len(feed.Features))
-	for _, f := range feed.Features {
-		ids = append(ids, f.ID)
-	}
-	known, err := c.cfg.Repo.KnownIDs(ctx, ids)
-	if err != nil {
-		c.logger.Warn("usgs known ids", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		return
-	}
-
+	var failed error
 	emitted := int64(0)
 	now := time.Now().UTC()
 	for _, f := range feed.Features {
@@ -109,11 +98,13 @@ func (c *Collector) tick(ctx context.Context) {
 			DepthKm:    coord(f.Geometry.Coordinates, 2),
 			Payload:    raw,
 		}
-		if err := c.cfg.Repo.Upsert(ctx, row); err != nil {
+		changed, err := c.cfg.Repo.Upsert(ctx, row)
+		if err != nil {
 			c.logger.Warn("usgs upsert", "id", row.ID, "err", err)
+			failed = err
 			continue
 		}
-		if known[f.ID] {
+		if !changed {
 			continue
 		}
 		c.cfg.Emitter.Emit(events.Event{
@@ -123,6 +114,10 @@ func (c *Collector) tick(ctx context.Context) {
 			Payload:   json.RawMessage(raw),
 		})
 		emitted++
+	}
+	if failed != nil {
+		c.cfg.State.RecordError(ctx, Name, failed.Error())
+		return
 	}
 	c.cfg.State.RecordSuccess(ctx, Name, emitted)
 }

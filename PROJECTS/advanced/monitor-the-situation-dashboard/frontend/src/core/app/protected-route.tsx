@@ -32,7 +32,9 @@ export function ProtectedRoute({
     return <div>Loading…</div>
   }
 
-  if (!isAuthenticated || hydrationFailed) {
+  // A failed /auth/me alone does not end the session: the API client signs the
+  // user out when the backend rejects the refresh token.
+  if (!isAuthenticated || (hydrationFailed && user === null)) {
     return (
       <Navigate
         to={redirectTo}

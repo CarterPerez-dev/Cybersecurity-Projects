@@ -6,13 +6,18 @@ package snapshot_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
 
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/bus"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/snapshot"
 )
@@ -69,21 +74,132 @@ func TestStore_PutLatestAndGetAll(t *testing.T) {
 	require.Equal(t, "2026-05-01T00:00:00Z", hb["ts"])
 }
 
-func TestStorePersister_SavesEventPayload(t *testing.T) {
+func startPersister(
+	t *testing.T,
+	store *snapshot.Store,
+	log io.Writer,
+) *snapshot.Persister {
+	t.Helper()
+	persister := snapshot.NewPersister(
+		store, slog.New(slog.NewTextHandler(log, nil)))
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() { stopped <- persister.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		require.ErrorIs(t, <-stopped, context.Canceled)
+	})
+	return persister
+}
+
+func requireSnapshot(t *testing.T, store *snapshot.Store, want string) {
+	t.Helper()
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		all, err := store.GetAll(t.Context())
+		require.NoError(c, err)
+		got, err := json.Marshal(all)
+		require.NoError(c, err)
+		require.JSONEq(c, want, string(got))
+	}, 20*time.Second, 5*time.Millisecond)
+}
+
+func price(symbol string, dollars int) events.Event {
+	return events.Event{
+		Topic: events.TopicCoinbasePrice,
+		Payload: json.RawMessage(
+			fmt.Sprintf(`{"symbol":%q,"price":"%d"}`, symbol, dollars)),
+	}
+}
+
+func TestPersister_NobodyWaitsForAHangingRedis(t *testing.T) {
+	const moreThanAnyBuffer = 600
 	rdb := startRedis(t)
 	store := snapshot.NewStore(rdb)
-	persister := snapshot.StorePersister{Store: store}
+	eventBus := bus.New(bus.Config{
+		Persister: startPersister(t, store, io.Discard),
+	})
+	delivered := eventBus.Subscribe()
+	go func() { _ = eventBus.Run(t.Context()) }()
 
-	ctx := context.Background()
-	ev := events.Event{
-		Topic:     events.TopicHeartbeat,
-		Timestamp: time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC),
-		Source:    "heartbeat",
-		Payload:   map[string]string{"ts": "2026-05-01T00:00:00Z"},
+	require.NoError(t,
+		rdb.Do(t.Context(), "CLIENT", "PAUSE", 60_000, "WRITE").Err())
+	for i := range moreThanAnyBuffer {
+		for _, ev := range []events.Event{
+			{
+				Topic:   events.TopicISSPosition,
+				Payload: map[string]int{"latitude": i},
+			},
+			price("BTC-USD", i),
+			price("ETH-USD", i),
+		} {
+			eventBus.Emit(ev)
+			select {
+			case <-delivered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("an event waits for Redis")
+			}
+		}
 	}
-	require.NoError(t, persister.Save(ctx, ev))
+	require.NoError(t, rdb.Do(t.Context(), "CLIENT", "UNPAUSE").Err())
 
-	all, err := store.GetAll(ctx)
-	require.NoError(t, err)
-	require.Contains(t, all, string(events.TopicHeartbeat))
+	last := moreThanAnyBuffer - 1
+	requireSnapshot(t, store, fmt.Sprintf(`{
+		"iss_position": {"latitude": %d},
+		"coinbase_price": {"BTC-USD": %s, "ETH-USD": %s}
+	}`, last, price("BTC-USD", last).Payload, price("ETH-USD", last).Payload))
+}
+
+type heldLog struct {
+	line   chan string
+	resume chan struct{}
+}
+
+func (l heldLog) Write(line []byte) (int, error) {
+	l.line <- string(line)
+	<-l.resume
+	return len(line), nil
+}
+
+func TestPersister_KeepsWhatRedisRefusedUnlessANewerEventCame(t *testing.T) {
+	const maxMemory = "maxmemory"
+	rdb := startRedis(t)
+	store := snapshot.NewStore(rdb)
+	for name, tc := range map[string]struct {
+		next events.Topic
+		want string
+	}{
+		"event of another topic": {
+			next: events.TopicHeartbeat,
+			want: `{"scan_firehose":{"n":1},"heartbeat":{"n":2}}`,
+		},
+		"newer event of the same topic": {
+			next: events.TopicScanFirehose,
+			want: `{"scan_firehose":{"n":2}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, rdb.FlushAll(t.Context()).Err())
+			log := heldLog{make(chan string), make(chan struct{})}
+			persister := startPersister(t, store, log)
+
+			require.NoError(t, rdb.ConfigSet(t.Context(), maxMemory, "1").Err())
+			persister.Save(events.TopicScanFirehose, []byte(`{"n":1}`))
+			require.Contains(t, <-log.line, events.TopicScanFirehose)
+			persister.Save(tc.next, []byte(`{"n":2}`))
+			require.NoError(t, rdb.ConfigSet(t.Context(), maxMemory, "0").Err())
+			close(log.resume)
+
+			requireSnapshot(t, store, tc.want)
+		})
+	}
+}
+
+func TestPersister_IgnoresAPriceWithoutASymbol(t *testing.T) {
+	store := snapshot.NewStore(startRedis(t))
+	persister := startPersister(t, store, io.Discard)
+
+	persister.Save(events.TopicCoinbasePrice, []byte(`{"price":"1"}`))
+	persister.Save(events.TopicHeartbeat, []byte(`{"n":1}`))
+
+	requireSnapshot(t, store, `{"heartbeat":{"n":1}}`)
 }

@@ -11,7 +11,6 @@ export const spaceWeatherDataSchema = z.object({
   xray_class: z.string().optional(),
   xray_flux: z.number().optional(),
   ts: z.string().optional(),
-  pushed: z.number().optional(),
 })
 
 export type SpaceWeatherData = z.infer<typeof spaceWeatherDataSchema>
@@ -19,9 +18,13 @@ export type SpaceWeatherData = z.infer<typeof spaceWeatherDataSchema>
 export const wikiItnSchema = z.object({
   slug: z.string(),
   text: z.string(),
+  occurred_at: z.string(),
 })
 
 export type WikiItn = z.infer<typeof wikiItnSchema>
+
+export const articleUrl = (headline: WikiItn): string =>
+  `https://en.wikipedia.org/wiki/${headline.slug}`
 
 export const gdeltSpikeSchema = z.object({
   theme: z.string(),

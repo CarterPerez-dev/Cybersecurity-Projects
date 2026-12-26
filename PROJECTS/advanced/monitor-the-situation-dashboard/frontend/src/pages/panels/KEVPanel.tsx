@@ -1,23 +1,16 @@
 // ©AngelaMos | 2026
 // KEVPanel.tsx
 
-import { useKevData } from '@/api/hooks'
-import { useFreshness } from '@/stores/freshness'
+import { useCollectorStatus, useKevData } from '@/api/hooks'
 import styles from './KEVPanel.module.scss'
 import { Panel } from './Panel'
 
 const KEV_ROW_LIMIT = 6
-const STALE_AFTER_MS = 86_400_000
 
 export function KEVPanel(): React.ReactElement {
   const { items } = useKevData()
+  const { isStale, lastTickAt } = useCollectorStatus('kev')
   const recent = items.slice(0, KEV_ROW_LIMIT)
-
-  const lastTickAt = useFreshness((s) => s.ts.kev)
-  const isStale =
-    items.length === 0
-      ? undefined
-      : lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
 
   return (
     <Panel

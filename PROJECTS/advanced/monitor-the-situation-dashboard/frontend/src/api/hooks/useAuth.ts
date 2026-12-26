@@ -23,7 +23,7 @@ import {
   type UserResponse,
 } from '@/api/types'
 import { API_ENDPOINTS, QUERY_KEYS, ROUTES } from '@/config'
-import { apiClient, QUERY_STRATEGIES } from '@/core/api'
+import { apiClient, describeFailure, QUERY_STRATEGIES } from '@/core/api'
 import { useAuthStore } from '@/core/lib'
 
 export const authQueries = {
@@ -175,39 +175,7 @@ export const useChangePassword = (): UseMutationResult<
       toast.success(AUTH_SUCCESS_MESSAGES.PASSWORD_CHANGED)
     },
     onError: (error: Error): void => {
-      const message =
-        error instanceof AuthResponseError
-          ? error.message
-          : 'Failed to change password'
-      toast.error(message)
+      toast.error(describeFailure('Failed to change password', error))
     },
   })
-}
-
-export const useRefreshAuth = (): (() => Promise<void>) => {
-  const queryClient = useQueryClient()
-  const { login, logout } = useAuthStore()
-
-  return async (): Promise<void> => {
-    try {
-      const response = await apiClient.post<unknown>(
-        API_ENDPOINTS.AUTH.REFRESH,
-        {}
-      )
-      const data: unknown = response.data
-
-      if (!isValidTokenWithUserResponse(data)) {
-        throw new AuthResponseError(
-          AUTH_ERROR_MESSAGES.INVALID_TOKEN_RESPONSE,
-          API_ENDPOINTS.AUTH.REFRESH
-        )
-      }
-
-      login(data.user, data.tokens.access_token)
-      queryClient.setQueryData(authQueries.me(), data.user)
-    } catch {
-      logout()
-      queryClient.removeQueries({ queryKey: authQueries.all() })
-    }
-  }
 }

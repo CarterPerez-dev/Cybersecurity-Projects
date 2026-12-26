@@ -79,10 +79,7 @@ func (h *Handler) clearRefreshCookie(w http.ResponseWriter) {
 	})
 }
 
-func (h *Handler) refreshTokenFromRequest(r *http.Request, body string) string {
-	if body != "" {
-		return body
-	}
+func refreshTokenFromCookie(r *http.Request) string {
 	if c, err := r.Cookie(refreshCookieName); err == nil {
 		return c.Value
 	}
@@ -180,15 +177,9 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
-	var req RefreshRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		// Body may be empty when frontend uses cookie-only flow.
-		req = RefreshRequest{}
-	}
-
-	refreshToken := h.refreshTokenFromRequest(r, req.RefreshToken)
+	refreshToken := refreshTokenFromCookie(r)
 	if refreshToken == "" {
-		core.BadRequest(w, "refresh_token required (cookie or body)")
+		core.BadRequest(w, "refresh token cookie is missing")
 		return
 	}
 
@@ -242,12 +233,6 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req RefreshRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		req = RefreshRequest{}
-	}
-	refreshToken := h.refreshTokenFromRequest(r, req.RefreshToken)
-
 	var jti string
 	var expiresAt time.Time
 	if claims := middleware.GetClaims(r.Context()); claims != nil {
@@ -257,7 +242,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.service.Logout(
 		r.Context(),
-		refreshToken,
+		refreshTokenFromCookie(r),
 		userID,
 		jti,
 		expiresAt,
@@ -363,10 +348,7 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		req.NewPassword,
 	); err != nil {
 		if errors.Is(err, ErrInvalidCredentials) {
-			core.JSONError(
-				w,
-				core.UnauthorizedError("current password is incorrect"),
-			)
+			core.Forbidden(w, "current password is incorrect")
 			return
 		}
 		core.InternalServerError(w, err)

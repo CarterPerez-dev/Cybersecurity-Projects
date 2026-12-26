@@ -22,7 +22,7 @@ type Fetcher interface {
 }
 
 type Repository interface {
-	Insert(ctx context.Context, row Row) error
+	Upsert(ctx context.Context, row Row) error
 	KnownIDs(ctx context.Context, ids []string) (map[string]bool, error)
 }
 
@@ -97,14 +97,11 @@ func (c *Collector) tick(ctx context.Context) {
 		return
 	}
 
+	var failed error
 	now := time.Now().UTC()
 	emitted := int64(0)
 	for _, v := range vs {
 		id := v.ID()
-		if known[id] {
-			continue
-		}
-
 		raw, _ := json.Marshal(v)
 		row := Row{
 			ID:           id,
@@ -116,8 +113,12 @@ func (c *Collector) tick(ctx context.Context) {
 			Payload:      raw,
 		}
 
-		if err := c.cfg.Repo.Insert(ctx, row); err != nil {
-			c.logger.Warn("ransomware insert", "id", id, "err", err)
+		if err := c.cfg.Repo.Upsert(ctx, row); err != nil {
+			c.logger.Warn("ransomware upsert", "id", id, "err", err)
+			failed = err
+			continue
+		}
+		if known[id] {
 			continue
 		}
 
@@ -128,6 +129,10 @@ func (c *Collector) tick(ctx context.Context) {
 			Payload:   json.RawMessage(raw),
 		})
 		emitted++
+	}
+	if failed != nil {
+		c.cfg.State.RecordError(ctx, Name, failed.Error())
+		return
 	}
 	c.cfg.State.RecordSuccess(ctx, Name, emitted)
 }

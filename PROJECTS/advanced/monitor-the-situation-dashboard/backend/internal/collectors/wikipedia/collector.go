@@ -5,8 +5,6 @@ package wikipedia
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"time"
@@ -17,7 +15,6 @@ import (
 const (
 	Name                = "wikipedia"
 	defaultWikiInterval = 5 * time.Minute
-	idHashBytes         = 16
 )
 
 type Fetcher interface {
@@ -25,9 +22,11 @@ type Fetcher interface {
 }
 
 type Repository interface {
-	RememberRevID(ctx context.Context, revID int64) error
-	LastRevID(ctx context.Context) (int64, bool, error)
-	Insert(ctx context.Context, e Entry) error
+	StoreRevision(
+		ctx context.Context,
+		revID int64,
+		headlines []Headline,
+	) (changed []Headline, err error)
 }
 
 type Emitter interface {
@@ -87,52 +86,36 @@ func (c *Collector) tick(ctx context.Context) {
 		return
 	}
 
-	last, found, err := c.cfg.Repo.LastRevID(ctx)
+	now := time.Now().UTC()
+	changed, err := c.cfg.Repo.StoreRevision(
+		ctx, resp.RevID, headlines(ParseEntries(resp.HTML), now))
 	if err != nil {
-		c.logger.Warn("wikipedia revid lookup", "err", err)
+		c.logger.Warn("wikipedia store", "err", err)
 		c.cfg.State.RecordError(ctx, Name, err.Error())
 		return
 	}
-	if found && last == resp.RevID {
-		c.cfg.State.RecordSuccess(ctx, Name, 0)
-		return
-	}
-
-	entries := ParseEntries(resp.HTML)
-	now := time.Now().UTC()
-	emitted := int64(0)
-	for _, e := range entries {
-		id := entryID(e)
-		body, _ := json.Marshal(map[string]any{
-			"text": e.Text,
-			"slug": e.ArticleSlug,
-		})
-		entry := Entry{
-			ID:         id,
-			Headline:   e.Text,
-			OccurredAt: now,
-			Payload:    body,
-		}
-		if err := c.cfg.Repo.Insert(ctx, entry); err != nil {
-			c.logger.Warn("wikipedia insert", "id", id, "err", err)
-			continue
-		}
+	for _, headline := range changed {
+		body, _ := json.Marshal(headline)
 		c.cfg.Emitter.Emit(events.Event{
 			Topic:     events.TopicWikipediaITN,
 			Timestamp: now,
 			Source:    Name,
 			Payload:   json.RawMessage(body),
 		})
-		emitted++
 	}
-
-	if err := c.cfg.Repo.RememberRevID(ctx, resp.RevID); err != nil {
-		c.logger.Warn("wikipedia remember revid", "err", err)
-	}
-	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+	c.cfg.State.RecordSuccess(ctx, Name, int64(len(changed)))
 }
 
-func entryID(e ITNEntry) string {
-	h := sha256.Sum256([]byte(e.Text + "|" + e.ArticleSlug))
-	return hex.EncodeToString(h[:idHashBytes])
+// The page lists the newest headline first and gives no times. So each one
+// gets a time one millisecond before the one above it.
+func headlines(entries []ITNEntry, now time.Time) []Headline {
+	out := make([]Headline, 0, len(entries))
+	for position, e := range entries {
+		out = append(out, Headline{
+			Slug:       e.ArticleSlug,
+			Text:       e.Text,
+			OccurredAt: now.Add(-time.Duration(position) * time.Millisecond),
+		})
+	}
+	return out
 }

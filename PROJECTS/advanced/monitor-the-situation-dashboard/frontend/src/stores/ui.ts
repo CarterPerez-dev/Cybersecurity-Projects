@@ -2,10 +2,11 @@
 // ui.ts
 
 import { create } from 'zustand'
+import { upsertById } from '@/lib/upsertById'
 
 export interface AlertState {
+  id: string
   message: string
-  severity: 'info' | 'warn'
 }
 
 interface UIStore {
@@ -13,7 +14,7 @@ interface UIStore {
   setPresentationMode: (on: boolean) => void
   togglePresentationMode: () => void
 
-  currentAlert: AlertState | null
+  alerts: AlertState[]
   showAlert: (a: AlertState) => void
   dismissAlert: () => void
 
@@ -28,9 +29,9 @@ export const useUIStore = create<UIStore>((set) => ({
   togglePresentationMode: () =>
     set((s) => ({ presentationMode: !s.presentationMode })),
 
-  currentAlert: null,
-  showAlert: (a) => set({ currentAlert: a }),
-  dismissAlert: () => set({ currentAlert: null }),
+  alerts: [],
+  showAlert: (a) => set(({ alerts }) => ({ alerts: upsertById(alerts, a) })),
+  dismissAlert: () => set(({ alerts }) => ({ alerts: alerts.slice(1) })),
 
   aboutOpen: false,
   openAbout: () => set({ aboutOpen: true }),

@@ -12,10 +12,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
+)
+
+const (
+	linkCommand   = "/start"
+	linkCodeBytes = 16
 )
 
 type Service struct {
@@ -71,16 +77,22 @@ func (s *Service) ListChannels(
 	}
 
 	if tw != nil {
-		resp.Telegram = TelegramStatusResponse{
-			Configured:  true,
-			Linked:      tw.IsLinked(),
-			PendingLink: tw.PendingLink,
-			WebhookURL:  s.webhookURL(tw.WebhookUUID),
-			CreatedAt:   tw.CreatedAt,
-		}
+		resp.Telegram = s.telegramStatus(tw)
 	}
 
 	return resp, nil
+}
+
+func (s *Service) telegramStatus(tw *TelegramWebhook) TelegramStatusResponse {
+	return TelegramStatusResponse{
+		Configured:  true,
+		Linked:      tw.IsLinked(),
+		PendingLink: tw.PendingLink,
+		Invalid:     tw.Invalid,
+		LinkCode:    tw.LinkCode,
+		WebhookURL:  s.webhookURL(tw.WebhookUUID),
+		CreatedAt:   tw.CreatedAt,
+	}
 }
 
 func (s *Service) CreateChannel(
@@ -88,6 +100,9 @@ func (s *Service) CreateChannel(
 	userID string,
 	req CreateChannelRequest,
 ) (*ChannelResponse, error) {
+	if err := validateWebhookURL(req.Type, req.WebhookURL); err != nil {
+		return nil, err
+	}
 	cfg := webhookChannelConfig{WebhookURL: req.WebhookURL}
 
 	raw, err := json.Marshal(cfg)
@@ -133,6 +148,13 @@ func (s *Service) TestChannel(
 	ctx context.Context,
 	id, userID string,
 ) error {
+	return s.sendToChannel(ctx, id, userID, testMessage)
+}
+
+func (s *Service) sendToChannel(
+	ctx context.Context,
+	id, userID, text string,
+) error {
 	ch, err := s.repo.GetChannel(ctx, id, userID)
 	if err != nil {
 		return err
@@ -144,17 +166,36 @@ func (s *Service) TestChannel(
 	}
 
 	var cfg webhookChannelConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	if err = json.Unmarshal(raw, &cfg); err != nil {
 		return fmt.Errorf("unmarshal channel config: %w", err)
 	}
 
 	switch ch.Type {
 	case ChannelTypeSlack:
-		return s.sender.TestSlack(ctx, cfg.WebhookURL)
+		err = s.sender.SendSlack(ctx, cfg.WebhookURL, text)
 	case ChannelTypeDiscord:
-		return s.sender.TestDiscord(ctx, cfg.WebhookURL)
+		err = s.sender.SendDiscord(ctx, cfg.WebhookURL, text)
 	default:
 		return fmt.Errorf("unsupported channel type: %s", ch.Type)
+	}
+	s.updateInvalid(ch.Invalid, err, func(invalid bool) error {
+		return s.repo.SetChannelInvalid(ctx, ch.ID, invalid)
+	})
+	return err
+}
+
+func (s *Service) updateInvalid(
+	invalid bool,
+	sendErr error,
+	save func(invalid bool) error,
+) {
+	refused := isRefusal(sendErr)
+	if refused == invalid || (sendErr != nil && !refused) {
+		return
+	}
+	if err := save(refused); err != nil {
+		s.logger.Warn("failed to update a notification channel",
+			"invalid", refused, "error", err)
 	}
 }
 
@@ -173,6 +214,10 @@ func (s *Service) RegisterTelegram(
 	if err != nil {
 		return nil, fmt.Errorf("generate secret token: %w", err)
 	}
+	linkCode, err := randomHex(linkCodeBytes)
+	if err != nil {
+		return nil, fmt.Errorf("generate link code: %w", err)
+	}
 
 	tw := &TelegramWebhook{
 		UserID:        userID,
@@ -181,6 +226,7 @@ func (s *Service) RegisterTelegram(
 		BotTokenEnc:   encToken,
 		BotTokenNonce: nonce,
 		PendingLink:   true,
+		LinkCode:      &linkCode,
 	}
 
 	if err := s.repo.UpsertTelegramWebhook(ctx, tw); err != nil {
@@ -204,6 +250,7 @@ func (s *Service) RegisterTelegram(
 	return &RegisterTelegramResponse{
 		WebhookURL:        wURL,
 		WebhookRegistered: webhookRegistered,
+		LinkCode:          linkCode,
 	}, nil
 }
 
@@ -219,13 +266,8 @@ func (s *Service) GetTelegramStatus(
 		return nil, err
 	}
 
-	return &TelegramStatusResponse{
-		Configured:  true,
-		Linked:      tw.IsLinked(),
-		PendingLink: tw.PendingLink,
-		WebhookURL:  s.webhookURL(tw.WebhookUUID),
-		CreatedAt:   tw.CreatedAt,
-	}, nil
+	status := s.telegramStatus(tw)
+	return &status, nil
 }
 
 func (s *Service) UnlinkTelegram(ctx context.Context, userID string) error {
@@ -253,6 +295,13 @@ func (s *Service) UnlinkTelegram(ctx context.Context, userID string) error {
 }
 
 func (s *Service) TestTelegram(ctx context.Context, userID string) error {
+	return s.sendToTelegram(ctx, userID, testMessage)
+}
+
+func (s *Service) sendToTelegram(
+	ctx context.Context,
+	userID, text string,
+) error {
 	tw, err := s.repo.GetTelegramWebhook(ctx, userID)
 	if errors.Is(err, core.ErrNotFound) {
 		return fmt.Errorf(
@@ -265,8 +314,8 @@ func (s *Service) TestTelegram(ctx context.Context, userID string) error {
 	}
 
 	if !tw.IsLinked() {
-		return fmt.Errorf(
-			"telegram not linked yet: send any message to your bot first",
+		return core.ValidationError(
+			"telegram not linked yet: send the link code to your bot first",
 		)
 	}
 
@@ -275,7 +324,11 @@ func (s *Service) TestTelegram(ctx context.Context, userID string) error {
 		return fmt.Errorf("decrypt bot token: %w", err)
 	}
 
-	return s.sender.TestTelegram(ctx, string(botToken), *tw.ChatID)
+	err = s.sender.SendTelegram(ctx, string(botToken), *tw.ChatID, text)
+	s.updateInvalid(tw.Invalid, err, func(invalid bool) error {
+		return s.repo.SetTelegramInvalid(ctx, tw.WebhookUUID, invalid)
+	})
+	return err
 }
 
 func (s *Service) HandleTelegramUpdate(
@@ -301,13 +354,24 @@ func (s *Service) HandleTelegramUpdate(
 	if update.Message == nil {
 		return nil
 	}
-
-	chatID := update.Message.Chat.ID
-	if chatID == 0 {
+	code, ok := parseLinkCode(update.Message.Text)
+	if !ok {
 		return nil
 	}
+	return s.repo.LinkTelegramChat(
+		ctx,
+		webhookUUID,
+		code,
+		update.Message.Chat.ID,
+	)
+}
 
-	return s.repo.UpdateTelegramChatID(ctx, webhookUUID, chatID)
+// In a group, Telegram puts the name of the bot behind the command:
+// "/start@the_bot <code>".
+func parseLinkCode(text string) (string, bool) {
+	command, code, found := strings.Cut(strings.TrimSpace(text), " ")
+	command, _, _ = strings.Cut(command, "@")
+	return strings.TrimSpace(code), found && command == linkCommand
 }
 
 func (s *Service) webhookURL(webhookUUID string) string {

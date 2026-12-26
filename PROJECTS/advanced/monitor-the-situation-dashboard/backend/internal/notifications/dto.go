@@ -17,6 +17,8 @@ type TelegramStatusResponse struct {
 	Configured        bool      `json:"configured"`
 	Linked            bool      `json:"linked"`
 	PendingLink       bool      `json:"pending_link"`
+	Invalid           bool      `json:"invalid"`
+	LinkCode          *string   `json:"link_code,omitempty"`
 	WebhookURL        string    `json:"webhook_url,omitempty"`
 	WebhookRegistered bool      `json:"webhook_registered"`
 	CreatedAt         time.Time `json:"created_at,omitempty"`
@@ -25,6 +27,7 @@ type TelegramStatusResponse struct {
 type RegisterTelegramResponse struct {
 	WebhookURL        string `json:"webhook_url"`
 	WebhookRegistered bool   `json:"webhook_registered"`
+	LinkCode          string `json:"link_code"`
 }
 
 type ChannelListResponse struct {
@@ -49,6 +52,7 @@ type webhookChannelConfig struct {
 type telegramUpdate struct {
 	UpdateID int64 `json:"update_id"`
 	Message  *struct {
+		Text string `json:"text"`
 		Chat struct {
 			ID int64 `json:"id"`
 		} `json:"chat"`

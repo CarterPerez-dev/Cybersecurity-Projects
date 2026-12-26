@@ -5,6 +5,7 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 type CollectorState string
 
 const (
+	StatePending  CollectorState = "pending"
 	StateHealthy  CollectorState = "healthy"
 	StateDegraded CollectorState = "degraded"
 )
@@ -82,26 +84,15 @@ func (r *Repo) RecordError(ctx context.Context, name, errMsg string) {
 	}
 }
 
-func (r *Repo) Get(ctx context.Context, name string) (Row, bool, error) {
-	var row Row
-	err := r.db.GetContext(ctx, &row, `
-		SELECT name, state, last_success_at, last_error_at, last_error,
-		       last_event_count, updated_at
-		  FROM collector_state WHERE name = $1`, name)
-	if err != nil {
-		return Row{}, false, err
-	}
-	return row, true, nil
-}
-
 func (r *Repo) All(ctx context.Context) ([]Row, error) {
 	var rows []Row
 	err := r.db.SelectContext(ctx, &rows, `
-		SELECT name, state, last_success_at, last_error_at, last_error,
+		SELECT name, state, last_success_at, last_error_at,
+		       COALESCE(last_error, '') AS last_error,
 		       last_event_count, updated_at
 		  FROM collector_state ORDER BY name`)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list collector states: %w", err)
 	}
 	return rows, nil
 }

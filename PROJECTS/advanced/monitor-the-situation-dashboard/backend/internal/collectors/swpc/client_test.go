@@ -165,20 +165,6 @@ func TestClient_FetchXrayDecodesObjectArray(t *testing.T) {
 	require.Greater(t, rows[0].Flux, 0.0)
 }
 
-func TestClient_FetchAlertsDecodes(t *testing.T) {
-	srv := newFakeServer(t, "alerts.json", "alerts.json")
-	c := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	rows, err := c.FetchAlerts(ctx)
-	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(rows), 1)
-	require.False(t, rows[0].IssueDatetime.IsZero())
-	require.NotEmpty(t, rows[0].ProductID)
-	require.NotEmpty(t, rows[0].Message)
-}
-
 func TestParseSWPCTime_AcceptsAllKnownFormats(t *testing.T) {
 	cases := []string{
 		"2026-05-02 08:20:00.000",

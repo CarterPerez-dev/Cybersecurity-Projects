@@ -70,3 +70,22 @@ func TestLimiter_OpensBreakerOnRepeatedFailures(t *testing.T) {
 	)
 	require.ErrorIs(t, err, gobreaker.ErrOpenState)
 }
+
+func TestLimiter_AnOpenBreakerAnswersBeforeTheRateAllowsACall(t *testing.T) {
+	lim := ratelimit.New[string](ratelimit.Config{
+		Name:                     "test-open",
+		Rate:                     rate.Every(time.Hour),
+		Burst:                    1,
+		ConsecutiveFailureBudget: 1,
+		BreakerTimeout:           time.Hour,
+	})
+	failure := errors.New("upstream broken")
+	fail := func(context.Context) (string, error) { return "", failure }
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	_, err := lim.Do(ctx, fail)
+	require.ErrorIs(t, err, failure)
+	_, err = lim.Do(ctx, fail)
+	require.ErrorIs(t, err, gobreaker.ErrOpenState)
+}

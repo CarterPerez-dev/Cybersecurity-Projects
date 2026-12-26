@@ -9,50 +9,14 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/dshield"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
-func setupDB(t *testing.T) *sqlx.DB {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-
-	pg, err := postgres.Run(ctx, "postgres:17-alpine",
-		postgres.WithDatabase("monitor"),
-		postgres.WithUsername("monitor"),
-		postgres.WithPassword("monitor"),
-		postgres.BasicWaitStrategies(),
-	)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = pg.Terminate(context.Background()) })
-
-	dsn, err := pg.ConnectionString(ctx, "sslmode=disable")
-	require.NoError(t, err)
-
-	db, err := sqlx.ConnectContext(ctx, "pgx", dsn)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-
-	_, err = db.ExecContext(ctx, `
-		CREATE TABLE dshield_snapshots (
-			ts      timestamptz NOT NULL,
-			kind    text NOT NULL,
-			payload jsonb NOT NULL,
-			PRIMARY KEY (ts, kind)
-		)`)
-	require.NoError(t, err)
-	return db
-}
-
 func TestRepo_PutSnapshotAndReadLatest(t *testing.T) {
-	db := setupDB(t)
-	repo := dshield.NewRepo(db)
+	repo := dshield.NewRepo(testdb.New(t))
 	ctx := context.Background()
 
 	ts := time.Now().UTC().Truncate(time.Second)
@@ -69,8 +33,7 @@ func TestRepo_PutSnapshotAndReadLatest(t *testing.T) {
 }
 
 func TestRepo_PutSnapshotIsIdempotentOnConflict(t *testing.T) {
-	db := setupDB(t)
-	repo := dshield.NewRepo(db)
+	repo := dshield.NewRepo(testdb.New(t))
 	ctx := context.Background()
 
 	ts := time.Now().UTC().Truncate(time.Second)
@@ -87,8 +50,7 @@ func TestRepo_PutSnapshotIsIdempotentOnConflict(t *testing.T) {
 }
 
 func TestRepo_LatestByKindIsOrderedDesc(t *testing.T) {
-	db := setupDB(t)
-	repo := dshield.NewRepo(db)
+	repo := dshield.NewRepo(testdb.New(t))
 	ctx := context.Background()
 
 	t1 := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)

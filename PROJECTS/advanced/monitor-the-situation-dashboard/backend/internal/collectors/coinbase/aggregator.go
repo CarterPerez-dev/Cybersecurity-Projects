@@ -3,7 +3,18 @@
 
 package coinbase
 
-import "time"
+import (
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+type Tick struct {
+	Symbol    string
+	TS        time.Time
+	Price     decimal.Decimal
+	Volume24h decimal.Decimal
+}
 
 type Aggregator struct {
 	open map[string]MinuteBar

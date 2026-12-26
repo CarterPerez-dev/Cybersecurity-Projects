@@ -7,7 +7,7 @@
 
 ## What This Is
 
-A real-time situational awareness dashboard that fuses eleven live intelligence feeds (mass-scan firehose, BGP hijacks, internet outages, fresh CVEs with EPSS scoring, CISA KEV diff, ransomware victim leak posts, M2.5+ earthquakes, NOAA space weather, ISS orbital track, Wikipedia ITN, GDELT spikes, plus BTC/ETH ticks) into a single SOC view. A single Go binary runs every collector as an `errgroup` goroutine, feeds events through an in-process bus, and fans them out to browsers over WebSocket.
+A real-time situational awareness dashboard that fuses eleven live intelligence feeds (mass-scan firehose, BGP hijacks, internet outages, fresh CVEs with EPSS scoring, CISA KEV diff, ransomware victim leak posts, M2.5+ earthquakes, NOAA space weather, ISS position, Wikipedia ITN, GDELT spikes, plus BTC/ETH ticks) into a single SOC view. A single Go binary runs every collector as an `errgroup` goroutine, feeds events through an in-process bus, and fans them out to browsers over WebSocket.
 
 The phrase "monitoring the situation" started as a Twitter/X meme in mid-2025. This is the build that actually monitors the situation.
 
@@ -15,11 +15,11 @@ The phrase "monitoring the situation" started as a Twitter/X meme in mid-2025. T
 
 Most "dashboards" you see are static Grafana charts pointed at one Prometheus job. Real situational awareness, the kind a SOC actually uses, requires fusing wildly different feeds at wildly different cadences and presenting them coherently to a human under stress. That is hard.
 
-A few real incidents this kind of dashboard would have caught minutes earlier than reading Twitter:
+Three real incidents show what the feeds of this dashboard are good for:
 
-- **June 2024 Cloudflare BGP hijack** by Eletel (AS267613) for Orange España traffic. CF Radar published the hijack confidence score within minutes. A dashboard polling that endpoint surfaces it before the news cycle catches up.
-- **Log4Shell, December 2021 (CVE-2021-44228)**. EPSS hit 0.97 within hours of disclosure, KEV listing followed shortly after. A CVE velocity panel weighted by EPSS and KEV diff is exactly how you spot "this one matters" in a flood of CVEs.
-- **2024 CrowdStrike outage**. Cloudflare Radar's outage feed flagged abnormal connectivity dips per ASN before anyone identified the root cause. An operator with the outage panel open sees something is wrong before they know what.
+- **BGP hijack of 1.1.1.1, June 27, 2024.** Eletronet (AS267613) announced 1.1.1.1/32, the address of Cloudflare's public DNS resolver, while another network leaked the route to 1.1.1.0/24. The resolver became unreachable from more than 300 networks in 70 countries ([Cloudflare's report](https://blog.cloudflare.com/cloudflare-1111-incident-on-june-27-2024/)). Whoever used it there saw websites fail for no visible reason. A hijack feed names the prefix and the network that announced it.
+- **Log4Shell, December 2021 (CVE-2021-44228).** CISA added it to KEV on December 10, within a day of the public disclosure. Its first EPSS score, on December 11, was 0.16, which was already higher than that of 97% of all scored CVEs. By December 17 it had climbed to 0.92. Ranking by EPSS percentile and watching KEV for additions is how you spot "this one matters" in a flood of CVEs.
+- **Power cut in Spain and Portugal, April 28, 2025.** At 10:34 UTC the traffic from Portugal fell by half and the traffic from Spain by about 60% ([Cloudflare's analysis](https://blog.cloudflare.com/how-power-outage-in-portugal-spain-impacted-internet/)). An operator with an outage panel sees that whole countries are affected, and stops looking for the fault in their own network.
 
 The point of this project is to teach how live data infrastructure for security operations actually gets built: the collector pattern, the bus pattern, WebSocket fan-out, and how to keep all of that observable and correct at three orders of magnitude of cadence variation (sub-second to daily).
 
@@ -27,11 +27,11 @@ The point of this project is to teach how live data infrastructure for security 
 
 **Security and operations theory**
 
-- **Threat intel feed economics**: which feeds actually cost money (NVD API key throttling, AbuseIPDB lookups), which are free but fragile (DShield scraping), which are commercial but worth it (Cloudflare Radar). What latency budget each one has.
+- **Threat intel feed economics**: which feeds limit how often you may ask (NVD, AbuseIPDB), which need a free key (Cloudflare Radar), and which are open to everybody (DShield, USGS, CISA). What latency budget each one has.
 - **EPSS vs CVSS**: why "Critical CVSS 9.8" is not the same as "this will be exploited tomorrow" and why EPSS percentile is the correct prioritization signal for an operator's first 30 minutes of attention.
 - **CISA KEV**: what Known Exploited Vulnerabilities actually means, why a KEV diff alert is the loudest single signal a practitioner can subscribe to, and how it correlates (or doesn't) with EPSS.
 - **BGP hijacks vs route leaks**: how MOAS (multiple origin AS) detection works, why confidence scoring exists, and what an ASN really represents on the global routing table.
-- **Why coordinate transforms matter**: ISS position needs SGP4 propagation from a TLE, not a polling endpoint, because the polling endpoint is `wheretheiss.at` and the TLE source is CelesTrak, and they update at different cadences. Mixing them naively gives you teleporting satellites.
+- **Position and orbit are different data**: the ISS on the globe is a position that the backend polls every 10 seconds. A TLE from CelesTrak describes the orbit, and SGP4 computes past and future positions from it. The backend stores the TLE, and one of the challenges is to predict the next pass with it.
 
 **Distributed systems patterns**
 
@@ -43,13 +43,13 @@ The point of this project is to teach how live data infrastructure for security 
 
 **Auth and crypto**
 
-- **JWT with auto-rotated Ed25519 (ES256)**: why asymmetric signing belongs in front of any public dashboard, how `JWKS` exposure works, and why it lets you change keys without reissuing every active token.
+- **JWT with ES256**: why asymmetric signing lets other services check a token without being able to create one, and how the public key is published as a `JWKS`. And why the token that lives for 15 minutes and the one that lives for a week are stored in different places.
 - **AES-256-GCM at rest** for webhook secrets so a database leak does not become a Discord/Slack/Telegram pwn of every alerted user.
 - **Argon2id** for password hashing instead of bcrypt, with the parameter tuning rationale.
 
 **Frontend telemetry**
 
-- A 3D MapLibre globe with per-country outage shading, ASN dot density for mass-scan sources, ransomware victim markers, earthquake epicenters, and a live ISS track propagated on the client.
+- A 3D globe (`react-globe.gl`) whose points are computed from the same stores as the panels: one per earthquake, one per affected country, and one for the ISS.
 - TanStack Query v5 + Zustand for the snapshot/stream split: REST for cold start, WebSocket pushes into the same store, components subscribe to selectors.
 
 ## Prerequisites
@@ -59,20 +59,21 @@ The point of this project is to teach how live data infrastructure for security 
 - **Go** — goroutines, channels, contexts, `errgroup`, the `context.Context` cancellation model. If you have never written `select { case <-ctx.Done(): ... }` you will be lost.
 - **PostgreSQL basics** — `CREATE INDEX`, `EXPLAIN`, JSONB columns. Not advanced query planning, just enough to read a migration.
 - **HTTP and WebSocket fundamentals** — how a WS upgrade handshake works, what ping/pong frames are for, what backpressure means.
-- **TypeScript and React** — hooks, state management. You do not need MapLibre or D3 expertise; the project uses them but the patterns are explained.
+- **TypeScript and React** — hooks, state management. You do not need three.js or D3 expertise. `react-globe.gl` draws the globe, and D3 only scales the sparkline of the CVE panel.
 
 **Nice to have but not required:**
 
 - BGP and ASN intuition (CIDR, prefix length, "what is AS15169"). Read the [Cloudflare Radar BGP docs](https://developers.cloudflare.com/radar/) if you want a primer.
-- SGP4/TLE astrodynamics for the ISS panel (the project uses `joshuaferrara/go-satellite` so you do not have to implement it).
+- SGP4 and TLEs, if you want to predict ISS passes. `propagator.go` in the `iss` package wraps `joshuaferrara/go-satellite`, so you do not have to implement SGP4 yourself.
 - CEL (Common Expression Language) for the alert rule predicates. The Google `cel-go` README is the right starting point.
 
 **Tools:**
 
-- Go 1.25+
+- Go 1.26+
 - Node 20+ and `pnpm`
 - Docker and Docker Compose
 - `just` ([install](https://github.com/casey/just)) — every recipe is in the `Justfile`
+- `openssl`, which the first `just dev-up` needs to create a key
 - Optional: an NVD API key (raises CVE poll budget from 5 req/30s to 50 req/30s) and a Cloudflare API token (`CF_RADAR_TOKEN`) for the Radar feeds.
 
 ## Quick Start
@@ -80,29 +81,28 @@ The point of this project is to teach how live data infrastructure for security 
 ```bash
 cd PROJECTS/advanced/monitor-the-situation-dashboard
 
-# Optional: fill in API keys (nothing is required to boot)
-cp .env.example .env
-
-# Bring up postgres, redis, backend, frontend in dev mode
+# Bring up postgres, redis, backend, frontend in dev mode.
+# The first run creates .env from .env.example, with a random key for the
+# webhook URLs and bot tokens in the database
 just dev-up
-
-# In another shell, run migrations
-just migrate
 ```
 
-Visit `http://localhost:8432`. You should see the globe initialize, then panels populate one by one as their first poll cycle returns. The heartbeat panel shows green within five seconds.
+The backend creates the database schema when it starts (`RunMigrations` in `internal/core/migrations.go`), and no API key is needed to boot. To add keys later, edit `.env` and run `just dev-restart`.
 
-If you see a `NO SIGNAL` ribbon, the WebSocket failed. Check `just logs backend` — the most common cause is `notifications: encryption key not set`, which disables the alert engine but not the dashboard itself.
+Visit `http://localhost:8432`. You should see the globe initialize, then panels populate one by one as their first poll cycle returns. The dot on the globe reads `LIVE` within five seconds.
+
+If the dot reads `NO SIGNAL`, the WebSocket is down. Check `just dev-logs backend`. If the line `notifications disabled: NOTIFICATION_ENCRYPTION_KEY not set` is there, your `.env` has no key. That turns off alert channels and alerts, not the dashboard, and the settings page says so. `openssl rand -base64 32` creates a key.
 
 ## Expected Output
 
 Within about a minute of `just dev-up`:
 
-- **Globe panel** rotating, with the ISS track drawn in a polar orbit. Earthquake dots appear as USGS publishes them (typically 5-30 per hour worldwide above M2.5).
-- **CVE velocity panel** populated with the last two hours of NVD entries, sorted by EPSS. Several rows tagged `KEV` if any made the catalog recently.
-- **DShield panel** showing top scanning ASNs. If you waited the full hour for the first poll, the panel shows the top 10 sources for mass scanning by report volume.
-- **BTC/ETH panels** ticking live (Coinbase has the lowest cadence in the system, sub-second).
-- **Outage panel** quiet most days. Cloudflare Radar surfaces something interesting roughly weekly.
+- **Globe panel** rotating, with markers for the ISS, the earthquakes, ransomware victims and BGP hijacks of the last day, and the outages that have not ended.
+- **CVE velocity panel** with what NVD published and changed in the last 24 hours, and from then on every five minutes. It lists the CVEs with the highest EPSS percentile, with a `KEV` badge on those in the CISA catalog, and counts the CVEs published in the last 1, 6 and 24 hours.
+- **KEV panel** showing the newest catalog entries. The first poll stores the whole catalog without announcing it. Entries added later raise a banner on the page and an alert.
+- **DShield panel** showing the most scanned ports and the source addresses with the most reports. The first poll runs at startup, the next ones every hour.
+- **BTC/ETH panels** ticking live (Coinbase is the fastest feed, with several prices a second). The `1H` change stays a dash until the backend has collected an hour of prices.
+- **Outage panel** with the newest outages of the last four weeks, if you set `CF_RADAR_TOKEN`. It changes rarely: Cloudflare Radar surfaces something interesting roughly weekly.
 
 ## Where To Go Next
 

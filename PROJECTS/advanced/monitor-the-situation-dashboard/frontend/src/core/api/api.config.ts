@@ -8,17 +8,12 @@ import axios, {
   type AxiosInstance,
   type InternalAxiosRequestConfig,
 } from 'axios'
-import { API_ENDPOINTS, HTTP_STATUS } from '@/config'
+import { API_ENDPOINTS, HTTP_STATUS, LOCK_NAMES } from '@/config'
 import { useAuthStore } from '@/core/lib'
 import { ApiError, ApiErrorCode, transformAxiosError } from './errors'
 
 interface RequestConfig extends InternalAxiosRequestConfig {
   _retry?: boolean
-}
-
-interface RefreshSubscriber {
-  resolve: (token: string) => void
-  reject: (error: Error) => void
 }
 
 interface GoEnvelope {
@@ -43,61 +38,66 @@ export const apiClient: AxiosInstance = axios.create({
   withCredentials: true,
 })
 
-let isRefreshing = false
-let refreshSubscribers: RefreshSubscriber[] = []
+const ENDPOINTS_WITHOUT_REFRESH: readonly string[] = [
+  API_ENDPOINTS.AUTH.REFRESH,
+  API_ENDPOINTS.AUTH.LOGIN,
+]
 
-const processRefreshQueue = (error: Error | null, token: string | null): void => {
-  refreshSubscribers.forEach((subscriber) => {
-    if (error !== null) {
-      subscriber.reject(error)
-    } else if (token !== null) {
-      subscriber.resolve(token)
-    }
+const SESSION_ENDED_STATUSES: readonly number[] = [
+  HTTP_STATUS.BAD_REQUEST,
+  HTTP_STATUS.UNAUTHORIZED,
+]
+
+let pendingRefresh: Promise<string> | null = null
+
+const refreshAccessToken = (): Promise<string> => {
+  pendingRefresh ??= inTurnWithOtherTabs(requestAccessToken).finally(() => {
+    pendingRefresh = null
   })
-  refreshSubscribers = []
+  return pendingRefresh
 }
 
-const addRefreshSubscriber = (
-  resolve: (token: string) => void,
-  reject: (error: Error) => void
-): void => {
-  refreshSubscribers.push({ resolve, reject })
-}
+// All tabs send the same refresh cookie, and the server accepts each value of
+// it once. Browsers offer locks only on https and on localhost.
+const inTurnWithOtherTabs = async (
+  task: () => Promise<string>
+): Promise<string> => navigator.locks?.request(LOCK_NAMES.REFRESH, task) ?? task()
 
-const handleTokenRefresh = async (): Promise<string> => {
+const requestAccessToken = async (): Promise<string> => {
   // Refresh token rides in the HttpOnly cookie set by the backend on login.
   // axios sends it automatically because the client is configured with
   // withCredentials: true. We don't read or send it from JS at all.
-  const response = await apiClient.post<unknown>(API_ENDPOINTS.AUTH.REFRESH, {})
-
-  if (
-    response.data === null ||
-    response.data === undefined ||
-    typeof response.data !== 'object'
-  ) {
-    throw new ApiError(
-      'Invalid refresh response',
-      ApiErrorCode.AUTHENTICATION_ERROR,
-      HTTP_STATUS.UNAUTHORIZED
-    )
-  }
+  const response = await apiClient
+    .post<unknown>(API_ENDPOINTS.AUTH.REFRESH, {})
+    .catch((error: unknown) => {
+      // Any other status is a passing problem on the way to the backend, so
+      // the refresh token may still be good.
+      if (
+        error instanceof ApiError &&
+        SESSION_ENDED_STATUSES.includes(error.statusCode)
+      ) {
+        endSession()
+      }
+      throw error
+    })
 
   const payload = response.data as {
     tokens?: { access_token?: string }
-  }
-  const accessToken = payload.tokens?.access_token
+  } | null
+  const accessToken = payload?.tokens?.access_token
   if (typeof accessToken !== 'string' || accessToken.length === 0) {
     throw new ApiError(
-      'Invalid access token',
-      ApiErrorCode.AUTHENTICATION_ERROR,
-      HTTP_STATUS.UNAUTHORIZED
+      'Invalid refresh response',
+      ApiErrorCode.UNKNOWN_ERROR,
+      response.status
     )
   }
 
+  useAuthStore.getState().setAccessToken(accessToken)
   return accessToken
 }
 
-const handleAuthFailure = (): void => {
+const endSession = (): void => {
   useAuthStore.getState().logout()
   window.location.href = '/login'
 }
@@ -153,8 +153,9 @@ apiClient.interceptors.response.use(
 
     const isUnauthorized = error.response?.status === HTTP_STATUS.UNAUTHORIZED
     const isNotRetried = originalRequest._retry !== true
-    const isNotRefreshEndpoint =
-      originalRequest.url?.includes(API_ENDPOINTS.AUTH.REFRESH) !== true
+    const mayRefresh = !ENDPOINTS_WITHOUT_REFRESH.includes(
+      originalRequest.url ?? ''
+    )
     const hadBearerToken =
       typeof originalRequest.headers.Authorization === 'string' &&
       originalRequest.headers.Authorization.startsWith('Bearer ')
@@ -167,47 +168,13 @@ apiClient.interceptors.response.use(
     if (
       isUnauthorized &&
       isNotRetried &&
-      isNotRefreshEndpoint &&
+      mayRefresh &&
       (hadBearerToken || persistedAuth)
     ) {
-      if (isRefreshing) {
-        return new Promise<unknown>((resolve, reject) => {
-          addRefreshSubscriber(
-            (newToken: string): void => {
-              originalRequest.headers.Authorization = `Bearer ${newToken}`
-              resolve(apiClient(originalRequest))
-            },
-            (refreshError: Error): void => {
-              reject(refreshError)
-            }
-          )
-        })
-      }
-
       originalRequest._retry = true
-      isRefreshing = true
-
-      try {
-        const newToken = await handleTokenRefresh()
-        useAuthStore.getState().setAccessToken(newToken)
-        processRefreshQueue(null, newToken)
-        originalRequest.headers.Authorization = `Bearer ${newToken}`
-        return await apiClient(originalRequest)
-      } catch (refreshError: unknown) {
-        const apiError =
-          refreshError instanceof ApiError
-            ? refreshError
-            : new ApiError(
-                'Session expired',
-                ApiErrorCode.AUTHENTICATION_ERROR,
-                HTTP_STATUS.UNAUTHORIZED
-              )
-        processRefreshQueue(apiError, null)
-        handleAuthFailure()
-        return Promise.reject(apiError)
-      } finally {
-        isRefreshing = false
-      }
+      const accessToken = await refreshAccessToken()
+      originalRequest.headers.Authorization = `Bearer ${accessToken}`
+      return apiClient(originalRequest)
     }
 
     return Promise.reject(transformAxiosError(error))

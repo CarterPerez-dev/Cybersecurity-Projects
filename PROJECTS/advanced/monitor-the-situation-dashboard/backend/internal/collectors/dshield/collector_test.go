@@ -57,6 +57,8 @@ type persistedRow struct {
 }
 
 type fakePersister struct {
+	refused string
+
 	mu   sync.Mutex
 	rows []persistedRow
 }
@@ -69,6 +71,9 @@ func (p *fakePersister) PutSnapshot(
 ) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if kind == p.refused {
+		return errors.New("refused by the database")
+	}
 	p.rows = append(p.rows, persistedRow{Kind: kind, Body: body})
 	return nil
 }
@@ -191,4 +196,30 @@ func TestCollector_FetchErrorRecordsState(t *testing.T) {
 	require.Empty(t, emt.Events())
 	require.Positive(t, st.failures)
 	require.Contains(t, st.lastErr, "upstream 503")
+}
+
+func TestCollector_StoreErrorRecordsStateAndStillEmits(t *testing.T) {
+	for _, kind := range []string{
+		dshield.KindTopPorts, dshield.KindTopIPs, dshield.KindDailySummary,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			prst := &fakePersister{refused: kind}
+			emt, st := &fakeEmitter{}, &recordingState{}
+			onePoll, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			err := dshield.NewCollector(dshield.CollectorConfig{
+				Fetcher:   &fakeFetcher{},
+				Persister: prst,
+				Emitter:   emt,
+				State:     st,
+			}).Run(onePoll)
+
+			require.ErrorIs(t, err, context.Canceled)
+			require.Len(t, prst.Rows(), 2)
+			require.Len(t, emt.Events(), 1)
+			require.Zero(t, st.successes)
+			require.Equal(t, "refused by the database", st.lastErr)
+		})
+	}
 }

@@ -8,7 +8,7 @@ services:
     image: nginx:1.29-alpine
     container_name: monitor-dev-nginx
     ports:
-      - "${NGINX_HOST_PORT:-8432}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-8432}:80"
     volumes:
       - ./conf/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./conf/nginx/dev.nginx:/etc/nginx/conf.d/default.conf:ro
@@ -63,7 +63,7 @@ services:
       dockerfile: conf/docker/dev/vite.dockerfile
     container_name: monitor-dev-frontend
     ports:
-      - "${FRONTEND_HOST_PORT:-3432}:5173"
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-3432}:5173"
     volumes:
       - ./frontend:/app
       - frontend-node-modules:/app/node_modules
@@ -77,7 +77,7 @@ services:
     image: postgres:18-alpine
     container_name: monitor-dev-postgres
     ports:
-      - "${POSTGRES_HOST_PORT:-4432}:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-4432}:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-monitor}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-monitor}
@@ -98,7 +98,7 @@ services:
     image: redis:7-alpine
     container_name: monitor-dev-redis
     ports:
-      - "${REDIS_HOST_PORT:-6432}:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6432}:6379"
     command: redis-server --appendonly no --save 300 10 --requirepass ${REDIS_PASSWORD:-monitor}
     volumes:
       - redisdata-dev:/data

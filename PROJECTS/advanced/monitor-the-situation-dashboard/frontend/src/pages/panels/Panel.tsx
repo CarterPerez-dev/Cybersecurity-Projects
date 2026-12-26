@@ -29,6 +29,7 @@ export interface PanelProps {
   rawLabel?: string
   isStale?: boolean
   lastTickAt?: number
+  staleAfterMs?: number
   batch?: boolean
   children: ReactNode
 }
@@ -42,6 +43,7 @@ export function Panel({
   rawLabel,
   isStale,
   lastTickAt,
+  staleAfterMs,
   batch,
   children,
 }: PanelProps): React.ReactElement {
@@ -73,7 +75,12 @@ export function Panel({
           {source && <span className={styles.source}>{source}</span>}
         </span>
         <span className={styles.meta}>
-          <StaleIndicator stale={isStale} lastTickAt={lastTickAt} batch={batch} />
+          <StaleIndicator
+            stale={isStale}
+            lastTickAt={lastTickAt}
+            staleAfterMs={staleAfterMs}
+            batch={batch}
+          />
           {rawHref && (
             <a
               className={styles.rawLink}

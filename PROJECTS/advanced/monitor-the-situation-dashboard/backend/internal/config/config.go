@@ -5,7 +5,6 @@ package config
 
 import (
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/knadh/koanf/parsers/yaml"
@@ -15,6 +14,9 @@ import (
 )
 
 const (
+	envProduction  = "production"
+	envDevelopment = "development"
+
 	defaultAccessTokenTTL     = "15m"
 	defaultRansomwareInterval = "15m"
 	defaultGDELTInterval      = "15m"
@@ -63,10 +65,10 @@ type CFRadarConfig struct {
 }
 
 type CVEConfig struct {
-	Enabled   bool          `koanf:"enabled"`
-	Interval  time.Duration `koanf:"interval"`
-	Window    time.Duration `koanf:"window"`
-	NVDAPIKey string        `koanf:"nvd_api_key"`
+	Enabled      bool          `koanf:"enabled"`
+	Interval     time.Duration `koanf:"interval"`
+	EPSSInterval time.Duration `koanf:"epss_interval"`
+	NVDAPIKey    string        `koanf:"nvd_api_key"`
 }
 
 type GreyNoiseConfig struct {
@@ -103,7 +105,6 @@ type AppConfig struct {
 	Version     string `koanf:"version"`
 	Environment string `koanf:"environment"`
 	PublicURL   string `koanf:"public_url"`
-	AdminEmail  string `koanf:"admin_email"`
 }
 
 type NotificationsConfig struct {
@@ -172,71 +173,50 @@ type OtelConfig struct {
 	SampleRate  float64 `koanf:"sample_rate"`
 }
 
-var (
-	cfg  *Config
-	once sync.Once
-)
-
 func Load(configPath string) (*Config, error) {
-	var loadErr error
+	k := koanf.New(".")
 
-	once.Do(func() {
-		k := koanf.New(".")
+	if err := loadDefaults(k); err != nil {
+		return nil, fmt.Errorf("load defaults: %w", err)
+	}
 
-		if err := loadDefaults(k); err != nil {
-			loadErr = fmt.Errorf("load defaults: %w", err)
-			return
-		}
-
-		if configPath != "" {
-			if err := k.Load(
-				file.Provider(configPath),
-				yaml.Parser(),
-			); err != nil {
-				loadErr = fmt.Errorf("load config file: %w", err)
-				return
-			}
-		}
-
+	if configPath != "" {
 		if err := k.Load(
-			env.Provider("", ".", envKeyReplacer),
-			nil,
+			file.Provider(configPath),
+			yaml.Parser(),
 		); err != nil {
-			loadErr = fmt.Errorf("load env vars: %w", err)
-			return
+			return nil, fmt.Errorf("load config file: %w", err)
 		}
+	}
 
-		cfg = &Config{}
-		if err := k.Unmarshal("", cfg); err != nil {
-			loadErr = fmt.Errorf("unmarshal config: %w", err)
-			return
-		}
+	if err := k.Load(
+		env.Provider("", ".", envKeyReplacer),
+		nil,
+	); err != nil {
+		return nil, fmt.Errorf("load env vars: %w", err)
+	}
 
-		if err := validate(cfg); err != nil {
-			loadErr = fmt.Errorf("validate config: %w", err)
-			return
-		}
-	})
+	cfg := &Config{}
+	if err := k.Unmarshal("", cfg); err != nil {
+		return nil, fmt.Errorf("unmarshal config: %w", err)
+	}
 
-	if loadErr != nil {
-		return nil, loadErr
+	// Cloudflare refuses every request without a token.
+	radar := &cfg.Collectors.CFRadar
+	radar.Enabled = radar.Enabled && radar.BearerToken != ""
+
+	if err := validate(cfg); err != nil {
+		return nil, fmt.Errorf("validate config: %w", err)
 	}
 
 	return cfg, nil
-}
-
-func Get() *Config {
-	if cfg == nil {
-		panic("config not loaded: call Load() first")
-	}
-	return cfg
 }
 
 func loadDefaults(k *koanf.Koanf) error {
 	defaults := map[string]any{
 		"app.name":        "Go Backend",
 		"app.version":     "1.0.0",
-		"app.environment": "development",
+		"app.environment": envDevelopment,
 
 		"server.host":                "0.0.0.0",
 		"server.port":                8080,
@@ -265,7 +245,7 @@ func loadDefaults(k *koanf.Koanf) error {
 
 		"rate_limit.requests": 100,
 		"rate_limit.window":   "1m",
-		"rate_limit.burst":    20,
+		"rate_limit.burst":    60,
 
 		"cors.allowed_origins": []string{"http://localhost:3000"},
 		"cors.allowed_methods": []string{
@@ -300,7 +280,7 @@ func loadDefaults(k *koanf.Koanf) error {
 		"collectors.cfradar.min_confidence": 7,
 		"collectors.cve.enabled":            true,
 		"collectors.cve.interval":           "5m",
-		"collectors.cve.window":             "6m",
+		"collectors.cve.epss_interval":      "6h",
 		"collectors.kev.enabled":            true,
 		"collectors.kev.interval":           "1h",
 		"collectors.ransomware.enabled":     true,
@@ -337,7 +317,7 @@ func loadDefaults(k *koanf.Koanf) error {
 var envKeyMap = map[string]string{
 	"DATABASE_URL":                "database.url",
 	"REDIS_URL":                   "redis.url",
-	"ENVIRONMENT":                 "app.environment",
+	"APP_ENVIRONMENT":             "app.environment",
 	"HOST":                        "server.host",
 	"PORT":                        "server.port",
 	"TRUSTED_PROXY_HOPS":          "server.trusted_proxy_hops",
@@ -366,7 +346,6 @@ var envKeyMap = map[string]string{
 	"ABUSEIPDB_API_KEY":           "collectors.abuseipdb.api_key",
 	"NOTIFICATION_ENCRYPTION_KEY": "notifications.encryption_key",
 	"PUBLIC_URL":                  "app.public_url",
-	"ADMIN_EMAIL":                 "app.admin_email",
 }
 
 func envKeyReplacer(s string) string {
@@ -377,6 +356,16 @@ func envKeyReplacer(s string) string {
 }
 
 func validate(c *Config) error {
+	if c.App.Environment != envProduction &&
+		c.App.Environment != envDevelopment {
+		return fmt.Errorf(
+			"APP_ENVIRONMENT is %q, expected %s or %s",
+			c.App.Environment,
+			envProduction,
+			envDevelopment,
+		)
+	}
+
 	if c.Database.URL == "" {
 		return fmt.Errorf("DATABASE_URL is required")
 	}
@@ -403,7 +392,7 @@ func validate(c *Config) error {
 		}
 	}
 
-	if c.App.Environment == "production" {
+	if c.IsProduction() {
 		if c.Otel.Enabled && c.Otel.Insecure {
 			return fmt.Errorf("OTEL_INSECURE must be false in production")
 		}
@@ -421,11 +410,7 @@ func validate(c *Config) error {
 }
 
 func (c *Config) IsProduction() bool {
-	return c.App.Environment == "production"
-}
-
-func (c *Config) IsDevelopment() bool {
-	return c.App.Environment == "development"
+	return c.App.Environment == envProduction
 }
 
 func (s *ServerConfig) Address() string {

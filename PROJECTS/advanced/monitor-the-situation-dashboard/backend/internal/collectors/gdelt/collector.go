@@ -98,15 +98,14 @@ func (c *Collector) Run(ctx context.Context) error {
 }
 
 func (c *Collector) tick(ctx context.Context) {
-	hadError := false
+	var failed error
 	emitted := int64(0)
 
 	for _, theme := range c.cfg.Themes {
 		buckets, err := c.cfg.Fetcher.FetchTheme(ctx, theme)
 		if err != nil {
 			c.logger.Warn("gdelt fetch", "theme", theme, "err", err)
-			c.cfg.State.RecordError(ctx, Name, err.Error())
-			hadError = true
+			failed = err
 			continue
 		}
 		baseline := c.baselines[theme]
@@ -150,6 +149,7 @@ func (c *Collector) tick(ctx context.Context) {
 			inserted, ierr := c.cfg.Repo.Insert(ctx, row)
 			if ierr != nil {
 				c.logger.Warn("gdelt insert", "id", id, "err", ierr)
+				failed = ierr
 				continue
 			}
 			if !inserted {
@@ -165,9 +165,11 @@ func (c *Collector) tick(ctx context.Context) {
 		}
 	}
 
-	if !hadError {
-		c.cfg.State.RecordSuccess(ctx, Name, emitted)
+	if failed != nil {
+		c.cfg.State.RecordError(ctx, Name, failed.Error())
+		return
 	}
+	c.cfg.State.RecordSuccess(ctx, Name, emitted)
 }
 
 func spikeID(theme string, t time.Time) string {

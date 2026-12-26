@@ -88,6 +88,32 @@ func TestNVDClient_PrimarySeverityFallsBackToV30(t *testing.T) {
 	require.Equal(t, "HIGH", sev)
 }
 
+func TestNVDClient_PrimarySeverityOfEveryCVEInACapturedResponse(
+	t *testing.T,
+) {
+	raw, err := os.ReadFile("testdata/nvd_2h_window.json")
+	require.NoError(t, err)
+	var resp cve.NVDResponse
+	require.NoError(t, json.Unmarshal(raw, &resp))
+
+	ratings := map[string]string{}
+	for _, v := range resp.Vulnerabilities {
+		score, severity := v.PrimarySeverity()
+		ratings[v.CVE.ID] = fmt.Sprintf("%.1f %s", score, severity)
+	}
+	require.Equal(t, map[string]string{
+		"CVE-2025-54236": "9.1 CRITICAL",
+		"CVE-2026-39804": "8.2 HIGH",
+		"CVE-2026-39805": "6.3 MEDIUM",
+		"CVE-2026-39807": "6.3 MEDIUM",
+		"CVE-2026-42786": "8.7 HIGH",
+		"CVE-2026-42788": "6.9 MEDIUM",
+		"CVE-2026-43824": "7.7 HIGH",
+		"CVE-2026-7596":  "4.3 MEDIUM",
+		"CVE-2026-7600":  "6.3 MEDIUM",
+	}, ratings)
+}
+
 func TestNVDClient_PrimarySeverityZeroWhenMissing(t *testing.T) {
 	v := cve.NVDVulnRoot{CVE: cve.NVDCVE{ID: "CVE-X"}}
 	score, sev := v.PrimarySeverity()
@@ -95,10 +121,7 @@ func TestNVDClient_PrimarySeverityZeroWhenMissing(t *testing.T) {
 	require.Empty(t, sev)
 }
 
-// TestNVDClient_FetchPaginatesAcrossMultiplePages: NVD caps a single
-// response at 2000 vulns. With a window like Patch Tuesday that exceeds
-// that, we have to walk startIndex until startIndex >= totalResults.
-// Pre-fix the collector silently dropped everything past page 1.
+// NVD returns at most 2000 CVEs at a time.
 func TestNVDClient_FetchPaginatesAcrossMultiplePages(t *testing.T) {
 	const total = 4500
 	var hits atomic.Int32
@@ -133,7 +156,9 @@ func TestNVDClient_FetchPaginatesAcrossMultiplePages(t *testing.T) {
 	)
 	defer srv.Close()
 
-	c := cve.NewNVDClient(cve.NVDClientConfig{BaseURL: srv.URL})
+	c := cve.NewNVDClient(
+		cve.NVDClientConfig{BaseURL: srv.URL, APIKey: "test-key"},
+	)
 	end := time.Now().UTC()
 	start := end.Add(-2 * time.Hour)
 

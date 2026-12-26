@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -54,6 +55,23 @@ func TestClient_LookupReturnsErrUnknownIPOn404(t *testing.T) {
 	)
 	_, err := c.Lookup(context.Background(), "10.0.0.1")
 	require.ErrorIs(t, err, abuseipdb.ErrUnknownIP)
+}
+
+func TestClient_LookupGivesUpSoonWhileTheServiceIsDown(t *testing.T) {
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}),
+	)
+	defer srv.Close()
+
+	c := abuseipdb.NewClient(
+		abuseipdb.ClientConfig{BaseURL: srv.URL, APIKey: "k"},
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err := c.Lookup(ctx, "10.0.0.1")
+	require.ErrorContains(t, err, "upstream 503")
 }
 
 func TestClient_LookupReturnsErrUnknownIPOnEmptyData(t *testing.T) {

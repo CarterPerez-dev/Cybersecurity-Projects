@@ -29,14 +29,18 @@ type Repo struct {
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
-func (r *Repo) Insert(ctx context.Context, row Row) error {
+func (r *Repo) Upsert(ctx context.Context, row Row) error {
 	_, err := r.db.ExecContext(
 		ctx,
 		`
-		INSERT INTO ransomware_victims
+		INSERT INTO ransomware_victims AS v
 			(id, post_title, group_name, discovered_at, country, sector, payload)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (id) DO NOTHING`,
+		ON CONFLICT (id) DO UPDATE SET
+			country = EXCLUDED.country,
+			sector  = EXCLUDED.sector,
+			payload = EXCLUDED.payload
+		WHERE v.payload IS DISTINCT FROM EXCLUDED.payload`,
 		row.ID,
 		row.PostTitle,
 		row.GroupName,
@@ -46,7 +50,7 @@ func (r *Repo) Insert(ctx context.Context, row Row) error {
 		[]byte(row.Payload),
 	)
 	if err != nil {
-		return fmt.Errorf("insert ransom %s: %w", row.ID, err)
+		return fmt.Errorf("upsert ransom %s: %w", row.ID, err)
 	}
 	return nil
 }

@@ -20,13 +20,16 @@ const (
 	Name            = "coinbase"
 	defaultURL      = "wss://advanced-trade-ws.coinbase.com"
 	defaultThrottle = 250 * time.Millisecond
+	StateInterval   = 30 * time.Second
 )
 
 type Repository interface {
-	InsertTick(ctx context.Context, t Tick) error
 	UpsertMinute(ctx context.Context, b MinuteBar) error
-	LatestTick(ctx context.Context, symbol string) (Tick, error)
-	History1h(ctx context.Context, symbol string) ([]MinuteBar, error)
+	MinutesSince(
+		ctx context.Context,
+		symbol string,
+		since time.Time,
+	) ([]MinuteBar, error)
 }
 
 type Emitter interface {
@@ -39,15 +42,16 @@ type StateRecorder interface {
 }
 
 type CollectorConfig struct {
-	URL        string
-	ProductIDs []string
-	Repo       Repository
-	Emitter    Emitter
-	State      StateRecorder
-	Dialer     Dialer
-	Throttle   time.Duration
-	Reconnect  ReconnectConfig
-	Logger     *slog.Logger
+	URL           string
+	ProductIDs    []string
+	Repo          Repository
+	Emitter       Emitter
+	State         StateRecorder
+	StateInterval time.Duration
+	Dialer        Dialer
+	Throttle      time.Duration
+	Reconnect     ReconnectConfig
+	Logger        *slog.Logger
 }
 
 type priceObs struct {
@@ -57,12 +61,9 @@ type priceObs struct {
 
 const (
 	priceHistoryWindow = time.Hour
-	// minHistoryAge guards against false alarms after a backend restart:
-	// if we only have ~5 minutes of price data and the price moved 5%
-	// in that window, that's not "1h drop ≥5%" — it's a 5-minute spike
-	// that happens to round to the threshold. Wait until we have at
-	// least 30 min of observations before reporting change_pct_1h.
-	minHistoryAge = 30 * time.Minute
+	// change_pct_1h is left out until the prices go back almost an hour. The
+	// panel labels it "1H" and the default alert rules call it a 1h drop.
+	minHistoryAge = 55 * time.Minute
 )
 
 type Collector struct {
@@ -83,6 +84,9 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	}
 	if cfg.Throttle <= 0 {
 		cfg.Throttle = defaultThrottle
+	}
+	if cfg.StateInterval <= 0 {
+		cfg.StateInterval = StateInterval
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -105,6 +109,7 @@ func NewCollector(cfg CollectorConfig) *Collector {
 func (c *Collector) Name() string { return Name }
 
 func (c *Collector) Run(ctx context.Context) error {
+	c.loadPriceHistory(ctx)
 	err := Reconnect(ctx, c.dialer, c.cfg.Reconnect, c.handleConn)
 	if err != nil && !errors.Is(err, context.Canceled) &&
 		!errors.Is(err, context.DeadlineExceeded) {
@@ -113,10 +118,28 @@ func (c *Collector) Run(ctx context.Context) error {
 	return err
 }
 
+// Without this, the dashboard and the alerts have no 1h change for the first
+// hour after a restart.
+func (c *Collector) loadPriceHistory(ctx context.Context) {
+	since := time.Now().Add(-priceHistoryWindow)
+	for _, symbol := range c.cfg.ProductIDs {
+		bars, err := c.cfg.Repo.MinutesSince(ctx, symbol, since)
+		if err != nil {
+			c.logger.Warn("load price history", "symbol", symbol, "err", err)
+			continue
+		}
+		for _, bar := range bars {
+			c.recordPrice(symbol, bar.Minute, bar.Open)
+		}
+	}
+}
+
 func (c *Collector) handleConn(ctx context.Context, conn *Conn) error {
 	seq := NewSequencer()
 	agg := NewAggregator()
-	count := int64(0)
+	count, reported := int64(0), int64(0)
+	var reportedAt time.Time
+	var failed error
 
 	loopErr := ReadLoop(
 		ctx,
@@ -138,21 +161,9 @@ func (c *Collector) handleConn(ctx context.Context, conn *Conn) error {
 						Price:     tk.Price,
 						Volume24h: tk.Volume24h,
 					}
-					if err := c.cfg.Repo.InsertTick(hctx, tick); err != nil {
-						c.logger.Warn(
-							"insert tick",
-							"symbol",
-							tick.Symbol,
-							"err",
-							err,
-						)
-						continue
-					}
 					if closed, _ := agg.Push(tick); closed != nil {
-						if err := c.cfg.Repo.UpsertMinute(
-							hctx,
-							*closed,
-						); err != nil {
+						failed = c.cfg.Repo.UpsertMinute(hctx, *closed)
+						if failed != nil {
 							c.logger.Warn(
 								"upsert minute",
 								"symbol",
@@ -160,7 +171,7 @@ func (c *Collector) handleConn(ctx context.Context, conn *Conn) error {
 								"minute",
 								closed.Minute,
 								"err",
-								err,
+								failed,
 							)
 						}
 					}
@@ -168,6 +179,16 @@ func (c *Collector) handleConn(ctx context.Context, conn *Conn) error {
 						c.emitTick(tick)
 						count++
 					}
+					if time.Since(reportedAt) < c.cfg.StateInterval {
+						continue
+					}
+					reportedAt = time.Now()
+					if failed != nil {
+						c.cfg.State.RecordError(hctx, Name, failed.Error())
+						continue
+					}
+					c.cfg.State.RecordSuccess(hctx, Name, count-reported)
+					reported = count
 				}
 			}
 			return nil
@@ -179,9 +200,6 @@ func (c *Collector) handleConn(ctx context.Context, conn *Conn) error {
 		"emit_count", count,
 		"agg_open", aggLen(agg),
 	)
-	if loopErr == nil || errors.Is(loopErr, ErrSequenceGap) {
-		c.cfg.State.RecordSuccess(ctx, Name, count)
-	}
 	return loopErr
 }
 

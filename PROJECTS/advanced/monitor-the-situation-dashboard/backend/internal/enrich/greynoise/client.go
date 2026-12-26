@@ -25,6 +25,10 @@ const (
 	defaultGNBudget     = 3
 	defaultGNBreakerWin = 5 * time.Minute
 	defaultGNRequestTO  = 10 * time.Second
+
+	// A collector looks up one address after the other, and what it still has
+	// to announce waits for that. The answers are only an extra.
+	defaultGNMaxRetry = 2 * time.Second
 )
 
 var ErrUnknownIP = errors.New("greynoise: unknown ip")
@@ -53,6 +57,7 @@ func NewClient(cfg ClientConfig) *Client {
 			ConsecutiveFailureBudget: defaultGNBudget,
 			BreakerTimeout:           defaultGNBreakerWin,
 			RequestTimeout:           defaultGNRequestTO,
+			MaxRetryElapsed:          defaultGNMaxRetry,
 		}),
 	}
 }

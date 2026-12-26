@@ -97,13 +97,13 @@ func (rl *RateLimiter) allow(
 // X-Forwarded-For. Use KeyByClientIP(trustedHops) when you have a known
 // proxy chain to peel back.
 func KeyByIP(r *http.Request) string {
-	return "ratelimit:ip:" + ClientIP(r, 0)
+	return KeyByClientIP(0)(r)
 }
 
 // KeyByClientIP returns a KeyFunc that honors trustedHops of X-Forwarded-For.
 func KeyByClientIP(trustedHops int) func(*http.Request) string {
 	return func(r *http.Request) string {
-		return "ratelimit:ip:" + ClientIP(r, trustedHops)
+		return "ratelimit:ip:" + ClientKey(r, trustedHops)
 	}
 }
 

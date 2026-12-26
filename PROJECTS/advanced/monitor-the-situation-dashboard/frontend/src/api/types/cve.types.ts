@@ -16,6 +16,10 @@ export const cveEventSchema = z.object({
 
 export type CveEvent = z.infer<typeof cveEventSchema>
 
+export const cveVelocitySchema = z.object({
+  hourly: z.array(z.number()),
+})
+
 export const kevEntrySchema = z.object({
   cveID: z.string(),
   vendorProject: z.string(),

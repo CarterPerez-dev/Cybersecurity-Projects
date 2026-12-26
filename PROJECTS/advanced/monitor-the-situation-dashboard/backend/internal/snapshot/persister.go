@@ -6,22 +6,111 @@ package snapshot
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"log/slog"
+	"maps"
+	"sync"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 )
 
-type StorePersister struct {
-	Store *Store
+type slot struct {
+	topic  events.Topic
+	symbol string
 }
 
-func (s StorePersister) Save(ctx context.Context, ev events.Event) error {
-	raw, err := json.Marshal(ev.Payload)
-	if err != nil {
-		return fmt.Errorf("marshal payload: %w", err)
+type Persister struct {
+	store  *Store
+	logger *slog.Logger
+
+	mu      sync.Mutex
+	waiting map[slot]json.RawMessage
+	arrived chan struct{}
+}
+
+func NewPersister(store *Store, logger *slog.Logger) *Persister {
+	if logger == nil {
+		logger = slog.Default()
 	}
-	if ev.Topic == events.TopicCoinbasePrice {
-		return s.Store.MergeSymbolMap(ctx, ev.Topic, raw)
+	return &Persister{
+		store:   store,
+		logger:  logger,
+		waiting: map[slot]json.RawMessage{},
+		arrived: make(chan struct{}, 1),
 	}
-	return s.Store.PutLatest(ctx, ev.Topic, raw)
+}
+
+// Save leaves the payload for Run, where it replaces the one before. A queue
+// would fill up while Redis is slow, and then lose the newest events.
+func (p *Persister) Save(topic events.Topic, payload []byte) {
+	at := slot{topic: topic}
+	if topic == events.TopicCoinbasePrice {
+		at.symbol = symbolOf(payload)
+		if at.symbol == "" {
+			p.logger.Error("price without a symbol", "topic", topic)
+			return
+		}
+	}
+	p.mu.Lock()
+	p.waiting[at] = payload
+	p.mu.Unlock()
+
+	select {
+	case p.arrived <- struct{}{}:
+	default:
+	}
+}
+
+func (p *Persister) Run(ctx context.Context) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-p.arrived:
+			p.writeWaiting(ctx)
+		}
+	}
+}
+
+func (p *Persister) writeWaiting(ctx context.Context) {
+	p.mu.Lock()
+	batch := p.waiting
+	p.waiting = map[slot]json.RawMessage{}
+	p.mu.Unlock()
+
+	for at, payload := range batch {
+		if err := p.write(ctx, at, payload); err != nil {
+			if ctx.Err() == nil {
+				p.logger.Error("persist event failed",
+					"err", err, "topic", at.topic)
+			}
+			break
+		}
+		delete(batch, at)
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	maps.Copy(batch, p.waiting)
+	p.waiting = batch
+}
+
+func (p *Persister) write(
+	ctx context.Context,
+	at slot,
+	payload json.RawMessage,
+) error {
+	if at.symbol != "" {
+		return p.store.MergeSymbolMap(ctx, at.topic, at.symbol, payload)
+	}
+	return p.store.PutLatest(ctx, at.topic, payload)
+}
+
+func symbolOf(payload []byte) string {
+	var tick struct {
+		Symbol string `json:"symbol"`
+	}
+	if err := json.Unmarshal(payload, &tick); err != nil {
+		return ""
+	}
+	return tick.Symbol
 }

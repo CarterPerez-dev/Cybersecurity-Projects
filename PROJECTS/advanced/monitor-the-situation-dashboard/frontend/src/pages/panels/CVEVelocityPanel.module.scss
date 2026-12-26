@@ -28,18 +28,26 @@
   text-transform: uppercase;
   color: var(--fg-3);
   text-align: left;
-  padding: var(--row-py) var(--row-px);
+  padding: var(--row-py) 3px;
   border-bottom: 1px solid var(--fg-4);
   font-weight: 400;
 }
 
 .recent tbody td {
-  padding: var(--row-py) var(--row-px);
+  padding: var(--row-py) 3px;
   font-size: var(--type-body);
   color: var(--fg-1);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.recent tr > :first-child {
+  padding-left: var(--row-px);
+}
+
+.recent tr > :last-child {
+  padding-right: var(--row-px);
 }
 
 .recent tbody tr:hover {
@@ -48,25 +56,31 @@
 
 .cveId {
   font-family: var(--font-mono);
-  width: 38%;
+  width: 45%;
+}
+
+.kev {
+  margin-left: 4px;
+  font-size: var(--type-col);
+  color: var(--accent-kev);
 }
 
 .severity {
-  width: 22%;
+  width: 19%;
   color: var(--fg-2);
 }
 
 .epss {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  width: 18%;
+  width: 16%;
   text-align: right;
 }
 
 .ago {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  width: 22%;
+  width: 20%;
   color: var(--fg-3);
   text-align: right;
 }

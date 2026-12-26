@@ -1,21 +1,19 @@
 // ©AngelaMos | 2026
 // DShieldPanel.tsx
 
-import { useDShieldData } from '@/api/hooks'
+import { useCollectorStatus, useDShieldData } from '@/api/hooks'
 import type { DShieldDailySummary, DShieldPort, DShieldSource } from '@/api/types'
-import { useFreshness } from '@/stores/freshness'
 import styles from './DShieldPanel.module.scss'
 import { Panel } from './Panel'
 
 const PORT_ROW_LIMIT = 8
 const SOURCE_ROW_LIMIT = 8
-const STALE_AFTER_MS = 300_000
 const THOUSAND = 1_000
 const MILLION = 1_000_000
 
 export function DShieldPanel(): React.ReactElement {
   const ds = useDShieldData()
-  const lastTickAt = useFreshness((s) => s.ts.dshield)
+  const { isStale, lastTickAt } = useCollectorStatus('dshield')
 
   const ports = toArray(ds.topports)
     .filter(isPort)
@@ -29,10 +27,6 @@ export function DShieldPanel(): React.ReactElement {
     .slice(0, SOURCE_ROW_LIMIT)
 
   const summary = pickLatestSummary(ds.dailysummary)
-  const hasData = ports.length > 0 || sources.length > 0
-  const isStale = !hasData
-    ? undefined
-    : lastTickAt !== undefined && Date.now() - lastTickAt > STALE_AFTER_MS
 
   return (
     <Panel

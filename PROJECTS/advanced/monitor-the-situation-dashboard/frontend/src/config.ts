@@ -39,12 +39,16 @@ export const API_ENDPOINTS = {
   },
   INTEL: {
     CVES: `/${API_VERSION}/intel/cves`,
+    CVE_VELOCITY: `/${API_VERSION}/intel/cves/velocity`,
     KEV: `/${API_VERSION}/intel/kev`,
     HIJACKS: `/${API_VERSION}/intel/hijacks`,
     OUTAGES: `/${API_VERSION}/intel/outages`,
     RANSOMWARE: `/${API_VERSION}/intel/ransomware`,
     QUAKES: `/${API_VERSION}/intel/quakes`,
+    NEWS: `/${API_VERSION}/intel/news`,
   },
+  COLLECTORS: `/${API_VERSION}/collectors`,
+  SNAPSHOT: `/${API_VERSION}/snapshot`,
 } as const
 
 export const QUERY_KEYS = {
@@ -75,12 +79,16 @@ export const QUERY_KEYS = {
   INTEL: {
     ALL: ['intel'] as const,
     CVES: () => [...QUERY_KEYS.INTEL.ALL, 'cves'] as const,
+    CVE_VELOCITY: () => [...QUERY_KEYS.INTEL.ALL, 'cve-velocity'] as const,
     KEV: () => [...QUERY_KEYS.INTEL.ALL, 'kev'] as const,
     HIJACKS: () => [...QUERY_KEYS.INTEL.ALL, 'hijacks'] as const,
     OUTAGES: () => [...QUERY_KEYS.INTEL.ALL, 'outages'] as const,
     RANSOMWARE: () => [...QUERY_KEYS.INTEL.ALL, 'ransomware'] as const,
     QUAKES: () => [...QUERY_KEYS.INTEL.ALL, 'quakes'] as const,
+    NEWS: () => [...QUERY_KEYS.INTEL.ALL, 'news'] as const,
   },
+  COLLECTORS: ['collectors'] as const,
+  SNAPSHOT: ['snapshot'] as const,
 } as const
 
 export const ROUTES = {
@@ -103,11 +111,20 @@ export const STORAGE_KEYS = {
   PRESENTATION_MODE: 'monitor:presentation-mode',
 } as const
 
+export const LOCK_NAMES = {
+  REFRESH: 'auth-refresh',
+} as const
+
 export const QUERY_CONFIG = {
   STALE_TIME: {
     USER: 1000 * 60 * 5,
     STATIC: Infinity,
     FREQUENT: 1000 * 30,
+  },
+  REFETCH_INTERVAL: {
+    AFTER_FAILURE: 1000 * 10,
+    STATUS: 1000 * 60,
+    FEED: 1000 * 60 * 5,
   },
   GC_TIME: {
     DEFAULT: 1000 * 60 * 30,

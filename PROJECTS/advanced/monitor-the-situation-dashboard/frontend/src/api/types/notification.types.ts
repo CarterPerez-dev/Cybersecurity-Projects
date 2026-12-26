@@ -20,6 +20,8 @@ export const telegramStatusResponseSchema = z.object({
   configured: z.boolean(),
   linked: z.boolean(),
   pending_link: z.boolean(),
+  invalid: z.boolean(),
+  link_code: z.string().optional(),
   webhook_url: z.string().optional(),
   webhook_registered: z.boolean().optional(),
   created_at: z.string().optional(),
@@ -33,6 +35,7 @@ export const channelListResponseSchema = z.object({
 export const registerTelegramResponseSchema = z.object({
   webhook_url: z.string(),
   webhook_registered: z.boolean(),
+  link_code: z.string(),
 })
 
 export const createChannelRequestSchema = z.object({

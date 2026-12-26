@@ -17,30 +17,30 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/kev"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ransomware"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/usgs"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/wikipedia"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
 
 // Backfill endpoints. The dashboard's snapshot store keeps only the latest
 // SINGLE event per topic, so on cold load the panels are nearly empty until
-// the next collector tick fires (up to 2h for CVE). These endpoints read
+// the next collector tick fires (up to 1h for KEV). These endpoints read
 // directly from the persistent stores so the panels populate immediately,
 // and the WS path layers deltas on top.
 //
-// All routes are GET, public (same posture as /snapshot), with a small
-// public cache to absorb the cold-load thundering herd if the dashboard
-// happens to be popular.
+// All routes are GET, public (same posture as /snapshot). A shared cache may
+// keep a response for 30 seconds to absorb the cold-load thundering herd if
+// the dashboard happens to be popular. Browsers may not: a page that
+// reconnects asks again to learn what it missed.
 
 const (
 	defaultLimit = 50
 	maxLimit     = 500
-	cacheMaxAgeS = 30
-	cacheControl = "public, max-age=30"
-	contentType  = "Content-Type"
-	contentJSON  = "application/json"
+	cacheControl = "public, max-age=0, s-maxage=30"
 )
 
 type CVERepo interface {
 	RecentByLastModified(ctx context.Context, limit int) ([]cve.Row, error)
+	PublishedPerHour(ctx context.Context, now time.Time) ([]int, error)
 }
 
 type KEVRepo interface {
@@ -60,12 +60,17 @@ type USGSRepo interface {
 	RecentByTime(ctx context.Context, limit int) ([]usgs.Row, error)
 }
 
+type NewsRepo interface {
+	Recent(ctx context.Context, limit int) ([]wikipedia.Headline, error)
+}
+
 type Handler struct {
 	cveRepo        CVERepo
 	kevRepo        KEVRepo
 	cfradarRepo    CFRadarRepo
 	ransomwareRepo RansomwareRepo
 	usgsRepo       USGSRepo
+	newsRepo       NewsRepo
 }
 
 type HandlerConfig struct {
@@ -74,6 +79,7 @@ type HandlerConfig struct {
 	CFRadar    CFRadarRepo
 	Ransomware RansomwareRepo
 	USGS       USGSRepo
+	News       NewsRepo
 }
 
 func NewHandler(cfg HandlerConfig) *Handler {
@@ -83,17 +89,20 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		cfradarRepo:    cfg.CFRadar,
 		ransomwareRepo: cfg.Ransomware,
 		usgsRepo:       cfg.USGS,
+		newsRepo:       cfg.News,
 	}
 }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Route("/intel", func(r chi.Router) {
 		r.Get("/cves", h.recentCVEs)
+		r.Get("/cves/velocity", h.cveVelocity)
 		r.Get("/kev", h.recentKEV)
 		r.Get("/hijacks", h.recentHijacks)
 		r.Get("/outages", h.recentOutages)
 		r.Get("/ransomware", h.recentRansomware)
 		r.Get("/quakes", h.recentQuakes)
+		r.Get("/news", h.recentNews)
 	})
 }
 
@@ -124,6 +133,26 @@ func (h *Handler) recentCVEs(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", cacheControl)
 	core.OK(w, intelCVERows(rows))
+}
+
+type velocityDTO struct {
+	Hourly []int `json:"hourly"`
+}
+
+// The panel cannot count the published CVEs itself: the rows it holds are the
+// last ones modified.
+func (h *Handler) cveVelocity(w http.ResponseWriter, r *http.Request) {
+	if h.cveRepo == nil {
+		core.OK(w, velocityDTO{Hourly: []int{}})
+		return
+	}
+	hourly, err := h.cveRepo.PublishedPerHour(r.Context(), time.Now())
+	if err != nil {
+		core.InternalServerError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", cacheControl)
+	core.OK(w, velocityDTO{Hourly: hourly})
 }
 
 func (h *Handler) recentKEV(w http.ResponseWriter, r *http.Request) {
@@ -228,6 +257,20 @@ func (h *Handler) recentQuakes(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", cacheControl)
 	core.OK(w, out)
+}
+
+func (h *Handler) recentNews(w http.ResponseWriter, r *http.Request) {
+	if h.newsRepo == nil {
+		core.OK(w, []any{})
+		return
+	}
+	headlines, err := h.newsRepo.Recent(r.Context(), parseLimit(r))
+	if err != nil {
+		core.InternalServerError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", cacheControl)
+	core.OK(w, headlines)
 }
 
 // The collectors' Row types embed the raw upstream payload as

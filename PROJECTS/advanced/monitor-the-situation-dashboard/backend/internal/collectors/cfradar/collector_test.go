@@ -6,25 +6,50 @@ package cfradar_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cfradar"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/enrich/abuseipdb"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
 type fakeFetcher struct {
-	outages cfradar.OutageResultBody
 	hijacks cfradar.HijackBody
+
+	mu      sync.Mutex
+	outages cfradar.OutageResultBody
+	polls   int
 }
 
 func (f *fakeFetcher) FetchOutages(
 	context.Context,
 ) (cfradar.OutageResultBody, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.polls++
 	return f.outages, nil
+}
+
+func (f *fakeFetcher) Serve(annotations ...cfradar.OutageAnnotation) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.outages.Annotations = annotations
+	f.polls = 0
+}
+
+func (f *fakeFetcher) Polls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.polls
 }
 
 func (f *fakeFetcher) FetchHijacks(
@@ -35,6 +60,9 @@ func (f *fakeFetcher) FetchHijacks(
 }
 
 type fakeRepo struct {
+	outageErr error
+	hijackErr error
+
 	mu            sync.Mutex
 	outageUpserts int
 	hijackUpserts int
@@ -46,17 +74,17 @@ func (r *fakeRepo) UpsertOutage(_ context.Context, _ cfradar.OutageRow) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.outageUpserts++
-	return nil
+	return r.outageErr
 }
 
 func (r *fakeRepo) UpsertHijack(_ context.Context, _ cfradar.HijackRow) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.hijackUpserts++
-	return nil
+	return r.hijackErr
 }
 
-func (r *fakeRepo) KnownOutageIDs(
+func (r *fakeRepo) KnownOutages(
 	_ context.Context,
 	ids []string,
 ) (map[string]bool, error) {
@@ -106,6 +134,19 @@ type noopState struct{}
 func (noopState) RecordSuccess(context.Context, string, int64) {}
 func (noopState) RecordError(context.Context, string, string)  {}
 
+type recordingState struct {
+	successes int
+	failures  []string
+}
+
+func (s *recordingState) RecordSuccess(context.Context, string, int64) {
+	s.successes++
+}
+
+func (s *recordingState) RecordError(_ context.Context, _, msg string) {
+	s.failures = append(s.failures, msg)
+}
+
 type fakeEnricher struct {
 	calls    int
 	verdict  cfradar.Enrichment
@@ -123,6 +164,21 @@ func (e *fakeEnricher) Lookup(
 		return e.returnFn(ip)
 	}
 	return e.verdict, nil
+}
+
+func runUntil(t *testing.T, cfg cfradar.CollectorConfig, done func() bool) {
+	t.Helper()
+	if cfg.State == nil {
+		cfg.State = noopState{}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- cfradar.NewCollector(cfg).Run(ctx) }()
+
+	require.Eventually(t, done, 10*time.Second, 5*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-stopped, context.Canceled)
 }
 
 func TestCollector_OnlyEmitsNetNew(t *testing.T) {
@@ -181,6 +237,139 @@ func TestCollector_OnlyEmitsNetNew(t *testing.T) {
 	require.GreaterOrEqual(t, hijackEvents, 1)
 }
 
+func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
+	const requestsPerPoll = 2
+	var requests atomic.Int32
+	srv := newRadarServer(t, &requests)
+	defer srv.Close()
+	repo := cfradar.NewRepo(testdb.New(t))
+	emt := &fakeEmitter{}
+	enr := &fakeEnricher{verdict: cfradar.Enrichment{ISP: "Example"}}
+
+	runUntil(t, cfradar.CollectorConfig{
+		Interval: 10 * time.Millisecond,
+		Fetcher: cfradar.NewClient(cfradar.ClientConfig{
+			BaseURL: srv.URL, BearerToken: "test-token",
+		}),
+		Repo:     repo,
+		Emitter:  emt,
+		Enricher: enr,
+	}, func() bool { return requests.Load() > 2*requestsPerPoll })
+
+	hijacks, err := repo.RecentHijacks(context.Background(), 10)
+	require.NoError(t, err)
+	require.Len(t, hijacks, 2)
+	require.Equal(t, len(hijacks), enr.calls)
+	require.EqualValues(t, 7700002, hijacks[0].ID)
+	require.EqualValues(t, 4200000001, hijacks[0].HijackerASN)
+	require.EqualValues(t, 10, hijacks[1].Confidence)
+
+	outages, err := repo.RecentOutages(context.Background(), 10)
+	require.NoError(t, err)
+	require.Len(t, outages, 2)
+	require.Equal(t, "CABLE_CUT", outages[1].Cause)
+
+	emitted := map[events.Topic][]string{}
+	for _, ev := range emt.Events() {
+		body, err := json.Marshal(ev.Payload)
+		require.NoError(t, err)
+		emitted[ev.Topic] = append(emitted[ev.Topic], string(body))
+	}
+	require.Empty(t, emitted[events.TopicInternetOutage])
+	require.Len(t, emitted[events.TopicBGPHijack], 2)
+	require.JSONEq(t, string(hijacks[1].Payload),
+		emitted[events.TopicBGPHijack][0])
+	require.Contains(t, emitted[events.TopicBGPHijack][0],
+		`"confidenceScore":10`)
+	require.Contains(t, emitted[events.TopicBGPHijack][0], `"enrichment"`)
+}
+
+func TestCollector_AnnouncesNewOutagesAndTheirEnd(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	started, ended := now.AddDate(0, 0, -20), now.Add(-time.Hour)
+	repo := cfradar.NewRepo(testdb.New(t))
+	fetcher, emt := &fakeFetcher{}, &fakeEmitter{}
+
+	poll := func(annotations ...cfradar.OutageAnnotation) []string {
+		t.Helper()
+		before := len(emt.Events())
+		fetcher.Serve(annotations...)
+		runUntil(t, cfradar.CollectorConfig{
+			Interval: 5 * time.Millisecond,
+			Fetcher:  fetcher,
+			Repo:     repo,
+			Emitter:  emt,
+		}, func() bool { return fetcher.Polls() > 3 })
+
+		announced := []string{}
+		for _, ev := range emt.Events()[before:] {
+			require.Equal(t, events.TopicInternetOutage, ev.Topic)
+			raw, ok := ev.Payload.(json.RawMessage)
+			require.True(t, ok)
+			var outage cfradar.OutageAnnotation
+			require.NoError(t, json.Unmarshal(raw, &outage))
+			state := "active"
+			if outage.EndDate != nil {
+				state = "ended"
+			}
+			announced = append(announced, outage.ID+" "+state)
+		}
+		return announced
+	}
+
+	long := cfradar.OutageAnnotation{ID: "long", StartDate: started}
+	recent := cfradar.OutageAnnotation{
+		ID: "recent", StartDate: now.Add(-2 * time.Hour),
+	}
+	require.Equal(t, []string{"recent active"}, poll(long, recent))
+
+	long.EndDate, long.Reason = &ended, "CABLE_CUT"
+	require.Equal(t, []string{"long ended"}, poll(long, recent))
+
+	recent.Reason = "WEATHER"
+	require.Empty(t, poll(long, recent))
+
+	stored, err := repo.RecentOutages(context.Background(), 10)
+	require.NoError(t, err)
+	require.Len(t, stored, 2)
+	require.Equal(t, "WEATHER", stored[0].Cause)
+	require.Nil(t, stored[0].EndedAt)
+	require.Equal(t, "CABLE_CUT", stored[1].Cause)
+	require.True(t, ended.Equal(*stored[1].EndedAt))
+}
+
+func TestCollector_StoreErrorRecordsState(t *testing.T) {
+	now := time.Now().UTC()
+	refused := errors.New("refused by the database")
+	for topic, repo := range map[events.Topic]*fakeRepo{
+		events.TopicInternetOutage: {outageErr: refused},
+		events.TopicBGPHijack:      {hijackErr: refused},
+	} {
+		t.Run(string(topic), func(t *testing.T) {
+			fetcher := &fakeFetcher{hijacks: cfradar.HijackBody{
+				Events: []cfradar.HijackEvent{{ID: 1, DetectedAt: now}},
+			}}
+			fetcher.Serve(cfradar.OutageAnnotation{ID: "out", StartDate: now})
+			emt, state := &fakeEmitter{}, &recordingState{}
+
+			runUntil(t, cfradar.CollectorConfig{
+				Interval: 5 * time.Millisecond,
+				Fetcher:  fetcher,
+				Repo:     repo,
+				Emitter:  emt,
+				State:    state,
+			}, func() bool { return fetcher.Polls() > 1 })
+
+			require.Zero(t, state.successes)
+			require.Contains(t, state.failures, refused.Error())
+			require.NotEmpty(t, emt.Events())
+			for _, ev := range emt.Events() {
+				require.NotEqual(t, topic, ev.Topic)
+			}
+		})
+	}
+}
+
 func TestCollector_EnrichesHijackPayloadWhenEnricherProvided(t *testing.T) {
 	now := time.Now().UTC()
 	ftch := &fakeFetcher{
@@ -235,6 +424,42 @@ func TestCollector_EnrichesHijackPayloadWhenEnricherProvided(t *testing.T) {
 		found = true
 	}
 	require.True(t, found, "expected at least one hijack event with enrichment")
+}
+
+type abuseLookup struct{ *abuseipdb.Client }
+
+func (a abuseLookup) Lookup(
+	ctx context.Context,
+	ip string,
+) (cfradar.Enrichment, error) {
+	v, err := a.Client.Lookup(ctx, ip)
+	return cfradar.Enrichment{Country: v.CountryCode}, err
+}
+
+func TestCollector_KeepsPollingWhileTheEnrichmentIsRefused(t *testing.T) {
+	refusing := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "54000")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}),
+	)
+	defer refusing.Close()
+	now := time.Now().UTC()
+	fetcher := &fakeFetcher{hijacks: cfradar.HijackBody{
+		Events: []cfradar.HijackEvent{
+			{ID: 1, DetectedAt: now, Prefixes: []string{"203.0.113.0/24"}},
+			{ID: 2, DetectedAt: now, Prefixes: []string{"198.51.100.0/24"}},
+		},
+	}}
+
+	runUntil(t, cfradar.CollectorConfig{
+		Interval: 5 * time.Millisecond,
+		Fetcher:  fetcher,
+		Repo:     &fakeRepo{},
+		Emitter:  &fakeEmitter{},
+		Enricher: abuseLookup{abuseipdb.NewClient(
+			abuseipdb.ClientConfig{BaseURL: refusing.URL, APIKey: "k"})},
+	}, func() bool { return fetcher.Polls() > 5 })
 }
 
 func TestCollector_HijackEmitsRawWhenNoEnricher(t *testing.T) {
