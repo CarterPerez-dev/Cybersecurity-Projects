@@ -39,12 +39,12 @@ type fakeTokenLookup struct {
 }
 
 func (f *fakeTokenLookup) GetByID(
-	_ context.Context,
+	ctx context.Context,
 	id string,
 ) (*token.Token, error) {
 	atomic.AddInt32(&f.calls, 1)
-	if f.err != nil {
-		return nil, f.err
+	if err := errors.Join(ctx.Err(), f.err); err != nil {
+		return nil, err
 	}
 	tok, ok := f.tokens[id]
 	if !ok {
@@ -147,15 +147,10 @@ func readAllAvailable(t *testing.T, conn net.Conn, want int) []byte {
 	return buf[:total]
 }
 
-func TestHandleConnection_WritesHandshakeFirst(t *testing.T) {
+func greeting(t *testing.T, h *mysql.Handler) []byte {
+	t.Helper()
 	client, server := newConnPair(t)
-	t.Cleanup(func() { closeQuietly(t, client, server) })
-
-	h := mysql.NewHandler(
-		&fakeTokenLookup{tokens: map[string]*token.Token{}},
-		&fakeEventRecorder{},
-	)
-
+	defer closeQuietly(t, client, server)
 	done := make(chan struct{})
 	go func() {
 		h.HandleConnection(context.Background(), server)
@@ -163,24 +158,53 @@ func TestHandleConnection_WritesHandshakeFirst(t *testing.T) {
 	}()
 
 	got := readAllAvailable(t, client, 80)
+	require.NoError(t, client.Close())
+	<-done
+	return got
+}
+
+func TestHandleConnection_WritesHandshakeFirst(t *testing.T) {
+	got := greeting(
+		t, mysql.NewHandler(&fakeTokenLookup{}, &fakeEventRecorder{}),
+	)
+
 	require.NotEmpty(t, got)
 	require.Equal(t, byte(0x00), got[3], "handshake sequence ID 0")
 	require.Equal(t, byte(0x0a), got[4], "protocol version 10")
-	require.Contains(t, string(got), "5.7.40-canary")
-
-	require.NoError(t, client.Close())
-	<-done
+	require.NotContains(t, string(got), "canary")
 }
 
-func TestHandleConnection_NonCanaryUsernameDropsSilently(t *testing.T) {
+func TestHandleConnection_NumbersConnectionsLikeAServer(t *testing.T) {
+	const restarts = 20
+	connectionID := func(h *mysql.Handler) uint32 {
+		_, afterVersion, found := bytes.Cut(
+			greeting(t, h)[packetHeaderSize:],
+			[]byte{0x00},
+		)
+		require.True(t, found)
+		return binary.LittleEndian.Uint32(afterVersion)
+	}
+	firstIDs := make(map[uint32]struct{})
+	for range restarts {
+		h := mysql.NewHandler(&fakeTokenLookup{}, &fakeEventRecorder{})
+		first := connectionID(h)
+		require.Equal(t, first+1, connectionID(h),
+			"a server counts its connections, and scanners print the number")
+		firstIDs[first] = struct{}{}
+	}
+	require.Greater(t, len(firstIDs), 1,
+		"a number that every decoy starts at would give all of them away")
+}
+
+func login(
+	t *testing.T,
+	h *mysql.Handler,
+	username string,
+	afterUsername ...byte,
+) string {
+	t.Helper()
 	client, server := newConnPair(t)
-	t.Cleanup(func() { closeQuietly(t, client, server) })
-
-	tok := &token.Token{ID: "abc", Type: token.TypeMySQL}
-	lookup := &fakeTokenLookup{tokens: map[string]*token.Token{"abc": tok}}
-	rec := &fakeEventRecorder{}
-	h := mysql.NewHandler(lookup, rec)
-
+	defer closeQuietly(t, client, server)
 	done := make(chan struct{})
 	go func() {
 		h.HandleConnection(context.Background(), server)
@@ -188,16 +212,82 @@ func TestHandleConnection_NonCanaryUsernameDropsSilently(t *testing.T) {
 	}()
 
 	_ = readAllAvailable(t, client, 80)
-	pkt := buildHandshakeResponse41ForHandler(t, "regular_user")
-	_, err := client.Write(pkt)
-	require.NoError(t, err)
-
-	<-done
-	require.Empty(
-		t,
-		rec.snapshot(),
-		"non-canary_-prefixed username must not produce an event",
+	_, err := client.Write(
+		buildHandshakeResponse41(t, username, afterUsername...),
 	)
+	require.NoError(t, err)
+	reply, err := io.ReadAll(client)
+	require.NoError(t, err)
+	<-done
+	return string(reply)
+}
+
+func TestHandleConnection_DeniesALoginThatNamesNoToken(t *testing.T) {
+	cases := []struct {
+		name     string
+		username string
+		lookup   *fakeTokenLookup
+	}{
+		{"ordinary user", "root", &fakeTokenLookup{}},
+		{"unknown token", "canary_does-not-exist", &fakeTokenLookup{}},
+		{
+			"token lookup fails",
+			"canary_anything",
+			&fakeTokenLookup{err: errors.New("db down")},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &fakeEventRecorder{}
+
+			reply := login(t, mysql.NewHandler(tc.lookup, rec), tc.username)
+
+			require.Contains(
+				t,
+				reply,
+				`Access denied for user '`+tc.username+`'`,
+				"a server that hangs up instead is not a MySQL server",
+			)
+			require.Empty(t, rec.snapshot())
+		})
+	}
+}
+
+func TestHandleConnection_SaysWhetherAPasswordWasSent(t *testing.T) {
+	h := mysql.NewHandler(&fakeTokenLookup{}, &fakeEventRecorder{})
+
+	withPassword := login(t, h, "root", scrambledPassword()...)
+	require.Contains(t, withPassword, "(using password: YES)")
+
+	withoutPassword := login(t, h, "root", 0)
+	require.Contains(t, withoutPassword, "(using password: NO)")
+}
+
+func TestHandleConnection_LoginInProgressOutlivesTheShutdownSignal(
+	t *testing.T,
+) {
+	client, server := newConnPair(t)
+	t.Cleanup(func() { closeQuietly(t, client, server) })
+	tok := &token.Token{ID: "mytoken", Type: token.TypeMySQL}
+	rec := &fakeEventRecorder{}
+	h := mysql.NewHandler(
+		&fakeTokenLookup{tokens: map[string]*token.Token{"mytoken": tok}},
+		rec,
+	)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		h.HandleConnection(ctx, server)
+		close(done)
+	}()
+
+	_ = readAllAvailable(t, client, 80)
+	cancel()
+	_, err := client.Write(buildHandshakeResponse41(t, "canary_mytoken"))
+	require.NoError(t, err)
+	<-done
+
+	require.Len(t, rec.snapshot(), 1)
 }
 
 func TestHandleConnection_KnownTokenRecordsEventAndSendsErr(t *testing.T) {
@@ -243,6 +333,43 @@ func TestHandleConnection_KnownTokenRecordsEventAndSendsErr(t *testing.T) {
 	)
 }
 
+type linkLocalConn struct{ net.Conn }
+
+func (linkLocalConn) RemoteAddr() net.Addr {
+	return &net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 9, Zone: "eth0"}
+}
+
+func TestHandleConnection_LinkLocalPeerIsRecordedWithoutItsZone(
+	t *testing.T,
+) {
+	client, server := newConnPair(t)
+	t.Cleanup(func() { closeQuietly(t, client, server) })
+
+	tok := &token.Token{ID: "mytoken", Type: token.TypeMySQL}
+	rec := &fakeEventRecorder{}
+	h := mysql.NewHandler(
+		&fakeTokenLookup{tokens: map[string]*token.Token{"mytoken": tok}},
+		rec,
+	)
+	done := make(chan struct{})
+	go func() {
+		h.HandleConnection(context.Background(), linkLocalConn{server})
+		close(done)
+	}()
+
+	_ = readAllAvailable(t, client, 80)
+	_, err := client.Write(
+		buildHandshakeResponse41ForHandler(t, "canary_mytoken"),
+	)
+	require.NoError(t, err)
+	<-done
+
+	events := rec.snapshot()
+	require.Len(t, events, 1)
+	require.Equal(t, "fe80::1", events[0].SourceIP,
+		"Postgres INET refuses an address with a zone")
+}
+
 func TestHandleConnection_EventExtraContainsKubectlEquivalentFields(
 	t *testing.T,
 ) {
@@ -286,56 +413,6 @@ func TestHandleConnection_EventExtraContainsKubectlEquivalentFields(
 	charset, ok := extra["mysql_client_charset"].(float64)
 	require.True(t, ok, "charset must decode as a JSON number")
 	require.Equal(t, 0x21, int(charset))
-}
-
-func TestHandleConnection_UnknownTokenDoesNotRecordOrErrAdvertise(
-	t *testing.T,
-) {
-	client, server := newConnPair(t)
-	t.Cleanup(func() { closeQuietly(t, client, server) })
-
-	lookup := &fakeTokenLookup{tokens: map[string]*token.Token{}}
-	rec := &fakeEventRecorder{}
-	h := mysql.NewHandler(lookup, rec)
-
-	done := make(chan struct{})
-	go func() {
-		h.HandleConnection(context.Background(), server)
-		close(done)
-	}()
-
-	_ = readAllAvailable(t, client, 80)
-	_, err := client.Write(
-		buildHandshakeResponse41ForHandler(t, "canary_does-not-exist"),
-	)
-	require.NoError(t, err)
-	<-done
-
-	require.Empty(t, rec.snapshot(), "unknown token must not record an event")
-}
-
-func TestHandleConnection_LookupErrorIsSilent(t *testing.T) {
-	client, server := newConnPair(t)
-	t.Cleanup(func() { closeQuietly(t, client, server) })
-
-	lookup := &fakeTokenLookup{err: errors.New("db down")}
-	rec := &fakeEventRecorder{}
-	h := mysql.NewHandler(lookup, rec)
-
-	done := make(chan struct{})
-	go func() {
-		h.HandleConnection(context.Background(), server)
-		close(done)
-	}()
-
-	_ = readAllAvailable(t, client, 80)
-	_, err := client.Write(
-		buildHandshakeResponse41ForHandler(t, "canary_anything"),
-	)
-	require.NoError(t, err)
-	<-done
-
-	require.Empty(t, rec.snapshot())
 }
 
 func TestHandleConnection_NilEventRecorderTolerated(t *testing.T) {

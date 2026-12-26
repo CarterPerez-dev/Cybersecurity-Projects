@@ -83,6 +83,7 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 	r.Get("/stats", h.GetStats)
 	r.Get("/tokens", h.ListTokens)
 	r.Post("/tokens/{"+urlParamID+"}/disable", h.DisableToken)
+	r.Post("/tokens/{"+urlParamID+"}/enable", h.EnableToken)
 }
 
 func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +175,18 @@ func (h *Handler) ListTokens(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) DisableToken(w http.ResponseWriter, r *http.Request) {
+	h.setEnabled(w, r, false)
+}
+
+func (h *Handler) EnableToken(w http.ResponseWriter, r *http.Request) {
+	h.setEnabled(w, r, true)
+}
+
+func (h *Handler) setEnabled(
+	w http.ResponseWriter,
+	r *http.Request,
+	enabled bool,
+) {
 	id := chi.URLParam(r, urlParamID)
 	if id == "" {
 		h.writeJSON(w, http.StatusNotFound, envelopeError(
@@ -182,15 +195,15 @@ func (h *Handler) DisableToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.tokens.SetEnabled(r.Context(), id, false); err != nil {
+	if err := h.tokens.SetEnabled(r.Context(), id, enabled); err != nil {
 		if errors.Is(err, token.ErrNotFound) {
 			h.writeJSON(w, http.StatusNotFound, envelopeError(
 				errorCodeNotFound, respMessageNotFound,
 			))
 			return
 		}
-		h.logger.ErrorContext(r.Context(), "admin: disable token",
-			"error", err, "token_id", id)
+		h.logger.ErrorContext(r.Context(), "admin: set token enabled",
+			"error", err, "token_id", id, "enabled", enabled)
 		h.writeInternal(w)
 		return
 	}

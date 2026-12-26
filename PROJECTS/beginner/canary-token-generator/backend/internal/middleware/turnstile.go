@@ -7,8 +7,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/turnstile"
 )
 
 const (
@@ -16,7 +20,8 @@ const (
 	turnstileBodyFieldName    = "cf_turnstile_response"
 	turnstileMaxBodyBytes     = 1 * 1024 * 1024
 	turnstileErrorContentType = "application/json"
-	turnstileErrorBody        = `{"success":false,"error":{"code":"TURNSTILE_FAILED","message":"turnstile verification failed"}}`
+	turnstileFailedBody       = `{"success":false,"error":{"code":"TURNSTILE_FAILED","message":"turnstile verification failed"}}`
+	turnstileUnavailableBody  = `{"success":false,"error":{"code":"SERVICE_UNAVAILABLE","message":"the human check is not working right now, try again later"}}`
 )
 
 type TurnstileVerifier interface {
@@ -26,19 +31,36 @@ type TurnstileVerifier interface {
 func TurnstileVerify(v TurnstileVerifier) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			tokenStr := extractTurnstileToken(r)
-			fp := ExtractFingerprint(r)
-
-			if err := v.Verify(r.Context(), tokenStr, fp); err != nil {
-				w.Header().Set("Content-Type", turnstileErrorContentType)
-				w.WriteHeader(http.StatusBadRequest)
-				if _, wErr := w.Write([]byte(turnstileErrorBody)); wErr != nil {
-					return
-				}
-				return
+			ctx := r.Context()
+			err := v.Verify(
+				ctx,
+				extractTurnstileToken(r),
+				ExtractFingerprint(r),
+			)
+			switch {
+			case err == nil:
+				next.ServeHTTP(w, r)
+			case errors.Is(err, turnstile.ErrEmptyToken),
+				errors.Is(err, turnstile.ErrVerifyFailed):
+				refuseTurnstile(w, http.StatusBadRequest, turnstileFailedBody)
+			default:
+				GetLogger(ctx).WarnContext(ctx, "turnstile check unavailable",
+					"error", err)
+				refuseTurnstile(
+					w,
+					http.StatusServiceUnavailable,
+					turnstileUnavailableBody,
+				)
 			}
-			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+func refuseTurnstile(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Type", turnstileErrorContentType)
+	w.WriteHeader(status)
+	if _, err := io.WriteString(w, body); err != nil {
+		slog.Warn("write turnstile response", "error", err)
 	}
 }
 

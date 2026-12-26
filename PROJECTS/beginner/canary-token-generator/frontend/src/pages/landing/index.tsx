@@ -408,10 +408,7 @@ function SubmitFooter({
 }): React.ReactElement {
   return (
     <div className={styles.submitRow}>
-      <p className={styles.submitNote}>
-        We never see the alert payload — it routes directly from server to your
-        channel.
-      </p>
+      <p className={styles.submitNote}>{PAGE_COPY.SUBMIT_NOTE}</p>
       <Button type="submit" size="lg" busy={submitting}>
         {PAGE_COPY.SUBMIT_LABEL}
       </Button>

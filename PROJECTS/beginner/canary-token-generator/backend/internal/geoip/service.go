@@ -28,51 +28,69 @@ type cityReader interface {
 	Close() error
 }
 
-type Service struct {
-	reader cityReader
+type asnReader interface {
+	ASN(netip.Addr) (*geoip2.ASN, error)
+	Close() error
 }
 
-func Open(path string) (*Service, error) {
-	if path == "" {
-		return nil, errors.New("geoip: path is empty")
+type Service struct {
+	city cityReader
+	asn  asnReader
+}
+
+func Open(cityPath, asnPath string) (*Service, error) {
+	s := &Service{}
+	city, cityErr := openDatabase(cityPath)
+	if cityErr == nil {
+		s.city = city
 	}
+	asn, asnErr := openDatabase(asnPath)
+	if asnErr == nil {
+		s.asn = asn
+	}
+	return s, errors.Join(cityErr, asnErr)
+}
+
+func openDatabase(path string) (*geoip2.Reader, error) {
 	r, err := geoip2.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("geoip open %q: %w", path, err)
 	}
-	return &Service{reader: r}, nil
+	return r, nil
 }
 
 func (s *Service) Lookup(ip string) Lookup {
-	if s == nil || s.reader == nil || ip == "" {
-		return Lookup{}
-	}
 	addr, err := netip.ParseAddr(ip)
-	if err != nil {
+	if s == nil || err != nil {
 		return Lookup{}
 	}
-	rec, err := s.reader.City(addr)
-	if err != nil || rec == nil || !rec.HasData() {
-		return Lookup{}
+	var found Lookup
+	if s.city != nil {
+		if rec, cityErr := s.city.City(addr); cityErr == nil {
+			found = extractLookup(rec)
+		}
 	}
-	return extractLookup(rec)
+	if s.asn != nil {
+		if rec, asnErr := s.asn.ASN(addr); asnErr == nil {
+			found.ASN = int(rec.AutonomousSystemNumber)
+			found.ASNOrg = rec.AutonomousSystemOrganization
+		}
+	}
+	return found
 }
 
 func (s *Service) Close() error {
-	if s == nil || s.reader == nil {
+	if s == nil {
 		return nil
 	}
-	return s.reader.Close()
-}
-
-type nopService struct{}
-
-func NopService() Lookuper {
-	return nopService{}
-}
-
-func (nopService) Lookup(string) Lookup {
-	return Lookup{}
+	var errs []error
+	if s.city != nil {
+		errs = append(errs, s.city.Close())
+	}
+	if s.asn != nil {
+		errs = append(errs, s.asn.Close())
+	}
+	return errors.Join(errs...)
 }
 
 func extractLookup(rec *geoip2.City) Lookup {

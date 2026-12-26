@@ -3,20 +3,18 @@
 
 package event
 
-import (
-	"context"
-	"time"
-)
+import "context"
 
 type NotifyInfo struct {
 	TokenID      string
-	ManageID     string
+	ViewID       string
 	Type         string
 	Memo         string
 	AlertChannel string
 	TelegramBot  string
 	TelegramChat string
 	WebhookURL   string
+	Muted        bool
 }
 
 type Notifier interface {
@@ -29,11 +27,5 @@ type TokenIncrementer interface {
 
 type Store interface {
 	Insert(ctx context.Context, e *Event) error
-	UpdateNotifyStatus(
-		ctx context.Context,
-		eventID int64,
-		status NotifyStatus,
-		sentAt *time.Time,
-	) error
 	PruneToLimit(ctx context.Context, perTokenLimit int) (int64, error)
 }

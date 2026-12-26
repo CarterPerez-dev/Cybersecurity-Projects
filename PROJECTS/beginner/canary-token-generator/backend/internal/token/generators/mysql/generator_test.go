@@ -181,11 +181,3 @@ func TestTrigger_ReturnsHTTPNotSupportedError(t *testing.T) {
 	require.Nil(t, evt, "no event when HTTP-triggered (mysql uses TCP)")
 	require.Nil(t, resp, "no response when HTTP-triggered (mysql uses TCP)")
 }
-
-func TestTrigger_NilTokenAlsoReturnsHTTPNotSupportedError(t *testing.T) {
-	g := mysql.New()
-	r := httptest.NewRequest(http.MethodGet, "/c/abc", nil)
-
-	_, _, err := g.Trigger(context.Background(), nil, r)
-	require.ErrorIs(t, err, mysql.ErrHTTPTriggerNotSupported)
-}

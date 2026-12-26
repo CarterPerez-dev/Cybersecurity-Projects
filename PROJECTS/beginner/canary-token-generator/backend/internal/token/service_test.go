@@ -7,17 +7,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/mysql"
 )
 
 type fakeRepo struct {
@@ -41,13 +45,20 @@ func (f *fakeRepo) Insert(_ context.Context, t *token.Token) error {
 	if f.insertErr != nil {
 		return f.insertErr
 	}
+	t.ViewID = uuid.NewString()
 	f.inserted = append(f.inserted, t)
 	f.byID[t.ID] = t
 	f.byManage[t.ManageID] = t
 	return nil
 }
 
-func (f *fakeRepo) GetByID(_ context.Context, id string) (*token.Token, error) {
+func (f *fakeRepo) GetByID(
+	ctx context.Context,
+	id string,
+) (*token.Token, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	t, ok := f.byID[id]
@@ -57,17 +68,34 @@ func (f *fakeRepo) GetByID(_ context.Context, id string) (*token.Token, error) {
 	return t, nil
 }
 
-func (f *fakeRepo) GetByManageID(
+var storedUUID = regexp.MustCompile(
+	`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`,
+)
+
+func asPostgresReadsUUIDs(manageID string) error {
+	if !storedUUID.MatchString(manageID) {
+		return fmt.Errorf(
+			"invalid input syntax for type uuid: %q", manageID,
+		)
+	}
+	return nil
+}
+
+func (f *fakeRepo) GetByLinkID(
 	_ context.Context,
-	manageID string,
+	linkID string,
 ) (*token.Token, error) {
+	if err := asPostgresReadsUUIDs(linkID); err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	t, ok := f.byManage[manageID]
-	if !ok {
-		return nil, token.ErrNotFound
+	for _, t := range f.byID {
+		if t.ManageID == linkID || t.ViewID == linkID {
+			return t, nil
+		}
 	}
-	return t, nil
+	return nil, token.ErrNotFound
 }
 
 func (f *fakeRepo) IncrementTriggerCount(_ context.Context, _ string) error {
@@ -78,6 +106,9 @@ func (f *fakeRepo) DeleteByManageID(
 	_ context.Context,
 	manageID string,
 ) error {
+	if err := asPostgresReadsUUIDs(manageID); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	t, ok := f.byManage[manageID]
@@ -229,6 +260,42 @@ func TestService_Create_ValidationFails(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestService_Create_ChecksTheWebhookURL(t *testing.T) {
+	refusal := errors.New("no route")
+	var checked []string
+	repo := newFakeRepo()
+	svc := token.NewService(
+		repo,
+		token.MapRegistry{token.TypeWebbug: &fakeGenerator{}},
+		token.ServiceConfig{
+			ValidateWebhook: func(ctx context.Context, url string) error {
+				checked = append(checked, url)
+				return errors.Join(ctx.Err(), refusal)
+			},
+		},
+	)
+
+	_, _, err := svc.Create(
+		context.Background(),
+		newWebbugReq(),
+		"fp",
+		"1.2.3.4",
+	)
+	require.ErrorIs(t, err, token.ErrWebhookURLRefused)
+	require.ErrorIs(t, err, refusal)
+	require.Equal(t, []string{"https://example.com/hook"}, checked)
+	require.Empty(t, repo.inserted)
+
+	telegramReq := newWebbugReq()
+	telegramReq.AlertChannel = token.ChannelTelegram
+	telegramReq.TelegramBot = "111:AAA"
+	telegramReq.TelegramChat = "42"
+	telegramReq.WebhookURL = ""
+	_, _, err = svc.Create(context.Background(), telegramReq, "fp", "1.2.3.4")
+	require.NoError(t, err)
+	require.Len(t, checked, 1, "a Telegram token has no webhook to check")
+}
+
 func TestService_Create_SlowredirectMissingDestinationFails(t *testing.T) {
 	repo := newFakeRepo()
 	gen := &fakeGenerator{tokenType: token.TypeSlowRedirect}
@@ -310,6 +377,125 @@ func TestService_Create_EnvfileValidKeysSucceeds(t *testing.T) {
 	req.Metadata = json.RawMessage(`{"include_keys":["aws","stripe"]}`)
 	_, _, err := svc.Create(context.Background(), req, "fp", "1.2.3.4")
 	require.NoError(t, err)
+}
+
+func TestService_Create_MetadataMustBeAnObject(t *testing.T) {
+	for _, kind := range []token.Type{
+		token.TypeWebbug,
+		token.TypeSlowRedirect,
+		token.TypeEnvfile,
+	} {
+		for _, metadata := range []string{`[1,2]`, `"x"`, `7`} {
+			t.Run(string(kind)+" "+metadata, func(t *testing.T) {
+				repo := newFakeRepo()
+				svc := token.NewService(
+					repo,
+					token.MapRegistry{kind: &fakeGenerator{}},
+					token.ServiceConfig{},
+				)
+				req := newWebbugReq()
+				req.Type = kind
+				req.Metadata = json.RawMessage(metadata)
+
+				_, _, err := svc.Create(
+					context.Background(), req, "fp", "1.2.3.4",
+				)
+
+				require.ErrorIs(t, err, token.ErrInvalidMetadata)
+				require.Empty(t, repo.inserted)
+			})
+		}
+	}
+}
+
+func TestService_Create_NullMetadataCountsAsMissing(t *testing.T) {
+	create := func(kind token.Type, gen token.Generator) (*token.Token, error) {
+		svc := token.NewService(
+			newFakeRepo(),
+			token.MapRegistry{kind: gen},
+			token.ServiceConfig{},
+		)
+		req := newWebbugReq()
+		req.Type = kind
+		req.Metadata = json.RawMessage(`null`)
+		tok, _, err := svc.Create(context.Background(), req, "fp", "1.2.3.4")
+		return tok, err
+	}
+
+	webbug, err := create(token.TypeWebbug, &fakeGenerator{})
+	require.NoError(t, err)
+	require.JSONEq(t, `{}`, string(webbug.Metadata))
+
+	decoy, err := create(token.TypeMySQL, mysql.New())
+	require.NoError(t, err)
+	require.JSONEq(
+		t, `{"mysql_username":"canary_`+decoy.ID+`"}`, string(decoy.Metadata),
+	)
+
+	_, err = create(token.TypeSlowRedirect, &fakeGenerator{})
+	require.ErrorIs(t, err, token.ErrInvalidDestinationURL)
+}
+
+func TestService_Create_BlankChannelFieldsAreMissing(t *testing.T) {
+	for name, req := range map[string]token.CreateRequest{
+		"telegram_bot": {
+			AlertChannel: token.ChannelTelegram,
+			TelegramBot:  " ",
+			TelegramChat: "42",
+		},
+		"telegram_chat": {
+			AlertChannel: token.ChannelTelegram,
+			TelegramBot:  "111:AAA",
+			TelegramChat: "\t\n",
+		},
+		"webhook_url": {
+			AlertChannel: token.ChannelWebhook,
+			WebhookURL:   " ",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := newFakeRepo()
+			svc := token.NewService(
+				repo,
+				token.MapRegistry{token.TypeWebbug: &fakeGenerator{}},
+				token.ServiceConfig{},
+			)
+			req.Type = token.TypeWebbug
+
+			_, _, err := svc.Create(context.Background(), req, "fp", "1.2.3.4")
+
+			require.ErrorIs(t, err, token.ErrValidation)
+			require.Empty(t, repo.inserted)
+		})
+	}
+}
+
+func TestService_Create_DropsBlanksAroundAValue(t *testing.T) {
+	var checked string
+	svc := token.NewService(
+		newFakeRepo(),
+		token.MapRegistry{token.TypeWebbug: &fakeGenerator{}},
+		token.ServiceConfig{
+			ValidateWebhook: func(_ context.Context, url string) error {
+				checked = url
+				return nil
+			},
+		},
+	)
+	req := newWebbugReq()
+	req.Filename = " notes.docx "
+	req.TelegramBot = " 111:AAA"
+	req.TelegramChat = "42\n"
+	req.WebhookURL = "\thttps://example.com/hook "
+
+	tok, _, err := svc.Create(context.Background(), req, "fp", "1.2.3.4")
+
+	require.NoError(t, err)
+	require.Equal(t, "notes.docx", *tok.Filename)
+	require.Equal(t, "111:AAA", *tok.TelegramBot)
+	require.Equal(t, "42", *tok.TelegramChat)
+	require.Equal(t, "https://example.com/hook", *tok.WebhookURL)
+	require.Equal(t, "https://example.com/hook", checked)
 }
 
 func TestService_Create_GeneratorErrorPropagates(t *testing.T) {
@@ -399,7 +585,7 @@ func (r *collisionRepo) GetByID(
 	return t, nil
 }
 
-func (r *collisionRepo) GetByManageID(
+func (r *collisionRepo) GetByLinkID(
 	_ context.Context, _ string,
 ) (*token.Token, error) {
 	return nil, token.ErrNotFound

@@ -15,6 +15,12 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+const (
+	pathHealthz = "/healthz"
+	pathLivez   = "/livez"
+	pathReadyz  = "/readyz"
+)
+
 type Checker interface {
 	Ping(ctx context.Context) error
 }
@@ -36,9 +42,17 @@ func NewHandler(db, redis Checker) *Handler {
 }
 
 func (h *Handler) RegisterRoutes(r chi.Router) {
-	r.Get("/healthz", h.Liveness)
-	r.Get("/livez", h.Liveness)
-	r.Get("/readyz", h.Readiness)
+	r.Get(pathHealthz, h.Liveness)
+	r.Get(pathLivez, h.Liveness)
+	r.Get(pathReadyz, h.Readiness)
+}
+
+func IsProbe(r *http.Request) bool {
+	switch r.URL.Path {
+	case pathHealthz, pathLivez, pathReadyz:
+		return true
+	}
+	return false
 }
 
 func (h *Handler) Liveness(w http.ResponseWriter, r *http.Request) {

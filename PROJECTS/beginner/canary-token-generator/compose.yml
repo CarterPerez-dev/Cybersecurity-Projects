@@ -3,11 +3,21 @@
 # compose.yml
 # =============================================================================
 # Production compose: nginx → canary backend → postgres + redis
-# Cloudflare tunnel overlay:
+# nginx gets its host port from compose.override.yml, which Compose adds by
+# itself unless -f names other files. The Cloudflare tunnel overlay does, so
+# nothing but cloudflared can reach nginx there:
 #   docker compose -f compose.yml -f cloudflared.compose.yml up -d
 # =============================================================================
 
-name: ${APP_NAME:-canary-token-generator}
+name: canary-token-generator
+
+# Anyone can make nginx and the backend log a line, and Docker keeps every line
+# unless it is told not to
+x-logging: &rotated-logs
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
 
 services:
   nginx:
@@ -16,11 +26,8 @@ services:
       dockerfile: infra/docker/vite.prod.dockerfile
       args:
         - VITE_API_URL=${VITE_API_URL:-/api}
-        - VITE_APP_TITLE=${VITE_APP_TITLE:-Canary Token Generator}
         - VITE_TURNSTILE_SITE_KEY=${VITE_TURNSTILE_SITE_KEY:-}
-    container_name: ${APP_NAME:-canary-token-generator}-nginx
-    ports:
-      - "${NGINX_HOST_PORT:-22784}:80"
+    container_name: canary-token-generator-nginx
     networks:
       - app
     depends_on:
@@ -34,13 +41,16 @@ services:
         reservations:
           cpus: '0.25'
           memory: 64M
+    logging: *rotated-logs
     restart: always
 
   canary:
     build:
       context: ./backend
       dockerfile: ../infra/docker/canary.prod.dockerfile
-    container_name: ${APP_NAME:-canary-token-generator}-canary
+    container_name: canary-token-generator-canary
+    ports:
+      - "${MYSQL_BIND_ADDR:-127.0.0.1}:${MYSQL_HOST_PORT:-33606}:3306"
     environment:
       - APP_ENVIRONMENT=production
       - DATABASE_URL=postgres://canary:${POSTGRES_PASSWORD}@postgres:5432/canary?sslmode=disable
@@ -48,16 +58,25 @@ services:
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL}
       - TURNSTILE_SECRET=${TURNSTILE_SECRET}
       - OPERATOR_TOKEN=${OPERATOR_TOKEN}
-      - GEOLITE_PATH=/data/GeoLite2-City.mmdb
       - WEBHOOK_HMAC_SECRET=${WEBHOOK_HMAC_SECRET:-}
+      - WEBHOOK_ALLOW_PRIVATE_HOSTS=${WEBHOOK_ALLOW_PRIVATE_HOSTS:-false}
       - MYSQL_FAKE_ENABLED=${MYSQL_FAKE_ENABLED:-false}
+      - MYSQL_PUBLIC_HOST=${MYSQL_PUBLIC_HOST:-localhost}
+      - MYSQL_PUBLIC_PORT=${MYSQL_PUBLIC_PORT:-${MYSQL_HOST_PORT:-33606}}
       - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-}
+      - NOTIFY_DEDUP_TTL=${NOTIFY_DEDUP_TTL:-}
+      - NOTIFY_SEND_TIMEOUT=${NOTIFY_SEND_TIMEOUT:-}
+      - NOTIFY_RETENTION_LIMIT=${NOTIFY_RETENTION_LIMIT:-}
+      - RATE_LIMIT_REQUESTS=${RATE_LIMIT_REQUESTS:-}
+      - RATE_LIMIT_WINDOW=${RATE_LIMIT_WINDOW:-}
+      - RATE_LIMIT_BURST=${RATE_LIMIT_BURST:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - LOG_FORMAT=${LOG_FORMAT:-json}
       - OTEL_ENABLED=${OTEL_ENABLED:-false}
       - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      - OTEL_SAMPLE_RATE=${OTEL_SAMPLE_RATE:-}
     volumes:
-      - geolite:/data:ro
+      - ./data:/data:ro
     networks:
       - app
     depends_on:
@@ -79,11 +98,15 @@ services:
         reservations:
           cpus: '0.25'
           memory: 64M
+    logging: *rotated-logs
+    # Sending the last alerts on shutdown takes up to 45 s (stopServing and
+    # drainAndClose in backend/cmd/canary/main.go)
+    stop_grace_period: 50s
     restart: always
 
   postgres:
     image: postgres:18-alpine
-    container_name: ${APP_NAME:-canary-token-generator}-postgres
+    container_name: canary-token-generator-postgres
     environment:
       POSTGRES_USER: canary
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -101,11 +124,12 @@ services:
       resources:
         limits:
           memory: 512M
+    logging: *rotated-logs
     restart: always
 
   redis:
     image: redis:7-alpine
-    container_name: ${APP_NAME:-canary-token-generator}-redis
+    container_name: canary-token-generator-redis
     command: redis-server --appendonly yes
     volumes:
       - redisdata:/data
@@ -120,6 +144,7 @@ services:
       resources:
         limits:
           memory: 128M
+    logging: *rotated-logs
     restart: always
 
 networks:
@@ -129,4 +154,3 @@ networks:
 volumes:
   pgdata:
   redisdata:
-  geolite:

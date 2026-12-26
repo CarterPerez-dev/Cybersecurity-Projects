@@ -92,28 +92,32 @@ func TestRepository_GetByID_NotFound(t *testing.T) {
 	require.ErrorIs(t, err, token.ErrNotFound)
 }
 
-func TestRepository_GetByManageID(t *testing.T) {
+func TestRepository_GetByLinkID(t *testing.T) {
 	t.Parallel()
 	repo := newRepo(t)
 	ctx := context.Background()
 
 	tok := sampleTelegramToken("mngabcdef012")
 	require.NoError(t, repo.Insert(ctx, tok))
+	require.NotEqual(t, tok.ManageID, tok.ViewID)
+	require.NoError(t, repo.Insert(ctx, sampleTelegramToken("another00000")))
 
-	got, err := repo.GetByManageID(ctx, tok.ManageID)
-	require.NoError(t, err)
+	for _, linkID := range []string{tok.ManageID, tok.ViewID} {
+		got, err := repo.GetByLinkID(ctx, linkID)
+		require.NoError(t, err)
 
-	require.Equal(t, tok.ID, got.ID)
-	require.Equal(t, token.ChannelTelegram, got.AlertChannel)
-	require.NotNil(t, got.TelegramBot)
-	require.Equal(t, "123456:ABCDEF", *got.TelegramBot)
+		require.Equal(t, tok.ID, got.ID)
+		require.Equal(t, token.ChannelTelegram, got.AlertChannel)
+		require.NotNil(t, got.TelegramBot)
+		require.Equal(t, "123456:ABCDEF", *got.TelegramBot)
+	}
 }
 
-func TestRepository_GetByManageID_NotFound(t *testing.T) {
+func TestRepository_GetByLinkID_NotFound(t *testing.T) {
 	t.Parallel()
 	repo := newRepo(t)
 
-	_, err := repo.GetByManageID(context.Background(), uuid.New().String())
+	_, err := repo.GetByLinkID(context.Background(), uuid.New().String())
 	require.ErrorIs(t, err, token.ErrNotFound)
 }
 
@@ -125,6 +129,11 @@ func TestRepository_DeleteByManageID(t *testing.T) {
 	tok := sampleWebhookToken("delok0123abc")
 	require.NoError(t, repo.Insert(ctx, tok))
 
+	require.ErrorIs(
+		t,
+		repo.DeleteByManageID(ctx, tok.ViewID),
+		token.ErrNotFound,
+	)
 	require.NoError(t, repo.DeleteByManageID(ctx, tok.ManageID))
 
 	_, err := repo.GetByID(ctx, tok.ID)

@@ -10,6 +10,7 @@ import {
   type ManageResponse,
   type ManageTokenView,
   useDeleteToken,
+  useLoadManagePage,
   useManageToken,
 } from '@/api'
 import {
@@ -36,6 +37,14 @@ export function Component(): React.ReactElement {
   const manageId = params.manageId ?? ''
   const [cursor, setCursor] = useState<string | undefined>(undefined)
   const query = useManageToken(manageId, { cursor, limit: PAGE_SIZE })
+  const loadPage = useLoadManagePage(manageId)
+
+  function turnTo(next: string | undefined): void {
+    loadPage.mutate(
+      { cursor: next, limit: PAGE_SIZE },
+      { onSuccess: () => setCursor(next) }
+    )
+  }
 
   if (manageId.length === 0) {
     return <ManageNotFound />
@@ -43,17 +52,11 @@ export function Component(): React.ReactElement {
   if (query.isLoading) {
     return <ManageLoading />
   }
-  if (query.error) {
-    if (
-      query.error instanceof ApiError &&
-      query.error.code === ApiErrorCode.NOT_FOUND
-    ) {
-      return <ManageNotFound />
-    }
-    return <ManageError onRetry={() => query.refetch()} />
+  if (isNotFound(query.error) || isNotFound(loadPage.error)) {
+    return <ManageNotFound />
   }
   if (!query.data) {
-    return <ManageNotFound />
+    return <ManageError onRetry={() => query.refetch()} />
   }
 
   return (
@@ -61,14 +64,18 @@ export function Component(): React.ReactElement {
       manageId={manageId}
       data={query.data}
       cursor={cursor}
-      isFetchingNextPage={query.isFetching && cursor !== undefined}
-      onLoadOlder={() => setCursor(query.data?.page.next_cursor)}
-      onResetCursor={() => setCursor(undefined)}
+      isFetchingNextPage={loadPage.isPending}
+      onLoadOlder={() => turnTo(query.data?.page.next_cursor)}
+      onResetCursor={() => turnTo(undefined)}
     />
   )
 }
 
 Component.displayName = 'Manage'
+
+function isNotFound(error: Error | null): boolean {
+  return error instanceof ApiError && error.code === ApiErrorCode.NOT_FOUND
+}
 
 type ManageViewProps = {
   manageId: string
@@ -88,6 +95,8 @@ function ManageView({
   onResetCursor,
 }: ManageViewProps): React.ReactElement {
   const { token, events, events_total, events_silenced_active, page } = data
+  const triggers = Math.max(token.trigger_count, events_total)
+  const tripped = triggers > 0
   return (
     <div className={styles.page}>
       <Strip>
@@ -98,18 +107,19 @@ function ManageView({
         </StripItem>
       </Strip>
 
-      <DossierHero token={token} eventsTotal={events_total} />
+      <DossierHero token={token} tripped={tripped} />
 
       <Halftone density="sparse" height={18} />
 
       <DossierCard
         token={token}
-        eventsTotal={events_total}
-        silenced={events_silenced_active}
+        triggers={triggers}
+        silencedSources={events_silenced_active}
       />
 
       <EventLogSection
         events={events}
+        tripped={tripped}
         cursorIsSet={cursor !== undefined}
         hasMore={page.has_more}
         isFetchingNextPage={isFetchingNextPage}
@@ -117,9 +127,14 @@ function ManageView({
         onResetCursor={onResetCursor}
       />
 
-      <DeleteSection manageId={manageId} memo={token.memo} />
+      {token.can_delete ? (
+        <DeleteSection manageId={manageId} memo={token.memo} />
+      ) : null}
 
       <Strip align="left" border="top">
+        {token.can_delete ? null : (
+          <StripItem label="ACCESS">{MANAGE_COPY.READ_ONLY}</StripItem>
+        )}
         <StripItem label="LINK">
           <Link to="/" className={styles.footerLink}>
             new specimen ↗
@@ -133,14 +148,11 @@ function ManageView({
 
 type DossierHeroProps = {
   token: ManageTokenView
-  eventsTotal: number
+  tripped: boolean
 }
 
-function DossierHero({
-  token,
-  eventsTotal,
-}: DossierHeroProps): React.ReactElement {
-  const state = resolveState(token, eventsTotal)
+function DossierHero({ token, tripped }: DossierHeroProps): React.ReactElement {
+  const state = resolveState(token, tripped)
   const headline =
     state === 'live'
       ? MANAGE_COPY.HEADLINE_LIVE
@@ -167,14 +179,14 @@ function DossierHero({
 
 type DossierCardProps = {
   token: ManageTokenView
-  eventsTotal: number
-  silenced: number
+  triggers: number
+  silencedSources: number
 }
 
 function DossierCard({
   token,
-  eventsTotal,
-  silenced,
+  triggers,
+  silencedSources,
 }: DossierCardProps): React.ReactElement {
   return (
     <SpecimenCard
@@ -187,11 +199,11 @@ function DossierCard({
             {token.enabled ? 'live' : 'disabled'}
           </Pill>
         </DataRow>
-        <DataRow label="triggers" emphasize alarm={eventsTotal > 0}>
-          {eventsTotal}
+        <DataRow label="triggers" emphasize alarm={triggers > 0}>
+          {triggers}
         </DataRow>
-        <DataRow label="silenced (15m window)" mono>
-          {silenced}
+        <DataRow label="silenced sources" mono>
+          {silencedSources}
         </DataRow>
         <DataRow label="last seen" mono>
           {token.last_triggered ? formatTs(token.last_triggered) : 'never'}
@@ -209,15 +221,18 @@ function DossierCard({
         ) : null}
       </SpecimenCardSection>
 
-      <SpecimenCardSection label="ENDPOINT">
-        <CopyField label="TRIGGER" value={token.trigger_url} fullWidth />
-      </SpecimenCardSection>
+      {token.trigger_url ? (
+        <SpecimenCardSection label="ENDPOINT">
+          <CopyField label="TRIGGER" value={token.trigger_url} fullWidth />
+        </SpecimenCardSection>
+      ) : null}
     </SpecimenCard>
   )
 }
 
 type EventLogSectionProps = {
   events: ManageResponse['events']
+  tripped: boolean
   cursorIsSet: boolean
   hasMore: boolean
   isFetchingNextPage: boolean
@@ -227,6 +242,7 @@ type EventLogSectionProps = {
 
 function EventLogSection({
   events,
+  tripped,
   cursorIsSet,
   hasMore,
   isFetchingNextPage,
@@ -243,7 +259,9 @@ function EventLogSection({
         </span>
       </header>
       {events.length === 0 ? (
-        <p className={styles.eventEmpty}>{MANAGE_COPY.EVENT_LOG_EMPTY}</p>
+        <p className={styles.eventEmpty}>
+          {tripped ? MANAGE_COPY.EVENT_LOG_LOST : MANAGE_COPY.EVENT_LOG_EMPTY}
+        </p>
       ) : (
         <div className={styles.eventList}>
           {events.map((event, idx) => (
@@ -397,15 +415,12 @@ function ManageError({ onRetry }: ManageErrorProps): React.ReactElement {
 
 function resolveState(
   token: ManageTokenView,
-  eventsTotal: number
+  tripped: boolean
 ): 'quiet' | 'live' | 'disabled' {
   if (!token.enabled) {
     return 'disabled'
   }
-  if (eventsTotal > 0) {
-    return 'live'
-  }
-  return 'quiet'
+  return tripped ? 'live' : 'quiet'
 }
 
 function formatTs(iso: string): string {

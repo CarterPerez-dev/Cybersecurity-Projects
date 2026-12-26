@@ -8,6 +8,8 @@ package event_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,6 +67,29 @@ func TestRepository_InsertAndCount(t *testing.T) {
 	count, err := evtRepo.CountByToken(ctx, tok.ID)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), count)
+}
+
+func TestRepository_InsertStoresLongGeoNames(t *testing.T) {
+	t.Parallel()
+	_, tokRepo, evtRepo := newRepos(t)
+	ctx := context.Background()
+	tok := seedToken(t, tokRepo, "evtlonggeo01")
+
+	long := strings.Repeat("n", 200)
+	e := &event.Event{
+		TokenID:   tok.ID,
+		SourceIP:  "203.0.113.45",
+		GeoRegion: &long,
+		GeoCity:   &long,
+		GeoASNOrg: &long,
+	}
+	require.NoError(t, evtRepo.Insert(ctx, e))
+
+	got, err := evtRepo.GetByID(ctx, e.ID)
+	require.NoError(t, err)
+	require.Equal(t, long, *got.GeoRegion)
+	require.Equal(t, long, *got.GeoCity)
+	require.Equal(t, long, *got.GeoASNOrg)
 }
 
 func TestRepository_ListByToken_CursorPagination(t *testing.T) {
@@ -181,6 +206,101 @@ func TestRepository_AttachFingerprint(t *testing.T) {
 	require.Equal(t, "value", merged["initial"])
 	require.Equal(t, "1920x1080", merged["screen"])
 	require.Equal(t, "America/Los_Angeles", merged["tz"])
+}
+
+func TestRepository_AttachFingerprint_IgnoresNonObjects(t *testing.T) {
+	t.Parallel()
+	_, tokRepo, evtRepo := newRepos(t)
+	ctx := context.Background()
+	tok := seedToken(t, tokRepo, "evtfpobject1")
+
+	for _, body := range []string{`[]`, `1`, `null`, `"x"`} {
+		t.Run(body, func(t *testing.T) {
+			e := &event.Event{
+				TokenID:  tok.ID,
+				SourceIP: "203.0.113.45",
+				Extra:    json.RawMessage(`{"initial":"value"}`),
+			}
+			require.NoError(t, evtRepo.Insert(ctx, e))
+
+			err := evtRepo.AttachFingerprint(
+				ctx,
+				tok.ID,
+				"203.0.113.45",
+				json.RawMessage(body),
+				30*time.Second,
+			)
+			require.ErrorIs(t, err, event.ErrNotFound)
+
+			got, err := evtRepo.GetByID(ctx, e.ID)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"initial":"value"}`, string(got.Extra))
+		})
+	}
+}
+
+func TestRepository_AttachFingerprint_KeepsRecordedKeys(t *testing.T) {
+	t.Parallel()
+	_, tokRepo, evtRepo := newRepos(t)
+	ctx := context.Background()
+	tok := seedToken(t, tokRepo, "evtfpkeepkey")
+
+	e := &event.Event{
+		TokenID:  tok.ID,
+		SourceIP: "203.0.113.45",
+		Extra:    json.RawMessage(`{"kubectl_path":"/api/v1/secrets"}`),
+	}
+	require.NoError(t, evtRepo.Insert(ctx, e))
+	require.NoError(t, evtRepo.AttachFingerprint(
+		ctx,
+		tok.ID,
+		"203.0.113.45",
+		json.RawMessage(`{"kubectl_path":"/healthz","tz":"UTC"}`),
+		30*time.Second,
+	))
+
+	got, err := evtRepo.GetByID(ctx, e.ID)
+	require.NoError(t, err)
+	require.JSONEq(
+		t,
+		`{"kubectl_path":"/api/v1/secrets","tz":"UTC"}`,
+		string(got.Extra),
+		"a visitor must not be able to rewrite what the server recorded",
+	)
+}
+
+func TestRepository_AttachFingerprint_BoundsOneEvent(t *testing.T) {
+	const (
+		posts     = 20
+		postBytes = 60_000
+	)
+	t.Parallel()
+	_, tokRepo, evtRepo := newRepos(t)
+	ctx := context.Background()
+	tok := seedToken(t, tokRepo, "evtfpbounded")
+
+	e := &event.Event{TokenID: tok.ID, SourceIP: "203.0.113.45"}
+	require.NoError(t, evtRepo.Insert(ctx, e))
+	attached := 0
+	for i := range posts {
+		body := fmt.Sprintf(
+			`{"k%d":%q}`, i, strings.Repeat("a", postBytes),
+		)
+		if err := evtRepo.AttachFingerprint(
+			ctx,
+			tok.ID,
+			"203.0.113.45",
+			json.RawMessage(body),
+			30*time.Second,
+		); err == nil {
+			attached++
+		}
+	}
+
+	require.Equal(t, 1, attached)
+	got, err := evtRepo.GetByID(ctx, e.ID)
+	require.NoError(t, err)
+	require.Less(t, len(got.Extra), 2*postBytes)
 }
 
 func TestRepository_AttachFingerprint_NoMatch(t *testing.T) {
@@ -301,6 +421,37 @@ func TestRepository_PruneToLimit_KeepsNewest(t *testing.T) {
 	require.NoError(t, err, "second-newest should be kept")
 	_, err = evtRepo.GetByID(ctx, ids[0])
 	require.ErrorIs(t, err, event.ErrNotFound, "oldest should be deleted")
+}
+
+func TestRepository_PruneToLimit_KeepsFirstContact(t *testing.T) {
+	const limit = 20
+	t.Parallel()
+	_, tokRepo, evtRepo := newRepos(t)
+	ctx := context.Background()
+	tok := seedToken(t, tokRepo, "evtprunefrst")
+
+	first := &event.Event{TokenID: tok.ID, SourceIP: "198.51.100.7"}
+	require.NoError(t, evtRepo.Insert(ctx, first))
+	var newest *event.Event
+	for range 3 * limit {
+		newest = &event.Event{TokenID: tok.ID, SourceIP: "203.0.113.45"}
+		require.NoError(t, evtRepo.Insert(ctx, newest))
+	}
+
+	_, err := evtRepo.PruneToLimit(ctx, limit)
+	require.NoError(t, err)
+
+	count, err := evtRepo.CountByToken(ctx, tok.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(limit), count)
+	_, err = evtRepo.GetByID(ctx, first.ID)
+	require.NoError(t, err, "a later flood must not erase the first intruder")
+	_, err = evtRepo.GetByID(ctx, newest.ID)
+	require.NoError(t, err, "the newest event must survive as well")
+
+	deleted, err := evtRepo.PruneToLimit(ctx, limit)
+	require.NoError(t, err)
+	require.Zero(t, deleted, "a second sweep has nothing left to delete")
 }
 
 func TestRepository_PruneToLimit_RejectsZero(t *testing.T) {

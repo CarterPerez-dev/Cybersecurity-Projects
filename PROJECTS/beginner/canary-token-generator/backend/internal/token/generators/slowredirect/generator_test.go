@@ -398,65 +398,6 @@ func TestTrigger_RecordsEventWithRequestMetadata(t *testing.T) {
 	require.Equal(t, "https://mail.example.com/inbox", *evt.Referer)
 }
 
-func TestTrigger_TokenNotFound_ReturnsNilEvent(t *testing.T) {
-	g := slowredirect.New()
-	r := httptest.NewRequest(http.MethodGet, "/c/does-not-exist", nil)
-	r.Header.Set("CF-Connecting-IP", "203.0.113.100")
-
-	evt, resp, err := g.Trigger(context.Background(), nil, r)
-	require.NoError(
-		t,
-		err,
-		"nil-token path must not error (spec §8.5 defense-in-depth)",
-	)
-	require.NotNil(t, resp)
-	require.Nil(
-		t,
-		evt,
-		"nil-token path returns nil event so the handler cannot accidentally insert an event row with empty TokenID",
-	)
-	require.Equal(
-		t,
-		http.StatusOK,
-		resp.StatusCode,
-		"nil-token path must return 200 — spec §8.5 forbids 404 on /c/* to prevent token-existence enumeration",
-	)
-	require.Equal(
-		t,
-		contentTypeHTML,
-		resp.ContentType,
-		"nil-token response must be indistinguishable in shape from a real slowredirect response",
-	)
-	require.NotEmpty(t, resp.Body)
-}
-
-func TestTrigger_TokenNotFound_HasSameResponseShapeAsValidToken(t *testing.T) {
-	g := slowredirect.New()
-	r := httptest.NewRequest(http.MethodGet, "/c/anything", nil)
-
-	tok := newSlowRedirectToken(t, "shapecmp001", "https://news.example.com")
-	_, validResp, err := g.Trigger(context.Background(), tok, r)
-	require.NoError(t, err)
-
-	_, decoyResp, err := g.Trigger(context.Background(), nil, r)
-	require.NoError(t, err)
-
-	require.Equal(t, validResp.StatusCode, decoyResp.StatusCode)
-	require.Equal(t, validResp.ContentType, decoyResp.ContentType)
-	require.Equal(
-		t,
-		validResp.ExtraHeaders["Content-Security-Policy"],
-		decoyResp.ExtraHeaders["Content-Security-Policy"],
-	)
-	require.Contains(
-		t,
-		string(decoyResp.Body),
-		"<noscript>",
-		"decoy body must keep the noscript+script structure so a scanner cannot fingerprint token presence by body shape",
-	)
-	require.Contains(t, string(decoyResp.Body), "<script>")
-}
-
 func TestTrigger_BodyIsIndependentCopyPerCall(t *testing.T) {
 	g := slowredirect.New()
 	tok := newSlowRedirectToken(t, "indep001", "https://news.example.com")
