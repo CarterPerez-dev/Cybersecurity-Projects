@@ -19,7 +19,7 @@ GRC Analysts ensure organizations meet security standards and regulatory require
 | **Foundation** | **Security+** | CompTIA | [Website](https://www.comptia.org/certifications/security) |
 | **Audit Focused** | **CISA** (Certified Information Systems Auditor) | ISACA | [Website](https://www.isaca.org/credentialing/cisa) |
 | **Risk Management** | **CRISC** (Risk and Information Systems Control) | ISACA | [Website](https://www.isaca.org/credentialing/crisc) |
-| **Advanced** | **CISSP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CISSP) |
+| **Advanced** | **CISSP** | ISC2 | [Website](https://www.isc2.org/Certifications/CISSP) |
 | **Compliance-Heavy** | **ISO 27001 Lead Auditor** | PECB (and others) | [Website](https://pecb.com/en/education-and-certification/iso-iec-27001-lead-auditor) |
 
 ---
@@ -63,12 +63,10 @@ Master IT audit principles:
 **Target:** CRISC
 
 Specialize in risk management:
-- IT risk identification
-- IT risk assessment
-- Risk response and mitigation
-- Risk and control monitoring and reporting
-- Information systems control design and implementation
-- Information systems control monitoring and maintenance
+- Governance
+- Risk assessment
+- Risk response and reporting
+- Technology and security
 
 **Resources:**
 - CRISC Review Manual

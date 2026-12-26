@@ -29,14 +29,14 @@ Industry frameworks (NIST, ISO, MITRE), compliance standards (PCI-DSS, HIPAA, GD
 - [CompTIA Exam Objectives](./CERTIFICATIONS.md#comptia-exam-objectives)
 - [Free Learning Platforms](./COURSES.md#free-learning-platforms)
 - [Security Frameworks](./FRAMEWORKS.md#nist-framework-suite)
-- [Reddit Communities](./COMMUNITIES.md#main-subreddits)
+- [Reddit Communities](./COMMUNITIES.md#main-cybersecurity-subreddits)
 - [YouTube Channels](./COMMUNITIES.md#top-cybersecurity-channels)
 
 **Practice & Labs:**
 - [TryHackMe](https://tryhackme.com/) - Interactive hacking challenges
 - [Hack The Box](https://www.hackthebox.com/) - Penetration testing labs
 - [HackTheBox Academy](https://academy.hackthebox.com/) - Structured learning paths
-- [Cybrary](https://www.cybrary.it) - Free cybersecurity courses
+- [Cybrary](https://www.cybrary.it) - Cybersecurity courses with a limited free plan
 - [CertGames](https://certgames.com/) - Practice questions, Learn lessons, guided projects, and roadmaps, all gamified. FREE
 
 ---

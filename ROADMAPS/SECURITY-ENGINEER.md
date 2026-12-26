@@ -19,8 +19,8 @@ Security Engineers build and maintain the technical security infrastructure that
 | **Foundation** | **Security+** | CompTIA | [Website](https://www.comptia.org/certifications/security) |
 | **Intermediate** | **CySA+** | CompTIA | [Website](https://www.comptia.org/certifications/cysa) |
 | **Advanced** | **SecurityX** (formerly CASP+) | CompTIA | [Website](https://www.comptia.org/certifications/securityx) |
-| **Advanced/Expert** | **CISSP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CISSP) |
-| **Expert (Cloud-focused)** | **CCSP** | (ISC)² | [Website](https://www.isc2.org/Certifications/CCSP) |
+| **Advanced/Expert** | **CISSP** | ISC2 | [Website](https://www.isc2.org/Certifications/CISSP) |
+| **Expert (Cloud-focused)** | **CCSP** | ISC2 | [Website](https://www.isc2.org/Certifications/CCSP) |
 
 ---
 
