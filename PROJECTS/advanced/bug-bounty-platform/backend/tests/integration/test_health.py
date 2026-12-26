@@ -17,6 +17,7 @@ from core.database import sessionmanager
 URL_HEALTH = "/health"
 URL_HEALTH_DETAILED = "/health/detailed"
 
+REDIS_GREETING = b"%1\r\n+proto\r\n:3\r\n"
 REDIS_REPLIES = [
     pytest.param(b"+PONG\r\n",
                  "healthy",
@@ -52,14 +53,15 @@ async def redis_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[str]:
     """
-    Address of a server that gives the same reply to every command
+    Address of a server that greets like Redis and has one reply for all other commands
     """
     async def answer(
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
         while commands := await reader.read(1024):
-            writer.write(request.param * commands.count(b"*"))
+            for command in commands.split(b"*")[1 :]:
+                writer.write(REDIS_GREETING if b"HELLO" in command else request.param)
             await writer.drain()
         writer.close()
 
