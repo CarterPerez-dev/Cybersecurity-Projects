@@ -8,11 +8,13 @@ AXUMORTEM is a static binary analysis engine that parses ELF, PE, and Mach-O exe
 
 Binary analysis is the first thing that happens when a suspicious file lands on an analyst's desk. Every malware triage workflow starts here: what format is it, what does it import, is it packed, what strings leak intent.
 
-When the SolarWinds SUNBURST backdoor was discovered in December 2020, it was binary analysis that revealed the trojanized `SolarWinds.Orion.Core.BusinessLayer.dll`. Analysts found that the DLL's import table included unexpected network APIs, its strings contained hardcoded C2 domain generation logic, and its entropy profile showed sections that didn't match a legitimate .NET assembly. That single analysis kicked off one of the largest incident response efforts in history.
+The attack on SolarWinds, discovered in December 2020, came as an update. One of its files, `SolarWinds.Orion.Core.BusinessLayer.dll`, contained the SUNBURST backdoor: almost 4,000 lines of code in a class with an inconspicuous name, its strings compressed and encoded in Base64. SolarWinds had signed the file without noticing.
 
-In 2017, the CCleaner supply chain attack (Avast's own build server) shipped a trojanized PE binary to 2.27 million users. The backdoor was caught because researchers noticed the binary's sections had anomalous entropy and the import table included `VirtualAlloc` + `CreateRemoteThread`, the classic process injection chain. A tool like AXUMORTEM flags exactly that combination.
+In 2017, the installer of CCleaner 5.33 reached an estimated 2.27 million users with a backdoor inside. Cisco Talos noticed it because a test version of its exploit detection raised an alarm. A function in the startup code of the program had been changed. It now decrypted a DLL in memory and started it before CCleaner itself.
 
-More recently, the 3CX supply chain compromise (March 2023) embedded a trojanized DLL inside the legitimate desktop client. Static analysis of the binary revealed encrypted shellcode payloads hidden in high-entropy sections, anti-analysis strings referencing debugger detection, and suspicious import chains that pointed to process hollowing. The attack affected over 600,000 organizations worldwide.
+In March 2023, it was the desktop client of 3CX, a company that says more than 600,000 others use its products. A changed `ffmpeg.dll` read encrypted code from another file, `d3dcompiler_47.dll`, which still had its signature from Microsoft.
+
+All three came from the vendor and were signed. What they did became clear only when someone took the files apart, and that is what this project does: it reads a program without running it.
 
 ## What You'll Learn
 
@@ -34,7 +36,7 @@ More recently, the 3CX supply chain compromise (March 2023) embedded a trojanize
 **Tools and techniques:**
 - Rust workspace organization with multiple crates
 - Axum HTTP framework with multipart file uploads
-- SQLx compile-time checked queries against PostgreSQL
+- SQLx queries with bound parameters against PostgreSQL
 - React 19 with TanStack Query for async data fetching
 - Zod schema validation on the frontend
 - Docker Compose for production and development environments
@@ -54,8 +56,8 @@ More recently, the 3CX supply chain compromise (March 2023) embedded a trojanize
 
 **Needed tools:**
 - Docker and Docker Compose
-- Rust toolchain (for local development)
-- Node.js 22+ and pnpm (for frontend development)
+- Rust 1.95 or newer (for local development)
+- Node.js 26 and pnpm (for frontend development). Recent releases of 22 and 24 work as well
 - `just` command runner (optional but recommended)
 
 ## Quick Start
@@ -64,24 +66,33 @@ More recently, the 3CX supply chain compromise (March 2023) embedded a trojanize
 git clone https://github.com/CarterPerez-dev/Cybersecurity-Projects.git
 cd Cybersecurity-Projects/PROJECTS/intermediate/binary-analysis-tool
 
+cp .env.example .env
 docker compose up -d
 ```
 
-Visit `http://localhost:22784` and upload a binary. You should see:
+Visit `http://localhost:22784` and upload a binary. For a small program that only prints a line, such as `backend/crates/axumortem-engine/tests/fixtures/hello_elf`, the top of the page shows:
 
 ```
-Analysis complete
-Format: ELF | Architecture: x86_64 | Size: 15.2 KB
-Threat Score: 12/100 (BENIGN)
+hello_elf                    ELF   x86_64   15.46 KB
+0   BENIGN   / 100 THREAT SCORE
 ```
 
-For development with hot reload:
+For development with hot reload, stop the production stack first, because both take their Nginx port from `.env`:
 
 ```bash
+docker compose down
 docker compose -f dev.compose.yml up -d
 ```
 
-Frontend dev server runs on `http://localhost:15723`, backend API on port `3000`.
+With `just`, these are `just down` and `just dev-start`. The `dev-` recipes read `.env.development` instead of `.env`, so create it first with `cp .env.example .env.development`.
+
+| Address | What answers |
+|---------|--------------|
+| `http://localhost:15723` | Vite. It reloads the page when you change the frontend, and passes `/api` on to the backend |
+| `http://localhost:36968` | The backend. Try `curl http://localhost:36968/api/health` |
+| `http://localhost:22784` | Nginx in front of both, as in production. The port is `NGINX_HOST_PORT` in the env file; without an env file it is 58495 |
+
+Both stacks publish their ports on `127.0.0.1` only.
 
 ## Project Structure
 
@@ -108,21 +119,25 @@ binary-analysis-tool/
 │       └── axumortem/                 # HTTP server
 │           └── src/
 │               ├── main.rs            # Axum server with graceful shutdown
+│               ├── worker.rs          # Runs each analysis in its own process
 │               ├── routes/            # upload, analysis retrieval, health check
 │               ├── db/                # PostgreSQL models, queries, migrations
 │               └── middleware/        # CORS configuration
 │
 ├── frontend/
 │   └── src/
-│       ├── api/                       # Axios client, Zod schemas, React Query hooks
+│       ├── api/                       # Zod schemas, React Query hooks
+│       ├── core/                      # Axios client, error handling, router, formatting
 │       ├── pages/
 │       │   ├── landing/               # Drag-drop upload interface
 │       │   └── analysis/              # Tabbed results (overview, headers, imports, ...)
 │       └── config.ts                  # Risk level colors, route definitions
 │
-├── infra/docker/                      # Dockerfiles for production builds
+├── infra/                             # Dockerfiles and the Nginx configuration
+├── test-specimens/                    # Small programs to upload, with their C sources
 ├── compose.yml                        # Production: nginx + backend + postgres
-├── dev.compose.yml                    # Development: vite + backend + postgres
+├── dev.compose.yml                    # Development: nginx + vite + backend + postgres
+├── cloudflared.compose.yml            # Adds a Cloudflare tunnel to production
 └── justfile                           # Command runner recipes
 ```
 
@@ -137,22 +152,34 @@ binary-analysis-tool/
 
 ## Common Issues
 
-**Docker build fails on `yara-x`:**
-The `yara-x` crate requires `protobuf-compiler` at build time. The production Dockerfile installs it, but if building locally you need `apt install protobuf-compiler` (Debian/Ubuntu) or `brew install protobuf` (macOS).
-
-**SQLx compile-time errors:**
-SQLx checks queries against the database at compile time. If the database isn't running, set `SQLX_OFFLINE=true` to use cached query metadata. The `sqlx-data.json` file in the repo provides this cache.
+**The page opens on the server, but not from another computer:**
+The ports are published on `127.0.0.1` only. Put a reverse proxy on the same machine in front of `http://localhost:22784`. Or use a Cloudflare tunnel: route it to `http://nginx:80`, set `CLOUDFLARE_TUNNEL_TOKEN` in `.env`, and start it with `just tunnel-start`. Both open the tool to everyone who can reach the address, and it has no login of its own.
 
 **Frontend can't reach the API:**
-In development mode, the Vite dev server proxies `/api` requests to the backend. Make sure the backend container is running on port 3000. Check `dev.compose.yml` for the correct port mappings.
+In development mode, Vite passes `/api` requests on to the address in `VITE_API_TARGET`, which `dev.compose.yml` sets to the backend container. If you run `pnpm dev` outside of Docker, the address is `http://localhost:36968`, where the development stack publishes the backend. In both cases, check that the backend answers with `curl http://localhost:36968/api/health`.
 
-**Analysis returns empty disassembly:**
-Disassembly only runs on x86 and x86_64 binaries. ARM and AArch64 binaries will have all other passes complete normally, but the disassembly tab will be empty.
+**The backend logs `password authentication failed for user "axumortem"`:**
+PostgreSQL stores the password when it creates its volume and ignores `POSTGRES_PASSWORD` afterwards. Set the variable back to the old value, or change the stored password with `ALTER USER axumortem PASSWORD '...'`.
+
+**`/api/upload` answers with status 413:**
+The file is larger than `MAX_UPLOAD_SIZE`, which is 50 MB unless `.env` says otherwise. Nginx and the backend both read this value when they start. The analysis of a larger file needs more memory, so raise `ANALYSIS_MEMORY_LIMIT` along with it for files above 100 MB.
+
+**`/api/upload` answers with `ANALYSIS_FAILED`:**
+Each analysis runs in its own process with 384 MB of memory and 60 seconds of time, and two run at once. The message says which limit the file hit. Raise `ANALYSIS_MEMORY_LIMIT` or `ANALYSIS_TIMEOUT` in `.env` if you trust the file. The analyses that run at the same time have to fit into the 1 GB that `compose.yml` gives the backend.
+
+**The threat score says UNKNOWN:**
+At least one pass that feeds the score failed, usually because the file is truncated or malformed. The overview tab lists each failed pass with its reason. The passes that finished keep their results.
+
+**The overview says OUTDATED ANALYSIS:**
+The analysis was made before the rules or the scoring of the engine changed. The server does not keep uploaded files, so it cannot repeat the analysis by itself. Upload the file again and the new result replaces the old one under the same address.
+
+**The DISASM tab says that disassembly is not available:**
+Only x86 and x86_64 code is disassembled. For ARM and AArch64 binaries, all other passes complete normally.
 
 ## Related Projects
 
 | Project | Connection |
 |---------|------------|
-| [Network Traffic Analyzer](../../beginner/network-traffic-analyzer/) | Captures traffic that binary analysis can correlate with C2 communication |
-| [SIEM Dashboard](../siem-dashboard/) | Ingests analysis results as security events for centralized monitoring |
-| [Encrypted P2P Chat](../../advanced/encrypted-p2p-chat/) | Uses cryptographic primitives that binary entropy analysis would flag |
+| [Network Traffic Analyzer](../../../beginner/network-traffic-analyzer/) | Captures traffic that binary analysis can correlate with C2 communication |
+| [SIEM Dashboard](../../siem-dashboard/) | Ingests analysis results as security events for centralized monitoring |
+| [Encrypted P2P Chat](../../../advanced/encrypted-p2p-chat/) | Uses cryptographic primitives that binary entropy analysis would flag |

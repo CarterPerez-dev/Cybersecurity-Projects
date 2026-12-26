@@ -3,10 +3,12 @@
 // query.config.ts
 //
 // TanStack React Query client configuration with retry
-// logic (exponential backoff, skip for auth/404/validation
-// errors), Sonner toast integration for background query
-// and mutation cache errors, and four pre-built query
-// strategies (standard, frequent, static, auth)
+// logic (exponential backoff, only for errors that can
+// pass by themselves), Sonner toast integration for
+// background query and mutation cache errors, and four
+// pre-built query strategies (standard, frequent, static,
+// auth). A mutation gets a toast only if it has no onError
+// of its own
 //
 // Connects to:
 //   config.ts     - QUERY_CONFIG timing constants
@@ -19,21 +21,16 @@ import { toast } from 'sonner'
 import { QUERY_CONFIG } from '@/config'
 import { ApiError, ApiErrorCode } from './errors'
 
-const NO_RETRY_ERROR_CODES: readonly ApiErrorCode[] = [
-  ApiErrorCode.AUTHENTICATION_ERROR,
-  ApiErrorCode.AUTHORIZATION_ERROR,
-  ApiErrorCode.NOT_FOUND,
-  ApiErrorCode.VALIDATION_ERROR,
+const TRANSIENT_ERROR_CODES: readonly ApiErrorCode[] = [
+  ApiErrorCode.NETWORK_ERROR,
+  ApiErrorCode.RATE_LIMITED,
+  ApiErrorCode.SERVER_ERROR,
 ] as const
 
-const shouldRetryQuery = (failureCount: number, error: Error): boolean => {
-  if (error instanceof ApiError) {
-    if (NO_RETRY_ERROR_CODES.includes(error.code)) {
-      return false
-    }
-  }
-  return failureCount < QUERY_CONFIG.RETRY.DEFAULT
-}
+const shouldRetryQuery = (failureCount: number, error: Error): boolean =>
+  error instanceof ApiError &&
+  TRANSIENT_ERROR_CODES.includes(error.code) &&
+  failureCount < QUERY_CONFIG.RETRY.DEFAULT
 
 const calculateRetryDelay = (attemptIndex: number): number => {
   const baseDelay = 1000
@@ -47,9 +44,7 @@ const handleQueryCacheError = (
 ): void => {
   if (query.state.data !== undefined) {
     const message =
-      error instanceof ApiError
-        ? error.getUserMessage()
-        : 'Background update failed'
+      error instanceof ApiError ? error.message : 'Background update failed'
     toast.error(message)
   }
 }
@@ -61,8 +56,7 @@ const handleMutationCacheError = (
   mutation: { options: { onError?: unknown } }
 ): void => {
   if (mutation.options.onError === undefined) {
-    const message =
-      error instanceof ApiError ? error.getUserMessage() : 'Operation failed'
+    const message = error instanceof ApiError ? error.message : 'Operation failed'
     toast.error(message)
   }
 }

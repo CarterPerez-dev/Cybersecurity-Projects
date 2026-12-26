@@ -3,58 +3,110 @@
 //
 // Binary format parsing dispatcher and shared format types
 //
-// Dispatches binary data to the appropriate format parser
-// (ELF, PE, or Mach-O) via goblin::Object::parse and
-// returns a unified FormatResult. Defines all shared format
-// types: SectionInfo and SegmentInfo with permissions and
-// SHA-256 hashes, FormatAnomaly enum (entry point outside
-// text, RWX sections, suspicious section names, empty names,
+// detect_format recognizes ELF, PE, and Mach-O files by
+// their magic bytes. with_object parses the file through
+// goblin::Object::parse and hands the object to a reader;
+// when that fails it tries once more without the tables the
+// operating system does not load, because a program with a
+// corrupt one still runs. parse_format dispatches the object
+// to the ELF, PE, or Mach-O parser and returns a unified
+// FormatResult. Defines all shared format types: SectionInfo
+// and SegmentInfo with permissions and SHA-256 hashes,
+// FormatAnomaly enum (entry point outside text, RWX
+// sections, suspicious section names, empty names,
 // virtual/raw size mismatches, overlay data, TLS callbacks,
-// missing import tables, suspicious timestamps),
-// format-specific info structs (PeInfo with DLL
+// missing import tables, suspicious timestamps, malformed
+// tables), format-specific info structs (PeInfo with DLL
 // characteristics, ElfInfo with RELRO/BIND_NOW/stack
 // executable flags, MachOInfo with code signature and dylib
-// list). SUSPICIOUS_SECTION_NAMES maps 15 packer section
-// names to their tool names. detect_common_anomalies runs
-// cross-format structural checks on entry point placement,
-// RWX permissions, section naming, and size ratios.
+// list). A section that is not mapped at run time contains no
+// address, although its header says 0. analysis_regions
+// falls back to the loaded segments when the sections do not
+// describe the running program. SectionHasher and
+// stored_text keep the size of a file in charge of how much
+// is read and stored, whatever its headers claim.
+// stored_text cuts names, and also error messages, because
+// goblin can quote a whole table in one. It ends a text at
+// the first NUL, which a JSONB column cannot contain.
+// PACKER_SECTION_NAMES maps 19 section names to the packers
+// that write them, and packer_of_section looks a name up for
+// the anomalies here and for the entropy pass.
+// detect_common_anomalies runs cross-format structural
+// checks on entry point placement, RWX permissions, section
+// naming, and size ratios. An entry point of 0 means that
+// the file has none, which is normal for a library.
 //
 // Connects to:
-//   formats/elf.rs   - parse_elf
-//   formats/pe.rs    - parse_pe
-//   formats/macho.rs - parse_macho
-//   types.rs         - Architecture, BinaryFormat, Endianness,
-//                       SectionPermissions
-//   error.rs         - EngineError
+//   address.rs        - JSON form of every address
+//   formats/elf.rs    - parse_elf
+//   formats/pe.rs     - parse_pe
+//   formats/macho.rs  - parse_macho, open_image
+//   formats/dyld.rs   - Mach-O import and export readers
+//   passes/entropy.rs - packer_of_section, entry_section
+//   pass.rs           - stored_text for error messages
+//   types.rs          - Architecture, BinaryFormat, Endianness,
+//                        SectionPermissions
+//   error.rs          - EngineError
 
+pub(crate) mod dyld;
 mod elf;
-mod macho;
+pub(crate) mod macho;
 mod pe;
 
+use std::borrow::Cow;
+use std::ops::Range;
+
+use goblin::Object;
+use goblin::elf::header::{EI_CLASS, ELFCLASS64, ELFMAG};
+use goblin::mach::fat::FAT_MAGIC;
+use goblin::mach::header::{MH_CIGAM, MH_CIGAM_64, MH_MAGIC, MH_MAGIC_64};
+use goblin::pe::data_directories::{DataDirectoryType, SIZEOF_DATA_DIRECTORY};
+use goblin::pe::header::{PE_POINTER_OFFSET, SIZEOF_COFF_HEADER, SIZEOF_PE_MAGIC};
+use goblin::pe::optional_header::{
+    MAGIC_64, SIZEOF_STANDARD_FIELDS_32, SIZEOF_STANDARD_FIELDS_64, SIZEOF_WINDOWS_FIELDS_32,
+    SIZEOF_WINDOWS_FIELDS_64,
+};
 use serde::{Deserialize, Serialize};
 
+use crate::address;
 use crate::error::EngineError;
 use crate::types::{Architecture, BinaryFormat, Endianness, SectionPermissions};
 
-pub const SUSPICIOUS_SECTION_NAMES: &[(&str, &str)] = &[
-    ("UPX0", "UPX packer"),
-    ("UPX1", "UPX packer"),
-    ("UPX2", "UPX packer"),
+const PACKER_SECTION_NAMES: &[(&str, &str)] = &[
+    ("UPX0", "UPX"),
+    ("UPX1", "UPX"),
+    ("UPX2", "UPX"),
+    (".MPRESS1", "MPRESS"),
+    (".MPRESS2", "MPRESS"),
+    (".aspack", "ASPack"),
+    (".adata", "ASPack"),
     (".nsp0", "NSPack"),
     (".nsp1", "NSPack"),
     (".nsp2", "NSPack"),
-    (".aspack", "ASPack"),
-    (".adata", "ASPack"),
-    (".MPress1", "MPress"),
-    (".MPress2", "MPress"),
+    ("PEC2TO", "PECompact"),
+    ("PEC2", "PECompact"),
+    ("pec1", "PECompact"),
     (".themida", "Themida"),
     (".vmp0", "VMProtect"),
     (".vmp1", "VMProtect"),
+    (".vmp2", "VMProtect"),
     (".enigma1", "Enigma"),
     (".enigma2", "Enigma"),
 ];
 
 const VIRTUAL_RAW_RATIO_THRESHOLD: f64 = 10.0;
+
+const DOS_SIGNATURE: &[u8] = b"MZ";
+const PE_SIGNATURE: &[u8; SIZEOF_PE_MAGIC] = b"PE\0\0";
+const FIRST_JAVA_CLASS_VERSION: u32 = 45;
+
+const ELF64_SECTION_TABLE_FIELDS: [Range<usize>; 2] = [0x28..0x30, 0x3c..0x40];
+const ELF32_SECTION_TABLE_FIELDS: [Range<usize>; 2] = [0x20..0x24, 0x30..0x34];
+
+const LOAD_SEGMENT: &str = "LOAD";
+const TEXT_SECTIONS: &[&str] = &[".text", "__text"];
+const SECTION_HASH_BUDGET: u64 = 4;
+const MAX_TEXT_LENGTH: usize = 1_024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FormatResult {
@@ -62,6 +114,7 @@ pub struct FormatResult {
     pub architecture: Architecture,
     pub bits: u8,
     pub endianness: Endianness,
+    #[serde(with = "address")]
     pub entry_point: u64,
     pub is_stripped: bool,
     pub is_pie: bool,
@@ -72,13 +125,47 @@ pub struct FormatResult {
     pub pe_info: Option<PeInfo>,
     pub elf_info: Option<ElfInfo>,
     pub macho_info: Option<MachOInfo>,
-    #[serde(default)]
+    #[serde(default, with = "address::list")]
     pub function_hints: Vec<u64>,
+}
+
+impl FormatResult {
+    pub fn analysis_regions(&self) -> Cow<'_, [SectionInfo]> {
+        let entry_is_covered =
+            self.entry_point == 0 || entry_section(&self.sections, self.entry_point).is_some();
+        if entry_is_covered && !self.sections.is_empty() {
+            return Cow::Borrowed(&self.sections);
+        }
+
+        let segments = self
+            .segments
+            .iter()
+            .enumerate()
+            .filter(|(_, segment)| self.is_loaded(segment))
+            .map(|(index, segment)| SectionInfo {
+                name: format!("{}[{index}]", segment.name.as_deref().unwrap_or_default()),
+                virtual_address: segment.virtual_address,
+                virtual_size: segment.virtual_size,
+                raw_offset: segment.file_offset,
+                raw_size: segment.file_size,
+                permissions: segment.permissions.clone(),
+                sha256: String::new(),
+            });
+        Cow::Owned(self.sections.iter().cloned().chain(segments).collect())
+    }
+
+    fn is_loaded(&self, segment: &SegmentInfo) -> bool {
+        match self.format {
+            BinaryFormat::Elf => segment.name.as_deref() == Some(LOAD_SEGMENT),
+            BinaryFormat::Pe | BinaryFormat::MachO => segment.permissions.read,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SectionInfo {
     pub name: String,
+    #[serde(with = "address")]
     pub virtual_address: u64,
     pub virtual_size: u64,
     pub raw_offset: u64,
@@ -87,9 +174,29 @@ pub struct SectionInfo {
     pub sha256: String,
 }
 
+impl SectionInfo {
+    pub fn is_mapped(&self) -> bool {
+        self.permissions.read || self.permissions.execute
+    }
+
+    pub fn contains_address(&self, address: u64) -> bool {
+        self.is_mapped()
+            && address
+                .checked_sub(self.virtual_address)
+                .is_some_and(|distance| distance < self.virtual_size)
+    }
+
+    pub fn contains_offset(&self, offset: u64) -> bool {
+        offset
+            .checked_sub(self.raw_offset)
+            .is_some_and(|distance| distance < self.raw_size)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SegmentInfo {
     pub name: Option<String>,
+    #[serde(with = "address")]
     pub virtual_address: u64,
     pub virtual_size: u64,
     pub file_offset: u64,
@@ -100,14 +207,17 @@ pub struct SegmentInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FormatAnomaly {
     EntryPointOutsideText {
+        #[serde(with = "address")]
         ep: u64,
-        text_range: (u64, u64),
+        section: String,
     },
     EntryPointInLastSection {
+        #[serde(with = "address")]
         ep: u64,
         section: String,
     },
     EntryPointOutsideSections {
+        #[serde(with = "address")]
         ep: u64,
     },
     RwxSection {
@@ -142,10 +252,15 @@ pub enum FormatAnomaly {
         value: u32,
         reason: String,
     },
+    MalformedTable {
+        table: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeInfo {
+    #[serde(with = "address")]
     pub image_base: u64,
     pub subsystem: String,
     pub dll_characteristics: PeDllCharacteristics,
@@ -189,40 +304,183 @@ pub struct MachOInfo {
     pub has_function_starts: bool,
 }
 
+pub fn detect_format(data: &[u8]) -> Option<BinaryFormat> {
+    if data.starts_with(ELFMAG) {
+        return Some(BinaryFormat::Elf);
+    }
+    if pe_header_offset(data).is_some() {
+        return Some(BinaryFormat::Pe);
+    }
+    match u32::from_be_bytes(*data.first_chunk()?) {
+        MH_MAGIC | MH_CIGAM | MH_MAGIC_64 | MH_CIGAM_64 => Some(BinaryFormat::MachO),
+        FAT_MAGIC => {
+            let slices = u32::from_be_bytes(*data[size_of::<u32>()..].first_chunk()?);
+            (slices < FIRST_JAVA_CLASS_VERSION).then_some(BinaryFormat::MachO)
+        }
+        _ => None,
+    }
+}
+
 pub fn parse_format(data: &[u8]) -> Result<FormatResult, EngineError> {
-    let object = goblin::Object::parse(data).map_err(|e| EngineError::InvalidBinary {
-        reason: e.to_string(),
-    })?;
+    with_object(data, |object, image, malformed_table| {
+        let mut result = match object {
+            Object::Elf(elf) => elf::parse_elf(&elf, image),
+            Object::PE(pe) => pe::parse_pe(&pe, image),
+            Object::Mach(mach) => macho::parse_macho(mach, image),
+            _ => Err(EngineError::UnsupportedFormat {
+                format: "unknown".into(),
+            }),
+        }?;
+        result.anomalies.extend(malformed_table);
+        Ok(result)
+    })
+}
 
-    match &object {
-        goblin::Object::Elf(elf_obj) => elf::parse_elf(elf_obj, data),
-        goblin::Object::PE(pe_obj) => pe::parse_pe(pe_obj, data),
-        goblin::Object::Mach(mach_obj) => macho::parse_macho(mach_obj, data),
-        _ => Err(EngineError::UnsupportedFormat {
-            format: "unknown".into(),
+pub(crate) fn with_object<T>(
+    data: &[u8],
+    read: impl FnOnce(Object, &[u8], Option<FormatAnomaly>) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let reason = match Object::parse(data) {
+        Ok(object) => return read(object, data, None),
+        Err(error) => error.to_string(),
+    };
+    if let Some((image, table)) = without_unloaded_tables(data)
+        && let Ok(object) = Object::parse(&image)
+    {
+        let anomaly = FormatAnomaly::MalformedTable {
+            table: table.into(),
+            reason,
+        };
+        return read(object, &image, Some(anomaly));
+    }
+    Err(EngineError::InvalidBinary { reason })
+}
+
+fn without_unloaded_tables(data: &[u8]) -> Option<(Vec<u8>, &'static str)> {
+    let (fields, table) = match detect_format(data)? {
+        BinaryFormat::Elf if data.get(EI_CLASS) == Some(&ELFCLASS64) => {
+            (ELF64_SECTION_TABLE_FIELDS, "section headers")
+        }
+        BinaryFormat::Elf => (ELF32_SECTION_TABLE_FIELDS, "section headers"),
+        BinaryFormat::Pe => (
+            unloaded_pe_directories(data)?,
+            "certificate or debug directory",
+        ),
+        BinaryFormat::MachO => return None,
+    };
+    let mut image = data.to_vec();
+    for field in fields {
+        image.get_mut(field)?.fill(0);
+    }
+    Some((image, table))
+}
+
+fn pe_header_offset(data: &[u8]) -> Option<usize> {
+    let pointer = data
+        .strip_prefix(DOS_SIGNATURE)?
+        .get(PE_POINTER_OFFSET as usize - DOS_SIGNATURE.len()..)?
+        .first_chunk()?;
+    let offset = u32::from_le_bytes(*pointer) as usize;
+    data.get(offset..)?
+        .starts_with(PE_SIGNATURE)
+        .then_some(offset)
+}
+
+fn unloaded_pe_directories(data: &[u8]) -> Option<[Range<usize>; 2]> {
+    let optional_header = pe_header_offset(data)? + SIZEOF_PE_MAGIC + SIZEOF_COFF_HEADER;
+    let magic = u16::from_le_bytes(*data.get(optional_header..)?.first_chunk()?);
+    let fields = if magic == MAGIC_64 {
+        SIZEOF_STANDARD_FIELDS_64 + SIZEOF_WINDOWS_FIELDS_64
+    } else {
+        SIZEOF_STANDARD_FIELDS_32 + SIZEOF_WINDOWS_FIELDS_32
+    };
+    Some(
+        [
+            DataDirectoryType::CertificateTable,
+            DataDirectoryType::DebugTable,
+        ]
+        .map(|directory| {
+            let start = optional_header + fields + directory as usize * SIZEOF_DATA_DIRECTORY;
+            start..start + SIZEOF_DATA_DIRECTORY
         }),
-    }
+    )
 }
 
-fn compute_section_hash(data: &[u8], offset: u64, size: u64) -> String {
-    if size == 0 {
-        return String::new();
-    }
-    let start = offset as usize;
-    let end = start.saturating_add(size as usize);
-    if start >= data.len() || end > data.len() {
-        return String::new();
-    }
-    crate::sha256_hex(&data[start..end])
+struct SectionHasher<'a> {
+    data: &'a [u8],
+    budget: u64,
 }
 
-fn check_suspicious_name(name: &str) -> Option<String> {
-    for &(suspicious, reason) in SUSPICIOUS_SECTION_NAMES {
-        if name == suspicious {
-            return Some(reason.into());
+impl<'a> SectionHasher<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            budget: data.len() as u64 * SECTION_HASH_BUDGET,
         }
     }
-    None
+
+    fn hash(&mut self, offset: u64, size: u64) -> String {
+        let bytes = file_range(self.data, offset, size);
+        match self.budget.checked_sub(bytes.len() as u64) {
+            Some(rest) if !bytes.is_empty() => {
+                self.budget = rest;
+                crate::sha256_hex(bytes)
+            }
+            _ => String::new(),
+        }
+    }
+}
+
+pub(crate) fn file_range(data: &[u8], offset: u64, size: u64) -> &[u8] {
+    offset
+        .checked_add(size)
+        .and_then(|end| data.get(offset as usize..end as usize))
+        .unwrap_or_default()
+}
+
+pub(crate) fn stored_text(text: &str) -> String {
+    let text = text.split('\0').next().unwrap_or_default();
+    text[..text.floor_char_boundary(MAX_TEXT_LENGTH)].to_string()
+}
+
+pub(crate) fn entry_section(sections: &[SectionInfo], entry_point: u64) -> Option<&SectionInfo> {
+    sections
+        .iter()
+        .find(|s| entry_point != 0 && s.contains_address(entry_point))
+}
+
+pub(crate) fn packer_of_section(name: &str) -> Option<&'static str> {
+    PACKER_SECTION_NAMES
+        .iter()
+        .find(|&&(section_name, _)| section_name == name)
+        .map(|&(_, packer)| packer)
+}
+
+fn detect_entry_point_anomalies(sections: &[SectionInfo], ep: u64) -> Vec<FormatAnomaly> {
+    if ep == 0 || sections.is_empty() {
+        return Vec::new();
+    }
+    let Some(section) = entry_section(sections, ep) else {
+        return vec![FormatAnomaly::EntryPointOutsideSections { ep }];
+    };
+    if TEXT_SECTIONS.contains(&section.name.as_str()) {
+        return Vec::new();
+    }
+
+    let mut anomalies = vec![FormatAnomaly::EntryPointOutsideText {
+        ep,
+        section: section.name.clone(),
+    }];
+    let mapped: Vec<&SectionInfo> = sections.iter().filter(|s| s.is_mapped()).collect();
+    if let [_, .., last] = mapped.as_slice()
+        && last.contains_address(ep)
+    {
+        anomalies.push(FormatAnomaly::EntryPointInLastSection {
+            ep,
+            section: last.name.clone(),
+        });
+    }
+    anomalies
 }
 
 fn detect_common_anomalies(
@@ -230,35 +488,7 @@ fn detect_common_anomalies(
     entry_point: u64,
     is_stripped: bool,
 ) -> Vec<FormatAnomaly> {
-    let mut anomalies = Vec::new();
-
-    let text_section = sections.iter().find(|s| s.name == ".text");
-    if let Some(text) = text_section {
-        let text_end = text.virtual_address + text.virtual_size;
-        if entry_point != 0 && (entry_point < text.virtual_address || entry_point >= text_end) {
-            anomalies.push(FormatAnomaly::EntryPointOutsideText {
-                ep: entry_point,
-                text_range: (text.virtual_address, text_end),
-            });
-        }
-    }
-
-    if let Some(last) = sections.last() {
-        let last_end = last.virtual_address + last.virtual_size;
-        if entry_point >= last.virtual_address && entry_point < last_end {
-            anomalies.push(FormatAnomaly::EntryPointInLastSection {
-                ep: entry_point,
-                section: last.name.clone(),
-            });
-        }
-    }
-
-    let ep_in_any = sections.iter().any(|s| {
-        entry_point >= s.virtual_address && entry_point < s.virtual_address + s.virtual_size
-    });
-    if !ep_in_any && entry_point != 0 {
-        anomalies.push(FormatAnomaly::EntryPointOutsideSections { ep: entry_point });
-    }
+    let mut anomalies = detect_entry_point_anomalies(sections, entry_point);
 
     for (idx, section) in sections.iter().enumerate() {
         if section.permissions.is_rwx() {
@@ -271,10 +501,10 @@ fn detect_common_anomalies(
             anomalies.push(FormatAnomaly::EmptySectionName { index: idx });
         }
 
-        if let Some(reason) = check_suspicious_name(&section.name) {
+        if let Some(packer) = packer_of_section(&section.name) {
             anomalies.push(FormatAnomaly::SuspiciousSectionName {
                 name: section.name.clone(),
-                reason,
+                reason: format!("{packer} packer"),
             });
         }
 

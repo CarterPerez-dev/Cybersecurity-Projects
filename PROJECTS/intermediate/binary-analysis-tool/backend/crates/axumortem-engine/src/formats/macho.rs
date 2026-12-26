@@ -4,35 +4,52 @@
 // Mach-O binary format parser
 //
 // Parses Mach-O binaries via goblin::mach into a
-// FormatResult. Handles both single-architecture and
-// universal (fat) binaries by selecting the first valid
-// architecture slice. Extracts CPU type (x86/x86_64/ARM/
-// ARM64), bitness, endianness, entry point, symbol
-// presence (stripped detection), __DWARF segment (debug
-// info), and MH_PIE flag. build_sections walks segments
-// and their sections, mapping VM_PROT_* initprot flags to
-// SectionPermissions with per-section SHA-256 hashes.
+// FormatResult. open_image returns the executable to
+// analyze: the file itself, or the first slice of a
+// universal (fat) binary that parses. Offsets inside a slice
+// count from the start of the slice, so the image is parsed
+// on its own bytes and its base is added to every offset
+// that later passes use on the whole file. Extracts CPU type
+// (x86/x86_64/ARM/ARM64), bitness, endianness, entry point,
+// symbol presence (stripped detection), __DWARF segment
+// (debug info), and MH_PIE flag. build_sections walks
+// segments and their sections, mapping VM_PROT_* initprot
+// flags to SectionPermissions with per-section SHA-256
+// hashes; zero-fill sections, and the emptied ones in a dSYM
+// file, have no bytes in the file. All sections of an object
+// file share one segment that allows everything, so
+// permissions_once_linked derives theirs from what is in
+// them and from the segment the linker will put them in.
 // build_macho_info scans load commands for CodeSignature,
 // FunctionStarts, VersionMinMacosx, VersionMinIphoneos,
 // BuildVersion, and dylib references. cpu_subtype_name
-// decodes x86, ARM, and ARM64 subtypes. Function hints are
-// collected from non-stab N_SECT symbols for disassembly
+// decodes x86, ARM, and ARM64 subtypes. symbols() reads no
+// more entries than the file has room for. Function hints
+// are collected from non-stab N_SECT symbols for disassembly
 // seeding.
 //
 // Connects to:
-//   formats/mod.rs - FormatResult, MachOInfo, SectionInfo,
-//                     SegmentInfo, detect_common_anomalies,
-//                     compute_section_hash
-//   types.rs       - Architecture, BinaryFormat, Endianness,
-//                     SectionPermissions
+//   formats/mod.rs    - FormatResult, MachOInfo, SectionInfo,
+//                        SegmentInfo, detect_common_anomalies,
+//                        SectionHasher, stored_text
+//   formats/dyld.rs   - symbols
+//   passes/imports.rs - open_image
+//   types.rs          - Architecture, BinaryFormat,
+//                        Endianness, SectionPermissions
 
+use goblin::mach::constants::{
+    S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS, S_GB_ZEROFILL, S_THREAD_LOCAL_ZEROFILL,
+    S_ZEROFILL, SECTION_TYPE, SEG_TEXT,
+};
 use goblin::mach::cputype::{CPU_TYPE_ARM, CPU_TYPE_ARM64, CPU_TYPE_X86, CPU_TYPE_X86_64};
-use goblin::mach::load_command::CommandVariant;
+use goblin::mach::load_command::{CommandVariant, SIZEOF_SECTION_32};
+use goblin::mach::segment::Section;
+use goblin::mach::symbols::{Nlist, SIZEOF_NLIST_32};
 use goblin::mach::{Mach, MachO};
 
 use super::{
-    FormatResult, MachOInfo, SectionInfo, SegmentInfo, compute_section_hash,
-    detect_common_anomalies,
+    FormatResult, MachOInfo, SectionHasher, SectionInfo, SegmentInfo, detect_common_anomalies,
+    stored_text,
 };
 use crate::error::EngineError;
 use crate::types::{Architecture, BinaryFormat, Endianness, SectionPermissions};
@@ -48,39 +65,60 @@ const VM_PROT_READ: u32 = 0x01;
 const VM_PROT_WRITE: u32 = 0x02;
 const VM_PROT_EXECUTE: u32 = 0x04;
 
-pub fn parse_macho(mach: &Mach, data: &[u8]) -> Result<FormatResult, EngineError> {
-    match mach {
-        Mach::Binary(macho) => parse_single_macho(macho, data, false),
-        Mach::Fat(fat) => {
-            for arch in fat.iter_arches() {
-                let arch = arch.map_err(|e| EngineError::InvalidBinary {
-                    reason: e.to_string(),
-                })?;
-                let offset = arch.offset as usize;
-                let size = arch.size as usize;
-                let end = offset.saturating_add(size);
-                if end <= data.len() {
-                    let macho =
-                        MachO::parse(data, offset).map_err(|e| EngineError::InvalidBinary {
-                            reason: e.to_string(),
-                        })?;
-                    return parse_single_macho(&macho, data, true);
-                }
-            }
-            Err(EngineError::InvalidBinary {
-                reason: "no valid architecture in \
-                         universal binary"
-                    .into(),
-            })
-        }
-    }
+pub(crate) struct Image<'a> {
+    pub macho: MachO<'a>,
+    pub bytes: &'a [u8],
+    base: u64,
+    is_universal: bool,
 }
 
-fn parse_single_macho(
-    macho: &MachO,
-    data: &[u8],
-    is_universal: bool,
-) -> Result<FormatResult, EngineError> {
+pub(crate) fn open_image<'a>(mach: Mach<'a>, data: &'a [u8]) -> Result<Image<'a>, EngineError> {
+    let fat = match mach {
+        Mach::Binary(macho) => {
+            return Ok(Image {
+                macho,
+                bytes: data,
+                base: 0,
+                is_universal: false,
+            });
+        }
+        Mach::Fat(fat) => fat,
+    };
+
+    let mut reason = "no architecture in universal binary".to_string();
+    for arch in fat.iter_arches() {
+        let arch = arch.map_err(|e| EngineError::InvalidBinary {
+            reason: e.to_string(),
+        })?;
+        let bytes = arch.slice(data);
+        match MachO::parse(bytes, 0) {
+            Ok(macho) => {
+                return Ok(Image {
+                    macho,
+                    bytes,
+                    base: arch.offset.into(),
+                    is_universal: true,
+                });
+            }
+            Err(e) => reason = e.to_string(),
+        }
+    }
+    Err(EngineError::InvalidBinary { reason })
+}
+
+pub(crate) fn symbols<'a>(
+    macho: &MachO<'a>,
+    image: &[u8],
+) -> impl Iterator<Item = (&'a str, Nlist)> {
+    macho
+        .symbols()
+        .take(image.len() / SIZEOF_NLIST_32)
+        .flatten()
+}
+
+pub fn parse_macho(mach: Mach, data: &[u8]) -> Result<FormatResult, EngineError> {
+    let image = open_image(mach, data)?;
+    let macho = &image.macho;
     let architecture = map_architecture(macho.header.cputype);
     let bits = if macho.is_64 { 64 } else { 32 };
     let endianness = if macho.little_endian {
@@ -90,8 +128,7 @@ fn parse_single_macho(
     };
     let entry_point = macho.entry;
 
-    let symbols: Vec<_> = macho.symbols().flatten().collect();
-    let is_stripped = symbols.is_empty();
+    let is_stripped = symbols(macho, image.bytes).next().is_none();
 
     let has_debug_info = macho
         .segments
@@ -100,14 +137,12 @@ fn parse_single_macho(
 
     let is_pie = macho.header.flags & 0x0020_0000 != 0;
 
-    let sections = build_sections(macho, data);
-    let segments = build_segments(macho);
+    let sections = build_sections(&image);
+    let segments = build_segments(&image);
     let anomalies = detect_common_anomalies(&sections, entry_point, is_stripped);
-    let macho_info = build_macho_info(macho, is_universal);
+    let macho_info = build_macho_info(macho, image.is_universal);
 
-    let function_hints: Vec<u64> = macho
-        .symbols()
-        .flatten()
+    let function_hints: Vec<u64> = symbols(macho, image.bytes)
         .filter(|(_, nlist)| {
             !nlist.is_stab()
                 && nlist.n_type & 0x0e == 0x0e
@@ -189,31 +224,56 @@ fn cpu_subtype_name(cputype: u32, cpusubtype: u32) -> String {
     }
 }
 
-fn build_sections(macho: &MachO, data: &[u8]) -> Vec<SectionInfo> {
+fn has_file_data(section: &Section) -> bool {
+    let is_zero_fill = matches!(
+        section.flags & SECTION_TYPE,
+        S_ZEROFILL | S_GB_ZEROFILL | S_THREAD_LOCAL_ZEROFILL
+    );
+    section.offset != 0 && !is_zero_fill
+}
+
+fn permissions_once_linked(section: &Section) -> SectionPermissions {
+    let is_code = section.flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS) != 0;
+    let is_constant = section.segname().is_ok_and(|segment| segment == SEG_TEXT);
+    SectionPermissions {
+        read: true,
+        write: !is_code && !is_constant,
+        execute: is_code,
+    }
+}
+
+fn build_sections(image: &Image) -> Vec<SectionInfo> {
+    let mut hasher = SectionHasher::new(image.bytes);
     let mut sections = Vec::new();
-    for segment in macho.segments.iter() {
+    for segment in image.macho.segments.iter() {
         let initprot = segment.initprot;
         let seg_permissions = SectionPermissions {
             read: (initprot & VM_PROT_READ) != 0,
             write: (initprot & VM_PROT_WRITE) != 0,
             execute: (initprot & VM_PROT_EXECUTE) != 0,
         };
-        for section_result in segment.into_iter() {
-            let Ok((section, _section_data)) = section_result else {
-                continue;
+        let room = segment.cmdsize as usize / SIZEOF_SECTION_32;
+        for (section, _) in segment.into_iter().take(room).map_while(Result::ok) {
+            let permissions = if image.macho.header.filetype == MH_OBJECT {
+                permissions_once_linked(&section)
+            } else {
+                seg_permissions.clone()
             };
-            let name = section.name().unwrap_or("???").to_string();
-            let raw_offset = section.offset as u64;
-            let raw_size = section.size;
-            let sha256 = compute_section_hash(data, raw_offset, raw_size);
+            let offset = u64::from(section.offset);
+            let (raw_offset, raw_size) = if has_file_data(&section) {
+                (image.base + offset, section.size)
+            } else {
+                (0, 0)
+            };
+            let sha256 = hasher.hash(offset, raw_size);
 
             sections.push(SectionInfo {
-                name,
+                name: stored_text(section.name().unwrap_or("???")),
                 virtual_address: section.addr,
                 virtual_size: section.size,
                 raw_offset,
                 raw_size,
-                permissions: seg_permissions.clone(),
+                permissions,
                 sha256,
             });
         }
@@ -221,8 +281,9 @@ fn build_sections(macho: &MachO, data: &[u8]) -> Vec<SectionInfo> {
     sections
 }
 
-fn build_segments(macho: &MachO) -> Vec<SegmentInfo> {
-    macho
+fn build_segments(image: &Image) -> Vec<SegmentInfo> {
+    image
+        .macho
         .segments
         .iter()
         .map(|seg| {
@@ -238,7 +299,7 @@ fn build_segments(macho: &MachO) -> Vec<SegmentInfo> {
                 name,
                 virtual_address: seg.vmaddr,
                 virtual_size: seg.vmsize,
-                file_offset: seg.fileoff,
+                file_offset: image.base.saturating_add(seg.fileoff),
                 file_size: seg.filesize,
                 permissions,
             }
@@ -313,7 +374,7 @@ fn build_macho_info(macho: &MachO, is_universal: bool) -> MachOInfo {
         .libs
         .iter()
         .filter(|lib| !lib.is_empty())
-        .map(|lib| lib.to_string())
+        .map(|lib| stored_text(lib))
         .collect();
 
     MachOInfo {

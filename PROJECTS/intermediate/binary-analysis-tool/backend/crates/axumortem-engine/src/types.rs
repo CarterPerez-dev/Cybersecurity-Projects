@@ -6,16 +6,17 @@
 // Defines the type vocabulary used throughout the engine:
 // BinaryFormat (Elf/Pe/MachO), Architecture (x86 through
 // AArch64 with an Other fallback), Endianness, RiskLevel
-// (five tiers from Benign to Critical), Severity (four tiers
-// for import threat tagging), StringEncoding (Ascii/Utf8/
-// Utf16Le), StringCategory (14 classifications from Url to
-// Generic), EntropyClassification (five bands from Plaintext
-// to Encrypted), EntropyFlag (five section anomaly markers),
-// FlowControlType and CfgEdgeType for disassembly CFG
-// representation, and SectionPermissions with an is_rwx()
-// helper. All enums derive Serialize/Deserialize for JSON
-// output and implement Display where needed for human-
-// readable formatting.
+// (five tiers from Benign to Critical, and Unknown when a
+// pass the score depends on produced no result), Severity
+// (four tiers for import threat tagging), StringEncoding
+// (Ascii/Utf8/Utf16Le), StringCategory (14 classifications
+// from Url to Generic), EntropyClassification (five bands
+// from Plaintext to Encrypted), EntropyFlag (five section
+// anomaly markers), FlowControlType and CfgEdgeType for
+// disassembly CFG representation, and SectionPermissions
+// with an is_rwx() helper. All enums derive Serialize/
+// Deserialize for JSON output and implement Display where
+// needed for human-readable formatting.
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,7 @@ pub enum RiskLevel {
     Medium,
     High,
     Critical,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +119,6 @@ pub enum CfgEdgeType {
     ConditionalTrue,
     ConditionalFalse,
     Unconditional,
-    Call,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +158,7 @@ impl std::fmt::Display for RiskLevel {
             Self::Medium => write!(f, "MEDIUM"),
             Self::High => write!(f, "HIGH"),
             Self::Critical => write!(f, "CRITICAL"),
+            Self::Unknown => write!(f, "UNKNOWN"),
         }
     }
 }

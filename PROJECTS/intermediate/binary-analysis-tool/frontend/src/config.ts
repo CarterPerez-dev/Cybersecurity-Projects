@@ -6,17 +6,27 @@
 // endpoint paths, TanStack Query cache keys, route
 // definitions, localStorage keys, query timing
 // strategies (stale/gc/retry), HTTP status codes,
-// upload timeout (120s), and color maps for
-// RiskLevel (5 levels) and EntropyClassification
-// (5 bands)
+// upload timeout (120s), the architectures that the
+// engine can disassemble, and color maps for the
+// risk levels as the API spells them (5 levels, and
+// UNKNOWN when it sends none) and
+// EntropyClassification (5 bands). AnalysisRouteState
+// hands the name of an uploaded file to the analysis
+// page. The server does not know it, so a page opened
+// from a link has none
 //
 // Connects to:
 //   api/hooks     - API_ENDPOINTS, QUERY_KEYS
+//   api/types     - Architecture
 //   core/app      - ROUTES
-//   core/api      - QUERY_CONFIG
-//   pages/        - RISK_LEVEL_COLORS,
+//   core/api      - QUERY_CONFIG, HTTP_STATUS
+//   pages/        - AnalysisRouteState,
+//                   DISASSEMBLED_ARCHITECTURES,
+//                   RISK_LEVEL_COLORS,
 //                   ENTROPY_CLASSIFICATION_COLORS
 // ===================
+
+import type { Architecture } from '@/api/types'
 
 export const API_ENDPOINTS = {
   UPLOAD: '/upload',
@@ -34,6 +44,10 @@ export const ROUTES = {
   HOME: '/',
   ANALYSIS: '/analysis/:slug',
 } as const
+
+export interface AnalysisRouteState {
+  fileName: string
+}
 
 export const STORAGE_KEYS = {
   UI: 'ui-storage',
@@ -64,18 +78,25 @@ export const HTTP_STATUS = {
   FORBIDDEN: 403,
   NOT_FOUND: 404,
   CONFLICT: 409,
+  PAYLOAD_TOO_LARGE: 413,
   TOO_MANY_REQUESTS: 429,
   INTERNAL_SERVER: 500,
 } as const
 
 export const UPLOAD_TIMEOUT_MS = 120_000
 
-export const RISK_LEVEL_COLORS: Record<string, string> = {
-  Benign: '#22c55e',
-  Low: '#84cc16',
-  Medium: '#eab308',
-  High: '#f97316',
-  Critical: '#ef4444',
+export const DISASSEMBLED_ARCHITECTURES: readonly Architecture[] = [
+  'X86',
+  'X86_64',
+]
+
+export const RISK_LEVEL_COLORS = {
+  BENIGN: '#22c55e',
+  LOW: '#84cc16',
+  MEDIUM: '#eab308',
+  HIGH: '#f97316',
+  CRITICAL: '#ef4444',
+  UNKNOWN: '#888888',
 } as const
 
 export const ENTROPY_CLASSIFICATION_COLORS: Record<string, string> = {

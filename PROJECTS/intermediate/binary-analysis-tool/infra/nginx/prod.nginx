@@ -4,6 +4,7 @@
 # =============================================================================
 # Production server block: serves built static files
 # Note: SSL handled by Cloudflare, not here
+# The nginx image fills in MAX_UPLOAD_SIZE when the container starts
 
 server {
     listen 80;
@@ -16,6 +17,9 @@ server {
     access_log /var/log/nginx/access.log main_timed buffer=32k flush=5s;
     error_log /var/log/nginx/error.log warn;
 
+    # Some locations below add a Cache-Control header. Without merge they would send
+    # none of the headers here. This needs nginx 1.29.3 or newer
+    add_header_inherit merge;
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-XSS-Protection "1; mode=block" always;
@@ -24,18 +28,21 @@ server {
 
     location /health {
         access_log off;
+        default_type text/plain;
         return 200 "healthy\n";
-        add_header Content-Type text/plain;
     }
 
     location /api/ {
+        limit_req zone=api_limit burst=20 nodelay;
+        limit_conn conn_limit 10;
+
         proxy_pass http://backend_api;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_read_timeout 120s;
-        client_max_body_size 50m;
+        client_max_body_size ${MAX_UPLOAD_SIZE};
     }
 
     location /assets/ {
