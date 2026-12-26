@@ -18,8 +18,8 @@ importers:
         specifier: ^5.108.7
         version: 5.108.9(@types/react@19.3.4)(react@19.3.1)
       axios:
-        specifier: ^1.22.0
-        version: 1.22.0
+        specifier: ^1.23.0
+        version: 1.23.0
       d3-array:
         specifier: ^3.2.5
         version: 3.2.5
@@ -45,14 +45,14 @@ importers:
         specifier: ^2.0.8
         version: 2.0.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       three:
-        specifier: ^0.187.0
-        version: 0.187.0
+        specifier: ^0.188.0
+        version: 0.188.0
       zod:
         specifier: ^4.6.7
         version: 4.6.7
       zustand:
-        specifier: ^5.1.0
-        version: 5.1.0(@types/react@19.3.4)(react@19.3.1)
+        specifier: ^5.1.1
+        version: 5.1.1(@types/react@19.3.4)(react@19.3.1)
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.6.9
@@ -729,8 +729,8 @@ packages:
   asynckit@0.4.0:
     resolution: {integrity: sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==}
 
-  axios@1.22.0:
-    resolution: {integrity: sha512-lVasoE0YvI6ep7jo1dAsukB7lV6VO7uqQZv03ylIc4g7Y2Vamnl0Fim+EBPgp24gUPgqbDXRAMvynAW4KK119g==}
+  axios@1.23.0:
+    resolution: {integrity: sha512-S/cGPf+AbgUwF3JU0/oGMEcYCKIcO7srHhHN+Y72g1cP/3pk/S0a7jF8plEXjc+d4QxmTshmK3m7tvSYnEYuCQ==}
 
   balanced-match@2.0.0:
     resolution: {integrity: sha512-1ugUSr8BHXRnK23KfuYS+gVMC3LB8QGH9W1iGtDPsNWoQbgtXSExkBu2aDR4epiGWZOjZsj6lDl/N/AqqTC3UA==}
@@ -1687,8 +1687,8 @@ packages:
     peerDependencies:
       three: '>=0.154'
 
-  three@0.187.0:
-    resolution: {integrity: sha512-Qiu7R+Cmh8CstZsY1uJOSWnVlfo7ZtNLV7mF8Jltk3LB3AtDu9cRZlcnRKkAk8Y4z6KKw35z7Y7Urd7jWY8etA==}
+  three@0.188.0:
+    resolution: {integrity: sha512-GaivmqgAanchd5Jcw3qV2BY6HwWjkJsYDIuG7MHFNAiVFqrJJjgUtZR+wfCNNIfoWb7pFGcI5nywzfeyvCamYg==}
 
   tinybench@2.9.0:
     resolution: {integrity: sha512-0+DUvqWMValLmha6lr4kD8iAMK1HzV0/aKnCtWb9v9641TnP/MFb7Pc2bxoxQjTXAErryXVgUOfv2YqNllqGeg==}
@@ -1862,8 +1862,8 @@ packages:
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
-  zustand@5.1.0:
-    resolution: {integrity: sha512-ciJZlP48M1PTQbVQq81CGVFxHTLpZNrFjKqwjtCU34AWuXTZT/jrF3p9+fI84Cf1eSCMLapxqBy/SNTfwOBuqA==}
+  zustand@5.1.1:
+    resolution: {integrity: sha512-gFaQOZA92bF7cdh3zdiL66Xu3tXPqiSTzCmQBUYqGwwOaEUX+khKyJfY4mSauIOuZ2fJ7f02roWTGBFwa5a0cg==}
     engines: {node: '>=12.20.0'}
     peerDependencies:
       '@types/react': '>=18.0.0'
@@ -2411,7 +2411,7 @@ snapshots:
 
   asynckit@0.4.0: {}
 
-  axios@1.22.0:
+  axios@1.23.0:
     dependencies:
       follow-redirects: 1.16.3
       form-data: 4.0.7
@@ -2724,9 +2724,9 @@ snapshots:
       '@tweenjs/tween.js': 25.0.0
       accessor-fn: 1.5.3
       kapsule: 1.16.3
-      three: 0.187.0
-      three-globe: 2.45.7(three@0.187.0)
-      three-render-objects: 1.46.0(three@0.187.0)
+      three: 0.188.0
+      three-globe: 2.45.7(three@0.188.0)
+      three-render-objects: 1.46.0(three@0.188.0)
     transitivePeerDependencies:
       - preact-render-to-string
 
@@ -3288,7 +3288,7 @@ snapshots:
       string-width: 4.2.3
       strip-ansi: 6.0.1
 
-  three-conic-polygon-geometry@2.1.5(three@0.187.0):
+  three-conic-polygon-geometry@2.1.5(three@0.188.0):
     dependencies:
       '@turf/boolean-point-in-polygon': 7.5.1
       d3-array: 3.2.5
@@ -3297,16 +3297,16 @@ snapshots:
       d3-scale: 4.0.3
       delaunator: 5.1.0
       earcut: 3.2.5
-      three: 0.187.0
+      three: 0.188.0
 
-  three-geojson-geometry@2.1.2(three@0.187.0):
+  three-geojson-geometry@2.1.2(three@0.188.0):
     dependencies:
       d3-geo: 3.1.2
       d3-interpolate: 3.0.2
       earcut: 3.2.5
-      three: 0.187.0
+      three: 0.188.0
 
-  three-globe@2.45.7(three@0.187.0):
+  three-globe@2.45.7(three@0.188.0):
     dependencies:
       '@tweenjs/tween.js': 25.0.0
       accessor-fn: 1.5.3
@@ -3321,31 +3321,31 @@ snapshots:
       h3-js: 4.5.0
       index-array-by: 1.4.2
       kapsule: 1.16.3
-      three: 0.187.0
-      three-conic-polygon-geometry: 2.1.5(three@0.187.0)
-      three-geojson-geometry: 2.1.2(three@0.187.0)
-      three-slippy-map-globe: 1.0.6(three@0.187.0)
+      three: 0.188.0
+      three-conic-polygon-geometry: 2.1.5(three@0.188.0)
+      three-geojson-geometry: 2.1.2(three@0.188.0)
+      three-slippy-map-globe: 1.0.6(three@0.188.0)
       tinycolor2: 1.6.0
 
-  three-render-objects@1.46.0(three@0.187.0):
+  three-render-objects@1.46.0(three@0.188.0):
     dependencies:
       '@tweenjs/tween.js': 25.0.0
       accessor-fn: 1.5.3
       float-tooltip: 1.8.1
       kapsule: 1.16.3
       polished: 4.3.1
-      three: 0.187.0
+      three: 0.188.0
     transitivePeerDependencies:
       - preact-render-to-string
 
-  three-slippy-map-globe@1.0.6(three@0.187.0):
+  three-slippy-map-globe@1.0.6(three@0.188.0):
     dependencies:
       d3-geo: 3.1.2
       d3-octree: 1.1.2
       d3-scale: 4.0.3
-      three: 0.187.0
+      three: 0.188.0
 
-  three@0.187.0: {}
+  three@0.188.0: {}
 
   tinybench@2.9.0: {}
 
@@ -3450,7 +3450,7 @@ snapshots:
 
   zod@4.6.7: {}
 
-  zustand@5.1.0(@types/react@19.3.4)(react@19.3.1):
+  zustand@5.1.1(@types/react@19.3.4)(react@19.3.1):
     optionalDependencies:
       '@types/react': 19.3.4
       react: 19.3.1
