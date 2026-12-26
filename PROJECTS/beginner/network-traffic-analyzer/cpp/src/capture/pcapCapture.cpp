@@ -6,7 +6,6 @@
 #include <linux/if_packet.h>
 #include <net/ethernet.h>
 #include <netinet/in.h>
-#include <netinet/ip6.h>
 #include <span>
 #include <stdexcept>
 #include <sys/socket.h>
@@ -72,8 +71,7 @@ void PcapCapture::datalink_type(int type) {
 	case DLT_RAW: {
 		offset = 0;
 		get_ether_type = [](const u_char *p) {
-			const bool is_ipv6 = (p[0] & IPV6_VERSION_MASK) == IPV6_VERSION;
-			return static_cast<uint16_t>(is_ipv6 ? ETHERTYPE_IPV6 : ETHERTYPE_IP);
+			return static_cast<uint16_t>(ip_version(p[0]) == IP_VERSION_6 ? ETHERTYPE_IPV6 : ETHERTYPE_IP);
 		};
 		break;
 	}

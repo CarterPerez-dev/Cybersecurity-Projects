@@ -3,17 +3,41 @@ set -euo pipefail
 
 BIN_DIR="$HOME/.local/bin"
 
+usage() {
+    cat <<'USAGE'
+install.sh: build the network traffic analyzer in this folder
+
+  ./install.sh [options]
+
+Installs a compiler, the libraries, and just with your package manager, using
+sudo. The program itself stays in build/release.
+
+options:
+  -h, --help     this help
+
+environment:
+  CXX            the compiler to use, as in CXX=g++-13 ./install.sh
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        *) echo "unknown option: $1 (try --help)" >&2; exit 1 ;;
+    esac
+done
+
 install_deps() {
     echo "==> Installing build dependencies..."
     if command -v apt &>/dev/null; then
         sudo apt update || echo "==> Continuing with the package lists that are already there."
-        sudo apt install -y libboost-program-options-dev libpcap-dev cmake ninja-build g++ clang-tidy clang-format
+        sudo apt install -y git libboost-program-options-dev libpcap-dev cmake ninja-build g++ clang-tidy clang-format
     elif command -v dnf &>/dev/null; then
-        sudo dnf install -y boost-devel libpcap-devel cmake ninja-build gcc-c++ clang-tools-extra
+        sudo dnf install -y git boost-devel libpcap-devel cmake ninja-build gcc-c++ clang-tools-extra
     elif command -v pacman &>/dev/null; then
-        sudo pacman -S --needed boost libpcap cmake ninja gcc clang
+        sudo pacman -S --needed --noconfirm git boost boost-libs libpcap cmake ninja gcc clang
     else
-        echo "Unsupported package manager. Install manually: just, boost, libpcap, cmake 3.20+, ninja, g++ 13+, clang-tidy, clang-format"
+        echo "Unsupported package manager. Install manually: git, just, boost, libpcap, cmake 3.20+, ninja, g++ 13+, clang-tidy, clang-format"
         echo "Then run 'just build'."
         exit 1
     fi
@@ -32,7 +56,7 @@ install_just() {
     elif command -v dnf &>/dev/null; then
         sudo dnf install -y just
     elif command -v pacman &>/dev/null; then
-        sudo pacman -S --needed just
+        sudo pacman -S --needed --noconfirm just
     fi
 }
 

@@ -142,7 +142,7 @@ IPv4::IPv4(std::span<const uint8_t> data, std::size_t wire_len) {
 /*** Ipv6 ***/
 IPv6::IPv6(std::span<const uint8_t> data, std::size_t wire_len) {
 	const auto header = read_header<ip6_hdr>(data);
-	if (!header || (header->ip6_vfc & IPV6_VERSION_MASK) != IPV6_VERSION) {
+	if (!header || ip_version(header->ip6_vfc) != IP_VERSION_6) {
 		return;
 	}
 	valid = true;

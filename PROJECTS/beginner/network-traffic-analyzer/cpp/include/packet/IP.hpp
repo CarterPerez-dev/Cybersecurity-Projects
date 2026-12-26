@@ -6,6 +6,11 @@
 #include <span>
 #include <string>
 
+constexpr unsigned IP_VERSION_6 = 6;
+
+/* every IP packet starts with its version, in the upper half of the first byte */
+constexpr unsigned ip_version(uint8_t first_byte) { return first_byte >> 4U; }
+
 /**
  * What IPv4 and IPv6 packets have in common: addresses, transport protocol, ports and payload.
  *
