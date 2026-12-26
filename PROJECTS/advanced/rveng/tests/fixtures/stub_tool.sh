@@ -35,21 +35,38 @@ ask_daemon() {
     esac
 }
 
+install_package() {
+    case "$1" in
+        git) cp -P "$0" "$bin/git" ;;
+        docker)
+            cp -P "$0" "$bin/docker"
+            echo stopped > "$STUB_DIR/daemon" ;;
+        docker-buildx) ;;
+        docker-*)
+            if [ "$1" != "$(cat "$STUB_DIR/compose-package")" ]; then
+                echo "there is no package called $1" >&2
+                exit 1
+            fi
+            echo installed > "$STUB_DIR/compose" ;;
+    esac
+}
+
 case "$tool $*" in
     "docker --version") echo "Docker version 28.5.1, build e180ab8" ;;
-    "docker compose version") ;;
+    "docker compose version") [ "$(cat "$STUB_DIR/compose")" = installed ] ;;
     "docker "*" up "*) ask_daemon; exit "$(cat "$STUB_DIR/up-status")" ;;
     "docker "*" down "*) ask_daemon; exit "$(cat "$STUB_DIR/down-status")" ;;
     "docker "*) ask_daemon ;;
     "id -u") echo 1000 ;;
     "id "*) echo learner ;;
-    "systemctl start docker") echo root-only > "$STUB_DIR/daemon" ;;
+    "systemctl start docker"|"rc-service docker start")
+        echo root-only > "$STUB_DIR/daemon" ;;
     "git clone "*)
         mkdir -p "${!#}/.git" "${!#}/PROJECTS/advanced"
         cp -R "$STUB_DIR/rveng" "${!#}/PROJECTS/advanced/rveng" ;;
-    "apt-get "*)
+    "apt-get "*|"dnf "*|"pacman "*|"zypper "*|"apk "*)
         echo "Reading package lists..."
-        if [ "${!#}" = git ]; then cp -P "$0" "$bin/git"; fi ;;
+        for word in "$@"; do install_package "$word"; done ;;
     "curl "*" https://get.docker.com -o "*)
         printf 'cp -P "%s" "%s"\necho root-only > "%s"\n' "$0" "$bin/docker" "$STUB_DIR/daemon" > "${!#}" ;;
     "curl "*/api/challenges)

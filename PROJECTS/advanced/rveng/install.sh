@@ -156,19 +156,29 @@ docker_state() {
     esac
 }
 
+# Only systemd reports back once the daemon answers
+start_docker() {
+    info "starting the Docker daemon"
+    if   have systemctl;  then $SUDO systemctl start docker 2>/dev/null || return 0
+    elif have rc-service; then $SUDO rc-service docker start >&2 || return 0
+    else return 0; fi
+    for _ in $(seq 1 15); do
+        if [ "$(docker_state)" != stopped ]; then return 0; fi
+        sleep 1
+    done
+}
+
 ensure_docker() {
     local state
     if ! have docker; then
         if [ "$OS" = "darwin" ]; then
             die "Docker not found. Install Docker Desktop for Mac, then re-run."
         fi
-        info "installing Docker via get.docker.com"
-        download_docker
+        install_docker
     fi
     state="$(docker_state)"
-    if [ "$state" = stopped ] && have systemctl; then
-        info "starting the Docker daemon"
-        $SUDO systemctl start docker 2>/dev/null || true
+    if [ "$state" = stopped ]; then
+        start_docker
         state="$(docker_state)"
     fi
     if [ "$state" = denied ] && [ -n "$SUDO" ]; then
@@ -181,12 +191,46 @@ ensure_docker() {
     esac
     if ! compose version >/dev/null 2>&1; then
         info "installing the Docker Compose plugin"
-        pkg_install docker-compose-plugin || die "install the Docker Compose v2 plugin, then re-run"
+        install_compose || die "install the Docker Compose v2 plugin, then re-run"
     fi
     ok "docker $(docker --version | awk '{print $3}' | tr -d ,)"
 }
 
-download_docker() {
+# The name of the plugin depends on who packages it: Docker, Ubuntu, Alpine, or
+# one of the others. On Ubuntu, docker-compose is version 1, so it comes last
+install_compose() {
+    local name names="docker-compose"
+    if   have apt-get; then names="docker-compose-plugin docker-compose-v2 docker-compose"
+    elif have dnf;     then names="docker-compose-plugin docker-compose"
+    elif have apk;     then names="docker-cli-compose"; fi
+    for name in $names; do
+        if (pkg_install "$name") >/dev/null 2>&1 && compose version >/dev/null 2>&1; then return 0; fi
+    done
+    return 1
+}
+
+# Docker's own script only knows the relatives of Debian and Fedora. The other
+# distributions package Docker themselves
+install_docker() {
+    if ! have apt-get && ! have dnf && { have pacman || have zypper; }; then
+        info "installing Docker from the packages of this distribution"
+        pkg_install docker docker-buildx docker-compose >&2 || die "Docker install failed"
+    elif have apk; then
+        info "installing Docker from the packages of this distribution"
+        pkg_install docker docker-cli-compose >&2 || die "Docker install failed"
+    else
+        info "installing Docker via get.docker.com"
+        run_docker_script
+    fi
+    if   have systemctl; then $SUDO systemctl enable docker >/dev/null 2>&1 || true
+    elif have rc-update; then $SUDO rc-update add docker default >/dev/null 2>&1 || true; fi
+    if [ -n "$SUDO" ]; then
+        if   have usermod;  then $SUDO usermod -aG docker "$(id -un)" 2>/dev/null || true
+        elif have addgroup; then $SUDO addgroup "$(id -un)" docker 2>/dev/null || true; fi
+    fi
+}
+
+run_docker_script() {
     local tmp
     tmp="$(mktemp)"
     if   have curl; then curl -fsSL https://get.docker.com -o "$tmp"
@@ -194,9 +238,6 @@ download_docker() {
     else die "need curl or wget to install Docker"; fi
     $SUDO sh "$tmp" || { rm -f "$tmp"; die "Docker install failed"; }
     rm -f "$tmp"
-    if [ -n "$SUDO" ] && have usermod; then
-        $SUDO usermod -aG docker "$(id -un)" 2>/dev/null || true
-    fi
 }
 
 # ============================================================================

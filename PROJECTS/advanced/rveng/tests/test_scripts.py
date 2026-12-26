@@ -14,6 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 STUB = Path(__file__).parent / "fixtures" / "stub_tool.sh"
 PUBLISHED = re.compile(r'^\s+- "(\S+):80"$', re.MULTILINE)
+PACKAGE_INSTALL = re.compile(r"\|(apt-get|dnf|zypper) install |\|pacman -S |\|apk add ")
 CLOSED_PORT = 9
 DEAD_PROXY = f"http://127.0.0.1:{CLOSED_PORT}"
 
@@ -63,6 +64,8 @@ class Machine:
             (self.bin / tool).symlink_to(shutil.which(tool) or tool)
         self.add(*STUBBED_TOOLS)
         self.set("daemon", "ready")
+        self.set("compose", "installed")
+        self.set("compose-package", "docker-compose-plugin")
         self.set("up-status", "0")
         self.set("down-status", "0")
         self.set("app", "answering")
@@ -111,9 +114,18 @@ class Machine:
             timeout = 60,
         )
 
+    def calls(self) -> list[str]:
+        return (self.state / "log").read_text().splitlines()
+
     def compose_calls(self) -> list[str]:
-        calls = (self.state / "log").read_text().splitlines()
-        return [c for c in calls if " compose " in c and not c.endswith(" version")]
+        return [
+            c for c in self.calls() if " compose " in c and not c.endswith(" version")
+        ]
+
+    def requested_packages(self) -> list[str]:
+        installs = [c for c in self.calls() if PACKAGE_INSTALL.search(c)]
+        words = [word for call in installs for word in call.split()]
+        return [word for word in words if word.startswith("docker")]
 
 
 def _up(user: str, folder: Path, port: int = 8790) -> list[str]:
@@ -165,6 +177,111 @@ def test_install_finishes_on_a_machine_without_docker(machine: Machine):
     result = machine.pipe("install.sh")
     assert result.returncode == 0, result.stderr
     assert machine.compose_calls() == _up("root", machine.clone)
+
+
+@pytest.mark.parametrize(
+    "manager, packages, services, at_boot",
+    [
+        (
+            "pacman",
+            ["docker",
+             "docker-buildx",
+             "docker-compose"],
+            ["systemctl"],
+            "systemctl enable docker"
+        ),
+        (
+            "zypper",
+            ["docker",
+             "docker-buildx",
+             "docker-compose"],
+            ["systemctl"],
+            "systemctl enable docker"
+        ),
+        (
+            "apk",
+            ["docker",
+             "docker-cli-compose"],
+            ["rc-service",
+             "rc-update"],
+            "rc-update add docker default"
+        ),
+    ]
+)
+def test_install_gets_docker_where_the_script_of_docker_does_not_run(
+    machine: Machine,
+    manager: str,
+    packages: list[str],
+    services: list[str],
+    at_boot: str
+):
+    machine.remove("docker")
+    machine.add(manager, *services)
+    machine.set("compose", "missing")
+    machine.set("compose-package", packages[-1])
+    result = machine.pipe("install.sh")
+    assert result.returncode == 0, result.stderr
+    assert machine.requested_packages() == packages
+    assert machine.compose_calls() == _up("root", machine.clone)
+    assert [call for call in machine.calls() if call.endswith(at_boot)]
+    assert not [call for call in machine.calls() if "get.docker.com" in call]
+
+
+def test_the_pacman_game_of_debian_is_no_package_manager(machine: Machine):
+    machine.remove("docker")
+    machine.add("apt-get", "pacman")
+    result = machine.pipe("install.sh")
+    assert result.returncode == 0, result.stderr
+    assert not [call for call in machine.calls() if "|pacman " in call]
+
+
+@pytest.mark.parametrize(
+    "manager, asked_for",
+    [
+        ("apt-get",
+         ["docker-compose-plugin"]),
+        ("apt-get",
+         ["docker-compose-plugin",
+          "docker-compose-v2"]),
+        ("apt-get",
+         ["docker-compose-plugin",
+          "docker-compose-v2",
+          "docker-compose"]),
+        ("dnf",
+         ["docker-compose-plugin"]),
+        ("dnf",
+         ["docker-compose-plugin",
+          "docker-compose"]),
+        ("pacman",
+         ["docker-compose"]),
+        ("zypper",
+         ["docker-compose"]),
+        ("apk",
+         ["docker-cli-compose"]),
+    ]
+)
+def test_install_finds_compose_under_the_name_it_has(
+    machine: Machine,
+    manager: str,
+    asked_for: list[str]
+):
+    machine.add(manager)
+    machine.set("compose", "missing")
+    machine.set("compose-package", asked_for[-1])
+    result = machine.pipe("install.sh")
+    assert result.returncode == 0, result.stderr
+    assert machine.requested_packages() == asked_for
+    assert machine.compose_calls() == _up("learner", machine.clone)
+
+
+def test_install_without_compose_says_what_is_missing(machine: Machine):
+    machine.add("apt-get")
+    machine.set("compose", "missing")
+    machine.set("compose-package", "none")
+    result = machine.pipe("install.sh")
+    assert result.returncode != 0
+    assert "Docker Compose v2 plugin" in result.stderr
+    assert machine.compose_calls() == []
 
 
 def test_install_keeps_the_port_when_it_needs_sudo(machine: Machine):
