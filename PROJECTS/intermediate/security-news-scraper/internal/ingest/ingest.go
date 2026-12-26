@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -20,9 +21,14 @@ import (
 	"github.com/CarterPerez-dev/nadezhda/internal/store"
 )
 
+const maxItemsPerFeed = 1000
+
+var errEverySourceFailed = errors.New("every source failed")
+
 type SourceResult struct {
 	Name        string
 	Parsed      int
+	Dropped     int
 	New         int
 	Duplicates  int
 	CVEs        int
@@ -44,6 +50,21 @@ func (s Summary) Totals() (newArticles, duplicates, failed int) {
 		}
 	}
 	return newArticles, duplicates, failed
+}
+
+func (s Summary) Err() error {
+	if _, _, failed := s.Totals(); failed > 0 && failed == len(s.Results) {
+		return errEverySourceFailed
+	}
+	return nil
+}
+
+func (s Summary) ItemErrors() int {
+	total := 0
+	for _, r := range s.Results {
+		total += r.ItemErrors
+	}
+	return total
 }
 
 func Run(ctx context.Context, fc *fetch.Client, st *store.Store, cfg config.Config, targets []source.Source, now time.Time) (Summary, error) {
@@ -112,71 +133,95 @@ func process(ctx context.Context, fc *fetch.Client, st *store.Store, cfg config.
 		return
 	}
 	out.Parsed = len(items)
+	items = newest(items, maxItemsPerFeed)
+	out.Dropped = out.Parsed - len(items)
 
-	for _, it := range items {
-		storeItem(st, cfg, id, it, now, out)
+	urls := articleURLs(items, cfg.Cluster.TrackingParams)
+	batch := make([]store.FeedItem, 0, len(items))
+	for i, it := range items {
+		if urls[i].url == "" {
+			out.ItemErrors++
+			continue
+		}
+		batch = append(batch, feedItem(it, urls[i], id, now))
 	}
 
-	if err := st.UpsertFetchState(id, store.FetchState{
+	counts, err := st.StoreFeed(ctx, id, batch, store.FetchState{
 		ETag: res.ETag, LastModified: res.LastModified,
 		LastFetched: now.Unix(), LastStatus: int64(res.Status),
-	}); err != nil && out.Err == nil {
+	})
+	if err != nil {
 		out.Err = err
+		return
 	}
+	out.New, out.Duplicates, out.CVEs = counts.New, counts.Duplicates, counts.CVEs
 }
 
-func storeItem(st *store.Store, cfg config.Config, sourceID int64, it parse.Item, now time.Time, out *SourceResult) {
-	if it.Link == "" {
-		out.ItemErrors++
-		return
+func newest(items []parse.Item, limit int) []parse.Item {
+	if len(items) <= limit {
+		return items
 	}
-	canonical, err := normalize.CanonicalURL(it.Link, cfg.Cluster.TrackingParams)
-	if err != nil {
-		out.ItemErrors++
-		return
-	}
+	slices.SortStableFunc(items, func(a, b parse.Item) int { return b.Published.Compare(a.Published) })
+	return items[:limit]
+}
 
+type articleURL struct {
+	url      string
+	anchored string
+}
+
+func articleURLs(items []parse.Item, trackingParams []string) []articleURL {
+	urls := make([]articleURL, len(items))
+	anchors := make(map[string]map[string]struct{})
+	for i, it := range items {
+		page, err := normalize.CanonicalURL(it.Link, trackingParams)
+		if err != nil {
+			continue
+		}
+		anchor := normalize.Fragment(it.Link)
+		urls[i] = articleURL{url: page, anchored: page + anchor}
+		if anchors[page] == nil {
+			anchors[page] = make(map[string]struct{})
+		}
+		anchors[page][anchor] = struct{}{}
+	}
+	for i, u := range urls {
+		if len(anchors[u.url]) > 1 {
+			urls[i].url = u.anchored
+		}
+	}
+	return urls
+}
+
+func feedItem(it parse.Item, at articleURL, sourceID int64, now time.Time) store.FeedItem {
 	summary := normalize.StripHTML(it.Summary)
 	body := normalize.StripHTML(it.Body)
 
 	var publishedAt int64
 	if !it.Published.IsZero() {
-		publishedAt = it.Published.Unix()
+		publishedAt = min(it.Published.Unix(), now.Unix())
 	}
 
-	id, err := st.InsertArticle(store.Article{
-		SourceID:     sourceID,
-		CanonicalURL: canonical,
-		ContentHash:  normalize.ContentHash(canonical),
-		TitleHash:    normalize.TitleHash(normalize.NormalizeTitle(it.Title)),
-		Title:        it.Title,
-		Summary:      summary,
-		Body:         body,
-		Author:       it.Author,
-		PublishedAt:  publishedAt,
-		FetchedAt:    now.Unix(),
-	})
-	switch {
-	case err == nil:
-		out.New++
-		linkCVEs(st, id, cve.Extract(it.Title, summary, body), out)
-	case errors.Is(err, store.ErrDuplicate):
-		out.Duplicates++
-	default:
-		out.ItemErrors++
+	item := store.FeedItem{
+		Article: store.Article{
+			SourceID:     sourceID,
+			CanonicalURL: at.url,
+			ContentHash:  normalize.ContentHash(at.url),
+			TitleHash:    normalize.TitleHash(normalize.NormalizeTitle(it.Title)),
+			Title:        it.Title,
+			Summary:      normalize.WithoutEdges(summary),
+			Body:         normalize.WithoutEdges(body),
+			Author:       it.Author,
+			PublishedAt:  publishedAt,
+			FetchedAt:    now.Unix(),
+		},
+		CVEs: cve.Extract(it.Title, summary, body),
 	}
-}
-
-func linkCVEs(st *store.Store, articleID int64, ids []string, out *SourceResult) {
-	for _, id := range ids {
-		if err := st.UpsertCVEStub(id); err != nil {
-			out.ItemErrors++
-			continue
-		}
-		if err := st.LinkArticleCVE(articleID, id); err != nil {
-			out.ItemErrors++
-			continue
-		}
-		out.CVEs++
+	if at.anchored != at.url {
+		anchored := item.Article
+		anchored.CanonicalURL = at.anchored
+		anchored.ContentHash = normalize.ContentHash(at.anchored)
+		item.Anchored = &anchored
 	}
+	return item
 }

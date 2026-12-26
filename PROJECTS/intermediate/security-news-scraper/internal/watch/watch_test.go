@@ -6,6 +6,7 @@ package watch
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ type fakeNotifier struct {
 	mu    sync.Mutex
 	calls int
 	last  Report
+	err   error
 }
 
 func (f *fakeNotifier) Notify(_ context.Context, r Report) error {
@@ -27,7 +29,7 @@ func (f *fakeNotifier) Notify(_ context.Context, r Report) error {
 	defer f.mu.Unlock()
 	f.calls++
 	f.last = r
-	return nil
+	return f.err
 }
 
 func (f *fakeNotifier) count() int {
@@ -155,6 +157,74 @@ func TestOnceNotifiesWhenNotable(t *testing.T) {
 	}
 	if fn.count() != 1 {
 		t.Fatalf("notify calls = %d, want 1", fn.count())
+	}
+}
+
+func notableCycle(context.Context) (Report, error) {
+	return Report{Notable: []NotableItem{{Title: "x"}}}, nil
+}
+
+func TestOnceReturnsTheDeliveryError(t *testing.T) {
+	refused := errors.New("webhook returned 503")
+	var log strings.Builder
+	err := Once(context.Background(), Options{
+		Interval: time.Hour, Cycle: notableCycle, Notifier: &fakeNotifier{err: refused}, Out: &log,
+	})
+	if !errors.Is(err, refused) {
+		t.Errorf("Once = %v, want %v", err, refused)
+	}
+	if strings.Contains(log.String(), "notified") {
+		t.Errorf("the log claims a delivery:\n%s", log.String())
+	}
+}
+
+func TestOnceReturnsTheFailureOfACompletedCycle(t *testing.T) {
+	failure := errors.New("every source failed")
+	for _, notable := range [][]NotableItem{nil, {{Title: "x"}}} {
+		notifier := &fakeNotifier{}
+		err := Once(context.Background(), Options{
+			Interval: time.Hour, Notifier: notifier,
+			Cycle: func(context.Context) (Report, error) { return Report{Notable: notable, Err: failure}, nil },
+		})
+		if !errors.Is(err, failure) || notifier.count() != len(notable) {
+			t.Errorf("with %d waiting stories: err = %v after %d deliveries", len(notable), err, notifier.count())
+		}
+	}
+}
+
+func TestInterruptedDeliveryIsACleanShutdown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	err := Once(ctx, Options{
+		Interval: time.Hour,
+		Cycle: func(ctx context.Context) (Report, error) {
+			cancel()
+			return notableCycle(ctx)
+		},
+		Notifier: &fakeNotifier{err: context.Canceled},
+	})
+	if err != nil {
+		t.Errorf("Once = %v, want nil after an interrupt", err)
+	}
+}
+
+func TestReportNamesWhatIsMissing(t *testing.T) {
+	var log strings.Builder
+	report := Report{SkippedItems: 2, Notable: []NotableItem{{Title: "x"}}, WaitingAlerts: 3, ExpiredAlerts: 4}
+	err := Once(context.Background(), Options{
+		Interval: time.Hour, Out: &log,
+		Cycle: func(context.Context) (Report, error) { return report, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"skipped 2 items without a usable link",
+		"3 more notable stories wait",
+		"4 waiting alerts expired, their stories are older than cluster.lookback_hours",
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("log does not have %q:\n%s", want, log.String())
+		}
 	}
 }
 

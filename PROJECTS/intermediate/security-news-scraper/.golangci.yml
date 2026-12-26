@@ -44,10 +44,10 @@ linters:
         linters:
           - errcheck
           - gosec
-      - path: internal/store/watch\.go
+      - path: internal/setup/paths\.go
         linters:
           - gosec
-        text: G202
+        text: G703
       - path: internal/tui/browser\.go
         linters:
           - gosec

@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/CarterPerez-dev/nadezhda/internal/ai"
 	"github.com/CarterPerez-dev/nadezhda/internal/rank"
@@ -28,7 +29,7 @@ const (
 const (
 	defaultWidth  = 100
 	defaultHeight = 32
-	detailChrome  = 4
+	detailChrome  = 3
 	spinnerFPS    = time.Second / 10
 )
 
@@ -41,6 +42,7 @@ type Data struct {
 	Scored    []rank.Scored
 	CVEDetail map[string]store.CVE
 	Notes     map[int64]ai.IdeationResult
+	StorePath string
 }
 
 type Loader func() (Data, error)
@@ -77,6 +79,7 @@ type Model struct {
 
 	scored    []rank.Scored
 	cveDetail map[string]store.CVE
+	storePath string
 
 	cursor int
 	err    error
@@ -84,6 +87,7 @@ type Model struct {
 	opener    func(string) error
 	status    string
 	statusErr bool
+	showKeys  bool
 
 	ideator    Ideator
 	generating bool
@@ -100,14 +104,13 @@ func New(loader Loader, ideator Ideator, now time.Time) Model {
 		theme:     th,
 		keys:      defaultKeyMap(),
 		spinner:   sp,
-		viewport:  viewport.New(defaultWidth, defaultHeight-detailChrome),
-		width:     defaultWidth,
-		height:    defaultHeight,
+		viewport:  viewport.New(defaultWidth, defaultHeight),
 		cveDetail: map[string]store.CVE{},
 		opener:    openURL,
 		ideator:   ideator,
 		notes:     map[int64]ai.IdeationResult{},
 	}
+	m.applySize(defaultWidth, defaultHeight)
 	return m
 }
 
@@ -134,6 +137,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dataMsg:
 		m.scored = msg.data.Scored
 		m.cveDetail = msg.data.CVEDetail
+		m.storePath = msg.data.StorePath
 		if msg.data.Notes != nil {
 			m.notes = msg.data.Notes
 		}
@@ -185,6 +189,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.status = ""
 	if key.Matches(msg, m.keys.Quit) {
 		return m, tea.Quit
+	}
+	if key.Matches(msg, m.keys.Help) {
+		m.showKeys = !m.showKeys
+		m.applySize(m.width, m.height)
+		return m, nil
 	}
 	if key.Matches(msg, m.keys.Browser) && (m.state == stateList || m.state == stateDetail) {
 		return m, m.openSelected()
@@ -292,10 +301,7 @@ func (m Model) bodyWidth() int {
 }
 
 func (m Model) detailBodyHeight() int {
-	if h := m.height - detailChrome; h > 1 {
-		return h
-	}
-	return 1
+	return max(1, m.height-detailChrome-lipgloss.Height(m.footer(m.detailKeys())))
 }
 
 func (m Model) selected() rank.Scored {

@@ -99,14 +99,17 @@ func cycleAndNotify(ctx context.Context, opts Options, out io.Writer) (stop bool
 		return false, err
 	}
 	logReport(out, report)
-	if opts.Notifier != nil && len(report.Notable) > 0 {
-		if nerr := opts.Notifier.Notify(ctx, report); nerr != nil {
-			fmt.Fprintf(out, "watch: notify error: %v\n", nerr)
-		} else {
-			fmt.Fprintf(out, "watch: notified %d notable\n", len(report.Notable))
-		}
+	if opts.Notifier == nil || len(report.Notable) == 0 {
+		return false, report.Err
 	}
-	return false, nil
+	if err := opts.Notifier.Notify(ctx, report); err != nil {
+		if ctx.Err() != nil {
+			return true, nil
+		}
+		return false, err
+	}
+	fmt.Fprintf(out, "watch: notified %d notable\n", len(report.Notable))
+	return false, report.Err
 }
 
 func shutdown(out io.Writer) error {
@@ -124,4 +127,14 @@ func resolveOut(out io.Writer) io.Writer {
 func logReport(out io.Writer, r Report) {
 	fmt.Fprintf(out, "watch: cycle done in %s: %d new, %d dup, %d clusters, %d enriched (%d KEV), %d failed, %d notable\n",
 		r.Duration.Round(time.Millisecond), r.NewArticles, r.Duplicates, r.Clusters, r.Enriched, r.KEVHits, r.Failed, len(r.Notable))
+	if r.SkippedItems > 0 {
+		fmt.Fprintf(out, "watch: skipped %d %s without a usable link\n", r.SkippedItems, plural(r.SkippedItems, "item", "items"))
+	}
+	if r.WaitingAlerts > 0 {
+		fmt.Fprintf(out, "watch: %d more notable %s for the next cycle\n", r.WaitingAlerts, plural(r.WaitingAlerts, "story waits", "stories wait"))
+	}
+	if r.ExpiredAlerts > 0 {
+		fmt.Fprintf(out, "watch: %d waiting %s older than cluster.lookback_hours\n", r.ExpiredAlerts,
+			plural(r.ExpiredAlerts, "alert expired, its story is", "alerts expired, their stories are"))
+	}
 }

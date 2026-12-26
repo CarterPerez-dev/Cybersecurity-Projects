@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -82,13 +83,16 @@ func runScrape(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	printSummary(cmd, summary)
-	fmt.Fprintf(cmd.OutOrStdout(), "%d clusters (%d multi-source, largest %d)\n",
-		cstats.Total, cstats.MultiSource, cstats.LargestSize)
+	fmt.Fprintf(cmd.OutOrStdout(), "%d clusters (%d multi-source, largest %d)\nstored in %s\n",
+		cstats.Total, cstats.MultiSource, cstats.LargestSize, cfg.DBPath)
 
 	if !scrapeNoEnrich {
 		enrichAfterScrape(ctx, cmd, cfg, st)
 	}
-	return nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return summary.Err()
 }
 
 func enrichAfterScrape(ctx context.Context, cmd *cobra.Command, cfg config.Config, st *store.Store) {
@@ -97,19 +101,15 @@ func enrichAfterScrape(ctx context.Context, cmd *cobra.Command, cfg config.Confi
 	defer cancel()
 
 	stats, err := enrich.Run(ectx, st, buildEnrichClients(cfg), time.Now(), cfg.Enrich.CacheTTLHours, cfg.Enrich.NegativeTTLHours)
-	if err != nil {
-		if done := stats.Enriched + stats.NotFound; done > 0 {
-			fmt.Fprintf(out, "enriched %d/%d CVEs before stopping: %v\n", done, stats.Total, err)
-		} else {
-			fmt.Fprintf(out, "enrich skipped: %v (news is unaffected)\n", err)
-		}
-		return
+	switch done := stats.Enriched + stats.NotFound; {
+	case err != nil && done > 0:
+		fmt.Fprintf(out, "enriched %d/%d CVEs before stopping: %v\n", done, stats.Total, err)
+	case err != nil:
+		fmt.Fprintf(out, "enrich skipped: %v (news is unaffected)\n", err)
+	case stats.Total > 0:
+		printEnriched(out, stats)
 	}
-	if stats.Total == 0 {
-		return
-	}
-	fmt.Fprintf(out, "enriched %d/%d CVEs (%d KEV, %d not found)\n",
-		stats.Enriched, stats.Total, stats.KEVHits, stats.NotFound)
+	printEnrichErrors(out, "  ", stats)
 }
 
 func selectTargets(srcs []source.Source, only string) ([]source.Source, error) {
@@ -136,9 +136,16 @@ func printSummary(cmd *cobra.Command, summary ingest.Summary) {
 	newArticles, duplicates, failed := summary.Totals()
 	fmt.Fprintf(out, "\n%d new, %d duplicate, %d CVE refs across %d sources (%d failed)\n",
 		newArticles, duplicates, totalCVEs, len(summary.Results), failed)
+	printSourceProblems(out, "  ", summary)
+}
+
+func printSourceProblems(out io.Writer, prefix string, summary ingest.Summary) {
 	for _, r := range summary.Results {
+		if r.Dropped > 0 {
+			fmt.Fprintf(out, "%s%s: read only the newest %d of %d items\n", prefix, r.Name, r.Parsed-r.Dropped, r.Parsed)
+		}
 		if r.Err != nil {
-			fmt.Fprintf(out, "  %s: %v\n", r.Name, r.Err)
+			fmt.Fprintf(out, "%s%s: %v\n", prefix, r.Name, r.Err)
 		}
 	}
 }

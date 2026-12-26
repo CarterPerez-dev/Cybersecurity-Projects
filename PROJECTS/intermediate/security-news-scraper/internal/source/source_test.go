@@ -6,6 +6,7 @@ package source
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -61,6 +62,29 @@ func TestExternalOverride(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Name != "custom" {
 		t.Errorf("external override = %+v", got)
+	}
+}
+
+func TestLoadReportsAMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nope.yaml")
+	if got, err := Load(path); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("Load = %d sources, %v; want an error that names %s", len(got), err, path)
+	}
+}
+
+func TestRejectsEntriesThatCannotWork(t *testing.T) {
+	for name, tc := range map[string]struct{ body, want string }{
+		"web page":       {`- {name: a, url: "https://a.com/", type: html, enabled: true}`, "type must be rss or atom"},
+		"misspelled key": {`- {name: a, url: "https://a.com/f", type: rss, enable: true}`, "enable"},
+		"empty file":     {"", "no entries"},
+	} {
+		path := filepath.Join(t.TempDir(), "sources.yaml")
+		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.want)
+		}
 	}
 }
 

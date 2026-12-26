@@ -5,11 +5,14 @@ package parse
 
 import (
 	"fmt"
+	"html"
 	"io"
 	"strings"
 	"time"
 
 	"github.com/mmcdole/gofeed"
+
+	"github.com/CarterPerez-dev/nadezhda/internal/normalize"
 )
 
 type Item struct {
@@ -32,16 +35,20 @@ func Feed(r io.Reader) ([]Item, error) {
 	items := make([]Item, 0, len(feed.Items))
 	for _, it := range feed.Items {
 		items = append(items, Item{
-			Title:      strings.TrimSpace(it.Title),
-			Link:       strings.TrimSpace(it.Link),
+			Title:      decodeLine(it.Title),
+			Link:       strings.TrimSpace(normalize.CleanText(it.Link)),
 			Summary:    it.Description,
 			Body:       it.Content,
-			Author:     author(it),
+			Author:     decodeLine(author(it)),
 			Published:  published(it),
 			Categories: it.Categories,
 		})
 	}
 	return items, nil
+}
+
+func decodeLine(s string) string {
+	return normalize.CleanLine(html.UnescapeString(s))
 }
 
 func author(it *gofeed.Item) string {

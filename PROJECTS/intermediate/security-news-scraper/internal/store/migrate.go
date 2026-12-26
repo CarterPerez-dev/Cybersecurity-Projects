@@ -58,46 +58,62 @@ func migrate(db *sql.DB) (int, error) {
 		return 0, fmt.Errorf("create schema_migrations: %w", err)
 	}
 
-	var current int
-	if err := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current); err != nil {
-		return 0, fmt.Errorf("read current version: %w", err)
-	}
-
 	migrations, err := loadMigrations()
 	if err != nil {
-		return current, err
+		return 0, err
 	}
+	newest := migrations[len(migrations)-1].version
 
-	maxKnown := 0
-	for _, m := range migrations {
-		if m.version > maxKnown {
-			maxKnown = m.version
+	current, err := schemaVersion(db)
+	if err != nil {
+		return 0, err
+	}
+	if current < newest {
+		if current, err = upgrade(db, migrations); err != nil {
+			return 0, err
 		}
 	}
-	if current > maxKnown {
-		return current, fmt.Errorf("store schema version %d is newer than this binary supports (max %d); refusing to run against a store written by a newer build", current, maxKnown)
+	if current > newest {
+		return 0, fmt.Errorf("store schema version %d is newer than this binary supports (max %d); refusing to run against a store written by a newer build", current, newest)
 	}
+	return current, nil
+}
 
+func upgrade(db *sql.DB, migrations []migration) (int, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("begin upgrade: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	current, err := schemaVersion(tx)
+	if err != nil {
+		return 0, err
+	}
 	for _, m := range migrations {
 		if m.version <= current {
 			continue
 		}
-		tx, err := db.Begin()
-		if err != nil {
-			return current, fmt.Errorf("begin migration %d: %w", m.version, err)
-		}
 		if _, err := tx.Exec(m.sql); err != nil {
-			_ = tx.Rollback()
-			return current, fmt.Errorf("apply migration %q: %w", m.name, err)
+			return 0, fmt.Errorf("apply migration %q: %w", m.name, err)
 		}
 		if _, err := tx.Exec(`INSERT INTO schema_migrations(version) VALUES (?)`, m.version); err != nil {
-			_ = tx.Rollback()
-			return current, fmt.Errorf("record migration %d: %w", m.version, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return current, fmt.Errorf("commit migration %d: %w", m.version, err)
+			return 0, fmt.Errorf("record migration %d: %w", m.version, err)
 		}
 		current = m.version
 	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit upgrade: %w", err)
+	}
 	return current, nil
+}
+
+func schemaVersion(db interface {
+	QueryRow(query string, args ...any) *sql.Row
+}) (int, error) {
+	var version int
+	if err := db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
+		return 0, fmt.Errorf("read schema version: %w", err)
+	}
+	return version, nil
 }

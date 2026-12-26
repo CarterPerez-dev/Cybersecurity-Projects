@@ -5,8 +5,8 @@ package setup
 
 import (
 	"bytes"
-	"net/http"
-	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -35,28 +35,75 @@ func TestWizardAPIProvider(t *testing.T) {
 	}
 }
 
-func TestWizardOllamaDetected(t *testing.T) {
+func installOnly(t *testing.T, commands ...string) {
+	t.Helper()
+	bin := t.TempDir()
+	for _, name := range commands {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+}
+
+func chooseOllama(t *testing.T) (savedURL, output string) {
+	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	old := ollamaCandidates
-	ollamaCandidates = []string{srv.URL}
-	defer func() { ollamaCandidates = old }()
-
 	var out bytes.Buffer
 	if err := Run(strings.NewReader("4\n"), &out); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	path, _ := CredentialsPath()
 	kv, _ := readCredentials(path)
-	if kv[EnvProvider] != ProviderQwen || kv[EnvQwenURL] != srv.URL+"/v1" {
-		t.Errorf("saved = %v, want qwen + %s/v1", kv, srv.URL)
+	if kv[EnvProvider] != ProviderQwen {
+		t.Errorf("saved = %v, want qwen", kv)
 	}
-	if !strings.Contains(out.String(), "Found a running Ollama") {
-		t.Errorf("output missing detect line:\n%s", out.String())
+	return kv[EnvQwenURL], out.String()
+}
+
+func TestWizardSavesThePortOfOllama(t *testing.T) {
+	const otherClosedPort = "2"
+	container, native := runningOllama(t), runningOllama(t)
+	for _, tc := range []struct {
+		name, compose, native string
+		installed             []string
+		wantPort, wantOutput  string
+	}{
+		{"container is running", container, closedPort, nil, container, "Found a running Ollama"},
+		{"native installation is running", closedPort, native, nil, native, "Found a running Ollama"},
+		{"container is not started yet", closedPort, otherClosedPort, []string{"docker"}, closedPort, "docker compose -f"},
+		{"native installation is not started yet", closedPort, otherClosedPort, []string{"ollama"}, otherClosedPort, "ollama serve"},
+		{"nothing is installed", closedPort, otherClosedPort, nil, closedPort, "OLLAMA_HOST_PORT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			installOnly(t, tc.installed...)
+			setPorts(t, tc.compose, tc.native)
+			saved, out := chooseOllama(t)
+			if want := "http://localhost:" + tc.wantPort + "/v1"; saved != want {
+				t.Errorf("saved %q, want %q\n%s", saved, want, out)
+			}
+			if !strings.Contains(out, tc.wantOutput) {
+				t.Errorf("the output does not have %q:\n%s", tc.wantOutput, out)
+			}
+		})
+	}
+}
+
+func TestWizardKeepsAnExistingComposeFile(t *testing.T) {
+	const edited = "name: my-ollama-with-a-gpu\n"
+	t.Chdir(t.TempDir())
+	installOnly(t, "docker")
+	setPorts(t, closedPort, closedPort)
+	if err := os.WriteFile(composeFileName, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, out := chooseOllama(t)
+	if got, err := os.ReadFile(composeFileName); err != nil || string(got) != edited {
+		t.Errorf("the edited file now has %q (%v)", got, err)
+	}
+	if strings.Contains(out, "Wrote") || !strings.Contains(out, "docker compose -f") {
+		t.Errorf("the output must say how to start the existing file and not claim to have written it:\n%s", out)
 	}
 }
 

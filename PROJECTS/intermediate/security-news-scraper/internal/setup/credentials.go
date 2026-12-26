@@ -26,27 +26,40 @@ const (
 	credentialsHeader = "# ©AngelaMos | 2026\n# nadezhda credentials — auto-managed by `nadezhda ai`; keep private, do not commit\n\n"
 )
 
-func Load() error {
+type Saved struct {
+	Provider string
+	QwenURL  string
+	NVDKey   string
+}
+
+func Load() (Saved, error) {
 	path, err := CredentialsPath()
 	if err != nil {
-		return err
+		return Saved{}, nil
 	}
 	kv, err := readCredentials(path)
 	if err != nil {
-		return err
+		return Saved{}, err
 	}
+	var saved Saved
 	for k, v := range kv {
-		if !allowedKey(k) {
+		if _, exported := os.LookupEnv(k); exported || !allowedKey(k) {
 			continue
 		}
-		if _, set := os.LookupEnv(k); set {
-			continue
-		}
-		if err := os.Setenv(k, v); err != nil {
-			return fmt.Errorf("setup: set %s: %w", k, err)
+		switch k {
+		case EnvProvider:
+			saved.Provider = v
+		case EnvQwenURL:
+			saved.QwenURL = v
+		case envNVDKey:
+			saved.NVDKey = v
+		default:
+			if err := os.Setenv(k, v); err != nil {
+				return Saved{}, fmt.Errorf("setup: set %s: %w", k, err)
+			}
 		}
 	}
-	return nil
+	return saved, nil
 }
 
 func allowedKey(k string) bool {
