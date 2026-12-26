@@ -217,46 +217,85 @@ try_prebuilt() {
 }
 
 # --- PATH wiring ----------------------------------------------------------
+# How the user gets a shell that has read the files changed below
+NEW_SHELL="open a new one"
+
+add_to_path_in() {
+    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
+    if grep -qxF "$line" "$1" 2>/dev/null; then return; fi
+    if printf '\n%s\n' "$line" 2>/dev/null >> "$1"; then
+        ok "added $INSTALL_DIR to PATH in $1"
+    else
+        warn "cannot write to $1. Add this line to it yourself:  $line"
+    fi
+}
+
 wire_path() {
     case ":$USER_PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
-    local shell rc=""
-    shell="$(basename "${SHELL:-bash}")"
-    case "$shell" in
-        zsh)  rc="$HOME/.zshrc" ;;
+    local login
+    case "$(basename "${SHELL:-bash}")" in
+        zsh)  add_to_path_in "$HOME/.zshrc" ;;
         fish) mkdir -p "$HOME/.config/fish/conf.d"
               echo "fish_add_path \"$INSTALL_DIR\"" > "$HOME/.config/fish/conf.d/${BINARY}.fish"
               ok "added to fish conf.d" ;;
-        bash) # A login bash reads only the first of the last three, so creating
-              # .bash_profile would switch off the user's .bash_login or .profile.
-              for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
-                  [ -f "$rc" ] && break
-              done ;;
-        *)    rc="$HOME/.profile" ;;
+        bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
+              # else. One on macOS and a login over ssh read the first of the
+              # others, which often reads .bashrc in turn. Creating .bash_profile
+              # would switch off the user's .bash_login or .profile.
+              add_to_path_in "$HOME/.bashrc"
+              for login in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  [ -f "$login" ] && break
+              done
+              grep -qs '^[^#]*bashrc' "$login" || add_to_path_in "$login" ;;
+        *)    # What other shells read in a new terminal is up to each of them.
+              # All of them read this at a login.
+              add_to_path_in "$HOME/.profile"
+              NEW_SHELL="log in again" ;;
     esac
-    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
-    if [ -n "$rc" ] && ! grep -qxF "$line" "$rc" 2>/dev/null; then
-        printf '\n%s\n' "$line" >> "$rc"
-        ok "added $INSTALL_DIR to PATH in $rc"
-    fi
     export PATH="$INSTALL_DIR:$PATH"
 }
 
+path_hint() {
+    local found
+    found="$(PATH="$USER_PATH" command -v "$BINARY" || true)"
+    if [ -z "$found" ]; then
+        warn "this terminal does not find $BINARY yet; ${NEW_SHELL}, or run:"
+        printf '\n%s\n\n' "      export PATH=\"$INSTALL_DIR:\$PATH\"" >&2
+    elif ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then
+        warn "$found comes first on your PATH, so typing $BINARY still runs that one"
+    fi
+}
+
 # --- raw-socket capabilities (so `zingela scan` needs no sudo) ------------
+install_setcap() {
+    info "installing setcap"
+    if   have apt-get; then pkg_install libcap2-bin
+    elif have zypper;  then pkg_install libcap-progs
+    else                    pkg_install libcap; fi
+}
+
 grant_caps() {
     local dest="$INSTALL_DIR/$BINARY"
     if [ "$DO_SETCAP" -ne 1 ]; then
         warn "skipping setcap (--no-setcap). Raw scans need: ${SUDO:+sudo }setcap cap_net_raw,cap_net_admin=eip \"$dest\""
         return 0
     fi
-    if ! have setcap; then
-        warn "setcap not found. For raw scans, install libcap then grant caps:"
-        warn "    ${SUDO:+sudo }apt-get install -y libcap2-bin   (or dnf/pacman equivalent)"
+    if ! have setcap && ! { (install_setcap) && hash -r && have setcap; }; then
+        warn "could not install setcap. Install it with your package manager, then run:"
         warn "    ${SUDO:+sudo }setcap cap_net_raw,cap_net_admin=eip \"$dest\""
         warn "or scan unprivileged right now:  ${BINARY} scan --connect --target <cidr> --ports <list>"
         return 0
     fi
     if $SUDO setcap cap_net_raw,cap_net_admin=eip "$dest"; then
-        ok "granted CAP_NET_RAW + CAP_NET_ADMIN - raw scans run WITHOUT sudo"
+        # Where a program may not have them, as in most containers, the kernel
+        # refuses to start one that asks.
+        if "$dest" --version >/dev/null 2>&1; then
+            ok "granted CAP_NET_RAW + CAP_NET_ADMIN - raw scans run WITHOUT sudo"
+        else
+            $SUDO setcap -r "$dest"
+            warn "this system does not let programs have CAP_NET_RAW and CAP_NET_ADMIN, so raw scans will not run"
+            warn "scan unprivileged:  ${BINARY} scan --connect --target <cidr> --ports <list>"
+        fi
     else
         warn "could not setcap (needs root). Enable raw scans without sudo via:"
         warn "    ${SUDO:+sudo }setcap cap_net_raw,cap_net_admin=eip \"$dest\""
@@ -284,14 +323,12 @@ main() {
     grant_caps
 
     header "Verify"
-    if have "$BINARY"; then
-        ok "$BINARY -> $(command -v "$BINARY")"
-        "$BINARY" --version 2>/dev/null || true
-    else
-        warn "installed to $INSTALL_DIR but not on PATH yet - open a new shell"
-    fi
+    local version
+    version="$("$INSTALL_DIR/$BINARY" --version)" || die "${BINARY} does not start"
+    ok "$version -> $INSTALL_DIR/$BINARY"
 
     printf '\n%s\n\n' "  ${GREEN}${BOLD}${BINARY} is ready.${RESET}" >&2
+    path_hint
     cat >&2 <<FOOTER
   ${DIM}quick start:${RESET}
     ${VIOLET}${BINARY} --help${RESET}
