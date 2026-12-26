@@ -8,7 +8,7 @@ import styles from './session-player.module.scss'
 
 const PLAYBACK_SPEEDS = [0.5, 1, 2, 4] as const
 const TERMINAL_FONT_SIZE = 14
-const TERMINAL_FONT_FAMILY = 'JetBrains Mono, Fira Code, monospace'
+const TERMINAL_FONT_FAMILY = 'JetBrains Mono Variable, Fira Code, monospace'
 
 interface CastHeader {
   version: number
