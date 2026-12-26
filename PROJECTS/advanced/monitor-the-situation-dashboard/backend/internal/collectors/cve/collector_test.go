@@ -159,7 +159,10 @@ func (s *stubState) RecordSuccess(context.Context, string, int64) {
 	s.successes++
 }
 
-func (s *stubState) RecordError(_ context.Context, _, errMsg string) {
+func (s *stubState) RecordError(ctx context.Context, _, errMsg string) {
+	if ctx.Err() != nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failures = append(s.failures, errMsg)
