@@ -224,6 +224,15 @@ updates:
     groups:
       compose-images:
         patterns: ["*"]
+    # A new major version of these does not start on the files of the old one.
+    # That takes a dump and a restore, so a merge alone would stop a deployment
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "mongo"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "surrealdb/surrealdb"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 20
     labels: ["dependencies", "docker"]
     commit-message:
