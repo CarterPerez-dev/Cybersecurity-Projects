@@ -40,51 +40,38 @@ module CRE::Persistence::Postgres
     end
 
     def find(id : UUID) : Domain::Credential?
-      @db.query_one?(
-        "SELECT #{SELECT_COLS} FROM credentials WHERE id = $1::uuid",
-        id.to_s,
-        as: {String, String, String, String, String, String?, String?, String?, Time, Time, Time?},
-      ).try { |row| row_to_credential(row) }
+      @db.query_one?("SELECT #{SELECT_COLS} FROM credentials WHERE id = $1::uuid", id.to_s) do |rs|
+        read_credential(UUID.new(rs.read(String)), rs)
+      end
     end
 
     def find_by_external(kind : Domain::CredentialKind, external_id : String) : Domain::Credential?
-      @db.query_one?(
-        "SELECT #{SELECT_COLS} FROM credentials WHERE kind = $1 AND external_id = $2",
-        kind.to_s, external_id,
-        as: {String, String, String, String, String, String?, String?, String?, Time, Time, Time?},
-      ).try { |row| row_to_credential(row) }
+      @db.query_one?("SELECT #{SELECT_COLS} FROM credentials WHERE kind = $1 AND external_id = $2", kind.to_s, external_id) do |rs|
+        read_credential(UUID.new(rs.read(String)), rs)
+      end
     end
 
     def all : Array(Domain::Credential)
-      @db.query_all(
-        "SELECT #{SELECT_COLS} FROM credentials",
-        as: {String, String, String, String, String, String?, String?, String?, Time, Time, Time?},
-      ).map { |row| row_to_credential(row) }
+      @db.query("SELECT #{SELECT_COLS} FROM credentials") { |rs| readable(rs) }
     end
 
-    def overdue(now : Time, max_age : Time::Span) : Array(Domain::Credential)
-      cutoff = now - max_age
-      @db.query_all(
-        "SELECT #{SELECT_COLS} FROM credentials WHERE COALESCE(last_rotated_at, created_at) < $1",
-        cutoff,
-        as: {String, String, String, String, String, String?, String?, String?, Time, Time, Time?},
-      ).map { |row| row_to_credential(row) }
+    def unreadable : Array(UnreadableRow)
+      @db.query("SELECT #{SELECT_COLS} FROM credentials") { |rs| unreadable_among(rs) }
     end
 
-    private def row_to_credential(row) : Domain::Credential
-      tags = Hash(String, String).from_json(row[4])
+    private def read_credential(id : UUID, rs : DB::ResultSet) : Domain::Credential
       Domain::Credential.new(
-        id: UUID.new(row[0]),
-        external_id: row[1],
-        kind: Domain::CredentialKind.parse(row[2]),
-        name: row[3],
-        tags: tags,
-        current_version_id: row[5].try { |s| UUID.new(s) },
-        pending_version_id: row[6].try { |s| UUID.new(s) },
-        previous_version_id: row[7].try { |s| UUID.new(s) },
-        created_at: row[8],
-        updated_at: row[9],
-        last_rotated_at: row[10],
+        id: id,
+        external_id: rs.read(String),
+        kind: Domain::CredentialKind.parse(rs.read(String)),
+        name: rs.read(String),
+        tags: Hash(String, String).from_json(rs.read(String)),
+        current_version_id: rs.read(String?).try { |s| UUID.new(s) },
+        pending_version_id: rs.read(String?).try { |s| UUID.new(s) },
+        previous_version_id: rs.read(String?).try { |s| UUID.new(s) },
+        created_at: rs.read(Time),
+        updated_at: rs.read(Time),
+        last_rotated_at: rs.read(Time?),
       )
     end
   end

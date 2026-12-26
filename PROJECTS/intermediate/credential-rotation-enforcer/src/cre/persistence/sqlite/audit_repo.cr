@@ -14,19 +14,45 @@ module CRE::Persistence::Sqlite
     SELECT_ENTRY_COLS = "seq, event_id, occurred_at, event_type, actor, target_id, payload, prev_hash, content_hash, hmac, hmac_key_version"
     SELECT_BATCH_COLS = "id, start_seq, end_seq, merkle_root, signature, signing_key_version, sealed_at"
 
-    def initialize(@db : DB::Database)
+    def initialize(@db : DB::Database | DB::Connection)
+    end
+
+    def exclusively(& : AuditRepo -> T) : T forall T
+      @db.as(DB::Database).using_connection do |connection|
+        connection.exec("BEGIN IMMEDIATE")
+        begin
+          result = yield AuditRepo.new(connection)
+          connection.exec("COMMIT")
+          result
+        rescue ex
+          connection.exec("ROLLBACK") rescue nil
+          raise ex
+        end
+      end
     end
 
     def append(entry : AuditEntry) : Nil
       @db.exec(
         "INSERT INTO audit_events (event_id, occurred_at, event_type, actor, target_id, payload, prev_hash, content_hash, hmac, hmac_key_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        entry.event_id.to_s, entry.occurred_at.to_rfc3339,
+        entry.event_id.to_s, entry.occurred_at.to_rfc3339(fraction_digits: 6),
         entry.event_type, entry.actor,
         entry.target_id.try(&.to_s),
         entry.payload,
         entry.prev_hash, entry.content_hash, entry.hmac,
         entry.hmac_key_version,
       )
+    end
+
+    def count : Int64
+      @db.query_one("SELECT count(*) FROM audit_events", as: Int64)
+    end
+
+    def rows_under_key(version : Int32) : Int32
+      @db.query_one(
+        "SELECT count(*) FROM audit_events WHERE seq > COALESCE((SELECT seq FROM audit_events WHERE hmac_key_version <> ? ORDER BY seq DESC LIMIT 1), 0)",
+        version,
+        as: Int64,
+      ).to_i32
     end
 
     def latest_hash : Bytes
@@ -77,6 +103,22 @@ module CRE::Persistence::Sqlite
       end
     end
 
+    def for_target(target_id : UUID, limit : Int32) : Array(AuditEntry)
+      @db.query_all(
+        "SELECT #{SELECT_ENTRY_COLS} FROM audit_events WHERE target_id = ? ORDER BY seq DESC LIMIT ?",
+        target_id.to_s, limit,
+        as: {Int64, String, String, String, String, String?, String, Bytes, Bytes, Bytes, Int32},
+      ).map { |row| row_to_entry(row) }
+    end
+
+    def of_type(event_type : String, limit : Int32) : Array(AuditEntry)
+      @db.query_all(
+        "SELECT #{SELECT_ENTRY_COLS} FROM audit_events WHERE event_type = ? ORDER BY seq DESC LIMIT ?",
+        event_type, limit,
+        as: {Int64, String, String, String, String, String?, String, Bytes, Bytes, Bytes, Int32},
+      ).map { |row| row_to_entry(row) }
+    end
+
     def insert_batch(batch : AuditBatch) : Nil
       @db.exec(
         "INSERT INTO audit_batches (id, start_seq, end_seq, merkle_root, signature, signing_key_version, sealed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -86,12 +128,11 @@ module CRE::Persistence::Sqlite
       )
     end
 
-    def last_sealed_seq : Int64
-      result = @db.query_one?(
-        "SELECT MAX(end_seq) FROM audit_batches",
-        as: Int64?,
-      )
-      result || 0_i64
+    def last_batch : AuditBatch?
+      @db.query_one?(
+        "SELECT #{SELECT_BATCH_COLS} FROM audit_batches ORDER BY end_seq DESC LIMIT 1",
+        as: {String, Int64, Int64, Bytes, Bytes, Int32, String},
+      ).try { |row| row_to_batch(row) }
     end
 
     def all_batches : Array(AuditBatch)

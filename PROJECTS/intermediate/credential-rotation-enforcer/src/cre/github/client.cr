@@ -16,15 +16,16 @@ module CRE::Github
     end
   end
 
-  # Thin GitHub REST client. We target fine-grained PATs for rotation since
-  # the /user/personal-access-tokens endpoint accepts programmatic creation
-  # and deletion when the bearer has the appropriate Apps-managed
-  # permission. For the test/portfolio path we mock these endpoints
-  # directly.
+  # Thin GitHub REST client. create_pat and delete_pat call
+  # /user/personal-access-tokens, which GitHub does not offer: it has no API
+  # that creates or deletes a personal access token. Whoever calls the two has
+  # to pass the api_base of an emulator such as docker/fake-github.
   class Client
     record Token, id : Int64, token_value : String, expires_at : String?
 
     DEFAULT_API = "https://api.github.com"
+
+    getter api_base : String
 
     def initialize(@token : String, @api_base : String = DEFAULT_API)
     end
@@ -58,7 +59,7 @@ module CRE::Github
     end
 
     private def post(path : String, body : String) : JSON::Any
-      response = CRE::Http.request("POST", url(path), headers, body, label: "github.POST#{path}")
+      response = CRE::Http.request("POST", url(path), headers, body, label: "github.POST#{path}", attempts: 1)
       raise GithubError.new("POST #{path}: #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
       JSON.parse(response.body)
     end

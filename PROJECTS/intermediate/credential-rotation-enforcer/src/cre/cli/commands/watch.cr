@@ -4,79 +4,62 @@
 # ===================
 
 require "../bootstrap"
-require "../../engine/engine"
-require "../../engine/scheduler"
-require "../../engine/rotation_orchestrator"
-require "../../engine/rotation_worker"
-require "../../audit/batch_sealer"
-require "../../audit/batch_sealer_scheduler"
-require "../../policy/evaluator"
+require "../daemon"
+require "../stop_signal"
 require "../../tui/tui"
 
 module CRE::Cli::Commands
   class Watch
+    DEFAULT_LOG_PATH = "cre-watch.log"
+    LOG_PERMISSIONS  = 0o600
+
     def execute(argv : Array(String), io : IO) : Int32
       _help_requested = false
-      db_url = ENV["DATABASE_URL"]? || "sqlite:cre.db"
-      interval = (ENV["CRE_TICK_SECONDS"]? || "60").to_i
+      db_flag = nil
+      interval = Bootstrap.tick_seconds
+      log_path = DEFAULT_LOG_PATH
 
       OptionParser.parse(argv) do |parser|
         parser.banner = "Usage: cre watch [options]"
-        parser.on("--db=URL", "database URL (sqlite:path or postgres://...)") { |u| db_url = u }
+        parser.on("--db=URL", Bootstrap::DB_OPTION_HELP) { |u| db_flag = u }
         parser.on("--interval=SECONDS", "scheduler tick interval") { |i| interval = i.to_i }
-        parser.on("-h", "--help") { _help_requested = true; io.puts parser }
+        parser.on("--log=PATH", "file for the log lines, which would spoil the screen (default: ./#{DEFAULT_LOG_PATH})") { |p| log_path = p }
+        parser.on("-h", "--help", "show this help") { _help_requested = true; io.puts parser }
       end
       return 0 if _help_requested
 
-      hmac_key = Bootstrap.require_hmac_key
-      envelope = Bootstrap.require_envelope
-      signer = Bootstrap.signer
+      log_to(log_path)
+      daemon = Daemon.new(db_flag, interval.seconds, io)
+      state = CRE::Tui::State.new(kek_version: Bootstrap.kek_version)
+      snapshotter = CRE::Tui::Snapshotter.new(state, daemon.persistence)
+      tui = CRE::Tui::Tui.new(daemon.bus, state, io)
+      stop_signal = StopSignal.new
 
-      persist = Bootstrap.build_persistence(db_url)
-      persist.migrate!
+      daemon.describe
+      io.puts "log: #{log_path}"
 
-      engine = CRE::Engine::Engine.new(persist, hmac_key)
-      evaluator = CRE::Policy::Evaluator.new(engine.bus, persist)
-      scheduler = CRE::Engine::Scheduler.new(engine.bus, interval.seconds)
-      orchestrator = CRE::Engine::RotationOrchestrator.new(engine.bus, persist, envelope)
-      worker = CRE::Engine::RotationWorker.new(engine.bus, orchestrator, persist)
-      Bootstrap.register_rotators(worker, io)
-
-      sealer_scheduler = if signer_obj = signer
-                           sealer = CRE::Audit::BatchSealer.new(persist, signer_obj)
-                           CRE::Audit::BatchSealerScheduler.new(engine.bus, sealer, Bootstrap.seal_interval)
-                         end
-
-      kek_version = (ENV[Bootstrap::KEK_VERSION_VAR]? || "1").to_i
-      tui_state = CRE::Tui::State.new(kek_version: kek_version)
-      tui_snapshotter = CRE::Tui::Snapshotter.new(tui_state, persist)
-      tui = CRE::Tui::Tui.new(engine.bus, tui_state)
-
-      engine.start
-      worker.start
-      evaluator.start
-      scheduler.start
-      sealer_scheduler.try(&.start)
-      tui_snapshotter.start
-      tui.start
-
-      Signal::INT.trap do
+      # The audit subscriber ends the process from a fiber of its own when it cannot write.
+      at_exit do |status|
         tui.stop
-        tui_snapshotter.stop
-        scheduler.stop
-        evaluator.stop
-        worker.stop
-        sealer_scheduler.try(&.stop)
-        engine.stop
-        persist.close
-        exit 0
+        io.puts "cre ended because of an error, see #{log_path}" unless status.zero?
       end
+      tui.start
+      begin
+        snapshotter.start
+        daemon.start
+        stop_signal.wait
+      ensure
+        snapshotter.stop
+        tui.stop
+      end
+      daemon.stop ? 0 : 2
+    end
 
-      sleep
-      0
-    rescue ex : CRE::Cli::Bootstrap::ConfigError
-      io.puts "configuration error: #{ex.message}"
-      78
+    private def log_to(path : String) : Nil
+      # Without a fiber in between, so that the last lines are there even when the process ends at once.
+      Bootstrap.log_to(File.open(path, "a", LOG_PERMISSIONS), :sync)
+    rescue ex : File::Error
+      raise Bootstrap::ConfigError.new("cannot write the log: #{ex.message}; name another file with --log")
     end
   end
 end

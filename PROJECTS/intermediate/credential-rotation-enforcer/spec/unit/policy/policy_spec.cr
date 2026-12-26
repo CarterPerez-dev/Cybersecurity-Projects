@@ -16,7 +16,6 @@ describe CRE::Policy::Policy do
       warn_at: nil,
       enforce_action: CRE::Policy::Action::NotifyOnly,
       notify_channels: [] of CRE::Policy::Channel,
-      triggers: {} of CRE::Policy::Trigger => CRE::Policy::Action,
     )
 
     matching = CRE::Domain::Credential.new(
@@ -39,7 +38,6 @@ describe CRE::Policy::Policy do
       max_age: 7.days, warn_at: nil,
       enforce_action: CRE::Policy::Action::NotifyOnly,
       notify_channels: [] of CRE::Policy::Channel,
-      triggers: {} of CRE::Policy::Trigger => CRE::Policy::Action,
     )
 
     fresh = CRE::Domain::Credential.new(
@@ -66,7 +64,6 @@ describe CRE::Policy::Policy do
       max_age: 7.days, warn_at: nil,
       enforce_action: CRE::Policy::Action::NotifyOnly,
       notify_channels: [] of CRE::Policy::Channel,
-      triggers: {} of CRE::Policy::Trigger => CRE::Policy::Action,
     )
 
     aged = CRE::Domain::Credential.new(
@@ -85,7 +82,6 @@ describe CRE::Policy::Policy do
       max_age: 7.days, warn_at: nil,
       enforce_action: CRE::Policy::Action::NotifyOnly,
       notify_channels: [] of CRE::Policy::Channel,
-      triggers: {} of CRE::Policy::Trigger => CRE::Policy::Action,
     )
 
     just_renamed = CRE::Domain::Credential.new(
@@ -106,7 +102,6 @@ describe CRE::Policy::Policy do
       max_age: 30.days, warn_at: 25.days,
       enforce_action: CRE::Policy::Action::NotifyOnly,
       notify_channels: [] of CRE::Policy::Channel,
-      triggers: {} of CRE::Policy::Trigger => CRE::Policy::Action,
     )
 
     young = CRE::Domain::Credential.new(

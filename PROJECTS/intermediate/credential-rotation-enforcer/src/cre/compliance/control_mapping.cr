@@ -8,17 +8,18 @@ module CRE::Compliance
   # framework controls they satisfy. The mapping is intentionally opinionated -
   # each event maps only to controls where it provides direct evidence, not
   # speculative coverage.
+  #
+  # The numbers are those of PCI DSS v4.0.1 and ISO/IEC 27001:2022. Earlier
+  # editions number their controls differently.
   module ControlMapping
     SOC2 = {
       "rotation.completed"      => ["CC6.1", "CC6.6"],
       "rotation.failed"         => ["CC6.6", "CC7.2"],
       "rotation.step.completed" => ["CC6.1"],
       "rotation.step.failed"    => ["CC6.6", "CC7.2"],
-      "policy.violation"        => ["CC6.7", "CC7.2"],
-      "drift.detected"          => ["CC6.6", "CC7.2"],
+      "policy.violation"        => ["CC6.1", "CC7.2"],
       "audit.batch.sealed"      => ["CC4.1", "CC7.1"],
-      "key.rotation.kek"        => ["CC6.1"],
-      "credential.discovered"   => ["CC6.1"],
+      "secret.read"             => ["CC6.1", "CC7.2"],
       "alert.raised"            => ["CC7.2"],
     }
 
@@ -26,25 +27,23 @@ module CRE::Compliance
       "rotation.completed" => ["8.3.9", "8.6.3"],
       "rotation.failed"    => ["8.3.9", "10.2.1"],
       "policy.violation"   => ["8.6.3", "10.2.1"],
-      "drift.detected"     => ["10.2.1", "11.5.2"],
-      "audit.batch.sealed" => ["10.5.2", "10.5.3"],
-      "key.rotation.kek"   => ["3.7.4"],
+      "secret.read"        => ["10.2.1"],
+      "audit.batch.sealed" => ["10.3.2", "10.3.4"],
     }
 
     ISO27001 = {
       "rotation.completed" => ["A.5.16", "A.5.17"],
       "rotation.failed"    => ["A.5.17", "A.8.5"],
       "policy.violation"   => ["A.5.18"],
-      "drift.detected"     => ["A.8.16"],
+      "secret.read"        => ["A.5.17", "A.8.15"],
       "audit.batch.sealed" => ["A.8.15"],
-      "key.rotation.kek"   => ["A.8.24"],
     }
 
     HIPAA = {
       "rotation.completed" => ["164.308(a)(5)(ii)(D)"],
       "rotation.failed"    => ["164.308(a)(5)(ii)(D)", "164.308(a)(6)(ii)"],
       "policy.violation"   => ["164.308(a)(5)(ii)(D)"],
-      "drift.detected"     => ["164.308(a)(6)(ii)"],
+      "secret.read"        => ["164.312(b)"],
       "audit.batch.sealed" => ["164.312(b)"],
     }
 

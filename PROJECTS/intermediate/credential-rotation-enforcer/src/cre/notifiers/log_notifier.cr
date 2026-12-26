@@ -44,6 +44,8 @@ module CRE::Notifiers
     end
 
     private def emit(ev : Events::Event) : Nil
+      return unless ev.notifies?(Policy::Channel::StructuredLog)
+
       case ev
       when Events::RotationCompleted
         Log.info &.emit("rotation completed", credential_id: ev.credential_id.to_s, rotation_id: ev.rotation_id.to_s)
@@ -51,8 +53,6 @@ module CRE::Notifiers
         Log.error &.emit("rotation failed", credential_id: ev.credential_id.to_s, rotation_id: ev.rotation_id.to_s, reason: ev.reason)
       when Events::PolicyViolation
         Log.warn &.emit("policy violation", credential_id: ev.credential_id.to_s, policy: ev.policy_name, reason: ev.reason)
-      when Events::DriftDetected
-        Log.warn &.emit("drift detected", credential_id: ev.credential_id.to_s, expected: ev.expected_hash, actual: ev.actual_hash)
       when Events::AlertRaised
         case ev.severity
         in Events::Severity::Critical then Log.error &.emit("alert", text: ev.message)

@@ -20,6 +20,7 @@ REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 DEFAULT_BRANCH="main"
 MIN_CRYSTAL="1.20.0"
 
+START_PATH="$PATH"
 INSTALL_DIR="${CRE_INSTALL_DIR:-$HOME/.local/bin}"
 
 # ============================================================================
@@ -39,7 +40,11 @@ die()  { printf '%s\n' "  ${RED}x $*${RESET}" >&2; exit 1; }
 header(){ printf '\n%s\n\n' "${BOLD}${CYAN}--- $* ---${RESET}" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-trap 'printf "%s\n" "${RED}x install failed${RESET}" >&2' ERR
+finish() {
+    local status=$?
+    if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
+}
+trap finish EXIT
 
 banner() {
     printf '%s' "${CYAN}${BOLD}" >&2
@@ -51,7 +56,7 @@ banner() {
   \___|_|  \___|
 ART
     printf '%s\n' "${RESET}" >&2
-    printf '%s\n' "  ${DIM}Credential Rotation Enforcer — policy enforcement across vaults and secret managers${RESET}" >&2
+    printf '%s\n' "  ${DIM}Credential Rotation Enforcer: policy enforcement across vaults and secret managers${RESET}" >&2
 }
 
 # ============================================================================
@@ -62,6 +67,7 @@ if [ "$(id -u)" -ne 0 ]; then
     if have sudo; then SUDO="sudo"; fi
 fi
 
+# Writes to stderr only: resolve_project calls it, and its stdout is taken for a path.
 pkg_install() {
     if   have apt-get; then $SUDO apt-get update -y >/dev/null 2>&1 || warn "apt update had errors (often unrelated repos); continuing"
                             $SUDO apt-get install -y --no-install-recommends "$@"
@@ -71,14 +77,14 @@ pkg_install() {
     elif have apk;     then $SUDO apk add "$@"
     elif have brew;    then brew install "$@"
     else return 1; fi
-}
+} >&2
 
 # ============================================================================
 # Args
 # ============================================================================
 usage() {
     cat >&2 <<USAGE
-install.sh — install cre
+install.sh: install cre
 
   ./scripts/install.sh [options]
   curl -fsSL https://angelamos.com/${BINARY}/install.sh | bash
@@ -90,12 +96,13 @@ USAGE
 }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --prefix) INSTALL_DIR="$2"; shift 2 ;;
+        --prefix) INSTALL_DIR="${2:?--prefix needs a directory}"; shift 2 ;;
         --prefix=*) INSTALL_DIR="${1#*=}"; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1 (try --help)" ;;
     esac
 done
+case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
 
 # ============================================================================
 # OS / arch
@@ -124,7 +131,7 @@ resolve_project() {
         [ -f "$d/shard.yml" ] && { printf '%s\n' "$d"; return; }
         [ -f "$d/../shard.yml" ] && { (cd "$d/.." && pwd); return; }
     fi
-    have git || { warn "git not found — installing it"; pkg_install git || die "could not install git; install it then re-run"; }
+    have git || { warn "git not found, installing it"; pkg_install git || die "could not install git; install it then re-run"; }
     have git || die "git is required to bootstrap cre"
     local cache="${XDG_CACHE_HOME:-$HOME/.cache}/cre-src"
     if [ -d "$cache/.git" ]; then
@@ -144,8 +151,8 @@ resolve_project() {
 install_crystal() {
     info "installing Crystal"
     if have apt-get || have dnf || have zypper; then
-        if   have curl; then curl -fsSL https://crystal-lang.org/install.sh | $SUDO bash
-        elif have wget; then wget -qO- https://crystal-lang.org/install.sh | $SUDO bash
+        if   have curl; then curl -fsSL https://crystal-lang.org/install.sh | $SUDO bash >&2
+        elif have wget; then wget -qO- https://crystal-lang.org/install.sh | $SUDO bash >&2
         else die "need curl or wget to install Crystal (or see https://crystal-lang.org/install/)"; fi
     elif have pacman; then pkg_install crystal shards
     elif have brew;   then pkg_install crystal
@@ -156,7 +163,7 @@ ensure_crystal() {
     if have crystal; then
         local ver; ver="$(crystal version 2>/dev/null | head -1 | awk '{print $2}')"
         if [ -n "$ver" ] && [ "$(printf '%s\n%s\n' "$MIN_CRYSTAL" "$ver" | sort -V | head -1)" != "$MIN_CRYSTAL" ]; then
-            warn "Crystal $ver is older than $MIN_CRYSTAL — upgrading"
+            warn "Crystal $ver is older than $MIN_CRYSTAL, upgrading"
             install_crystal
         else
             ok "Crystal ${ver:-detected}"
@@ -182,7 +189,7 @@ ensure_build_deps() {
     elif have zypper;  then pkg_install sqlite3-devel libopenssl-devel pcre2-devel gmp-devel libevent-devel zlib-devel libyaml-devel gcc make
     elif have apk;     then pkg_install sqlite-dev openssl-dev pcre2-dev gmp-dev libevent-dev zlib-dev yaml-dev build-base
     elif have brew;    then pkg_install sqlite
-    else warn "unknown package manager — ensure sqlite3 + Crystal build libraries are installed"; fi
+    else warn "unknown package manager; make sure that sqlite3 and Crystal's build libraries are installed"; fi
 }
 
 # ============================================================================
@@ -191,13 +198,13 @@ ensure_build_deps() {
 build_and_install() {
     header "Building cre (release)"
     info "resolving shard dependencies"
-    shards install >&2
+    shards install --production >&2
     info "compiling the release binary"
-    shards build cre --release --no-debug >&2
+    shards build --production cre --release --no-debug >&2
     [ -x bin/cre ] || die "build produced no bin/cre"
     strip -s bin/cre 2>/dev/null || true
-    mkdir -p "$INSTALL_DIR"
-    install -m 0755 bin/cre "$INSTALL_DIR/cre"
+    { mkdir -p "$INSTALL_DIR" && install -m 0755 bin/cre "$INSTALL_DIR/cre"; } \
+        || die "cannot write to $INSTALL_DIR; choose another directory with --prefix"
     ok "installed cre -> ${INSTALL_DIR}/cre ($(du -h "$INSTALL_DIR/cre" | cut -f1))"
 }
 
@@ -208,45 +215,65 @@ wire_path() {
     case "$shell" in
         zsh)  rc="$HOME/.zshrc" ;;
         fish) mkdir -p "$HOME/.config/fish/conf.d"
-              echo "fish_add_path $INSTALL_DIR" > "$HOME/.config/fish/conf.d/cre.fish"
+              echo "fish_add_path \"$INSTALL_DIR\"" > "$HOME/.config/fish/conf.d/cre.fish"
               ok "added $INSTALL_DIR to PATH (fish)" ;;
-        bash) rc="$HOME/.bashrc"; [ -f "$rc" ] || rc="$HOME/.bash_profile" ;;
+        bash) # A login bash reads only the first of the last three, so creating
+              # .bash_profile would switch off the user's .bash_login or .profile.
+              for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  [ -f "$rc" ] && break
+              done ;;
         *)    rc="$HOME/.profile" ;;
     esac
-    if [ -n "$rc" ] && ! grep -q "$INSTALL_DIR" "$rc" 2>/dev/null; then
-        printf '\nexport PATH="%s:$PATH"\n' "$INSTALL_DIR" >> "$rc"
+    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
+    if [ -n "$rc" ] && ! grep -qxF "$line" "$rc" 2>/dev/null; then
+        printf '\n%s\n' "$line" >> "$rc"
         ok "added $INSTALL_DIR to PATH in $rc"
     fi
-    export PATH="$INSTALL_DIR:$PATH"
+}
+
+path_hint() {
+    local found
+    found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
+    if [ -z "$found" ]; then
+        warn "this terminal does not find $BINARY yet; open a new one, or run:"
+        printf '\n%s\n\n' "      export PATH=\"$INSTALL_DIR:\$PATH\"" >&2
+    elif ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then
+        warn "$found comes first on your PATH, so typing $BINARY still runs that one"
+    fi
 }
 
 # ============================================================================
 # Main
 # ============================================================================
-banner
-have "$BINARY" && info "existing install at $(command -v "$BINARY") — updating"
+main() {
+    banner
+    have "$BINARY" && info "existing install at $(command -v "$BINARY"), updating"
 
-PROJECT="$(resolve_project)"
-cd "$PROJECT"
-ensure_crystal
-ensure_build_deps
-build_and_install
-wire_path
+    local project version
+    project="$(resolve_project)"
+    cd "$project"
+    ensure_crystal
+    ensure_build_deps
+    build_and_install
 
-header "Verify"
-if have "$BINARY"; then
-    ok "$($BINARY version 2>/dev/null || echo "$BINARY installed")"
-else
-    warn "installed to $INSTALL_DIR but not yet on this shell's PATH"
-    warn "open a new terminal, or: export PATH=\"$INSTALL_DIR:\$PATH\""
-fi
+    header "Verify"
+    version="$("$INSTALL_DIR/$BINARY" version)" || die "$INSTALL_DIR/$BINARY does not run on this machine"
+    ok "$BINARY $version"
+    wire_path
 
-printf '\n%s\n\n' "  ${GREEN}${BOLD}cre is ready.${RESET}" >&2
-cat >&2 <<FOOTER
+    printf '\n%s\n\n' "  ${GREEN}${BOLD}cre is ready.${RESET}" >&2
+    path_hint
+    cat >&2 <<FOOTER
   ${DIM}zero-deps demo:${RESET}      ${CYAN}${BINARY} demo${RESET}
   ${DIM}run the enforcer:${RESET}    ${CYAN}${BINARY} run --db sqlite:cre.db${RESET}
   ${DIM}list policies:${RESET}       ${CYAN}${BINARY} policy list${RESET}
   ${DIM}every command:${RESET}       ${CYAN}${BINARY} --help${RESET}
 FOOTER
-have just && [ -f "$PROJECT/justfile" ] && printf '%s\n' "  ${DIM}dev commands:${RESET}        ${CYAN}just${RESET}" >&2
-printf '%s\n' "  ${DIM}docs: learn/00-OVERVIEW.md  ·  https://github.com/${REPO_OWNER}/${REPO_NAME}${RESET}" >&2
+    if have just; then printf '%s\n' "  ${DIM}dev commands:${RESET}        ${CYAN}just${RESET} in $project" >&2; fi
+    printf '\n%s\n' "  ${DIM}docs: https://github.com/${REPO_OWNER}/${REPO_NAME}/tree/${DEFAULT_BRANCH}/${SUBDIR}${RESET}" >&2
+}
+
+# In 'curl ... | bash' this script is stdin, and a program that reads stdin would swallow the lines
+# that bash has not read yet. That is why everything runs in a function: bash has read all of it by
+# then. stdin is closed, because nobody could answer a question there.
+main </dev/null

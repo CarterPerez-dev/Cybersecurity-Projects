@@ -107,6 +107,19 @@ module CRE::Persistence::Sqlite
         "CREATE INDEX IF NOT EXISTS credentials_last_rotated_at ON credentials(last_rotated_at)",
         "CREATE INDEX IF NOT EXISTS credential_versions_credential_id ON credential_versions(credential_id)",
       ]),
+      Step.new(5, [
+        <<-SQL,
+          CREATE TRIGGER audit_batches_no_update
+          BEFORE UPDATE ON audit_batches
+          BEGIN SELECT RAISE(ABORT, 'audit_batches is append-only'); END
+          SQL
+        <<-SQL,
+          CREATE TRIGGER audit_batches_no_delete
+          BEFORE DELETE ON audit_batches
+          BEGIN SELECT RAISE(ABORT, 'audit_batches is append-only'); END
+          SQL
+        "CREATE INDEX audit_events_target_id ON audit_events(target_id, seq)",
+      ]),
     ]
 
     def self.run(db : DB::Database) : Nil
@@ -114,8 +127,10 @@ module CRE::Persistence::Sqlite
       applied = applied_versions(db)
       MIGRATIONS.each do |step|
         next if applied.includes?(step.version)
-        step.statements.each { |stmt| db.exec(stmt) }
-        db.exec("INSERT INTO schema_migrations (version) VALUES (?)", step.version)
+        db.transaction do |tx|
+          step.statements.each { |stmt| tx.connection.exec(stmt) }
+          tx.connection.exec("INSERT INTO schema_migrations (version) VALUES (?)", step.version)
+        end
       end
     end
 

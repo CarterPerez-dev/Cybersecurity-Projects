@@ -26,8 +26,9 @@ module CRE::Vault
     def initialize(@addr : String, @token : String)
     end
 
+    # Vault creates a new login for every one of these requests.
     def read_dynamic(role_path : String) : DynamicSecret
-      json = http_get("/v1/#{role_path}")
+      json = http_get("/v1/#{role_path}", attempts: 1)
       data = json["data"]
       lease_id = json["lease_id"].as_s
       lease_duration = json["lease_duration"].as_i
@@ -54,9 +55,9 @@ module CRE::Vault
       json.as_h
     end
 
-    private def http_get(path : String) : JSON::Any
+    private def http_get(path : String, attempts : Int32 = CRE::Http::Retry::ATTEMPTS) : JSON::Any
       headers = HTTP::Headers{"X-Vault-Token" => @token}
-      response = CRE::Http.request("GET", @addr + path, headers, label: "vault.GET#{path}")
+      response = CRE::Http.request("GET", @addr + path, headers, label: "vault.GET#{path}", attempts: attempts)
       raise VaultError.new("vault GET #{path}: #{response.body[0, 200]?}", response.status_code) unless response.status_code < 300
       JSON.parse(response.body)
     end

@@ -3,7 +3,11 @@
 # engine_spec.cr
 # ===================
 
+require "file_utils"
+require "log/spec"
 require "../../spec_helper"
+require "../../support/daemon"
+require "../../support/stuck_audit_repo"
 require "../../../src/cre/engine/engine"
 require "../../../src/cre/persistence/sqlite/sqlite_persistence"
 require "../../../src/cre/events/credential_events"
@@ -27,6 +31,74 @@ describe CRE::Engine::Engine do
     engine.stop
   ensure
     persist.try(&.close)
+  end
+
+  it "writes audit events while another process is reading the log" do
+    directory = File.tempname("cre_engine_reader_")
+    Dir.mkdir(directory)
+    path = File.join(directory, "cre.db")
+    persist = CRE::Persistence::Sqlite::SqlitePersistence.new(path)
+    persist.migrate!
+    engine = CRE::Engine::Engine.new(persist, Bytes.new(32, 0_u8))
+    engine.start
+    engine.audit_log.append("e", "s", nil, {"k" => "v"})
+
+    DB.connect("sqlite3:#{path}") do |reader|
+      reader.exec("BEGIN")
+      reader.query_one("SELECT count(*) FROM audit_events", as: Int64).should eq 1
+      Time.measure { engine.audit_log.append("e", "s", nil, {"k" => "v"}) }.should be < 1.second
+      reader.query_one("SELECT count(*) FROM audit_events", as: Int64).should eq 1
+    end
+
+    persist.audit.count.should eq 2
+  ensure
+    engine.try(&.stop)
+    persist.try(&.close)
+    FileUtils.rm_rf(directory) if directory
+  end
+
+  it "gives up on an audit log that does not answer, and lets go of everybody who waits for it" do
+    persist = CRE::Persistence::Sqlite::SqlitePersistence.new(":memory:")
+    persist.migrate!
+    persist.audit = StuckAuditRepo.new(persist.db)
+    engine = CRE::Engine::Engine.new(persist, Bytes.new(32, 0_u8), drain_limit: 0.2.seconds)
+    engine.start
+    refused = 0
+    more_than_the_bus_holds = 2000
+    more_than_the_bus_holds.times do
+      spawn do
+        engine.bus.publish(CRE::Events::RotationCompleted.new(UUID.random, UUID.random))
+      rescue CRE::Engine::EventBus::Closed
+        refused += 1
+      end
+    end
+
+    logged = Log.capture("cre.engine") do
+      engine.drain.should be_false
+      DaemonSpec.wait_until { refused > 0 }
+      engine.stop.should be_false
+    end
+
+    logged.next(:error, /gave up on audit events/)
+    logged.next(:info, "engine stopping")
+    logged.next(:info, "engine stopped")
+  ensure
+    persist.try(&.close)
+  end
+
+  it "waits until the audit log has caught up, and goes on after that" do
+    DaemonSpec.database do |persist|
+      engine = CRE::Engine::Engine.new(persist, Bytes.new(32, 0_u8))
+      engine.start
+      publish = -> { engine.bus.publish(CRE::Events::RotationCompleted.new(UUID.random, UUID.random)) }
+
+      3.times { publish.call }
+      engine.drain.should be_true
+      persist.audit.count.should eq 3
+      publish.call
+      engine.stop.should be_true
+      persist.audit.count.should eq 4
+    end
   end
 
   it "raises if started twice" do

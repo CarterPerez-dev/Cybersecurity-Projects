@@ -16,7 +16,7 @@ module CRE::Events
     getter severity : Severity
     getter message : String
 
-    def initialize(@severity : Severity, @message : String)
+    def initialize(@severity : Severity, @message : String, @channels : Array(Policy::Channel) = [] of Policy::Channel)
       super()
     end
   end

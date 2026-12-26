@@ -18,9 +18,11 @@ module CRE::Http
   module Retry
     Log = ::Log.for("cre.http.retry")
 
+    ATTEMPTS = 3
+
     def self.with(
       *,
-      attempts : Int32 = 3,
+      attempts : Int32 = ATTEMPTS,
       base_delay : Time::Span = 200.milliseconds,
       max_delay : Time::Span = 2.seconds,
       retry_statuses : Set(Int32) = RETRY_STATUSES,
@@ -57,6 +59,19 @@ module CRE::Http
     end
   end
 
+  # When a connection breaks or times out before the answer is in, HTTP::Client connects again and
+  # repeats the request by itself. That would double every attempt, unseen and even where only one
+  # is allowed.
+  private class OneShotClient < HTTP::Client
+    @connected = false
+
+    private def io
+      raise IO::Error.new("no answer from #{host}: the connection broke or timed out") if @connected && @io.nil?
+      @connected = true
+      super
+    end
+  end
+
   # Connect/read timeouts come from env so operators can tune per
   # environment without recompiling. Defaults are conservative for cloud
   # APIs where 5xx blips are normal.
@@ -68,7 +83,11 @@ module CRE::Http
   # call and closed in an ensure block so a hung peer can't pin
   # resources past the timeout. Webmock intercepts via instance method
   # override so test stubs continue to apply unchanged.
-  def self.request(method : String, url : String, headers : HTTP::Headers, body : String = "", label : String = "http") : HTTP::Client::Response
+  #
+  # Whoever creates something with a request has to pass one attempt. The
+  # server may have done its part before the answer got lost, and a second
+  # attempt would create a second one.
+  def self.request(method : String, url : String, headers : HTTP::Headers, body : String = "", label : String = "http", attempts : Int32 = Retry::ATTEMPTS) : HTTP::Client::Response
     uri = URI.parse(url)
     request_target = String.build do |s|
       s << (uri.path.empty? ? "/" : uri.path)
@@ -76,8 +95,8 @@ module CRE::Http
         s << "?" << q
       end
     end
-    Retry.with(label: label) do
-      client = HTTP::Client.new(uri)
+    Retry.with(label: label, attempts: attempts) do
+      client = OneShotClient.new(uri)
       client.connect_timeout = CONNECT_TIMEOUT
       client.read_timeout = READ_TIMEOUT
       begin

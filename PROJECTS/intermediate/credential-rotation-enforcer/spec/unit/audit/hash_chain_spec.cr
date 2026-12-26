@@ -53,6 +53,22 @@ describe CRE::Audit::HashChain do
     CRE::Audit::HashChain.verify(pairs, tampered).should be_false
   end
 
+  it "rejects an entry that does not link to the one before it" do
+    genesis = CRE::Audit::HashChain.genesis
+    stray = Bytes.new(32, 7_u8)
+    first = {genesis, CRE::Audit::HashChain.next_hash(genesis, "a".to_slice)}
+    second = {stray, CRE::Audit::HashChain.next_hash(stray, "b".to_slice)}
+
+    CRE::Audit::HashChain.verify([first, second], ["a".to_slice, "b".to_slice]).should be_false
+  end
+
+  it "rejects a chain that does not start at genesis" do
+    stray = Bytes.new(32, 7_u8)
+    first = {stray, CRE::Audit::HashChain.next_hash(stray, "a".to_slice)}
+
+    CRE::Audit::HashChain.verify([first], ["a".to_slice]).should be_false
+  end
+
   it "verify_chain returns true for empty input" do
     CRE::Audit::HashChain.verify([] of {Bytes, Bytes}, [] of Bytes).should be_true
   end

@@ -14,11 +14,11 @@ module CRE::Rotators
   #
   # Required Credential.tags:
   #   "role_path" - e.g. "database/creds/my-postgres-role"
-  #   Optional "current_lease_id" - the lease to revoke on commit; if absent
-  #   the rotator only revokes the NEW lease on rollback (apply step).
+  #   Optional "current_lease_id" - the lease to revoke on commit, or several
+  #   separated by commas. Every rotation sets it to the lease it issued and
+  #   keeps the ones it could not revoke, so it only needs a value by hand
+  #   when a lease from outside cre is to be replaced.
   class VaultDynamicRotator < Rotator
-    register_as :vault_dynamic
-
     def initialize(@client : Vault::Client)
     end
 
@@ -70,16 +70,27 @@ module CRE::Rotators
 
     def commit(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = c
-      old = s.metadata["old_lease_id"]?
-      return if old.nil? || old.empty?
-      @client.revoke_lease(old)
+      old_leases(s).each { |lease_id| @client.revoke_lease(lease_id) }
+    end
+
+    def needs_delivery? : Bool
+      true
+    end
+
+    def next_tags(s : Domain::NewSecret, committed : Bool) : Hash(String, String)
+      still_valid = committed ? [] of String : old_leases(s)
+      {"current_lease_id" => (still_valid << s.metadata["lease_id"]).join(',')}
     end
 
     def rollback_apply(c : Domain::Credential, s : Domain::NewSecret) : Nil
       _ = c
       lease_id = s.metadata["lease_id"]?
       return if lease_id.nil? || lease_id.empty?
-      @client.revoke_lease(lease_id) rescue nil
+      @client.revoke_lease(lease_id)
+    end
+
+    private def old_leases(s : Domain::NewSecret) : Array(String)
+      (s.metadata["old_lease_id"]? || "").split(',', remove_empty: true)
     end
   end
 end

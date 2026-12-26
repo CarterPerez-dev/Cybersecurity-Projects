@@ -37,6 +37,19 @@ describe CRE::Tui::Renderer do
     out.should contain "step 2/4"
   end
 
+  it "renders a rotation when the end of the one before it and its own start were dropped" do
+    state = CRE::Tui::State.new
+    id = UUID.random
+    state.apply(CRE::Events::RotationStarted.new(id, UUID.random, "env_file"))
+    {:generate, :apply, :verify, :commit, :generate}.each do |step|
+      state.apply(CRE::Events::RotationStepCompleted.new(id, UUID.random, step))
+    end
+
+    io = IO::Memory.new
+    CRE::Tui::Renderer.new(state, io, use_color: false).render
+    io.to_s.should contain "step 1/4: generate"
+  end
+
   it "renders recent events with timestamps" do
     state = CRE::Tui::State.new
     cred_id = UUID.random
@@ -48,5 +61,20 @@ describe CRE::Tui::Renderer do
     out = CRE::Tui::Ansi.strip(io.to_s)
     out.should contain "rotation completed"
     out.should contain "p1"
+  end
+
+  it "draws an even frame, puts every number under its heading and clears what a taller frame has left below" do
+    state = CRE::Tui::State.new(kek_version: 3)
+    state.update_counts(creds_total: 11, due_now: 22, overdue: 33, completed_24h: 44)
+    io = IO::Memory.new
+    CRE::Tui::Renderer.new(state, io, use_color: false).render
+
+    *frame, _footer = CRE::Tui::Ansi.strip(io.to_s).lines
+    frame.map(&.size).uniq!.should eq [CRE::Tui::Renderer::WIDTH]
+    headings, values = frame[3], frame[4]
+    {"CREDS" => "11", "DUE-NOW" => "22", "OVERDUE" => "33", "ROTATED-24h" => "44", "KEK" => "v3"}.each do |heading, value|
+      values.index(value).should eq headings.index(heading)
+    end
+    io.to_s.should end_with CRE::Tui::Ansi::CLEAR_BELOW
   end
 end

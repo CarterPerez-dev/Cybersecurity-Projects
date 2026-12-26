@@ -3,6 +3,7 @@
 # tui_demo.cr
 # ===================
 
+require "../cli/stop_signal"
 require "../engine/event_bus"
 require "../tui/tui"
 require "../events/credential_events"
@@ -11,27 +12,33 @@ require "../events/system_events"
 module CRE::Demo
   # TuiDemo synthesizes a stream of fake events so you can SEE what the
   # live TUI looks like without running the full daemon. Eight seconds of
-  # narrated activity, then it shuts down cleanly.
+  # narrated activity, or fewer if a signal ends it, then it shuts down
+  # cleanly.
   module TuiDemo
     def self.run(io : IO = STDOUT, seconds : Int32 = 8) : Int32
       bus = CRE::Engine::EventBus.new
       tui = CRE::Tui::Tui.new(bus, io: io, refresh_interval: 150.milliseconds)
+      stop_signal = CRE::Cli::StopSignal.new
+      show_counts(tui.state, overdue: 1, completed: 7)
       bus.run
       tui.start
 
       spawn do
-        run_script(bus, seconds)
+        run_script(bus, tui.state)
       end
 
-      sleep seconds.seconds + 0.5.seconds
+      stop_signal.wait(seconds.seconds + 0.5.seconds)
       tui.stop
       bus.stop
       0
     end
 
-    private def self.run_script(bus : CRE::Engine::EventBus, seconds : Int32) : Nil
+    private def self.show_counts(state : CRE::Tui::State, overdue : Int32, completed : Int32) : Nil
+      state.update_counts(creds_total: 42, due_now: 5, overdue: overdue, completed_24h: completed)
+    end
+
+    private def self.run_script(bus : CRE::Engine::EventBus, state : CRE::Tui::State) : Nil
       cred_a = UUID.random
-      cred_b = UUID.random
       cred_c = UUID.random
       cred_d = UUID.random
 
@@ -45,9 +52,9 @@ module CRE::Demo
       bus.publish CRE::Events::RotationStarted.new(cred_a, rot_a, "aws_secretsmgr")
       bus.publish CRE::Events::RotationStepStarted.new(cred_a, rot_a, :generate)
 
-      # 1.5s: drift detected on B
+      # 1.5s: a credential enters its warning window
       sleep 0.5.seconds
-      bus.publish CRE::Events::DriftDetected.new(cred_b, "abc123def456", "ffe098cba321")
+      bus.publish CRE::Events::AlertRaised.new(CRE::Events::Severity::Warn, "credential 'billing-api' is due in 3 days")
 
       # 2.0s: rotation A finishes generate, starts apply
       sleep 0.5.seconds
@@ -74,6 +81,7 @@ module CRE::Demo
       sleep 0.5.seconds
       bus.publish CRE::Events::RotationStepCompleted.new(cred_a, rot_a, :commit)
       bus.publish CRE::Events::RotationCompleted.new(cred_a, rot_a)
+      show_counts(state, overdue: 0, completed: 8)
 
       # 4.5s: alert + a fourth rotation (vault) starts
       sleep 0.5.seconds
@@ -109,7 +117,8 @@ module CRE::Demo
       bus.publish CRE::Events::RotationStepStarted.new(cred_d, rot_d, :commit)
       bus.publish CRE::Events::RotationStepCompleted.new(cred_d, rot_d, :commit)
       bus.publish CRE::Events::RotationCompleted.new(cred_d, rot_d)
-    rescue ex
+      show_counts(state, overdue: 0, completed: 9)
+    rescue
       # silence: we may be torn down mid-script
     end
   end

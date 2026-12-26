@@ -4,17 +4,15 @@
 # ===================
 
 require "../../spec_helper"
-require "../../../src/cre/rotators/rotator"
-require "../../../src/cre/rotators/env_file"
+require "../../support/cli"
 
 describe CRE::Rotators::Rotator do
-  it "registers concrete rotator subclasses via register_as macro" do
-    CRE::Rotators::Rotator::REGISTRY[:env_file]?.should_not be_nil
-    CRE::Rotators::Rotator.for(:env_file).should eq CRE::Rotators::EnvFileRotator
-    CRE::Rotators::Rotator.registered_kinds.should contain(:env_file)
-  end
-
-  it "for returns nil for unknown kinds" do
-    CRE::Rotators::Rotator.for(:nonexistent).should be_nil
+  it "exists for every kind of credential once the integrations are configured" do
+    CliSpec.workspace(CliSpec::EVERY_INTEGRATION) do
+      CliSpec.with_worker do |worker|
+        without_rotator = CRE::Domain::CredentialKind.values.select { |kind| worker.rotator_for_kind(kind).nil? }
+        without_rotator.should be_empty
+      end
+    end
   end
 end
