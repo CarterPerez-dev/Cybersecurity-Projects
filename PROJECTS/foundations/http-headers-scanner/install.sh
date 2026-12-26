@@ -142,8 +142,11 @@ install_just() {
     # Official install script. `--to <dir>` controls where the binary lands.
     # `--proto '=https'` rejects any protocol but HTTPS.
     # `--tlsv1.2` insists on a modern TLS version.
+    # `--tag` names the version. Without it the script asks GitHub for the
+    # newest one, and GitHub stops answering after 60 questions an hour
+    # from one network.
     curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh \
-        | bash -s -- --to "$INSTALL_DIR"
+        | bash -s -- --to "$INSTALL_DIR" --tag 1.60.0
     success "just installed"
 }
 
@@ -188,29 +191,49 @@ wire_path() {
     # your shell. The line we add to it is in single quotes on purpose:
     # $HOME and $PATH have to be filled in by that terminal, not by us.
     # `local` keeps these variables inside this function instead of
-    # leaking them into the rest of the script.
+    # leaking them into the rest of the script, and `-a` makes a list.
     # shellcheck disable=SC2016
-    local startup_file path_line='export PATH="$HOME/.local/bin:$PATH"'
+    local path_line='export PATH="$HOME/.local/bin:$PATH"'
+    local next_step="Open a new one"
+    local -a startup_files
+    local startup_file login_file
+    # `${ZDOTDIR:-$HOME}` is the folder in ZDOTDIR, or your home folder when
+    # that is not set. It is how zsh lets you keep its files elsewhere.
+    # XDG_CONFIG_HOME does the same for fish.
     case "$(basename "${SHELL:-bash}")" in
-        zsh)  startup_file="$HOME/.zshrc" ;;
-        fish) startup_file="$HOME/.config/fish/config.fish" ;;
-        bash) startup_file="$HOME/.bashrc"
-              if [ "$(uname)" = "Darwin" ]; then
-                  # A new Mac terminal skips .bashrc. It reads
-                  # .bash_profile, or .profile when there is none.
-                  startup_file="$HOME/.bash_profile"
-                  [ -f "$startup_file" ] || startup_file="$HOME/.profile"
+        zsh)  startup_files=("${ZDOTDIR:-$HOME}/.zshrc") ;;
+        fish) startup_files=("${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish") ;;
+        bash) startup_files=("$HOME/.bashrc")
+              # A new Mac terminal skips .bashrc, and so does a login, over
+              # ssh for example. Both read the first of these three files
+              # that exists. On most systems that one goes on to read
+              # .bashrc. If it does not, it needs the line as well.
+              for login_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  if [ -f "$login_file" ]; then
+                      break
+                  fi
+              done
+              if ! grep -qs '^[^#]*bashrc' "$login_file"; then
+                  startup_files+=("$login_file")
               fi ;;
-        *)    startup_file="$HOME/.profile" ;;
+        *)    # What the other shells read in a new terminal differs. All of
+              # them read this file when you log in.
+              startup_files=("$HOME/.profile")
+              next_step="Log in again" ;;
     esac
 
     # A script cannot change the terminal it was started from, so the
     # terminal that is open right now needs a little help.
-    local advice="This terminal does not search ~/.local/bin yet. Open a new one, or run this first:"
+    local advice="This terminal does not search ~/.local/bin yet. $next_step, or run this first:"
 
-    # Add the line once. `-x` matches whole lines and `-F` takes the text
-    # literally, so a comment that mentions the folder does not count.
-    if ! grep -qxF "$path_line" "$startup_file" 2>/dev/null; then
+    for startup_file in "${startup_files[@]}"; do
+        # Add the line once. `-x` matches whole lines and `-F` takes the
+        # text literally, so a comment that mentions the folder does not
+        # count.
+        if grep -qxF "$path_line" "$startup_file" 2>/dev/null; then
+            continue
+        fi
+
         # Writing fails when the file belongs to root, for example. A
         # command that fails as the condition of an `if` does not stop the
         # script, so we get to explain what to do instead.
@@ -220,7 +243,7 @@ wire_path() {
         else
             advice="Could not write to $startup_file. Add this line to it yourself, or run it in every terminal:"
         fi
-    fi
+    done
 
     warn "$advice"
     echo ""

@@ -157,11 +157,6 @@ SYSTEM_COMMANDS = ("basename", "bash", "cat", "chmod", "dirname", "grep", "mkdir
 # A stand-in command that repeats what it was told to do
 ECHO = '#!/bin/sh\necho "$(basename "$0") $*"\n'
 
-# `uname` prints the name of the operating system. These two stand-ins
-# let us test the Mac branch on Linux and the other way round
-LINUX = "#!/bin/sh\necho Linux\n"
-MAC = "#!/bin/sh\necho Darwin\n"
-
 # A stand-in for curl. The real one downloads the install scripts of uv
 # and just. This one prints a script that creates a stand-in uv or just.
 # Like the real scripts, just's refuses to overwrite an existing copy
@@ -198,6 +193,7 @@ def run_on(
     computer: Path,
     *command: str,
     shell: str = "/bin/bash",
+    **variables: str,
 ) -> subprocess.CompletedProcess[str]:
     """
     Run a command on the pretend computer, as if typed into its terminal
@@ -206,6 +202,7 @@ def run_on(
         "HOME": str(computer / "home"),
         "PATH": str(computer / "bin"),
         "SHELL": shell,
+        **variables,
     }
     return subprocess.run(
         command,
@@ -246,7 +243,6 @@ def computer(tmp_path: Path) -> Path:
     (tmp_path / "bin").mkdir()
     for name in SYSTEM_COMMANDS:
         (tmp_path / "bin" / name).symlink_to(shutil.which(name) or name)
-    add_command(tmp_path, "uname", LINUX)
     add_command(tmp_path, "curl", CURL)
     return tmp_path
 
@@ -382,12 +378,12 @@ def test_installer_can_run_twice(computer: Path, already_there: str) -> None:
     """
     if already_there:
         add_command(computer, already_there)
-    startup_file = computer / "home" / ".bashrc"
+    startup_files = [computer / "home" / name for name in (".bashrc", ".profile")]
     run_on(computer, "bash", "install.sh")
-    after_first_run = startup_file.read_text()
+    after_first_run = [file.read_text() for file in startup_files]
 
     assert run_on(computer, "bash", "install.sh").returncode == 0
-    assert startup_file.read_text() == after_first_run
+    assert [file.read_text() for file in startup_files] == after_first_run
 
 
 @needs_unix
@@ -427,6 +423,42 @@ def test_installer_edits_the_startup_file_of_your_shell(
 
 
 @needs_unix
+@pytest.mark.parametrize(
+    "shell,variable,startup_file",
+    [
+        ("/bin/zsh",
+         "ZDOTDIR",
+         ".zshrc"),
+        ("/usr/bin/fish",
+         "XDG_CONFIG_HOME",
+         "fish/config.fish"),
+    ],
+)
+def test_installer_finds_startup_files_that_you_moved(
+    computer: Path,
+    shell: str,
+    variable: str,
+    startup_file: str,
+) -> None:
+    """
+    zsh and fish read their files from the folder that a variable names
+    """
+    folder = computer / "home" / "dotfiles"
+    run_on(computer, "bash", "install.sh", shell = shell, **{variable: str(folder)})
+    assert "/.local/bin" in (folder / startup_file).read_text()
+
+
+@needs_unix
+def test_installer_does_not_promise_that_dash_reads_its_file(computer: Path) -> None:
+    """
+    dash reads .profile at a login, and nothing in a new terminal
+    """
+    result = run_on(computer, "bash", "install.sh", shell = "/bin/dash")
+    assert "Log in again" in result.stdout
+    assert "Open a new one" not in result.stdout
+
+
+@needs_unix
 @pytest.mark.parametrize("blocked", [".config", ".config/fish/config.fish"])
 def test_installer_finishes_without_the_startup_file(
     computer: Path,
@@ -455,21 +487,43 @@ def test_installer_finishes_without_the_startup_file(
     assert "Next steps:" in result.stdout
 
 
-@needs_unix
-@pytest.mark.parametrize("startup_file", [".bash_profile", ".profile"])
-def test_new_mac_terminal_running_bash_finds_the_tools(
-    computer: Path,
-    startup_file: str,
-) -> None:
-    """
-    On a Mac, a new bash terminal reads one of these two and skips .bashrc
+# A login, over ssh for example, reads the first of these that exists and
+# skips .bashrc. A new bash terminal on a Mac does the same. `-l` starts
+# bash like that
+LOGIN_FILES = [".bash_profile", ".bash_login", ".profile"]
 
-    `-l` starts bash the way a Mac terminal does. It must also still run
-    whatever was in the file before
+
+@needs_unix
+def test_a_new_login_finds_the_tools(computer: Path) -> None:
     """
-    add_command(computer, "uname", MAC)
-    (computer / "home" / startup_file).write_text("echo still here\n")
+    A home folder without any login file gets one
+    """
     run_on(computer, "bash", "install.sh")
-    new_terminal = run_on(computer, "bash", "-lic", FIND_BOTH)
-    assert_found_both(new_terminal, computer)
-    assert "still here" in new_terminal.stdout
+    new_login = run_on(computer, "bash", "-lic", FIND_BOTH)
+    assert_found_both(new_login, computer)
+
+
+@needs_unix
+@pytest.mark.parametrize("login_file", LOGIN_FILES)
+def test_a_login_file_keeps_what_was_in_it(computer: Path, login_file: str) -> None:
+    """
+    Finding the tools must not switch off the rest of your settings
+    """
+    (computer / "home" / login_file).write_text("echo still here\n")
+    run_on(computer, "bash", "install.sh")
+    new_login = run_on(computer, "bash", "-lic", FIND_BOTH)
+    assert_found_both(new_login, computer)
+    assert "still here" in new_login.stdout
+
+
+@needs_unix
+def test_a_login_file_that_reads_bashrc_stays_as_it_is(computer: Path) -> None:
+    """
+    Most systems give you one like that, and it needs no line of its own
+    """
+    login_file = computer / "home" / ".profile"
+    login_file.write_text(". ~/.bashrc\n")
+    run_on(computer, "bash", "install.sh")
+    assert login_file.read_text() == ". ~/.bashrc\n"
+    new_login = run_on(computer, "bash", "-lic", FIND_BOTH)
+    assert_found_both(new_login, computer)
