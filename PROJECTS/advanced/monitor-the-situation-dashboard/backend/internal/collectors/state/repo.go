@@ -7,7 +7,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jmoiron/sqlx"
 )
@@ -18,6 +20,8 @@ const (
 	StatePending  CollectorState = "pending"
 	StateHealthy  CollectorState = "healthy"
 	StateDegraded CollectorState = "degraded"
+
+	zeroByte = "\x00"
 )
 
 type Row struct {
@@ -76,12 +80,33 @@ func (r *Repo) RecordError(ctx context.Context, name, errMsg string) {
 			last_error_at = EXCLUDED.last_error_at,
 			last_error    = EXCLUDED.last_error,
 			updated_at    = EXCLUDED.updated_at`,
-		name, StateDegraded, errMsg,
+		name, StateDegraded, storable(errMsg),
 	)
 	if err != nil {
 		r.logger.Warn("collector_state record error failed",
 			"collector", name, "err", err)
 	}
+}
+
+func storable(text string) string {
+	const unreadable = string(utf8.RuneError)
+	return strings.ReplaceAll(
+		strings.ToValidUTF8(text, unreadable), zeroByte, unreadable)
+}
+
+// LastSuccess returns 1970 for a collector that never had one.
+func (r *Repo) LastSuccess(
+	ctx context.Context,
+	name string,
+) (time.Time, error) {
+	var at time.Time
+	err := r.db.GetContext(ctx, &at, `
+		SELECT COALESCE(max(last_success_at), 'epoch')
+		  FROM collector_state WHERE name = $1`, name)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("last success of %s: %w", name, err)
+	}
+	return at, nil
 }
 
 func (r *Repo) All(ctx context.Context) ([]Row, error) {

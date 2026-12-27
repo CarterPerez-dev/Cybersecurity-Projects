@@ -83,7 +83,9 @@ func TestClient_RetriesOn429WithRetryAfter(t *testing.T) {
 	var out struct {
 		Ok bool `json:"ok"`
 	}
+	start := time.Now()
 	require.NoError(t, c.GetJSON(ctx, "/", nil, &out))
+	require.GreaterOrEqual(t, time.Since(start), time.Second)
 	require.True(t, out.Ok)
 	require.EqualValues(t, 2, hits.Load())
 }
@@ -124,30 +126,30 @@ func TestClient_FailsAtOnceWhileTheUpstreamRefusesRequests(t *testing.T) {
 			time.Now().UTC().AddDate(1, 0, 0).Format(http.TimeFormat),
 			time.Hour,
 		},
-		"without saying when":  {"", 5 * time.Minute},
-		"until a time gone by": {"-60", 5 * time.Minute},
+		"without saying when": {"", 5 * time.Minute},
+		"until a date gone by": {
+			time.Now().UTC().AddDate(-1, 0, 0).Format(http.TimeFormat),
+			5 * time.Minute,
+		},
+		"for less than nothing": {"-60", 5 * time.Minute},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, hits := newRefusingServer(t, always, tc.retryAfter)
 			c := httpx.New(httpx.Config{
-				Name:            "refused",
-				BaseURL:         srv.URL,
-				Rate:            rate.Inf,
-				MaxRetryElapsed: 100 * time.Millisecond,
+				Name: "refused", BaseURL: srv.URL, Rate: rate.Inf,
 			})
 			ctx, cancel := context.WithTimeout(
 				context.Background(), 20*time.Second)
 			defer cancel()
 
-			var out struct{}
-			var refusal *httpx.RateLimitError
-			require.ErrorAs(t, c.GetJSON(ctx, "/", nil, &out), &refusal)
-			require.WithinDuration(t,
-				time.Now().Add(tc.pause), refusal.Until, 20*time.Second)
-
-			requests := hits.Load()
-			require.ErrorAs(t, c.GetJSON(ctx, "/", nil, &out), &refusal)
-			require.Equal(t, requests, hits.Load())
+			for range 2 {
+				var out struct{}
+				var refusal *httpx.RateLimitError
+				require.ErrorAs(t, c.GetJSON(ctx, "/", nil, &out), &refusal)
+				require.WithinDuration(t,
+					time.Now().Add(tc.pause), refusal.Until, 20*time.Second)
+				require.EqualValues(t, 1, hits.Load())
+			}
 		})
 	}
 }
@@ -286,4 +288,73 @@ func TestClient_AddsBearerAndAPIKeyHeaders(t *testing.T) {
 	require.Equal(t, "Bearer bearer-abc", bearer)
 	require.Equal(t, "key-xyz", apiKey)
 	require.Equal(t, "monitor-test/1.0", ua)
+}
+
+func TestClient_SaysWhereToReachTheProject(t *testing.T) {
+	agent := make(chan string, 1)
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			agent <- r.UserAgent()
+		}),
+	)
+	defer srv.Close()
+
+	c := httpx.New(httpx.Config{
+		Name: "agent", BaseURL: srv.URL, Rate: rate.Inf,
+	})
+	resp, err := c.Get(t.Context(), "/", nil)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Regexp(t,
+		`^monitor-the-situation/\S+ \(\+https://github\.com/\S+\)$`, <-agent)
+}
+
+func TestClient_DoesNotRepeatARequestWithOneAttempt(t *testing.T) {
+	for _, status := range []int{
+		http.StatusForbidden,
+		http.StatusTooManyRequests,
+		http.StatusServiceUnavailable,
+	} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					hits.Add(1)
+					w.WriteHeader(status)
+				}),
+			)
+			defer srv.Close()
+
+			c := httpx.New(httpx.Config{
+				Name:            "once",
+				BaseURL:         srv.URL,
+				Rate:            rate.Inf,
+				MaxRetryElapsed: httpx.OneAttempt,
+			})
+			_, err := c.GetBytes(t.Context(), "/", nil, 1)
+			require.Error(t, err)
+			require.EqualValues(t, 1, hits.Load())
+		})
+	}
+}
+
+func TestClient_GetBytesRefusesAnAnswerThatIsTooLarge(t *testing.T) {
+	const answer = "0123456789"
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(answer))
+		}),
+	)
+	defer srv.Close()
+	c := httpx.New(httpx.Config{
+		Name: "limit", BaseURL: srv.URL, Rate: rate.Inf,
+	})
+
+	body, err := c.GetBytes(t.Context(), "/", nil, int64(len(answer)))
+	require.NoError(t, err)
+	require.Equal(t, answer, string(body))
+
+	_, err = c.GetBytes(t.Context(), "/file", nil, int64(len(answer)-1))
+	require.ErrorIs(t, err, httpx.ErrTooLarge)
+	require.ErrorContains(t, err, "/file has more than 9 bytes")
 }

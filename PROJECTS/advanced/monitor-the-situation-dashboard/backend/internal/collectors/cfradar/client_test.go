@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,10 +71,10 @@ func TestClient_FetchOutagesSendsBearerAndDecodes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	body, err := c.FetchOutages(ctx)
+	outages, err := c.FetchOutages(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, hits.Load())
-	require.Len(t, body.Annotations, 2)
+	require.Len(t, outages, 2)
 	requireJSON(t, `{
 		"id": "550",
 		"startDate": "2026-04-30T14:00:00Z",
@@ -82,7 +83,7 @@ func TestClient_FetchOutagesSendsBearerAndDecodes(t *testing.T) {
 		"asns": [3320],
 		"reason": "CABLE_CUT",
 		"outageType": "REGIONAL"
-	}`, body.Annotations[0])
+	}`, outages[0])
 	requireJSON(t, `{
 		"id": "551",
 		"startDate": "2026-05-01T09:15:00Z",
@@ -91,7 +92,7 @@ func TestClient_FetchOutagesSendsBearerAndDecodes(t *testing.T) {
 		"asns": [],
 		"reason": "",
 		"outageType": ""
-	}`, body.Annotations[1])
+	}`, outages[1])
 }
 
 func TestClient_FetchHijacksDecodes(t *testing.T) {
@@ -133,35 +134,104 @@ func TestClient_FetchHijacksDecodes(t *testing.T) {
 	}`, body.Events[1])
 }
 
-func TestClient_FetchHijacksFailsOnAnUnknownTimeFormat(t *testing.T) {
+func answering(t *testing.T, answer string) *cfradar.Client {
+	t.Helper()
 	srv := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"success":true,"result":{"events":[
-				{"id":1,"min_hijack_ts":"yesterday"}]}}`))
+			_, _ = w.Write([]byte(answer))
 		}),
 	)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return cfradar.NewClient(cfradar.ClientConfig{BaseURL: srv.URL})
+}
 
-	c := cfradar.NewClient(cfradar.ClientConfig{BaseURL: srv.URL})
-	_, err := c.FetchHijacks(context.Background(), 7)
+func fixture(t *testing.T, name string) string {
+	t.Helper()
+	body, err := os.ReadFile("testdata/" + name)
+	require.NoError(t, err)
+	return string(body)
+}
+
+func TestClient_FetchHijacksFailsOnAnUnknownTimeFormat(t *testing.T) {
+	_, err := answering(t, `{"success":true,"result":{"events":[
+		{"id":1,"min_hijack_ts":"yesterday"}]}}`).FetchHijacks(t.Context(), 7)
 	require.ErrorContains(t, err, "yesterday")
 }
 
 func TestClient_FetchOutagesFailsOnSuccessFalse(t *testing.T) {
-	srv := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write(
-				[]byte(
-					`{"success":false,"errors":[{"message":"unauthorized"}]}`,
-				),
-			)
-		}),
-	)
-	defer srv.Close()
+	_, err := answering(t,
+		`{"success":false,"errors":[{"message":"unauthorized"}]}`).
+		FetchOutages(t.Context())
+	require.ErrorContains(t, err, "unauthorized")
+}
 
-	c := cfradar.NewClient(
-		cfradar.ClientConfig{BaseURL: srv.URL, BearerToken: "x"},
-	)
-	_, err := c.FetchOutages(context.Background())
-	require.Error(t, err)
+func TestClient_AnAnswerWithoutAFieldOfThePageIsAnError(t *testing.T) {
+	for _, field := range []string{
+		"annotations", "id", "startDate", "endDate", "locations", "outage",
+		"outageCause",
+	} {
+		_, err := answering(t, strings.ReplaceAll(
+			fixture(t, "outages.json"), `"`+field+`"`, `"renamed"`)).
+			FetchOutages(t.Context())
+		require.ErrorContains(t, err, "fetch outages: ", field)
+	}
+	for _, field := range []string{
+		"events", "id", "min_hijack_ts", "confidence_score", "hijacker_asn",
+		"prefixes",
+	} {
+		_, err := answering(t, strings.ReplaceAll(
+			fixture(t, "hijacks.json"), `"`+field+`"`, `"renamed"`)).
+			FetchHijacks(t.Context(), 7)
+		require.ErrorContains(t, err, "fetch hijacks: ", field)
+	}
+}
+
+func TestClient_AnOutageWithoutASNsHasAnEmptyListOfThem(t *testing.T) {
+	outages, err := answering(t, strings.ReplaceAll(
+		fixture(t, "outages.json"), `"asns"`, `"renamed"`)).
+		FetchOutages(t.Context())
+	require.NoError(t, err)
+	require.Len(t, outages, 2)
+	for _, o := range outages {
+		require.Equal(t, []int64{}, o.ASNs)
+	}
+}
+
+func TestClient_AllOutagesCanStillGoOn(t *testing.T) {
+	outages, err := answering(t, strings.Replace(
+		fixture(t, "outages.json"), `"2026-04-30T15:30:00Z"`, "null", 1)).
+		FetchOutages(t.Context())
+	require.NoError(t, err)
+	require.Len(t, outages, 2)
+	require.Nil(t, outages[0].EndDate)
+	require.Nil(t, outages[1].EndDate)
+}
+
+func TestClient_AQuietDayHasNoEvents(t *testing.T) {
+	outages, err := answering(t,
+		`{"success":true,"result":{"annotations":[]}}`).
+		FetchOutages(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, outages)
+	hijacks, err := answering(t, `{"success":true,"result":{"events":[]}}`).
+		FetchHijacks(t.Context(), 7)
+	require.NoError(t, err)
+	require.Empty(t, hijacks.Events)
+}
+
+func TestClient_LeavesOutIncompleteEntries(t *testing.T) {
+	outages, err := answering(t, strings.Replace(
+		fixture(t, "outages.json"), `"id": "551"`, `"id": ""`, 1)).
+		FetchOutages(t.Context())
+	require.NoError(t, err)
+	require.Len(t, outages, 1)
+	require.Equal(t, "550", outages[0].ID)
+
+	hijacks, err := answering(t, strings.Replace(
+		fixture(t, "hijacks.json"),
+		`"hijacker_asn": 64500`, `"hijacker_asn": 0`, 1)).
+		FetchHijacks(t.Context(), 7)
+	require.NoError(t, err)
+	require.Len(t, hijacks.Events, 1)
+	require.EqualValues(t, 7700002, hijacks.Events[0].ID)
 }

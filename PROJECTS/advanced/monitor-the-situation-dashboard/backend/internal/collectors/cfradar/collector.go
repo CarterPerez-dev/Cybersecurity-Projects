@@ -12,6 +12,7 @@ import (
 
 	"github.com/lib/pq"
 
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 )
 
@@ -19,24 +20,22 @@ const (
 	Name                       = "cfradar"
 	defaultCollectorInterval   = 5 * time.Minute
 	defaultCollectorConfidence = 7
-
-	// The outage query goes back weeks to see how long outages end. One that
-	// began earlier than this is stored without an announcement.
-	outageNewsAge = 24 * time.Hour
 )
 
 type Fetcher interface {
-	FetchOutages(ctx context.Context) (OutageResultBody, error)
+	FetchOutages(ctx context.Context) ([]outage.Outage, error)
 	FetchHijacks(ctx context.Context, minConfidence int) (HijackBody, error)
 }
 
-type Repository interface {
-	UpsertOutage(ctx context.Context, o OutageRow) error
-	UpsertHijack(ctx context.Context, h HijackRow) error
-	KnownOutages(
+type OutageTracker interface {
+	Track(
 		ctx context.Context,
-		ids []string,
-	) (hasEnded map[string]bool, err error)
+		outages []outage.Outage,
+	) (announced int64, err error)
+}
+
+type Repository interface {
+	UpsertHijack(ctx context.Context, h HijackRow) error
 	KnownHijackIDs(ctx context.Context, ids []int64) (map[int64]bool, error)
 }
 
@@ -69,6 +68,7 @@ type CollectorConfig struct {
 	Interval      time.Duration
 	MinConfidence int
 	Fetcher       Fetcher
+	Outages       OutageTracker
 	Repo          Repository
 	Emitter       Emitter
 	State         StateRecorder
@@ -138,57 +138,11 @@ func (c *Collector) tick(ctx context.Context) {
 }
 
 func (c *Collector) tickOutages(ctx context.Context) (int64, error) {
-	body, err := c.cfg.Fetcher.FetchOutages(ctx)
+	outages, err := c.cfg.Fetcher.FetchOutages(ctx)
 	if err != nil {
 		return 0, err
 	}
-
-	ids := make([]string, 0, len(body.Annotations))
-	for _, a := range body.Annotations {
-		ids = append(ids, a.ID)
-	}
-
-	hasEnded, err := c.cfg.Repo.KnownOutages(ctx, ids)
-	if err != nil {
-		return 0, err
-	}
-
-	var failed error
-	now := time.Now().UTC()
-	emitted := int64(0)
-	for _, a := range body.Annotations {
-		rawBytes, _ := json.Marshal(a)
-		raw := json.RawMessage(rawBytes)
-		row := OutageRow{
-			ID:         a.ID,
-			StartedAt:  a.StartDate,
-			EndedAt:    a.EndDate,
-			Locations:  pq.StringArray(a.Locations),
-			ASNs:       pq.Int64Array(a.ASNs),
-			Cause:      a.Reason,
-			OutageType: a.OutageType,
-			Payload:    raw,
-		}
-		if uerr := c.cfg.Repo.UpsertOutage(ctx, row); uerr != nil {
-			c.logger.Warn("upsert outage", "id", a.ID, "err", uerr)
-			failed = uerr
-			continue
-		}
-		wasOver, known := hasEnded[a.ID]
-		isNew := !known && now.Sub(a.StartDate) < outageNewsAge
-		isOver := known && !wasOver && a.EndDate != nil
-		if !isNew && !isOver {
-			continue
-		}
-		c.cfg.Emitter.Emit(events.Event{
-			Topic:     events.TopicInternetOutage,
-			Timestamp: now,
-			Source:    Name,
-			Payload:   raw,
-		})
-		emitted++
-	}
-	return emitted, failed
+	return c.cfg.Outages.Track(ctx, outages)
 }
 
 func (c *Collector) tickHijacks(ctx context.Context) (int64, error) {

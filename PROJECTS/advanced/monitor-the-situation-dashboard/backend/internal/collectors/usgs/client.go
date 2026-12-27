@@ -5,7 +5,10 @@ package usgs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -20,6 +23,7 @@ const (
 	defaultUSGSBurst   = 5
 	defaultUSGSBudget  = 5
 	defaultUSGSBreaker = 60 * time.Second
+	lonLatDepth        = 3
 )
 
 type ClientConfig struct {
@@ -48,7 +52,16 @@ func NewClient(cfg ClientConfig) *Client {
 
 type Feed struct {
 	Type     string    `json:"type"`
+	Metadata Metadata  `json:"metadata"`
 	Features []Feature `json:"features"`
+}
+
+type Metadata struct {
+	Generated int64 `json:"generated"`
+}
+
+func (m Metadata) GeneratedAt() time.Time {
+	return time.UnixMilli(m.Generated).UTC()
 }
 
 type Feature struct {
@@ -58,15 +71,35 @@ type Feature struct {
 	Geometry   Geometry   `json:"geometry"`
 }
 
+// AllIDs lists every id of the quake. Each network that reports it gives it one,
+// and which of them USGS prefers as the ID can change.
+func (f Feature) AllIDs() []string {
+	if f.listsItsID() {
+		return f.listedIDs()
+	}
+	return append(f.listedIDs(), f.ID)
+}
+
+func (f Feature) listedIDs() []string {
+	return strings.FieldsFunc(f.Properties.IDs, func(r rune) bool {
+		return r == ','
+	})
+}
+
+func (f Feature) listsItsID() bool {
+	return slices.Contains(f.listedIDs(), f.ID)
+}
+
 type Properties struct {
-	Mag     float64 `json:"mag"`
-	Place   string  `json:"place"`
-	Time    int64   `json:"time"`
-	Updated int64   `json:"updated"`
-	Alert   string  `json:"alert"`
-	Tsunami int     `json:"tsunami"`
-	URL     string  `json:"url"`
-	Type    string  `json:"type"`
+	Mag     *float64 `json:"mag"`
+	Place   string   `json:"place"`
+	Time    int64    `json:"time"`
+	Updated int64    `json:"updated"`
+	Alert   string   `json:"alert"`
+	Tsunami int      `json:"tsunami"`
+	URL     string   `json:"url"`
+	Type    string   `json:"type"`
+	IDs     string   `json:"ids"`
 }
 
 func (p Properties) OccurredAt() time.Time {
@@ -83,5 +116,27 @@ func (c *Client) Fetch(ctx context.Context) (Feed, error) {
 	if err := c.hx.GetJSON(ctx, pathQuakes2_5_day, nil, &feed); err != nil {
 		return Feed{}, fmt.Errorf("fetch usgs feed: %w", err)
 	}
+	// Dozens of earthquakes reach a magnitude of 2.5 every day.
+	if len(feed.Features) == 0 {
+		return Feed{}, errors.New("usgs feed has no earthquakes")
+	}
+	complete, err := httpx.Complete(Name, feed.Features, Feature.isComplete)
+	if err != nil {
+		return Feed{}, fmt.Errorf("usgs feed: %w", err)
+	}
+	if !slices.ContainsFunc(complete, Feature.hasPlace) {
+		return Feed{}, errors.New("usgs feed has no places")
+	}
+	if !slices.ContainsFunc(complete, Feature.listsItsID) {
+		return Feed{}, errors.New("usgs feed has no lists of IDs")
+	}
+	feed.Features = complete
 	return feed, nil
 }
+
+func (f Feature) isComplete() bool {
+	return f.ID != "" && f.Properties.Mag != nil && f.Properties.Time > 0 &&
+		len(f.Geometry.Coordinates) == lonLatDepth
+}
+
+func (f Feature) hasPlace() bool { return f.Properties.Place != "" }

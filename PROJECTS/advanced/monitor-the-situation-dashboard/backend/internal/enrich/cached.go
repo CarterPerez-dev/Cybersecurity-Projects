@@ -13,15 +13,14 @@ import (
 )
 
 const (
-	verdictTTL  = 6 * time.Hour
-	unknownTTL  = 30 * time.Minute
+	// A free GreyNoise account has 50 lookups a week, and the same addresses
+	// come up again every hour.
+	answerTTL   = 7 * 24 * time.Hour
 	unknownMark = "unknown"
 )
 
 type LookupFunc[V any] func(ctx context.Context, ip string) (V, error)
 
-// A lookup service allows few requests a day, and the same addresses come up
-// again every hour.
 type Cached[V any] struct {
 	rdb        *redis.Client
 	prefix     string
@@ -60,10 +59,10 @@ func (c *Cached[V]) Lookup(ctx context.Context, ip string) (V, error) {
 	verdict, err := c.lookup(ctx, ip)
 	switch {
 	case errors.Is(err, c.errUnknown):
-		c.rdb.Set(ctx, key, unknownMark, unknownTTL)
+		c.rdb.Set(ctx, key, unknownMark, answerTTL)
 	case err == nil:
 		if raw, marshalErr := json.Marshal(verdict); marshalErr == nil {
-			c.rdb.Set(ctx, key, raw, verdictTTL)
+			c.rdb.Set(ctx, key, raw, answerTTL)
 		}
 	}
 	return verdict, err

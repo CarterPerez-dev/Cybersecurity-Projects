@@ -154,16 +154,18 @@ func (c *Collector) poll(ctx context.Context) (int64, error) {
     now := time.Now().UTC()
     newest, err := c.cfg.Repo.NewestChange(ctx, now.Add(-firstWindow))
     if err != nil { return 0, err }
+    var scoresErr error
     emitted := int64(0)
     for start := newest.Add(-windowOverlap); start.Before(now); {
         end := start.Add(maxWindow)
         if end.After(now) { end = now }
-        n, err := c.readWindow(ctx, start, end)
+        n, lookupErr, err := c.readWindow(ctx, start, end)
         emitted += n
-        if err != nil { return emitted, err }
+        scoresErr = errors.Join(scoresErr, lookupErr)
+        if err != nil { return emitted, errors.Join(scoresErr, err) }
         start = end
     }
-    return emitted, nil
+    return emitted, errors.Join(scoresErr, c.checkSilence(ctx, now))
 }
 ```
 
@@ -171,7 +173,9 @@ NVD answers "what changed between these two times?", so the question is where th
 
 The window starts one minute before that, in case NVD adds a change with a slightly older time. An empty table means a new installation, which starts 24 hours back. After a long break the loop reads one week at a time: NVD refuses more than 120 days, and a week keeps each answer small.
 
-`readWindow` makes two API calls: NVD for the CVE bodies, EPSS for the scores. They are sequential because EPSS is keyed on the CVE IDs the NVD call just returned. An EPSS error is logged but does not abort the poll — a CVE without an EPSS score is still useful, just not as well prioritized. Then it stores the rows:
+A poll that finds nothing new is not an error, because NVD can be quiet for an hour or two. But an NVD that has stopped updating looks the same. So at the end, `checkSilence` asks the table for its newest change once more. If that one is more than a day old (`maxSilence`), the poll has failed.
+
+`readWindow` makes two API calls: NVD for the CVE bodies, EPSS for the scores. They are sequential because EPSS is keyed on the CVE IDs the NVD call just returned. An EPSS error does not abort the poll — a CVE without an EPSS score is still useful, just not as well prioritized. That is why it has a return value of its own, `lookupErr`. `poll` goes on, returns it at the end, and `tick` records the poll as failed. In between, `readWindow` stores the rows:
 
 ```go
     slices.SortFunc(rows, func(a, b Row) int {
@@ -186,7 +190,7 @@ The window starts one minute before that, in case NVD adds a change with a sligh
         c.scores.Lock()
         stored, before, err := c.cfg.Repo.Upsert(ctx, row)
         c.scores.Unlock()
-        if err != nil { return emitted, err }
+        if err != nil { return emitted, lookupErr, err }
         if isNews(stored, before) {
             c.emit(stored)
             emitted++
@@ -227,6 +231,8 @@ The poll asks for a score minutes after NVD published the CVE, and FIRST often h
 
 The refresh runs in its own goroutine next to the poll. A month of CVEs takes dozens of requests, and they must not delay the next NVD poll. Both write scores and compare them with the ones before, which is what the `scores` mutex is for: at the same time, both could see the same rise and announce it twice.
 
+The refresh can fail for hours while every poll works, because a poll looks up a few CVEs and the refresh thousands. So `keepScoresFresh` keeps the error in `refreshErr`, and only a refresh that works clears it. Until then `tick` reports it with every poll, and the refresh is tried again after five minutes instead of six hours. One broken score is not such a failure. `LookupBatch` logs it, leaves it out and returns the others. The same goes for a score that is more than four days old (`maxScoreAge`). Only if none is left is that an error, because then FIRST has probably changed the format or stopped publishing.
+
 ### DShield — Multi-Endpoint Fusion
 
 DShield is the cleanest example of the "fuse multiple upstream endpoints into one event" pattern.
@@ -239,7 +245,11 @@ merged := map[string]json.RawMessage{"ts": tsRaw}
 for _, s := range snaps {
     payload := s.Payload
     if s.Kind == KindTopIPs {
-        payload = c.enrichSources(ctx, payload)
+        enriched, eerr := c.enrichSources(ctx, payload)
+        if eerr != nil {
+            failed = eerr
+        }
+        payload = enriched
     }
     if perr := c.cfg.Persister.PutSnapshot(ctx, now, s.Kind, payload); perr != nil {
         failed = perr
@@ -258,15 +268,98 @@ c.cfg.Emitter.Emit(events.Event{
 
 The merged JSON has shape `{ts, topips, topports, dailysummary}`. The frontend's `DShieldPanel` consumes the merged blob in one render pass. The Postgres persistence is per-kind so we can query "show me top IPs from 2026-04-01" without parsing a fused blob. If a kind cannot be stored, the event goes out anyway, but the poll is recorded as an error.
 
-The `enrichSources` step is optional and runs only if an `Enricher` is configured (AbuseIPDB + GreyNoise). It iterates the top-IPs list, looks up each IP, and returns enriched rows with country code, classification, and threat actor name. A row whose lookup fails goes out without them.
+The ports and the daily summary go through as DShield sends them, once `checked` has found the fields of the panel in the first entry. The sources arrive with other field names (`ip`, `count`, `attacks`) and with the day on which each of them was last seen. `sourcesSeenSince` checks that day and translates the rest:
 
-The lookups go through `enrich.Cached`, which keeps the answer for each address in Redis for six hours. The same scanners stay at the top of the list for days, and AbuseIPDB allows 1,000 free lookups a day, which the Radar collector uses too. An address that the service does not know is remembered as well, for 30 minutes. An error is not, so the next poll tries again. The poll waits for each lookup, so both clients set `MaxRetryElapsed` to two seconds. With the minute that the feeds get, ten lookups at a service that answers everything with a 503 would delay the event by ten minutes.
+```go
+// internal/collectors/dshield/client.go
+for _, s := range listed {
+    if s.IP == "" || s.Reports == 0 || s.Targets == 0 || s.LastSeen < day {
+        continue
+    }
+    sources = append(sources, RawSource{
+        Rank:    len(sources) + 1,
+        Source:  s.IP,
+        Reports: s.Reports,
+        Targets: s.Targets,
+    })
+}
+if len(sources) == 0 {
+    return nil, fmt.Errorf("no source seen since %s", day)
+}
+```
+
+`day` is yesterday, so a list that DShield no longer updates is an error within two days. So is a list in another format: a field that was renamed is empty here, and the poll fails instead of filling the panel with zeros.
+
+`enrichSources` iterates the top-IPs list, looks up each IP, and returns enriched rows with country code, classification, and threat actor name. The `Enricher` behind it is `scanSourceEnricher` in `cmd/api/main.go`. It takes the country from DShield, which needs no key. With a key it asks AbuseIPDB for the country first, and GreyNoise for the other two. `Lookup` returns what it has found, also together with an error. So a row goes out with everything that is known about it, but if the country is missing because DShield did not answer, the poll is recorded as an error.
+
+The lookups go through `enrich.Cached`, which keeps the answer for each address in Redis for a week. The list covers 30 days, so the same scanners stay at the top of it for days, and a free GreyNoise account has only 50 lookups a week. An address that the service does not know is remembered as well. An error is not, so the next poll tries again. The poll waits for each lookup, so all three clients set `MaxRetryElapsed` to two seconds. With the minute that the feeds get, ten lookups at a service that answers everything with a 503 would delay the event by ten minutes.
+
+### IODA — Measuring Instead of Believing
+
+IODA has a list of countries where fewer networks than usual answer, and the [concepts chapter](01-CONCEPTS.md#internet-outages-what-counts-as-one) shows why the list alone is not good enough for an outage panel. So `readCountry` asks for the pings of the country, one number every ten minutes, and `findOutages` walks through them from the oldest to the newest:
+
+```go
+// internal/collectors/ioda/signal.go
+for _, r := range pings {
+    past.forgetBefore(r.At.Add(-usualSpan))
+    usual := past.median()
+    if current == nil && usual > 0 && !r.At.Before(since) &&
+        (isDown || isHalfGone(r.Value, usual)) {
+        current = &fall{start: r.At, usual: usual, lowest: usual}
+        ...
+    }
+    if current != nil && current.isOver(r) {
+        outages = append(outages, current.outage(country))
+        current = nil
+    }
+    past.add(r)
+}
+```
+
+`past` holds the readings of the two weeks before, and their median is what is usual. A fall by half begins an outage, `isOver` ends it, and the next fall is another outage. The start is part of the ID. It only depends on the signal, which IODA does not change later, so the next poll finds the same outage and not a second one. That is also why `since` is the start of the country's first drop on the list and not of its latest. A search that begins in the middle of an outage would give it another start.
+
+The loop never looks at the clock. The newest reading is about a quarter of an hour old, so "it has been normal for an hour now" would be a guess about readings that are not there yet. If the guess is wrong, the dashboard announces the end of an outage that goes on. `isOver` therefore counts the hour from one reading to another.
+
+Networks can also stop answering pings while everybody is online. So a new outage needs a second signal, and `isConfirmed` asks for the searches on Google first and then for the routes. `hasFallen` decides for both:
+
+```go
+// internal/collectors/ioda/confirm.go
+usual := usualAt(values, r.At)
+...
+share := r.Value / usual
+if r.At.Before(from) {
+    before = append(before, share)
+    level = min(1, median(before))
+    continue
+}
+if share <= (1-minOtherFall)*level {
+    return true
+}
+```
+
+`usualAt` returns the median at the same time of day on the 14 days before, because searches rise and fall with the day. `level` is how the last twelve hours compared with what was usual for them. On a quiet Sunday it is below 1, and the fall has to be a tenth below that. It never goes above 1, or the end of a busy day would look like a fall.
+
+The second signal is not there yet when the pings fall. The searches arrive more than an hour later. So "no" means "not yet", and every poll asks again until the country was read with everything there. This is also why `poll` first checks how old the newest search and the newest route of the United States are. If one of the signals stands still at IODA, the poll counts as failed, and the countries do not count as read. The first poll after it is back finds what was missed.
+
+Which countries to read comes from `countriesToRead`. It asks IODA for two lists:
+
+```go
+// internal/collectors/ioda/collector.go
+drops, err := c.cfg.Fetcher.FetchDrops(
+    ctx, now.Add(-reach), now, maxOutageAge-reach)
+...
+news, err := c.cfg.Fetcher.FetchDrops(ctx, now.Add(-newsSpan), now, 0)
+```
+
+The last argument says how long before the window a drop may have begun, which IODA calls `extendWindow`. The first list has what went on in the last 27 days (`reach`) and began in the last 85 (`maxOutageAge`). But a drop is missing on it if it began while an older entry of the same country was open. The second list covers a day and has no extension. An entry from last week is not on it, so it cannot hide what began today.
+
+Most countries on the list have been fine for weeks and do not have to be read with every poll. `countriesToRead` leaves out those whose last drop ended more than three hours (`maxSignalAge`) before their signals were last read. `readAt` has that time for each country, and after a restart the last successful poll from `collector_state` takes its place. With one time for all, a single country without an answer would make every poll read all of them again. `countriesToRead` then adds the countries with an outage that is stored as active, whether they are on the list or not.
 
 ### Coinbase — Persistent WebSocket
 
 Coinbase is the only collector that does not poll. The decomposition into multiple files reflects how messy real WebSocket clients get:
 
-- `client.go` — raw connection, `Dial`, `ReadFrame`.
+- `client.go` — raw connection, `Dial`, `ReadFrame`. A ticker without a price is an error, or the page would show a price of $0. So is one that was sent more than five minutes ago (`maxTickerAge`), or an old price would look like the current one.
 - `readloop.go` — frame loop with sequencer reset on snapshot frames.
 - `aggregator.go` — tick-to-minute-bar OHLC.
 - `reconnect.go` — exponential backoff on disconnect. The delay starts over at a second after a session that lasted a minute or more. Without that, ten ordinary disconnects in a month would be enough for a minute of frozen prices after each further one.
@@ -326,6 +419,17 @@ coll := iss.NewCollector(iss.CollectorConfig{
 The ISS collector polls `wheretheiss.at` every 10 seconds and emits the position. That is all the dashboard shows: a point on the globe, and the coordinates, altitude and speed in the panel.
 
 It also downloads the TLE (Two-Line Element set) from CelesTrak every 24 hours and keeps it in Redis under `iss:tle`. The poll answers "where is it now?", while a TLE describes the orbit and answers "where will it be?". `propagator.go` does the math with SGP4: `Propagate` returns the point below the station and its altitude for any time, and `LookAngles` returns where an observer on the ground has to look. Nothing calls them outside the tests yet. The challenges suggest a use: the next pass over your city.
+
+CelesTrak blocks clients that ask for the same elements again and again. A timer of 24 hours is not enough to prevent that, because it starts over with every restart, and a backend that crashes in a loop restarts often. So `tickTLE` calls `Reserve` before each download:
+
+```go
+// internal/ratelimit/slot.go
+isFree, err := s.rdb.SetNX(ctx, key, "1", interval).Result()
+```
+
+`SET NX` only succeeds if the key does not exist yet, and the key expires after the interval. As long as it is there, nothing is downloaded, even if the last request failed. The ransomware collector uses the same `Slot`. The terms of ransomware.live may count more than one request in 30 minutes as a breach, and in development the backend restarts whenever you save a Go file.
+
+The elements themselves have no expiry. They get less accurate by the day, but old ones are better than none, and `FetchedAt` tells how old they are.
 
 ## The WebSocket Hub
 
@@ -519,7 +623,7 @@ func (s *Store) readKey(ctx context.Context, key string) (json.RawMessage, error
 }
 ```
 
-Type-aware deserialization. The snapshot HTTP handler is dumb — `core.OK(w, all)` and a no-cache header — because all the work happens in the store.
+Type-aware deserialization. The snapshot HTTP handler is dumb — `core.OK(w, all)` and a no-cache header — because almost all the work happens in the store. The one exception is `keepPublicFields`. Which fields of a ransomware victim may leave the backend is a rule for the public answer and not for the storage, so the handler enforces it.
 
 ## The Alert Engine
 
@@ -655,7 +759,7 @@ Seven things worth pointing at:
 
 - **A cooldown per item via Redis `SET NX EX`**. The key names the rule, the channel and the subject of the alert, such as the CVE ID. The second victim of a poll is not muted by the first. A price that stays below its threshold is, because its subject is the symbol. `RedisCooldown.TryAcquire` asks for the whole batch in a single round-trip and the TTL ensures the keys auto-clean.
 - **A Redis outage does not stop alerts**. When the round-trip fails or takes longer than two seconds, `TryAcquire` keeps the cooldowns of the batch in memory and lets its alerts go out. It asks the memory first on every later call, so the same alert is not sent again, neither during the outage nor after it. Asking for the batch at once matters here too: a dead Redis costs one timeout and not one per alert.
-- **Lists**. A single alert is sent with its whole payload. Several alerts of a rule become a list with one line each. `compose` starts another message when the text would exceed 2,000 characters, because Discord refuses longer ones.
+- **Lists**. A single alert is sent with its whole payload. Several alerts of a rule become a list with one line each. `compose` starts another message when the text would exceed 2,000 characters, because Discord refuses longer ones. Each message has a header with the rule, the topic and the time, and with the source if its provider is one of the `credits`.
 - **Retries**. `send` repeats a failed send with exponential backoff for about 15 seconds. `Bridge.SendAlert` decides what is worth repeating: a 429, a 5xx, or no answer. Anything else, such as the 404 of a deleted webhook, comes back as a `backoff.Permanent` error. If the answer means that the channel is gone, `updateInvalid` in `service.go` also marks it, and `LoadChannels` leaves it out from then on.
 - **A lost alert does not mute the next one**. `offCooldown` has started the full cooldown by the time a send fails. `Shorten` cuts it to 30 seconds for every channel that got nothing. It does not remove it, because a price rule matches up to four times a second and would hammer a webhook that is down.
 - **Parallel delivery**. Telegram is slow (2-5s for a botless rate-limited send), Slack is fast (~200ms). Sequential delivery would pace everything to the slowest, so up to four channels of a user are served at the same time, and 32 in the whole process.
@@ -815,13 +919,35 @@ export const useCveStore = createFeedStore<CveEvent>({
 })
 ```
 
-`push` adds one event and `merge` adds the rows of a REST response. Both replace an item with the same key, sort by `timeOf` and cut the list to `cap`. A response that lists the newest row first and events that arrive oldest first end up in the same order. Components subscribe via `useCveStore((s) => s.items)` so a Coinbase tick does not re-render the CVE panel.
+`push` adds one event, and `load` takes the list of a REST response:
+
+```ts
+// stores/feed.ts
+load: ({ rows, isWhole, requestedAt }) =>
+  set(({ items, arrivals }) => {
+    const later = arrivals.filter(
+      ({ at }) => at >= requestedAt - SHARED_CACHE_MS
+    )
+    const oldest = Math.min(...rows.map(timeOf))
+    const older = isWhole ? [] : items.filter((item) => timeOf(item) < oldest)
+    return {
+      items: newest([...later.map(({ item }) => item), ...rows, ...older]),
+      arrivals: later,
+    }
+  }),
+```
+
+`newest` keeps the first of several rows with the same key, sorts by `timeOf` and cuts the list to `cap`. A response that lists the newest row first and events that arrive oldest first end up in the same order. Components subscribe via `useCveStore((s) => s.items)` so a Coinbase tick does not re-render the CVE panel.
+
+The list replaces what was there, because a row that is missing in it is gone from the database as well. `later` has the events that the list may not know yet. They arrived after it was requested, or up to 30 seconds before, because a list from a shared cache can be that old. `older` has the rows from before the end of a list that was cut off. `useFeed` compares the length of the answer with the limit it asked for, and sets `isWhole` if there was nothing to cut off.
+
+The key has to stay the same as long as the item does. The article of a headline looks like a good one, but editors change it. So the key is the ID of the headline in the database.
 
 Topics where only the last event counts (ISS position, space weather, scan data) go into `stores/latest.ts`. `useLatest` returns that event or, if a snapshot was loaded after it, the value from the snapshot.
 
 ### The Globe
 
-`useGlobePoints` in `frontend/src/pages/globe/globeLayers.ts` computes the points of the globe from the stores of the panels: earthquakes, ransomware victims, outages and BGP hijacks, plus the scan data and the ISS position. There is no separate store for them, so the globe shows on page load what the panels show, and a point disappears when it is older than the lifetime of its type. Victims, outages, hijacks and scan sources only have a country, so each of these types gets one point per country, at the centroid from `lib/countryCentroids.ts`.
+`useGlobePoints` in `frontend/src/pages/globe/globeLayers.ts` computes the points of the globe from the stores of the panels: earthquakes, ransomware victims, outages and BGP hijacks, plus the scan data and the ISS position. There is no separate store for them, so the globe shows on page load what the panels show, and a point disappears when it is older than the lifetime of its type. Victims, outages, hijacks and scan sources only have a country, so each of these types gets one point per country, at the centroid from `lib/countryCentroids.ts`. A point is a bar that stands on the globe, and those of a country stand inside each other. `ALTITUDE_BY_TYPE` and `RADIUS_BY_TYPE` give the lower bar the larger radius, or the higher one would hide it.
 
 `stores/globeEvents.ts` only holds the rings that pulse once around a new earthquake.
 

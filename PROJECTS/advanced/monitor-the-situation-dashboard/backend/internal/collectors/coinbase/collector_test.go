@@ -4,6 +4,7 @@
 package coinbase_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -113,6 +114,12 @@ func (s *fakeState) RecordError(_ context.Context, _, _ string) {
 	s.failures++
 }
 
+func (s *fakeState) HasFailed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failures > 0
+}
+
 func tickerFrame(seq int64, productID, price string, ts time.Time) []byte {
 	body, _ := json.Marshal(map[string]any{
 		"channel":      "ticker",
@@ -127,7 +134,6 @@ func tickerFrame(seq int64, productID, price string, ts time.Time) []byte {
 						"product_id":  productID,
 						"price":       price,
 						"volume_24_h": "1.0",
-						"time":        ts.Format(time.RFC3339Nano),
 					},
 				},
 			},
@@ -167,7 +173,7 @@ func receive(
 }
 
 func TestCollector_EmitsPricesAndStoresOneBarPerMinute(t *testing.T) {
-	start := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
+	start := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
 	frames := [][]byte{}
 	for i := range 6 {
 		frames = append(frames, tickerFrame(
@@ -199,8 +205,8 @@ func TestCollector_EmitsPricesAndStoresOneBarPerMinute(t *testing.T) {
 
 func TestCollector_ReportsTheChangeOverAnHour(t *testing.T) {
 	now := time.Now().UTC()
-	at := func(age time.Duration, price string) []byte {
-		return tickerFrame(1, "BTC-USD", price, now.Add(-age))
+	after := func(wait time.Duration, price string) []byte {
+		return tickerFrame(1, "BTC-USD", price, now.Add(wait))
 	}
 	stored := func(age time.Duration) []coinbase.MinuteBar {
 		bars := []coinbase.MinuteBar{}
@@ -217,32 +223,32 @@ func TestCollector_ReportsTheChangeOverAnHour(t *testing.T) {
 		change *float64
 	}{
 		"two minutes of prices": {
-			frames: [][]byte{at(2*time.Minute, "60000"), at(0, "63000")},
+			frames: [][]byte{after(0, "60000"), after(2*time.Minute, "63000")},
 		},
 		"most of an hour of prices": {
-			frames: [][]byte{at(45*time.Minute, "60000"), at(0, "63000")},
+			frames: [][]byte{after(0, "60000"), after(45*time.Minute, "63000")},
 		},
 		"an hour of prices": {
 			frames: [][]byte{
-				at(58*time.Minute, "60000"), at(30*time.Minute, "1"),
-				at(0, "63000"),
+				after(0, "60000"), after(28*time.Minute, "1"),
+				after(58*time.Minute, "63000"),
 			},
 			change: &fivePercent,
 		},
 		"an hour of prices of something else": {
 			frames: [][]byte{
-				tickerFrame(1, "ETH-USD", "3000", now.Add(-58*time.Minute)),
-				at(0, "63000"),
+				tickerFrame(1, "ETH-USD", "3000", now),
+				after(58*time.Minute, "63000"),
 			},
 		},
 		"prices from before a restart": {
 			stored: stored(3 * time.Hour),
-			frames: [][]byte{at(0, "63000")},
+			frames: [][]byte{after(0, "63000")},
 			change: &fivePercent,
 		},
 		"less than an hour from before a restart": {
 			stored: stored(40 * time.Minute),
-			frames: [][]byte{at(0, "63000")},
+			frames: [][]byte{after(0, "63000")},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -268,4 +274,45 @@ func TestCollector_KeepsTheConnectionAfterASequenceGap(t *testing.T) {
 		{Symbol: "BTC-USD", Price: "42200"},
 	}, prices)
 	require.Zero(t, st.failures)
+}
+
+func TestCollector_WorksWithAClockThatIsFourMinutesFast(t *testing.T) {
+	prices, st := receive(t, &fakeRepo{}, tickerFrame(
+		1, "BTC-USD", "42000", time.Now().Add(-4*time.Minute)))
+	require.Equal(t, []price{{Symbol: "BTC-USD", Price: "42000"}}, prices)
+	require.Zero(t, st.failures)
+}
+
+func TestCollector_AMissingOrOldPriceIsAFailureAndNotShown(t *testing.T) {
+	current := tickerFrame(1, "BTC-USD", "42000", time.Now())
+	for name, frame := range map[string][]byte{
+		"no price": bytes.ReplaceAll(
+			current, []byte(`"price"`), []byte(`"last_price"`)),
+		"no time": bytes.ReplaceAll(
+			current, []byte(`"timestamp"`), []byte(`"sent_at"`)),
+		"a price from six minutes ago": tickerFrame(
+			1, "BTC-USD", "42000", time.Now().Add(-6*time.Minute)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			emt, st := &fakeEmitter{}, &fakeState{}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stopped := make(chan error, 1)
+			go func() {
+				stopped <- coinbase.NewCollector(coinbase.CollectorConfig{
+					URL:     newFakeServer(t, frame).URL(),
+					Repo:    &fakeRepo{},
+					Emitter: emt,
+					State:   st,
+				}).Run(ctx)
+			}()
+			require.Eventually(t,
+				func() bool { return st.HasFailed() || len(emt.Prices(t)) > 0 },
+				10*time.Second, 5*time.Millisecond)
+			cancel()
+			require.ErrorIs(t, <-stopped, context.Canceled)
+			require.Empty(t, emt.Prices(t))
+			require.Zero(t, st.successes)
+		})
+	}
 }

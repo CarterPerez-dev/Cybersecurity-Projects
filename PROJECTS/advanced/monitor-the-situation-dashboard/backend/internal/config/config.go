@@ -18,7 +18,7 @@ const (
 	envDevelopment = "development"
 
 	defaultAccessTokenTTL     = "15m"
-	defaultRansomwareInterval = "15m"
+	defaultRansomwareInterval = "30m"
 	defaultGDELTInterval      = "15m"
 )
 
@@ -38,6 +38,7 @@ type Config struct {
 
 type CollectorsConfig struct {
 	DShield    SourceConfig    `koanf:"dshield"`
+	IODA       SourceConfig    `koanf:"ioda"`
 	CFRadar    CFRadarConfig   `koanf:"cfradar"`
 	CVE        CVEConfig       `koanf:"cve"`
 	KEV        SourceConfig    `koanf:"kev"`
@@ -201,9 +202,11 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
 
-	// Cloudflare refuses every request without a token.
+	// Cloudflare refuses every request without a token. With one, Radar reports
+	// outages too, and knows their causes.
 	radar := &cfg.Collectors.CFRadar
 	radar.Enabled = radar.Enabled && radar.BearerToken != ""
+	cfg.Collectors.IODA.Enabled = cfg.Collectors.IODA.Enabled && !radar.Enabled
 
 	if err := validate(cfg); err != nil {
 		return nil, fmt.Errorf("validate config: %w", err)
@@ -249,12 +252,7 @@ func loadDefaults(k *koanf.Koanf) error {
 
 		"cors.allowed_origins": []string{"http://localhost:3000"},
 		"cors.allowed_methods": []string{
-			"GET",
-			"POST",
-			"PUT",
-			"PATCH",
-			"DELETE",
-			"OPTIONS",
+			"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS",
 		},
 		"cors.allowed_headers": []string{
 			"Accept",
@@ -275,6 +273,8 @@ func loadDefaults(k *koanf.Koanf) error {
 
 		"collectors.dshield.enabled":        true,
 		"collectors.dshield.interval":       "1h",
+		"collectors.ioda.enabled":           true,
+		"collectors.ioda.interval":          "10m",
 		"collectors.cfradar.enabled":        true,
 		"collectors.cfradar.interval":       "5m",
 		"collectors.cfradar.min_confidence": 7,
@@ -342,6 +342,7 @@ var envKeyMap = map[string]string{
 	"OTEL_SAMPLE_RATE":            "otel.sample_rate",
 	"NVD_API_KEY":                 "collectors.cve.nvd_api_key",
 	"CF_RADAR_TOKEN":              "collectors.cfradar.bearer_token",
+	"COINBASE_ENABLED":            "collectors.coinbase.enabled",
 	"GREYNOISE_API_KEY":           "collectors.greynoise.api_key",
 	"ABUSEIPDB_API_KEY":           "collectors.abuseipdb.api_key",
 	"NOTIFICATION_ENCRYPTION_KEY": "notifications.encryption_key",

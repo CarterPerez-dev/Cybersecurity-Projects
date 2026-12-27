@@ -80,6 +80,17 @@ func TestRun_DeletesWhatIsTooOld(t *testing.T) {
 			ages: []time.Duration{0, 89 * day, 91 * day},
 			kept: 2,
 		},
+		"gdelt_counts": {
+			column: "file_time",
+			insert: func(at time.Time) error {
+				_, err := db.Exec(`
+					INSERT INTO gdelt_counts (file_time, articles, themes)
+					VALUES ($1, 0, '{}')`, at)
+				return err
+			},
+			ages: []time.Duration{0, 89 * day, 91 * day},
+			kept: 2,
+		},
 	}
 	for name, table := range tables {
 		for _, age := range table.ages {

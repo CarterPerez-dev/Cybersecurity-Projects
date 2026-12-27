@@ -6,6 +6,7 @@ package kev
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"slices"
 	"time"
@@ -16,6 +17,7 @@ import (
 const (
 	Name              = "kev"
 	defaultKEVCadence = time.Hour
+	maxCatalogAge     = 30 * 24 * time.Hour
 	dateLayout        = "2006-01-02"
 )
 
@@ -79,11 +81,19 @@ func (c *Collector) Run(ctx context.Context) error {
 }
 
 func (c *Collector) tick(ctx context.Context) {
-	cat, err := c.cfg.Fetcher.FetchCatalog(ctx)
+	emitted, err := c.poll(ctx)
 	if err != nil {
-		c.logger.Warn("kev fetch", "err", err)
+		c.logger.Warn("kev poll", "err", err)
 		c.cfg.State.RecordError(ctx, Name, err.Error())
 		return
+	}
+	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+}
+
+func (c *Collector) poll(ctx context.Context) (int64, error) {
+	cat, err := c.cfg.Fetcher.FetchCatalog(ctx)
+	if err != nil {
+		return 0, err
 	}
 
 	rows := make([]Row, 0, len(cat.Vulnerabilities))
@@ -92,9 +102,7 @@ func (c *Collector) tick(ctx context.Context) {
 	}
 	added, err := c.cfg.Repo.Store(ctx, rows)
 	if err != nil {
-		c.logger.Warn("kev store", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		return
+		return 0, err
 	}
 
 	now := time.Now().UTC()
@@ -109,7 +117,11 @@ func (c *Collector) tick(ctx context.Context) {
 			Payload:   row.Payload,
 		})
 	}
-	c.cfg.State.RecordSuccess(ctx, Name, int64(len(added)))
+	if now.Sub(cat.DateReleased) > maxCatalogAge {
+		err = fmt.Errorf("kev catalog: no release since %s",
+			cat.DateReleased.Format(time.RFC3339))
+	}
+	return int64(len(added)), err
 }
 
 func toRow(v Vulnerability) Row {

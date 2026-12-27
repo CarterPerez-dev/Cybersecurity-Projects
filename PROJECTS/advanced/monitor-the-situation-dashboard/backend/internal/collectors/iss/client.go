@@ -5,8 +5,8 @@ package iss
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -18,12 +18,15 @@ import (
 const (
 	defaultISSPositionURL = "https://api.wheretheiss.at"
 	defaultISSTLEURL      = "https://celestrak.org"
-	pathPosition          = "/v1/satellites/25544"
+	catalogNumber         = "25544"
+	pathPosition          = "/v1/satellites/" + catalogNumber
 	pathTLE               = "/NORAD/elements/gp.php"
 	defaultISSRate        = 200 * time.Millisecond
 	defaultISSBurst       = 5
 	defaultISSBudget      = 5
 	defaultISSBreaker     = 60 * time.Second
+	maxTLEBytes           = 4 << 10
+	tleLineLen            = 69
 )
 
 type Position struct {
@@ -74,45 +77,60 @@ func NewClient(cfg ClientConfig) *Client {
 			Burst:                    1,
 			ConsecutiveFailureBudget: defaultISSBudget,
 			BreakerTimeout:           defaultISSBreaker,
+			MaxRetryElapsed:          httpx.OneAttempt,
 		}),
 	}
 }
 
 func (c *Client) FetchPosition(ctx context.Context) (Position, error) {
-	var p Position
-	if err := c.pos.GetJSON(ctx, pathPosition, nil, &p); err != nil {
+	var answer struct {
+		Latitude  *float64 `json:"latitude"`
+		Longitude *float64 `json:"longitude"`
+		Altitude  float64  `json:"altitude"`
+		Velocity  float64  `json:"velocity"`
+		Timestamp int64    `json:"timestamp"`
+	}
+	if err := c.pos.GetJSON(ctx, pathPosition, nil, &answer); err != nil {
 		return Position{}, fmt.Errorf("fetch iss position: %w", err)
 	}
-	p.FetchedAt = time.Now().UTC()
-	return p, nil
+	if answer.Latitude == nil || answer.Longitude == nil ||
+		answer.Altitude == 0 || answer.Velocity == 0 || answer.Timestamp == 0 {
+		return Position{}, errors.New("iss position: incomplete answer")
+	}
+	return Position{
+		Latitude:  *answer.Latitude,
+		Longitude: *answer.Longitude,
+		Altitude:  answer.Altitude,
+		Velocity:  answer.Velocity,
+		Timestamp: answer.Timestamp,
+		FetchedAt: time.Now().UTC(),
+	}, nil
 }
 
 func (c *Client) FetchTLE(ctx context.Context) (TLE, error) {
 	q := map[string][]string{
-		"CATNR":  {"25544"},
+		"CATNR":  {catalogNumber},
 		"FORMAT": {"TLE"},
 	}
-	resp, err := c.tle.Get(ctx, pathTLE, q)
+	body, err := c.tle.GetBytes(ctx, pathTLE, q, maxTLEBytes)
 	if err != nil {
 		return TLE{}, fmt.Errorf("fetch iss tle: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return TLE{}, fmt.Errorf("read iss tle body: %w", err)
-	}
 
 	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-	if len(lines) < 3 {
-		return TLE{}, fmt.Errorf(
-			"iss tle: expected 3 lines, got %d",
-			len(lines),
-		)
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " \r")
+	}
+	if len(lines) != 3 || !isTLELine("1", lines[1]) ||
+		!isTLELine("2", lines[2]) {
+		return TLE{}, fmt.Errorf("iss tle: unexpected answer %q", body)
 	}
 	return TLE{
-		Line1:     strings.TrimRight(lines[1], " \r"),
-		Line2:     strings.TrimRight(lines[2], " \r"),
-		FetchedAt: time.Now().UTC(),
+		Line1: lines[1], Line2: lines[2], FetchedAt: time.Now().UTC(),
 	}, nil
+}
+
+func isTLELine(number, line string) bool {
+	return len(line) == tleLineLen &&
+		strings.HasPrefix(line, number+" "+catalogNumber)
 }

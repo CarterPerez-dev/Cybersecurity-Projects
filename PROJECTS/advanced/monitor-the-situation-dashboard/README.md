@@ -27,7 +27,7 @@ README.md
 
 ## What It Does
 
-- Aggregates 11 high-signal data feeds (DShield, Cloudflare Radar, NVD/EPSS, CISA KEV, ransomware.live, Coinbase WS, USGS, NOAA SWPC, Wikipedia ITN, GDELT, ISS) with per-source cadences from sub-second to daily
+- Aggregates 11 high-signal data feeds (DShield, IODA or Cloudflare Radar, NVD/EPSS, CISA KEV, ransomware.live, Coinbase WS, USGS, NOAA SWPC, Wikipedia ITN, GDELT, ISS) with per-source cadences from sub-second to daily
 - WebSocket fan-out from a single Go binary — collectors run as errgroup goroutines, events flow through an in-process bus to all connected clients
 - 3D globe with a point for every recent earthquake, for every country with an outage, a BGP hijacker, a ransomware victim or a mass-scan source, and for the current position of the ISS
 - CVE panel with hourly publication counts for the last day, recent CVEs ranked by EPSS percentile, and a badge on those in the CISA KEV catalog
@@ -41,7 +41,7 @@ README.md
 just dev-up
 ```
 
-The first run creates `.env` from `.env.example`, and the backend creates its database schema when it starts. No API key is required: Cloudflare Radar is the only feed that stays empty without one.
+The first run creates `.env` from `.env.example`, and the backend creates its database schema when it starts. No API key is required. Only the panel for BGP hijacks stays empty without one, and it says which one it needs. See [optional keys](#optional-keys).
 
 The new `.env` contains a random `NOTIFICATION_ENCRYPTION_KEY`. It encrypts the webhook URLs and bot tokens that you enter in the settings. Without a key the dashboard works but sends no alerts, and the settings page says so. To add one to an existing `.env`, use the output of `openssl rand -base64 32` and run `just dev-restart`.
 
@@ -62,7 +62,7 @@ It prints a new password. If the address is already registered, that account bec
 
 ## Stack
 
-**Backend:** Go 1.26, chi v5, `coder/websocket`, pgx + pgxpool, goose migrations applied at startup, errgroup-driven collectors, Argon2id, JWT (ES256)
+**Backend:** Go 1.26, chi v5, `coder/websocket`, sqlx on the pgx driver, goose migrations applied at startup, errgroup-driven collectors, Argon2id, JWT (ES256)
 
 **Frontend:** React 19, TypeScript, Vite, TanStack Query v5, Zustand, react-globe.gl (three.js), D3, SCSS Modules
 
@@ -75,18 +75,50 @@ It prints a new password. If the address is already registered, that account bec
 | Panel | Source | Cadence | Auth |
 |-------|--------|---------|------|
 | Mass-scan firehose | DShield (SANS ISC) | 1h | none |
-| Internet outages + BGP hijacks | Cloudflare Radar | 5m | `CF_RADAR_TOKEN` |
-| CVE velocity + EPSS | NVD CVE 2.0 + FIRST EPSS | 5m / 6h | `NVD_API_KEY` (optional) |
+| Internet outages | [IODA](https://ioda.inetintel.cc.gatech.edu/) (Georgia Tech) | 10m | none |
+| BGP hijacks | Cloudflare Radar | 5m | `CF_RADAR_TOKEN` |
+| CVE velocity + EPSS | NVD CVE 2.0 + FIRST EPSS | 5m / 6h | none |
 | CISA KEV (in-the-wild) | CISA KEV catalog | 1h | none |
-| Ransomware victims | ransomware.live | 15m | none |
+| Ransomware victims | ransomware.live (RSS) | 30m | none |
 | BTC + ETH live ticks | Coinbase Advanced Trade WS | persistent | none |
 | Earthquakes (M2.5+) | USGS GeoJSON | 1m | none |
 | Space weather (solar wind, Bz, X-rays / Kp) | NOAA SWPC | 1m / 3h | none |
-| World events | Wikipedia ITN + GDELT v2 | 5m / 15m | none |
+| World events | Wikipedia ITN + files of the [GDELT Project](https://www.gdeltproject.org/) | 5m / 15m | none |
 | ISS position | wheretheiss.at | 10s | none |
-| Country of a scan source | AbuseIPDB | on demand, kept for 6h | `ABUSEIPDB_API_KEY` (optional) |
 
-Without the AbuseIPDB key, the scan sources are missing from the globe.
+The outage panel lists a country when at least half of its networks have stopped answering the pings of IODA, and at the same time people have disappeared from Google or routes from the Internet. That happens about twice a week, so the panel can look the same for days. The numbers from Google are late, so an outage appears up to two hours after it began. [What counts as an outage](learn/01-CONCEPTS.md#internet-outages-what-counts-as-one) shows where the limits come from.
+
+The globe marks a scan source in the country where its network is registered, which DShield knows. The machine itself can be somewhere else.
+
+GDELT adds an entry to the ticker when far more articles than usual are about a theme such as `NATURAL_DISASTER`, and a far larger share of all articles. What is usual comes from the 24 hours before. The backend reads the files of that day a few at a time, so a new installation shows no such entry for the first two hours.
+
+The line at the bottom of the page shows how long ago each feed last worked. Its square turns gray after two failed polls, or when a live feed such as Coinbase goes quiet. Old data that a provider only repeats counts as a failure too, except from Cloudflare Radar. [How old is too old](learn/01-CONCEPTS.md#the-eleven-feeds) depends on the feed. `BGP` stays gray while `CF_RADAR_TOKEN` is missing. A phone in landscape only has room for the polled feeds that fail, so the line is missing there while all of those work. The squares of the panels show how the prices and the ISS are doing.
+
+### Optional Keys
+
+Add them to `.env` and run `just dev-restart`. In production, add them to `.env.prod` and run `just redeploy`.
+
+| Variable | What it adds |
+|----------|--------------|
+| `CF_RADAR_TOKEN` | BGP hijacks, in the panel, on the globe and for the default alert rule. The outages then come from Cloudflare Radar too, with their cause. Any Cloudflare account can create the token: a [custom token](https://developers.cloudflare.com/radar/get-started/first-request/) with the permission `Account > Radar > Read` |
+| `NVD_API_KEY` | 50 instead of 5 requests in 30 seconds, so the CVE feed catches up faster after a long break |
+| `GREYNOISE_API_KEY` | The tag of a scan source, such as `MALICIOUS` or the name of a known scanner. A free account needs a business e-mail address, because GreyNoise gives no key to accounts with an address from Gmail, Hotmail, ProtonMail or iCloud. It has 50 lookups a week, which searches on the GreyNoise website use up as well |
+| `ABUSEIPDB_API_KEY` | The country where AbuseIPDB locates a scan source instead of the one where its network is registered, and the provider of a hijacked prefix. 1,000 lookups a day are free |
+
+What GreyNoise and AbuseIPDB say about an address is kept for a week.
+
+### Showing It to Others
+
+If others can open your dashboard, the terms of these sources matter:
+
+- **Coinbase:** the dashboard has its prices without any setup, but the [market data terms](https://www.coinbase.com/legal/market_data) only allow you to look at them yourself. Ask Coinbase for its consent, or set `COINBASE_ENABLED=false`. The page then leaves out both price panels.
+- **IODA:** Georgia Tech reserves all rights to the data and has not published terms for its use. Ask the project at ioda-info@cc.gatech.edu whether you may show the outages, or set `CF_RADAR_TOKEN`. The outages then come from Cloudflare Radar.
+- **ransomware.live:** the [terms](https://www.ransomware.live/t&c) exclude commercial use, and the source has to be named with a link, which the panel and the alerts do. They also forbid serving the data to others like an API or a feed. But anybody can open the three addresses from which the page gets the victims: `/v1/intel/ransomware`, `/v1/snapshot` and `/v1/ws`. And everybody who registers can have each new victim sent to Slack, Discord or Telegram. None of this contains more than the panel shows, and the list ends after 100 victims. Still, [ask the project](https://ransomware.live/contact) whether it may stay that way.
+- **GreyNoise and AbuseIPDB:** their terms do not allow you to show the answers to others without permission. Leave out both keys.
+- **Cloudflare Radar:** the license is [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), which excludes commercial use.
+- **DShield:** the license is [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). DShield also [allows](https://isc.sans.edu/api/) you to protect the network of your own company with the data, but not to resell it.
+
+The question mark at the top of the page opens a dialog that names the licenses.
 
 ## Production (Cloudflare Tunnel)
 
@@ -102,7 +134,8 @@ Fill in these values in `.env.prod`:
 | `POSTGRES_PASSWORD`, `REDIS_PASSWORD` | One `openssl rand -hex 24` each. They become part of a URL, so characters such as `/` and `#` do not work |
 | `CLOUDFLARE_TUNNEL_TOKEN` | Token of a tunnel whose public hostname points at `http://nginx:80` |
 | `NOTIFICATION_ENCRYPTION_KEY` | `openssl rand -base64 32`. Without it, alert channels and alerts are turned off |
-| `CF_RADAR_TOKEN` | Cloudflare API token for the outage and hijack feeds (optional) |
+| `COINBASE_ENABLED` | `false`, unless Coinbase allows you to [show its prices to others](#showing-it-to-others) |
+| `CF_RADAR_TOKEN` | Cloudflare API token for BGP hijacks and outages ([optional](#optional-keys)). Without it the outages come from IODA, so [ask Georgia Tech first](#showing-it-to-others) |
 
 Then build and start the stack, and create the admin account:
 

@@ -59,7 +59,7 @@ The `iss` collector stores the orbital elements of the station once a day, and `
 
 ransomware.live posts include the threat actor name. Map actor names to known ATT&CK technique sets (CISA publishes mappings; so does MITRE's ATT&CK Navigator). Store the technique IDs on the ransomware row and surface them as small badges on the panel.
 
-**Hint**: the mapping itself is data, not code. Build a `actor_tactics.yaml` and load it at startup. The collector enriches the payload before persistence and emit. Bonus: when a previously-unmapped actor appears, log a warning so you remember to extend the mapping.
+**Hint**: the mapping itself is data, not code. Build a `actor_tactics.yaml` and load it at startup. The collector enriches the payload before persistence and emit, so `Victim` in `ransomware/client.go` needs a field for the IDs, and `Recent` in `ransomware/repo.go` has to read it. Bonus: when a previously-unmapped actor appears, log a warning so you remember to extend the mapping.
 
 **Why it matters**: knowing that REvil uses T1486 (Data Encrypted for Impact) and T1078 (Valid Accounts) tells a defender what to check when REvil shows up in the wild. Names are not actionable; techniques are.
 
@@ -67,7 +67,7 @@ ransomware.live posts include the threat actor name. Map actor names to known AT
 
 When a ransomware victim post includes a wallet address (some leak posts do), look it up against Chainalysis-style public sources or use blockchair's API for transaction history. Render the wallet's recent inbound transfers as a sparkline.
 
-**Hint**: this is the only feed in the project that has an unbounded fan-out (one wallet → many tx history calls), so put it behind a per-wallet cache with a long TTL. Do not re-fetch on every page render.
+**Hint**: this is the only feed in the project that has an unbounded fan-out (one wallet → many tx history calls), so put it behind a per-wallet cache with a long TTL. Do not re-fetch on every page render. The text of a post is in the `description` of its feed entry, which `feedEntry` in `ransomware/client.go` does not read yet. Only take the address from it, because the terms of ransomware.live forbid passing on the text.
 
 **Why it matters**: ransomware payment flows are public information on the blockchain. Surfacing them next to the victim post is unique to the dashboard's "fuse signals" thesis.
 
@@ -117,7 +117,7 @@ Right now every panel shows current state. Add a time-machine slider: drag back,
 
 ### Add MOAS hijack detection from a public BGP collector (not Cloudflare)
 
-CF Radar's hijack detection is closed-source. RIPE's RIS Live (`ris-live.ripe.net`) is a free public BGP feed at firehose volume. Implement your own MOAS detector from the raw stream: maintain a sliding window of `(prefix, origin_as)` observations, alert when a prefix has two distinct origin ASNs simultaneously.
+CF Radar's hijack detection is closed-source and needs a token. RIPE's RIS Live (`ris-live.ripe.net`) is a free public BGP feed at firehose volume. Implement your own MOAS detector from the raw stream: maintain a sliding window of `(prefix, origin_as)` observations, alert when a prefix has two distinct origin ASNs simultaneously. If it emits `bgp_hijack` events with the fields of `HijackEvent` in `cfradar/client.go`, the globe and the default alert rule for hijacks work without any key. So does the panel, once `BGPHijackPanel` asks for the state of your collector and not for that of `cfradar`.
 
 **Hint**: this is at least a week of work. Start by writing a `client.go` that subscribes to RIS Live's WebSocket. Keep observations in a bounded LRU. Tune confidence by AS-relationships (sibling ASNs are not hijacks, peers might be).
 
@@ -133,7 +133,7 @@ Right now there is one user (the operator). Turn it into a hosted SaaS where eac
 
 ### Add a WebGL flow visualization on top of the globe
 
-Today the globe only shows points: earthquakes, the ISS, and one per affected country. Draw an arc from the hijacker to each victim of a BGP hijack, and add a WebGL particle system that flows along the arcs, with intensity proportional to the hijack confidence. Then, when an outage is active, render the country in pulsing red with rate proportional to the affected ASN count.
+Today the globe only shows points: earthquakes, the ISS, and one per affected country. Draw an arc from the hijacker to each victim of a BGP hijack, and add a WebGL particle system that flows along the arcs, with intensity proportional to the hijack confidence. Then, when an outage is active, render the country in pulsing red with rate proportional to the share of its networks that are down (`networksDownPct`).
 
 **Hint**: `react-globe.gl` has an arc layer (`arcsData`), and `scene()` on its ref returns the three.js scene, where you can add your own particles. A hijack event has the country of the hijacker but only the ASNs of the victims, so look up their countries first. The country shapes are already on the globe with a transparent fill (`polygonCapColor`). Particle counts get expensive fast — cap at ~5000 active particles per frame.
 
@@ -151,9 +151,9 @@ Real production deployments need these. The current Justfile gets you 80% there.
 
 ### Add a Postgres read replica for `/v1/intel/*`
 
-The historical query endpoints are read-heavy and tolerant of seconds-of-lag. Point a `pgx` read pool at a streaming replica; route `intel.Handler` reads to it.
+The historical query endpoints are read-heavy and tolerant of seconds-of-lag. Open a second connection pool on a streaming replica, and let `intel.Handler` read from it.
 
-**Hint**: this is one new pool in `core` and one config knob. The collectors keep writing to the primary. Only `intel/handler.go` reads need re-pointing.
+**Hint**: `core.NewDatabase` opens a pool for any URL, so this takes a second call and one config knob. `intel.NewHandler` gets its repositories in `cmd/api/main.go`. Build them on the replica. The collectors keep writing to the primary, so the two repositories that they share with the handler today (`cfradarRepo` and `outageRepo`) have to be separate ones.
 
 ### Add Prometheus metrics for the bus and hub
 
@@ -177,7 +177,7 @@ The Go module file already pins by checksum. Add `.github/dependabot.yml` for Go
 
 A few extension ideas that pull in code from sibling projects:
 
-- **Honeypot-network** publishes attacker IPs. Pipe them in as a 13th feed and color the DShield panel rows that overlap.
+- **Honeypot-network** publishes attacker IPs. Pipe them in as another feed and color the DShield panel rows that overlap.
 - **API rate limiter** — its sliding-window store would be a drop-in upgrade for the per-IP WebSocket connection cap.
 - **Bug bounty platform** — when a CVE on the dashboard maps to an in-scope program, surface the program link on the CVE row.
 - **AI threat detection** — wire its anomaly score on attacker IPs into the DShield enricher so high-anomaly IPs render with a different glyph.

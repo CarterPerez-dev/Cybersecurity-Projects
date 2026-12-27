@@ -106,6 +106,11 @@ export function useDashboardLifecycle(): void {
     if (snapshot) seedTicker(snapshot)
   }, [snapshot])
 
+  const newestHeadline = useNewsStore((s) => s.items[0])
+  useEffect(() => {
+    if (newestHeadline) tickHeadline(newestHeadline)
+  }, [newestHeadline])
+
   // A snapshot that is still loading can be older than an event that arrives
   // meanwhile, so events wait until it is there.
   useEffect(() => {
@@ -207,7 +212,7 @@ function handleHeadline(headline: WikiItn): void {
 
 function tickHeadline(headline: WikiItn): void {
   useTicker.getState().push({
-    id: `wiki-${headline.slug}`,
+    id: `wiki-${headline.id}`,
     source: 'Wikipedia',
     headline: headline.text,
     ts: timestamp(headline.occurred_at),

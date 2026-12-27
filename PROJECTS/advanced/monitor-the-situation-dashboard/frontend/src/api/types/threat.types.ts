@@ -8,9 +8,6 @@ export const ransomwareVictimSchema = z.object({
   group_name: z.string(),
   discovered: z.string(),
   country: z.string().optional(),
-  activity: z.string().optional(),
-  website: z.string().optional(),
-  description: z.string().optional(),
 })
 
 export type RansomwareVictim = z.infer<typeof ransomwareVictimSchema>

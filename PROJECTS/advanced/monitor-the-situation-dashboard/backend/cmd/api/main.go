@@ -28,8 +28,10 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/dshield"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/gdelt"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/heartbeat"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ioda"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/iss"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/kev"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ransomware"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/state"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/swpc"
@@ -39,10 +41,13 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/enrich/abuseipdb"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/enrich/greynoise"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/enrich/isc"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/health"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/intel"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/middleware"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/notifications"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/ratelimit"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/retention"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/server"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/snapshot"
@@ -73,27 +78,37 @@ func (a abuseipdbEnricher) Lookup(
 	}, nil
 }
 
-type compositeDshieldEnricher struct {
+// AbuseIPDB and GreyNoise are nil without a key.
+type scanSourceEnricher struct {
+	isc   *isc.Cached
 	abuse *abuseipdb.Cached
 	gn    *greynoise.Cached
 }
 
-func (c compositeDshieldEnricher) Lookup(
+func (e scanSourceEnricher) Lookup(
 	ctx context.Context,
 	ip string,
 ) (dshield.DShieldEnrichment, error) {
 	out := dshield.DShieldEnrichment{}
-	if c.abuse != nil {
-		if v, err := c.abuse.Lookup(ctx, ip); err == nil {
-			out.Country = v.CountryCode
-		}
-	}
-	if c.gn != nil {
-		if v, err := c.gn.Lookup(ctx, ip); err == nil {
+	if e.gn != nil {
+		if v, err := e.gn.Lookup(ctx, ip); err == nil {
 			out.Classification = v.Classification
 			out.Actor = v.Name
 		}
 	}
+	if e.abuse != nil {
+		if v, err := e.abuse.Lookup(ctx, ip); err == nil {
+			out.Country = v.CountryCode
+		}
+	}
+	if out.Country != "" {
+		return out, nil
+	}
+	country, err := e.isc.Lookup(ctx, ip)
+	if err != nil && !errors.Is(err, isc.ErrUnknownIP) {
+		return out, err
+	}
+	out.Country = country
 	return out, nil
 }
 
@@ -280,12 +295,18 @@ func run(configPath string) error {
 	cveRepo := cve.NewRepo(db.DB)
 	kevRepo := kev.NewRepo(db.DB)
 	cfradarRepo := cfradar.NewRepo(db.DB)
+	outageSource := ioda.Name
+	if cfg.Collectors.CFRadar.Enabled {
+		outageSource = cfradar.Name
+	}
+	outageRepo := outage.NewRepo(db.DB, outageSource)
 	ransomwareRepo := ransomware.NewRepo(db.DB)
 	usgsRepo := usgs.NewRepo(db.DB)
 	intelHandler := intel.NewHandler(intel.HandlerConfig{
 		CVE:        cveRepo,
 		KEV:        kevRepo,
 		CFRadar:    cfradarRepo,
+		Outages:    outageRepo,
 		Ransomware: ransomwareRepo,
 		USGS:       usgsRepo,
 		News:       wikipedia.NewRepo(db.DB),
@@ -367,7 +388,6 @@ func run(configPath string) error {
 	}
 
 	if cfg.Collectors.DShield.Enabled {
-		var dsEnricher dshield.Enricher
 		var gnCached *greynoise.Cached
 		if cfg.Collectors.GreyNoise.Enabled &&
 			cfg.Collectors.GreyNoise.APIKey != "" {
@@ -380,20 +400,39 @@ func run(configPath string) error {
 				redis.Client,
 			)
 		}
-		if abuse != nil || gnCached != nil {
-			dsEnricher = compositeDshieldEnricher{
-				abuse: abuse,
-				gn:    gnCached,
-			}
-		}
 		coll := dshield.NewCollector(dshield.CollectorConfig{
 			Interval:  cfg.Collectors.DShield.Interval,
 			Fetcher:   dshield.NewClient(dshield.ClientConfig{}),
 			Persister: dshield.NewRepo(db.DB),
 			Emitter:   eventBus,
 			State:     collectorState,
-			Enricher:  dsEnricher,
-			Logger:    logger.With("collector", "dshield"),
+			Enricher: scanSourceEnricher{
+				isc: isc.NewCached(
+					isc.NewClient(isc.ClientConfig{}),
+					redis.Client,
+				),
+				abuse: abuse,
+				gn:    gnCached,
+			},
+			Logger: logger.With("collector", "dshield"),
+		})
+		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+	}
+
+	outages := outage.NewTracker(outage.TrackerConfig{
+		Source:  outageSource,
+		Repo:    outageRepo,
+		Emitter: eventBus,
+		Logger:  logger.With("collector", outageSource),
+	})
+
+	if cfg.Collectors.IODA.Enabled {
+		coll := ioda.NewCollector(ioda.CollectorConfig{
+			Interval: cfg.Collectors.IODA.Interval,
+			Fetcher:  ioda.NewClient(ioda.ClientConfig{}),
+			Outages:  outages,
+			State:    collectorState,
+			Logger:   logger.With("collector", "ioda"),
 		})
 		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
 	}
@@ -411,7 +450,8 @@ func run(configPath string) error {
 					BearerToken: cfg.Collectors.CFRadar.BearerToken,
 				},
 			),
-			Repo:     cfradar.NewRepo(db.DB),
+			Outages:  outages,
+			Repo:     cfradarRepo,
 			Emitter:  eventBus,
 			State:    collectorState,
 			Enricher: enricher,
@@ -451,6 +491,7 @@ func run(configPath string) error {
 	if cfg.Collectors.Ransomware.Enabled {
 		coll := ransomware.NewCollector(ransomware.CollectorConfig{
 			Interval: cfg.Collectors.Ransomware.Interval,
+			Slot:     ratelimit.NewSlot(redis.Client, ransomware.Name),
 			Fetcher:  ransomware.NewClient(ransomware.ClientConfig{}),
 			Repo:     ransomware.NewRepo(db.DB),
 			Emitter:  eventBus,
@@ -471,6 +512,10 @@ func run(configPath string) error {
 			Logger:     logger.With("collector", "coinbase"),
 		})
 		collectorGroup.Go(func() error { return coll.Run(collectorCtx) })
+	} else if err := snapStore.Forget(
+		ctx, events.TopicCoinbasePrice,
+	); err != nil {
+		return err
 	}
 
 	if cfg.Collectors.USGS.Enabled {
@@ -537,6 +582,7 @@ func run(configPath string) error {
 	logger.Info("collectors started",
 		"heartbeat", true,
 		"dshield", cfg.Collectors.DShield.Enabled,
+		"ioda", cfg.Collectors.IODA.Enabled,
 		"cfradar", cfg.Collectors.CFRadar.Enabled,
 		"cve", cfg.Collectors.CVE.Enabled,
 		"kev", cfg.Collectors.KEV.Enabled,
@@ -679,6 +725,7 @@ func pollIntervals(cfg config.CollectorsConfig) map[string]time.Duration {
 		interval time.Duration
 	}{
 		{dshield.Name, cfg.DShield.Enabled, cfg.DShield.Interval},
+		{ioda.Name, cfg.IODA.Enabled, cfg.IODA.Interval},
 		{cfradar.Name, cfg.CFRadar.Enabled, cfg.CFRadar.Interval},
 		{cve.Name, cfg.CVE.Enabled, cfg.CVE.Interval},
 		{kev.Name, cfg.KEV.Enabled, cfg.KEV.Interval},

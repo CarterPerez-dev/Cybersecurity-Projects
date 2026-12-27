@@ -1,0 +1,141 @@
+{
+  "type": "FeatureCollection",
+  "metadata": {
+    "generated": 1798298096000,
+    "url": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson",
+    "title": "USGS Magnitude 2.5+ Earthquakes, Past Day",
+    "status": 200,
+    "api": "2.8.2",
+    "count": 45
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "mag": 5.1,
+        "place": "0 km WNW of Yunjin, China",
+        "time": 1798275487116,
+        "updated": 1798292062047,
+        "tz": null,
+        "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us7000u8mq",
+        "detail": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/detail/us7000u8mq.geojson",
+        "felt": 5,
+        "cdi": 2,
+        "mmi": null,
+        "alert": null,
+        "status": "reviewed",
+        "tsunami": 0,
+        "sig": 401,
+        "net": "us",
+        "code": "7000u8mq",
+        "ids": ",us7000u8mq,",
+        "sources": ",us,",
+        "types": ",dyfi,origin,phase-data,",
+        "nst": 60,
+        "dmin": 7.044,
+        "rms": 0.6,
+        "gap": 48,
+        "magType": "mb",
+        "type": "earthquake",
+        "title": "M 5.1 - 0 km WNW of Yunjin, China"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          105.6369,
+          29.0843,
+          10
+        ]
+      },
+      "id": "us7000u8mq"
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "mag": 3.67,
+        "place": "2 km SSE of Ridgely, Tennessee",
+        "time": 1798279851170,
+        "updated": 1798298065763,
+        "tz": null,
+        "url": "https://earthquake.usgs.gov/earthquakes/eventpage/nm60629736",
+        "detail": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/detail/nm60629736.geojson",
+        "felt": 185,
+        "cdi": 4.6,
+        "mmi": 4.833,
+        "alert": null,
+        "status": "reviewed",
+        "tsunami": 0,
+        "sig": 292,
+        "net": "nm",
+        "code": "60629736",
+        "ids": ",nm60629736,us7000u8mx,",
+        "sources": ",nm,us,",
+        "types": ",dyfi,origin,phase-data,shakemap,",
+        "nst": 72,
+        "dmin": 0.02787,
+        "rms": 0.19,
+        "gap": 34,
+        "magType": "mw",
+        "type": "earthquake",
+        "title": "M 3.7 - 2 km SSE of Ridgely, Tennessee"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -89.4801666666667,
+          36.2435,
+          9.96
+        ]
+      },
+      "id": "nm60629736"
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "mag": 4,
+        "place": "37 km E of Yakutat, Alaska",
+        "time": 1798213596805,
+        "updated": 1798221223597,
+        "tz": null,
+        "url": "https://earthquake.usgs.gov/earthquakes/eventpage/aka2026zmlkgb",
+        "detail": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/detail/aka2026zmlkgb.geojson",
+        "felt": null,
+        "cdi": null,
+        "mmi": 4.439,
+        "alert": "green",
+        "status": "reviewed",
+        "tsunami": 0,
+        "sig": 246,
+        "net": "ak",
+        "code": "a2026zmlkgb",
+        "ids": ",us7000u8i9,aka2026zmlkgb,",
+        "sources": ",us,ak,",
+        "types": ",losspager,origin,phase-data,shakemap,",
+        "nst": 144,
+        "dmin": 1.6,
+        "rms": 0.9,
+        "gap": 112,
+        "magType": "ml",
+        "type": "earthquake",
+        "title": "M 4.0 - 37 km E of Yakutat, Alaska"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -139.073,
+          59.526,
+          5
+        ]
+      },
+      "id": "aka2026zmlkgb"
+    }
+  ],
+  "bbox": [
+    -178.5141,
+    -28.5982,
+    -2.420000076294,
+    177.2574,
+    66.665,
+    598.784
+  ]
+}

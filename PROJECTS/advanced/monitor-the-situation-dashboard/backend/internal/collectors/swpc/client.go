@@ -118,7 +118,7 @@ func (c *Client) FetchPlasma(ctx context.Context) ([]PlasmaTick, error) {
 	out := make([]PlasmaTick, 0, len(window))
 	for _, r := range window {
 		ts, err := ParseTime(r.TimeTag)
-		if err != nil || r.ProtonSpeed == nil {
+		if err != nil || r.ProtonSpeed == nil || r.ProtonDensity == nil {
 			continue
 		}
 		out = append(out, PlasmaTick{
@@ -204,10 +204,10 @@ func formatSWPCFloat(v *float64) string {
 }
 
 type rawKp struct {
-	TimeTag      string  `json:"time_tag"`
-	Kp           float64 `json:"Kp"`
-	ARunning     int     `json:"a_running"`
-	StationCount int     `json:"station_count"`
+	TimeTag      string   `json:"time_tag"`
+	Kp           *float64 `json:"Kp"`
+	ARunning     int      `json:"a_running"`
+	StationCount int      `json:"station_count"`
 }
 
 func (c *Client) FetchKp(ctx context.Context) ([]KpTick, error) {
@@ -217,10 +217,13 @@ func (c *Client) FetchKp(ctx context.Context) ([]KpTick, error) {
 	}
 	out := make([]KpTick, 0, len(rows))
 	for _, r := range rows {
-		ts, _ := ParseTime(r.TimeTag)
+		ts, err := ParseTime(r.TimeTag)
+		if err != nil || r.Kp == nil {
+			continue
+		}
 		out = append(out, KpTick{
 			TimeTag:      ts,
-			Kp:           r.Kp,
+			Kp:           *r.Kp,
 			ARunning:     r.ARunning,
 			StationCount: r.StationCount,
 		})

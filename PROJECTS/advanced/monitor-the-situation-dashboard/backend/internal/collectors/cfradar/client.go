@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
 	"golang.org/x/time/rate"
 
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/httpx"
 )
 
@@ -61,22 +63,6 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 }
 
-type OutageResultBody struct {
-	Annotations []OutageAnnotation
-}
-
-// OutageAnnotation is an outage as the dashboard stores, streams and matches
-// it in alert rules. Radar names the same fields differently.
-type OutageAnnotation struct {
-	ID         string     `json:"id"`
-	StartDate  time.Time  `json:"startDate"`
-	EndDate    *time.Time `json:"endDate"`
-	Locations  []string   `json:"locations"`
-	ASNs       []int64    `json:"asns"`
-	Reason     string     `json:"reason"`
-	OutageType string     `json:"outageType"`
-}
-
 type HijackBody struct {
 	Events []HijackEvent
 }
@@ -107,30 +93,47 @@ type radarEnvelope[T any] struct {
 }
 
 type radarOutages struct {
-	Annotations []struct {
-		ID        string     `json:"id"`
-		StartDate radarTime  `json:"startDate"`
-		EndDate   *radarTime `json:"endDate"`
-		Locations []string   `json:"locations"`
-		ASNs      []int64    `json:"asns"`
-		Outage    struct {
-			Cause string `json:"outageCause"`
-			Type  string `json:"outageType"`
-		} `json:"outage"`
-	} `json:"annotations"`
+	Annotations []radarOutage `json:"annotations"`
+}
+
+type radarOutage struct {
+	ID        string          `json:"id"`
+	StartDate radarTime       `json:"startDate"`
+	EndOrNull json.RawMessage `json:"endDate"`
+	Locations []string        `json:"locations"`
+	ASNs      []int64         `json:"asns"`
+	Outage    struct {
+		Cause string `json:"outageCause"`
+		Type  string `json:"outageType"`
+	} `json:"outage"`
+}
+
+func (o radarOutage) isComplete() bool {
+	return o.ID != "" && !o.StartDate.IsZero() && o.Locations != nil
+}
+
+func (o radarOutage) hasEndAndCause() bool {
+	return o.EndOrNull != nil && o.Outage.Cause != ""
 }
 
 type radarHijacks struct {
-	Events []struct {
-		ID              int64     `json:"id"`
-		MinHijackTS     radarTime `json:"min_hijack_ts"`
-		DurationSec     int32     `json:"duration"`
-		Confidence      int16     `json:"confidence_score"`
-		HijackerASN     int64     `json:"hijacker_asn"`
-		HijackerCountry string    `json:"hijacker_country"`
-		VictimASNs      []int64   `json:"victim_asns"`
-		Prefixes        []string  `json:"prefixes"`
-	} `json:"events"`
+	Events []radarHijack `json:"events"`
+}
+
+type radarHijack struct {
+	ID              int64     `json:"id"`
+	MinHijackTS     radarTime `json:"min_hijack_ts"`
+	DurationSec     int32     `json:"duration"`
+	Confidence      int16     `json:"confidence_score"`
+	HijackerASN     int64     `json:"hijacker_asn"`
+	HijackerCountry string    `json:"hijacker_country"`
+	VictimASNs      []int64   `json:"victim_asns"`
+	Prefixes        []string  `json:"prefixes"`
+}
+
+func (h radarHijack) isComplete() bool {
+	return h.ID != 0 && !h.MinHijackTS.IsZero() && h.Confidence > 0 &&
+		h.HijackerASN != 0 && len(h.Prefixes) > 0
 }
 
 // radarTime reads both formats Radar uses: RFC 3339 for outages, and UTC
@@ -153,33 +156,47 @@ func (t *radarTime) UnmarshalJSON(b []byte) error {
 	return fmt.Errorf("radar time: unrecognized format %q", s)
 }
 
-func (c *Client) FetchOutages(ctx context.Context) (OutageResultBody, error) {
+func (c *Client) FetchOutages(ctx context.Context) ([]outage.Outage, error) {
 	result, err := fetch[radarOutages](ctx, c.hx, pathRadarOutages, url.Values{
 		"dateRange": []string{outageDateRange},
 		"limit":     []string{maxResults},
 	})
 	if err != nil {
-		return OutageResultBody{}, fmt.Errorf("fetch outages: %w", err)
+		return nil, fmt.Errorf("fetch outages: %w", err)
+	}
+	annotations, err := httpx.Complete(
+		Name, result.Annotations, radarOutage.isComplete)
+	if err != nil {
+		return nil, fmt.Errorf("fetch outages: %w", err)
+	}
+	if len(annotations) > 0 &&
+		!slices.ContainsFunc(annotations, radarOutage.hasEndAndCause) {
+		return nil, fmt.Errorf(
+			"fetch outages: no end and cause in %d entries", len(annotations))
 	}
 
-	out := OutageResultBody{
-		Annotations: make([]OutageAnnotation, 0, len(result.Annotations)),
-	}
-	for _, a := range result.Annotations {
-		annotation := OutageAnnotation{
+	outages := make([]outage.Outage, 0, len(annotations))
+	for _, a := range annotations {
+		o := outage.Outage{
 			ID:         a.ID,
 			StartDate:  a.StartDate.Time,
 			Locations:  a.Locations,
-			ASNs:       a.ASNs,
+			ASNs:       append([]int64{}, a.ASNs...),
 			Reason:     a.Outage.Cause,
 			OutageType: a.Outage.Type,
 		}
-		if a.EndDate != nil {
-			annotation.EndDate = &a.EndDate.Time
+		if a.EndOrNull != nil {
+			var end *radarTime
+			if err := json.Unmarshal(a.EndOrNull, &end); err != nil {
+				return nil, fmt.Errorf("fetch outages: %w", err)
+			}
+			if end != nil {
+				o.EndDate = &end.Time
+			}
 		}
-		out.Annotations = append(out.Annotations, annotation)
+		outages = append(outages, o)
 	}
-	return out, nil
+	return outages, nil
 }
 
 func (c *Client) FetchHijacks(
@@ -196,9 +213,14 @@ func (c *Client) FetchHijacks(
 	if err != nil {
 		return HijackBody{}, fmt.Errorf("fetch hijacks: %w", err)
 	}
+	hijacks, err := httpx.Complete(
+		Name, result.Events, radarHijack.isComplete)
+	if err != nil {
+		return HijackBody{}, fmt.Errorf("fetch hijacks: %w", err)
+	}
 
-	out := HijackBody{Events: make([]HijackEvent, 0, len(result.Events))}
-	for _, e := range result.Events {
+	out := HijackBody{Events: make([]HijackEvent, 0, len(hijacks))}
+	for _, e := range hijacks {
 		out.Events = append(out.Events, HijackEvent{
 			ID:              e.ID,
 			DetectedAt:      e.MinHijackTS.Time,

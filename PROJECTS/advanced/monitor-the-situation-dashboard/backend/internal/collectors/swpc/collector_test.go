@@ -32,28 +32,70 @@ type fakeFetcher struct {
 	kp     []swpc.KpTick
 	xray   []swpc.XrayTick
 	err    error
+	works  time.Duration
+}
+
+// failure is nil until the feeds have worked for a while.
+func (f *fakeFetcher) failure() error {
+	if len(f.kp) > 0 && time.Since(f.kp[0].TimeTag) < f.works {
+		return nil
+	}
+	return f.err
 }
 
 func (f *fakeFetcher) FetchPlasma(
 	_ context.Context,
 ) ([]swpc.PlasmaTick, error) {
-	return f.plasma, f.err
+	return f.plasma, f.failure()
 }
 
 func (f *fakeFetcher) FetchMag(
 	_ context.Context,
 ) ([]swpc.MagTick, error) {
-	return f.mag, f.err
+	return f.mag, f.failure()
 }
 
 func (f *fakeFetcher) FetchKp(
 	_ context.Context,
 ) ([]swpc.KpTick, error) {
-	return f.kp, f.err
+	return f.kp, f.failure()
 }
 
 func (f *fakeFetcher) FetchXray(_ context.Context) ([]swpc.XrayTick, error) {
-	return f.xray, f.err
+	return f.xray, f.failure()
+}
+
+// everyFeed has a current reading of each feed. It has to run in a synctest
+// bubble, which has a time of its own.
+func everyFeed() *fakeFetcher {
+	now := time.Now()
+	return &fakeFetcher{
+		plasma: []swpc.PlasmaTick{{TimeTag: now, Speed: "450"}},
+		mag:    []swpc.MagTick{{TimeTag: now, BzGSM: "-3.2"}},
+		kp:     []swpc.KpTick{{TimeTag: now, Kp: 6}},
+		xray: []swpc.XrayTick{
+			{TimeTag: now, Flux: 1e-7, Energy: flareChannel},
+		},
+	}
+}
+
+// noaa has a new reading of every feed whenever it is asked.
+type noaa struct{}
+
+func (noaa) FetchPlasma(context.Context) ([]swpc.PlasmaTick, error) {
+	return everyFeed().plasma, nil
+}
+
+func (noaa) FetchMag(context.Context) ([]swpc.MagTick, error) {
+	return everyFeed().mag, nil
+}
+
+func (noaa) FetchKp(context.Context) ([]swpc.KpTick, error) {
+	return everyFeed().kp, nil
+}
+
+func (noaa) FetchXray(context.Context) ([]swpc.XrayTick, error) {
+	return everyFeed().xray, nil
 }
 
 type withoutXrays struct{ *fakeFetcher }
@@ -78,6 +120,14 @@ func (e *fakeEmitter) lastPayload(t *testing.T) map[string]any {
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal(raw, &payload))
 	return payload
+}
+
+// lastReadings lists what the last event has a value for.
+func (e *fakeEmitter) lastReadings(t *testing.T) []string {
+	t.Helper()
+	payload := e.lastPayload(t)
+	delete(payload, "ts")
+	return slices.Sorted(maps.Keys(payload))
 }
 
 type recordingState struct {
@@ -116,15 +166,14 @@ func collect(
 
 func TestCollector_EmitsOneEventPerPoll(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		emt, st := collect(t, &fakeFetcher{}, 10*time.Minute+time.Second)
+		emt, st := collect(t, everyFeed(), 10*time.Minute+time.Second)
 
-		const fastPolls, slowPolls = 11, 1
-		require.Len(t, emt.events, fastPolls+slowPolls)
+		const polls = 11
+		require.Len(t, emt.events, polls)
 		for _, ev := range emt.events {
 			require.Equal(t, events.TopicSpaceWeather, ev.Topic)
 		}
-		require.Equal(t,
-			recordingState{successes: fastPolls, events: fastPolls}, *st)
+		require.Equal(t, recordingState{successes: polls, events: polls}, *st)
 	})
 }
 
@@ -163,9 +212,8 @@ func TestCollector_EmitsRichPayloadWithLatestReadings(t *testing.T) {
 }
 
 func TestCollector_ClassifiesAFlareInTheFileOfNOAA(t *testing.T) {
-	srv := newFakeServer(t, "xrays-1-day", "xray.json")
-	client := swpc.NewClient(swpc.ClientConfig{BaseURL: srv.URL})
-	rows, err := client.FetchXray(t.Context())
+	rows, err := answering(t, routeXray, recorded(t, "xray.json")).
+		FetchXray(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, otherChannel, rows[len(rows)-1].Energy)
 
@@ -177,12 +225,12 @@ func TestCollector_ClassifiesAFlareInTheFileOfNOAA(t *testing.T) {
 		emt, _ := collect(t, &fakeFetcher{xray: rows}, time.Second)
 
 		payload := emt.lastPayload(t)
-		require.Equal(t, "B9.2", payload["xray_class"])
-		require.InDelta(t, 9.19e-7, payload["xray_flux"], 1e-9)
+		require.Equal(t, "B6.0", payload["xray_class"])
+		require.InDelta(t, 6.0e-7, payload["xray_flux"], 1e-9)
 	})
 }
 
-func TestCollector_LeavesOutReadingsThatAreTooOld(t *testing.T) {
+func TestCollector_LeavesOutReadingsThatAreTooOldAndReportsThem(t *testing.T) {
 	all := []string{
 		"bz_gsm", "density", "kp", "speed_kms", "xray_class", "xray_flux",
 	}
@@ -191,31 +239,36 @@ func TestCollector_LeavesOutReadingsThatAreTooOld(t *testing.T) {
 			return slices.Contains(missing, name)
 		})
 	}
-	const current, currentKp = 20 * time.Minute, 9 * time.Hour
+	const current, currentKp = 20 * time.Minute, 6*time.Hour + 30*time.Minute
+	isOld, isCurrent := recordingState{failures: 1},
+		recordingState{successes: 1, events: 1}
 	for name, tc := range map[string]struct {
 		plasma, mag, xray, kp time.Duration
 		want                  []string
+		state                 recordingState
 	}{
-		"nothing": {current, current, current, currentKp, all},
+		"nothing": {current, current, current, currentKp, all, isCurrent},
 		"solar wind": {
 			time.Hour, current, current, currentKp,
-			without("speed_kms", "density"),
+			without("speed_kms", "density"), isOld,
 		},
 		"magnetic field": {
-			current, time.Hour, current, currentKp, without("bz_gsm"),
+			current, time.Hour, current, currentKp, without("bz_gsm"), isOld,
 		},
 		"X-rays": {
 			current, current, time.Hour, currentKp,
-			without("xray_flux", "xray_class"),
+			without("xray_flux", "xray_class"), isOld,
 		},
-		"Kp": {current, current, current, 11 * time.Hour, without("kp")},
+		"Kp": {
+			current, current, current, 11 * time.Hour, without("kp"), isOld,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ago := func(age time.Duration) time.Time {
 					return time.Now().UTC().Add(-age)
 				}
-				emt, _ := collect(t, &fakeFetcher{
+				emt, st := collect(t, &fakeFetcher{
 					plasma: []swpc.PlasmaTick{{
 						TimeTag: ago(tc.plasma), Speed: "812", Density: "9",
 					}},
@@ -230,24 +283,138 @@ func TestCollector_LeavesOutReadingsThatAreTooOld(t *testing.T) {
 					kp: []swpc.KpTick{{TimeTag: ago(tc.kp), Kp: 4}},
 				}, time.Second)
 
-				payload := emt.lastPayload(t)
-				delete(payload, "ts")
-				require.Equal(t, tc.want, slices.Sorted(maps.Keys(payload)))
+				require.Equal(t, tc.want, emt.lastReadings(t))
+				require.Equal(t, tc.state, *st)
 			})
 		})
 	}
 }
 
+func TestCollector_FeedsThatStandStillFailAndDisappearFromThePage(
+	t *testing.T,
+) {
+	const polls, fastFeeds = 90, 3
+	for name, tc := range map[string]struct {
+		works     time.Duration
+		successes int
+	}{
+		"the same answer again and again": {24 * time.Hour, 31},
+		"no answer any more":              {time.Minute, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				feeds := everyFeed()
+				feeds.err, feeds.works = errUpstream, tc.works
+				emt, st := collect(t, feeds, polls*time.Minute-time.Second)
+
+				require.Len(t, emt.events, polls)
+				require.Equal(t, []string{"kp"}, emt.lastReadings(t))
+				require.Equal(t, tc.successes, st.successes)
+				require.Equal(t,
+					(polls-tc.successes)*fastFeeds, st.failures)
+			})
+		})
+	}
+}
+
+type frozenKp struct {
+	noaa
+	kp       []swpc.KpTick
+	frozen   time.Duration
+	requests int
+}
+
+func (f *frozenKp) FetchKp(ctx context.Context) ([]swpc.KpTick, error) {
+	f.requests++
+	if time.Since(f.kp[0].TimeTag) < f.frozen {
+		return f.kp, nil
+	}
+	return f.noaa.FetchKp(ctx)
+}
+
+func TestCollector_AKpThatStandsStillFailsUntilItMoves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const minutesLate, hours = 5, 10
+		feeds := &frozenKp{
+			kp:     everyFeed().kp,
+			frozen: 9*time.Hour + minutesLate*time.Minute,
+		}
+		_, st := collect(t, feeds, hours*time.Hour+time.Second)
+
+		// The tick that makes Kp due and the one that polls come at the same
+		// time, in any order.
+		require.InDelta(t, minutesLate, st.failures, 1)
+		require.Equal(t, hours*60+1-st.failures, st.successes)
+		const atStart, afterThreeAndSixHours, whenItMoves = 1, 2, 1
+		require.Equal(t,
+			atStart+afterThreeAndSixHours+st.failures+whenItMoves,
+			feeds.requests)
+	})
+}
+
 func TestCollector_AFailedFeedLeavesTheOthersRunning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		emt, st := collect(t, withoutXrays{&fakeFetcher{
-			plasma: []swpc.PlasmaTick{{TimeTag: time.Now(), Speed: "450"}},
-		}}, time.Second)
+		emt, st := collect(t, withoutXrays{everyFeed()}, time.Second)
 
-		const fastPolls, slowPolls = 1, 1
-		require.Len(t, emt.events, fastPolls+slowPolls)
+		require.Len(t, emt.events, 1)
 		require.InDelta(t, 450.0, emt.lastPayload(t)["speed_kms"], 0)
 		require.Equal(t, recordingState{failures: 1}, *st)
+	})
+}
+
+func TestCollector_AnAnswerWithoutAReadingIsAFailure(t *testing.T) {
+	for name, remove := range map[string]func(*fakeFetcher){
+		"no solar wind":     func(f *fakeFetcher) { f.plasma = nil },
+		"no magnetic field": func(f *fakeFetcher) { f.mag = nil },
+		"X-rays of the other channel": func(f *fakeFetcher) {
+			f.xray[0].Energy = otherChannel
+		},
+		"X-rays without a flux": func(f *fakeFetcher) { f.xray[0].Flux = 0 },
+		"no Kp":                 func(f *fakeFetcher) { f.kp = nil },
+		"Kp without a time": func(f *fakeFetcher) {
+			f.kp[0].TimeTag = time.Time{}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fetcher := everyFeed()
+				remove(fetcher)
+				emt, st := collect(t, fetcher, time.Second)
+				require.NotEmpty(t, emt.events)
+				require.Zero(t, st.successes)
+				require.Positive(t, st.failures)
+			})
+		})
+	}
+}
+
+type kpOutage struct {
+	noaa
+	failures int
+	requests int
+}
+
+func (f *kpOutage) FetchKp(ctx context.Context) ([]swpc.KpTick, error) {
+	f.requests++
+	if f.requests <= f.failures {
+		return nil, errUpstream
+	}
+	return f.noaa.FetchKp(ctx)
+}
+
+func TestCollector_AFailedKpFeedIsAskedAgainAndCountsAsAFailure(
+	t *testing.T,
+) {
+	synctest.Test(t, func(t *testing.T) {
+		const failures, hours = 5, 5
+		feeds := &kpOutage{failures: failures}
+		emt, st := collect(t, feeds, hours*time.Hour+time.Second)
+
+		require.InDelta(t, 6.0, emt.lastPayload(t)["kp"], 0)
+		require.Equal(t, failures, st.failures)
+		require.Equal(t, hours*60+1-failures, st.successes)
+		const firstAnswer, threeHoursLater = 1, 1
+		require.Equal(t, failures+firstAnswer+threeHoursLater, feeds.requests)
 	})
 }
 

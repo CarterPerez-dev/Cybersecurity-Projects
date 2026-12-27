@@ -7,7 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,11 +95,17 @@ func (s *recordingState) RecordError(_ context.Context, _, msg string) {
 	s.failures = append(s.failures, msg)
 }
 
+func feedOf(quakes ...usgs.Feature) usgs.Feed {
+	feed := usgs.Feed{Features: quakes}
+	feed.Metadata.Generated = time.Now().UnixMilli()
+	return feed
+}
+
 func quake(id string, mag float64) usgs.Feature {
 	return usgs.Feature{
 		ID: id,
 		Properties: usgs.Properties{
-			Mag: mag, Place: "test", Time: time.Now().UnixMilli(),
+			Mag: &mag, Place: "test", Time: time.Now().UnixMilli(),
 		},
 		Geometry: usgs.Geometry{Coordinates: []float64{-120, 49, 5}},
 	}
@@ -119,11 +131,9 @@ func runUntil(t *testing.T, cfg usgs.CollectorConfig, done func() bool) {
 
 func TestCollector_EmitsNewQuakesAndRevisedMagnitudes(t *testing.T) {
 	fetcher := &fakeFetcher{feeds: []usgs.Feed{
-		{Features: []usgs.Feature{quake("a", 6.3), quake("b", 6.46)}},
-		{Features: []usgs.Feature{quake("a", 7.1), quake("b", 6.5)}},
-		{Features: []usgs.Feature{
-			quake("c", 3), quake("a", 7.1), quake("b", 6.5),
-		}},
+		feedOf(quake("a", 6.3), quake("b", 6.46)),
+		feedOf(quake("a", 7.1), quake("b", 6.5)),
+		feedOf(quake("c", 3), quake("a", 7.1), quake("b", 6.5)),
 	}}
 	repo := usgs.NewRepo(testdb.New(t))
 	emitter, state := &fakeEmitter{}, &recordingState{}
@@ -143,6 +153,99 @@ func TestCollector_EmitsNewQuakesAndRevisedMagnitudes(t *testing.T) {
 	require.InDelta(t, 7.1, stored[0].Mag, 0.0001)
 }
 
+func TestCollector_AFeedThatStandsStillIsAnErrorButItsQuakesCount(
+	t *testing.T,
+) {
+	recorded, err := os.ReadFile("testdata/2_5_day_december.geojson")
+	require.NoError(t, err)
+	var polls atomic.Int32
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			polls.Add(1)
+			_, _ = w.Write(recorded)
+		}),
+	)
+	defer srv.Close()
+	emitter, state := &fakeEmitter{}, &recordingState{}
+	runUntil(t, usgs.CollectorConfig{
+		Fetcher: usgs.NewClient(usgs.ClientConfig{BaseURL: srv.URL}),
+		Repo:    usgs.NewRepo(testdb.New(t)),
+		Emitter: emitter,
+		State:   state,
+	}, func() bool { return polls.Load() > 2 })
+
+	require.Zero(t, state.successes)
+	require.Contains(t, state.failures[0], "since 2026-12-26T15:14:56Z")
+	require.Len(t, emitter.Quakes(t), 3)
+}
+
+func TestCollector_AQuakeKeepsTheIDUnderWhichItIsStored(t *testing.T) {
+	const first, preferred = "us7000u8i9", "aka2026zmlkgb"
+	recorded, err := os.ReadFile("testdata/2_5_day_december.geojson")
+	require.NoError(t, err)
+	tenMinutesAgo := time.Now().Add(-10 * time.Minute).UnixMilli()
+	renamed := strings.Replace(string(recorded),
+		"1798298096000", strconv.FormatInt(tenMinutesAgo, 10), 1)
+	reported := strings.NewReplacer(
+		","+first+","+preferred+",", ","+first+",",
+		`"id": "`+preferred, `"id": "`+first,
+	).Replace(renamed)
+	revised := strings.Replace(renamed, `"mag": 4,`, `"mag": 4.4,`, 1)
+
+	answers := []string{reported, renamed, revised}
+	var polls atomic.Int32
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			answer := min(int(polls.Add(1)), len(answers))
+			_, _ = w.Write([]byte(answers[answer-1]))
+		}),
+	)
+	defer srv.Close()
+	repo := usgs.NewRepo(testdb.New(t))
+	emitter, state := &fakeEmitter{}, &recordingState{}
+	runUntil(t, usgs.CollectorConfig{
+		Fetcher: usgs.NewClient(usgs.ClientConfig{BaseURL: srv.URL}),
+		Repo:    repo,
+		Emitter: emitter,
+		State:   state,
+	}, func() bool { return int(polls.Load()) > len(answers)+1 })
+
+	require.Positive(t, state.successes)
+	require.Equal(t, []string{
+		"us7000u8mq M5.1", "nm60629736 M3.67", first + " M4", first + " M4.4",
+	}, emitter.Quakes(t))
+	stored, err := repo.RecentByTime(context.Background(), 10)
+	require.NoError(t, err)
+	require.Len(t, stored, 3)
+	require.Equal(t, first, stored[2].ID)
+	require.InDelta(t, 4.4, stored[2].Mag, 0.0001)
+	var payload usgs.Feature
+	require.NoError(t, json.Unmarshal(stored[2].Payload, &payload))
+	require.Equal(t, first, payload.ID)
+	require.Contains(t, payload.Properties.URL, preferred)
+}
+
+func TestCollector_JoinsQuakesThatTurnOutToBeOne(t *testing.T) {
+	one, other := quake("a", 5), quake("b", 5)
+	joined := quake("b", 5)
+	joined.Properties.IDs = ",a,b,"
+	fetcher := &fakeFetcher{feeds: []usgs.Feed{
+		feedOf(one, other), feedOf(joined),
+	}}
+	repo := usgs.NewRepo(testdb.New(t))
+	emitter, state := &fakeEmitter{}, &recordingState{}
+	runUntil(t, usgs.CollectorConfig{
+		Fetcher: fetcher, Repo: repo, Emitter: emitter, State: state,
+	}, func() bool { return fetcher.Polls() > 4 })
+
+	require.Positive(t, state.successes)
+	require.Equal(t, []string{"a M5", "b M5"}, emitter.Quakes(t))
+	stored, err := repo.RecentByTime(context.Background(), 10)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	require.Equal(t, "b", stored[0].ID)
+}
+
 func TestCollector_FetchErrorRecordsState(t *testing.T) {
 	fetcher := &fakeFetcher{err: errors.New("upstream 503")}
 	emitter, state := &fakeEmitter{}, &recordingState{}
@@ -156,12 +259,31 @@ func TestCollector_FetchErrorRecordsState(t *testing.T) {
 	require.Empty(t, emitter.Quakes(t))
 }
 
+func TestCollector_AQuakeThatIsNotStoredHoldsUpNoOther(t *testing.T) {
+	db := testdb.New(t)
+	_, err := db.Exec(`ALTER TABLE earthquakes ADD CHECK (id <> 'refused')`)
+	require.NoError(t, err)
+	fetcher := &fakeFetcher{feeds: []usgs.Feed{
+		feedOf(quake("refused", 6), quake("a", 5)),
+	}}
+	emitter, state := &fakeEmitter{}, &recordingState{}
+
+	runUntil(t, usgs.CollectorConfig{
+		Fetcher: fetcher,
+		Repo:    usgs.NewRepo(db),
+		Emitter: emitter,
+		State:   state,
+	}, func() bool { return fetcher.Polls() > 1 })
+
+	require.Zero(t, state.successes)
+	require.NotEmpty(t, state.failures)
+	require.Equal(t, []string{"a M5"}, emitter.Quakes(t))
+}
+
 func TestCollector_StoreErrorRecordsState(t *testing.T) {
 	db := testdb.New(t)
 	require.NoError(t, db.Close())
-	fetcher := &fakeFetcher{feeds: []usgs.Feed{
-		{Features: []usgs.Feature{quake("a", 6.3)}},
-	}}
+	fetcher := &fakeFetcher{feeds: []usgs.Feed{feedOf(quake("a", 6.3))}}
 	emitter, state := &fakeEmitter{}, &recordingState{}
 
 	runUntil(t, usgs.CollectorConfig{

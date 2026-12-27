@@ -8,6 +8,13 @@ import (
 	"fmt"
 	"time"
 	"unicode/utf8"
+
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cfradar"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/dshield"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/gdelt"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ioda"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ransomware"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/wikipedia"
 )
 
 const (
@@ -15,6 +22,15 @@ const (
 	maxMessageLength = 2000
 	ellipsis         = "..."
 )
+
+var credits = map[string]string{
+	cfradar.Name:    "Cloudflare Radar, https://radar.cloudflare.com",
+	dshield.Name:    "DShield, https://isc.sans.edu",
+	gdelt.Name:      "GDELT Project, https://www.gdeltproject.org",
+	ioda.Name:       "IODA, https://ioda.inetintel.cc.gatech.edu",
+	ransomware.Name: "Ransomware.live, https://www.ransomware.live",
+	wikipedia.Name:  "Wikipedia, https://en.wikipedia.org",
+}
 
 type message struct {
 	text   string
@@ -51,9 +67,13 @@ func compose(alerts []alert) []message {
 }
 
 func header(a alert) string {
-	return fmt.Sprintf("[%s] %s\n\nTopic: %s\nFired: %s\n\n",
+	text := fmt.Sprintf("[%s] %s\n\nTopic: %s\nFired: %s\n",
 		a.rule.Name, a.event.Source, a.event.Topic,
 		a.event.Timestamp.UTC().Format(time.RFC3339))
+	if credit, ok := credits[a.event.Source]; ok {
+		text += "Source: " + credit + "\n"
+	}
+	return text + "\n"
 }
 
 func (a alert) summary() string {

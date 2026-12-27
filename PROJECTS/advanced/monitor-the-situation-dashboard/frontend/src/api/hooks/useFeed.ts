@@ -3,8 +3,11 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { useEffect } from 'react'
+import { z } from 'zod'
 import { apiClient, QUERY_STRATEGIES } from '@/core/api'
-import type { FeedStore } from '@/stores/feed'
+import type { FeedList, FeedStore } from '@/stores/feed'
+
+const answerSchema = z.array(z.unknown())
 
 interface FeedSource<T> {
   useStore: FeedStore<T>
@@ -28,20 +31,26 @@ export function useFeed<T>({
   isValid,
 }: FeedSource<T>): FeedData<T> {
   const items = useStore((s) => s.items)
-  const merge = useStore((s) => s.merge)
+  const load = useStore((s) => s.load)
 
-  const { data } = useQuery({
+  const { data: list } = useQuery({
     queryKey,
-    queryFn: async (): Promise<T[]> => {
+    queryFn: async (): Promise<FeedList<T>> => {
+      const requestedAt = Date.now()
       const res = await apiClient.get<unknown>(endpoint, { params: { limit } })
-      return Array.isArray(res.data) ? res.data.filter(isValid) : []
+      const rows = answerSchema.parse(res.data)
+      return {
+        rows: rows.filter(isValid),
+        isWhole: rows.length < limit,
+        requestedAt,
+      }
     },
     ...QUERY_STRATEGIES.feed,
   })
 
   useEffect(() => {
-    if (data) merge(data)
-  }, [data, merge])
+    if (list) load(list)
+  }, [list, load])
 
   return { items }
 }

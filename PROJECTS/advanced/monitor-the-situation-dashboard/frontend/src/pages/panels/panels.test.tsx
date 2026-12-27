@@ -3,6 +3,7 @@
 
 import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CveEvent } from '@/api/types'
 import { StatusFooter } from '@/pages/dashboard/StatusFooter'
 import { useBgpHijackStore } from '@/stores/bgpHijack'
 import { useCveStore } from '@/stores/cve'
@@ -22,7 +23,8 @@ import { RansomwarePanel } from './RansomwarePanel'
 import { WikiPanel } from './WikiPanel'
 
 const NOW = Date.parse('2026-12-22T12:00:00Z')
-const MINUTE = 60_000
+const SECOND = 1_000
+const MINUTE = 60 * SECOND
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
@@ -59,6 +61,19 @@ const outage = (id: string, fields: object = {}): object => ({
   ...fields,
 })
 
+const quake = (id: string, mag: number): object => ({
+  id,
+  properties: { mag, place: '37 km E of Yakutat, Alaska', time: NOW - HOUR },
+})
+
+const headline = (id: string, fields: object = {}): object => ({
+  id,
+  slug: `Article_${id}`,
+  text: `headline ${id}`,
+  occurred_at: ago(HOUR),
+  ...fields,
+})
+
 const status = (name: string, fields: object = {}): object => ({
   name,
   state: 'healthy',
@@ -72,8 +87,7 @@ function serve(answers: Record<string, unknown>): void {
   fakeBackend(({ url }) => ({ data: answers[url ?? ''] ?? null }))
 }
 
-beforeEach(() => {
-  vi.useFakeTimers({ now: NOW })
+function emptyStores(): void {
   for (const store of [
     useBgpHijackStore,
     useCveStore,
@@ -85,6 +99,11 @@ beforeEach(() => {
   ]) {
     store.getState().clear()
   }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW })
+  emptyStores()
 })
 
 describe('feed panels', () => {
@@ -149,12 +168,23 @@ describe('feed panels', () => {
   it('lists the newest headline first, with its age', async () => {
     serve({
       '/v1/intel/news': [
-        { slug: 'B', text: 'newest headline', occurred_at: ago(5 * MINUTE) },
-        { slug: 'A', text: 'older headline', occurred_at: ago(3 * HOUR) },
+        headline('B', { occurred_at: ago(5 * MINUTE) }),
+        headline('A', { occurred_at: ago(3 * HOUR) }),
       ],
     })
     const panel = await render(<WikiPanel />)
-    expect(panel.textContent).toMatch(/newest headline5molder headline3h/)
+    expect(panel.textContent).toMatch(/headline B5mheadline A3h/)
+    expect([...panel.querySelectorAll('a')].map((link) => link.href)).toEqual([
+      'https://en.wikipedia.org/wiki/Template:In_the_news',
+      'https://en.wikipedia.org/wiki/Article_B',
+      'https://en.wikipedia.org/wiki/Article_A',
+    ])
+  })
+
+  it('lists every headline of a page of news that all came at once', async () => {
+    serve({ '/v1/intel/news': [headline('A'), headline('B'), headline('C')] })
+    const panel = await render(<WikiPanel />)
+    expect(panel.textContent).toMatch(/headline A1hheadline B1hheadline C1h/)
   })
 
   it('ranks CVEs by EPSS and marks those in the KEV catalog', async () => {
@@ -204,6 +234,83 @@ describe('feed panels', () => {
     expect(rows[1]).toContain('Regional')
   })
 
+  it('shows an outage whose networks are not known', async () => {
+    serve({ '/v1/intel/outages': [outage('1', { asns: null })] })
+    expect(tableRows(await render(<OutagePanel />))).toHaveLength(1)
+  })
+
+  it('tells how much of a country is offline', async () => {
+    serve({
+      '/v1/intel/outages': [
+        outage('1', { locations: ['PY'], networksDownPct: 82 }),
+      ],
+    })
+    const rows = tableRows(await render(<OutagePanel />))
+    expect(rows).toEqual(['PY | 82% | active | 1h'])
+  })
+
+  it('has a short form of what does not fit on a phone in landscape', async () => {
+    serve({
+      '/v1/intel/outages': [
+        outage('1', { locations: ['IR'], networksDownPct: 98 }),
+      ],
+    })
+    const panel = await render(<OutagePanel />)
+    const texts = (length: string): (string | null)[] =>
+      [...panel.querySelectorAll(`[class*=${length}]`)].map(
+        (text) => text.textContent
+      )
+    expect(texts('wide').slice(0, 2)).toEqual(['Started', 'Persia'])
+    expect(texts('narrow')).toEqual(['Ago', 'IR', '98%'])
+  })
+
+  it.each([
+    ['ioda', 'Down', 'https://ioda.inetintel.cc.gatech.edu/dashboard/country'],
+    ['cfradar', 'Cause', 'https://radar.cloudflare.com/outage-center'],
+  ])('credits %s for the outages that it reports', async (name, column, url) => {
+    serve({ '/v1/collectors': [status(name)] })
+    const panel = await render(<OutagePanel />)
+    expect(panel.querySelector('a')?.href).toBe(url)
+    expect(panel.querySelector('thead')?.textContent).toContain(column)
+    expect(panel.querySelector('[class*=dot]')?.className).toMatch(/batch/)
+  })
+
+  it('says what the hijacks need when their feed is off', async () => {
+    const hint = 'Needs a free Cloudflare API token (CF_RADAR_TOKEN)'
+    for (const [collectors, isOff] of [
+      [[status('ioda')], true],
+      [[status('cfradar')], false],
+      [null, false],
+    ] as const) {
+      serve({ '/v1/collectors': collectors })
+      const panel = await render(<BGPHijackPanel />)
+      expect(panel.textContent?.includes(hint)).toBe(isOff)
+      expect(panel.querySelector('table') === null).toBe(isOff)
+    }
+  })
+
+  it('ranks the scan sources and names the period of their numbers', async () => {
+    serve({
+      '/v1/snapshot': {
+        scan_firehose: {
+          ts: ago(HOUR),
+          topips: [
+            { rank: 2, source: '192.0.2.2', reports: 157_503, targets: 8153 },
+            { rank: 1, source: '192.0.2.1', reports: 364_709, targets: 9396 },
+          ],
+        },
+      },
+    })
+    const panel = await render(<DShieldPanel />)
+    expect(tableRows(panel)).toEqual([
+      '192.0.2.1 | 364.7k | 9.4k | ',
+      '192.0.2.2 | 157.5k | 8.2k | ',
+    ])
+    expect(
+      [...panel.querySelectorAll('th')].map((head) => head.textContent)
+    ).toEqual(['Port', 'Hits', 'Src', 'Source · 30d', 'Reports', 'Tgt', 'Tag'])
+  })
+
   it('shows the country of the hijacking network', async () => {
     serve({
       '/v1/intel/hijacks': [
@@ -217,9 +324,89 @@ describe('feed panels', () => {
   })
 })
 
+describe('a page that stays open', () => {
+  const UNTIL_NEXT_LIST = 5 * MINUTE + SECOND
+
+  const rows = (page: HTMLElement): string[] =>
+    [...page.querySelectorAll('tbody tr, [class*=_row]')].map(
+      (row) => row.innerHTML
+    )
+
+  it.each([
+    [
+      'two earthquakes turned out to be one',
+      '/v1/intel/quakes',
+      <EarthquakePanel key="quakes" />,
+      [quake('aka2026zmlkgb', 4.1), quake('us7000u8i9', 4)],
+      [quake('us7000u8i9', 4)],
+    ],
+    [
+      'the outages come from another source',
+      '/v1/intel/outages',
+      <OutagePanel key="outages" />,
+      [outage('ioda-PY-1', { startDate: ago(5 * HOUR), networksDownPct: 82 })],
+      [outage('550', { reason: 'POWER_OUTAGE' })],
+    ],
+    [
+      'a headline got another article',
+      '/v1/intel/news',
+      <WikiPanel key="news" />,
+      [headline('A', { slug: 'October_attacks' }), headline('B')],
+      [headline('A', { slug: 'Houthi_attacks' }), headline('B')],
+    ],
+  ])('is like a new one after %s', async (_, url, panel, before, after) => {
+    serve({ [url]: before })
+    const open = await render(panel)
+    expect(rows(open)).toHaveLength(before.length)
+    serve({ [url]: after })
+    await advance(UNTIL_NEXT_LIST)
+    const shown = rows(open)
+
+    await act(async () => emptyStores())
+    expect(shown).toEqual(rows(await render(panel)))
+    expect(shown).toHaveLength(after.length)
+  })
+
+  it('keeps its rows when an answer is not a list', async () => {
+    serve({ '/v1/intel/quakes': [quake('us7000u8i9', 4)] })
+    const open = await render(<EarthquakePanel />)
+    serve({ '/v1/intel/quakes': '<!DOCTYPE html>' })
+    await advance(UNTIL_NEXT_LIST)
+    expect(tableRows(open)).toHaveLength(1)
+  })
+
+  it.each([
+    ['after a while', 0],
+    ['on a page that has been open for days', 500],
+  ])('keeps a CVE from last week whose score rose today, %s', async (_, seen) => {
+    const fullList = Array.from({ length: 200 }, (_, i) =>
+      cve(`CVE-2026-${1000 + i}`, { EPSSPercentile: 0.5 })
+    )
+    serve({ '/v1/intel/cves': fullList })
+    const open = await render(<CVEVelocityPanel />)
+    await act(async () => {
+      for (let i = 0; i < seen; i++) {
+        useCveStore.getState().push(
+          cve(`CVE-2026-${2000 + i}`, {
+            LastModified: ago(2 * DAY),
+            EPSSPercentile: 0.5,
+          }) as CveEvent
+        )
+      }
+    })
+    const risen = cve('CVE-2026-1', {
+      LastModified: ago(7 * DAY),
+      EPSSPercentile: 0.97,
+    })
+    await act(async () => useCveStore.getState().push(risen as CveEvent))
+    await advance(UNTIL_NEXT_LIST)
+    expect(tableRows(open)[0]).toContain('CVE-2026-1 |')
+  })
+})
+
 describe('staleness', () => {
-  const dot = (page: HTMLElement): string =>
-    page.querySelector('[class*=dot]')?.className ?? ''
+  const dot = (page: Element | undefined): string =>
+    page?.querySelector('[class*=dot]')?.className ?? ''
 
   const footerEntry = (page: HTMLElement, label: string): Element | undefined =>
     [...page.querySelectorAll('[class*=entry]')].find((entry) =>
@@ -249,6 +436,51 @@ describe('staleness', () => {
     const nvd = footerEntry(footer, 'NVD')
     expect(nvd?.textContent).toBe('NVD24h')
     expect(nvd?.innerHTML).toMatch(/stale/)
+  })
+
+  it('shows in the footer which polled feed is failing', async () => {
+    const feeds = {
+      cfradar: ['BGP', 'OUTAGE'],
+      cve: ['NVD'],
+      dshield: ['DSHIELD'],
+      gdelt: ['GDELT'],
+      kev: ['KEV'],
+      ransomware: ['RANSOM'],
+      swpc: ['SWPC'],
+      usgs: ['USGS'],
+      wikipedia: ['WIKI'],
+    }
+    const looks = async (stale: boolean): Promise<string[]> => {
+      serve({
+        '/v1/collectors': Object.keys(feeds).map((name) =>
+          status(name, { stale })
+        ),
+      })
+      const footer = await render(<StatusFooter />)
+      return Object.values(feeds)
+        .flat()
+        .map((label) => dot(footerEntry(footer, label)))
+    }
+    for (const look of await looks(false)) expect(look).toMatch(/batch/)
+    for (const look of await looks(true)) expect(look).toMatch(/stale/)
+  })
+
+  it('marks the polled feeds that fail, and not those that are off', async () => {
+    serve({
+      '/v1/collectors': [status('gdelt', { stale: true }), status('usgs')],
+    })
+    const footer = await render(<StatusFooter />)
+    const failing = [...footer.querySelectorAll('[class*=failing]')]
+    expect(failing.map((entry) => entry.textContent)).toEqual(['GDELT1m'])
+  })
+
+  it('shows outages without a token as fresh, and hijacks as missing', async () => {
+    serve({ '/v1/collectors': [status('ioda')] })
+    const footer = await render(<StatusFooter />)
+    expect(footerEntry(footer, 'OUTAGE')?.textContent).toBe('OUTAGE1m')
+    expect(dot(footerEntry(footer, 'OUTAGE'))).toMatch(/batch/)
+    expect(footerEntry(footer, 'BGP')?.textContent).toBe('BGP—')
+    expect(dot(footerEntry(footer, 'BGP'))).toMatch(/stale/)
   })
 
   it('marks every polled feed stale when the backend stops answering', async () => {

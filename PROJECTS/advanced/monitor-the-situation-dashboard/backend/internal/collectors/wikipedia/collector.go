@@ -6,6 +6,7 @@ package wikipedia
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -15,10 +16,12 @@ import (
 const (
 	Name                = "wikipedia"
 	defaultWikiInterval = 5 * time.Minute
+	maxPageAge          = 7 * 24 * time.Hour
 )
 
 type Fetcher interface {
 	Fetch(ctx context.Context) (Response, error)
+	FetchEditTime(ctx context.Context, revID int64) (time.Time, error)
 }
 
 type Repository interface {
@@ -79,20 +82,31 @@ func (c *Collector) Run(ctx context.Context) error {
 }
 
 func (c *Collector) tick(ctx context.Context) {
-	resp, err := c.cfg.Fetcher.Fetch(ctx)
+	emitted, err := c.poll(ctx)
 	if err != nil {
-		c.logger.Warn("wikipedia fetch", "err", err)
+		c.logger.Warn("wikipedia poll", "err", err)
 		c.cfg.State.RecordError(ctx, Name, err.Error())
 		return
 	}
+	c.cfg.State.RecordSuccess(ctx, Name, emitted)
+}
 
+// The page always has headlines. If there seem to be none, its layout has
+// changed.
+func (c *Collector) poll(ctx context.Context) (int64, error) {
 	now := time.Now().UTC()
-	changed, err := c.cfg.Repo.StoreRevision(
-		ctx, resp.RevID, headlines(ParseEntries(resp.HTML), now))
+	resp, err := c.cfg.Fetcher.Fetch(ctx)
 	if err != nil {
-		c.logger.Warn("wikipedia store", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		return
+		return 0, err
+	}
+	entries := ParseEntries(resp.HTML)
+	if len(entries) == 0 {
+		return 0, fmt.Errorf("wiki revision %d: no headlines", resp.RevID)
+	}
+	changed, err := c.cfg.Repo.StoreRevision(
+		ctx, resp.RevID, headlines(entries, now))
+	if err != nil {
+		return 0, err
 	}
 	for _, headline := range changed {
 		body, _ := json.Marshal(headline)
@@ -103,7 +117,23 @@ func (c *Collector) tick(ctx context.Context) {
 			Payload:   json.RawMessage(body),
 		})
 	}
-	c.cfg.State.RecordSuccess(ctx, Name, int64(len(changed)))
+	return int64(len(changed)), c.checkAge(ctx, resp.RevID, now)
+}
+
+func (c *Collector) checkAge(
+	ctx context.Context,
+	revID int64,
+	now time.Time,
+) error {
+	editedAt, err := c.cfg.Fetcher.FetchEditTime(ctx, revID)
+	if err != nil {
+		return err
+	}
+	if now.Sub(editedAt) > maxPageAge {
+		return fmt.Errorf("wiki revision %d: no edit since %s",
+			revID, editedAt.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // The page lists the newest headline first and gives no times. So each one

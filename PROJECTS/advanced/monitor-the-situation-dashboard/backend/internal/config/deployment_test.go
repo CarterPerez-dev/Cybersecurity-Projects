@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/file"
@@ -68,13 +70,37 @@ func TestLoad_RejectsAnUnknownEnvironment(t *testing.T) {
 	require.ErrorContains(t, err, "APP_ENVIRONMENT")
 }
 
-func TestLoad_LeavesRadarOutWithoutAToken(t *testing.T) {
+func TestLoad_TakesOutagesFromRadarOnlyWithAToken(t *testing.T) {
 	setBackendEnv(t, prodStack)
-	for token, isEnabled := range map[string]bool{"": false, "token": true} {
+	for token, hasRadar := range map[string]bool{"": false, "token": true} {
 		t.Setenv("CF_RADAR_TOKEN", token)
 		cfg, err := config.Load(configPath)
 		require.NoError(t, err)
-		require.Equal(t, isEnabled, cfg.Collectors.CFRadar.Enabled)
+		require.Equal(t, hasRadar, cfg.Collectors.CFRadar.Enabled)
+		require.Equal(t, !hasRadar, cfg.Collectors.IODA.Enabled)
+	}
+}
+
+func TestLoad_CanTurnThePricesOff(t *testing.T) {
+	setBackendEnv(t, prodStack)
+	for _, isEnabled := range []bool{true, false} {
+		t.Setenv("COINBASE_ENABLED", strconv.FormatBool(isEnabled))
+		cfg, err := config.Load(configPath)
+		require.NoError(t, err)
+		require.Equal(t, isEnabled, cfg.Collectors.Coinbase.Enabled)
+	}
+}
+
+func TestLoad_PollsNoProviderMoreOftenThanItAllows(t *testing.T) {
+	for _, stack := range []string{prodStack, devStack} {
+		setBackendEnv(t, stack)
+		cfg, err := config.Load(configPath)
+		require.NoError(t, err)
+		collectors := cfg.Collectors
+		require.GreaterOrEqual(t, collectors.Ransomware.Interval,
+			30*time.Minute, "https://www.ransomware.live/t&c, section 4")
+		require.GreaterOrEqual(t, collectors.ISS.TLEInterval,
+			2*time.Hour, "https://celestrak.org/usage-policy.php")
 	}
 }
 

@@ -4,11 +4,14 @@
 package coinbase_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -74,14 +77,18 @@ func (fs *fakeServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	<-ctx.Done()
+	<-conn.CloseRead(ctx).Done()
 }
+
+var sentAt = regexp.MustCompile(`"timestamp": "[^"]+"`)
 
 func loadFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	b, err := os.ReadFile("testdata/" + name)
+	recorded, err := os.ReadFile("testdata/" + name)
 	require.NoError(t, err)
-	return b
+	require.Regexp(t, sentAt, string(recorded))
+	return sentAt.ReplaceAll(recorded, fmt.Appendf(nil,
+		`"timestamp": %q`, time.Now().UTC().Format(time.RFC3339Nano)))
 }
 
 func TestClient_DialSubscribesTickerAndHeartbeats(t *testing.T) {
@@ -111,7 +118,7 @@ func TestClient_DialSubscribesTickerAndHeartbeats(t *testing.T) {
 	require.Equal(t, coinbase.FrameTypeTicker, frame.Kind)
 	require.Len(t, frame.Tickers, 1)
 	require.Equal(t, "BTC-USD", frame.Tickers[0].ProductID)
-	require.Equal(t, "42163.45", frame.Tickers[0].Price.String())
+	require.Equal(t, "60000.49", frame.Tickers[0].Price.String())
 
 	require.Eventually(t, func() bool {
 		recv := fs.Received()
@@ -137,31 +144,50 @@ func TestClient_DialSubscribesTickerAndHeartbeats(t *testing.T) {
 	}, time.Second, 20*time.Millisecond)
 }
 
-func TestClient_DecodeSnapshotFrameYieldsAllTickers(t *testing.T) {
-	fs := newFakeServer(t,
-		loadFixture(t, "subscriptions.json"),
-		loadFixture(t, "snapshot.json"),
-	)
-
-	d := coinbase.NewWSDialer(coinbase.DialerConfig{
-		URL:        fs.URL(),
-		ProductIDs: []string{"BTC-USD", "ETH-USD"},
-	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+func readFirstFrame(t *testing.T, frame []byte) (coinbase.Frame, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-
-	conn, err := d.Dial(ctx)
+	conn, err := coinbase.NewWSDialer(coinbase.DialerConfig{
+		URL: newFakeServer(t, frame).URL(),
+	}).Dial(ctx)
 	require.NoError(t, err)
 	defer conn.Close()
+	return conn.ReadFrame(ctx)
+}
 
-	for {
-		frame, err := conn.ReadFrame(ctx)
+func TestClient_ReadsEveryTickerOfASnapshot(t *testing.T) {
+	one := loadFixture(t, "snapshot.json")
+	const ticker = `{"product_id":"ETH-USD","price":"3000","volume_24_h":"9"}`
+	two := bytes.Replace(one,
+		[]byte(`"tickers": [`), []byte(`"tickers": [`+ticker+`,`), 1)
+	for want, answer := range map[string][]byte{
+		"BTC-USD 60000.5":               one,
+		"ETH-USD 3000, BTC-USD 60000.5": two,
+	} {
+		frame, err := readFirstFrame(t, answer)
 		require.NoError(t, err)
-		if frame.Kind == coinbase.FrameTypeSnapshot {
-			require.Len(t, frame.Tickers, 2)
-			return
+		require.Equal(t, coinbase.FrameTypeSnapshot, frame.Kind)
+		tickers := []string{}
+		for _, tk := range frame.Tickers {
+			tickers = append(tickers, tk.ProductID+" "+tk.Price.String())
 		}
+		require.Equal(t, want, strings.Join(tickers, ", "))
+	}
+}
+
+func TestClient_ATickerWithoutProductPriceOrVolumeIsUnusable(t *testing.T) {
+	usual := string(loadFixture(t, "ticker.json"))
+	for complete, incomplete := range map[string]string{
+		`"product_id"`:        `"product"`,
+		`"price"`:             `"last_price"`,
+		`"price": "60000.49"`: `"price": "0"`,
+		`"volume_24_h"`:       `"volume"`,
+	} {
+		_, err := readFirstFrame(t,
+			[]byte(strings.ReplaceAll(usual, complete, incomplete)))
+		require.ErrorIs(t, err, coinbase.ErrFrameUnusable, incomplete)
+		require.ErrorContains(t, err, incomplete)
 	}
 }
 

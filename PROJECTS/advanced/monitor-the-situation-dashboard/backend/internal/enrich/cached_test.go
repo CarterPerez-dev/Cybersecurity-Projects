@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -59,7 +60,8 @@ func TestCached_AsksTheServiceOncePerAddress(t *testing.T) {
 	require.Equal(t, 2, asked["192.0.2.1"])
 }
 
-func TestCached_ForgetsVerdictsAfterAWhile(t *testing.T) {
+func TestCached_KeepsEveryAnswerForAWeek(t *testing.T) {
+	const week = 7 * 24 * time.Hour
 	errUnknown := errors.New("unknown")
 	rdb := testdb.Redis(t)
 	cached := enrich.NewCached(rdb, "test:",
@@ -74,6 +76,6 @@ func TestCached_ForgetsVerdictsAfterAWhile(t *testing.T) {
 		_, _ = cached.Lookup(t.Context(), ip)
 		ttl, err := rdb.TTL(t.Context(), "test:"+ip).Result()
 		require.NoError(t, err)
-		require.Positive(t, ttl, ip)
+		require.InDelta(t, week, ttl, float64(time.Minute), ip)
 	}
 }

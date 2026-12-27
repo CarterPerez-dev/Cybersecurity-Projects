@@ -7,7 +7,7 @@ import { createFeedStore, timestamp } from './feed'
 const NEWS_CAP = 50
 
 export const useNewsStore = createFeedStore<WikiItn>({
-  keyOf: (headline) => headline.slug,
+  keyOf: (headline) => headline.id,
   timeOf: (headline) => timestamp(headline.occurred_at),
   cap: NEWS_CAP,
 })

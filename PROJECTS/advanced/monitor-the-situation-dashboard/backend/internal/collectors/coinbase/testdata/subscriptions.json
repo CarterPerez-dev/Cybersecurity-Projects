@@ -1,9 +1,13 @@
 {
   "channel": "subscriptions",
-  "client_id": "",
-  "timestamp": "2026-05-01T22:29:59.000Z",
-  "sequence_num": 0,
+  "timestamp": "2026-12-27T05:25:26.760021885Z",
+  "sequence_num": 3,
   "events": [
-    {"subscriptions": {"ticker": ["BTC-USD","ETH-USD"], "heartbeats": [""]}}
+    {
+      "subscriptions": {
+        "heartbeats": ["heartbeats"],
+        "ticker": ["BTC-USD", "ETH-USD"]
+      }
+    }
   ]
 }

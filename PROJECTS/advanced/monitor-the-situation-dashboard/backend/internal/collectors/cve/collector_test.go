@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,11 +68,11 @@ func (s *stubNVD) Publish(
 		LastModified: cve.NVDTime{Time: modified},
 	}}
 	if score > 0 {
-		v.CVE.Metrics.CVSSv31 = []cve.NVDMetricEntry{{
+		v.CVE.Metrics = &cve.NVDMetrics{CVSSv31: []cve.NVDMetricEntry{{
 			CVSSData: cve.NVDCVSSData{
 				BaseScore: score, BaseSeverity: "CRITICAL",
 			},
-		}}
+		}}}
 	}
 	s.cves = append([]cve.NVDVulnRoot{v}, s.cves...)
 }
@@ -81,6 +83,7 @@ type stubEPSS struct {
 	mu     sync.Mutex
 	scores map[string]cve.EPSSScore
 	asked  []string
+	maxIDs int
 }
 
 func (s *stubEPSS) LookupBatch(
@@ -96,8 +99,17 @@ func (s *stubEPSS) LookupBatch(
 		s.failures--
 		return nil, errors.New("first.org is down")
 	}
+	if s.maxIDs > 0 && len(ids) > s.maxIDs {
+		return nil, errors.New("first.org refuses long requests")
+	}
 	s.asked = append(s.asked, ids...)
 	return s.scores, nil
+}
+
+func (s *stubEPSS) AnswerLongRequests() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.maxIDs = 0
 }
 
 func (s *stubEPSS) Publish(percentiles map[string]float64) {
@@ -151,27 +163,50 @@ type stubState struct {
 	mu        sync.Mutex
 	successes int
 	failures  []string
+	outcomes  string
 }
 
 func (s *stubState) RecordSuccess(context.Context, string, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.successes++
+	s.outcomes += "S"
 }
 
 func (s *stubState) RecordError(ctx context.Context, _, errMsg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if ctx.Err() != nil {
 		return
 	}
+	s.failures = append(s.failures, errMsg)
+	s.outcomes += "F"
+}
+
+func (s *stubState) HasFailedWith(reason string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.failures = append(s.failures, errMsg)
+	return slices.ContainsFunc(s.failures, func(failure string) bool {
+		return strings.Contains(failure, reason)
+	})
 }
 
 func (s *stubState) Polls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.successes + len(s.failures)
+}
+
+func (s *stubState) Successes() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.successes
+}
+
+func (s *stubState) Outcomes() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.outcomes
 }
 
 func runUntil(t *testing.T, cfg cve.CollectorConfig, done func() bool) {
@@ -257,7 +292,7 @@ func TestCollector_CatchesUpAfterMonths(t *testing.T) {
 	store(t, repo, "CVE-2025-0001", now.AddDate(0, 0, -300))
 	nvd := &stubNVD{}
 	for id, days := range map[string]int{
-		"CVE-2025-0002": 290, "CVE-2025-0003": 100, "CVE-2026-0001": 1,
+		"CVE-2025-0002": 290, "CVE-2025-0003": 100, "CVE-2026-0001": 0,
 	} {
 		modified := now.AddDate(0, 0, -days)
 		nvd.Publish(id, modified, modified, 0)
@@ -267,17 +302,59 @@ func TestCollector_CatchesUpAfterMonths(t *testing.T) {
 	runUntil(t, cve.CollectorConfig{
 		Interval: time.Hour,
 		NVD:      nvd,
-		EPSS:     &stubEPSS{},
+		EPSS:     &stubEPSS{failures: 1},
 		Repo:     repo,
 		Emitter:  &stubEmitter{},
 		State:    state,
 	}, func() bool { return state.Polls() == 1 })
 
+	require.Equal(t, []string{"first.org is down"}, state.failures)
 	stored, err := repo.RecentByLastModified(t.Context(), 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"CVE-2026-0001", "CVE-2025-0003", "CVE-2025-0002", "CVE-2025-0001",
 	}, ids(stored))
+}
+
+func TestCollector_ADayWithoutAChangeAtNVDIsAnError(t *testing.T) {
+	now := time.Now().UTC()
+	old := now.Add(-25 * time.Hour)
+	for name, tc := range map[string]struct {
+		newest  time.Time
+		failure string
+	}{
+		"a change in the last day": {newest: now.Add(-23 * time.Hour)},
+		"the same CVE as yesterday": {
+			newest:  old,
+			failure: "nvd: no change since " + old.Format(time.RFC3339),
+		},
+		"no CVE at all": {
+			failure: "nvd: no change since 0001-01-01T00:00:00Z",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := cve.NewRepo(testdb.New(t))
+			nvd, state := &stubNVD{}, &stubState{}
+			if !tc.newest.IsZero() {
+				store(t, repo, "CVE-2026-0001", tc.newest)
+				nvd.Publish("CVE-2026-0001", tc.newest, tc.newest, 5.0)
+			}
+			runUntil(t, cve.CollectorConfig{
+				Interval: time.Hour,
+				NVD:      nvd,
+				EPSS:     &stubEPSS{},
+				Repo:     repo,
+				Emitter:  &stubEmitter{},
+				State:    state,
+			}, func() bool { return state.Polls() == 1 })
+
+			if tc.failure == "" {
+				require.Equal(t, 1, state.successes)
+			} else {
+				require.Equal(t, []string{tc.failure}, state.failures)
+			}
+		})
+	}
 }
 
 type failingRepo struct {
@@ -437,6 +514,80 @@ func TestCollector_RefreshesTheScoresOfRecentCVEs(t *testing.T) {
 	require.Len(t, stored, 3)
 	require.InDelta(t, 0.4, *stored[1].EPSSPercentile, 0.0001)
 	require.Nil(t, stored[2].EPSSPercentile)
+}
+
+func TestCollector_AFailedRefreshIsAnErrorUntilOneSucceeds(t *testing.T) {
+	repo := cve.NewRepo(testdb.New(t))
+	now := time.Now().UTC()
+	store(t, repo, "CVE-2026-0001", now.AddDate(0, 0, -2))
+	store(t, repo, "CVE-2026-0002", now.AddDate(0, 0, -29))
+	nvd := &stubNVD{}
+	nvd.Publish("CVE-2026-0003", now.Add(-time.Hour), now.Add(-time.Hour), 9.8)
+	epss := &stubEPSS{maxIDs: 1, scores: scores(map[string]float64{
+		"CVE-2026-0002": 0.4, "CVE-2026-0003": 0.5,
+	})}
+	state := &stubState{}
+
+	runUntil(t, cve.CollectorConfig{
+		Interval: 10 * time.Millisecond,
+		NVD:      nvd,
+		EPSS:     epss,
+		Repo:     repo,
+		Emitter:  &stubEmitter{},
+		State:    state,
+	}, func() bool {
+		if strings.Count(state.Outcomes(), "F") >= 4 {
+			epss.AnswerLongRequests()
+		}
+		return strings.Contains(state.Outcomes(), "FS")
+	})
+
+	require.Contains(t,
+		state.failures, "epss refresh: first.org refuses long requests")
+	require.Regexp(t, `^S*F{4,}S+$`, state.outcomes)
+	stored, err := repo.RecentByLastModified(t.Context(), 5)
+	require.NoError(t, err)
+	require.Equal(t, "CVE-2026-0002", stored[2].CveID)
+	require.InDelta(t, 0.4, *stored[2].EPSSPercentile, 0.0001)
+}
+
+func TestCollector_ReportsThePollAndTheRefreshIfBothFail(t *testing.T) {
+	repo := cve.NewRepo(testdb.New(t))
+	store(t, repo, "CVE-2026-0001", time.Now().UTC().AddDate(0, 0, -2))
+	state := &stubState{}
+
+	runUntil(t, cve.CollectorConfig{
+		Interval: 10 * time.Millisecond,
+		NVD:      &stubNVD{failures: math.MaxInt},
+		EPSS:     &stubEPSS{failures: math.MaxInt},
+		Repo:     repo,
+		Emitter:  &stubEmitter{},
+		State:    state,
+	}, func() bool { return state.HasFailedWith("first.org is down") })
+
+	require.Contains(t,
+		state.failures, "nvd is down\nepss refresh: first.org is down")
+}
+
+func TestCollector_MissingScoresAreAnErrorButHoldUpNoCVE(t *testing.T) {
+	now := time.Now().UTC()
+	nvd := &stubNVD{}
+	nvd.Publish("CVE-2026-0001", now.Add(-time.Hour), now.Add(-time.Hour), 9.8)
+	epss := &stubEPSS{failures: 5}
+	emitter, state := &stubEmitter{}, &stubState{}
+
+	runUntil(t, cve.CollectorConfig{
+		Interval: 10 * time.Millisecond,
+		NVD:      nvd,
+		EPSS:     epss,
+		Repo:     cve.NewRepo(testdb.New(t)),
+		Emitter:  emitter,
+		State:    state,
+	}, func() bool { return state.Successes() > 0 })
+
+	require.Equal(t, []string{"CVE-2026-0001"}, emitter.IDs(t))
+	require.True(t, state.HasFailedWith("first.org is down"))
+	require.Zero(t, epss.failures)
 }
 
 func TestCollector_NVDFetchErrorRecordsState(t *testing.T) {

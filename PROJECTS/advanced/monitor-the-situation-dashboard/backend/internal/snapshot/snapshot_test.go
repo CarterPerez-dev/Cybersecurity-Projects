@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -72,6 +74,31 @@ func TestStore_PutLatestAndGetAll(t *testing.T) {
 	var hb map[string]string
 	require.NoError(t, json.Unmarshal(all[string(events.TopicHeartbeat)], &hb))
 	require.Equal(t, "2026-05-01T00:00:00Z", hb["ts"])
+}
+
+func TestHandler_SendsOnlyWhatThePageShowsOfAVictim(t *testing.T) {
+	const beat = `{"ts":"2026-12-26T14:15:00Z"}`
+	store := snapshot.NewStore(startRedis(t))
+	require.NoError(t, store.PutLatest(t.Context(),
+		events.TopicHeartbeat, json.RawMessage(beat)))
+
+	for stored, want := range map[string]string{
+		`{"post_title":"Acme","group_name":"qilin","country":"US",
+		  "discovered":"2026-12-26T14:13:16Z","activity":"Healthcare",
+		  "website":"acme.example","description":"stolen files"}`: `{
+			"heartbeat":` + beat + `,
+			"ransomware_victim":{"post_title":"Acme","group_name":"qilin",
+				"discovered":"2026-12-26T14:13:16Z","country":"US"}}`,
+		`{"discovered":"yesterday"}`: `{"heartbeat":` + beat + `}`,
+	} {
+		require.NoError(t, store.PutLatest(t.Context(),
+			events.TopicRansomwareVictim, json.RawMessage(stored)))
+		w := httptest.NewRecorder()
+		snapshot.NewHandler(store).ServeHTTP(w,
+			httptest.NewRequest(http.MethodGet, "/v1/snapshot", nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		require.JSONEq(t, `{"success":true,"data":`+want+`}`, w.Body.String())
+	}
 }
 
 func startPersister(

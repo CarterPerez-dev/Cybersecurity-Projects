@@ -5,7 +5,6 @@ package ransomware_test
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -19,27 +18,25 @@ func TestRepo_UpsertIsIdempotent(t *testing.T) {
 	repo := ransomware.NewRepo(testdb.New(t))
 	ctx := context.Background()
 
-	row := ransomware.Row{
-		ID:           "id-1",
-		PostTitle:    "Acme Corp",
-		GroupName:    "lockbit",
-		DiscoveredAt: time.Now().UTC(),
-		Country:      "US",
-		Sector:       "Healthcare",
-		Payload:      json.RawMessage(`{}`),
-	}
-	require.NoError(t, repo.Upsert(ctx, row))
-	require.NoError(t, repo.Upsert(ctx, row))
+	acme := victim("Acme Corp", time.Now().UTC())
+	require.NoError(t, repo.Upsert(ctx, acme))
+	require.NoError(t, repo.Upsert(ctx, acme))
 
-	known, err := repo.KnownIDs(ctx, []string{"id-1", "id-2"})
+	known, err := repo.KnownIDs(ctx, []string{acme.ID(), "id-2"})
 	require.NoError(t, err)
-	require.Equal(t, map[string]bool{"id-1": true}, known)
+	require.Equal(t, map[string]bool{acme.ID(): true}, known)
+	stored, err := repo.Recent(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
 }
 
-func TestRepo_KnownIDsHandlesEmptySlice(t *testing.T) {
+func TestRepo_HandlesNoVictims(t *testing.T) {
 	repo := ransomware.NewRepo(testdb.New(t))
 
-	out, err := repo.KnownIDs(context.Background(), nil)
+	known, err := repo.KnownIDs(context.Background(), nil)
 	require.NoError(t, err)
-	require.Empty(t, out)
+	require.Empty(t, known)
+	stored, err := repo.Recent(context.Background(), 10)
+	require.NoError(t, err)
+	require.Equal(t, []ransomware.Victim{}, stored)
 }

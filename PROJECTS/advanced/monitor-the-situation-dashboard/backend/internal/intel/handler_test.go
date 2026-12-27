@@ -17,6 +17,8 @@ import (
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cve"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/kev"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ransomware"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/wikipedia"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/intel"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
@@ -102,6 +104,58 @@ func TestHandler_CVEVelocityCountsEveryStoredCVE(t *testing.T) {
 	require.Equal(t, 150, velocity.Hourly[23])
 }
 
+func TestHandler_ListsTheNewestOutagesFirst(t *testing.T) {
+	repo := outage.NewRepo(testdb.New(t), "ioda")
+	now := time.Now().UTC().Truncate(time.Second)
+	outages := []outage.Outage{}
+	for i := range 3 {
+		o := outage.Outage{
+			ID:              fmt.Sprintf("ioda-PY-%d", i),
+			StartDate:       now.Add(-time.Duration(i) * time.Hour),
+			Locations:       []string{"PY"},
+			ASNs:            []int64{},
+			NetworksDownPct: 82,
+		}
+		require.NoError(t, repo.Upsert(t.Context(), o))
+		outages = append(outages, o)
+	}
+
+	var listed []outage.Outage
+	get(t, intel.NewHandler(intel.HandlerConfig{Outages: repo}),
+		"/intel/outages?limit=2", &listed)
+	require.Equal(t, outages[:2], listed)
+}
+
+func TestHandler_SendsOnlyWhatThePageShowsOfAVictim(t *testing.T) {
+	db := testdb.New(t)
+	_, err := db.Exec(`
+		INSERT INTO ransomware_victims
+			(id, post_title, group_name, discovered_at, country, sector, payload)
+		SELECT n, 'victim ' || n, 'qilin',
+		       timestamptz '2026-12-26 12:00Z' - make_interval(hours => n),
+		       'US', 'Healthcare',
+		       '{"post_title": "x", "website": "https://example.com",
+		         "activity": "Healthcare", "description": "stolen files"}'
+		  FROM generate_series(1, 120) n`)
+	require.NoError(t, err)
+
+	var victims []map[string]string
+	get(t, intel.NewHandler(intel.HandlerConfig{
+		Ransomware: ransomware.NewRepo(db),
+	}), "/intel/ransomware?limit=500", &victims)
+	require.Len(t, victims, 100)
+	for i, victim := range victims {
+		discovered := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC).
+			Add(-time.Duration(i+1) * time.Hour)
+		require.Equal(t, map[string]string{
+			"post_title": fmt.Sprintf("victim %d", i+1),
+			"group_name": "qilin",
+			"discovered": discovered.Format(time.RFC3339),
+			"country":    "US",
+		}, victim)
+	}
+}
+
 func TestHandler_NewsListsTheNewestHeadlinesFirst(t *testing.T) {
 	db := testdb.New(t)
 	repo := wikipedia.NewRepo(db)
@@ -124,7 +178,11 @@ func TestHandler_NewsListsTheNewestHeadlinesFirst(t *testing.T) {
 	var news []wikipedia.Headline
 	get(t, intel.NewHandler(intel.HandlerConfig{News: repo}),
 		"/intel/news?limit=2", &news)
+	require.Len(t, news, 2)
+	require.NotEqual(t, news[0].ID, news[1].ID)
 	for i := range news {
+		require.NotEmpty(t, news[i].ID)
+		news[i].ID = ""
 		news[i].OccurredAt = news[i].OccurredAt.UTC()
 	}
 	require.Equal(t, headlines[:2], news)

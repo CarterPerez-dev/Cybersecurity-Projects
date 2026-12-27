@@ -1,7 +1,13 @@
 // ©AngelaMos | 2026
 // StatusFooter.tsx
 
-import { type FeedStatus, useCollectors } from '@/api/hooks'
+import {
+  type FeedStatus,
+  type OutageSource,
+  useCollectors,
+  useHasPrices,
+  useOutageSource,
+} from '@/api/hooks'
 import type { CollectorName } from '@/api/types'
 import { useNow } from '@/lib/useNow'
 import { type SourceKey, useFreshness } from '@/stores/freshness'
@@ -17,6 +23,7 @@ interface LiveSource {
   label: string
   staleAfterMs: number
   hint: string
+  isPrice?: boolean
 }
 
 interface PolledSource {
@@ -37,12 +44,14 @@ const LIVE_SOURCES: readonly LiveSource[] = [
     label: 'BTC',
     staleAfterMs: 90_000,
     hint: 'Coinbase WS · real-time',
+    isPrice: true,
   },
   {
     key: 'eth',
     label: 'ETH',
     staleAfterMs: 90_000,
     hint: 'Coinbase WS · real-time',
+    isPrice: true,
   },
   {
     key: 'iss',
@@ -52,17 +61,23 @@ const LIVE_SOURCES: readonly LiveSource[] = [
   },
 ] as const
 
-const POLLED_SOURCES: readonly PolledSource[] = [
+const OUTAGE_HINTS: Record<OutageSource, string> = {
+  cfradar: 'Cloudflare Radar',
+  ioda: 'Georgia Tech IODA',
+}
+
+const polledSources = (outages: OutageSource): readonly PolledSource[] => [
   { collector: 'swpc', label: 'SWPC', hint: 'NOAA SWPC' },
   { collector: 'usgs', label: 'USGS', hint: 'USGS earthquake feed' },
-  { collector: 'cve', label: 'NVD', hint: 'NVD CVE 2.0' },
+  { collector: 'cve', label: 'NVD', hint: 'NVD CVE 2.0 + FIRST EPSS' },
   { collector: 'kev', label: 'KEV', hint: 'CISA KEV catalog' },
   { collector: 'ransomware', label: 'RANSOM', hint: 'ransomware.live' },
   { collector: 'cfradar', label: 'BGP', hint: 'Cloudflare Radar' },
-  { collector: 'cfradar', label: 'OUTAGE', hint: 'Cloudflare Radar' },
+  { collector: outages, label: 'OUTAGE', hint: OUTAGE_HINTS[outages] },
   { collector: 'dshield', label: 'DSHIELD', hint: 'DShield / ISC SANS' },
   { collector: 'wikipedia', label: 'WIKI', hint: 'Wikipedia ITN' },
-] as const
+  { collector: 'gdelt', label: 'GDELT', hint: 'GDELT news themes' },
+]
 
 const MS_PER_S = 1_000
 const S_PER_M = 60
@@ -71,6 +86,8 @@ const S_PER_H = 3_600
 export function StatusFooter(): React.ReactElement | null {
   const ts = useFreshness((s) => s.ts)
   const statusOf = useCollectors()
+  const outageSource = useOutageSource()
+  const hasPrices = useHasPrices()
   const isPresentation = useUIStore((s) => s.presentationMode)
   const now = useNow(TICK_MS)
 
@@ -83,10 +100,10 @@ export function StatusFooter(): React.ReactElement | null {
         ·
       </span>
       <span className={styles.list}>
-        {LIVE_SOURCES.map((src) => (
+        {LIVE_SOURCES.filter((src) => hasPrices || !src.isPrice).map((src) => (
           <LiveEntry key={src.label} src={src} last={ts[src.key]} now={now} />
         ))}
-        {POLLED_SOURCES.map((src) => (
+        {polledSources(outageSource).map((src) => (
           <PolledEntry
             key={src.label}
             src={src}
@@ -154,7 +171,9 @@ function PolledEntry({ src, status, now }: PolledEntryProps): React.ReactElement
       ? src.hint
       : `${src.hint} · polls every ${fmtAge(intervalSeconds * MS_PER_S)}`
   return (
-    <span className={styles.entry}>
+    <span
+      className={isStale ? `${styles.entry} ${styles.failing}` : styles.entry}
+    >
       <span
         className={`${styles.dot} ${isStale === false ? styles.batch : styles.stale}`}
         aria-hidden

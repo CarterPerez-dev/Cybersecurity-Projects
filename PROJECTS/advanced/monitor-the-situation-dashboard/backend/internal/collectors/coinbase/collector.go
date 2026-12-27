@@ -150,16 +150,12 @@ func (c *Collector) handleConn(ctx context.Context, conn *Conn) error {
 			case FrameTypeUnknown, FrameTypeSubscriptions, FrameTypeHeartbeats:
 				return nil
 			case FrameTypeTicker, FrameTypeSnapshot:
-				ts := f.Timestamp.UTC()
-				if ts.IsZero() {
-					ts = time.Now().UTC()
-				}
 				for _, tk := range f.Tickers {
 					tick := Tick{
 						Symbol:    tk.ProductID,
-						TS:        ts,
+						TS:        f.Timestamp.UTC(),
 						Price:     tk.Price,
-						Volume24h: tk.Volume24h,
+						Volume24h: tk.Volume24h.Decimal,
 					}
 					if closed, _ := agg.Push(tick); closed != nil {
 						failed = c.cfg.Repo.UpsertMinute(hctx, *closed)
@@ -200,6 +196,9 @@ func (c *Collector) handleConn(ctx context.Context, conn *Conn) error {
 		"emit_count", count,
 		"agg_open", aggLen(agg),
 	)
+	if errors.Is(loopErr, ErrFrameUnusable) {
+		c.cfg.State.RecordError(ctx, Name, loopErr.Error())
+	}
 	return loopErr
 }
 

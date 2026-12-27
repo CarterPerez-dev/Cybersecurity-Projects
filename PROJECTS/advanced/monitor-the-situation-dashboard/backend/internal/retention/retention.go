@@ -27,6 +27,7 @@ var rules = []struct {
 	{historyAge, `DELETE FROM alert_history WHERE fired_at < $1`},
 	{historyAge, `DELETE FROM btc_eth_minute WHERE minute < $1`},
 	{historyAge, `DELETE FROM dshield_snapshots WHERE ts < $1`},
+	{historyAge, `DELETE FROM gdelt_counts WHERE file_time < $1`},
 }
 
 func Run(ctx context.Context, db *sqlx.DB, logger *slog.Logger) error {

@@ -16,6 +16,7 @@ export const spaceWeatherDataSchema = z.object({
 export type SpaceWeatherData = z.infer<typeof spaceWeatherDataSchema>
 
 export const wikiItnSchema = z.object({
+  id: z.string(),
   slug: z.string(),
   text: z.string(),
   occurred_at: z.string(),

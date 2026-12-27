@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -22,7 +23,9 @@ const (
 	defaultNVDBreakerWin = 120 * time.Second
 	nvdTimeFormat        = "2006-01-02T15:04:05.000"
 	nvdAPIKeyHeader      = "apiKey"
+	nvdFormat            = "NVD_CVE"
 	nvdResultsPerPage    = 2000
+	severityNone         = "NONE"
 
 	// NVD allows 50 requests in 30 seconds with an API key and 5 without.
 	nvdRate         = 600 * time.Millisecond
@@ -63,6 +66,7 @@ func NewNVDClient(cfg NVDClientConfig) *NVDClient {
 }
 
 type NVDResponse struct {
+	Format          string        `json:"format"`
 	ResultsPerPage  int           `json:"resultsPerPage"`
 	StartIndex      int           `json:"startIndex"`
 	TotalResults    int           `json:"totalResults"`
@@ -74,10 +78,10 @@ type NVDVulnRoot struct {
 }
 
 type NVDCVE struct {
-	ID           string     `json:"id"`
-	Published    NVDTime    `json:"published"`
-	LastModified NVDTime    `json:"lastModified"`
-	Metrics      NVDMetrics `json:"metrics"`
+	ID           string      `json:"id"`
+	Published    NVDTime     `json:"published"`
+	LastModified NVDTime     `json:"lastModified"`
+	Metrics      *NVDMetrics `json:"metrics"`
 }
 
 type NVDTime struct {
@@ -143,6 +147,13 @@ func (c *NVDClient) Fetch(
 		if err := c.hx.GetJSON(ctx, pathNVDCVE2, q, &pageResp); err != nil {
 			return NVDResponse{}, fmt.Errorf("nvd fetch page %d: %w", page, err)
 		}
+		if pageResp.Format != nvdFormat {
+			return NVDResponse{}, fmt.Errorf(
+				"nvd fetch page %d: format %q", page, pageResp.Format)
+		}
+		if err := checkCVEs(pageResp.Vulnerabilities); err != nil {
+			return NVDResponse{}, fmt.Errorf("nvd fetch page %d: %w", page, err)
+		}
 		combined.Vulnerabilities = append(
 			combined.Vulnerabilities,
 			pageResp.Vulnerabilities...,
@@ -150,11 +161,14 @@ func (c *NVDClient) Fetch(
 		combined.TotalResults = pageResp.TotalResults
 
 		fetched := len(pageResp.Vulnerabilities)
-		if fetched == 0 {
-			break
-		}
 		startIdx += fetched
-		if startIdx >= pageResp.TotalResults {
+		hasAll := startIdx >= pageResp.TotalResults
+		if fetched > pageResp.TotalResults || fetched == 0 && !hasAll {
+			return NVDResponse{}, fmt.Errorf(
+				"nvd fetch page %d: %d of %d CVEs",
+				page, startIdx, pageResp.TotalResults)
+		}
+		if hasAll {
 			break
 		}
 	}
@@ -166,14 +180,50 @@ func (c *NVDClient) Fetch(
 // PrimarySeverity takes the CVSS 4.0 rating only if there is no CVSS 3 one,
 // so that a threshold means the same for every CVE that has a CVSS 3 rating.
 func (v NVDVulnRoot) PrimarySeverity() (float64, string) {
+	rating, _ := v.rating()
+	if !rating.isComplete() {
+		return 0, ""
+	}
+	return rating.BaseScore, rating.BaseSeverity
+}
+
+func (v NVDVulnRoot) hasMetrics() bool { return v.CVE.Metrics != nil }
+
+func (v NVDVulnRoot) rating() (rating NVDCVSSData, isRated bool) {
+	if !v.hasMetrics() {
+		return NVDCVSSData{}, false
+	}
 	m := v.CVE.Metrics
 	for _, ratings := range [][]NVDMetricEntry{
 		m.CVSSv31, m.CVSSv30, m.CVSSv40,
 	} {
 		if len(ratings) > 0 {
-			rating := ratings[0].CVSSData
-			return rating.BaseScore, rating.BaseSeverity
+			return ratings[0].CVSSData, true
 		}
 	}
-	return 0, ""
+	return NVDCVSSData{}, false
+}
+
+func (d NVDCVSSData) isComplete() bool {
+	return d.BaseSeverity == severityNone ||
+		d.BaseSeverity != "" && d.BaseScore > 0
+}
+
+func checkCVEs(cves []NVDVulnRoot) error {
+	if len(cves) > 0 && !slices.ContainsFunc(cves, NVDVulnRoot.hasMetrics) {
+		return fmt.Errorf("no metrics in %d CVEs", len(cves))
+	}
+	ratings := []NVDCVSSData{}
+	for _, v := range cves {
+		if v.CVE.ID == "" || v.CVE.Published.IsZero() ||
+			v.CVE.LastModified.IsZero() {
+			return fmt.Errorf("incomplete CVE: %.200s",
+				fmt.Sprintf("%+v", v.CVE))
+		}
+		if rating, isRated := v.rating(); isRated {
+			ratings = append(ratings, rating)
+		}
+	}
+	_, err := httpx.Complete("nvd", ratings, NVDCVSSData.isComplete)
+	return err
 }

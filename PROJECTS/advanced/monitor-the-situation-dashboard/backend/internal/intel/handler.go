@@ -36,6 +36,11 @@ const (
 	defaultLimit = 50
 	maxLimit     = 500
 	cacheControl = "public, max-age=0, s-maxage=30"
+
+	// The terms of ransomware.live forbid serving its data on like an API. So
+	// nobody gets more than the page needs, which marks the countries of all
+	// victims of a day on the globe.
+	maxVictims = 100
 )
 
 type CVERepo interface {
@@ -49,11 +54,14 @@ type KEVRepo interface {
 
 type CFRadarRepo interface {
 	RecentHijacks(ctx context.Context, limit int) ([]cfradar.HijackRow, error)
-	RecentOutages(ctx context.Context, limit int) ([]cfradar.OutageRow, error)
+}
+
+type OutageRepo interface {
+	Recent(ctx context.Context, limit int) ([]json.RawMessage, error)
 }
 
 type RansomwareRepo interface {
-	Recent(ctx context.Context, limit int) ([]ransomware.Row, error)
+	Recent(ctx context.Context, limit int) ([]ransomware.Victim, error)
 }
 
 type USGSRepo interface {
@@ -68,6 +76,7 @@ type Handler struct {
 	cveRepo        CVERepo
 	kevRepo        KEVRepo
 	cfradarRepo    CFRadarRepo
+	outageRepo     OutageRepo
 	ransomwareRepo RansomwareRepo
 	usgsRepo       USGSRepo
 	newsRepo       NewsRepo
@@ -77,6 +86,7 @@ type HandlerConfig struct {
 	CVE        CVERepo
 	KEV        KEVRepo
 	CFRadar    CFRadarRepo
+	Outages    OutageRepo
 	Ransomware RansomwareRepo
 	USGS       USGSRepo
 	News       NewsRepo
@@ -87,6 +97,7 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		cveRepo:        cfg.CVE,
 		kevRepo:        cfg.KEV,
 		cfradarRepo:    cfg.CFRadar,
+		outageRepo:     cfg.Outages,
 		ransomwareRepo: cfg.Ransomware,
 		usgsRepo:       cfg.USGS,
 		newsRepo:       cfg.News,
@@ -193,48 +204,33 @@ func (h *Handler) recentHijacks(w http.ResponseWriter, r *http.Request) {
 	core.OK(w, out)
 }
 
-// recentOutages returns the raw OutageAnnotation payload the WS path
-// emits, for the same reason as recentHijacks.
 func (h *Handler) recentOutages(w http.ResponseWriter, r *http.Request) {
-	if h.cfradarRepo == nil {
+	if h.outageRepo == nil {
 		core.OK(w, []any{})
 		return
 	}
-	rows, err := h.cfradarRepo.RecentOutages(r.Context(), parseLimit(r))
+	outages, err := h.outageRepo.Recent(r.Context(), parseLimit(r))
 	if err != nil {
 		core.InternalServerError(w, err)
 		return
 	}
-	out := make([]json.RawMessage, 0, len(rows))
-	for _, r := range rows {
-		if len(r.Payload) > 0 {
-			out = append(out, r.Payload)
-		}
-	}
 	w.Header().Set("Cache-Control", cacheControl)
-	core.OK(w, out)
+	core.OK(w, outages)
 }
 
-// recentRansomware returns the raw Victim payload the WS path emits, so
-// dedupe by victimKey() works identically across cold-load and live.
 func (h *Handler) recentRansomware(w http.ResponseWriter, r *http.Request) {
 	if h.ransomwareRepo == nil {
 		core.OK(w, []any{})
 		return
 	}
-	rows, err := h.ransomwareRepo.Recent(r.Context(), parseLimit(r))
+	victims, err := h.ransomwareRepo.Recent(
+		r.Context(), min(parseLimit(r), maxVictims))
 	if err != nil {
 		core.InternalServerError(w, err)
 		return
 	}
-	out := make([]json.RawMessage, 0, len(rows))
-	for _, r := range rows {
-		if len(r.Payload) > 0 {
-			out = append(out, r.Payload)
-		}
-	}
 	w.Header().Set("Cache-Control", cacheControl)
-	core.OK(w, out)
+	core.OK(w, victims)
 }
 
 func (h *Handler) recentQuakes(w http.ResponseWriter, r *http.Request) {
@@ -340,7 +336,7 @@ func intelKEVRows(rows []kev.Row) []kevDTO {
 	return out
 }
 
-// Hijack/outage/ransomware endpoints all return the raw collector
-// payload (the JSON the WS path emits), so the dashboard's panel-render
-// fields like prefixes/enrichment survive the cold-load → live-stream
-// transition without shape divergence.
+// Hijack and outage endpoints return the raw collector payload (the JSON
+// the WS path emits), so the dashboard's panel-render fields like
+// prefixes/enrichment survive the cold-load → live-stream transition
+// without shape divergence.

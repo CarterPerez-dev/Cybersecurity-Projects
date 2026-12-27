@@ -34,6 +34,7 @@ const MINUTE = 60 * SECOND
 const HOUR = 60 * MINUTE
 const SNAPSHOT = '/v1/snapshot'
 const KEV = '/v1/intel/kev'
+const NEWS = '/v1/intel/news'
 
 const ago = (ms: number): string => new Date(NOW - ms).toISOString()
 
@@ -235,24 +236,25 @@ describe('events and stored data', () => {
     expect(latitude(page)).toBe('3')
   })
 
-  it('replaces a headline that editors reworded', async () => {
+  it('replaces a headline that editors reworded and linked anew', async () => {
     fakeBackend(({ url }) => ({ data: url === SNAPSHOT ? {} : [] }))
     const page = await render(<Page />)
     await FakeSocket.latest.open()
-    for (const [minutes, text] of [
-      [5, 'at least 16 people die'],
-      [1, 'at least 41 people die'],
+    for (const [slug, text] of [
+      ['Train_crash', 'at least 16 people die'],
+      ['Testville_train_crash', 'at least 41 people die'],
     ] as const) {
       await FakeSocket.latest.push('wiki_itn', {
-        slug: 'Train_crash',
+        id: 'crash',
+        slug,
         text,
-        occurred_at: new Date(NOW - minutes * MINUTE).toISOString(),
+        occurred_at: ago(5 * MINUTE),
       })
     }
-    expect(page.querySelector('a[href$=Train_crash]')?.textContent).toBe(
-      'at least 41 people die'
-    )
-    expect(page.textContent).not.toContain('16')
+    expect(
+      page.querySelector('a[href$="/Testville_train_crash"]')?.textContent
+    ).toBe('at least 41 people die')
+    expect(page.innerHTML).not.toMatch(/\/Train_crash|16 people/)
   })
 
   it('keeps the headlines while other events arrive', async () => {
@@ -260,6 +262,7 @@ describe('events and stored data', () => {
     const page = await render(<Page />)
     await FakeSocket.latest.open()
     await FakeSocket.latest.push('wiki_itn', {
+      id: 'crash',
       slug: 'Train_crash',
       text: 'a train derails',
       occurred_at: new Date(NOW).toISOString(),
@@ -299,6 +302,7 @@ describe('events and stored data', () => {
                 prefixes: ['203.0.113.0/24'],
               },
               wiki_itn: {
+                id: 'crash',
                 slug: 'Train_crash',
                 text: 'a train derails',
                 occurred_at: ago(26 * HOUR),
@@ -325,6 +329,28 @@ describe('events and stored data', () => {
       expect(strip).toContain(item)
     }
   })
+})
+
+it('has the newest headline in the ticker when the snapshot has none that it can use', async () => {
+  const headline = { slug: 'Train_crash', text: 'a train derails' }
+  const stored = {
+    [SNAPSHOT]: { wiki_itn: headline },
+    [NEWS]: [
+      { ...headline, id: 'crash', occurred_at: ago(26 * HOUR) },
+      {
+        id: 'vote',
+        slug: 'Vote',
+        text: 'a vote is held',
+        occurred_at: ago(30 * HOUR),
+      },
+    ],
+  }
+  fakeBackend(({ url }) => ({ data: stored[url as keyof typeof stored] ?? [] }))
+  const page = await render(<Page />)
+
+  const strip = page.querySelector('[class*=track]')?.textContent
+  expect(strip).toContain('a train derails26h')
+  expect(strip).not.toContain('a vote is held')
 })
 
 describe('bottom ticker', () => {

@@ -103,7 +103,13 @@ export function useFakeSockets(): void {
 
 let root: Root | null = null
 
+async function unmount(): Promise<void> {
+  await act(async () => root?.unmount())
+  root = null
+}
+
 export async function render(page: React.ReactElement): Promise<HTMLElement> {
+  await unmount()
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -162,7 +168,4 @@ export function tableRows(container: HTMLElement): string[] {
   )
 }
 
-afterEach(async () => {
-  await act(async () => root?.unmount())
-  root = null
-})
+afterEach(unmount)

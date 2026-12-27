@@ -69,6 +69,10 @@ type Collector struct {
 	latestPlasma *PlasmaTick
 	latestMag    *MagTick
 	latestXray   *XrayTick
+
+	// Kp stays due until there is a current value. The next poll would be hours
+	// away, and until then the other feeds would hide the failure.
+	isKpDue bool
 }
 
 func NewCollector(cfg CollectorConfig) *Collector {
@@ -81,7 +85,7 @@ func NewCollector(cfg CollectorConfig) *Collector {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Collector{cfg: cfg, logger: cfg.Logger}
+	return &Collector{cfg: cfg, logger: cfg.Logger, isKpDue: true}
 }
 
 func (c *Collector) Name() string { return Name }
@@ -92,61 +96,50 @@ func (c *Collector) Run(ctx context.Context) error {
 	slow := time.NewTicker(c.cfg.SlowInterval)
 	defer slow.Stop()
 
-	c.tickFast(ctx)
-	c.tickSlow(ctx)
+	c.tick(ctx)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-fast.C:
-			c.tickFast(ctx)
+			c.tick(ctx)
 		case <-slow.C:
-			c.tickSlow(ctx)
+			c.isKpDue = true
 		}
 	}
 }
 
-func (c *Collector) tickFast(ctx context.Context) {
-	feeds := []struct {
-		name string
-		poll func(context.Context) error
-	}{
+type feed struct {
+	name string
+	poll func(context.Context) error
+}
+
+func (c *Collector) tick(ctx context.Context) {
+	feeds := []feed{
 		{"plasma", c.pollPlasma},
 		{"mag", c.pollMag},
 		{"xray", c.pollXray},
 	}
-	answered := 0
-	for _, feed := range feeds {
-		if err := feed.poll(ctx); err != nil {
-			c.recordFailure(ctx, feed.name, err)
-			continue
-		}
-		answered++
+	if c.isKpDue {
+		feeds = append(feeds, feed{"kp", c.pollKp})
 	}
-	if answered > 0 {
+	hasFailed := false
+	for _, f := range feeds {
+		if err := f.poll(ctx); err != nil {
+			c.logger.Warn("swpc poll failed", "feed", f.name, "err", err)
+			c.cfg.State.RecordError(ctx, Name, err.Error())
+			hasFailed = true
+		}
+	}
+	// An event also takes the readings off the page that have become too old.
+	if c.latestKp != nil || c.latestPlasma != nil ||
+		c.latestMag != nil || c.latestXray != nil {
 		c.emitCombined()
 	}
-	if answered == len(feeds) {
+	if !hasFailed {
 		c.cfg.State.RecordSuccess(ctx, Name, 1)
 	}
-}
-
-func (c *Collector) tickSlow(ctx context.Context) {
-	if err := c.pollKp(ctx); err != nil {
-		c.recordFailure(ctx, "kp", err)
-		return
-	}
-	c.emitCombined()
-}
-
-func (c *Collector) recordFailure(
-	ctx context.Context,
-	feed string,
-	err error,
-) {
-	c.logger.Warn("swpc poll failed", "feed", feed, "err", err)
-	c.cfg.State.RecordError(ctx, Name, err.Error())
 }
 
 func (c *Collector) emitCombined() {
@@ -182,8 +175,7 @@ func (c *Collector) buildPayload() map[string]any {
 			out["bz_gsm"] = v
 		}
 	}
-	if c.latestXray != nil && c.latestXray.TimeTag.After(oldest) &&
-		c.latestXray.Flux > 0 {
+	if c.latestXray != nil && c.latestXray.TimeTag.After(oldest) {
 		out["xray_flux"] = c.latestXray.Flux
 		if cls := classifyXray(c.latestXray.Flux); cls != "" {
 			out["xray_class"] = cls
@@ -197,13 +189,15 @@ func (c *Collector) pollPlasma(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if latest := lastMatch(
+	latest, err := lastMatch(
 		rows,
 		func(r PlasmaTick) bool { return !r.TimeTag.IsZero() },
-	); latest != nil {
-		c.latestPlasma = latest
+	)
+	if err != nil {
+		return err
 	}
-	return nil
+	c.latestPlasma = latest
+	return checkAge(latest.TimeTag, maxReadingAge)
 }
 
 func (c *Collector) pollMag(ctx context.Context) error {
@@ -211,13 +205,15 @@ func (c *Collector) pollMag(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if latest := lastMatch(
+	latest, err := lastMatch(
 		rows,
 		func(r MagTick) bool { return !r.TimeTag.IsZero() },
-	); latest != nil {
-		c.latestMag = latest
+	)
+	if err != nil {
+		return err
 	}
-	return nil
+	c.latestMag = latest
+	return checkAge(latest.TimeTag, maxReadingAge)
 }
 
 func (c *Collector) pollKp(ctx context.Context) error {
@@ -225,13 +221,17 @@ func (c *Collector) pollKp(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if latest := lastMatch(
+	latest, err := lastMatch(
 		rows,
 		func(r KpTick) bool { return !r.TimeTag.IsZero() },
-	); latest != nil {
-		c.latestKp = latest
+	)
+	if err != nil {
+		return err
 	}
-	return nil
+	c.latestKp = latest
+	err = checkAge(latest.TimeTag, maxKpAge)
+	c.isKpDue = err != nil
+	return err
 }
 
 func (c *Collector) pollXray(ctx context.Context) error {
@@ -239,23 +239,36 @@ func (c *Collector) pollXray(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if latest := lastMatch(
+	latest, err := lastMatch(
 		rows,
 		func(r XrayTick) bool {
-			return !r.TimeTag.IsZero() && r.Energy == flareChannel
+			return !r.TimeTag.IsZero() && r.Energy == flareChannel &&
+				r.Flux > 0
 		},
-	); latest != nil {
-		c.latestXray = latest
+	)
+	if err != nil {
+		return err
 	}
-	return nil
+	c.latestXray = latest
+	return checkAge(latest.TimeTag, maxReadingAge)
 }
 
-func lastMatch[T any](rows []T, ok func(T) bool) *T {
+func lastMatch[T any](rows []T, ok func(T) bool) (*T, error) {
 	for i := len(rows) - 1; i >= 0; i-- {
 		if ok(rows[i]) {
 			r := rows[i]
-			return &r
+			return &r, nil
 		}
+	}
+	return nil, fmt.Errorf("swpc: no reading in %d rows", len(rows))
+}
+
+// checkAge finds the feeds that have stopped. NOAA goes on serving the last file
+// of each, with the status 200.
+func checkAge(newest time.Time, maxAge time.Duration) error {
+	if time.Since(newest) > maxAge {
+		return fmt.Errorf("swpc: no reading since %s",
+			newest.Format(time.RFC3339))
 	}
 	return nil
 }

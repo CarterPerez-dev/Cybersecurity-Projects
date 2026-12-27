@@ -22,6 +22,7 @@ export function WikiPanel(): React.ReactElement {
       subtitle="Wikipedia ITN"
       source="en.wikipedia.org"
       accent="wiki"
+      rawHref="https://en.wikipedia.org/wiki/Template:In_the_news"
       isStale={isStale}
       lastTickAt={lastTickAt}
       batch
@@ -31,7 +32,7 @@ export function WikiPanel(): React.ReactElement {
           <div className={styles.empty}>—</div>
         ) : (
           recent.map((item) => (
-            <div key={item.slug} className={styles.row}>
+            <div key={item.id} className={styles.row}>
               <a
                 className={styles.headline}
                 href={articleUrl(item)}

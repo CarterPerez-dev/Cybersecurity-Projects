@@ -1,9 +1,11 @@
 {
   "channel": "heartbeats",
-  "client_id": "",
-  "timestamp": "2026-05-01T22:30:00.000Z",
-  "sequence_num": 12346,
+  "timestamp": "2026-12-27T05:25:27.0665594Z",
+  "sequence_num": 6,
   "events": [
-    {"current_time": "2026-05-01T22:30:00.000Z", "heartbeat_counter": 42}
+    {
+      "current_time": "2026-12-27 05:25:27.063493859 +0000 UTC m=+278797.321080048",
+      "heartbeat_counter": 278797
+    }
   ]
 }

@@ -41,19 +41,19 @@ const COLOR_BY_TYPE: Record<GlobePointType, string> = {
 const ALTITUDE_BY_TYPE: Record<GlobePointType, number> = {
   iss: 0.08,
   earthquake: 0.06,
-  hijack: 0.06,
-  ransomware: 0.05,
-  outage: 0.05,
-  scan: 0.04,
+  hijack: 0.075,
+  outage: 0.06,
+  ransomware: 0.045,
+  scan: 0.03,
 }
 
 const RADIUS_BY_TYPE: Record<GlobePointType, number> = {
   iss: 0.6,
   earthquake: 0.55,
-  hijack: 0.55,
-  ransomware: 0.5,
+  hijack: 0.35,
   outage: 0.5,
-  scan: 0.45,
+  ransomware: 0.65,
+  scan: 0.8,
 }
 
 export interface GlobePointDatum {

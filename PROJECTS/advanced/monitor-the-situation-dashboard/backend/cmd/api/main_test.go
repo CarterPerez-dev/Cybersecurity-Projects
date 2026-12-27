@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,17 +25,27 @@ import (
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/auth"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/config"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/enrich/abuseipdb"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/enrich/isc"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/user"
 )
 
-const offlineConfig = `
+// The tests ask far more often than a visitor.
+const serverConfig = `
 server:
   host: "127.0.0.1"
   port: %d
+rate_limit:
+  requests: 100000
+  burst: 100000
+`
+
+const noCollectors = `
 collectors:
   dshield: { enabled: false }
+  ioda: { enabled: false }
   cfradar: { enabled: false }
   cve: { enabled: false }
   kev: { enabled: false }
@@ -61,13 +72,17 @@ func TestPollIntervals_ListTheEnabledCollectors(t *testing.T) {
 	require.Equal(t,
 		map[string]time.Duration{
 			"dshield":  time.Hour,
+			"ioda":     10 * time.Minute,
 			"swpc":     time.Minute,
 			"iss":      10 * time.Second,
 			"coinbase": 30 * time.Second,
 		},
 		pollIntervals(config.CollectorsConfig{
 			DShield: config.SourceConfig{Enabled: true, Interval: time.Hour},
-			KEV:     config.SourceConfig{Enabled: false, Interval: time.Hour},
+			IODA: config.SourceConfig{
+				Enabled: true, Interval: 10 * time.Minute,
+			},
+			KEV: config.SourceConfig{Enabled: false, Interval: time.Hour},
 			SWPC: config.SWPCConfig{
 				Enabled:      true,
 				FastInterval: time.Minute,
@@ -78,6 +93,84 @@ func TestPollIntervals_ListTheEnabledCollectors(t *testing.T) {
 			},
 			Coinbase: config.CoinbaseConfig{Enabled: true},
 		}))
+}
+
+func answering(t *testing.T, status int, answer string) (baseURL string) {
+	t.Helper()
+	srv := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(answer))
+		}),
+	)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestScanSourceEnricher_FindsACountryWithoutAnyKey(t *testing.T) {
+	const (
+		registeredInHongKong = `{"ip":{"as":57523,"ascountry":"HK"}}`
+		notRouted            = `{"ip":{"as":0,"ascountry":"XX"}}`
+		hostedInMoscow       = `{"data":{"ipAddress":"192.0.2.1",
+			"countryCode":"RU"}}`
+	)
+	rdb := testdb.Redis(t)
+	dshield := func(status int, answer string) *isc.Cached {
+		return isc.NewCached(isc.NewClient(
+			isc.ClientConfig{BaseURL: answering(t, status, answer)}), rdb)
+	}
+	abuse := func(status int, answer string) *abuseipdb.Cached {
+		return abuseipdb.NewCached(abuseipdb.NewClient(
+			abuseipdb.ClientConfig{BaseURL: answering(t, status, answer)}), rdb)
+	}
+	for name, tc := range map[string]struct {
+		enricher scanSourceEnricher
+		country  string
+		failure  string
+	}{
+		"no key": {
+			enricher: scanSourceEnricher{
+				isc: dshield(http.StatusOK, registeredInHongKong),
+			},
+			country: "HK",
+		},
+		"AbuseIPDB knows better": {
+			enricher: scanSourceEnricher{
+				isc:   dshield(http.StatusForbidden, ""),
+				abuse: abuse(http.StatusOK, hostedInMoscow),
+			},
+			country: "RU",
+		},
+		"AbuseIPDB refuses": {
+			enricher: scanSourceEnricher{
+				isc:   dshield(http.StatusOK, registeredInHongKong),
+				abuse: abuse(http.StatusForbidden, ""),
+			},
+			country: "HK",
+		},
+		"address of nobody": {
+			enricher: scanSourceEnricher{
+				isc: dshield(http.StatusOK, notRouted),
+			},
+		},
+		"no answer": {
+			enricher: scanSourceEnricher{
+				isc: dshield(http.StatusForbidden, ""),
+			},
+			failure: "client error 403",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, rdb.FlushAll(t.Context()).Err())
+			info, err := tc.enricher.Lookup(t.Context(), "192.0.2.1")
+			require.Equal(t, tc.country, info.Country)
+			if tc.failure == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.failure)
+			}
+		})
+	}
 }
 
 func documentedRoutes(t *testing.T) []string {
@@ -108,12 +201,29 @@ func documentedRoutes(t *testing.T) []string {
 	return names
 }
 
-func startServer(t *testing.T, servers *errgroup.Group) (base string) {
+// setEnvironment points the server at new databases.
+func setEnvironment(t *testing.T) (databaseURL string) {
+	t.Helper()
+	keys := t.TempDir()
+	databaseURL = testdb.PostgresURL(t)
+	t.Setenv("APP_ENVIRONMENT", "production")
+	t.Setenv("DATABASE_URL", databaseURL)
+	t.Setenv("REDIS_URL", testdb.RedisURL(t))
+	t.Setenv("JWT_PRIVATE_KEY_PATH", filepath.Join(keys, "private.pem"))
+	t.Setenv("JWT_PUBLIC_KEY_PATH", filepath.Join(keys, "public.pem"))
+	return databaseURL
+}
+
+func startServer(
+	t *testing.T,
+	servers *errgroup.Group,
+	collectors string,
+) (base string) {
 	t.Helper()
 	port := freePort(t)
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	require.NoError(t, os.WriteFile(
-		configPath, fmt.Appendf(nil, offlineConfig, port), 0o600))
+		configPath, fmt.Appendf(nil, serverConfig+collectors, port), 0o600))
 	servers.Go(func() error { return run(configPath) })
 
 	base = fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -129,16 +239,9 @@ func startServer(t *testing.T, servers *errgroup.Group) (base string) {
 }
 
 func TestRun_OnAFreshDatabase(t *testing.T) {
-	keys := t.TempDir()
-	databaseURL := testdb.PostgresURL(t)
-	t.Setenv("APP_ENVIRONMENT", "production")
-	t.Setenv("DATABASE_URL", databaseURL)
-	t.Setenv("REDIS_URL", testdb.RedisURL(t))
-	t.Setenv("JWT_PRIVATE_KEY_PATH", filepath.Join(keys, "private.pem"))
-	t.Setenv("JWT_PUBLIC_KEY_PATH", filepath.Join(keys, "public.pem"))
-
+	databaseURL := setEnvironment(t)
 	var servers errgroup.Group
-	base := startServer(t, &servers)
+	base := startServer(t, &servers, noCollectors)
 	db := testdb.Connect(t, databaseURL)
 
 	var registered struct {
@@ -179,7 +282,7 @@ func TestRun_OnAFreshDatabase(t *testing.T) {
 			SELECT id, 'expired', gen_random_uuid(), now() - interval '2 days'
 			  FROM users`)
 		require.NoError(t, err)
-		startServer(t, &servers)
+		startServer(t, &servers, noCollectors)
 		require.Eventually(t, func() bool {
 			var expired int
 			err := db.Get(&expired, `

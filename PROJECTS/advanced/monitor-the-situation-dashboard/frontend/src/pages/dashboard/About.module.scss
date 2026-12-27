@@ -66,6 +66,14 @@
   }
 }
 
+.link {
+  text-decoration: underline;
+
+  &:hover {
+    color: var(--fg-1);
+  }
+}
+
 .kbd {
   font-family: var(--font-mono);
   color: var(--fg-1);

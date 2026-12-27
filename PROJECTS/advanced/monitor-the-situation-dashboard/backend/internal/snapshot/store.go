@@ -39,6 +39,13 @@ func (s *Store) PutLatest(
 	return nil
 }
 
+func (s *Store) Forget(ctx context.Context, topic events.Topic) error {
+	if err := s.rdb.Del(ctx, keyPrefix+string(topic)).Err(); err != nil {
+		return fmt.Errorf("redis del %s: %w", topic, err)
+	}
+	return nil
+}
+
 func (s *Store) MergeSymbolMap(
 	ctx context.Context,
 	topic events.Topic,

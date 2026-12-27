@@ -27,7 +27,8 @@ The point of this project is to teach how live data infrastructure for security 
 
 **Security and operations theory**
 
-- **Threat intel feed economics**: which feeds limit how often you may ask (NVD, AbuseIPDB), which need a free key (Cloudflare Radar), and which are open to everybody (DShield, USGS, CISA). What latency budget each one has.
+- **Threat intel feed economics**: which feeds limit how often you may ask (NVD, GreyNoise, AbuseIPDB, ransomware.live), which need a free key (Cloudflare Radar), which are open to everybody (DShield, IODA, USGS, CISA), which exclude commercial use (Cloudflare Radar, ransomware.live), which do not let you show their data to others (Coinbase, GreyNoise, AbuseIPDB), and which reserve all rights without saying what you may do (IODA). The [README](../README.md#showing-it-to-others) says what that means for a public site. What latency budget each one has.
+- **Signal and noise**: what separates an internet outage in a whole country from a measurement that failed, worked out with twelve weeks of real data.
 - **EPSS vs CVSS**: why "Critical CVSS 9.8" is not the same as "this will be exploited tomorrow" and why EPSS percentile is the correct prioritization signal for an operator's first 30 minutes of attention.
 - **CISA KEV**: what Known Exploited Vulnerabilities actually means, why a KEV diff alert is the loudest single signal a practitioner can subscribe to, and how it correlates (or doesn't) with EPSS.
 - **BGP hijacks vs route leaks**: how MOAS (multiple origin AS) detection works, why confidence scoring exists, and what an ASN really represents on the global routing table.
@@ -74,7 +75,7 @@ The point of this project is to teach how live data infrastructure for security 
 - Docker and Docker Compose
 - `just` ([install](https://github.com/casey/just)) — every recipe is in the `Justfile`
 - `openssl`, which the first `just dev-up` needs to create a key
-- Optional: an NVD API key (raises CVE poll budget from 5 req/30s to 50 req/30s) and a Cloudflare API token (`CF_RADAR_TOKEN`) for the Radar feeds.
+- Optional: a Cloudflare API token (`CF_RADAR_TOKEN`) for the BGP hijacks. The [README](../README.md#optional-keys) lists what this key and three others add.
 
 ## Quick Start
 
@@ -97,12 +98,14 @@ If the dot reads `NO SIGNAL`, the WebSocket is down. Check `just dev-logs backen
 
 Within about a minute of `just dev-up`:
 
-- **Globe panel** rotating, with markers for the ISS, the earthquakes, ransomware victims and BGP hijacks of the last day, and the outages that have not ended.
+- **Globe panel** rotating, with markers for the ISS, the earthquakes, ransomware victims and scan sources of the last day, and the outages of the last week that have not ended. With `CF_RADAR_TOKEN` also for the BGP hijacks of the last day.
 - **CVE velocity panel** with what NVD published and changed in the last 24 hours, and from then on every five minutes. It lists the CVEs with the highest EPSS percentile, with a `KEV` badge on those in the CISA catalog, and counts the CVEs published in the last 1, 6 and 24 hours.
 - **KEV panel** showing the newest catalog entries. The first poll stores the whole catalog without announcing it. Entries added later raise a banner on the page and an alert.
-- **DShield panel** showing the most scanned ports and the source addresses with the most reports. The first poll runs at startup, the next ones every hour.
+- **DShield panel** showing the most scanned ports of the day before, and the addresses that have scanned the most targets in the last 30 days and are still at it. The first poll runs at startup, the next ones every hour.
 - **BTC/ETH panels** ticking live (Coinbase is the fastest feed, with several prices a second). The `1H` change stays a dash until the backend has collected an hour of prices.
-- **Outage panel** with the newest outages of the last four weeks, if you set `CF_RADAR_TOKEN`. It changes rarely: Cloudflare Radar surfaces something interesting roughly weekly.
+- **Outage panel** with the newest outages, and the share of the country's networks that were down at the worst moment. The first poll takes about half a minute, because it asks IODA for the signals of every country that had a drop in the last four weeks, one request a second. After that the panel changes about twice a week.
+- **BGP panel** with the text that it needs a Cloudflare API token. With `CF_RADAR_TOKEN` it lists the newest hijacks.
+- **Ticker** at the bottom with the newest headline and ransomware victim, followed by whatever arrives. Theme spikes from GDELT cannot appear before the backend knows how many articles are usual. It reads the files of the day before, eight with each poll, which takes more than two hours.
 
 ## Where To Go Next
 

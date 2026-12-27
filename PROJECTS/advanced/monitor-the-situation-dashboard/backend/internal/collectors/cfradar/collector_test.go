@@ -17,33 +17,27 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cfradar"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/enrich/abuseipdb"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
 type fakeFetcher struct {
+	outages []outage.Outage
 	hijacks cfradar.HijackBody
 
-	mu      sync.Mutex
-	outages cfradar.OutageResultBody
-	polls   int
+	mu    sync.Mutex
+	polls int
 }
 
 func (f *fakeFetcher) FetchOutages(
 	context.Context,
-) (cfradar.OutageResultBody, error) {
+) ([]outage.Outage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.polls++
 	return f.outages, nil
-}
-
-func (f *fakeFetcher) Serve(annotations ...cfradar.OutageAnnotation) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.outages.Annotations = annotations
-	f.polls = 0
 }
 
 func (f *fakeFetcher) Polls() int {
@@ -59,42 +53,26 @@ func (f *fakeFetcher) FetchHijacks(
 	return f.hijacks, nil
 }
 
-type fakeRepo struct {
-	outageErr error
-	hijackErr error
-
-	mu            sync.Mutex
-	outageUpserts int
-	hijackUpserts int
-	knownOutages  map[string]bool
-	knownHijacks  map[int64]bool
+type fakeTracker struct {
+	err     error
+	tracked [][]outage.Outage
 }
 
-func (r *fakeRepo) UpsertOutage(_ context.Context, _ cfradar.OutageRow) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.outageUpserts++
-	return r.outageErr
+func (f *fakeTracker) Track(
+	_ context.Context,
+	outages []outage.Outage,
+) (int64, error) {
+	f.tracked = append(f.tracked, outages)
+	return int64(len(outages)), f.err
+}
+
+type fakeRepo struct {
+	hijackErr    error
+	knownHijacks map[int64]bool
 }
 
 func (r *fakeRepo) UpsertHijack(_ context.Context, _ cfradar.HijackRow) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.hijackUpserts++
 	return r.hijackErr
-}
-
-func (r *fakeRepo) KnownOutages(
-	_ context.Context,
-	ids []string,
-) (map[string]bool, error) {
-	out := make(map[string]bool)
-	for _, id := range ids {
-		if r.knownOutages[id] {
-			out[id] = true
-		}
-	}
-	return out, nil
 }
 
 func (r *fakeRepo) KnownHijackIDs(
@@ -171,6 +149,9 @@ func runUntil(t *testing.T, cfg cfradar.CollectorConfig, done func() bool) {
 	if cfg.State == nil {
 		cfg.State = noopState{}
 	}
+	if cfg.Outages == nil {
+		cfg.Outages = &fakeTracker{}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stopped := make(chan error, 1)
@@ -181,60 +162,28 @@ func runUntil(t *testing.T, cfg cfradar.CollectorConfig, done func() bool) {
 	require.ErrorIs(t, <-stopped, context.Canceled)
 }
 
-func TestCollector_OnlyEmitsNetNew(t *testing.T) {
+func TestCollector_EmitsOnlyNewHijacks(t *testing.T) {
 	now := time.Now().UTC()
 	ftch := &fakeFetcher{
-		outages: cfradar.OutageResultBody{
-			Annotations: []cfradar.OutageAnnotation{
-				{ID: "out-known", StartDate: now},
-				{ID: "out-new", StartDate: now},
-			},
-		},
 		hijacks: cfradar.HijackBody{Events: []cfradar.HijackEvent{
 			{ID: 100, DetectedAt: now, StartedAt: now, Confidence: 9},
 			{ID: 200, DetectedAt: now, StartedAt: now, Confidence: 8},
 		}},
 	}
-	repo := &fakeRepo{
-		knownOutages: map[string]bool{"out-known": true},
-		knownHijacks: map[int64]bool{200: true},
-	}
 	emt := &fakeEmitter{}
 
-	c := cfradar.NewCollector(cfradar.CollectorConfig{
-		Interval:      30 * time.Millisecond,
-		MinConfidence: 7,
-		Fetcher:       ftch,
-		Repo:          repo,
-		Emitter:       emt,
-		State:         noopState{},
-	})
+	runUntil(t, cfradar.CollectorConfig{
+		Interval: 5 * time.Millisecond,
+		Fetcher:  ftch,
+		Repo:     &fakeRepo{knownHijacks: map[int64]bool{200: true}},
+		Emitter:  emt,
+	}, func() bool { return len(emt.Events()) > 0 })
 
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		50*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-
-	evs := emt.Events()
-
-	var outageEvents, hijackEvents int
-	for _, ev := range evs {
-		switch ev.Topic {
-		case events.TopicInternetOutage:
-			outageEvents++
-			body, _ := json.Marshal(ev.Payload)
-			require.Contains(t, string(body), "out-new")
-			require.NotContains(t, string(body), "out-known")
-		case events.TopicBGPHijack:
-			hijackEvents++
-			body, _ := json.Marshal(ev.Payload)
-			require.Contains(t, string(body), "100")
-		}
+	for _, ev := range emt.Events() {
+		require.Equal(t, events.TopicBGPHijack, ev.Topic)
+		body, _ := json.Marshal(ev.Payload)
+		require.Contains(t, string(body), `"id":100`)
 	}
-	require.GreaterOrEqual(t, outageEvents, 1)
-	require.GreaterOrEqual(t, hijackEvents, 1)
 }
 
 func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
@@ -242,7 +191,9 @@ func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
 	var requests atomic.Int32
 	srv := newRadarServer(t, &requests)
 	defer srv.Close()
-	repo := cfradar.NewRepo(testdb.New(t))
+	db := testdb.New(t)
+	repo := cfradar.NewRepo(db)
+	outageRepo := outage.NewRepo(db, cfradar.Name)
 	emt := &fakeEmitter{}
 	enr := &fakeEnricher{verdict: cfradar.Enrichment{ISP: "Example"}}
 
@@ -250,6 +201,9 @@ func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
 		Interval: 10 * time.Millisecond,
 		Fetcher: cfradar.NewClient(cfradar.ClientConfig{
 			BaseURL: srv.URL, BearerToken: "test-token",
+		}),
+		Outages: outage.NewTracker(outage.TrackerConfig{
+			Source: cfradar.Name, Repo: outageRepo, Emitter: emt,
 		}),
 		Repo:     repo,
 		Emitter:  emt,
@@ -264,10 +218,10 @@ func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
 	require.EqualValues(t, 4200000001, hijacks[0].HijackerASN)
 	require.EqualValues(t, 10, hijacks[1].Confidence)
 
-	outages, err := repo.RecentOutages(context.Background(), 10)
+	outages, err := outageRepo.Recent(context.Background(), 10)
 	require.NoError(t, err)
 	require.Len(t, outages, 2)
-	require.Equal(t, "CABLE_CUT", outages[1].Cause)
+	require.Contains(t, string(outages[1]), "CABLE_CUT")
 
 	emitted := map[events.Topic][]string{}
 	for _, ev := range emt.Events() {
@@ -284,88 +238,42 @@ func TestCollector_StoresAndEmitsWhatRadarReports(t *testing.T) {
 	require.Contains(t, emitted[events.TopicBGPHijack][0], `"enrichment"`)
 }
 
-func TestCollector_AnnouncesNewOutagesAndTheirEnd(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Second)
-	started, ended := now.AddDate(0, 0, -20), now.Add(-time.Hour)
-	repo := cfradar.NewRepo(testdb.New(t))
-	fetcher, emt := &fakeFetcher{}, &fakeEmitter{}
-
-	poll := func(annotations ...cfradar.OutageAnnotation) []string {
-		t.Helper()
-		before := len(emt.Events())
-		fetcher.Serve(annotations...)
-		runUntil(t, cfradar.CollectorConfig{
-			Interval: 5 * time.Millisecond,
-			Fetcher:  fetcher,
-			Repo:     repo,
-			Emitter:  emt,
-		}, func() bool { return fetcher.Polls() > 3 })
-
-		announced := []string{}
-		for _, ev := range emt.Events()[before:] {
-			require.Equal(t, events.TopicInternetOutage, ev.Topic)
-			raw, ok := ev.Payload.(json.RawMessage)
-			require.True(t, ok)
-			var outage cfradar.OutageAnnotation
-			require.NoError(t, json.Unmarshal(raw, &outage))
-			state := "active"
-			if outage.EndDate != nil {
-				state = "ended"
-			}
-			announced = append(announced, outage.ID+" "+state)
-		}
-		return announced
-	}
-
-	long := cfradar.OutageAnnotation{ID: "long", StartDate: started}
-	recent := cfradar.OutageAnnotation{
-		ID: "recent", StartDate: now.Add(-2 * time.Hour),
-	}
-	require.Equal(t, []string{"recent active"}, poll(long, recent))
-
-	long.EndDate, long.Reason = &ended, "CABLE_CUT"
-	require.Equal(t, []string{"long ended"}, poll(long, recent))
-
-	recent.Reason = "WEATHER"
-	require.Empty(t, poll(long, recent))
-
-	stored, err := repo.RecentOutages(context.Background(), 10)
-	require.NoError(t, err)
-	require.Len(t, stored, 2)
-	require.Equal(t, "WEATHER", stored[0].Cause)
-	require.Nil(t, stored[0].EndedAt)
-	require.Equal(t, "CABLE_CUT", stored[1].Cause)
-	require.True(t, ended.Equal(*stored[1].EndedAt))
-}
-
-func TestCollector_StoreErrorRecordsState(t *testing.T) {
+func TestCollector_AFailureOfOneHalfRecordsStateAndSparesTheOther(
+	t *testing.T,
+) {
 	now := time.Now().UTC()
 	refused := errors.New("refused by the database")
-	for topic, repo := range map[events.Topic]*fakeRepo{
-		events.TopicInternetOutage: {outageErr: refused},
-		events.TopicBGPHijack:      {hijackErr: refused},
+	for name, tc := range map[string]struct {
+		outages fakeTracker
+		repo    fakeRepo
+		hijacks bool
+	}{
+		"outages": {outages: fakeTracker{err: refused}, hijacks: true},
+		"hijacks": {repo: fakeRepo{hijackErr: refused}},
 	} {
-		t.Run(string(topic), func(t *testing.T) {
-			fetcher := &fakeFetcher{hijacks: cfradar.HijackBody{
-				Events: []cfradar.HijackEvent{{ID: 1, DetectedAt: now}},
-			}}
-			fetcher.Serve(cfradar.OutageAnnotation{ID: "out", StartDate: now})
+		t.Run(name, func(t *testing.T) {
+			outages := []outage.Outage{{ID: "out", StartDate: now}}
+			fetcher := &fakeFetcher{
+				outages: outages,
+				hijacks: cfradar.HijackBody{
+					Events: []cfradar.HijackEvent{{ID: 1, DetectedAt: now}},
+				},
+			}
 			emt, state := &fakeEmitter{}, &recordingState{}
 
 			runUntil(t, cfradar.CollectorConfig{
 				Interval: 5 * time.Millisecond,
 				Fetcher:  fetcher,
-				Repo:     repo,
+				Outages:  &tc.outages,
+				Repo:     &tc.repo,
 				Emitter:  emt,
 				State:    state,
 			}, func() bool { return fetcher.Polls() > 1 })
 
 			require.Zero(t, state.successes)
 			require.Contains(t, state.failures, refused.Error())
-			require.NotEmpty(t, emt.Events())
-			for _, ev := range emt.Events() {
-				require.NotEqual(t, topic, ev.Topic)
-			}
+			require.Equal(t, outages, tc.outages.tracked[0])
+			require.Equal(t, tc.hijacks, len(emt.Events()) > 0)
 		})
 	}
 }
@@ -396,6 +304,7 @@ func TestCollector_EnrichesHijackPayloadWhenEnricherProvided(t *testing.T) {
 		Interval:      30 * time.Millisecond,
 		MinConfidence: 7,
 		Fetcher:       ftch,
+		Outages:       &fakeTracker{},
 		Repo:          repo,
 		Emitter:       emt,
 		State:         noopState{},
@@ -482,6 +391,7 @@ func TestCollector_HijackEmitsRawWhenNoEnricher(t *testing.T) {
 		Interval:      30 * time.Millisecond,
 		MinConfidence: 7,
 		Fetcher:       ftch,
+		Outages:       &fakeTracker{},
 		Repo:          repo,
 		Emitter:       emt,
 		State:         noopState{},
@@ -500,62 +410,5 @@ func TestCollector_HijackEmitsRawWhenNoEnricher(t *testing.T) {
 		}
 		body, _ := json.Marshal(ev.Payload)
 		require.NotContains(t, string(body), `"enrichment"`)
-	}
-}
-
-func TestCollector_RepeatedTickIsIdempotent(t *testing.T) {
-	now := time.Now().UTC()
-	ftch := &fakeFetcher{
-		outages: cfradar.OutageResultBody{
-			Annotations: []cfradar.OutageAnnotation{
-				{ID: "out-x", StartDate: now},
-			},
-		},
-	}
-	emit := &fakeEmitter{}
-
-	known := map[string]bool{}
-	repo := &fakeRepo{knownOutages: known}
-
-	c := cfradar.NewCollector(cfradar.CollectorConfig{
-		Interval:      20 * time.Millisecond,
-		MinConfidence: 7,
-		Fetcher:       ftch,
-		Repo:          repo,
-		Emitter:       emit,
-		State:         noopState{},
-	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		25*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-	known["out-x"] = true
-
-	emit2 := &fakeEmitter{}
-	c2 := cfradar.NewCollector(cfradar.CollectorConfig{
-		Interval:      20 * time.Millisecond,
-		MinConfidence: 7,
-		Fetcher:       ftch,
-		Repo:          repo,
-		Emitter:       emit2,
-		State:         noopState{},
-	})
-	ctx2, cancel2 := context.WithTimeout(
-		context.Background(),
-		25*time.Millisecond,
-	)
-	defer cancel2()
-	_ = c2.Run(ctx2)
-
-	for _, ev := range emit2.Events() {
-		require.NotEqual(
-			t,
-			events.TopicInternetOutage,
-			ev.Topic,
-			"should not re-emit known outage",
-		)
 	}
 }

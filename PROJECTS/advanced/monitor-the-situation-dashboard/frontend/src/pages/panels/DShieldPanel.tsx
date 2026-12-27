@@ -63,7 +63,7 @@ export function DShieldPanel(): React.ReactElement {
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>Source IP</th>
+              <th>Source · 30d</th>
               <th>Reports</th>
               <th>Tgt</th>
               <th>Tag</th>

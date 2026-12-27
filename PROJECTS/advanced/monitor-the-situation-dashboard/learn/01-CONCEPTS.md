@@ -23,13 +23,13 @@ The eleven feeds in this project are chosen so that no single page-of-screen vie
 
 | Feed | What it measures | Update cadence | Latency budget |
 |---|---|---|---|
-| DShield (SANS Internet Storm Center) | Addresses with the most reports and the most targeted ports | 1h | 5 min |
-| Cloudflare Radar — outages | Country-level connectivity drops with ASN attribution | 5 min | 30 sec |
-| Cloudflare Radar — BGP hijacks | MOAS prefix anomalies with confidence scoring | 5 min | 30 sec |
+| DShield (SANS Internet Storm Center) | The most targeted ports, and the addresses that scan the most targets | 1h | 5 min |
+| IODA (Georgia Tech) | How many networks of each country answer a ping, with searches on Google and routes as a second opinion | 10 min | an hour |
+| Cloudflare Radar, with a token | MOAS prefix anomalies with confidence scoring, and outages with their cause in place of IODA | 5 min | 30 sec |
 | NVD CVE 2.0 | Newly published or modified CVEs | 5 min | 30 min |
 | FIRST EPSS | Exploit prediction percentile per CVE | 6h | hours |
 | CISA KEV | Officially "exploited in the wild" catalog | 1h | hours |
-| ransomware.live | Ransomware leak-site victim posts | 15m | minutes |
+| ransomware.live | Ransomware leak-site victim posts | 30m | hours |
 | Coinbase WS | BTC/ETH spot ticks | persistent | sub-second |
 | USGS GeoJSON | Global earthquakes M2.5+ | 1m | 30 sec |
 | NOAA SWPC | Bz GSM, X-ray flux, solar wind speed/density, and the Kp index | 1m / 3h | minutes |
@@ -39,6 +39,17 @@ The eleven feeds in this project are chosen so that no single page-of-screen vie
 The cadence column is what the operator sees. The latency budget is how long the system can lag the source before the data is wrong enough to misinform a decision. Coinbase has a sub-second budget because BTC moves; KEV has hours because adding to KEV is itself a slow process. **Building a dashboard means matching every panel's freshness indicator to the right budget**, not just polling everything as fast as possible.
 
 The indicator also has to follow the collector and not its events. A quiet feed and a broken feed look the same from the event stream: nothing arrives. So the dot of a polled panel goes by the collector's last successful poll, and turns stale once that is more than two poll intervals ago.
+
+And an answer is not yet a success. Providers change their pages and feeds without telling anybody, and what comes back then usually still has the status 200: a page whose headlines are somewhere else now, or a list that gets no new entries anymore. So a poll has to find what must be there. In the news feed, a page without a headline is an error and not a quiet day. A field that gets a new name is harder to notice, because a program easily takes a number that is missing for a zero. A price of $0 or an earthquake of magnitude 0 then looks like a measurement. So a poll also has to check that the numbers it shows were in the answer. Some answers also say from when they are, and then the poll checks that. The newest reading of the solar wind may be half an hour old, the list of earthquakes 15 minutes, and the position of the ISS or a price five. Of the top scan sources, at least one must have been seen since yesterday. An empty list of outages, however, is normal. That is why the outage collector first looks at the United States, for which IODA always has a number. If the newest one is more than two hours old, IODA has stopped measuring, and its list says nothing about today. The two signals that confirm an outage arrive later, so for them the limit is three hours.
+
+How old is too old? A limit that is too short turns a slow week into a failure, and one that is too long hides a real one. The history of a feed shows where to draw the line:
+
+- **KEV:** the catalog says when it was released. Since 2021, CISA has added entries on about two days a week. But between December 15, 2021 and January 10, 2022, nothing was added for 26 days. So a catalog may be 30 days old.
+- **NVD:** every CVE has the time of its last change. On December 25, 2026, more than 300 CVEs changed, and from that afternoon to the next, the longest break was two hours. So a whole day without a change means that the feed has stopped, even on a holiday.
+- **EPSS:** every score has a date. FIRST publishes new scores once a day, and one missing day is no reason for an alarm. So a score may be four days old.
+- **Wikipedia:** every version of a page has a time. The news page gets about five edits a day, and the longest break in 1,500 edits from 2025 and 2026 was less than three days. So a week without an edit means that nobody looks after the page any more.
+
+Cloudflare Radar cannot be checked like this. Its answers do not say how old they are, and a day without a new entry can be a quiet day. If Radar stood still, only the ages of the entries in the panels would show it.
 
 ## EPSS vs CVSS, and Why It Matters
 
@@ -90,23 +101,82 @@ A **route leak** is similar but usually accidental: a misconfigured router passe
 
 The Radar BGP endpoint returns hijack candidates with `min_hijack_ts`, `duration` in seconds, `confidence_score` (8 and above is high), `hijacker_asn`, `hijacker_country`, `victim_asns` and `prefixes`. The collector only asks for events at or above its `min_confidence` (default 7). `client.go` in the `cfradar` package maps Radar's names onto the ones the dashboard stores, streams and matches in alert rules. The globe marks the country of the hijacker.
 
+Radar needs a token, and none of the sources that do without one can take its place. [GRIP](https://grip.inetintel.cc.gatech.edu/), a project of Georgia Tech, publishes suspicious announcements without asking for an account. But on December 26, 2026, its newest event was 23 days old, and before that, suspicious events had arrived one to three days late. The API answered with an empty list and the status 200 all the same, which looks like a quiet day on a dashboard. GRIP also only allows academic and educational use. So the panel says what it needs. The [last chapter](04-CHALLENGES.md#add-moas-hijack-detection-from-a-public-bgp-collector-not-cloudflare) has the alternative as a challenge: detecting hijacks yourself.
+
 **Real incidents to read up on**:
 
 - April 2018, AS10297 (eNet) hijacked Route 53 prefixes for two hours, redirected MyEtherWallet, stole ~$150k of ETH.
 - June 27, 2024, AS267613 (Eletronet) announced 1.1.1.1/32, the address of Cloudflare's public DNS resolver. At the same time AS262504 (Nova Rede) leaked the route to 1.1.1.0/24, so this incident was a hijack and a route leak at once. [Cloudflare's report](https://blog.cloudflare.com/cloudflare-1111-incident-on-june-27-2024/) takes it apart minute by minute.
 - April 2010, China Telecom (AS23724) announced tens of thousands of prefixes that belonged to other networks, for about 18 minutes.
 
+## Internet Outages: What Counts as One
+
+A country does not report that it has gone offline. Somebody has to measure it from the outside, and then decide which measurements are an outage.
+
+IODA (Internet Outage Detection and Analysis), a project of Georgia Tech, pings networks all over the world and counts how many /24 networks of each country answer. There is a new number every ten minutes, and it arrives about a quarter of an hour late. When a country falls below 80% of its usual number, IODA puts it on a list.
+
+The list tells you where to look. It does not tell you what happened. Between October 3 and December 26, 2026, it had 338 entries for whole countries, about four a day. This is what is left of them after each question that the collector asks:
+
+| Question | Left |
+|---|---|
+| What is on the list? | 338 entries |
+| Was it IODA itself? On October 18, 188 countries dropped in the same ten minutes, and on October 15, 52 did | 98 entries |
+| Were at least half of the networks gone at some moment? | 28 entries |
+| Is it still the same outage? The U.S. Virgin Islands had two entries for the night of November 19 | 27 outages |
+| Did people or routes disappear as well? In Malaysia on December 1, neither did | 23 outages |
+
+That is about two outages a week. The list is no help with the last three questions. For the first two of them, `findOutages` in `ioda/signal.go` follows the pings of the country itself, for five reasons that all come from the same twelve weeks:
+
+- **The first number is not the worst one.** The list has the number at which the alarm went off. For Paraguay on December 9 that was a loss of 21%. Four hours later it was 82%.
+- **The usual number can be wrong.** In Egypt about 5,700 networks answered both before and after a gap of almost four days in IODA's data. But the first counts after the gap were far too high. IODA took 9,700 for the usual number, and put Egypt on the list as soon as the count had fallen to 7,400. The collector works out what is usual itself. It is the median of the two weeks before, which a few wrong counts do not change.
+- **Counts after a gap can also be too low.** On October 15 IODA's probes failed for more than an hour. The first count after that found 63,000 networks in the United States, where 800,000 is normal, and 96% of Kazakhstan seemed to be offline. After another failure on October 31, half of Egypt still seemed to be offline an hour later. So `FetchReadings` leaves out the first two hours after a gap.
+- **The list misses the end of some drops.** French Polynesia lost more than a quarter of its networks on December 3 and had them back after 70 minutes. On December 26 the entry was still open, and so was Egypt's from November 30. The pings show when a drop was really over.
+- **The list also ends too early.** In Tunisia, 2,200 of 6,000 networks stopped answering on December 8 and did not come back. That can be a provider that has begun to ignore pings. After exactly two weeks IODA closed the entry, because the low number was the usual one by then. So the collector follows an outage that it has stored until the signal says that it is over.
+
+An entry that stays open also hides the next one. Guam's began on October 17 and was open until December 2, when the country fell below 80% again. If you ask for a list that goes back to October 17, you see one long entry. Only a list that begins later shows that there was a second drop. So the collector asks for two lists:
+
+- **The last day** shows each new drop, whatever is still open from before.
+- **The last 85 days** show which entries are open. The collector reads the pings of these countries with every poll, because IODA can also miss a drop. It expected 154 networks in Cape Verde, where 115 are usual, and regarded the country as down for 26 days. When only 62 answered at one moment of October 15, it reported nothing. The limit is 85 days because a signal goes back 100 days at most, and the two weeks before the drop have to be in there as well.
+
+An outage is over when 80% of the usual number have answered for an hour. A part of the networks can stay away for much longer, so more than half of them for a whole day is enough as well. Paraguay's outage ended that way after 26 hours, although a third of the networks were still missing on the next day.
+
+The limit of a half is a choice too. With a third, about twice as many falls would have reached the last question, and Tunisia's from December 8 would be one of them. That is why `minDownPct` is 50.
+
+The last question is there because networks can stop answering pings while everybody is still online. A provider only has to filter them. On December 1, two thirds of the networks in Malaysia fell silent for 40 minutes. But people searched on Google as much as they usually do at that time of day, and hardly a route to the country was missing. [IODA's own guide](https://inetintel.github.io/IODA-site-files/files/UserResources/Tutorials/UserGuide-PDFforprint.pdf) only speaks of a likely outage if two or more of its signals drop at the same time.
+
+So `isConfirmed` in `ioda/confirm.go` looks at two other signals that IODA has: the number of searches on Google and the number of networks that have a route. An outage counts if one of them falls by a tenth or more within an hour of the pings. In the 23 cases that are left it took half an hour at most. The searches confirm 22 of them and the routes 8.
+
+A fall is easy to see in the routes, because their number hardly ever changes. The number of searches changes all the time. In Paraguay it is more than three times as high in the evening as at night. So `hasFallen` compares every half hour with the median of the same half hour on the 14 days before. For a Sunday or a holiday that is still too much, so the twelve hours before the outage can lower what it expects.
+
+What remains is worth a look. Iraq lost two thirds of its networks on October 4, 6, 8, 10 and 12, each time from 03:30 to 04:10 UTC. That is the pattern of a government that switches the internet off during school exams, which [Iraq is known for](https://blog.cloudflare.com/syria-iraq-algeria-exam-internet-shutdown/).
+
+A rule like this has a price, and you should know it when you look at the panel:
+
+- It is slow. The number of searches in a half hour arrives 60 to 90 minutes after that half hour has begun. The collector would have shown the 23 outages between 40 minutes and two hours after they began. It takes up to two hours longer if IODA's own probes have just failed.
+- It believes in coincidences. In 9 of 100 hours without any outage, the searches are a tenth below what is usual all the same. So of eleven falls like the one in Malaysia, one gets through.
+- It needs one of the two signals. For about 20 countries and territories, such as North Korea and South Sudan, there are no numbers from Google. Only the routes can confirm an outage there.
+- It gets used to a blackout. After more than a week, the low number is the usual one. When the networks come back, another outage goes unnoticed until they have been there for a week.
+- It can lose sight of a country. When an entry has been open for more than 85 days, only an alarm from IODA itself shows the next outage there.
+- It only sees whole countries. A city without internet does not turn off half of a country's networks.
+- Small countries appear more often, and the smallest never. Only 59 networks usually answer in Burundi, so one provider can be half of the country. In the twelve weeks, IODA's list had no country where 50 or fewer usually answer, such as Nauru with 13.
+
 ## Mass-Scan Firehose
 
-DShield, run by SANS Internet Storm Center, aggregates firewall logs from thousands of voluntary submitters. They publish:
+DShield, run by SANS Internet Storm Center, aggregates firewall logs from thousands of voluntary submitters. The dashboard reads three of its lists:
 
-- Top sources (the addresses that show up in the most reports).
-- Top targeted ports (which TCP/UDP ports got hit hardest).
-- A daily summary (how many reports came in, about how many sources and targets).
+- Top targeted ports (which TCP/UDP ports got hit hardest on the day before).
+- Top sources (which addresses hit the most targets in the last 30 days).
+- A daily summary (how many reports came in on the day before, about how many sources and targets).
 
 This is the only feed in the system that gives a global, attacker-side view of "what is being scanned right now". It is *not* an attack feed in the IDS sense; it is the noise floor of the internet. The signal is in the *delta*: when port 7547 (TR-069 / CWMP) jumps to the top of the table, you are likely watching the next Mirai-class IoT botnet ramp up. When port 8291 (MikroTik Winbox) jumps, you are watching MikroTik routers get exploited again.
 
+The sources are ranked by targets and not by reports. The third address by reports on December 27, 2026 had 3.2 million of them, all from a single target. That is one machine with a problem, and not a scan of the internet.
+
+A list can also stop without telling anybody. DShield has a second one of the top addresses, `topips`. On that day it had the same ten addresses with the same numbers as on May 1, with the status 200 and without a date. In `sources`, each address says when it was last seen. So the collector leaves out those that were not seen since yesterday, and if none is left, the poll has failed.
+
 The DShield collector merges the three lists into a single snapshot blob and emits it as `scan_firehose`.
+
+For the globe it needs a country for each source. DShield has one for every address: the country in which the network is registered. That is a statement about paperwork and not about a machine. All 2 million addresses of 13.64.0.0/11 count as the United States, because that is where Microsoft registered them, whichever data center they are used in. Services such as AbuseIPDB estimate where an address really is, and they need a key.
 
 ## Snapshot vs Stream — The Two-Phase Protocol
 
@@ -164,7 +234,7 @@ CREATE INDEX idx_quakes_mag       ON earthquakes (mag DESC, occurred_at DESC);
 
 The first index serves "show me earthquakes in the last hour". The second serves "show me the strongest earthquakes from the last week".
 
-You should reach for BRIN before considering native partitioning. Partitioning solves problems BRIN does not (per-partition retention via `DROP PARTITION`, parallel pruning), but adds operational complexity. This dataset never gets that large. An hourly job (`internal/retention`) deletes minute bars, scan snapshots and the history of alerts after 90 days, which leaves at most 260,000 rows in `btc_eth_minute`. The other feeds arrive slowly and are kept.
+You should reach for BRIN before considering native partitioning. Partitioning solves problems BRIN does not (per-partition retention via `DROP PARTITION`, parallel pruning), but adds operational complexity. This dataset never gets that large. An hourly job (`internal/retention`) deletes minute bars, scan snapshots, the article counts of GDELT and the history of alerts after 90 days, which leaves at most 260,000 rows in `btc_eth_minute`. The other feeds arrive slowly and are kept.
 
 ## Auth: Signed Access Tokens and Single-Use Refresh Tokens
 
@@ -208,5 +278,6 @@ Before moving to architecture, you should be able to answer:
 5. Why is BRIN the right choice for `occurred_at` columns and the wrong choice for primary key columns?
 6. What goes wrong if `NOTIFICATION_ENCRYPTION_KEY` is set to a 16-byte value instead of 32?
 7. Why does the dashboard close slow WebSocket consumers instead of buffering more aggressively?
+8. IODA lists a country as offline. Which four checks do you make before you believe it?
 
 If any of these are unclear, re-read the relevant section. If they all make sense, continue to [02-ARCHITECTURE.md](02-ARCHITECTURE.md).

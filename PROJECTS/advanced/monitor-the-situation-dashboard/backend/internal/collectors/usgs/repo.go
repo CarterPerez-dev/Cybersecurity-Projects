@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 )
 
 type Row struct {
@@ -28,6 +29,39 @@ type Repo struct {
 }
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
+
+func (r *Repo) KnownIDs(
+	ctx context.Context,
+	ids []string,
+) (map[string]bool, error) {
+	var found []string
+	if err := r.db.SelectContext(ctx, &found,
+		`SELECT id FROM earthquakes WHERE id = ANY($1::text[])`,
+		pq.Array(ids),
+	); err != nil {
+		return nil, fmt.Errorf("known earthquakes: %w", err)
+	}
+	known := make(map[string]bool, len(found))
+	for _, id := range found {
+		known[id] = true
+	}
+	return known, nil
+}
+
+func (r *Repo) DeleteAllBut(
+	ctx context.Context,
+	kept string,
+	ids []string,
+) error {
+	if _, err := r.db.ExecContext(ctx, `
+		DELETE FROM earthquakes
+		 WHERE id = ANY($1::text[]) AND id <> $2`,
+		pq.Array(ids), kept,
+	); err != nil {
+		return fmt.Errorf("join earthquakes with %s: %w", kept, err)
+	}
+	return nil
+}
 
 // The mag column rounds to one decimal, so a small revision only shows in the
 // payload.

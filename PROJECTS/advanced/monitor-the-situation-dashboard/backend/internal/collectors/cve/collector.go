@@ -6,9 +6,12 @@ package cve
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
@@ -20,6 +23,7 @@ const (
 	defaultEPSSInterval = 6 * time.Hour
 	recentAge           = 30 * 24 * time.Hour
 
+	maxSilence    = 24 * time.Hour
 	firstWindow   = 24 * time.Hour
 	windowOverlap = time.Minute
 	// NVD answers for 120 days at most. A week also keeps the answer small.
@@ -78,6 +82,10 @@ type Collector struct {
 	// The NVD poll and the score refresh both write scores, and both compare
 	// them with the ones before. At the same time, both would announce a rise.
 	scores sync.Mutex
+
+	// How the last refresh ended. Every poll reports it, because the small lookup
+	// inside a poll can work while the refresh of a whole month does not.
+	refreshErr atomic.Pointer[error]
 }
 
 func NewCollector(cfg CollectorConfig) *Collector {
@@ -117,8 +125,11 @@ func (c *Collector) Run(ctx context.Context) error {
 
 func (c *Collector) tick(ctx context.Context) {
 	emitted, err := c.poll(ctx)
+	if refreshErr := c.refreshErr.Load(); refreshErr != nil {
+		err = errors.Join(err, *refreshErr)
+	}
 	if err != nil {
-		c.logger.Warn("nvd poll", "err", err)
+		c.logger.Warn("cve poll", "err", err)
 		c.cfg.State.RecordError(ctx, Name, err.Error())
 		return
 	}
@@ -133,31 +144,46 @@ func (c *Collector) poll(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	var scoresErr error
 	emitted := int64(0)
 	for start := newest.Add(-windowOverlap); start.Before(now); {
 		end := start.Add(maxWindow)
 		if end.After(now) {
 			end = now
 		}
-		n, err := c.readWindow(ctx, start, end)
+		n, lookupErr, err := c.readWindow(ctx, start, end)
 		emitted += n
+		scoresErr = errors.Join(scoresErr, lookupErr)
 		if err != nil {
-			return emitted, err
+			return emitted, errors.Join(scoresErr, err)
 		}
 		start = end
 	}
-	return emitted, nil
+	return emitted, errors.Join(scoresErr, c.checkSilence(ctx, now))
+}
+
+func (c *Collector) checkSilence(ctx context.Context, now time.Time) error {
+	newest, err := c.cfg.Repo.NewestChange(ctx, time.Time{})
+	if err != nil {
+		return err
+	}
+	if now.Sub(newest) > maxSilence {
+		return fmt.Errorf("nvd: no change since %s",
+			newest.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // readWindow stores the oldest change first and stops at the first failure.
-// Otherwise the newest stored change would hide the ones that are missing.
+// Otherwise the newest stored change would hide the ones that are missing. A CVE
+// without its score is stored all the same, because the refresh can add it later.
 func (c *Collector) readWindow(
 	ctx context.Context,
 	start, end time.Time,
-) (int64, error) {
+) (emitted int64, lookupErr, err error) {
 	resp, err := c.cfg.NVD.Fetch(ctx, start, end)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 
 	ids := make([]string, 0, len(resp.Vulnerabilities))
@@ -180,12 +206,7 @@ func (c *Collector) readWindow(
 		return a.LastModified.Compare(b.LastModified)
 	})
 
-	scores, err := c.cfg.EPSS.LookupBatch(ctx, ids)
-	if err != nil {
-		c.logger.Warn("epss lookup", "err", err)
-	}
-
-	emitted := int64(0)
+	scores, lookupErr := c.cfg.EPSS.LookupBatch(ctx, ids)
 	for _, row := range rows {
 		if s, ok := scores[row.CveID]; ok {
 			row.EPSSScore = &s.Score
@@ -195,14 +216,14 @@ func (c *Collector) readWindow(
 		stored, before, err := c.cfg.Repo.Upsert(ctx, row)
 		c.scores.Unlock()
 		if err != nil {
-			return emitted, err
+			return emitted, lookupErr, err
 		}
 		if isNews(stored, before) {
 			c.emit(stored)
 			emitted++
 		}
 	}
-	return emitted, nil
+	return emitted, lookupErr, nil
 }
 
 func isNews(stored Row, before *Rating) bool {
@@ -223,10 +244,12 @@ func isLikelyExploited(percentile *float64) bool {
 func (c *Collector) keepScoresFresh(ctx context.Context) {
 	for {
 		wait := c.cfg.EPSSInterval
-		if err := c.refreshScores(ctx); err != nil {
-			c.logger.Warn("epss refresh", "err", err)
+		err := c.refreshScores(ctx)
+		if err != nil {
+			err = fmt.Errorf("epss refresh: %w", err)
 			wait = c.cfg.Interval
 		}
+		c.refreshErr.Store(&err)
 		select {
 		case <-ctx.Done():
 			return

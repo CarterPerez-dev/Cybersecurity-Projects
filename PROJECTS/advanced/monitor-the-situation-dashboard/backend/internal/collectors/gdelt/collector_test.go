@@ -6,69 +6,98 @@ package gdelt_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/gdelt"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/testdb"
 )
 
-type fakeFetcher struct {
-	mu      sync.Mutex
-	calls   int
-	buckets map[string][]gdelt.ThemeBucket
-	err     error
+const quarterHour = 15 * time.Minute
+
+// project publishes files like data.gdeltproject.org.
+type project struct {
+	mu       sync.Mutex
+	newest   time.Time
+	files    map[string][]byte
+	refused  map[string]bool
+	requests []string
 }
 
-func (f *fakeFetcher) FetchTheme(
-	_ context.Context,
-	theme string,
-) ([]gdelt.ThemeBucket, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	if f.err != nil {
-		return nil, f.err
+func (p *project) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	name := strings.TrimPrefix(r.URL.Path, "/gdeltv2/")
+	if name == "lastupdate.txt" {
+		if p.newest.IsZero() {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = fmt.Fprintf(w,
+			"1 0 http://data.gdeltproject.org/gdeltv2/%s.gkg.csv.zip\n",
+			stamp(p.newest))
+		return
 	}
-	return f.buckets[theme], nil
+	p.requests = append(p.requests, name)
+	file, ok := p.files[name]
+	switch {
+	case p.refused[name]:
+		w.WriteHeader(http.StatusForbidden)
+	case !ok:
+		w.WriteHeader(http.StatusNotFound)
+	default:
+		_, _ = w.Write(file)
+	}
 }
 
-type fakeRepo struct {
-	err error
-
-	mu      sync.Mutex
-	inserts []gdelt.SpikeRow
-	seen    map[string]struct{}
+func (p *project) publish(t *testing.T, file time.Time, count gdelt.Count) {
+	t.Helper()
+	article := func(themes string) string {
+		return strings.Repeat("\t", 7) + themes +
+			strings.Repeat("\t", 19) + "\n"
+	}
+	terror := count.Themes["TERROR"]
+	rows := strings.Repeat(article("ARREST;TERROR;KILL;"), terror) +
+		strings.Repeat(article("TERROR_ATTACK;"), count.Articles-terror)
+	p.put(file, pack(t, stamp(file)+".gkg.csv", []byte(rows)))
 }
 
-func (r *fakeRepo) Insert(_ context.Context, row gdelt.SpikeRow) (bool, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.err != nil {
-		return false, r.err
+func (p *project) put(file time.Time, archive []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.files == nil {
+		p.files = map[string][]byte{}
 	}
-	if r.seen == nil {
-		r.seen = map[string]struct{}{}
-	}
-	if _, ok := r.seen[row.ID]; ok {
-		return false, nil
-	}
-	r.seen[row.ID] = struct{}{}
-	r.inserts = append(r.inserts, row)
-	return true, nil
+	p.files[stamp(file)+".gkg.csv.zip"] = archive
 }
 
-func (r *fakeRepo) Inserts() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.inserts)
+func (p *project) list(newest time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.newest = newest
+}
+
+// refuse makes the project refuse these files, and no others.
+func (p *project) refuse(files ...time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refused = map[string]bool{}
+	for _, file := range files {
+		p.refused[stamp(file)+".gkg.csv.zip"] = true
+	}
+}
+
+func stamp(file time.Time) string {
+	return file.UTC().Format("20060102150405")
 }
 
 type fakeEmitter struct {
@@ -82,238 +111,405 @@ func (e *fakeEmitter) Emit(ev events.Event) {
 	e.events = append(e.events, ev)
 }
 
-func (e *fakeEmitter) Count() int {
+func (e *fakeEmitter) Spikes(t *testing.T) []map[string]any {
+	t.Helper()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return len(e.events)
+	spikes := []map[string]any{}
+	for _, ev := range e.events {
+		require.Equal(t, events.TopicGDELTSpike, ev.Topic)
+		require.Equal(t, gdelt.Name, ev.Source)
+		require.False(t, ev.Timestamp.After(time.Now()))
+		raw, ok := ev.Payload.(json.RawMessage)
+		require.True(t, ok)
+		var spike map[string]any
+		require.NoError(t, json.Unmarshal(raw, &spike))
+		require.Equal(t, ev.Timestamp.Format(time.RFC3339), spike["time"])
+		spikes = append(spikes, spike)
+	}
+	return spikes
 }
 
 type recordingState struct {
 	mu        sync.Mutex
 	successes int
-	failures  int
+	failures  []string
 }
 
-func (s *recordingState) RecordSuccess(_ context.Context, _ string, _ int64) {
+func (s *recordingState) RecordSuccess(context.Context, string, int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.successes++
 }
 
-func (s *recordingState) Successes() int {
+func (s *recordingState) RecordError(_ context.Context, _, msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.successes
+	s.failures = append(s.failures, msg)
 }
 
-func (s *recordingState) RecordError(_ context.Context, _, _ string) {
+func (s *recordingState) polls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.failures++
+	return s.successes + len(s.failures)
 }
 
-func TestCollector_NoBaselineNoSpike(t *testing.T) {
-	now := time.Now().UTC()
-	buckets := []gdelt.ThemeBucket{
-		{Theme: "X", Time: now, Count: 5000},
-	}
-	ftch := &fakeFetcher{buckets: map[string][]gdelt.ThemeBucket{"X": buckets}}
-	repo := &fakeRepo{}
-	emt := &fakeEmitter{}
-	st := &recordingState{}
-
-	c := gdelt.NewCollector(gdelt.CollectorConfig{
-		Interval:    20 * time.Millisecond,
-		Themes:      []string{"X"},
-		BaselineCap: 8,
-		Fetcher:     ftch,
-		Repo:        repo,
-		Emitter:     emt,
-		State:       st,
-	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		50*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-
-	require.Equal(
-		t,
-		0,
-		repo.Inserts(),
-		"first observation has no baseline → cannot detect spike",
-	)
-	require.Equal(t, 0, emt.Count())
-	require.Positive(t, st.successes)
+type world struct {
+	db      *sqlx.DB
+	repo    *gdelt.Repo
+	project *project
+	url     string
+	emitter *fakeEmitter
+	newest  time.Time
 }
 
-func stableThenSpike() map[string][]gdelt.ThemeBucket {
-	base := time.Now().UTC().Truncate(15 * time.Minute)
-	stable := make([]gdelt.ThemeBucket, 0, 10)
-	for i := 0; i < 10; i++ {
-		stable = append(stable, gdelt.ThemeBucket{
-			Theme: "X",
-			Time:  base.Add(time.Duration(i) * 15 * time.Minute),
-			Count: 100 + i,
-		})
-	}
-	spikeBucket := gdelt.ThemeBucket{
-		Theme: "X",
-		Time:  base.Add(15 * 15 * time.Minute),
-		Count: 5000,
-	}
-	return map[string][]gdelt.ThemeBucket{"X": append(stable, spikeBucket)}
-}
-
-func TestCollector_StableBaselinePlusSpikeEmitsOnce(t *testing.T) {
-	ftch := &fakeFetcher{buckets: stableThenSpike()}
-	repo := &fakeRepo{}
-	emt := &fakeEmitter{}
-	st := &recordingState{}
-
-	c := gdelt.NewCollector(gdelt.CollectorConfig{
-		Interval:    20 * time.Millisecond,
-		Themes:      []string{"X"},
-		BaselineCap: 8,
-		Fetcher:     ftch,
-		Repo:        repo,
-		Emitter:     emt,
-		State:       st,
-	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		80*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-
-	require.GreaterOrEqual(t, repo.Inserts(), 1, "spike must be inserted")
-	require.GreaterOrEqual(t, emt.Count(), 1)
-	for _, ev := range emt.events {
-		require.Equal(t, events.TopicGDELTSpike, ev.Topic)
-	}
-}
-
-func timelineServer(t *testing.T, articles []int) *httptest.Server {
+// newWorld has the time of a file that GDELT published a few minutes ago. Real
+// ones are full quarters of an hour, but then the age of a file would depend on
+// the minute in which the test runs.
+func newWorld(t *testing.T) *world {
 	t.Helper()
-	const all = 25_000
-	start := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
-	srv := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			data := make([]map[string]any, 0, len(articles))
-			for i, n := range articles {
-				value := 100 * float64(n) / all
-				if r.URL.Query().Get("mode") == "timelinevolraw" {
-					value = float64(n)
-				}
-				at := start.Add(time.Duration(i) * 15 * time.Minute)
-				data = append(data, map[string]any{
-					"date": at.Format("20060102T150405Z"), "value": value,
-				})
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"timeline": []map[string]any{{"data": data}},
-			})
-		}),
-	)
+	db, project := testdb.New(t), &project{}
+	srv := httptest.NewServer(project)
 	t.Cleanup(srv.Close)
-	return srv
+	return &world{
+		db:      db,
+		repo:    gdelt.NewRepo(db),
+		project: project,
+		url:     srv.URL,
+		emitter: &fakeEmitter{},
+		newest:  time.Now().UTC().Truncate(time.Second).Add(quarterHour / 2),
+	}
 }
 
-func TestCollector_TellsASpikeFromAnOrdinaryDay(t *testing.T) {
-	const quarters = 24 * 4
-	quietNight := make([]int, quarters)
-	for i := range quietNight {
-		quietNight[i] = 100 + i%3
-		if i >= quarters/3 {
-			quietNight[i] = min(100+10*(i-quarters/3), 250) + i%7
-		}
-	}
-	sudden := slices.Clone(quietNight)
-	sudden[quarters-1] *= 10
+func (w *world) file(filesAgo int) time.Time {
+	return w.newest.Add(-time.Duration(filesAgo) * quarterHour)
+}
 
+// remember stores what a collector has counted in the files of a day and three
+// hours before the newest, except for the latest ones.
+func (w *world) remember(t *testing.T, missing int) {
+	t.Helper()
+	for i := missing + 1; i <= filesPerDay+12; i++ {
+		require.NoError(t,
+			w.repo.SaveCount(t.Context(), w.file(i), ordinary(i)))
+	}
+}
+
+// requests returns how many files ago each requested file was.
+func (w *world) requests() []int {
+	w.project.mu.Lock()
+	defer w.project.mu.Unlock()
+	filesAgo := []int{}
+	for _, name := range w.project.requests {
+		file, _ := time.Parse("20060102150405.gkg.csv.zip", name)
+		filesAgo = append(filesAgo, int(w.newest.Sub(file)/quarterHour))
+	}
+	w.project.requests = nil
+	return filesAgo
+}
+
+// poll runs a new collector for one poll and returns its error, if any.
+func (w *world) poll(t *testing.T) (failure string) {
+	t.Helper()
+	state := &recordingState{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- gdelt.NewCollector(gdelt.CollectorConfig{
+			Interval: time.Hour,
+			Themes:   []string{"TERROR"},
+			Fetcher: gdelt.NewClient(
+				gdelt.ClientConfig{BaseURL: w.url}),
+			Repo:    w.repo,
+			Emitter: w.emitter,
+			State:   state,
+		}).Run(ctx)
+	}()
+	require.Eventually(t, func() bool { return state.polls() == 1 },
+		30*time.Second, 5*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-stopped, context.Canceled)
+	if len(state.failures) > 0 {
+		require.Zero(t, state.successes)
+		return state.failures[0]
+	}
+	return ""
+}
+
+func (w *world) spikesStored(t *testing.T) (headlines []string) {
+	t.Helper()
+	require.NoError(t, w.db.Select(&headlines, `
+		SELECT headline FROM world_events WHERE source = 'gdelt_spike'`))
+	return headlines
+}
+
+// ordinary is a day on which one article in twenty is about terror, with fewer
+// articles at night.
+func ordinary(filesAgo int) gdelt.Count {
+	const morning, evening = 32, 70
+	count := 40 + filesAgo%7
+	if filesAgo >= morning && filesAgo <= evening {
+		count = 20 + filesAgo%5
+	}
+	return terror(count, 20*count)
+}
+
+func TestCollector_TellsASpikeFromAnOrdinaryQuarterHour(t *testing.T) {
 	for name, tc := range map[string]struct {
-		articles []int
-		spikes   int
+		count  gdelt.Count
+		spikes int
 	}{
-		"ordinary day": {quietNight, 0},
-		"tenfold rise": {sudden, 1},
+		"ordinary":                     {terror(48, 960), 0},
+		"three times as many":          {terror(120, 1000), 1},
+		"twice as many of everything":  {terror(90, 1800), 0},
+		"the same with less around it": {terror(45, 300), 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			repo, emt := &fakeRepo{}, &fakeEmitter{}
-			state := &recordingState{}
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			stopped := make(chan error, 1)
-			go func() {
-				stopped <- gdelt.NewCollector(gdelt.CollectorConfig{
-					Interval: time.Hour,
-					Themes:   []string{"TERROR"},
-					Fetcher: gdelt.NewClient(gdelt.ClientConfig{
-						BaseURL: timelineServer(t, tc.articles).URL,
-					}),
-					Repo:    repo,
-					Emitter: emt,
-					State:   state,
-				}).Run(ctx)
-			}()
-			require.Eventually(t, func() bool { return state.Successes() == 1 },
-				10*time.Second, 5*time.Millisecond)
-			cancel()
-			require.ErrorIs(t, <-stopped, context.Canceled)
+			w := newWorld(t)
+			w.remember(t, 0)
+			w.project.publish(t, w.newest, tc.count)
+			w.project.list(w.newest)
 
-			require.Equal(t, tc.spikes, repo.Inserts())
-			require.Equal(t, tc.spikes, emt.Count())
+			require.Empty(t, w.poll(t))
+			spikes := w.emitter.Spikes(t)
+			require.Len(t, spikes, tc.spikes)
+			require.Len(t, w.spikesStored(t), tc.spikes)
+			if tc.spikes == 0 {
+				return
+			}
+			require.Equal(t, "TERROR", spikes[0]["theme"])
+			require.InDelta(t,
+				tc.count.Themes["TERROR"], spikes[0]["count"], 0)
+			require.Greater(t, spikes[0]["zscore"], 3.0)
+			require.Equal(t,
+				w.newest.Add(-quarterHour).Format(time.RFC3339),
+				spikes[0]["time"])
 		})
 	}
 }
 
-func TestCollector_FetchErrorsRecordsState(t *testing.T) {
-	ftch := &fakeFetcher{err: errors.New("upstream 503")}
-	repo := &fakeRepo{}
-	emt := &fakeEmitter{}
-	st := &recordingState{}
+func TestCollector_ReadsAFileOnceAlsoAcrossRestarts(t *testing.T) {
+	const missing = 7
+	w := newWorld(t)
+	w.remember(t, missing)
+	for i := range missing {
+		w.project.publish(t, w.file(i), terror(40, 900))
+	}
+	w.project.list(w.file(1))
+	require.Empty(t, w.poll(t))
+	require.ElementsMatch(t, []int{1, 2, 3, 4, 5, 6, 7}, w.requests())
+	require.Empty(t, w.poll(t))
+	require.Empty(t, w.requests())
 
-	c := gdelt.NewCollector(gdelt.CollectorConfig{
-		Interval:    20 * time.Millisecond,
-		Themes:      []string{"X"},
-		BaselineCap: 8,
-		Fetcher:     ftch,
-		Repo:        repo,
-		Emitter:     emt,
-		State:       st,
-	})
-
-	ctx, cancel := context.WithTimeout(
-		context.Background(),
-		60*time.Millisecond,
-	)
-	defer cancel()
-	_ = c.Run(ctx)
-
-	require.Equal(t, 0, repo.Inserts())
-	require.Positive(t, st.failures)
+	w.project.list(w.newest)
+	require.Empty(t, w.poll(t))
+	require.Equal(t, []int{0}, w.requests())
+	counts, err := w.repo.CountsSince(t.Context(), w.file(missing))
+	require.NoError(t, err)
+	require.Len(t, counts, missing+1)
+	require.Equal(t, terror(40, 900), counts[w.newest])
 }
 
-func TestCollector_StoreErrorRecordsState(t *testing.T) {
-	emt, st := &fakeEmitter{}, &recordingState{}
-	onePoll, cancel := context.WithCancel(context.Background())
-	cancel()
+func TestCollector_FindsASpikeRightAfterABreakOfHours(t *testing.T) {
+	const missing = 16
+	w := newWorld(t)
+	w.remember(t, missing)
+	for i := 1; i <= missing; i++ {
+		w.project.publish(t, w.file(i), ordinary(i))
+	}
+	w.project.publish(t, w.newest, terror(120, 1000))
+	w.project.list(w.newest)
 
-	err := gdelt.NewCollector(gdelt.CollectorConfig{
-		Themes:      []string{"X"},
-		BaselineCap: 8,
-		Fetcher:     &fakeFetcher{buckets: stableThenSpike()},
-		Repo:        &fakeRepo{err: errors.New("refused by the database")},
-		Emitter:     emt,
-		State:       st,
-	}).Run(onePoll)
+	require.Empty(t, w.poll(t))
+	require.Equal(t,
+		[]int{6, 7, 8, 9, 10, 11, 12, 13, 5, 4, 3, 2, 1, 0}, w.requests())
+	require.Len(t, w.emitter.Spikes(t), 1)
 
-	require.ErrorIs(t, err, context.Canceled)
-	require.Zero(t, emt.Count())
-	require.Zero(t, st.successes)
-	require.Equal(t, 1, st.failures)
+	require.Empty(t, w.poll(t))
+	require.Equal(t, []int{14, 15, 16}, w.requests())
+	require.Empty(t, w.poll(t))
+	require.Empty(t, w.requests())
+}
+
+func TestCollector_ASpikeOfHoursAgoIsNoNews(t *testing.T) {
+	const missing = 11
+	w := newWorld(t)
+	w.remember(t, missing)
+	for i := range missing {
+		w.project.publish(t, w.file(i), ordinary(i))
+	}
+	w.project.publish(t, w.file(missing), terror(120, 1000))
+	w.project.list(w.newest)
+
+	require.Empty(t, w.poll(t))
+	require.Contains(t, w.requests(), missing)
+	require.Empty(t, w.emitter.Spikes(t))
+}
+
+func TestCollector_LearnsWhatIsUsualInAFewHours(t *testing.T) {
+	const polls, newFiles, oldFiles = 11, 6, 8
+	w := newWorld(t)
+	for i := 1; i <= filesPerDay+newFiles; i++ {
+		w.project.publish(t, w.file(i), ordinary(i))
+	}
+	w.project.list(w.file(1))
+	for poll := range polls {
+		require.Empty(t, w.poll(t))
+		if poll == 0 {
+			require.Len(t, w.requests(), newFiles+oldFiles)
+			continue
+		}
+		require.Len(t, w.requests(), oldFiles)
+	}
+	w.project.publish(t, w.newest, terror(120, 1000))
+	w.project.list(w.newest)
+	require.Empty(t, w.poll(t))
+	require.Len(t, w.emitter.Spikes(t), 1)
+}
+
+func TestCollector_AsksOnceForAnOldFileThatIsMissingOrBroken(t *testing.T) {
+	w := newWorld(t)
+	w.remember(t, 9)
+	for _, i := range []int{0, 1, 2, 3, 4, 5, 9} {
+		w.project.publish(t, w.file(i), ordinary(i))
+	}
+	const missing, broken, tooLarge = 6, 7, 8
+	w.project.put(w.file(broken), []byte("<!DOCTYPE html>"))
+	w.project.put(w.file(tooLarge), make([]byte, 32<<20+1))
+	w.project.list(w.newest)
+
+	require.Empty(t, w.poll(t))
+	require.Equal(t,
+		[]int{missing, broken, tooLarge, 9, 5, 4, 3, 2, 1, 0}, w.requests())
+	require.Empty(t, w.poll(t))
+	require.Empty(t, w.requests())
+}
+
+func TestCollector_AnOldFileThatIsRefusedHoldsUpNoOther(t *testing.T) {
+	const last, refused = 15, 7
+	w := newWorld(t)
+	w.remember(t, last)
+	for i := range last + 1 {
+		w.project.publish(t, w.file(i), ordinary(i))
+	}
+	w.project.list(w.newest)
+	w.project.refuse(w.file(refused))
+	require.Empty(t, w.poll(t))
+	require.Equal(t, []int{
+		6, refused, 8, 9, 10, 11, 12, 13, 5, 4, 3, 2, 1, 0,
+	}, w.requests())
+	require.Empty(t, w.poll(t))
+	require.Equal(t, []int{refused, 14, last}, w.requests())
+
+	w.project.refuse()
+	require.Empty(t, w.poll(t))
+	require.Equal(t, []int{refused}, w.requests())
+	require.Empty(t, w.poll(t))
+	require.Empty(t, w.requests())
+}
+
+func TestCollector_ReadsALateFileWhenItAppears(t *testing.T) {
+	for _, late := range []int{0, 5} {
+		w := newWorld(t)
+		w.remember(t, late)
+		for i := range late {
+			w.project.publish(t, w.file(i), ordinary(i))
+		}
+		w.project.list(w.newest)
+		require.Empty(t, w.poll(t))
+		require.Empty(t, w.emitter.Spikes(t))
+
+		w.project.publish(t, w.file(late), terror(200, 1000))
+		require.Empty(t, w.poll(t))
+		require.Len(t, w.emitter.Spikes(t), 1, "%d files ago", late)
+	}
+}
+
+func TestCollector_AFewMissingFilesInARowAreNoFailure(t *testing.T) {
+	for missing, isFailure := range map[int]bool{1: false, 4: false, 5: true} {
+		w := newWorld(t)
+		w.remember(t, missing-1)
+		w.project.list(w.newest)
+		require.Equal(t, isFailure, w.poll(t) != "", "%d files", missing)
+	}
+}
+
+func TestCollector_AFeedThatStandsStillIsAnError(t *testing.T) {
+	w := newWorld(t)
+	require.Contains(t, w.poll(t), "client error 403")
+
+	w.project.list(w.newest)
+	require.Contains(t, w.poll(t), "no file since", "no file is there")
+
+	late := newWorld(t)
+	late.remember(t, 5)
+	late.project.list(late.file(6))
+	require.Contains(t, late.poll(t), "no file since "+
+		late.file(6).Format(time.RFC3339))
+	require.Empty(t, late.requests())
+}
+
+func TestCollector_AThemeWithoutAnArticleInAWholeDayIsAFailure(t *testing.T) {
+	const failure = "gdelt: no article about TERROR in a day"
+	for name, tc := range map[string]struct {
+		files, newest, before int
+		failure               string
+	}{
+		"gone":                  {files: filesPerDay, failure: failure},
+		"back in the last file": {files: filesPerDay, newest: 1},
+		"in one file of a day":  {files: filesPerDay, before: filesPerDay - 1},
+		"gone the day before":   {filesPerDay + 1, 0, filesPerDay, failure},
+		"after half a day":      {files: filesPerDay / 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			for i := range tc.files {
+				count := 0
+				if i+1 == tc.before {
+					count = 1
+				}
+				require.NoError(t, w.repo.SaveCount(
+					t.Context(), w.file(i+1), terror(count, 900)))
+			}
+			w.project.publish(t, w.newest, terror(tc.newest, 900))
+			w.project.list(w.newest)
+			for range 2 {
+				require.Equal(t, tc.failure, w.poll(t))
+			}
+		})
+	}
+}
+
+func TestCollector_ABrokenFileIsAnErrorAndHoldsUpNoOther(t *testing.T) {
+	w := newWorld(t)
+	w.remember(t, 1)
+	w.project.put(w.file(1), []byte("<!DOCTYPE html>"))
+	w.project.publish(t, w.newest, terror(200, 1000))
+	w.project.list(w.newest)
+
+	require.Contains(t, w.poll(t), stamp(w.file(1)))
+	require.Len(t, w.emitter.Spikes(t), 1)
+}
+
+func TestCollector_ReportsASpikeOnceItCanBeStored(t *testing.T) {
+	w := newWorld(t)
+	w.remember(t, 0)
+	w.project.publish(t, w.newest, terror(200, 1000))
+	w.project.list(w.newest)
+
+	for _, table := range []string{"world_events", "gdelt_counts"} {
+		_, err := w.db.Exec(`ALTER TABLE ` + table +
+			` ADD CONSTRAINT refused CHECK (false) NOT VALID`)
+		require.NoError(t, err)
+		require.Contains(t, w.poll(t), "refused")
+		_, err = w.db.Exec(`ALTER TABLE ` + table + ` DROP CONSTRAINT refused`)
+		require.NoError(t, err)
+	}
+	require.Empty(t, w.poll(t))
+	require.Len(t, w.emitter.Spikes(t), 1)
+	require.Len(t, w.spikesStored(t), 1)
+
+	require.NoError(t, w.db.Close())
+	require.NotEmpty(t, w.poll(t))
 }

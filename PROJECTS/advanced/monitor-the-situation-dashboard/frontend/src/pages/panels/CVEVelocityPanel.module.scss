@@ -28,13 +28,13 @@
   text-transform: uppercase;
   color: var(--fg-3);
   text-align: left;
-  padding: var(--row-py) 3px;
+  padding: var(--row-py) var(--col-px);
   border-bottom: 1px solid var(--fg-4);
   font-weight: 400;
 }
 
 .recent tbody td {
-  padding: var(--row-py) 3px;
+  padding: var(--row-py) var(--col-px);
   font-size: var(--type-body);
   color: var(--fg-1);
   white-space: nowrap;
@@ -56,7 +56,6 @@
 
 .cveId {
   font-family: var(--font-mono);
-  width: 45%;
 }
 
 .kev {
@@ -66,21 +65,41 @@
 }
 
 .severity {
-  width: 19%;
+  width: calc(8ch + 2 * var(--col-px));
   color: var(--fg-2);
 }
 
 .epss {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  width: 16%;
+  width: calc(6ch + 2 * var(--col-px));
   text-align: right;
 }
 
 .ago {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  width: 20%;
+  width: calc(6ch + var(--col-px) + var(--row-px));
   color: var(--fg-3);
   text-align: right;
+}
+
+@media (height <= 550px) and (orientation: landscape) and (width >= 750px) {
+  .severity,
+  .ago {
+    display: none;
+  }
+
+  .recent .epss {
+    width: calc(6ch + var(--col-px) + var(--row-px));
+    padding-right: var(--row-px);
+  }
+
+  .recent tbody .cveId {
+    white-space: normal;
+  }
+
+  .kev {
+    display: inline-block;
+  }
 }

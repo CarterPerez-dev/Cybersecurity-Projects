@@ -6,7 +6,11 @@ import { BGPHijackPanel } from '@/pages/panels/BGPHijackPanel'
 import { EarthquakePanel } from '@/pages/panels/EarthquakePanel'
 import { OutagePanel } from '@/pages/panels/OutagePanel'
 import { RansomwarePanel } from '@/pages/panels/RansomwarePanel'
-import { advance, fakeBackend, render } from '@/test/harness'
+import { useBgpHijackStore } from '@/stores/bgpHijack'
+import { useEarthquakeStore } from '@/stores/earthquake'
+import { useOutageStore } from '@/stores/outage'
+import { useRansomwareStore } from '@/stores/ransomware'
+import { advance, fakeBackend, render, renderHook } from '@/test/harness'
 import { useGlobePoints } from './globeLayers'
 
 const NOW = Date.parse('2026-12-22T12:00:00Z')
@@ -80,6 +84,14 @@ const page = (
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW })
   fakeBackend(({ url }) => ({ data: stored[url ?? ''] ?? null }))
+  for (const store of [
+    useBgpHijackStore,
+    useEarthquakeStore,
+    useOutageStore,
+    useRansomwareStore,
+  ]) {
+    store.getState().clear()
+  }
 })
 
 it('marks everything recent on page load and drops it with age', async () => {
@@ -97,4 +109,34 @@ it('marks everything recent on page load and drops it with age', async () => {
     'earthquake-q1 earthquake-q5 hijack-BR outage-IQ outage-IR' +
       ' ransomware-DE ransomware-US scan-FR'
   )
+})
+
+it('hides no marker of a country inside another one', async () => {
+  useRansomwareStore.getState().push({
+    post_title: 'a',
+    group_name: 'g',
+    discovered: ago(HOUR),
+    country: 'FR',
+  })
+  useOutageStore.getState().push({
+    id: '1',
+    startDate: ago(HOUR),
+    locations: ['FR'],
+  })
+  useBgpHijackStore.getState().push({
+    id: 1,
+    detectedAt: ago(HOUR),
+    hijackerCountry: 'FR',
+  })
+  const flattestFirst = (await renderHook(useGlobePoints))
+    .filter((point) => point.id.endsWith('-FR'))
+    .sort((a, b) => a.altitude - b.altitude)
+
+  expect(new Set(flattestFirst.map(({ type }) => type)).size).toBe(4)
+  flattestFirst.slice(1).forEach((upper, i) => {
+    const lower = flattestFirst[i]
+    expect([upper.lat, upper.lng]).toEqual([lower.lat, lower.lng])
+    expect(upper.altitude, upper.type).toBeGreaterThan(lower.altitude)
+    expect(upper.radius, upper.type).toBeLessThan(lower.radius)
+  })
 })

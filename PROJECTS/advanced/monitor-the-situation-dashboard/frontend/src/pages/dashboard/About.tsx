@@ -3,12 +3,19 @@
 
 import { useEffect, useRef } from 'react'
 import { FiX } from 'react-icons/fi'
+import { useHasPrices, useOutageSource } from '@/api/hooks'
 import { useUIStore } from '@/stores/ui'
 import styles from './About.module.scss'
+
+// The terms of the NVD API ask for exactly these words.
+const NVD_NOTICE =
+  'This product uses the NVD API but is not endorsed or certified by the NVD.'
 
 export function About(): React.ReactElement {
   const isOpen = useUIStore((s) => s.aboutOpen)
   const close = useUIStore((s) => s.closeAbout)
+  const hasRadar = useOutageSource() === 'cfradar'
+  const hasPrices = useHasPrices()
   const dialogRef = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
@@ -54,12 +61,43 @@ export function About(): React.ReactElement {
           the version that actually monitors the situation.
         </p>
         <p>
-          Operator-grade real-time dashboard pulling live data from ten
-          high-signal feeds: DShield mass-scan, Cloudflare Radar BGP/outage, NVD +
-          EPSS CVE velocity, CISA KEV, ransomware.live, Coinbase BTC/ETH ticks,
+          Operator-grade real-time dashboard pulling live data from{' '}
+          {hasPrices ? 'eleven' : 'ten'} high-signal feeds: DShield mass-scan,{' '}
+          {hasRadar ? 'Cloudflare Radar BGP/outage' : 'IODA internet outages'},
+          NVD + EPSS CVE velocity, CISA KEV, ransomware.live,{' '}
+          {hasPrices && 'Coinbase BTC/ETH ticks, '}
           USGS earthquakes, NOAA SWPC space weather, Wikipedia ITN + GDELT theme
           spikes, and the ISS live position. Single Go binary backend, React 19
           frontend, Postgres + Redis, served behind a Cloudflare Tunnel.
+        </p>
+        <p>{NVD_NOTICE}</p>
+        <p>
+          The data of DShield is licensed under{' '}
+          <Terms href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+            CC BY-NC-SA 4.0
+          </Terms>{' '}
+          and the text of Wikipedia under{' '}
+          <Terms href="https://creativecommons.org/licenses/by-sa/4.0/">
+            CC BY-SA 4.0
+          </Terms>
+          .{' '}
+          {hasRadar ? (
+            <>
+              Outages and hijacks come from Cloudflare Radar, licensed under{' '}
+              <Terms href="https://creativecommons.org/licenses/by-nc/4.0/">
+                CC BY-NC 4.0
+              </Terms>
+              .
+            </>
+          ) : (
+            <>
+              The outages are calculated from data of{' '}
+              <Terms href="https://ioda.inetintel.cc.gatech.edu/">IODA</Terms>,
+              copyright Georgia Tech Research Corporation.
+            </>
+          )}{' '}
+          The theme spikes are calculated from data of the{' '}
+          <Terms href="https://www.gdeltproject.org/">GDELT Project</Terms>.
         </p>
         <p>
           <span className={styles.kbd}>F</span> enters presentation mode (full
@@ -72,3 +110,21 @@ export function About(): React.ReactElement {
 }
 
 About.displayName = 'About'
+
+interface TermsProps {
+  href: string
+  children: string
+}
+
+function Terms({ href, children }: TermsProps): React.ReactElement {
+  return (
+    <a
+      className={styles.link}
+      href={href}
+      target="_blank"
+      rel="noreferrer noopener"
+    >
+      {children}
+    </a>
+  )
+}

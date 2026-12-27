@@ -6,8 +6,8 @@ package wikipedia
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/url"
+	"strconv"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -22,6 +22,7 @@ const (
 	defaultWikiBurst   = 5
 	defaultWikiBudget  = 5
 	defaultWikiBreaker = 60 * time.Second
+	maxPageBytes       = 4 << 20
 )
 
 type ClientConfig struct {
@@ -55,15 +56,43 @@ func (c *Client) Fetch(ctx context.Context) (Response, error) {
 	q.Set("prop", "text|revid")
 	q.Set("format", "json")
 
-	resp, err := c.hx.Get(ctx, pathAPI, q)
+	body, err := c.hx.GetBytes(ctx, pathAPI, q, maxPageBytes)
 	if err != nil {
 		return Response{}, fmt.Errorf("fetch wikipedia ITN: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return Response{}, fmt.Errorf("read wikipedia ITN body: %w", err)
-	}
 	return DecodeResponse(body)
+}
+
+func (c *Client) FetchEditTime(
+	ctx context.Context,
+	revID int64,
+) (time.Time, error) {
+	q := url.Values{}
+	q.Set("action", "query")
+	q.Set("revids", strconv.FormatInt(revID, 10))
+	q.Set("prop", "revisions")
+	q.Set("rvprop", "timestamp")
+	q.Set("format", "json")
+	q.Set("formatversion", "2")
+
+	var answer struct {
+		Query struct {
+			Pages []struct {
+				Revisions []struct {
+					Timestamp time.Time `json:"timestamp"`
+				} `json:"revisions"`
+			} `json:"pages"`
+		} `json:"query"`
+	}
+	if err := c.hx.GetJSON(ctx, pathAPI, q, &answer); err != nil {
+		return time.Time{}, fmt.Errorf("wiki revision %d: %w", revID, err)
+	}
+	for _, page := range answer.Query.Pages {
+		for _, revision := range page.Revisions {
+			if !revision.Timestamp.IsZero() {
+				return revision.Timestamp, nil
+			}
+		}
+	}
+	return time.Time{}, fmt.Errorf("wiki revision %d: no time", revID)
 }

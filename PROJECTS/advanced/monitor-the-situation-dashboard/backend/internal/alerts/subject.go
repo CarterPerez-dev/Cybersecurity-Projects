@@ -43,8 +43,10 @@ var subjects = map[events.Topic]struct{ key, line []string }{
 		line: []string{"theme", "time", "count"},
 	},
 	events.TopicInternetOutage: {
-		key:  []string{"id", "endDate"},
-		line: []string{"locations", "reason", "startDate", "endDate"},
+		key: []string{"id", "endDate"},
+		line: []string{
+			"locations", "networksDownPct", "reason", "startDate", "endDate",
+		},
 	},
 	events.TopicKEVAdded: {
 		key:  []string{"cveID"},
@@ -55,7 +57,7 @@ var subjects = map[events.Topic]struct{ key, line []string }{
 		line: []string{"post_title", "group_name", "country"},
 	},
 	events.TopicWikipediaITN: {
-		key:  []string{"slug"},
+		key:  []string{"id"},
 		line: []string{"text"},
 	},
 }

@@ -29,6 +29,9 @@ const (
 	// A collector looks up one address after the other, and what it still has
 	// to announce waits for that. The answers are only an extra.
 	defaultGNMaxRetry = 2 * time.Second
+
+	// GreyNoise puts this in place of a name that it does not know.
+	nameUnknown = "unknown"
 )
 
 var ErrUnknownIP = errors.New("greynoise: unknown ip")
@@ -87,6 +90,9 @@ func (c *Client) Lookup(ctx context.Context, ip string) (Verdict, error) {
 	var v Verdict
 	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
 		return Verdict{}, fmt.Errorf("greynoise decode: %w", err)
+	}
+	if v.Name == nameUnknown {
+		v.Name = ""
 	}
 	return v, nil
 }

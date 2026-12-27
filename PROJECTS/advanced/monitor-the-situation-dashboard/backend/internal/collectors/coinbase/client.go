@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ const (
 	channelSubscriptions  = "subscriptions"
 	subscribeWriteTimeout = 5 * time.Second
 	defaultReadFrameSize  = 1 << 20
+	maxTickerAge          = 5 * time.Minute
 )
 
 type FrameType int
@@ -36,10 +38,13 @@ const (
 )
 
 type TickerEntry struct {
-	ProductID string          `json:"product_id"`
-	Price     decimal.Decimal `json:"price"`
-	Volume24h decimal.Decimal `json:"volume_24_h"`
-	Time      time.Time       `json:"time"`
+	ProductID string              `json:"product_id"`
+	Price     decimal.Decimal     `json:"price"`
+	Volume24h decimal.NullDecimal `json:"volume_24_h"`
+}
+
+func (t TickerEntry) isIncomplete() bool {
+	return t.ProductID == "" || !t.Price.IsPositive() || !t.Volume24h.Valid
 }
 
 type Frame struct {
@@ -172,7 +177,7 @@ func parseCoinbaseTime(s string) time.Time {
 	return time.Time{}
 }
 
-var ErrFrameMalformed = errors.New("coinbase: malformed frame")
+var ErrFrameUnusable = errors.New("coinbase: unusable frame")
 
 func (c *Conn) ReadFrame(ctx context.Context) (Frame, error) {
 	_, msg, err := c.c.Read(ctx)
@@ -185,7 +190,7 @@ func (c *Conn) ReadFrame(ctx context.Context) (Frame, error) {
 func decodeFrame(msg []byte) (Frame, error) {
 	var env rawEnvelope
 	if err := json.Unmarshal(msg, &env); err != nil {
-		return Frame{}, fmt.Errorf("%w: %w", ErrFrameMalformed, err)
+		return Frame{}, fmt.Errorf("%w: %w", ErrFrameUnusable, err)
 	}
 
 	frame := Frame{
@@ -211,6 +216,14 @@ func decodeFrame(msg []byte) (Frame, error) {
 			if ev.Type == "snapshot" {
 				frame.Kind = FrameTypeSnapshot
 			}
+		}
+		if slices.ContainsFunc(frame.Tickers, TickerEntry.isIncomplete) {
+			return Frame{}, fmt.Errorf(
+				"%w: incomplete ticker in %.500s", ErrFrameUnusable, msg)
+		}
+		if time.Since(frame.Timestamp) > maxTickerAge {
+			return Frame{}, fmt.Errorf("%w: ticker from %s",
+				ErrFrameUnusable, frame.Timestamp.Format(time.RFC3339))
 		}
 		if frame.Kind != FrameTypeSnapshot {
 			frame.Kind = FrameTypeTicker

@@ -7,21 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 )
-
-type Row struct {
-	ID           string          `db:"id"`
-	PostTitle    string          `db:"post_title"`
-	GroupName    string          `db:"group_name"`
-	DiscoveredAt time.Time       `db:"discovered_at"`
-	Country      string          `db:"country"`
-	Sector       string          `db:"sector"`
-	Payload      json.RawMessage `db:"payload"`
-}
 
 type Repo struct {
 	db *sqlx.DB
@@ -29,28 +18,30 @@ type Repo struct {
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
-func (r *Repo) Upsert(ctx context.Context, row Row) error {
-	_, err := r.db.ExecContext(
+func (r *Repo) Upsert(ctx context.Context, victim Victim) error {
+	payload, err := json.Marshal(victim)
+	if err != nil {
+		return fmt.Errorf("upsert ransom %s: %w", victim.ID(), err)
+	}
+	_, err = r.db.ExecContext(
 		ctx,
 		`
 		INSERT INTO ransomware_victims AS v
-			(id, post_title, group_name, discovered_at, country, sector, payload)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+			(id, post_title, group_name, discovered_at, country, payload)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (id) DO UPDATE SET
 			country = EXCLUDED.country,
-			sector  = EXCLUDED.sector,
 			payload = EXCLUDED.payload
-		WHERE v.payload IS DISTINCT FROM EXCLUDED.payload`,
-		row.ID,
-		row.PostTitle,
-		row.GroupName,
-		row.DiscoveredAt,
-		row.Country,
-		row.Sector,
-		[]byte(row.Payload),
+		WHERE v.country IS DISTINCT FROM EXCLUDED.country`,
+		victim.ID(),
+		victim.PostTitle,
+		victim.GroupName,
+		victim.Discovered,
+		victim.Country,
+		payload,
 	)
 	if err != nil {
-		return fmt.Errorf("upsert ransom %s: %w", row.ID, err)
+		return fmt.Errorf("upsert ransom %s: %w", victim.ID(), err)
 	}
 	return nil
 }
@@ -78,18 +69,23 @@ func (r *Repo) KnownIDs(
 	return out, nil
 }
 
-func (r *Repo) Recent(ctx context.Context, limit int) ([]Row, error) {
+// Recent returns times in UTC, like the events. The browser recognizes a victim
+// by the text of its time.
+func (r *Repo) Recent(ctx context.Context, limit int) ([]Victim, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	var rows []Row
-	err := r.db.SelectContext(ctx, &rows, `
-		SELECT id, post_title, group_name, discovered_at, country, sector, payload
+	victims := []Victim{}
+	err := r.db.SelectContext(ctx, &victims, `
+		SELECT post_title, group_name, discovered_at, country
 		  FROM ransomware_victims
 		 ORDER BY discovered_at DESC
 		 LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("recent ransomware: %w", err)
 	}
-	return rows, nil
+	for i := range victims {
+		victims[i].Discovered = victims[i].Discovered.UTC()
+	}
+	return victims, nil
 }

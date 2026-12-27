@@ -1,0 +1,47 @@
+{
+  "type": "signals",
+  "metadata": {
+    "requestTime": "2026-12-26T22:42:36+00:00",
+    "responseTime": "2026-12-26T22:42:49+00:00"
+  },
+  "requestParameters": {
+    "from": 1798270200,
+    "until": 1798280400,
+    "datasource": "gtr",
+    "sourceParams": null,
+    "maxPoints": null
+  },
+  "error": null,
+  "perf": [
+    {
+      "datasource": "gtr",
+      "backend": "influxv2",
+      "timeUsed": 0.18180608749389648
+    }
+  ],
+  "data": [
+    [
+      {
+        "entityType": "country",
+        "entityCode": "XB",
+        "entityName": "Example Republic",
+        "entityFqid": "geo.provider.EU.XB",
+        "datasource": "gtr",
+        "subtype": "WEB_SEARCH",
+        "from": 1798270200,
+        "until": 1798281000,
+        "step": 1800,
+        "nativeStep": 1800,
+        "values": [
+          2500000000,
+          1300000000,
+          null,
+          1200000001,
+          null,
+          null
+        ]
+      }
+    ]
+  ],
+  "copyright": "This data is Copyright (c) 2021-2026 Georgia Tech Research Corporation. All Rights Reserved."
+}

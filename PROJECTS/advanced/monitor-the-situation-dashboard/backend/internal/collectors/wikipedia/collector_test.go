@@ -7,7 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -22,9 +23,11 @@ import (
 )
 
 type fakeFetcher struct {
+	lastEdit time.Duration
+	timeErr  error
+
 	mu    sync.Mutex
 	resp  wikipedia.Response
-	err   error
 	polls int
 }
 
@@ -32,7 +35,14 @@ func (f *fakeFetcher) Fetch(context.Context) (wikipedia.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.polls++
-	return f.resp, f.err
+	return f.resp, nil
+}
+
+func (f *fakeFetcher) FetchEditTime(
+	context.Context,
+	int64,
+) (time.Time, error) {
+	return time.Now().Add(-f.lastEdit), f.timeErr
 }
 
 func (f *fakeFetcher) Serve(resp wikipedia.Response) {
@@ -124,6 +134,14 @@ func texts(headlines []wikipedia.Headline) []string {
 	return out
 }
 
+func idsAndTimes(headlines []wikipedia.Headline) map[string]time.Time {
+	out := make(map[string]time.Time, len(headlines))
+	for _, h := range headlines {
+		out[h.ID] = h.OccurredAt.UTC()
+	}
+	return out
+}
+
 type newsPage struct {
 	db      *sqlx.DB
 	repo    *wikipedia.Repo
@@ -176,12 +194,13 @@ func (p *newsPage) exec(t *testing.T, statement string, args ...any) {
 func revision(id int64, items ...string) wikipedia.Response {
 	return wikipedia.Response{
 		RevID: id,
-		HTML:  "<ul>" + strings.Join(items, "") + "</ul>",
+		HTML: `<div class="mw-parser-output"><ul>` +
+			strings.Join(items, "") + "</ul></div>",
 	}
 }
 
 func item(slug, text string) string {
-	return `<li><a href="/wiki/` + slug + `">` + text + `</a></li>`
+	return `<li><b><a href="/wiki/` + slug + `">` + text + `</a></b></li>`
 }
 
 const (
@@ -194,10 +213,7 @@ const (
 )
 
 func TestCollector_KeepsTheOrderOfThePage(t *testing.T) {
-	raw, err := os.ReadFile("testdata/itn_response.json")
-	require.NoError(t, err)
-	page, err := wikipedia.DecodeResponse(raw)
-	require.NoError(t, err)
+	page := readPage(t, "itn_december.json")
 	onPage := []string{}
 	for _, e := range wikipedia.ParseEntries(page.HTML) {
 		onPage = append(onPage, e.Text)
@@ -211,9 +227,8 @@ func TestCollector_KeepsTheOrderOfThePage(t *testing.T) {
 	require.Equal(t, onPage, texts(listed))
 	emitted := news.emitter.Headlines(t)
 	require.Equal(t, onPage[0], emitted[len(emitted)-1].Text)
-	require.WithinDuration(t,
-		listed[0].OccurredAt, emitted[len(emitted)-1].OccurredAt,
-		time.Millisecond)
+	require.Equal(t, idsAndTimes(listed), idsAndTimes(emitted))
+	require.Len(t, idsAndTimes(listed), len(onPage))
 }
 
 func TestCollector_AnnouncesWhatIsNewOrReworded(t *testing.T) {
@@ -251,9 +266,7 @@ func TestCollector_ARewordedHeadlineKeepsItsPlace(t *testing.T) {
 	after := news.listed(t)
 	require.Equal(t,
 		[]string{voteHeld, raceWon, quakeKills20}, texts(after))
-	for i, headline := range after {
-		require.Equal(t, before[i].OccurredAt, headline.OccurredAt)
-	}
+	require.Equal(t, idsAndTimes(before), idsAndTimes(after))
 
 	require.Equal(t, []string{quakeKills16, raceWonPhoto},
 		news.publish(t, revision(3,
@@ -281,8 +294,9 @@ func TestCollector_AnArticleThatComesBackIsNewsIfItSaysSomethingElse(
 	require.Equal(t, []string{quakeKills20},
 		news.publish(t, revision(5,
 			item("Quake", quakeKills20), item("Vote", voteHeld))))
-	require.Equal(t,
-		[]string{quakeKills20, voteHeld}, texts(news.listed(t)))
+	after := news.listed(t)
+	require.Equal(t, []string{quakeKills20, voteHeld}, texts(after))
+	require.NotEqual(t, before[1].ID, after[0].ID)
 }
 
 func TestCollector_IgnoresARevisionOlderThanTheLastOne(t *testing.T) {
@@ -307,6 +321,48 @@ func TestCollector_ListsAnArticleOnceWithItsUpperHeadline(t *testing.T) {
 			item("Quake", quakeKills16))))
 }
 
+func TestCollector_AHeadlineWithAnotherLinkIsTheSameNews(t *testing.T) {
+	news := newNewsPage(t)
+	news.publish(t, revision(1,
+		item("Marathon_Finals", raceWon), item("Quake", quakeKills16)))
+	before := news.listed(t)
+
+	require.Empty(t, news.publish(t, revision(2,
+		item("Marathon_Final", raceWon), item("Quake", quakeKills16))))
+	after := news.listed(t)
+	require.Equal(t, []string{raceWon, quakeKills16}, texts(after))
+	require.Equal(t, "Marathon_Final", after[0].Slug)
+	require.Equal(t, idsAndTimes(before), idsAndTimes(after))
+
+	require.Equal(t, []string{raceWonPhoto},
+		news.publish(t, revision(3,
+			item("Marathon_Final", raceWonPhoto),
+			item("Quake", quakeKills16))))
+	require.Equal(t, []string{raceWonPhoto, quakeKills16},
+		texts(news.listed(t)))
+	emitted := news.emitter.Headlines(t)
+	require.Equal(t, before[0].ID, emitted[len(emitted)-1].ID)
+}
+
+func TestCollector_ArticlesOnThePageKeepTheirOwnHeadline(t *testing.T) {
+	news := newNewsPage(t)
+	news.publish(t, revision(1,
+		item("Vote", voteHeld), item("Budget", budgetPassed)))
+
+	require.Equal(t, []string{raceWon, budgetPassed},
+		news.publish(t, revision(2,
+			item("Vote", budgetPassed), item("Budget", raceWon))))
+	require.Equal(t, []string{budgetPassed, raceWon}, texts(news.listed(t)))
+}
+
+func TestCollector_ListsAHeadlineOnceWithItsUpperLink(t *testing.T) {
+	news := newNewsPage(t)
+	require.Equal(t, []string{raceWon},
+		news.publish(t, revision(1,
+			item("Runner", raceWon), item("Marathon", raceWon))))
+	require.Equal(t, "Runner", news.listed(t)[0].Slug)
+}
+
 func TestCollector_KnowsHeadlinesThatHaveNoRevision(t *testing.T) {
 	news := newNewsPage(t)
 	news.exec(t, `
@@ -326,16 +382,21 @@ func TestCollector_StoresARevisionCompletelyOrNotAtAll(t *testing.T) {
 	news := newNewsPage(t)
 	news.publish(t, revision(1, item("Quake", quakeKills16)))
 	before := news.listed(t)
-	next := revision(2, item("Vote", voteHeld), item("Quake", quakeKills20))
 
 	news.exec(t, `
 		ALTER TABLE world_events ADD CONSTRAINT no_vote
 		CHECK (payload->>'slug' <> 'Vote')`)
-	require.Empty(t, news.publish(t, next))
+	require.Empty(t, news.publish(t, revision(2,
+		item("Vote", voteHeld), item("Quake", quakeKills20))))
 	require.Equal(t, before, news.listed(t))
 
+	earlier := len(news.emitter.Headlines(t))
 	news.exec(t, `ALTER TABLE world_events DROP CONSTRAINT no_vote`)
-	require.Equal(t, []string{quakeKills20, voteHeld}, news.publish(t, next))
+	eventually(t, func() bool {
+		return len(news.emitter.Headlines(t)) > earlier+1
+	})
+	require.Equal(t, []string{quakeKills20, voteHeld},
+		texts(news.emitter.Headlines(t)[earlier:]))
 	require.Equal(t, before[0].OccurredAt, news.listed(t)[1].OccurredAt)
 }
 
@@ -368,18 +429,85 @@ func TestCollector_RetriesARevisionThatCouldNotBeStored(t *testing.T) {
 	require.Len(t, emitter.Headlines(t), 1)
 }
 
-func TestCollector_FetchErrorRecordsState(t *testing.T) {
-	emitter, state := &fakeEmitter{}, &recordingState{}
-	start(t, wikipedia.CollectorConfig{
-		Fetcher: &fakeFetcher{err: errors.New("upstream 503")},
-		Emitter: emitter,
-		State:   state,
-	})
-	eventually(t, func() bool {
-		_, failures := state.Counts()
-		return failures > 1
-	})
-	successes, _ := state.Counts()
-	require.Zero(t, successes)
-	require.Empty(t, emitter.Headlines(t))
+func TestCollector_APageThatNobodyEditsIsAnErrorButItsHeadlinesCount(
+	t *testing.T,
+) {
+	const day = 24 * time.Hour
+	for name, tc := range map[string]struct {
+		lastEdit time.Duration
+		timeErr  error
+		isError  bool
+	}{
+		"edited six days ago":   {lastEdit: 6 * day},
+		"edited eight days ago": {lastEdit: 8 * day, isError: true},
+		"edited nobody knows when": {
+			timeErr: errors.New("upstream 503"), isError: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := wikipedia.NewRepo(testdb.New(t))
+			emitter, state := &fakeEmitter{}, &recordingState{}
+			start(t, wikipedia.CollectorConfig{
+				Fetcher: &fakeFetcher{
+					lastEdit: tc.lastEdit,
+					timeErr:  tc.timeErr,
+					resp:     revision(1, item("Vote", voteHeld)),
+				},
+				Repo:    repo,
+				Emitter: emitter,
+				State:   state,
+			})
+			eventually(t, func() bool {
+				successes, failures := state.Counts()
+				return successes+failures > 1
+			})
+			successes, failures := state.Counts()
+			require.Equal(t, tc.isError, failures > 0)
+			require.Equal(t, tc.isError, successes == 0)
+			require.Equal(t, []string{voteHeld}, texts(emitter.Headlines(t)))
+			listed, err := repo.Recent(t.Context(), 10)
+			require.NoError(t, err)
+			require.Equal(t, []string{voteHeld}, texts(listed))
+		})
+	}
+}
+
+func TestCollector_APollWithoutHeadlinesIsAnError(t *testing.T) {
+	repo := wikipedia.NewRepo(testdb.New(t))
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"unavailable": {http.StatusForbidden, "blocked"},
+		"error with status 200": {http.StatusOK, `{"error":{
+			"code":"missingtitle",
+			"info":"The page you specified doesn't exist."}}`},
+		"another layout": {http.StatusOK, `{"parse":{"revid":7,"text":{
+			"*":"<div class=\"mw-parser-output\"><ol><li>News</li></ol></div>"
+			}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(answer.status)
+					_, _ = w.Write([]byte(answer.body))
+				}))
+			t.Cleanup(srv.Close)
+			emitter, state := &fakeEmitter{}, &recordingState{}
+			start(t, wikipedia.CollectorConfig{
+				Fetcher: wikipedia.NewClient(
+					wikipedia.ClientConfig{BaseURL: srv.URL}),
+				Repo:    repo,
+				Emitter: emitter,
+				State:   state,
+			})
+			eventually(t, func() bool {
+				_, failures := state.Counts()
+				return failures > 1
+			})
+			successes, _ := state.Counts()
+			require.Zero(t, successes)
+			require.Empty(t, emitter.Headlines(t))
+		})
+	}
 }

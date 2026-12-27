@@ -5,8 +5,11 @@ import { z } from 'zod'
 
 export type CollectorName =
   | 'cfradar'
+  | 'coinbase'
   | 'cve'
   | 'dshield'
+  | 'gdelt'
+  | 'ioda'
   | 'kev'
   | 'ransomware'
   | 'swpc'

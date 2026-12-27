@@ -26,6 +26,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/alerts"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/cfradar"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/dshield"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/gdelt"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ioda"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/kev"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/ransomware"
+	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/wikipedia"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/config"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/events"
@@ -203,9 +211,12 @@ func defaultRule(topic events.Topic) alerts.Rule {
 	return r
 }
 
+const victimCredit = "\nSource: Ransomware.live, https://www.ransomware.live\n"
+
 func posted(title string) events.Event {
 	return events.Event{
-		Topic: events.TopicRansomwareVictim,
+		Topic:  events.TopicRansomwareVictim,
+		Source: ransomware.Name,
 		Payload: map[string]any{
 			"post_title": title,
 			"group_name": "lockbit",
@@ -374,8 +385,8 @@ func TestEngine_ACooldownMutesTheSameItemNotTheNextOne(t *testing.T) {
 			{"theme": "TERROR", "time": "2026-12-22T00:15:00Z"},
 		}},
 		{everyEvent(events.TopicWikipediaITN), []map[string]any{
-			{"slug": "2026_London_Marathon", "text": "A record is set"},
-			{"slug": "2026_Mali_offensives", "text": "An offensive begins"},
+			{"id": "1", "slug": "London_Marathon", "text": "A record is set"},
+			{"id": "2", "slug": "London_Marathon", "text": "A runner dies"},
 		}},
 	} {
 		t.Run(tc.rule.Topic, func(t *testing.T) {
@@ -409,6 +420,28 @@ func TestEngine_ACooldownMutesTheSameItemNotTheNextOne(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEngine_ACooldownCoversAHeadlineThatGetsAnotherArticle(t *testing.T) {
+	everyHeadline := rule(victim, events.TopicWikipediaITN, "")
+	everyHeadline.CooldownSec = 300
+	notifier := &inbox{}
+	engine, _ := startEngine(t, alerts.EngineConfig{
+		Repo:      &ruleStore{rules: []alerts.Rule{everyHeadline}},
+		Notifier:  notifier,
+		Loader:    notifier,
+		Cooldowns: alerts.NewRedisCooldown(testdb.Redis(t)),
+	})
+
+	for _, slug := range []string{"October_attacks", "Houthi_attacks"} {
+		evaluateAll(engine, events.Event{
+			Topic: events.TopicWikipediaITN,
+			Payload: map[string]any{
+				"id": "1", "slug": slug, "text": "Airports are attacked",
+			},
+		})
+	}
+	require.Equal(t, 1, notifier.Received(victim))
 }
 
 func TestEngine_ACooldownCoversAValueThatKeepsChanging(t *testing.T) {
@@ -658,6 +691,9 @@ func TestEngine_OneMessageListsWhatArrivesDuringADelivery(t *testing.T) {
 
 		messages := notifier.Messages(victim)
 		require.Len(t, messages, 2)
+		for _, message := range messages {
+			require.Contains(t, message, victimCredit)
+		}
 		require.Contains(t, messages[0], "Company 0")
 		for i := 1; i < 6; i++ {
 			require.Contains(t, messages[1],
@@ -665,6 +701,104 @@ func TestEngine_OneMessageListsWhatArrivesDuringADelivery(t *testing.T) {
 		}
 		require.Len(t, store.Fires(), 6)
 	})
+}
+
+func TestEngine_AnAlertCreditsTheProvidersThatThePageCredits(t *testing.T) {
+	for _, tc := range []struct {
+		topic          events.Topic
+		source, credit string
+	}{
+		{
+			events.TopicBGPHijack, cfradar.Name,
+			"\nSource: Cloudflare Radar, https://radar.cloudflare.com\n",
+		},
+		{
+			events.TopicInternetOutage, cfradar.Name,
+			"\nSource: Cloudflare Radar, https://radar.cloudflare.com\n",
+		},
+		{
+			events.TopicInternetOutage, ioda.Name,
+			"\nSource: IODA, https://ioda.inetintel.cc.gatech.edu\n",
+		},
+		{
+			events.TopicScanFirehose, dshield.Name,
+			"\nSource: DShield, https://isc.sans.edu\n",
+		},
+		{
+			events.TopicGDELTSpike, gdelt.Name,
+			"\nSource: GDELT Project, https://www.gdeltproject.org\n",
+		},
+		{events.TopicRansomwareVictim, ransomware.Name, victimCredit},
+		{
+			events.TopicWikipediaITN, wikipedia.Name,
+			"\nSource: Wikipedia, https://en.wikipedia.org\n",
+		},
+		{events.TopicKEVAdded, kev.Name, ""},
+	} {
+		notifier := &inbox{}
+		engine, _ := startEngine(t, alerts.EngineConfig{
+			Repo: &ruleStore{rules: []alerts.Rule{
+				rule(victim, tc.topic, ""),
+			}},
+			Notifier: notifier, Loader: notifier,
+		})
+		evaluateAll(engine, events.Event{
+			Topic: tc.topic, Source: tc.source, Payload: map[string]any{},
+		})
+		messages := notifier.Messages(victim)
+		require.Len(t, messages, 1)
+		require.Contains(t, messages[0], tc.credit, tc.source)
+		require.Equal(t,
+			tc.credit != "", strings.Contains(messages[0], "Source:"))
+	}
+}
+
+func outageReported(o outage.Outage) events.Event {
+	return events.Event{Topic: events.TopicInternetOutage, Payload: o}
+}
+
+func TestEngine_ReportsAnOutageWithItsExtentOrItsCause(t *testing.T) {
+	started := time.Date(2026, 12, 9, 4, 20, 0, 0, time.UTC)
+	notifier := &inbox{}
+	engine, _ := startEngine(t, alerts.EngineConfig{
+		Repo: &ruleStore{rules: []alerts.Rule{
+			rule(victim, events.TopicInternetOutage, ""),
+		}},
+		Notifier: notifier, Loader: notifier,
+	})
+
+	evaluateAll(engine,
+		outageReported(outage.Outage{
+			ID: "ioda-PY", Locations: []string{"PY"}, StartDate: started,
+			NetworksDownPct: 82,
+		}),
+		outageReported(outage.Outage{
+			ID: "550", Locations: []string{"IQ"}, StartDate: started,
+			Reason: "CABLE_CUT",
+		}),
+	)
+
+	reported := strings.Join(notifier.Messages(victim), "\n")
+	require.Contains(t, reported, "PY | 82 | 2026-12-09T04:20:00Z\n")
+	require.Contains(t, reported, "IQ | CABLE_CUT | 2026-12-09T04:20:00Z\n")
+}
+
+func TestEngine_ARuleCanAskForTheExtentOfAnOutage(t *testing.T) {
+	store, notifier := &ruleStore{rules: []alerts.Rule{
+		rule(victim, events.TopicInternetOutage, "event.networksDownPct >= 50"),
+	}}, &inbox{}
+	engine, _ := startEngine(t, alerts.EngineConfig{
+		Repo: store, Notifier: notifier, Loader: notifier,
+	})
+
+	evaluateAll(engine,
+		outageReported(outage.Outage{ID: "partial", NetworksDownPct: 40}),
+		outageReported(outage.Outage{ID: "severe", NetworksDownPct: 82}),
+		outageReported(outage.Outage{ID: "extent unknown"}),
+	)
+
+	require.Len(t, store.Fires(), 1)
+	require.Contains(t, string(store.Fires()[0].Payload), `"severe"`)
 }
 
 func TestEngine_MessagesStayShortEnoughForDiscord(t *testing.T) {
@@ -702,6 +836,7 @@ func TestEngine_MessagesStayShortEnoughForDiscord(t *testing.T) {
 		for _, message := range messages {
 			require.LessOrEqual(t,
 				utf8.RuneCountInString(message), discordLimit)
+			require.Contains(t, message, victimCredit)
 		}
 		require.Less(t, len(messages), 5)
 		all := strings.Join(messages, "\n")

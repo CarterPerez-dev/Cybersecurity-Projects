@@ -24,7 +24,6 @@ import (
 )
 
 const (
-	defaultUserAgent           = "monitor-the-situation/1.0"
 	defaultRequestTimeout      = 30 * time.Second
 	defaultMaxRetryElapsed     = 60 * time.Second
 	defaultInitialRetryBackoff = 500 * time.Millisecond
@@ -32,13 +31,22 @@ const (
 	defaultAPIKeyHeader        = "X-API-Key"
 	clientErrorBodyLimit       = 4096
 
+	// Wikimedia and DShield ask for a way to reach whoever runs a client, and may
+	// block one that names none.
+	defaultUserAgent = "monitor-the-situation/1.0 " +
+		"(+https://github.com/CarterPerez-dev/Cybersecurity-Projects)"
+
 	// A client that is refused asks again after an hour at the latest, in case
 	// the upstream names a time that makes no sense.
 	maxPause     = time.Hour
 	defaultPause = 5 * time.Minute
 )
 
-var errTooManyRequests = errors.New("upstream 429")
+// OneAttempt as MaxRetryElapsed leaves no time to repeat a failed request.
+const OneAttempt = time.Nanosecond
+
+// ErrTooLarge is the error for an answer above the limit of GetBytes.
+var ErrTooLarge = errors.New("answer is too large")
 
 type Config struct {
 	Name                     string
@@ -118,6 +126,31 @@ func (c *Client) GetJSON(
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
+// GetBytes fails on an answer of more than limit bytes, so that a broken
+// upstream cannot fill the memory.
+func (c *Client) GetBytes(
+	ctx context.Context,
+	path string,
+	query url.Values,
+	limit int64,
+) ([]byte, error) {
+	resp, err := c.Get(ctx, path, query)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf(
+			"%w: %s has more than %d bytes", ErrTooLarge, path, limit)
+	}
+	return body, nil
+}
+
 func (c *Client) Get(
 	ctx context.Context,
 	path string,
@@ -155,9 +188,6 @@ func (c *Client) Get(
 		case r.StatusCode == http.StatusTooManyRequests:
 			retryAfter := parseRetryAfter(r.Header.Get("Retry-After"))
 			drainAndClose(r)
-			if retryAfter <= 0 {
-				return errTooManyRequests
-			}
 			if bo.GetElapsedTime()+retryAfter > bo.MaxElapsedTime {
 				return backoff.Permanent(c.pause(retryAfter))
 			}
@@ -166,7 +196,7 @@ func (c *Client) Get(
 				return backoff.Permanent(ctx.Err())
 			case <-time.After(retryAfter):
 			}
-			return errTooManyRequests
+			return fmt.Errorf("upstream %d", r.StatusCode)
 		case r.StatusCode >= 500 && r.StatusCode <= 599:
 			drainAndClose(r)
 			return fmt.Errorf("upstream %d", r.StatusCode)
@@ -180,11 +210,7 @@ func (c *Client) Get(
 		resp = r
 		return nil
 	}
-	err = backoff.Retry(op, backoff.WithContext(bo, ctx))
-	if errors.Is(err, errTooManyRequests) {
-		return nil, c.pause(defaultPause)
-	}
-	if err != nil {
+	if err := backoff.Retry(op, backoff.WithContext(bo, ctx)); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -243,13 +269,13 @@ func (c *Client) resolveURL(path string, query url.Values) (string, error) {
 }
 
 func parseRetryAfter(v string) time.Duration {
-	if secs, err := strconv.Atoi(v); err == nil {
+	if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
 		return time.Duration(min(secs, int(maxPause.Seconds()))) * time.Second
 	}
-	if t, err := http.ParseTime(v); err == nil {
+	if t, err := http.ParseTime(v); err == nil && t.After(time.Now()) {
 		return min(time.Until(t), maxPause)
 	}
-	return 0
+	return defaultPause
 }
 
 func drainAndClose(r *http.Response) {

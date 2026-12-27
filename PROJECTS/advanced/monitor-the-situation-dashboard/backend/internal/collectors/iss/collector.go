@@ -6,6 +6,7 @@ package iss
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -16,6 +17,10 @@ const (
 	Name                    = "iss"
 	defaultPositionInterval = 10 * time.Second
 	defaultTLEInterval      = 24 * time.Hour
+
+	// The answer says for which second the position was computed, normally the
+	// current one. The limit leaves room for a clock that is not exact.
+	maxPositionAge = 5 * time.Minute
 )
 
 type Fetcher interface {
@@ -24,8 +29,11 @@ type Fetcher interface {
 }
 
 type TLEStorer interface {
+	Reserve(
+		ctx context.Context,
+		interval time.Duration,
+	) (wait time.Duration, err error)
 	Save(ctx context.Context, tle TLE) error
-	Load(ctx context.Context) (TLE, bool, error)
 }
 
 type Emitter interface {
@@ -70,11 +78,10 @@ func (c *Collector) Name() string { return Name }
 func (c *Collector) Run(ctx context.Context) error {
 	pos := time.NewTicker(c.cfg.PositionInterval)
 	defer pos.Stop()
-	tle := time.NewTicker(c.cfg.TLEInterval)
-	defer tle.Stop()
 
 	c.tickPosition(ctx)
-	c.tickTLE(ctx)
+	tle := time.NewTimer(c.tickTLE(ctx))
+	defer tle.Stop()
 
 	for {
 		select {
@@ -83,13 +90,18 @@ func (c *Collector) Run(ctx context.Context) error {
 		case <-pos.C:
 			c.tickPosition(ctx)
 		case <-tle.C:
-			c.tickTLE(ctx)
+			tle.Reset(c.tickTLE(ctx))
 		}
 	}
 }
 
 func (c *Collector) tickPosition(ctx context.Context) {
 	p, err := c.cfg.Fetcher.FetchPosition(ctx)
+	at := time.Unix(p.Timestamp, 0).UTC()
+	if err == nil && time.Since(at) > maxPositionAge {
+		err = fmt.Errorf("iss position: none since %s",
+			at.Format(time.RFC3339))
+	}
 	if err != nil {
 		c.logger.Warn("iss position fetch", "err", err)
 		c.cfg.State.RecordError(ctx, Name, err.Error())
@@ -105,15 +117,24 @@ func (c *Collector) tickPosition(ctx context.Context) {
 	c.cfg.State.RecordSuccess(ctx, Name, 1)
 }
 
-func (c *Collector) tickTLE(ctx context.Context) {
-	tle, err := c.cfg.Fetcher.FetchTLE(ctx)
+// tickTLE returns the time until the next call. CelesTrak blocks clients that
+// download an orbit again before it has changed or repeat a refused request.
+func (c *Collector) tickTLE(ctx context.Context) time.Duration {
+	wait, err := c.cfg.TLEStore.Reserve(ctx, c.cfg.TLEInterval)
 	if err != nil {
-		c.logger.Warn("iss tle fetch", "err", err)
-		c.cfg.State.RecordError(ctx, Name, err.Error())
-		return
+		c.logger.Warn("iss tle reserve", "err", err)
+		return c.cfg.TLEInterval
 	}
-	if err := c.cfg.TLEStore.Save(ctx, tle); err != nil {
-		c.logger.Warn("iss tle save", "err", err)
+	if wait > 0 {
+		return wait
+	}
+	tle, err := c.cfg.Fetcher.FetchTLE(ctx)
+	if err == nil {
+		err = c.cfg.TLEStore.Save(ctx, tle)
+	}
+	if err != nil {
+		c.logger.Warn("iss tle download", "err", err)
 		c.cfg.State.RecordError(ctx, Name, err.Error())
 	}
+	return c.cfg.TLEInterval
 }
