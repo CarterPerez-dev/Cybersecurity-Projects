@@ -14,6 +14,7 @@ import {
   splitAddr,
   worstVerdict,
 } from '@/api/types'
+import { NO_ANSWER } from '@/config'
 import { SeverityTag } from './atoms'
 import { cx } from './cx'
 import styles from './live-stream.module.scss'
@@ -106,12 +107,12 @@ function AlertRow({ alert }: { alert: Alert }): React.ReactElement {
 export function LiveStream({
   feed,
   connected,
-  flowCount,
+  fingerprintCount,
   className,
 }: {
   feed: LiveItem[]
   connected: boolean
-  flowCount: number
+  fingerprintCount: number
   className?: string
 }): React.ReactElement {
   const aside = (
@@ -119,7 +120,9 @@ export function LiveStream({
       <span className={cx(styles.live, connected && styles.liveOn)}>
         {connected ? 'rec' : 'down'}
       </span>
-      <span className={styles.count}>{flowCount.toLocaleString()} flows</span>
+      <span className={styles.count}>
+        {fingerprintCount.toLocaleString()} fingerprints
+      </span>
     </span>
   )
 
@@ -133,10 +136,12 @@ export function LiveStream({
         {feed.length === 0 ? (
           <div className={styles.idle}>
             <span className={styles.idleLine}>
-              awaiting handshakes on the wire
+              {connected ? 'awaiting handshakes on the wire' : NO_ANSWER}
             </span>
             <span className={styles.idleSub}>
-              the scope is open; nothing has crossed it yet
+              {connected
+                ? 'the scope is open; nothing has crossed it yet'
+                : 'the scope opens as soon as there is one'}
             </span>
           </div>
         ) : (

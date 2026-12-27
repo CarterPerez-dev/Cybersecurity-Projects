@@ -5,7 +5,7 @@ use smallvec::SmallVec;
 
 use crate::der::{Der, tag};
 use crate::error::{ParseError, Result};
-use crate::hash::sha256_hex12;
+use crate::hash::section_hash;
 
 /// Computes the JA4X fingerprint of one DER encoded X.509 certificate.
 ///
@@ -23,9 +23,9 @@ use crate::hash::sha256_hex12;
 pub fn ja4x(cert_der: &[u8]) -> Result<String> {
     let (issuer_oids, subject_oids, ext_oids) = certificate_oids(cert_der)?;
 
-    let issuer_hash = sha256_hex12(issuer_oids.join(",").as_bytes());
-    let subject_hash = sha256_hex12(subject_oids.join(",").as_bytes());
-    let ext_hash = sha256_hex12(ext_oids.join(",").as_bytes());
+    let issuer_hash = section_hash(&issuer_oids.join(","));
+    let subject_hash = section_hash(&subject_oids.join(","));
+    let ext_hash = section_hash(&ext_oids.join(","));
 
     Ok(format!("{issuer_hash}_{subject_hash}_{ext_hash}"))
 }

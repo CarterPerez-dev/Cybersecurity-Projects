@@ -3,21 +3,18 @@
 # dev.compose.yml
 # =============================================================================
 # Development compose: nginx fronts the Vite dev server (HMR) and proxies /api
-# to the tlsfp backend. The backend lives under the `backend` profile and is
-# not started by default until the serve command is implemented.
-#   docker compose -f dev.compose.yml up
-#   docker compose -f dev.compose.yml --profile backend up
-# Uses .env.development
+# to the tlsfp backend, which is rebuilt when its source changes.
+#   just dev-up
 # =============================================================================
 
-name: ${APP_NAME:-tlsfp}-dev
+name: tlsfp-dev
 
 services:
   nginx:
-    image: nginx:1.29-alpine
-    container_name: ${APP_NAME:-tlsfp}-nginx-dev
+    image: nginx:1.30-alpine
+    container_name: tlsfp-nginx-dev
     ports:
-      - "${NGINX_HOST_PORT:-48418}:80"
+      - "127.0.0.1:${NGINX_HOST_PORT:-48418}:80"
     volumes:
       - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./infra/nginx/dev.nginx:/etc/nginx/conf.d/default.conf:ro
@@ -32,15 +29,17 @@ services:
     build:
       context: ./frontend
       dockerfile: ../infra/docker/vite.dev.dockerfile
-    container_name: ${APP_NAME:-tlsfp}-frontend-dev
+    container_name: tlsfp-frontend-dev
     command: sh -c "pnpm install && exec pnpm dev --host 0.0.0.0"
     ports:
-      - "${FRONTEND_HOST_PORT:-46494}:5173"
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-46494}:5173"
     volumes:
       - ./frontend:/app
       - frontend_modules:/app/node_modules
     environment:
       - CI=true
+      # Left alone, pnpm keeps its store next to the project, in the checkout
+      - npm_config_store_dir=/app/node_modules/.pnpm-store
       - VITE_API_URL=${VITE_API_URL:-/api}
       - VITE_API_TARGET=${VITE_API_TARGET:-http://tlsfp:8080}
       - VITE_APP_TITLE=${VITE_APP_TITLE:-JA3/JA4 TLS Fingerprinting (Dev)}
@@ -52,19 +51,18 @@ services:
     build:
       context: .
       dockerfile: infra/docker/tlsfp.dev.dockerfile
-    container_name: ${APP_NAME:-tlsfp}-backend-dev
+    container_name: tlsfp-backend-dev
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         cargo run --bin tlsfp -- intel seed --db /data/intel.db || true
         exec cargo watch -x 'run --bin tlsfp -- serve 0.0.0.0:8080 --db /data/intel.db --replay /workspace/testdata/pcap/tls-alpn-h2.pcap --loop'
-    profiles:
-      - backend
     environment:
+      - CARGO_TARGET_DIR=/target
       - RUST_LOG=${RUST_LOG:-tlsfp=debug}
     volumes:
       - .:/workspace
-      - tlsfp_target:/workspace/target
+      - tlsfp_target:/target
       - tlsfp_data:/data
     networks:
       - app

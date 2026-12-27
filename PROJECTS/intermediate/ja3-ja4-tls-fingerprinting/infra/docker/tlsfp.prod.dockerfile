@@ -24,7 +24,7 @@ COPY crates ./crates
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
-    cargo build --release --bin tlsfp \
+    cargo build --release --locked --bin tlsfp \
     && cp target/release/tlsfp /usr/local/bin/tlsfp \
     && strip /usr/local/bin/tlsfp
 
@@ -51,4 +51,4 @@ WORKDIR /data
 EXPOSE 8080
 
 ENTRYPOINT ["tlsfp"]
-CMD ["serve", "0.0.0.0:8080"]
+CMD ["serve", "0.0.0.0:8080", "--db", "/data/intel.db"]

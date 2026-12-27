@@ -21,7 +21,9 @@ pub mod ja4t;
 pub mod ja4x;
 pub mod parse;
 pub mod pipeline;
+pub mod printable;
 pub mod quic;
+pub mod reassembly;
 pub mod registry;
 
 pub use error::{ParseError, Result};
@@ -36,3 +38,4 @@ pub use parse::{ClientHello, Extension, ServerHello};
 pub use pipeline::event::{FingerprintEvent, StreamEvent};
 pub use pipeline::source::{PacketSource, PcapFileSource, RawFrame, SourceError};
 pub use pipeline::{Counters, Pipeline, PipelineConfig};
+pub use printable::Printable;

@@ -15,10 +15,13 @@
 //! without scattering per method annotations.
 #![allow(dead_code)]
 
+pub mod packets;
+
 /// Assembles a ClientHello handshake message body.
 #[derive(Default)]
 pub struct ClientHelloBuilder {
     legacy_version: u16,
+    random: [u8; 32],
     cipher_suites: Vec<u16>,
     extensions: Vec<(u16, Vec<u8>)>,
 }
@@ -33,6 +36,11 @@ impl ClientHelloBuilder {
 
     pub fn legacy_version(mut self, v: u16) -> Self {
         self.legacy_version = v;
+        self
+    }
+
+    pub fn random(mut self, random: [u8; 32]) -> Self {
+        self.random = random;
         self
     }
 
@@ -111,7 +119,7 @@ impl ClientHelloBuilder {
     pub fn build_body(&self) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&self.legacy_version.to_be_bytes());
-        body.extend_from_slice(&[0u8; 32]);
+        body.extend_from_slice(&self.random);
         body.push(0);
 
         let mut ciphers = Vec::new();
@@ -131,15 +139,19 @@ impl ClientHelloBuilder {
         body
     }
 
-    /// Wraps the handshake body in a handshake header and a TLS record so the
-    /// result is a complete record stream.
-    pub fn build_record(&self) -> Vec<u8> {
-        let body = self.build_body();
+    /// Wraps the handshake body in its four byte handshake header, the form a
+    /// QUIC CRYPTO stream carries.
+    pub fn build_message(&self) -> Vec<u8> {
         let mut msg = vec![1u8];
-        push_u24_vec(&mut msg, &body);
+        push_u24_vec(&mut msg, &self.build_body());
+        msg
+    }
 
+    /// Wraps the handshake message in a TLS record so the result is a complete
+    /// record stream.
+    pub fn build_record(&self) -> Vec<u8> {
         let mut record = vec![22u8, 0x03, 0x01];
-        push_u16_vec(&mut record, &msg);
+        push_u16_vec(&mut record, &self.build_message());
         record
     }
 }

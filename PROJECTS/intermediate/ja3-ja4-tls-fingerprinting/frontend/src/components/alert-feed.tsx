@@ -4,7 +4,8 @@
  */
 
 import { useRecentAlerts } from '@/api/hooks'
-import { type Alert, formatClock } from '@/api/types'
+import { type Alert, formatClock, formatCount } from '@/api/types'
+import { NO_ANSWER } from '@/config'
 import styles from './alert-feed.module.scss'
 import { RuleTag, SeverityTag } from './atoms'
 import { cx } from './cx'
@@ -30,11 +31,11 @@ export function AlertFeed({
 }: {
   className?: string
 }): React.ReactElement {
-  const { data, isLoading } = useRecentAlerts()
+  const { data, isSuccess } = useRecentAlerts()
   const alerts = data ?? []
 
   const aside = (
-    <span className={styles.aside}>{alerts.length.toLocaleString()} signed</span>
+    <span className={styles.aside}>{formatCount(data?.length)} signed</span>
   )
 
   return (
@@ -44,10 +45,10 @@ export function AlertFeed({
       className={cx(styles.frame, className)}
     >
       <div className={styles.scroll}>
-        {isLoading ? (
-          <div className={styles.idle}>reading the ledger</div>
-        ) : alerts.length === 0 ? (
-          <div className={styles.idle}>the ledger is clean</div>
+        {alerts.length === 0 ? (
+          <div className={styles.idle}>
+            {isSuccess ? 'the ledger is clean' : NO_ANSWER}
+          </div>
         ) : (
           <ul className={styles.list}>
             {alerts.map((alert, index) => (

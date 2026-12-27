@@ -112,8 +112,9 @@
 }
 
 .feedName {
-  @include truncate;
-
+  flex-shrink: 0;
+  max-width: 60%;
+  overflow-wrap: anywhere;
   font-family: $font-mono;
   font-size: $font-size-2xs;
   color: $paper;
@@ -123,10 +124,10 @@
   display: flex;
   align-items: center;
   gap: $space-3;
-  flex-shrink: 0;
 }
 
 .license {
+  text-align: right;
   font-family: $font-mono;
   font-size: $font-size-3xs;
   letter-spacing: 0.06em;

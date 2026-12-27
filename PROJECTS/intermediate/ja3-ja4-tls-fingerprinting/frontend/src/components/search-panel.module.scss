@@ -5,6 +5,10 @@
 
 @use 'index' as *;
 
+$source-fits-beside-the-value: 520px;
+$row-fits-on-one-line: 800px;
+$room-for-a-ja4h: 350px;
+
 .frame {
   height: 100%;
   min-height: 360px;
@@ -20,6 +24,7 @@
   inset: 0;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
 }
 
 .controls {
@@ -109,17 +114,28 @@
   border-color: $ash;
 }
 
+// The columns belong to the list and not to its rows, so every row has the same.
 .results {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  align-content: start;
+  column-gap: $space-3;
+
+  @container (width >= #{$row-fits-on-one-line}) {
+    grid-template-columns:
+      52px fit-content($room-for-a-ja4h) minmax(0, 1fr) auto auto;
+  }
 }
 
 .row {
   display: grid;
-  grid-template-columns: 52px minmax(150px, 1.4fr) minmax(120px, 1fr) auto auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: $space-3;
+  row-gap: $space-1;
   padding: $space-2 $space-3;
   border-bottom: 1px solid $line-faint;
 
@@ -129,30 +145,51 @@
 }
 
 .value {
-  @include truncate;
-
+  grid-area: 2 / 1 / 3 / -1;
+  overflow-wrap: anywhere;
   font-family: $font-mono;
   font-size: $font-size-2xs;
   color: $volt-soft;
+
+  @container (width >= #{$source-fits-beside-the-value}) {
+    grid-column-end: 3;
+  }
+
+  @container (width >= #{$row-fits-on-one-line}) {
+    grid-area: auto;
+  }
 }
 
 .label {
-  @include truncate;
-
+  overflow-wrap: anywhere;
   font-size: $font-size-2xs;
   color: $paper;
 }
 
 .source {
-  @include truncate;
-
-  max-width: 150px;
+  grid-area: 3 / 1 / 4 / -1;
   font-family: $font-mono;
   font-size: $font-size-3xs;
   color: $dust;
+
+  @container (width >= #{$source-fits-beside-the-value}) {
+    grid-area: 2 / 3;
+  }
+
+  @container (width >= #{$row-fits-on-one-line}) {
+    grid-area: auto;
+  }
+}
+
+.row [data-cat],
+.source {
+  @container (#{$source-fits-beside-the-value} <= width < #{$row-fits-on-one-line}) {
+    justify-self: end;
+  }
 }
 
 .empty {
+  grid-column: 1 / -1;
   padding: $space-8 $space-4;
   text-align: center;
   font-family: $font-mono;

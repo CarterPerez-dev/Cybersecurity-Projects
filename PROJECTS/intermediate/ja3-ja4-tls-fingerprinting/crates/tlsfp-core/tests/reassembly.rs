@@ -1,19 +1,21 @@
 // ©AngelaMos | 2026
 // reassembly.rs
 
-//! Property tests for the TCP stream reassembler.
+//! Property tests for the reassembly of TCP and QUIC handshake streams.
 //!
 //! The reassembler is the component an adversary reaches first: it consumes
 //! attacker controlled sequence numbers and segment boundaries on every
-//! connection. Two properties pin it down. The first is correctness under
+//! connection. Three properties pin it down. The first is correctness under
 //! reordering: any stream cut into any segments and delivered in any order
 //! must reassemble back to the original bytes, because that is the whole job.
-//! The second is the absence of panics under fully arbitrary input, because a
-//! passive sensor that can be crashed by a crafted segment is a denial of
-//! service waiting to happen.
+//! The second is that parts which contradict each other resolve by one rule,
+//! wherever they overlap. The third is the absence of panics under arbitrary
+//! input, because a passive sensor that can be crashed by a crafted segment is
+//! a denial of service waiting to happen.
 
 use proptest::prelude::*;
 use tlsfp_core::pipeline::flow::{PushOutcome, ReassemblyLimits, StreamReassembler};
+use tlsfp_core::quic::CryptoAssembler;
 
 fn generous_limits() -> ReassemblyLimits {
     ReassemblyLimits {
@@ -92,11 +94,51 @@ proptest! {
         prop_assert_eq!(reasm.data(), data.as_slice());
     }
 
-    /// Fully arbitrary segments never panic and never exceed the cap.
+    /// Parts of one stream that overlap and contradict each other, while its
+    /// reader moves on. For every place the byte that came first is the one to
+    /// read, whether it had been joined to the others or was still waiting
+    /// behind a gap when the next one came.
+    #[test]
+    fn a_byte_that_has_arrived_is_never_replaced(
+        parts in prop::collection::vec(
+            (0..64usize, prop::collection::vec(any::<u8>(), 1..24), 0..4u8),
+            1..40,
+        ),
+    ) {
+        let base_seq = u32::MAX - 40;
+        let mut tcp = StreamReassembler::new(generous_limits());
+        tcp.anchor(base_seq);
+        let mut quic = CryptoAssembler::new(generous_limits());
+        let mut first = [None; 96];
+        let mut read = 0;
+
+        for (place, bytes, skipped) in &parts {
+            let offset = u32::try_from(*place).unwrap();
+            tcp.push(base_seq.wrapping_add(offset), bytes);
+            quic.push(u64::from(offset), bytes);
+            for (known, byte) in first[*place..].iter_mut().zip(bytes) {
+                known.get_or_insert(*byte);
+            }
+
+            let from = |start: usize| -> Vec<u8> {
+                first[start.min(first.len())..].iter().map_while(|byte| *byte).collect()
+            };
+            prop_assert_eq!(quic.data(), from(0));
+            prop_assert_eq!(tcp.data(), from(read));
+            tcp.skip(u32::from(*skipped));
+            read += usize::from(*skipped);
+        }
+    }
+
+    /// Arbitrary segments never panic and never hold more than the limits allow,
+    /// whether they land where the stream can use them or anywhere else.
     #[test]
     fn arbitrary_input_never_panics_or_overruns(
         segments in prop::collection::vec(
-            (any::<u32>(), prop::collection::vec(any::<u8>(), 0..64)),
+            (
+                prop_oneof![0..1_100u32, any::<u32>()],
+                prop::collection::vec(any::<u8>(), 0..64),
+            ),
             0..256,
         ),
     ) {
@@ -105,10 +147,16 @@ proptest! {
             max_pending_bytes: 512,
             max_pending_segments: 32,
         };
+        let spare_capacity = limits.max_assembled_bytes;
+        let heap_blocks = 128 * limits.max_pending_segments;
+        let most =
+            limits.max_assembled_bytes + limits.max_pending_bytes + spare_capacity + heap_blocks;
         let mut reasm = StreamReassembler::new(limits);
+        reasm.anchor(0);
         for (seq, payload) in &segments {
             reasm.push(*seq, payload);
             prop_assert!(reasm.data().len() <= limits.max_assembled_bytes);
+            prop_assert!(reasm.buffered_bytes() <= most);
         }
     }
 }

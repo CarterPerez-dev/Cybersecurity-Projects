@@ -4,37 +4,42 @@
  */
 
 import { useStats } from '@/api/hooks'
+import { formatCount } from '@/api/types'
 import { cx } from './cx'
 import styles from './stat-cluster.module.scss'
 
 export function StatCluster({
-  flowCount,
+  fingerprintCount,
   className,
 }: {
-  flowCount: number
+  fingerprintCount: number
   className?: string
 }): React.ReactElement {
   const { data } = useStats()
   const stats = [
     {
-      value: data?.intel.total ?? 0,
+      value: data?.intel.total,
       label: 'intel corpus',
       sub: 'fingerprints held',
     },
-    { value: data?.alert_total ?? 0, label: 'alerts', sub: 'rules tripped' },
+    { value: data?.alert_total, label: 'alerts', sub: 'rules tripped' },
     {
-      value: data?.intel.sources.length ?? 0,
+      value: data?.intel.sources.length,
       label: 'feeds',
       sub: 'sources fused',
     },
-    { value: flowCount, label: 'live flows', sub: 'seen this session' },
+    {
+      value: fingerprintCount,
+      label: 'fingerprints',
+      sub: 'seen this session',
+    },
   ]
 
   return (
     <div className={cx(styles.cluster, className)}>
       {stats.map((stat) => (
         <div key={stat.label} className={styles.stat}>
-          <span className={styles.value}>{stat.value.toLocaleString()}</span>
+          <span className={styles.value}>{formatCount(stat.value)}</span>
           <span className={styles.label}>{stat.label}</span>
           <span className={styles.sub}>{stat.sub}</span>
         </div>

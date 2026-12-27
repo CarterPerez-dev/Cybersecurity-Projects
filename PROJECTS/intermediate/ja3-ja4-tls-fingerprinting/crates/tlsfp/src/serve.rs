@@ -21,9 +21,10 @@
 //! cannot tolerate.
 
 use std::convert::Infallible;
-use std::path::PathBuf;
+use std::future::ready;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -43,10 +44,12 @@ use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
-use tlsfp_core::{FingerprintEvent, PcapFileSource, Pipeline, PipelineConfig};
-use tlsfp_intel::{Alert, CatalogEntry, FpKind, IntelStore, MatchReport, Rule, Stats};
+use tlsfp_core::{FingerprintEvent, PacketSource, PcapFileSource, Pipeline, PipelineConfig};
+use tlsfp_intel::{Alert, CatalogEntry, FpKind, IntelReader, IntelStore, MatchReport, Rule, Stats};
 
+use crate::checks::{Checks, open_to_read, open_to_write};
 use crate::live::{LiveConfig, LiveSource, StopHandle};
+use crate::shutdown::ShutdownRequests;
 
 /// How many serialised live lines the broadcast channel holds before the
 /// slowest subscriber starts missing the oldest. A browser that lags past this
@@ -72,6 +75,20 @@ const DEFAULT_PAGE: i64 = 200;
 /// forward between ticks, so a backlog catches up over several polls rather
 /// than blocking one task on a single huge read.
 const TAIL_PAGE: i64 = 256;
+
+/// The page every path of the dashboard starts from.
+const INDEX: &str = "index.html";
+
+/// What a page request gets when there is no dashboard to serve.
+const BUILD_THE_DASHBOARD: &str = "\
+Build it in the frontend folder of the repository, which needs Node.js and pnpm:
+
+    pnpm install
+    pnpm build
+
+Then start tlsfp serve again, with --web and the path of the frontend/dist
+folder this creates. The API under /api works without it.
+";
 
 /// Where the live events shown on the dashboard come from.
 pub enum Source {
@@ -106,17 +123,19 @@ pub struct ServeConfig {
 /// database behind a mutex; the sender is the live channel handlers subscribe
 /// to.
 struct AppState {
-    store: Mutex<IntelStore>,
+    store: Mutex<IntelReader>,
     tx: broadcast::Sender<Arc<str>>,
 }
 
 impl AppState {
     /// Locks the store, recovering the guard if a previous handler panicked
     /// while holding it, since a poisoned read connection is still usable.
-    fn store(&self) -> MutexGuard<'_, IntelStore> {
-        self.store
+    fn ask<T>(&self, question: impl Fn(&IntelStore) -> Result<T>) -> Result<T> {
+        let mut store = self
+            .store
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        store.ask(question)
     }
 }
 
@@ -153,9 +172,9 @@ pub fn run(config: ServeConfig) -> Result<()> {
 }
 
 async fn serve(config: ServeConfig) -> Result<()> {
-    let store = IntelStore::open(&config.db)
-        .with_context(|| format!("opening intelligence database {}", config.db.display()))?;
-    if store.latest_alert_id().unwrap_or(0) == 0 {
+    let mut store = open_to_read(&config.db)?;
+    let last_alert = store.ask(IntelStore::latest_alert_id)?;
+    if last_alert == 0 {
         tracing::info!(
             "the store holds no alerts yet; run a capture with --detect, or start serve with --replay or --live to populate the stream"
         );
@@ -167,30 +186,46 @@ async fn serve(config: ServeConfig) -> Result<()> {
         tx: tx.clone(),
     });
 
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let mut capture = spawn_source(&config, tx, Arc::clone(&shutdown), Arc::clone(&state))?;
+    let mut capture = spawn_source(&config, tx, Arc::clone(&state), last_alert)?;
 
     let app = router(&config.web, Arc::clone(&state));
     let listener = tokio::net::TcpListener::bind(&config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;
     let addr = listener.local_addr().context("reading the bound address")?;
+    let mut shutdown = ShutdownRequests::listen()?;
     tracing::info!(%addr, web = %config.web.display(), "dashboard listening on http://{addr}");
+    if !is_built(&config.web) {
+        tracing::warn!(
+            "there is no {INDEX} in {}, so this server only answers the API; http://{addr} says how to build the dashboard",
+            config.web.display()
+        );
+    }
 
-    let result = axum::serve(listener, app.into_make_service())
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("serving the dashboard");
-
-    shutdown.store(true, Ordering::Relaxed);
+    // Connections that are still open are cut when the runtime goes down.
+    // axum's graceful shutdown would wait for each of them to end, and the event
+    // stream of an open dashboard never does.
+    let result = tokio::select! {
+        result = axum::serve(listener, app) => result.context("serving the dashboard"),
+        _ = shutdown.next() => {
+            tracing::info!("shutting down the dashboard");
+            Ok(())
+        }
+    };
     capture.stop();
     result
+}
+
+/// Whether a folder holds the dashboard. The program is installed without it,
+/// so there may be none.
+fn is_built(web: &Path) -> bool {
+    web.join(INDEX).is_file()
 }
 
 /// Builds the route table. The data API and the static files are compressed;
 /// the event stream is merged in afterwards so the compression layer never
 /// touches it.
-fn router(web: &std::path::Path, state: Shared) -> Router {
+fn router(web: &Path, state: Shared) -> Router {
     let data_api = Router::new()
         .route("/stats", get(stats))
         .route("/alerts", get(alerts))
@@ -203,15 +238,20 @@ fn router(web: &std::path::Path, state: Shared) -> Router {
 
     let api = data_api.merge(stream_api).with_state(state);
 
-    let index = web.join("index.html");
-    let static_files = ServeDir::new(web)
-        .append_index_html_on_directories(true)
-        .fallback(ServeFile::new(index));
-
-    Router::new()
-        .nest("/api", api)
-        .fallback_service(static_files)
-        .layer(TraceLayer::new_for_http())
+    let routes = Router::new().nest("/api", api);
+    let routes = if is_built(web) {
+        let static_files = ServeDir::new(web)
+            .append_index_html_on_directories(true)
+            .fallback(ServeFile::new(web.join(INDEX)));
+        routes.fallback_service(static_files)
+    } else {
+        let notice = format!(
+            "tlsfp is running, but there is no dashboard in {}.\n\n{BUILD_THE_DASHBOARD}",
+            web.display()
+        );
+        routes.fallback(move || ready((StatusCode::NOT_FOUND, notice.clone())))
+    };
+    routes.layer(TraceLayer::new_for_http())
 }
 
 /// A count of alerts attributed to one rule, the shape the distribution chart
@@ -233,28 +273,26 @@ struct StatsResponse {
 }
 
 async fn stats(State(state): State<Shared>) -> Result<Json<StatsResponse>, ApiError> {
-    let response = tokio::task::spawn_blocking(move || -> Result<StatsResponse> {
-        let store = state.store();
-        let intel = store.stats()?;
-        let counts = store.alert_counts()?;
-        let alert_total = counts.iter().map(|(_, count)| count).sum();
-        let alerts_by_rule = counts
-            .into_iter()
-            .map(|(rule, count)| RuleCount { rule, count })
-            .collect();
-        Ok(StatsResponse {
-            intel,
-            alerts_by_rule,
-            alert_total,
-        })
+    let (intel, counts) = tokio::task::spawn_blocking(move || {
+        state.ask(|store| Ok((store.stats()?, store.alert_counts()?)))
     })
     .await??;
-    Ok(Json(response))
+    let alert_total = counts.iter().map(|(_, count)| count).sum();
+    let alerts_by_rule = counts
+        .into_iter()
+        .map(|(rule, count)| RuleCount { rule, count })
+        .collect();
+    Ok(Json(StatsResponse {
+        intel,
+        alerts_by_rule,
+        alert_total,
+    }))
 }
 
 #[derive(Deserialize)]
 struct AlertsQuery {
     limit: Option<i64>,
+    rules: Option<String>,
 }
 
 async fn alerts(
@@ -262,8 +300,25 @@ async fn alerts(
     Query(query): Query<AlertsQuery>,
 ) -> Result<Json<Vec<Alert>>, ApiError> {
     let limit = page_size(query.limit);
-    let alerts = tokio::task::spawn_blocking(move || state.store().recent_alerts(limit)).await??;
+    let rules = parse_rules(query.rules.as_deref().unwrap_or_default())?;
+    let alerts =
+        tokio::task::spawn_blocking(move || state.ask(|store| store.recent_alerts(&rules, limit)))
+            .await??;
     Ok(Json(alerts))
+}
+
+/// Reads a comma separated list of rules. An empty one means every rule.
+fn parse_rules(list: &str) -> Result<Vec<Rule>, ApiError> {
+    list.split(',')
+        .filter(|token| !token.is_empty())
+        .map(|token| {
+            Rule::from_token(token).ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "unknown rule '{token}'; expected known_bad, ua_mismatch, os_mismatch, first_seen, fp_rotation, or monoculture"
+                ))
+            })
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -288,7 +343,8 @@ async fn search(
     let needle = query.q.unwrap_or_default();
     let limit = page_size(query.limit);
     let entries =
-        tokio::task::spawn_blocking(move || state.store().search(&needle, kind, limit)).await??;
+        tokio::task::spawn_blocking(move || state.ask(|store| store.search(&needle, kind, limit)))
+            .await??;
     Ok(Json(entries))
 }
 
@@ -304,7 +360,9 @@ async fn export(
 ) -> Result<Response, ApiError> {
     let limit = query.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
     let csv = matches!(query.format.as_deref(), Some("csv"));
-    let alerts = tokio::task::spawn_blocking(move || state.store().recent_alerts(limit)).await??;
+    let alerts =
+        tokio::task::spawn_blocking(move || state.ask(|store| store.recent_alerts(&[], limit)))
+            .await??;
 
     if csv {
         let body = alerts_to_csv(&alerts)?;
@@ -393,8 +451,10 @@ fn alerts_to_csv(alerts: &[Alert]) -> Result<Vec<u8>> {
 }
 
 /// A handle to whatever is feeding the live stream, so the server can stop it
-/// on shutdown. A replay or tail loop watches the shared flag; a live capture
-/// also needs its blocking read woken, which is what the stop handle does.
+/// on shutdown. Both producers watch the shared flag. A replay also has to be
+/// woken from the pause between two events, and a live capture from its blocking
+/// read, which is what the stop handle does. The database tail has no thread and
+/// ends with the runtime.
 struct Capture {
     shutdown: Arc<AtomicBool>,
     live_stop: Option<StopHandle>,
@@ -408,6 +468,7 @@ impl Capture {
             stop.stop();
         }
         if let Some(handle) = self.handle.take() {
+            handle.thread().unpark();
             let _ = handle.join();
         }
     }
@@ -416,16 +477,18 @@ impl Capture {
 /// Starts whatever produces the live stream for this run and returns a handle
 /// to stop it. The replay and live producers each own a private write
 /// connection to the same database, so detection persists while the API reads
-/// through its own connection; SQLite's write-ahead log lets the two coexist.
+/// through its own connection; SQLite's write-ahead log lets the two coexist. A
+/// tail starts after `last_alert`.
 fn spawn_source(
     config: &ServeConfig,
     tx: broadcast::Sender<Arc<str>>,
-    shutdown: Arc<AtomicBool>,
     state: Shared,
+    last_alert: i64,
 ) -> Result<Capture> {
+    let shutdown = Arc::new(AtomicBool::new(false));
     match &config.source {
         Source::Tail => {
-            spawn_tail(state, tx, Arc::clone(&shutdown));
+            spawn_tail(state, tx, last_alert);
             Ok(Capture {
                 shutdown,
                 live_stop: None,
@@ -438,13 +501,13 @@ fn spawn_source(
             interval,
         } => {
             let path = path.clone();
-            let db = config.db.clone();
+            let checks = Checks::detecting(open_to_write(&config.db)?, true);
             let looping = *looping;
             let interval = *interval;
             let stop = Arc::clone(&shutdown);
             let handle = std::thread::Builder::new()
                 .name("tlsfp-replay".to_owned())
-                .spawn(move || replay_loop(&path, &db, &tx, &stop, looping, interval))
+                .spawn(move || replay_loop(&path, checks, &tx, &stop, looping, interval))
                 .context("starting the replay thread")?;
             Ok(Capture {
                 shutdown,
@@ -461,16 +524,16 @@ fn spawn_source(
                 filter: filter.clone(),
                 promiscuous: *promiscuous,
             };
+            let checks = Checks::detecting(open_to_write(&config.db)?, true);
             let source = LiveSource::open(interface, &live_config)
                 .with_context(|| format!("opening live capture on {interface}"))?;
             let live_stop = source.stop_handle();
-            let db = config.db.clone();
             let stop = Arc::clone(&shutdown);
             let interface = interface.clone();
             tracing::info!(interface, filter = %live_config.filter, "serving live capture");
             let handle = std::thread::Builder::new()
                 .name("tlsfp-live".to_owned())
-                .spawn(move || live_loop(source, &db, &tx, &stop))
+                .spawn(move || live_loop(source, checks, &tx, &stop))
                 .context("starting the live capture thread")?;
             Ok(Capture {
                 shutdown,
@@ -484,20 +547,13 @@ fn spawn_source(
 /// Replays a capture file as a synthetic live feed, pausing between events so
 /// the stream reads at a human pace and looping when asked.
 fn replay_loop(
-    path: &std::path::Path,
-    db: &std::path::Path,
+    path: &Path,
+    mut checks: Checks,
     tx: &broadcast::Sender<Arc<str>>,
     shutdown: &AtomicBool,
     looping: bool,
     interval: Duration,
 ) {
-    let mut store = match IntelStore::open(db) {
-        Ok(store) => store,
-        Err(error) => {
-            tracing::error!(%error, "replay: cannot open the intelligence database");
-            return;
-        }
-    };
     tracing::info!(path = %path.display(), looping, "serving replayed capture");
     loop {
         let mut source = match PcapFileSource::open(path) {
@@ -508,18 +564,21 @@ fn replay_loop(
             }
         };
         let mut pipeline = Pipeline::new(PipelineConfig::default());
-        let run = pipeline.run(&mut source, |event| {
-            if shutdown.load(Ordering::Relaxed) {
-                return;
-            }
-            broadcast_flow(&mut store, tx, event);
-            if !interval.is_zero() {
-                std::thread::sleep(interval);
-            }
-        });
-        if let Err(error) = run {
-            tracing::error!(%error, "replay: reading the capture failed");
-            return;
+        while !shutdown.load(Ordering::Relaxed) {
+            let frame = match source.next_frame() {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::error!(%error, "replay: reading the capture failed");
+                    return;
+                }
+            };
+            pipeline.feed(&frame, &mut |event| {
+                if !shutdown.load(Ordering::Relaxed) {
+                    broadcast_flow(&mut checks, tx, event);
+                    std::thread::park_timeout(interval);
+                }
+            });
         }
         if shutdown.load(Ordering::Relaxed) || !looping {
             return;
@@ -532,23 +591,16 @@ fn replay_loop(
 /// blocking read.
 fn live_loop(
     mut source: LiveSource,
-    db: &std::path::Path,
+    mut checks: Checks,
     tx: &broadcast::Sender<Arc<str>>,
     shutdown: &AtomicBool,
 ) {
-    let mut store = match IntelStore::open(db) {
-        Ok(store) => store,
-        Err(error) => {
-            tracing::error!(%error, "live: cannot open the intelligence database");
-            return;
-        }
-    };
     let mut pipeline = Pipeline::new(PipelineConfig::default());
     let run = pipeline.run(&mut source, |event| {
         if shutdown.load(Ordering::Relaxed) {
             return;
         }
-        broadcast_flow(&mut store, tx, event);
+        broadcast_flow(&mut checks, tx, event);
     });
     if let Err(error) = run {
         tracing::warn!(%error, "live capture ended");
@@ -559,68 +611,50 @@ fn live_loop(
 /// each new one. Used when nothing is captured in process: a `tlsfp live
 /// --detect` writing to the same store shows up on the dashboard without the
 /// server holding a capture socket of its own.
-fn spawn_tail(state: Shared, tx: broadcast::Sender<Arc<str>>, shutdown: Arc<AtomicBool>) {
+fn spawn_tail(state: Shared, tx: broadcast::Sender<Arc<str>>, mut last_id: i64) {
     tokio::spawn(async move {
-        let start = Arc::clone(&state);
-        let mut last_id =
-            tokio::task::spawn_blocking(move || start.store().latest_alert_id().unwrap_or(0))
-                .await
-                .unwrap_or(0);
         let mut ticker = tokio::time::interval(Duration::from_millis(TAIL_POLL_MILLIS));
         loop {
             ticker.tick().await;
-            if shutdown.load(Ordering::Relaxed) {
-                return;
-            }
             let reader = Arc::clone(&state);
-            let since = last_id;
             let fresh = tokio::task::spawn_blocking(move || {
-                reader
-                    .store()
-                    .alerts_since(since, TAIL_PAGE)
-                    .unwrap_or_default()
+                let fresh = reader.ask(|store| store.alerts_since(last_id, TAIL_PAGE));
+                fresh.unwrap_or_else(|error| {
+                    tracing::warn!("reading new alerts failed: {error:#}");
+                    Vec::new()
+                })
             })
             .await
             .unwrap_or_default();
             for (id, alert) in fresh {
                 last_id = last_id.max(id);
-                let message = LiveMessage::Alert { alert };
-                if let Ok(line) = serde_json::to_string(&message) {
-                    let _ = tx.send(Arc::from(line));
-                }
+                publish(&tx, &LiveMessage::Alert { alert });
             }
         }
     });
 }
 
-/// Enriches one event, runs the detection rules over it, and broadcasts the
-/// result as a single line. A serialisation failure is dropped rather than
-/// allowed to end the capture, since one bad line is not worth a dark stream.
-fn broadcast_flow(
-    store: &mut IntelStore,
-    tx: &broadcast::Sender<Arc<str>>,
-    event: FingerprintEvent,
-) {
-    let intel = store.match_event(&event).unwrap_or_default();
-    let alerts = store.detect(&event).unwrap_or_default();
-    let message = LiveMessage::Flow {
-        event,
-        intel,
-        alerts,
-    };
-    if let Ok(line) = serde_json::to_string(&message) {
+/// Sends one message to every open dashboard as a single line. A serialisation
+/// failure is dropped rather than allowed to end the capture, since one bad line
+/// is not worth a dark stream.
+fn publish(tx: &broadcast::Sender<Arc<str>>, message: &LiveMessage) {
+    if let Ok(line) = serde_json::to_string(message) {
         let _ = tx.send(Arc::from(line));
     }
 }
 
-/// Resolves when the process is asked to stop, the trigger for axum's graceful
-/// shutdown.
-async fn shutdown_signal() {
-    if let Err(error) = tokio::signal::ctrl_c().await {
-        tracing::error!(%error, "failed to listen for ctrl-c; serving until killed");
-        std::future::pending::<()>().await;
-    }
-    tracing::info!("shutting down the dashboard");
+/// Enriches one event, runs the detection rules over it, and publishes the
+/// result.
+fn broadcast_flow(checks: &mut Checks, tx: &broadcast::Sender<Arc<str>>, event: FingerprintEvent) {
+    let (intel, alerts) = checks.run(&event);
+    publish(
+        tx,
+        &LiveMessage::Flow {
+            event,
+            intel,
+            alerts: alerts.unwrap_or_default(),
+        },
+    );
 }
 
 /// The error type every handler returns. Failures become a 500 with a JSON
@@ -656,7 +690,7 @@ impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: error.to_string(),
+            message: format!("{error:#}"),
         }
     }
 }
@@ -667,5 +701,189 @@ impl From<tokio::task::JoinError> for ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: format!("request task failed: {error}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use etherparse::PacketBuilder;
+    use serde_json::Value;
+    use tempfile::TempDir;
+    use tower::ServiceExt as _;
+
+    use tlsfp_core::{Ja3, Ja4Family, RawFrame, StreamEvent};
+    use tlsfp_intel::{CategoryStat, SourceStat};
+
+    use super::*;
+
+    const ETHERNET: i32 = 1;
+
+    fn project_file(path: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path)
+    }
+
+    async fn get(state: &Shared, path: &str) -> (StatusCode, Value) {
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        let response = router(&project_file("frontend/dist"), Arc::clone(state))
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// One Cobalt Strike server, then more hosts with a new fingerprint than the
+    /// dashboard asks for alerts.
+    #[tokio::test]
+    async fn alerts_can_be_narrowed_to_chosen_rules() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("intel.db");
+        let mut store = IntelStore::open(&file).unwrap();
+        store.seed_bundled().unwrap();
+        let mut detect = |host: u8, event: StreamEvent| {
+            store
+                .detect(&FingerprintEvent {
+                    ts_nanos: u64::from(host) * 1_000_000_000,
+                    src: ([10, 0, 0, host], 40_000).into(),
+                    dst: ([203, 0, 113, 9], 443).into(),
+                    event,
+                })
+                .unwrap();
+        };
+        let digest = 0xb742_b407_517b_ac95_36a7_7a7b_0fee_28e9_u128;
+        detect(
+            0,
+            StreamEvent::ServerHello {
+                ja3s: Ja3::from_digest(digest.to_be_bytes()),
+                ja3s_raw: String::new(),
+                ja4s: Ja4Family::new("t120300_c030_52d195ce1d92".into(), String::new()),
+            },
+        );
+        for host in 1..=100 {
+            let ja4t = format!("{host}_2_1460_0");
+            detect(host, StreamEvent::TcpSyn { ja4t });
+        }
+        let (tx, _) = broadcast::channel(STREAM_BUFFER);
+        let state = Arc::new(AppState {
+            store: Mutex::new(IntelReader::open(&file).unwrap()),
+            tx,
+        });
+
+        let rules = |alerts: &Value| -> Vec<String> {
+            let alerts = alerts.as_array().unwrap().iter();
+            alerts.map(|a| a["rule"].as_str().unwrap().into()).collect()
+        };
+        let (_, newest) = get(&state, "/api/alerts?limit=60").await;
+        assert_eq!(rules(&newest), ["first_seen"; 60]);
+
+        let (_, chosen) = get(&state, "/api/alerts?limit=60&rules=ua_mismatch,known_bad").await;
+        assert_eq!(rules(&chosen), ["known_bad"]);
+
+        let (status, body) = get(&state, "/api/alerts?rules=known_bad,typo").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains("typo"));
+    }
+
+    fn client_data(client: u8, port: u16, payload: &[u8]) -> Vec<u8> {
+        let builder = PacketBuilder::ethernet2([1; 6], [2; 6])
+            .ipv4([10, 0, 0, client], [203, 0, 113, 9], 64)
+            .tcp(40_000, port, 1, 64_240)
+            .ack(1);
+        let mut frame = Vec::with_capacity(builder.size(payload.len()));
+        builder.write(&mut frame, payload).unwrap();
+        frame
+    }
+
+    /// What an open dashboard receives for a vendored capture, then for a hello
+    /// from an implant that names no server, for a request with no headers and
+    /// one with, and from the database tail.
+    fn stream_lines() -> String {
+        let mut bare_hello = vec![0x16, 3, 1, 0, 45, 1, 0, 0, 41, 3, 3];
+        bare_hello.extend_from_slice(&[0; 32]);
+        bare_hello.extend_from_slice(&[0, 0, 2, 0x13, 1, 1, 0]);
+        let implant = r#"[{"application":"Sliver","ja4_fingerprint":"t12i010000_0f2cb44170f4_000000000000"}]"#;
+
+        let mut store = IntelStore::open_in_memory().unwrap();
+        store.seed_bundled().unwrap();
+        store.import_list(implant).unwrap();
+        let mut checks = Checks::detecting(store, true);
+        let (tx, mut rx) = broadcast::channel(STREAM_BUFFER);
+        let mut pipeline = Pipeline::new(PipelineConfig::default());
+        let mut capture =
+            PcapFileSource::open(project_file("testdata/pcap/tls-alpn-h2.pcap")).unwrap();
+        pipeline
+            .run(&mut capture, |event| {
+                broadcast_flow(&mut checks, &tx, event);
+            })
+            .unwrap();
+        for frame in [
+            client_data(5, 443, &bare_hello),
+            client_data(6, 80, b"GET / HTTP/1.0\r\n\r\n"),
+            client_data(
+                7,
+                80,
+                b"GET / HTTP/1.1\r\nHost: a.example\r\nUser-Agent: curl/8.4.0\r\n\r\n",
+            ),
+        ] {
+            let frame = RawFrame {
+                ts_nanos: 1_700_000_000_000_000_000,
+                link_type: ETHERNET,
+                data: &frame,
+            };
+            pipeline.feed(&frame, &mut |event| broadcast_flow(&mut checks, &tx, event));
+        }
+        let known_bad = checks.ask(|store| store.recent_alerts(&[Rule::KnownBad], 1));
+        for alert in known_bad.unwrap().unwrap() {
+            publish(&tx, &LiveMessage::Alert { alert });
+        }
+
+        let mut lines = String::new();
+        while let Ok(line) = rx.try_recv() {
+            lines.push_str(&line);
+            lines.push('\n');
+        }
+        lines
+    }
+
+    /// The dashboard's own tests read these recordings, so a change to what the
+    /// server sends has to pass through both sides.
+    #[test]
+    fn the_recordings_the_dashboard_is_tested_with_are_what_the_server_sends() {
+        let recorded = |name: &str| {
+            let path = format!("frontend/src/api/types/recorded/{name}");
+            std::fs::read_to_string(project_file(&path)).unwrap()
+        };
+
+        let sent = stream_lines();
+        assert!(sent == recorded("stream.jsonl"), "record this:\n{sent}");
+
+        let source = |name: &str, license: Option<&str>| SourceStat {
+            name: name.into(),
+            kind: "bundled".into(),
+            license: license.map(str::to_owned),
+            records: 1,
+        };
+        let stats = StatsResponse {
+            intel: Stats {
+                sources: vec![source("a", Some("CC0-1.0")), source("b", None)],
+                by_category: vec![CategoryStat {
+                    category: "malware".into(),
+                    records: 2,
+                }],
+                total: 2,
+            },
+            alerts_by_rule: vec![RuleCount {
+                rule: Rule::KnownBad,
+                count: 1,
+            }],
+            alert_total: 1,
+        };
+        let expected: Value = serde_json::from_str(&recorded("stats.json")).unwrap();
+        assert_eq!(serde_json::to_value(&stats).unwrap(), expected);
     }
 }

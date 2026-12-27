@@ -23,4 +23,5 @@ serde_json.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["hooks"] }
 tempfile = "3"

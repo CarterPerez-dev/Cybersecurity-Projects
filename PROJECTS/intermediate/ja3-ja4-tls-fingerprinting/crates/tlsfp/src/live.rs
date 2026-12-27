@@ -36,6 +36,11 @@ use thiserror::Error;
 
 use tlsfp_core::{PacketSource, RawFrame, SourceError};
 
+/// The device that captures on all interfaces at once. It has no promiscuous
+/// mode. libpcap answers a request for one with a warning, and the pcap crate
+/// takes every warning for a failure to open the device.
+const ANY_DEVICE: &str = "any";
+
 /// Kernel side prefilter applied before frames ever reach userspace.
 ///
 /// Every TCP segment stays: TLS runs on any port, JA4T wants the SYNs, and
@@ -163,7 +168,7 @@ impl LiveSource {
     pub fn open(interface: &str, config: &LiveConfig) -> Result<Self, LiveError> {
         let inactive = Capture::from_device(interface)
             .map_err(|error| open_error(interface, &error))?
-            .promisc(config.promiscuous)
+            .promisc(config.promiscuous && interface != ANY_DEVICE)
             .snaplen(SNAPLEN)
             .immediate_mode(true)
             .buffer_size(KERNEL_BUFFER_BYTES);
@@ -380,7 +385,7 @@ fn open_error(interface: &str, error: &pcap::Error) -> LiveError {
         );
         let _ = write!(
             message,
-            "\nlive capture needs CAP_NET_RAW; grant it once per build with:\n  sudo setcap cap_net_raw,cap_net_admin=eip {binary}"
+            "\nlive capture needs CAP_NET_RAW; grant it once per build with:\n  sudo setcap cap_net_raw=eip {binary}"
         );
     }
     if let Ok(devices) = Device::list() {
@@ -545,18 +550,20 @@ mod tests {
 
     #[test]
     #[ignore = "needs CAP_NET_RAW or root: sudo -E cargo test -p tlsfp -- --ignored"]
-    fn loopback_capture_sees_a_syn() {
-        let config = LiveConfig {
-            filter: "tcp and port 39999".to_owned(),
-            promiscuous: false,
-        };
-        let mut source = LiveSource::open("lo", &config).unwrap();
-        let _ = std::net::TcpStream::connect(("127.0.0.1", 39999));
+    fn a_live_capture_sees_a_syn() {
+        for interface in ["lo", "any"] {
+            let config = LiveConfig {
+                filter: "tcp and port 39999".to_owned(),
+                ..LiveConfig::default()
+            };
+            let mut source = LiveSource::open(interface, &config).unwrap();
+            let _ = std::net::TcpStream::connect(("127.0.0.1", 39999));
 
-        let seen = source.next_frame().unwrap().expect("a SYN on loopback");
-        assert!(!seen.data.is_empty());
+            let seen = source.next_frame().unwrap().expect("a SYN on loopback");
+            assert!(!seen.data.is_empty());
 
-        let stats = source.close().expect("final capture statistics");
-        assert!(stats.received >= 1);
+            let stats = source.close().expect("final capture statistics");
+            assert!(stats.received >= 1);
+        }
     }
 }

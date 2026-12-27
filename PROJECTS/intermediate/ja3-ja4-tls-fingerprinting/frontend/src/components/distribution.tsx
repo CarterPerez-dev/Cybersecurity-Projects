@@ -4,6 +4,7 @@
  */
 
 import { useStats } from '@/api/hooks'
+import { NO_ANSWER } from '@/config'
 import { cx } from './cx'
 import styles from './distribution.module.scss'
 import { CropFrame } from './marks'
@@ -36,7 +37,7 @@ export function Distribution({
 }: {
   className?: string
 }): React.ReactElement {
-  const { data } = useStats()
+  const { data, isSuccess } = useStats()
   const categories = data?.intel.by_category ?? []
   const rules = data?.alerts_by_rule ?? []
   const catMax = Math.max(1, ...categories.map((row) => row.records))
@@ -64,7 +65,9 @@ export function Distribution({
         <div className={styles.group}>
           <div className={styles.groupHead}>alerts raised / rule</div>
           {rules.length === 0 ? (
-            <div className={styles.empty}>no rules have fired on this link</div>
+            <div className={styles.empty}>
+              {isSuccess ? 'no rules have fired on this link' : NO_ANSWER}
+            </div>
           ) : (
             rules.map((row) => (
               <Bar

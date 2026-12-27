@@ -29,6 +29,7 @@
 .cat {
   @extend %tag;
 
+  justify-content: center;
   padding: 0 5px;
   font-size: $font-size-2xs;
   letter-spacing: 0.1em;

@@ -21,7 +21,7 @@ export const API_ENDPOINTS = {
 
 export const QUERY_KEYS = {
   STATS: ['stats'] as const,
-  ALERTS: (limit: number) => ['alerts', limit] as const,
+  ALERTS: (limit: number, rules: string) => ['alerts', limit, rules] as const,
   SEARCH: (query: string, kind: string) => ['search', query, kind] as const,
 } as const
 
@@ -51,13 +51,22 @@ export const QUERY_CONFIG = {
   },
 } as const
 
-// How many live lines the stream view holds before the oldest scroll off, and
-// how many alerts the feed and export pull by default.
+// How many live lines the stream view holds before the oldest scroll off, how
+// many alerts the feed and export pull by default, and how many cards the
+// anomaly panel has room for. A stream the server refused is opened again after
+// the shortest wait, then after twice as long each time, up to the longest.
 export const LIVE = {
   STREAM_BUFFER: 140,
   ALERT_PAGE: 60,
+  ANOMALY_PAGE: 4,
   SEARCH_PAGE: 40,
+  REOPEN_MIN_MS: 1000,
+  REOPEN_MAX_MS: 30000,
 } as const
+
+// Stands in for whatever a panel would say about the sensor, until the sensor
+// has said it.
+export const NO_ANSWER = 'no answer from the sensor yet'
 
 export const HTTP_STATUS = {
   OK: 200,

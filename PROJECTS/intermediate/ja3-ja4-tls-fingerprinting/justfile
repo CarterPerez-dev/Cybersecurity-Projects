@@ -3,14 +3,21 @@
 # justfile
 # =============================================================================
 
-set dotenv-filename := ".env.development"
-set dotenv-load
-set export
+# Recipes read their arguments as "$@", which PowerShell does not have. That is
+# why there is no windows-shell here: on Windows, use Git Bash or WSL.
+set positional-arguments
 set shell := ["bash", "-uc"]
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
 
 project := file_name(justfile_directory())
-version := `git describe --tags --always 2>/dev/null || echo "dev"`
+
+# The repository has tags of other projects too, and those start with a name.
+version := `git describe --tags --always --match 'v[0-9]*' 2>/dev/null || echo "dev"`
+
+# Compose reads its settings from the env file named here and from nowhere else.
+# A variable just exports would win over that file, so just must load none.
+prod := "docker compose --env-file .env"
+tunnel := prod + " -f compose.yml -f cloudflared.compose.yml"
+dev := "docker compose --env-file .env.development -f dev.compose.yml"
 
 # =============================================================================
 # Default
@@ -25,7 +32,7 @@ default:
 
 [group('lint')]
 biome *ARGS:
-    cd frontend && pnpm biome check . {{ARGS}}
+    cd frontend && pnpm biome check . "$@"
 
 [group('lint')]
 biome-fix:
@@ -33,7 +40,7 @@ biome-fix:
 
 [group('lint')]
 stylelint *ARGS:
-    cd frontend && pnpm stylelint '**/*.scss' {{ARGS}}
+    cd frontend && pnpm stylelint '**/*.scss' "$@"
 
 [group('lint')]
 stylelint-fix:
@@ -41,7 +48,19 @@ stylelint-fix:
 
 [group('lint')]
 tsc *ARGS:
-    cd frontend && pnpm tsc --noEmit {{ARGS}}
+    cd frontend && pnpm typecheck "$@"
+
+# =============================================================================
+# Frontend Build and Tests
+# =============================================================================
+
+[group('build')]
+build-frontend:
+    cd frontend && pnpm install --frozen-lockfile && pnpm build
+
+[group('test')]
+test-frontend *ARGS:
+    cd frontend && pnpm test "$@"
 
 # =============================================================================
 # Backend (Rust)
@@ -53,7 +72,7 @@ build-backend:
 
 [group('backend')]
 run-backend *ARGS:
-    cargo run --bin tlsfp -- {{ARGS}}
+    cargo run --bin tlsfp -- "$@"
 
 [group('backend')]
 test-backend:
@@ -61,7 +80,7 @@ test-backend:
 
 [group('backend')]
 bench *ARGS:
-    cargo bench --bench fingerprint {{ARGS}}
+    cargo bench --bench fingerprint "$@"
 
 [group('backend')]
 clippy:
@@ -79,122 +98,119 @@ fmt-check:
 # Docker Compose (Production)
 # =============================================================================
 
-[group('prod')]
-up *ARGS:
-    docker compose --env-file .env up {{ARGS}}
+[private]
+_settings FILE:
+    @test -f {{quote(FILE)}} || cp .env.example {{quote(FILE)}}
 
 [group('prod')]
-start *ARGS:
-    docker compose --env-file .env up -d {{ARGS}}
+up *ARGS: (_settings ".env")
+    {{prod}} up "$@"
 
 [group('prod')]
-down *ARGS:
-    docker compose --env-file .env down {{ARGS}}
+start *ARGS: (_settings ".env")
+    {{prod}} up -d "$@"
 
 [group('prod')]
-stop:
-    docker compose --env-file .env stop
+down *ARGS: (_settings ".env")
+    {{prod}} down "$@"
 
 [group('prod')]
-build *ARGS:
-    docker compose --env-file .env build {{ARGS}}
+stop: (_settings ".env")
+    {{prod}} stop
 
 [group('prod')]
-rebuild:
-    docker compose --env-file .env build --no-cache
+build *ARGS: (_settings ".env")
+    {{prod}} build "$@"
 
 [group('prod')]
-logs *SERVICE:
-    docker compose --env-file .env logs -f {{SERVICE}}
+rebuild: (_settings ".env")
+    {{prod}} build --no-cache
 
 [group('prod')]
-ps:
-    docker compose --env-file .env ps
+logs *SERVICE: (_settings ".env")
+    {{prod}} logs -f "$@"
+
+[group('prod')]
+ps: (_settings ".env")
+    {{prod}} ps
 
 # =============================================================================
 # Docker Compose (Production + Cloudflare Tunnel)
 # =============================================================================
 
 [group('tunnel')]
-redeploy:
-    env -u APP_NAME -u VITE_APP_TITLE -u VITE_API_URL -u VITE_API_TARGET -u NGINX_HOST_PORT -u FRONTEND_HOST_PORT -u RUST_LOG -u COMPOSE_PROFILES docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml --profile backend down --remove-orphans
-    env -u APP_NAME -u VITE_APP_TITLE -u VITE_API_URL -u VITE_API_TARGET -u NGINX_HOST_PORT -u FRONTEND_HOST_PORT -u RUST_LOG -u COMPOSE_PROFILES docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml --profile backend build
-    env -u APP_NAME -u VITE_APP_TITLE -u VITE_API_URL -u VITE_API_TARGET -u NGINX_HOST_PORT -u FRONTEND_HOST_PORT -u RUST_LOG -u COMPOSE_PROFILES docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml --profile backend up -d --remove-orphans
+redeploy: (_settings ".env")
+    {{tunnel}} down --remove-orphans
+    {{tunnel}} build
+    {{tunnel}} up -d --remove-orphans
 
 [group('tunnel')]
-tunnel-up *ARGS:
-    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml up {{ARGS}}
+tunnel-up *ARGS: (_settings ".env")
+    {{tunnel}} up "$@"
 
 [group('tunnel')]
-tunnel-start *ARGS:
-    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml up -d {{ARGS}}
+tunnel-start *ARGS: (_settings ".env")
+    {{tunnel}} up -d "$@"
 
 [group('tunnel')]
-tunnel-down *ARGS:
-    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml down {{ARGS}}
+tunnel-down *ARGS: (_settings ".env")
+    {{tunnel}} down "$@"
 
 [group('tunnel')]
-tunnel-logs:
-    docker compose --env-file .env -f compose.yml -f cloudflared.compose.yml logs -f cloudflared
+tunnel-logs: (_settings ".env")
+    {{tunnel}} logs -f cloudflared
 
 # =============================================================================
 # Docker Compose (Development)
 # =============================================================================
 
-[group('dev')]
-dev-up *ARGS:
-    docker compose -f dev.compose.yml up {{ARGS}}
+# A volume is mounted here, below a folder of the checkout. Docker would create
+# the missing mount point as root, and pnpm on the host could not write into it.
+[private]
+_frontend_modules:
+    @mkdir -p frontend/node_modules
 
 [group('dev')]
-dev-start *ARGS:
-    docker compose -f dev.compose.yml up -d {{ARGS}}
+dev-up *ARGS: (_settings ".env.development") _frontend_modules
+    {{dev}} up "$@"
 
 [group('dev')]
-dev-down *ARGS:
-    docker compose -f dev.compose.yml down {{ARGS}}
+dev-start *ARGS: (_settings ".env.development") _frontend_modules
+    {{dev}} up -d "$@"
 
 [group('dev')]
-dev-stop:
-    docker compose -f dev.compose.yml stop
+dev-down *ARGS: (_settings ".env.development")
+    {{dev}} down "$@"
 
 [group('dev')]
-dev-build *ARGS:
-    docker compose -f dev.compose.yml build {{ARGS}}
+dev-stop: (_settings ".env.development")
+    {{dev}} stop
 
 [group('dev')]
-dev-rebuild:
-    docker compose -f dev.compose.yml build --no-cache
+dev-build *ARGS: (_settings ".env.development")
+    {{dev}} build "$@"
 
 [group('dev')]
-dev-logs *SERVICE:
-    docker compose -f dev.compose.yml logs -f {{SERVICE}}
+dev-rebuild: (_settings ".env.development")
+    {{dev}} build --no-cache
 
 [group('dev')]
-dev-ps:
-    docker compose -f dev.compose.yml ps
+dev-logs *SERVICE: (_settings ".env.development")
+    {{dev}} logs -f "$@"
 
-# =============================================================================
-# Docker Compose (with backend profile)
-# =============================================================================
-
-[group('backend')]
-dev-up-backend *ARGS:
-    docker compose -f dev.compose.yml --profile backend up {{ARGS}}
-
-[group('backend')]
-up-backend *ARGS:
-    docker compose --env-file .env --profile backend up {{ARGS}}
+[group('dev')]
+dev-ps: (_settings ".env.development")
+    {{dev}} ps
 
 # =============================================================================
 # Utilities
 # =============================================================================
 
 [group('util')]
-init:
-    bash scripts/init.sh
+init: ports
 
 [group('util')]
-ports:
+ports: (_settings ".env") (_settings ".env.development")
     bash scripts/randomize-ports.sh
 
 [group('util')]

@@ -3,16 +3,32 @@
  * vite.config.ts
  */
 
+/// <reference types="vitest/config" />
+
 import path from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv } from 'vite'
 import tsconfigPaths from 'vite-tsconfig-paths'
 
+// The recipes keep the env files next to the compose files.
+const envDir = path.resolve(import.meta.dirname, '..')
+
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, path.resolve(import.meta.dirname, '..'), '')
+  const env = loadEnv(mode, envDir, '')
   const isDev = mode === 'development'
 
   return {
+    envDir,
+
+    // index.html asks for both, and Vite leaves the name of a variable that is
+    // not set in the page.
+    define: {
+      'import.meta.env.VITE_APP_TITLE': JSON.stringify(
+        env.VITE_APP_TITLE || 'JA3/JA4 TLS Fingerprinting'
+      ),
+      'import.meta.env.VITE_SITE_URL': JSON.stringify(env.VITE_SITE_URL || ''),
+    },
+
     plugins: [react(), tsconfigPaths()],
 
     resolve: {
@@ -73,6 +89,10 @@ export default defineConfig(({ mode }) => {
 
     preview: {
       port: 4173,
+    },
+
+    test: {
+      environment: 'happy-dom',
     },
   }
 })

@@ -49,6 +49,11 @@ export function splitAddr(addr: string): { host: string; port: string } {
   return { host: addr.slice(0, colon), port: addr.slice(colon + 1) }
 }
 
+// A number the sensor has not reported yet is not a zero.
+export function formatCount(count?: number): string {
+  return count?.toLocaleString() ?? '-'
+}
+
 export function formatClock(tsNanos: number): string {
   const date = new Date(tsNanos / 1_000_000)
   const pad = (n: number, width = 2): string => String(n).padStart(width, '0')

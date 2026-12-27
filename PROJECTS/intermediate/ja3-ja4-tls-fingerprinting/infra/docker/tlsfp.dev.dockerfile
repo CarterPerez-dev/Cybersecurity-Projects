@@ -14,7 +14,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libpcap-dev \
     && rm -rf /var/lib/apt/lists/*
 
-RUN cargo install cargo-watch
+RUN cargo install --locked cargo-watch
 
 WORKDIR /workspace
 

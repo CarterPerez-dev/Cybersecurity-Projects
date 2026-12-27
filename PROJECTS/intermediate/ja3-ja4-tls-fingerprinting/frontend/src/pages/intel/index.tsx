@@ -4,6 +4,7 @@
  */
 
 import { exportHref, useStats } from '@/api/hooks'
+import { formatCount } from '@/api/types'
 import { CropFrame, SearchPanel } from '@/components'
 import styles from './intel.module.scss'
 
@@ -19,9 +20,9 @@ export function Component(): React.ReactElement {
           <span className={styles.over}>threat intelligence / catalogue</span>
           <h1 className={styles.title}>THE CORPUS</h1>
           <p className={styles.sub}>
-            {(data?.intel.total ?? 0).toLocaleString()} fingerprints fused from{' '}
-            {sources.length} feeds. Query it for a known hand, or carry the ledger
-            out.
+            {data &&
+              `${formatCount(data.intel.total)} fingerprints fused from ${sources.length} feeds. `}
+            Query it for a known hand, or carry the ledger out.
           </p>
         </div>
       </section>

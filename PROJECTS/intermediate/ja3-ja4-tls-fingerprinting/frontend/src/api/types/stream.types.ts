@@ -20,8 +20,8 @@ export const streamEventSchema = z.discriminatedUnion('kind', [
     ja3: z.string(),
     ja3_raw: z.string(),
     ja4: ja4FamilySchema,
-    sni: z.string().optional(),
-    alpn: z.string().optional(),
+    sni: z.string().nullish(),
+    alpn: z.string().nullish(),
   }),
   baseEventSchema.extend({
     kind: z.literal('server_hello'),
@@ -37,7 +37,7 @@ export const streamEventSchema = z.discriminatedUnion('kind', [
     kind: z.literal('http_request'),
     ja4h: ja4FamilySchema,
     method: z.string(),
-    host: z.string().optional(),
+    host: z.string().nullish(),
     user_agent: z.string().optional(),
   }),
   baseEventSchema.extend({

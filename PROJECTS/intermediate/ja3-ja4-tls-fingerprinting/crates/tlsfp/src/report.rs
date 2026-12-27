@@ -25,11 +25,13 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use tlsfp_core::{Counters, FingerprintEvent, StreamEvent};
-use tlsfp_intel::{Alert, MatchReport, Verdict};
+use tlsfp_core::{Counters, FingerprintEvent, Printable, StreamEvent};
+use tlsfp_intel::{Alert, Category, IntelHit, MatchReport, MatchStrength, Verdict};
 
 /// How many rows each ranked section shows by default.
 pub const DEFAULT_TOP: usize = 15;
+
+const MOST_NAMES_IN_A_LINE: usize = 5;
 
 /// One endpoint's running inventory while the capture is being read.
 #[derive(Default)]
@@ -38,28 +40,30 @@ struct EndpointAgg {
     ja4: BTreeSet<String>,
     ja4s: BTreeSet<String>,
     ja4t: BTreeSet<String>,
+    ja4ts: BTreeSet<String>,
     ja4h: BTreeSet<String>,
     ja4x: BTreeSet<String>,
     sni: BTreeSet<String>,
     user_agents: BTreeSet<String>,
     worst_verdict: Option<Verdict>,
-    alerts: u64,
+    alerts: Option<u64>,
 }
 
 /// One intelligence finding's running aggregate, keyed by fingerprint.
 struct IntelAgg {
     verdict: Verdict,
     threat_score: f64,
-    label: String,
-    source: String,
+    strength: MatchStrength,
+    listed_as: Vec<Listing>,
     endpoints: BTreeSet<String>,
 }
 
 /// Accumulates a capture into a [`Report`], one event at a time.
 pub struct ReportBuilder {
     source: String,
-    first_ts: Option<u64>,
-    last_ts: Option<u64>,
+    catalogue: Option<i64>,
+    checked: bool,
+    span: Option<(u64, u64)>,
     endpoints: HashMap<IpAddr, EndpointAgg>,
     by_kind: BTreeMap<&'static str, u64>,
     ja4_counts: HashMap<String, u64>,
@@ -70,12 +74,16 @@ pub struct ReportBuilder {
 }
 
 impl ReportBuilder {
+    /// Starts a report on `source`. What it can say about a capture depends on
+    /// how many known fingerprints there are to compare with, or on there being
+    /// a database at all, so it has to be told.
     #[must_use]
-    pub fn new(source: &str) -> Self {
+    pub fn new(source: &str, catalogue: Option<i64>, checked: bool) -> Self {
         Self {
             source: source.to_owned(),
-            first_ts: None,
-            last_ts: None,
+            catalogue,
+            checked,
+            span: None,
             endpoints: HashMap::new(),
             by_kind: BTreeMap::new(),
             ja4_counts: HashMap::new(),
@@ -88,15 +96,14 @@ impl ReportBuilder {
 
     /// Folds one event, with any intelligence and alerts it produced, into the
     /// running aggregates.
-    pub fn observe(&mut self, event: &FingerprintEvent, reports: &[MatchReport], alerts: &[Alert]) {
-        self.first_ts = Some(
-            self.first_ts
-                .map_or(event.ts_nanos, |t| t.min(event.ts_nanos)),
-        );
-        self.last_ts = Some(
-            self.last_ts
-                .map_or(event.ts_nanos, |t| t.max(event.ts_nanos)),
-        );
+    pub fn observe(
+        &mut self,
+        event: &FingerprintEvent,
+        reports: &[MatchReport],
+        alerts: Option<&[Alert]>,
+    ) {
+        let (first, last) = self.span.unwrap_or((event.ts_nanos, event.ts_nanos));
+        self.span = Some((first.min(event.ts_nanos), last.max(event.ts_nanos)));
 
         let ip = event.src.ip();
         *self.by_kind.entry(kind_label(&event.event)).or_insert(0) += 1;
@@ -133,29 +140,39 @@ impl ReportBuilder {
             StreamEvent::TcpSyn { ja4t } => {
                 endpoint.ja4t.insert(ja4t.clone());
             }
-            StreamEvent::TcpSynAck { .. } => {}
+            StreamEvent::TcpSynAck { ja4ts } => {
+                endpoint.ja4ts.insert(ja4ts.clone());
+            }
         }
 
         for report in reports {
+            let Some(strength) = strongest(&report.hits) else {
+                continue;
+            };
             endpoint.worst_verdict = Some(worse(endpoint.worst_verdict, report.verdict));
             let key = (report.kind.as_str().to_owned(), report.observed.clone());
-            let best = report
-                .hits
-                .iter()
-                .max_by(|a, b| a.strength.weight().total_cmp(&b.strength.weight()));
             let agg = self.intel.entry(key).or_insert_with(|| IntelAgg {
                 verdict: report.verdict,
                 threat_score: report.threat_score,
-                label: best.map_or_else(|| "-".to_owned(), |hit| hit.label.clone()),
-                source: best.map_or_else(|| "-".to_owned(), |hit| hit.source.clone()),
+                strength,
+                listed_as: listings(&report.hits, strength),
                 endpoints: BTreeSet::new(),
             });
             agg.threat_score = agg.threat_score.max(report.threat_score);
             agg.endpoints.insert(ip.to_string());
         }
 
-        endpoint.alerts += u64::try_from(alerts.len()).unwrap_or(u64::MAX);
-        self.alerts.extend_from_slice(alerts);
+        if let Some(alerts) = alerts {
+            let raised = u64::try_from(alerts.len()).unwrap_or(u64::MAX);
+            *endpoint.alerts.get_or_insert(0) += raised;
+            self.alerts.extend_from_slice(alerts);
+        }
+    }
+
+    /// The capture times of the first and the last event seen so far.
+    #[must_use]
+    pub fn span(&self) -> Option<(u64, u64)> {
+        self.span
     }
 
     /// Closes the books and produces the report from the running aggregates,
@@ -168,10 +185,11 @@ impl ReportBuilder {
         elapsed: Duration,
         top: usize,
     ) -> Report {
-        let duration_secs = match (self.first_ts, self.last_ts) {
-            (Some(first), Some(last)) => nanos_to_secs(last.saturating_sub(first)),
-            _ => 0.0,
-        };
+        let duration_secs = self
+            .span
+            .map_or(0.0, |(first, last)| nanos_to_secs(last - first));
+        let mut hosts = self.endpoints.values();
+        let checked = self.checked && (hosts.len() == 0 || hosts.any(|agg| agg.alerts.is_some()));
 
         let mut endpoints: Vec<EndpointSummary> = self
             .endpoints
@@ -182,6 +200,7 @@ impl ReportBuilder {
                 ja4: agg.ja4.into_iter().collect(),
                 ja4s: agg.ja4s.into_iter().collect(),
                 ja4t: agg.ja4t.into_iter().collect(),
+                ja4ts: agg.ja4ts.into_iter().collect(),
                 ja4h: agg.ja4h.into_iter().collect(),
                 ja4x: agg.ja4x.into_iter().collect(),
                 sni: agg.sni.into_iter().collect(),
@@ -191,6 +210,8 @@ impl ReportBuilder {
             })
             .collect();
         endpoints.sort_by(|a, b| b.events.cmp(&a.events).then_with(|| a.ip.cmp(&b.ip)));
+        let endpoints_total = endpoints.len();
+        endpoints.truncate(top);
 
         let top_ja4 = rank(&self.ja4_counts, top, |value| FpCount {
             value: value.clone(),
@@ -218,19 +239,20 @@ impl ReportBuilder {
                 value,
                 verdict: agg.verdict.as_str().to_owned(),
                 threat_score: agg.threat_score,
-                label: agg.label,
-                source: agg.source,
+                strength: agg.strength,
+                listed_as: agg.listed_as,
                 endpoints: agg.endpoints.into_iter().collect(),
             })
             .collect();
         intel.sort_by(|a, b| {
             b.threat_score
                 .total_cmp(&a.threat_score)
+                .then_with(|| b.strength.weight().total_cmp(&a.strength.weight()))
                 .then_with(|| a.value.cmp(&b.value))
         });
         intel.truncate(top);
 
-        let alerts = AlertSummary::from_alerts(&self.alerts, top);
+        let alerts = AlertSummary::from_alerts(&self.alerts, checked, top);
 
         Report {
             capture: CaptureSummary {
@@ -250,7 +272,11 @@ impl ReportBuilder {
                 top_sni,
             },
             endpoints,
+            endpoints_total,
+            catalogue: self.catalogue,
+            failed_lookups: 0,
             intel,
+            failed_detections: 0,
             alerts,
             coverage: Coverage::derive(&counters, elapsed),
         }
@@ -262,8 +288,16 @@ impl ReportBuilder {
 pub struct Report {
     pub capture: CaptureSummary,
     pub distribution: Distribution,
+    /// The endpoints with the most events.
     pub endpoints: Vec<EndpointSummary>,
+    /// How many endpoints the capture holds, listed or not.
+    pub endpoints_total: usize,
+    /// How many known fingerprints the capture was compared with. Without a
+    /// database there is no number, and no detection rule has run either.
+    pub catalogue: Option<i64>,
+    pub failed_lookups: u64,
     pub intel: Vec<IntelFinding>,
+    pub failed_detections: u64,
     pub alerts: AlertSummary,
     pub coverage: Coverage,
 }
@@ -314,12 +348,13 @@ pub struct EndpointSummary {
     pub ja4: Vec<String>,
     pub ja4s: Vec<String>,
     pub ja4t: Vec<String>,
+    pub ja4ts: Vec<String>,
     pub ja4h: Vec<String>,
     pub ja4x: Vec<String>,
     pub sni: Vec<String>,
     pub user_agents: Vec<String>,
     pub verdict: Option<String>,
-    pub alerts: u64,
+    pub alerts: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -328,20 +363,54 @@ pub struct IntelFinding {
     pub value: String,
     pub verdict: String,
     pub threat_score: f64,
+    pub strength: MatchStrength,
+    pub listed_as: Vec<Listing>,
+    pub endpoints: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Listing {
     pub label: String,
     pub source: String,
-    pub endpoints: Vec<String>,
+}
+
+fn strongest(hits: &[IntelHit]) -> Option<MatchStrength> {
+    hits.iter()
+        .map(|hit| hit.strength)
+        .max_by(|a, b| a.weight().total_cmp(&b.weight()))
+}
+
+fn listings(hits: &[IntelHit], strength: MatchStrength) -> Vec<Listing> {
+    let mut hits: Vec<&IntelHit> = hits.iter().filter(|hit| hit.strength == strength).collect();
+    hits.sort_by_key(|hit| matches!(hit.category, Category::Benign | Category::Os));
+    let mut listed = Vec::new();
+    for hit in hits {
+        let listing = Listing {
+            label: hit.label.clone(),
+            source: hit.source.clone(),
+        };
+        if !listed.contains(&listing) {
+            listed.push(listing);
+        }
+    }
+    listed
 }
 
 #[derive(Debug, Serialize)]
 pub struct AlertSummary {
+    pub checked: bool,
+    /// Alerts this run raised.
     pub total: u64,
+    /// Alerts the store already held for the time the capture covers. The rules
+    /// do not repeat themselves, so a second look at the same evidence raises
+    /// nothing new.
+    pub recorded_earlier: u64,
     pub by_rule: Vec<RuleCount>,
     pub recent: Vec<Alert>,
 }
 
 impl AlertSummary {
-    fn from_alerts(alerts: &[Alert], top: usize) -> Self {
+    fn from_alerts(alerts: &[Alert], checked: bool, top: usize) -> Self {
         let mut by_rule: BTreeMap<&'static str, u64> = BTreeMap::new();
         for alert in alerts {
             *by_rule.entry(alert.rule.as_str()).or_insert(0) += 1;
@@ -357,7 +426,9 @@ impl AlertSummary {
 
         let recent = alerts.iter().rev().take(top).cloned().collect();
         Self {
+            checked,
             total: u64::try_from(alerts.len()).unwrap_or(u64::MAX),
+            recorded_earlier: 0,
             by_rule: counts,
             recent,
         }
@@ -460,50 +531,103 @@ impl Report {
         if !d.top_sni.is_empty() {
             let _ = writeln!(out, "\n== top server names ==");
             for row in &d.top_sni {
-                let _ = writeln!(out, "  {:<40} {:>5}", row.name, row.count);
+                let name = Printable(&row.name).to_string();
+                let _ = writeln!(out, "  {name:<40} {:>5}", row.count);
             }
         }
     }
 
     fn render_endpoints(&self, out: &mut String) {
         let _ = writeln!(out, "\n== endpoints ==");
-        if self.endpoints.is_empty() {
+        if self.endpoints_total == 0 {
             let _ = writeln!(out, "  none");
         }
         for endpoint in &self.endpoints {
             let verdict = endpoint.verdict.as_deref().unwrap_or("-");
+            let alerts = match endpoint.alerts {
+                Some(raised) => format!("{raised} alert(s)"),
+                None => "alerts not checked".to_owned(),
+            };
             let _ = writeln!(
                 out,
-                "  {} ({} event(s), verdict {}, {} alert(s))",
-                endpoint.ip, endpoint.events, verdict, endpoint.alerts
+                "  {} ({} event(s), verdict {verdict}, {alerts})",
+                endpoint.ip, endpoint.events
             );
             write_list(out, "ja4", &endpoint.ja4);
             write_list(out, "ja4s", &endpoint.ja4s);
             write_list(out, "ja4t", &endpoint.ja4t);
+            write_list(out, "ja4ts", &endpoint.ja4ts);
             write_list(out, "ja4h", &endpoint.ja4h);
             write_list(out, "ja4x", &endpoint.ja4x);
             write_list(out, "sni", &endpoint.sni);
             write_list(out, "ua", &endpoint.user_agents);
         }
+        let left_out = self.endpoints_total - self.endpoints.len();
+        if left_out > 0 {
+            let _ = writeln!(
+                out,
+                "  {left_out} more, see them with --top {}",
+                self.endpoints_total
+            );
+        }
+    }
+
+    fn render_failures(&self, out: &mut String, failed: u64, what_failed: &str) {
+        if failed > 0 {
+            let _ = writeln!(
+                out,
+                "  {failed} of {} events could not be {what_failed}, the log says why",
+                self.capture.events
+            );
+        }
     }
 
     fn render_intel(&self, out: &mut String) {
         let _ = writeln!(out, "\n== intelligence ==");
+        self.render_failures(out, self.failed_lookups, "looked up");
+        if self.failed_lookups > 0 && self.failed_lookups == self.capture.events {
+            return;
+        }
         if self.intel.is_empty() {
-            let _ = writeln!(out, "  no fingerprints matched the database");
+            let _ = match self.catalogue {
+                None => writeln!(
+                    out,
+                    "  not checked: there is no database, run 'tlsfp intel seed' to create one"
+                ),
+                Some(0) => writeln!(
+                    out,
+                    "  not checked: the database holds no intelligence, run 'tlsfp intel seed' to load some"
+                ),
+                Some(held) => writeln!(out, "  no fingerprints matched the {held} in the database"),
+            };
             return;
         }
         for finding in &self.intel {
             let _ = writeln!(
                 out,
                 "  [{}] {} {} (threat {:.2})",
-                finding.verdict, finding.kind, finding.value, finding.threat_score
+                finding.verdict,
+                finding.kind,
+                Printable(&finding.value),
+                finding.threat_score
             );
+            let mut names: Vec<String> = finding
+                .listed_as
+                .iter()
+                .take(MOST_NAMES_IN_A_LINE)
+                .map(|listing| {
+                    let strength = finding.strength.as_str();
+                    format!("{} ({}, {strength})", listing.label, listing.source)
+                })
+                .collect();
+            let left_out = finding.listed_as.len() - names.len();
+            if left_out > 0 {
+                names.push(format!("{left_out} more"));
+            }
             let _ = writeln!(
                 out,
-                "      {} ({}), {} endpoint(s)",
-                finding.label,
-                finding.source,
+                "      {}, {} endpoint(s)",
+                Printable(names.join(", ")),
                 finding.endpoints.len()
             );
         }
@@ -511,11 +635,28 @@ impl Report {
 
     fn render_alerts(&self, out: &mut String) {
         let _ = writeln!(out, "\n== alerts ==");
-        if self.alerts.total == 0 {
-            let _ = writeln!(out, "  none raised");
+        self.render_failures(out, self.failed_detections, "checked");
+        if !self.alerts.checked {
+            self.render_why_no_rule_ran(out);
             return;
         }
-        let _ = writeln!(out, "  {} total", self.alerts.total);
+        let headline = match (self.alerts.total, self.alerts.recorded_earlier) {
+            (0, 0) => "none raised".to_owned(),
+            (total, 0) => format!("{total} total"),
+            (total, earlier) => format!(
+                "{total} new, {earlier} already on record for this time span, see 'tlsfp intel alerts'"
+            ),
+        };
+        let _ = writeln!(out, "  {headline}");
+        if self.catalogue == Some(0) {
+            let _ = writeln!(
+                out,
+                "  not checked for lack of intelligence: known_bad, ua_mismatch"
+            );
+        }
+        if self.alerts.total == 0 {
+            return;
+        }
         for row in &self.alerts.by_rule {
             let _ = writeln!(out, "  {:<14} {}", row.rule, row.count);
         }
@@ -528,7 +669,25 @@ impl Report {
                 alert.severity.as_str(),
                 alert.rule.as_str(),
                 target,
-                alert.title
+                Printable(&alert.title)
+            );
+        }
+    }
+
+    fn render_why_no_rule_ran(&self, out: &mut String) {
+        if self.failed_detections == 0 {
+            let reason = if self.catalogue.is_none() {
+                "the detection rules need a database to remember what they saw"
+            } else {
+                "the detection rules record what they see, and the database is write-protected"
+            };
+            let _ = writeln!(out, "  not checked: {reason}");
+        }
+        if self.alerts.recorded_earlier > 0 {
+            let _ = writeln!(
+                out,
+                "  {} on record for this time span, see 'tlsfp intel alerts'",
+                self.alerts.recorded_earlier
             );
         }
     }
@@ -543,14 +702,39 @@ impl Report {
             c.counters.tls_handshakes_fingerprinted,
             c.counters.unfinished_tls_streams
         );
+        let _ = writeln!(
+            out,
+            "  frames skipped    {} ({} damaged or cut short, {} not ip, {} not tcp or udp, {} unknown link type)",
+            c.counters.frames_skipped(),
+            c.counters.skipped_malformed,
+            c.counters.skipped_not_ip,
+            c.counters.skipped_not_transport,
+            c.counters.skipped_unsupported_link_type
+        );
+        let _ = writeln!(
+            out,
+            "  streams headless  {} (opening bytes never captured)",
+            c.counters.streams_headless
+        );
+        let _ = writeln!(
+            out,
+            "  http gaps         {} (requests in between never captured)",
+            c.counters.http_gaps
+        );
+        let _ = writeln!(
+            out,
+            "  http unread       {} (heads too long, senseless, or without an end)",
+            c.counters.http_heads_unread
+        );
         let _ = writeln!(out, "  streams capped    {}", c.counters.streams_capped);
+        let _ = writeln!(out, "  segments clipped  {}", c.counters.segments_clipped);
         let _ = writeln!(out, "  segments dropped  {}", c.counters.segments_dropped);
         let _ = writeln!(
             out,
-            "  quic initials     {} ({} decrypted, {:.0}%, {} unsupported version)",
+            "  quic initials     {} ({} decrypted, {} sealed), {} unsupported version",
             c.counters.quic_initials,
             c.counters.quic_decrypted,
-            c.quic_decrypt_rate * 100.0,
+            c.counters.quic_initials - c.counters.quic_decrypted,
             c.counters.quic_version_unsupported
         );
         let _ = writeln!(
@@ -566,7 +750,8 @@ fn write_list(out: &mut String, label: &str, values: &[String]) {
     if values.is_empty() {
         return;
     }
-    let _ = writeln!(out, "      {:<5} {}", label, values.join(", "));
+    let values = values.join(", ");
+    let _ = writeln!(out, "      {:<5} {}", label, Printable(values));
 }
 
 /// The snake case name a stream event carries, matching its serialised tag.
@@ -636,21 +821,21 @@ mod tests {
 
     #[test]
     fn aggregates_endpoints_and_distribution() {
-        let mut builder = ReportBuilder::new("test.pcap");
+        let mut builder = ReportBuilder::new("test.pcap", None, false);
         builder.observe(
             &client_hello("10.0.0.1", "t13d1516h2_aaaa_bbbb", "a.example"),
             &[],
-            &[],
+            None,
         );
         builder.observe(
             &client_hello("10.0.0.1", "t13d1516h2_aaaa_bbbb", "b.example"),
             &[],
-            &[],
+            None,
         );
         builder.observe(
             &client_hello("10.0.0.9", "t13d1516h2_aaaa_bbbb", "a.example"),
             &[],
-            &[],
+            None,
         );
 
         let report = builder.finish(Counters::default(), false, Duration::from_millis(10), 15);
@@ -666,7 +851,7 @@ mod tests {
 
     #[test]
     fn folds_intel_and_alerts_into_worst_verdict() {
-        let mut builder = ReportBuilder::new("test.pcap");
+        let mut builder = ReportBuilder::new("test.pcap", Some(1), true);
         let event = client_hello("10.0.0.1", "t13d1516h2_aaaa_bbbb", "evil.example");
         let report = MatchReport::from_hits(
             FpKind::Ja4,
@@ -692,19 +877,85 @@ mod tests {
             detail: "matched test-feed".to_owned(),
             score: Some(1.0),
         };
-        builder.observe(&event, &[report], &[alert]);
+        builder.observe(&event, &[report], Some(&[alert]));
 
         let built = builder.finish(Counters::default(), false, Duration::from_millis(5), 15);
         assert_eq!(built.endpoints[0].verdict.as_deref(), Some("malicious"));
-        assert_eq!(built.endpoints[0].alerts, 1);
+        assert_eq!(built.endpoints[0].alerts, Some(1));
         assert_eq!(built.intel.len(), 1);
-        assert_eq!(built.intel[0].label, "Cobalt Strike");
+        assert_eq!(built.intel[0].listed_as[0].label, "Cobalt Strike");
         assert_eq!(built.alerts.total, 1);
         assert_eq!(built.alerts.by_rule[0].rule, "known_bad");
 
         let text = built.render_text();
         assert!(text.contains("== coverage =="));
         assert!(text.contains("Cobalt Strike"));
+    }
+
+    #[test]
+    fn a_line_names_a_few_programs_and_counts_the_others() {
+        let mut builder = ReportBuilder::new("test.pcap", Some(9), true);
+        let event = client_hello("10.0.0.1", "t13d1516h2_aaaa_bbbb", "a.example");
+        let hits = (1..=8)
+            .chain([8])
+            .map(|number| IntelHit {
+                kind: FpKind::Ja4,
+                value: "t13d1516h2_aaaa_bbbb".to_owned(),
+                label: format!("Program {number}"),
+                category: tlsfp_intel::Category::Benign,
+                source: "test-feed".to_owned(),
+                reference: None,
+                strength: MatchStrength::Exact,
+            })
+            .collect();
+        let report = MatchReport::from_hits(FpKind::Ja4, "t13d1516h2_aaaa_bbbb".to_owned(), hits);
+        builder.observe(&event, &[report], None);
+
+        let built = builder.finish(Counters::default(), false, Duration::from_millis(5), 15);
+        assert_eq!(built.intel[0].listed_as.len(), 8);
+        let text = built.render_text();
+        let line = text
+            .lines()
+            .find(|line| line.contains("Program 1"))
+            .unwrap();
+        assert!(
+            line.contains("Program 5 (test-feed, exact), 3 more, 1 endpoint(s)"),
+            "{line}"
+        );
+        assert!(!line.contains("Program 6"), "{line}");
+    }
+
+    #[test]
+    fn rules_that_had_nothing_to_check_did_not_fail() {
+        for (is_active, alerts) in [(true, "none raised"), (false, "not checked: ")] {
+            let builder = ReportBuilder::new("empty.pcap", Some(1), is_active);
+            let report = builder.finish(Counters::default(), false, Duration::ZERO, 15);
+            assert_eq!(report.alerts.checked, is_active);
+            let text = report.render_text();
+            assert!(text.contains(alerts), "{text}");
+            assert!(text.contains("no fingerprints matched the 1 in"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_lookup_that_failed_takes_nothing_from_the_others() {
+        let mut builder = ReportBuilder::new("test.pcap", Some(1), true);
+        let event = client_hello("10.0.0.1", "t13d1516h2_aaaa_bbbb", "a.example");
+        builder.observe(&event, &[], Some(&[]));
+        let counters = Counters {
+            events: 2,
+            ..Counters::default()
+        };
+        let mut report = builder.finish(counters, false, Duration::ZERO, 15);
+        report.failed_lookups = 1;
+        let text = report.render_text();
+        for line in [
+            "1 of 2 events could not be looked up",
+            "no fingerprints matched the 1 in the database",
+            "none raised",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
     }
 
     #[test]
@@ -717,7 +968,7 @@ mod tests {
             unfinished_tls_streams: 1,
             ..Counters::default()
         };
-        let builder = ReportBuilder::new("test.pcap");
+        let builder = ReportBuilder::new("test.pcap", None, false);
         let report = builder.finish(counters, true, Duration::from_secs(1), 15);
         assert!((report.coverage.tls_miss_rate - 0.25).abs() < 1e-9);
         assert!((report.coverage.events_per_sec - 200.0).abs() < 1e-9);

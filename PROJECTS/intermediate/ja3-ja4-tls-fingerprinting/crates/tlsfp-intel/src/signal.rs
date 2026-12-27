@@ -23,19 +23,26 @@
 //! than guessed, so the mismatch rule never fires on an ambiguous stack.
 //!
 //! Sources: the JA4T specification and the FoxIO JA4T write-up
-//! (blog.foxio.io/ja4t-tcp-fingerprinting), and the p0f v3 SYN signature
+//! (foxio.io/blog/ja4t-tcp-fingerprinting), and the p0f v3 SYN signature
 //! database it builds on for the per-operating-system option layouts.
 
 use crate::model::Category;
 
-/// Whether `needle` appears in `haystack` as a whole word, bounded by characters
-/// that are not ASCII alphanumeric. Short, ambiguous tokens like "tor" and
-/// "java" are matched this way so a label such as "Factory" is not read as Tor
-/// and a User-Agent mentioning "javascript" is not read as Java.
-fn contains_word(haystack: &str, needle: &str) -> bool {
-    haystack
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| word == needle)
+/// Whether `phrase` appears in `text` as whole words, bounded by characters that
+/// are not ASCII alphanumeric. Short, ambiguous tokens like "tor" and "java" are
+/// matched this way so a label such as "Factory" is not read as Tor and a
+/// User-Agent mentioning "javascript" is not read as Java.
+#[must_use]
+pub fn contains_phrase(text: &str, phrase: &str) -> bool {
+    fn words(text: &str) -> Vec<&str> {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect()
+    }
+    let phrase = words(phrase);
+    words(text)
+        .windows(phrase.len())
+        .any(|window| window == phrase)
 }
 
 /// A coarse operating-system class, the resolution the SYN signature can carry
@@ -53,18 +60,6 @@ impl OsClass {
         match self {
             OsClass::Windows => "windows",
             OsClass::Unix => "unix",
-        }
-    }
-
-    /// Parses a class token back into a class, the inverse of `as_str`. This
-    /// reads the operating system an observation already resolved and stored,
-    /// which is not a User-Agent and must not be run back through the loose
-    /// User-Agent classifier.
-    pub fn from_token(token: &str) -> Option<OsClass> {
-        match token {
-            "windows" => Some(OsClass::Windows),
-            "unix" => Some(OsClass::Unix),
-            _ => None,
         }
     }
 }
@@ -110,11 +105,7 @@ pub fn ua_os_class(user_agent: &str) -> Option<OsClass> {
 /// unclassified.
 #[must_use]
 pub fn ja4t_os_class(ja4t: &str) -> Option<OsClass> {
-    let options = ja4t.split('_').nth(1)?;
-    if options.is_empty() || options == "0" {
-        return None;
-    }
-    let kinds: Vec<&str> = options.split('-').collect();
+    let kinds: Vec<&str> = ja4t.split('_').nth(1)?.split('-').collect();
     if kinds.contains(&"8") {
         return Some(OsClass::Unix);
     }
@@ -143,6 +134,7 @@ pub enum Family {
     Wget,
     Python,
     Go,
+    Node,
     OkHttp,
     Java,
     Tor,
@@ -162,6 +154,7 @@ impl Family {
             Family::Wget => "wget",
             Family::Python => "python",
             Family::Go => "go-http",
+            Family::Node => "node",
             Family::OkHttp => "okhttp",
             Family::Java => "java",
             Family::Tor => "tor",
@@ -226,7 +219,7 @@ pub fn ua_family(user_agent: &str) -> Option<Family> {
     if ua.contains("okhttp") {
         return Some(Family::OkHttp);
     }
-    if contains_word(&ua, "java") {
+    if contains_phrase(&ua, "java") {
         return Some(Family::Java);
     }
     None
@@ -270,13 +263,16 @@ pub fn label_family(label: &str) -> Option<Family> {
     if label.contains("go-http") || label.contains("golang") {
         return Some(Family::Go);
     }
+    if label.contains("nodejs") || contains_phrase(&label, "node js") {
+        return Some(Family::Node);
+    }
     if label.contains("okhttp") {
         return Some(Family::OkHttp);
     }
-    if contains_word(&label, "java") {
+    if contains_phrase(&label, "java") {
         return Some(Family::Java);
     }
-    if contains_word(&label, "tor") {
+    if contains_phrase(&label, "tor") {
         return Some(Family::Tor);
     }
     None
@@ -307,10 +303,22 @@ pub fn label_is_browser(label: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Family, OsClass, ja4t_os_class, label_family, label_is_browser, label_is_non_browser,
-        ua_family, ua_os_class,
+        Family, OsClass, contains_phrase, ja4t_os_class, label_family, label_is_browser,
+        label_is_non_browser, ua_family, ua_os_class,
     };
     use crate::model::Category;
+
+    #[test]
+    fn a_phrase_matches_whole_words_in_order() {
+        assert!(contains_phrase(
+            "cobalt-strike v4.9.1 beacon",
+            "cobalt strike"
+        ));
+        assert!(contains_phrase("sliver/havoc c2 server", "c2"));
+        assert!(!contains_phrase("aws ec2 agent", "c2"));
+        assert!(!contains_phrase("strike cobalt", "cobalt strike"));
+        assert!(!contains_phrase("cobalt", "cobalt strike"));
+    }
 
     #[test]
     fn windows_user_agent_is_windows() {
@@ -353,7 +361,7 @@ mod tests {
     #[test]
     fn ja4t_ambiguous_layout_is_unclassified() {
         assert_eq!(ja4t_os_class("64240_2-4-1-3_1460_7"), None);
-        assert_eq!(ja4t_os_class("64240_0_0_0"), None);
+        assert_eq!(ja4t_os_class("1024_00_00_00"), None);
         assert_eq!(ja4t_os_class("nonsense"), None);
     }
 
@@ -361,19 +369,6 @@ mod tests {
     fn windows_scale_byte_is_not_read_as_a_timestamp_option() {
         let windows = ja4t_os_class("64240_2-1-3-1-1-4_1460_8");
         assert_eq!(windows, Some(OsClass::Windows));
-    }
-
-    #[test]
-    fn os_class_tokens_round_trip() {
-        assert_eq!(
-            OsClass::from_token(OsClass::Windows.as_str()),
-            Some(OsClass::Windows)
-        );
-        assert_eq!(
-            OsClass::from_token(OsClass::Unix.as_str()),
-            Some(OsClass::Unix)
-        );
-        assert_eq!(OsClass::from_token("plan9"), None);
     }
 
     #[test]
@@ -417,12 +412,15 @@ mod tests {
     fn labels_classify_and_categories_decide_non_browser() {
         assert_eq!(label_family("Google Chrome"), Some(Family::Chrome));
         assert_eq!(label_family("curl"), Some(Family::Curl));
+        assert_eq!(label_family("Node.js"), Some(Family::Node));
+        assert_eq!(label_family("NodeJS 22"), Some(Family::Node));
         assert!(label_is_browser("Google Chrome"));
         assert!(!label_is_browser("curl"));
         assert!(label_is_non_browser("curl", Category::Benign));
         assert!(label_is_non_browser("TrickBot", Category::Malware));
         assert!(!label_is_non_browser("Google Chrome", Category::Benign));
         assert!(!label_is_non_browser("unrecognised", Category::Benign));
+        assert!(!label_is_non_browser("Emotet Epoch 5", Category::Unknown));
     }
 
     #[test]

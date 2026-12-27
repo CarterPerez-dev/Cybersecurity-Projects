@@ -2,27 +2,79 @@
 # curated-c2-intel.csv
 #
 # Hand-curated fingerprints for C2 frameworks, malware families, and benign
-# baselines. Every row is traced to a named primary source in the reference
-# column. Categories: c2 and malware are malicious; tool is dual-use offensive
+# baselines. Every reference ends in the source of its row: the publications in
+# parentheses, which PROVENANCE.md links, or the recording in testdata/clients or
+# testdata/certificates that the fingerprint was computed from.
+# Categories: c2 and malware are malicious; tool is dual-use offensive
 # or privacy tooling that is noteworthy but not conclusive on its own; benign
-# is a known-good baseline. Where a public feed labels the same hash with a
-# different family name, that divergence is recorded in the reference rather
-# than hidden, because a single JA3 can be shared by unrelated software.
+# is a known-good baseline; os is what an operating system sends on behalf of
+# any program that leaves the job to it, so it must not accuse one of them.
+# Where a public feed labels the same hash with a different family name, that
+# divergence is recorded in the reference rather than hidden, because a single
+# JA3 can be shared by unrelated software.
 fp_kind,value,label,category,reference
-ja3,72a589da586844d7f0818ce684948eea,Cobalt Strike,c2,"Cobalt Strike default malleable profile over an IP; the same TLS stack is used by Emotet so this JA3 collides between the two"
-ja3,a0e9f5d64349fb13191bc781f81f42e1,Cobalt Strike,c2,"Cobalt Strike default profile over a domain"
-ja3,19e29534fd49dd27d09234e639c4057e,Sliver,c2,"Sliver implant; observed during Ivanti gateway exploitation in 2024 (Darktrace)"
-ja3,c12f54a3f91dc7bafd92cb59fe009a35,PoshC2,c2,"PoshC2 proxy-aware command and control framework"
-ja3,8916410db85077a5460817142dcbc8de,Metasploit,tool,"Metasploit Meterpreter HTTPS stager; abuse.ch SSLBL lists the identical JA3 as TrickBot, a feed label divergence"
-ja3,f5e62b5a2ed9467df09fae7a8a54dda6,BazarLoader,malware,"BazarLoader and BazarBackdoor, part of the TrickBot and Conti ecosystem"
-ja3,b386946a5a44d1ddcc843bc75336dfce,Dyre,malware,"Dyre and Dyreza banking trojan; the original JA3 pivot that surfaced 112 related samples; abuse.ch SSLBL lists the identical JA3 as Dridex"
-ja3,e7d705a3286e19ea42f587b344ee6865,Tor,tool,"Tor client TLS; WannaCry tunnelled its command and control over Tor, but most Tor traffic is legitimate"
-ja3,a85be79f7b569f1df5e6087b69deb493,Remcos,malware,"Remcos remote access trojan"
-ja3,4d7a28d6f2263ed61de88ca66eb011e3,Emotet,malware,"Emotet loader; abuse.ch SSLBL lists the identical JA3 as Tofsee, a feed label divergence"
-ja3,6734f37431670b3ab4292b8f60f29984,TrickBot,malware,"TrickBot banking trojan and loader"
-ja3s,b742b407517bac9536a77a7b0fee28e9,Cobalt Strike,c2,"Cobalt Strike team server ServerHello"
-ja3s,623de93db17d313345d7ea481e7443cf,TrickBot,c2,"TrickBot command and control server ServerHello"
-ja3s,80b3a14bccc8598a1f3bbe83e71f735f,Emotet,c2,"Emotet command and control server ServerHello"
-ja4,t10d070600_c50f5591e341_1a3805c3aa63,RedLine Stealer,malware,"RedLine Stealer and SnakeLogger infostealer (VirusTotal 2024)"
-ja4,t13d1516h2_8daaf6152771_e5627efa2ab1,Google Chrome,benign,"Chrome over TCP; FoxIO reference fingerprint from the chrome-cloudflare capture"
-ja4,q13d0310h3_55b375c5d22e_cd85d2d88918,Google Chrome,benign,"Chrome over QUIC; FoxIO reference fingerprint from the chrome-cloudflare capture"
+ja3,72a589da586844d7f0818ce684948eea,Windows TLS socket,os,"Windows 10 connecting to an IP address for any program that uses the system socket, Cobalt Strike Beacon and Metasploit Meterpreter among them; the JA3S of the answer tells those apart (Salesforce, TLS Fingerprinting with JA3 and JA3S)"
+ja3,a0e9f5d64349fb13191bc781f81f42e1,Windows TLS socket,os,"Windows 10 connecting to a server name for any program that uses the system socket, Cobalt Strike Beacon and Metasploit Meterpreter among them; the JA3S of the answer tells those apart (Salesforce, TLS Fingerprinting with JA3 and JA3S)"
+ja3,19e29534fd49dd27d09234e639c4057e,Sliver or another Go program,tool,"Any program built with Go 1.17 to 1.20 connecting to an IP address, the Sliver implant among them; its JA4 is t13i190800_9dc949149365_97f8aa674fd9 (FoxIO, ja4plus-mapping.csv)"
+ja3,c12f54a3f91dc7bafd92cb59fe009a35,Windows TLS socket,os,"Windows 10 with its default cipher list and no status request connecting to an IP address for any program that uses the system socket, the PowerShell implant of PoshC2 among them (Microsoft, TLS Cipher Suites in Windows 10 v1803; Nettitude Labs, Detecting PoshC2 - Indicators of Compromise)"
+ja3,8916410db85077a5460817142dcbc8de,Windows TLS socket,os,"Windows 10 with its default cipher list connecting to an IP address for any program that uses the system socket, Metasploit Meterpreter among them; abuse.ch SSLBL lists the identical JA3 as TrickBot (Microsoft, TLS Cipher Suites in Windows 10 v1803; Emerging Threats Open, rule 2028828)"
+ja3,f5e62b5a2ed9467df09fae7a8a54dda6,BazarLoader,malware,"BazarLoader and BazarBackdoor, part of the TrickBot and Conti ecosystem (Emerging Threats Open, rule 2030040)"
+ja3,b386946a5a44d1ddcc843bc75336dfce,Dyre,malware,"Dyre and Dyreza banking trojan; the original JA3 pivot that surfaced 112 related samples; abuse.ch SSLBL lists the identical JA3 as Dridex (Salesforce, Open Sourcing JA3)"
+ja3,e7d705a3286e19ea42f587b344ee6865,Tor,tool,"Tor client TLS; WannaCry tunnelled its command and control over Tor, but most Tor traffic is legitimate (Salesforce, TLS Fingerprinting with JA3 and JA3S)"
+ja3,a85be79f7b569f1df5e6087b69deb493,Remcos,malware,"Remcos remote access trojan, versions 3 and 4 (Emerging Threats Open, rule 2036594)"
+ja3,4d7a28d6f2263ed61de88ca66eb011e3,Emotet,malware,"Emotet loader; abuse.ch SSLBL lists the identical JA3 as Tofsee, a feed label divergence (Salesforce, TLS Fingerprinting with JA3 and JA3S)"
+ja3,6734f37431670b3ab4292b8f60f29984,TrickBot,malware,"TrickBot banking trojan and loader (Salesforce, TLS Fingerprinting with JA3 and JA3S)"
+ja3s,b742b407517bac9536a77a7b0fee28e9,Cobalt Strike,c2,"Cobalt Strike team server ServerHello (Salesforce, TLS Fingerprinting with JA3 and JA3S)"
+ja3s,623de93db17d313345d7ea481e7443cf,TrickBot,c2,"TrickBot command and control server ServerHello (Salesforce, TLS Fingerprinting with JA3 and JA3S)"
+ja3s,80b3a14bccc8598a1f3bbe83e71f735f,Emotet,c2,"Emotet command and control server ServerHello (Salesforce, TLS Fingerprinting with JA3 and JA3S)"
+ja4,t10d070600_c50f5591e341_1a3805c3aa63,Windows TLS socket,os,"Windows 10 offering TLS 1.0 with its default cipher list for any program that uses the system socket, SnakeLogger and RedLine among them; the last section is VirusTotal's, which hashes a separator the JA4 specification leaves out, so a handshake matches the first two (Microsoft, TLS Cipher Suites in Windows 10 v1803; VirusTotal, Unveiling Hidden Connections: JA4 Client Fingerprinting on VirusTotal)"
+ja4x,2166164053c1_2166164053c1_30d204a01551,Java keytool,benign,"Self-signed certificate made by keytool of Java 21 with all six parts of a name, whatever they say; FoxIO lists the identical JA4X for servers of Cobalt Strike, which are written in Java; recorded for this project"
+ja4h,po10nn060000_cdb958d032b0,Synapse,benign,"The default POST of Synapse, a network library for Delphi and Free Pascal, whatever program uses it; FoxIO lists the identical JA4H for Darkgate (Ararat Synapse, httpsend.pas)"
+ja4,t13d1516h2_8daaf6152771_e5627efa2ab1,Google Chrome,benign,"Chrome over TCP, in the capture chrome-cloudflare-quic-with-secrets.pcapng (FoxIO, ja4 repository)"
+ja4,q13d0310h3_55b375c5d22e_cd85d2d88918,Google Chrome,benign,"Chrome over QUIC, in the capture chrome-cloudflare-quic-with-secrets.pcapng (FoxIO, ja4 repository)"
+ja4,t13d1517h2_8daaf6152771_cb7bf5808d99,Google Chrome,benign,"Google Chrome 154 on Linux, connecting to a server name; recorded for this project"
+ja4,t13d1518h2_8daaf6152771_e2d80978ab2e,Google Chrome,benign,"Google Chrome 154 on Linux, connecting to a server name again and resuming the session; recorded for this project"
+ja4,q13d0312h3_55b375c5d22e_178839b6cec1,Google Chrome,benign,"Google Chrome 154 on Linux, connecting to a server name over QUIC; recorded for this project"
+ja4,t13i1516h2_8daaf6152771_cb7bf5808d99,Google Chrome,benign,"Google Chrome 154 on Linux, connecting to an IP address; recorded for this project"
+ja4,t13i1517h2_8daaf6152771_e2d80978ab2e,Google Chrome,benign,"Google Chrome 154 on Linux, connecting to an IP address again and resuming the session; recorded for this project"
+ja4,q13i0311h3_55b375c5d22e_178839b6cec1,Google Chrome,benign,"Google Chrome 154 on Linux, connecting to an IP address over QUIC; recorded for this project"
+ja4,t13d1516h2_8daaf6152771_d8a2da3f94cd,Chromium,benign,"Chromium 141 on Debian 13, connecting to a server name; recorded for this project"
+ja4,t13d1517h2_8daaf6152771_b6f405a00624,Chromium,benign,"Chromium 141 on Debian 13, connecting to a server name again and resuming the session; recorded for this project"
+ja4,q13d0311h3_55b375c5d22e_653d80c3fe9d,Chromium,benign,"Chromium 141 on Debian 13, connecting to a server name over QUIC; recorded for this project"
+ja4,t13i1515h2_8daaf6152771_d8a2da3f94cd,Chromium,benign,"Chromium 141 on Debian 13, connecting to an IP address; recorded for this project"
+ja4,t13i1516h2_8daaf6152771_b6f405a00624,Chromium,benign,"Chromium 141 on Debian 13, connecting to an IP address again and resuming the session; recorded for this project"
+ja4,q13i0310h3_55b375c5d22e_653d80c3fe9d,Chromium,benign,"Chromium 141 on Debian 13, connecting to an IP address over QUIC; recorded for this project"
+ja4,t13d1717h2_5b57614c22b0_3cbfd9057e0d,Firefox,benign,"Firefox 140 ESR on Debian 13, connecting to a server name; recorded for this project"
+ja4,t13d1717h2_5b57614c22b0_e6dcd7ae0a9e,Firefox,benign,"Firefox 140 ESR on Debian 13, connecting to a server name again and resuming the session; recorded for this project"
+ja4,q13d0314h3_55b375c5d22e_61e396c58b1f,Firefox,benign,"Firefox 140 ESR on Debian 13, connecting to a server name over QUIC; recorded for this project"
+ja4,t13i1716h2_5b57614c22b0_3cbfd9057e0d,Firefox,benign,"Firefox 140 ESR on Debian 13, connecting to an IP address; recorded for this project"
+ja4,t13i1716h2_5b57614c22b0_e6dcd7ae0a9e,Firefox,benign,"Firefox 140 ESR on Debian 13, connecting to an IP address again and resuming the session; recorded for this project"
+ja4,q13i0313h3_55b375c5d22e_61e396c58b1f,Firefox,benign,"Firefox 140 ESR on Debian 13, connecting to an IP address over QUIC; recorded for this project"
+ja4,t13d1715h2_5b57614c22b0_7121afd63204,Firefox,benign,"Firefox in a version the source does not state, connecting to a server name (FoxIO, ja4plus-mapping.csv)"
+ja4,t13i1714h2_5b57614c22b0_7121afd63204,Firefox,benign,"Firefox in a version the source does not state, connecting to an IP address (FoxIO, ja4plus-mapping.csv)"
+ja4,t13d2014h2_a09f3c656075_14788d8d241b,Safari,benign,"Safari in a version the source does not state, connecting to a server name (FoxIO, ja4plus-mapping.csv)"
+ja4,t13i2013h2_a09f3c656075_14788d8d241b,Safari,benign,"Safari in a version the source does not state, connecting to an IP address (FoxIO, ja4plus-mapping.csv)"
+ja4,t13d3112h2_e8f1e7e78f70_b26ce05bbdd6,curl,benign,"curl 7.88.1 with OpenSSL 3.0 on Debian 12, connecting to a server name; recorded for this project"
+ja4,t13i3111h2_e8f1e7e78f70_b26ce05bbdd6,curl,benign,"curl 7.88.1 with OpenSSL 3.0 on Debian 12, connecting to an IP address; recorded for this project"
+ja4,t13d3112h2_e8f1e7e78f70_6bebaf5329ac,curl,benign,"curl 8.12.1 with OpenSSL 3.3 on Alpine 3.21, connecting to a server name; recorded for this project"
+ja4,t13i3111h2_e8f1e7e78f70_6bebaf5329ac,curl,benign,"curl 8.12.1 with OpenSSL 3.3 on Alpine 3.21, connecting to an IP address; recorded for this project"
+ja4,t13d3013h2_1d37bd780c83_8537cf56674e,curl,benign,"curl 8.14.1 with OpenSSL 3.5 on Debian 13, connecting to a server name; recorded for this project"
+ja4,t13i3012h2_1d37bd780c83_8537cf56674e,curl,benign,"curl 8.14.1 with OpenSSL 3.5 on Debian 13, connecting to an IP address; recorded for this project"
+ja4,t13d3012h2_1d37bd780c83_882d495ac381,curl,benign,"curl 8.17.0 and 8.23.0 with OpenSSL 3.5 on Alpine, connecting to a server name; recorded for this project"
+ja4,t13i3011h2_1d37bd780c83_882d495ac381,curl,benign,"curl 8.17.0 and 8.23.0 with OpenSSL 3.5 on Alpine, connecting to an IP address; recorded for this project"
+ja4,t13d291300_723694b0fccc_899037bd0b8c,Wget,benign,"GNU Wget 1.21.3 on Debian 12 and 1.25.0 on Debian 13, connecting to a server name; recorded for this project"
+ja4,t13i291200_723694b0fccc_899037bd0b8c,Wget,benign,"GNU Wget 1.21.3 on Debian 12 and 1.25.0 on Debian 13, connecting to an IP address; recorded for this project"
+ja4,t13d3113h1_e8f1e7e78f70_d339722ba4af,Python,benign,"urllib of Python 3.11.2 with OpenSSL 3.0 on Debian 12, connecting to a server name; recorded for this project"
+ja4,t13i3112h1_e8f1e7e78f70_d339722ba4af,Python,benign,"urllib of Python 3.11.2 with OpenSSL 3.0 on Debian 12, connecting to an IP address; recorded for this project"
+ja4,t13d3014h1_1d37bd780c83_5ae85263eb3b,Python,benign,"urllib of Python 3.13.5 with OpenSSL 3.5 on Debian 13, connecting to a server name; recorded for this project"
+ja4,t13i3013h1_1d37bd780c83_5ae85263eb3b,Python,benign,"urllib of Python 3.13.5 with OpenSSL 3.5 on Debian 13, connecting to an IP address; recorded for this project"
+ja4,t13d1714h1_ab0a1bf427ad_5ae85263eb3b,Python,benign,"urllib of Python 3.14.10 with OpenSSL 3.5 from the python:3.14-slim image, connecting to a server name; recorded for this project"
+ja4,t13i1713h1_ab0a1bf427ad_5ae85263eb3b,Python,benign,"urllib of Python 3.14.10 with OpenSSL 3.5 from the python:3.14-slim image, connecting to an IP address; recorded for this project"
+ja4,t13d3013h1_1d37bd780c83_8537cf56674e,curl or Python requests,benign,"requests 2.32.3 on Python 3.13.5 and curl 8.14.1 limited to HTTP/1.1, both with OpenSSL 3.5 on Debian 13, connecting to a server name; recorded for this project"
+ja4,t13i3012h1_1d37bd780c83_8537cf56674e,curl or Python requests,benign,"requests 2.32.3 on Python 3.13.5 and curl 8.14.1 limited to HTTP/1.1, both with OpenSSL 3.5 on Debian 13, connecting to an IP address; recorded for this project"
+ja4,t13d1312h2_f57a46bbacb6_ab7e3b40a677,Go-http-client,benign,"net/http of Go 1.25.14 and 1.26.10, connecting to a server name; recorded for this project"
+ja4,t13i1311h2_f57a46bbacb6_ab7e3b40a677,Go-http-client,benign,"net/http of Go 1.25.14 and 1.26.10, connecting to an IP address; recorded for this project"
+ja4,t13d5212h1_b262b3658495_8e6e362c5eac,Node.js,benign,"fetch of Node.js 22.23.5, 24.22.2, and 26.13.0, connecting to a server name; recorded for this project"
+ja4,t13i5211h1_b262b3658495_8e6e362c5eac,Node.js,benign,"fetch of Node.js 22.23.5, 24.22.2, and 26.13.0, connecting to an IP address; recorded for this project"
+ja4,t13d521100_b262b3658495_8e6e362c5eac,Node.js,benign,"the https module of Node.js 26.13.0, connecting to a server name; recorded for this project"
+ja4,t13i521000_b262b3658495_8e6e362c5eac,Node.js,benign,"the https module of Node.js 26.13.0, connecting to an IP address; recorded for this project"
