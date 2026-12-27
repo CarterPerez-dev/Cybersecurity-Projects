@@ -27,8 +27,7 @@ START_PATH="$PATH"
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
 INSTALL_DIR="${HASHCRACKER_INSTALL_DIR:-$HOME/.local/bin}"
-WORDLIST_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/hashcracker/wordlists"
-DEMO_WORDLIST="$WORDLIST_DIR/10k-most-common.txt"
+SHARED_WORDLIST_DIR="/usr/local/share/hashcracker/wordlists"
 DEMO_HASH="5f4dcc3b5aa765d61d8327deb882cf99"
 DEMO_ANSWER="password"
 
@@ -50,18 +49,25 @@ header(){ printf '\n%s\n\n' "${BOLD}${CYAN}--- $* ---${RESET}" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 TMP_DIR=""
+NEW_BINARY=""
 finish() {
     local status=$?
+    trap '' HUP INT TERM # a second Ctrl-C would stop rm halfway
     if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
+    if [ -n "$NEW_BINARY" ]; then rm -f "$NEW_BINARY"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
 }
 trap finish EXIT
+stopped() { trap '' HUP INT TERM; exit "$1"; }
+trap 'stopped 129' HUP
+trap 'stopped 130' INT
+trap 'stopped 143' TERM
 
 # Not in /tmp, which some systems keep in memory, too small for a build, and
 # where others do not let a program run
 make_tmp_dir() {
-    mkdir -p "$CACHE_DIR"
-    TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"
+    { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
+        || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
     export TMPDIR="$TMP_DIR"
 }
 
@@ -135,11 +141,49 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$INSTALL_DIR" in
-    "")   die "--prefix needs a directory" ;;
-    /*)   ;;
-    \~/*) INSTALL_DIR="$HOME/${INSTALL_DIR#\~/}" ;; # no shell expands it behind --prefix=
-    *)    INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+    "")      die "--prefix needs a directory" ;;
+    /*)      ;;
+    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;; # no shell expands it behind --prefix=
+    *)       INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
 esac
+[ "$INSTALL_DIR" = / ] || INSTALL_DIR="${INSTALL_DIR%/}"
+case "$CACHE_DIR" in /*) ;; *) CACHE_DIR="$PWD/$CACHE_DIR"; export XDG_CACHE_HOME="$CACHE_DIR" ;; esac
+
+is_ours() {
+    local folder="$1"
+    until [ -e "$folder" ]; do folder="$(dirname "$folder")"; done
+    [ -O "$folder" ]
+}
+
+leave_the_home_that_sudo_kept() {
+    local caller="${SUDO_USER:-}" tool=sudo refusal folder
+    if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
+    if [ -n "$caller" ]; then
+        refusal="run this as $caller, without $tool; it asks for the rights of root where it needs them"
+        if [ "$(id -u)" -eq 0 ] && ! is_ours "$INSTALL_DIR"; then die "$refusal"; fi
+        if [ ! -O "$HOME" ]; then
+            case "$INSTALL_DIR/" in "$HOME"/*) die "$refusal" ;; esac
+            unset HOME
+            export HOME=~
+        fi
+    elif [ "$(id -u)" -ne 0 ]; then
+        return
+    fi
+    for folder in XDG_CACHE_HOME XDG_CONFIG_HOME ZDOTDIR "$@"; do
+        is_ours "${!folder:-$HOME}" || unset "$folder"
+    done
+    CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
+    CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+}
+leave_the_home_that_sudo_kept XDG_DATA_HOME
+
+is_for_everybody() {
+    [ "$(id -u)" -eq 0 ] || return 1
+    case "$INSTALL_DIR/" in "$HOME"/*) return 1 ;; esac
+}
+WORDLIST_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/hashcracker/wordlists"
+if is_for_everybody; then WORDLIST_DIR="$SHARED_WORDLIST_DIR"; fi
+DEMO_WORDLIST="$WORDLIST_DIR/10k-most-common.txt"
 
 case "$(uname -s)" in
     Linux) ;;
@@ -152,19 +196,20 @@ esac
 # Bootstrap
 # ============================================================================
 is_project() {
-    [ -d "$1/wordlists" ] && grep -qsx "    ${BINARY}" "$1/CMakeLists.txt"
+    [ -d "$1/wordlists" ] && grep -qsx "    ${BINARY}"$'\r*' "$1/CMakeLists.txt"
 }
 
 clone_repo() {
-    if git clone --depth 1 --filter=blob:none --sparse --branch "$DEFAULT_BRANCH" --quiet "$REPO_URL" "$1" \
+    if git clone -c core.autocrlf=false --depth 1 --filter=blob:none --sparse --branch "$DEFAULT_BRANCH" --quiet "$REPO_URL" "$1" \
         && git -C "$1" sparse-checkout set "$SUBDIR" >&2; then
         return
     fi
     rm -rf "$1"
-    git clone --depth 1 --branch "$DEFAULT_BRANCH" --quiet "$REPO_URL" "$1"
+    git clone -c core.autocrlf=false --depth 1 --branch "$DEFAULT_BRANCH" --quiet "$REPO_URL" "$1"
 }
 
 resolve_project() {
+    trap 'exit 130' INT # $( ) starts without the traps of the script
     local here
     here="$(dirname "${BASH_SOURCE[0]:-.}")"
     if is_project "$here"; then (cd "$here" && pwd); return; fi
@@ -172,7 +217,7 @@ resolve_project() {
 
     have git || { warn "git missing, installing it"; pkg_install git ca-certificates; }
     have git || die "could not install git; install it then re-run"
-    local cache="$CACHE_DIR/$BINARY-src"
+    local cache="$CACHE_DIR/$BINARY-src" kept
     if is_project "$cache/$SUBDIR"; then
         info "updating cached clone at $cache"
         git -C "$cache" pull --ff-only --quiet 2>/dev/null || warn "pull failed; using existing clone"
@@ -180,9 +225,14 @@ resolve_project() {
         # It gets its name when it is complete, because git takes the rest of
         # one that was interrupted for an up to date clone without files
         info "cloning ${REPO_URL} (only ${SUBDIR})"
-        rm -rf "$cache" "$cache.part"
+        rm -rf "$cache.part"
         clone_repo "$cache.part" || die "clone failed from ${REPO_URL}"
         is_project "$cache.part/$SUBDIR" || die "${REPO_URL} has no ${SUBDIR}"
+        if [ -e "$cache" ]; then
+            kept="$cache.$(date +%Y%m%d-%H%M%S)"
+            mv "$cache" "$kept" || die "cannot rename $cache"
+            warn "$cache is incomplete or was changed. It is kept as $kept, and a new clone takes its place"
+        fi
         mv "$cache.part" "$cache"
     fi
     printf '%s\n' "$cache/$SUBDIR"
@@ -231,15 +281,27 @@ need_toolchain() {
     ok "$("$CXX" --version | head -n 1)"
 }
 
-build_and_install() {
+# In the temporary folder, because what root builds in a clone keeps its user
+# from building there again
+build_from_source() {
     header "Build"
-    cmake --fresh --preset release >&2 || die "cannot configure the build"
-    cmake --build build/release >&2 || die "the build failed"
-    { mkdir -p "$INSTALL_DIR" && install -m 0755 "build/release/$BINARY" "$INSTALL_DIR/$BINARY"; } \
-        || die "cannot write to $INSTALL_DIR; choose another directory with --prefix"
-    strip -s "$INSTALL_DIR/$BINARY" 2>/dev/null || true
-    ok "installed ${INSTALL_DIR}/${BINARY} ($(du -h "$INSTALL_DIR/$BINARY" | cut -f1))"
+    cmake --fresh --preset release -B "$TMP_DIR/build" >&2 || die "cannot configure the build"
+    cmake --build "$TMP_DIR/build" >&2 || die "the build failed"
+    install -m 0755 "$TMP_DIR/build/$BINARY" "$TMP_DIR/$BINARY"
+    strip -s "$TMP_DIR/$BINARY" 2>/dev/null || true
+}
 
+install_binary() {
+    if is_for_everybody; then umask 022; fi
+    { mkdir -p "$INSTALL_DIR" && NEW_BINARY="$INSTALL_DIR/$BINARY.part" \
+        && install -m 0755 "$TMP_DIR/$BINARY" "$NEW_BINARY"; } \
+        || die "cannot write to $INSTALL_DIR; choose another directory with --prefix"
+    "$NEW_BINARY" --help >/dev/null || die "the new ${BINARY} does not start, so it was not installed"
+    mv -f "$NEW_BINARY" "$INSTALL_DIR/$BINARY"
+    ok "installed ${INSTALL_DIR}/${BINARY} ($(du -h "$INSTALL_DIR/$BINARY" | cut -f1))"
+}
+
+install_wordlists() {
     { mkdir -p "$WORDLIST_DIR" && install -m 0644 wordlists/*.txt "$WORDLIST_DIR/"; } \
         || die "cannot write the wordlists to $WORDLIST_DIR"
     ok "installed the wordlists to ${WORDLIST_DIR}"
@@ -258,25 +320,32 @@ add_to_path_in() {
         ok "added $INSTALL_DIR to PATH in $1"
     else
         warn "cannot write to $1. Add this line to it yourself:  $line"
-        NEW_SHELL="add that line and open a new one"
+        NEW_SHELL="add that line and ${NEW_SHELL#add that line and }"
     fi
 }
 
 add_to_path_of_fish() {
-    local folder="$CONFIG_DIR/fish/conf.d" line="fish_add_path \"$INSTALL_DIR\""
+    local folder="$CONFIG_DIR/fish/conf.d"
+    local line="contains -- \"$INSTALL_DIR\" \$PATH; or set -gx PATH \"$INSTALL_DIR\" \$PATH"
     if { mkdir -p "$folder" && printf '%s\n' "$line" > "$folder/$BINARY.fish"; } 2>/dev/null; then
         ok "added $INSTALL_DIR to PATH in $folder/$BINARY.fish"
     else
-        warn "cannot write to $folder. Run this in fish yourself:  $line"
-        NEW_SHELL="run that line in fish"
+        warn "cannot write to $folder/$BINARY.fish. Add this line to it yourself:  $line"
+        NEW_SHELL="add that line and open a new one"
     fi
+}
+
+folder_of_zshrc() {
+    local answer
+    answer="$(zsh -c 'printf "\n%s" "${ZDOTDIR:-$HOME}"' 2>/dev/null || printf '\n%s' "${ZDOTDIR:-$HOME}")"
+    printf '%s\n' "${answer##*$'\n'}"
 }
 
 wire_path() {
     case ":$START_PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
     local login
     case "$(basename "${SHELL:-bash}")" in
-        zsh)  add_to_path_in "${ZDOTDIR:-$HOME}/.zshrc" ;;
+        zsh)  add_to_path_in "$(folder_of_zshrc)/.zshrc" ;;
         fish) add_to_path_of_fish ;;
         bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
               # else. One on macOS and a login over ssh read the first of the
@@ -287,23 +356,48 @@ wire_path() {
                   [ -f "$login" ] && break
               done
               grep -qs '^[^#]*bashrc' "$login" || add_to_path_in "$login" ;;
-        *)    # What other shells read in a new terminal is up to each of them.
+        sh|ash|dash|*ksh*)
+              # What other shells read in a new terminal is up to each of them.
               # All of them read this at a login.
-              add_to_path_in "$HOME/.profile"
-              NEW_SHELL="log in again" ;;
+              NEW_SHELL="log in again"
+              add_to_path_in "$HOME/.profile" ;;
+        *)    NEW_SHELL="" ;;
     esac
     export PATH="$INSTALL_DIR:$PATH"
 }
 
 path_hint() {
-    local found
+    local found user caller="${SUDO_USER:-}" tool=sudo terminal="your terminal"
     found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
-    if [ -z "$found" ]; then
+    if [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then return; fi
+    case ":$START_PATH:" in
+        *":$INSTALL_DIR:"*)
+            warn "$found comes first on your PATH, so typing $BINARY still runs that one"
+            return ;;
+    esac
+    user="$(id -un 2>/dev/null || true)"
+    if [ -z "$caller" ]; then caller="${DOAS_USER:-$user}" tool=doas; fi
+    if [ "$caller" != "$user" ] && [ -O "$HOME" ]; then
+        case "$INSTALL_DIR/" in
+            "$HOME"/*) warn "$BINARY is installed for $user only; to use it as $caller, run the installer again without $tool"
+                       terminal="a terminal of $user" ;;
+        esac
+        warn "if $terminal does not find $BINARY${found:+ or still runs $found}, run:"
+    elif [ -z "$NEW_SHELL" ]; then
+        warn "add $INSTALL_DIR to the front of the PATH in the settings of $(basename "$SHELL") yourself"
+        return
+    elif [ -n "$found" ]; then
+        warn "typing $BINARY in this terminal still runs $found; ${NEW_SHELL}, and delete that file if it runs there too, or run:"
+    else
         warn "this terminal does not find $BINARY yet; ${NEW_SHELL}, or run:"
-        printf '\n%s\n\n' "      export PATH=\"$INSTALL_DIR:\$PATH\"" >&2
-    elif ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then
-        warn "$found comes first on your PATH, so typing $BINARY still runs that one"
     fi
+    printf '\n%s\n\n' "      export PATH=\"$INSTALL_DIR:\$PATH\"" >&2
+}
+
+caller_can_open() {
+    local caller="${SUDO_USER:-${DOAS_USER:-}}"
+    if [ "$(id -u)" -ne 0 ] || [ -z "$caller" ] || [ "$caller" = "$(id -un 2>/dev/null)" ]; then return 0; fi
+    case "$1" in "$HOME"/*) return 1 ;; esac
 }
 
 # ============================================================================
@@ -317,16 +411,21 @@ check_demo() {
 
 main() {
     banner
-    if have "$BINARY"; then
-        info "existing install at $(command -v "$BINARY"), updating"
+    if [ -d "$INSTALL_DIR/$BINARY" ]; then
+        die "$INSTALL_DIR/$BINARY is a folder; choose another directory with --prefix"
+    fi
+    if [ -e "$INSTALL_DIR/$BINARY" ]; then
+        info "existing install at $INSTALL_DIR/$BINARY, updating"
     fi
 
     local project wordlist
+    make_tmp_dir
     project="$(resolve_project)"
     cd "$project"
-    make_tmp_dir
     need_toolchain
-    build_and_install
+    build_from_source
+    install_binary
+    install_wordlists
     wire_path
 
     header "Verify"
@@ -343,7 +442,8 @@ main() {
   ${DIM}brute force:${RESET}     ${CYAN}${BINARY} --hash <hash> --bruteforce --charset lower,digits${RESET}
   ${DIM}every option:${RESET}    ${CYAN}${BINARY} --help${RESET}
 FOOTER
-    if have just; then
+    # An old just, such as the 1.21 of Ubuntu 24.04, cannot read every justfile.
+    if caller_can_open "$project" && just --list >/dev/null 2>&1; then
         printf '%s\n' "  ${DIM}dev commands:${RESET}    cd $(printf '%q' "$project") && just" >&2
     fi
     printf '\n%s\n' "  ${DIM}docs: https://github.com/${REPO_OWNER}/${REPO_NAME}/tree/${DEFAULT_BRANCH}/${SUBDIR}${RESET}" >&2
