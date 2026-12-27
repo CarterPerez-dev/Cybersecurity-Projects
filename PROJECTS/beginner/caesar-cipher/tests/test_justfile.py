@@ -12,6 +12,7 @@ Tests:
   text containing shell syntax comes out exactly as the cipher produces it
   commands embedded in TEXT or KEY are never executed
   a negative KEY is not mistaken for an option
+  the formatting recipes run yang, and the code passes its check
 
 Connects to:
   Justfile - the recipes under test
@@ -110,6 +111,23 @@ class TestEmbeddedCommands:
         result = run_recipe(recipe, "HELLO", f"3; touch {marker}")
         assert result.returncode != 0
         assert not marker.exists()
+
+
+@pytest.mark.parametrize("recipe", ["format", "format-check"])
+def test_formatting_goes_through_the_formatter_of_the_style_file(recipe: str) -> None:
+    """
+    Confirms both recipes call yang, whose settings are in .style.yang
+    """
+    planned = run_recipe("--dry-run", recipe)
+    assert planned.stderr.strip().startswith("uv run yang "), planned.stderr
+
+
+def test_the_formatter_finds_nothing_to_change_in_the_project() -> None:
+    """
+    Confirms the format-check recipe passes on the code as it is
+    """
+    result = run_recipe("format-check")
+    assert (result.returncode, result.stdout) == (0, ""), result.stdout + result.stderr
 
 
 def test_negative_key_is_not_an_option() -> None:

@@ -19,7 +19,10 @@ lint-fix:
     uv run ruff check --fix src/ tests/
 
 format:
-    uv run ruff format src/ tests/
+    uv run yang -r -i src/ tests/
+
+format-check:
+    uv run yang -r -d src/ tests/
 
 typecheck:
     uv run mypy src/
@@ -27,7 +30,7 @@ typecheck:
 typecheck-ty:
     uv run ty check
 
-check-all: lint typecheck test
+check-all: lint format-check typecheck test
 
 clean:
     rm -rf .pytest_cache .mypy_cache .ruff_cache htmlcov .coverage

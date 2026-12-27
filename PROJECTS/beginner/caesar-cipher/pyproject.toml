@@ -34,10 +34,16 @@ requires = [
 ]
 build-backend = "hatchling.build"
 
+[tool.uv.sources]
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
+
 [tool.hatch.build.targets.wheel]
 packages = [
     "src/caesar_cipher",
 ]
+
+[dependency-groups]
+dev = ["yang-fmt>=1.0.0"]
 
 [tool.ruff]
 target-version = "py312"
