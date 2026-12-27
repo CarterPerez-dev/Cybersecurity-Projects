@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +39,46 @@ func TestScrapeFailsOnlyWhenEverySourceFails(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("the output does not have %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestSourceThatAnswersWithAnErrorMessageFails(t *testing.T) {
+	l := newLab(t, "alpha", "quiet")
+	set(t, &scrapeNoEnrich, true)
+	l.publishRaw("alpha", errorMessage)
+	out := l.mustRun(runScrape)
+	for _, want := range []string{"alpha: parse:", "(1 failed)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("alpha sent an error message and quiet an empty feed, and the output does not have %q:\n%s", want, out)
+		}
+	}
+
+	l.publishRaw("quiet", errorMessage)
+	if out, err := l.run(runScrape); err == nil {
+		t.Errorf("no source sent a feed and scrape reported success:\n%s", out)
+	}
+}
+
+func TestStoryInSeveralOutletsIsOneClusterAndLeadsTheDigest(t *testing.T) {
+	l := newLab(t, "alpha", "bravo", "charlie")
+	set(t, &scrapeNoEnrich, true)
+	l.publish("alpha",
+		story{"Voya Financial Discloses Data Breach Impacting Thousands", "https://alpha.example/1", "", hoursAgo(2)},
+		story{"Singapore healthcare data breach impacts 1.1 million people", "https://alpha.example/2", "", hoursAgo(1)},
+	)
+	l.publish("bravo", story{"Financial services giant Voya discloses data breach affecting advisors", "https://bravo.example/1", "", hoursAgo(1)})
+	l.publish("charlie", story{"KFC Japan warns of data breach affecting up to 17.45 million customers", "https://charlie.example/1", "", hoursAgo(1)})
+
+	if out, want := l.mustRun(runScrape), "3 clusters (1 multi-source, largest 2)"; !strings.Contains(out, want) {
+		t.Errorf("scrape does not print %q:\n%s", want, out)
+	}
+	if digest := l.mustRun(runDigest); !strings.Contains(digest, "## 1. Financial services giant Voya") || !strings.Contains(digest, "2 outlet(s): alpha, bravo") {
+		t.Errorf("the story of two outlets does not lead the digest:\n%s", digest)
+	}
+
+	l.configure("cluster:\n  title_match_threshold: 100\n")
+	if out, want := l.mustRun(runScrape), "4 clusters (0 multi-source, largest 1)"; !strings.Contains(out, want) {
+		t.Errorf("scrape with a threshold that no pair reaches does not print %q:\n%s", want, out)
 	}
 }
 
@@ -99,13 +141,25 @@ func TestOversizedFeedIsCutToItsNewestItems(t *testing.T) {
 }
 
 func TestCommandsReportFailedLookups(t *testing.T) {
+	const (
+		noRecord = "1 CVE record waits for the next run, 1 lookup failed, last: cve: "
+		noScore  = "1 EPSS score waits for the next run, 1 request failed, last: cve: "
+	)
 	cases := []struct {
 		name  string
 		fail  func(l *lab)
 		wants []string
 	}{
-		{"CVE record", func(l *lab) { l.intel.set(&l.intel.record, answer{status: http.StatusForbidden}) }, []string{"errors: 1", "status 403"}},
-		{"EPSS", func(l *lab) { l.intel.set(&l.intel.epss, answer{status: http.StatusServiceUnavailable}) }, []string{"errors: 1", "status 503"}},
+		{"CVE record", func(l *lab) { l.intel.set(&l.intel.record, answer{status: http.StatusForbidden}) }, []string{noRecord, "status 403"}},
+		{"CVE List that asks for a break", func(l *lab) {
+			l.intel.set(&l.intel.record, answer{status: http.StatusTooManyRequests, retryAfter: "3600"})
+		}, []string{noRecord, "status 429, retry after 1h0m0s"}},
+		{"error message for a CVE record", func(l *lab) { l.intel.set(&l.intel.record, ok(errorMessage)) }, []string{noRecord, "not the record of " + routerCVE}},
+		{"EPSS", func(l *lab) { l.intel.set(&l.intel.epss, answer{status: http.StatusServiceUnavailable}) }, []string{noScore, "status 503"}},
+		{"error message for EPSS", func(l *lab) { l.intel.set(&l.intel.epss, ok(errorMessage)) }, []string{noScore, "no list of scores"}},
+		{"error status in an EPSS answer", func(l *lab) {
+			l.intel.set(&l.intel.epss, ok(`{"status":"error","status-code":403,"message":"an API key is required","data":[]}`))
+		}, []string{noScore, "status 403", "an API key is required"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,6 +178,126 @@ func TestCommandsReportFailedLookups(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const sixCVEs = "CVE-2026-1001 CVE-2026-1002 CVE-2026-1003 CVE-2026-1004 CVE-2026-1005 CVE-2026-1006"
+
+func TestCommandsSayWhatWaitsForEachSourceAndWhy(t *testing.T) {
+	l := newLab(t, "alpha")
+	l.intel.set(&l.intel.record, answer{status: http.StatusForbidden})
+	l.intel.set(&l.intel.epss, answer{status: http.StatusServiceUnavailable})
+	l.publish("alpha", story{"Router flaws", "https://alpha.example/1", sixCVEs, hoursAgo(1)})
+	const (
+		records = "6 CVE records wait for the next run, 3 lookups failed, last: cve: GET " + cve.CVEListEndpoint
+		scores  = "6 EPSS scores wait for the next run"
+	)
+	scrape := l.mustRun(runScrape)
+	if want := scores + ", 1 request failed, last: cve: GET " + cve.EPSSEndpoint; !strings.Contains(scrape, want) {
+		t.Errorf("scrape does not print %q:\n%s", want, scrape)
+	}
+	for name, out := range map[string]string{"scrape": scrape, "enrich": l.mustRun(runEnrich), "watch": l.watchCycle()} {
+		for waiting, reason := range map[string]string{records: "status 403", scores: "status 503"} {
+			_, line, _ := strings.Cut(out, waiting)
+			line, _, _ = strings.Cut(line, "\n")
+			if !strings.HasSuffix(line, reason) {
+				t.Errorf("%s does not print %q with the reason %q:\n%s", name, waiting, reason, out)
+			}
+		}
+	}
+}
+
+func TestScrapeSaysHowLongToWaitWhateverFailedBefore(t *testing.T) {
+	l := newLab(t, "alpha")
+	l.intel.records = map[string]answer{"CVE-2026-1006": {status: http.StatusForbidden}}
+	l.intel.set(&l.intel.record, answer{status: http.StatusTooManyRequests, retryAfter: "3600"})
+	l.publish("alpha", story{"Router flaws", "https://alpha.example/1", sixCVEs, hoursAgo(1)})
+	want := "6 CVE records wait for the next run, 2 lookups failed, last: cve: GET " +
+		cve.CVEListEndpoint + "/2026/1xxx/CVE-2026-1005.json: status 429, retry after 1h0m0s\n"
+	if out := l.mustRun(runScrape); !strings.Contains(out, want) {
+		t.Errorf("scrape does not print %q:\n%s", want, out)
+	}
+}
+
+func TestInterruptedScrapeSaysHowFarItCame(t *testing.T) {
+	record := func(id string) string { return cve.CVEListEndpoint + "/2026/1xxx/" + id + ".json" }
+	for name, tc := range map[string]struct{ url, want string }{
+		"at the KEV catalog":   {cve.KEVEndpoint, "enrich stopped: cve: GET " + cve.KEVEndpoint + ": context canceled (news is unaffected)"},
+		"at the EPSS scores":   {cve.EPSSEndpoint, "enrich stopped: context canceled (news is unaffected)"},
+		"at the first record":  {record("CVE-2026-1006"), "enriched 0/6 CVEs (0 KEV, 0 not found) before stopping: context canceled"},
+		"at the fourth record": {record("CVE-2026-1003"), "enriched 1/6 CVEs (1 KEV, 2 not found) before stopping: context canceled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t, "alpha")
+			l.intel.set(&l.intel.kev, kevCatalog("CVE-2026-1006", "CVE-2026-1005"))
+			l.intel.records = map[string]answer{
+				"CVE-2026-1006": cveRecordFor("CVE-2026-1006", 9.8, "a flaw"),
+				"CVE-2026-1005": {status: http.StatusNotFound},
+				"CVE-2026-1004": {status: http.StatusNotFound},
+			}
+			l.publish("alpha", story{"Router flaws", "https://alpha.example/1", sixCVEs, hoursAgo(1)})
+			out, err := l.interruptAt(tc.url, runScrape)
+			if !errors.Is(err, context.Canceled) || !strings.Contains(out, tc.want+"\n") {
+				t.Errorf("err = %v, want context canceled and the line %q:\n%s", err, tc.want, out)
+			}
+			if strings.Contains(out, "failed, last") {
+				t.Errorf("the lookup that was interrupted is reported as failed:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestStoreThatRefusesWritesIsNotBlamedOnASource(t *testing.T) {
+	for column, record := range map[string]answer{
+		"epss_at":          cveRecord(6.5, "a flaw"),
+		"enriched_at":      cveRecord(6.5, "a flaw"),
+		"lookup_failed_at": {status: http.StatusForbidden},
+	} {
+		t.Run(column, func(t *testing.T) {
+			l := newLab(t, "alpha")
+			set(t, &scrapeNoEnrich, true)
+			l.publish("alpha", story{"Router flaw", "https://alpha.example/1", routerCVE, hoursAgo(1)})
+			l.mustRun(runScrape)
+			l.intel.set(&l.intel.record, record)
+			l.inStore([]string{`CREATE TRIGGER disk_full BEFORE UPDATE OF ` + column + ` ON cves BEGIN SELECT RAISE(ABORT, 'disk full'); END`})
+
+			if out, err := l.run(runEnrich); err == nil || !strings.Contains(err.Error(), "disk full") {
+				t.Errorf("enrich: err = %v, want the refusal of the store\n%s", err, out)
+			}
+			set(t, &scrapeNoEnrich, false)
+			for name, out := range map[string]string{"scrape": l.mustRun(runScrape), "watch": l.watchCycle()} {
+				if !strings.Contains(out, "disk full") {
+					t.Errorf("%s does not say why nothing was stored:\n%s", name, out)
+				}
+				if refused := record.status != http.StatusOK; strings.Contains(out, "failed, last") != refused {
+					t.Errorf("%s: a source refused = %v, and the output does not say the same:\n%s", name, refused, out)
+				}
+			}
+		})
+	}
+}
+
+func TestEveryRequestCarriesTheConfiguredUserAgent(t *testing.T) {
+	const reader = "reader/1.0"
+	l := newLab(t, "alpha")
+	l.configure("  user_agent: " + reader + "\n")
+	l.publish("alpha", story{"Router flaw", "https://alpha.example/1", routerCVE, hoursAgo(1)})
+	var mu sync.Mutex
+	agents := map[string]string{}
+	set(t, &l.intel.notice, func(req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		agents[req.URL.Scheme+"://"+req.URL.Hostname()] = req.UserAgent()
+	})
+	l.mustRun(runScrape)
+	want := map[string]string{
+		"http://127.0.0.1":                  reader,
+		"https://raw.githubusercontent.com": reader,
+		"https://www.cisa.gov":              reader,
+		"https://api.first.org":             reader,
+	}
+	if !maps.Equal(agents, want) {
+		t.Errorf("User-Agent by host = %q, want %q", agents, want)
 	}
 }
 

@@ -59,7 +59,7 @@ You do not need prior threat intelligence experience. You do need some comfort w
 
 **Tools you'll need:**
 - **A Go toolchain**, 1.26 or newer, if you build the code yourself. When `install.sh` has to build from source and finds no usable Go, it downloads one for that build, verifies its checksum, and deletes it afterwards.
-- **Nothing else to run the core.** No API keys, no database server, no Docker. The default enrichment sources are all keyless.
+- **Nothing else to run the core.** No API keys, no database server, no Docker.
 
 **Helpful but not required:**
 - **Docker**, only if you want the optional local language model, which runs as an Ollama container.
@@ -83,7 +83,7 @@ nadezhda tui
 nadezhda digest --top 20
 ```
 
-Expected output: `scrape` prints a per source table (parsed, new, duplicate, CVE counts), then a line like `132 clusters (14 multi-source, largest 5)`, then the path of the database it wrote to, then an enrichment summary like `enriched 80/80 CVEs (14 KEV, 0 not found)`. `tui` opens a colored, scrollable list where each story shows its rank, its outlets, and its worst CVE. Enter opens the full dossier for the selected cluster, and `?` lists the keys.
+Expected output: `scrape` prints a per source table (parsed, new, duplicate, CVE counts), then a line like `191 clusters (13 multi-source, largest 8)`, then the path of the database it wrote to, then an enrichment summary like `enriched 126/126 CVEs (51 KEV, 0 not found)`. `tui` opens a colored, scrollable list where each story shows its rank, its outlets, and its worst CVE. Enter opens the full dossier for the selected cluster, and `?` lists the keys.
 
 None of this needs a config file. The [Configuration section of the README](../README.md#configuration) shows how to write one when you want your own feeds, other ranking weights, or webhook alerts.
 
@@ -97,8 +97,8 @@ security-news-scraper/
 │   ├── parse/             # RSS/Atom via gofeed, publish date parsing
 │   ├── normalize/         # canonical URLs, HTML and control character stripping, hashing
 │   ├── ingest/            # the fan-out orchestrator (fail soft per source)
-│   ├── cluster/           # union-find clustering by title and shared CVE
-│   ├── cve/               # keyless CVE clients: CVE list, KEV, EPSS (+ optional NVD)
+│   ├── cluster/           # union-find clustering by shared names and shared CVEs
+│   ├── cve/               # keyless CVE clients: CVE list, KEV, EPSS
 │   ├── enrich/            # enrichment orchestration and the TTL cache
 │   ├── rank/              # the deterministic weighted scoring model
 │   ├── store/             # SQLite: connection, migrations, typed queries
@@ -107,7 +107,7 @@ security-news-scraper/
 │   ├── watch/             # the daemon scheduler (pure, injected pipeline)
 │   ├── tui/               # the bubbletea browser
 │   └── export/            # Markdown and JSON digest renderers
-├── testdata/              # captured feed and API fixtures (drive offline tests)
+├── testdata/              # captured feeds, API answers, and hand-sorted headlines (drive offline tests)
 ├── install.sh             # the one-shot installer
 └── justfile
 ```
@@ -119,7 +119,7 @@ The single most important thing to understand first is the pipeline in `cmd/nade
 1. **Understand the ideas.** Read [01-CONCEPTS.md](./01-CONCEPTS.md) for the CVE intelligence stack, clustering as a signal, and the ranking model, each grounded in a real incident.
 2. **See the design.** Read [02-ARCHITECTURE.md](./02-ARCHITECTURE.md) for the package layout, the keyless enrichment decision, and the data flow from feed to dossier.
 3. **Walk the code.** Read [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) to trace one CVE from a feed item to a ranked, enriched cluster.
-4. **Extend it.** Read [04-CHALLENGES.md](./04-CHALLENGES.md) for projects from "add a source" to "replace the clustering with SimHash".
+4. **Extend it.** Read [04-CHALLENGES.md](./04-CHALLENGES.md) for projects from "add a source" to "cluster ten thousand headlines without comparing every pair".
 
 ## Common Issues
 
@@ -127,7 +127,13 @@ The single most important thing to understand first is the pipeline in `cmd/nade
 ```
   theregister: fetch https://www.theregister.com/security/headlines.atom: status 404
 ```
-Solution: one slow or broken feed never aborts a run. The other sources still ingest, the failed one is reported at the bottom, and the next scrape tries it again. A persistent failure usually means the feed URL moved. Check `nadezhda sources`. If the run ends with `Error: every source failed`, look at your own network first.
+Solution: one slow or broken feed never aborts a run. The other sources still ingest, the failed one is reported at the bottom, and the next scrape tries it again. A persistent failure usually means the feed URL moved. If the message is `the answer is not a feed`, something else answers at that address now, such as an error message. Check `nadezhda sources`. If the run ends with `Error: every source failed`, look at your own network first.
+
+**`scrape` says that CVE records or EPSS scores wait for the next run**
+```
+  6 CVE records wait for the next run, 3 lookups failed, last: cve: GET https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/2026/1xxx/CVE-2026-1003.json: status 403
+```
+Solution: the news is complete, and the store keeps what it already knew about these CVEs. The next `scrape` goes on with them, and `nadezhda enrich` does it right away. The last error says why the lookups fail. If the run gave up on the source, that error is the reason. If it ends with `retry after 15m0s`, the source asks for a break of that length, so give it that time first. If it is the same few CVEs every time and the others arrive, something is wrong with those records. If nothing arrives, the source is down or refuses you, so try again later.
 
 **`tui` says there is nothing to show**
 ```

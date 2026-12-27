@@ -82,7 +82,7 @@ func TestRebuildClustersEndToEnd(t *testing.T) {
 	st := openStore(t)
 	seedArticles(t, st)
 
-	stats, err := Rebuild(t.Context(), st, 0.6, bigWindow, 0)
+	stats, err := Rebuild(t.Context(), st, titleThreshold, bigWindow, 0)
 	if err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
@@ -101,10 +101,10 @@ func TestRebuildIsIdempotent(t *testing.T) {
 	st := openStore(t)
 	seedArticles(t, st)
 
-	if _, err := Rebuild(t.Context(), st, 0.6, bigWindow, 0); err != nil {
+	if _, err := Rebuild(t.Context(), st, titleThreshold, bigWindow, 0); err != nil {
 		t.Fatalf("first Rebuild: %v", err)
 	}
-	stats, err := Rebuild(t.Context(), st, 0.6, bigWindow, 0)
+	stats, err := Rebuild(t.Context(), st, titleThreshold, bigWindow, 0)
 	if err != nil {
 		t.Fatalf("second Rebuild: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestRebuildLookbackExcludesOld(t *testing.T) {
 	st := openStore(t)
 	seedArticles(t, st)
 
-	stats, err := Rebuild(t.Context(), st, 0.6, bigWindow, 250)
+	stats, err := Rebuild(t.Context(), st, titleThreshold, bigWindow, 250)
 	if err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestRebuildIncludesOldArticlesFetchedRecently(t *testing.T) {
 	if _, err := st.DB().Exec(`UPDATE articles SET fetched_at = 500`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Rebuild(t.Context(), st, 0.6, bigWindow, 250); err != nil {
+	if _, err := Rebuild(t.Context(), st, titleThreshold, bigWindow, 250); err != nil {
 		t.Fatalf("Rebuild: %v", err)
 	}
 	if m := countMembers(t, st); m != 4 {

@@ -16,7 +16,7 @@ func TestCredentialsRoundTripAndPerms(t *testing.T) {
 	if err := Save(map[string]string{"OPENAI_API_KEY": "sk-abc", EnvProvider: "openai"}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if err := Save(map[string]string{"NVD_API_KEY": "nvd-1"}); err != nil {
+	if err := Save(map[string]string{"GEMINI_API_KEY": "gem-1"}); err != nil {
 		t.Fatalf("Save merge: %v", err)
 	}
 
@@ -25,7 +25,7 @@ func TestCredentialsRoundTripAndPerms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readCredentials: %v", err)
 	}
-	if kv["OPENAI_API_KEY"] != "sk-abc" || kv[EnvProvider] != "openai" || kv["NVD_API_KEY"] != "nvd-1" {
+	if kv["OPENAI_API_KEY"] != "sk-abc" || kv[EnvProvider] != "openai" || kv["GEMINI_API_KEY"] != "gem-1" {
 		t.Errorf("merge lost data: %v", kv)
 	}
 
@@ -59,7 +59,7 @@ func TestLoadEnvWins(t *testing.T) {
 
 func TestReadCredentialsSkipsCommentsAndBlanks(t *testing.T) {
 	path := t.TempDir() + "/creds"
-	content := "# header\n\nOPENAI_API_KEY=sk-1\n  # indented comment\nbadline_no_sep\nNVD_API_KEY = nvd-2 \n"
+	content := "# header\n\nOPENAI_API_KEY=sk-1\n  # indented comment\nbadline_no_sep\nGEMINI_API_KEY = gem-2 \n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestReadCredentialsSkipsCommentsAndBlanks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kv["OPENAI_API_KEY"] != "sk-1" || kv["NVD_API_KEY"] != "nvd-2" || len(kv) != 2 {
+	if kv["OPENAI_API_KEY"] != "sk-1" || kv["GEMINI_API_KEY"] != "gem-2" || len(kv) != 2 {
 		t.Errorf("parsed = %v, want exactly 2 clean entries", kv)
 	}
 }
@@ -134,7 +134,7 @@ func TestLoadRespectsSetEmptyEnv(t *testing.T) {
 
 func TestLoadReturnsWhatTheConfigFileCanOverride(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	settings := map[string]string{EnvProvider: "qwen", EnvQwenURL: "http://localhost:1/v1", envNVDKey: "nvd-1"}
+	settings := map[string]string{EnvProvider: "qwen", EnvQwenURL: "http://localhost:1/v1"}
 	if err := Save(settings); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestLoadReturnsWhatTheConfigFileCanOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (Saved{Provider: "qwen", QwenURL: "http://localhost:1/v1", NVDKey: "nvd-1"}); saved != want {
+	if want := (Saved{Provider: "qwen", QwenURL: "http://localhost:1/v1"}); saved != want {
 		t.Errorf("saved = %+v, want %+v", saved, want)
 	}
 	for key := range settings {
@@ -156,7 +156,7 @@ func TestLoadReturnsWhatTheConfigFileCanOverride(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	if saved, err := Load(); err != nil || saved != (Saved{}) {
-		t.Errorf("saved = %+v, %v; want nothing while the shell clears all three", saved, err)
+		t.Errorf("saved = %+v, %v; want nothing while the shell clears both", saved, err)
 	}
 }
 

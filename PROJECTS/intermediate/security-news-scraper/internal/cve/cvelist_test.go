@@ -66,6 +66,26 @@ func TestCVEListNotFound(t *testing.T) {
 	}
 }
 
+func TestCVEListRejectsAnswersWithoutTheRecord(t *testing.T) {
+	for name, body := range map[string]string{
+		"error message":         `{"error":"an API key is required"}`,
+		"record of another CVE": `{"cveMetadata":{"cveId":"CVE-2020-0002"},"containers":{"cna":{"descriptions":[{"lang":"en","value":"another flaw"}]}}}`,
+	} {
+		srv := jsonServer(t, body)
+		if res, err := NewCVEListClient(srv.Client(), srv.URL).Fetch(context.Background(), "CVE-2020-0001"); err == nil {
+			t.Errorf("%s was taken for the record: %+v", name, res)
+		}
+	}
+}
+
+func TestCVEListAcceptsARecordWithoutADescription(t *testing.T) {
+	srv := jsonServer(t, `{"cveMetadata":{"cveId":"CVE-2020-0001","state":"REJECTED"},"containers":{"cna":{"rejectedReasons":[{"lang":"en","value":"withdrawn"}]}}}`)
+	res, err := NewCVEListClient(srv.Client(), srv.URL).Fetch(context.Background(), "CVE-2020-0001")
+	if err != nil || !res.Found || res.Description != "" {
+		t.Errorf("result = %+v, %v; want a found record without a description", res, err)
+	}
+}
+
 func TestCVEListRecordURL(t *testing.T) {
 	client := NewCVEListClient(http.DefaultClient, "https://example.com/cves")
 	cases := map[string]string{
@@ -91,17 +111,21 @@ func TestCVEListRecordURL(t *testing.T) {
 	}
 }
 
-func serveJSON(t *testing.T, body string) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(srv.Close)
-	return srv
+func TestCVEListPrefersTheNewestCVSSVersion(t *testing.T) {
+	srv := jsonServer(t, `{"cveMetadata":{"cveId":"CVE-2020-0001"},"containers":{
+		"cna":{"metrics":[{"cvssV3_1":{"version":"3.1","baseScore":7.5}}]},
+		"adp":[{"metrics":[{"cvssV4_0":{"version":"4.0","baseScore":9.3}}]}]}}`)
+	res, err := NewCVEListClient(srv.Client(), srv.URL).Fetch(context.Background(), "CVE-2020-0001")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if res.CVSSVersion != "4.0" || res.CVSSScore == nil || *res.CVSSScore != 9.3 {
+		t.Errorf("cvss = %q/%v, want the 4.0 score of the second container", res.CVSSVersion, res.CVSSScore)
+	}
 }
 
 func TestCVEListCNAMetrics(t *testing.T) {
-	srv := serveJSON(t, `{"cveMetadata":{"datePublished":"2020-01-01T00:00:00Z","dateUpdated":"2020-02-01T00:00:00Z"},"containers":{"cna":{"descriptions":[{"lang":"en","value":"cna container path"}],"problemTypes":[{"descriptions":[{"lang":"en","cweId":"CWE-79"}]}],"metrics":[{"cvssV3_1":{"version":"3.1","baseScore":7.5,"baseSeverity":"HIGH","vectorString":"CVSS:3.1/AV:N/AC:L"}}]}}}`)
+	srv := jsonServer(t, `{"cveMetadata":{"cveId":"CVE-2020-0001","datePublished":"2020-01-01T00:00:00Z","dateUpdated":"2020-02-01T00:00:00Z"},"containers":{"cna":{"descriptions":[{"lang":"en","value":"cna container path"}],"problemTypes":[{"descriptions":[{"lang":"en","cweId":"CWE-79"}]}],"metrics":[{"cvssV3_1":{"version":"3.1","baseScore":7.5,"baseSeverity":"HIGH","vectorString":"CVSS:3.1/AV:N/AC:L"}}]}}}`)
 	res, err := NewCVEListClient(srv.Client(), srv.URL).Fetch(context.Background(), "CVE-2020-0001")
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
@@ -115,7 +139,7 @@ func TestCVEListCNAMetrics(t *testing.T) {
 }
 
 func TestCVEListV2SeverityNotCritical(t *testing.T) {
-	srv := serveJSON(t, `{"cveMetadata":{"datePublished":"2005-01-01T00:00:00Z","dateUpdated":"2005-01-01T00:00:00Z"},"containers":{"cna":{"descriptions":[{"lang":"en","value":"v2 only"}],"metrics":[{"cvssV2_0":{"version":"2.0","baseScore":9.0,"vectorString":"AV:N/AC:L/Au:N/C:C/I:C/A:C"}}]}}}`)
+	srv := jsonServer(t, `{"cveMetadata":{"cveId":"CVE-2005-0001","datePublished":"2005-01-01T00:00:00Z","dateUpdated":"2005-01-01T00:00:00Z"},"containers":{"cna":{"descriptions":[{"lang":"en","value":"v2 only"}],"metrics":[{"cvssV2_0":{"version":"2.0","baseScore":9.0,"vectorString":"AV:N/AC:L/Au:N/C:C/I:C/A:C"}}]}}}`)
 	res, err := NewCVEListClient(srv.Client(), srv.URL).Fetch(context.Background(), "CVE-2005-0001")
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
@@ -129,4 +153,3 @@ func TestCVEListV2SeverityNotCritical(t *testing.T) {
 }
 
 var _ CVESource = (*CVEListClient)(nil)
-var _ CVESource = (*NVDClient)(nil)

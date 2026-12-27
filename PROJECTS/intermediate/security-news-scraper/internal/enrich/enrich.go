@@ -13,7 +13,11 @@ import (
 	"github.com/CarterPerez-dev/nadezhda/internal/store"
 )
 
-const secondsPerHour = 3600
+const (
+	secondsPerHour = 3600
+	failuresInARow = 3
+	smallerBatches = 10
+)
 
 type Clients struct {
 	Core cve.CVESource
@@ -21,21 +25,36 @@ type Clients struct {
 	EPSS *cve.EPSSClient
 }
 
-type Stats struct {
-	Total      int
-	Enriched   int
-	NotFound   int
-	KEVHits    int
-	Errors     int
-	FirstError error
+type Progress struct {
+	Due       int
+	Answered  int
+	Failures  int
+	LastError error
+
+	inARow int
 }
 
-func (s *Stats) fail(err error) {
-	s.Errors++
-	if s.FirstError == nil {
-		s.FirstError = err
-	}
+func (p Progress) Waiting() int { return p.Due - p.Answered }
+
+func (p *Progress) answer(cves int) {
+	p.Answered += cves
+	p.inARow = 0
 }
+
+func (p *Progress) fail(err error) {
+	p.Failures++
+	p.inARow++
+	p.LastError = err
+}
+
+type Stats struct {
+	Records  Progress
+	EPSS     Progress
+	NotFound int
+	KEVHits  int
+}
+
+func (s Stats) Enriched() int { return s.Records.Answered - s.NotFound }
 
 type run struct {
 	st          *store.Store
@@ -95,22 +114,50 @@ func (r *run) refreshEPSS(ctx context.Context, client *cve.EPSSClient) error {
 	if err != nil {
 		return err
 	}
-	for batch := range slices.Chunk(due, cve.EPSSBatchSize) {
+	progress := &r.stats.EPSS
+	progress.Due = len(due)
+	for _, batch := range epssBatches(due) {
 		scores, err := client.Fetch(ctx, batch)
 		if err == nil {
-			err = r.st.UpdateEPSS(ctx, withScores(batch, scores), r.now)
+			if err := r.st.UpdateEPSS(ctx, withScores(batch, scores), r.now); err != nil {
+				return err
+			}
+			progress.answer(len(batch))
+			continue
 		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			r.stats.fail(err)
-			if cve.TimedOut(err) {
-				return nil
-			}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		progress.fail(err)
+		if err := r.st.MarkEPSSFailed(ctx, batch, r.now); err != nil {
+			return err
+		}
+		if progress.inARow == failuresInARow || cve.TimedOut(err) || cve.NeedsBreak(err) {
+			return nil
 		}
 	}
 	return nil
+}
+
+func epssBatches(due []store.DueCVE) [][]string {
+	failedTogether := make(map[int64]int)
+	for _, c := range due {
+		failedTogether[c.FailedAt]++
+	}
+	var batches [][]string
+	for i, c := range due {
+		size := cve.EPSSBatchSize
+		if c.FailedBefore() {
+			size = min(size, 1+(failedTogether[c.FailedAt]-1)/smallerBatches)
+		}
+		last := len(batches) - 1
+		if i > 0 && c.FailedAt == due[i-1].FailedAt && len(batches[last]) < size {
+			batches[last] = append(batches[last], c.ID)
+		} else {
+			batches = append(batches, []string{c.ID})
+		}
+	}
+	return batches
 }
 
 func withScores(batch []string, scores map[string]cve.EPSSScore) []store.CVE {
@@ -130,29 +177,47 @@ func (r *run) refreshRecords(ctx context.Context, source cve.CVESource, catalog 
 	if err != nil {
 		return err
 	}
-	r.stats.Total = len(due)
-	for _, id := range due {
-		record, err := source.Fetch(ctx, id)
-		if err == nil {
-			err = r.saveRecord(id, record)
+	progress := &r.stats.Records
+	progress.Due = len(due)
+	for len(due) > 0 {
+		next := due[0]
+		due = due[1:]
+		needsBreak, err := r.refreshRecord(ctx, source, catalog, next.ID)
+		if err != nil || needsBreak {
+			return err
 		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			r.stats.fail(err)
+		if progress.inARow < failuresInARow {
 			continue
 		}
-		if record.Found {
-			r.stats.Enriched++
-		} else {
-			r.stats.NotFound++
+		if !next.FailedBefore() {
+			return nil
 		}
-		if _, listed := catalog.Lookup(id); listed {
-			r.stats.KEVHits++
-		}
+		due = slices.DeleteFunc(due, store.DueCVE.FailedBefore)
+		progress.inARow = 0
 	}
 	return nil
+}
+
+func (r *run) refreshRecord(ctx context.Context, source cve.CVESource, catalog cve.KEVCatalog, id string) (needsBreak bool, err error) {
+	record, err := source.Fetch(ctx, id)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		r.stats.Records.fail(err)
+		return cve.NeedsBreak(err), r.st.MarkLookupFailed(id, r.now)
+	}
+	if err := r.saveRecord(id, record); err != nil {
+		return false, err
+	}
+	r.stats.Records.answer(1)
+	switch _, listed := catalog.Lookup(id); {
+	case !record.Found:
+		r.stats.NotFound++
+	case listed:
+		r.stats.KEVHits++
+	}
+	return false, nil
 }
 
 func (r *run) saveRecord(id string, record cve.CoreResult) error {
@@ -167,8 +232,8 @@ func (r *run) saveRecord(id string, record cve.CoreResult) error {
 		CVSSSeverity: normalize.CleanLine(record.CVSSSeverity),
 		CVSSVector:   normalize.CleanLine(record.CVSSVector),
 		CWE:          normalize.CleanLine(record.CWE),
-		NVDPublished: normalize.CleanLine(record.Published),
-		NVDModified:  normalize.CleanLine(record.Modified),
+		Published:    normalize.CleanLine(record.Published),
+		Modified:     normalize.CleanLine(record.Modified),
 		EnrichedAt:   r.now,
 	})
 }

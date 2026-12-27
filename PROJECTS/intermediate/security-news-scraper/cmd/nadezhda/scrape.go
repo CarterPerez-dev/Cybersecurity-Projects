@@ -101,15 +101,16 @@ func enrichAfterScrape(ctx context.Context, cmd *cobra.Command, cfg config.Confi
 	defer cancel()
 
 	stats, err := enrich.Run(ectx, st, buildEnrichClients(cfg), time.Now(), cfg.Enrich.CacheTTLHours, cfg.Enrich.NegativeTTLHours)
-	switch done := stats.Enriched + stats.NotFound; {
-	case err != nil && done > 0:
-		fmt.Fprintf(out, "enriched %d/%d CVEs before stopping: %v\n", done, stats.Total, err)
+	recordsDue := stats.Records.Due > 0
+	switch {
+	case err != nil && recordsDue:
+		fmt.Fprintf(out, "%s before stopping: %v\n", enriched(stats), err)
 	case err != nil:
-		fmt.Fprintf(out, "enrich skipped: %v (news is unaffected)\n", err)
-	case stats.Total > 0:
-		printEnriched(out, stats)
+		fmt.Fprintf(out, "enrich stopped: %v (news is unaffected)\n", err)
+	case recordsDue:
+		fmt.Fprintln(out, enriched(stats))
 	}
-	printEnrichErrors(out, "  ", stats)
+	printFailedLookups(out, "  ", stats)
 }
 
 func selectTargets(srcs []source.Source, only string) ([]source.Source, error) {

@@ -7,9 +7,6 @@ import (
 	"context"
 	"sort"
 	"strconv"
-	"strings"
-
-	"github.com/CarterPerez-dev/nadezhda/internal/normalize"
 )
 
 type Item struct {
@@ -29,32 +26,32 @@ type Cluster struct {
 }
 
 type tokenized struct {
-	item   Item
-	tokens map[string]struct{}
-	cves   map[string]struct{}
+	item  Item
+	title headline
+	cves  map[string]struct{}
 }
 
-func Compute(ctx context.Context, items []Item, jaccardThreshold float64, windowSeconds int64) ([]Cluster, error) {
+func Compute(ctx context.Context, items []Item, titleThreshold int, windowSeconds int64) ([]Cluster, error) {
 	n := len(items)
 	prepared := make([]tokenized, n)
 	for i, it := range items {
 		prepared[i] = tokenized{
-			item:   it,
-			tokens: tokenSet(it.Title),
-			cves:   stringSet(it.CVEs),
+			item:  it,
+			title: readHeadline(it.Title),
+			cves:  stringSet(it.CVEs),
 		}
 	}
 
 	uf := newUnionFind(n)
 	for i := 0; i < n && ctx.Err() == nil; i++ {
 		for j := i + 1; j < n; j++ {
-			if abs64(prepared[i].item.Time-prepared[j].item.Time) > windowSeconds {
+			if abs64(prepared[i].item.Time-prepared[j].item.Time) > windowSeconds || uf.find(i) == uf.find(j) {
 				continue
 			}
 			sameCVEs := shareMost(prepared[i].cves, prepared[j].cves)
 			crossSource := prepared[i].item.SourceID != prepared[j].item.SourceID
 			titleMatch := crossSource &&
-				jaccard(prepared[i].tokens, prepared[j].tokens) >= jaccardThreshold
+				prepared[i].title.sameStory(prepared[j].title, titleThreshold)
 			if sameCVEs || titleMatch {
 				uf.union(i, j)
 			}
@@ -113,15 +110,6 @@ func buildCluster(prepared []tokenized, members []int) Cluster {
 	}
 }
 
-func tokenSet(title string) map[string]struct{} {
-	fields := strings.Fields(normalize.NormalizeTitle(title))
-	set := make(map[string]struct{}, len(fields))
-	for _, f := range fields {
-		set[f] = struct{}{}
-	}
-	return set
-}
-
 func stringSet(values []string) map[string]struct{} {
 	set := make(map[string]struct{}, len(values))
 	for _, v := range values {
@@ -130,14 +118,6 @@ func stringSet(values []string) map[string]struct{} {
 		}
 	}
 	return set
-}
-
-func jaccard(a, b map[string]struct{}) float64 {
-	if len(a) == 0 || len(b) == 0 {
-		return 0
-	}
-	shared := countShared(a, b)
-	return float64(shared) / float64(len(a)+len(b)-shared)
 }
 
 func shareMost(a, b map[string]struct{}) bool {

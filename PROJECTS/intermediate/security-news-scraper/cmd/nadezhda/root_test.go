@@ -52,24 +52,6 @@ func TestConfigFileBeatsTheSavedWizardChoice(t *testing.T) {
 	}
 }
 
-func TestConfigFileBeatsTheSavedNVDKey(t *testing.T) {
-	l := newLab(t, "alpha")
-	if err := setup.Save(map[string]string{nvdAPIKeyEnv: "saved"}); err != nil {
-		t.Fatal(err)
-	}
-	if got := nvdAPIKey(effectiveConfig(t)); got != "saved" {
-		t.Errorf("NVD key = %q, want the saved one while the file has none", got)
-	}
-	l.configure("enrich:\n  nvd_api_key: from-file\n")
-	if got := nvdAPIKey(effectiveConfig(t)); got != "from-file" {
-		t.Errorf("NVD key = %q, want the one in the config file", got)
-	}
-	t.Setenv(nvdAPIKeyEnv, "from-shell")
-	if got := nvdAPIKey(effectiveConfig(t)); got != "from-shell" {
-		t.Errorf("NVD key = %q, want the exported one", got)
-	}
-}
-
 func TestExportedVariablesBeatTheConfigFile(t *testing.T) {
 	l := newLab(t, "alpha")
 	l.configure("ai:\n  enabled: false\n  provider: qwen\n  qwen:\n    base_url: http://file:2/v1\n")

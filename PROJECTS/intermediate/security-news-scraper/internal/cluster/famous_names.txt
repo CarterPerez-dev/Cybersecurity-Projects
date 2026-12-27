@@ -1,0 +1,14 @@
+# ©AngelaMos | 2026
+# famous_names.txt
+#
+# Vendors with many products, operating systems, and platforms that other people's stories
+# happen on. Unrelated headlines share these names every day, so it takes four more words to
+# match two headlines by one of them. Leave out a single product, such as Chrome or
+# SharePoint: what two outlets write about it within three days is usually the same news.
+
+Adobe Amazon Anthropic Apple AWS Cisco Google IBM Intel Meta Microsoft Mozilla Nvidia OpenAI Oracle
+Salesforce Samsung VMware
+
+Android Azure ChatGPT Claude Copilot Discord Docker Ethereum Facebook Gemini GitHub GPT Instagram iOS iPad
+iPadOS iPhone Java JavaScript Kubernetes LinkedIn Linux Mac macOS npm PHP PyPI Python Reddit Ruby Rust
+Solana Telegram TikTok Twitter WhatsApp Windows WordPress YouTube

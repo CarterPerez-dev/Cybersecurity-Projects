@@ -177,10 +177,8 @@ func (c *Client) do(ctx context.Context, req Request) (Result, time.Duration, bo
 			LastModified: resp.Header.Get(headerLastModified),
 		}, 0, false, nil
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError:
-		drain(resp.Body)
-		return Result{}, retryAfter(resp), true, fmt.Errorf("fetch %s: server status %d", req.URL, resp.StatusCode)
+		return Result{}, min(RetryAfter(resp.Header), maxRetryAfter), true, fmt.Errorf("fetch %s: server status %d", req.URL, resp.StatusCode)
 	default:
-		drain(resp.Body)
 		return Result{}, 0, false, fmt.Errorf("fetch %s: status %d", req.URL, resp.StatusCode)
 	}
 }
@@ -191,34 +189,13 @@ func worthRetrying(err error) bool {
 	return !timedOut && !errors.Is(err, context.Canceled)
 }
 
-func drain(body io.Reader) {
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxBodyBytes))
-}
-
-func retryAfter(resp *http.Response) time.Duration {
-	v := resp.Header.Get(headerRetryAfter)
-	if v == "" {
-		return 0
-	}
-	if secs, err := strconv.Atoi(v); err == nil {
-		d := time.Duration(secs) * time.Second
-		if d > maxRetryAfter {
-			return maxRetryAfter
-		}
-		if d < 0 {
-			return 0
-		}
-		return d
+func RetryAfter(header http.Header) time.Duration {
+	v := header.Get(headerRetryAfter)
+	if secs, err := strconv.ParseInt(v, 10, 32); err == nil || errors.Is(err, strconv.ErrRange) {
+		return max(0, time.Duration(secs)*time.Second)
 	}
 	if t, err := http.ParseTime(v); err == nil {
-		d := time.Until(t)
-		if d <= 0 {
-			return 0
-		}
-		if d > maxRetryAfter {
-			return maxRetryAfter
-		}
-		return d
+		return max(0, time.Until(t))
 	}
 	return 0
 }

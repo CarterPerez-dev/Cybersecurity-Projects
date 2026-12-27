@@ -20,39 +20,46 @@ type KEVStatus struct {
 	Ransomware bool
 }
 
-func (s *Store) CVEsNeedingEnrichment(now, positiveTTL, negativeTTL int64) ([]string, error) {
-	return s.cveIDs(`
-		SELECT id FROM cves
+type DueCVE struct {
+	ID       string
+	FailedAt int64
+}
+
+func (c DueCVE) FailedBefore() bool { return c.FailedAt > 0 }
+
+func (s *Store) CVEsNeedingEnrichment(now, positiveTTL, negativeTTL int64) ([]DueCVE, error) {
+	return s.dueCVEs(`
+		SELECT id, lookup_failed_at FROM cves
 		WHERE enriched_at = 0
 		   OR (enrich_status = ? AND enriched_at < ?)
 		   OR (enrich_status = ? AND enriched_at < ?)
-		ORDER BY enriched_at, id DESC`,
+		ORDER BY MAX(enriched_at, lookup_failed_at), lookup_failed_at, id DESC`,
 		EnrichStatusOK, now-positiveTTL, EnrichStatusNotFound, now-negativeTTL)
 }
 
-func (s *Store) CVEsNeedingEPSS(now, positiveTTL, negativeTTL int64) ([]string, error) {
-	return s.cveIDs(`
-		SELECT id FROM cves
+func (s *Store) CVEsNeedingEPSS(now, positiveTTL, negativeTTL int64) ([]DueCVE, error) {
+	return s.dueCVEs(`
+		SELECT id, epss_failed_at FROM cves
 		WHERE epss_at = 0
 		   OR (epss IS NOT NULL AND epss_at < ?)
 		   OR (epss IS NULL AND epss_at < ?)
-		ORDER BY epss_at, id DESC`,
+		ORDER BY epss_failed_at, epss_at, id DESC`,
 		now-positiveTTL, now-negativeTTL)
 }
 
-func (s *Store) cveIDs(query string, args ...any) ([]string, error) {
+func (s *Store) dueCVEs(query string, args ...any) ([]DueCVE, error) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("cve ids: %w", err)
+		return nil, fmt.Errorf("due cves: %w", err)
 	}
 	defer rows.Close()
-	var out []string
+	var out []DueCVE
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("cve ids: scan: %w", err)
+		var c DueCVE
+		if err := rows.Scan(&c.ID, &c.FailedAt); err != nil {
+			return nil, fmt.Errorf("due cves: scan: %w", err)
 		}
-		out = append(out, id)
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }
@@ -104,7 +111,7 @@ func (s *Store) UpdateEPSS(ctx context.Context, answered []CVE, at int64) error 
 				UPDATE cves SET
 					epss = COALESCE(?, epss),
 					epss_percentile = COALESCE(?, epss_percentile),
-					epss_at = ?
+					epss_at = ?, epss_failed_at = 0
 				WHERE id = ?`,
 				c.EPSS, c.EPSSPercentile, at, c.ID,
 			); err != nil {
@@ -119,14 +126,30 @@ func (s *Store) UpdateEPSS(ctx context.Context, answered []CVE, at int64) error 
 	return nil
 }
 
+func (s *Store) MarkEPSSFailed(ctx context.Context, ids []string, at int64) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			if _, err := tx.Exec(`UPDATE cves SET epss_failed_at = ? WHERE id = ?`, at, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("mark epss failed: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) UpdateCVERecord(c CVE) error {
 	_, err := s.db.Exec(`
 		UPDATE cves SET
 			description = ?, cvss_score = ?, cvss_version = ?, cvss_severity = ?, cvss_vector = ?,
-			cwe = ?, nvd_published = ?, nvd_modified = ?, enriched_at = ?, enrich_status = ?
+			cwe = ?, nvd_published = ?, nvd_modified = ?, enriched_at = ?, enrich_status = ?,
+			lookup_failed_at = 0
 		WHERE id = ?`,
 		c.Description, c.CVSSScore, c.CVSSVersion, c.CVSSSeverity, c.CVSSVector,
-		c.CWE, c.NVDPublished, c.NVDModified, c.EnrichedAt, EnrichStatusOK, c.ID,
+		c.CWE, c.Published, c.Modified, c.EnrichedAt, EnrichStatusOK, c.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("update cve record %q: %w", c.ID, err)
@@ -136,11 +159,18 @@ func (s *Store) UpdateCVERecord(c CVE) error {
 
 func (s *Store) MarkCVENotFound(id string, at int64) error {
 	_, err := s.db.Exec(`
-		UPDATE cves SET enriched_at = ?, enrich_status = ? WHERE id = ?`,
+		UPDATE cves SET enriched_at = ?, enrich_status = ?, lookup_failed_at = 0 WHERE id = ?`,
 		at, EnrichStatusNotFound, id,
 	)
 	if err != nil {
 		return fmt.Errorf("mark cve not found %q: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) MarkLookupFailed(id string, at int64) error {
+	if _, err := s.db.Exec(`UPDATE cves SET lookup_failed_at = ? WHERE id = ?`, at, id); err != nil {
+		return fmt.Errorf("mark lookup failed %q: %w", id, err)
 	}
 	return nil
 }

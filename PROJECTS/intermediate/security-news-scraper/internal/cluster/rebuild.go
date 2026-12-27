@@ -15,7 +15,7 @@ type Stats struct {
 	LargestSize int
 }
 
-func Rebuild(ctx context.Context, st *store.Store, jaccardThreshold float64, windowSeconds, sinceUnix int64) (Stats, error) {
+func Rebuild(ctx context.Context, st *store.Store, titleThreshold int, windowSeconds, sinceUnix int64) (Stats, error) {
 	candidates, err := st.ClusterCandidates(sinceUnix)
 	if err != nil {
 		return Stats{}, err
@@ -30,7 +30,7 @@ func Rebuild(ctx context.Context, st *store.Store, jaccardThreshold float64, win
 		items[i] = Item{ID: c.ID, SourceID: c.SourceID, Title: c.Title, Time: c.Time, CVEs: cveMap[c.ID]}
 	}
 
-	clusters, err := Compute(ctx, items, jaccardThreshold, windowSeconds)
+	clusters, err := Compute(ctx, items, titleThreshold, windowSeconds)
 	if err != nil {
 		return Stats{}, err
 	}

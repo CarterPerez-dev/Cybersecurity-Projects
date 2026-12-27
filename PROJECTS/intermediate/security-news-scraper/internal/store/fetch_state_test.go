@@ -62,6 +62,18 @@ func TestFetchStateRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUpgradeAsksEveryFeedForItsWholeAnswerAgain(t *testing.T) {
+	const versionThatRememberedAnAnswerThatWasNoFeed = 8
+	s := upgradeFrom(t, versionThatRememberedAnAnswerThatWasNoFeed,
+		`INSERT INTO sources (id, name, url, type) VALUES (1, 'a', 'https://a/f', 'rss')`,
+		`INSERT INTO fetch_state (source_id, etag, last_modified, last_fetched, last_status)
+			VALUES (1, '"err"', 'Wed, 01 Jul 2026 00:00:00 GMT', 1700, 200)`)
+	want := FetchState{LastFetched: 1700, LastStatus: 200}
+	if got, found, err := s.GetFetchState(1); err != nil || !found || got != want {
+		t.Errorf("fetch state = %+v, %v, %v; want %+v", got, found, err, want)
+	}
+}
+
 func TestInsertArticleStoresTitleHash(t *testing.T) {
 	s := openTemp(t)
 	id := seedSource(t, s)

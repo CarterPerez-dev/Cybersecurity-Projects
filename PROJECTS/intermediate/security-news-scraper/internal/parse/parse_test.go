@@ -142,6 +142,36 @@ func TestFeedTextHasNoControlCharacters(t *testing.T) {
 	}
 }
 
+func TestAnswerThatIsNoFeedIsAnError(t *testing.T) {
+	for name, body := range map[string]string{
+		"JSON with an error message":  `{"error":"an API key is required"}`,
+		"JSON with another version":   `{"version":"1.0","status":"error","items":[]}`,
+		"JSON problem document":       `{"type":"about:blank","title":"Unauthorized","status":401}`,
+		"RSS without a channel":       `<?xml version="1.0"?><rss version="2.0"><error>an API key is required</error></rss>`,
+		"Atom with an error message":  `<feed xmlns="http://www.w3.org/2005/Atom"><error>an API key is required</error></feed>`,
+		"XML that is not a feed":      `<?xml version="1.0"?><error>an API key is required</error>`,
+		"text instead of a document":  `an API key is required`,
+		"nothing at all":              ``,
+		"page for people, not a feed": `<!doctype html><html><head><title>News</title></head></html>`,
+	} {
+		if items, err := Feed(strings.NewReader(body)); err == nil {
+			t.Errorf("%s was read as a feed with %d items", name, len(items))
+		}
+	}
+}
+
+func TestFeedWithoutItemsIsNotAnError(t *testing.T) {
+	for name, body := range map[string]string{
+		"RSS":       `<?xml version="1.0"?><rss version="2.0"><channel><title>News</title></channel></rss>`,
+		"Atom":      `<feed xmlns="http://www.w3.org/2005/Atom"><title>News</title><id>urn:news</id></feed>`,
+		"JSON Feed": `{"version":"https://jsonfeed.org/version/1.1","title":"News","items":[]}`,
+	} {
+		if items, err := Feed(strings.NewReader(body)); err != nil || len(items) != 0 {
+			t.Errorf("%s: %d items, %v; want none and no error", name, len(items), err)
+		}
+	}
+}
+
 func TestFeedExactTitles(t *testing.T) {
 	cases := []struct {
 		file  string

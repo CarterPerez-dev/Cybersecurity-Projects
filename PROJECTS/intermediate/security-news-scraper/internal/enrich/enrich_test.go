@@ -14,8 +14,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/CarterPerez-dev/nadezhda/internal/cve"
@@ -62,6 +64,7 @@ func newStore(t *testing.T, cves ...string) *store.Store {
 
 type sources struct {
 	clients      Clients
+	epssURL      string
 	down         map[string]bool
 	records      map[string]string
 	kev          []string
@@ -94,7 +97,7 @@ func newSources(t *testing.T) *sources {
 		return body, found
 	})
 	kev := serve("kev", func(*http.Request) (string, bool) {
-		entries := make([]map[string]string, 0, len(s.kev))
+		entries := []map[string]string{{"cveID": "CVE-2021-44228", "dateAdded": "2021-12-10"}}
 		for _, id := range s.kev {
 			entries = append(entries, map[string]string{"cveID": id, "dateAdded": s.kevDate})
 		}
@@ -107,13 +110,13 @@ func newSources(t *testing.T) *sources {
 		if len(s.batches) == s.refusedBatch {
 			return "", false
 		}
-		var data []map[string]string
+		data := []map[string]string{}
 		for _, id := range ids {
 			if score, found := s.epss[id]; found {
 				data = append(data, map[string]string{"cve": id, "epss": score, "percentile": "0.9"})
 			}
 		}
-		body, _ := json.Marshal(map[string]any{"data": data})
+		body, _ := json.Marshal(map[string]any{"status-code": http.StatusOK, "data": data})
 		return string(body), true
 	})
 	s.clients = Clients{
@@ -121,11 +124,12 @@ func newSources(t *testing.T) *sources {
 		KEV:  cve.NewKEVClient(kev.Client(), kev.URL),
 		EPSS: cve.NewEPSSClient(epss.Client(), epss.URL),
 	}
+	s.epssURL = epss.URL
 	return s
 }
 
-func record(description string) string {
-	return fmt.Sprintf(`{"containers":{"cna":{"descriptions":[{"lang":"en","value":%q}],"metrics":[{"cvssV3_1":{"version":"3.1","baseScore":9.8}}]}}}`, description)
+func record(id, description string) string {
+	return fmt.Sprintf(`{"cveMetadata":{"cveId":%q},"containers":{"cna":{"descriptions":[{"lang":"en","value":%q}],"metrics":[{"cvssV3_1":{"version":"3.1","baseScore":9.8}}]}}}`, id, description)
 }
 
 func runAfter(t *testing.T, st *store.Store, s *sources, hours int) Stats {
@@ -147,13 +151,13 @@ func getCVE(t *testing.T, st *store.Store, id string) store.CVE {
 }
 
 func TestRunEnrichesLog4Shell(t *testing.T) {
-	nvd := fileServer(t, "../../testdata/nvd/CVE-2021-44228.json")
+	list := fileServer(t, "../../testdata/cvelist/CVE-2021-44228.json")
 	kev := fileServer(t, "../../testdata/kev/kev-sample.json")
 	epss := fileServer(t, "../../testdata/epss/CVE-2021-44228.json")
 
 	st := newStore(t, "CVE-2021-44228")
 	clients := Clients{
-		Core: cve.NewNVDClient(nvd.Client(), nvd.URL, ""),
+		Core: cve.NewCVEListClient(list.Client(), list.URL),
 		KEV:  cve.NewKEVClient(kev.Client(), kev.URL),
 		EPSS: cve.NewEPSSClient(epss.Client(), epss.URL),
 	}
@@ -162,8 +166,8 @@ func TestRunEnrichesLog4Shell(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if stats.Enriched != 1 || stats.KEVHits != 1 {
-		t.Fatalf("stats = %+v, want Enriched:1 KEVHits:1", stats)
+	if stats.Enriched() != 1 || stats.KEVHits != 1 {
+		t.Fatalf("stats = %+v, want one record enriched and listed in KEV", stats)
 	}
 
 	c := getCVE(t, st, "CVE-2021-44228")
@@ -187,8 +191,8 @@ func TestRunSkipsFreshAndMarksNotFound(t *testing.T) {
 	if stats := runAfter(t, st, s, 0); stats.NotFound != 1 {
 		t.Errorf("NotFound = %d, want 1", stats.NotFound)
 	}
-	if stats := runAfter(t, st, s, 0); stats.Total != 0 {
-		t.Errorf("second run Total = %d, want 0 (not_found within negative TTL is skipped)", stats.Total)
+	if stats := runAfter(t, st, s, 0); stats.Records.Due != 0 {
+		t.Errorf("%d records due in the second run, want 0 (not_found within negative TTL is skipped)", stats.Records.Due)
 	}
 }
 
@@ -204,13 +208,13 @@ func TestKEVCatalogAppliesToEveryStoredCVE(t *testing.T) {
 	const listed, removed = "CVE-2026-0001", "CVE-2026-0002"
 	st := newStore(t, listed, removed)
 	s := newSources(t)
-	s.records[listed], s.records[removed] = record("a"), record("b")
+	s.records[listed], s.records[removed] = record(listed, "a"), record(removed, "b")
 	s.kev = []string{removed}
 	runAfter(t, st, s, 0)
 
 	s.kev = []string{listed}
-	if stats := runAfter(t, st, s, 1); stats.Total != 0 {
-		t.Fatalf("Total = %d, want both records still fresh", stats.Total)
+	if stats := runAfter(t, st, s, 1); stats.Records.Due != 0 {
+		t.Fatalf("%d records due, want both still fresh", stats.Records.Due)
 	}
 	if c := getCVE(t, st, listed); !c.IsKEV || c.KEVDateAdded != "2026-07-01" {
 		t.Errorf("%s was added to the catalog: is_kev=%v date=%q", listed, c.IsKEV, c.KEVDateAdded)
@@ -239,18 +243,18 @@ func TestFailedRecordLookupKeepsKEVAndEPSS(t *testing.T) {
 	const id = "CVE-2026-0001"
 	st := newStore(t, id)
 	s := newSources(t)
-	s.records[id], s.kev, s.epss[id] = record("a"), []string{id}, "0.97"
+	s.records[id], s.kev, s.epss[id] = record(id, "a"), []string{id}, "0.97"
 	s.down["record"] = true
 	stats := runAfter(t, st, s, 0)
-	if stats.Errors != 1 || stats.FirstError == nil || !strings.Contains(stats.FirstError.Error(), "status 403") {
-		t.Errorf("stats = %+v, want one error with its reason", stats)
+	if failed := stats.Records; failed.Failures != 1 || failed.Waiting() != 1 || !strings.Contains(fmt.Sprint(failed.LastError), "status 403") {
+		t.Errorf("records = %+v, want one failure with its reason", failed)
 	}
 	c := getCVE(t, st, id)
 	if !c.IsKEV || c.EPSS == nil || *c.EPSS != 0.97 {
 		t.Errorf("is_kev=%v epss=%v, want both stored without the record", c.IsKEV, c.EPSS)
 	}
 	s.down["record"] = false
-	if stats := runAfter(t, st, s, 1); stats.Enriched != 1 {
+	if stats := runAfter(t, st, s, 1); stats.Enriched() != 1 {
 		t.Errorf("stats = %+v, want the record fetched in the next run", stats)
 	}
 }
@@ -259,7 +263,7 @@ func TestEPSSOutage(t *testing.T) {
 	const known, fresh = "CVE-2026-0001", "CVE-2026-0002"
 	st := newStore(t, known)
 	s := newSources(t)
-	s.records[known], s.records[fresh] = record("a"), record("b")
+	s.records[known], s.records[fresh] = record(known, "a"), record(fresh, "b")
 	s.epss[known], s.epss[fresh] = "0.97", "0.42"
 	runAfter(t, st, s, 0)
 
@@ -268,8 +272,8 @@ func TestEPSSOutage(t *testing.T) {
 	}
 	s.down["epss"] = true
 	stats := runAfter(t, st, s, 25)
-	if stats.Enriched != 2 || stats.Errors != 1 {
-		t.Errorf("stats = %+v, want both records enriched and the outage counted", stats)
+	if stats.Enriched() != 2 || stats.EPSS.Failures != 1 || stats.EPSS.Waiting() != 2 {
+		t.Errorf("stats = %+v, want both records enriched and both scores waiting", stats)
 	}
 	if c := getCVE(t, st, known); c.EPSS == nil || *c.EPSS != 0.97 {
 		t.Errorf("the outage changed the stored score to %v", c.EPSS)
@@ -301,9 +305,9 @@ func TestRefusedEPSSBatchLeavesTheOthersAlone(t *testing.T) {
 	const last = 7
 	st, s := manyCVEs(t, cve.EPSSBatchSize+last)
 	s.refusedBatch = 1
-	stats := runAfter(t, st, s, 0)
-	if stats.FirstError == nil || !strings.Contains(stats.FirstError.Error(), "status 404") {
-		t.Errorf("first error = %v, want the refused batch", stats.FirstError)
+	refused := runAfter(t, st, s, 0).EPSS
+	if refused.Failures != 1 || refused.Waiting() != cve.EPSSBatchSize || !strings.Contains(fmt.Sprint(refused.LastError), "status 404") {
+		t.Errorf("EPSS = %+v, want one refused batch", refused)
 	}
 	due, err := st.CVEsNeedingEPSS(start.Unix(), cacheTTLHours*secondsPerHour, negativeTTLHours*secondsPerHour)
 	if err != nil || len(due) != cve.EPSSBatchSize {
@@ -329,13 +333,138 @@ func TestSilentEPSSServiceIsAskedOncePerRun(t *testing.T) {
 			st, s := manyCVEs(t, 3*cve.EPSSBatchSize)
 			s.clients.EPSS = cve.NewEPSSClient(tc.client, tc.scheme+silent.Addr().String())
 			stats := runAfter(t, st, s, 0)
-			if stats.Total != 3*cve.EPSSBatchSize {
-				t.Errorf("Total = %d, want the CVE records looked up all the same", stats.Total)
+			if stats.Records.Due != 3*cve.EPSSBatchSize {
+				t.Errorf("%d records due, want them looked up all the same", stats.Records.Due)
 			}
-			if got := stats.Errors - stats.Total; got != 1 {
-				t.Errorf("%d batches waited for a service that does not answer, want 1", got)
+			if stats.EPSS.Failures != 1 || stats.EPSS.Waiting() != 3*cve.EPSSBatchSize {
+				t.Errorf("EPSS = %+v, want one request to a service that does not answer", stats.EPSS)
 			}
 		})
+	}
+}
+
+type spoiledBy struct {
+	cve string
+	err error
+}
+
+func (s spoiledBy) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.Contains(req.URL.RawQuery, s.cve) {
+		return nil, s.err
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestCVEThatSpoilsItsEPSSBatchHoldsUpNobodyElse(t *testing.T) {
+	const spoiler, added = "CVE-2026-1019", "CVE-2026-9999"
+	for name, err := range map[string]error{
+		"the batch is refused":        errors.New("refused"),
+		"the batch is never answered": os.ErrDeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st, s := manyCVEs(t, 20)
+			run := func(hours int) {
+				s.clients.EPSS = cve.NewEPSSClient(&http.Client{Transport: spoiledBy{spoiler, err}}, s.epssURL)
+				runAfter(t, st, s, hours)
+			}
+			run(0)
+			s.epss[added] = "0.5"
+			if err := st.UpsertCVEStub(added); err != nil {
+				t.Fatal(err)
+			}
+			run(1)
+			if getCVE(t, st, added).EPSS == nil {
+				t.Error("a new CVE has no score, because it was asked for together with those that failed")
+			}
+			for hours := 2; hours < 5; hours++ {
+				run(hours)
+			}
+			for i := range 20 {
+				id := fmt.Sprintf("CVE-2026-%04d", 1000+i)
+				if scored := getCVE(t, st, id).EPSS != nil; scored == (id == spoiler) {
+					t.Errorf("%s has a score = %v after five runs, want one for every CVE but %s", id, scored, spoiler)
+				}
+			}
+		})
+	}
+}
+
+func TestCVEsThatFailedInTheSameRunAreSplitIntoTenBatches(t *testing.T) {
+	const full = cve.EPSSBatchSize
+	of := func(size, count int) []int { return slices.Repeat([]int{size}, count) }
+	for name, tc := range map[string]struct {
+		others int
+		failed []int
+		want   [][]int
+	}{
+		"nothing due":                {0, nil, nil},
+		"no failures":                {full + 1, nil, [][]int{{full, 1}}},
+		"one failure":                {0, []int{1}, [][]int{{1}}},
+		"ten failures":               {3, []int{10}, [][]int{{3}, of(1, 10)}},
+		"eleven failures":            {3, []int{11}, [][]int{{3}, of(2, 5), {1}}},
+		"a full batch":               {3, []int{full}, [][]int{{3}, of(10, 10)}},
+		"more than a thousand":       {0, []int{1001}, [][]int{of(full, 10), {1}}},
+		"failures of different runs": {3, []int{full, 5, 20}, [][]int{{3}, of(10, 10), of(1, 5), of(2, 10)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			due := make([]store.DueCVE, tc.others)
+			for run, count := range tc.failed {
+				due = append(due, slices.Repeat([]store.DueCVE{{FailedAt: int64(run) + 1}}, count)...)
+			}
+			for i := range due {
+				due[i].ID = fmt.Sprint(i)
+			}
+			var sizes []int
+			var order []string
+			for _, batch := range epssBatches(due) {
+				sizes = append(sizes, len(batch))
+				order = append(order, batch...)
+			}
+			if want := slices.Concat(tc.want...); !slices.Equal(sizes, want) {
+				t.Errorf("batches of %v, want %v", sizes, want)
+			}
+			if !slices.EqualFunc(order, due, func(id string, c store.DueCVE) bool { return id == c.ID }) {
+				t.Error("the batches do not follow the queue")
+			}
+		})
+	}
+}
+
+func TestEPSSBatchThatIsNeverAnsweredGoesToTheEndOfTheQueue(t *testing.T) {
+	st, s := manyCVEs(t, cve.EPSSBatchSize+1)
+	const inTheSecondBatch = "CVE-2026-1000"
+	s.clients.EPSS = cve.NewEPSSClient(&http.Client{Transport: spoiledBy{"CVE-2026-1100", os.ErrDeadlineExceeded}}, s.epssURL)
+	if stats := runAfter(t, st, s, 0); stats.EPSS.Waiting() != cve.EPSSBatchSize+1 {
+		t.Fatalf("EPSS = %+v, want the run to stop after the first batch", stats.EPSS)
+	}
+	runAfter(t, st, s, 1)
+	if getCVE(t, st, inTheSecondBatch).EPSS == nil {
+		t.Error("the next run asked for the batch that is never answered again, before the other one")
+	}
+}
+
+func TestEPSSServiceThatRefusesEverythingIsNotAskedForEveryBatch(t *testing.T) {
+	const cves = (failuresInARow + 2) * cve.EPSSBatchSize
+	st, s := manyCVEs(t, cves)
+	s.down["epss"] = true
+	stats := runAfter(t, st, s, 0)
+	if len(s.batches) != failuresInARow || stats.EPSS.Failures != failuresInARow || stats.EPSS.Waiting() != cves {
+		t.Errorf("%d requests and EPSS = %+v, want %d requests and all %d CVEs waiting", len(s.batches), stats.EPSS, failuresInARow, cves)
+	}
+}
+
+func TestEPSSServiceThatAsksForALongBreakGetsNoFurtherRequest(t *testing.T) {
+	const cves = 3 * cve.EPSSBatchSize
+	st, s := manyCVEs(t, cves)
+	epss := &serviceWithBreaks{breakAt: func(string) int { return 120 }}
+	s.clients.EPSS = cve.NewEPSSClient(&http.Client{Transport: epss}, "https://epss.example")
+	stats := runAfter(t, st, s, 0)
+	if len(epss.asked) != 1 || stats.EPSS.Failures != 1 || stats.EPSS.Waiting() != cves {
+		t.Errorf("%d requests and EPSS = %+v, want one request and all %d CVEs waiting", len(epss.asked), stats.EPSS, cves)
+	}
+	if stats.Records.Due != cves {
+		t.Errorf("%d records due, want them looked up all the same", stats.Records.Due)
 	}
 }
 
@@ -355,7 +484,7 @@ func TestRecordThatDisappearsKeepsItsData(t *testing.T) {
 	const id = "CVE-2026-0001"
 	st := newStore(t, id)
 	s := newSources(t)
-	s.records[id] = record("kept")
+	s.records[id] = record(id, "kept")
 	runAfter(t, st, s, 0)
 	delete(s.records, id)
 	if stats := runAfter(t, st, s, 25); stats.NotFound != 1 {
@@ -371,7 +500,7 @@ func TestRecordTextIsCleaned(t *testing.T) {
 	const id = "CVE-2026-0001"
 	st := newStore(t, id)
 	s := newSources(t)
-	s.records[id] = `{"containers":{"cna":{
+	s.records[id] = `{"cveMetadata":{"cveId":"CVE-2026-0001"},"containers":{"cna":{
 		"descriptions":[{"lang":"en","value":"first\u001b[2J\n\nsecond"}],
 		"problemTypes":[{"descriptions":[{"cweId":"CWE\u009b-79"}]}],
 		"metrics":[{"cvssV3_1":{"version":"3\u001b.1","baseScore":9.8,"baseSeverity":"HI\u0007GH","vectorString":"AV\u001b:N"}}]}}}`
@@ -391,17 +520,329 @@ func (unavailableSource) Fetch(context.Context, string) (cve.CoreResult, error) 
 	return cve.CoreResult{}, errors.New("unavailable")
 }
 
+type flakySource struct {
+	answers string
+	asked   int
+}
+
+func (s *flakySource) Fetch(context.Context, string) (cve.CoreResult, error) {
+	fails := s.answers[s.asked%len(s.answers)] == 'x'
+	s.asked++
+	if fails {
+		return cve.CoreResult{}, errors.New("unavailable")
+	}
+	return cve.CoreResult{Found: true}, nil
+}
+
+type brokenRecords []string
+
+func (b brokenRecords) Fetch(_ context.Context, id string) (cve.CoreResult, error) {
+	if slices.Contains(b, id) {
+		return cve.CoreResult{}, errors.New("unavailable")
+	}
+	return cve.CoreResult{Found: true}, nil
+}
+
+func TestThreeRecordsThatNeverArriveCostTheOthersAtMostOneRun(t *testing.T) {
+	for name, queue := range map[string]string{
+		"at the head":             "xxx.........",
+		"at both ends":            "xxx........x",
+		"more than one run needs": "xxxxxxxx....",
+		"in the middle":           "....xxxx....",
+		"everywhere":              "x.xx.xxx.x.x",
+		"all but one":             "xxxxx.xxxxxx",
+	} {
+		untilAllHaveFailed := len(queue) / failuresInARow
+		for history, outage := range map[string]int{"none has failed before": 0, "after an outage": untilAllHaveFailed} {
+			t.Run(name+"/"+history, func(t *testing.T) {
+				st, s := manyCVEs(t, len(queue))
+				for hours := range outage {
+					runAfter(t, st, s, hours)
+				}
+				position := func(i int) string { return fmt.Sprintf("CVE-2026-%04d", 1000+len(queue)-1-i) }
+				var broken brokenRecords
+				for i, state := range queue {
+					if state == 'x' {
+						broken = append(broken, position(i))
+					}
+				}
+				s.clients.Core = broken
+				for hours := range len(broken)/failuresInARow + 1 {
+					runAfter(t, st, s, outage+hours)
+				}
+				for i, state := range queue {
+					if arrived := getCVE(t, st, position(i)).EnrichedAt != 0; arrived != (state == '.') {
+						t.Errorf("position %d of %s: record stored = %v", i, queue, arrived)
+					}
+				}
+			})
+		}
+	}
+}
+
+type fixedAnswer string
+
+func (a fixedAnswer) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(a))), Request: req}, nil
+}
+
+type serviceWithBreaks struct {
+	breakAt   func(id string) int
+	asked     []string
+	breakEnds time.Time
+	ignored   int
+}
+
+func (s *serviceWithBreaks) RoundTrip(req *http.Request) (*http.Response, error) {
+	if time.Now().Before(s.breakEnds) {
+		s.ignored++
+	}
+	id := strings.TrimSuffix(filepath.Base(req.URL.Path), ".json")
+	s.asked = append(s.asked, id)
+	if seconds := s.breakAt(id); seconds > 0 {
+		s.breakEnds = time.Now().Add(time.Duration(seconds) * time.Second)
+		return &http.Response{
+			StatusCode: http.StatusTooManyRequests,
+			Header:     http.Header{"Retry-After": {fmt.Sprint(seconds)}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	}
+	return fixedAnswer(record(id, "a flaw")).RoundTrip(req)
+}
+
+func (s *serviceWithBreaks) asCVEList() Clients {
+	const kev, epss = fixedAnswer(`{"vulnerabilities":[{"cveID":"CVE-2021-44228"}]}`), fixedAnswer(`{"status-code":200,"data":[]}`)
+	return Clients{
+		Core: cve.NewCVEListClient(&http.Client{Transport: s}, "https://list.example"),
+		KEV:  cve.NewKEVClient(&http.Client{Transport: kev}, "https://kev.example"),
+		EPSS: cve.NewEPSSClient(&http.Client{Transport: epss}, "https://epss.example"),
+	}
+}
+
+func TestShortBreaksOfTheCVEListCostNoRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const cves, perSecond = 40, 10
+		requests := map[int64]int{}
+		list := &serviceWithBreaks{breakAt: func(string) int {
+			second := time.Now().Unix()
+			if requests[second]++; requests[second] > perSecond {
+				return 1
+			}
+			return 0
+		}}
+		ids := make([]string, cves)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("CVE-2026-%04d", 1000+i)
+		}
+		stats, err := Run(t.Context(), newStore(t, ids...), list.asCVEList(), start, cacheTTLHours, negativeTTLHours)
+		if err != nil || stats.Enriched() != cves || stats.Records.Failures > 0 {
+			t.Errorf("records = %+v, %v; want all %d in one run", stats.Records, err, cves)
+		}
+		if breaks := len(list.asked) - cves; breaks == 0 || list.ignored > 0 {
+			t.Errorf("the list asked for %d breaks and got %d requests during them", breaks, list.ignored)
+		}
+	})
+}
+
+func TestRecordThatAlwaysBringsABreakDoesNotKeepTheOthersWaiting(t *testing.T) {
+	const newest, second, third = "CVE-2026-1003", "CVE-2026-1002", "CVE-2026-1001"
+	for name, tc := range map[string]struct {
+		seconds int
+		runs    [][]string
+	}{
+		"short breaks":                     {5, [][]string{{newest, newest, newest, second, third}, {newest, newest, newest}}},
+		"more than a minute in two breaks": {40, [][]string{{newest, newest}, {second, third, newest, newest}}},
+		"more than a minute at once":       {120, [][]string{{newest}, {second, third, newest}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := newStore(t, third, second, newest)
+				list := &serviceWithBreaks{breakAt: func(id string) int {
+					if id == newest {
+						return tc.seconds
+					}
+					return 0
+				}}
+				for hours, want := range tc.runs {
+					list.asked = nil
+					stats, err := Run(t.Context(), st, list.asCVEList(), start.Add(time.Duration(hours)*time.Hour), cacheTTLHours, negativeTTLHours)
+					if err != nil || !slices.Equal(list.asked, want) {
+						t.Errorf("run %d asked for %q, %v; want %q", hours+1, list.asked, err, want)
+					}
+					if stats.Records.Failures != 1 {
+						t.Errorf("run %d: records = %+v, want one failed lookup", hours+1, stats.Records)
+					}
+					time.Sleep(time.Hour)
+				}
+				for _, id := range []string{second, third} {
+					if getCVE(t, st, id).EnrichedAt == 0 {
+						t.Errorf("%s has no record after %d runs", id, len(tc.runs))
+					}
+				}
+				if list.ignored > 0 {
+					t.Errorf("the list got %d requests during a break it had asked for", list.ignored)
+				}
+			})
+		})
+	}
+}
+
+type refusedOnce struct {
+	then    func(*http.Request) (*http.Response, error)
+	refused bool
+}
+
+func (r *refusedOnce) RoundTrip(req *http.Request) (*http.Response, error) {
+	if r.refused {
+		return r.then(req)
+	}
+	r.refused = true
+	return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody, Request: req}, nil
+}
+
+func TestLastErrorSaysWhyTheRunGaveUp(t *testing.T) {
+	busy := &serviceWithBreaks{breakAt: func(string) int { return 900 }}
+	for reason, then := range map[string]func(*http.Request) (*http.Response, error){
+		"status 429, retry after 15m0s": busy.RoundTrip,
+		"i/o timeout":                   func(*http.Request) (*http.Response, error) { return nil, os.ErrDeadlineExceeded },
+	} {
+		t.Run(reason, func(t *testing.T) {
+			st, s := manyCVEs(t, 3*cve.EPSSBatchSize)
+			s.clients.Core = cve.NewCVEListClient(&http.Client{Transport: &refusedOnce{then: then}}, "https://list.example")
+			s.clients.EPSS = cve.NewEPSSClient(&http.Client{Transport: &refusedOnce{then: then}}, "https://epss.example")
+			stats := runAfter(t, st, s, 0)
+			for source, progress := range map[string]Progress{"CVE List": stats.Records, "EPSS": stats.EPSS} {
+				if progress.Failures < 2 || !strings.HasSuffix(fmt.Sprint(progress.LastError), reason) {
+					t.Errorf("%s: %+v, want a refusal and then %q as the last error", source, progress, reason)
+				}
+			}
+		})
+	}
+}
+
+func TestRecordsThatFailedBeforeDelayNeitherNewNorStaleOnes(t *testing.T) {
+	const added = "CVE-2026-9999"
+	st, s := manyCVEs(t, 8)
+	healthy := []string{"CVE-2026-1000", "CVE-2026-1001", added}
+	broken := brokenRecords{"CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004", "CVE-2026-1005", "CVE-2026-1006", "CVE-2026-1007"}
+	s.clients.Core = broken
+	const untilAllHaveFailed = 2
+	for hours := range untilAllHaveFailed {
+		runAfter(t, st, s, hours)
+	}
+	if err := st.UpsertCVEStub(added); err != nil {
+		t.Fatal(err)
+	}
+	const lastDay = 4
+	for day := range lastDay + 1 {
+		if day == lastDay {
+			broken = append(broken, added)
+			s.clients.Core = broken
+			healthy = slices.DeleteFunc(healthy, func(id string) bool { return id == added })
+		}
+		hours := untilAllHaveFailed + day*(cacheTTLHours+1)
+		runAfter(t, st, s, hours)
+		for _, id := range healthy {
+			if got, want := getCVE(t, st, id).EnrichedAt, start.Unix()+int64(hours)*secondsPerHour; got != want {
+				t.Errorf("%s was not looked up in the run after %d hours", id, hours)
+			}
+		}
+	}
+}
+
+func TestSourceThatIsDownIsNotAskedForEveryCVE(t *testing.T) {
+	const cves = 12
+	for name, tc := range map[string]struct {
+		answers         string
+		asked, enriched int
+	}{
+		"down":                {"x", failuresInARow, 0},
+		"goes down":           {"....xxxxxxxx", 4 + failuresInARow, 4},
+		"fails now and then":  {"xx.", cves, 4},
+		"fails at the end":    {".........xxx", cves, 9},
+		"answers every time":  {".", cves, cves},
+		"is down for one CVE": {"...........x", cves, cves - 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, s := manyCVEs(t, cves)
+			source := &flakySource{answers: tc.answers}
+			s.clients.Core = source
+			stats := runAfter(t, st, s, 0)
+			if source.asked != tc.asked || stats.Enriched() != tc.enriched || stats.Records.Waiting() != cves-tc.enriched {
+				t.Errorf("asked %d times, enriched %d, and %d waiting, want %d, %d, and %d",
+					source.asked, stats.Enriched(), stats.Records.Waiting(), tc.asked, tc.enriched, cves-tc.enriched)
+			}
+
+			s.clients.Core = &flakySource{answers: "."}
+			if stats := runAfter(t, st, s, 1); stats.Enriched() != cves-tc.enriched {
+				t.Errorf("the next run enriched %d CVEs, want the other %d", stats.Enriched(), cves-tc.enriched)
+			}
+		})
+	}
+}
+
+func TestLongOutageCostsEveryRunTheSameFewLookups(t *testing.T) {
+	const cves = 12
+	st, s := manyCVEs(t, cves)
+	source := &flakySource{answers: "x"}
+	s.clients.Core = source
+	for hours := range cves {
+		before := source.asked
+		runAfter(t, st, s, hours)
+		if asked := source.asked - before; asked != failuresInARow {
+			t.Errorf("run %d of the outage asked %d times, want %d", hours+1, asked, failuresInARow)
+		}
+	}
+	s.clients.Core = &flakySource{answers: "."}
+	if stats := runAfter(t, st, s, cves); stats.Enriched() != cves {
+		t.Errorf("the first run after the outage enriched %d of %d CVEs", stats.Enriched(), cves)
+	}
+}
+
+func TestRunEndsWhenTheStoreRefusesAWrite(t *testing.T) {
+	for column, down := range map[string]string{
+		"epss_at":          "",
+		"epss_failed_at":   "epss",
+		"enriched_at":      "",
+		"lookup_failed_at": "record",
+	} {
+		t.Run(column, func(t *testing.T) {
+			st, s := manyCVEs(t, 5)
+			s.down["epss"] = down == "epss"
+			source := &flakySource{answers: "."}
+			if down == "record" {
+				source.answers = "x"
+			}
+			s.clients.Core = source
+			if _, err := st.DB().Exec(`CREATE TRIGGER disk_full BEFORE UPDATE OF ` + column + ` ON cves BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Run(context.Background(), st, s.clients, start, cacheTTLHours, negativeTTLHours); err == nil || !strings.Contains(err.Error(), "disk full") {
+				t.Errorf("err = %v, want the refusal of the store", err)
+			}
+			if source.asked > 1 {
+				t.Errorf("%d more lookups although nothing can be stored", source.asked-1)
+			}
+		})
+	}
+}
+
 type budgetedSource struct {
 	left     int
 	exceeded context.CancelFunc
+	failing  string
 }
 
-func (s *budgetedSource) Fetch(ctx context.Context, _ string) (cve.CoreResult, error) {
+func (s *budgetedSource) Fetch(ctx context.Context, id string) (cve.CoreResult, error) {
 	if s.left == 0 {
 		s.exceeded()
 		return cve.CoreResult{}, ctx.Err()
 	}
 	s.left--
+	if id == s.failing {
+		return cve.CoreResult{}, errors.New("unavailable")
+	}
 	return cve.CoreResult{Found: true}, nil
 }
 
@@ -419,7 +860,7 @@ func TestShortBudgetReachesEveryCVEInTurn(t *testing.T) {
 		s.clients.Core = &budgetedSource{left: budget, exceeded: cancel}
 		return Run(ctx, st, s.clients, start.Add(time.Duration(hours)*time.Hour), cacheTTLHours, negativeTTLHours)
 	}
-	if stats, err := refresh(0, len(ids)); err != nil || stats.Enriched != len(ids) {
+	if stats, err := refresh(0, len(ids)); err != nil || stats.Enriched() != len(ids) {
 		t.Fatalf("first run: %+v, %v", stats, err)
 	}
 	if err := st.UpsertCVEStub(added); err != nil {
@@ -427,7 +868,7 @@ func TestShortBudgetReachesEveryCVEInTurn(t *testing.T) {
 	}
 
 	const budget = 4
-	if stats, err := refresh(25, budget); !errors.Is(err, context.Canceled) || stats.Enriched != budget {
+	if stats, err := refresh(25, budget); !errors.Is(err, context.Canceled) || stats.Enriched() != budget {
 		t.Fatalf("run with a budget of %d: %+v, %v", budget, stats, err)
 	}
 	if getCVE(t, st, added).EnrichedAt == 0 {
@@ -442,5 +883,27 @@ func TestShortBudgetReachesEveryCVEInTurn(t *testing.T) {
 		if getCVE(t, st, id).EnrichedAt == start.Unix() {
 			t.Errorf("%s was never refreshed although three runs had room for it", id)
 		}
+	}
+}
+
+func TestShortBudgetReachesACVEWhoseFirstLookupFailed(t *testing.T) {
+	const cves, budget, unlucky = 9, 4, "CVE-2026-1008"
+	st, s := manyCVEs(t, cves)
+	for days := range 4 {
+		ctx, cancel := context.WithCancel(context.Background())
+		source := &budgetedSource{left: budget, exceeded: cancel}
+		if days == 0 {
+			source.failing = unlucky
+		}
+		s.clients.Core = source
+		now := start.Add(time.Duration(days*(cacheTTLHours+1)) * time.Hour)
+		_, err := Run(ctx, st, s.clients, now, cacheTTLHours, negativeTTLHours)
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("run %d: err = %v, want it to end with its budget", days+1, err)
+		}
+	}
+	if getCVE(t, st, unlucky).EnrichedAt == 0 {
+		t.Errorf("%s failed once and never had another turn", unlucky)
 	}
 }

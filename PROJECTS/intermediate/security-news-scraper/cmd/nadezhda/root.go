@@ -20,7 +20,7 @@ var (
 var rootCmd = &cobra.Command{
 	Use:          "nadezhda",
 	Short:        "Security news and CVE aggregation engine",
-	Long:         "Nadezhda aggregates cybersecurity news, enriches CVEs with NVD, CISA KEV, and EPSS intelligence, clusters stories across outlets, and ranks what matters.",
+	Long:         "Nadezhda aggregates cybersecurity news, enriches CVEs with CVE Program, CISA KEV, and EPSS intelligence, clusters stories across outlets, and ranks what matters.",
 	SilenceUsage: true,
 }
 
@@ -35,7 +35,6 @@ func loadConfig() (config.Config, error) {
 		return config.Config{}, err
 	}
 	base := config.Default()
-	base.Enrich.NVDAPIKey = saved.NVDKey
 	chooseAI(&base.AI, saved.Provider, saved.QwenURL)
 
 	cfg, err := config.Load(flagConfig, base)

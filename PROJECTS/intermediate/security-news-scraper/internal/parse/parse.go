@@ -4,6 +4,7 @@
 package parse
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -14,6 +15,13 @@ import (
 
 	"github.com/CarterPerez-dev/nadezhda/internal/normalize"
 )
+
+const (
+	typeJSON        = "json"
+	jsonFeedVersion = "jsonfeed.org/version/"
+)
+
+var errNotAFeed = errors.New("the answer is not a feed")
 
 type Item struct {
 	Title      string
@@ -29,6 +37,9 @@ var timeLayouts = []string{time.RFC1123Z, time.RFC1123, time.RFC822Z, time.RFC82
 
 func Feed(r io.Reader) ([]Item, error) {
 	feed, err := gofeed.NewParser().Parse(r)
+	if err == nil && !isFeed(feed) {
+		err = errNotAFeed
+	}
 	if err != nil {
 		return nil, fmt.Errorf("parse: %w", err)
 	}
@@ -45,6 +56,17 @@ func Feed(r io.Reader) ([]Item, error) {
 		})
 	}
 	return items, nil
+}
+
+func isFeed(feed *gofeed.Feed) bool {
+	switch {
+	case len(feed.Items) > 0:
+		return true
+	case feed.FeedType == typeJSON:
+		return strings.Contains(feed.FeedVersion, jsonFeedVersion)
+	default:
+		return feed.Title != "" || feed.Link != "" || feed.Description != ""
+	}
 }
 
 func decodeLine(s string) string {

@@ -317,8 +317,8 @@ type CVE struct {
 	KEVRansomware  bool
 	EPSS           *float64
 	EPSSPercentile *float64
-	NVDPublished   string
-	NVDModified    string
+	Published      string
+	Modified       string
 	EnrichedAt     int64
 	EnrichStatus   string
 }
@@ -350,7 +350,7 @@ func (s *Store) GetCVE(id string) (CVE, error) {
 		FROM cves WHERE id = ?`, id,
 	).Scan(&c.ID, &c.Description, &c.CVSSScore, &c.CVSSVersion, &c.CVSSSeverity, &c.CVSSVector,
 		&c.CWE, &isKEV, &c.KEVDateAdded, &ransomware, &c.EPSS, &c.EPSSPercentile,
-		&c.NVDPublished, &c.NVDModified, &c.EnrichedAt, &c.EnrichStatus)
+		&c.Published, &c.Modified, &c.EnrichedAt, &c.EnrichStatus)
 	if err != nil {
 		return CVE{}, fmt.Errorf("get cve %q: %w", id, err)
 	}

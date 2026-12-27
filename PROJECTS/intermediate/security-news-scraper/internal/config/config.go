@@ -26,7 +26,7 @@ const (
 	defaultCacheTTLHours    = 24
 	defaultNegativeTTLHours = 3
 
-	defaultTitleJaccard  = 0.6
+	defaultTitleMatch    = 5
 	defaultWindowHours   = 72
 	defaultLookbackHours = 168
 
@@ -80,13 +80,12 @@ type Fetch struct {
 }
 
 type Enrich struct {
-	CacheTTLHours    int    `yaml:"cache_ttl_hours"`
-	NegativeTTLHours int    `yaml:"negative_ttl_hours"`
-	NVDAPIKey        string `yaml:"nvd_api_key"`
+	CacheTTLHours    int `yaml:"cache_ttl_hours"`
+	NegativeTTLHours int `yaml:"negative_ttl_hours"`
 }
 
 type Cluster struct {
-	TitleJaccard   float64  `yaml:"title_jaccard_threshold"`
+	TitleMatch     int      `yaml:"title_match_threshold"`
 	WindowHours    int      `yaml:"window_hours"`
 	LookbackHours  int      `yaml:"lookback_hours"`
 	TrackingParams []string `yaml:"tracking_params"`
@@ -171,7 +170,7 @@ func Default() Config {
 			NegativeTTLHours: defaultNegativeTTLHours,
 		},
 		Cluster: Cluster{
-			TitleJaccard:   defaultTitleJaccard,
+			TitleMatch:     defaultTitleMatch,
 			WindowHours:    defaultWindowHours,
 			LookbackHours:  defaultLookbackHours,
 			TrackingParams: defaultTrackingParams,
@@ -248,8 +247,8 @@ func (c Config) validate() error {
 	if c.Enrich.CacheTTLHours < 0 || c.Enrich.NegativeTTLHours < 0 {
 		return fmt.Errorf("config: enrich TTLs must be >= 0, got cache=%d negative=%d", c.Enrich.CacheTTLHours, c.Enrich.NegativeTTLHours)
 	}
-	if c.Cluster.TitleJaccard < 0 || c.Cluster.TitleJaccard > 1 {
-		return fmt.Errorf("config: cluster.title_jaccard_threshold must be in [0,1], got %v", c.Cluster.TitleJaccard)
+	if c.Cluster.TitleMatch < 1 {
+		return fmt.Errorf("config: cluster.title_match_threshold must be >= 1, got %d", c.Cluster.TitleMatch)
 	}
 	if c.Cluster.WindowHours < 1 {
 		return fmt.Errorf("config: cluster.window_hours must be >= 1, got %d", c.Cluster.WindowHours)

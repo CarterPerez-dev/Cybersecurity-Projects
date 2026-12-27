@@ -159,6 +159,17 @@ func TestValidateRejectsLookbackBelowWindow(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsATitleThresholdBelowOne(t *testing.T) {
+	for _, threshold := range []string{"0", "-1"} {
+		if _, err := loadYAML(t, "cluster:\n  title_match_threshold: "+threshold+"\n", Default()); err == nil {
+			t.Errorf("expected an error for title_match_threshold: %s, for which headlines need not share a word", threshold)
+		}
+	}
+	if c, err := loadYAML(t, "cluster:\n  title_match_threshold: 1\n", Default()); err != nil || c.Cluster.TitleMatch != 1 {
+		t.Errorf("title_match_threshold = %d, %v; want the 1 of the file", c.Cluster.TitleMatch, err)
+	}
+}
+
 func TestValidateRejectsNegativeRetries(t *testing.T) {
 	if _, err := loadYAML(t, "fetch:\n  max_retries: -1\n", Default()); err == nil {
 		t.Error("expected error for max_retries: -1, with which no feed is ever requested")

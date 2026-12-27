@@ -23,7 +23,6 @@ const (
 	envOpenAIKey    = "OPENAI_API_KEY"
 	envGeminiKey    = "GEMINI_API_KEY"
 	envAnthropicKey = "ANTHROPIC_API_KEY"
-	envNVDKey       = "NVD_API_KEY"
 
 	detectTimeout = 3 * time.Second
 	ollamaInstall = "https://ollama.com/download"
@@ -62,14 +61,7 @@ func setupAPIProvider(in io.Reader, out io.Writer, c apiChoice) error {
 	if key == "" {
 		return fmt.Errorf("setup: no API key entered")
 	}
-	updates := map[string]string{
-		EnvProvider: c.provider,
-		c.envKey:    key,
-	}
-	if nvd := strings.TrimSpace(readSecret(in, out, "optional NVD token for the CVE booster (enter to skip): ")); nvd != "" {
-		updates[envNVDKey] = nvd
-	}
-	if err := Save(updates); err != nil {
+	if err := Save(map[string]string{EnvProvider: c.provider, c.envKey: key}); err != nil {
 		return err
 	}
 	path, _ := CredentialsPath()

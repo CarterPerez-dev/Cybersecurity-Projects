@@ -4,6 +4,7 @@
 package store
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -149,18 +150,143 @@ func TestCVEsNeedingEnrichment(t *testing.T) {
 	}
 }
 
-func TestNeverEnrichedCVEsComeBeforeStaleOnes(t *testing.T) {
+func TestRecordLookupLongestAgoIsTheNextInTheQueue(t *testing.T) {
 	s := openTemp(t)
-	addCVEs(t, s, "CVE-2020-0001", "CVE-2020-0002", "CVE-2026-0001", "CVE-2026-0002")
-	enrich(t, s, "CVE-2020-0001", 5.0, false, 200)
-	enrich(t, s, "CVE-2020-0002", 5.0, false, 100)
+	const never = 0
+	for _, c := range []struct {
+		id               string
+		answered, failed int64
+	}{
+		{"CVE-2026-0001", never, never},
+		{"CVE-2026-0002", never, never},
+		{"CVE-2026-0003", 100, never},
+		{"CVE-2026-0004", 200, never},
+		{"CVE-2026-0005", never, 150},
+		{"CVE-2026-0006", 50, 200},
+	} {
+		addCVEs(t, s, c.id)
+		if c.answered != never {
+			enrich(t, s, c.id, 5.0, false, c.answered)
+		}
+		if c.failed != never {
+			if err := s.MarkLookupFailed(c.id, c.failed); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	got, err := s.CVEsNeedingEnrichment(99999, 3600, 1800)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"CVE-2026-0002", "CVE-2026-0001", "CVE-2020-0002", "CVE-2020-0001"}
+	want := []DueCVE{
+		{ID: "CVE-2026-0002"},
+		{ID: "CVE-2026-0001"},
+		{ID: "CVE-2026-0003"},
+		{ID: "CVE-2026-0005", FailedAt: 150},
+		{ID: "CVE-2026-0004"},
+		{ID: "CVE-2026-0006", FailedAt: 200},
+	}
 	if !slices.Equal(got, want) {
-		t.Errorf("order = %v, want %v", got, want)
+		t.Errorf("queue = %v, want %v", got, want)
+	}
+}
+
+func TestCVEsOfFailedEPSSBatchesComeLast(t *testing.T) {
+	s := openTemp(t)
+	addCVEs(t, s, "CVE-2026-0001", "CVE-2026-0002", "CVE-2026-0003", "CVE-2026-0004")
+	for _, step := range []error{
+		s.UpdateEPSS(t.Context(), []CVE{{ID: "CVE-2026-0003"}}, 300),
+		s.UpdateEPSS(t.Context(), []CVE{{ID: "CVE-2026-0004"}}, 50),
+		s.MarkEPSSFailed(t.Context(), []string{"CVE-2026-0002"}, 100),
+		s.MarkEPSSFailed(t.Context(), []string{"CVE-2026-0004"}, 90),
+	} {
+		if step != nil {
+			t.Fatal(step)
+		}
+	}
+	got, err := s.CVEsNeedingEPSS(99999, 3600, 1800)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []DueCVE{
+		{ID: "CVE-2026-0001"},
+		{ID: "CVE-2026-0003"},
+		{ID: "CVE-2026-0004", FailedAt: 90},
+		{ID: "CVE-2026-0002", FailedAt: 100},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("queue = %v, want %v", got, want)
+	}
+}
+
+func TestAnAnswerMakesUpForAFailedLookup(t *testing.T) {
+	const id = "CVE-2026-0001"
+	s := openTemp(t)
+	addCVEs(t, s, id)
+	for name, tc := range map[string]struct {
+		fail, answer func() error
+		due          func(now, positiveTTL, negativeTTL int64) ([]DueCVE, error)
+	}{
+		"record": {
+			func() error { return s.MarkLookupFailed(id, 100) },
+			func() error { return s.UpdateCVERecord(CVE{ID: id, EnrichedAt: 200}) },
+			s.CVEsNeedingEnrichment,
+		},
+		"record not found": {
+			func() error { return s.MarkLookupFailed(id, 100) },
+			func() error { return s.MarkCVENotFound(id, 200) },
+			s.CVEsNeedingEnrichment,
+		},
+		"EPSS": {
+			func() error { return s.MarkEPSSFailed(t.Context(), []string{id}, 100) },
+			func() error { return s.UpdateEPSS(t.Context(), []CVE{{ID: id}}, 200) },
+			s.CVEsNeedingEPSS,
+		},
+	} {
+		for _, step := range []struct {
+			do       func() error
+			failedAt int64
+		}{{tc.fail, 100}, {tc.answer, 0}} {
+			if err := step.do(); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			due, err := tc.due(99999, 3600, 1800)
+			if want := []DueCVE{{ID: id, FailedAt: step.failedAt}}; err != nil || !slices.Equal(due, want) {
+				t.Errorf("%s: queue = %v, %v; want %v", name, due, err, want)
+			}
+		}
+	}
+}
+
+func TestUpgradeKeepsWhatIsKnownAboutEveryCVE(t *testing.T) {
+	const versionWithoutFailedLookups = 7
+	s := upgradeFrom(t, versionWithoutFailedLookups,
+		`INSERT INTO cves (id) VALUES ('CVE-2026-0001')`,
+		`INSERT INTO cves (id, description, cvss_score, cvss_version, cvss_severity, cvss_vector, cwe,
+				is_kev, kev_date_added, kev_ransomware, epss, epss_percentile, epss_at,
+				nvd_published, nvd_modified, enriched_at, enrich_status)
+			VALUES ('CVE-2025-0001', 'a flaw', 9.8, '3.1', 'CRITICAL', 'AV:N', 'CWE-79',
+				1, '2026-07-01', 1, 0.42, 0.9, 600, '2025-01-01', '2025-02-01', 500, 'ok')`)
+	score, epss, percentile := 9.8, 0.42, 0.9
+	want := CVE{
+		ID: "CVE-2025-0001", Description: "a flaw",
+		CVSSScore: &score, CVSSVersion: "3.1", CVSSSeverity: "CRITICAL", CVSSVector: "AV:N", CWE: "CWE-79",
+		IsKEV: true, KEVDateAdded: "2026-07-01", KEVRansomware: true, EPSS: &epss, EPSSPercentile: &percentile,
+		Published: "2025-01-01", Modified: "2025-02-01", EnrichedAt: 500, EnrichStatus: EnrichStatusOK,
+	}
+	if got, err := s.GetCVE(want.ID); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("CVE = %+v, %v; want %+v", got, err, want)
+	}
+	queue := []DueCVE{{ID: "CVE-2026-0001"}, {ID: "CVE-2025-0001"}}
+	for source, due := range map[string]func(now, positiveTTL, negativeTTL int64) ([]DueCVE, error){
+		"records": s.CVEsNeedingEnrichment, "EPSS": s.CVEsNeedingEPSS,
+	} {
+		if got, err := due(99999, 3600, 1800); err != nil || !slices.Equal(got, queue) {
+			t.Errorf("%s: queue = %v, %v; want %v", source, got, err, queue)
+		}
+		if got, err := due(700, 3600, 1800); err != nil || !slices.Equal(got, queue[:1]) {
+			t.Errorf("%s: queue = %v, %v; want only the CVE that was never looked up", source, got, err)
+		}
 	}
 }
 
@@ -183,9 +309,13 @@ func TestCVEsNeedingEPSS(t *testing.T) {
 		{"past the negative TTL", 12000, []string{"CVE-2026-0003", "CVE-2026-0002"}},
 		{"past the cache TTL", 14000, []string{"CVE-2026-0003", "CVE-2026-0002", "CVE-2026-0001"}},
 	} {
-		got, err := s.CVEsNeedingEPSS(tc.now, 3600, 1800)
+		due, err := s.CVEsNeedingEPSS(tc.now, 3600, 1800)
 		if err != nil {
 			t.Fatal(err)
+		}
+		var got []string
+		for _, c := range due {
+			got = append(got, c.ID)
 		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: due = %v, want %v", tc.name, got, tc.want)

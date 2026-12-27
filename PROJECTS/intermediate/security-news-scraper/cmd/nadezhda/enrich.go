@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -18,12 +17,12 @@ import (
 	"github.com/CarterPerez-dev/nadezhda/internal/store"
 )
 
-const nvdAPIKeyEnv = "NVD_API_KEY"
+const headerUserAgent = "User-Agent"
 
 var enrichCmd = &cobra.Command{
 	Use:   "enrich",
-	Short: "Refresh CVE intelligence (CVE List / NVD, CISA KEV, EPSS) for extracted CVEs",
-	Long: "Refresh CVE intelligence for extracted CVEs. Keyless by default (CVE Program, CISA KEV, EPSS); uses NVD only when an NVD API key is set. " +
+	Short: "Refresh CVE intelligence (CVE List, CISA KEV, EPSS) for extracted CVEs",
+	Long: "Refresh CVE intelligence for extracted CVEs from the CVE Program, CISA KEV, and EPSS. None of them needs a key. " +
 		"Every run applies the current KEV catalog to all stored CVEs. CVE records and EPSS scores are fetched again once they are older than enrich.cache_ttl_hours. " +
 		"scrape already runs this automatically, so this command is for manually refreshing.",
 	RunE: runEnrich,
@@ -49,41 +48,59 @@ func runEnrich(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	printEnriched(cmd.OutOrStdout(), stats)
-	printEnrichErrors(cmd.OutOrStdout(), "  ", stats)
+	fmt.Fprintln(cmd.OutOrStdout(), enriched(stats))
+	printFailedLookups(cmd.OutOrStdout(), "  ", stats)
 	return nil
 }
 
-func printEnriched(out io.Writer, stats enrich.Stats) {
-	fmt.Fprintf(out, "enriched %d/%d CVEs (%d KEV, %d not found)\n",
-		stats.Enriched, stats.Total, stats.KEVHits, stats.NotFound)
+func enriched(stats enrich.Stats) string {
+	return fmt.Sprintf("enriched %d/%d CVEs (%d KEV, %d not found)",
+		stats.Enriched(), stats.Records.Due, stats.KEVHits, stats.NotFound)
 }
 
-func printEnrichErrors(out io.Writer, prefix string, stats enrich.Stats) {
-	if stats.Errors > 0 {
-		fmt.Fprintf(out, "%senrichment errors: %d, first: %v\n", prefix, stats.Errors, stats.FirstError)
+func printFailedLookups(out io.Writer, prefix string, stats enrich.Stats) {
+	for _, source := range []struct {
+		progress      enrich.Progress
+		item, request string
+	}{
+		{stats.Records, "CVE record", "lookup"},
+		{stats.EPSS, "EPSS score", "request"},
+	} {
+		waiting, failures := source.progress.Waiting(), source.progress.Failures
+		if failures == 0 {
+			continue
+		}
+		fmt.Fprintf(out, "%s%d %s for the next run, %d %s failed, last: %v\n", prefix,
+			waiting, plural(waiting, source.item+" waits", source.item+"s wait"),
+			failures, plural(failures, source.request, source.request+"s"), source.progress.LastError)
 	}
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+type identified struct {
+	userAgent string
+}
+
+func (i identified) RoundTrip(req *http.Request) (*http.Response, error) {
+	named := req.Clone(req.Context())
+	named.Header.Set(headerUserAgent, i.userAgent)
+	return http.DefaultTransport.RoundTrip(named)
 }
 
 func buildEnrichClients(cfg config.Config) enrich.Clients {
-	httpClient := &http.Client{Timeout: time.Duration(cfg.Fetch.TimeoutSeconds) * time.Second}
+	httpClient := &http.Client{
+		Timeout:   time.Duration(cfg.Fetch.TimeoutSeconds) * time.Second,
+		Transport: identified{userAgent: cfg.Fetch.UserAgent},
+	}
 	return enrich.Clients{
-		Core: buildCoreSource(httpClient, nvdAPIKey(cfg)),
+		Core: cve.NewCVEListClient(httpClient, cve.CVEListEndpoint),
 		KEV:  cve.NewKEVClient(httpClient, cve.KEVEndpoint),
 		EPSS: cve.NewEPSSClient(httpClient, cve.EPSSEndpoint),
 	}
-}
-
-func buildCoreSource(httpClient *http.Client, apiKey string) cve.CVESource {
-	if apiKey != "" {
-		return cve.NewNVDClient(httpClient, cve.NVDEndpoint, apiKey)
-	}
-	return cve.NewCVEListClient(httpClient, cve.CVEListEndpoint)
-}
-
-func nvdAPIKey(cfg config.Config) string {
-	if k := os.Getenv(nvdAPIKeyEnv); k != "" {
-		return k
-	}
-	return cfg.Enrich.NVDAPIKey
 }

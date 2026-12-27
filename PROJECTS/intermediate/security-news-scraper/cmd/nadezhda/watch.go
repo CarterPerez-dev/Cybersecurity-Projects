@@ -130,7 +130,7 @@ func runWatch(cmd *cobra.Command, args []string) error {
 			Duplicates:   duplicates,
 			SkippedItems: summary.ItemErrors(),
 			Clusters:     cstats.Total,
-			Enriched:     stats.Enriched,
+			Enriched:     stats.Enriched(),
 			KEVHits:      stats.KEVHits,
 			Failed:       failed,
 			Notable:      notable,
@@ -201,7 +201,7 @@ func watchEnrich(ctx context.Context, out io.Writer, st *store.Store, clients en
 	if err != nil {
 		fmt.Fprintf(out, "watch: enrich degraded, KEV/CVE data may be stale: %v\n", err)
 	}
-	printEnrichErrors(out, "watch: ", stats)
+	printFailedLookups(out, "watch: ", stats)
 	return stats
 }
 

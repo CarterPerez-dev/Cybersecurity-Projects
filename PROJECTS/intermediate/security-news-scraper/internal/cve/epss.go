@@ -5,6 +5,7 @@ package cve
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -52,16 +53,24 @@ func (c *EPSSClient) Fetch(ctx context.Context, batch []string) (map[string]EPSS
 	for _, d := range raw.Data {
 		epss, err1 := strconv.ParseFloat(d.EPSS, 64)
 		percentile, err2 := strconv.ParseFloat(d.Percentile, 64)
-		if err1 != nil || err2 != nil {
+		if d.CVE == "" || err1 != nil || err2 != nil {
 			continue
 		}
 		out[d.CVE] = EPSSScore{EPSS: epss, Percentile: percentile}
+	}
+	switch {
+	case raw.StatusCode != 0 && raw.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("cve: %s answers with status %d and %q", c.baseURL, raw.StatusCode, shorten(raw.Message))
+	case len(out) == 0 && (raw.Data == nil || len(raw.Data) > 0 || raw.StatusCode == 0):
+		return nil, fmt.Errorf("cve: %s has no list of scores", c.baseURL)
 	}
 	return out, nil
 }
 
 type epssRaw struct {
-	Data []struct {
+	StatusCode int    `json:"status-code"`
+	Message    string `json:"message"`
+	Data       []struct {
 		CVE        string `json:"cve"`
 		EPSS       string `json:"epss"`
 		Percentile string `json:"percentile"`

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ const (
 	routerCVE = "CVE-2026-1234"
 
 	clipboardEscape = "\x1b]52;c;ZWNobyBwd25lZA==\x07"
+	errorMessage    = `{"error":"an API key is required"}`
 )
 
 type story struct {
@@ -55,14 +57,20 @@ func rssFeed(stories ...story) string {
 }
 
 type answer struct {
-	status int
-	body   string
+	status     int
+	body       string
+	retryAfter string
 }
 
 func ok(body string) answer { return answer{status: http.StatusOK, body: body} }
 
 func cveRecord(score float64, description string) answer {
+	return cveRecordFor(routerCVE, score, description)
+}
+
+func cveRecordFor(id string, score float64, description string) answer {
 	body, _ := json.Marshal(map[string]any{
+		"cveMetadata": map[string]any{"cveId": id},
 		"containers": map[string]any{"cna": map[string]any{
 			"descriptions": []map[string]any{{"lang": "en", "value": description}},
 			"metrics":      []map[string]any{{"cvssV3_1": map[string]any{"version": "3.1", "baseScore": score}}},
@@ -72,7 +80,7 @@ func cveRecord(score float64, description string) answer {
 }
 
 func kevCatalog(ids ...string) answer {
-	entries := make([]map[string]any, 0, len(ids))
+	entries := []map[string]any{{"cveID": "CVE-2021-44228"}}
 	for _, id := range ids {
 		entries = append(entries, map[string]any{
 			"cveID": id, "dateAdded": "2026-07-02", "knownRansomwareCampaignUse": "Known",
@@ -87,12 +95,13 @@ func epssScore(id, score string) answer {
 }
 
 type intel struct {
-	mu     sync.Mutex
-	record answer
-	kev    answer
-	epss   answer
-	local  http.RoundTripper
-	notice func(url string)
+	mu      sync.Mutex
+	record  answer
+	records map[string]answer
+	kev     answer
+	epss    answer
+	local   http.RoundTripper
+	notice  func(*http.Request)
 }
 
 func (i *intel) set(target *answer, a answer) {
@@ -106,6 +115,9 @@ func (i *intel) answerTo(url string) (answer, bool) {
 	defer i.mu.Unlock()
 	switch {
 	case strings.HasPrefix(url, cve.CVEListEndpoint):
+		if a, found := i.records[strings.TrimSuffix(path.Base(url), ".json")]; found {
+			return a, true
+		}
 		return i.record, true
 	case strings.HasPrefix(url, cve.KEVEndpoint):
 		return i.kev, true
@@ -118,7 +130,10 @@ func (i *intel) answerTo(url string) (answer, bool) {
 
 func (i *intel) RoundTrip(req *http.Request) (*http.Response, error) {
 	if i.notice != nil {
-		i.notice(req.URL.String())
+		i.notice(req)
+	}
+	if err := req.Context().Err(); err != nil {
+		return nil, err
 	}
 	a, found := i.answerTo(req.URL.String())
 	if !found {
@@ -130,7 +145,7 @@ func (i *intel) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{
 		StatusCode: a.status,
 		Status:     fmt.Sprintf("%d %s", a.status, http.StatusText(a.status)),
-		Header:     http.Header{},
+		Header:     http.Header{"Retry-After": {a.retryAfter}},
 		Body:       io.NopCloser(strings.NewReader(a.body)),
 		Request:    req,
 	}, nil
@@ -240,7 +255,7 @@ func isolateEnvironment(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	for _, key := range []string{
 		setup.EnvProvider, setup.EnvQwenURL,
-		"OPENAI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY", nvdAPIKeyEnv,
+		"OPENAI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY",
 	} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
@@ -287,8 +302,8 @@ func (l *lab) run(command func(*cobra.Command, []string) error, args ...string) 
 func (l *lab) interruptAt(url string, command func(*cobra.Command, []string) error) (string, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	set(l.t, &l.intel.notice, func(requested string) {
-		if strings.HasPrefix(requested, url) {
+	set(l.t, &l.intel.notice, func(req *http.Request) {
+		if strings.HasPrefix(req.URL.String(), url) {
 			cancel()
 		}
 	})
@@ -321,22 +336,29 @@ func (l *lab) watchCycle() string {
 	return l.mustRun(runWatch)
 }
 
-func (l *lab) passHours(n int) {
+func (l *lab) inStore(queries []string, args ...any) {
 	l.t.Helper()
 	db, err := sql.Open("sqlite", l.dbPath)
 	if err != nil {
 		l.t.Fatal(err)
 	}
 	defer db.Close()
-	for _, query := range []string{
-		`UPDATE articles SET fetched_at = fetched_at - ?`,
-		`UPDATE articles SET published_at = published_at - ? WHERE published_at > 0`,
-		`UPDATE cves SET enriched_at = enriched_at - ? WHERE enriched_at > 0`,
-		`UPDATE cves SET epss_at = epss_at - ? WHERE epss_at > 0`,
-		`UPDATE watch_state SET started_at = started_at - ?`,
-	} {
-		if _, err := db.Exec(query, n*secondsPerHour); err != nil {
+	for _, query := range queries {
+		if _, err := db.Exec(query, args...); err != nil {
 			l.t.Fatalf("%s: %v", query, err)
 		}
 	}
+}
+
+func (l *lab) passHours(n int) {
+	l.t.Helper()
+	l.inStore([]string{
+		`UPDATE articles SET fetched_at = fetched_at - ?`,
+		`UPDATE articles SET published_at = published_at - ? WHERE published_at > 0`,
+		`UPDATE cves SET enriched_at = enriched_at - ? WHERE enriched_at > 0`,
+		`UPDATE cves SET lookup_failed_at = lookup_failed_at - ? WHERE lookup_failed_at > 0`,
+		`UPDATE cves SET epss_at = epss_at - ? WHERE epss_at > 0`,
+		`UPDATE cves SET epss_failed_at = epss_failed_at - ? WHERE epss_failed_at > 0`,
+		`UPDATE watch_state SET started_at = started_at - ?`,
+	}, n*secondsPerHour)
 }

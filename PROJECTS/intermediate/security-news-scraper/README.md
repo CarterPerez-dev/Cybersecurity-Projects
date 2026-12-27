@@ -40,15 +40,17 @@ This is not a stub. It ingests real feeds, enriches real CVEs from keyless autho
 - Fail-soft by construction: one broken feed is reported at the end and never aborts the run. A run in which every feed failed exits with an error, so a cron job notices that no news arrives
 - Every article is stored once per canonical URL, enforced by the database, and a feed is read up to its newest 1,000 items
 
-**Enrichment, keyless by default**
+**Enrichment without a key**
 - CVE core from the CVE Program's cvelistV5 records: a CVSS score resolved by a fixed version precedence (v4.0, then v3.1, then v3.0, then v2.0) read across both the vendor and the CISA-ADP containers, plus CWE and description
 - CISA KEV membership, checked for every stored CVE on every run, with the `knownRansomwareCampaignUse` string mapped explicitly to a real ransomware signal rather than treated as a boolean
 - FIRST EPSS probability and percentile, parsed from the quoted strings the API actually returns so the score never silently reads as zero
-- A TTL cache for CVE records and EPSS scores, with a shorter TTL for a CVE that has none yet, so it is not asked for again on every run; NVD 2.0 is supported as an optional key-gated booster, never a requirement
-- A failed lookup leaves only that CVE for the next run, and the run prints how many lookups failed and the first error
+- A TTL cache for CVE records and EPSS scores, with a shorter TTL for a CVE that has none yet, so it is not asked for again on every run
+- A failed lookup erases nothing, and the CVE goes to the end of the queue, so a record that never arrives does not hold up the others for long. When the CVE List asks for a break of up to a minute, the run waits and goes on. For each source, it prints how many CVEs still wait, how many lookups failed, and the last error
+- An answer with status 200 that holds an error message instead of the data counts as a failure too, for a feed as well as for a CVE source
 
 **Clustering and ranking**
-- Connected-components (union-find) clustering inside a time window: two items join when the CVEs they share are more than half of what each of them names, or when they come from different outlets and their title token sets clear a Jaccard threshold
+- Connected-components (union-find) clustering inside a time window: two items join when the CVEs they share are more than half of what each of them names, or when they come from different outlets and their headlines tell the same story. As a rule, that takes a name that both have, such as Voya or T-Mobile, and one more everyday word that is not part of that name. A name that is always in the news, such as Microsoft, needs four more words, and a country is not enough
+- Measured on 216 headlines of December 2026 that were sorted by hand: it recognizes 21 of the 28 stories that ran in several outlets, finds 40 of the 55 pairs of headlines about them, and joins no unrelated headlines. The 33 pairs that it joins although they tell different stories all belong to one running topic, the attacks on a flaw in IIS
 - A pure, deterministic, news-first weighted score: recency, cross-outlet velocity, source trust, and a keyword watchlist carry 70 percent of the weight, with KEV, CVSS, and EPSS as the supporting 30, so the same corpus always sorts the same way and is pinned by golden-order tests
 
 **Surfaces**
@@ -81,18 +83,31 @@ nadezhda digest --top 20     # render a ranked Markdown digest (or --format json
 nadezhda cve CVE-YYYY-NNNN   # one CVE from your stored news, enriched, and its stories
 ```
 
-The default flow is `scrape` then `tui`; scrape already runs enrichment best-effort, so there is nothing else to wire up. A scrape prints a per-source table and a one-line summary:
+The default flow is `scrape` then `tui`; scrape already runs enrichment best-effort, so there is nothing else to wire up. A scrape prints a per-source table and a short summary. This is the first one on December 26, 2026:
 
 ```
 SOURCE             STATUS   PARSED   NEW   DUP   CVE   ERR
-krebs              ok       10       3     7     1     0
-bleepingcomputer   ok       18       6     12    4     0
-cisa               304      -        -     -     -     -
-...
-12 new, 45 duplicate, 8 CVE refs across 7 sources (0 failed)
-132 clusters (14 multi-source, largest 5)
+krebs              ok       10       10    0     8     0
+thehackernews      ok       50       50    0     5     0
+bleepingcomputer   ok       15       15    0     0     0
+securityweek       ok       10       10    0     0     0
+darkreading        ok       50       50    0     1     0
+theregister        ok       50       50    0     25    0
+cisa               ok       30       30    0     104   0
+
+215 new, 0 duplicate, 143 CVE refs across 7 sources (0 failed)
+191 clusters (13 multi-source, largest 8)
 stored in /home/you/.local/share/nadezhda/nadezhda.db
-enriched 80/80 CVEs (14 KEV, 0 not found)
+enriched 126/126 CVEs (51 KEV, 0 not found)
+```
+
+And this is a story in the digest of that day, which three outlets told under three different headlines:
+
+```
+## 4. Apply mitigations now for this unpatched Windows SMB bug
+score 0.43 | 3 outlet(s): bleepingcomputer, thehackernews, theregister
+- CVE-2026-126983 (CVSS 7.4, EPSS 0.01)
+https://www.theregister.com/security/2026/12/24/apply-mitigations-now-for-this-unpatched-windows-smb-bug/5318418
 ```
 
 Two layers are optional:
@@ -139,11 +154,12 @@ nadezhda watch --config config.yaml
 | `watch.notify_max_items` | `10` | Alerts per cycle; the others wait for the next one |
 | `watchlist` | empty | Vendors, products, or CVE IDs that raise a story's score. A term matches from the start of a word: `sap` finds SAP but not WhatsApp, and `forti` also finds FortiOS |
 | `rank.weights` | news first | The weight of `recency`, `velocity`, `source`, `keyword`, `kev`, `cvss`, and `epss` |
+| `cluster.title_match_threshold` | `5` | How many points the headlines of two outlets must share to count as one story. A name counts 4 and an everyday word 1, and [`learn/01-CONCEPTS.md`](learn/01-CONCEPTS.md#when-two-headlines-tell-one-story) has the whole rule. Raise it if unrelated stories end up together, lower it if one story shows up twice |
 | `cluster.lookback_hours` | `168` | The digest, the TUI, and alerts cover articles published or first fetched in this many hours. An alert that still waits after that expires, and the log says so |
 | `enrich.cache_ttl_hours` | `24` | The age at which a CVE record or an EPSS score is fetched again |
 | `ai.<provider>.model` | one per provider | The model that `ideate` asks, for `qwen`, `openai`, `anthropic`, or `gemini` |
 | `ai.qwen.base_url` | `http://localhost:39847/v1` | Where Ollama answers; `nadezhda ai` finds and saves it |
-| `sources_path` | the seven built-in feeds | Your own feed list, in the format of [`internal/source/sources.yaml`](internal/source/sources.yaml) |
+| `sources_path` | the seven built-in feeds | Your own feed list, in the format of [`internal/source/sources.yaml`](internal/source/sources.yaml). Choose feeds in English, because the clustering tells names from everyday words by an English list |
 | `db_path` | see below | The SQLite database |
 
 [`internal/config/config.go`](internal/config/config.go) has every key and its default. A key it does not know is an error, and so is a config file or a feed list that does not exist.
@@ -164,7 +180,7 @@ This project ships a full teaching track. Read it in order, or jump to what you 
 | [`learn/01-CONCEPTS.md`](learn/01-CONCEPTS.md) | The CVE intelligence stack, clustering as a velocity signal, and the ranking model, grounded in real incidents |
 | [`learn/02-ARCHITECTURE.md`](learn/02-ARCHITECTURE.md) | The pipeline, the package map, the data model, and the design decisions |
 | [`learn/03-IMPLEMENTATION.md`](learn/03-IMPLEMENTATION.md) | A code walkthrough from a feed item to a ranked, enriched cluster |
-| [`learn/04-CHALLENGES.md`](learn/04-CHALLENGES.md) | Extension ideas, from adding a source to replacing the clustering with LSH |
+| [`learn/04-CHALLENGES.md`](learn/04-CHALLENGES.md) | Extension ideas, from adding a source to clustering ten thousand headlines |
 
 ## Architecture
 
@@ -201,7 +217,7 @@ One Go module, no service boundary, no message queue, and no external database. 
           (export)     (browse)       (AI)       (daemon)
 ```
 
-**Design decisions:** the store is `modernc.org/sqlite`, a pure-Go SQLite with no CGO, so the four-platform release binaries fall out of one build and the core needs no database server. Enrichment folds into `scrape` because its sources need no key. It runs last and under a timeout, so a slow or refused CVE lookup never costs you the news, and the next run starts with the CVEs that are still missing. The `watch` daemon is a pure scheduler that imports nothing from the store or the pipeline; the concrete work is injected as a closure, so the loop, the graceful shutdown, and the fail-soft behavior are all unit-tested with a fake clock and no network. Alerts go by fetch time, not publish time, so an advisory published last week but fetched today is new to you, and each alert stays in the store until the webhook has accepted it or its story is older than the lookback.
+**Design decisions:** the store is `modernc.org/sqlite`, a pure-Go SQLite with no CGO, so the four-platform release binaries fall out of one build and the core needs no database server. Enrichment folds into `scrape` because its sources need no key. It runs last and under a timeout, so a slow or refused CVE lookup never costs you the news, and the next run goes on with the CVEs that are still missing. The `watch` daemon is a pure scheduler that imports nothing from the store or the pipeline; the concrete work is injected as a closure, so the loop, the graceful shutdown, and the fail-soft behavior are all unit-tested with a fake clock and no network. Alerts go by fetch time, not publish time, so an advisory published last week but fetched today is new to you, and each alert stays in the store until the webhook has accepted it or its story is older than the lookback.
 
 ## Build and Test
 
@@ -211,7 +227,7 @@ just test        # go test ./...   (19 packages)
 just ollama-up   # stand up the local Qwen runtime in Docker (optional AI)
 ```
 
-Ranking is a pure function pinned to golden-order tests: fixed inputs produce one exact ordering. The keyless CVE client is pinned to a known-answer fixture, Log4Shell (CVE-2021-44228): the CVSS 10.0 score is read out of the CISA-ADP container because the vendor container holds only a placeholder, the weakness resolves to CWE-502, it is KEV-listed, and its EPSS score sits near the top of the scale. The `knownRansomwareCampaignUse` string mapping and the quoted-string EPSS parsing each have a regression test, because both are the quiet kind of bug that decodes wrong with no error. The watch scheduler is tested with a fake ticker a test drives by hand, so its behavior is verified with no clock, no network, and no database.
+Ranking is a pure function pinned to golden-order tests: fixed inputs produce one exact ordering. Clustering is measured against two weeks of real headlines in [`testdata/headlines`](testdata/headlines/december-2026.yaml), each filed by hand under the story it tells. The test fails if two unrelated headlines share a cluster or if fewer stories are recognized, and `go test -v -run TwoWeeks ./internal/cluster` prints the numbers above and the pairs it misses. The keyless CVE client is pinned to a known-answer fixture, Log4Shell (CVE-2021-44228): the CVSS 10.0 score is read out of the CISA-ADP container because the vendor container holds only a placeholder, the weakness resolves to CWE-502, it is KEV-listed, and its EPSS score sits near the top of the scale. The `knownRansomwareCampaignUse` string mapping and the quoted-string EPSS parsing each have a regression test, because both fields are strings where you would expect a boolean and a number. The watch scheduler is tested with a fake ticker a test drives by hand, so its behavior is verified with no clock, no network, and no database.
 
 ## Project Structure
 
@@ -227,8 +243,8 @@ security-news-scraper/
 │   ├── parse/             # RSS/Atom via gofeed, publish date parsing
 │   ├── normalize/         # canonical URLs, HTML and control character stripping, hashing
 │   ├── ingest/            # the fan-out orchestrator, fail-soft per source
-│   ├── cluster/           # union-find clustering by title similarity and shared CVE
-│   ├── cve/               # keyless clients: cvelistV5, CISA KEV, FIRST EPSS (+ optional NVD)
+│   ├── cluster/           # union-find clustering by shared names and shared CVEs
+│   ├── cve/               # keyless clients: cvelistV5, CISA KEV, FIRST EPSS
 │   ├── enrich/            # enrichment orchestration and the TTL cache
 │   ├── rank/              # the pure, deterministic weighted score
 │   ├── store/             # SQLite: connection, migrations, and every typed query
@@ -240,7 +256,7 @@ security-news-scraper/
 │   ├── source/            # the source registry and the embedded sources.yaml
 │   ├── config/            # every tunable, with defaults and validation
 │   └── version/           # the ldflags-injected version string
-├── testdata/              # captured feed and API fixtures, driving the offline tests
+├── testdata/              # captured feeds, API answers, and hand-sorted headlines for the offline tests
 ├── install.sh             # the one-shot curl-able installer
 ├── install_test.go        # runs the installer in a temporary home directory
 ├── learn/                 # the teaching track (public)

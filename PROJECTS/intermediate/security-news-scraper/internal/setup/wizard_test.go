@@ -5,6 +5,7 @@ package setup
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,19 +14,20 @@ import (
 
 func TestWizardAPIProvider(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	const unread = "the wizard needs one key and nothing else\n"
 	var out bytes.Buffer
-	in := strings.NewReader("2\nsk-test-key\n\n")
+	in := strings.NewReader("2\nsk-test-key\n" + unread)
 
 	if err := Run(in, &out); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	path, _ := CredentialsPath()
 	kv, _ := readCredentials(path)
-	if kv[EnvProvider] != ProviderOpenAI || kv["OPENAI_API_KEY"] != "sk-test-key" {
-		t.Errorf("saved = %v, want openai + key", kv)
+	if len(kv) != 2 || kv[EnvProvider] != ProviderOpenAI || kv["OPENAI_API_KEY"] != "sk-test-key" {
+		t.Errorf("saved = %v, want only openai and its key", kv)
 	}
-	if _, ok := kv["NVD_API_KEY"]; ok {
-		t.Error("NVD key should be absent when skipped")
+	if left, _ := io.ReadAll(in); string(left) != unread {
+		t.Errorf("the wizard asked for more than the key:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "OpenAI is ready") {
 		t.Errorf("output missing confirmation:\n%s", out.String())

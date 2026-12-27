@@ -29,7 +29,6 @@ const (
 type Saved struct {
 	Provider string
 	QwenURL  string
-	NVDKey   string
 }
 
 func Load() (Saved, error) {
@@ -51,8 +50,6 @@ func Load() (Saved, error) {
 			saved.Provider = v
 		case EnvQwenURL:
 			saved.QwenURL = v
-		case envNVDKey:
-			saved.NVDKey = v
 		default:
 			if err := os.Setenv(k, v); err != nil {
 				return Saved{}, fmt.Errorf("setup: set %s: %w", k, err)

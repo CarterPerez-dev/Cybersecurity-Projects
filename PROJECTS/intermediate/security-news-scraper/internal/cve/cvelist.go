@@ -76,28 +76,38 @@ func (c *CVEListClient) Fetch(ctx context.Context, cveID string) (CoreResult, er
 	}
 
 	var rec cvelistRecord
-	for attempt := 0; attempt <= cvelistMaxRetries; attempt++ {
-		if attempt > 0 {
-			if err := sleep(ctx, c.backoffBase*time.Duration(1<<(attempt-1))); err != nil {
-				return CoreResult{}, err
-			}
-		}
+	var breaks time.Duration
+	for attempt := 0; ; attempt++ {
 		if err := waitTurn(ctx, c.limiter); err != nil {
 			return CoreResult{}, err
 		}
 		_, err := getJSON(ctx, c.http, endpoint, nil, &rec)
 		if err == nil {
+			if rec.CVEMetadata.CveID != cveID {
+				return CoreResult{}, fmt.Errorf("cve: %s is not the record of %s", shorten(endpoint), cveID)
+			}
 			return rec.toResult(), nil
 		}
 		var se *statusError
 		if errors.As(err, &se) && se.code == http.StatusNotFound {
 			return CoreResult{Found: false}, nil
 		}
-		if !retriable(err) || attempt == cvelistMaxRetries {
+		pause := requestedBreak(err)
+		if pause > maxBreak-breaks {
+			return CoreResult{}, breakError{err}
+		}
+		breaks += pause
+		askAgain := retriable(err) && attempt < cvelistMaxRetries
+		if askAgain {
+			pause = max(pause, c.backoffBase<<attempt)
+		}
+		if err := sleep(ctx, pause); err != nil {
+			return CoreResult{}, err
+		}
+		if !askAgain {
 			return CoreResult{}, err
 		}
 	}
-	return CoreResult{Found: false}, nil
 }
 
 func (c *CVEListClient) recordURL(cveID string) (string, error) {
@@ -115,6 +125,7 @@ func (c *CVEListClient) recordURL(cveID string) (string, error) {
 
 type cvelistRecord struct {
 	CVEMetadata struct {
+		CveID         string `json:"cveId"`
 		DatePublished string `json:"datePublished"`
 		DateUpdated   string `json:"dateUpdated"`
 	} `json:"cveMetadata"`

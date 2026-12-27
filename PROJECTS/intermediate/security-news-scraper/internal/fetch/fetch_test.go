@@ -6,11 +6,13 @@ package fetch
 import (
 	"context"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -202,6 +204,29 @@ func TestTimeoutIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestErrorStatusIsRetriedWithoutWaitingForTheRestOfTheAnswer(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) > 1 {
+			_, _ = io.WriteString(w, "<rss>")
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "<html>")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	c := testClient()
+	c.http.Timeout = 0
+	res, err := c.Fetch(ctx, Request{URL: srv.URL})
+	if err != nil || string(res.Body) != "<rss>" {
+		t.Errorf("body = %q, %v; want the feed from the second request", res.Body, err)
+	}
+}
+
 func TestBrokenBodyIsRetried(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -218,25 +243,56 @@ func TestBrokenBodyIsRetried(t *testing.T) {
 }
 
 func TestRetryAfterParsing(t *testing.T) {
-	cases := []struct {
-		header string
-		want   time.Duration
-	}{
-		{"", 0},
-		{"5", 5 * time.Second},
-		{"0", 0},
-		{"-3", 0},
-		{"9999", maxRetryAfter},
-		{"garbage", 0},
-	}
-	for _, tc := range cases {
-		resp := &http.Response{Header: http.Header{}}
-		if tc.header != "" {
-			resp.Header.Set(headerRetryAfter, tc.header)
+	synctest.Test(t, func(t *testing.T) {
+		date := func(ahead time.Duration) string { return time.Now().Add(ahead).UTC().Format(http.TimeFormat) }
+		cases := []struct {
+			header string
+			want   time.Duration
+		}{
+			{"", 0},
+			{"5", 5 * time.Second},
+			{"0", 0},
+			{"-3", 0},
+			{"9999", 9999 * time.Second},
+			{"99999999999999", math.MaxInt32 * time.Second},
+			{"-99999999999999", 0},
+			{"garbage", 0},
+			{date(2 * time.Hour), 2 * time.Hour},
+			{date(-time.Minute), 0},
 		}
-		if got := retryAfter(resp); got != tc.want {
-			t.Errorf("retryAfter(%q) = %s, want %s", tc.header, got, tc.want)
+		for _, tc := range cases {
+			if got := RetryAfter(http.Header{headerRetryAfter: {tc.header}}); got != tc.want {
+				t.Errorf("RetryAfter(%q) = %s, want %s", tc.header, got, tc.want)
+			}
 		}
+	})
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (t transport) RoundTrip(req *http.Request) (*http.Response, error) { return t(req) }
+
+func TestRetryWaitsAsLongAsTheServerAsksButAtMostAMinute(t *testing.T) {
+	for asked, want := range map[string]time.Duration{
+		"20":   20 * time.Second,
+		"3600": time.Minute,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			begin := time.Now()
+			c := testClient()
+			c.http.Transport = transport(func(req *http.Request) (*http.Response, error) {
+				resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}
+				if time.Since(begin) == 0 {
+					resp.StatusCode = http.StatusTooManyRequests
+					resp.Header.Set(headerRetryAfter, asked)
+				}
+				return resp, nil
+			})
+			_, err := c.Fetch(t.Context(), Request{URL: "https://news.example/feed"})
+			if waited := time.Since(begin); err != nil || waited != want {
+				t.Errorf("Retry-After %s: the retry came after %s, %v; want it after %s", asked, waited, err, want)
+			}
+		})
 	}
 }
 

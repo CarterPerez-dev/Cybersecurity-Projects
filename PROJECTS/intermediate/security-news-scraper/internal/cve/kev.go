@@ -58,15 +58,18 @@ func (c *KEVClient) Fetch(ctx context.Context) (KEVCatalog, error) {
 		}
 		return KEVCatalog{}, err
 	}
-	if raw.Vulnerabilities == nil {
-		return KEVCatalog{}, fmt.Errorf("cve: %s has no list of vulnerabilities", c.baseURL)
-	}
 	entries := make(map[string]KEVEntry, len(raw.Vulnerabilities))
 	for _, v := range raw.Vulnerabilities {
+		if v.CveID == "" {
+			continue
+		}
 		entries[v.CveID] = KEVEntry{
 			DateAdded:  v.DateAdded,
 			Ransomware: v.KnownRansomwareCampaignUse == kevRansomwareKnown,
 		}
+	}
+	if len(entries) == 0 {
+		return KEVCatalog{}, fmt.Errorf("cve: %s lists no vulnerabilities", c.baseURL)
 	}
 	c.last = KEVCatalog{Version: raw.CatalogVersion, Released: raw.DateReleased, Entries: entries}
 	c.validators = conditional(header)

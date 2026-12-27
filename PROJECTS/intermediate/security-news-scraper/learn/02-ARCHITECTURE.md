@@ -70,8 +70,8 @@ Each `internal` package has one job and a small exported surface.
 | `parse` | RSS and Atom via gofeed, publish date parsing. |
 | `normalize` | Canonical URL, HTML stripping, control character removal, and the hashes of URL and title. |
 | `ingest` | The fan out orchestrator. Fail soft per source, dedup on insert. |
-| `cluster` | Union find clustering by title similarity and shared CVE. |
-| `cve` | The keyless CVE clients: CVE list, KEV, EPSS, and the optional NVD. |
+| `cluster` | Union find clustering by shared names and shared CVEs. |
+| `cve` | The keyless CVE clients: CVE list, KEV, and EPSS. |
 | `enrich` | Enrichment orchestration and the TTL cache. |
 | `rank` | The pure, deterministic scoring model. |
 | `store` | SQLite: connection, migrations, and every typed query. |
@@ -95,17 +95,41 @@ A pure Go driver does not make the binary static on its own. When a C compiler i
 
 ### Keyless enrichment, folded into scrape
 
-The NVD API without a key is rate limited to five requests per thirty seconds, and you do not want that throttle on the news path. The CVE Program's cvelistV5 records need no key, and the client asks for up to fifteen of them per second, which is fast enough to fold enrichment directly into `scrape`. The default flow is one command, `scrape`, then `tui`. The records are plain files on GitHub, and GitHub limits how much one address can download without signing in, so a lookup can still be refused and the code has to expect that.
+The CVE Program's cvelistV5 records need no key, and the client asks for up to fifteen of them per second, which is fast enough to fold enrichment directly into `scrape`. The NVD API is not used. It allows five requests per thirty seconds without a key, and [01-CONCEPTS.md](./01-CONCEPTS.md) explains why it has little to add. The default flow is one command, `scrape`, then `tui`. The records are plain files on GitHub, and GitHub limits how much one address can download without signing in, so a lookup can still be refused and the code has to expect that.
 
 Enrichment inside `scrape` runs best effort under a five minute timeout, and its errors are non fatal. If the CVE list endpoint is down, the news still ingests, clusters, and ranks; you simply get less CVE detail that run. The news path never blocks or fails on enrichment, because the news is the product.
 
 The three sources go stale in different ways, so each has its own rule and writes only its own columns:
 
 - **KEV** is compared with every stored CVE on every run, because a CVE can be listed months after its record was cached. The catalog is one download, and only the rows that changed are written. If the download fails, enrichment stops there and every flag stays as it was.
-- **EPSS** scores are asked for in batches of a hundred and carry their own timestamp, `epss_at`. A batch that fails is due again in the next run, and the other batches are not affected.
-- **CVE records** are fetched one at a time. CVEs that were never looked up go first, then the ones with the oldest data, so when the five minutes run out the next run continues where this one stopped.
+- **EPSS** scores are asked for in batches of a hundred and carry their own timestamp, `epss_at`.
+- **CVE records** are fetched one at a time. CVEs that were never looked up go first, then the ones whose last lookup is the longest ago, so when the five minutes run out the next run continues where this one stopped.
 
-A failed lookup leaves that one CVE due and never erases what the store already has. The command prints how many lookups failed and the first error, so a source that refuses everything does not look like a quiet day.
+### One bad record does not hold up the others
+
+A failed lookup erases nothing, and the CVE is due again in the next run. That leaves the question of when to stop. Asking a source that is down for every other CVE would keep you waiting for minutes, so after three failures in a row the run gives up on it and leaves the rest for the next one. It gives up at once when an EPSS request gets no answer in time, because every further batch could cost another 25 seconds, and when a source asks for a break of more than a minute, because it would refuse the next lookup as well.
+
+This rule has a trap. A lookup can also fail every time because something is wrong with that one record. If every run began with the same three of them, or with one that always brings a request for a long break, no run would ever reach the other CVEs. So the store remembers a failure until an answer arrives, in `lookup_failed_at` and `epss_failed_at`, and that changes what happens in the next run:
+
+- **CVE records.** A failed lookup counts as a lookup, so the CVE goes to the end of the queue. And a CVE that fails again says nothing about the CVE List. If the third failure in a row is such a CVE, the run goes on, but without the others that failed the last time. Long breaks aside, three bad records can therefore end one run early, and after that they no longer hold up a CVE that has never failed. One that has failed as well, for example during an outage, may have to wait one more run for every three bad records.
+- **EPSS scores.** The CVEs of a failed batch come after all the others, split into ten smaller batches. A CVE that spoils every batch it is in is therefore alone after a few runs, and the others have their scores.
+
+For each source, the commands print how many CVEs wait for the next run, how many lookups failed, and the last error, so a source that refuses everything does not look like a quiet day. An earlier error may be about a single record, but if the run gave up on the source, the last one is the reason:
+
+```
+enriched 0/6 CVEs (0 KEV, 0 not found)
+  6 CVE records wait for the next run, 3 lookups failed, last: cve: GET https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/2026/1xxx/CVE-2026-1003.json: status 403
+```
+
+An error of the database is a different matter. It ends the run, because the next answer could not be stored either. `enrich` exits with that error, and `scrape` and `watch` print it.
+
+### Status 200 does not mean success
+
+The status code alone does not tell whether a lookup worked. A provider that starts to ask for a key may answer 200 with `{"error":"an API key is required"}`, and to a JSON decoder that is an empty result, not an error. So each client checks that the one thing it asked for is there: a list of vulnerabilities, a list of scores, a record with the ID it wanted.
+
+A list that is there needs a second look, because an error message can come with an empty list or inside one. The KEV catalog has more than 1,800 entries, so the KEV client refuses a list without a single CVE ID in it. EPSS does answer with an empty list, when it has no score for a CVE yet. But it also repeats the status in the body, as `"status-code": 200`, and the EPSS client accepts an empty list only next to that number.
+
+A feed is held to the same rule. Without items it still has to say what it is, with a title, a link, or a description, or as a JSON feed with its version. A quiet feed passes that check, and an error message does not.
 
 ### The daemon knows nothing about the work
 
@@ -158,8 +182,10 @@ cves(id TEXT PRIMARY KEY,
      description,
      cvss_score, cvss_version, cvss_severity, cvss_vector,   -- score nullable
      cwe, is_kev, kev_date_added, kev_ransomware,
-     epss, epss_percentile, epss_at, nvd_published, nvd_modified,
-     enriched_at, enrich_status)
+     epss, epss_percentile, epss_at,
+     nvd_published, nvd_modified,                            -- dates of the CVE record
+     enriched_at, enrich_status,
+     lookup_failed_at, epss_failed_at)                       -- 0 once an answer arrived
 article_cves(article_id, cve_id)                             -- many to many
 clusters(id, cluster_key, first_seen, last_seen, size)       -- rebuilt by every scrape
 cluster_members(cluster_id, article_id)
@@ -199,10 +225,10 @@ Trace one item end to end.
 
 ## Performance and security considerations
 
-- **Politeness is enforced, not optional.** Every fetch is rate limited per host, uses conditional GET so an unchanged feed costs one cheap 304, and carries an honest User-Agent. A retry honors `Retry-After` and never retries a timeout or a cancellation.
+- **Politeness is enforced, not optional.** Every request to a feed or a CVE source carries an honest User-Agent, `fetch.user_agent` in the config file. For feeds, a host gets at most one request every two seconds, a conditional GET makes an unchanged feed cost one cheap 304, and a retry honors `Retry-After`. The CVE List gets at most fifteen requests per second and EPSS five. A record is asked for up to twice more, after one and after two seconds, if the server answers with a 429 or an error of its own, or if the connection breaks. If the answer says how long to wait, in a `Retry-After`, the client waits at least that long before it asks for this record or the next one. A source that wants more than a minute, for one record or for one batch of scores, is not asked again in the same run. A request that timed out or was cancelled is never repeated within a run.
 - **Credentials are handled carefully.** The AI wizard writes keys to `~/.config/nadezhda/credentials` with `0600` permissions, using a temp file and atomic rename so an existing file's permissions are tightened rather than left as they were. A shell exported key always wins over the file, and the file loader only accepts key names on an allowlist, which blocks a tampered credentials file from injecting something like `LD_PRELOAD` into the process environment.
 - **The webhook address is a secret.** Whoever knows the address of a Slack or Discord webhook can post to its channel. Go puts the full URL into every `url.Error`, so `WithoutURL` in `internal/watch` takes it out before the error reaches the log, and the messages about an invalid `webhook_url` do not repeat the value.
-- **Work is bounded.** A response is read up to 16 MiB and a feed up to its newest 1,000 items. Clustering compares every pair of articles, so without a limit one oversized feed would keep every scrape of the week busy. Storing and clustering also stop when the context is cancelled, which is what makes Ctrl-C work in the middle of a run.
+- **Work is bounded.** A feed is read up to 16 MiB and up to its newest 1,000 items, and an answer to a CVE lookup up to 32 MiB. Clustering compares every pair of articles, so without a limit one oversized feed would keep every scrape of the week busy. For the same reason it reads only the first 100 words of a title, which is plenty, because a headline rarely has more than 20. Storing and clustering also stop when the context is cancelled, which is what makes Ctrl-C work in the middle of a run.
 - **Text from outside is cleaned before it is stored.** Feed titles, authors, and summaries, CVE records, and AI answers lose their control characters and bidirectional overrides on the way in. Without that, a headline could carry an escape sequence that rewrites your screen or your clipboard the moment `list` prints it.
 - **The AI clients and the webhook client do not follow redirects.** A redirect could leak an `x-api-key` header to an unintended host. For the webhook the risk is a false success: Go repeats a redirected POST as a GET after a 301, 302, or 303, and the page at the other end would answer 200 to an alert it never received.
 - **Subprocess environments are sanitized.** The "open in browser" action in the TUI launches a child process with a scrubbed environment, not the full one, so a secret in the parent process is not handed to the browser launcher.
