@@ -33,6 +33,7 @@ Unlike simple `dig` or `nslookup` wrappers, this project implements concurrent a
 - Domain registration details
 - Registrar information, creation dates, expiration dates
 - Name server information
+- Asks over RDAP, the successor of WHOIS, and over WHOIS where a registry has no RDAP
 
 ## Why This Matters for Security
 
@@ -65,7 +66,7 @@ Terminal Display
 
 The architecture separates concerns cleanly:
 - **CLI layer**: User interaction, argument parsing (`cli.py`)
-- **Resolution layer**: DNS protocol operations (`resolver.py`)
+- **Resolution layer**: DNS protocol operations (`resolver.py`) and domain registrations (`rdap_lookup.py` and `whois_lookup.py`)
 - **Presentation layer**: Output formatting (`output.py`)
 
 ## Learning Path
@@ -76,7 +77,8 @@ This project teaches:
 3. **CLI Design**: Building professional command-line tools with Typer
 4. **Error Handling**: Network timeouts, NXDOMAIN, SERVFAIL responses
 5. **Data Structures**: Modeling DNS records cleanly
-6. **Security Mindset**: Thinking like both defender and attacker
+6. **Reading Untrusted JSON**: Taking what is usable out of a reply that a stranger wrote
+7. **Security Mindset**: Thinking like both defender and attacker
 
 ## Quick Start Examples
 ```bash
@@ -92,6 +94,9 @@ dnslookup trace example.com
 # Reverse lookup to find hostname
 dnslookup reverse 8.8.8.8
 
+# Who registered a domain, and until when
+dnslookup whois example.com
+
 # Batch reconnaissance
 echo "example.com" > domains.txt
 echo "example.org" >> domains.txt
@@ -105,15 +110,16 @@ dnslookup batch domains.txt --output results.json
 | `resolver.py` | Core DNS logic | ~550 |
 | `cli.py` | Command interface | ~500 |
 | `output.py` | Terminal formatting | ~500 |
-| `whois_lookup.py` | WHOIS operations | ~275 |
+| `rdap_lookup.py` | Registration lookup over RDAP | ~550 |
+| `whois_lookup.py` | WHOIS operations and the output of both | ~500 |
 
 ## Security Features
 
-- **No cache of its own**: Every run asks again. The resolver it asks can still answer from its cache, and only `trace` goes to the zone's own servers
+- **No cache of its own**: Every run asks again, and nothing that you look up is stored. The resolver it asks can still answer from its cache, and only `trace` goes to the zone's own servers. The one file kept is IANA's public list of RDAP servers
 - **Custom nameserver support**: Test against specific DNS servers, even if the system has no working one
 - **Timeout controls**: Prevents hanging on unresponsive servers
 - **Error transparency**: Shows exactly what failed and why, and exits with a non-zero code
-- **Untrusted text stays text**: Records and WHOIS fields are shown as they are. They are never read as markup, and a control character is shown as its escape code instead of being sent to the terminal
+- **Untrusted text stays text**: Records and registration data are shown as they are. They are never read as markup, and a control character is shown as its escape code instead of being sent to the terminal
 - **The name you typed**: International names are encoded the way browsers do it, so a lookalike domain is not confused with the original
 
 ## What You'll Build On

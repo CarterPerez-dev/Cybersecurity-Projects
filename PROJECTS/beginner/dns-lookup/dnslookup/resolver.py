@@ -23,7 +23,6 @@ such as emoji, and never for a name with a character that it would replace.
 Key exports:
   RecordType - StrEnum of supported record types (A, AAAA, MX, NS, TXT, CNAME, SOA, PTR)
   ALL_RECORD_TYPES - Default list used by forward lookups (excludes PTR)
-  IDNA_2003_REPLACED - Characters that make a different name under IDNA 2003
   DNSRecord - Single record with type, value, TTL, and optional priority
   DNSResult - Full lookup result with records, errors, timing, and nameserver
   TraceHop - One server asked during a trace with zone, IP, and response summary
@@ -31,6 +30,7 @@ Key exports:
   name_text() - Formats a name without its final dot
   parse_name() - Turns a typed domain into the name that goes into a query
   is_record_type() - Tells whether a trace can ask for a record type
+  error_text() - Describes why a lookup failed
   lookup() - Async forward lookup for one domain across multiple record types
   reverse_lookup() - Async PTR record lookup for an IP address
   trace_dns() - Synchronous DNS trace from root servers to authoritative servers
@@ -39,7 +39,8 @@ Key exports:
 Connects to:
   cli.py - all public functions and constants imported here
   output.py - DNSResult, TraceResult, RecordType imported for display formatting
-  whois_lookup.py - parse_name(), name_text(), IDNA_2003_REPLACED imported there
+  whois_lookup.py - parse_name() imported there
+  rdap_lookup.py - name_text() and error_text() imported there
 """
 
 from __future__ import annotations

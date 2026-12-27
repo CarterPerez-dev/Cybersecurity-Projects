@@ -575,22 +575,331 @@ def results_to_json(results: list[DNSResult] | DNSResult) -> str:
 **Single vs batch output:**
 `query` prints one object, `{ domain, records, ... }`, and `batch` prints an array, `[{ domain, records, ... }, ...]`. What decides is the type of the argument and not the number of results. A batch of one domain is still an array of one element. If its shape depended on the length of the list, a script that loops over the results would work for months and break on the day the list has a single line.
 
+## RDAP Implementation
+
+The `whois` command calls `lookup_registration()` in `rdap_lookup.py`. `01-CONCEPTS.md` explains what RDAP is and why it is asked before WHOIS. This section walks through the code.
+
+### One Lookup, Two Services (`lookup_registration()` in `rdap_lookup.py`)
+```python
+def lookup_registration(domain: str) -> WhoisResult:
+    problem = None
+
+    try:
+        host, address = typed_host(domain)
+        registered, customer = registered_name(host)
+        name = name_text(registered)
+        result = lookup_rdap(name)
+    except dns.exception.DNSException as e:
+        # Not a valid name, or an IP address without one, so no registry is asked
+        return WhoisResult(domain=domain, error=error_text(e))
+    except RdapError as e:
+        result, problem = None, str(e)
+
+    if result is None:
+        result = lookup_whois(name)
+        if result is None:
+            error = problem or f"No RDAP or WHOIS server is known for {name}"
+            result = WhoisResult(domain=domain, error=error)
+        elif result.error and problem:
+            result.error = f"{problem}. WHOIS: {result.error}"
+
+    notes = []
+    if (address or customer) and not result.error:
+        notes.append(f"This is the registration of {name}.")
+    if address:
+        notes.append(
+            f"The host name of {address} is {name_text(host)}, "
+            "and whoever runs the address chooses that name."
+        )
+    if customer and not result.error:
+        notes.append(f"{name_text(customer)} can belong to somebody else.")
+    if notes:
+        result.warnings.append(" ".join(notes))
+
+    result.domain = domain
+    return result
+```
+
+`lookup_rdap()` can end in three ways, and only one of them is final:
+
+| What happened | What comes back | Next step |
+|---------------|-----------------|-----------|
+| The server answered, even if it has no record of the domain | A `WhoisResult` | Done |
+| IANA lists no server for the ending | `None` | Ask WHOIS |
+| The server gave no usable answer | An `RdapError` with the reason | Ask WHOIS |
+
+The reason is kept until WHOIS has had its turn. If WHOIS delivers, nobody needs to know that it took a second attempt. If it fails too, the user sees both reasons, because "429 Too Many Requests" and "Connection refused" call for different actions.
+
+`lookup_whois()` returns `None` as well if no server is known. Only `lookup_registration()` knows how RDAP went before that, so it finds the words: the reason from RDAP if there is one, or else that neither service has a server for this ending.
+
+What comes back can be the registration of somebody else. Both `my-site.pages.dev` and an IP address with that host name lead to the registration of `pages.dev`. Nothing else in the output says so, and that is what the notes at the end are for.
+
+After an error there is no registration to explain, so only the host of an IP address is still named. The registry of `.io` says "Domain not found." and leaves out which domain it means. Whoever typed an address could not tell from that what was looked up.
+
+### Reading What Was Typed (`typed_host()` in `whois_lookup.py`)
+```python
+URL_HOST = re.compile(r"(?:[^/?#]*://)?(?:[^/?#]*@)?(\[[^]]*]|[^/?#:]*)")
+
+host = domain.strip().lstrip(".").replace("\\", "/")
+if not dns.inet.is_address(host) and (match := URL_HOST.match(host)):
+    host = match[1].strip("[]")
+
+if dns.inet.is_address(host):
+    return dns.resolver.resolve_address(host)[0].target, host
+
+return parse_name(host), None
+```
+
+People paste what they have, for example a link from a suspicious mail. White space around it goes first, because a copied line often ends with a line break. So does a dot in front, as in `.example.com`, which browsers show for a cookie that is valid for a domain and everything below it.
+
+The pattern skips the scheme and a user name, and it stops at the first character that ends a host: a slash, a question mark, a hash, or the colon before a port. Neither of the skipped parts may contain a slash, a question mark, or a hash. Otherwise `example.com/?next=https://other.example/` would lead to the wrong domain.
+
+A backslash ends the host as well, because browsers read it as a slash. Whoever writes such a mail can make use of that: `https://evil.example\@google.com/` looks like a link to Google, and it opens `evil.example`. So every backslash becomes a slash before the pattern is used. Without this step, everything in front of the `@` would count as a user name, and the tool would show the registration of `google.com`.
+
+If you want to try this link, put it in single quotes. The tool then says that it knows no server for `evil.example`, because `.example` is not a real ending. Without the quotes, the shell drops the backslash, and the tool gets a link that does lead to Google.
+
+An IPv6 address is full of colons, so an address is recognized before the pattern is used, and in a URL by its brackets. A registry for domains knows nothing about IP addresses. DNS does: the PTR record of `8.8.8.8` holds the name `dns.google`, and that is looked up like any other. The address is returned with it, because the output has to say where the name came from.
+
+`urllib.parse.urlsplit()` can take a URL apart too. It finds no host in `example.com:443`, though, because it needs the `//` in front of it. And for the link with the backslash, it says `google.com`.
+
+### The Registered Part of a Name (`registered_name()` in `whois_lookup.py`)
+```python
+registries, companies = public_suffixes()
+has_customers = ".".join(labels) in companies
+customer = None
+
+for i in range(len(labels)):
+    suffix = ".".join(labels[i:])
+    if f"!{suffix}" in registries:
+        return dns.name.Name(name.labels[i:]), customer
+
+    rules = {suffix, ".".join([ANY_LABEL, *labels[i + 1:]])}
+    below_suffix = dns.name.Name(name.labels[max(i - 1, 0):])
+    if rules & registries:
+        return below_suffix, customer
+    if rules & companies and customer is None and not has_customers:
+        customer = below_suffix
+```
+
+`python-whois` brings a copy of the Public Suffix List, and `public_suffixes()` splits it into its two parts: the endings of registries, and the domains of companies that have customers below them.
+
+The loop drops one label after the other from the left until the rest is an ending: `www.bbc.co.uk`, `bbc.co.uk`, `co.uk`. The list has a rule for `co.uk`, so the name one step before it was registered.
+
+Two kinds of rules need care. `*.sch.uk` makes an ending of every name directly below `sch.uk`, because British schools register below their county. `!www.ck` is an exception from `*.ck`. If an ending is newer than the list, only the rule `*` fits, which stands for any last label. Then the last two labels are taken.
+
+On the way to the ending, the loop may come across a domain with customers. For `www.my-site.pages.dev` that is `pages.dev`, and `my-site.pages.dev` is the name of the customer. The loop remembers it and goes on, because only `.dev` has a registry that can be asked. If the typed name has customers itself, as `s3.amazonaws.com` does, it still belongs to the company, and nothing is remembered.
+
+`public_suffixes()` adds `pp.ua` to the first part, so a name below it stays whole. `find_server()` has no RDAP server for such a name, and `python-whois` sends it to `whois.pp.ua`.
+
+The list is written in Unicode, and it holds `公司.cn` in Chinese. So the labels are decoded before they are compared, even if they were typed in their encoded form. What is returned is still cut out of the original name, so nothing can get lost on the way there and back. Some labels start with `xn--` and stand for nothing. `unicode_label()` keeps them as they are, because a strange subdomain is no reason to refuse the domain it belongs to.
+
+### Finding the Server (`find_server()` and `load_services()` in `rdap_lookup.py`)
+
+IANA's list puts endings and servers into pairs. This is what it looks like, shortened to two of them:
+```json
+{
+  "services": [
+    [["com"], ["https://rdap.verisign.com/com/v1/"]],
+    [["app", "dev", "page"], ["https://pubapi.registry.google/rdap/"]]
+  ]
+}
+```
+
+`find_server()` tries the longest ending of a name first, as RFC 9224 demands, and only accepts an address with HTTPS.
+
+The list is the same for every lookup and has more than 70 KB, so the RFC asks clients to keep a copy and to look at the `Expires` header to see how long. `load_services()` follows three rules:
+
+1. A copy that has not expired is used, and IANA is not asked
+2. Otherwise the list is loaded from IANA and saved
+3. If IANA is out of reach, an expired copy is better than none, because servers seldom move
+
+`read_copy()` treats a damaged file like a missing one, and `save_copy()` ignores a folder that it cannot write to. The worst that can happen is one more request.
+
+### Asking a Server (`fetch()` and `load_json()` in `rdap_lookup.py`)
+```python
+def fetch(url: str, redirects: RedirectHandler) -> tuple[bytes, Message]:
+    request = urllib.request.Request(url, headers=REQUEST_HEADERS)
+    with https_opener(redirects).open(request, timeout=TIMEOUT) as reply:
+        return reply.read(MAX_REPLY_SIZE), reply.headers
+
+
+def load_json(url: str) -> tuple[Any, Message, str]:
+    redirects = RedirectHandler(url)
+    try:
+        body, headers = in_time(fetch, url, redirects)
+    except urllib.error.HTTPError as e:
+        e.close()
+        error_class = NotFoundError if is_missing_record(e) else RdapError
+        raise error_class(redirects.url, http_error_text(e)) from e
+    except (OSError, HTTPException, ValueError) as e:
+        reason = e.reason if isinstance(e, urllib.error.URLError) else e
+        raise RdapError(redirects.url, str(reason)) from e
+
+    try:
+        return json.loads(body), headers, redirects.url
+    except (ValueError, RecursionError) as e:
+        raise RdapError(redirects.url, "it sent no JSON") from e
+```
+
+Whatever goes wrong becomes an `RdapError`, so the callers have one kind of failure to deal with. That includes building the request, which is why `fetch()` does it too. The address can come out of a record, and Python already refuses `https://[` before anything is sent.
+
+**Status codes:** 404 gets an exception class of its own, because "I have no record of this domain" is an answer and every other error is not. `lookup_rdap()` turns it into an error that names the server. A busy server sends 429 and often a `Retry-After` header. `http_error_text()` passes that on: "429 Too Many Requests, try again in 60 seconds".
+
+Any web server sends a 404 for an address that it does not have. If a registry moves its RDAP server while the copy of IANA's list still has the old address, that 404 says nothing about the domain. `is_missing_record()` tells the two apart:
+```python
+media_type = error.headers.get("Content-Type", RDAP_TYPE)
+return error.code == HTTPStatus.NOT_FOUND and JSON in media_type.lower()
+```
+
+RFC 7480 lets an RDAP server send a 404 without any text, so a missing header is no reason for doubt. If there is a text, it has to be JSON. A page in HTML makes the 404 an error like any other, and WHOIS is asked.
+
+**Hostile replies:** A server can send more than anyone wants to read. `MAX_REPLY_SIZE` cuts the reply off, and what is left is not valid JSON. A server can also send 100,000 opening brackets. Python's JSON parser gives up on those with a `RecursionError`, which is not a `ValueError`.
+
+### Following a Redirect (`RedirectHandler` in `rdap_lookup.py`)
+```python
+class RedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    def https_request(self, req: urllib.request.Request) -> urllib.request.Request:
+        self.url = req.full_url
+        return req
+
+    def http_error_302(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+    ) -> Any:
+        fp.close()
+        address = headers.get("Location")
+        if address and urljoin(req.full_url, address).startswith(SECURE_SCHEME):
+            return super().http_error_302(req, fp, code, msg, headers)
+
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+```
+
+You can see a redirect with `www.gov.uk`: Nominet sends you on from its address for `.uk` to the one for `gov.uk`. `urllib` can follow it alone, and this class changes three things.
+
+**It notes who is asked.** `urllib` calls `https_request()` before every request over HTTPS, the first one and each that a redirect leads to. So `redirects.url` in `load_json()` is always the address of the server that was asked last, and that is the one to name in an error. A redirect can lead to the server of another company (RFC 7480, section 5.2). If that server is down, the one before it has still done its part, and a complaint about it would go to the wrong place.
+
+**The text of a redirect is not read.** `urllib` would read all of it before it moves on, without a limit. The class closes the reply first.
+
+**A redirect is only followed to HTTPS.** `None` means that this handler has no answer, and `urllib` then raises an exception for the reply as it is. `http_error_text()` makes "302 Found, which leads to http://..." of it.
+
+It would not be enough to leave the part for plain HTTP out of the client, as `https_opener()` does. If the system names a proxy for HTTP, and the connection to that proxy is encrypted, `urllib` hands the request to it. The proxy then loads the page without encryption.
+
+A server can choose between five status codes for a redirect. `urllib` looks for a method with the number in its name, so all five names stand for the same method.
+
+### A Deadline for the Whole Reply (`in_time()` in `whois_lookup.py`)
+```python
+def in_time[T](action: Callable[..., T], *args: Any, **options: Any) -> T:
+    outcome: Future[T] = Future()
+
+    def run() -> None:
+        try:
+            outcome.set_result(action(*args, **options))
+        except BaseException as e:
+            outcome.set_exception(e)
+
+    thread = Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(DEADLINE)
+    if thread.is_alive():
+        raise TimeoutError(f"no complete reply within {DEADLINE:g} seconds")
+
+    return outcome.result()
+```
+
+`timeout=TIMEOUT` looks like a limit for the request, and it is not. It is a limit for the socket, which starts to count again with every byte that arrives. A server that sends one byte every nine seconds is never silent for ten seconds, and it can keep a client busy for days. It can do that in the headers, in the body, or in a redirect. The timeout that `python-whois` sets is of the same kind, so WHOIS goes through `in_time()` too.
+
+The action runs in a thread, and `join()` waits for this thread with a limit that no server can reset. If the time is over, the lookup goes on without it. A thread cannot be stopped from outside. This one keeps reading until the program ends, and `daemon=True` makes sure that the program does not wait for it.
+
+The `Future` carries the outcome from one thread to the other. An exception that was raised in the thread is raised again by `result()`, so `load_json()` sees a refused connection exactly as if there were no thread. If the deadline is over, the thread returns nothing. That is why `load_json()` creates the `RedirectHandler` and not `fetch()`: it can still read which server was asked last.
+
+`TIMEOUT` still has a purpose: a dead server with one address is given up after 10 seconds and not after 30. If the server has several addresses, Python tries one after the other and gives each of them 10 seconds. So a dead server with two addresses takes 20 seconds, and one with four is stopped by the deadline after 30.
+
+### Reading a Record (`read_contact()` in `rdap_lookup.py`)
+```python
+for contact in read_list(record, "entities"):
+    match contact:
+        case {"roles": [*roles], "vcardArray": [_, [*card]]} if role in roles:
+            return read_card(card)
+        case {"roles": [*roles], "handle": str(handle)} if role in roles:
+            return Contact(handle=handle.strip() or None)
+```
+
+JSON from a server can have any form. A member can be missing, `null`, or a text where a list should be, and an access such as `contact["roles"]` fails in more than one way. A `case` describes the form that is expected. Whatever does not have it is skipped, and the rest of the record is still shown.
+
+The second `case` is for a contact without a card, which has only an identifier (`handle`). WHOIS replies can look like that too: the ones for `.cz` name the registrar as `REG-` and a short name. A `Contact` keeps the identifier apart from the name, and `lookup_rdap()` shows it only if there is no name.
+
+**Contact cards:** Names and addresses come as a jCard (RFC 7095), which is a list of lists:
+```json
+["vcard", [
+  ["version", {}, "text", "4.0"],
+  ["fn", {}, "text", "Jane Doe"],
+  ["org", {"type": "work"}, "text", "Example Company"],
+  ["adr", {"cc": "US"}, "text", ["", "", "1 Example Road", "Example City", "", "10001", ""]]
+]]
+```
+
+`read_card()` prefers the company (`org`) to the person (`fn`), like the WHOIS part of the tool. The country is a code (`cc`) or the last part of the address. A hidden name arrives as an empty text, or as one with nothing but a space in it. Every text is therefore stripped before it is tested. A space counts as true in Python, and the table would show a registrant without a name.
+
+**Statuses:** RFC 8056 made the RDAP names out of the older ones by splitting them into words: `clientHold` became `client hold`. `whois_status()` puts them together again, so it also works for a status that only one registry has, such as `server recover prohibited` for `.fr`. The one name that does not follow the pattern is `active`, which WHOIS calls `ok`. The link to ICANN's page is only added if that page explains the status.
+
+### Asking the Registrar (`find_registrant()` in `rdap_lookup.py`)
+```python
+known = read_contact(record, "registrant")
+url = registrar_url(record)
+if not url or (known.name and known.country):
+    return known, []
+
+try:
+    other = read_contact(load_record(url), "registrant")
+except RdapError as e:
+    return known, [f"{REGISTRANT_WARNING} {e}"]
+
+registrant = Contact(
+    name=known.name or other.name,
+    country=known.country or other.country,
+    handle=known.handle or other.handle,
+)
+return registrant, []
+```
+
+The link to the registrar is only followed if it can add something that the output shows. For `google.ai` the registry has everything, and the lookup is done after one request. For `google.com` it has no owner, so a second one follows.
+
+`registrar_url()` looks for a link with the relation `related` and an address with HTTPS. A registry can link to a website in the same way, so the type of the link decides: it has to name JSON. The type is optional, though (RFC 9083, section 4.2). A link without one is followed if no other link names JSON. Otherwise the owner could be missing without a word. If such a link leads to a website after all, you get a warning.
+
+Each fact is filled in on its own, and the registry comes first. It may send only the identifier of the owner, while the registrar has the name. Then the name is shown and not the identifier.
+
+A registrar that is down should not take away what the registry has already answered. So the error does not end the lookup, and it does not disappear either. It becomes a warning, because a result without an owner has two possible reasons, and only one of them goes away if you try again.
+
 ## WHOIS Implementation
 
 ### WHOIS Lookup (`lookup_whois()` in `whois_lookup.py`)
 ```python
-def lookup_whois(domain: str) -> WhoisResult:
-    result = WhoisResult(domain=domain)
+def lookup_whois(name: str) -> WhoisResult | None:
+    # "localhost" belongs to no registry
+    has_ending = "." in name.strip(".")
+    if not has_ending:
+        return None
+
+    result = WhoisResult(domain=name)
+    client = whois.NICClient()
+    server = client.IANAHOST
 
     try:
-        w = whois.whois(whois_name(domain))
+        server = in_time(client.choose_server, name)
+        if server is None:
+            return None
 
-        # Check if domain exists
-        if w.domain_name is None:
-            result.error = "Domain not found or WHOIS data unavailable"
-            if w.text.startswith(CONNECTION_ERROR):
-                result.error = w.text
-            return result
+        text = ask_whois(client, name, server)
+        w = read_reply(name, text)
 
         # A missing field is None (not all are present for all domains)
         result.registrar = w.registrar
@@ -600,21 +909,63 @@ def lookup_whois(domain: str) -> WhoisResult:
 
         # Handle status field (can be string or list)
         status = w.status or []
-        result.status = [status] if isinstance(status, str) else unique_statuses(status)
+        result.status = [status] if isinstance(status, str) else status
 
         # ... name servers, handled the same way ...
 
-        if not w.domain.endswith(HIDDEN_REGISTRANT_TLD):
-            result.registrant = first_value(w, *REGISTRANT_FIELDS)
-        if not w.domain.endswith(MISREAD_COUNTRY_TLDS):
-            result.registrant_country = first_value(w, *COUNTRY_FIELDS)
         result.dnssec = first_value(w, "dnssec")
+        if result.dnssec is None and (line := DNSSEC_LINE.search(text)):
+            result.dnssec = line[1]
+
+        # The registrar only if something is missing and the registry names its server
+        result.registrant, result.registrant_country = read_registrant(w)
+        is_complete = result.registrant and result.registrant_country
+        if not is_complete and (registrar := REGISTRAR_SERVER.search(text)):
+            ask_registrar(client, registrar[1], result)
+
+    except OSError as e:
+        result.error = f"{server} gave no usable answer: {e}"
+    except Exception as e:
+        result.error = str(e)
+
+    return result
 ```
 
-**A server that cannot be reached:**
-A script must be able to tell a domain that is free from a port that is blocked. `python-whois` does not make this easy. When a connection fails, it returns the text "Socket not responding: ..." as if a server had sent it. `lookup_whois()` recognizes that text by `CONNECTION_ERROR` and reports it as the error.
+**Three ways to get no answer:**
+The client of the library knows the servers of some endings and asks IANA for all others (`choose_server()`). If IANA names none, there is nobody to ask, and `lookup_whois()` returns `None`. A server that is known can be down, or it can hang up without a word, as some do after too many questions. `ask_whois()` treats an empty reply like a failed connection, so both become an error that names the server.
 
-The library can raise an exception instead (`ignore_socket_errors=False`), which looks cleaner but loses data. For a `.com` domain it asks two servers, first the registry's and then the registrar's. If only the second one is down, the exception discards everything the first one has said.
+None of the three says anything about the domain, so none of them may look like a domain that is free.
+
+A reply without a domain name in it is an error too. `read_reply()` raises the same exception for it that the library raises for a phrase it knows, such as `No match for`. The library does not know them all: "The queried object does not exist" is one that it takes for a record without any fields.
+
+**Two servers for one domain (`ask_registrar()`):**
+```python
+name = result.domain
+try:
+    entry = read_reply(name, ask_whois(client, name, server))
+    registrant, country = read_registrant(entry)
+    result.registrant = result.registrant or registrant
+    result.registrant_country = result.registrant_country or country
+except Exception as e:
+    is_unknown = isinstance(e, WhoisDomainNotFoundError)
+    reason = f"it sent no record of {name}" if is_unknown else e
+    problem = f"{server} gave no usable answer: {reason}"
+    result.warnings.append(f"{REGISTRANT_WARNING} {problem}")
+```
+
+For a `.com` domain, the registry has the dates, and only the registrar can know the owner. The library can ask both in one call, but it puts the two replies into one text before it reads them. Whatever is wrong with the second one then costs the first one too: a server that is down, a registrar that says `No match for`, or a date like `0000-00-00`, on which the library gives up.
+
+So the two are asked and read one after the other. When the registrar's turn comes, the registry's answer is already in the result, and nothing in this function can take it away. That is why it catches every exception and turns it into a warning, like the one for RDAP. From a reply that can be read, it only takes what the registry left out.
+
+The registry names the server of the registrar in its reply, and `REGISTRAR_SERVER` finds it there:
+```python
+REGISTRAR_SERVER = re.compile(
+    r"^[ \t]*(?:Registrar )?WHOIS Server:[ \t]*(?:\w+://)?([\w-]+(?:\.[\w-]+)+)",
+    re.IGNORECASE | re.MULTILINE,
+)
+```
+
+What stands there is not always a plain name. For `debian.org`, the registry writes the URL `http://whois.gandi.net`, so the pattern skips the scheme and stops at the end of the name. The library has a function for the same task, but it finds no server in a URL, and the owner would be missing without a warning. Other replies have `NIRA` there, which is the name of the registry of `.ng`, or `not defined`. The name of a server has a dot in it, so a word without one is not asked.
 
 **WHOIS data inconsistency:**
 The WHOIS protocol does not say what a reply looks like, so `python-whois` has a parser for each registry, and those parsers do not agree on field names. The organization behind a domain is `org` for `.com`, `registrant_organization` for `.us`, and `organization` for `.in`. A `.nz` domain only has `name`. `REGISTRANT_FIELDS` lists every name in use, and `first_value()` returns the first one that holds something:
@@ -638,29 +989,59 @@ DNS Belgium does not publish who registered a `.be` domain. The library still fi
 
 The country has the same problem under three other endings. The library's pattern for `.hk` finds the last country in the reply, which belongs to the technical contact. For `.uk` and `.tw` it counts lines, so a registrant with a shorter entry than expected gets the next heading as the country. `MISREAD_COUNTRY_TLDS` lists these endings, and no country is shown for them.
 
+**A field that is skipped:**
+Most parsers of the library do not read the DNSSEC status. The one for `.io` is among them, although the registry sends it. If a parser has no value, `DNSSEC_LINE` looks for the line in the text of the reply.
+
+**A field without a value:**
+```python
+BLANK_FIELD_TLDS = (".ai", ".jp")
+BLANK_FIELD = re.compile(r"^(?:[\w ]+:|(?:\w\. )?\[[\w ]+\])[ \t]*\r?\n", re.MULTILINE)
+```
+
+A suspended `.jp` domain has no nameservers. The registry still sends the name of the field, with nothing behind it:
+```
+[Name Server]
+[Signing Key]
+```
+
+The library's pattern for it ends with `\[Name Server\]\s*(.+)`. Since `\s*` also stands for a line break, the pattern goes on to the next line, and the domain gets a nameserver called `[signing key]`. A missing date is worse: the next line is no date, and the library gives up on the whole reply. The parser for `.ai` has the same weakness. If the owner is a person without an organization, the registrant is the next line, `Registrant Street: ...`.
+
+So `read_reply()` takes fields without a value out of the replies for these two endings. `BLANK_FIELD` stands for a line with nothing but the name of a field, as `.ai` writes it (`Registrant Organization:`) or as `.jp` does (`[Name Server]`, or `p. [Name Server]` below `.co.jp`). Such a name consists of words, so a line with a comma in it does not fit. This matters for a `.jp` domain that does not exist: the tool shows the whole reply as the error, and one of its sentences ends with a colon too.
+
+Other formats need the lines that are taken out here. In a `.uk` reply, `Registrant:` is a heading, and the name is on the line below it.
+
+**Text that takes long to read:**
+```python
+LONG_RUN = re.compile(r"\S{256,}|\s{256,}")
+DNSSEC_LINE = re.compile(r"^[ \t]*DNSSEC[ \t]*:[ \t]*(\S+)", re.IGNORECASE | re.MULTILINE)
+```
+
+With `\s*` in place of the first `[ \t]*`, `DNSSEC_LINE` would find the same line. But `\s` also stands for a line break, and `^` fits at the start of every line. In a block of blank lines, the search would run to the end of the block from each of them, so ten times as many lines take a hundred times as long. 100,000 blank lines are only 100 KB, and they would take half a minute.
+
+The library has patterns with the same weakness. The one for mail addresses takes about 25 seconds for a single word of 50,000 letters. The deadline is no help here, because Python runs a pattern to its end before it lets another thread go on. So `ask_whois()` takes every word and every gap of more than 255 characters out of a reply before anything else reads it. The only words of that length in real replies are DNSSEC keys, and the tool does not show those.
+
+An ordinary reply can take long as well. A `.jp` reply can end with a contact, and for a usual one of 1 KB the library needs about 25 seconds. Its patterns for the mail address and four other details of the contact have this part, which is meant to skip any number of lines:
+```
+(?:^\s*.*\s+)*
+```
+
+The spaces in front of an address line can belong to `\s*` or to `.*`, so there are more than 30 ways to match a single line. Python tries the combinations for all lines until the rest of the pattern fits, so one more line in the address takes about 50 times as long. The tool shows nothing from the contact, and `read_reply()` cuts it off before the library sees it.
+
 **Status field complexity:**
 Some registries return a single status string, others return a list. Normalize to always use a list.
 
-For a `.com` domain the library also joins two replies, one from the registry and one from the registrar. Both report the same statuses, but each links to its own page about them:
-```
-clientTransferProhibited https://icann.org/epp#clientTransferProhibited
-clientTransferProhibited (https://www.icann.org/epp#clientTransferProhibited)
-```
+**Why not `whois.whois()`:**
+The library has a function that does everything in one line. It also changes the name before it asks, in three ways:
 
-`unique_statuses()` compares the text without the link and keeps the first of each. Comparing only the first word would be shorter, and wrong. The `.cz` registry writes a status as a sentence, and "The domain is administratively kept out of zone" and "The domain isn't generated in the zone" are two different things.
+| What it does | Typed | Right name | Name it asks for |
+|--------------|-------|------------|------------------|
+| It encodes by IDNA 2003 | `faß.de` | `xn--fa-hia.de` | `fass.de` |
+| It writes the name in lower case, and Cherokee letters then have another encoding | `ᏣᎳᎩ.ws` | `xn--f9dt7l.ws` | `xn--tz9ata7l.ws` |
+| It cuts subdomains off without the rules for wildcards | `www.city.sapporo.jp` | `city.sapporo.jp` | `sapporo.jp` |
 
-**International names (`whois_name()`):**
-`python-whois` encodes names itself, by IDNA 2003, and would look up `fass.de` for `faß.de`. `whois_name()` encodes such a label before the library sees it:
-```python
-labels = domain.split(".")
-for i, label in enumerate(labels):
-    if IDNA_2003_REPLACED.intersection(label):
-        labels[i] = name_text(parse_name(label))
+Each of the names on the right can be the domain of somebody else. So `lookup_whois()` calls the client of the library (`NICClient`) and its parsers (`WhoisEntry.load()`) directly. The client gets the name that `registered_name()` has found, in the form in which it goes over the wire, and sends it as it is.
 
-return ".".join(labels)
-```
-
-It leaves every other label alone, because the library needs them as they were typed. It looks for the end of the name in a list of public suffixes, and that list holds `公司.cn` in Chinese. If all labels were encoded, the library would not recognize the suffix and would ask about `公司.cn` itself and not about the domain below it.
+The parsers want the ending in Unicode. The registry of `.рф` has a format of its own, and the library has a parser for it, but it looks for `.рф` and not for `.xn--p1ai`. That is what `unicode_label()` is for here.
 
 ### Date Formatting (`format_date()` in `whois_lookup.py`)
 ```python
@@ -713,7 +1094,23 @@ network.servers["192.0.2.11"] = replies(rcode=dns.rcode.REFUSED)
 
 Every reply is encoded and decoded again on the way, so a reply over 512 bytes really arrives truncated.
 
-WHOIS works the same way. The `whois_replies` fixture supplies the raw text of a reply, and the real `python-whois` parser reads it.
+WHOIS works the same way. `python-whois` stays real, from the choice of the server to the parser, and only its socket is replaced. The `whois_replies` fixture holds the raw text for each name:
+```python
+whois_replies["company.io"] = "Domain Name: company.io\nRegistrar: Example Registrar\n"
+```
+
+The name has to match exactly what goes over the wire. A test for a subdomain scripts the reply for the registered name and nothing else, so it fails if the tool asks for any other name.
+
+For RDAP, the `web` fixture replaces the socket under Python's HTTP client. A test scripts the bytes that a server would send:
+```python
+web.pages["https://rdap.registry.example/domain/company.dev"] = page("", HTTPStatus.NOT_FOUND)
+```
+
+An address without a page refuses the connection, and so does WHOIS for a name without a reply. Everything above the socket is real, so a test for a redirect follows a redirect. `web.urls` lists what was asked for, which is how a test can show that something was not asked. `web.connections` holds the connections themselves. One test looks at them to make sure that each has a timeout and checks the certificate, because nobody would notice from the results if one of these got lost.
+
+A page or a reply can also be an exception such as `TimeoutError("timed out")`, or an `Event`, which keeps the client waiting. That is how the deadline is tested. The `endless` fixture is a server that never finishes, so the outcome does not depend on how fast the machine is.
+
+`test_registration_reads_the_same_over_both_services()` in `test_rdap.py` describes one registration twice, as RDAP and as WHOIS, and expects the same `WhoisResult` from both. It fails if either reader gets a name, a date, or a status wrong.
 
 ### Testing Async Functions (`TestLookup` in `test_resolver.py`)
 ```python
@@ -769,7 +1166,7 @@ This keeps the API clean (no exceptions for expected failures) while preserving 
 
 ### Pattern 2: Check the Value, Not the Attribute
 ```python
-result.registrant = first_value(w, *REGISTRANT_FIELDS)
+registrant = first_value(entry, *REGISTRANT_FIELDS)
 ```
 
 WHOIS responses vary, so many fields are missing. `hasattr()` looks like the right check and is not: `python-whois` returns a dictionary that also answers to attribute access, and it answers `None` for a field it does not have. `hasattr(w, "anything")` is always true. In a chain like `if hasattr(w, "org"): ... elif hasattr(w, "name"): ...` the second branch never runs, even when `w.org` is `None`.
@@ -845,6 +1242,8 @@ The tool sends its queries again on every run. This means:
 - **Slower**: Nothing from an earlier run is reused
 - **No stale data of its own**: You see what the server says now
 - **Higher load**: More packets to DNS servers
+
+IANA's list of RDAP servers is the exception (`load_services()` in `rdap_lookup.py`). It does not depend on what you look up, and IANA says when it expires.
 
 What the server says can still be old. `query`, `reverse`, and `batch` ask a resolver with the RD (Recursion Desired) bit set, and a resolver may answer from its cache until the TTL runs out. `trace` leaves the bit out and asks the zone's own servers. Use it when you need to know what a zone publishes right now.
 

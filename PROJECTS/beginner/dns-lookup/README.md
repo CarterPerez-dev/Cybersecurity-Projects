@@ -24,7 +24,7 @@
 - Reverse DNS lookup to resolve IP addresses back to hostnames
 - Trace DNS resolution path from root servers to authoritative nameservers, following CNAMEs and trying the next nameserver when one fails
 - Batch lookups with concurrent queries for processing domain lists
-- WHOIS integration for domain registration information
+- Domain registration information over RDAP, the successor of WHOIS, and over WHOIS where a registry has no RDAP
 - JSON export for scripting and pipeline integration
 
 ## Quick Start
@@ -47,7 +47,7 @@ dnslookup query example.com
 | `dnslookup reverse` | Resolve an IP address back to its hostname |
 | `dnslookup trace` | Trace the DNS resolution path from root to authoritative servers |
 | `dnslookup batch` | Query multiple domains concurrently from a file |
-| `dnslookup whois` | Retrieve WHOIS registration information for a domain |
+| `dnslookup whois` | Show who registered a domain, through which registrar, and until when |
 
 `query`, `reverse`, and `batch` ask the DNS server of your system, or the one you name with `--server`. It takes an IP address, such as `--server 8.8.8.8`, and works even if your system has no working DNS server.
 
@@ -56,6 +56,16 @@ dnslookup query example.com
 International names are looked up the way a browser does it. `faß.de` and `fass.de` are two different domains, and you get the one you typed.
 
 The list for `batch` is a UTF-8 text file with one domain per line. Empty lines and lines that start with `#` are skipped.
+
+`whois` looks up the RDAP server for the ending of the domain in [IANA's list](https://data.iana.org/rdap/dns.json) and asks it over HTTPS. If there is none, or if it gives no usable answer, WHOIS is asked. The output has the same fields either way. You can type a subdomain, paste a URL, or give an IP address, and get the registration of the domain that it leads to: `www.bbc.co.uk` leads to `bbc.co.uk`, and `8.8.8.8` to `dns.google`, because that is its host name. Put a URL in single quotes. Without them, the shell drops a backslash in it, and the rest can lead to another domain.
+
+Whoever runs an IP address chooses its host name, and nothing keeps them from choosing `www.google.com`. So for an IP address, a warning on stderr names the host and the domain whose registration you see. If the lookup of the domain fails, the warning still names the host.
+
+Names such as `my-site.pages.dev` and `my-shop.uk.com` belong to customers of `pages.dev` and `uk.com`. For such a name you get the registration of the domain above it. That says nothing about the customer, and a warning on stderr points it out.
+
+Many owners are hidden, and then there is no registrant in the output or a text such as `REDACTED FOR PRIVACY`. Often only the registrar, the company that sold the domain, knows the owner. If its server gives no answer, you get what the registry has, and a warning on stderr. A registry that has no record of a domain does not prove that the domain is free, because parts of an ending can have a registry of their own. The [concepts module](https://github.com/CarterPerez-dev/Cybersecurity-Projects/blob/main/PROJECTS/beginner/dns-lookup/learn/01-CONCEPTS.md#whois-and-rdap) has an example of each.
+
+The only thing kept between two runs is a copy of IANA's list, which IANA lets expire after a day. It is in the `dnslookup` folder of your system's cache folder, which is `~/.cache` on Linux, `~/Library/Caches` on macOS, and `%LOCALAPPDATA%` on Windows. If `XDG_CACHE_HOME` is set, it is used on Linux and macOS. The domains you look up are not stored.
 
 ## Scripting
 

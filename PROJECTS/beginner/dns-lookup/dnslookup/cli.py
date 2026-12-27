@@ -24,7 +24,8 @@ Key exports:
 Connects to:
   resolver.py - calls lookup(), reverse_lookup(), trace_dns(), batch_lookup(), is_record_type()
   output.py - calls all print_* functions and results_to_json(), trace_to_json()
-  whois_lookup.py - calls lookup_whois(), print_whois_result(), whois_to_json()
+  rdap_lookup.py - calls lookup_registration()
+  whois_lookup.py - calls print_whois_result(), whois_to_json()
   __init__.py - imports __version__ for the --version flag
 """
 
@@ -58,6 +59,7 @@ from dnslookup.output import (
     results_to_json,
     trace_to_json,
 )
+from dnslookup.rdap_lookup import lookup_registration
 from dnslookup.resolver import (
     ALL_RECORD_TYPES,
     DNSResult,
@@ -68,11 +70,7 @@ from dnslookup.resolver import (
     reverse_lookup,
     trace_dns,
 )
-from dnslookup.whois_lookup import (
-    lookup_whois,
-    print_whois_result,
-    whois_to_json,
-)
+from dnslookup.whois_lookup import print_whois_result, whois_to_json
 
 
 app = typer.Typer(
@@ -469,7 +467,7 @@ def batch(
 @app.command()
 def whois(
     domain: Annotated[str,
-                      typer.Argument(help = "Domain to lookup")],
+                      typer.Argument(help = "Domain, URL, or IP address to look up")],
     json_output: Annotated[
         bool,
         typer.Option(
@@ -483,19 +481,23 @@ def whois(
     [bold cyan]WHOIS lookup[/bold cyan] for domain registration information.
 
     Shows registrar, creation date, expiration date, name servers,
-    and other registration details.
+    and other registration details. Asks the registry over RDAP, the
+    successor of WHOIS, and over WHOIS where RDAP has no answer.
 
     Examples:
         dnslookup whois example.com
         dnslookup whois google.com --json
     """
     with error_console.status(plain(f"Looking up WHOIS for {domain}...")):
-        result = lookup_whois(domain)
+        result = lookup_registration(domain)
 
     if json_output:
         print_json(whois_to_json(result))
     else:
         print_whois_result(result)
+
+    for warning in result.warnings:
+        print_warning(warning)
 
     if result.error:
         raise typer.Exit(1)

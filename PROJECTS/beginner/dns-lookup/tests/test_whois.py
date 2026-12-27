@@ -10,34 +10,64 @@ really produces for a given domain ending.
 
 Tests:
   TestRegistrant - registrant and country are found under every field name in use
-  TestRepeatedFields - a field that appears twice becomes one string, a status one entry
+  TestRepeatedFields - a contact that appears twice becomes one string, a status one entry
+  TestBlankFields - a field without a value does not get the text of the next line
+  TestDnssec - the status is read from every reply that has one
+  TestAskedName - the registered part of what was typed is on the wire
   TestInternationalNames - the name on the wire is the one that was typed
   TestMissingData - a reply without registration data is an error
-  TestConnections - a server that is off is reported and hides no other server's reply
+  TestConnections - a server without an answer is named, and none can hold the tool
+  TestRegistrar - the registrar fills gaps, and its failure hides nothing
 
 Connects to:
-  whois_lookup.py - lookup_whois and print_whois_result exercised here
+  whois_lookup.py - lookup_whois() and print_whois_result() exercised here
+  rdap_lookup.py - lookup_registration() turns what was typed into the name that is asked
   conftest.py - whois_replies supplies the raw text
 """
 
-import errno
+import dataclasses
+import json
+import time
 from collections.abc import Callable
+from datetime import UTC, datetime
+from threading import Event
 from typing import Any
 
 import pytest
-import whois
 from typer.testing import Result
 
-from dnslookup.whois_lookup import lookup_whois
+from dnslookup import whois_lookup
+from dnslookup.rdap_lookup import lookup_registration
+from dnslookup.whois_lookup import WhoisResult, lookup_whois
+from tests.fake_network import IANA_WHOIS, WHOIS_REGISTRY, Replies, refused
 
 
 Run = Callable[..., Result]
-Replies = dict[str, str]
 
-REAL_LOOKUP = whois.NICClient.whois_lookup
-IANA = "whois.iana.org"
-REGISTRY = "whois.registry.example"
+REGISTRAR = "whois.registrar.example"
 
+REGISTRY_COM = f"""Domain Name: PERSON.COM
+Registrar WHOIS Server: {REGISTRAR}
+Updated Date: 2026-01-01T00:00:00Z
+Creation Date: 2020-01-01T00:00:00Z
+Registry Expiry Date: 2030-01-01T00:00:00Z
+Registrar: Example Registrar, Inc.
+Domain Status: clientTransferProhibited https://icann.org/epp#clientTransferProhibited
+Name Server: NS1.EXAMPLE.NET
+DNSSEC: signedDelegation
+"""
+REGISTRAR_COM = """Domain Name: person.com
+Updated Date: 2026-01-02T00:00:00Z
+Creation Date: 2020-01-02T00:00:00Z
+Registrar Registration Expiration Date: 2030-01-02T00:00:00Z
+Registrar: EXAMPLE REGISTRAR
+Domain Status: clientHold (https://www.icann.org/epp#clientHold)
+Registrant Name: Jane Doe
+Registrant Organization:
+Registrant Country: US
+Name Server: ns2.example.net
+DNSSEC: unsigned
+"""
 PERSON_COM = """Domain Name: PERSON.COM
 Registrar: Example Registrar, Inc.
 Registrant Name: Jane Doe
@@ -68,6 +98,13 @@ Registrant Organization: Example Private Limited
 Registrant State/Province: Kerala
 Registrant Country: IN
 """
+COMPANY_AI = """Domain Name: company.ai
+Registrar: Example Registrar
+Registrant Name: Jane Doe
+Registrant Organization: Example Company
+Registrant Street: 1 Example Road
+Registrant Country: US
+"""
 COMPANY_JP = """Domain Information:
 [Domain Name]                   COMPANY.JP
 
@@ -78,6 +115,33 @@ COMPANY_JP = """Domain Information:
 [Created on]                    2001/01/01
 [Expires on]                    2030/01/31
 [Status]                        Active
+"""
+COMPANY_CO_JP = """Domain Information:
+a. [Domain Name]                COMPANY.CO.JP
+g. [Organization]               Example Company, Limited
+p. [Name Server]                ns1.example.net
+[State]                         Connected (2030/01/31)
+"""
+CONTACT_JP = (
+    "\r\n"
+    "Contact Information:\r\n"
+    "[Name]                          Example Company, Limited\r\n"
+    "[Email]                         admin@example.com\r\n"
+    "[Web Page]                       \r\n"
+    "[Postal code]                   100-0001\r\n"
+    "[Postal Address]                Example Building\r\n"
+    "                                1-1 Example-cho\r\n"
+    "                                Chiyoda-ku, Tokyo\r\n"
+    "[Phone]                         03-0000-0000\r\n"
+    "[Fax]                           03-0000-0001\r\n"
+)
+MISSING_JP = """[ JPRS database provides information on network administration. Its use is    ]
+[ restricted to network administration purposes. For further information,     ]
+
+No match!!
+
+For IP address information, please refer to the following WHOIS servers:
+    - JPNIC WHOIS (whois.nic.ad.jp)
 """
 COMPANY_HK = """Domain Name: COMPANY.HK
 Domain Status: Active
@@ -179,77 +243,43 @@ organization:   Hoster AG
 country:        Germany
 nic-hdl:        HA2222222-NICAT
 """
-TWO_REPLIES_INFO = """Domain Name: replies.info
-Registrar: Example Registrar
-Registrant Organization: Registry Copy Ltd
-Registrant Country: GB
-DNSSEC: signedDelegation
-
-Domain Name: replies.info
-Registrar: Example Registrar
-Registrant Organization: Registrar Copy Ltd
-Registrant Country: UK
-DNSSEC: unsigned
-"""
 SIGNED_COM = """Domain Name: SIGNED.COM
 Registrar: Example Registrar, Inc.
 DNSSEC: signedDelegation
-
-Domain Name: signed.com
-Registrar: Example Registrar, Inc.
-DNSSEC: unsigned
 """
-LOCKED_COM = """Domain Name: LOCKED.COM
-Registrar: Example Registrar, Inc.
-Domain Status: clientDeleteProhibited https://icann.org/epp#clientDeleteProhibited
-Domain Status: clientTransferProhibited https://icann.org/epp#clientTransferProhibited
+COMPANY_FI = """domain.............: company.fi
+status.............: Registered
+dnssec.............: no
+"""
+COMPANY_DK = """Domain:               company.dk
+DNSSEC:               Signed delegation, no records
+Status:               Active
+"""
+KEYS_MX = """Domain Name:       keys.mx
+Created On:        2009-05-07
+Registrar:         Example Registrar
 
-Domain Name: locked.com
-Registrar: Example Registrar, Inc.
-Domain Status: clientdeleteprohibited
-Domain Status: clientTransferProhibited (https://www.icann.org/epp#clientTransferProhibited)
+DNSSEC DS Records:
+   DS Record:      12345 8 2 0123456789ABCDEF
 """
 WITHDRAWN_CZ = """domain:       withdrawn.cz
 registrar:    REG-EXAMPLE
 status:       The domain is administratively kept out of zone
 status:       The domain isn't generated in the zone
 """
+COMPANY_RF = """domain:        XN--E1AFMKFD.XN--P1AI
+nserver:       ns1.example.net.
+state:         REGISTERED, DELEGATED, VERIFIED
+org:           Example Company
+registrar:     EXAMPLE-RF
+created:       2010-11-11T10:00:00Z
+paid-till:     2030-11-11T10:00:00Z
+"""
 ANY_DOMAIN = """Domain Name: any
 Domain: any
+[Domain Name] any
 Registrar: Example Registrar
 """
-
-
-class ScriptedSocket:
-    """
-    Socket that reaches only the WHOIS servers it has a reply for
-    """
-    def __init__(self, servers: Replies) -> None:
-        self._servers = servers
-        self._unread = b""
-
-    def connect(self, address: tuple[str, int]) -> None:
-        """
-        Stand in for socket.connect
-        """
-        server, _ = address
-        if server not in self._servers:
-            raise ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
-        self._unread = self._servers[server].encode()
-
-    def recv(self, _: int) -> bytes:
-        """
-        Stand in for socket.recv
-        """
-        received, self._unread = self._unread, b""
-        return received
-
-    def ignore(self, *_: Any) -> None:
-        """
-        Stand in for the methods that have no part in the reply
-        """
-
-    settimeout = send = close = ignore
 
 
 class TestRegistrant:
@@ -362,64 +392,19 @@ class TestRepeatedFields:
     """
     Tests for replies that hold a field more than once
     """
-    @pytest.mark.parametrize(
-        ("domain",
-         "text",
-         "registrant",
-         "country"),
-        [
-            ("contacts.at",
-             TWO_CONTACTS_AT,
-             "Muster GmbH",
-             "Austria"),
-            ("replies.info",
-             TWO_REPLIES_INFO,
-             "Registry Copy Ltd",
-             "GB"),
-        ],
-    )
-    def test_first_value_is_shown(
-        self,
-        run: Run,
-        whois_replies: Replies,
-        domain: str,
-        text: str,
-        registrant: str,
-        country: str
-    ) -> None:
+    def test_first_value_is_shown(self, run: Run, whois_replies: Replies) -> None:
         """
         The registrant comes first in a reply, so later contacts are left out
         """
-        whois_replies[domain] = text
-        result = lookup_whois(domain)
-        assert (result.registrant, result.registrant_country) == (registrant, country)
+        whois_replies["contacts.at"] = TWO_CONTACTS_AT
+        result = lookup_whois("contacts.at")
+        assert result.registrant == "Muster GmbH"
+        assert result.registrant_country == "Austria"
 
-        table = run("whois", domain)
+        table = run("whois", "contacts.at")
         assert table.exit_code == 0
-        assert registrant in table.stdout
-        assert country in table.stdout
-
-    def test_dnssec_is_the_registry_value(self, whois_replies: Replies) -> None:
-        """
-        The registry decides whether a delegation is signed, not the registrar
-        """
-        whois_replies["signed.com"] = SIGNED_COM
-        assert lookup_whois("signed.com").dnssec == "signedDelegation"
-
-    def test_status_in_two_wordings_is_counted_once(
-        self,
-        run: Run,
-        whois_replies: Replies
-    ) -> None:
-        """
-        The registry and the registrar link the same status to different pages
-        """
-        whois_replies["locked.com"] = LOCKED_COM
-        assert lookup_whois("locked.com").status == [
-            "clientDeleteProhibited https://icann.org/epp#clientDeleteProhibited",
-            "clientTransferProhibited https://icann.org/epp#clientTransferProhibited",
-        ]
-        assert "2 statuses" in run("whois", "locked.com").stdout
+        assert "Muster GmbH" in table.stdout
+        assert "Austria" in table.stdout
 
     def test_statuses_that_start_alike_are_both_kept(
         self,
@@ -433,6 +418,165 @@ class TestRepeatedFields:
             "The domain is administratively kept out of zone",
             "The domain isn't generated in the zone",
         ]
+
+
+class TestBlankFields:
+    """
+    Tests for replies that name a field and leave out its value
+    """
+    @pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+    @pytest.mark.parametrize(
+        ("domain",
+         "text",
+         "value",
+         "field",
+         "shown"),
+        [
+            ("company.jp",
+             COMPANY_JP,
+             "ns1.example.net",
+             "name_servers",
+             []),
+            ("company.jp",
+             COMPANY_JP,
+             "2030/01/31",
+             "expiration_date",
+             None),
+            ("company.co.jp",
+             COMPANY_CO_JP,
+             "ns1.example.net",
+             "name_servers",
+             []),
+            ("company.ai",
+             COMPANY_AI,
+             "Example Company",
+             "registrant",
+             "Jane Doe"),
+        ],
+    )
+    def test_next_line_is_not_the_value(
+        self,
+        whois_replies: Replies,
+        domain: str,
+        text: str,
+        value: str,
+        field: str,
+        shown: Any,
+        line_end: str
+    ) -> None:
+        """
+        A suspended domain has no nameserver, and a person has no organization
+        """
+        reply = text.replace("\n", line_end)
+        whois_replies[domain] = reply
+        complete = lookup_whois(domain)
+
+        whois_replies[domain] = reply.replace(value, "")
+        assert lookup_whois(domain) == dataclasses.replace(complete, **{field: shown})
+
+    def test_sentence_is_not_a_field(self, whois_replies: Replies) -> None:
+        """
+        What a registry says about a missing domain is shown to the last line
+        """
+        whois_replies["missing.jp"] = MISSING_JP
+        assert lookup_whois("missing.jp").error == MISSING_JP
+
+
+class TestDnssec:
+    """
+    Tests for whether the delegation of a domain is signed
+    """
+    @pytest.mark.parametrize("ending", ["com", "io", "ai", "us", "info"])
+    @pytest.mark.parametrize("indent", ["", "   ", "\t"])
+    def test_registry_value_is_read(
+        self,
+        whois_replies: Replies,
+        ending: str,
+        indent: str
+    ) -> None:
+        """
+        Most parsers of python-whois skip the line, although the registries send it
+        """
+        domain = f"signed.{ending}"
+        text = SIGNED_COM.replace("SIGNED.COM", domain.upper())
+        whois_replies[domain] = text.replace("DNSSEC", f"{indent}DNSSEC")
+        assert lookup_whois(domain).dnssec == "signedDelegation"
+
+    @pytest.mark.parametrize(
+        ("domain",
+         "text",
+         "dnssec"),
+        [
+            ("company.fi",
+             COMPANY_FI,
+             "no"),
+            ("company.dk",
+             COMPANY_DK,
+             "Signed delegation, no records"),
+        ],
+    )
+    def test_registry_with_words_of_its_own_is_quoted(
+        self,
+        whois_replies: Replies,
+        domain: str,
+        text: str,
+        dnssec: str
+    ) -> None:
+        """
+        A parser that knows the line of its registry knows where the value ends as well
+        """
+        whois_replies[domain] = text
+        assert lookup_whois(domain).dnssec == dnssec
+
+    def test_heading_is_not_a_status(self, whois_replies: Replies) -> None:
+        """
+        A reply can list keys under a heading and say nothing about their state
+        """
+        whois_replies["keys.mx"] = KEYS_MX
+        result = lookup_whois("keys.mx")
+        assert result.error is None
+        assert result.dnssec is None
+
+
+class TestAskedName:
+    """
+    Tests for the name that is sent when more or something else was typed
+    """
+    @pytest.mark.parametrize(
+        ("typed",
+         "asked"),
+        [
+            ("www.example.com",
+             "example.com"),
+            ("WWW.Example.COM.",
+             "example.com"),
+            ("www.example.co.uk",
+             "example.co.uk"),
+            ("my-site.github.io",
+             "github.io"),
+            ("www.city.sapporo.jp",
+             "city.sapporo.jp"),
+            ("www.company.newending",
+             "company.newending"),
+            ("xn--zzzzzz.example.de",
+             "example.de"),
+            ("https://www.example.com:8443/about",
+             "example.com"),
+        ],
+    )
+    def test_registered_part_is_asked_for(
+        self,
+        whois_replies: Replies,
+        typed: str,
+        asked: str
+    ) -> None:
+        """
+        A registry knows no subdomain, and an ending that a company offers is a domain
+        """
+        whois_replies[asked] = ANY_DOMAIN
+        result = lookup_registration(typed)
+        assert result.error is None
+        assert result.domain == typed
 
 
 class TestInternationalNames:
@@ -453,8 +597,12 @@ class TestInternationalNames:
              "xn--53h.ws"),
             ("例.公司.cn",
              "xn--fsq.xn--55qx5d.cn"),
+            ("www.xn--fsq.xn--55qx5d.cn",
+             "xn--fsq.xn--55qx5d.cn"),
             ("пример.рф",
              "xn--e1afmkfd.xn--p1ai"),
+            ("ᏣᎳᎩ.ws",
+             "xn--f9dt7l.ws"),
         ],
     )
     def test_name_is_asked_as_a_browser_would(
@@ -467,7 +615,42 @@ class TestInternationalNames:
         The registration shown belongs to the typed name, under any kind of suffix
         """
         whois_replies[asked] = ANY_DOMAIN
-        assert lookup_whois(domain).error is None
+        assert lookup_registration(domain).error is None
+
+    @pytest.mark.parametrize(
+        "domain",
+        ["xn--f9dt7l.ws",
+         "xn--1-znc0alp.ws",
+         "xn--hqbpi0jcw.ws"],
+        ids = ["Cherokee",
+               "Arabic with a digit",
+               "Dhivehi"],
+    )
+    def test_encoded_name_is_asked_as_it_was_typed(
+        self,
+        whois_replies: Replies,
+        domain: str
+    ) -> None:
+        """
+        IDNA 2003 has another encoding for the first name and none for the other two
+        """
+        whois_replies[domain] = ANY_DOMAIN
+        assert lookup_registration(domain).error is None
+
+    @pytest.mark.parametrize("domain", ["пример.рф", "xn--e1afmkfd.xn--p1ai"])
+    def test_reply_is_read_in_the_format_of_the_ending(
+        self,
+        whois_replies: Replies,
+        domain: str
+    ) -> None:
+        """
+        python-whois knows the format of this registry under the ending in Unicode
+        """
+        whois_replies["xn--e1afmkfd.xn--p1ai"] = COMPANY_RF
+        result = lookup_registration(domain)
+        assert result.error is None
+        assert result.registrar == "EXAMPLE-RF"
+        assert result.registrant == "Example Company"
 
     @pytest.mark.parametrize(
         "domain",
@@ -478,7 +661,7 @@ class TestInternationalNames:
         """
         A name that could only be asked as a different one is an error
         """
-        result = lookup_whois(domain)
+        result = lookup_registration(domain)
         assert result.error
         assert result.error.startswith("IDNA processing exception: ")
 
@@ -495,46 +678,352 @@ class TestMissingData:
         result = lookup_whois("empty.com")
         assert result.error == "Domain not found or WHOIS data unavailable"
 
+    def test_missing_list_is_empty_in_the_json(
+        self,
+        run: Run,
+        whois_replies: Replies
+    ) -> None:
+        """
+        A script can go through the statuses of any domain, also if it has none
+        """
+        whois_replies["person.com"] = PERSON_COM
+        data = json.loads(run("whois", "person.com", "--json").stdout)
+        assert (data["status"], data["name_servers"]) == ([], [])
+
+    @pytest.mark.parametrize("name", ["missing.com", "a[b.com"])
+    def test_registry_without_a_match(self, whois_replies: Replies, name: str) -> None:
+        """
+        What the registry says is shown, whatever characters are in the name
+        """
+        whois_replies[name] = f'No match for "{name.upper()}".'
+        assert lookup_whois(name).error == f'No match for "{name.upper()}".'
+
+    @pytest.mark.parametrize("reply", ["", "\r\n"])
+    def test_empty_reply(self, whois_replies: Replies, reply: str) -> None:
+        """
+        A server that has had too many questions may hang up without a word
+        """
+        whois_replies["company.io"] = reply
+        assert lookup_whois("company.io").error == (
+            f"{WHOIS_REGISTRY} gave no usable answer: it sent an empty reply"
+        )
+
+    @pytest.mark.parametrize("name", ["company.mil", "localhost"])
+    def test_ending_without_a_server(self, whois_replies: Replies, name: str) -> None:
+        """
+        An ending that IANA knows no server for is no failure of any server
+        """
+        whois_replies["mil"] = "domain: MIL\n"
+        assert lookup_whois(name) is None
+
 
 class TestConnections:
     """
-    Tests for WHOIS servers that cannot be reached
+    Tests for WHOIS servers that give no answer
     """
-    @pytest.fixture(autouse = True)
-    def servers(
+    @pytest.mark.parametrize(
+        ("domain",
+         "server"),
+        [("example.de",
+          "whois.denic.de"),
+         ("example.com",
+          WHOIS_REGISTRY)],
+    )
+    def test_refused_connection_is_not_a_missing_domain(
         self,
-        whois_replies: Replies,
-        monkeypatch: pytest.MonkeyPatch
-    ) -> Replies:
-        """
-        Let python-whois ask its servers, of which only the one of IANA is on
-        """
-        scripted = {IANA: f"whois: {REGISTRY}\n"}
-
-        def get_socket(_: whois.NICClient) -> ScriptedSocket:
-            return ScriptedSocket(scripted)
-
-        monkeypatch.setattr(whois.NICClient, "whois_lookup", REAL_LOOKUP)
-        monkeypatch.setattr(whois.NICClient, "get_socket", get_socket)
-        return scripted
-
-    @pytest.mark.parametrize("domain", ["example.de", "example.com"])
-    def test_refused_connection_is_not_a_missing_domain(self, domain: str) -> None:
-        """
-        A blocked port must not look like a domain that is free to register
-        """
-        result = lookup_whois(domain)
-        assert result.error
-        assert "Connection refused" in result.error
-
-    def test_registrar_that_is_off_does_not_hide_the_registry(
-        self,
-        servers: Replies
+        caplog: pytest.LogCaptureFixture,
+        domain: str,
+        server: str
     ) -> None:
         """
-        What the registry said is shown even if the server it refers to is gone
+        A blocked port is reported once, and python-whois adds no message of its own
         """
-        servers[REGISTRY] = f"{COMPANY_COM}Whois Server: whois.registrar.example\n"
-        result = lookup_whois("company.com")
-        assert result.error is None
+        result = lookup_whois(domain)
+        assert result.error == f"{server} gave no usable answer: {refused()}"
+        assert caplog.records == []
+
+    def test_iana_that_is_off_is_named(self, whois_replies: Replies) -> None:
+        """
+        Without IANA nobody knows which server to ask for most endings
+        """
+        whois_replies[IANA_WHOIS] = refused()
+        result = lookup_whois("example.com")
+        assert result.error == f"{IANA_WHOIS} gave no usable answer: {refused()}"
+
+    def test_server_that_never_finishes_is_given_up(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        whois_replies: Replies,
+        endless: Event
+    ) -> None:
+        """
+        A server gets a limited time for its whole reply, however busy it looks
+        """
+        monkeypatch.setattr(whois_lookup, "DEADLINE", 0.01)
+        whois_replies["company.de"] = endless
+        error = lookup_whois("company.de").error
+        assert error
+        assert "gave no usable answer: no complete reply within 0.01 seconds" in error
+
+    def test_iana_that_never_finishes_is_given_up(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        whois_replies: Replies,
+        endless: Event
+    ) -> None:
+        """
+        The question for the right server has the same limit as the one that follows
+        """
+        monkeypatch.setattr(whois_lookup, "DEADLINE", 0.01)
+        whois_replies[IANA_WHOIS] = endless
+        assert lookup_whois("company.com").error == (
+            f"{IANA_WHOIS} gave no usable answer: no complete reply within 0.01 seconds"
+        )
+
+    @pytest.mark.parametrize(
+        ("domain",
+         "sender",
+         "text",
+         "addition"),
+        [
+            ("company.dk",
+             "company.dk",
+             COMPANY_DK,
+             "Registrant" + "\n" * 30_000),
+            ("company.com",
+             "company.com",
+             COMPANY_COM,
+             "a" * 50_000),
+            ("person.com",
+             REGISTRAR,
+             REGISTRAR_COM,
+             "a" * 50_000),
+            ("company.jp",
+             "company.jp",
+             COMPANY_JP,
+             CONTACT_JP),
+        ],
+        ids = [
+            "registry with blank lines",
+            "registry with a long word",
+            "registrar with a long word",
+            "registry with an address",
+        ],
+    )
+    def test_reply_cannot_hold_the_tool(
+        self,
+        whois_replies: Replies,
+        domain: str,
+        sender: str,
+        text: str,
+        addition: str
+    ) -> None:
+        """
+        No deadline can stop a search in a text, so nothing slow may get that far
+        """
+        whois_replies["person.com"] = REGISTRY_COM
+        whois_replies[sender] = text
+        expected = lookup_whois(domain)
+
+        whois_replies[sender] = text + addition
+        start = time.process_time()
+        assert lookup_whois(domain) == expected
+        assert time.process_time() - start < 5
+
+
+class TestRegistrar:
+    """
+    Tests for asking the registrar for what the registry leaves out
+    """
+    def test_registrar_adds_to_the_registry(self, whois_replies: Replies) -> None:
+        """
+        The registry stays the source of everything that it does publish
+        """
+        whois_replies["person.com"] = REGISTRY_COM
+        whois_replies[REGISTRAR] = REGISTRAR_COM
+        assert lookup_whois("person.com") == WhoisResult(
+            domain = "person.com",
+            registrar = "Example Registrar, Inc.",
+            creation_date = datetime(2020,
+                                     1,
+                                     1,
+                                     tzinfo = UTC),
+            expiration_date = datetime(2030,
+                                       1,
+                                       1,
+                                       tzinfo = UTC),
+            updated_date = datetime(2026,
+                                    1,
+                                    1,
+                                    tzinfo = UTC),
+            status = [
+                "clientTransferProhibited https://icann.org/epp#clientTransferProhibited"
+            ],
+            name_servers = ["ns1.example.net"],
+            registrant = "Jane Doe",
+            registrant_country = "US",
+            dnssec = "signedDelegation",
+        )
+
+    @pytest.mark.parametrize(
+        ("known",
+         "registrant",
+         "country"),
+        [
+            ("Registrant Organization: Registry Copy\n",
+             "Registry Copy",
+             "US"),
+            ("Registrant Country: GB\n",
+             "Jane Doe",
+             "GB"),
+        ],
+        ids = ["name only",
+               "country only"],
+    )
+    def test_registrar_fills_a_gap_and_replaces_nothing(
+        self,
+        whois_replies: Replies,
+        known: str,
+        registrant: str,
+        country: str
+    ) -> None:
+        """
+        A registrar that has something else on record does not have the last word
+        """
+        whois_replies["person.com"] = REGISTRY_COM + known
+        whois_replies[REGISTRAR] = REGISTRAR_COM
+        result = lookup_whois("person.com")
+        assert (result.registrant, result.registrant_country) == (registrant, country)
+
+    def test_registrar_is_not_asked_without_a_reason(
+        self,
+        whois_replies: Replies
+    ) -> None:
+        """
+        A registrar that is off is no problem if there is nothing to ask it for
+        """
+        known = "Registrant Organization: Registry Copy\nRegistrant Country: GB\n"
+        whois_replies["person.com"] = REGISTRY_COM + known
+        whois_replies[REGISTRAR] = refused()
+        result = lookup_whois("person.com")
+        assert (result.registrant, result.registrant_country) == ("Registry Copy", "GB")
+        assert result.warnings == []
+
+    @pytest.mark.parametrize("name", ["company.org", "company.io"])
+    @pytest.mark.parametrize(
+        "line",
+        [
+            f"   Registrar WHOIS Server: {REGISTRAR}",
+            f"Registrar WHOIS Server: http://{REGISTRAR}",
+            f"Registrar WHOIS Server: {REGISTRAR}/",
+            f"Whois Server:{REGISTRAR}",
+        ],
+        ids = ["indented",
+               "URL",
+               "slash at the end",
+               "short"],
+    )
+    def test_server_of_the_registrar_is_found_in_any_form(
+        self,
+        whois_replies: Replies,
+        line: str,
+        name: str
+    ) -> None:
+        """
+        A registrar that is not asked would leave a gap that looks like a hidden owner
+        """
+        reply = REGISTRY_COM.replace("PERSON.COM", name)
+        whois_replies[name] = reply.replace(
+            f"Registrar WHOIS Server: {REGISTRAR}",
+            line
+        )
+        whois_replies[REGISTRAR] = COMPANY_COM
+        result = lookup_whois(name)
         assert result.registrant == "Example Company"
+        assert result.registrant_country == "US"
+
+    @pytest.mark.parametrize("text", ["NIRA", "not defined"])
+    def test_word_that_is_no_server_name_is_not_asked(
+        self,
+        whois_replies: Replies,
+        text: str
+    ) -> None:
+        """
+        Some registries write something else where others name the registrar's server
+        """
+        whois_replies["person.com"] = REGISTRY_COM.replace(REGISTRAR, text)
+        whois_replies[text.split()[0]] = refused()
+        result = lookup_whois("person.com")
+        assert (result.error, result.warnings) == (None, [])
+
+    @pytest.mark.parametrize(
+        ("reply",
+         "reason"),
+        [
+            (refused(),
+             str(refused())),
+            (TypeError("encoding of hostname failed"),
+             "encoding of hostname failed"),
+            ("",
+             "it sent an empty reply"),
+            (
+                'No match for "PERSON.COM".\r\nTerms of use: ...',
+                "it sent no record of person.com\n"
+            ),
+            (
+                "The queried object does not exist:\r\n",
+                "it sent no record of person.com\n",
+            ),
+            (
+                REGISTRAR_COM.replace("2020-01-02",
+                                      "0000-00-00"),
+                "Unknown date format: 0000-00-00T00:00:00Z",
+            ),
+            ('Look it up with "=xxx"',
+             "maximum recursion depth exceeded"),
+        ],
+        ids = [
+            "off",
+            "name that is no host name",
+            "empty",
+            "not found",
+            "not found in other words",
+            "date that is none",
+            "request to ask again",
+        ],
+    )
+    def test_registrar_without_an_answer_hides_nothing(
+        self,
+        run: Run,
+        whois_replies: Replies,
+        reply: str | Exception,
+        reason: str
+    ) -> None:
+        """
+        What the registry said is shown, and a warning says what may be missing from it
+        """
+        whois_replies["person.com"] = REGISTRY_COM
+        whois_replies[REGISTRAR] = reply
+        result = run("whois", "person.com", "--json", width = 200)
+        assert result.exit_code == 0
+
+        data = json.loads(result.stdout)
+        assert data["registrar"] == "Example Registrar, Inc."
+        assert data["creation_date"] == "2020-01-01T00:00:00+00:00"
+        assert (data["registrant"], data["error"]) == (None, None)
+        assert (
+            "Warning: The registrant may be missing or incomplete. "
+            f"{REGISTRAR} gave no usable answer: {reason}"
+        ) in result.stderr
+
+    def test_registrar_that_hides_the_registrant_is_no_problem(
+        self,
+        whois_replies: Replies
+    ) -> None:
+        """
+        An owner who is hidden everywhere is an answer and needs no warning
+        """
+        whois_replies["person.com"] = REGISTRY_COM
+        whois_replies[REGISTRAR] = "Domain Name: person.com\nRegistrant Name:\n"
+        result = lookup_whois("person.com")
+        assert (result.registrant, result.error, result.warnings) == (None, None, [])

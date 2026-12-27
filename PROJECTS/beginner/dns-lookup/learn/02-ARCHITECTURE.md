@@ -22,11 +22,13 @@ The DNS lookup tool follows a clean three-layer architecture:
 │         Business Logic Layer                │
 │  (DNS resolution, data processing)          │
 │                                             │
-│  Files: resolver.py, whois_lookup.py        │
-│  Library: dnspython                         │
+│  Files: resolver.py, rdap_lookup.py,        │
+│         whois_lookup.py                     │
+│  Libraries: dnspython, python-whois         │
 └──────────────┬──────────────────────────────┘
                │
                ├─> DNS Protocol (UDP:53, TCP:53 for long replies)
+               ├─> RDAP (HTTPS)
                ├─> WHOIS Protocol (TCP:43)
                │
 ┌──────────────▼──────────────────────────────┐
@@ -150,6 +152,52 @@ User: dnslookup trace example.com
 ```
 
 This mimics how a real recursive resolver operates. One difference is worth knowing: when a nameserver's address does not come with the referral, the trace looks it up through your normal resolver instead of tracing that name too.
+
+### Registration Flow
+```
+User: dnslookup whois www.example.com
+            │
+            ▼
+    cli.py: whois()
+            │
+            ▼
+    rdap_lookup.py: lookup_registration()
+            │
+            ├─> typed_host(): takes the host out of a URL,
+            │   or looks up the one of an IP address
+            ├─> registered_name() → example.com, and the name
+            │   of a customer below it, if there is one
+            │
+            ├─> lookup_rdap()
+            │   ├─> find_server(): who has .com?
+            │   │   └─> IANA's list, or the copy of it
+            │   └─> load_record(): ask the registry over HTTPS
+            │       ├─> Status code 404 → error: "... has no record of ..."
+            │       └─> Record
+            │           └─> find_registrant(): ask the registrar
+            │               if the owner is not in there
+            │               └─> No usable answer → warning
+            │
+            ├─> No server, or no usable answer
+            │   └─> whois_lookup.py: lookup_whois(), which asks
+            │       the registrar in the same way
+            │
+            ├─> An IP address, or the name of a customer → warning
+            │
+            ▼
+    WhoisResult object
+            │
+            ├─> --json: whois_to_json() → stdout
+            ├─> Warnings → stderr
+            ▼
+    whois_lookup.py: print_whois_result()
+```
+
+`01-CONCEPTS.md` explains the two services and why RDAP comes first. What was typed becomes a registered name before any registry is asked, so both services get the same name. Both fill the same `WhoisResult`, so nothing after that point has to know which one has answered. That only works if both use the same words. An RDAP server sends the status `client hold`, and WHOIS calls it `clientHold` and adds a link that explains it. `read_statuses()` translates one into the other.
+
+What it translates into is the WHOIS format of ICANN. The registries of `.com`, `.io`, and `.ai` use it, and so do most others, but not all. The one of `.fr` sends `serverUpdateProhibited` without a link over WHOIS, and the library adds values that belong to the contacts, such as `associated`. If RDAP does not answer for `orange.fr`, the list of statuses therefore looks different. A script that searches it for `serverUpdateProhibited` should compare the first word of each status, and not the whole text.
+
+The lookup functions print nothing. If the registrar does not answer, the reason goes into the `warnings` of the result. So does the note that a name belongs to a customer, or that it is only the host name of an IP address. `whois()` in `cli.py` prints them to stderr. The JSON keeps its fields and has `null` for what is missing.
 
 ## Core Data Structures
 
@@ -492,7 +540,7 @@ dependencies = [
 ]
 ```
 
-Minimal dependencies keep the project lightweight.
+Minimal dependencies keep the project lightweight. RDAP needs no package of its own, because Python brings what it takes to load JSON over HTTPS.
 
 ### Development Tools (`dev` in `pyproject.toml`)
 ```toml
@@ -516,10 +564,10 @@ The published package lists its optional dependencies, but not its dependency gr
 The justfile provides convenient commands, for example:
 ```make
 run *ARGS:
-    uv run dnslookup {{ARGS}}
+    uv run dnslookup "$@"
 
 lookup domain *ARGS:
-    uv run dnslookup query {{domain}} {{ARGS}}
+    uv run dnslookup query "$@"
 
 format:
     uv run yang -r -i dnslookup/ tests/
@@ -527,13 +575,13 @@ format:
 ci: lint typecheck test
 ```
 
-This simplifies development workflow without requiring knowledge of `uv` syntax. `just lookup example.com` is short for `dnslookup query example.com`. `just ci` runs the linter, the format check, the type checker, and the tests.
+This simplifies development workflow without requiring knowledge of `uv` syntax. `just lookup example.com` is short for `dnslookup query example.com`. `"$@"` passes the arguments on unchanged, so the shell that `just` starts does not act on a `&` or a backslash in a link. `just ci` runs the linter, the format check, the type checker, and the tests.
 
 ## Security Considerations in Architecture
 
-**1. No persistent state**: Each run is independent
-- Nothing is stored that could be corrupted or go stale
-- Simple to reason about
+**1. Hardly any persistent state**: Each run is independent
+- No query and no result is stored
+- The one exception is a copy of IANA's public list of RDAP servers, which is the same for every lookup. RFC 9224 asks clients to keep one. A copy that is too old or damaged is replaced, and a lookup works without it
 - This is no protection against cache poisoning. `query` shows what the resolver has in its cache, right or wrong. `trace` asks the zone's own servers, and needs the resolver only for a nameserver whose address does not come with the referral
 
 **2. Explicit DNS server selection**: User controls which resolver to trust
@@ -546,20 +594,34 @@ This simplifies development workflow without requiring knowledge of `uv` syntax.
 - `timeout` per query (`create_resolver()` in `resolver.py`)
 - `lifetime` for total operation (also in `create_resolver()`)
 - A trace waits `TRACE_TIMEOUT` (3 seconds) for each reply and asks at most `MAX_TRACE_HOPS` (50) servers
+- A WHOIS server that is silent is given up after 10 seconds. An RDAP server can have several addresses, and each of them gets 10 seconds
+- `DEADLINE` (30 seconds) ends every exchange with an RDAP or WHOIS server, also if the server keeps sending and never finishes
+- An RDAP lookup reads at most `MAX_REPLY_SIZE` (1 MiB) of a reply
+- A WHOIS reply loses every word and every gap of more than 255 characters, because some patterns of `python-whois` could take minutes for them
+- A `.jp` reply loses the contact at its end for the same reason. The patterns for it can take minutes for an ordinary address, and the tool shows nothing from it
 
 **4. Error transparency**: All errors surfaced to user
 - No silent failures
 - User can investigate issues
 - Scripts see exit code 1
+- If only a part of the answer is missing, the rest is shown with a warning on stderr
+- If the registration belongs to a domain above the typed name, and the name may have another owner, a warning says so
+- If an IP address was typed, a warning names its host and the domain whose registration is shown. If the lookup of the domain failed, it names the host alone
 
 **5. The name you type is the name that is asked**: No quiet replacement by a similar one
 - International names are encoded by IDNA 2008, as in a browser
 - A name that would turn into a different domain is refused
+- A name that is typed in its encoded form (`xn--...`) is sent as it is
 
-**6. Untrusted text is never interpreted**: Records and WHOIS replies are written by strangers
+**6. Untrusted text is never interpreted**: Records and registration data are written by strangers
 - Markup and emoji codes are off on both consoles
 - Control characters are shown as escape codes
 - JSON is written exactly as it was serialized
 - A server's reply only counts for names in its own zone
+
+**7. RDAP only over HTTPS**: Nobody on the way can read or change a record
+- Every server has to prove its name with a valid certificate
+- A server without HTTPS in IANA's list is not asked, and WHOIS is used for its ending
+- A redirect or a link to an address without HTTPS is not followed
 
 Next, see `03-IMPLEMENTATION.md` for detailed code walkthroughs.

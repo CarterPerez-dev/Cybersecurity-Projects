@@ -4,25 +4,36 @@ conftest.py
 
 Shared fixtures that keep the test suite off the internet
 
-The network fixture is applied to every test. A query to an address that no
-test has scripted times out and a WHOIS lookup without a canned reply fails,
-so the results are the same with or without an internet connection.
+The network, web, and whois_replies fixtures are applied to every test. A query
+to an address that no test has scripted times out, and a web request to a page
+or a WHOIS query for a name that no test has scripted is refused, so the results
+are the same with or without an internet connection.
+
+IANA's list names no RDAP server unless a test puts one there, so a lookup goes
+straight to WHOIS by default. Each test has a cache folder of its own.
 
 Rich ignores the width of a dumb terminal unless its height is set as well.
 
 Fixtures:
   network - FakeNetwork that carries every DNS query of the test
-  whois_replies - Raw WHOIS text by domain, parsed by the real python-whois
+  web - FakeWeb that carries every web request of the test
+  cache_folder - Empty folder that the system names as the one for caches
+  whois_replies - Raw WHOIS text by domain, or by ending or server where a test needs it
+  endless - Reply that keeps a client waiting until the test is over
   run - Runs one CLI command and returns its exit code, stdout and stderr
 
 Connects to:
-  fake_network.py - imports FakeNetwork
+  fake_network.py - imports FakeNetwork, FakeWeb, WebSocket, page(), and WhoisSocket
   cli.py - imports app (the Typer application under test)
   output.py - imports both consoles to fix the terminal width
+  rdap_lookup.py - imports the address of IANA's list
 """
 
-from collections.abc import Callable
+import http.client
+from collections.abc import Callable, Iterator
 from io import StringIO
+from pathlib import Path
+from threading import Event
 from typing import Any
 
 import dns.asyncquery
@@ -34,7 +45,15 @@ from typer.testing import CliRunner, Result
 
 from dnslookup.cli import app
 from dnslookup.output import console, error_console
-from tests.fake_network import FakeNetwork
+from dnslookup.rdap_lookup import SERVER_LIST_URL
+from tests.fake_network import (
+    FakeNetwork,
+    FakeWeb,
+    Replies,
+    WebSocket,
+    WhoisSocket,
+    page,
+)
 
 
 TERMINAL_HEIGHT = 25
@@ -65,23 +84,58 @@ def network(monkeypatch: pytest.MonkeyPatch) -> FakeNetwork:
 
 
 @pytest.fixture(autouse = True)
-def whois_replies(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+def web(monkeypatch: pytest.MonkeyPatch) -> FakeWeb:
     """
-    Serve raw WHOIS text by domain in place of the WHOIS socket
+    Carry every web request of the test to scripted pages, even past a proxy
     """
-    texts: dict[str, str] = {}
+    fake = FakeWeb()
+    fake.pages[SERVER_LIST_URL] = page({"services": []})
 
-    def whois_lookup(
-        _: whois.NICClient,
-        options: Any,
-        domain: str,
-        *args: Any,
-        **kwargs: Any
-    ) -> str:
-        return texts[domain]
+    def connect(connection: http.client.HTTPConnection) -> None:
+        fake.connections.append(connection)
+        is_secure = isinstance(connection, http.client.HTTPSConnection)
+        scheme = "https" if is_secure else "http"
+        connection.sock = WebSocket(fake, f"{scheme}://{connection.host}")
 
-    monkeypatch.setattr(whois.NICClient, "whois_lookup", whois_lookup)
-    return texts
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", connect)
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
+    monkeypatch.setenv("no_proxy", "*")
+    return fake
+
+
+@pytest.fixture(autouse = True)
+def cache_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """
+    Name an empty folder as the one for caches, on Linux, macOS, and Windows
+    """
+    folder = tmp_path / "cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(folder))
+    monkeypatch.setenv("LOCALAPPDATA", str(folder))
+    return folder
+
+
+@pytest.fixture(autouse = True)
+def whois_replies(monkeypatch: pytest.MonkeyPatch) -> Replies:
+    """
+    Carry every WHOIS query of the test to scripted replies
+    """
+    scripted: Replies = {}
+
+    def get_socket(_: whois.NICClient) -> WhoisSocket:
+        return WhoisSocket(scripted)
+
+    monkeypatch.setattr(whois.NICClient, "get_socket", get_socket)
+    return scripted
+
+
+@pytest.fixture
+def endless() -> Iterator[Event]:
+    """
+    Script a server that never finishes, and let its client go when the test is over
+    """
+    event = Event()
+    yield event
+    event.set()
 
 
 @pytest.fixture
