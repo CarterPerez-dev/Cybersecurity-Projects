@@ -240,7 +240,16 @@ jobs:
         node-version: '26'
 
     - name: Setup pnpm
+      id: pnpm
       if: matrix.type == 'frontend'
+      continue-on-error: true
+      uses: pnpm/action-setup@v6
+      with:
+        version: 10
+
+    # The npm registry is out of reach for a moment now and then
+    - name: Setup pnpm again if that failed
+      if: steps.pnpm.outcome == 'failure'
       uses: pnpm/action-setup@v6
       with:
         version: 10
