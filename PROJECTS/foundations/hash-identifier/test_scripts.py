@@ -171,10 +171,12 @@ ECHO = '#!/bin/sh\necho "$(basename "$0") $*"\n'
 # A stand-in for curl. The real one downloads the install scripts of uv
 # and just. This one prints a script that creates a stand-in uv or just.
 # Like the real scripts, just's refuses to overwrite an existing copy
+# unless it is called with `--force`. A test can set UV_SCRIPT_ENDS to a
+# last line for the script of uv, such as `exit 1`
 CURL = """#!/bin/sh
 case "$*" in
     *astral.sh/uv*) name=uv ;;
-    *just.systems*) name=just; echo '[ ! -e "$HOME/.local/bin/just" ] || exit 1' ;;
+    *just.systems*) name=just; echo 'case "$*" in *--force*) ;; *) [ ! -e "$HOME/.local/bin/just" ] || exit 1 ;; esac' ;;
     *) exit 0 ;;
 esac
 cat <<EOF
@@ -182,6 +184,19 @@ mkdir -p "$HOME/.local/bin"
 echo '#!/bin/sh' > "$HOME/.local/bin/$name"
 chmod +x "$HOME/.local/bin/$name"
 EOF
+[ "$name" != uv ] || echo "${UV_SCRIPT_ENDS:-}"
+"""
+
+# A stand-in for a just that is too old for our justfile. The real one
+# tells you its version, and stops at the first `[group(...)]` line
+# whatever else you ask of it
+OLD_JUST = """#!/bin/sh
+if [ "$1" = --version ]; then
+    echo "just 1.21.0"
+    exit 0
+fi
+echo 'error: Unknown attribute `group`' >&2
+exit 1
 """
 
 # Plenty of startup files mention our folder in a comment, which does
@@ -204,10 +219,13 @@ def run_on(
     computer: Path,
     *command: str,
     shell: str = "/bin/bash",
+    folder: Path | str = PROJECT,
     **variables: str,
 ) -> subprocess.CompletedProcess[str]:
     """
     Run a command on the pretend computer, as if typed into its terminal
+
+    The terminal is in the project folder, unless `folder` names another
     """
     environment = {
         "HOME": str(computer / "home"),
@@ -217,7 +235,7 @@ def run_on(
     }
     return subprocess.run(
         command,
-        cwd = PROJECT,
+        cwd = folder,
         env = environment,
         capture_output = True,
         text = True,
@@ -348,6 +366,101 @@ def test_installer_needs_curl_only_to_download(computer: Path) -> None:
     add_command(computer, "just")
     (computer / "bin" / "curl").unlink()
     assert run_on(computer, "bash", "install.sh").returncode == 0
+
+
+@needs_unix
+def test_installer_goes_on_when_uv_is_there_despite_a_failure(computer: Path) -> None:
+    """
+    The install script of uv can report a failure after uv is in place
+
+    It ends by leaving a note for itself in ~/.config, and fails when it
+    may not write there. uv works without that note
+    """
+    result = run_on(computer, "bash", "install.sh", UV_SCRIPT_ENDS = "exit 1")
+    assert result.returncode == 0
+    assert "reported a problem" in result.stdout
+    assert "Install complete!" in result.stdout
+
+
+@needs_unix
+def test_installer_says_so_when_uv_does_not_arrive(computer: Path) -> None:
+    """
+    A download that fails ends the install with a reason, not in silence
+    """
+    # A stand-in for curl that fails the way the real one does when the
+    # server answers with an error
+    add_command(computer, "curl", "#!/bin/sh\nexit 22\n")
+    result = run_on(computer, "bash", "install.sh")
+    assert result.returncode == 1
+    assert "uv could not be installed" in result.stderr
+    assert "Install complete!" not in result.stdout
+
+
+@needs_unix
+def test_installer_puts_a_newer_just_in_front_of_an_old_one(computer: Path) -> None:
+    """
+    A just that cannot read our justfile is not good enough
+
+    Ubuntu 24.04 hands out such a just. The installer and every `just`
+    command after it would stop at "Unknown attribute"
+    """
+    add_command(computer, "uv")
+    add_command(computer, "just", OLD_JUST)
+    result = run_on(computer, "bash", "install.sh")
+    assert result.returncode == 0
+    assert "just 1.21.0 is too old" in result.stdout
+
+    new_terminal = run_on(computer, "bash", "-ic", "command -v just")
+    newer_just = computer / "home" / ".local" / "bin" / "just"
+    assert new_terminal.stdout.splitlines()[-1] == str(newer_just)
+
+
+@needs_unix
+def test_installer_needs_curl_to_replace_an_old_just(computer: Path) -> None:
+    """
+    A just that is too old means a download, and a download takes curl
+    """
+    add_command(computer, "uv")
+    add_command(computer, "just", OLD_JUST)
+    (computer / "bin" / "curl").unlink()
+    result = run_on(computer, "bash", "install.sh")
+    assert result.returncode == 1
+    assert "apt install curl" in result.stderr
+
+
+@needs_unix
+def test_installer_replaces_an_old_just_in_its_own_folder(computer: Path) -> None:
+    """
+    An old just in ~/.local/bin sits where the new one has to go
+    """
+    folder = computer / "home" / ".local" / "bin"
+    folder.mkdir(parents = True)
+    (folder / "just").write_text(OLD_JUST)
+    (folder / "just").chmod(0o755)
+    assert run_on(computer, "bash", "install.sh").returncode == 0
+    assert "Unknown attribute" not in (folder / "just").read_text()
+
+
+@needs_unix
+def test_installer_can_be_started_from_another_folder(computer: Path) -> None:
+    """
+    The recipes are next to the script, wherever your terminal is
+
+    The next steps then begin with the way to the project folder
+    """
+    # A stand-in for just that says which folder it was called in
+    add_command(computer, "just", '#!/bin/sh\necho "$1 in $PWD"\n')
+    project = PROJECT.resolve()
+    result = run_on(computer, "bash", str(project / "install.sh"), folder = computer)
+    assert result.returncode == 0
+    assert f"setup in {project}" in result.stdout.splitlines()
+
+    [step] = [line for line in result.stdout.splitlines() if line.startswith("  cd ")]
+    arrived = run_on(computer, "bash", "-c", f"{step} && pwd", folder = computer)
+    assert arrived.stdout.strip() == str(project)
+
+    in_the_project = run_on(computer, "bash", "install.sh")
+    assert "  cd " not in in_the_project.stdout
 
 
 @needs_unix

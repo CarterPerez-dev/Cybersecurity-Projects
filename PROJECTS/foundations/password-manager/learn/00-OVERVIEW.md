@@ -222,6 +222,9 @@ Open a new terminal and try again. The install script puts both tools in `~/.loc
 
 Did the script say "Could not write to" and the name of a file? Then it was not allowed to change the file that sets up your PATH. Usually that file belongs to `root`, because it was created with `sudo`. `sudo chown "$USER" ~/.bashrc` gives it back to you (use the file name from the message). Then run `./install.sh` again. It is safe to repeat, and it only does what is not done yet.
 
+**"error: Unknown attribute `group`"**
+Your `just` is too old to read this project's justfile. The one that `apt install just` brings on Ubuntu 24.04 is. Run `./install.sh`: it puts a newer `just` into `~/.local/bin` and makes sure that new terminals find that one first. Then open a new terminal.
+
 **"`pv` is slow on `init`"**
 That's the point. Argon2id deliberately takes time, roughly 50 to 200 milliseconds per call with the defaults on a recent desktop CPU. The user pays it once per session; an attacker pays it on every guess. If it's painfully slow (multiple seconds), your CPU is on the older end — `constants.py` has the three Argon2 tuning knobs you can lower.
 

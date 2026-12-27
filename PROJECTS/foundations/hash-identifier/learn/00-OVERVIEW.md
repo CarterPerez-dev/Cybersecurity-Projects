@@ -152,6 +152,9 @@ Did the script say "Could not write to" and the name of a file? Then it was not 
 
 Still missing? Run `./install.sh` again. It is safe to repeat, and it only does what is not done yet. To install `just` by hand instead: `curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh | bash -s -- --to ~/.local/bin`, then `export PATH="$HOME/.local/bin:$PATH"`.
 
+**"error: Unknown attribute `group`"**
+Your `just` is too old to read this project's justfile. The one that `apt install just` brings on Ubuntu 24.04 is. Run `./install.sh`: it puts a newer `just` into `~/.local/bin` and makes sure that new terminals find that one first. Then open a new terminal.
+
 **`just run -- $2b$12$...` chops the hash up**
 You forgot the single quotes around the hash. Re-run with `just run -- '$2b$12$...'`.
 

@@ -9,7 +9,8 @@
 # What this script does, in order:
 #   1. Checks that curl is installed, if there is something to download
 #   2. Installs uv if it is missing (uv is the Python package manager we use)
-#   3. Installs just if it is missing (just is the command runner)
+#   3. Installs just if it is missing, or too old to read our justfile
+#      (just is the command runner)
 #   4. Calls `just setup` to create the venv and install dependencies
 #   5. Calls `just test` to prove that the tool works on this machine
 #   6. Makes sure your terminal can find uv and just
@@ -76,6 +77,7 @@ read_options() {
             echo "Usage: ./install.sh"
             echo ""
             echo "Installs uv and just into $INSTALL_DIR if they are missing,"
+            echo "and just also if yours is too old for this project. Then it"
             echo "sets up the project, runs its tests, and makes sure your"
             echo "terminal finds both. It needs no sudo."
             exit 0 ;;
@@ -102,6 +104,18 @@ make_temporary_folder() {
 }
 
 # -----------------------------------------------------------------------------
+# Is there a just that understands our justfile?
+# -----------------------------------------------------------------------------
+# `just --list` reads the justfile in this folder and prints its recipes.
+# Ours sorts them into groups with `[group(...)]`, which an older just does
+# not know. The just 1.21 that Ubuntu 24.04 hands out stops there with
+# "Unknown attribute". So this one command answers two questions: is there
+# a just, and can it read our recipes?
+just_reads_our_recipes() {
+    just --list &>/dev/null
+}
+
+# -----------------------------------------------------------------------------
 # Step 1 — Confirm curl is on the system
 # -----------------------------------------------------------------------------
 check_curl() {
@@ -109,7 +123,7 @@ check_curl() {
     # `command -v <name>` prints the path of <name> if it exists, nothing
     # otherwise. `&>/dev/null` discards both stdout and stderr — we only
     # care about the exit code (0 = found, non-zero = missing).
-    if command -v uv &>/dev/null && command -v just &>/dev/null; then
+    if command -v uv &>/dev/null && just_reads_our_recipes; then
         return 0
     fi
 
@@ -139,20 +153,25 @@ install_uv() {
     #   -S : show errors even when silent
     #   -f : fail on HTTP errors instead of writing them to disk
     # UV_INSTALL_DIR controls where the binary lands.
-    curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$INSTALL_DIR" sh
+    #
+    # The last thing that script does is leave a note for itself in
+    # ~/.config. Where it is not allowed to write there, it reports a
+    # failure although uv is already in place. So when it fails we ask the
+    # question that matters: does uv run now?
+    if ! curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$INSTALL_DIR" sh; then
+        if ! uv --version &>/dev/null; then
+            error "uv could not be installed. The lines above say what went wrong."
+            exit 1
+        fi
+        warn "The installer of uv reported a problem, but uv is in place and runs."
+    fi
     success "uv installed"
 }
 
 # -----------------------------------------------------------------------------
 # Step 3 — Install just if missing (https://github.com/casey/just)
 # -----------------------------------------------------------------------------
-install_just() {
-    if command -v just &>/dev/null; then
-        success "just already installed ($(just --version))"
-        return 0
-    fi
-
-    info "Installing just (command runner)..."
+download_just() {
     # Make sure the install destination exists first.
     mkdir -p "$INSTALL_DIR"
     # Official install script. `--to <dir>` controls where the binary lands.
@@ -161,8 +180,32 @@ install_just() {
     # `--tag` names the version. Without it the script asks GitHub for the
     # newest one, and GitHub stops answering after 60 questions an hour
     # from one network.
+    # `"$@"` is whatever this function was called with. It goes to the
+    # install script as it is.
     curl --proto '=https' --tlsv1.2 -sSf https://just.systems/install.sh \
-        | bash -s -- --to "$INSTALL_DIR" --tag 1.60.0
+        | bash -s -- --to "$INSTALL_DIR" --tag 1.60.0 "$@"
+}
+
+install_just() {
+    if just_reads_our_recipes; then
+        success "just already installed ($(just --version))"
+        return 0
+    fi
+
+    if command -v just &>/dev/null; then
+        warn "Your $(just --version) is too old to read this project's justfile."
+        info "Installing a newer just into $INSTALL_DIR..."
+        # The install script does not overwrite a just that is already in
+        # our folder, unless `--force` tells it to.
+        download_just --force
+        # A shell takes the first match it finds, going through the
+        # folders of PATH from the front. Ours goes to the front now, so
+        # that the new just is found before the old one.
+        export PATH="$INSTALL_DIR:$PATH"
+    else
+        info "Installing just (command runner)..."
+        download_just
+    fi
     success "just installed"
 }
 
@@ -196,10 +239,10 @@ check_project() {
 # Step 6 — Make sure your terminal can find uv and just
 # -----------------------------------------------------------------------------
 wire_path() {
-    # Look for both with the PATH your terminal started us with. The
-    # parentheses run this in a copy of the shell, so changing PATH in
-    # there changes nothing out here.
-    if (PATH="$STARTING_PATH"; command -v uv && command -v just) &>/dev/null; then
+    # Look for uv, and for a just that reads our recipes, with the PATH
+    # your terminal started us with. The parentheses run this in a copy
+    # of the shell, so changing PATH in there changes nothing out here.
+    if (PATH="$STARTING_PATH"; command -v uv && just_reads_our_recipes) &>/dev/null; then
         return 0
     fi
 
@@ -240,7 +283,7 @@ wire_path() {
 
     # A script cannot change the terminal it was started from, so the
     # terminal that is open right now needs a little help.
-    local advice="This terminal does not search ~/.local/bin yet. $next_step, or run this first:"
+    local advice="This terminal does not begin its search in ~/.local/bin yet. $next_step, or run this first:"
 
     for startup_file in "${startup_files[@]}"; do
         # Add the line once. `-x` matches whole lines and `-F` takes the
@@ -273,6 +316,14 @@ wire_path() {
 main() {
     read_options "$@"
 
+    # The justfile is next to this script, and just looks for it in the
+    # folder you are in. `${BASH_SOURCE[0]}` is the path of this script,
+    # and `dirname` cuts the file name off it. So this takes us to the
+    # project, wherever you started the script from. `$PWD` is the folder
+    # you are in, and we remember it for the last step.
+    local starting_folder="$PWD"
+    cd "$(dirname "${BASH_SOURCE[0]}")"
+
     echo ""
     echo "================================================"
     echo "  hash-identifier — install"
@@ -293,6 +344,11 @@ main() {
     echo ""
     wire_path
     echo "Next steps:"
+    # The commands below work in the project folder. `%q` writes the path
+    # so that you can paste it, with a space in it for example.
+    if [ "$PWD" != "$starting_folder" ]; then
+        echo "  cd $(printf '%q' "$PWD")"
+    fi
     echo "  just run -- 5f4dcc3b5aa765d61d8327deb882cf99   # identify a hash"
     echo "  just run -- --help                              # see options"
     echo "  just test                                       # run the test suite"

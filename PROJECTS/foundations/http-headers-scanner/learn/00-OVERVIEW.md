@@ -173,6 +173,9 @@ Open a new terminal and try again. The install script puts both tools in `~/.loc
 
 Did the script say "Could not write to" and the name of a file? Then it was not allowed to change the file that sets up your PATH. Usually that file belongs to `root`, because it was created with `sudo`. `sudo chown "$USER" ~/.bashrc` gives it back to you (use the file name from the message). Then run `./install.sh` again. It is safe to repeat, and it only does what is not done yet.
 
+**`error: Unknown attribute` from `just`**
+Your `just` is too old to read this project's justfile. The one that `apt install just` brings on Ubuntu 24.04 is. Run `./install.sh`: it puts a newer `just` into `~/.local/bin` and makes sure that new terminals find that one first. Then open a new terminal.
+
 **Tests fail right after install**
 The last thing `./install.sh` checks is that every test passes. If one doesn't, a file has probably changed by accident: `git status` lists the files that differ from the original. (Downloaded a ZIP instead of using git? Unpack it again.) If nothing has changed, rebuild the virtual environment with `just clean` and then `just setup`. If `just test` fails with `Permission denied` although `./install.sh` ran through, your computer forbids programs in `/tmp`, and the tests start some there. `TMPDIR="$HOME/.cache" just test` puts them somewhere else.
 
