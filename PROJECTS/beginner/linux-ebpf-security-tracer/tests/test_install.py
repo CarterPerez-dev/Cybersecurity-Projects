@@ -78,6 +78,16 @@ case "$*" in
     sync*) echo "Git executable not found" >&2; exit 1 ;;
 esac
 """
+UV_ON_OFFER = "uv-on-offer"
+UV_DOWNLOAD = f"""#!/bin/sh
+cat <<'SCRIPT'
+programs="${{UV_INSTALL_DIR:-${{XDG_BIN_HOME:-$HOME/.local/bin}}}}"
+mkdir -p "$programs"
+cp "$HOME/{UV_ON_OFFER}" "$programs/uv"
+SCRIPT
+echo "$UV_SCRIPT_ENDS"
+"""
+FAILED_DOWNLOAD = "#!/bin/sh\nexit 22\n"
 UNAME = f"""#!/bin/sh
 echo {KERNEL}
 """
@@ -121,6 +131,15 @@ class Machine:
         (self.bindings / "__init__.py").touch()
         self.bindings.chmod(0o555)
 
+    def offer_uv_for_download(self, download: str = UV_DOWNLOAD) -> None:
+        """
+        Take uv off the machine and let curl answer for its install script
+        """
+        (self.commands / "uv").rename(self.root / UV_ON_OFFER)
+        curl = self.commands / "curl"
+        curl.write_text(download)
+        curl.chmod(0o755)
+
     def install(
         self,
         os_release: str = "ID=debian",
@@ -128,6 +147,8 @@ class Machine:
         mount: str = "proc /proc proc rw 0 0",
         options: tuple[str,
                        ...] = (),
+        xdg_bin_home: str = "",
+        uv_script_ends: str = "",
     ) -> subprocess.CompletedProcess[str]:
         """
         Run the installer the way a user does
@@ -145,6 +166,8 @@ class Machine:
                 "MOUNTS": "mounts",
                 "SYSTEM_PYTHON": str(self.commands / "system-python"),
                 "MISSING_PACKAGE": missing_package,
+                "XDG_BIN_HOME": xdg_bin_home,
+                "UV_SCRIPT_ENDS": uv_script_ends,
             },
             capture_output = True,
             text = True,
@@ -227,6 +250,49 @@ class TestBindings:
         result = machine.install()
 
         assert result.returncode != 0
+        assert "Installation complete" not in result.stdout
+
+
+class TestUv:
+    """
+    Tests for a machine that has no uv yet
+    """
+    def test_uv_is_found_where_programs_go_elsewhere(self, machine):
+        """
+        Uses the uv it fetched on a machine whose XDG_BIN_HOME is not ~/.local/bin
+        """
+        machine.provide_bcc()
+        machine.offer_uv_for_download()
+
+        result = machine.install(xdg_bin_home = str(machine.root / "programs"))
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert machine.environment_imports_bcc()
+
+    def test_uv_that_arrived_is_used_despite_a_failing_script(self, machine):
+        """
+        Goes on when the install script of uv fails after uv is in place
+        """
+        machine.provide_bcc()
+        machine.offer_uv_for_download()
+
+        result = machine.install(uv_script_ends = "exit 1")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "reported a problem" in result.stdout
+        assert machine.environment_imports_bcc()
+
+    def test_uv_that_did_not_arrive_is_an_error(self, machine):
+        """
+        Names the missing uv instead of failing at the first call of it
+        """
+        machine.provide_bcc()
+        machine.offer_uv_for_download(FAILED_DOWNLOAD)
+
+        result = machine.install()
+
+        assert result.returncode == 1
+        assert "uv could not be installed" in result.stdout
         assert "Installation complete" not in result.stdout
 
 

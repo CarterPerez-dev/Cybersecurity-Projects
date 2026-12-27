@@ -13,6 +13,7 @@ OS_RELEASE="${OS_RELEASE:-/etc/os-release}"
 MOUNTS="${MOUNTS:-/proc/mounts}"
 SYSTEM_PYTHON="${SYSTEM_PYTHON:-/usr/bin/python3}"
 VENV_PYTHON=.venv/bin/python
+UV_DIR="$HOME/.local/bin"
 
 info() { echo -e "${GREEN}[+]${NC} $1"; }
 warn() { echo -e "${YELLOW}[!]${NC} $1"; }
@@ -134,8 +135,12 @@ install_system_deps() {
 install_python_deps() {
     if ! command -v uv &>/dev/null; then
         info "Installing uv..."
-        curl -LsSf https://astral.sh/uv/install.sh | sh
-        export PATH="$HOME/.local/bin:$PATH"
+        if ! curl -LsSf https://astral.sh/uv/install.sh | UV_INSTALL_DIR="$UV_DIR" sh; then
+            "$UV_DIR/uv" --version &>/dev/null \
+                || fail "uv could not be installed. The lines above say why."
+            warn "The installer of uv reported a problem, but uv is in place and runs."
+        fi
+        export PATH="$UV_DIR:$PATH"
     fi
 
     info "Installing Python dependencies with uv..."
