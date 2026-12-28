@@ -107,9 +107,8 @@ if start_range open; then
     assert_verdict "a defect" "deviated / PERMITTED"
     assert_exit "a defect" 2
 
-    # 4. A HELD verdict khaos declined to call conclusive. This used to exit
-    # 0: khaos asserting a control held on evidence it refused to stand
-    # behind, as a green build.
+    # 4. A HELD verdict khaos declined to call conclusive. A green build here
+    # would assert that a control held, on evidence khaos does not stand behind.
     run_experiment network.dependency_slow_close "${THIN[@]}"
     assert_verdict "a thin hold" "passed / HELD"
     assert_exit "a thin hold" 4

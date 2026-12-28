@@ -4,13 +4,9 @@
 package dbx
 
 import (
-	"context"
-	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
-	"io"
-	"net"
+	"strings"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/lib/pq"
@@ -50,9 +46,11 @@ const (
 const (
 	codeInvalidPassword = "28P01"
 	codeNotPermitted    = "28000"
-	codeAdminShutdown   = "57P01"
 	codeBadCatalog      = "3D000"
 	codeBadRole         = "42704"
+
+	classNoResources = "53"
+	classIntervened  = "57"
 
 	numberAccessDenied  = 1045
 	numberLockedMySQL   = 3118
@@ -61,6 +59,17 @@ const (
 	numberMustChange    = 1862
 	numberNoSuchDB      = 1049
 	numberDBAccess      = 1044
+	numberNoSuchThread  = 1094
+
+	numberOutOfMemory     = 1037
+	numberNoConnection    = 1040
+	numberOutOfResources  = 1041
+	numberShuttingDown    = 1053
+	numberHostBlocked     = 1129
+	numberNoThread        = 1135
+	numberUserConnections = 1203
+	numberUserResources   = 1226
+	numberOffline         = 3032
 
 	detailServed = "the engine accepted the credential and answered a query"
 
@@ -83,6 +92,8 @@ const (
 	detailExpired = "the engine refused the connection outright because the credential has expired: %s"
 
 	detailUnreachable = "khaos could not reach the engine at all: %s"
+	detailTurnedAway  = "the engine is serving nobody new or is stopping, which says nothing about the credential: %s"
+	detailUnread      = "the engine answered with an error khaos does not read as a statement about the credential: %s"
 	detailKhaosFault  = "khaos's own connection details are wrong rather than the credential: %s"
 )
 
@@ -127,7 +138,7 @@ func classify(engine Engine, err error) Result {
 func classifyPostgres(err error) Result {
 	var pgErr *pq.Error
 	if errors.As(err, &pgErr) {
-		switch string(pgErr.Code) {
+		switch code := string(pgErr.Code); code {
 		case codeInvalidPassword:
 			return Result{
 				Answer: Refused,
@@ -140,12 +151,6 @@ func classifyPostgres(err error) Result {
 				Detail: fmt.Sprintf(detailLocked, pgErr.Message),
 				Err:    err,
 			}
-		case codeAdminShutdown:
-			return Result{
-				Answer: Terminated,
-				Detail: fmt.Sprintf(detailTerminated, pgErr.Message),
-				Err:    err,
-			}
 		case codeBadCatalog, codeBadRole:
 			return Result{
 				Answer: Misconfigured,
@@ -153,11 +158,11 @@ func classifyPostgres(err error) Result {
 				Err:    err,
 			}
 		default:
-			return Result{
-				Answer: Refused,
-				Detail: fmt.Sprintf(detailRefused, pgErr.Message),
-				Err:    err,
+			if strings.HasPrefix(code, classNoResources) ||
+				strings.HasPrefix(code, classIntervened) {
+				return turnedAway(pgErr.Message, err)
 			}
+			return unread(err)
 		}
 	}
 
@@ -198,12 +203,12 @@ func classifyMySQL(err error) Result {
 				Detail: fmt.Sprintf(detailKhaosFault, myErr.Message),
 				Err:    err,
 			}
+		case numberOutOfMemory, numberNoConnection, numberOutOfResources,
+			numberShuttingDown, numberHostBlocked, numberNoThread,
+			numberUserConnections, numberUserResources, numberOffline:
+			return turnedAway(myErr.Message, err)
 		default:
-			return Result{
-				Answer: Refused,
-				Detail: fmt.Sprintf(detailRefused, myErr.Message),
-				Err:    err,
-			}
+			return unread(err)
 		}
 	}
 
@@ -221,23 +226,22 @@ func transport(err error) Result {
 	}
 }
 
-// lostSession reports whether this error means the connection went away rather
-// than the engine refusing something.
-func lostSession(err error) bool {
-	if err == nil {
-		return false
+// turnedAway is an engine that answered for itself: it has no room for the
+// connection, or it is on its way down.
+func turnedAway(message string, err error) Result {
+	return Result{
+		Answer: Unreachable,
+		Detail: fmt.Sprintf(detailTurnedAway, message),
+		Err:    err,
 	}
+}
 
-	if errors.Is(err, driver.ErrBadConn) ||
-		errors.Is(err, mysql.ErrInvalidConn) ||
-		errors.Is(err, sql.ErrConnDone) ||
-		errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, context.DeadlineExceeded) {
-		return true
+// unread is an error khaos has no reading for. Calling it a refusal would put
+// words in the engine's mouth.
+func unread(err error) Result {
+	return Result{
+		Answer: Unknown,
+		Detail: fmt.Sprintf(detailUnread, err),
+		Err:    err,
 	}
-
-	var netErr net.Error
-
-	return errors.As(err, &netErr)
 }

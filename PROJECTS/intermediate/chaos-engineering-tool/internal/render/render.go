@@ -56,6 +56,12 @@ func Truncate(s string, width int) string {
 	return ellipsis
 }
 
+// Cell cuts what is wider than its column. Fit makes a column wide enough for
+// one that must not be cut, because somebody types it again.
 func Cell(s string, width int) string {
 	return Pad(Truncate(s, width-Gutter), width)
+}
+
+func Fit(width int, s string) int {
+	return max(width, Width(s)+Gutter)
 }

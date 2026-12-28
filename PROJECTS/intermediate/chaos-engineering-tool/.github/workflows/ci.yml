@@ -24,7 +24,7 @@ jobs:
 
       - uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.10.1
+          version: v2.15.0
 
       - name: installer syntax and shell checks
         run: bash -n install.sh && shellcheck install.sh
@@ -50,5 +50,5 @@ jobs:
       - name: the range produces the right verdict both ways
         run: ./scripts/range.sh
 
-      - name: non-tty guard
-        run: timeout 15s ./khaos < /dev/null > /dev/null
+      - name: help instead of the console without a terminal to read from
+        run: timeout 15s script --quiet --command "./khaos < /dev/null" /dev/null | grep --quiet "^Usage:"

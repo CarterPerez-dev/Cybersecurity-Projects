@@ -79,7 +79,7 @@ assert_loopback_only() {
         return
     fi
 
-    if (( port < 30000 || port >= 60000 )); then
+    if (( port < 32768 || port >= 60000 )); then
         fail "the range gateway is on host port ${port}, outside the random high range"
         return
     fi

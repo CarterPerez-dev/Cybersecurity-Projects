@@ -10,11 +10,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/CarterPerez-dev/khaos/internal/cli"
 	"github.com/CarterPerez-dev/khaos/internal/lock"
 	"github.com/CarterPerez-dev/khaos/internal/statedir"
+	"github.com/CarterPerez-dev/khaos/internal/theme"
 )
 
 func TestConsolePreservesCredentialBackslashes(t *testing.T) {
@@ -38,6 +41,40 @@ func TestConsolePreservesCredentialBackslashes(t *testing.T) {
 	want := []string{`C:\secrets\`, "a b", `password\`}
 	if !slices.Equal(got, want) {
 		t.Fatalf("arguments = %q, want %q", got, want)
+	}
+}
+
+// The console hands every command the same writer, so what one of them asks for
+// must not outlast it.
+func TestNoColorHoldsForTheConsoleCommandItWasGivenTo(t *testing.T) {
+	var screen bytes.Buffer
+	menu := newConsole(theme.NewWriter(&screen, []string{
+		"CLICOLOR_FORCE=1", "TERM=xterm-256color", "COLORTERM=truecolor",
+	})).ActiveMenu()
+
+	for _, each := range []struct {
+		line    string
+		colored bool
+	}{
+		{"banner", true},
+		{"banner --" + cli.FlagNoColor, false},
+		{"banner --" + cli.FlagNoColor + "=T", false},
+		{"banner", true},
+	} {
+		screen.Reset()
+		if err := menu.RunCommandLine(t.Context(), each.line); err != nil {
+			t.Fatal(err)
+		}
+		if screen.Len() == 0 {
+			t.Fatalf("%q printed nothing", each.line)
+		}
+		if colored := strings.Contains(
+			screen.String(), "\x1b[",
+		); colored != each.colored {
+			t.Errorf(
+				"%q is colored: %v, want %v", each.line, colored, each.colored,
+			)
+		}
 	}
 }
 
@@ -73,10 +110,9 @@ func TestIdleIsFalseWhileARunHoldsTheLock(t *testing.T) {
 	}
 }
 
-// The bug this test exists for: the EOF interrupt discarded leave's error, so
-// Ctrl-D while a fault was outstanding printed NOTHING and did not exit. The
-// `exit` command explained itself through the same guard, which is what made
-// the silence a defect rather than a design.
+// The EOF interrupt cannot return leave's error the way the `exit` command does,
+// so it has to say it: an operator whose Ctrl-D does nothing and prints nothing
+// is not told that a fault is outstanding.
 //
 // Only the refusal path is exercised. The accepting path ends in os.Exit, which
 // cannot be observed from inside the test binary.
@@ -101,6 +137,27 @@ func TestInterruptSaysWhyItWillNotLeave(t *testing.T) {
 			"the interrupt path printed %q, which does not carry ErrBusy; the "+
 				"operator needs the reason, not just some output",
 			said,
+		)
+	}
+}
+
+// A terminal that has closed answers every read with an end of file, so the
+// console asks to leave again as soon as it has been refused.
+func TestAClosedTerminalDoesNotSpinWhileARunFinishes(t *testing.T) {
+	const window, most = 500 * time.Millisecond, 10
+
+	busy(t)
+
+	refusals := 0
+	for start := time.Now(); time.Since(start) < window; refusals++ {
+		leaveOrSayWhyNot(io.Discard)
+	}
+
+	if refusals > most {
+		t.Fatalf(
+			"the console asked to leave %d times in %s, which keeps a core busy until the run is done",
+			refusals,
+			window,
 		)
 	}
 }

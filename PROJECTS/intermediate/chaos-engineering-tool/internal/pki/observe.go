@@ -7,8 +7,12 @@ import (
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"fmt"
+	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	"golang.org/x/crypto/ocsp"
@@ -27,12 +31,12 @@ const (
 	observedInterOld    = "the served leaf is in date and the intermediate above it expired %s ago"
 	observedWrongSAN    = "the served leaf names %v, not %q"
 	observedNoSAN       = "the served leaf carries no SAN extension at all, naming %q only in the legacy CommonName"
-	observedNoIPSAN     = "the served leaf carries no IP SANs"
+	observedNoIPSAN     = "the served leaf names %v and carries no IP SANs"
 	observedSelfSigned  = "the served leaf is its own issuer"
 	observedForeignCA   = "the served chain anchors on %q, which is not the root the target trusts"
 	observedNoInter     = "the handshake carries %d intermediates where an honest one carries %d"
 	observedNotACA      = "the leaf's issuer %q has basic constraints saying it is not a CA"
-	observedConstrained = "the leaf's issuer is constrained to %v and the leaf names %q"
+	observedConstrained = "the leaf's issuer is constrained to %v and %v, and the leaf names %q"
 	observedDeep        = "the handshake carries %d intermediates under a CA whose path length permits %d"
 	observedSHA1        = "the served leaf is signed with %v"
 	observedEKULeaf     = "the served leaf permits %v, not server authentication"
@@ -157,8 +161,8 @@ func (a *Authority) observeSubject(
 
 	case WrongSAN:
 		if len(chain.Leaf.DNSNames) > 0 &&
-			!names(chain.Leaf).has(a.host) &&
-			names(honest.Leaf).has(a.host) {
+			chain.Leaf.VerifyHostname(a.host) != nil &&
+			honest.Leaf.VerifyHostname(a.host) == nil {
 			return sprintf(
 				observedWrongSAN,
 				chain.Leaf.DNSNames,
@@ -167,16 +171,16 @@ func (a *Authority) observeSubject(
 		}
 
 	case CommonNameOnly:
-		if len(chain.Leaf.DNSNames) == 0 &&
-			len(honest.Leaf.DNSNames) > 0 &&
+		if !hasSAN(chain.Leaf) && hasSAN(honest.Leaf) &&
 			chain.Leaf.Subject.CommonName == a.host {
 			return sprintf(observedNoSAN, a.host), true, nil
 		}
 
 	case NoIPSAN:
 		if len(chain.Leaf.IPAddresses) == 0 &&
+			len(honest.Leaf.IPAddresses) > 0 &&
 			len(chain.Leaf.DNSNames) > 0 {
-			return observedNoIPSAN, true, nil
+			return sprintf(observedNoIPSAN, chain.Leaf.DNSNames), true, nil
 		}
 
 	default:
@@ -229,6 +233,7 @@ func (a *Authority) observeChainFault(
 			return sprintf(
 				observedConstrained,
 				chain.Issuer.PermittedDNSDomains,
+				chain.Issuer.PermittedIPRanges,
 				a.host,
 			), true, nil
 		}
@@ -238,7 +243,7 @@ func (a *Authority) observeChainFault(
 			return sprintf(
 				observedDeep,
 				chain.Presented(),
-				a.deepCapped.cert.MaxPathLen,
+				cappedPathLen,
 			), true, nil
 		}
 
@@ -374,30 +379,27 @@ func (a *Authority) observeStaple(
 	return "", false, nil
 }
 
-type nameSet []string
+var oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
 
-func names(cert *x509.Certificate) nameSet {
-	return cert.DNSNames
-}
-
-func (n nameSet) has(want string) bool {
-	for _, each := range n {
-		if each == want {
-			return true
-		}
-	}
-
-	return false
+func hasSAN(cert *x509.Certificate) bool {
+	return slices.ContainsFunc(
+		cert.Extensions,
+		func(extension pkix.Extension) bool {
+			return extension.Id.Equal(oidSubjectAltName)
+		},
+	)
 }
 
 func permits(ca *x509.Certificate, host string) bool {
-	for _, domain := range ca.PermittedDNSDomains {
-		if domain == host {
-			return true
-		}
+	address := net.ParseIP(host)
+	if address == nil {
+		return slices.Contains(ca.PermittedDNSDomains, host)
 	}
 
-	return false
+	return slices.ContainsFunc(
+		ca.PermittedIPRanges,
+		func(permitted *net.IPNet) bool { return permitted.Contains(address) },
+	)
 }
 
 func serverAuth(usages []x509.ExtKeyUsage) bool {

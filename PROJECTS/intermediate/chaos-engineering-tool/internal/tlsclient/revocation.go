@@ -28,14 +28,6 @@ func (c *Client) revocation(
 		return Decision{Accepted: true}
 	}
 
-	// THE RESUMPTION HOLE: crypto/tls does not run VerifyPeerCertificate on a
-	// resumed handshake, so a policy in that hook is skipped for the ticket's
-	// lifetime. An expired identity still cannot slip through, because Go
-	// re-verifies the cached chain before offering a ticket; a revoked one can.
-	if state.DidResume && !c.mode.rechecksPerConnection() {
-		return Decision{Accepted: true, Resumed: true}
-	}
-
 	decision := Decision{Accepted: true, Resumed: state.DidResume}
 	if state.DidResume {
 		state.OCSPResponse = nil
@@ -75,7 +67,7 @@ func (c *Client) fromStaple(
 	leaf, issuer *x509.Certificate,
 	decision *Decision,
 ) (string, bool) {
-	if len(state.OCSPResponse) == 0 {
+	if len(state.OCSPResponse) == 0 || !c.mode.readsOCSP() {
 		return reasonAccepted, true
 	}
 
@@ -108,7 +100,7 @@ func (c *Client) fromOCSP(
 	leaf, issuer *x509.Certificate,
 	decision *Decision,
 ) (string, bool) {
-	if len(leaf.OCSPServer) == 0 {
+	if len(leaf.OCSPServer) == 0 || !c.mode.readsOCSP() {
 		return reasonAccepted, true
 	}
 
@@ -177,7 +169,7 @@ func (c *Client) fromCRL(
 	leaf, issuer *x509.Certificate,
 	decision *Decision,
 ) (string, bool) {
-	if len(leaf.CRLDistributionPoints) == 0 {
+	if len(leaf.CRLDistributionPoints) == 0 || !c.mode.readsCRL() {
 		return reasonAccepted, true
 	}
 

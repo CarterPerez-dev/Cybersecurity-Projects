@@ -11,17 +11,17 @@ import (
 	"time"
 )
 
-func TestEOFAcceptsWritesBeyondTheOldDrainWindow(t *testing.T) {
+func TestEOFTakesARequestThatIsStillBeingWritten(t *testing.T) {
 	p := through(t)
 	if err := p.Arm(Fault{Kind: EOF}); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := net.DialTimeout("tcp", p.Addr(), time.Second)
+	conn, err := net.DialTimeout("tcp", p.Addr(), probeWait)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(5 * probeWait)); err != nil {
 		t.Fatal(err)
 	}
 	for range 4 {

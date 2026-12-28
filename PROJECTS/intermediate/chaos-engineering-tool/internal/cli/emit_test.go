@@ -6,6 +6,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -420,6 +421,45 @@ func TestTheProjectionsDescribeTheSameRunAsTheRecord(t *testing.T) {
 	// the projections were derived from it.
 	if parsed.Events == nil || parsed.Events.SHA256 == "" {
 		t.Error("the record on disk carries no events reference")
+	}
+}
+
+// node_exporter opens the metrics file as a user of its own. The others can
+// quote the target or an error it caused, and nobody but the operator has to
+// read them.
+func TestOnlyTheMetricsFileIsReadableByOtherUsers(t *testing.T) {
+	result, definition := emitted(t)
+	dir := t.TempDir()
+	junit := filepath.Join(dir, "khaos.xml")
+	metrics := filepath.Join(dir, "khaos.prom")
+
+	if err := emitRecord(
+		io.Discard,
+		definition,
+		result,
+		nil,
+		Output{
+			Shape:       outputText,
+			Record:      dir,
+			Projections: Projections{JUnit: junit, Metrics: metrics},
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	for path, want := range map[string]os.FileMode{
+		metrics:                               0o644,
+		junit:                                 0o600,
+		filepath.Join(dir, record.RecordFile): 0o600,
+		filepath.Join(dir, record.EventsFile): 0o600,
+	} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s is mode %04o, want %04o", info.Name(), got, want)
+		}
 	}
 }
 

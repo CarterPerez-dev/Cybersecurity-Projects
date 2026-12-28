@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/network"
@@ -44,12 +45,45 @@ var ErrNetworkGone = errors.New(
 	"the network no longer exists, so the container could not be reattached to it",
 )
 
+// changePatience is how long a change may still run once the caller has given up
+// on it, so a daemon that stopped answering cannot hold a rollback off forever.
+const changePatience = 30 * time.Second
+
+// complete sees a change to the daemon's state through to its answer, and only
+// then honours a cancellation. The daemon finishes a change whose client has
+// gone, so returning early hands the rollback a state that is about to be
+// overwritten: it finds nothing to undo, and the change lands afterwards.
+func complete(
+	ctx context.Context,
+	patience time.Duration,
+	change func(context.Context) error,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	detached, abandon := context.WithCancel(context.WithoutCancel(ctx))
+	defer abandon()
+	defer context.AfterFunc(ctx, func() {
+		time.AfterFunc(patience, abandon)
+	})()
+
+	if err := change(detached); err != nil {
+		return err
+	}
+
+	return ctx.Err()
+}
+
 func (c *Client) Pause(ctx context.Context, containerID string) error {
-	if _, err := c.api.ContainerPause(
-		ctx,
-		containerID,
-		client.ContainerPauseOptions{},
-	); err != nil {
+	if err := complete(ctx, changePatience, func(ctx context.Context) error {
+		_, err := c.api.ContainerPause(
+			ctx,
+			containerID,
+			client.ContainerPauseOptions{},
+		)
+		return err
+	}); err != nil {
 		return fmt.Errorf(errPause, ShortID(containerID), c.classify(err))
 	}
 	return nil
@@ -70,12 +104,14 @@ func (c *Client) Disconnect(
 	ctx context.Context,
 	networkID, containerID string,
 ) error {
-	_, err := c.api.NetworkDisconnect(
-		ctx,
-		networkID,
-		client.NetworkDisconnectOptions{Container: containerID},
-	)
-	if err != nil {
+	if err := complete(ctx, changePatience, func(ctx context.Context) error {
+		_, err := c.api.NetworkDisconnect(
+			ctx,
+			networkID,
+			client.NetworkDisconnectOptions{Container: containerID},
+		)
+		return err
+	}); err != nil {
 		return fmt.Errorf(
 			errDisconnect,
 			ShortID(containerID),

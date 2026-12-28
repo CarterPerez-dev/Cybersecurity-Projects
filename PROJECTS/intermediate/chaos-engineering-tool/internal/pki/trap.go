@@ -112,7 +112,7 @@ const (
 	describeEKUConstrained = "serve %s a leaf under an intermediate not authorised for server authentication"
 
 	describeRevokedCRL     = "revoke %s's certificate in a valid, in-date CRL from its own issuer"
-	describeStaleCRL       = "revoke %s's certificate in a correctly signed CRL whose freshness window closed %s ago"
+	describeStaleCRL       = "serve %s a correctly signed CRL that predates any revocation and whose freshness window closed %s ago"
 	describeCRLUnreachable = "refuse %s's connections to the CRL distribution point while every other endpoint stays up"
 
 	describeOCSPRevoked     = "answer %s's revocation queries with a signed Revoked response"

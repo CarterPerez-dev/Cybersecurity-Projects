@@ -4,12 +4,17 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/CarterPerez-dev/khaos/internal/cli"
+	"github.com/CarterPerez-dev/khaos/internal/dockerx"
 	"github.com/CarterPerez-dev/khaos/internal/run"
 )
 
@@ -40,121 +45,99 @@ func pipeEnd(t *testing.T) *os.File {
 	return reader
 }
 
-func TestInteractiveRefusesEveryNonTerminalCombination(t *testing.T) {
-	cases := []struct {
-		name   string
-		args   []string
-		stdin  func(*testing.T) *os.File
-		stdout func(*testing.T) *os.File
-	}{
-		{"piped stdin, devnull stdout", nil, pipeEnd, notATTY},
-		{"devnull stdin, devnull stdout", nil, notATTY, notATTY},
-		{"piped stdin only", nil, pipeEnd, notATTY},
-		{"args present", []string{"version"}, notATTY, notATTY},
-		{"args present with a pipe", []string{"targets"}, pipeEnd, notATTY},
-	}
+// A script or a CI job that runs khaos without a command gets the help, and only
+// somebody at a terminal gets the console.
+func TestTheConsoleOpensOnlyWithATerminalOnBothEnds(t *testing.T) {
+	_, screen := pseudoTerminal(t)
+	pipe, null := pipeEnd(t), notATTY(t)
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if interactive(tc.args, tc.stdin(t), tc.stdout(t)) {
-				t.Fatal(
-					"interactive() said yes without a terminal on both ends; " +
-						"the console spins forever on a non-TTY stdin, writing megabytes per second",
-				)
+	for name, each := range map[string]struct {
+		args          []string
+		stdin, stdout *os.File
+		want          bool
+	}{
+		"a terminal on both ends":   {nil, screen, screen, true},
+		"input from a pipe":         {nil, pipe, screen, false},
+		"no input":                  {nil, null, screen, false},
+		"output to a pipe":          {nil, screen, pipe, false},
+		"output to nowhere":         {nil, screen, null, false},
+		"no terminal at all":        {nil, null, null, false},
+		"a command on the terminal": {[]string{"version"}, screen, screen, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := interactive(
+				each.args, each.stdin, each.stdout,
+			); got != each.want {
+				t.Fatalf("the console opens: %v, want %v", got, each.want)
 			}
 		})
 	}
 }
 
-func TestInteractiveChecksStdinNotOnlyStdout(t *testing.T) {
-	stdin := pipeEnd(t)
-	stdout := notATTY(t)
-
-	if interactive(nil, stdin, stdout) {
-		t.Fatal("a piped stdin was accepted as interactive")
-	}
-
-	if interactive([]string{"version"}, stdin, stdout) {
-		t.Fatal("arguments did not force the one-shot path")
-	}
-}
-
-func TestNoColorFlagAcceptsEverySpellingPflagDoes(t *testing.T) {
-	cases := []struct {
-		arg  string
-		want bool
+func TestNoColorWinsOverAnEnvironmentThatForcesIt(t *testing.T) {
+	for name, each := range map[string]struct {
+		args    []string
+		colored bool
 	}{
-		{"--no-color", true},
-		{"--no-color=true", true},
-		{"--no-color=TRUE", true},
-		{"--no-color=True", true},
-		{"--no-color=t", true},
-		{"--no-color=T", true},
-		{"--no-color=1", true},
-		{"--no-color=false", false},
-		{"--no-color=F", false},
-		{"--no-color=0", false},
-		{"--no-colour", false},
-		{"--color", false},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.arg, func(t *testing.T) {
-			if got := noColorRequested(
-				[]string{"banner", tc.arg},
-			); got != tc.want {
-				t.Fatalf(
-					"noColorRequested(%q) = %v, want %v; cobra and this pre-parser must agree "+
-						"or the flag is accepted and silently ignored",
-					tc.arg,
-					got,
-					tc.want,
-				)
+		"without the flag":        {[]string{"banner"}, true},
+		"with the flag off":       {[]string{"banner", "--no-color=F"}, true},
+		"behind the command":      {[]string{"banner", "--no-color"}, false},
+		"in front of the command": {[]string{"--no-color", "banner"}, false},
+		"with a value":            {[]string{"banner", "--no-color=T"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			khaos := exec.CommandContext(t.Context(), os.Args[0], each.args...)
+			khaos.Env = []string{
+				actAsKhaos + "=1", "HOME=" + t.TempDir(),
+				"CLICOLOR_FORCE=1", "TERM=xterm-256color",
+			}
+			said, err := khaos.Output()
+			if err != nil || len(said) == 0 {
+				t.Fatalf("khaos said %q (%v)", said, err)
+			}
+			if colored := bytes.Contains(
+				said, []byte("\x1b["),
+			); colored != each.colored {
+				t.Fatalf("colored: %v, want %v", colored, each.colored)
 			}
 		})
-	}
-}
-
-func TestNoColorIsAbsentByDefault(t *testing.T) {
-	if noColorRequested([]string{"targets", "--project", "shop"}) {
-		t.Fatal("no-color was inferred from unrelated arguments")
 	}
 }
 
 // Exit-code priority. Anything about the state khaos left the target in has to
 // outrank anything about the verdict, and both outrank interruption.
 //
-// Cancellation used to be checked first, so a run that was interrupted AND
-// failed to revert its fault reported "interrupted" and dropped the rollback
-// failure entirely. errors.Join carries both; the first branch simply won.
+// errors.Join carries several at once, and the first branch that matches wins:
+// with cancellation in front, an interrupted run that also failed to revert its
+// fault would say "interrupted" and nothing about the rollback.
 func TestRollbackFailureOutranksEveryOtherExitCode(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
 		want int
 	}{
-		{"rollback alone", run.ErrRevertFailed, exitRevertFailed},
+		{"rollback alone", run.ErrRevertFailed, cli.CodeRollback},
 		{
 			"rollback joined with cancellation",
 			errors.Join(context.Canceled, run.ErrRevertFailed),
-			exitRevertFailed,
+			cli.CodeRollback,
 		},
 		{
 			"rollback joined with a defect",
 			errors.Join(cli.ErrDefectFound, run.ErrRevertFailed),
-			exitRevertFailed,
+			cli.CodeRollback,
 		},
 		{
 			"rollback joined with inconclusive",
 			errors.Join(cli.ErrInconclusive, run.ErrRevertFailed),
-			exitRevertFailed,
+			cli.CodeRollback,
 		},
 		{
 			"a target that never came back",
 			cli.ErrNotRecovered,
-			exitRevertFailed,
+			cli.CodeRollback,
 		},
-		{"cancellation alone", context.Canceled, exitInterrupted},
+		{"cancellation alone", context.Canceled, cli.CodeInterrupted},
 
 		// A finished run arrives carrying its own code, which is the shape
 		// exitFor actually produces. The bare sentinels below it reach here
@@ -174,7 +157,7 @@ func TestRollbackFailureOutranksEveryOtherExitCode(t *testing.T) {
 				Code: cli.CodeRollback,
 				Err:  run.ErrRevertFailed,
 			},
-			exitRevertFailed,
+			cli.CodeRollback,
 		},
 		{
 			"an interrupted run carrying its code",
@@ -191,10 +174,10 @@ func TestRollbackFailureOutranksEveryOtherExitCode(t *testing.T) {
 				&cli.Exit{Code: cli.CodeDefect, Err: cli.ErrDefectFound},
 				run.ErrRevertFailed,
 			),
-			exitRevertFailed,
+			cli.CodeRollback,
 		},
-		{"defect alone, with no code", cli.ErrDefectFound, exitError},
-		{"anything else", errors.New("something broke"), exitError},
+		{"defect alone, with no code", cli.ErrDefectFound, cli.CodeUsage},
+		{"anything else", errors.New("something broke"), cli.CodeUsage},
 	}
 
 	for _, each := range cases {
@@ -204,6 +187,50 @@ func TestRollbackFailureOutranksEveryOtherExitCode(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A refusal can stop a run after the baseline, and then it arrives with the
+// code of a verdict. The operator needs the way out of it just the same.
+func TestARefusalNamesItsFixWhateverItsCode(t *testing.T) {
+	refusal := &dockerx.Refusal{Fix: "recreate it without --rm"}
+
+	for name, err := range map[string]error{
+		"a refusal on its own": refusal,
+		"a refusal that voided a run": &cli.Exit{
+			Code:    cli.CodeVoid,
+			Outcome: cli.OutcomeVoid,
+			Err:     errors.Join(cli.ErrInconclusive, refusal),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if said := onStderr(t, func() { fail(err) }); !strings.Contains(
+				said, "fix: "+refusal.Fix,
+			) {
+				t.Fatalf("the operator is not told what to do:\n%s", said)
+			}
+		})
+	}
+}
+
+func onStderr(t *testing.T, print func()) string {
+	t.Helper()
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = writer
+	print()
+	os.Stderr = stderr
+	_ = writer.Close()
+
+	said, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(said)
 }
 
 // A bug has to exit 70 rather than with whatever status the runtime chose.

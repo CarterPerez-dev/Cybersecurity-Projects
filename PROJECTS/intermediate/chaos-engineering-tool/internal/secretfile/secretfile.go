@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 type Kind string
@@ -43,10 +44,10 @@ const (
 	unreadableMode = 0o000
 
 	// A secret is conventionally delivered read-only, and the OWNER of a 0400
-	// file cannot write it either. Making it writable first means the
-	// same-uid case needs no capability at all; the helper's DAC_OVERRIDE and
-	// FOWNER are only for the cross-uid case, which is the usual one.
-	writableMode = 0o600
+	// file cannot write it either. Adding this bit first means the same-uid
+	// case needs no capability at all; the helper's DAC_OVERRIDE and FOWNER
+	// are only for the cross-uid case, which is the usual one.
+	ownerWrite = 0o200
 
 	defaultTruncate = 4
 
@@ -67,6 +68,7 @@ const (
 	errNoSecret    = "%s does not exist in the container, so there is no secret for khaos to break"
 	errHeldExists  = "%s already exists, so khaos will not overwrite what may be another run's original"
 	errNoHeld      = "%s does not exist, so khaos has nothing to restore the secret from"
+	errElsewhere   = "%w: %s is not on the filesystem that holds %s, so the original could be gone by the time khaos has to put it back"
 )
 
 var ErrUnknownKind = errors.New(
@@ -150,8 +152,7 @@ func (m Mutation) Validate() error {
 // Apply performs the fault. Everything that can be done IN PLACE is, because
 // the archive API replaces the inode and a target holding an open file
 // descriptor then never experiences the fault at all - measured. Only Missing
-// has to move the file, which is also why it is the one khaos cannot deliver
-// against a file-level bind mount.
+// has to move the file.
 func (m Mutation) Apply() error {
 	if err := m.Validate(); err != nil {
 		return err
@@ -166,26 +167,22 @@ func (m Mutation) Apply() error {
 		return fmt.Errorf(errHeldExists, m.Aside)
 	}
 
+	if err := m.besideTheSecret(info); err != nil {
+		return err
+	}
+
 	switch m.Kind {
 	case Missing:
 		return os.Rename(m.Path, m.Aside)
 
 	case Empty:
-		if err := m.hold(info); err != nil {
-			return err
-		}
-
-		return os.Truncate(m.Path, 0)
+		return m.cut(info, 0)
 
 	case Truncated:
-		if err := m.hold(info); err != nil {
-			return err
-		}
-
-		return os.Truncate(m.Path, m.keep(info.Size()))
+		return m.cut(info, m.keep(info.Size()))
 
 	case Unreadable:
-		if err := publishCopy(m.Path, m.Aside, info.Mode()); err != nil {
+		if err := m.hold(info); err != nil {
 			return err
 		}
 
@@ -201,18 +198,54 @@ func (m Mutation) Apply() error {
 	}
 }
 
-// hold copies the original aside and then makes the secret writable, in that
-// order: the copy has to happen while the file can still be read.
+// besideTheSecret refuses to keep the original on another filesystem. The
+// helper that breaks a secret is deleted before the one that restores it runs,
+// so a copy survives only if it is in the mount the secret came from.
+func (m Mutation) besideTheSecret(info os.FileInfo) error {
+	directory, err := os.Stat(filepath.Dir(m.Aside))
+	if err != nil {
+		return err
+	}
+
+	secret, ok := info.Sys().(*syscall.Stat_t)
+	beside, also := directory.Sys().(*syscall.Stat_t)
+
+	if ok && also && secret.Dev != beside.Dev {
+		return fmt.Errorf(errElsewhere, ErrBadPath, m.Aside, m.Path)
+	}
+
+	return nil
+}
+
+// hold copies the original aside while the file can still be read.
 //
 // The backup is PUBLISHED atomically, so its existence means it is complete.
 // Restore cannot tell a truncated backup from a genuinely short secret by
 // looking at it, so the guarantee is structural rather than validated.
 func (m Mutation) hold(info os.FileInfo) error {
-	if err := publishCopy(m.Path, m.Aside, info.Mode()); err != nil {
+	return publishCopy(m.Path, m.Aside, info.Mode())
+}
+
+func (m Mutation) cut(info os.FileInfo, size int64) error {
+	if err := m.hold(info); err != nil {
 		return err
 	}
 
-	return os.Chmod(m.Path, writableMode)
+	return writing(m.Path, info.Mode().Perm(), func() error {
+		return os.Truncate(m.Path, size)
+	})
+}
+
+// writing lets the owner write for as long as one write takes and leaves every
+// other bit alone. A service that reads the secret through the group or other
+// bits has to go on reading it: locked out, it meets a permission error and
+// never sees what the file now holds.
+func writing(path string, mode os.FileMode, write func() error) error {
+	if err := os.Chmod(path, mode|ownerWrite); err != nil {
+		return err
+	}
+
+	return errors.Join(write(), os.Chmod(path, mode))
 }
 
 // keep is how much of the secret survives truncation: enough to be a plausible
@@ -254,13 +287,14 @@ func (m Mutation) Restore() error {
 		return os.Rename(m.Aside, m.Path)
 	}
 
-	// Writable first, for the same reason Apply needed it: the mode khaos is
-	// about to restore is usually one that forbids the write restoring it.
-	if err := os.Chmod(m.Path, writableMode); err != nil {
+	broken, err := os.Stat(m.Path)
+	if err != nil {
 		return err
 	}
 
-	if err := copyInto(m.Aside, m.Path, held.Mode()); err != nil {
+	if err := writing(m.Path, broken.Mode().Perm(), func() error {
+		return copyInto(m.Aside, m.Path, held.Mode())
+	}); err != nil {
 		return err
 	}
 

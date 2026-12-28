@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 	"time"
 
@@ -24,7 +23,7 @@ import (
 const (
 	MutatorLabel = "khaos.mutator"
 	MutatorValue = "true"
-	MutatorRun   = "khaos.mutator.run"
+	MutatorOwner = "khaos.mutator.owner"
 
 	// MutatorNonce authorises the subcommand this container runs. The command
 	// writes to a path it is given, so on the HOST it must refuse: khaos never
@@ -67,7 +66,9 @@ type Mount struct {
 }
 
 type MutatorSpec struct {
-	RunID string
+	// Owner is the mutation this helper works for, by which a revert finds the
+	// helpers that outlived the khaos that started them.
+	Owner string
 	Mount Mount
 	Nonce string
 	Args  []string
@@ -116,8 +117,8 @@ func MountFor(target Target, path string) (Mount, error) {
 }
 
 // FileLevelMount reports whether the path IS the mount point rather than a file
-// inside it. Renaming a mount point is impossible, which is the one mutation
-// khaos has to refuse on that shape rather than approximate.
+// inside it. Nothing khaos writes beside such a file is in the mount: it lands
+// in the helper's own filesystem and is deleted with the helper.
 func FileLevelMount(m Mount, path string) bool {
 	return m.Destination == path
 }
@@ -147,22 +148,59 @@ func (c *Client) RunMutator(
 		return "", err
 	}
 
-	suffix, err := mutatorSuffix()
+	request, err := mutatorRequest(image, spec)
 	if err != nil {
 		return "", err
 	}
 
-	name := mutatorPrefix + suffix
+	id, err := c.create(ctx, request)
+	if id != "" {
+		defer func() { _ = c.Remove(context.WithoutCancel(ctx), id) }()
+	}
+	if err != nil {
+		return "", fmt.Errorf(errMutatorCreate, spec.Mount.Destination, err)
+	}
 
-	created, err := c.api.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Name: name,
+	if _, err := c.api.ContainerStart(
+		ctx,
+		id,
+		client.ContainerStartOptions{},
+	); err != nil {
+		return "", fmt.Errorf(errMutatorStart, spec.Mount.Destination, err)
+	}
+
+	code, err := c.awaitMutator(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf(errMutatorWait, spec.Mount.Destination, err)
+	}
+
+	output := c.mutatorLogs(ctx, id)
+
+	if code != 0 {
+		return output, fmt.Errorf(errMutatorFailed, code, output)
+	}
+
+	return output, nil
+}
+
+func mutatorRequest(
+	image string,
+	spec MutatorSpec,
+) (client.ContainerCreateOptions, error) {
+	suffix, err := mutatorSuffix()
+	if err != nil {
+		return client.ContainerCreateOptions{}, err
+	}
+
+	return client.ContainerCreateOptions{
+		Name: mutatorPrefix + suffix,
 		Config: &container.Config{
 			Image: image,
 			Cmd:   spec.Args,
 			Env:   []string{MutatorNonce + "=" + spec.Nonce},
 			Labels: map[string]string{
 				MutatorLabel: MutatorValue,
-				MutatorRun:   spec.RunID,
+				MutatorOwner: spec.Owner,
 			},
 		},
 		HostConfig: &container.HostConfig{
@@ -196,37 +234,9 @@ func (c *Client) RunMutator(
 			},
 		},
 		NetworkingConfig: &network.NetworkingConfig{},
-	})
-	if err != nil {
-		return "", fmt.Errorf(errMutatorCreate, spec.Mount.Destination, err)
-	}
-
-	defer func() { _ = c.RemoveMutator(context.WithoutCancel(ctx), created.ID) }()
-
-	if _, err := c.api.ContainerStart(
-		ctx,
-		created.ID,
-		client.ContainerStartOptions{},
-	); err != nil {
-		return "", fmt.Errorf(errMutatorStart, spec.Mount.Destination, err)
-	}
-
-	code, err := c.awaitMutator(ctx, created.ID)
-	if err != nil {
-		return "", fmt.Errorf(errMutatorWait, spec.Mount.Destination, err)
-	}
-
-	output := c.mutatorLogs(ctx, created.ID)
-
-	if code != 0 {
-		return output, fmt.Errorf(errMutatorFailed, code, output)
-	}
-
-	return output, nil
+	}, nil
 }
 
-// mutatorSource is the volume NAME for a volume mount and the host path for a
-// bind, which is what the daemon expects for each.
 // mutatorSuffix keeps two mutators in one run from colliding on a name, which
 // a run id alone does not: a revert creates a second one.
 func mutatorSuffix() (string, error) {
@@ -238,6 +248,8 @@ func mutatorSuffix() (string, error) {
 	return hex.EncodeToString(buffer), nil
 }
 
+// mutatorSource is the volume NAME for a volume mount and the host path for a
+// bind, which is what the daemon expects for each.
 func mutatorSource(m Mount) string {
 	if m.Type == string(mount.TypeVolume) && m.Name != "" {
 		return m.Name
@@ -311,40 +323,31 @@ func printable(raw string) string {
 	return out.String()
 }
 
-func (c *Client) RemoveMutator(ctx context.Context, containerID string) error {
-	_, err := c.api.ContainerRemove(
-		ctx,
-		containerID,
-		client.ContainerRemoveOptions{Force: true},
-	)
+// RemoveMutators removes the helpers of one mutation, exited or not. khaos
+// removes a helper when it is done with it, so one that is here outlived a
+// khaos that was killed. Filtered by label=KEY=VALUE, never label=KEY: moby's
+// MatchKVList splits on the first `=` and never compares a missing value, and
+// what this returns is force-removed.
+func (c *Client) RemoveMutators(ctx context.Context, owner string) error {
+	if owner == "" {
+		return nil
+	}
 
-	return err
-}
-
-// Mutators lists the helper containers khaos has left behind. Filtered by
-// label=KEY=VALUE, never label=KEY: moby's MatchKVList splits on the first `=`
-// and never compares a missing value, and this list is what a reclaim would
-// force-remove.
-func (c *Client) Mutators(ctx context.Context) ([]string, error) {
-	summaries, err := c.list(
+	left, err := c.list(
 		ctx,
-		make(client.Filters).Add(
-			filterLabelKey,
-			MutatorLabel+"="+MutatorValue,
-		),
+		make(client.Filters).Add(filterLabelKey, MutatorOwner+"="+owner),
 	)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	ids := make([]string, 0, len(summaries))
-	for _, summary := range summaries {
-		ids = append(ids, summary.ID)
+	for _, helper := range left {
+		if err := c.Remove(ctx, helper.ID); err != nil {
+			return err
+		}
 	}
 
-	slices.Sort(ids)
-
-	return ids, nil
+	return nil
 }
 
 // SecretStat is the TARGET's own view of a file, read through the archive

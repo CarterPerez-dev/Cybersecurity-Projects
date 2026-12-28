@@ -4,8 +4,11 @@
 package dnsrv
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -55,9 +58,7 @@ func TestEveryDeliverableFaultConfirms(t *testing.T) {
 // An inert trap arms the resolver with a fault it then does not apply, so every
 // observable has to disappear. Without this, a confirmation that read the armed
 // STATE back rather than the served answer would pass against a resolver doing
-// nothing at all — which is precisely the bug the PKI tier's inert-authority
-// control caught three separate times, each one a trap reading the trap record
-// instead of built state.
+// nothing at all.
 func TestInertResolverConfirmsNothing(t *testing.T) {
 	for _, kind := range deliverableKinds() {
 		t.Run(string(kind), func(t *testing.T) {
@@ -123,6 +124,8 @@ func TestObservingAWrongFaultRefutes(t *testing.T) {
 			name := string(armedKind) + "-asked-as-" + string(askedKind)
 
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
 				_, client := startResolver(t)
 
 				mustArm(t, client, trapFor(armedKind))
@@ -203,7 +206,7 @@ func TestControlSurfaceRefusesTheWrongNonce(t *testing.T) {
 		testControl,
 	)
 
-	if _, err := imposter.Disarm(t.Context()); err == nil {
+	if err := imposter.Disarm(t.Context()); err == nil {
 		t.Fatal("a wrong nonce disarmed the fault")
 	}
 
@@ -270,7 +273,7 @@ func TestDisarmRestoresTheHonestAnswer(t *testing.T) {
 
 	mustArm(t, client, trapFor(NXDomain))
 
-	if _, err := client.Disarm(t.Context()); err != nil {
+	if err := client.Disarm(t.Context()); err != nil {
 		t.Fatalf("disarm: %v", err)
 	}
 
@@ -278,6 +281,88 @@ func TestDisarmRestoresTheHonestAnswer(t *testing.T) {
 	if !got.resolved() {
 		t.Fatalf("%s did not resolve after disarm: rcode=%s err=%v",
 			testHost, rcodeName(got.rcode), got.err)
+	}
+}
+
+// Every control call is answered with the resolver's whole state, and that grows
+// with each name in the zone and with each container that looks one up.
+func TestAFaultIsDisarmedHoweverMuchTheResolverHasToReport(t *testing.T) {
+	const names, containers = 200, 20
+
+	zone := map[string]string{testControl: testAddress, testHost: testAddress}
+	for i := range names {
+		zone[fmt.Sprintf("service-%d.internal.example.", i)] = testAddress
+	}
+	resolver, err := New(Config{
+		Listen: loopbackAny, Upstream: "127.0.0.1:1", Nonce: testNonce,
+		Control: testControl, Zone: zone,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resolver.ServeControl(loopbackAny); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resolver.shutdownControl() })
+
+	client := NewClient(
+		"", "http://"+resolver.ControlAddr(), testNonce, testControl,
+	)
+	mustArm(t, client, trapFor(NXDomain))
+	for name := range zone {
+		for i := range containers {
+			resolver.recordQuery(fmt.Sprintf("172.20.0.%d", i+2), name)
+		}
+	}
+
+	state, err := client.State(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := len(zone) * containers
+	if len(state.Zone) != len(zone) || len(state.Queries) != counts {
+		t.Fatalf(
+			"%d names and %d counts arrived, want %d and %d",
+			len(state.Zone), len(state.Queries), len(zone), counts,
+		)
+	}
+
+	if err := client.Disarm(t.Context()); err != nil {
+		t.Fatalf(
+			"the resolver is disarmed (armed=%q) and the revert failed: %v",
+			resolver.Stats().Armed, err,
+		)
+	}
+}
+
+func TestAReplyKhaosWillNotReadWholeIsNamedAsThat(t *testing.T) {
+	endless := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(bytes.Repeat([]byte(" "), controlReplyLimit+1))
+		},
+	))
+	t.Cleanup(endless.Close)
+	client := NewClient("", endless.URL, testNonce, testControl)
+
+	for name, ask := range map[string]func() error{
+		"state": func() error {
+			_, err := client.State(t.Context())
+			return err
+		},
+		"health": func() error {
+			_, err := client.Health(t.Context())
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := ask(); !errors.Is(err, ErrReplyTooLarge) {
+				t.Fatalf("err = %v, want ErrReplyTooLarge", err)
+			}
+		})
+	}
+
+	if err := client.Disarm(t.Context()); err != nil {
+		t.Fatalf("the resolver took the disarm and the revert failed: %v", err)
 	}
 }
 
@@ -316,13 +401,13 @@ func TestSlowObservationIsADifferential(t *testing.T) {
 }
 
 // TestSlowObservationRefusesAQueryItNeverGotAnAnswerTo is the control for the
-// blocker this function shipped with.
+// confirmation that goes by elapsed time.
 //
 // `ask` records a failure as an elapsed time plus an error, and probeTimeout is
-// 10s, so a single dropped UDP datagram on khaos's own confirmation query looked
-// exactly like a 10-second delay. The function returned CONFIRMED and worded it
-// as "answering <name> after 10s" — khaos reporting a delay it never received,
-// and then measuring a whole fault window on the strength of it.
+// 10s, so a single dropped UDP datagram on khaos's own confirmation query looks
+// exactly like a 10-second delay. Confirming on the time alone would have khaos
+// report a delay it never received, and then measure a whole fault window on the
+// strength of it.
 func TestSlowObservationRefusesAQueryItNeverGotAnAnswerTo(t *testing.T) {
 	trap := Trap{Kind: SlowResponse, Host: testHost, Delay: time.Second}
 	fast := answer{elapsed: time.Millisecond}

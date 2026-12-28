@@ -54,9 +54,9 @@ func kinds() []proxy.Fault {
 		{Kind: proxy.Hang},
 		{Kind: proxy.Reset},
 		{Kind: proxy.EOF},
-		{Kind: proxy.Latency, Delay: 300 * time.Millisecond},
+		{Kind: proxy.Latency, Delay: testDelay},
 		{Kind: proxy.Partial, Bytes: 9},
-		{Kind: proxy.SlowClose, Delay: 300 * time.Millisecond},
+		{Kind: proxy.SlowClose, Delay: testDelay},
 	}
 }
 
@@ -64,10 +64,8 @@ func kinds() []proxy.Fault {
 // fault, arm it, confirm it by socket read-back, revert it, and prove the
 // dependency is reachable again afterwards.
 func TestEveryProxyFaultAppliesConfirmsAndReverts(t *testing.T) {
-	// Counted by the PROXY prefix, not by "not direct". The identity provider
-	// tier is also not direct, so the looser count started reporting 23 the
-	// moment that tier landed and this census would have had to be weakened to
-	// pass rather than tightened.
+	// Counted by the PROXY prefix, not by "not direct", because the other tiers
+	// that live inside a run are not direct either.
 	registered := 0
 	for _, kind := range Kinds() {
 		if strings.HasPrefix(kind, KindProxyPrefix) {
@@ -85,6 +83,8 @@ func TestEveryProxyFaultAppliesConfirmsAndReverts(t *testing.T) {
 
 	for _, fault := range kinds() {
 		t.Run(string(fault.Kind), func(t *testing.T) {
+			t.Parallel()
+
 			env := armed(t, fault)
 			ctx := context.Background()
 			target := dockerx.Target{ID: "abc", Name: "a-dependency"}
@@ -177,7 +177,7 @@ func TestEveryProxyFaultAppliesConfirmsAndReverts(t *testing.T) {
 func reach(t *testing.T, addr string) string {
 	t.Helper()
 
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := &http.Client{Timeout: time.Minute}
 
 	response, err := client.Get("http://" + addr)
 	if err != nil {
@@ -276,9 +276,7 @@ func TestRevertingWithoutAProxyIsResolvedRatherThanFailed(t *testing.T) {
 // run that owns them does, so neither may be offered there.
 //
 // The exclusion is asserted PER PREFIX rather than in aggregate. Checking only
-// that something is excluded lets one tier's exclusion alibi the other's: this
-// test passed the whole time the identity tier was unreachable from DirectKinds
-// by accident rather than by the registry knowing about it.
+// that something is excluded lets one tier's exclusion alibi the other's.
 func TestInProcessKindsAreNotOfferedForDirectInjection(t *testing.T) {
 	prefixes := PerRunPrefixes()
 

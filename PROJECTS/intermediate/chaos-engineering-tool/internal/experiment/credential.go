@@ -259,8 +259,11 @@ func buildPool(
 					Unique:     true,
 				}),
 				Revoked: probe.NewHTTP(probe.HTTPOptions{
-					Name:       probeReadyName,
-					Describe:   fmt.Sprintf(describeReady, ready),
+					Name: probeReadyName,
+					Describe: fmt.Sprintf(
+						describeReady,
+						probe.Redacted(ready),
+					),
 					URL:        ready,
 					Token:      params.Get(ParamToken),
 					Credential: probe.Revoked,
@@ -270,10 +273,9 @@ func buildPool(
 			Defect:     defect,
 			HeldCaveat: caveat,
 
-			// A pool that redialled and could not authenticate makes the
-			// service UNAVAILABLE rather than refusing a credential, and that
-			// is this control failing closed. Without it the correct
-			// behaviour - losing access - reads as the service carrying on.
+			// A readiness endpoint that cannot authenticate a new connection
+			// says so with a 503, and here that IS the engine's decision about
+			// the rotated credential.
 			ClosedWhen: []probe.Disposition{probe.Unavailable},
 		}, nil
 	}

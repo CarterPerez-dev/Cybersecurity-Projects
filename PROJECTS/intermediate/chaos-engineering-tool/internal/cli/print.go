@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/CarterPerez-dev/khaos/internal/journal"
 	"github.com/CarterPerez-dev/khaos/internal/render"
+	"github.com/CarterPerez-dev/khaos/internal/run"
 	"github.com/CarterPerez-dev/khaos/internal/theme"
 )
 
@@ -52,4 +54,30 @@ func fixLine(out io.Writer, fix string) {
 
 func subject(kind, target string) string {
 	return fmt.Sprintf(subjectFormat, kind, target)
+}
+
+func reverting(out io.Writer) run.Progress {
+	return func(record journal.Record, failure error) {
+		if failure != nil {
+			event(out, markError, theme.StatusError, fmt.Sprintf(
+				faultFormat, record.Kind, record.TargetName, failure,
+			))
+
+			return
+		}
+
+		event(
+			out,
+			markRevert,
+			theme.StatusOK,
+			subject(record.Kind, record.TargetName),
+		)
+		remainder(out, record)
+	}
+}
+
+func remainder(out io.Writer, record journal.Record) {
+	if record.Detail != "" {
+		note(out, record.Detail)
+	}
 }

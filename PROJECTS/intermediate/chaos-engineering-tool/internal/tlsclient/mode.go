@@ -31,10 +31,13 @@ const (
 	// NoRevocationCheck is Go's own default: correct Go, incorrect client.
 	NoRevocationCheck Mode = "no-revocation-check"
 
-	// SoftFailOCSP asks, then proceeds on anything short of a usable answer.
+	// SoftFailOCSP asks the responder and SoftFailCRL fetches the list, and
+	// then each proceeds on anything short of a usable answer.
 	SoftFailOCSP Mode = "soft-fail-ocsp"
+	SoftFailCRL  Mode = "soft-fail-crl"
 
-	// StaleAccepted checks the status and never the freshness window.
+	// StaleAccepted checks the status of an OCSP answer and never its
+	// freshness window.
 	StaleAccepted Mode = "stale-accepted"
 
 	// LooseOCSPParse uses ParseResponse, which binds nothing to the leaf.
@@ -57,7 +60,9 @@ const (
 	DialOnly Mode = "dial-only"
 
 	// PolicyInPeerCallback puts its policy in VerifyPeerCertificate and reuses
-	// sessions, and crypto/tls skips that callback on a resumed handshake.
+	// sessions, and crypto/tls skips that callback on a resumed handshake. An
+	// expired identity still cannot slip through, because Go checks the cached
+	// chain again before it offers a ticket; a revoked one can.
 	PolicyInPeerCallback Mode = "policy-in-peer-callback"
 )
 
@@ -76,6 +81,7 @@ func Modes() []string {
 		string(TrustPresentedCA),
 		string(NoRevocationCheck),
 		string(SoftFailOCSP),
+		string(SoftFailCRL),
 		string(StaleAccepted),
 		string(LooseOCSPParse),
 		string(NoCRLFreshness),
@@ -119,13 +125,28 @@ func (m Mode) checksRevocation() bool {
 	}
 }
 
+// A client that has one good answer is right to go on without the others, so a
+// mode with its mistake in one source of answers reads no other.
+func (m Mode) readsOCSP() bool {
+	return m != SoftFailCRL && m != NoCRLFreshness
+}
+
+func (m Mode) readsCRL() bool {
+	switch m {
+	case SoftFailOCSP, StaleAccepted, LooseOCSPParse, TrustStaple:
+		return false
+	default:
+		return true
+	}
+}
+
 func (m Mode) hardFails() bool {
-	return m != SoftFailOCSP
+	return m != SoftFailOCSP && m != SoftFailCRL
 }
 
 // Separate predicates, because the modes break CRL and OCSP freshness apart.
 func (m Mode) checksCRLFreshness() bool {
-	return m != StaleAccepted && m != NoCRLFreshness
+	return m != NoCRLFreshness
 }
 
 func (m Mode) checksOCSPFreshness() bool {
@@ -154,8 +175,4 @@ func (m Mode) reads() bool {
 
 func (m Mode) resumes() bool {
 	return m == PolicyInPeerCallback || m == Correct
-}
-
-func (m Mode) rechecksPerConnection() bool {
-	return m != PolicyInPeerCallback
 }

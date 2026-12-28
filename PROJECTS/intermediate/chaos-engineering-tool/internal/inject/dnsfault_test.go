@@ -14,13 +14,12 @@ import (
 // daemonKinds is the CLOSED set of mutations `khaos inject` may offer: the ones
 // whose whole subject is a container the daemon can be told about.
 //
-// It is pinned by NAME on purpose, and the reason is a defect. Deriving the
-// exclusion from the registry is necessary but not sufficient: a sixth tier that
-// forgets to declare itself per-run is simply absent from the derived prefix
-// list, the IFF assertion still holds, and `khaos inject` quietly advertises a
-// command that cannot succeed. That is exactly how thirty-six `pki-*` kinds
-// shipped. A literal allowlist fails loudly and names them, and this set is
-// closed by its own definition rather than by convention.
+// It is pinned by NAME on purpose. Deriving the exclusion from the registry is
+// necessary but not sufficient: a tier that forgets to declare itself per-run is
+// simply absent from the derived prefix list, the IFF assertion still holds, and
+// `khaos inject` quietly advertises a command that cannot succeed. A literal
+// allowlist fails loudly and names them, and this set is closed by its own
+// definition rather than by convention.
 var daemonKinds = []string{KindPause, KindDisconnect}
 
 func TestDirectKindsIsExactlyTheDaemonKinds(t *testing.T) {
@@ -75,9 +74,9 @@ func TestEveryDNSFaultIsRegistered(t *testing.T) {
 	}
 }
 
-// TestNeedsResolverIsDerivedFromTheRegistry guards against the shape that gave
-// the proxy and identity tiers their own bugs: a predicate that keys off the
-// kind's spelling agrees with itself about a kind that does not exist.
+// TestNeedsResolverIsDerivedFromTheRegistry guards against a predicate that keys
+// off the kind's spelling, which agrees with itself about a kind that does not
+// exist.
 func TestNeedsResolverIsDerivedFromTheRegistry(t *testing.T) {
 	if NeedsResolver(KindDNSPrefix + "not-a-real-fault") {
 		t.Error("NeedsResolver answered yes for a kind no mutation is " +

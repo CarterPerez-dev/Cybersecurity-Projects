@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/CarterPerez-dev/khaos/internal/banner"
+	"github.com/CarterPerez-dev/khaos/internal/theme"
 	"github.com/CarterPerez-dev/khaos/internal/version"
 )
 
@@ -33,11 +34,12 @@ Run khaos with no arguments in a terminal to open the interactive console.`
 
 func NewRoot() *cobra.Command {
 	root := &cobra.Command{
-		Use:           version.Name,
-		Short:         rootShort,
-		Long:          rootLong,
-		SilenceUsage:  true,
-		SilenceErrors: true,
+		Use:               version.Name,
+		Short:             rootShort,
+		Long:              rootLong,
+		SilenceUsage:      true,
+		SilenceErrors:     true,
+		PersistentPreRunE: honorNoColor,
 	}
 
 	root.PersistentFlags().Bool(FlagNoColor, false, noColorUsage)
@@ -63,6 +65,20 @@ func NewRoot() *cobra.Command {
 	)
 
 	return root
+}
+
+// honorNoColor takes the color out of one command's output. The writer below it
+// is left as it is, because the console gives the same one to every command.
+func honorNoColor(cmd *cobra.Command, _ []string) error {
+	plain, err := cmd.Flags().GetBool(FlagNoColor)
+	if err != nil {
+		return err
+	}
+	if plain {
+		cmd.SetOut(theme.Plain(cmd.OutOrStdout()))
+	}
+
+	return nil
 }
 
 func newVersionCmd() *cobra.Command {

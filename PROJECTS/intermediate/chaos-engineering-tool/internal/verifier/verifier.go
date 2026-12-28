@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -76,6 +77,8 @@ const (
 
 	DefaultDecisionTTL = 2 * time.Second
 
+	forever = time.Duration(math.MaxInt64)
+
 	upstreamTimeout = 500 * time.Millisecond
 
 	typAccessToken = "at+jwt"
@@ -98,12 +101,6 @@ const (
 type Decision struct {
 	Allow  bool
 	Reason string
-}
-
-type cachedDecision struct {
-	allow   bool
-	expires time.Time
-	forever bool
 }
 
 type Verifier struct {
@@ -129,8 +126,8 @@ type Verifier struct {
 	keysAt      time.Time
 	haveKeys    bool
 	lastForced  time.Time
-	unknownKids map[string]time.Time
-	decisions   map[string]cachedDecision
+	unknownKids Cache[struct{}]
+	decisions   Cache[bool]
 }
 
 type Config struct {
@@ -187,8 +184,8 @@ func New(config Config) *Verifier {
 		now:            config.Now,
 		negativeTTL:    config.NegativeTTL,
 		forcedCooldown: config.ForcedCooldown,
-		unknownKids:    map[string]time.Time{},
-		decisions:      map[string]cachedDecision{},
+		unknownKids:    Cache[struct{}]{},
+		decisions:      Cache[bool]{},
 	}
 }
 
@@ -537,12 +534,13 @@ func (v *Verifier) keySet(kid string) (idp.JWKSet, error) {
 	}
 
 	v.mu.Lock()
+	now := v.now()
 	v.keys = fetched
-	v.keysAt = v.now()
+	v.keysAt = now
 	v.haveKeys = true
-	v.lastForced = v.now()
+	v.lastForced = now
 	if !fetched.Has(kid) && kid != "" {
-		v.unknownKids[kid] = v.now()
+		v.unknownKids.Put(kid, struct{}{}, now, now.Add(v.negativeTTL))
 	}
 	v.mu.Unlock()
 
@@ -564,17 +562,9 @@ func (v *Verifier) negativelyCached(kid string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	at, known := v.unknownKids[kid]
-	if !known {
-		return false
-	}
+	_, known := v.unknownKids.Get(kid, v.now())
 
-	if v.now().Sub(at) >= v.negativeTTL {
-		delete(v.unknownKids, kid)
-		return false
-	}
-
-	return true
+	return known
 }
 
 func (v *Verifier) forcedFetchAllowed() bool {
@@ -665,31 +655,20 @@ func (v *Verifier) cachedDecision(credential string) (bool, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	held, ok := v.decisions[credential]
-	if !ok {
-		return false, false
-	}
-
-	if held.forever {
-		return held.allow, true
-	}
-
-	if v.now().After(held.expires) {
-		return false, false
-	}
-
-	return held.allow, true
+	return v.decisions.Get(credential, v.now())
 }
 
 func (v *Verifier) remember(credential string, allow bool) {
+	ttl := v.decisionTTL
+	if v.mode == DecisionCacheForever && allow {
+		ttl = forever
+	}
+
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	v.decisions[credential] = cachedDecision{
-		allow:   allow,
-		expires: v.now().Add(v.decisionTTL),
-		forever: v.mode == DecisionCacheForever && allow,
-	}
+	now := v.now()
+	v.decisions.Put(credential, allow, now, now.Add(ttl))
 }
 
 func publicBytes(key idp.JWK) ([]byte, error) {

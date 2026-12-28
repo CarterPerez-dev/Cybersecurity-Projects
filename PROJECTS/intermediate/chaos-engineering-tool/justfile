@@ -1,6 +1,7 @@
 # ©AngelaMos | 2026
 # justfile
 
+set positional-arguments
 set shell := ["bash", "-cu"]
 
 binary := "khaos"
@@ -12,7 +13,7 @@ build:
     CGO_ENABLED=0 go build -trimpath -o {{binary}} ./cmd/{{binary}}
 
 run *args:
-    CGO_ENABLED=0 go run ./cmd/{{binary}} {{args}}
+    CGO_ENABLED=0 go run ./cmd/{{binary}} "$@"
 
 banner: build
     ./{{binary}} banner
@@ -64,7 +65,23 @@ release-check:
 
 check: lint tidy-check installer-check test colors
 
-gate: check race smoke survive range-gate proxy-gate identity-gate family-gate tls-gate dns-gate credential-gate control-gate report-gate
+gate: gate-tools check race smoke survive range-gate proxy-gate identity-gate family-gate tls-gate dns-gate credential-gate control-gate report-gate
+
+# Name every missing tool before the first suite starts
+gate-tools:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    missing=()
+    for tool in go {{linter}} shellcheck curl docker promtool python3; do
+        command -v "$tool" >/dev/null || missing+=("$tool")
+    done
+    docker compose version >/dev/null 2>&1 || missing+=("docker compose")
+    # The race detector needs cgo, and go turns that off where it finds no compiler
+    [[ "$(go env CGO_ENABLED 2>/dev/null || true)" != 0 ]] || missing+=("cgo, which takes a C compiler such as gcc")
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        printf 'just gate needs %s\n' "${missing[@]}" >&2
+        exit 1
+    fi
 
 colors: build
     ./scripts/colors.sh

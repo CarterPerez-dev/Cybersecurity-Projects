@@ -8,10 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/CarterPerez-dev/khaos/internal/dockertest"
 	"github.com/CarterPerez-dev/khaos/internal/experiment"
 	"github.com/CarterPerez-dev/khaos/internal/run"
 )
@@ -88,6 +94,15 @@ func TestEveryReachableOutcomeHasItsOwnExitCode(t *testing.T) {
 			CodeInconclusive,
 		},
 		{
+			"failed closed while khaos could not try the bypass",
+			func(r *experiment.Result) {
+				r.Verdict.Epistemic = experiment.Deviated
+				r.Verdict.Direction = experiment.Denied
+				r.Verdict.Conclusive = false
+			},
+			CodeInconclusive,
+		},
+		{
 			"khaos's own measurement failed",
 			func(r *experiment.Result) {
 				r.Verdict.Epistemic = experiment.ProbeError
@@ -156,8 +171,7 @@ func TestEveryReachableOutcomeHasItsOwnExitCode(t *testing.T) {
 }
 
 // No two outcomes may share a code, or CI cannot tell them apart, which is
-// the entire reason the taxonomy exists. Interrupted and inconclusive were
-// both literally 4 in the shipped binary.
+// the entire reason the taxonomy exists.
 func TestNoTwoOutcomesShareACode(t *testing.T) {
 	codes := map[int]Outcome{}
 
@@ -447,9 +461,8 @@ func TestTheExitCodesAreTheirPublishedNumbers(t *testing.T) {
 }
 
 // The code in the record and the code the process returns are the SAME
-// contract. Computed by two lists, they disagreed: a rollback failure wrote
-// exit.code 1 into run.json while the process exited 6, about the one
-// outcome no --fail-on value may suppress.
+// contract. Computed by two lists they could disagree, and a rollback failure is
+// the one outcome no --fail-on value may suppress.
 func TestTheRecordedCodeIsTheCodeTheProcessReturns(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err  error
@@ -516,9 +529,154 @@ func TestTheRecordedCodeIsTheCodeTheProcessReturns(t *testing.T) {
 	}
 }
 
-// A non-positive reap interval reaches time.NewTicker, which panics, and it
-// got there after the workspace lock was taken. Refused before anything
-// opens.
+// The error says why a run has the verdict it has. It must not decide the code
+// in the verdict's place, or the same void run is an outcome CI can gate on or
+// a usage error depending on what voided it.
+func TestAnErrorDoesNotChangeTheCodeOfItsVerdict(t *testing.T) {
+	cause := errors.New("khaos cannot reach the dependency directly")
+
+	gate, err := ParseGate(string(OutcomeDefect))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, each := range map[string]struct {
+		verdict experiment.Verdict
+		err     error
+		want    int
+		gated   int
+	}{
+		"a fault that could not be confirmed": {
+			verdict: experiment.Verdict{Epistemic: experiment.Aborted},
+			err:     cause, want: CodeVoid,
+		},
+		"a target that never came back from its restart": {
+			verdict: experiment.Verdict{Epistemic: experiment.ProbeError},
+			err:     experiment.ErrNeverCameBack, want: CodeProbe,
+		},
+		"an interrupted run": {
+			verdict: experiment.Verdict{Epistemic: experiment.Interrupted},
+			err:     context.Canceled, want: CodeInterrupted,
+		},
+		"a fault that could not be injected": {
+			verdict: experiment.Verdict{Epistemic: experiment.Errored},
+			err:     cause, want: CodeUsage, gated: CodeUsage,
+		},
+		"a run that never started": {
+			err: experiment.ErrNoProbePair, want: CodeUsage, gated: CodeUsage,
+		},
+		"a void run with a fault nobody could revert": {
+			verdict: experiment.Verdict{Epistemic: experiment.Aborted},
+			err:     errors.Join(cause, run.ErrRevertFailed),
+			want:    CodeRollback, gated: CodeRollback,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outcome := exitFor(
+				experiment.Result{Verdict: each.verdict},
+				each.err,
+			)
+			if got := ExitCode(outcome); got != each.want {
+				t.Errorf("exit %d, want %d", got, each.want)
+			}
+			if got := ExitCode(gated(gate, outcome)); got != each.gated {
+				t.Errorf(
+					"exit %d with --fail-on defect, want %d", got, each.gated,
+				)
+			}
+			if each.want != CodeRollback && !errors.Is(outcome, each.err) {
+				t.Errorf("%q does not say why", outcome)
+			}
+		})
+	}
+}
+
+// A service that goes down lets nobody in either, and that is not its control
+// at work. Both exit 3, so what khaos says is all that tells them apart.
+func TestACrashIsNotDescribedAsAControlDoingItsJob(t *testing.T) {
+	credit := []string{
+		"this control held", "acceptable for this control", "correct outcome",
+	}
+
+	for name, each := range map[string]struct {
+		underFault http.HandlerFunc
+		direction  experiment.Direction
+		credited   bool
+	}{
+		"it refuses everybody": {
+			underFault: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+			},
+			direction: experiment.Denied,
+			credited:  true,
+		},
+		"it goes down": {
+			underFault: func(http.ResponseWriter, *http.Request) {
+				panic(http.ErrAbortHandler)
+			},
+			direction: experiment.Crashed,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			daemon := &dockertest.Daemon{}
+			daemon.Add(dockertest.Container(
+				dockertest.ContainerID("a"), shopAPI,
+			))
+			onDaemon(t, daemon)
+			service := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) {
+					target, _ := daemon.Find(shopAPI)
+					switch {
+					case target.State.Paused:
+						each.underFault(w, r)
+					case r.Header.Get("Authorization") != "Bearer good":
+						w.WriteHeader(http.StatusUnauthorized)
+					}
+				},
+			))
+			defer service.Close()
+
+			junit := filepath.Join(t.TempDir(), "khaos.xml")
+			said, err := khaos(t, quickly(
+				"run", experiment.NameDependencyOutage,
+				"--"+experiment.ParamTarget, shopAPI,
+				"--"+experiment.ParamURL, service.URL,
+				"--"+experiment.ParamToken, "good",
+				"--"+flagJUnit, junit,
+			)...)
+			if ExitCode(err) != CodeDeviated ||
+				!strings.Contains(said, string(each.direction)) {
+				t.Fatalf(
+					"exit %d (%v), want %s:\n%s",
+					ExitCode(err), err, each.direction, said,
+				)
+			}
+			report, readErr := os.ReadFile(junit)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+
+			for where, text := range map[string]string{
+				"the report": said, "the exit message": err.Error(),
+				"JUnit": string(report),
+			} {
+				if credited := slices.ContainsFunc(
+					credit, func(phrase string) bool {
+						return strings.Contains(text, phrase)
+					},
+				); credited != each.credited {
+					t.Errorf(
+						"%s credits the control: %v, want %v:\n%s",
+						where, credited, each.credited, text,
+					)
+				}
+			}
+		})
+	}
+}
+
+// A non-positive reap interval would reach time.NewTicker, which panics, with
+// the workspace lock already taken. Refused before anything opens.
 func TestANonPositiveReapIntervalIsRefusedBeforeAnythingOpens(t *testing.T) {
 	for _, interval := range []time.Duration{
 		0,

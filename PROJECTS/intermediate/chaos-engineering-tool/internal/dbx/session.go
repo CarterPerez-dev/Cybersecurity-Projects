@@ -116,10 +116,10 @@ func (s *Session) OpenedAt() time.Time {
 	return s.openedAt
 }
 
-// Query asks the held session one question. A connection-level failure is put
-// to a liveness control before it is called a termination: khaos's own
-// administrative connection must still reach the engine, or losing the session
-// says nothing about the credential.
+// Query asks the held session one question. A session that will not answer the
+// next one either is gone, and that is put to a liveness control before it is
+// called a termination: khaos's own administrative connection must still reach
+// the engine, or losing the session says nothing about the credential.
 func (s *Session) Query(ctx context.Context) Result {
 	if s.lost {
 		return s.confirmStillLost(ctx)
@@ -131,18 +131,9 @@ func (s *Session) Query(ctx context.Context) Result {
 	var one int
 
 	err := s.conn.QueryRowContext(queryCtx, probeQuery).Scan(&one)
-	if err == nil {
-		return served()
-	}
-
 	result := classify(s.client.config.Engine, err)
 
-	if result.Answer == Terminated {
-		s.markLost(result.Detail)
-		return result
-	}
-
-	if result.Answer != Unreachable || !lostSession(err) {
+	if result.Decided() || s.conn.PingContext(queryCtx) == nil {
 		return result
 	}
 

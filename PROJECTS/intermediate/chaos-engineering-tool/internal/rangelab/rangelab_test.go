@@ -87,6 +87,19 @@ func TestAMissingComposeFileIsRefusedNotAssumed(t *testing.T) {
 	}
 }
 
+// Binding a node port succeeds, and then every connection to it reaches the
+// cluster's service instead: khaos would hand its credentials to that one.
+func TestNoPortOfTheRangeCanBelongToAKubernetesOnTheHost(t *testing.T) {
+	const firstNodePort, lastNodePort = 30000, 32767
+
+	if portFloor <= lastNodePort && portCeil > firstNodePort {
+		t.Fatalf(
+			"khaos picks from [%d, %d), which holds the node ports %d to %d",
+			portFloor, portCeil, firstNodePort, lastNodePort,
+		)
+	}
+}
+
 func TestFreePortIsHighAndNotConstant(t *testing.T) {
 	const samples = 50
 

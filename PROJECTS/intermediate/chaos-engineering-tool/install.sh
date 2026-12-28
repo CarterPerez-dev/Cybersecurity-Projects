@@ -3,25 +3,29 @@
 # install.sh
 
 set -euo pipefail
+# With CDPATH set, cd prints where it went, which would end up in a path below
+unset CDPATH
 
 BINARY=khaos
 REPO_URL="${KHAOS_REPO_URL:-https://github.com/CarterPerez-dev/khaos.git}"
 RELEASE_URL="${KHAOS_RELEASE_URL:-https://github.com/CarterPerez-dev/khaos/releases}"
 INSTALL_DIR="${KHAOS_INSTALL_DIR:-${HOME:?HOME must be set}/.local/bin}"
-CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/khaos/install"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
 VERSION="${KHAOS_VERSION:-latest}"
 SOURCE_REF="${KHAOS_REF:-main}"
 SOURCE_DIR="${KHAOS_SOURCE_DIR:-}"
 GO_VERSION="${KHAOS_GO_VERSION:-}"
-ORIGINAL_PATH="$PATH"
+START_PATH="$PATH"
 BUILD_SOURCE=0
 SETUP_DOCKER=1
 TMP_DIR=""
+NEW_BINARY=""
 LINK_DIR=""
 OS=""
 ARCH=""
 GO_BIN=""
-ROOT=()
+SUDO=""
 
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
     BOLD=$'\033[1m'
@@ -40,15 +44,27 @@ warn() { printf '%s\n' "  ${YELLOW}!${RESET} $*" >&2; }
 die() { printf '%s\n' "  ${RED}x${RESET} $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-cleanup() {
-    if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
-        rm -rf -- "$TMP_DIR"
-    fi
-    return 0
+finish() {
+    local status=$?
+    trap '' HUP INT TERM # a second Ctrl-C would stop rm halfway
+    if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
+    if [ -n "$NEW_BINARY" ]; then rm -f "$NEW_BINARY"; fi
+    if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
 }
 
-trap 'printf "%s\n" "${RED}Installation failed at line ${LINENO}.${RESET}" >&2' ERR
-trap cleanup EXIT
+trap finish EXIT
+stopped() { trap '' HUP INT TERM; exit "$1"; }
+trap 'stopped 129' HUP
+trap 'stopped 130' INT
+trap 'stopped 143' TERM
+
+# Not in /tmp, which some systems keep in memory, too small for a build, and
+# where others do not let a program run
+make_tmp_dir() {
+    { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
+        || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
+    export TMPDIR="$TMP_DIR"
+}
 
 usage() {
     cat >&2 <<USAGE
@@ -58,7 +74,7 @@ khaos installer
   bash install.sh [options]
 
 Options:
-  --prefix DIR     Binary directory (default: ~/.local/bin)
+  --prefix DIR     Binary directory, as an absolute path (default: ~/.local/bin)
   --version TAG    Install a particular release, such as v0.1.0
   --source         Build from source instead of downloading a binary
   --no-docker      Install only Khaos; leave Docker setup to the operator
@@ -95,11 +111,40 @@ parse_args() {
         /*) ;;
         *) die "--prefix must be an absolute directory" ;;
     esac
+    [ "$INSTALL_DIR" = / ] || INSTALL_DIR="${INSTALL_DIR%/}"
+    case "$CACHE_DIR" in /*) ;; *) CACHE_DIR="$PWD/$CACHE_DIR"; export XDG_CACHE_HOME="$CACHE_DIR" ;; esac
     case "$INSTALL_DIR" in
         *:*|*$'\n'*|*$'\r'*) die "The install directory cannot contain colons or newlines" ;;
     esac
     [[ "$VERSION" == latest || "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]+)?$ ]] ||
         die "--version must be latest or a release tag such as v0.1.0"
+}
+
+is_ours() {
+    local folder="$1"
+    until [ -e "$folder" ]; do folder="$(dirname "$folder")"; done
+    [ -O "$folder" ]
+}
+
+leave_the_home_that_sudo_kept() {
+    local caller="${SUDO_USER:-}" tool=sudo refusal folder
+    if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
+    if [ -n "$caller" ]; then
+        refusal="run this as $caller, without $tool; it asks for the rights of root where it needs them"
+        if [ "$(id -u)" -eq 0 ] && ! is_ours "$INSTALL_DIR"; then die "$refusal"; fi
+        if [ ! -O "$HOME" ]; then
+            case "$INSTALL_DIR/" in "$HOME"/*) die "$refusal" ;; esac
+            unset HOME
+            export HOME=~
+        fi
+    elif [ "$(id -u)" -ne 0 ]; then
+        return
+    fi
+    for folder in XDG_CACHE_HOME XDG_CONFIG_HOME ZDOTDIR "$@"; do
+        is_ours "${!folder:-$HOME}" || unset "$folder"
+    done
+    CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}"
+    CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
 }
 
 banner() {
@@ -127,43 +172,64 @@ platform() {
     esac
 }
 
+# sudo -v would ask for a password as soon as any rule in sudoers wants one, and
+# openSUSE has such a rule for everybody
+may_become_root() {
+    [ "$(id -u)" -eq 0 ] || { have sudo && sudo true; } || { have doas && doas true; }
+}
+
 root_access() {
     if [ "$(id -u)" -eq 0 ]; then
-        ROOT=()
+        SUDO=""
     elif have sudo; then
-        ROOT=(sudo)
-        sudo -v || die "Administrative access is required for this installation step"
+        SUDO=sudo
+        sudo true || die "Administrative access is required for this installation step"
+    elif have doas; then
+        SUDO=doas
     else
-        die "This step needs root or sudo. A writable PATH directory and --no-docker avoid system setup."
+        die "This step needs root, sudo, or doas. A writable PATH directory and --no-docker avoid system setup."
+    fi
+}
+
+# The mirrors of Arch only keep the newest packages, so old lists name files
+# that are gone. New lists alone would leave a half updated system, and to
+# update all of it is up to its user. Only a container has no lists at all.
+pacman_install() {
+    if ! compgen -G "/var/lib/pacman/sync/*.db" >/dev/null; then
+        $SUDO pacman -Syu --needed --noconfirm "$@"
+    elif ! $SUDO pacman -S --needed --noconfirm "$@"; then
+        warn "if the package lists are too old, update your system first: ${SUDO:+$SUDO }pacman -Syu"
+        return 1
     fi
 }
 
 pkg_install() {
     root_access
     if have apt-get; then
-        "${ROOT[@]}" apt-get update -q
-        "${ROOT[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+        $SUDO apt-get update -q ||
+            warn "Some package lists could not be updated; continuing with the ones that are there"
+        $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
     elif have dnf; then
-        "${ROOT[@]}" dnf install -y "$@"
+        $SUDO dnf install -y "$@"
     elif have pacman; then
-        "${ROOT[@]}" pacman -S --needed --noconfirm "$@"
+        pacman_install "$@"
     elif have zypper; then
-        "${ROOT[@]}" zypper --non-interactive install "$@"
+        $SUDO zypper --non-interactive install "$@"
     elif have apk; then
-        "${ROOT[@]}" apk add --no-cache "$@"
+        $SUDO apk add --no-cache "$@"
     elif have brew; then
         brew install "$@"
     else
         die "No supported package manager found; required packages: $*"
     fi
-}
+} >&2
 
 download() {
     if have curl; then
         curl --fail --silent --show-error --location --retry 3 \
             --connect-timeout 15 --max-time 300 "$1" --output "$2"
     elif have wget; then
-        wget --quiet --timeout=30 --tries=3 --output-document="$2" "$1"
+        wget --no-verbose --timeout=30 --tries=3 --output-document="$2" "$1"
     else
         die "curl or wget is required to download installation files"
     fi
@@ -214,12 +280,12 @@ prebuilt() {
 }
 
 is_checkout() {
-    [ -f "$1/go.mod" ] && [ -f "$1/cmd/khaos/main.go" ] &&
-        grep -qx 'module github.com/CarterPerez-dev/khaos' "$1/go.mod"
+    [ -f "$1/cmd/khaos/main.go" ] &&
+        grep -qsx 'module github.com/CarterPerez-dev/khaos'$'\r*' "$1/go.mod"
 }
 
 resolve_source() {
-    local self cache origin
+    local self cache origin kept
     if [ -n "$SOURCE_DIR" ]; then
         is_checkout "$SOURCE_DIR" || die "KHAOS_SOURCE_DIR is not a Khaos checkout: $SOURCE_DIR"
         SOURCE_DIR="$(cd "$SOURCE_DIR" && pwd -P)"
@@ -238,9 +304,8 @@ resolve_source() {
     have git || die "Git installation did not provide git"
     if [ "$VERSION" != latest ]; then SOURCE_REF="$VERSION"; fi
     [[ "$SOURCE_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "Invalid KHAOS_REF: $SOURCE_REF"
-    cache="$CACHE_DIR/source/$SOURCE_REF"
-    if [ -e "$cache" ]; then
-        is_checkout "$cache" || die "The source cache is not a Khaos checkout: $cache"
+    cache="$CACHE_DIR/khaos/install/source/$SOURCE_REF"
+    if is_checkout "$cache"; then
         origin="$(git -C "$cache" remote get-url origin)"
         [ "$origin" = "$REPO_URL" ] || die "The source cache has a different origin: $cache"
         [ -z "$(git -C "$cache" status --porcelain)" ] || die "The source cache contains edits: $cache"
@@ -250,8 +315,18 @@ resolve_source() {
             git -C "$cache" pull --ff-only >&2
         fi
     else
+        # It gets its name when it is complete, because git takes the rest of
+        # one that was interrupted for an up to date clone without files
         mkdir -p "$(dirname "$cache")"
-        git clone --depth 1 --branch "$SOURCE_REF" "$REPO_URL" "$cache" >&2
+        rm -rf "$cache.part"
+        git clone -c core.autocrlf=false --depth 1 --branch "$SOURCE_REF" "$REPO_URL" "$cache.part" >&2
+        is_checkout "$cache.part" || die "$REPO_URL has no Khaos in $SOURCE_REF"
+        if [ -e "$cache" ]; then
+            kept="$cache.$(date +%Y%m%d-%H%M%S)"
+            mv "$cache" "$kept" || die "cannot rename $cache"
+            warn "$cache is incomplete or was changed. It is kept as $kept, and a new clone takes its place"
+        fi
+        mv "$cache.part" "$cache"
     fi
     SOURCE_DIR="$cache"
 }
@@ -276,7 +351,7 @@ toolchain() {
     GO_VERSION="${GO_VERSION#go}"
     [[ "$GO_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid Go version: $GO_VERSION"
     version_at_least "$GO_VERSION" 1.26.0 || die "Khaos requires Go 1.26 or newer"
-    destination="$CACHE_DIR/toolchains/go$GO_VERSION-$OS-$ARCH"
+    destination="$CACHE_DIR/khaos/install/toolchains/go$GO_VERSION-$OS-$ARCH"
     GO_BIN="$destination/go/bin/go"
     if [ -x "$GO_BIN" ]; then return; fi
     archive="go${GO_VERSION}.${OS}-${ARCH}.tar.gz"
@@ -291,7 +366,7 @@ toolchain() {
     mkdir -p "$TMP_DIR/toolchain" "$(dirname "$destination")"
     tar -xzf "$TMP_DIR/$archive" -C "$TMP_DIR/toolchain" --no-same-owner
     [ -x "$TMP_DIR/toolchain/go/bin/go" ] || die "Go download did not contain a working toolchain"
-    [ ! -e "$destination" ] || die "Incomplete Go cache already exists: $destination"
+    rm -rf -- "$destination"
     mv "$TMP_DIR/toolchain" "$destination"
     "$GO_BIN" version >&2
 }
@@ -303,6 +378,9 @@ build_source() {
     (
         cd "$SOURCE_DIR"
         unset GOROOT
+        # The version comes from git, which does not answer root about a clone
+        # that belongs to somebody else
+        if ! git rev-parse HEAD >/dev/null 2>&1; then export GOFLAGS=-buildvcs=false; fi
         CGO_ENABLED=0 GOTOOLCHAIN=auto "$GO_BIN" build -trimpath \
             -ldflags='-s -w' -o "$TMP_DIR/$BINARY" ./cmd/khaos
     )
@@ -317,7 +395,7 @@ install_compose() {
     machine=x86_64
     if [ "$ARCH" = arm64 ]; then machine=aarch64; fi
     name="docker-compose-linux-$machine"
-    base=https://github.com/docker/compose/releases/download/v2.40.0
+    base=https://github.com/docker/compose/releases/download/v5.8.1
     download "$base/$name" "$TMP_DIR/docker-compose"
     download "$base/$name.sha256" "$TMP_DIR/compose.sha256"
     expected="$(awk 'NR == 1 {print $1}' "$TMP_DIR/compose.sha256")"
@@ -334,11 +412,9 @@ install_docker() {
     if have apt-get || have dnf; then
         download https://get.docker.com "$TMP_DIR/docker-install.sh"
         root_access
-        "${ROOT[@]}" sh "$TMP_DIR/docker-install.sh" >&2
-    elif have pacman; then
-        pkg_install docker docker-compose
-    elif have zypper; then
-        pkg_install docker docker-compose
+        $SUDO sh "$TMP_DIR/docker-install.sh" >&2
+    elif have pacman || have zypper; then
+        pkg_install docker docker-buildx docker-compose
     elif have apk; then
         pkg_install docker docker-cli-compose
     else
@@ -348,19 +424,19 @@ install_docker() {
 }
 
 start_docker() {
-    if "${ROOT[@]}" docker info >/dev/null 2>&1; then return; fi
+    if $SUDO docker info >/dev/null 2>&1; then return; fi
     info "Starting the local Docker daemon"
     if have systemctl; then
-        "${ROOT[@]}" systemctl enable --now docker
+        $SUDO systemctl enable --now docker
     elif have rc-service; then
-        "${ROOT[@]}" rc-update add docker default
-        "${ROOT[@]}" rc-service docker start
+        $SUDO rc-update add docker default
+        $SUDO rc-service docker start
     else
         die "No supported service manager found for Docker; use a running Linux Docker Engine"
     fi
     local attempt
     for attempt in {1..30}; do
-        if "${ROOT[@]}" docker info >/dev/null 2>&1; then return; fi
+        if $SUDO docker info >/dev/null 2>&1; then return; fi
         if [ "$attempt" -eq 30 ]; then break; fi
         sleep 1
     done
@@ -381,25 +457,29 @@ docker_access() {
         user="$(id -un)"
         warn "Granting $user access to the local Docker socket, which permits administrative container operations"
         if ! have setfacl; then pkg_install acl; fi
-        "${ROOT[@]}" usermod -aG docker "$user"
-        "${ROOT[@]}" setfacl -m "u:$user:rw" /var/run/docker.sock
+        $SUDO usermod -aG docker "$user"
+        $SUDO setfacl -m "u:$user:rw" /var/run/docker.sock
     fi
     docker info >/dev/null 2>&1 || die "The current user still cannot reach Docker"
 }
 
 path_contains() {
-    case ":$ORIGINAL_PATH:" in *":$1:"*) return 0 ;; *) return 1 ;; esac
+    case ":$START_PATH:" in *":$1:"*) return 0 ;; *) return 1 ;; esac
+}
+
+may_link_in() {
+    [ -d "$1" ] && [ -w "$1" ] && { [ "$(id -u)" -ne 0 ] || is_ours "$1"; }
 }
 
 choose_link_dir() {
     local directory
     if path_contains "$INSTALL_DIR"; then LINK_DIR="$INSTALL_DIR"; return; fi
     local -a candidates
-    IFS=: read -r -a candidates <<< "$ORIGINAL_PATH"
+    IFS=: read -r -a candidates <<< "$START_PATH"
     for directory in "${candidates[@]}"; do
         case "$directory" in
             /*)
-                if [ -d "$directory" ] && [ -w "$directory" ]; then
+                if may_link_in "$directory"; then
                     LINK_DIR="$directory"
                     return
                 fi
@@ -407,91 +487,190 @@ choose_link_dir() {
         esac
     done
     for directory in /usr/local/bin /usr/bin; do
-        if path_contains "$directory"; then
+        if path_contains "$directory" && may_become_root; then
             root_access
             LINK_DIR="$directory"
             return
         fi
     done
-    die "No usable directory exists on PATH; choose --prefix pointing to a directory already on PATH"
 }
 
-write_path_config() {
-    if path_contains "$INSTALL_DIR"; then return; fi
-    local rc line shell_name quoted
-    shell_name="${SHELL:-/bin/sh}"
-    shell_name="${shell_name##*/}"
-    printf -v quoted '%q' "$INSTALL_DIR"
-    case "$shell_name" in
-        zsh) rc="${ZDOTDIR:-$HOME}/.zshrc"; line="export PATH=$quoted:\$PATH" ;;
-        bash) rc="$HOME/.bashrc"; line="export PATH=$quoted:\$PATH" ;;
-        fish)
-            rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/khaos-path.fish"
-            line="fish_add_path -- $quoted"
-            ;;
-        *) rc="$HOME/.profile"; line="export PATH=$quoted:\$PATH" ;;
+# How the user gets a shell that has read the files changed below
+NEW_SHELL="open a new one"
+
+add_to_path_in() {
+    local line="export PATH=\"$INSTALL_DIR:\$PATH\""
+    if grep -qxF "$line" "$1" 2>/dev/null; then return; fi
+    if printf '\n%s\n' "$line" 2>/dev/null >> "$1"; then
+        ok "added $INSTALL_DIR to PATH in $1"
+    else
+        warn "cannot write to $1. Add this line to it yourself:  $line"
+        NEW_SHELL="add that line and ${NEW_SHELL#add that line and }"
+    fi
+}
+
+add_to_path_of_fish() {
+    local folder="$CONFIG_DIR/fish/conf.d"
+    local line="contains -- \"$INSTALL_DIR\" \$PATH; or set -gx PATH \"$INSTALL_DIR\" \$PATH"
+    if { mkdir -p "$folder" && printf '%s\n' "$line" > "$folder/$BINARY.fish"; } 2>/dev/null; then
+        ok "added $INSTALL_DIR to PATH in $folder/$BINARY.fish"
+    else
+        warn "cannot write to $folder/$BINARY.fish. Add this line to it yourself:  $line"
+        NEW_SHELL="add that line and open a new one"
+    fi
+}
+
+folder_of_zshrc() {
+    local answer
+    answer="$(zsh -c 'printf "\n%s" "${ZDOTDIR:-$HOME}"' 2>/dev/null || printf '\n%s' "${ZDOTDIR:-$HOME}")"
+    printf '%s\n' "${answer##*$'\n'}"
+}
+
+wire_path() {
+    case ":$START_PATH:" in *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already on PATH"; return ;; esac
+    local login
+    case "$(basename "${SHELL:-bash}")" in
+        zsh)  add_to_path_in "$(folder_of_zshrc)/.zshrc" ;;
+        fish) add_to_path_of_fish ;;
+        bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
+              # else. One on macOS and a login over ssh read the first of the
+              # others, which often reads .bashrc in turn. Creating .bash_profile
+              # would switch off the user's .bash_login or .profile.
+              add_to_path_in "$HOME/.bashrc"
+              for login in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                  [ -f "$login" ] && break
+              done
+              grep -qs '^[^#]*bashrc' "$login" || add_to_path_in "$login" ;;
+        sh|ash|dash|*ksh*)
+              # What other shells read in a new terminal is up to each of them.
+              # All of them read this at a login.
+              NEW_SHELL="log in again"
+              add_to_path_in "$HOME/.profile" ;;
+        *)    NEW_SHELL="" ;;
     esac
-    mkdir -p "$(dirname "$rc")"
-    if ! grep -Fqx -- "$line" "$rc" 2>/dev/null; then
-        printf '\n%s\n' "$line" >> "$rc"
+    export PATH="$INSTALL_DIR:$PATH"
+}
+
+path_hint() {
+    local found user caller="${SUDO_USER:-}" tool=sudo terminal="your terminal"
+    found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
+    if [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then return; fi
+    case ":$START_PATH:" in
+        *":$INSTALL_DIR:"*)
+            warn "$found comes first on your PATH, so typing $BINARY still runs that one"
+            return ;;
+    esac
+    user="$(id -un 2>/dev/null || true)"
+    if [ -z "$caller" ]; then caller="${DOAS_USER:-$user}" tool=doas; fi
+    if [ "$caller" != "$user" ] && [ -O "$HOME" ]; then
+        case "$INSTALL_DIR/" in
+            "$HOME"/*) warn "$BINARY is installed for $user only; to use it as $caller, run the installer again without $tool"
+                       terminal="a terminal of $user" ;;
+        esac
+        warn "if $terminal does not find $BINARY${found:+ or still runs $found}, run:"
+    elif [ -z "$NEW_SHELL" ]; then
+        warn "add $INSTALL_DIR to the front of the PATH in the settings of $(basename "$SHELL") yourself"
+        return
+    elif [ -n "$found" ]; then
+        warn "typing $BINARY in this terminal still runs $found; ${NEW_SHELL}, and delete that file if it runs there too, or run:"
+    else
+        warn "this terminal does not find $BINARY yet; ${NEW_SHELL}, or run:"
+    fi
+    printf '\n%s\n\n' "      export PATH=\"$INSTALL_DIR:\$PATH\"" >&2
+}
+
+caller_can_open() {
+    local caller="${SUDO_USER:-${DOAS_USER:-}}"
+    if [ "$(id -u)" -ne 0 ] || [ -z "$caller" ] || [ "$caller" = "$(id -un 2>/dev/null)" ]; then return 0; fi
+    case "$1" in "$HOME"/*) return 1 ;; esac
+}
+
+link_in() {
+    if [ -w "$1" ]; then
+        ln -sfn "$INSTALL_DIR/$BINARY" "$1/$BINARY"
+    else
+        root_access
+        $SUDO ln -sfn "$INSTALL_DIR/$BINARY" "$1/$BINARY"
+    fi
+}
+
+is_for_everybody() {
+    [ "$(id -u)" -eq 0 ] || return 1
+    case "$INSTALL_DIR/" in "$HOME"/*) return 1 ;; esac
+}
+
+put_in_place() {
+    if mkdir -p "$INSTALL_DIR" 2>/dev/null && [ -w "$INSTALL_DIR" ]; then
+        NEW_BINARY="$INSTALL_DIR/$BINARY.part"
+        install -m 0755 "$TMP_DIR/$BINARY" "$NEW_BINARY" && mv -f "$NEW_BINARY" "$INSTALL_DIR/$BINARY"
+    else
+        root_access
+        umask 022
+        $SUDO mkdir -p "$INSTALL_DIR" \
+            && $SUDO install -m 0755 "$TMP_DIR/$BINARY" "$INSTALL_DIR/$BINARY.part" \
+            && $SUDO mv -f "$INSTALL_DIR/$BINARY.part" "$INSTALL_DIR/$BINARY"
     fi
 }
 
 install_binary() {
-    local staging
+    local found
     choose_link_dir
-    if [ ! -d "$INSTALL_DIR" ]; then
-        if ! mkdir -p "$INSTALL_DIR" 2>/dev/null; then
-            root_access
-            "${ROOT[@]}" mkdir -p "$INSTALL_DIR"
-        fi
+    if is_for_everybody; then umask 022; fi
+    put_in_place || die "cannot write to $INSTALL_DIR; choose another directory with --prefix"
+    if [ -z "$LINK_DIR" ]; then
+        wire_path
+        "$INSTALL_DIR/$BINARY" version >&2
+        ok "Installed $BINARY in $INSTALL_DIR"
+        return
     fi
-    if [ -w "$INSTALL_DIR" ]; then
-        staging="$(mktemp "$INSTALL_DIR/.khaos-install.XXXXXX")"
-        install -m 0755 "$TMP_DIR/$BINARY" "$staging"
-        mv -f "$staging" "$INSTALL_DIR/$BINARY"
-    else
-        root_access
-        staging="$("${ROOT[@]}" mktemp "$INSTALL_DIR/.khaos-install.XXXXXX")"
-        "${ROOT[@]}" install -m 0755 "$TMP_DIR/$BINARY" "$staging"
-        "${ROOT[@]}" mv -f "$staging" "$INSTALL_DIR/$BINARY"
-    fi
-    if [ "$LINK_DIR" != "$INSTALL_DIR" ]; then
+    if ! [ "$LINK_DIR" -ef "$INSTALL_DIR" ]; then
         if [ -e "$LINK_DIR/$BINARY" ] && [ ! -L "$LINK_DIR/$BINARY" ]; then
             die "A different executable already occupies $LINK_DIR/$BINARY; choose that directory with --prefix to update it"
         fi
-        if [ -w "$LINK_DIR" ]; then
-            ln -sfn "$INSTALL_DIR/$BINARY" "$LINK_DIR/$BINARY"
-        else
-            root_access
-            "${ROOT[@]}" ln -sfn "$INSTALL_DIR/$BINARY" "$LINK_DIR/$BINARY"
-        fi
-        write_path_config
+        link_in "$LINK_DIR"
+        wire_path
     fi
     hash -r
-    have "$BINARY" || die "The installed command is not discoverable on the original PATH"
-    [ "$(readlink -f "$(command -v "$BINARY")")" = "$(readlink -f "$INSTALL_DIR/$BINARY")" ] ||
-        die "Another khaos executable shadows the installation on PATH"
+    found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
+    [ -n "$found" ] || die "The installed command is not discoverable on the original PATH"
+    # An earlier run with another --prefix made this link
+    if [ -L "$found" ] && ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then link_in "$(dirname "$found")"; fi
+    [ "$found" -ef "$INSTALL_DIR/$BINARY" ] ||
+        die "Another khaos executable shadows the installation on PATH: $found"
     "$BINARY" version >&2
     ok "Installed $BINARY in $INSTALL_DIR"
+}
+
+tell_who_can_run_it() {
+    local user caller="${SUDO_USER:-}" tool=sudo
+    user="$(id -un 2>/dev/null || true)"
+    if [ -z "$caller" ]; then caller="${DOAS_USER:-$user}" tool=doas; fi
+    if [ "$caller" = "$user" ] || [ ! -O "$HOME" ]; then return; fi
+    case "$INSTALL_DIR" in
+        "$HOME"/*) warn "$BINARY is installed for $user only; to use it as $caller, run the installer again without $tool" ;;
+    esac
 }
 
 footer() {
     printf '\n%s\n' '  Ready:' '    khaos range up' '    khaos catalog' '    khaos' >&2
     printf '\n%s\n' '  Docs: https://github.com/CarterPerez-dev/khaos#readme' >&2
-    if have just && [ -n "$SOURCE_DIR" ]; then
+    if [ -n "$SOURCE_DIR" ] && caller_can_open "$SOURCE_DIR" && have go &&
+        (cd "$SOURCE_DIR" && just --list) >/dev/null 2>&1; then
         printf '%s\n' "  Checkout: $SOURCE_DIR" '  Recipes: just build, just check, just gate' >&2
     fi
     if [ "$SETUP_DOCKER" -eq 0 ]; then
         warn "Docker setup was skipped by request; experiments need a reachable Linux Docker Engine"
     fi
+    if [ -n "$LINK_DIR" ]; then tell_who_can_run_it; else path_hint; fi
 }
 
 main() {
-    parse_args "$@"
     platform
     banner
-    TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/khaos-install.XXXXXX")"
+    if [ -d "$INSTALL_DIR/$BINARY" ]; then
+        die "$INSTALL_DIR/$BINARY is a folder; choose another directory with --prefix"
+    fi
+    make_tmp_dir
     have tar || pkg_install tar
     if ! have sha256sum && ! have shasum; then pkg_install coreutils; fi
     if [ "$BUILD_SOURCE" -eq 1 ] || ! prebuilt; then build_source; fi
@@ -505,4 +684,6 @@ main() {
     footer
 }
 
-main "$@" </dev/null
+parse_args "$@"
+leave_the_home_that_sudo_kept GOPATH GOMODCACHE GOCACHE DOCKER_CONFIG
+main </dev/null

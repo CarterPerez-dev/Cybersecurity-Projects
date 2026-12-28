@@ -59,6 +59,15 @@ const (
 func Metrics(rec Record) []byte {
 	out := &strings.Builder{}
 
+	// On every series, because node_exporter reads all the files in its
+	// directory as one page and keeps one value of a series that two carry.
+	subject := fmt.Sprintf(
+		"experiment=%s,family=%s,target=%s",
+		quote(rec.Experiment.Name),
+		quote(rec.Experiment.Family),
+		quote(rec.Fault.Target),
+	)
+
 	// run_info carries the identity as LABELS on a constant 1, which is the
 	// conventional shape: putting a run id or a verdict word in a metric
 	// NAME makes every run a new series.
@@ -66,10 +75,9 @@ func Metrics(rec Record) []byte {
 	out.WriteString(typeInfo)
 	fmt.Fprintf(
 		out,
-		"%srun_info{experiment=%s,family=%s,run_id=%s,version=%s,epistemic=%s,direction=%s,cause=%s,outcome=%s} 1\n",
+		"%srun_info{%s,run_id=%s,version=%s,epistemic=%s,direction=%s,cause=%s,outcome=%s} 1\n",
 		metricPrefix,
-		quote(rec.Experiment.Name),
-		quote(rec.Experiment.Family),
+		subject,
 		quote(rec.RunID),
 		quote(rec.Khaos),
 		quote(rec.Verdict.Epistemic),
@@ -78,37 +86,38 @@ func Metrics(rec Record) []byte {
 		quote(rec.Exit.Outcome),
 	)
 
-	gauge(out, helpExit, typeExit, "run_exit_code", float64(rec.Exit.Code))
-	gauge(
-		out,
-		helpMetricDefect,
-		typeMetricDefect,
-		"run_defect",
-		flag(rec.Verdict.Defect),
-	)
-	gauge(
-		out,
-		helpConclusive,
-		typeConclusive,
-		"run_conclusive",
-		flag(rec.Verdict.Conclusive),
-	)
-	gauge(
-		out,
-		helpConfirmed,
-		typeConfirmed,
-		"run_fault_confirmed",
-		flag(rec.Fault.Confirmed),
-	)
-	gauge(
-		out,
-		helpDuration,
-		typeDuration,
-		"run_duration_seconds",
-		float64(rec.DurationMS)/1000,
-	)
+	for _, each := range []struct {
+		help, typed, name string
+		value             float64
+	}{
+		{helpExit, typeExit, "run_exit_code", float64(rec.Exit.Code)},
+		{
+			helpMetricDefect, typeMetricDefect, "run_defect",
+			flag(rec.Verdict.Defect),
+		},
+		{
+			helpConclusive, typeConclusive, "run_conclusive",
+			flag(rec.Verdict.Conclusive),
+		},
+		{
+			helpConfirmed, typeConfirmed, "run_fault_confirmed",
+			flag(rec.Fault.Confirmed),
+		},
+		{
+			helpDuration, typeDuration, "run_duration_seconds",
+			float64(rec.DurationMS) / 1000,
+		},
+	} {
+		out.WriteString(each.help)
+		out.WriteString(each.typed)
+		fmt.Fprintf(
+			out,
+			"%s%s{%s} %s\n",
+			metricPrefix, each.name, subject, number(each.value),
+		)
+	}
 
-	writeObservations(out, rec)
+	writeObservations(out, rec, subject)
 
 	return []byte(out.String())
 }
@@ -117,7 +126,7 @@ func Metrics(rec Record) []byte {
 // labels varying per sample, because the format requires every line for a
 // metric name to be grouped together and each name-plus-labels combination
 // to be unique.
-func writeObservations(out *strings.Builder, rec Record) {
+func writeObservations(out *strings.Builder, rec Record, subject string) {
 	type sample struct {
 		key   string
 		value int
@@ -130,7 +139,8 @@ func writeObservations(out *strings.Builder, rec Record) {
 			for disposition, count := range s.Distribution {
 				samples = append(samples, sample{
 					key: fmt.Sprintf(
-						"{window=%s,stream=%s,disposition=%s}",
+						"{%s,window=%s,stream=%s,disposition=%s}",
+						subject,
 						quote(window),
 						quote(stream),
 						quote(disposition),
@@ -163,12 +173,6 @@ func writeObservations(out *strings.Builder, rec Record) {
 			each.value,
 		)
 	}
-}
-
-func gauge(out *strings.Builder, help, typed, name string, value float64) {
-	out.WriteString(help)
-	out.WriteString(typed)
-	fmt.Fprintf(out, "%s%s %s\n", metricPrefix, name, number(value))
 }
 
 // number spells the non-finite values the way the format does, rather than

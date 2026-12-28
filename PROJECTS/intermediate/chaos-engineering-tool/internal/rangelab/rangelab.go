@@ -146,16 +146,19 @@ const (
 	AuthzRetries       = "retries"
 	AuthzCached        = "cached"
 
-	// EnvReresolve is whether the DNS gateway resolves its dependency's name on
-	// every request. Both values are real target shapes: `reresolve` is a
-	// client that opens a fresh connection per call, and `pinned` is the
-	// DEFAULT behaviour of a Go service -- http.Transport resolves once when it
-	// opens a connection and never again while that connection lives, measured
-	// at two queries across forty-six requests. The rotation fault needs both.
-	EnvReresolve = "KHAOS_RANGE_RERESOLVE"
+	// EnvDNSMode is when the DNS gateway resolves its dependency's name. All
+	// three are real target shapes: `reresolve` is a client that opens a fresh
+	// connection per call, and `pinned` is the DEFAULT behaviour of a Go
+	// service -- http.Transport resolves once when it opens a connection and
+	// never again while that connection lives, measured at two queries across
+	// forty-six requests. The rotation fault needs both. `cached` keeps an
+	// answer for as long as it is allowed to, which is what the two faults
+	// about that lifetime need.
+	EnvDNSMode = "KHAOS_RANGE_DNS_MODE"
 
 	DNSReresolve = "reresolve"
 	DNSPinned    = "pinned"
+	DNSCached    = "cached"
 
 	// SecretVariable is the variable the environment faults take away, which
 	// khaos names rather than discovers: the fixture is configured to read its
@@ -194,14 +197,15 @@ const (
 	profileFlag = "--profile"
 	dbProfile   = "db"
 
-	composeDir  = "range"
 	composeFile = "compose.yml"
 
 	dockerBinary = "docker"
 	loopback     = "127.0.0.1"
 
-	// A conventional port is the one most likely already taken on the host.
-	portFloor = 30000
+	// A conventional port is the one most likely already taken on the host, and
+	// 30000 to 32767 are the node ports of a Kubernetes on it: those can be
+	// bound, and a connection to one goes to the cluster all the same.
+	portFloor = 32768
 	portCeil  = 60000
 	portTries = 40
 
@@ -212,6 +216,7 @@ const (
 	healthPath    = "/health"
 	readyPath     = "/ready"
 	protectedPath = "/protected"
+	byAddressPath = "/protected-by-address"
 	tokenPath     = "/token"
 
 	flaggedTokenPath = "/flagged-token"
@@ -233,9 +238,14 @@ const (
 	errNoPort     = "could not find a free host port between %d and %d"
 	errNotReady   = "the range did not become ready within %s"
 	errCompose    = "docker compose %s failed: %s (%w)"
-	errPortTaken  = "port is already allocated"
 	stderrLines   = 4
 	teardownPort  = 1
+
+	// How the daemon says that another container publishes a port, and that
+	// anything else on the host has it. With a capital A the second one is about
+	// a container's address, which no other port would free.
+	portAllocated = "port is already allocated"
+	portInUse     = "address already in use"
 
 	// The compose file requires every variable even for a teardown that creates
 	// no resolver, or `range down` fails and the range cannot be removed at all.
@@ -460,6 +470,9 @@ func FreePorts(also ...string) (Ports, error) {
 	return chosen, nil
 }
 
+// composePath is the range this binary carries, unless the operator names
+// another. It looks nowhere else: khaos runs what is there with the operator's
+// access to Docker, which is as good as root.
 func composePath() (string, error) {
 	if dir := os.Getenv(EnvComposeDir); dir != "" {
 		if err := VerifyOwned(filepath.Join(dir, composeFile)); err != nil {
@@ -468,26 +481,12 @@ func composePath() (string, error) {
 		return dir, nil
 	}
 
-	working, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-
-	for dir := working; ; dir = filepath.Dir(dir) {
-		candidate := filepath.Join(dir, composeDir, composeFile)
-		if err := VerifyOwned(candidate); err == nil {
-			return filepath.Join(dir, composeDir), nil
-		}
-		if dir == filepath.Dir(dir) {
-			break
-		}
-	}
-
 	return khaos.RangeDirectory()
 }
 
-// VerifyOwned refuses any compose file that is not khaos's own, or pointing
-// KHAOS_RANGE_DIR elsewhere makes `range down` destroy another project.
+// VerifyOwned refuses a compose file for another project, or a mistyped
+// KHAOS_RANGE_DIR has `range down` destroy that project's volumes. It reads the
+// project name and nothing else, so it does not make a file safe to run.
 func VerifyOwned(path string) error {
 	//nolint:gosec // reading it is the whole point of this function
 	raw, err := os.ReadFile(path)
@@ -531,11 +530,11 @@ func orNone(declared string) string {
 }
 
 // FreePort proves a candidate is free on every address a tier might bind it on,
-// and `also` is what makes that true. Testing loopback alone was weaker than it
-// read: the published container ports go to 127.0.0.1, but the proxy, the
-// identity provider, the certificate authority and the authorization dependency
-// all bind the DOCKER BRIDGE GATEWAY, and a port free on 127.0.0.1 is not
-// evidence it is free on 172.17.0.1.
+// and `also` is what makes that true. Loopback alone is not enough: the
+// published container ports go to 127.0.0.1, but the proxy, the identity
+// provider, the certificate authority and the authorization dependency all bind
+// the DOCKER BRIDGE GATEWAY, and a port free on 127.0.0.1 is not evidence it is
+// free on 172.17.0.1.
 //
 // A wildcard bind would answer the same question in one call and is not used:
 // khaos refuses to bind a wildcard anywhere else, and a probe is not a good
@@ -595,8 +594,9 @@ func (l Lab) ProxiedProtectedURL() string {
 func (l Lab) Up(
 	ctx context.Context,
 	out io.Writer,
-	failMode, cacheTTL, tlsMode, poolMode, secretMode, authzMode string,
-	reresolve string,
+	failMode string,
+	cacheTTL time.Duration,
+	tlsMode, poolMode, secretMode, authzMode, dnsMode string,
 	withDB bool,
 ) error {
 	environ := append(os.Environ(),
@@ -611,7 +611,7 @@ func (l Lab) Up(
 		EnvDNSPort+"="+strconv.Itoa(l.DNSPort),
 		EnvResolverNonce+"="+l.ResolverNonce,
 		EnvFailMode+"="+failMode,
-		EnvCacheTTL+"="+cacheTTL,
+		EnvCacheTTL+"="+cacheTTL.String(),
 		EnvTLSMode+"="+tlsMode,
 		EnvDBPassword+"="+l.DBPassword,
 		EnvDBAppPassword+"="+l.DBAppPassword,
@@ -629,7 +629,7 @@ func (l Lab) Up(
 		EnvControlPolicyPort+"="+strconv.Itoa(l.ControlPolicyPort),
 		EnvControlRulesPort+"="+strconv.Itoa(l.ControlRulesPort),
 		EnvControlSecret+"="+l.ControlSecret,
-		EnvReresolve+"="+reresolve,
+		EnvDNSMode+"="+dnsMode,
 	)
 
 	if err := l.compose(ctx, out, environ, "build", "idp"); err != nil {
@@ -787,7 +787,14 @@ func (l Lab) compose(
 // PortTaken reports whether a host port was bound between khaos testing it and
 // compose binding it.
 func PortTaken(err error) bool {
-	return err != nil && strings.Contains(err.Error(), errPortTaken)
+	if err == nil {
+		return false
+	}
+
+	said := err.Error()
+
+	return strings.Contains(said, portAllocated) ||
+		strings.Contains(said, portInUse)
 }
 
 func lastLines(output string) string {
@@ -1555,6 +1562,12 @@ func (l Lab) TLSProtectedURL() string {
 	return l.TLSGatewayURL() + protectedPath
 }
 
+// TLSByAddressURL is the same service reaching the same dependency by address,
+// so its certificate has to be for AuthorityWiring.Address.
+func (l Lab) TLSByAddressURL() string {
+	return l.TLSGatewayURL() + byAddressPath
+}
+
 // AuthorityEndpoint binds on the DEFAULT bridge's gateway, since a listener on
 // the range network's own gateway is refused from a container on it, and a
 // container's loopback is its own rather than the host's.
@@ -1586,17 +1599,19 @@ func (l Lab) AuthorityEndpoint(
 	}
 
 	return AuthorityWiring{
-		Listen: net.JoinHostPort(gatewayIP, strconv.Itoa(basePort)),
-		TLS:    net.JoinHostPort(gatewayIP, strconv.Itoa(dependencyPort)),
-		Base:   l.AuthorityBase,
-		Host:   l.CertHost,
+		Listen:  net.JoinHostPort(gatewayIP, strconv.Itoa(basePort)),
+		TLS:     net.JoinHostPort(gatewayIP, strconv.Itoa(dependencyPort)),
+		Address: gatewayIP,
+		Base:    l.AuthorityBase,
+		Host:    l.CertHost,
 	}, nil
 }
 
 // AuthorityWiring stands khaos's authority up where the gateway already looks.
 type AuthorityWiring struct {
-	Listen string
-	TLS    string
+	Listen  string
+	TLS     string
+	Address string
 
 	// The TARGET's own revocation URL and hostname, not derived from the above.
 	Base string

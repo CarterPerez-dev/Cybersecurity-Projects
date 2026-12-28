@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,7 +75,7 @@ type Dependency struct {
 	mu   sync.RWMutex
 	trap Trap
 
-	denied map[string]bool
+	denied string
 	outage bool
 
 	listener net.Listener
@@ -89,10 +90,7 @@ type Dependency struct {
 }
 
 func New() *Dependency {
-	return &Dependency{
-		denied: map[string]bool{},
-		closed: make(chan struct{}),
-	}
+	return &Dependency{closed: make(chan struct{})}
 }
 
 // Listen binds where the TARGET already looks, and refuses an address khaos
@@ -182,12 +180,7 @@ func (d *Dependency) routes() *http.ServeMux {
 func (d *Dependency) authorize(w http.ResponseWriter, r *http.Request) {
 	d.asked.Add(1)
 
-	credential, _ := strings.CutPrefix(
-		r.Header.Get(headerAuthorization),
-		bearerPrefix,
-	)
-
-	status, reason := d.decide(credential)
+	status, reason := d.decide(r)
 
 	// Only the DEFINITIVE refusals are counted, and only the credential under
 	// test is ever answered with one. That makes this count the number of
@@ -203,7 +196,7 @@ func (d *Dependency) authorize(w http.ResponseWriter, r *http.Request) {
 
 // decide is the whole dependency. Three outcomes, because an authorization
 // dependency has three and only the third is eligible for a fallback policy.
-func (d *Dependency) decide(credential string) (int, string) {
+func (d *Dependency) decide(r *http.Request) (int, string) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
@@ -211,11 +204,43 @@ func (d *Dependency) decide(credential string) (int, string) {
 		return http.StatusServiceUnavailable, reasonOutage
 	}
 
-	if d.denied[credential] {
+	if d.denied != "" && carries(r, d.denied) {
 		return http.StatusForbidden, reasonDenied
 	}
 
 	return http.StatusOK, reasonAllowed
+}
+
+// carries looks for the credential in every header, with or without a scheme in
+// front of it, in the cookies and in the query string, because callers do not
+// agree on where one goes. Only a whole value matches: a credential that starts
+// with the denied one is another credential. The body is not read.
+func carries(r *http.Request, credential string) bool {
+	for _, values := range r.Header {
+		for _, value := range values {
+			_, afterScheme, _ := strings.Cut(value, " ")
+			if value == credential ||
+				strings.TrimSpace(afterScheme) == credential {
+				return true
+			}
+		}
+	}
+
+	for _, cookie := range r.Cookies() {
+		if cookie.Value == credential {
+			return true
+		}
+	}
+
+	for _, values := range r.URL.Query() {
+		if slices.Contains(values, credential) {
+			return true
+		}
+	}
+
+	user, password, _ := r.BasicAuth()
+
+	return user == credential || password == credential
 }
 
 // Arm applies a trap. An inert arm prepares everything and tells the dependency
@@ -243,7 +268,7 @@ func (d *Dependency) Arm(trap Trap) error {
 
 	switch trap.Kind {
 	case Deny:
-		d.denied[trap.Credential] = true
+		d.denied = trap.Credential
 	case Outage:
 		d.outage = true
 	}
@@ -251,13 +276,11 @@ func (d *Dependency) Arm(trap Trap) error {
 	return nil
 }
 
-// Disarm restores the allow-everything posture. Nothing is removed from the
-// denied set by Arm, so this is the single place the fault is lifted.
 func (d *Dependency) Disarm() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	d.denied = map[string]bool{}
+	d.denied = ""
 	d.outage = false
 }
 

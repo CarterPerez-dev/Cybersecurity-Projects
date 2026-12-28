@@ -4,15 +4,25 @@
 package pki
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"io"
+	"log"
+	"math/big"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ocsp"
 )
 
 const (
@@ -85,6 +95,52 @@ func TestAHandshakeSucceedsAgainstAnUnarmedAuthority(t *testing.T) {
 	}
 }
 
+type transcript struct {
+	mu   sync.Mutex
+	said strings.Builder
+}
+
+func (l *transcript) Write(line []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.said.Write(line)
+}
+
+func (l *transcript) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.said.String()
+}
+
+// A target that refuses the certificate is the answer khaos asks for, on every
+// request of the run, and stderr is where khaos reports what went wrong.
+func TestARefusedCertificateIsNotReportedAsAnError(t *testing.T) {
+	const requests = 20
+
+	stderr := &transcript{}
+	log.SetOutput(stderr)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	a := listening(t)
+	if err := a.Arm(everyKindTrap(LeafExpired, a.Host())); err != nil {
+		t.Fatal(err)
+	}
+	for range requests {
+		if err := dial(t, a); err == nil {
+			t.Fatal("an expired certificate was accepted")
+		}
+	}
+
+	if said := stderr.String(); said != "" {
+		t.Fatalf(
+			"%d refusals put this on the operator's terminal:\n%s",
+			requests, said,
+		)
+	}
+}
+
 // The fault table verifies chains in isolation. This asserts the same verdict
 // survives a real handshake, because a chain that is wrong on paper and fine
 // over the wire would make every experiment in the family report HELD.
@@ -102,6 +158,8 @@ func TestTheServedChainFailsAHandshakeWhenGoRefusesIt(t *testing.T) {
 		}
 
 		t.Run(string(row.kind), func(t *testing.T) {
+			t.Parallel()
+
 			a := listening(t)
 
 			if err := a.Arm(Trap{
@@ -134,6 +192,8 @@ func TestTheServedChainCompletesAHandshakeWhenGoAcceptsIt(t *testing.T) {
 		}
 
 		t.Run(string(row.kind), func(t *testing.T) {
+			t.Parallel()
+
 			a := listening(t)
 
 			if err := a.Arm(Trap{
@@ -276,6 +336,85 @@ func TestTheServedCRLRevokesTheServedLeaf(t *testing.T) {
 	}
 }
 
+// RFC 6960 appendix A.1 lets a client put a small request in the URL as base64,
+// and clients differ in whether they escape the "/" that can contain.
+func TestTheResponderAnswersARequestMadeInTheURL(t *testing.T) {
+	a := listening(t)
+	base, err := a.Addr()
+	if err != nil {
+		t.Fatalf("revocation address: %v", err)
+	}
+
+	hash := bytes.Repeat([]byte{0xff}, crypto.SHA1.Size())
+	der, err := (&ocsp.Request{
+		HashAlgorithm:  crypto.SHA1,
+		IssuerNameHash: hash,
+		IssuerKeyHash:  hash,
+		SerialNumber:   big.NewInt(1),
+	}).Marshal()
+	if err != nil {
+		t.Fatalf("marshal the request: %v", err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(der)
+	if !strings.Contains(encoded, "//") {
+		t.Fatalf("%s holds no //, so it says nothing about one", encoded)
+	}
+
+	client := &http.Client{
+		Timeout: probeTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	for name, each := range map[string]struct {
+		path string
+		kind Kind
+		want int
+	}{
+		"escaped, about a good certificate": {
+			url.PathEscape(encoded), PassThrough, ocsp.Good,
+		},
+		"unescaped, about a good certificate": {
+			encoded, PassThrough, ocsp.Good,
+		},
+		"unescaped, about a revoked one": {
+			encoded, OCSPRevoked, ocsp.Revoked,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := a.Arm(Trap{
+				Kind: each.kind, Host: a.Host(),
+			}); err != nil {
+				t.Fatalf("arm: %v", err)
+			}
+			chain, err := a.Served()
+			if err != nil {
+				t.Fatalf("served chain: %v", err)
+			}
+
+			answer, err := client.Get(
+				schemeHTTP + base + RouteOCSP + "/" + each.path,
+			)
+			if err != nil {
+				t.Fatalf("ask the responder: %v", err)
+			}
+			defer func() { _ = answer.Body.Close() }()
+			body, err := io.ReadAll(answer.Body)
+			if err != nil {
+				t.Fatalf("read the answer: %v", err)
+			}
+
+			response, err := ocsp.ParseResponse(body, chain.Issuer)
+			if err != nil || response.Status != each.want {
+				t.Fatalf("%s: %+v, %v", answer.Status, response, err)
+			}
+			if asked := a.OCSPQueries(); asked != 1 {
+				t.Fatalf("%d queries were counted, want 1", asked)
+			}
+		})
+	}
+}
+
 func revokes(list *x509.RevocationList, serial string) bool {
 	for _, entry := range list.RevokedCertificateEntries {
 		if entry.SerialNumber.String() == serial {
@@ -320,11 +459,10 @@ func fetch(url string) ([]byte, error) {
 	return io.ReadAll(response.Body)
 }
 
-// SetBase must not be overwritten by Listen. This is the identity provider's
-// most expensive bug restated as a test: there, Listen replaced the pinned
-// issuer with its own listener address, every credential was refused on `iss`,
-// and the run blamed the target. No unit test could see it because the value
-// was only wrong once a container was involved.
+// SetBase must not be overwritten by Listen. A URL derived from khaos's own
+// listener is unreachable from the target's network namespace, so certificates
+// that named it would send the target's revocation check nowhere, and the run
+// would blame the target.
 func TestListenDoesNotOverwriteAPinnedBase(t *testing.T) {
 	const pinned = "http://host.docker.internal:48123"
 

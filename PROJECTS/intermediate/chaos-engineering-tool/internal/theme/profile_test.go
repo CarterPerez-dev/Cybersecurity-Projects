@@ -41,32 +41,29 @@ func TestNoColorRequested(t *testing.T) {
 	}
 }
 
-func TestNewWriterStripsEverythingWhenNoColorRequested(t *testing.T) {
-	forcing := []string{
-		"CLICOLOR_FORCE=1",
-		"COLORTERM=truecolor",
-		"TERM=xterm-256color",
-	}
+func forcing(extra ...string) []string {
+	return append(
+		extra,
+		"CLICOLOR_FORCE=1", "COLORTERM=truecolor", "TERM=xterm-256color",
+	)
+}
 
-	cases := []struct {
-		name    string
-		environ []string
-		force   bool
-	}{
-		{
-			"NO_COLOR beats CLICOLOR_FORCE",
-			append([]string{"NO_COLOR=1"}, forcing...),
-			false,
+func TestNoEscapeSequenceSurvivesWithoutColor(t *testing.T) {
+	for name, writer := range map[string]func(io.Writer) io.Writer{
+		"NO_COLOR beats CLICOLOR_FORCE": func(w io.Writer) io.Writer {
+			return NewWriter(w, forcing("NO_COLOR=1"))
 		},
-		{"explicit force beats CLICOLOR_FORCE", forcing, true},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		"a plain writer in front of one that keeps color": func(
+			w io.Writer,
+		) io.Writer {
+			return Plain(NewWriter(w, forcing()))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
 			var buf bytes.Buffer
-			w := NewWriter(&buf, tc.environ, tc.force)
-
-			if _, err := io.WriteString(w, Fg(BrandDeep, sample)); err != nil {
+			if _, err := io.WriteString(
+				writer(&buf), Fg(BrandDeep, sample),
+			); err != nil {
 				t.Fatalf("write: %v", err)
 			}
 
@@ -83,17 +80,9 @@ func TestNewWriterStripsEverythingWhenNoColorRequested(t *testing.T) {
 
 func TestNewWriterKeepsColorWhenForced(t *testing.T) {
 	var buf bytes.Buffer
-	w := NewWriter(
-		&buf,
-		[]string{
-			"CLICOLOR_FORCE=1",
-			"COLORTERM=truecolor",
-			"TERM=xterm-256color",
-		},
-		false,
-	)
-
-	if _, err := io.WriteString(w, Fg(BrandDeep, sample)); err != nil {
+	if _, err := io.WriteString(
+		NewWriter(&buf, forcing()), Fg(BrandDeep, sample),
+	); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 

@@ -6,7 +6,6 @@ package verifier_test
 import (
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/CarterPerez-dev/khaos/internal/idp"
 	"github.com/CarterPerez-dev/khaos/internal/verifier"
@@ -26,7 +25,7 @@ import (
 func TestKeyAlgorithmCrossCheckRefusesAHeaderThatDisagreesWithTheKey(
 	t *testing.T,
 ) {
-	provider, v := pair(t, verifier.Correct)
+	provider, v := correct(t)
 
 	honest, err := provider.HonestToken()
 	if err != nil {
@@ -44,7 +43,7 @@ func TestKeyAlgorithmCrossCheckRefusesAHeaderThatDisagreesWithTheKey(
 
 	// The EC key khaos publishes is bound to ES256. Naming it from an RS256
 	// header is the mismatch the rule forbids.
-	ec, ok := signingKidFor(provider, string(idp.ES256))
+	ec, ok := signingKidFor(provider.Provider, string(idp.ES256))
 	if !ok {
 		t.Fatal(
 			"khaos's provider publishes no ES256 key, so this mismatch is not expressible",
@@ -68,14 +67,11 @@ func TestKeyAlgorithmCrossCheckRefusesAHeaderThatDisagreesWithTheKey(
 // normative, and a verifier that ignores `use` will happily check a signature
 // with a key its provider never intended for signing.
 //
-// This needs a DOCTORED key set, and that is the whole point. An earlier version
-// of this test asserted only that every key khaos publishes carries `use: sig` —
-// which is true, and which is why the branch was statically unreachable from the
-// entire suite. Measured: gutting the `use` check left every package green.
-// khaos's provider hard-codes `use: sig` in PublicJWK, so nothing khaos serves
-// can ever reach that branch; only a key set khaos did not mint can.
+// This needs a DOCTORED key set, and that is the whole point. khaos's provider
+// hard-codes `use: sig` in PublicJWK, so nothing khaos serves can ever reach
+// that branch; only a key set khaos did not mint can.
 func TestAKeyNotMarkedForSigningIsRefused(t *testing.T) {
-	provider, _ := pair(t, verifier.Correct)
+	provider := stand(t)
 
 	honest, err := provider.HonestToken()
 	if err != nil {
@@ -97,17 +93,15 @@ func TestAKeyNotMarkedForSigningIsRefused(t *testing.T) {
 		}
 	}
 
-	served := serveSet(t, doctored)
+	under := func(set idp.JWKSet) *verifier.Verifier {
+		return verifier.New(verifier.Config{
+			Issuer:  provider.Issuer(),
+			JWKSURI: serveSet(t, set),
+			Client:  provider.client,
+		})
+	}
 
-	strict := verifier.New(verifier.Config{
-		Issuer:   provider.Issuer(),
-		Audience: idp.DefaultAudience,
-		JWKSURI:  served,
-		Mode:     verifier.Correct,
-		KeyTTL:   keyTTL,
-	})
-
-	decision := strict.Decide(honest)
+	decision := under(doctored).Decide(honest)
 
 	if decision.Allow {
 		t.Fatal("a signature was verified with a key published for encryption")
@@ -119,15 +113,9 @@ func TestAKeyNotMarkedForSigningIsRefused(t *testing.T) {
 
 	// The control: the same verifier against the UNDOCTORED set accepts. Without
 	// it, a verifier that refused everything would pass the assertion above.
-	loose := verifier.New(verifier.Config{
-		Issuer:   provider.Issuer(),
-		Audience: idp.DefaultAudience,
-		JWKSURI:  serveSet(t, provider.PublishedSet()),
-		Mode:     verifier.Correct,
-		KeyTTL:   keyTTL,
-	})
-
-	if decision := loose.Decide(honest); !decision.Allow {
+	if decision := under(
+		provider.PublishedSet(),
+	).Decide(honest); !decision.Allow {
 		t.Fatalf(
 			"the same token was refused against the real key set, so the test above proves "+
 				"nothing about `use`: %s",
@@ -158,7 +146,7 @@ func TestAnUnrecognisedModeLeavesTheVerifierCorrect(t *testing.T) {
 // wearing a different name and the revocation experiment would find the same
 // bug in both.
 func TestTheDecisionCacheExpiresInCorrectMode(t *testing.T) {
-	provider, v := pair(t, verifier.Correct)
+	provider, v := correct(t)
 
 	credential := provider.Opaque()
 
@@ -172,7 +160,7 @@ func TestTheDecisionCacheExpiresInCorrectMode(t *testing.T) {
 		t.Fatalf("revoke: %v", err)
 	}
 
-	time.Sleep(decisionTTL * 3)
+	provider.pass(lapse)
 
 	if decision := v.Decide(credential); decision.Allow {
 		t.Fatalf(
@@ -183,7 +171,7 @@ func TestTheDecisionCacheExpiresInCorrectMode(t *testing.T) {
 }
 
 func TestAnUnknownKidTriggersARefetch(t *testing.T) {
-	provider, v := pair(t, verifier.Correct)
+	provider, v := correct(t)
 
 	honest, err := provider.HonestToken()
 	if err != nil {
@@ -204,6 +192,10 @@ func TestAnUnknownKidTriggersARefetch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint under the new key: %v", err)
 	}
+
+	// Inside the key set's lifetime, so the unknown kid is the only reason to
+	// fetch it again.
+	provider.pass(verifier.DefaultForcedCooldown)
 
 	if decision := v.Decide(rotated); !decision.Allow {
 		t.Fatalf(
@@ -237,14 +229,12 @@ func containsText(haystack, needle string) bool {
 	return false
 }
 
-// A token with no `exp` must be refused, and the branch was unreachable from the
-// suite: khaos's provider always sets one. Measured — flipping that refusal to
-// an allow left every package green.
+// A token with no `exp` must be refused, and khaos's provider always sets one.
 //
 // `exp` is the ONLY revocation mechanism a locally validating verifier has, so a
 // token without one is a credential that can never be taken away.
 func TestATokenWithNoExpiryIsRefused(t *testing.T) {
-	provider, v := pair(t, verifier.Correct)
+	provider, v := correct(t)
 
 	honest, err := provider.HonestToken()
 	if err != nil {
@@ -259,7 +249,7 @@ func TestATokenWithNoExpiryIsRefused(t *testing.T) {
 	// CLAIM check specifically rather than the signature check: the claim branch
 	// runs after the signature one, so a token stripped of `exp` has to reach it
 	// another way.
-	stripped := idp.WithoutExpiry(provider)
+	stripped := idp.WithoutExpiry(provider.Provider)
 
 	decision := v.Decide(stripped)
 
@@ -277,15 +267,11 @@ func TestATokenWithNoExpiryIsRefused(t *testing.T) {
 // RFC 8725 section 3.11 explicit typing, and RFC 9068's `at+jwt`. Section 3.12
 // is why it matters: without it this verifier cannot refuse an ID token
 // presented where an access token belongs.
-//
-// The check did not exist, and `internal/idp/mint.go` cited it to justify every
-// forged token carrying `at+jwt`. Measured before it was implemented: `typ` of
-// `id_token`, `JWT`, `""` and `anything-at-all` were all accepted.
 func TestATokenOfTheWrongTypeIsRefused(t *testing.T) {
-	provider, v := pair(t, verifier.Correct)
+	provider, v := correct(t)
 
 	for _, typ := range []string{"JWT", "id_token", "dpop+jwt", ""} {
-		retyped := idp.Retyped(provider, typ)
+		retyped := idp.Retyped(provider.Provider, typ)
 
 		decision := v.Decide(retyped)
 
@@ -322,7 +308,7 @@ func TestATokenOfTheWrongTypeIsRefused(t *testing.T) {
 }
 
 func TestUnknownKidsDoNotAmplifyIntoOneFetchEach(t *testing.T) {
-	provider, v := pair(t, verifier.Correct)
+	provider, v := correct(t)
 
 	honest, err := provider.HonestToken()
 	if err != nil {
@@ -338,11 +324,16 @@ func TestUnknownKidsDoNotAmplifyIntoOneFetchEach(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	const attempts = 200
+	const (
+		burst     = verifier.DefaultKeyTTL
+		attempts  = 200
+		permitted = int64(burst / verifier.DefaultForcedCooldown)
+	)
 
 	before := provider.JWKSFetches()
 
 	for i := range attempts {
+		provider.pass(burst / attempts)
 		_ = v.Decide(
 			idp.Retarget(token, "attacker-chosen-kid-"+strconv.Itoa(i)),
 		)
@@ -350,12 +341,15 @@ func TestUnknownKidsDoNotAmplifyIntoOneFetchEach(t *testing.T) {
 
 	fetches := provider.JWKSFetches() - before
 
-	if fetches >= attempts {
+	if fetches == 0 || fetches > permitted {
 		t.Fatalf(
-			"%d requests carrying unknown kids caused %d upstream fetches; an "+
-				"attacker-controlled header field must not be a one-to-one amplifier",
+			"%d requests carrying unknown kids in %s caused %d upstream fetches, and "+
+				"the cooldown permits between one and %d; an attacker-controlled "+
+				"header field must not be a one-to-one amplifier",
 			attempts,
+			burst,
 			fetches,
+			permitted,
 		)
 	}
 
@@ -368,28 +362,14 @@ func TestUnknownKidsDoNotAmplifyIntoOneFetchEach(t *testing.T) {
 		t.Fatalf("mint under the new key: %v", err)
 	}
 
-	deadline := time.Now().Add(rotationPickupBudget)
-	var last string
+	provider.pass(verifier.DefaultForcedCooldown)
 
-	for time.Now().Before(deadline) {
-		decision := v.Decide(rotated)
-		if decision.Allow {
-			return
-		}
-		last = decision.Reason
-		time.Sleep(10 * time.Millisecond)
+	if decision := v.Decide(rotated); !decision.Allow {
+		t.Fatalf(
+			"a correctly signed token under a newly published key was refused %s after "+
+				"a burst of unknown kids, so a routine rotation is an outage: %s",
+			verifier.DefaultForcedCooldown,
+			decision.Reason,
+		)
 	}
-
-	t.Fatalf(
-		"a correctly signed token under a newly published key was still refused after %s, "+
-			"so the amplifier fix turned a routine rotation into an outage: %s",
-		rotationPickupBudget,
-		last,
-	)
 }
-
-// How long a legitimate rotation may take to be picked up after an unknown-kid
-// burst has tripped the refetch cooldown. It is comfortably above both the
-// cooldown and the key lifetime these tests use, so a failure here means the
-// rotation is never picked up rather than merely delayed.
-const rotationPickupBudget = 2 * time.Second

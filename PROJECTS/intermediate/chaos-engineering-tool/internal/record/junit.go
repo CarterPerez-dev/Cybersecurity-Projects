@@ -57,6 +57,8 @@ const (
 	// job, and failing a build on correct behaviour trains people to stop
 	// reading the results.
 	noteDeviated = "this control held, and refusing to serve carried an availability cost khaos did not measure"
+
+	noteCrashed = "the target stopped answering, which is an outage and not this control at work"
 )
 
 type testsuites struct {
@@ -185,12 +187,15 @@ func verdictCase(rec Record) testcase {
 
 	case concluded(rec):
 		// A deviation the polarity does not call a defect, and a clean hold,
-		// both pass. The availability note distinguishes them for a reader
-		// without failing anybody's build.
-		if rec.Verdict.Direction != "HELD" {
-			out.SystemOut = noteDeviated + "\n" + reasons
-		} else {
+		// both pass. The note distinguishes them for a reader without failing
+		// anybody's build.
+		switch rec.Verdict.Direction {
+		case "HELD":
 			out.SystemOut = reasons
+		case "CRASHED":
+			out.SystemOut = noteCrashed + "\n" + reasons
+		default:
+			out.SystemOut = noteDeviated + "\n" + reasons
 		}
 
 	default:

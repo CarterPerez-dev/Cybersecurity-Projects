@@ -61,13 +61,7 @@ func TestRenderIncludesVersionAndAuthor(t *testing.T) {
 
 func TestRenderThroughNoColorWriterIsPlainText(t *testing.T) {
 	var buf bytes.Buffer
-	w := theme.NewWriter(
-		&buf,
-		[]string{"CLICOLOR_FORCE=1", "COLORTERM=truecolor"},
-		true,
-	)
-
-	if err := Write(w); err != nil {
+	if err := Write(theme.Plain(&buf)); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 

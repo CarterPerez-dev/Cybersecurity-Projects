@@ -8,7 +8,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
 
 	"github.com/reeflective/console"
 	"github.com/spf13/cobra"
@@ -32,6 +36,8 @@ leaving at that moment would abandon the rollback and report success.`
 
 	newline  = "\n"
 	exitCode = 0
+
+	refusalPause = 100 * time.Millisecond
 )
 
 var ErrBusy = errors.New(
@@ -43,7 +49,46 @@ func Run(ctx context.Context, out io.Writer) error {
 	if path, ok := historyPath(); ok {
 		app.ActiveMenu().AddHistorySourceFile(historyName, path)
 	}
+
+	ending := Ending()
+	app.Signals = append(app.Signals, ending...)
+	endAfterCommands(ending)
+
 	return app.StartContext(ctx)
+}
+
+// Ending is every signal that means khaos itself has to go. A hangup the parent
+// chose to ignore is left out, because trapping it would undo what nohup is for.
+func Ending() []os.Signal {
+	ending := []os.Signal{syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		ending = append(ending, syscall.SIGHUP)
+	}
+
+	return ending
+}
+
+// endAfterCommands replaces the default action, which would end khaos in the
+// middle of a rollback: the one this signal has just started, or one that an
+// earlier ctrl-c left running behind the prompt. Raising the signal again once
+// they are done is what shows the parent how khaos ended.
+func endAfterCommands(ending []os.Signal) {
+	var commands sync.RWMutex
+	cobra.OnInitialize(commands.RLock)
+	cobra.OnFinalize(commands.RUnlock)
+
+	received := make(chan os.Signal, 1)
+	signal.Notify(received, ending...)
+
+	go func() {
+		caught := <-received
+		commands.Lock()
+		signal.Reset(caught)
+
+		if number, ok := caught.(syscall.Signal); ok {
+			_ = syscall.Kill(os.Getpid(), number)
+		}
+	}()
 }
 
 func newConsole(out io.Writer) *console.Console {
@@ -87,9 +132,13 @@ func newExitCmd(out io.Writer) *cobra.Command {
 
 // leaveOrSayWhyNot is the interrupt path's leave. The callback cannot return an
 // error, so a refusal has to be written here or Ctrl-D is a silent no-op.
+//
+// The pause is for a terminal that has closed, which answers every read with
+// another end of file for as long as the rollback takes.
 func leaveOrSayWhyNot(out io.Writer) {
 	if err := leave(out); err != nil {
 		_, _ = io.WriteString(out, err.Error()+newline)
+		time.Sleep(refusalPause)
 	}
 }
 

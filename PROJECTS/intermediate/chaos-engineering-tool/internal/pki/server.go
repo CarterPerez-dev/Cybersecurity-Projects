@@ -8,6 +8,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"sync"
@@ -26,7 +28,7 @@ const (
 	healthBody  = "ok"
 	maxOCSPBody = 64 << 10
 
-	// Each listener names what it is, because one sentinel now serves every
+	// Each listener names what it is, because one sentinel serves every
 	// listener khaos opens and a refusal has to say which was about to be
 	// exposed. The CA signs for one hostname and the revocation endpoint
 	// decides whether a certificate is still good, so neither belongs on an
@@ -147,12 +149,13 @@ func (a *Authority) ListenTLS(addr string) error {
 		Handler:           a.dependencyRoutes(),
 		ReadHeaderTimeout: readHeaderTimeout,
 		TLSConfig: &tls.Config{
-			MinVersion:     tls.VersionTLS12,
-			GetCertificate: a.getCertificate,
-
-			// Per handshake too, so an mTLS trap can be armed later.
+			MinVersion:         tls.VersionTLS12,
 			GetConfigForClient: a.configForClient,
 		},
+
+		// A target that refuses the certificate breaks off the handshake, and
+		// that refusal is an answer khaos asked for and not an error.
+		ErrorLog: log.New(io.Discard, "", 0),
 	}
 
 	a.listener.dependency = listener
@@ -168,22 +171,52 @@ func (a *Authority) ListenTLS(addr string) error {
 	return nil
 }
 
-// RequireAndVerifyClientCert, not VerifyClientCertIfGiven: that mode rejects a
-// BAD certificate and accepts NONE, which would be khaos itself failing open.
+// configForClient reads everything a handshake needs at once, so a target meets
+// one side of an arming or the other and is counted against the side it met.
 func (a *Authority) configForClient(
 	*tls.ClientHelloInfo,
 ) (*tls.Config, error) {
-	cfg := &tls.Config{
-		MinVersion:     tls.VersionTLS12,
-		GetCertificate: a.getCertificate,
+	a.mu.RLock()
+	chain, mutual, ticketKey, met := a.armed, a.mutual, a.ticketKey, a.met
+	a.mu.RUnlock()
+
+	if chain == nil {
+		honest, err := a.build(Trap{Kind: PassThrough, Host: a.host})
+		if err != nil {
+			return nil, err
+		}
+
+		chain = honest
 	}
 
-	if a.RequiresMutualTLS() {
+	met.handshakes.Add(1)
+
+	cfg := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{chain.TLS()},
+	}
+	cfg.SetSessionTicketKeys([][32]byte{ticketKey})
+
+	// RequireAndVerifyClientCert, not VerifyClientCertIfGiven: that mode rejects
+	// a BAD certificate and accepts NONE, which would be khaos itself failing
+	// open.
+	if mutual {
 		cfg.ClientAuth = tls.RequireAndVerifyClientCert
 		cfg.ClientCAs = a.issuingPool()
 	}
 
 	return cfg, nil
+}
+
+// keepConnections stops new requests on an open connection when it is told to,
+// which also closes the ones that are idle.
+func (a *Authority) keepConnections(keep bool) {
+	a.listener.mu.Lock()
+	defer a.listener.mu.Unlock()
+
+	if a.listener.depSrv != nil {
+		a.listener.depSrv.SetKeepAlivesEnabled(keep)
+	}
 }
 
 func (a *Authority) issuingPool() *x509.CertPool {
@@ -192,26 +225,6 @@ func (a *Authority) issuingPool() *x509.CertPool {
 	pool.AddCert(a.root.cert)
 
 	return pool
-}
-
-func (a *Authority) getCertificate(
-	*tls.ClientHelloInfo,
-) (*tls.Certificate, error) {
-	chain, err := a.Served()
-	if err != nil {
-		honest, buildErr := a.build(Trap{Kind: PassThrough, Host: a.host})
-		if buildErr != nil {
-			return nil, buildErr
-		}
-
-		certificate := honest.TLS()
-
-		return &certificate, nil
-	}
-
-	certificate := chain.TLS()
-
-	return &certificate, nil
 }
 
 func (a *Authority) Addr() (string, error) {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/CarterPerez-dev/khaos/internal/dbx"
 	"github.com/CarterPerez-dev/khaos/internal/dockerx"
@@ -181,9 +182,14 @@ func revertFromRecipe(
 		return err
 	}
 
+	address, err := currentAddress(ctx, env.Docker, payload.Plan)
+	if err != nil {
+		return err
+	}
+
 	client, err := dbx.Open(dbx.Config{
 		Engine:   payload.Plan.Engine,
-		Address:  payload.Plan.Address,
+		Address:  address,
 		Database: payload.Plan.Database,
 		Admin:    admin,
 	})
@@ -224,6 +230,28 @@ func revertFromRecipe(
 	default:
 		return client.Rotate(ctx, subject)
 	}
+}
+
+// currentAddress asks the daemon where the engine is now and takes only the
+// port from the journal. Docker gives a restarted container another address and
+// the old one to whoever starts next, so dialling the journaled address could
+// offer the administrative credential to a stranger.
+func currentAddress(
+	ctx context.Context,
+	docker *dockerx.Client,
+	plan CredPlan,
+) (string, error) {
+	_, port, err := net.SplitHostPort(plan.Address)
+	if err != nil {
+		return "", err
+	}
+
+	_, host, err := docker.OwnAddress(ctx, plan.Admin.ContainerID)
+	if err != nil {
+		return "", err
+	}
+
+	return net.JoinHostPort(host, port), nil
 }
 
 // readSource re-reads a credential from the container that owns it. The

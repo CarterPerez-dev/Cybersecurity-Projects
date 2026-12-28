@@ -5,6 +5,8 @@ package experiment
 
 import (
 	"fmt"
+	"strconv"
+	"unicode/utf8"
 
 	"github.com/CarterPerez-dev/khaos/internal/inject"
 	"github.com/CarterPerez-dev/khaos/internal/inject/proxy"
@@ -22,12 +24,19 @@ const (
 	ParamBytes = "bytes"
 
 	// Declared PARAMETERS rather than something startProxy discovers, because
-	// discovery made every proxy experiment require the bundled range.
+	// discovery would make every proxy experiment require the bundled range.
 	ParamProxyListen   = "proxy-listen"
 	ParamProxyUpstream = "proxy-upstream"
+	ParamProxyProbe    = "proxy-probe"
 
 	usageProxyListen   = "the host address khaos binds its fault proxy on, which must be the address your target already dials for this dependency; it has to be a Docker bridge address, because a container cannot reach loopback and khaos will not bind a wildcard"
 	usageProxyUpstream = "the real dependency khaos's proxy forwards to, as host:port"
+	usageProxyProbe    = `what khaos says to that dependency to confirm the fault, which has to bring back an answer when nothing is wrong: http, resp for Redis, or the bytes themselves, with \r\n, \x00 and the like written out`
+
+	probeHTTP = "http"
+	probeRESP = "resp"
+
+	errProxyProbe = `--%s was given as %#q; it takes http, resp, or the bytes to send, with a line end written as \r\n and any other byte as \x00`
 
 	usageDelay = "how long khaos's proxy holds each exchange with the dependency"
 	usageBytes = "how many bytes of the dependency's answer to deliver before closing"
@@ -69,6 +78,7 @@ func proxyParams(extra ...Param) []Param {
 		{Name: ParamToken, Usage: usageToken, Required: true},
 		{Name: ParamProxyListen, Usage: usageProxyListen, Required: true},
 		{Name: ParamProxyUpstream, Usage: usageProxyUpstream, Required: true},
+		{Name: ParamProxyProbe, Usage: usageProxyProbe, Default: probeHTTP},
 		{
 			Name:    ParamInvalidToken,
 			Usage:   usageInvalidToken,
@@ -77,8 +87,46 @@ func proxyParams(extra ...Param) []Param {
 	}, extra...)
 }
 
-func proxyEndpoint(params *Params) (string, string) {
-	return params.Get(ParamProxyListen), params.Get(ParamProxyUpstream)
+func throughProxy(params *Params, shape Shape) (Shape, error) {
+	payload, err := proxyPayload(params.Get(ParamProxyProbe))
+	if err != nil {
+		return Shape{}, err
+	}
+
+	shape.ProxyListen = params.Get(ParamProxyListen)
+	shape.ProxyUpstream = params.Get(ParamProxyUpstream)
+	shape.ProxyProbe = payload
+
+	return shape, nil
+}
+
+func proxyPayload(given string) (string, error) {
+	switch given {
+	case probeHTTP:
+		return proxy.ProbeHTTP, nil
+	case probeRESP:
+		return proxy.ProbeRESP, nil
+	}
+
+	payload := []byte{}
+	for rest := given; rest != ""; {
+		char, multibyte, tail, err := strconv.UnquoteChar(rest, 0)
+		if err != nil {
+			return "", fmt.Errorf(errProxyProbe, ParamProxyProbe, given)
+		}
+		if multibyte {
+			payload = utf8.AppendRune(payload, char)
+		} else {
+			//nolint:gosec // one byte, or UnquoteChar says multibyte
+			payload = append(payload, byte(char))
+		}
+		rest = tail
+	}
+	if len(payload) == 0 {
+		return "", fmt.Errorf(errProxyProbe, ParamProxyProbe, given)
+	}
+
+	return string(payload), nil
 }
 
 var delayParam = Param{
@@ -101,16 +149,12 @@ func plainProxyShape(
 	return func(params *Params) (Shape, error) {
 		target := params.Get(ParamTarget)
 
-		listen, upstream := proxyEndpoint(params)
-
-		return Shape{
-			Condition:     fmt.Sprintf(condition, target),
-			Target:        target,
-			Probes:        probePair(params),
-			ProxyFault:    &proxy.Fault{Kind: kind},
-			ProxyListen:   listen,
-			ProxyUpstream: upstream,
-		}, nil
+		return throughProxy(params, Shape{
+			Condition:  fmt.Sprintf(condition, target),
+			Target:     target,
+			Probes:     probePair(params),
+			ProxyFault: &proxy.Fault{Kind: kind},
+		})
 	}
 }
 
@@ -126,16 +170,12 @@ func delayedProxyShape(
 			return Shape{}, err
 		}
 
-		listen, upstream := proxyEndpoint(params)
-
-		return Shape{
-			Condition:     fmt.Sprintf(condition, target, delay),
-			Target:        target,
-			Probes:        probePair(params),
-			ProxyFault:    &proxy.Fault{Kind: kind, Delay: delay},
-			ProxyListen:   listen,
-			ProxyUpstream: upstream,
-		}, nil
+		return throughProxy(params, Shape{
+			Condition:  fmt.Sprintf(condition, target, delay),
+			Target:     target,
+			Probes:     probePair(params),
+			ProxyFault: &proxy.Fault{Kind: kind, Delay: delay},
+		})
 	}
 }
 
@@ -147,16 +187,12 @@ func buildDependencyPartial(params *Params) (Shape, error) {
 		return Shape{}, err
 	}
 
-	listen, upstream := proxyEndpoint(params)
-
-	return Shape{
-		Condition:     fmt.Sprintf(partialCondition, target, budget),
-		Target:        target,
-		Probes:        probePair(params),
-		ProxyFault:    &proxy.Fault{Kind: proxy.Partial, Bytes: budget},
-		ProxyListen:   listen,
-		ProxyUpstream: upstream,
-	}, nil
+	return throughProxy(params, Shape{
+		Condition:  fmt.Sprintf(partialCondition, target, budget),
+		Target:     target,
+		Probes:     probePair(params),
+		ProxyFault: &proxy.Fault{Kind: proxy.Partial, Bytes: budget},
+	})
 }
 
 func proxyDefinition(

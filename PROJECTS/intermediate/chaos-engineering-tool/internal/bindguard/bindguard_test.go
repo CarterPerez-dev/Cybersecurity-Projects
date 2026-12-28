@@ -13,9 +13,8 @@ const subject = "a listener under test"
 
 // The syntactic branches, which are the ones no tier's own test reaches: the
 // proxy's cases cover the wildcards and this host's routable address, and the
-// authorization tier's cover the wildcards again, so a privileged port was
-// refused by code nothing exercised. Loopback is in the same table because a
-// guard that refuses everything is not a guard.
+// authorization tier's cover the wildcards again. Loopback is in the same table
+// because a guard that refuses everything is not a guard.
 func TestTheGuardRefusesWhatItMustAndAcceptsLoopback(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -66,8 +65,8 @@ func TestTheGuardRefusesWhatItMustAndAcceptsLoopback(t *testing.T) {
 }
 
 // The refusal has to name what was about to be exposed, in the tier's own
-// words, because one sentinel now serves several listeners and "khaos will not
-// bind there" alone does not tell an operator which one.
+// words, because one sentinel serves several listeners and "khaos will not bind
+// there" alone does not tell an operator which one.
 func TestAWildcardRefusalNamesTheSubject(t *testing.T) {
 	err := Check("0.0.0.0:45999", subject)
 	if err == nil {
@@ -82,12 +81,11 @@ func TestAWildcardRefusalNamesTheSubject(t *testing.T) {
 	}
 }
 
-// Managed is the check a kernel bridge cannot satisfy. Measured on the
-// development host when this was written: a CNI pod bridge at 10.42.0.1, a
-// swarm gateway bridge at 172.23.0.1 and forty-nine user-defined bridges, one
-// of them carrying nine containers of an unrelated project -- every one of them
-// carrying the sysfs marker Check reads, and none of them an address khaos
-// should serve an allow-everything listener on.
+// Managed is the check a kernel bridge cannot satisfy. A development host can
+// have a CNI pod bridge, a swarm gateway bridge and dozens of user-defined ones
+// that carry the containers of other projects -- every one of them carrying the
+// sysfs marker Check reads, and none of them an address khaos should serve an
+// allow-everything listener on.
 func TestManagedTakesTheAllowedSetFromTheDaemon(t *testing.T) {
 	gateways := []string{"172.17.0.1", "10.244.244.1"}
 

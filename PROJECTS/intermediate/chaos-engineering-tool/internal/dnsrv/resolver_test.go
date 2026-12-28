@@ -4,6 +4,8 @@
 package dnsrv
 
 import (
+	"errors"
+	"net"
 	"slices"
 	"testing"
 	"time"
@@ -78,12 +80,10 @@ func TestOutsideZoneIsForwarded(t *testing.T) {
 // resolver matching only the exact name answers that retry honestly and defeats
 // its own fault, and the run reports a target that resolved its dependency
 // fine.
-// The assertion is on the resolver's own FAULTED counter, not on the rcode, and
-// that is the second half of the lesson. The first version checked for NXDOMAIN
-// and passed with the suffix match deleted, because an unmatched name is
-// forwarded and the test upstream answers NXDOMAIN for anything it does not
-// know. The test was right about the behaviour and wrong about the cause, which
-// is the failure mode the gutting pass exists to find.
+//
+// The assertion is on the resolver's own FAULTED counter, not on the rcode: an
+// unmatched name is forwarded, and the test upstream answers NXDOMAIN for
+// anything it does not know.
 func TestSearchSuffixIsFaulted(t *testing.T) {
 	resolver, client := startResolver(t)
 
@@ -360,6 +360,17 @@ func TestResolverRefusesConfigThatCannotWork(t *testing.T) {
 			want: ErrZoneAddress,
 		},
 		{
+			name: "zone entry no A query can be answered with",
+			cfg: Config{
+				Listen:  loopbackAny,
+				Control: testControl,
+				Zone: map[string]string{
+					testHost: testAddress, testControl: "fd00::5",
+				},
+			},
+			want: ErrZoneAddress,
+		},
+		{
 			name: "no control name",
 			cfg: Config{
 				Listen: loopbackAny,
@@ -405,6 +416,29 @@ func TestArmRefusesAnOutOfZoneHost(t *testing.T) {
 
 	if !is(err, ErrOutsideZone) {
 		t.Errorf("error %v, want %v", err, ErrOutsideZone)
+	}
+}
+
+// TestAnEphemeralPortIsChosenInTheTCPSpace keeps the kernel choosing where most
+// ports are taken: closed connections hold on to theirs for a minute, and a port
+// that is free for UDP is then often not free for TCP. With both spaces taken,
+// the one that is asked first is the one that refuses.
+func TestAnEphemeralPortIsChosenInTheTCPSpace(t *testing.T) {
+	conn, listener, err := bindBoth(loopbackAny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = listener.Close()
+	})
+
+	_, _, err = bindBoth(listener.Addr().String())
+
+	var refused *net.OpError
+	if !errors.As(err, &refused) || refused.Net != tcpNet {
+		t.Fatalf("the port is taken for both, and TCP was not asked first: %v",
+			err)
 	}
 }
 

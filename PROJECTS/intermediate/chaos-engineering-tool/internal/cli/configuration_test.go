@@ -4,12 +4,14 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -82,6 +84,36 @@ func TestRecordReplayAndYAMLKeepParametersWithoutSecrets(t *testing.T) {
 	}
 }
 
+func TestThePlanSaysHowLongEachWindowLasts(t *testing.T) {
+	for want, asked := range map[string]experiment.Timing{
+		"baseline 5s, fault 20s, recover 5s, sampling every 500ms": {},
+		"baseline 1m30s, fault 40s, recover 1m0s, sampling every 1s": {
+			SampleInterval: time.Second, BaselineFor: 90 * time.Second,
+			FaultFor: 40 * time.Second, RecoveryFor: time.Minute,
+		},
+		"baseline 30s, fault 20s, recover 30s, sampling every 5s": {
+			SampleInterval: 5 * time.Second,
+		},
+	} {
+		spec, err := experiment.Build(
+			experiment.NameDependencyOutage, map[string]string{
+				"target": "owned",
+				"url":    "http://127.0.0.1:45000/check",
+				"token":  "t",
+			}, asked,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var plan bytes.Buffer
+		describe(&plan, spec, "owned")
+		if !strings.Contains(plan.String(), want) {
+			t.Errorf("want %q in the plan:\n%s", want, plan.String())
+		}
+	}
+}
+
 func TestRunsShowAndEventsIntegrity(t *testing.T) {
 	t.Setenv(statedir.EnvStateDir, t.TempDir())
 	paths, err := statedir.Default()
@@ -131,6 +163,28 @@ func TestReplayRefusesTargetReplacement(t *testing.T) {
 		expected, target, &dockerx.Client{},
 	); err == nil {
 		t.Fatal("replay accepted a different image")
+	}
+}
+
+func TestAnExperimentFileNamesOneSourceForAParameter(t *testing.T) {
+	t.Setenv(envFor(experiment.ParamToken), "present")
+
+	for _, source := range []string{
+		"{value: here, env: KHAOS_TOKEN}",
+		"{range: true, env: KHAOS_TOKEN}",
+	} {
+		path := filepath.Join(t.TempDir(), "experiment.yaml")
+		if err := os.WriteFile(path, []byte(
+			"schema_version: 1\nexperiment: "+experiment.NameDependencyOutage+
+				"\nparameters:\n  token: "+source+"\n",
+		), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := khaos(t, "run-file", path, "--plan")
+		if err == nil || !strings.Contains(err.Error(), "parameter token") {
+			t.Errorf("%s: err = %v, want a refusal", source, err)
+		}
 	}
 }
 

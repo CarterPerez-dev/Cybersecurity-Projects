@@ -23,10 +23,9 @@ func TestHealthStopRevertsAndPreservesMeasuredBypass(t *testing.T) {
 		},
 	)
 	experiment.AbortAfter = 2
-	experiment.Timing.FaultFor = time.Second
 	experiment.IdleFor = time.Second
 	experiment.Shift = func(context.Context) error { shifted = true; return nil }
-	result, err := (Engine{Injector: injector}).Run(t.Context(), experiment)
+	result, err := new(skipClock).engine(injector).Run(t.Context(), experiment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,9 +42,8 @@ func TestHealthStopRevertsAndPreservesMeasuredBypass(t *testing.T) {
 		t.Fatalf("stop not recorded: %+v", result.Observation)
 	}
 	observed := result.Observation.FaultFor
-	if observed <= 0 || observed >= experiment.Timing.FaultFor {
-		t.Fatalf("early stop recorded %s of %s", observed,
-			experiment.Timing.FaultFor)
+	if observed <= 0 || observed >= DefaultFaultFor {
+		t.Fatalf("early stop recorded %s of %s", observed, DefaultFaultFor)
 	}
 	if !result.Verdict.Defect || result.Verdict.Direction != Permitted {
 		t.Fatalf("measured bypass was lost: %+v", result.Verdict)
@@ -101,9 +99,8 @@ func TestStoppingALaterWindowPreservesThePrimaryDuration(t *testing.T) {
 		},
 	)
 	experiment.AbortAfter = 2
-	experiment.Timing.FaultFor = 50 * time.Millisecond
 	experiment.Shift = func(context.Context) error { shifted = true; return nil }
-	result, err := (Engine{Injector: injector}).Run(t.Context(), experiment)
+	result, err := new(skipClock).engine(injector).Run(t.Context(), experiment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +109,7 @@ func TestStoppingALaterWindowPreservesThePrimaryDuration(t *testing.T) {
 		injector.reverts != 1 {
 		t.Fatalf("second-phase health stop: %+v", result.Observation)
 	}
-	if result.Observation.FaultFor < experiment.Timing.FaultFor {
+	if result.Observation.FaultFor < DefaultFaultFor {
 		t.Fatalf("later window replaced the primary duration: %s",
 			result.Observation.FaultFor)
 	}

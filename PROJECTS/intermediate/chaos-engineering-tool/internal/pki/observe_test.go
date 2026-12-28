@@ -15,9 +15,8 @@ import (
 // without knowing it landed, which is the one thing the engine refuses to do.
 //
 // And every trap has to be UNCONFIRMABLE when the authority was never actually
-// armed. Without that half, an Observe gutted to `return true` passes the whole
-// file, and the identity family learned that the expensive way: gutting its
-// oracle left all seventeen packages and the Docker gate green.
+// armed. Without that half, an Observe that always says yes passes the whole
+// file.
 
 func everyKindTrap(kind Kind, host string) Trap {
 	return Trap{
@@ -34,6 +33,8 @@ func TestEveryTrapIsConfirmedByItsOwnObservable(t *testing.T) {
 		kind := Kind(name)
 
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			a := listening(t)
 
 			if err := a.Arm(everyKindTrap(kind, a.Host())); err != nil {
@@ -73,6 +74,8 @@ func TestNoTrapIsConfirmedByAnInertAuthority(t *testing.T) {
 		kind := Kind(name)
 
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			a := listening(t)
 
 			a.Inert(true)

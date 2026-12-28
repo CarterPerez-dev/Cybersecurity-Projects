@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -246,6 +247,96 @@ func TestADamagedLineIsQuarantinedNotFatal(t *testing.T) {
 				"or one bad line strands every fault on the machine forever",
 			len(out),
 		)
+	}
+}
+
+// cutOff ends a journal the way a full disk or a power loss does.
+func cutOff(t *testing.T, path, tail string) {
+	t.Helper()
+
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, fileMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString(tail)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARecordAfterAnUnfinishedLineCanStillBeRead(t *testing.T) {
+	for name, tail := range map[string]string{
+		"half a record": `{"mutation_id":"m1","phase":"ren`,
+		"zeros":         strings.Repeat("\x00", 2<<20),
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := tempJournal(t)
+			if err := j.Append(record("m1", PhaseApplied)); err != nil {
+				t.Fatal(err)
+			}
+			cutOff(t, j.Path(), tail)
+
+			if err := j.Append(record("m1", PhaseReverted)); err != nil {
+				t.Fatal(err)
+			}
+
+			live, err := Outstanding(j.Path())
+			if len(live) != 0 {
+				t.Errorf("a settled fault is owed again: %+v", live)
+			}
+			if !errors.Is(err, ErrDamaged) {
+				t.Errorf("err = %v, want the line khaos cannot read", err)
+			}
+		})
+	}
+}
+
+func TestLinesKhaosCannotReadAreSetAsideOnceNothingIsOutstanding(
+	t *testing.T,
+) {
+	const torn = `{"mutation_id":"m2","phase":"app`
+
+	j := tempJournal(t)
+	for _, phase := range []Phase{PhaseApplied, PhaseReverted} {
+		if err := j.Append(record("m1", phase)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cutOff(t, j.Path(), torn)
+	if err := j.Append(record("m3", PhaseApplied)); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := os.ReadFile(j.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aside, err := SetAside(j.Path()); aside != "" || err != nil {
+		t.Fatalf("set aside in %q (%v) while m3 is outstanding", aside, err)
+	}
+	if after, err := os.ReadFile(j.Path()); err != nil ||
+		string(after) != string(before) {
+		t.Fatalf("the journal changed (%v):\n%s", err, after)
+	}
+
+	if err := j.Append(record("m3", PhaseReverted)); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		aside, err := SetAside(j.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kept, err := os.ReadFile(aside); err != nil ||
+			!strings.HasSuffix(string(kept), torn+"\n") {
+			t.Fatalf("%s holds %q (%v), want %q", aside, kept, err, torn)
+		}
+
+		records, err := Replay(j.Path())
+		if err != nil || len(records) != 4 {
+			t.Fatalf("%d records are left (%v), want 4", len(records), err)
+		}
+		cutOff(t, j.Path(), torn)
 	}
 }
 

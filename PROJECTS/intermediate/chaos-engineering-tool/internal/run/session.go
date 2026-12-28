@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +25,7 @@ const (
 
 	detailTargetGone = "the container no longer exists, so the fault went with it"
 	detailTakenAway  = "another process reverted this fault before this run finished with it"
+	detailSep        = "; "
 )
 
 var ErrFaultsTakenAway = errors.New(
@@ -215,17 +217,18 @@ func (s *Session) revert(
 		return errors.Join(ErrRevertFailed, err)
 	}
 	defer release()
+	defer tidy(s.log.Path())
 	var firstErr error
 
 	for _, record := range s.outstanding() {
 		if !final && record.Kind == inject.KindCredentialTier {
 			continue
 		}
-		err := s.revertReady(ctx, record)
+		settled, err := s.revertReady(ctx, record)
 		s.settle(record.MutationID, err)
 
 		if progress != nil {
-			progress(record, err)
+			progress(settled, err)
 		}
 		if err != nil && firstErr == nil {
 			firstErr = err
@@ -244,10 +247,10 @@ func (s *Session) revert(
 func (s *Session) revertReady(
 	ctx context.Context,
 	record journal.Record,
-) error {
+) (journal.Record, error) {
 	active, err := lock.Acquire(mutationPath(s.log.Path(), record.MutationID))
 	if err != nil {
-		return err
+		return record, err
 	}
 	defer func() { _ = active.Release() }()
 	cleanup, cancel := context.WithTimeout(ctx, CleanupTimeout)
@@ -343,33 +346,28 @@ func (s *Session) outstanding() []journal.Record {
 	return out
 }
 
-func Revert(
-	ctx context.Context,
-	env inject.Env,
-	log *journal.Journal,
-	record journal.Record,
-) error {
-	return revertWith(ctx, env, log, record, inject.Lookup)
-}
-
+// revertWith returns the record as it journaled it, whose Detail says what a
+// finished revert could not leave exactly as it was.
 func revertWith(
 	ctx context.Context,
 	env inject.Env,
 	log *journal.Journal,
 	record journal.Record,
 	lookup Registry,
-) error {
+) (journal.Record, error) {
 	mutator, err := lookup(record.Kind)
 	if err != nil {
-		return err
+		return record, err
 	}
 
+	notes := []string{}
+	env.Note = func(note string) { notes = append(notes, note) }
 	record.At = time.Now().UTC()
 
 	switch err := mutator.Revert(ctx, env, record); {
 	case err == nil:
 		record.Phase = journal.PhaseReverted
-		record.Detail = ""
+		record.Detail = strings.Join(notes, detailSep)
 	case errors.Is(err, dockerx.ErrContainerGone) && containerBound(record.Kind):
 		record.Phase = journal.PhaseReverted
 		record.Detail = detailTargetGone
@@ -377,22 +375,29 @@ func revertWith(
 		record.Phase = journal.PhaseFailed
 		record.Detail = err.Error()
 		_ = log.Append(record)
-		return fmt.Errorf(errRevert, record.Kind, record.TargetName, err)
+		return record, fmt.Errorf(
+			errRevert,
+			record.Kind,
+			record.TargetName,
+			err,
+		)
 	}
 
-	return log.Append(record)
+	return record, log.Append(record)
 }
 
+// containerBound is every fault with nothing left to undo once its container is
+// gone. A secret outlives it in a volume and a rotated password in an engine.
 func containerBound(kind string) bool {
 	return kind == inject.KindPause || kind == inject.KindDisconnect ||
-		kind == inject.KindRestart
+		kind == inject.KindRestart || inject.NeedsEnv(kind)
 }
 
 // Restart stops and starts the target in place, for the one experiment whose
 // fault is the target INITIALISING without a dependency it already had.
 //
-// In place rather than recreated, which keeps the published port: a recreate
-// moves it under khaos's own probe mid-run.
+// In place, and only on a fixed host port: one the daemon picks at every start
+// would move under khaos's own probe mid-run.
 //
 // The pair leaves the container where it was, but only once BOTH halves
 // complete. A stop whose start never follows -- a failed start, a cancelled
@@ -405,6 +410,10 @@ func (s *Session) Restart(
 ) error {
 	if s.env.Docker == nil {
 		return ErrNoDaemon
+	}
+
+	if refusal := dockerx.RefuseStop(target); refusal != nil {
+		return refusal
 	}
 
 	running, err := s.env.Docker.Running(ctx, target.ID)

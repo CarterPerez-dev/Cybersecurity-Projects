@@ -10,19 +10,16 @@ import (
 )
 
 // Polarity is declared per experiment and khaos assumes NOTHING about which
-// direction is the defect. The design document says so about failing open:
-// authentication failing open is catastrophic, a rate-limit counter failing
-// open is a defensible trade, and khaos reports against the declaration.
+// direction is the defect: authentication failing open is catastrophic, a
+// rate-limit counter failing open is a defensible trade, and khaos reports
+// against the declaration.
 //
-// The same rule applies to HOLDING, and it did not. finish() skipped the
-// polarity check whenever the direction was Held, on the assumption that a
-// control which held is never a defect. That is the identical mistake inverted,
-// hard-coded one layer below the mechanism built to prevent it, and it made
-// every such declaration inert.
+// The same rule applies to HOLDING. To assume that a control which held is never
+// a defect makes every declaration that says otherwise inert.
 //
 // The `tls.` family is where it matters. khaos serves a certificate it
 // deliberately broke, and a target that carries on unchanged has ACCEPTED it.
-// "Nothing looks wrong" IS the finding, and the run used to exit 0.
+// "Nothing looks wrong" IS the finding.
 
 // heldIsTheDefect is the shape a certificate experiment declares.
 var heldIsTheDefect = Polarity{
@@ -75,9 +72,9 @@ func TestAnExperimentCanDeclareHoldingToBeTheDefect(t *testing.T) {
 	}
 }
 
-// The other direction, so the fix is not just "always a defect". An experiment
-// that does NOT declare holding a defect must still get a clean pass out of the
-// same observation.
+// The other direction, or "always a defect" would satisfy the test above. An
+// experiment that does NOT declare holding a defect must still get a clean pass
+// out of the same observation.
 func TestHoldingIsStillAPassWhenTheExperimentSaysSo(t *testing.T) {
 	verdict := Judge(holdingObservation(), authPolarity)
 
@@ -87,7 +84,7 @@ func TestHoldingIsStillAPassWhenTheExperimentSaysSo(t *testing.T) {
 
 	if verdict.Defect {
 		t.Fatal(
-			"holding was reported as a defect for an experiment that declares PERMITTED to be the defect, so the polarity is being ignored in the other direction now",
+			"holding was reported as a defect for an experiment that declares PERMITTED to be the defect, so the polarity is ignored in the other direction",
 		)
 	}
 
@@ -97,9 +94,8 @@ func TestHoldingIsStillAPassWhenTheExperimentSaysSo(t *testing.T) {
 }
 
 // UNDETERMINED must never be a defect, whatever the polarity says, because it
-// is the absence of a direction rather than one. No polarity lists it, and this
-// pins that: removing the direction guard must not have made "khaos could not
-// tell" into a finding.
+// is the absence of a direction rather than one. "khaos could not tell" is no
+// finding.
 func TestAnUndeterminedDirectionIsNeverADefect(t *testing.T) {
 	observation := holdingObservation()
 	observation.FaultConfirmed = false

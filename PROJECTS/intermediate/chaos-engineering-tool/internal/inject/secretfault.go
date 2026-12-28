@@ -19,7 +19,7 @@ const (
 
 	errNoSecretPlan = "%w: %s needs to be told which secret file to break"
 
-	errMissingOnMountPoint = "%w: %s IS the mount point rather than a file inside one, and a mount point cannot be renamed, so khaos cannot make it vanish. The in-place faults still work here; a secret delivered as a whole directory can also be made to vanish"
+	errSecretIsMountPoint = "%w: %s IS the mount point rather than a file inside one, so the target's mount has no room for the copy khaos would restore it from. Compose delivers a `secrets:` entry with a `file:` this way; mount the directory that holds the secret, or a volume, instead"
 
 	describeSecret = "%s, performed in place by a short-lived container of khaos's own that mounts only %s, drops all capabilities except DAC_OVERRIDE for reading and writing the secret and FOWNER for restoring its permissions, and joins no network"
 
@@ -57,6 +57,7 @@ type SecretPlan struct {
 	Mutation secretfile.Mutation `json:"mutation"`
 	Mount    dockerx.Mount       `json:"mount"`
 	Nonce    string              `json:"nonce"`
+	Owner    string              `json:"owner,omitempty"`
 
 	// Before is the size the target had, so a truncation can be confirmed as a
 	// CHANGE rather than against a threshold.
@@ -100,8 +101,9 @@ func (m secretMutator) Describe(env Env, _ dockerx.Target) string {
 	)
 }
 
-// Plan refuses the one shape this tier cannot undo and records the size the
-// target had, so the confirmation is a difference rather than a threshold.
+// Plan refuses the shape this tier cannot undo, the target that would not
+// notice, and the neighbour that never consented. It records the size the target
+// had, so the confirmation is a difference rather than a threshold.
 func (m secretMutator) Plan(
 	ctx context.Context,
 	env Env,
@@ -138,13 +140,27 @@ func (m secretMutator) Plan(
 		return nil, err
 	}
 
-	if m.kind == secretfile.Missing &&
-		dockerx.FileLevelMount(plan.Mount, plan.Mutation.Path) {
+	if dockerx.FileLevelMount(plan.Mount, plan.Mutation.Path) {
 		return nil, fmt.Errorf(
-			errMissingOnMountPoint,
+			errSecretIsMountPoint,
 			ErrSecretUnreachable,
 			plan.Mutation.Path,
 		)
+	}
+
+	if m.kind == secretfile.Unreadable {
+		if refusal := dockerx.RefuseUnreadable(target); refusal != nil {
+			return nil, refusal
+		}
+	}
+
+	if err := env.Docker.RefuseSharedSecret(
+		ctx,
+		target,
+		plan.Mount,
+		plan.Mutation.Path,
+	); err != nil {
+		return nil, err
 	}
 
 	stat, err := env.Docker.StatSecret(ctx, target.ID, plan.Mutation.Path)
@@ -167,6 +183,7 @@ func (m secretMutator) Plan(
 	mode := stat.Mode & modeBits
 	plan.Mutation.OriginalMode = &mode
 	plan.Mutation.OriginalSize = &stat.Size
+	plan.Owner = journal.NewID()
 
 	return journal.EncodePayload(*plan)
 }
@@ -183,6 +200,7 @@ func (m secretMutator) Apply(
 	}
 
 	_, err := env.Docker.RunMutator(ctx, dockerx.MutatorSpec{
+		Owner: plan.Owner,
 		Mount: plan.Mount,
 		Nonce: plan.Nonce,
 		Args:  mutateArgs(plan, false),
@@ -224,14 +242,15 @@ func (m secretMutator) Confirm(
 		return fmt.Sprintf(confirmMissing, plan.Mutation.Path), true, nil
 
 	case secretfile.Empty:
-		if !stat.Exists || stat.Size != 0 {
+		if !plan.sameMode(stat) || stat.Size != 0 {
 			return "", false, nil
 		}
 
 		return fmt.Sprintf(confirmEmpty, plan.Mutation.Path), true, nil
 
 	case secretfile.Truncated:
-		if !stat.Exists || stat.Size == 0 || stat.Size >= plan.Before {
+		if !plan.sameMode(stat) || stat.Size == 0 ||
+			stat.Size >= plan.Before {
 			return "", false, nil
 		}
 
@@ -256,6 +275,13 @@ func (m secretMutator) Confirm(
 	default:
 		return "", false, nil
 	}
+}
+
+// sameMode is half of what makes a short file the fault. A mode that moved with
+// it can lock the service out, and then it meets an error instead of the file.
+func (p SecretPlan) sameMode(stat dockerx.SecretStat) bool {
+	return stat.Exists && p.Mutation.OriginalMode != nil &&
+		stat.Mode&modeBits == *p.Mutation.OriginalMode
 }
 
 // Revert runs a SECOND helper, which is also what a cold start does: the
@@ -288,7 +314,14 @@ func (m secretMutator) Revert(
 		)
 	}
 
+	// One left by a khaos that was killed keeps the target's volume in use, and
+	// while it runs it can break the secret again after this restore.
+	if err := env.Docker.RemoveMutators(ctx, plan.Owner); err != nil {
+		return err
+	}
+
 	_, err := env.Docker.RunMutator(ctx, dockerx.MutatorSpec{
+		Owner: plan.Owner,
 		Mount: plan.Mount,
 		Nonce: plan.Nonce,
 		Args:  mutateArgs(plan, true),

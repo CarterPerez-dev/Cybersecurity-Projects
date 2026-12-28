@@ -4,6 +4,7 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -16,20 +17,21 @@ import (
 	"time"
 )
 
+// A tenth of a delay may go missing before khaos stops believing it, and that
+// tenth has to outlast whatever holds up a slow machine meanwhile.
+const testDelay = 2 * time.Second
+
 func armable() []Fault {
 	return []Fault{
 		{Kind: Hang},
 		{Kind: Reset},
 		{Kind: EOF},
-		{Kind: Latency, Delay: 300 * time.Millisecond},
+		{Kind: Latency, Delay: testDelay},
 		{Kind: Partial, Bytes: 9},
-		{Kind: SlowClose, Delay: 300 * time.Millisecond},
+		{Kind: SlowClose, Delay: testDelay},
 	}
 }
 
-// The failure this replaced: confirmation compared branch counters, so it
-// reported a latency fault confirmed while the proxy was in pass-through and
-// nothing was armed at all.
 func TestObserveRefusesToConfirmWhenNothingIsArmed(t *testing.T) {
 	p := through(t)
 
@@ -55,6 +57,8 @@ func TestObserveConfirmsEveryFaultAndStopsAfterTheRevert(t *testing.T) {
 
 	for _, fault := range armable() {
 		t.Run(string(fault.Kind), func(t *testing.T) {
+			t.Parallel()
+
 			p := through(t)
 
 			if err := p.Arm(fault); err != nil {
@@ -94,10 +98,9 @@ func TestObserveConfirmsEveryFaultAndStopsAfterTheRevert(t *testing.T) {
 }
 
 // THE negative control for the oracle. Every other test asserts confirmation
-// SUCCEEDS for a correctly armed fault, which a confirmation gutted to
-// `return true` also satisfies — measured, that gut left all seventeen packages
-// and the Docker gate green. This arms each fault and makes the proxy forward
-// anyway, so confirmation MUST refuse.
+// SUCCEEDS for a correctly armed fault, which a confirmation that always says yes
+// also satisfies. This arms each fault and makes the proxy forward anyway, so
+// confirmation MUST refuse.
 func TestObserveRefusesAFaultThatIsArmedButDoesNotHappen(t *testing.T) {
 	for _, fault := range armable() {
 		t.Run(string(fault.Kind), func(t *testing.T) {
@@ -128,7 +131,7 @@ func TestObserveRefusesAFaultThatIsArmedButDoesNotHappen(t *testing.T) {
 // An absolute threshold cannot tell khaos's fault from a slow dependency. The
 // oracle measures the dependency on both paths and requires them to disagree.
 func TestASlowDependencyDoesNotConfirmAFaultThatIsNotHappening(t *testing.T) {
-	const dependencyDelay = 1200 * time.Millisecond
+	const dependencyDelay = observeGrace / 2
 
 	slow := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -136,13 +139,15 @@ func TestASlowDependencyDoesNotConfirmAFaultThatIsNotHappening(t *testing.T) {
 			_, _ = io.WriteString(w, body)
 		}),
 	)
-	defer slow.Close()
+	t.Cleanup(slow.Close)
 
 	for _, fault := range []Fault{
 		{Kind: Hang},
-		{Kind: Latency, Delay: 300 * time.Millisecond},
+		{Kind: Latency, Delay: dependencyDelay},
 	} {
 		t.Run(string(fault.Kind), func(t *testing.T) {
+			t.Parallel()
+
 			p, err := Open(
 				loopback,
 				strings.TrimPrefix(slow.URL, "http://"),
@@ -211,8 +216,8 @@ func TestAnUnreachableDependencyCannotConfirmAnything(t *testing.T) {
 }
 
 // A proxy that no longer exists must not confirm its own fault. Dialling a closed
-// listener gives ECONNREFUSED, and accepting that as a reset let a dead proxy
-// report the fault it was holding when it died.
+// listener gives ECONNREFUSED, and accepting that as a reset would let a dead
+// proxy report the fault it was holding when it died.
 func TestAClosedProxyDoesNotConfirmItsFault(t *testing.T) {
 	p := through(t)
 
@@ -266,7 +271,7 @@ func TestPartialDoesNotConfirmWhenNothingWasTruncated(t *testing.T) {
 		t.Fatalf("arm: %v", err)
 	}
 
-	_, confirmed, _ := p.Observe(context.Background(), Partial)
+	_, confirmed, err := p.Observe(context.Background(), Partial)
 
 	if confirmed {
 		t.Fatalf(
@@ -275,6 +280,9 @@ func TestPartialDoesNotConfirmWhenNothingWasTruncated(t *testing.T) {
 			full.total,
 			full.total,
 		)
+	}
+	if !errors.Is(err, ErrAnswerTooShort) {
+		t.Fatalf("err = %v, want ErrAnswerTooShort", err)
 	}
 }
 
@@ -370,18 +378,19 @@ func TestMeasureReadsBothPathsOfTheDifferential(t *testing.T) {
 	}
 }
 
-// The oracle needs the dependency to ANSWER on the direct path, and an HTTP
-// request is not something every dependency answers. Measured on
-// redis:7.4-alpine: the HTTP payload gets zero bytes and a close, so the
-// oracle reported the datastore unreachable and voided the limiter's run.
-func TestTheConfirmationProbeSpeaksTheDependencysProtocol(t *testing.T) {
-	// A dependency that answers RESP and nothing else, which is what the
-	// limiter's datastore is.
+const (
+	pingAlone = "*1\r\n$4\r\nPING\r\n"
+	unheard   = "a request this dependency does not understand\r\n"
+)
+
+func listening(t *testing.T, serve func(net.Conn)) string {
+	t.Helper()
+
 	listener, err := net.Listen("tcp", loopback)
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatal(err)
 	}
-	defer func() { _ = listener.Close() }()
+	t.Cleanup(func() { _ = listener.Close() })
 
 	go func() {
 		for {
@@ -389,55 +398,144 @@ func TestTheConfirmationProbeSpeaksTheDependencysProtocol(t *testing.T) {
 			if err != nil {
 				return
 			}
-
 			go func() {
 				defer func() { _ = conn.Close() }()
-
-				buffer := make([]byte, 64)
-
-				read, err := conn.Read(buffer)
-				if err != nil || !strings.Contains(
-					string(buffer[:read]),
-					"PING",
-				) {
-					return
-				}
-
-				_, _ = io.WriteString(conn, "+PONG\r\n")
+				serve(conn)
 			}()
 		}
 	}()
 
-	upstream := listener.Addr().String()
+	return listener.Addr().String()
+}
 
-	for _, row := range []struct {
-		name   string
-		probe  string
-		answer bool
-	}{
-		{"the default HTTP request", "", false},
-		{"RESP", ProbeRESP, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			p, err := Open(loopback, upstream, row.probe)
-			if err != nil {
-				t.Fatalf("open: %v", err)
+// respond answers as redis:7.4-alpine and redis:8-alpine do: a PING gets its
+// message back, a QUIT gets +OK and a close, the connection stays open between
+// commands, and a request that is not RESP gets a close without a byte.
+func respond(conn net.Conn) {
+	reader := bufio.NewReader(conn)
+
+	for {
+		var parts int
+		if _, err := fmt.Fscanf(reader, "*%d\r\n", &parts); err != nil {
+			return
+		}
+
+		command := make([]string, parts)
+		for i := range command {
+			var length int
+			if _, err := fmt.Fscanf(reader, "$%d\r\n", &length); err != nil {
+				return
 			}
-			defer func() { _ = p.Close() }()
+			word := make([]byte, length+len("\r\n"))
+			if _, err := io.ReadFull(reader, word); err != nil {
+				return
+			}
+			command[i] = string(word[:length])
+		}
 
-			direct, _ := p.measure(
-				context.Background(),
-				p.upstream,
-				observeGrace,
+		switch {
+		case command[0] == "QUIT":
+			_, _ = io.WriteString(conn, "+OK\r\n")
+			return
+		case parts == 1:
+			_, _ = io.WriteString(conn, "+PONG\r\n")
+		default:
+			_, _ = fmt.Fprintf(
+				conn, "$%d\r\n%s\r\n", len(command[1]), command[1],
+			)
+		}
+	}
+}
+
+func inFrontOf(t *testing.T, upstream, probe string, fault Fault) *Proxy {
+	t.Helper()
+
+	p, err := Open(loopback, upstream, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	if err := p.Arm(fault); err != nil {
+		t.Fatal(err)
+	}
+
+	return p
+}
+
+func TestEveryFaultIsConfirmedInTheProtocolOfTheDependency(t *testing.T) {
+	upstream := listening(t, respond)
+
+	for _, fault := range armable() {
+		for _, inert := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/inert=%v", fault.Kind, inert), func(
+				t *testing.T,
+			) {
+				t.Parallel()
+
+				p := inFrontOf(t, upstream, ProbeRESP, fault)
+				p.inert.Store(inert)
+
+				seen, confirmed, err := p.Observe(t.Context(), fault.Kind)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if confirmed == inert {
+					t.Fatalf("confirmed = %v (%q)", confirmed, seen)
+				}
+			})
+		}
+	}
+}
+
+// Without an answer on the direct path a hang and a healthy dependency look the
+// same, so the run is void. That is no outage, and the operator can do
+// something about it.
+func TestADependencyThatDoesNotAnswerIsNotCalledUnreachable(t *testing.T) {
+	for name, serve := range map[string]func(net.Conn){
+		"it closes": respond,
+		"it waits for more": func(conn net.Conn) {
+			_, _ = io.Copy(io.Discard, conn)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := inFrontOf(
+				t, listening(t, serve), unheard, Fault{Kind: Reset},
 			)
 
-			if answered := direct.total > 0; answered != row.answer {
-				t.Fatalf(
-					"%s measured %d bytes on the direct path, want answered=%v",
-					row.name,
-					direct.total,
-					row.answer,
-				)
+			_, confirmed, err := p.Observe(t.Context(), Reset)
+
+			if confirmed || !errors.Is(err, ErrDependencySilent) ||
+				errors.Is(err, ErrDependencyUnreachable) {
+				t.Fatalf("confirmed = %v, err = %v", confirmed, err)
+			}
+			for _, want := range []string{
+				"--proxy-probe", strings.TrimSpace(unheard),
+			} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%q does not mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// A connection the dependency keeps open looks held back on whichever path
+// khaos watches longer, with the fault and without it.
+func TestASlowCloseIsConfirmedOnlyWhereTheDependencyCloses(t *testing.T) {
+	fault := Fault{Kind: SlowClose, Delay: testDelay}
+	upstream := listening(t, respond)
+
+	for _, inert := range []bool{false, true} {
+		t.Run(fmt.Sprintf("inert=%v", inert), func(t *testing.T) {
+			t.Parallel()
+
+			p := inFrontOf(t, upstream, pingAlone, fault)
+			p.inert.Store(inert)
+
+			seen, confirmed, err := p.Observe(t.Context(), SlowClose)
+
+			if confirmed || !errors.Is(err, ErrDependencyStaysOpen) {
+				t.Fatalf("confirmed = %v (%q), err = %v", confirmed, seen, err)
 			}
 		})
 	}

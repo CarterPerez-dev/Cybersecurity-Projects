@@ -4,6 +4,7 @@
 package workspace
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,12 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/statedir"
 )
 
-const errDockerHint = "%w (run `khaos doctor` for the fix)"
+const (
+	errDockerHint  = "%w (run `khaos doctor` for the fix)"
+	errOutstanding = "%s on %s is still outstanding: %s. If nothing is left to undo it on, `khaos reclaim --forget %s` settles it without undoing it"
+
+	neverTried = "no attempt to revert it is recorded"
+)
 
 type Workspace struct {
 	// Reconciled is what the startup sweep of EXPIRED orphans did.
@@ -86,31 +92,39 @@ func (w *Workspace) Env() inject.Env {
 	return inject.Env{Docker: w.Docker}
 }
 
+// RequireClean refuses to add a fault to a daemon that is still owed a revert.
+// What is owed to another daemon does not count, and Elsewhere names it.
 func (w *Workspace) RequireClean() error {
-	failures := []error{w.Reconciled.Damage}
-	for _, result := range w.Reconciled.Results {
-		if result.Err != nil {
-			failures = append(failures, result.Err)
-		}
+	if w.Reconciled.Damage != nil {
+		return errors.Join(run.ErrRevertFailed, w.Reconciled.Damage)
 	}
-	if err := errors.Join(failures...); err != nil {
-		return errors.Join(run.ErrRevertFailed, err)
+
+	here, _, damage := run.Outstanding(w.Env(), w.Journal)
+	if damage != nil {
+		return errors.Join(run.ErrRevertFailed, damage)
 	}
-	live, err := journal.Outstanding(w.Journal.Path())
-	if err != nil {
-		return errors.Join(run.ErrRevertFailed, err)
+	if len(here) == 0 {
+		return nil
 	}
-	for _, record := range live {
-		if w.Docker != nil && record.Daemon != "" &&
-			record.Daemon != w.Docker.Daemon() {
-			continue
-		}
-		return fmt.Errorf(
-			"%w: %s on %s remains outstanding",
-			run.ErrRevertFailed, record.Kind, record.TargetName,
-		)
+
+	failures := []error{run.ErrRevertFailed}
+	for _, record := range here {
+		failures = append(failures, fmt.Errorf(
+			errOutstanding,
+			record.Kind,
+			record.TargetName,
+			cmp.Or(record.Detail, neverTried),
+			record.MutationID,
+		))
 	}
-	return nil
+
+	return errors.Join(failures...)
+}
+
+func (w *Workspace) Elsewhere() []journal.Record {
+	_, elsewhere, _ := run.Outstanding(w.Env(), w.Journal)
+
+	return elsewhere
 }
 
 func (w *Workspace) Close() {

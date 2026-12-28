@@ -19,11 +19,17 @@ const (
 
 	errNoResolver = "%w: %s needs khaos's chaos resolver, and this run has none"
 
+	errResolverUnreachable = "%w: the daemon gives none for %s on network %s"
+
 	describeDNS = "%s, at khaos's own chaos resolver, which serves DNS inside its own container with nothing published to the host"
 )
 
 var ErrNoResolver = errors.New(
 	"this mutation needs khaos's chaos resolver, which is not running",
+)
+
+var ErrResolverUnreachable = errors.New(
+	"khaos's chaos resolver is running and has no address khaos can reach it on",
 )
 
 // DNSKind is one-to-one with the fault kinds, so the catalogue names the actual
@@ -145,9 +151,7 @@ func (m dnsMutator) Revert(
 		return nil
 	}
 
-	_, err := client.Disarm(ctx)
-
-	return err
+	return client.Disarm(ctx)
 }
 
 func reconnectResolver(
@@ -165,6 +169,21 @@ func reconnectResolver(
 			return nil, nil
 		}
 		return nil, err
+	}
+
+	// The fault is held in the resolver's memory, so a stopped one has none.
+	if !resolver.Running {
+		return nil, nil
+	}
+
+	// An empty host in a URL is localhost, and the nonce would go to it.
+	if resolver.Address == "" {
+		return nil, fmt.Errorf(
+			errResolverUnreachable,
+			ErrResolverUnreachable,
+			resolver.Name,
+			payload.Network,
+		)
 	}
 
 	return dnsrv.NewClient(

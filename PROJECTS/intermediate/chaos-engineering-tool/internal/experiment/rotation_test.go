@@ -111,13 +111,12 @@ func TestAnExperimentThatRotatedNothingSaysNothingAboutIt(t *testing.T) {
 func TestTheRotationIsExemptFromTheDeliveryGuard(t *testing.T) {
 	// The BUILT experiment, not a hand-made observation: the exemption lives in
 	// the builder, so an observation written by hand proves nothing about it.
-	// Measured by gutting, which stayed green against the hand-made version.
 	definition, err := Lookup(NameDNSTTLRotate)
 	if err != nil {
 		t.Fatalf("lookup: %v", err)
 	}
 
-	spec, err := Build(definition.Name, fill(definition.Params), fastTiming)
+	spec, err := Build(definition.Name, fill(definition.Params), Timing{})
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -144,7 +143,7 @@ func TestTheRotationIsExemptFromTheDeliveryGuard(t *testing.T) {
 			continue
 		}
 
-		built, err := Build(other.Name, fill(other.Params), fastTiming)
+		built, err := Build(other.Name, fill(other.Params), Timing{})
 		if err != nil {
 			t.Fatalf("build %s: %v", other.Name, err)
 		}

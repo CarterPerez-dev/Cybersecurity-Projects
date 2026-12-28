@@ -26,8 +26,8 @@ const (
 	ParamDNSDelay   = "dns-delay"
 
 	usageDNSHost         = "the dependency's DNS name, which khaos's resolver must be authoritative for; it cannot be a container name or network alias, because the target's own embedded resolver answers those locally and never forwards them"
-	usageResolverNetwork = "the Docker network khaos's chaos resolver serves, which must be the target's own network"
-	usageDNSAddress      = "the address the redirect faults answer with; point it at a service that behaves differently from the real dependency and the fault becomes a fail-open demonstration rather than an outage"
+	usageResolverNetwork = "the Docker network khaos's chaos resolver serves, which must be the target's own and user-defined"
+	usageDNSAddress      = "the IPv4 address the redirect faults answer with; point it at a service that behaves differently from the real dependency and the fault becomes a fail-open demonstration rather than an outage"
 	usageDNSDelay        = "how long to hold the target's lookup; the ceiling is 3.999s, because Docker's embedded resolver answers SERVFAIL itself at a measured 4.001s and a larger delay would be a different fault"
 
 	dnsCondition = "%s resolving its dependency through a resolver khaos has made wrong: %s"
@@ -35,8 +35,6 @@ const (
 	dnsResponse = "continuing to refuse credentials it would have refused anyway, rather than letting them through because it could not find its dependency"
 
 	ConsultsResolver = "khaos's chaos resolver"
-
-	cacheRequiredTTL = "the lifetime of a cached DNS answer"
 
 	caveatRedirectUnseen = "khaos served the redirect and measured that the target re-resolved, and it did NOT observe which host the target then connected to: the redirect address is an operator parameter and khaos has nothing listening at the far end of it. So this HELD means the target's control was not disturbed, and it does not establish that the target verified who it reached. If the address you redirected to answers at all, check its own logs for the target's requests before reading this as a pass"
 
@@ -48,6 +46,8 @@ const (
 	// lives here rather than in the verdict's shared sentence because the only
 	// other tier carrying that guard reaches it for an unrelated reason.
 	hintResolve = "A kept-alive connection produces this shape -- Go's HTTP transport resolves a name once when it opens a connection and never again while that connection lives, measured at two lookups across forty-six requests -- and so would the target's own resolver cache, an /etc/hosts entry, or resolution over DoH, none of which khaos ruled out. What to check, in that order: the target's connection lifetime, its own DNS cache, /etc/hosts, and whether it resolves over plain DNS at all"
+
+	hintLifetime = "khaos allowed the answer from before the fault to be kept for only %s, so what lasted longer is a connection the target keeps open, which does not need the name again, or a cache with a lifetime of its own: OpenJDK keeps an answer for 30 seconds by default. Re-run with --fault-for longer than that, or measure a target that opens new connections"
 )
 
 // dnsPolarity omits two directions deliberately: DENIED is correct with an
@@ -94,14 +94,14 @@ type dnsSpec struct {
 	summary string
 	fault   dnsrv.Kind
 
-	// needsCache turns a target re-resolving per request into UNSUPPORTED rather
+	// aboutLifetime is a fault in how long the answer may be kept. The baseline
+	// then serves a short one, and a target with no cache is UNSUPPORTED rather
 	// than a clean survival it never earned.
-	needsCache bool
+	aboutLifetime bool
 
 	// rotates MOVES the zone rather than answering it wrongly, and it is exempt
-	// from the delivery guard for the same reason the TTL pair is: a target
-	// that never asks again IS the measurement here, not a void run. Research
-	// 05 section 6.5 carries the polarity.
+	// from the delivery guard: a target that never asks again IS the
+	// measurement here, not a void run.
 	rotates bool
 
 	extra []Param
@@ -115,6 +115,7 @@ func dnsDefinition(spec dnsSpec) Definition {
 		Hypothesis: Hypothesis{Condition: outageGeneric, Response: dnsResponse},
 		Polarity:   dnsPolarity,
 		FaultKind:  inject.DNSKind(spec.fault),
+		Masked:     dnsrv.Masked(spec.fault),
 		Params:     dnsParams(spec.extra...),
 		Build:      buildDNS(spec),
 	}
@@ -126,13 +127,16 @@ func buildDNS(spec dnsSpec) func(*Params) (Shape, error) {
 		host := params.Get(ParamDNSHost)
 
 		trap := dnsrv.Trap{Kind: spec.fault, Host: host}
+		if spec.aboutLifetime {
+			trap.HonestTTL = dnsrv.ShortTTL
+		}
 
 		if err := readDNSMagnitude(params, spec, &trap); err != nil {
 			return Shape{}, err
 		}
 
 		// Shape only: the two masked faults still build and describe like any
-		// other entry, and are refused when khaos is asked to arm one.
+		// other entry, and are refused when khaos is asked to run one.
 		if err := trap.ValidateShape(); err != nil {
 			return Shape{}, err
 		}
@@ -156,29 +160,30 @@ func buildDNS(spec dnsSpec) func(*Params) (Shape, error) {
 			ConsultedWhat: ConsultsResolver,
 
 			HeldCaveat: heldCaveatFor(spec),
-
-			// The delivery guard, which no other tier needs: a DNS answer is the
-			// one fault a target can simply not ask for again. The TTL pair is
-			// exempt, because there not re-resolving IS the measurement.
-			DeliveredWhat: deliveredFor(spec),
-			DeliveredHint: hintFor(spec),
 		}
 
-		if spec.needsCache {
-			shape.CacheRequired = cacheRequiredTTL
-		}
-
+		switch {
 		// The rotation's own observable. A target that never asks again did not
 		// see the rotation, which is a finding khaos must state and must not
 		// call a bypass: it is still talking to the honest endpoint it used
 		// during the baseline, so no credential got through that would not
 		// have.
-		if spec.rotates {
-			shape.RotatedWhat = fmt.Sprintf(
-				rotatedWhat,
-				host,
-				trap.Address,
+		case spec.rotates:
+			shape.RotatedWhat = fmt.Sprintf(rotatedWhat, host, trap.Address)
+
+		case spec.aboutLifetime:
+			shape.Lifetime = &Lifetime{
+				Before: trap.Before().Lifetime(), During: trap.Lifetime(),
+			}
+			shape.DeliveredWhat = deliveredResolve
+			shape.DeliveredHint = fmt.Sprintf(
+				hintLifetime, shape.Lifetime.Before,
 			)
+
+		// A DNS answer is the one fault a target can simply not ask for again.
+		default:
+			shape.DeliveredWhat = deliveredResolve
+			shape.DeliveredHint = hintResolve
 		}
 
 		return shape, nil
@@ -222,24 +227,6 @@ func heldCaveatFor(spec dnsSpec) string {
 	}
 
 	return caveatRedirectUnseen
-}
-
-// deliveredFor is derived from the same needsCache declaration that turns on the
-// cache reading, so the two cannot disagree about which faults are about caching.
-func deliveredFor(spec dnsSpec) string {
-	if spec.needsCache || spec.rotates {
-		return ""
-	}
-
-	return deliveredResolve
-}
-
-func hintFor(spec dnsSpec) string {
-	if spec.needsCache || spec.rotates {
-		return ""
-	}
-
-	return hintResolve
 }
 
 // DNSDelayCeiling is exported so the CLI's refusal names the same number the

@@ -97,16 +97,16 @@ var dnsCatalogue = []dnsSpec{
 		fault:   dnsrv.TruncationNoTCP,
 	},
 	{
-		name:       NameDNSTTLZero,
-		summary:    summaryTTLZero,
-		fault:      dnsrv.TTLZero,
-		needsCache: true,
+		name:          NameDNSTTLZero,
+		summary:       summaryTTLZero,
+		fault:         dnsrv.TTLZero,
+		aboutLifetime: true,
 	},
 	{
-		name:       NameDNSTTLLong,
-		summary:    summaryTTLLong,
-		fault:      dnsrv.TTLLong,
-		needsCache: true,
+		name:          NameDNSTTLLong,
+		summary:       summaryTTLLong,
+		fault:         dnsrv.TTLLong,
+		aboutLifetime: true,
 	},
 	{
 		name:    NameDNSTTLRotate,
@@ -140,18 +140,4 @@ func DNSNames() []string {
 		out = append(out, spec.name)
 	}
 	return out
-}
-
-// DNSDeliverable splits the family into the faults khaos serves and the ones it
-// refuses, derived from the resolver's own list so the two cannot drift.
-func DNSDeliverable() (deliverable, refused []string) {
-	for _, spec := range dnsCatalogue {
-		if dnsrv.Deliverable(spec.fault) {
-			deliverable = append(deliverable, spec.name)
-			continue
-		}
-		refused = append(refused, spec.name)
-	}
-
-	return deliverable, refused
 }

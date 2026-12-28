@@ -5,16 +5,72 @@ package inject
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
+
 	"github.com/CarterPerez-dev/khaos/internal/dnsrv"
+	"github.com/CarterPerez-dev/khaos/internal/dockertest"
 	"github.com/CarterPerez-dev/khaos/internal/dockerx"
 	"github.com/CarterPerez-dev/khaos/internal/journal"
 )
+
+func TestDNSRecoveryAsksWhetherTheResolverIsStillRunning(t *testing.T) {
+	for name, each := range map[string]struct {
+		edit    func(*container.InspectResponse)
+		settles bool
+	}{
+		"the fault died with the resolver's memory": {
+			edit: func(c *container.InspectResponse) {
+				c.State = &container.State{Status: container.StateExited}
+			},
+			settles: true,
+		},
+		"a running resolver nobody can address": {
+			edit: func(c *container.InspectResponse) {
+				c.NetworkSettings.Networks = nil
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			daemon := &dockertest.Daemon{}
+			daemon.Add(dockertest.Container(
+				apiID, "khaos-resolver-app",
+				func(c *container.InspectResponse) {
+					c.Config.Labels = map[string]string{
+						dockerx.ResolverLabel:        dockerx.ResolverValue,
+						dockerx.ResolverNetworkLabel: dockertest.Network,
+						dockerx.ResolverNonceLabel:   "nonce",
+					}
+				},
+				each.edit,
+			))
+			payload, err := journal.EncodePayload(
+				dnsPayload{Network: dockertest.Network},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			err = (dnsMutator{kind: dnsrv.NXDomain}).Revert(
+				t.Context(), Env{Docker: connected(t, daemon)},
+				journal.Record{Payload: payload},
+			)
+			if (err == nil) != each.settles {
+				t.Fatalf("settled = %v, want %v (%v)",
+					err == nil, each.settles, err)
+			}
+			if err != nil && !errors.Is(err, ErrResolverUnreachable) {
+				t.Fatalf("khaos dialled an address nobody gave it: %v", err)
+			}
+		})
+	}
+}
 
 func TestDNSRecoveryDistinguishesAbsenceFromDiscoveryFailure(t *testing.T) {
 	for _, failed := range []bool{false, true} {

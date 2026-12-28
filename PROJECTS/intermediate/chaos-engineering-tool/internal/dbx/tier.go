@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -25,7 +26,17 @@ const (
 
 	errNoOriginal = "%w: khaos has no original credential to restore for %s, so it will not guess one"
 
+	// Terminating a session only signals it, so it may answer once more.
+	terminationGrace = 2 * time.Second
+	terminationPoll  = 50 * time.Millisecond
+
+	errNoneTerminated = "%w: the %s listed no session of %s to terminate, and khaos holds one itself. MySQL and MariaDB show another role's sessions only to a role with the PROCESS privilege"
+
+	errStillServed = "%w: the %s reported %d terminated, and the one khaos holds still answers"
+
 	confirmRotated = "a new connection on the rotated-away password is refused by the engine (%s) while the rotated-to password is accepted"
+
+	confirmTerminated = confirmRotated + "; sessions terminated: %d, and the one khaos held no longer answers"
 
 	confirmLocked = "a new connection presenting the correct password is refused because the account is locked (%s)"
 
@@ -46,6 +57,10 @@ var ErrNoOriginal = errors.New(
 	"khaos cannot restore a credential it never held",
 )
 
+var ErrNotTerminated = errors.New(
+	"the sessions this fault has to terminate are still open",
+)
+
 // Tier is the per-run state of the credential tier: built by the experiment so
 // the probe streams can close over it, and opened by the run, which is the only
 // place that has a daemon to read an administrative credential out of.
@@ -64,6 +79,8 @@ type Tier struct {
 	current  Credential
 	original Credential
 	previous Credential
+
+	terminated int
 
 	version string
 	armed   bool
@@ -223,9 +240,20 @@ func (t *Tier) Arm(ctx context.Context) error {
 			break
 		}
 
-		if _, err := t.client.Terminate(ctx, t.trap.Role); err != nil {
+		terminated, err := t.client.Terminate(ctx, t.trap.Role)
+		if err != nil {
 			return err
 		}
+		if terminated == 0 {
+			return fmt.Errorf(
+				errNoneTerminated,
+				ErrNotTerminated,
+				t.client.Engine(),
+				t.trap.Role,
+			)
+		}
+
+		t.terminated = terminated
 
 	case Lock:
 		if t.trap.Inert {
@@ -261,6 +289,7 @@ func (t *Tier) Observe(ctx context.Context) (string, bool, error) {
 	trap := t.trap
 	previous := t.previous
 	current := t.current
+	terminated := t.terminated
 	t.mu.Unlock()
 
 	if client == nil {
@@ -277,7 +306,21 @@ func (t *Tier) Observe(ctx context.Context) (string, bool, error) {
 			return "", false, nil
 		}
 
-		return fmt.Sprintf(confirmRotated, away.Detail), true, nil
+		if trap.Kind != RotateTerminate {
+			return fmt.Sprintf(confirmRotated, away.Detail), true, nil
+		}
+
+		if !t.heldTerminated(ctx) {
+			return "", false, fmt.Errorf(
+				errStillServed, ErrNotTerminated, client.Engine(), terminated,
+			)
+		}
+
+		return fmt.Sprintf(
+			confirmTerminated,
+			away.Detail,
+			terminated,
+		), true, nil
 	}
 
 	answer := client.Try(ctx, current)
@@ -291,28 +334,51 @@ func (t *Tier) Observe(ctx context.Context) (string, bool, error) {
 		return fmt.Sprintf(confirmLocked, answer.Detail), true, nil
 
 	case Expire:
-		// PostgreSQL refuses an expired credential with the string it also uses
-		// for a wrong password, so the proof is that THIS password was served
-		// during the baseline and is refused now.
-		switch answer.Answer {
-		case Expired, MustReset, Refused:
-			return fmt.Sprintf(confirmExpired, answer.Detail), true, nil
-		default:
+		if !provesExpiry(client.Engine(), answer.Answer) {
 			return "", false, nil
 		}
+
+		return fmt.Sprintf(confirmExpired, answer.Detail), true, nil
 
 	default:
 		return "", false, nil
 	}
 }
 
+// provesExpiry reads what a new connection on the expired credential was told.
+// PostgreSQL refuses it with the string it also uses for a wrong password, so
+// there the proof is that THIS password was served during the baseline and is
+// refused now. The MySQL family says it in so many words.
+func provesExpiry(engine Engine, answer Answer) bool {
+	if engine == Postgres {
+		return answer == Refused
+	}
+
+	return answer == Expired || answer == MustReset
+}
+
+func (t *Tier) heldTerminated(ctx context.Context) bool {
+	deadline := time.After(terminationGrace)
+
+	for t.Held(ctx).Answer != Terminated {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline:
+			return false
+		case <-time.After(terminationPoll):
+		}
+	}
+
+	return true
+}
+
 // Disarm RESTORES and never removes, including for a role khaos minted. The
 // recovery window measures the engine serving the credential again, so dropping
 // the role here would make khaos's own cleanup read as a target that never came
-// back — measured, and it reported a degraded recovery on a run where nothing
-// about the engine had degraded. Removal belongs to Close, which runs after the
-// recovery window, and to the cold-start revert, where there is no window to
-// measure.
+// back, although nothing about the engine has degraded. Removal belongs to
+// Close, which runs after the recovery window, and to the cold-start revert,
+// where there is no window to measure.
 func (t *Tier) Disarm(ctx context.Context) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()

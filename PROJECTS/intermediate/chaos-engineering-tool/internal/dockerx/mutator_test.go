@@ -7,6 +7,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/moby/moby/api/types/container"
+
+	"github.com/CarterPerez-dev/khaos/internal/dockertest"
 )
 
 func mounted() Target {
@@ -37,6 +41,51 @@ func mounted() Target {
 				Destination: "/run/ephemeral",
 			},
 		},
+	}
+}
+
+func TestOnlyTheHelpersOfOneMutationAreRemoved(t *testing.T) {
+	const owner = "this-mutation"
+
+	daemon := &dockertest.Daemon{}
+	helper := func(character string, spec MutatorSpec) string {
+		request, err := mutatorRequest("khaos-dnsrv:test", spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		daemon.Add(dockertest.Container(
+			dockertest.ContainerID(character), request.Name,
+			func(c *container.InspectResponse) { c.Config = request.Config },
+		))
+		return request.Name
+	}
+	applying := helper("a", MutatorSpec{Owner: owner})
+	restoring := helper("b", MutatorSpec{Owner: owner})
+	stranger := helper("c", MutatorSpec{Owner: "another"})
+	daemon.Add(dockertest.Container(acceptableID, "shop-api"))
+
+	client, err := Connect(t.Context(), Endpoint{Host: daemon.Serve(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if err := client.RemoveMutators(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if removed := daemon.Calls("DELETE "); len(removed) != 0 {
+		t.Fatalf("a record without an owner removed %v", removed)
+	}
+
+	if err := client.RemoveMutators(t.Context(), owner); err != nil {
+		t.Fatal(err)
+	}
+	for name, stays := range map[string]bool{
+		applying: false, restoring: false, stranger: true, "shop-api": true,
+	} {
+		if _, there := daemon.Find(name); there != stays {
+			t.Errorf("%s is there: %v, want %v", name, there, stays)
+		}
 	}
 }
 
@@ -91,9 +140,6 @@ func TestMountForRefusesWhatCannotBeUndone(t *testing.T) {
 	}
 }
 
-// TestFileLevelMountIsTheMountPointItself separates the one fault khaos cannot
-// deliver on that shape - a mount point cannot be renamed - from the three it
-// can, which write in place.
 func TestFileLevelMountIsTheMountPointItself(t *testing.T) {
 	file, err := MountFor(mounted(), "/etc/shop/token")
 	if err != nil {
@@ -152,11 +198,11 @@ func TestTheHelperMountsReadWriteWhateverTheTargetDid(t *testing.T) {
 // `--tmpfs` - lands in HostConfig and leaves `Mounts` EMPTY, while the long
 // form appears in Mounts like every other mount.
 //
-// Measured on the range's own postgres, where `.Mounts` was `[]` and
-// `.HostConfig.Tmpfs` carried the path. Before khaos read both, a secret on
-// such a tmpfs was refused by the no-mount branch, which is still SAFE and
-// names the wrong reason - and a refusal that explains the wrong thing sends
-// the operator to fix something that is not the problem.
+// Measured on the range's own postgres, where `.Mounts` is `[]` and
+// `.HostConfig.Tmpfs` carries the path. Going by the first alone would refuse a
+// secret on such a tmpfs in the no-mount branch, which is still SAFE and names
+// the wrong reason - and a refusal that explains the wrong thing sends the
+// operator to fix something that is not the problem.
 func TestATmpfsFromHostConfigIsStillATmpfs(t *testing.T) {
 	short := Target{
 		Name: "shop-api",

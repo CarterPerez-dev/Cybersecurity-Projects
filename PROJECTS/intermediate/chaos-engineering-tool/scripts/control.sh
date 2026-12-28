@@ -124,9 +124,8 @@ assert_confirmed() {
     fi
 }
 
-# `--` before the pattern, or grep reads a phrase that starts with a dash as
-# its own option: asserting that a refusal names `--with-db` died with
-# "unrecognized option" and reported the product as silent about it.
+# `--` before the pattern, or grep takes a phrase that starts with a dash, such
+# as `--with-db`, for an option of its own and fails without having looked.
 assert_report_has() {
     local label="$1" want="$2"
     if grep -qF -- "$want" <<<"$report"; then
@@ -138,7 +137,9 @@ assert_report_has() {
 
 assert_report_lacks() {
     local label="$1" want="$2"
-    if grep -qF -- "$want" <<<"$report"; then
+    if ! grep -qE '^  verdict ' <<<"$report"; then
+        fail "${label}: khaos reported no verdict"
+    elif grep -qF -- "$want" <<<"$report"; then
         fail "${label}: the report says ${want}"
     else
         pass "${label}"
@@ -320,10 +321,9 @@ echo "== the three controls are severed independently =="
 # terminate at the SAME backend container, so the only thing that makes them
 # two faults is the gateway dialling a different address for each.
 #
-# Read from ONE running gateway. The previous version compared addresses
-# captured across two different `range up` lifetimes, so it was comparing
-# ports from two unrelated random draws: it would have passed with all three
-# controls wired to the same port, and could only ever fail on a coincidence.
+# Read from ONE running gateway. Every `range up` draws its ports at random, so
+# addresses from two of them differ even with all three controls wired to the
+# same port.
 if start_range closed; then
     ports="$(dependency_ports)"
     distinct="$(echo "$ports" | sort -u | grep -c . || true)"
@@ -361,12 +361,8 @@ fi
 
 echo "== the census: every catalogued fault was actually run =="
 
-# Read from `run --help` rather than from `catalog`: catalog TRUNCATES an
-# experiment name at 30 characters, and control.policy_store_cold_start is
-# longer than that, so a census built on catalog would compare a truncated
-# name and fail for the wrong reason.
-catalogued="$(NO_COLOR=1 "$BIN" run --help 2>/dev/null |
-    grep -oE 'control\.[a-z_]+' | sort -u || true)"
+catalogued="$(NO_COLOR=1 "$BIN" catalog 2>/dev/null |
+    grep -oE '^  control\.[a-z_]+' | tr -d ' ' || true)"
 
 if [[ -z "$catalogued" ]]; then
     fail "the census read no control. experiments at all, so it cannot fail"

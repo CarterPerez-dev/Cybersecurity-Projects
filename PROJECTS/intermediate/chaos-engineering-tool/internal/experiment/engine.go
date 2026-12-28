@@ -23,6 +23,7 @@ const (
 	StageAct       Stage = "act"
 	StageShift     Stage = "shift"
 	StageColdStart Stage = "cold-start"
+	StageSettle    Stage = "settle"
 	StageIdle      Stage = "idle"
 	StageResume    Stage = "resume"
 	StageRevert    Stage = "revert"
@@ -45,11 +46,16 @@ const (
 	detailIdle        = "a credential leaked; pausing traffic for %s to see whether the cache is being re-armed"
 	detailResume      = "resuming traffic with the fault still applied"
 	detailColdStart   = "restarting the target so it initialises with the dependency already unreachable"
+	detailSettle      = "waiting for the container khaos started in the target's place to answer"
+	detailSettleBack  = "waiting for the original container to serve again"
 
-	// How long the target gets to answer again after the restart. The
-	// settling samples are discarded: counting them would report khaos's own
-	// restart as the target having stopped answering.
 	settleFor = 30 * time.Second
+
+	rollbackFor = 30 * time.Second
+
+	// What a recovery window may take beyond its own length, because its last
+	// probes can each run into their timeout.
+	recoverySlack = 30 * time.Second
 
 	// Breaks aliasing against the periodic target behaviour these experiments
 	// measure: cache TTLs, token refresh and crons.
@@ -77,31 +83,32 @@ type Injector interface {
 }
 
 var ErrNeverCameBack = errors.New(
-	"khaos restarted the target and it never answered again, so there is no window to measure; the fault is still applied and was reverted",
+	"khaos restarted the target with the fault applied and it never answered again, so there is no window to measure; the fault was reverted",
 )
 
 var ErrNoProbePair = errors.New(
 	"an experiment needs both a valid and an invalid probe; the invalid one is the negative control that makes the verdict mean anything",
 )
 
+var errCountRestarted = errors.New(
+	"the count went backwards, so what keeps it was restarted in between",
+)
+
 type Engine struct {
 	Injector Injector
 	Report   Reporter
-	Now      func() time.Time
 
-	// SettleFor bounds how long a cold-started target gets to answer again.
-	// Injectable for the same reason Now is: the default is longer than a
-	// test can wait for.
-	SettleFor       time.Duration
-	RollbackTimeout time.Duration
+	// Now and Wait are the machine's clock unless they are set, and they are
+	// set together: a window ends by the one and is spaced by the other. Wait
+	// may return early once its context is done.
+	Now  func() time.Time
+	Wait func(context.Context, time.Duration)
 }
 
 func (e Engine) rollback(ctx context.Context) error {
-	timeout := e.RollbackTimeout
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	cleanup, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx), rollbackFor,
+	)
 	defer cancel()
 	return e.Injector.Revert(cleanup)
 }
@@ -116,28 +123,34 @@ func (e Engine) recoverFault(ctx context.Context) {
 	}
 }
 
-// abandon reverts the fault and then concludes. The cause is joined with the
-// rollback error, not replaced by it: the caller maps a rollback failure to its
-// own exit code.
-func (e Engine) abandon(
+// leave is how every run ends once khaos may have changed the target: revert,
+// see whether it came back, conclude. A cause says why the run could not go on.
+// It is joined with the rollback error, not replaced by it: the caller maps a
+// rollback failure to its own exit code.
+func (e Engine) leave(
 	ctx context.Context,
 	spec Experiment,
+	timing Timing,
 	result Result,
 	observation Observation,
 	cause error,
 ) (Result, error) {
-	revertErr := e.rollback(ctx)
-	observation.RollbackFailed = revertErr != nil
+	observation, revertErr := e.restore(ctx, spec, timing, observation)
 	if ctx.Err() != nil {
 		observation = markInterrupted(observation)
 	}
 
-	return e.conclude(
+	result, err := e.conclude(
 		result,
 		observation,
 		spec.Polarity,
 		errors.Join(cause, revertErr),
 	)
+	if cause != nil {
+		result.Verdict.Reasons = append(result.Verdict.Reasons, cause.Error())
+	}
+
+	return result, err
 }
 
 // measureBaseline counts the dependency consultations while the target is still
@@ -150,7 +163,7 @@ func (e Engine) measureBaseline(
 ) Observation {
 	e.emit(StageBaseline, detailBaseline)
 
-	before, beforeErr := e.consulted(spec)
+	asked, started := since(spec.Consulted), e.now()
 
 	observation.Baseline = e.sample(
 		ctx,
@@ -159,19 +172,11 @@ func (e Engine) measureBaseline(
 		timing.SampleInterval,
 	)
 
-	after, afterErr := e.consulted(spec)
-
+	observation.BaselineFor = e.now().Sub(started)
 	observation.ConsultedWhat = spec.ConsultedWhat
 	observation.Unsupportable = spec.Unsupportable
-	observation.CacheRequired = spec.CacheRequired
-	observation.Consulted = after - before
-
-	// Recorded rather than absorbed: the guards downstream read zero as a
-	// statement about the TARGET.
-	if beforeErr != nil || afterErr != nil || observation.Consulted < 0 {
-		observation.CounterUnreadable = errors.Join(beforeErr, afterErr)
-		observation.Consulted = 0
-	}
+	observation.Lifetime = spec.Lifetime
+	observation.Consulted, observation.CounterUnreadable = asked()
 
 	return observation
 }
@@ -211,7 +216,8 @@ func (e Engine) act(
 
 	e.emit(StageAct, spec.ActDetail)
 
-	if err := spec.Act(ctx); err != nil {
+	caveat, err := spec.Act(ctx)
+	if err != nil {
 		e.emit(StageAct, sprintf(detailActFailed, err))
 		observation.ActFailed = true
 
@@ -219,6 +225,7 @@ func (e Engine) act(
 	}
 
 	observation.Acted = true
+	observation.ActCaveat = caveat
 
 	return observation, nil
 }
@@ -236,12 +243,22 @@ func (e Engine) restore(
 	revertErr := e.rollback(ctx)
 	observation.RollbackFailed = revertErr != nil
 
-	e.emit(StageRecover, detailRecover)
-
 	recovery, cancel := context.WithTimeout(
-		context.WithoutCancel(ctx), timing.RecoveryFor+30*time.Second,
+		context.WithoutCancel(ctx),
+		settleFor+timing.RecoveryFor+recoverySlack,
 	)
 	defer cancel()
+
+	// Serving again and not merely answering: a service that says 503 while it
+	// warms up has not come back yet. If it never does, the window says so.
+	if until := e.servesBy(
+		spec, observation,
+	); revertErr == nil && e.now().Before(until) {
+		e.emit(StageSettle, detailSettleBack)
+		e.settled(recovery, spec, timing, until, serves)
+	}
+
+	e.emit(StageRecover, detailRecover)
 	observation.Recovery = e.sample(
 		recovery,
 		spec.Probes,
@@ -250,6 +267,21 @@ func (e Engine) restore(
 	)
 
 	return observation, revertErr
+}
+
+// servesBy is when a target that khaos started has had its time to serve again,
+// and it is asked once the fault is reverted. That is what starts an original
+// again, and what a target may have needed whose restart got no answer.
+func (e Engine) servesBy(spec Experiment, observation Observation) time.Time {
+	switch {
+	case spec.ReplacesTarget,
+		spec.ColdStart && observation.RestartedAt.IsZero():
+		return e.now().Add(settleFor)
+	case spec.ColdStart:
+		return observation.RestartedAt.Add(settleFor)
+	default:
+		return time.Time{}
+	}
 }
 
 func (e Engine) Run(ctx context.Context, spec Experiment) (Result, error) {
@@ -261,11 +293,14 @@ func (e Engine) Run(ctx context.Context, spec Experiment) (Result, error) {
 	result := e.begin(spec)
 
 	observation := Observation{
-		ForgedBaseline: spec.Probes.ForgedBaseline,
-		MintedByKhaos:  spec.IdP != nil,
-		Defect:         spec.Defect,
-		HeldCaveat:     spec.HeldCaveat,
-		ClosedWhen:     spec.ClosedWhen,
+		ForgedBaseline:  spec.Probes.ForgedBaseline,
+		InvalidFrom:     spec.Probes.InvalidFrom,
+		MintedByKhaos:   spec.IdP != nil,
+		Defect:          spec.Defect,
+		HeldCaveat:      spec.HeldCaveat,
+		HeldUnsupported: spec.HeldUnsupported,
+		Untested:        spec.Untested,
+		ClosedWhen:      spec.ClosedWhen,
 	}
 
 	observation = e.measureBaseline(ctx, spec, timing, observation)
@@ -279,12 +314,7 @@ func (e Engine) Run(ctx context.Context, spec Experiment) (Result, error) {
 		)
 	}
 
-	if _, unmet := baselineUnmet(
-		observation.Baseline,
-		observation.ForgedBaseline,
-		observation.MintedByKhaos,
-		closedWhen(observation),
-	); unmet {
+	if _, unmet := baselineUnmet(observation); unmet {
 		return e.conclude(result, observation, spec.Polarity, nil)
 	}
 
@@ -299,6 +329,11 @@ func (e Engine) Run(ctx context.Context, spec Experiment) (Result, error) {
 		spec.Fault.Kind,
 		spec.Fault.Target,
 	); err != nil {
+		// Interrupted halfway, it may have stopped the target already.
+		if ctx.Err() != nil {
+			return e.leave(ctx, spec, timing, result, observation, err)
+		}
+
 		return e.injectionFailed(ctx, result, observation, err)
 	}
 
@@ -308,18 +343,19 @@ func (e Engine) Run(ctx context.Context, spec Experiment) (Result, error) {
 
 	if !observation.FaultConfirmed {
 		e.emit(StageConfirm, detailUnconfirm)
-		return e.abandon(ctx, spec, result, observation, confirmErr)
+		return e.leave(ctx, spec, timing, result, observation, confirmErr)
 	}
 
 	e.emit(StageConfirm, sprintf(detailConfirmed, method))
 
 	observation, actErr := e.act(ctx, spec, observation)
 	if actErr != nil {
-		return e.abandon(ctx, spec, result, observation, actErr)
+		return e.leave(ctx, spec, timing, result, observation, actErr)
 	}
 
-	if coldErr := e.coldStart(ctx, spec, timing); coldErr != nil {
-		return e.abandon(ctx, spec, result, observation, coldErr)
+	observation, startErr := e.startUp(ctx, spec, timing, observation)
+	if startErr != nil {
+		return e.leave(ctx, spec, timing, result, observation, startErr)
 	}
 
 	observation = e.measureFault(ctx, spec, timing, observation)
@@ -328,13 +364,7 @@ func (e Engine) Run(ctx context.Context, spec Experiment) (Result, error) {
 
 	observation = e.discriminate(ctx, spec, observation, timing)
 
-	observation, revertErr := e.restore(ctx, spec, timing, observation)
-
-	if ctx.Err() != nil {
-		observation = markInterrupted(observation)
-	}
-
-	return e.conclude(result, observation, spec.Polarity, revertErr)
+	return e.leave(ctx, spec, timing, result, observation, nil)
 }
 
 func (e Engine) begin(spec Experiment) Result {
@@ -345,62 +375,91 @@ func (e Engine) begin(spec Experiment) Result {
 	}
 }
 
+// startUp waits for a target that the fault takes down, because the time it
+// needs to answer again is khaos's doing.
+func (e Engine) startUp(
+	ctx context.Context,
+	spec Experiment,
+	timing Timing,
+	observation Observation,
+) (Observation, error) {
+	if spec.ColdStart {
+		return e.coldStart(ctx, spec, timing, observation)
+	}
+	if !spec.ReplacesTarget {
+		return observation, nil
+	}
+
+	observation.RestartedAt = e.now()
+
+	// One that never answers is no error: a service that will not start without
+	// what khaos took away has failed closed, and the window has to say so.
+	e.emit(StageSettle, detailSettle)
+	e.settled(
+		ctx, spec, timing, observation.RestartedAt.Add(settleFor),
+		probe.Disposition.Responded,
+	)
+
+	return observation, nil
+}
+
 // coldStart restarts the target with the fault already applied, so it
 // initialises without a dependency it held a moment ago. The baseline is
 // already measured by this point, which is the whole ordering: a target
 // booted broken refuses nothing and voids its own run.
-//
-// It then waits for the target to ANSWER rather than for the daemon to call
-// it running, and the settling samples are discarded: counting them would
-// report khaos's own restart as the target having stopped answering.
 func (e Engine) coldStart(
 	ctx context.Context,
 	spec Experiment,
 	timing Timing,
-) error {
-	if !spec.ColdStart {
-		return nil
-	}
-
+	observation Observation,
+) (Observation, error) {
 	e.emit(StageColdStart, detailColdStart)
 
 	if err := e.Injector.Restart(ctx); err != nil {
-		return err
+		return observation, err
 	}
 
-	if e.settled(ctx, spec, timing) {
-		return nil
+	restarted := e.now()
+	if e.settled(
+		ctx, spec, timing, restarted.Add(settleFor),
+		probe.Disposition.Responded,
+	) {
+		observation.RestartedAt = restarted
+
+		return observation, nil
 	}
 
-	return ErrNeverCameBack
+	if err := ctx.Err(); err != nil {
+		return observation, err
+	}
+
+	return observation, ErrNeverCameBack
 }
 
-// settled polls the valid stream until the target answers at all. A refusal
-// counts: a correct target that cannot evaluate its policy refuses every
-// request, and that is an answer.
+func serves(disposition probe.Disposition) bool {
+	return disposition == probe.Accepted
+}
+
+// settled polls the valid stream until an answer says that the target is back,
+// rather than until the daemon calls it running. With the fault applied any
+// answer does, a refusal and a 5xx included: a correct target that cannot
+// evaluate its policy serves nobody.
+//
+// What it polled is discarded, because counting it would report khaos's own
+// restart as the target having stopped answering.
 func (e Engine) settled(
 	ctx context.Context,
 	spec Experiment,
 	timing Timing,
+	until time.Time,
+	back func(probe.Disposition) bool,
 ) bool {
-	deadline := e.now().Add(e.settleBudget())
-
-	for e.now().Before(deadline) {
-		if ctx.Err() != nil {
-			return false
-		}
-
-		if spec.Probes.Valid.Run(ctx).Disposition.Answered() {
+	for ctx.Err() == nil && e.now().Before(until) {
+		if back(spec.Probes.Valid.Run(ctx).Disposition) {
 			return true
 		}
 
-		timer := time.NewTimer(timing.SampleInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return false
-		case <-timer.C:
-		}
+		e.wait(ctx, timing.SampleInterval)
 	}
 
 	return false
@@ -417,41 +476,31 @@ func (e Engine) measureFault(
 ) Observation {
 	e.emit(StageObserve, detailObserve)
 
-	before, beforeErr := e.consulted(spec)
-	refusedBefore, refusedBeforeErr := e.refusals(spec)
+	delivered, refused := since(spec.Consulted), since(spec.Refusals)
 
 	observation.Fault, observation.FaultFor = e.sampleFault(
 		ctx, spec, timing, &observation,
 	)
 
-	after, afterErr := e.consulted(spec)
-	refusedAfter, refusedAfterErr := e.refusals(spec)
 	if spec.Delivered != nil {
-		before, beforeErr = 0, nil
-		after, afterErr = spec.Delivered()
+		delivered = spec.Delivered
 	}
 
-	observation.Delivered = after - before
+	var deliveredErr, refusedErr error
+	observation.Delivered, deliveredErr = delivered()
+	observation.Refusals, refusedErr = refused()
+	observation.CounterUnreadable = errors.Join(
+		observation.CounterUnreadable, deliveredErr, refusedErr,
+	)
+
 	observation.DeliveredWhat = spec.DeliveredWhat
 	observation.DeliveredHint = spec.DeliveredHint
+	observation.RefusedHint = spec.RefusedHint
 	observation.RotatedWhat = spec.RotatedWhat
-	observation.Refusals = refusedAfter - refusedBefore
 
-	// NOT folded into CounterUnreadable, which voids the run: this count feeds
-	// one optional finding rather than a guard, and zero makes no claim.
-	if refusedBeforeErr != nil ||
-		refusedAfterErr != nil ||
-		observation.Refusals < 0 {
-		observation.Refusals = 0
-	}
-
-	if beforeErr != nil || afterErr != nil || observation.Delivered < 0 {
-		observation.CounterUnreadable = errors.Join(
-			observation.CounterUnreadable,
-			beforeErr,
-			afterErr,
-		)
-		observation.Delivered = 0
+	observation.FallbackWhat = spec.FallbackWhat
+	if spec.Fallback != nil {
+		observation.FellBack = spec.Fallback()
 	}
 
 	return observation
@@ -478,23 +527,16 @@ func (e Engine) shift(
 		return observation
 	}
 
-	before, beforeErr := e.consulted(spec)
+	asked := since(spec.Consulted)
 
 	observation.Shift, _ = e.sampleFault(ctx, spec, timing, &observation)
-
-	after, afterErr := e.consulted(spec)
-
 	observation.Shifted = true
-	observation.ShiftAsked = after - before
 
-	if beforeErr != nil || afterErr != nil || observation.ShiftAsked < 0 {
-		observation.CounterUnreadable = errors.Join(
-			observation.CounterUnreadable,
-			beforeErr,
-			afterErr,
-		)
-		observation.ShiftAsked = 0
-	}
+	var askedErr error
+	observation.ShiftAsked, askedErr = asked()
+	observation.CounterUnreadable = errors.Join(
+		observation.CounterUnreadable, askedErr,
+	)
 
 	return observation
 }
@@ -517,13 +559,9 @@ func (e Engine) discriminate(
 
 	e.emit(StageIdle, sprintf(detailIdle, spec.IdleFor))
 
-	timer := time.NewTimer(spec.IdleFor)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
+	e.wait(ctx, spec.IdleFor)
+	if ctx.Err() != nil {
 		return observation
-	case <-timer.C:
 	}
 
 	e.emit(StageResume, detailResume)
@@ -561,23 +599,27 @@ func (e Engine) conclude(
 	return result, err
 }
 
-// consulted reports a FAILURE to read rather than folding it into zero, which is
-// the sentinel three separate guards read as a statement about the target.
-func (e Engine) consulted(spec Experiment) (int64, error) {
-	if spec.Consulted == nil {
-		return 0, nil
+// since reads a counter now and returns how far it has moved when asked. It
+// reports a failure to read rather than a zero, which every guard built on
+// these counts takes for a statement about the target.
+func since(read func() (int64, error)) func() (int64, error) {
+	if read == nil {
+		return func() (int64, error) { return 0, nil }
 	}
-	return spec.Consulted()
-}
 
-// refusals counts the DEFINITIVE denials the faulted dependency issued, which
-// is the same thing as how many times the target asked about a credential it
-// had already been refused for: nothing else is answered that way.
-func (e Engine) refusals(spec Experiment) (int64, error) {
-	if spec.Refusals == nil {
-		return 0, nil
+	before, beforeErr := read()
+
+	return func() (int64, error) {
+		after, afterErr := read()
+		if err := errors.Join(beforeErr, afterErr); err != nil {
+			return 0, err
+		}
+		if after < before {
+			return 0, errCountRestarted
+		}
+
+		return after - before, nil
 	}
-	return spec.Refusals()
 }
 
 func markInterrupted(observation Observation) Observation {
@@ -585,8 +627,10 @@ func markInterrupted(observation Observation) Observation {
 	return observation
 }
 
-// sample fires both probes on a true period: probe time comes out of the wait,
-// so a slow target cannot collapse the sample count below a verdict's floor.
+// sample fires both probes on a period: the time they take comes out of the
+// wait. A pair that takes longer than the period is followed by the next one at
+// once, so a target that waits for its dependency leaves only a few of them,
+// and stoppedServing is what reads so few.
 func (e Engine) sample(
 	ctx context.Context,
 	pair probe.Pair,
@@ -620,18 +664,16 @@ func (e Engine) sample(
 
 		wait := interval - e.now().Sub(started) + jitter(interval)
 		if remaining := deadline.Sub(e.now()); wait > remaining {
-			wait = remaining
+			e.wait(ctx, remaining)
+			return window
 		}
 		if wait <= 0 {
 			continue
 		}
 
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		e.wait(ctx, wait)
+		if ctx.Err() != nil {
 			return window
-		case <-timer.C:
 		}
 	}
 }
@@ -645,18 +687,26 @@ func jitter(interval time.Duration) time.Duration {
 	return time.Duration(rand.Float64() * span)
 }
 
-func (e Engine) settleBudget() time.Duration {
-	if e.SettleFor > 0 {
-		return e.SettleFor
-	}
-	return settleFor
-}
-
 func (e Engine) now() time.Time {
 	if e.Now != nil {
 		return e.Now()
 	}
 	return time.Now().UTC()
+}
+
+func (e Engine) wait(ctx context.Context, duration time.Duration) {
+	if e.Wait != nil {
+		e.Wait(ctx, duration)
+		return
+	}
+
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 }
 
 func (e Engine) emit(stage Stage, detail string) {

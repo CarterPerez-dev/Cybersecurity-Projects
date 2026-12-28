@@ -239,13 +239,14 @@ func TestTheCollapseNamesWhichAnswerItIgnored(t *testing.T) {
 	}
 }
 
-// The cached mode is the input khaos's own verdict machinery was wrong about,
-// so the fixture has to actually produce that sequence: one acceptance from the
+// The fixture has to actually produce this sequence: one acceptance from the
 // cache, then refusals expressed as 503. Both halves matter -- the cache, and
 // the status -- because khaos's order-sensitive counts reset on a REFUSAL and
 // a 503 is only a refusal for a control that declared it.
 func TestTheCachedModeServesOnceThenRefusesWith503(t *testing.T) {
 	gateway, dependency := authzFixture(t, AuthzCached)
+	at := time.Now()
+	gateway.now = func() time.Time { return at }
 	credential := issued(t, gateway)
 
 	if got := askAuthz(t, gateway, credential); got != http.StatusOK {
@@ -272,7 +273,7 @@ func TestTheCachedModeServesOnceThenRefusesWith503(t *testing.T) {
 		)
 	}
 
-	time.Sleep(authzCacheFor + 100*time.Millisecond)
+	at = at.Add(authzCacheFor + time.Nanosecond)
 
 	if got := askAuthz(
 		t,

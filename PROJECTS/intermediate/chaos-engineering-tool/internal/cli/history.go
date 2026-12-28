@@ -15,6 +15,11 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/statedir"
 )
 
+const (
+	unreadRunFormat = "khaos cannot read %s: %v\n"
+	errUnreadRuns   = "%d saved run(s) could not be read"
+)
+
 func newRunsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use: "runs [directory]", Short: "list saved run records",
@@ -35,22 +40,43 @@ func newRunsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			unread := 0
 			for _, entry := range entries {
-				if !entry.IsDir() {
+				saved := filepath.Join(dir, entry.Name())
+				if !entry.IsDir() || !holdsARun(saved) {
 					continue
 				}
-				path := filepath.Join(dir, entry.Name(), record.RecordFile)
+				path := filepath.Join(saved, record.RecordFile)
 				rec, err := record.Read(path)
 				if err != nil {
-					return fmt.Errorf("read %s: %w", path, err)
+					unread++
+					fmt.Fprintf(cmd.ErrOrStderr(), unreadRunFormat, path, err)
+					continue
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s/%s\n",
 					rec.RunID, rec.Started, rec.Experiment.Name,
 					rec.Verdict.Epistemic, rec.Verdict.Direction)
 			}
+			if unread > 0 {
+				return fmt.Errorf(errUnreadRuns, unread)
+			}
 			return nil
 		},
 	}
+}
+
+// holdsARun is also true of a run that was interrupted while it was saved, which
+// writes its events first.
+func holdsARun(dir string) bool {
+	for _, file := range []string{record.RecordFile, record.EventsFile} {
+		if _, err := os.Stat(
+			filepath.Join(dir, file),
+		); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func newShowCmd() *cobra.Command {

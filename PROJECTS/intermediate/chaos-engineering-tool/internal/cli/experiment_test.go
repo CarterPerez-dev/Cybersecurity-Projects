@@ -176,6 +176,7 @@ func allTiers() []tier {
 		tierProxy,
 		tierIdP,
 		tierTLS,
+		tierTLSByAddress,
 		tierDNS,
 		tierCred,
 		tierPool,
@@ -196,6 +197,8 @@ func tierName(at tier) string {
 		return "against khaos's own provider"
 	case tierTLS:
 		return "against khaos's own certificate authority"
+	case tierTLSByAddress:
+		return "against khaos's own certificate authority, dialled by address"
 	case tierDNS:
 		return "through khaos's own chaos resolver"
 	case tierCred:
@@ -613,12 +616,10 @@ func names(params []experiment.Param) []string {
 	return out
 }
 
-// present is a daemon with a running range on it. Without it nothing executed
+// present is a daemon with a running range on it. Without it nothing executes
 // fillFromRange's SUCCESS path at all: refuser fatals the moment khaos looks for
-// a range and absent returns nothing, so Discover never succeeded in any test and
-// the values the range answers with were unpinned. Deleting the fillFromRange call
-// from runPlan entirely, and answering --url with the gateway root instead of
-// /protected, both left the Go suite green.
+// a range and absent returns nothing, so Discover succeeds in no other test and
+// nothing else pins the values the range answers with.
 type present struct {
 	gateway *httptest.Server
 	port    int
@@ -765,10 +766,42 @@ func TestTheRangeNoteNamesWhatWasChosenAndNeverTheCredential(t *testing.T) {
 	}
 }
 
-// Required bits on the shipped catalogue were asserted by nothing. Every CLI path
-// reaches Build through fillFromRange, so if the range cannot answer an
-// experiment's required parameters the zero-flag commitment is broken for it.
-func TestTheRangeCanSatisfyEveryExperimentsRequiredParameters(t *testing.T) {
+// The certificate has to be for what the gateway asks for, and one of its
+// routes asks for the address khaos binds.
+func TestTheRangeAnswersTheHostEachCertificateIsFor(t *testing.T) {
+	lab := fullLab()
+
+	for name, want := range map[string]string{
+		experiment.NameLeafExpired: lab.CertHost,
+		experiment.NameNoIPSAN:     "127.0.0.1",
+	} {
+		definition, err := experiment.Lookup(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answers, err := askTheRange(
+			t.Context(), rangeOnLoopback(t), lab,
+			[]string{experiment.ParamCertHost, experiment.ParamAuthorityTLS},
+			tierOf(definition),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answers.CertHost != want {
+			t.Errorf(
+				"%s: --cert-host %s, want %s", name, answers.CertHost, want,
+			)
+		}
+		if answers.AuthorityTLS != "127.0.0.1:30007" {
+			t.Errorf("%s: --authority-tls %s", name, answers.AuthorityTLS)
+		}
+	}
+}
+
+// Every CLI path reaches Build through fillFromRange, so if the range cannot
+// answer an experiment's required parameters the zero-flag commitment is broken
+// for it, on the first run or on a replay of it.
+func TestTheRangeCanRunAndReplayEveryExperiment(t *testing.T) {
 	lab := fullLab()
 
 	for _, definition := range experiment.Catalog() {
@@ -790,7 +823,7 @@ func TestTheRangeCanSatisfyEveryExperimentsRequiredParameters(t *testing.T) {
 			// refuses to deliver. They are catalogued in order to be explained,
 			// and the refusal arrives when khaos is asked to arm one, which is
 			// what keeps this census able to walk the whole catalogue.
-			_, err := experiment.Build(
+			spec, err := experiment.Build(
 				definition.Name,
 				supplied,
 				experiment.Timing{},
@@ -802,6 +835,7 @@ func TestTheRangeCanSatisfyEveryExperimentsRequiredParameters(t *testing.T) {
 					err,
 				)
 			}
+			leavesItsReplayToTheRange(t, definition, spec, supplied)
 		})
 	}
 }
@@ -829,6 +863,9 @@ func TestEveryExperimentIsPointedAtTheGatewayItsFaultActuallyAffects(
 		tierIdP:    lab.VerifierProtectedURL(),
 		tierTLS:    lab.TLSProtectedURL(),
 		tierDNS:    lab.DNSProtectedURL(),
+
+		tierTLSByAddress: lab.TLSByAddressURL(),
+
 		tierCred:   "",
 		tierPool:   lab.DBProtectedURL(),
 		tierSecret: lab.SecretProtectedURL(),
@@ -884,7 +921,7 @@ func TestEveryExperimentIsPointedAtTheGatewayItsFaultActuallyAffects(
 				wantTarget = rangelab.ProxiedGatewayName
 			case tierIdP:
 				wantTarget = rangelab.VerifierGatewayName
-			case tierTLS:
+			case tierTLS, tierTLSByAddress:
 				wantTarget = rangelab.TLSGatewayName
 			case tierDNS:
 				wantTarget = rangelab.DNSGatewayName
@@ -944,8 +981,8 @@ func TestEveryExperimentIsPointedAtTheGatewayItsFaultActuallyAffects(
 }
 
 // answerableFor is the intersection khaos actually acts on: the parameters this
-// experiment declares AND the range can answer. Iterating the global list
-// instead made these tests demand flags the experiment under test does not take.
+// experiment declares AND the range can answer. The global list alone would have
+// these tests demand flags the experiment under test does not take.
 func answerableFor(definition experiment.Definition) []string {
 	out := []string{}
 

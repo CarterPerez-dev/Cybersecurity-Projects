@@ -15,16 +15,16 @@ const (
 	envSep     = "="
 )
 
-func NewWriter(
-	w io.Writer,
-	environ []string,
-	forceNoColor bool,
-) *colorprofile.Writer {
-	out := colorprofile.NewWriter(w, environ)
-	if forceNoColor || noColorRequested(environ) {
-		out.Profile = colorprofile.NoTTY
+func NewWriter(w io.Writer, environ []string) *colorprofile.Writer {
+	if noColorRequested(environ) {
+		return Plain(w)
 	}
-	return out
+
+	return colorprofile.NewWriter(w, environ)
+}
+
+func Plain(w io.Writer) *colorprofile.Writer {
+	return &colorprofile.Writer{Forward: w, Profile: colorprofile.NoTTY}
 }
 
 func noColorRequested(environ []string) bool {

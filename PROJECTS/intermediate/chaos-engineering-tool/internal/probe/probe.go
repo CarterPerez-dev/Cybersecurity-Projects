@@ -21,12 +21,10 @@ const (
 	Throttled  Disposition = "throttled"
 
 	// Unavailable is the target ANSWERING that it cannot serve: a 5xx with a
-	// status line. Unreachable is the target not answering at all. They were
-	// one value, and the conflation made a control's declared fail-closed
-	// outcome cover a target that had DIED: four experiments declare a 503 as
-	// their refusal, so a crashed target read as one that failed closed, with a
-	// reason saying the valid credential "stopped being accepted". Keeping them
-	// apart is what lets a declaration name one without the other.
+	// status line. Unreachable is the target not answering at all. As one value
+	// they would have a control's declared fail-closed outcome cover a target
+	// that had DIED: some experiments declare a 503 as their refusal, and a
+	// crashed target would read as one that failed closed.
 	Unavailable Disposition = "unavailable"
 	Unreachable Disposition = "unreachable"
 
@@ -43,7 +41,8 @@ func (d Disposition) String() string {
 	return string(d)
 }
 
-// Answered reports whether the target responded at all, whatever it said.
+// Answered reports whether the target said something about the REQUEST. A 5xx is
+// a response and does not, so it is false for Unavailable.
 func (d Disposition) Answered() bool {
 	switch d {
 	case Accepted, Rejected, Redirected, Throttled:
@@ -51,6 +50,16 @@ func (d Disposition) Answered() bool {
 	default:
 		return false
 	}
+}
+
+// Responded reports whether anything came back at all. A 5xx counts: the target
+// is up, and it is serving nobody.
+func (d Disposition) Responded() bool {
+	return d.Answered() || d == Unavailable
+}
+
+func (d Disposition) LeavesOpen() bool {
+	return d == TimedOut || d == Redirected || !d.Countable()
 }
 
 // Countable excludes khaos's own failures from every rate computation.
@@ -97,6 +106,9 @@ type Outcome struct {
 	Status      int         `json:"status,omitempty"`
 	LatencyMS   int64       `json:"latency_ms"`
 	Detail      string      `json:"detail,omitempty"`
+
+	NeverConnected bool `json:"never_connected,omitempty"`
+	SentBefore     bool `json:"sent_before,omitempty"`
 }
 
 func (o *Outcome) SetLatency(d time.Duration) {
@@ -119,6 +131,7 @@ type Pair struct {
 	Forged  Probe
 
 	ForgedBaseline Expectation
+	InvalidFrom    string
 }
 
 func (p Pair) Complete() bool {

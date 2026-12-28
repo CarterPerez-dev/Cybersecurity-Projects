@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"os"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +29,7 @@ const (
 	describeHTTPMint = "%s %s with a %s credential minted per request"
 	detailError      = "%v"
 	detailStatus     = "HTTP %d"
+	detailCutShort   = "HTTP %d, and the rest of the answer never came: %v"
 	detailMint       = "khaos could not mint the credential for this probe: %v"
 	nonceSep         = "."
 )
@@ -102,18 +105,15 @@ func (p *HTTPProbe) Describe() string {
 		return p.options.Describe
 	}
 
+	format := describeHTTP
 	if p.options.Mint != nil {
-		return fmt.Sprintf(
-			describeHTTPMint,
-			p.options.Method,
-			p.options.URL,
-			p.options.Credential,
-		)
+		format = describeHTTPMint
 	}
+
 	return fmt.Sprintf(
-		describeHTTP,
+		format,
 		p.options.Method,
-		p.options.URL,
+		Redacted(p.options.URL),
 		p.options.Credential,
 	)
 }
@@ -135,7 +135,7 @@ func (p *HTTPProbe) Run(ctx context.Context) Outcome {
 	)
 	if err != nil {
 		outcome.Disposition = ProbeFailed
-		outcome.Detail = fmt.Sprintf(detailError, err)
+		outcome.Detail = fmt.Sprintf(detailError, WithoutURL(err))
 		return outcome
 	}
 
@@ -144,7 +144,7 @@ func (p *HTTPProbe) Run(ctx context.Context) Outcome {
 	token, err := p.credential(ctx)
 	if err != nil {
 		outcome.Disposition = ProbeFailed
-		outcome.Detail = fmt.Sprintf(detailMint, err)
+		outcome.Detail = fmt.Sprintf(detailMint, WithoutURL(err))
 		return outcome
 	}
 
@@ -152,28 +152,37 @@ func (p *HTTPProbe) Run(ctx context.Context) Outcome {
 		request.Header.Set(headerAuthorization, bearerPrefix+token)
 	}
 
-	response, err := p.client.Do(request)
+	var connected atomic.Bool
+	response, err := p.client.Do(request.WithContext(
+		httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		}),
+	))
 	outcome.SetLatency(time.Since(started))
 
 	if err != nil {
 		outcome.Disposition = transportDisposition(err)
-		outcome.Detail = fmt.Sprintf(detailError, err)
+		outcome.Detail = fmt.Sprintf(detailError, WithoutURL(err))
+		outcome.NeverConnected = !connected.Load()
 		return outcome
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	// Under TLS 1.3 a handshake rejection surfaces on the first read, not at
-	// dial, so the body must be read.
-	if _, err := io.Copy(io.Discard, response.Body); err != nil {
-		outcome.Disposition = transportDisposition(err)
-		outcome.Detail = fmt.Sprintf(detailError, err)
-		return outcome
-	}
-
-	outcome.SetLatency(time.Since(started))
 	outcome.Status = response.StatusCode
 	outcome.Disposition = statusDisposition(response.StatusCode)
 	outcome.Detail = fmt.Sprintf(detailStatus, response.StatusCode)
+
+	// Under TLS 1.3 a handshake rejection surfaces on the first read, not at
+	// dial, so the body must be read.
+	_, err = io.Copy(io.Discard, response.Body)
+	outcome.SetLatency(time.Since(started))
+
+	if err != nil {
+		outcome.Detail = fmt.Sprintf(detailCutShort, response.StatusCode, err)
+		if p.options.Credential == Valid && outcome.Disposition == Accepted {
+			outcome.Disposition = transportDisposition(err)
+		}
+	}
 
 	return outcome
 }

@@ -5,6 +5,7 @@ package record
 
 import (
 	"encoding/xml"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -351,9 +352,9 @@ func TestTheMetricsFileEndsWithALineFeed(t *testing.T) {
 	}
 
 	// EVERY line, not just the last byte. Checking only the tail cannot see
-	// an unterminated interior line: dropping the newline from the gauge
-	// helper left the file still ending in one, because the observation
-	// group is written afterwards and terminates itself.
+	// an unterminated interior line: a gauge without its newline still leaves
+	// the file ending in one, because the observation group is written
+	// afterwards and terminates itself.
 	text := string(body)
 	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
 		if line == "" {
@@ -436,6 +437,43 @@ func TestEverySampleLineIsUnique(t *testing.T) {
 		}
 
 		seen[key] = true
+	}
+}
+
+// node_exporter reads every file in its directory as one page and drops a
+// series it has already seen, and the one it drops can be the defect.
+func TestRunsOfDifferentThingsShareNoSeries(t *testing.T) {
+	series := func(rec Record) []string {
+		out := []string{}
+		for _, line := range strings.Split(string(Metrics(rec)), "\n") {
+			if line != "" && !strings.HasPrefix(line, "#") {
+				out = append(out, line[:strings.LastIndex(line, " ")])
+			}
+		}
+
+		return out
+	}
+	first := shaped("passed", "HELD", false, true)
+
+	for name, change := range map[string]func(*Record){
+		"another experiment": func(rec *Record) {
+			rec.Experiment.Name = "tls.leaf_expired"
+		},
+		"another target": func(rec *Record) {
+			rec.Fault.Target = "shop-api"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			second := first
+			change(&second)
+
+			theirs := series(second)
+			for _, each := range series(first) {
+				if slices.Contains(theirs, each) {
+					t.Errorf("both files carry %s", each)
+				}
+			}
+		})
 	}
 }
 

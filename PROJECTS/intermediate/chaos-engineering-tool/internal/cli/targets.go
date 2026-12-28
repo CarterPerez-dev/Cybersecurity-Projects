@@ -145,6 +145,47 @@ func printNoTargets(out io.Writer) {
 	fmt.Fprintln(out)
 }
 
+// targetTable is wide enough for every name and project in it, because those are
+// what --target and --project take.
+type targetTable struct{ name, project int }
+
+func tableOf(targets []dockerx.Target) targetTable {
+	table := targetTable{name: colName, project: colProject}
+	for _, target := range targets {
+		table.name = render.Fit(table.name, target.Name)
+		table.project = render.Fit(table.project, target.Project)
+	}
+
+	return table
+}
+
+func (t targetTable) header(out io.Writer) {
+	fmt.Fprintf(out, rowLayout, render.Indent,
+		theme.Fg(theme.TextFaint, render.Cell(headerName, t.name)),
+		theme.Fg(theme.TextFaint, render.Cell(headerProject, t.project)),
+		theme.Fg(theme.TextFaint, render.Cell(headerImage, colImage)),
+		theme.Fg(theme.TextFaint, headerStatus))
+}
+
+func (t targetTable) row(
+	out io.Writer,
+	target dockerx.Target,
+	status string,
+) {
+	fmt.Fprintf(
+		out,
+		rowLayout,
+		render.Indent,
+		theme.Fg(theme.TextBright, render.Cell(target.Name, t.name)),
+		theme.Fg(
+			theme.TextNormal,
+			render.Cell(orDash(target.Project), t.project),
+		),
+		theme.Fg(theme.TextDim, render.Cell(target.Image, colImage)),
+		status,
+	)
+}
+
 // printTargetTable returns how many targets were REFUSED.
 func printTargetTable(
 	out io.Writer,
@@ -152,11 +193,8 @@ func printTargetTable(
 	guard dockerx.Guard,
 	all bool,
 ) int {
-	fmt.Fprintf(out, rowLayout, render.Indent,
-		theme.Fg(theme.TextFaint, render.Cell(headerName, colName)),
-		theme.Fg(theme.TextFaint, render.Cell(headerProject, colProject)),
-		theme.Fg(theme.TextFaint, render.Cell(headerImage, colImage)),
-		theme.Fg(theme.TextFaint, headerStatus))
+	table := tableOf(targets)
+	table.header(out)
 
 	refused := 0
 	for _, target := range targets {
@@ -173,18 +211,7 @@ func printTargetTable(
 			status = theme.Fg(theme.StateDenied, refusal.Predicate)
 		}
 
-		fmt.Fprintf(
-			out,
-			rowLayout,
-			render.Indent,
-			theme.Fg(theme.TextBright, render.Cell(target.Name, colName)),
-			theme.Fg(
-				theme.TextNormal,
-				render.Cell(orDash(target.Project), colProject),
-			),
-			theme.Fg(theme.TextDim, render.Cell(target.Image, colImage)),
-			status,
-		)
+		table.row(out, target, status)
 
 		if all && refusal != nil {
 			fmt.Fprintf(

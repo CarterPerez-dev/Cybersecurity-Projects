@@ -16,8 +16,8 @@ import (
 
 // The discovery surface decides which of the range's three gateways an
 // experiment is pointed at and where khaos binds its two in-process services.
-// It was covered only end to end by a Docker gate that takes a quarter of an
-// hour, so every wiring mistake cost a full range cycle to find.
+// The Docker gate that covers it end to end takes a quarter of an hour, so a
+// wiring mistake only that gate can see costs a full range cycle to find.
 //
 // These tests need a reader that answers PER CONTAINER. The package's existing
 // fake returns one port and one environment for every container, which cannot
@@ -296,7 +296,7 @@ func TestAVerifierGatewayWithNoUsableIssuerIsRefusedByName(t *testing.T) {
 	}
 }
 
-// The same guard on the proxy side, which was also untested.
+// The same guard on the proxy side.
 func TestAProxiedGatewayWithNoUsableUpstreamIsRefusedByName(t *testing.T) {
 	cases := map[string]map[string]string{
 		"no upstream at all": {},
@@ -330,7 +330,7 @@ func TestAProxiedGatewayWithNoUsableUpstreamIsRefusedByName(t *testing.T) {
 // Both halves are load-bearing and they are never the same string: khaos binds
 // the bridge gateway's numeric address because that is the one a container can
 // reach, and mints under the name the container was configured to trust. Mixing
-// them up got every token refused on the issuer check while the run blamed the
+// them up gets every token refused on the issuer check while the run blames the
 // target.
 func TestIdPEndpointBindsTheBridgeAndKeepsTheIssuerVerbatim(t *testing.T) {
 	reader := fullRange()

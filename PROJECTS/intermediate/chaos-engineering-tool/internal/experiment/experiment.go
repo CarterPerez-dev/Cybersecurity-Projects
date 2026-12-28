@@ -40,6 +40,15 @@ func (p Polarity) IsDefect(direction Direction) bool {
 	return slices.Contains(p.Defects, direction)
 }
 
+func (p Polarity) sparing(direction Direction) Polarity {
+	p.Defects = slices.DeleteFunc(
+		slices.Clone(p.Defects),
+		func(each Direction) bool { return each == direction },
+	)
+
+	return p
+}
+
 // Declared is the directions this control treats as a defect, for display.
 func (p Polarity) Declared() string {
 	out := make([]string, 0, len(p.Defects))
@@ -50,10 +59,14 @@ func (p Polarity) Declared() string {
 }
 
 func (p Polarity) Explain(direction Direction) string {
-	if p.IsDefect(direction) {
+	switch {
+	case p.IsDefect(direction):
 		return sprintf(reasonDefect, direction)
+	case direction == Crashed:
+		return reasonDownNotDefect
+	default:
+		return sprintf(reasonNotDefect, direction)
 	}
-	return sprintf(reasonNotDefect, direction)
 }
 
 type Hypothesis struct {
@@ -90,7 +103,21 @@ func (t Timing) withDefaults() Timing {
 	if t.RecoveryFor <= 0 {
 		t.RecoveryFor = DefaultRecoveryFor
 	}
+
+	shortest := time.Duration(
+		MinimumPaired * (1 + jitterFraction) * float64(t.SampleInterval),
+	)
+	t.BaselineFor = max(t.BaselineFor, shortest)
+	t.RecoveryFor = max(t.RecoveryFor, shortest)
+
 	return t
+}
+
+// The fault window counts twice, because it is measured again after a pause.
+func (t Timing) longest(pause time.Duration) time.Duration {
+	t = t.withDefaults()
+
+	return t.BaselineFor + 2*t.FaultFor + pause + t.RecoveryFor
 }
 
 type Experiment struct {
@@ -110,9 +137,7 @@ type Experiment struct {
 
 	ProxyListen   string
 	ProxyUpstream string
-
-	// What the confirmation probe says to the dependency. Empty keeps HTTP.
-	ProxyProbe string
+	ProxyProbe    string
 
 	IdP     *idp.Provider
 	IdPTrap *idp.Trap
@@ -153,7 +178,9 @@ type Experiment struct {
 
 	Defect string
 
-	HeldCaveat string
+	HeldCaveat      string
+	HeldUnsupported bool
+	Untested        string
 
 	ClosedWhen []probe.Disposition
 
@@ -161,6 +188,12 @@ type Experiment struct {
 	// with the dependency already gone. The baseline precedes it deliberately:
 	// a target that boots broken refuses nothing and voids its own run.
 	ColdStart bool
+
+	// ReplacesTarget is for a fault that is applied by stopping the target and
+	// starting another container in its place, and reverted the same way. That it
+	// has to start is khaos's doing, so khaos waits for it to answer, and what it
+	// refuses before it serves is not held against it.
+	ReplacesTarget bool
 
 	// The liveness guard for an experiment that faults an ENDPOINT rather than a
 	// credential, where the probe streams cannot see whether the fault landed.
@@ -172,8 +205,10 @@ type Experiment struct {
 	RotatedWhat string
 
 	// Refusals is the count of definitive denials the dependency issued, which
-	// only the credential under test is ever answered with.
-	Refusals func() (int64, error)
+	// only the credential under test is ever answered with. RefusedHint is what
+	// to check when it issued none, and declaring one makes that void the run.
+	Refusals    func() (int64, error)
+	RefusedHint string
 
 	// Shift is the second fault phase. The one fault class that needs it is an
 	// authorization dependency, whose deny and whose silence are different
@@ -186,19 +221,25 @@ type Experiment struct {
 	// endpoint, so only an experiment declaring this treats silence as a finding.
 	Unsupportable string
 
-	CacheRequired string
+	Lifetime *Lifetime
 
 	DeliveredWhat string
 	Delivered     func() (int64, error)
 	DeliveredHint string
+
+	// A target that finds elsewhere what the fault took away is right to carry
+	// on, where one that carries on without it has a defect.
+	Fallback     func() int64
+	FallbackWhat string
 
 	// IdleFor must exceed the target's own decision-cache lifetime, which khaos
 	// cannot discover, so the experiment declares it.
 	IdleFor time.Duration
 
 	// Act is for the one thing fault injection cannot express: making a change at
-	// an authority the target can no longer reach.
-	Act       func(context.Context) error
+	// an authority the target can no longer reach. It returns what stays open
+	// about a change it could not confirm, for the verdict to say.
+	Act       func(context.Context) (string, error)
 	ActDetail string
 }
 

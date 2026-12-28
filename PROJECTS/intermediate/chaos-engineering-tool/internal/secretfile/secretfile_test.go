@@ -352,8 +352,8 @@ func TestVerifyRefusesAMalformedCredential(t *testing.T) {
 func TestAFailedHoldLeavesTheOriginalIntactAndUnrestorable(t *testing.T) {
 	path, aside := seeded(t)
 
-	// /proc/self/mem opens cleanly and fails on the first read, so the copy
-	// fails with the destination already created under the old code.
+	// /proc/self/mem opens cleanly and fails on the first read, which is after a
+	// copy would have created its destination.
 	failing := Mutation{Kind: Empty, Path: "/proc/self/mem", Aside: aside}
 
 	if err := failing.hold(modeOf(t, path)); err == nil {
@@ -368,8 +368,8 @@ func TestAFailedHoldLeavesTheOriginalIntactAndUnrestorable(t *testing.T) {
 		)
 	}
 
-	// The chain that destroyed the secret: the revert that follows a failed
-	// apply must refuse, not restore from whatever is lying there.
+	// The revert that follows a failed apply must not restore from whatever is
+	// lying there, which would destroy the secret.
 	mutation := Mutation{Kind: Empty, Path: path, Aside: aside}
 
 	if err := mutation.Restore(); err != nil {

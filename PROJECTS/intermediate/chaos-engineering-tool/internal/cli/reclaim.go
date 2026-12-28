@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/CarterPerez-dev/khaos/internal/inject"
 	"github.com/CarterPerez-dev/khaos/internal/journal"
 	"github.com/CarterPerez-dev/khaos/internal/run"
 	"github.com/CarterPerez-dev/khaos/internal/theme"
@@ -20,6 +21,7 @@ import (
 
 const (
 	flagExpiredOnly = "expired-only"
+	flagForget      = "forget"
 	flagInterval    = "interval"
 
 	reclaimShort = "revert any fault left behind by a khaos that did not finish"
@@ -31,7 +33,16 @@ safe and does nothing.
 
 Without --expired-only this takes the exclusive lock, so it will refuse to run
 while another khaos is holding a live fault rather than pull that fault out
-from under it.`
+from under it.
+
+khaos will not start another fault while one is outstanding on this daemon. If
+nothing is left to undo one on, because the database or the volume it changed
+is gone for good, --forget settles that one WITHOUT undoing it and prints what
+khaos leaves behind.
+
+A journal line cut off by a crash or a full disk stops new faults as well,
+because it may have been about one. Once no other fault is outstanding, reclaim
+moves such lines to journal.jsonl.damaged, says so, and khaos works again.`
 
 	reapShort = "watch the journal and revert faults as their leases expire"
 	reapLong  = `reap is the dead man's switch. It reverts a fault once its lease expires, so a
@@ -47,6 +58,7 @@ stopping the watch, because one stuck record must never disable the switch for
 every other fault on the machine.`
 
 	expiredOnlyUsage = "only revert faults whose lease has already expired, and do not take the exclusive lock"
+	forgetUsage      = "settle this mutation id without undoing its fault"
 	intervalUsage    = "how often to check the journal for expired leases"
 
 	defaultReapInterval = 5 * time.Second
@@ -56,6 +68,15 @@ every other fault on the machine.`
 	msgWatching  = "watching %s every %s, until you stop it"
 	msgStopped   = "stopped watching, %d fault(s) reclaimed"
 	msgDamaged   = "the journal has a damaged line; khaos acted on every record it could read, but cannot promise that is all of them"
+	msgSetAside  = "nothing khaos can read is outstanding, so it moved what it cannot read to %s and will inject again. Look at your targets first: that line may have been about a fault that is still there"
+
+	owedFormat    = "%s on %s (mutation %s): %v"
+	msgForgetHint = "if nothing is left to undo one of these on, `khaos reclaim --forget <mutation>` settles it without undoing it"
+	msgForgotten  = "forgot %s on %s (mutation %s). khaos did not undo it and will not try again"
+
+	warnRevertedFormat  = "khaos reverted %s on %s, which an earlier run had left in place\n"
+	warnDetailFormat    = "  %s\n"
+	warnElsewhereFormat = "khaos still owes another Docker daemon (%s) the revert of %s on %s; point khaos at that daemon and run `khaos reclaim`\n"
 
 	errIntervalUsage = "%w: %s"
 )
@@ -77,11 +98,24 @@ func newReclaimCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			mutation, err := cmd.Flags().GetString(flagForget)
+			if err != nil {
+				return err
+			}
+
+			// Whether it was GIVEN, because an empty shell variable must not
+			// turn into a reclaim of everything.
+			if cmd.Flags().Changed(flagForget) {
+				return runForget(cmd.Context(), cmd.OutOrStdout(), mutation)
+			}
+
 			return runReclaim(cmd.Context(), cmd.OutOrStdout(), expiredOnly)
 		},
 	}
 
 	cmd.Flags().Bool(flagExpiredOnly, false, expiredOnlyUsage)
+	cmd.Flags().String(flagForget, "", forgetUsage)
+	cmd.MarkFlagsMutuallyExclusive(flagExpiredOnly, flagForget)
 
 	return cmd
 }
@@ -121,10 +155,24 @@ func runReclaim(ctx context.Context, out io.Writer, expiredOnly bool) error {
 		time.Now().UTC(),
 		expiredOnly,
 	)
+	// Opening the workspace has already reverted what had expired. What it
+	// could not revert is still outstanding, so this sweep tried it again.
+	sweep.Results = append(work.Reconciled.Reverted(), sweep.Results...)
 	report(out, sweep)
 
 	if len(sweep.Results) == 0 {
 		note(out, msgNothing)
+	}
+	if sweep.Failed() {
+		note(out, msgForgetHint)
+	}
+	damage := sweep.Damage
+	if !expiredOnly && errors.Is(damage, journal.ErrDamaged) {
+		aside, err := run.SetAside(ctx, work.Journal)
+		if aside != "" {
+			note(out, fmt.Sprintf(msgSetAside, aside))
+		}
+		damage = errors.Join(damage, err)
 	}
 	fmt.Fprintln(out)
 
@@ -132,7 +180,59 @@ func runReclaim(ctx context.Context, out io.Writer, expiredOnly bool) error {
 		return run.ErrRevertFailed
 	}
 
-	return sweep.Damage
+	return damage
+}
+
+// runForget opens the workspace the way every command does, so an expired fault
+// has been tried once more before khaos gives up on it.
+func runForget(ctx context.Context, out io.Writer, mutation string) error {
+	work, err := workspace.OpenExclusive(ctx)
+	if err != nil {
+		return err
+	}
+	defer work.Close()
+
+	fmt.Fprintln(out)
+	report(out, work.Reconciled)
+
+	forgotten, err := run.Forget(ctx, work.Journal, mutation)
+	if err != nil {
+		return err
+	}
+
+	event(out, markOK, theme.StatusWarn, fmt.Sprintf(
+		msgForgotten,
+		forgotten.Kind,
+		forgotten.TargetName,
+		forgotten.MutationID,
+	))
+	if left := inject.LeftBehind(forgotten); left != "" {
+		note(out, left)
+	}
+	fmt.Fprintln(out)
+
+	return nil
+}
+
+// warnLeftBehind writes plain text, because nothing strips color from stderr.
+func warnLeftBehind(out io.Writer, work *workspace.Workspace) {
+	for _, reverted := range work.Reconciled.Reverted() {
+		record := reverted.Record
+		fmt.Fprintf(out, warnRevertedFormat, record.Kind, record.TargetName)
+		if record.Detail != "" {
+			fmt.Fprintf(out, warnDetailFormat, record.Detail)
+		}
+	}
+
+	for _, record := range work.Elsewhere() {
+		fmt.Fprintf(
+			out,
+			warnElsewhereFormat,
+			journal.ShortDaemon(record.Daemon),
+			record.Kind,
+			record.TargetName,
+		)
+	}
 }
 
 func runReap(ctx context.Context, out io.Writer, interval time.Duration) error {
@@ -217,9 +317,10 @@ func report(out io.Writer, sweep run.Sweep) {
 				markError,
 				theme.StatusError,
 				fmt.Sprintf(
-					faultFormat,
+					owedFormat,
 					result.Record.Kind,
 					result.Record.TargetName,
+					result.Record.MutationID,
 					result.Err,
 				),
 			)
@@ -237,6 +338,7 @@ func report(out io.Writer, sweep run.Sweep) {
 				result.Record.LeaseID,
 			),
 		)
+		remainder(out, result.Record)
 	}
 
 	if sweep.Succeeded() > 0 {

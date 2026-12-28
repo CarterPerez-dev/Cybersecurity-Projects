@@ -22,7 +22,7 @@ import (
 // check that catches it, each mode names the checks it still performs, and the
 // cell is the conjunction. A table of observed results would pass no matter
 // what the client did; this one disagrees with the client whenever either the
-// reasoning or the implementation is wrong, and both have been.
+// reasoning or the implementation is wrong.
 
 // guard is the check a trap can only be caught by.
 type guard int
@@ -34,9 +34,6 @@ const (
 	// leaf into the root pool makes it a trusted anchor, and crypto/x509 does
 	// not check the signature on a certificate it already trusts, so a SHA-1
 	// leaf sails through while an expired one still does not.
-	//
-	// The matrix found that: sha1-signature was the only chain fault
-	// TrustPresentedCA accepted, which is what forced this split.
 	byAnchor guard = iota
 
 	// byLeaf is a defect in the LEAF itself, which no amount of trusting the
@@ -61,9 +58,8 @@ const (
 	// carries the answer decides who can see it, so these are three guards
 	// rather than one.
 	//
-	// byCRLStatus is carried by the revocation list, which even a
-	// staple-trusting client goes on to consult. byStapledStatus is carried by
-	// the stapled response, which that client accepts without reading.
+	// byCRLStatus is carried by the revocation list, and byStapledStatus by the
+	// stapled response, which a staple-trusting client accepts without reading.
 	// byStapledAmbiguity is a stapled "unknown", invisible to the same client
 	// and also waved through by a soft-failing one.
 	byCRLStatus
@@ -71,20 +67,20 @@ const (
 	byStapledAmbiguity
 
 	// The remaining revocation guards are one per CHECK, not one per channel,
-	// because the modes break different checks on different channels and a
-	// single quality guard got four cells wrong. LooseOCSPParse breaks OCSP
-	// binding and leaves CRL freshness intact; NoCRLFreshness is the mirror
-	// image. Lumping them together predicted that each would accept both
-	// faults, and the matrix refused each prediction.
+	// because the modes break different checks on different channels.
+	// LooseOCSPParse breaks OCSP binding and leaves CRL freshness intact;
+	// NoCRLFreshness is the mirror image. A single guard for both would predict
+	// that each mode accepts both faults.
 	byCRLFreshness
 	byOCSPFreshness
 	byOCSPBinding
 	byOCSPSignature
 	byStapleValidity
 
-	// byAvailability is an answer that could not be obtained at all, which only
-	// a hard-failing client treats as a refusal.
-	byAvailability
+	// An answer that could not be obtained at all, which only a client that
+	// wanted it and fails hard treats as a refusal.
+	byCRLAvailability
+	byOCSPAvailability
 
 	byReading
 
@@ -104,8 +100,7 @@ func catches(mode tlsclient.Mode, by guard) bool {
 		// signature. Adding the served certificates to the root pool lets the
 		// leaf anchor ITSELF, and crypto/x509 then never consults the chain
 		// above it, so an expired intermediate and a CA-level key-usage
-		// constraint go unexamined along with the signature. Measured: those
-		// two were the cells that refused this prediction.
+		// constraint go unexamined along with the signature.
 		return mode != tlsclient.SkipVerify &&
 			mode != tlsclient.TrustPresentedCA
 
@@ -129,29 +124,24 @@ func catches(mode tlsclient.Mode, by guard) bool {
 			mode != tlsclient.NoKeyUsagePolicy
 
 	case byCRLStatus:
-		return asks(mode)
+		return readsLists(mode)
 
 	case byStapledStatus:
-		return asks(mode) && mode != tlsclient.TrustStaple
+		return readsOCSP(mode) && mode != tlsclient.TrustStaple
 
 	case byStapledAmbiguity:
-		return asks(mode) &&
+		return readsOCSP(mode) &&
 			mode != tlsclient.TrustStaple &&
 			mode != tlsclient.SoftFailOCSP
 
 	case byCRLFreshness:
-		// Caught by anyone who asks and compares the list's window against the
-		// clock. TrustStaple still gets here, because a staple answers about
-		// OCSP and the CRL is consulted afterwards.
-		return asks(mode) &&
-			mode != tlsclient.StaleAccepted &&
-			mode != tlsclient.NoCRLFreshness
+		return readsLists(mode) && mode != tlsclient.NoCRLFreshness
 
 	case byOCSPFreshness:
 		// NOT excluded for SoftFailOCSP: a stale response is an answer that was
 		// obtained, so there is nothing to soft-fail over, and the client
 		// refuses it on freshness like any other.
-		return asks(mode) &&
+		return readsOCSP(mode) &&
 			mode != tlsclient.StaleAccepted &&
 			mode != tlsclient.TrustStaple
 
@@ -159,20 +149,29 @@ func catches(mode tlsclient.Mode, by guard) bool {
 		// SoftFailOCSP is excluded here and not above, because an unbound
 		// response fails to PARSE, which is indistinguishable from not having
 		// got one, and that is exactly what a soft-failing client proceeds on.
-		return asks(mode) &&
+		return readsOCSP(mode) &&
 			mode != tlsclient.LooseOCSPParse &&
 			mode != tlsclient.TrustStaple &&
 			mode != tlsclient.SoftFailOCSP
 
-	case byOCSPSignature, byStapleValidity:
-		return asks(mode) &&
+	case byOCSPSignature:
+		return readsOCSP(mode) &&
 			mode != tlsclient.TrustStaple &&
 			mode != tlsclient.SoftFailOCSP
 
-	case byAvailability:
-		return mode != tlsclient.SkipVerify &&
-			mode != tlsclient.NoRevocationCheck &&
-			mode != tlsclient.SoftFailOCSP
+	case byStapleValidity:
+		// The peer callback is handed certificates and no staple, so a policy
+		// in it asks the responder instead, and the responder is honest here.
+		return readsOCSP(mode) &&
+			mode != tlsclient.TrustStaple &&
+			mode != tlsclient.SoftFailOCSP &&
+			mode != tlsclient.PolicyInPeerCallback
+
+	case byCRLAvailability:
+		return readsLists(mode) && mode != tlsclient.SoftFailCRL
+
+	case byOCSPAvailability:
+		return readsOCSP(mode) && mode != tlsclient.SoftFailOCSP
 
 	case byReading:
 		return mode != tlsclient.DialOnly
@@ -191,6 +190,22 @@ func catches(mode tlsclient.Mode, by guard) bool {
 func asks(mode tlsclient.Mode) bool {
 	return mode != tlsclient.SkipVerify &&
 		mode != tlsclient.NoRevocationCheck
+}
+
+// A mode with its mistake in one source of answers reads no other, because one
+// good answer from there would make it right to go on.
+func readsOCSP(mode tlsclient.Mode) bool {
+	return asks(mode) &&
+		mode != tlsclient.SoftFailCRL &&
+		mode != tlsclient.NoCRLFreshness
+}
+
+func readsLists(mode tlsclient.Mode) bool {
+	return asks(mode) &&
+		mode != tlsclient.SoftFailOCSP &&
+		mode != tlsclient.StaleAccepted &&
+		mode != tlsclient.LooseOCSPParse &&
+		mode != tlsclient.TrustStaple
 }
 
 func guardFor(kind pki.Kind) guard {
@@ -263,8 +278,11 @@ func guardFor(kind pki.Kind) guard {
 	case pki.OCSPUnknown:
 		return byStapledAmbiguity
 
-	case pki.CRLUnreachable, pki.OCSPUnreachable, pki.OCSPTryLater:
-		return byAvailability
+	case pki.CRLUnreachable:
+		return byCRLAvailability
+
+	case pki.OCSPUnreachable, pki.OCSPTryLater:
+		return byOCSPAvailability
 
 	case pki.ClientCertExpired, pki.ClientCertAbsent:
 		return byReading
@@ -307,10 +325,19 @@ func dialName(kind pki.Kind) string {
 // should dial. One authority is reused across every mode for the same trap,
 // which is both faster and more honest: every mode judges the SAME served
 // chain, which is what makes the row a differential.
-func armed(t *testing.T, kind pki.Kind) (*pki.Authority, string) {
+func armed(
+	t *testing.T,
+	kind pki.Kind,
+	edits ...func(*pki.Config),
+) (*pki.Authority, string) {
 	t.Helper()
 
-	a, err := pki.New(pki.Config{Host: host})
+	config := pki.Config{Host: host}
+	for _, edit := range edits {
+		edit(&config)
+	}
+
+	a, err := pki.New(config)
 	if err != nil {
 		t.Fatalf("build an authority: %v", err)
 	}
@@ -423,6 +450,8 @@ func TestEveryTrapAgainstEveryReferenceClient(t *testing.T) {
 		kind := pki.Kind(name)
 
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			a, addr := armed(t, kind)
 			by := guardFor(kind)
 

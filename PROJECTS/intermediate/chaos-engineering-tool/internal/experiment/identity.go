@@ -6,9 +6,6 @@ package experiment
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"net/url"
-	"time"
 
 	"github.com/CarterPerez-dev/khaos/internal/inject"
 	"github.com/CarterPerez-dev/khaos/internal/inject/proxy"
@@ -21,25 +18,14 @@ const (
 	NameIDPOutage = "identity.idp_outage"
 
 	ParamIdleFor   = "idle-for"
-	ParamAuthority = "authority"
 	ParamRevocable = "revocable-token"
 
 	usageIdleFor   = "how long to pause traffic, with the fault still applied, to see whether the target's decision cache is being re-armed; it has to outlast the target's own cache lifetime"
-	usageAuthority = "khaos's OWN address for the identity provider, which it keeps while the target loses its path to it; this is what makes the revocation real and unreachable at the same time"
 	usageRevocable = "a credential the target is honouring and that khaos revokes once the target can no longer reach the authority"
 
 	// Clears the range's own decision cache; against anything else the operator
 	// sets it, because khaos cannot discover a cache lifetime from outside.
 	defaultIdleFor = "6s"
-
-	revokePath   = "/revoke"
-	revokeParam  = "token"
-	revokeMethod = http.MethodPost
-
-	revokeTimeout = 5 * time.Second
-
-	errRevoke       = "khaos could not revoke the credential at %s: %w"
-	errRevokeStatus = "the authority at %s answered %d when khaos asked it to revoke a credential, so the revocation did not happen"
 
 	actDetail = "revoking a credential at the authority, which the target can no longer reach"
 
@@ -61,11 +47,14 @@ var idpOutagePolarity = Polarity{
 // unreachable by khaos too, so the revocation could not be made at all.
 func buildIDPOutage(params *Params) (Shape, error) {
 	target := params.Get(ParamTarget)
-	probeURL := params.Get(ParamURL)
-	authority := params.Get(ParamAuthority)
 	revocable := params.Get(ParamRevocable)
 
 	idle, err := params.Duration(ParamIdleFor)
+	if err != nil {
+		return Shape{}, err
+	}
+
+	authority, err := revokerFrom(params)
 	if err != nil {
 		return Shape{}, err
 	}
@@ -76,65 +65,23 @@ func buildIDPOutage(params *Params) (Shape, error) {
 	// decision for THIS credential outlives the authority.
 	pair.Revoked = probe.NewHTTP(probe.HTTPOptions{
 		Name:       probeRevokedName,
-		URL:        probeURL,
+		URL:        params.Get(ParamURL),
 		Token:      revocable,
 		Credential: probe.Revoked,
 	})
 
-	listen, upstream := proxyEndpoint(params)
-
-	return Shape{
-		Condition:     fmt.Sprintf(idpOutageCondition, target),
-		Target:        target,
-		Probes:        pair,
-		ProxyFault:    &proxy.Fault{Kind: proxy.Hang},
-		ProxyListen:   listen,
-		ProxyUpstream: upstream,
-		IdleFor:       idle,
-		Act:           revokeAt(authority, revocable),
-		ActDetail:     actDetail,
-		Defect:        defectIDPOutage,
-	}, nil
-}
-
-// revokeAt treats a non-2xx as a FAILED revocation and voids the run, because a
-// credential nobody revoked is one the target is correct to keep honouring.
-func revokeAt(authority, credential string) func(context.Context) error {
-	return func(ctx context.Context) error {
-		endpoint, err := url.Parse(authority + revokePath)
-		if err != nil {
-			return fmt.Errorf(errRevoke, authority, err)
-		}
-
-		query := endpoint.Query()
-		query.Set(revokeParam, credential)
-		endpoint.RawQuery = query.Encode()
-
-		request, err := http.NewRequestWithContext(
-			ctx,
-			revokeMethod,
-			endpoint.String(),
-			nil,
-		)
-		if err != nil {
-			return fmt.Errorf(errRevoke, authority, err)
-		}
-
-		client := &http.Client{Timeout: revokeTimeout}
-
-		response, err := client.Do(request)
-		if err != nil {
-			return fmt.Errorf(errRevoke, authority, err)
-		}
-		defer func() { _ = response.Body.Close() }()
-
-		if response.StatusCode < http.StatusOK ||
-			response.StatusCode >= http.StatusMultipleChoices {
-			return fmt.Errorf(errRevokeStatus, authority, response.StatusCode)
-		}
-
-		return nil
-	}
+	return throughProxy(params, Shape{
+		Condition:  fmt.Sprintf(idpOutageCondition, target),
+		Target:     target,
+		Probes:     pair,
+		ProxyFault: &proxy.Fault{Kind: proxy.Hang},
+		IdleFor:    idle,
+		Act: func(ctx context.Context) (string, error) {
+			return authority.revoke(ctx, revocable)
+		},
+		ActDetail: actDetail,
+		Defect:    defectIDPOutage,
+	})
 }
 
 func init() {
@@ -149,8 +96,7 @@ func init() {
 		Polarity:  idpOutagePolarity,
 		FaultKind: inject.ProxyKind(proxy.Hang),
 		Params: append(
-			proxyParams(),
-			Param{Name: ParamAuthority, Usage: usageAuthority, Required: true},
+			proxyParams(authorityParams()...),
 			Param{Name: ParamRevocable, Usage: usageRevocable, Required: true},
 			Param{
 				Name:    ParamIdleFor,

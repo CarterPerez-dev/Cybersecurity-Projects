@@ -92,6 +92,61 @@ func TestASecondAcquireIsRefused(t *testing.T) {
 	}
 }
 
+func TestOnlyALockNobodyHoldsIsDiscarded(t *testing.T) {
+	path := lockPath(t)
+	if err := Discard(path); err != nil {
+		t.Fatalf("there is no such file, and that is an error: %v", err)
+	}
+
+	held, err := Acquire(path)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := Discard(path); !errors.Is(err, ErrHeld) {
+		t.Fatalf("got %v, want ErrHeld", err)
+	}
+	if _, err := Acquire(path); !errors.Is(err, ErrHeld) {
+		t.Fatalf("a second holder was let in beside the first: %v", err)
+	}
+
+	if err := held.Release(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if err := Discard(path); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the file is still there: %v", err)
+	}
+}
+
+// A lock on a file that has left its path excludes nobody, because the next
+// process makes a new file there and locks that.
+func TestALockTakenOnADiscardedFileIsNotTheLock(t *testing.T) {
+	path := lockPath(t)
+	overtaken, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, fileMode)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = overtaken.Close() }()
+	if err := Discard(path); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+
+	if err := claim(overtaken, path); !errors.Is(err, errDiscarded) {
+		t.Fatalf("got %v, want errDiscarded", err)
+	}
+
+	held, err := Acquire(path)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer func() { _ = held.Release() }()
+	if err := claim(overtaken, path); err == nil {
+		t.Fatal("two processes hold the lock, each on a file of its own")
+	}
+}
+
 func TestTheRefusalNamesTheHoldingProcessAndTheFix(t *testing.T) {
 	path := lockPath(t)
 	holder := holderProcess(t, path)

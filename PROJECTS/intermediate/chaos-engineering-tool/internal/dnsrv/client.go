@@ -24,14 +24,27 @@ const (
 
 	controlTimeout = 5 * time.Second
 
+	// A reply holds the zone and a count for each container and each name it
+	// looked up. A /24 full of containers that use two hundred names fits.
+	controlReplyLimit = 4 << 20
+
 	errControlStatus = "%w: %s answered %s"
 	errControlCall   = "reach the resolver's control surface at %s: %w"
 	errExchange      = "ask %s for %s over %s: %w"
 	errDecode        = "decode the resolver's reply from %s: %w"
+	errReplySize     = "%w: %s answered more than %d bytes"
 )
 
 var ErrControlRefused = errors.New(
 	"the resolver's control surface refused this request",
+)
+
+var ErrReplyTooLarge = errors.New(
+	"the resolver's reply is larger than khaos will read",
+)
+
+var ErrOldResolver = errors.New(
+	"this chaos resolver was started by an older khaos and cannot shorten the lifetime of its answers, which this fault is measured against. Start it again with `khaos resolver down` and `khaos resolver up`, which need the --network and --zone it was started with, or with `khaos range up` if it belongs to the range",
 )
 
 // Client talks to a resolver running in a container. Both addresses are the
@@ -89,8 +102,32 @@ func (c *Client) Rotate(
 	return c.call(ctx, http.MethodPost, PathRotate, body)
 }
 
-func (c *Client) Disarm(ctx context.Context) (Stats, error) {
-	return c.call(ctx, http.MethodPost, PathDisarm, nil)
+// Disarm leaves the reply unread. The fault is gone once the resolver has
+// accepted the request, and a revert must not fail over what comes after that.
+func (c *Client) Disarm(ctx context.Context) error {
+	response, err := c.send(ctx, http.MethodPost, PathDisarm, nil)
+	if err != nil {
+		return err
+	}
+	_ = response.Body.Close()
+
+	return nil
+}
+
+func (c *Client) Prepare(ctx context.Context, trap Trap) error {
+	if err := c.Disarm(ctx); err != nil || trap.HonestTTL == 0 {
+		return err
+	}
+
+	state, err := c.Arm(ctx, trap.Before())
+	if err != nil {
+		return err
+	}
+	if state.HonestTTL != trap.HonestTTL {
+		return ErrOldResolver
+	}
+
+	return nil
 }
 
 func (c *Client) State(ctx context.Context) (Stats, error) {
@@ -126,50 +163,81 @@ func (c *Client) call(
 	path string,
 	body []byte,
 ) (Stats, error) {
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
+	response, err := c.send(ctx, method, path, body)
+	if err != nil {
+		return Stats{}, err
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	var stats Stats
+	if err := decode(response.Body, path, &stats); err != nil {
+		return Stats{}, err
 	}
 
+	return stats, nil
+}
+
+func (c *Client) send(
+	ctx context.Context,
+	method string,
+	path string,
+	body []byte,
+) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(
 		ctx,
 		method,
 		c.Control+path,
-		reader,
+		bytes.NewReader(body),
 	)
 	if err != nil {
-		return Stats{}, err
+		return nil, err
 	}
 	request.Header.Set(NonceHeader, c.Nonce)
 
+	return c.do(request)
+}
+
+// do returns only a reply that carries out the request, for the caller to close.
+func (c *Client) do(request *http.Request) (*http.Response, error) {
 	response, err := c.client().Do(request)
 	if err != nil {
-		return Stats{}, fmt.Errorf(errControlCall, c.Control+path, err)
+		return nil, fmt.Errorf(errControlCall, request.URL, err)
+	}
+	if response.StatusCode == http.StatusOK {
+		return response, nil
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	payload, err := io.ReadAll(
-		io.LimitReader(response.Body, controlBodyLimit),
-	)
+	refusal, err := io.ReadAll(io.LimitReader(response.Body, controlBodyLimit))
 	if err != nil {
-		return Stats{}, err
+		return nil, err
 	}
 
-	if response.StatusCode != http.StatusOK {
-		return Stats{}, fmt.Errorf(
-			errControlStatus,
-			ErrControlRefused,
-			path,
-			firstLine(payload, response.Status),
+	return nil, fmt.Errorf(
+		errControlStatus,
+		ErrControlRefused,
+		request.URL.Path,
+		firstLine(refusal, response.Status),
+	)
+}
+
+// decode reads one byte past the limit to tell a reply that is too long from
+// one that is broken.
+func decode(body io.Reader, path string, into any) error {
+	payload, err := io.ReadAll(io.LimitReader(body, controlReplyLimit+1))
+	if err != nil {
+		return err
+	}
+	if len(payload) > controlReplyLimit {
+		return fmt.Errorf(
+			errReplySize, ErrReplyTooLarge, path, controlReplyLimit,
 		)
 	}
-
-	var stats Stats
-	if err := json.Unmarshal(payload, &stats); err != nil {
-		return Stats{}, fmt.Errorf(errDecode, path, err)
+	if err := json.Unmarshal(payload, into); err != nil {
+		return fmt.Errorf(errDecode, path, err)
 	}
 
-	return stats, nil
+	return nil
 }
 
 func (c *Client) client() *http.Client {
@@ -194,11 +262,8 @@ type answer struct {
 func (a answer) addresses() []string {
 	out := make([]string, 0, len(a.records))
 	for _, rr := range a.records {
-		switch record := rr.(type) {
-		case *dns.A:
+		if record, ok := rr.(*dns.A); ok {
 			out = append(out, record.A.String())
-		case *dns.AAAA:
-			out = append(out, record.AAAA.String())
 		}
 	}
 	return out
@@ -309,29 +374,15 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 		return Health{}, err
 	}
 
-	response, err := c.client().Do(request)
-	if err != nil {
-		return Health{}, fmt.Errorf(errControlCall, c.Control+PathHealthz, err)
-	}
-	defer func() { _ = response.Body.Close() }()
-
-	payload, err := io.ReadAll(io.LimitReader(response.Body, controlBodyLimit))
+	response, err := c.do(request)
 	if err != nil {
 		return Health{}, err
 	}
-
-	if response.StatusCode != http.StatusOK {
-		return Health{}, fmt.Errorf(
-			errControlStatus,
-			ErrControlRefused,
-			PathHealthz,
-			firstLine(payload, response.Status),
-		)
-	}
+	defer func() { _ = response.Body.Close() }()
 
 	var health Health
-	if err := json.Unmarshal(payload, &health); err != nil {
-		return Health{}, fmt.Errorf(errDecode, PathHealthz, err)
+	if err := decode(response.Body, PathHealthz, &health); err != nil {
+		return Health{}, err
 	}
 
 	return health, nil

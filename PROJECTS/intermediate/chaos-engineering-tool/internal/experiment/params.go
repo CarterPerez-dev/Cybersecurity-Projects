@@ -46,6 +46,9 @@ type Params struct {
 	values map[string]string
 	read   map[string]bool
 	stray  map[string]bool
+
+	// timing is for a builder that mints a credential the run replays.
+	timing Timing
 }
 
 func Bind(declared []Param, supplied map[string]string) (*Params, error) {

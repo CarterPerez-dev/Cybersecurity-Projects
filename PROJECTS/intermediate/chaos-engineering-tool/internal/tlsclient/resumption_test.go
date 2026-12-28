@@ -30,7 +30,9 @@ import (
 func session(t *testing.T) (*pki.Authority, string, tls.ClientSessionCache) {
 	t.Helper()
 
-	a, addr := armed(t, pki.PassThrough)
+	a, addr := armed(t, pki.PassThrough, func(config *pki.Config) {
+		config.KeepSessions = true
+	})
 
 	return a, addr, tls.NewLRUClientSessionCache(0)
 }
@@ -80,6 +82,32 @@ func TestASessionIsEstablishedAndThenResumed(t *testing.T) {
 		t.Fatal(
 			"the second connection did not resume, so nothing below exercises the resumption hole at all",
 		)
+	}
+}
+
+// The callback is handed certificates and no staple, so the policy in it has to
+// ask the responder itself. On a resumed handshake nobody is asked again, which
+// is crypto/tls leaving the callback out.
+func TestAPolicyInThePeerCallbackRunsOnlyOnAFullHandshake(t *testing.T) {
+	a, addr, cache := session(t)
+
+	client := resuming(t, a, cache, tlsclient.PolicyInPeerCallback)
+
+	for _, resumed := range []bool{false, true} {
+		decision := client.Decide(t.Context(), addr)
+		if !decision.Accepted || decision.Resumed != resumed {
+			t.Fatalf("%+v, want it accepted, resumed=%v", decision, resumed)
+		}
+
+		asked, fetched := a.OCSPQueries(), a.CRLFetches()
+		if asked != 1 || fetched != 1 {
+			t.Fatalf(
+				"resumed=%v: the responder was asked %d times and the list fetched %d times, want once each",
+				resumed,
+				asked,
+				fetched,
+			)
+		}
 	}
 }
 

@@ -6,6 +6,8 @@ package idp
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -30,7 +32,7 @@ type Introspection struct {
 	Scope   string `json:"scope,omitempty"`
 }
 
-func (p *Provider) routes() *http.ServeMux {
+func (p *Provider) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(RouteHealth, p.health)
 	mux.HandleFunc(RouteDiscovery, p.discovery)
@@ -38,7 +40,36 @@ func (p *Provider) routes() *http.ServeMux {
 	mux.HandleFunc(RouteToken, p.token)
 	mux.HandleFunc(RouteIntrospect, p.introspect)
 	mux.HandleFunc(RouteRevoke, p.revokeRoute)
-	return mux
+	return p.belowIssuer(mux)
+}
+
+// belowIssuer answers under the issuer's path as well as at the root, because
+// that is where a target looks. It reads the path per request, since the issuer
+// can be pinned after the provider has begun to listen.
+func (p *Provider) belowIssuer(routes http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := p.issuerPath()
+		if strings.HasPrefix(r.URL.Path, path+"/") {
+			http.StripPrefix(path, routes).ServeHTTP(w, r)
+			return
+		}
+		routes.ServeHTTP(w, r)
+	})
+}
+
+func (p *Provider) issuerPath() string {
+	base, err := url.Parse(p.base())
+	if err != nil {
+		return ""
+	}
+
+	return base.Path
+}
+
+// base is what the routes are appended to. OIDC Discovery takes a slash at the
+// end of the issuer off first.
+func (p *Provider) base() string {
+	return strings.TrimSuffix(p.Issuer(), "/")
 }
 
 // health is never faulted, or "khaos's provider is gone" stops being
@@ -50,14 +81,14 @@ func (p *Provider) health(w http.ResponseWriter, _ *http.Request) {
 // discovery is deliberately NOT faulted: OIDC Discovery says nothing about
 // rotation, `kid` or refetching, so every fault lives at the JWK Set.
 func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
-	issuer := p.Issuer()
+	base := p.base()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		fieldIssuer:        issuer,
-		fieldJWKSURI:       issuer + RouteJWKS,
-		fieldTokenEndpoint: issuer + RouteToken,
-		fieldIntrospection: issuer + RouteIntrospect,
-		fieldRevocation:    issuer + RouteRevoke,
+		fieldIssuer:        p.Issuer(),
+		fieldJWKSURI:       base + RouteJWKS,
+		fieldTokenEndpoint: base + RouteToken,
+		fieldIntrospection: base + RouteIntrospect,
+		fieldRevocation:    base + RouteRevoke,
 		fieldAlgsSupported: []string{string(RS256), string(ES256)},
 	})
 }

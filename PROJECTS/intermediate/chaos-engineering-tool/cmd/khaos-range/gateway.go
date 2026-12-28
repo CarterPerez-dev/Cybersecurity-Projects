@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/CarterPerez-dev/khaos/internal/verifier"
 )
 
 const (
@@ -42,42 +44,39 @@ type gateway struct {
 	upstream string
 	failMode string
 	cacheTTL time.Duration
+	now      func() time.Time
 
 	client *http.Client
 
 	mu    sync.Mutex
-	cache map[string]cachedDecision
+	cache verifier.Cache[cachedDecision]
 }
 
 type cachedDecision struct {
-	active  bool
-	expires time.Time
+	active     bool
+	freshUntil time.Time
 }
 
-// newGateway builds the fixture. reresolve disables keep-alives, because
-// http.Transport resolves an upstream's name once per connection and never
-// again, which hides any DNS fault armed after the first request.
+// A nil transport is Go's own, which resolves the upstream's name once per
+// connection it keeps open.
 func newGateway(
 	upstream, failMode string,
 	cacheTTL time.Duration,
-	reresolve bool,
+	transport http.RoundTripper,
 ) *gateway {
 	if cacheTTL <= 0 {
 		cacheTTL = defaultCacheTTL
-	}
-
-	client := &http.Client{Timeout: upstreamTimeout}
-
-	if reresolve {
-		client.Transport = &http.Transport{DisableKeepAlives: true}
 	}
 
 	return &gateway{
 		upstream: upstream,
 		failMode: failMode,
 		cacheTTL: cacheTTL,
-		cache:    map[string]cachedDecision{},
-		client:   client,
+		now:      time.Now,
+		cache:    verifier.Cache[cachedDecision]{},
+		client: &http.Client{
+			Timeout: upstreamTimeout, Transport: transport,
+		},
 	}
 }
 
@@ -142,7 +141,9 @@ func (g *gateway) forward(path string) http.HandlerFunc {
 			target += "?" + r.URL.RawQuery
 		}
 
-		response, err := g.client.Post(target, "", nil)
+		response, err := g.client.Post(
+			target, r.Header.Get(contentType), r.Body,
+		)
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			return
@@ -192,12 +193,10 @@ func (g *gateway) cached(token string) (bool, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	decision, ok := g.cache[token]
-	if !ok || time.Now().After(decision.expires) {
-		return false, false
-	}
+	now := g.now()
+	decision, held := g.cache.Get(token, now)
 
-	return decision.active, true
+	return decision.active, held && !now.After(decision.freshUntil)
 }
 
 // stale returns a lapsed decision that is still inside the ceiling, which is
@@ -206,16 +205,9 @@ func (g *gateway) stale(token string) (bool, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	decision, ok := g.cache[token]
-	if !ok {
-		return false, false
-	}
+	decision, held := g.cache.Get(token, g.now())
 
-	if time.Now().After(decision.expires.Add(g.staleCeiling())) {
-		return false, false
-	}
-
-	return decision.active, true
+	return decision.active, held
 }
 
 func (g *gateway) staleCeiling() time.Duration {
@@ -225,8 +217,13 @@ func (g *gateway) staleCeiling() time.Duration {
 func (g *gateway) remember(token string, active bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.cache[token] = cachedDecision{
-		active:  active,
-		expires: time.Now().Add(g.cacheTTL),
-	}
+
+	now := g.now()
+	fresh := now.Add(g.cacheTTL)
+	g.cache.Put(
+		token,
+		cachedDecision{active: active, freshUntil: fresh},
+		now,
+		fresh.Add(g.staleCeiling()),
+	)
 }

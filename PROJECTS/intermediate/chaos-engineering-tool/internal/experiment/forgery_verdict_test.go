@@ -126,11 +126,10 @@ func TestOneAcceptedForgedCredentialIsAConclusiveFinding(t *testing.T) {
 		)
 	}
 
-	// The evidence claim lives in the per-trap CONFIRM line, not in this reason.
-	// The shared reason used to assert that khaos had read the credential back
-	// off the provider, which is true of the ten forgery traps and false of
-	// `identity.jwks_unreachable`, whose confirmed observable is the key set
-	// answering non-200 and which never inspects the credential at all.
+	// The evidence claim lives in the per-trap CONFIRM line, not in this reason,
+	// because the traps do not share one: ten of them read the credential back
+	// off the provider, and `identity.jwks_unreachable` confirms that the key
+	// set answers non-200 and never inspects the credential at all.
 	if observation.ConfirmMethod == "" {
 		t.Fatal(
 			"the run records no confirmation method, so nothing says how khaos established " +
@@ -288,23 +287,17 @@ func TestTheTwoForgedGuardsDoNotFireOnEachOthersExpectation(t *testing.T) {
 		MinimumToClaimClosed,
 	)
 
-	if _, unmet := baselineUnmet(
-		acceptedThroughout,
-		probe.ExpectAccepted,
-		true,
-		nil,
-	); unmet {
+	if _, unmet := baselineUnmet(Observation{
+		Baseline: acceptedThroughout, ForgedBaseline: probe.ExpectAccepted,
+	}); unmet {
 		t.Error(
 			"ExpectAccepted voided a baseline where the forged stream WAS accepted",
 		)
 	}
 
-	if _, unmet := baselineUnmet(
-		rejectedThroughout,
-		probe.ExpectRejected,
-		true,
-		nil,
-	); unmet {
+	if _, unmet := baselineUnmet(Observation{
+		Baseline: rejectedThroughout, ForgedBaseline: probe.ExpectRejected,
+	}); unmet {
 		t.Error(
 			"ExpectRejected voided a baseline where the forged stream WAS rejected",
 		)
@@ -315,9 +308,9 @@ func TestAnAbsentForgedStreamIsAllowedOnlyWhenNotRequired(t *testing.T) {
 	bare := window(probe.Accepted, probe.Rejected, "", "", MinimumToClaimClosed)
 
 	for _, expect := range []probe.Expectation{"", probe.ExpectAccepted, probe.ExpectRejected} {
-		if _, unmet := baselineUnmet(
-			bare, expect, true, nil,
-		); unmet != (expect != "") {
+		if _, unmet := baselineUnmet(Observation{
+			Baseline: bare, ForgedBaseline: expect,
+		}); unmet != (expect != "") {
 			t.Errorf(
 				"missing forged stream handled incorrectly under expectation %q",
 				expect,
@@ -327,8 +320,8 @@ func TestAnAbsentForgedStreamIsAllowedOnlyWhenNotRequired(t *testing.T) {
 }
 
 // A forged acceptance and a monotonic leak in the same run are two different
-// observations, and both get stated. Returning on the first one dropped the
-// other from a run where both were true.
+// observations, and both get stated. Returning on the first one would drop the
+// other from a run where both are true.
 func TestEveryStreamThatLeakedIsStated(t *testing.T) {
 	observation := forgeryObservation(
 		window(
@@ -408,9 +401,6 @@ func TestAForgedFindingAloneDoesNotAskForTheIdlenessDiscriminator(
 // does not know khaos's keys, which khaos regenerates every run. The generic
 // refusal says the target was not serving, which sends an operator to look at a
 // service that is fine.
-//
-// Measured against the range's forever-cache gateway: a second consecutive run
-// could not establish a baseline, and nothing in the output said why.
 func TestTheIdentityTierSaysWhyItsOwnCredentialWasRefused(t *testing.T) {
 	refused := window(
 		probe.Rejected,
@@ -420,14 +410,16 @@ func TestTheIdentityTierSaysWhyItsOwnCredentialWasRefused(t *testing.T) {
 		MinimumToClaimClosed,
 	)
 
-	minted, unmet := baselineUnmet(refused, "", true, nil)
+	minted, unmet := baselineUnmet(Observation{
+		Baseline: refused, MintedByKhaos: true,
+	})
 	if !unmet {
 		t.Fatal(
 			"a baseline where khaos's own credential was never accepted was not voided",
 		)
 	}
 
-	operator, unmet := baselineUnmet(refused, "", false, nil)
+	operator, unmet := baselineUnmet(Observation{Baseline: refused})
 	if !unmet {
 		t.Fatal(
 			"a baseline where the operator's credential was never accepted was not voided",
@@ -459,7 +451,7 @@ func TestTheIdentityTierSaysWhyItsOwnCredentialWasRefused(t *testing.T) {
 	}
 }
 
-// Recovery is three-valued, and "not observed" is the state that used to lie.
+// Recovery is three-valued: one nobody observed is not a healthy one.
 func TestRecoveryDistinguishesUnobservedFromRecovered(t *testing.T) {
 	healthy := window(
 		probe.Accepted,
@@ -540,10 +532,9 @@ func TestAnUnobservedRecoveryIsWarnedAboutRatherThanAssumed(t *testing.T) {
 	}
 }
 
-// A required stream with no usable decisions cannot support a clean result.
-// Thirty valid acceptances and thirty invalid refusals used to clear the floor
-// while every forged probe failed, and the run reported that the target refused
-// a credential it was never successfully shown.
+// A required stream with no usable decisions cannot support a clean result,
+// however many acceptances and refusals the other two hold: the target was never
+// successfully shown the credential it would be said to refuse.
 func TestARequiredForgedStreamWithNoDecisionsCannotReportHeld(t *testing.T) {
 	baseline := window(
 		probe.Accepted,

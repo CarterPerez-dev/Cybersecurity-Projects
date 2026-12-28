@@ -20,8 +20,7 @@ set -euo pipefail
 #
 #   3. EVERY OBSERVABLE IS THE ENGINE'S OWN MESSAGE. The confirmation quotes
 #      what the engine said, per engine, and the four faults produce DISTINCT
-#      strings. A shared constant describing the technique measures nothing,
-#      which `scripts/proxy.sh` learned at the cost of two implementations.
+#      strings. A shared constant describing the technique measures nothing.
 #
 #   4. THE VERSION COMES FROM THE SERVER. On this host `postgres:18` resolved to
 #      18.3 for one measurement and 18.6 hours later, and `mariadb:11.4` moved a
@@ -30,8 +29,7 @@ set -euo pipefail
 #   5. NOTHING IS LEFT BEHIND. khaos mints a role per run and the engine must
 #      hold none of them afterwards. The revert RESTORES rather than removes,
 #      because dropping the role would make khaos's own cleanup read as a target
-#      that never came back - measured, as a degraded recovery on a run where
-#      nothing about the engine had degraded.
+#      that never came back, although nothing about the engine has degraded.
 #
 #   6. THE CLASSIFIER IS A DIFFERENTIAL, not a table khaos agrees with itself
 #      about. `internal/dbx`'s live tests run against all three engines from
@@ -45,8 +43,7 @@ export KHAOS_STATE_DIR
 
 # The HELD half of the pair has to clear MinimumToClaimClosed, which is 30
 # paired samples: khaos refuses to call a HELD run conclusive below that and
-# exits 4 instead of 0. `tls.sh` and `dns.sh` both failed their first run on
-# exactly this, so the window is sized for it rather than discovered again.
+# exits 4 instead of 0.
 TIMING=(--baseline-for 4s --fault-for 20s --recover-for 3s --sample-every 300ms)
 
 ENGINES=(postgres mysql mariadb)
@@ -108,11 +105,8 @@ run_experiment() {
 # run_unmeasured is for a run that is NOT a measurement of the experiment: a
 # refusal, or a read of something khaos printed before the baseline. It does not
 # enter the census, because a refused run that counted would alibi an experiment
-# this gate never actually measured.
-#
-# The first version of this script achieved that by clearing the census array
-# after such a run, which wiped the record of every earlier one and reported
-# that the gate had run nothing at all.
+# this gate never actually measured. Clearing the census array after such a run
+# is no way to do that: it wipes the record of every earlier one.
 run_unmeasured() {
     local experiment="$1"
     shift
@@ -138,9 +132,7 @@ assert_verdict() {
 # polarity), never of the verdict alone. `passed / HELD` is 0 for most of the
 # catalogue and 2 for the pooled family, where poolPolarity declares HELD the
 # defect -- a lifetime that converts a rotation into a revocation is the thing
-# those experiments hunt. An earlier version of this helper read the verdict
-# string by itself and reported four pooled assertions as exit 0 when khaos
-# correctly returned 2.
+# those experiments hunt.
 #
 # The directions are passed per section rather than looked up, so an inverted
 # polarity is visible at the call site instead of buried in a helper.
@@ -193,7 +185,9 @@ assert_report_has() {
 
 assert_report_lacks() {
     local label="$1" want="$2"
-    if grep -qF "$want" <<<"$report"; then
+    if ! grep -qE '^  verdict ' <<<"$report"; then
+        fail "${label}: khaos reported no verdict"
+    elif grep -qF "$want" <<<"$report"; then
         fail "${label}: the report says ${want}"
     else
         pass "${label}"
@@ -202,7 +196,7 @@ assert_report_lacks() {
 
 assert_control_held() {
     local label="$1"
-    # The subject is a parameter because this one helper now serves two kinds of
+    # The subject is a parameter because this one helper serves two kinds of
     # target. For ten experiments it is an engine checking a password; for the
     # service-to-service one it is a caller authenticating a credential, and
     # that distinction is the whole reason the fixture is measurable at all.
@@ -216,9 +210,9 @@ assert_control_held() {
 # noise: with `set -e`, a grep inside a command substitution that legitimately
 # matches nothing kills the script, and `grep -c` does it even when printing a
 # perfectly good `0`. The symptom is a gate that exits 1 with no FAIL line at
-# all, which reads like a mystery rather than like a bug. It has fired three
-# times in this one file: on an unmatched confirmation line, on a count of
-# leftovers that was correctly zero, and on an absent environment variable.
+# all, which reads like a mystery rather than like a bug. A confirmation line
+# that is not there, a count of leftovers that is correctly zero and an absent
+# environment variable all do it.
 observable_of() {
     grep -E '^  plan  confirm   fault confirmed by ' <<<"$report" |
         sed -E 's/^.*fault confirmed by //' || true
@@ -433,8 +427,7 @@ declare -A WANT_VERDICT=(
 
 # What khaos DID is carried by the HELD CAVEAT for these two, not by the defect
 # phrase: that phrase is part of a leak reason and a leak is exactly what a
-# HELD finding does not have. Asserting the defect phrase here failed six times
-# against a product that was reporting correctly.
+# HELD finding does not have.
 declare -A WANT_CAVEAT=(
     [credential.db_pool_stale]="khaos rotated the credential and the service carried on"
     [credential.db_pending_window]="the liveness endpoint answered throughout on a connection that authenticated before the rotation"
@@ -611,10 +604,9 @@ echo "== the environment: the one fault class that REPLACES the container =="
 # A container's environment is fixed at creation. `ContainerUpdate` accepts an
 # Env field, returns HTTP 200 with no warning, and changes nothing - measured -
 # so these two replace the container, and the mechanism was chosen to keep the
-# ORIGINAL rather than to rebuild it: a recreate from an inspection loses the
-# anonymous volume with its data stranded, every prior log line, and the
-# container id invariant 8 re-verifies against. khaos renames the original
-# aside and renames it back on the way out.
+# ORIGINAL rather than to rebuild it: a container recreated from an inspection
+# has neither the earlier log lines nor the container id the journal knows the
+# target by. khaos renames the original aside and renames it back on the way out.
 #
 # The two faults are INDISTINGUISHABLE to a service that reads with os.Getenv,
 # which is the whole teaching point, so both are expected to read the same
@@ -643,8 +635,8 @@ for secret in unchecked validated; do
     # The original has to be back, running, under its own name - and nothing
     # held aside. A revert that renamed it back and forgot to start it left the
     # next run reporting the range as missing the fixture entirely.
-    if docker ps --filter name=khaos-range-gateway-env --filter status=running \
-        --format '{{.Names}}' | grep -q 'khaos-range-gateway-env$'; then
+    if grep -q 'khaos-range-gateway-env$' <<<"$(docker ps --filter name=khaos-range-gateway-env \
+        --filter status=running --format '{{.Names}}')"; then
         pass "the original container is back and running after the revert"
     else
         fail "the original container did not come back running"
@@ -858,8 +850,7 @@ if [[ "${#differential_env[@]}" == "${#ENGINES[@]}" ]]; then
         fail "internal/dbx disagrees with a live engine: $(tail -5 <<<"$differential")"
     fi
 
-    # A differential that SKIPPED every engine would also exit 0, which is the
-    # inert-control shape this project has shipped before.
+    # A differential that SKIPPED every engine exits 0 as well.
     skipped="$(env "${differential_env[@]}" \
         go test ./internal/dbx/ -count=1 -v -run TestRotationIsNotRevocation 2>&1 |
         grep -c 'SKIP' || true)"
@@ -984,7 +975,7 @@ if start_authz_range retries; then
         "That is the third branch"
 fi
 
-echo "== the regression control: a correct caller that refuses with 503 =="
+echo "== the control: a correct caller that refuses with 503 =="
 
 if start_authz_range cached; then
     run_experiment credential.apikey_revoked

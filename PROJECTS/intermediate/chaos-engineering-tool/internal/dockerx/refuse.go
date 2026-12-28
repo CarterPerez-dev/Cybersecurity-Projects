@@ -232,11 +232,8 @@ func checkPrivileged(t Target, _ Guard) *Refusal {
 
 func checkDangerousCapability(t Target, _ Guard) *Refusal {
 	for _, capability := range t.Capabilities {
-		name := strings.TrimPrefix(
-			strings.ToUpper(strings.TrimSpace(capability)),
-			capPrefix,
-		)
-		if why, dangerous := dangerousCapabilities[name]; dangerous {
+		why, dangerous := dangerousCapabilities[capabilityName(capability)]
+		if dangerous {
 			return refuse(
 				PredicateDangerousCap,
 				t,

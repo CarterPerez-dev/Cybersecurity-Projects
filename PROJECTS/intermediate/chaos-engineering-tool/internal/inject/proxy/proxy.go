@@ -30,12 +30,13 @@ const (
 
 	SubjectProxy = "a fault proxy in front of a dependency under test"
 
-	probePayload = "GET / HTTP/1.1\r\nHost: khaos.confirm\r\nConnection: close\r\n\r\n"
-
-	// RESP, for a dependency that speaks it. Measured on redis:7.4-alpine:
-	// the HTTP payload above gets zero bytes and a close, while this gets
-	// `+PONG\r\n`, and the oracle needs bytes on the direct path.
-	ProbeRESP = "*1\r\n$4\r\nPING\r\n"
+	// What khaos says to a dependency to confirm a fault in front of it. The
+	// answer has to be longer than a truncation leaves of it, and the dependency
+	// has to close after it, or a slow close cannot be told from a connection
+	// that is simply kept. Measured on redis 7.4 and 8, which answer the RESP
+	// one with 38 bytes and the HTTP one with none.
+	ProbeHTTP = "GET / HTTP/1.1\r\nHost: khaos.confirm\r\nConnection: close\r\n\r\n"
+	ProbeRESP = "*2\r\n$4\r\nPING\r\n$26\r\nkhaos is testing this path\r\n*1\r\n$4\r\nQUIT\r\n"
 
 	observedHang      = "the dependency answers khaos directly but never through its proxy"
 	observedReset     = "the dependency answers khaos directly but resets through its proxy"
@@ -64,11 +65,8 @@ type Proxy struct {
 	listener net.Listener
 	state    atomic.Pointer[armed]
 
-	// What the confirmation probe SAYS to the dependency. The differential
-	// needs the dependency to answer on the direct path, and a dependency
-	// that does not speak HTTP answers an HTTP request with nothing at all:
-	// measured on Redis 7.4, which returns zero bytes and closes, so the
-	// oracle reported the dependency unreachable and voided the run.
+	// What the confirmation says to the dependency, in the protocol it speaks:
+	// the differential needs an answer on the direct path.
 	probe string
 
 	// Both ends are held; closing the client cannot unblock the dependency.
@@ -91,7 +89,7 @@ type Proxy struct {
 }
 
 // Open binds the proxy and refuses an address that would expose it. An empty
-// probe keeps the HTTP request every dependency before Redis spoke.
+// probe is the HTTP one.
 func Open(listenAddr, upstream, probe string) (*Proxy, error) {
 	if err := bindguard.Check(listenAddr, SubjectProxy); err != nil {
 		return nil, err
@@ -103,7 +101,7 @@ func Open(listenAddr, upstream, probe string) (*Proxy, error) {
 	}
 
 	if probe == "" {
-		probe = probePayload
+		probe = ProbeHTTP
 	}
 
 	p := &Proxy{
@@ -378,7 +376,7 @@ func (p *Proxy) forward(client net.Conn, fault Fault, generation uint64) bool {
 
 	go func() {
 		defer relay.Done()
-		p.pump(upstream, client, chunkDelay, 0, true)
+		p.pump(upstream, counted{client, p}, chunkDelay, 0, true)
 	}()
 
 	go func() {

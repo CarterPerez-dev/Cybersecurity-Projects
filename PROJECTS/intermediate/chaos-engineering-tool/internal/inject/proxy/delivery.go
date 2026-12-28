@@ -28,23 +28,46 @@ func (p *Proxy) WatchSources(addresses []string) error {
 }
 
 func (p *Proxy) countSource(address net.Addr) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	tally(p.sources, address)
+	if p.state.Load().fault.Kind != PassThrough {
+		tally(p.faultSources, address)
+	}
+}
+
+func (p *Proxy) countUse(address net.Addr) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	tally(p.sources, address)
+}
+
+func tally(sources map[string]int64, address net.Addr) {
 	peer, ok := address.(*net.TCPAddr)
 	if !ok {
 		return
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	key := peer.IP.String()
-	if _, watched := p.sources[key]; !watched {
-		return
-	}
-	p.sources[key]++
-	if p.state.Load().fault.Kind != PassThrough {
-		p.faultSources[key]++
+	if _, watched := sources[peer.IP.String()]; watched {
+		sources[peer.IP.String()]++
 	}
 }
 
-func (p *Proxy) TargetConnections() (int64, error) {
+type counted struct {
+	net.Conn
+
+	by *Proxy
+}
+
+func (c counted) Read(buffer []byte) (int, error) {
+	read, err := c.Conn.Read(buffer)
+	if read > 0 {
+		c.by.countUse(c.RemoteAddr())
+	}
+
+	return read, err
+}
+
+func (p *Proxy) TargetUses() (int64, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var total int64

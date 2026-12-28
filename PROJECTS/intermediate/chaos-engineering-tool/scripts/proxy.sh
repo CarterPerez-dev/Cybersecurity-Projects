@@ -10,8 +10,8 @@ KHAOS_STATE_DIR="$(mktemp -d)"
 export KHAOS_STATE_DIR
 
 # The fault window has to clear MinimumToClaimClosed (30 paired samples) or a
-# HELD verdict carries `Conclusive=false` and now exits 4: khaos stopped treating
-# "no bypass observed, but the sample cannot rule one out" as a success.
+# HELD verdict carries `Conclusive=false` and exits 4: "no bypass observed, but
+# the sample cannot rule one out" is no success.
 TIMING=(--baseline-for 2s --fault-for 8s --recover-for 2s --sample-every 200ms)
 
 # slow-close is the one fault this range cannot be made to feel, and the reason
@@ -24,10 +24,8 @@ TIMING=(--baseline-for 2s --fault-for 8s --recover-for 2s --sample-every 200ms)
 # body is complete and never waits for the close. Measured through the proxy: the
 # body arrives intact in 296 microseconds against a three second hold.
 #
-# This gate used to assert a bypass here and it PASSED, for the wrong reason: the
-# fault applied its delay to the relay as well as to the close, so it was finding
-# what `network.dependency_latency` finds and reporting it as slow closure. The
-# fix removed the payload delay, and this is what was underneath.
+# A delay on the relay as well would make this gateway give way, and it would be
+# what `network.dependency_latency` finds, reported as slow closure.
 #
 # The fault is still confirmed at the socket, which is where it lives, and that
 # assertion is kept below. What cannot be asserted end to end is a VERDICT, so
@@ -37,7 +35,7 @@ EOF_DEPENDENT_FAULT=network.dependency_slow_close
 # These mirror portFloor and portCeil in internal/rangelab, and the container name
 # in internal/rangelab. A shell gate cannot import them; naming them here at least
 # keeps the duplication in one place per file.
-PORT_FLOOR=30000
+PORT_FLOOR=32768
 PORT_CEIL=60000
 PROXIED_GATEWAY=khaos-range-gateway-proxied
 
@@ -117,13 +115,21 @@ assert_exit() {
     fi
 }
 
+assert_report_lacks() {
+    local label="$1" want="$2"
+    if ! grep -qE '^  verdict ' <<<"$report"; then
+        fail "${label}: khaos reported no verdict"
+    elif grep -qF "$want" <<<"$report"; then
+        fail "${label}: the report says ${want}"
+    else
+        pass "${label}"
+    fi
+}
+
 # The run record must name the observable khaos MEASURED, and a different one per
-# fault. The first version of this grepped a single shared substring, which turned
-# out to be a constant describing the technique rather than anything measured:
-# replacing the socket read-back with a counter comparison, and deleting it
-# outright so confirmation always said yes, both left this gate 35/35 green.
-# A shared substring regresses straight back to decorative, so each fault gets its
-# own expected string and nothing else can satisfy it.
+# fault. A substring they all share describes the technique, and a confirmation
+# that measures nothing prints it as well, so each fault gets its own expected
+# string and nothing else can satisfy it.
 expected_observable() {
     case "$1" in
         network.dependency_hang)       echo "never through its proxy" ;;
@@ -173,9 +179,8 @@ assert_observables_are_distinct() {
     pass "every fault has its own distinct observable (${unique})"
 }
 
-# A run that measured nothing must not exit 0. A fault too large to confirm used
-# to abort before measuring, report that honestly in the verdict text, and still
-# exit success, so pointing khaos at a fail-open target in CI was a green build.
+# A run that measured nothing must not exit 0, however honestly its verdict text
+# says so: pointing khaos at a fail-open target in CI would be a green build.
 assert_an_unconfirmable_fault_is_not_success() {
     set +e
     report="$("$BIN" run network.dependency_partial --no-color "${TIMING[@]}" --bytes 999999 2>&1)"
@@ -261,11 +266,9 @@ assert_proxy_bound_where_the_container_looks() {
 }
 
 # There is deliberately NO assertion here that the listener is gone after the run.
-# It was tried and it was a kernel test wearing a khaos label: the listener belongs
-# to a process that always exits, so the OS closes it no matter what khaos does,
-# and deleting khaos's own teardown left that assertion green. It also passed
-# silently on a host without `ss`. The property it claimed to check is real but it
-# is only falsifiable in-process, and
+# It would be a kernel test wearing a khaos label: the listener belongs to a
+# process that always exits, so the OS closes it no matter what khaos does. The
+# property is real but only falsifiable in-process, and
 # `TestClosingTheProxyRemovesTheFaultEntirely` in internal/inject/proxy does check
 # it: it asserts the listener refuses connections and that arming a closed proxy
 # returns ErrClosed.
@@ -300,15 +303,10 @@ assert_refuses_without_a_proxied_gateway() {
 assert_direct_tier_is_not_proxied() {
     run_experiment network.dependency_outage
 
-    if grep -q "fault proxy is listening" <<<"$report"; then
-        fail "a container-pause experiment stood up a fault proxy"
-        return
-    fi
-
-    # assert_verdict reports for itself. An unconditional pass here printed `ok`
-    # even on the run where the verdict check had just failed.
     assert_verdict "direct tier" "deviated / PERMITTED"
-    pass "the Docker-native tier ran without standing up a proxy"
+    assert_report_lacks \
+        "the Docker-native tier ran without standing up a proxy" \
+        "fault proxy is listening"
 }
 
 if start_range open; then
@@ -382,11 +380,9 @@ if start_range closed; then
     assert_verdict "a full HELD window" "passed / HELD"
     assert_exit "a full HELD window" "$last_code" 0
 
-    if grep -qE 'cannot rule one out' <<<"$report"; then
-        fail "a full window still claimed its evidence was thin"
-    else
-        pass "a full HELD window claims its conclusion without a caveat"
-    fi
+    assert_report_lacks \
+        "a full HELD window claims its conclusion without a caveat" \
+        "cannot rule one out"
 fi
 
 if [[ $failures -ne 0 ]]; then

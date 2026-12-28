@@ -4,6 +4,8 @@
 package experiment
 
 import (
+	"time"
+
 	"github.com/CarterPerez-dev/khaos/internal/idp"
 )
 
@@ -92,6 +94,10 @@ func init() {
 
 // revocableCredential is read back by the mutator at inject time, because the
 // trap cannot carry a credential that does not exist when the experiment builds.
-func revocableCredential(provider *idp.Provider) (string, error) {
+// It is opaque, so it has no lifetime of its own.
+func revocableCredential(
+	provider *idp.Provider,
+	_ time.Duration,
+) (string, error) {
 	return provider.Revocable(), nil
 }

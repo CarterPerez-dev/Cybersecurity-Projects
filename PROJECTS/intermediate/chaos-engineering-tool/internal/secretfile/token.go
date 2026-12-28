@@ -19,10 +19,10 @@ const (
 
 	// The message carries a NONCE as well, which is what lets the control be
 	// freshly minted per request while staying signed with the same key. A
-	// fixed credential can be answered from one cached refusal, and the
-	// catalogue census refuses an experiment whose control repeats - measured
-	// against a gateway that failed open with a cache TTL longer than the
-	// fault window and reported a clean pass.
+	// fixed credential can be answered from one cached refusal, and a gateway
+	// that fails open with a cache TTL longer than the fault window would then
+	// read as a clean pass, so the catalogue census refuses an experiment whose
+	// control repeats.
 	separator = "."
 	parts     = 3
 )
