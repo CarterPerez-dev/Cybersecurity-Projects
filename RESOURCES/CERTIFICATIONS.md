@@ -33,6 +33,7 @@ Official exam objectives documents for all major CompTIA certifications:
 ### Free Practice Tests
 
 - [CertGames](https://certgames.com/) - 25,000+ free practice questions across every major certification, plus Learn lessons and an exam readiness score
+- [MockExamKit](https://mockexamkit.com/security-plus-pbq-practice) - Free zero-login CompTIA Security+ (SY0-801) practice workbench with 65+ blueprint-weighted questions, 5 interactive browser PBQ labs, port/acronym drills, and a printable cheat sheet.
 
 ### Premium Practice Tests
 
