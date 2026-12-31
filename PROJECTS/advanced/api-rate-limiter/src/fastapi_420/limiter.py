@@ -7,39 +7,26 @@ Main RateLimiter class that orchestrates the library
 This is the central entry point. RateLimiter wires together the
 storage backend, algorithm, and fingerprinter on init(), then
 exposes two ways to enforce limits: a limit() decorator for
-routes and a check() method for manual use. Counts each request
-per method and route template, per source of the limit, and per
-owner of the budget, and in the defense layers if they are enabled.
-HEAD counts as GET.
+routes and a check() method for manual use. During an outage it
+counts in memory or follows FAIL_OPEN, and leaves the storage alone
+until the retry interval is over, so one request per interval is
+delayed and not all of them.
 
-The limiter takes a StorageError for an outage. It then counts in
-memory or follows FAIL_OPEN, and leaves the storage alone until the
-retry interval is over. That way an outage delays one request per
-interval instead of all of them.
-
-A StorageBusyError says that the storage works and has no connection
-left. Then the request is rejected, whatever the settings say about an
-outage. Counted in memory it would open a second budget, and allowed
-without counting, every limit could be passed by sending enough
-requests at once.
-
-What cannot work is found early. A new limiter logs the settings that
-have no effect, and the decorator refuses an endpoint that does not
-get the request, or gets a WebSocket in its place.
+A StorageBusyError is no outage: the storage works and has no
+connection left. That request is rejected, whatever the settings say.
+Counted in memory it would open a second budget, and allowed without
+counting, every limit could be passed by many requests at once.
 
 Key exports:
   RateLimiter - main class with init(), close(), limit(),
     check(), and settings/is_initialized properties
 
 Connects to:
-  budgets.py - finds who pays for a request, builds the budgets and
-    charges them
+  budgets.py - builds the budgets of a request and charges them
   config.py - reads RateLimiterSettings via get_settings()
   defense/__init__.py - uses CircuitBreaker and LayeredDefense
-  endpoints.py - finds the method and the route template that a request
-    counts as, and the name of its route in ENDPOINT_LIMITS
-  exceptions.py - raises EnhanceYourCalm and ConfigurationError,
-    catches StorageError
+  endpoints.py - finds the method and the route a request counts as
+  exceptions.py - raises EnhanceYourCalm, catches StorageError
   algorithms/__init__.py - calls create_algorithm()
   fingerprinting/__init__.py - uses CompositeFingerprinter
   storage/__init__.py - calls create_storage(), uses MemoryStorage

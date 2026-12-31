@@ -6,26 +6,18 @@ Redis storage backend using atomic Lua scripts
 
 All rate limit operations (sliding window increment, fixed window
 increment, token bucket consume) run as Lua scripts inside Redis
-for race-condition-free atomic execution. The scripts are
-registered with redis-py, which calls them by hash with EVALSHA
-and loads them again when Redis answers NOSCRIPT. That happens
-on first use and after a restart or a failover.
+for race-condition-free atomic execution. redis-py calls them by
+hash with EVALSHA and loads them again when Redis answers NOSCRIPT,
+as it does after a restart or a failover.
 
-Every failure becomes a StorageError, whether Redis is gone, hangs,
-is out of memory or is a read-only replica. The limiter takes that
-for an outage and counts somewhere else.
+Every failure of Redis becomes a StorageError, which the limiter takes
+for an outage. Too few connections are not one: a request that waited
+for a connection longer than REDIS_SOCKET_TIMEOUT, while no call to
+Redis failed, ends with a StorageBusyError.
 
-Too few connections are not an outage. A request that finds all of
-them in use waits until another one is done, and only then it is known
-what the wait was about. If a call to Redis has failed in the meantime,
-this one fails as well. If none has and the wait was longer than
-REDIS_SOCKET_TIMEOUT, Redis works, and the request ends with a
-StorageBusyError.
-
-A connection only works in the event loop that opened it, and only
-that loop can close it. A server has one loop, but tests often start
-one per test or per request. So each loop gets a session of its own,
-and its connections are closed when it ends.
+A connection only works in the event loop that opened it. A server has
+one loop, but tests often start one per test or per request, so each
+loop gets a session whose connections are closed when it ends.
 
 Key exports:
   RedisStorage - Redis-backed storage with from_settings(),

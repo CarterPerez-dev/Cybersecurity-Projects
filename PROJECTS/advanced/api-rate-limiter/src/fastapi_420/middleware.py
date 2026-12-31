@@ -11,31 +11,20 @@ and path-specific limit overrides. SlowDownMiddleware takes a
 softer approach, adding progressive delays to responses as
 clients approach their limit instead of blocking them outright.
 
-Several limits can apply to one request. If one of them rejects it,
-the headers have to describe that one, or the client would retry at
-the wrong time. So a middleware leaves a response alone that already
-says when to retry.
-
-Limits are parsed and paths are checked when a middleware is created.
-After app.add_middleware() that happens when the app starts.
-
-Health checks have no limit, unless one of the options names their
-path.
-
-Both only see HTTP requests. Starlette hands a WebSocket connection
-past them to the app.
+If several limits apply and one rejects the request, the headers have
+to describe that one, or the client would retry at the wrong time. So
+a response that already says when to retry is left alone. Starlette
+hands WebSocket connections past both classes to the app.
 
 Key exports:
   RateLimitMiddleware - hard blocking with HTTP 420 responses
   SlowDownMiddleware - gradual throttling via response delays
 
 Connects to:
-  endpoints.py - looks for the app with find_app(), and compares the
-    options with request_paths() by find_entry()
+  endpoints.py - compares the options with the paths of a request
   exceptions.py - catches EnhanceYourCalm
   limiter.py - imports RateLimiter
-  options.py - parses limits, refuses paths that cannot match, and logs
-    those that a pattern excludes
+  options.py - parses limits and refuses paths that cannot match
   types.py - imports LimitSource, RETRY_AFTER
 """
 
