@@ -1,17 +1,23 @@
 // ©AngelaMos | 2026
 // fingerprint.rs
-
-//! Throughput benchmarks for the fingerprinting hot path.
-//!
-//! Three questions matter for a passive sensor: how fast it parses one
-//! handshake, how fast it carries a whole capture through the pipeline, and
-//! what a new flow costs once the flow table is full. The first benchmark
-//! isolates parsing and hashing a single ClientHello; the second replays a
-//! vendored capture frame by frame, reporting fingerprints per second against
-//! the project target of ten thousand; the third keeps a full table under a
-//! stream of new flows, which is what a port scan does to it. The capture is
-//! read into memory once at setup so the file system never enters the measured
-//! loop, and neither does the intelligence database.
+//
+// Throughput benchmarks for the fingerprinting hot path
+//
+// Three questions matter for a passive sensor: how fast it parses one handshake, how
+// fast it carries a whole capture through the pipeline, and what a new flow costs
+// once the flow table is full. The first benchmark isolates parsing and hashing a
+// single ClientHello; the second replays a vendored capture frame by frame, reporting
+// fingerprints per second; the third keeps a full table under a stream of new flows,
+// which is what a port scan does to it. Beside the SYNs it times a DNS query, which
+// opens no flow, so its table stays empty. The capture is read into memory once at
+// setup so the file system never enters the measured loop, and neither does the
+// intelligence database.
+//
+// Connects to:
+//   hello.rs - parse_client_hello
+//   ja3.rs, ja4.rs - the two hashes it times
+//   source.rs - PcapFileSource, which reads the captures
+//   pipeline/mod.rs - Pipeline and PipelineConfig
 
 use std::hint::black_box;
 use std::net::Ipv4Addr;
@@ -27,7 +33,6 @@ use tlsfp_core::parse::parse_client_hello;
 use tlsfp_core::pipeline::source::{PacketSource, PcapFileSource, RawFrame};
 use tlsfp_core::pipeline::{Pipeline, PipelineConfig};
 
-/// Captures replayed by the pipeline benchmark, named for the report.
 const PCAPS: [(&str, &str); 2] = [
     (
         "tls-handshake",
@@ -47,21 +52,16 @@ const PCAPS: [(&str, &str); 2] = [
 
 const ETHERNET: i32 = 1;
 
-/// Where an Ethernet frame holds the IPv4 source address.
 const IPV4_SOURCE: Range<usize> = 26..30;
 
-/// A query for example.com, the shape of the traffic a resolver port carries.
 const DNS_QUERY: &[u8] = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x07example\x03com\0\0\x01\0\x01";
 
-/// One captured frame copied into an owned buffer for replay.
 struct OwnedFrame {
     ts_nanos: u64,
     link_type: i32,
     data: Vec<u8>,
 }
 
-/// Reads every frame of a capture into memory so the benchmark loop measures
-/// the pipeline rather than the file system.
 fn load_frames(path: &str) -> Vec<OwnedFrame> {
     let mut source = PcapFileSource::open(Path::new(path)).expect("open capture");
     let mut frames = Vec::new();
@@ -75,7 +75,6 @@ fn load_frames(path: &str) -> Vec<OwnedFrame> {
     frames
 }
 
-/// Replays preloaded frames through a fresh pipeline, returning the event count.
 fn replay(frames: &[OwnedFrame]) -> u64 {
     let mut pipeline = Pipeline::new(PipelineConfig::default());
     for frame in frames {
@@ -159,10 +158,6 @@ fn bench_fingerprint(c: &mut Criterion) {
     group.finish();
 }
 
-/// Assembles a representative TLS 1.3 ClientHello body, the input the parser and
-/// the hash functions take. The exact bytes are not pinned to any published
-/// vector here: this is a throughput fixture, and the conformance vectors live
-/// in the integration tests.
 fn client_hello_body() -> Vec<u8> {
     const CIPHERS: [u16; 15] = [
         0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014,

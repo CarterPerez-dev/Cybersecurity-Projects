@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // decode.rs
+//
+// Strips a captured frame down to its TCP segment or UDP datagram
+//
+// etherparse does most of the work and also steps over VLAN tags. Linux cooked
+// frames are cut by their protocol field alone, because the header also has a
+// device type, and loopback, PPP, WireGuard, and tunnels each have their own. A
+// frame without TCP or UDP is a Skip, and so is an IP fragment, because nothing
+// here puts those together. A TCP segment that the capture cut short is passed
+// on as clipped, so its handshake counts as a miss. A clipped datagram is a
+// Skip, because a QUIC packet cannot be opened without the tag at its end.
+//
+// Key exports:
+//   decode_frame - the segment or datagram in a frame, or why there is none
+//   link_type - the link layers it knows; raw IP is 101 in a file and 12 live
+//   tcp_fingerprint_input - reads the options of a SYN for JA4T
+//
+// Connects to:
+//   pipeline/mod.rs - decodes every frame and counts every Skip
+//   ja4t.rs - TcpFingerprintInput
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -8,16 +27,6 @@ use smallvec::SmallVec;
 
 use crate::ja4t::TcpFingerprintInput;
 
-/// LINKTYPE registry numbers this decoder understands.
-///
-/// The values come from the tcpdump link layer header type registry. They are
-/// redeclared here as plain constants because pcap file readers and live
-/// captures both report them as bare integers, and the decoder is the single
-/// place that interprets them.
-///
-/// Files carry LINKTYPE numbers and live captures carry DLT numbers. The two
-/// agree on everything here except raw IP, the link type of VPN and tunnel
-/// interfaces, which libpcap calls 12 on Linux and macOS and 101 in a file.
 pub mod link_type {
     pub const NULL: i32 = 0;
     pub const ETHERNET: i32 = 1;
@@ -30,20 +39,14 @@ pub mod link_type {
     pub const LINUX_SLL2: i32 = 276;
 }
 
-/// The BSD null and loopback link headers are four bytes of address family.
 const NULL_HEADER_LEN: usize = 4;
 
-/// The Linux cooked capture header is sixteen bytes with the protocol in the
-/// last two.
 const SLL_HEADER_LEN: usize = 16;
 const SLL_PROTOCOL_OFFSET: usize = 14;
 
-/// The Linux cooked capture v2 header is twenty bytes with the protocol in the
-/// first two.
 const SLL2_HEADER_LEN: usize = 20;
 const SLL2_PROTOCOL_OFFSET: usize = 0;
 
-/// The TCP kind numbers the JA4T walk extracts values from.
 const TCP_OPT_END: u8 = 0;
 const TCP_OPT_NOP: u8 = 1;
 const TCP_OPT_MSS: u8 = 2;
@@ -51,12 +54,6 @@ const TCP_OPT_WSCALE: u8 = 3;
 const TCP_OPT_MSS_LEN: u8 = 4;
 const TCP_OPT_WSCALE_LEN: u8 = 3;
 
-/// The TCP flag bits, exactly as byte thirteen of the header carries them.
-///
-/// Keeping the flags as the wire bitfield instead of a fistful of bools means
-/// the struct mirrors the protocol and reads the byte the packet already
-/// holds, rather than rebuilding it from a handful of accessor calls. Adding
-/// a flag later is then a constant, not a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TcpFlags(u8);
 
@@ -66,7 +63,6 @@ impl TcpFlags {
     pub const RST: u8 = 0x04;
     pub const ACK: u8 = 0x10;
 
-    /// The offset of the flags byte within a TCP header.
     const FLAGS_BYTE: usize = 13;
 
     #[must_use]
@@ -74,11 +70,6 @@ impl TcpFlags {
         Self(bits)
     }
 
-    /// Reads the flags byte from a TCP header slice.
-    ///
-    /// A missing byte cannot happen for a slice the decoder hands in, since
-    /// the transport layer is only present when a full header parsed, but the
-    /// bounds checked read keeps this honest under direct unit testing.
     #[must_use]
     fn from_header(header: &[u8]) -> Self {
         Self(header.get(Self::FLAGS_BYTE).copied().unwrap_or(0))
@@ -105,23 +96,14 @@ impl TcpFlags {
     }
 }
 
-/// The TCP level facts about one decoded segment.
 #[derive(Debug, Clone, Copy)]
 pub struct TcpMeta {
     pub seq: u32,
-    /// Everything before this has reached the sender of the segment, if its ACK
-    /// flag is set.
     pub ack: u32,
     pub flags: TcpFlags,
     pub window_size: u16,
 }
 
-/// One TCP segment decoded out of a captured frame.
-///
-/// Addresses are directional: `src` sent this segment to `dst`. The JA4T
-/// input is walked eagerly, but only for SYN packets, because those are the
-/// only packets whose options JA4T reads and the walk needs the option bytes
-/// that do not outlive the decode.
 #[derive(Debug)]
 pub struct DecodedSegment<'pkt> {
     pub src: SocketAddr,
@@ -129,17 +111,9 @@ pub struct DecodedSegment<'pkt> {
     pub tcp: TcpMeta,
     pub syn_fingerprint: Option<TcpFingerprintInput>,
     pub payload: &'pkt [u8],
-    /// True when the capture kept only the start of the segment, as it does
-    /// for every long packet when it was taken with a snap length.
     pub clipped: bool,
 }
 
-/// One UDP datagram decoded out of a captured frame.
-///
-/// Addresses are directional like a TCP segment's. The payload is the UDP
-/// data, which the pipeline hands to the QUIC layer; a datagram that turns
-/// out not to be QUIC is simply ignored there, since UDP carries far more
-/// than QUIC and the fingerprinter only reads the handshake it understands.
 #[derive(Debug)]
 pub struct DecodedDatagram<'pkt> {
     pub src: SocketAddr,
@@ -147,20 +121,12 @@ pub struct DecodedDatagram<'pkt> {
     pub payload: &'pkt [u8],
 }
 
-/// One transport payload decoded out of a captured frame.
-///
-/// The decoder surfaces the two transports the pipeline fingerprints: TCP,
-/// which carries TLS and HTTP, and UDP, which carries QUIC. Everything else
-/// is a [`Skip`].
 #[derive(Debug)]
 pub enum Decoded<'pkt> {
     Tcp(DecodedSegment<'pkt>),
     Udp(DecodedDatagram<'pkt>),
 }
 
-/// Why a frame produced no transport payload. The distinction only feeds
-/// counters, but the counters are how an operator learns what a capture was
-/// made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Skip {
     UnsupportedLinkType,
@@ -169,20 +135,6 @@ pub enum Skip {
     Malformed,
 }
 
-/// Decodes a captured frame down to its transport payload, if it has one the
-/// pipeline fingerprints.
-///
-/// VLAN tags, including stacked QinQ, are stepped over by etherparse. Frames
-/// the decoder does not understand are skipped with a reason rather than
-/// failing the capture: a fingerprinting pipeline must shrug off the GRE
-/// tunnel, the ARP chatter, and the malformed frame that share every real
-/// network with the TLS and QUIC it cares about.
-///
-/// A packet longer than what was captured of it is still decoded. What is left
-/// of a TCP segment goes into its stream, where the missing rest shows up as a
-/// handshake that never completes, so a clipped capture reports misses instead
-/// of silence. A clipped datagram is skipped, because an Initial cannot be
-/// opened without the authentication tag at its end.
 pub fn decode_frame(link: i32, data: &[u8]) -> Result<Decoded<'_>, Skip> {
     let sliced = match link {
         link_type::ETHERNET => LaxSlicedPacket::from_ethernet(data).map_err(|_| Skip::Malformed)?,
@@ -247,11 +199,6 @@ fn slice_ip(packet: &[u8]) -> Result<LaxSlicedPacket<'_>, Skip> {
     LaxSlicedPacket::from_ip(packet).map_err(|_| Skip::Malformed)
 }
 
-/// Slices a Linux cooked frame by its protocol field alone.
-///
-/// The ARP hardware type in the same header only names the device the frame
-/// came from. Loopback, PPP, WireGuard, and tunnel devices each have their own,
-/// and all of them carry plain IP.
 fn slice_cooked(
     data: &[u8],
     protocol_offset: usize,
@@ -266,13 +213,6 @@ fn slice_cooked(
     Ok(LaxSlicedPacket::from_ether_type(ether_type, packet))
 }
 
-/// Walks raw TCP options into the JA4T input.
-///
-/// JA4T records every option kind in order, including each NOP and each
-/// trailing end of list byte, because the padding pattern is part of how an
-/// operating system's stack writes a SYN. The walk is deliberately tolerant:
-/// a truncated or nonsense length byte ends the walk after recording the kind
-/// it was found on, so a hostile SYN cannot push the parser out of bounds.
 pub fn tcp_fingerprint_input(window_size: u16, options: &[u8]) -> TcpFingerprintInput {
     let mut kinds: SmallVec<[u8; 8]> = SmallVec::new();
     let mut mss = None;
@@ -403,8 +343,6 @@ mod tests {
         }
     }
 
-    /// The hardware types are Linux ARPHRD values. Interface `any` stamps each
-    /// frame with the one of the device it came from.
     #[test]
     fn decodes_cooked_frames_from_every_kind_of_device() {
         const IPV4: [u8; 2] = [0x08, 0x00];

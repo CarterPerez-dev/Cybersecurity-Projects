@@ -1,11 +1,27 @@
 // ===================
 // ©AngelaMos | 2026
 // config.ts
+//
+// Addresses of the API and the pages, and how much the panels load and when
+//
+// VITE_API_URL can only name another path, because index.html lets the page
+// connect to its own origin alone (connect-src). api.config.ts works out the
+// same base once more, so both have to change together. All times are in
+// milliseconds. FREQUENT is also the time between two refreshes of a panel.
+//
+// Key exports:
+//   API_BASE, API_ENDPOINTS, STREAM_URL - Where the server answers
+//   ROUTES - The paths of the pages
+//   QUERY_CONFIG - When data is old or dropped, and how often to try again
+//   LIVE - How much each panel holds, and when to open the stream again
+//   NO_ANSWER - What a panel shows until the server has answered
+//
+// Connects to:
+//   index.ts (hooks) - loads everything with these settings
+//   query.config.ts - builds its defaults from QUERY_CONFIG
+//   routers.tsx, shell.tsx - use ROUTES
 // ===================
 
-// The base the axum server mounts its API under, shared with the dashboard's
-// own origin. The event stream is reached directly through an EventSource, so
-// it needs the absolute path rather than the axios base.
 export const API_BASE =
   (import.meta.env.VITE_API_URL as string | undefined) ?? '/api'
 
@@ -51,10 +67,6 @@ export const QUERY_CONFIG = {
   },
 } as const
 
-// How many live lines the stream view holds before the oldest scroll off, how
-// many alerts the feed and export pull by default, and how many cards the
-// anomaly panel has room for. A stream the server refused is opened again after
-// the shortest wait, then after twice as long each time, up to the longest.
 export const LIVE = {
   STREAM_BUFFER: 140,
   ALERT_PAGE: 60,
@@ -64,8 +76,6 @@ export const LIVE = {
   REOPEN_MAX_MS: 30000,
 } as const
 
-// Stands in for whatever a panel would say about the sensor, until the sensor
-// has said it.
 export const NO_ANSWER = 'no answer from the sensor yet'
 
 export const HTTP_STATUS = {

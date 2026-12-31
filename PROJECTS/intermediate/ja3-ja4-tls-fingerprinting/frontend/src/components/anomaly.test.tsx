@@ -1,6 +1,20 @@
 // ===================
 // ©AngelaMos | 2026
 // anomaly.test.tsx
+//
+// Tests that the anomaly panel finds its alerts behind any number of others
+//
+// An adapter stands in for the API and answers like alerts() in serve.rs, with
+// the latest alerts of the rules it is asked for. The one alert that counts is
+// older than ten pages of first sightings.
+//
+// Tests:
+//   A known_bad alert is shown, however many first sightings are newer
+//   First sightings alone get the all-clear
+//
+// Connects to:
+//   anomaly.tsx - the panel under test
+//   api.config.ts, query.config.ts - have the client and the cache it uses
 // ===================
 
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -38,7 +52,6 @@ const NOISE = Array.from({ length: 10 * LIVE.ALERT_PAGE }, (_, nth) =>
 let ledger: Alert[]
 let root: Root
 
-// Answers like GET /api/alerts does: the newest alerts of the rules asked for.
 apiClient.defaults.adapter = async (config) => {
   const { limit, rules } = config.params
   const chosen = ledger.filter((alert) => rules?.split(',').includes(alert.rule))

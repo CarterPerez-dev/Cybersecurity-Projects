@@ -1,13 +1,27 @@
 // ©AngelaMos | 2026
 // connections.rs
-
-//! What the pipeline makes of several connections on one 4-tuple.
-//!
-//! A proxy in front of a single backend reuses its ports within minutes, so a
-//! sensor on that link sees the same 4-tuple carry one connection after
-//! another. Every one of them has to be read. The other half of these tests
-//! covers the abuse of that rule: a packet that only pretends to open a new
-//! connection must not cost the sensor the handshake it was reading.
+//
+// What the pipeline makes of several connections on one 4-tuple
+//
+// A proxy in front of a single backend reuses its ports within minutes, so a
+// sensor on that link sees the same 4-tuple carry one connection after
+// another. Every one of them has to be read. The other half of these tests
+// covers the abuse of that rule: a packet that only pretends to open a new
+// connection must not cost the sensor the handshake it was reading. A second
+// hello on the same connection can come behind early data, of which a server with
+// the defaults of OpenSSL takes up to 16 KiB before it gives up.
+//
+// Tests:
+//   a reused 4-tuple - read again after any ending, after an hour, without a SYN
+//   no new connection - a second hello, a pause, a packet that comes twice
+//   injected SYNs, hellos, and QUIC connections - hide no handshake
+//   QUIC - the answer of a server, and a hello repeated after a Retry
+//
+// Connects to:
+//   conversation.rs - tells the connections on one 4-tuple apart
+//   table.rs - decides which flows a full table gives up
+//   source.rs, decode.rs - find a QUIC Initial in a vendored capture
+//   common/mod.rs, packets.rs - build the hellos and the frames
 
 mod common;
 
@@ -35,13 +49,10 @@ fn len(bytes: &[u8]) -> u32 {
     u32::try_from(bytes.len()).unwrap()
 }
 
-/// A distance between two sequence numbers, forwards and backwards.
 fn either_way(distance: u32) -> [u32; 2] {
     [distance, distance.wrapping_neg()]
 }
 
-/// Plays one client connection: the handshake packets, a ClientHello, and the
-/// way it ended, where `Flag::Data` means the capture never saw it end.
 fn connect(sensor: &mut Sensor, at: u64, isn: u32, name: &str, close: Flag) {
     let record = hello(name).build_record();
     let server_isn = isn ^ 0x5555_5555;
@@ -114,9 +125,6 @@ fn a_connection_that_sends_its_hello_in_the_syn_is_read_on_a_reused_4_tuple() {
     assert_eq!(sensor.server_names(), ["first.example", "second.example"]);
 }
 
-/// A capture filter that keeps handshake records drops every SYN. The sequence
-/// numbers of the next connection can lie on either side of the last one, and not
-/// far from it.
 #[test]
 fn a_reused_4_tuple_is_read_again_when_no_syn_is_in_the_capture() {
     const CONNECTIONS: u32 = 50;
@@ -186,9 +194,6 @@ fn a_flow_that_was_silent_for_an_hour_is_read_again_even_when_its_syn_was_missed
     assert_eq!(sensor.server_names(), ["first.example", "second.example"]);
 }
 
-/// After its hello a client sends handshake records of other kinds, encrypted ones
-/// at any later time, and a second hello if the server asked for one. By then it
-/// may have sent early data, for which most servers allow 16 KiB.
 #[test]
 fn what_follows_a_hello_is_not_another_connection() {
     const EARLY_DATA: usize = 16 << 10;
@@ -231,9 +236,6 @@ fn what_follows_a_hello_is_not_another_connection() {
     }
 }
 
-/// An HTTP connection never looks finished, so the one before this handshake could
-/// go on with any later request. A hello that is sent again is none, and neither is
-/// the second one that a server can ask for.
 #[test]
 fn a_later_hello_is_not_taken_up_by_an_earlier_connection() {
     let mut sensor = Sensor::new();
@@ -251,9 +253,6 @@ fn a_later_hello_is_not_taken_up_by_an_earlier_connection() {
 
 const ENCRYPTED: &[u8] = &[0x17, 3, 3, 0, 5, 1, 2, 3, 4, 5];
 
-/// How many streams have no beginning, on a connection where these bytes come
-/// first on either side and data follows every hour. A side that starts with
-/// nothing never says a word.
 fn headless_streams(announced: bool, client: &[u8], server: &[u8]) -> u64 {
     let mut sensor = Sensor::new();
     if announced {
@@ -278,8 +277,6 @@ fn headless_streams(announced: bool, client: &[u8], server: &[u8]) -> u64 {
     counters.streams_headless
 }
 
-/// Connections are silent for hours. One that goes on was there before, and only
-/// one that is older than the capture lacks its beginning, once for each side.
 #[test]
 fn a_connection_that_pauses_does_not_lose_its_beginning() {
     let banner = b"SSH-2.0-OpenSSH_9.7\r\n";
@@ -313,7 +310,6 @@ fn retransmitted_packets_are_not_a_new_connection() {
     assert_eq!(sensor.pipeline.counters().flows_created, 1);
 }
 
-/// Splits a ClientHello over two segments and runs `intrude` between them.
 fn interrupted(intrude: impl Fn(&mut Sensor)) -> Sensor {
     let record = hello("victim.example").build_record();
     let (head, tail) = record.split_at(40);
@@ -331,8 +327,6 @@ fn interrupted(intrude: impl Fn(&mut Sensor)) -> Sensor {
     sensor
 }
 
-/// The connection of a SYN that is forged close to the real one has a place for
-/// the rest of the handshake as well. The older one has to get it.
 #[test]
 fn injected_syns_do_not_hide_a_handshake_in_progress() {
     let far = [1, 2, 3, 4, 5].map(|n| n * 500_000_000);
@@ -347,8 +341,6 @@ fn injected_syns_do_not_hide_a_handshake_in_progress() {
     }
 }
 
-/// A forged SYN can name the very byte a later part of the hello begins with, and
-/// that part can overtake the ones before it.
 #[test]
 fn an_injected_syn_does_not_divert_a_part_of_the_hello_that_comes_early() {
     let record = hello("victim.example").build_record();
@@ -383,8 +375,6 @@ fn injected_hellos_do_not_hide_a_handshake_in_progress() {
     assert_eq!(sensor.server_names().last(), Some(&"victim.example"));
 }
 
-/// Some clients send the header of the first record on its own. Then nothing but
-/// the SYN says what the segment is that holds it.
 #[test]
 fn an_injected_hello_does_not_hide_a_handshake_that_has_not_begun() {
     let record = hello("victim.example").build_record();
@@ -455,7 +445,6 @@ fn a_syn_captured_after_the_data_it_announced_is_still_fingerprinted_once() {
     assert_eq!(sensor.pipeline.counters().flows_created, 1);
 }
 
-/// The first client Initial in a vendored capture.
 fn captured_initial(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/pcap")
@@ -530,7 +519,6 @@ fn an_injected_quic_connection_does_not_hide_a_handshake_in_progress() {
     assert_eq!(sensor.server_names(), ["victim.example"]);
 }
 
-/// The first packet of a client that picked this connection ID.
 fn ask(dcid: &[u8], name: &str, random: u8) -> Vec<u8> {
     let message = hello(name).random([random; 32]).build_message();
     Initial {
@@ -543,7 +531,6 @@ fn ask(dcid: &[u8], name: &str, random: u8) -> Vec<u8> {
     .seal()
 }
 
-/// Part of what a server answers a client that picked this connection ID.
 fn answer(dcid: &[u8], packet_number: u32, crypto_offset: usize, crypto: &[u8]) -> Vec<u8> {
     Initial {
         dcid: &[],
@@ -555,7 +542,6 @@ fn answer(dcid: &[u8], packet_number: u32, crypto_offset: usize, crypto: &[u8]) 
     .seal_as_the_server_of(dcid)
 }
 
-/// A ServerHello without extensions.
 fn server_hello() -> Vec<u8> {
     let mut message = vec![2, 0, 0, 38, 3, 3];
     message.extend_from_slice(&[0; 33]);
@@ -563,7 +549,6 @@ fn server_hello() -> Vec<u8> {
     message
 }
 
-/// Wraps handshake messages the way TCP carries them.
 fn record(messages: &[u8]) -> Vec<u8> {
     let mut record = vec![0x16, 3, 3];
     record.extend_from_slice(&u16::try_from(messages.len()).unwrap().to_be_bytes());
@@ -573,7 +558,6 @@ fn record(messages: &[u8]) -> Vec<u8> {
 
 const SERVER_HELLO_JA4S: &str = "q120000_1302_000000000000";
 
-/// The JA4S of every ServerHello seen, each of which has to come from the server.
 fn answers(sensor: &Sensor) -> Vec<&str> {
     let mut hashes = Vec::new();
     for event in &sensor.events {
@@ -585,8 +569,6 @@ fn answers(sensor: &Sensor) -> Vec<&str> {
     hashes
 }
 
-/// The answer is under keys of the server's own. They come from the connection ID
-/// the client picked, which the answer itself does not carry.
 #[test]
 fn the_answer_of_a_quic_server_is_read_in_whatever_order_it_arrives() {
     let message = server_hello();
@@ -627,8 +609,6 @@ fn injected_quic_connections_do_not_hide_the_answer_of_the_server() {
     assert_eq!(answers(&sensor), [SERVER_HELLO_JA4S]);
 }
 
-/// A full table gives up connections that were read to the end before any other,
-/// and one whose server has not answered yet is not among them.
 #[test]
 fn a_full_table_keeps_a_quic_connection_that_waits_for_its_answer() {
     const FLOWS: u8 = 16;
@@ -651,9 +631,6 @@ fn a_full_table_keeps_a_quic_connection_that_waits_for_its_answer() {
     assert_eq!(answers(&sensor).len(), usize::from(FLOWS) + 1);
 }
 
-/// A Retry makes the client send the same ClientHello again under keys from
-/// the connection ID the server chose, from RFC 9000 Section 17.2.5.3. What the
-/// server answers then is under keys from that one as well.
 #[test]
 fn a_quic_hello_repeated_after_a_retry_is_reported_once() {
     let message = hello("retried.example").random([7; 32]).build_message();

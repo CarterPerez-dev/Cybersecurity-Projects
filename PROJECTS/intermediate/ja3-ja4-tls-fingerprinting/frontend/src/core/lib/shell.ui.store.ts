@@ -1,7 +1,21 @@
-/**
- * ©AngelaMos | 2025
- * ui.store.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// shell.ui.store.ts
+//
+// Store for a theme and a sidebar, which nothing uses yet
+//
+// The dashboard only has a dark look, and tabs in place of a sidebar. With the
+// store in use, theme and sidebarCollapsed would survive a reload, in
+// localStorage under ui-storage. STORAGE_KEYS in config.ts has that key too,
+// but this file does not read it.
+//
+// Key exports:
+//   useUIStore - The store with all its actions
+//   useTheme, useSidebarOpen, useSidebarCollapsed - One value each
+//
+// Connects to:
+//   index.ts (lib) - exports it again
+// ===================
 
 import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'

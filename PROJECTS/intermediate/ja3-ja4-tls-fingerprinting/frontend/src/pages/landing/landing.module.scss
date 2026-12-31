@@ -16,8 +16,6 @@
   overflow: hidden;
 }
 
-// The biometric specimen, bled in from the right on screen blend so its black
-// dissolves into the page and only the x-rayed wings remain.
 .specimen {
   position: absolute;
   top: 50%;
@@ -126,8 +124,6 @@
   text-shadow: 0 0 48px rgb(47, 123, 255, 16%);
 }
 
-// The thesis runs wider and thinner than the title, a long low band of prose
-// reaching toward the specimen rather than a narrow stacked column.
 .thesis {
   max-width: clamp(54ch, 30vw + 17ch, 76ch);
   margin-top: 0;
@@ -137,8 +133,6 @@
   text-wrap: pretty;
 }
 
-// Resting orange slab. Hover is a near-imperceptible warm lift, the click a
-// 1px settle with a hair of dim: present enough to feel, never a colour flip.
 .enter {
   display: inline-flex;
   align-items: center;

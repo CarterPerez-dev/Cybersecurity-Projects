@@ -1,6 +1,13 @@
 // ===========================
 // ©AngelaMos | 2025
 // main.tsx
+//
+// Entry point of the dashboard, which loads the global styles and renders App
+//
+// Connects to:
+//   index.html - loads this file and has the element root
+//   App.tsx - the root component
+//   styles.scss - the styles for every page
 // ===========================
 
 import { StrictMode } from 'react'

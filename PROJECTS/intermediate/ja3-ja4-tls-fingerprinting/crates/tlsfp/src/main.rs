@@ -1,5 +1,15 @@
 // ©AngelaMos | 2026
 // main.rs
+//
+// Entry point of the tlsfp binary
+//
+// Parses the command line, starts the log, and runs the command. A command that ends
+// because nobody reads its output any more, as behind | head, counts as a success.
+// Any other error of a command is printed to stderr and makes the exit status 1. What
+// clap refuses, such as an unknown option or a missing argument, ends with 2 instead.
+//
+// Connects to:
+//   cli.rs - Cli, which holds the arguments and runs the command
 
 mod checks;
 mod cli;
@@ -24,8 +34,6 @@ fn main() -> Result<()> {
     }
 }
 
-/// True when a command ended because its output went to a program that has
-/// stopped reading, as `head` does once it has seen enough.
 fn nobody_is_reading(error: &anyhow::Error) -> bool {
     error
         .chain()

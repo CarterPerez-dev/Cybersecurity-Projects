@@ -1,13 +1,26 @@
 // ©AngelaMos | 2026
 // detect.rs
-
-//! End to end tests for the detection engine.
-//!
-//! Each test drives a short sequence of hand built fingerprint events through a
-//! store and checks that the right rule fires, and just as importantly that the
-//! quiet cases stay quiet. The events are synthetic on purpose: the engine
-//! consumes events, not packets, so building them directly is the honest seam
-//! to test the rules at.
+//
+// End to end tests for the detection engine
+//
+// Each test drives a short sequence of hand built fingerprint events through a
+// store and checks that the right rule fires, and just as importantly that the
+// quiet cases stay quiet. The events are synthetic on purpose: the engine
+// consumes events, not packets, so building them directly is the honest seam
+// to test the rules at. Two of the tests hold what one real browser sends: FoxIO
+// lists the six JA4 for Chromium, and the six JA4H are those that Chromium 141
+// sent for one small page.
+//
+// Tests:
+//   known_bad - once per address and listed fingerprint, and how severe it is
+//   ua_mismatch, os_mismatch - in either order, one alert for many connections
+//   first_seen - once per fingerprint
+//   fp_rotation, monoculture - once, and not for what ordinary software does
+//   what is not compared - other times, other servers, other ports of one address
+//
+// Connects to:
+//   src/detect.rs, src/history.rs - the rules, and the events they look back at
+//   src/import.rs, seed.rs - fill a store with a short list or the bundled feeds
 
 use tlsfp_core::fingerprint::{Ja3, Ja4Family};
 use tlsfp_core::{FingerprintEvent, StreamEvent};
@@ -16,15 +29,12 @@ use tlsfp_intel::{Alert, AlertSeverity, DetectConfig, FpKind, IntelStore, Rule, 
 const SECOND: u64 = 1_000_000_000;
 const UNKNOWN_JA3: &str = "00000000000000000000000000000000";
 const TRICKBOT_JA3: &str = "1aa7bf8b97e540ca5edd75f7b8384bfa";
-/// One bundled feed lists this as adware, and another as Google Chrome.
 const CHROME_AND_ADWARE_JA3: &str = "bc6c386f480ee97b9d9e52d472b772d8";
 const UNKNOWN_JA4: &str = "t13d0101h2_aaaaaaaaaaaa_cccccccccccc";
 const CURL_JA4: &str = "t13d1234h1_aaaaaaaaaaaa_bbbbbbbbbbbb";
 const MALWARE_JA4: &str = "t12d0808h1_dddddddddddd_eeeeeeeeeeee";
-/// Malware that gained an extension.
 const NEAR_MALWARE_JA4: &str = "t12d0808h1_dddddddddddd_ffffffffffff";
 const CHROME_JA4: &str = "t13d1516h2_8daaf6152771_e5627efa2ab1";
-/// The one of any program that uses the TLS library of Go and names a server.
 const COMMON_JA4: &str = "t13d190900_9dc949149365_97f8aa674fd9";
 const GO_HTTP_CLIENT_JA4: &str = "t13d1312h2_f57a46bbacb6_ab7e3b40a677";
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
@@ -98,7 +108,6 @@ fn http_request_with_ja4h(ip: &str, ts: u64, ua: &str, ja4h: &str) -> Fingerprin
     }
 }
 
-/// The SYN that opens the connection `http_request` comes over.
 fn tcp_syn(ip: &str, ts: u64, ja4t: &str) -> FingerprintEvent {
     FingerprintEvent {
         ts_nanos: ts,
@@ -108,7 +117,6 @@ fn tcp_syn(ip: &str, ts: u64, ja4t: &str) -> FingerprintEvent {
     }
 }
 
-/// Moves an event to a connection between these two ends.
 fn between(src: &str, dst: &str, event: FingerprintEvent) -> FingerprintEvent {
     FingerprintEvent {
         src: src.parse().unwrap(),
@@ -117,7 +125,6 @@ fn between(src: &str, dst: &str, event: FingerprintEvent) -> FingerprintEvent {
     }
 }
 
-/// Makes a client ask for a server by name, in the clear or in a hello.
 fn asking_for(wanted: &str, mut event: FingerprintEvent) -> FingerprintEvent {
     match &mut event.event {
         StreamEvent::ClientHello { sni: name, .. }
@@ -131,7 +138,6 @@ fn fires(alerts: &[Alert], rule: Rule) -> bool {
     alerts.iter().any(|alert| alert.rule == rule)
 }
 
-/// Runs events through a store and returns how often each of these rules fired.
 fn firings<const N: usize>(
     store: &mut IntelStore,
     events: impl IntoIterator<Item = FingerprintEvent>,
@@ -196,9 +202,6 @@ fn known_bad_does_not_refire_for_the_same_address_and_fingerprint() {
     assert!(fires(&other, Rule::KnownBad));
 }
 
-/// The last section of a JA4H is a hash of cookie values and the one before it of
-/// their names, so FoxIO publishes the JA4H of malware without the last one or
-/// without both. What a bot sends still has another value on every visit.
 #[test]
 fn known_bad_fires_once_however_often_the_cookies_change() {
     const HEADERS: &str = "ge11cn020000_9ed1ff1f7b03";
@@ -230,8 +233,6 @@ fn known_bad_fires_once_however_often_the_cookies_change() {
     }
 }
 
-/// The client is as near to one listed fingerprint as to the other, and which of
-/// them was stored last can change with every copy of the feed.
 #[test]
 fn known_bad_fires_once_for_a_client_that_only_comes_near_listed_ones() {
     let row = |listed| {
@@ -253,8 +254,6 @@ fn known_bad_fires_once_for_a_client_that_only_comes_near_listed_ones() {
     assert_eq!(fired, [1, 0]);
 }
 
-/// The order a new user runs things in: detection first, which creates an empty
-/// database and suggests seeding it, then the seed, then the same traffic.
 #[test]
 fn known_bad_fires_once_intelligence_arrives_for_a_host_seen_before() {
     let mut store = IntelStore::open_in_memory().unwrap();
@@ -267,8 +266,6 @@ fn known_bad_fires_once_intelligence_arrives_for_a_host_seen_before() {
     assert!(known_bad(store.detect(&beacon(3)).unwrap()).is_none());
 }
 
-/// The same JA4 covers many extension orders and so many JA3 values, which
-/// makes a new JA3 under a JA4 already on record the usual case.
 #[test]
 fn known_bad_is_about_the_fingerprint_that_matched() {
     let mut store = seeded();
@@ -286,9 +283,6 @@ fn known_bad_is_about_the_fingerprint_that_matched() {
     assert!(known_bad(store.detect(&another_ja4).unwrap()).is_none());
 }
 
-/// Cobalt Strike's Beacon leaves TLS to the socket Windows provides, and so does
-/// most software on Windows. Salesforce, who published these two JA3 values,
-/// points to the reply of the C2 server as the part that is unique.
 #[test]
 fn the_tls_socket_of_windows_is_not_taken_for_cobalt_strike() {
     const WINDOWS_JA4: &str = "t12d190800_d83cc789557e_7af1ed941c26";
@@ -305,8 +299,6 @@ fn the_tls_socket_of_windows_is_not_taken_for_cobalt_strike() {
     }
 }
 
-/// FoxIO lists what Windows sends for IcedID and for Cobalt Strike, which leave TLS
-/// to it, and one of these values for WinINET and for Go as well.
 #[test]
 fn importing_a_list_makes_no_windows_machine_a_suspect() {
     const LIST: &str = "\
@@ -361,8 +353,6 @@ fn the_reply_of_a_cobalt_strike_server_is_known_bad() {
     assert!(alert.detail.contains("Cobalt Strike"));
 }
 
-/// Programs that use the same TLS library offer the same ciphers, whatever else
-/// they do.
 #[test]
 fn a_client_that_only_shares_a_cipher_list_is_not_named_after_malware() {
     const SAME_LIBRARY: &str = "t12d0809h1_dddddddddddd_ffffffffffff";
@@ -381,8 +371,6 @@ fn a_client_that_only_shares_a_cipher_list_is_not_named_after_malware() {
     assert!(alerts.iter().all(|alert| !alert.detail.contains("Loader")));
 }
 
-/// The other direction: Chrome's cipher list under six extensions instead of
-/// sixteen is what a script with a copied cipher list looks like.
 #[test]
 fn a_client_that_only_copies_a_browsers_cipher_list_is_not_taken_for_it() {
     const COPIED_CIPHERS: &str = "t13d1506h2_8daaf6152771_aaaaaaaaaaaa";
@@ -592,8 +580,6 @@ fn a_real_browser_does_not_mismatch_its_own_handshake() {
     assert!(!fires(&alerts, Rule::UaMismatch));
 }
 
-/// The bundled feeds list these as malware and as Google Chrome. Whoever sends
-/// one is worth a look, but it does not contradict a User-Agent of Chrome.
 #[test]
 fn a_browser_is_not_a_liar_for_a_fingerprint_it_shares_with_malware() {
     for shared in [
@@ -613,8 +599,6 @@ fn a_browser_is_not_a_liar_for_a_fingerprint_it_shares_with_malware() {
     }
 }
 
-/// People submit what they have, so a feed can list one handshake of Chrome for a
-/// script that copies it before it lists it for Chrome.
 #[test]
 fn a_browser_is_not_a_liar_for_a_fingerprint_a_script_copies() {
     let feed = format!(
@@ -630,8 +614,6 @@ fn a_browser_is_not_a_liar_for_a_fingerprint_a_script_copies() {
     assert_eq!(firings(&mut store, events, [Rule::UaMismatch]), [0]);
 }
 
-/// What Sliver sends is what other programs written in Go send, so a lie told
-/// with it is still a lie, but the alert must not name Sliver alone.
 #[test]
 fn an_alert_names_everything_the_handshake_may_come_from() {
     let feed = format!(
@@ -817,8 +799,6 @@ fn correlation_respects_the_time_window() {
     assert!(!fires(&alerts, Rule::UaMismatch));
 }
 
-/// Captures are not analyzed in the order they were taken, and private addresses
-/// repeat from one network to the next.
 #[test]
 fn an_older_capture_is_not_compared_with_a_later_one() {
     let ip = "192.168.1.10";
@@ -891,8 +871,6 @@ fn a_rule_that_counts_fires_once_and_not_for_every_new_one() {
     assert_eq!(firings(&mut store, identities, [Rule::FpRotation]), [1]);
 }
 
-/// A Windows and a Linux machine share an address. Neither of them lies, and the
-/// source port tells their connections apart.
 #[test]
 fn two_systems_behind_one_address_do_not_contradict_each_other() {
     let nat = "203.0.113.1";
@@ -925,8 +903,6 @@ fn two_systems_behind_one_address_do_not_contradict_each_other() {
     );
 }
 
-/// A developer runs curl against one server and opens a page of another in a
-/// browser. That takes two servers, and a lie takes one.
 #[test]
 fn a_tool_and_a_browser_on_one_machine_are_not_a_lie() {
     let ip = "10.0.0.40";
@@ -989,8 +965,6 @@ fn a_tool_and_a_browser_on_one_machine_are_not_a_lie() {
     }
 }
 
-/// Eleven servers on the same software answer alike. The client that visited
-/// them all is the only one this could say something about.
 #[test]
 fn servers_that_run_the_same_software_are_not_one_toolkit() {
     let answers = (1..=11).flat_map(|n| {
@@ -1034,8 +1008,6 @@ fn a_server_with_many_certificates_is_not_rotating() {
     );
 }
 
-/// FoxIO lists all of these for one Chromium: over TCP and over QUIC, with and
-/// without a server name, on a first visit and on a resumed session.
 #[test]
 fn the_many_fingerprints_of_one_browser_are_not_a_rotation() {
     let hellos = [
@@ -1052,8 +1024,6 @@ fn the_many_fingerprints_of_one_browser_are_not_a_rotation() {
     assert_eq!(firings(&mut seeded(), hellos, [Rule::FpRotation]), [0]);
 }
 
-/// The last two sections of a JA4H change with every site that sets a cookie,
-/// and the last one with every visit.
 #[test]
 fn cookies_do_not_make_one_browser_look_like_many() {
     let requests = (1..=20).map(|site| {
@@ -1064,8 +1034,6 @@ fn cookies_do_not_make_one_browser_look_like_many() {
     assert_eq!(firings(&mut seeded(), requests, rules), [0, 1]);
 }
 
-/// What Chromium 141 sent for one small page: the page, its style sheet and
-/// script, two calls to an API, and an upload.
 #[test]
 fn the_requests_of_one_page_are_not_a_rotation() {
     let page = [
@@ -1083,12 +1051,6 @@ fn the_requests_of_one_page_are_not_a_rotation() {
     assert_eq!(firings(&mut seeded(), page, [Rule::FpRotation]), [0]);
 }
 
-/// Everybody has a browser and an operating system. A scripting library says
-/// less about what a program is than that many hosts run the same one.
-///
-/// A browser gets a new version every few weeks, and no feed keeps up with that.
-/// FoxIO lists the first two unlisted ones for Chromium, and the feeds here have
-/// other versions of it with the same ciphers and as many extensions.
 #[test]
 fn what_many_hosts_are_expected_to_share_is_not_one_toolkit() {
     const UNLISTED_CHROMIUM: &str = "t13d1516h2_8daaf6152771_02713d6af862";

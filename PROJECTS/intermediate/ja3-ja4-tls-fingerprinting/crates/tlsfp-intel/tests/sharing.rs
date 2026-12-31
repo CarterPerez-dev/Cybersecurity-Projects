@@ -1,13 +1,21 @@
 // ©AngelaMos | 2026
 // sharing.rs
-
-//! What happens when several processes use one database file.
-//!
-//! Two sensors on two interfaces write to the same default path, a feed is
-//! refreshed while a sensor runs, and the dashboard starts next to the sensor
-//! on a machine that has no database yet. Each of these has to wait its turn
-//! rather than lose data or stop. SQLite locks the file per connection, so
-//! threads with a store each stand in for the processes.
+//
+// What happens when several processes use one database file
+//
+// Two sensors on two interfaces write to the same default path, a feed is
+// refreshed while a sensor runs, and the dashboard starts next to the sensor
+// on a machine that has no database yet. Each of these has to wait its turn
+// rather than lose data or stop. SQLite locks the file per connection, so
+// threads with a store each stand in for the processes.
+//
+// Tests:
+//   detection - waits for another writer, and two sensors lose no observation
+//   four that open one file at once - succeed with a new one and with old feeds
+//
+// Connects to:
+//   src/lib.rs - IntelStore asks for the write lock first and waits for it
+//   schema.rs, seed.rs - the migrations and the feeds that all four try to write
 
 use std::path::Path;
 use std::sync::Barrier;
@@ -83,7 +91,6 @@ fn two_sensors_on_one_database_lose_no_observation() {
     assert_eq!(observations(&db), 2 * i64::from(EVENTS));
 }
 
-/// Opens the database from four processes at the same time.
 fn open_together(db: &Path) {
     let start = Barrier::new(4);
     thread::scope(|scope| {
@@ -104,7 +111,6 @@ fn processes_that_create_the_database_together_all_get_one() {
     }
 }
 
-/// After an update of the program, every one of them wants to replace the feeds.
 #[test]
 fn processes_that_bring_the_feeds_up_to_date_together_all_succeed() {
     let dir = TempDir::new().unwrap();

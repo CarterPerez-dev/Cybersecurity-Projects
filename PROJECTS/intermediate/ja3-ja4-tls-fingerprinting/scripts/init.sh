@@ -3,8 +3,17 @@
 # AngelaMos | 2026
 # init.sh
 # =============================================================================
-# Run once after copying the template.
-# Prompts for a project name, randomizes ports, updates all the right files.
+#
+# Names a fresh copy of the project template and gives it random ports
+#
+# Run once after copying the template. Prompts for a project name, randomizes
+# ports, and edits .env, .env.development, .env.example, the compose files, and
+# the frontend. sed fails on a file that is missing, and the script ends there.
+#
+# It does not fit this project: a fresh clone has no .env, so the script ends
+# there. With both env files copied from .env.example it changes the default
+# ports in compose.yml and dev.compose.yml and the name in package.json, and
+# finds nothing else to replace. For new ports there is randomize-ports.sh.
 
 set -euo pipefail
 

@@ -20,8 +20,6 @@
   overflow-y: auto;
 }
 
-// When anomalies are present the snake bleeds in from the lower edge, the
-// predator the hot panel is watching.
 .armed::after {
   content: '';
   position: absolute;

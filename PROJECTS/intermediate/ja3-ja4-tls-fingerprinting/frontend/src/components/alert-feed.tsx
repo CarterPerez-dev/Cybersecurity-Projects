@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2026
- * alert-feed.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// alert-feed.tsx
+//
+// Panel with the latest alerts of all rules
+//
+// The number in its head counts the alerts in the list, which holds at most
+// ALERT_PAGE of them, and not all in the database. An empty list only means
+// that all is clear if the last request was answered. Otherwise the panel says
+// that it has no answer yet.
+//
+// Key components:
+//   AlertFeed - Takes a class name, and loads the alerts itself
+//
+// Connects to:
+//   index.tsx (scope) - shows it below the other panels
+//   index.ts (hooks) - useRecentAlerts() loads the alerts
+//   atoms.tsx, marks.tsx - have the tags and the frame
+// ===================
 
 import { useRecentAlerts } from '@/api/hooks'
 import { type Alert, formatClock, formatCount } from '@/api/types'

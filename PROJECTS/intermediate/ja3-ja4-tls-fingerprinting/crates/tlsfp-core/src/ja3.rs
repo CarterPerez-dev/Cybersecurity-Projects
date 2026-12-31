@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // ja3.rs
+//
+// JA3 and JA3S, the MD5 fingerprints of a TLS hello
+//
+// A JA3 is the MD5 of five fields of a ClientHello in decimal: legacy version,
+// cipher suites, extension types, supported groups, and point formats. A JA3S
+// takes version, cipher suite, and extensions of a ServerHello. GREASE is left
+// out and the rest keeps its order, so a browser that shuffles its extensions
+// has a new JA3 on every connection. Public malware feeds still use the method.
+//
+// Key exports:
+//   ja3, ja3s - the digest
+//   ja3_string, ja3s_string - the text it is made of
+//
+// Connects to:
+//   event.rs - puts digest and text into every hello event
+//   hello.rs - ClientHello and ServerHello
 
 use std::fmt::Write as _;
 
@@ -10,19 +26,6 @@ use crate::fingerprint::Ja3;
 use crate::grease::is_grease;
 use crate::parse::{ClientHello, ServerHello};
 
-/// Computes the JA3 string and digest for a ClientHello.
-///
-/// JA3 concatenates five fields, in order: the legacy version, the cipher
-/// suites, the extension types, the supported groups, and the elliptic curve
-/// point formats. Within a field the values are decimal and joined with
-/// hyphens; the fields themselves are joined with commas. GREASE values are
-/// removed from every list field so that the deliberate noise a client inserts
-/// does not change its fingerprint. The MD5 of that string is the JA3 hash.
-///
-/// JA3 is kept here despite being effectively dead for modern browser traffic,
-/// because malware fingerprints in public feeds are still expressed as JA3 and
-/// because watching JA3 collapse next to JA4 is the clearest way to understand
-/// why JA4 exists.
 #[must_use]
 pub fn ja3_string(ch: &ClientHello) -> String {
     let ext_types: SmallVec<[u16; 16]> = ch.extensions.iter().map(|e| e.ext_type).collect();
@@ -42,18 +45,11 @@ pub fn ja3_string(ch: &ClientHello) -> String {
     s
 }
 
-/// Computes the JA3 digest for a ClientHello.
 #[must_use]
 pub fn ja3(ch: &ClientHello) -> Ja3 {
     digest(&ja3_string(ch))
 }
 
-/// Computes the JA3S string for a ServerHello.
-///
-/// JA3S mirrors JA3 on the server side with three fields: the version, the
-/// single chosen cipher suite, and the extension types. A server and the exact
-/// ClientHello it answered together identify a deployment more tightly than
-/// either side alone.
 #[must_use]
 pub fn ja3s_string(sh: &ServerHello) -> String {
     let ext_types: SmallVec<[u16; 16]> = sh.extensions.iter().map(|e| e.ext_type).collect();
@@ -63,7 +59,6 @@ pub fn ja3s_string(sh: &ServerHello) -> String {
     s
 }
 
-/// Computes the JA3S digest for a ServerHello.
 #[must_use]
 pub fn ja3s(sh: &ServerHello) -> Ja3 {
     digest(&ja3s_string(sh))

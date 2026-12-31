@@ -1,14 +1,24 @@
 // ©AngelaMos | 2026
 // stacks.rs
-
-//! The production and the development stack, as `just` and the compose files
-//! set them up.
-//!
-//! The recipes run for real, in a copy of the files they need. Shell functions
-//! stand in for docker, pnpm, and cargo and write down how they were called. The
-//! PATH of the recipes holds a few basic tools and none of these three, so that
-//! nothing can be built or started if a function is ever missing. On a machine
-//! without just there is nothing to run, and these tests pass.
+//
+// The production and the development stack, as just and the compose files set them up
+//
+// The recipes run for real, in a copy of the files they need. Shell functions stand in
+// for docker, pnpm, and cargo and write down how they were called. The PATH of the
+// recipes holds a few basic tools and none of these three, so that nothing can be built
+// or started if a function is ever missing. On a machine without just there is nothing
+// to run, and these tests pass.
+//
+// Tests:
+//   the recipes - work in a fresh clone, and keep settings and arguments as they are
+//   new ports - differ between the stacks and leave the other settings alone
+//   the compose files - fixed names and volumes, and ports only this machine can reach
+//   the images and nginx - locked versions, and security headers on every page
+//
+// Connects to:
+//   common/mod.rs - finds the project files and the tools of this machine
+//   justfile, randomize-ports.sh - run in the copy
+//   compose.yml, dev.compose.yml, cloudflared.compose.yml, infra/ - read as text
 
 mod common;
 
@@ -27,8 +37,6 @@ const TOOLS: [&str; 9] = [
     "bash", "cp", "dirname", "env", "find", "git", "grep", "just", "mkdir",
 ];
 
-/// Print every call, and every setting that reached docker in some other way
-/// than through the env file it was told to read.
 const STAND_INS: &str = r#"
 docker() { echo "docker $*"; env | grep -E "^(APP_|VITE_|RUST_LOG|COMPOSE_|.*_PORT=)" || true; }
 pnpm() { echo "pnpm $*"; }
@@ -61,7 +69,6 @@ const DEVELOPMENT: [&str; 8] = [
     "dev-ps",
 ];
 
-/// A fresh clone, as far as the stacks are concerned.
 struct Clone {
     root: TempDir,
 }
@@ -110,7 +117,6 @@ impl Clone {
         fs::read_to_string(self.path(name)).unwrap_or_default()
     }
 
-    /// Runs a command that has to succeed and returns the lines it printed.
     fn run(&self, command: &str, arguments: &[&str]) -> Vec<String> {
         let output = Command::new(self.path("bin").join(command))
             .args(arguments)
@@ -130,12 +136,10 @@ impl Clone {
         printed.lines().map(str::to_owned).collect()
     }
 
-    /// Runs a recipe and returns what the stand-ins were given.
     fn just(&self, recipe: &str) -> Vec<String> {
         self.run("just", &[recipe])
     }
 
-    /// The settings of an env file, without the ones that are commented out.
     fn settings(&self, name: &str) -> BTreeMap<String, String> {
         let file = self.read(name);
         let lines: Vec<_> = file.lines().filter(|line| !line.starts_with('#')).collect();
@@ -189,8 +193,6 @@ fn a_recipe_keeps_the_settings_that_are_there() {
     assert_eq!(clone.read(".env"), settings);
 }
 
-/// Compose prefers a variable of the shell to the same one in an env file, so
-/// a setting that just exports wins over the file named on the command line.
 #[test]
 fn production_takes_nothing_from_the_development_settings() {
     let Some(clone) = Clone::new() else { return };
@@ -208,8 +210,6 @@ fn production_takes_nothing_from_the_development_settings() {
     }
 }
 
-/// just pastes whatever stands in {{braces}} into the line before the shell
-/// reads it, and the shell would take these apart again, or run them.
 #[test]
 fn arguments_arrive_as_they_were_typed() {
     const TYPED: [&str; 4] = ["two  words", "a; echo b", "$HOME", "it's"];
@@ -238,7 +238,6 @@ cargo() { docker "$@"; }
     }
 }
 
-/// The repository holds many projects, and some of them have tags.
 #[test]
 fn the_version_is_not_the_one_of_another_project() {
     let Some(clone) = Clone::new() else { return };
@@ -255,8 +254,6 @@ fn the_version_is_not_the_one_of_another_project() {
     assert!(info.contains(&"Version: v0.1.0".to_owned()), "{info:?}");
 }
 
-/// frontend/tsconfig.json has no files, only references, and tsc reads those
-/// with -b and not without it.
 #[test]
 fn the_type_check_reads_the_frontend() {
     let Some(clone) = Clone::new() else { return };
@@ -309,7 +306,6 @@ fn new_ports_leave_the_other_settings_alone() {
     assert_eq!(settings, kept.into());
 }
 
-/// The values of a key of a compose file, wherever it stands.
 fn values(file: &str, key: &str) -> Vec<String> {
     let compose = fs::read_to_string(project_file(file)).unwrap();
     let key = format!("{key}:");
@@ -327,8 +323,6 @@ fn every_service_starts_with_its_stack() {
     }
 }
 
-/// With a name from a setting, the same command acts on another stack as soon
-/// as the setting changes.
 #[test]
 fn the_names_of_the_stacks_are_fixed_and_different() {
     let mut names = Vec::new();
@@ -341,8 +335,6 @@ fn the_names_of_the_stacks_are_fixed_and_different() {
     assert_eq!(different.len(), names.len(), "{names:?}");
 }
 
-/// Docker puts the name of the stack in front of those of its volumes, so with
-/// another one it starts with an empty database.
 #[test]
 fn a_stack_finds_its_volumes_again() {
     assert_eq!(values("compose.yml", "name"), ["tlsfp"]);
@@ -351,7 +343,6 @@ fn a_stack_finds_its_volumes_again() {
 
 type Pairs = Vec<(String, String)>;
 
-/// The entries of every list in a compose file, cut in two at this character.
 fn entries(file: &str, separator: char) -> Pairs {
     let compose = fs::read_to_string(project_file(file)).unwrap();
     compose
@@ -361,8 +352,6 @@ fn entries(file: &str, separator: char) -> Pairs {
         .collect()
 }
 
-/// What the development stack mounts, and where: files and folders of the
-/// checkout first, then its volumes.
 fn development_mounts() -> (Pairs, Pairs) {
     entries("dev.compose.yml", ':')
         .into_iter()
@@ -370,8 +359,6 @@ fn development_mounts() -> (Pairs, Pairs) {
         .partition(|(source, _)| source.starts_with('.'))
 }
 
-/// The containers of the development stack run as root, and nobody else could
-/// change what they build in the checkout.
 #[test]
 fn what_the_development_stack_builds_goes_to_its_volumes() {
     let settings: BTreeMap<_, _> = entries("dev.compose.yml", '=').into_iter().collect();
@@ -383,7 +370,6 @@ fn what_the_development_stack_builds_goes_to_its_volumes() {
     }
 }
 
-/// Docker creates a mount point that is missing, and as root.
 #[test]
 fn a_volume_below_a_folder_of_the_checkout_finds_its_mount_point() {
     let (folders, volumes) = development_mounts();
@@ -407,8 +393,6 @@ fn infra(file: &str) -> String {
     fs::read_to_string(project_file("infra").join(file)).unwrap()
 }
 
-/// cargo install ignores a lockfile and cargo build changes one that does not
-/// fit, and then nobody has tested what ends up in the image.
 #[test]
 fn the_images_are_built_from_the_versions_in_a_lockfile() {
     for file in [
@@ -427,8 +411,6 @@ fn the_images_are_built_from_the_versions_in_a_lockfile() {
     }
 }
 
-/// A location with a header of its own sends none of those of the server, unless
-/// nginx merges them. Before 1.29.3 it could not, and does not start when told to.
 #[test]
 fn every_page_carries_the_security_headers() {
     let config = infra("nginx/prod.nginx");
@@ -448,8 +430,6 @@ fn every_page_carries_the_security_headers() {
     assert!(version.as_slice() >= &[1, 29, 3], "{image}");
 }
 
-/// The dashboard has no login, and nginx lets private addresses name the visitor
-/// they speak for.
 #[test]
 fn published_ports_are_only_open_to_this_machine() {
     for file in COMPOSE_FILES {

@@ -1,66 +1,58 @@
 // ©AngelaMos | 2026
 // reassembly.rs
-
-//! Puts the parts of a byte stream in order, whatever order they arrive in.
-//!
-//! A TCP segment and a QUIC CRYPTO frame both say where in their stream the
-//! bytes they carry belong. The rest is the same work for both transports, so it
-//! is done here once: a part that reaches the bytes read so far extends them,
-//! and one that lies further ahead is parked until the gap before it closes.
-//!
-//! Overlaps resolve first write wins. A byte that has arrived is never replaced
-//! by one that comes later for the same place, and that includes a byte that is
-//! still parked. Operating systems do not agree on which copy to keep, so an
-//! observer cannot know what the receiver read. What it can do is follow one
-//! documented rule without exceptions.
+//
+// Puts the parts of a byte stream in order, whatever order they arrive in
+//
+// A TCP segment and a QUIC CRYPTO frame both say where in their stream the
+// bytes they carry belong. The rest is the same work for both transports, so it
+// is done here once: a part that reaches the bytes read so far extends them,
+// and one that lies further ahead is parked until the gap before it closes.
+//
+// Overlaps resolve first write wins. A byte that has arrived is never replaced
+// by one that comes later for the same place, and that includes a byte that is
+// still parked. Operating systems do not agree on which copy to keep, so an
+// observer cannot know what the receiver read. What it can do is follow one
+// documented rule without exceptions.
+//
+// Parked parts are never joined to one block. A sender who repeats a long part
+// with one more byte each time could otherwise have all of it copied again.
+//
+// Key exports:
+//   Reassembly - one stream, add() takes a part and data() is what is in order
+//   ReassemblyLimits - most bytes in order, bytes parked, and parts parked
+//   PushOutcome - what became of a part: Grew, Unchanged, Parked, or Dropped
+//
+// Connects to:
+//   flow.rs - turns the sequence numbers of TCP into positions here
+//   quic.rs - passes on CRYPTO frames with their offsets
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use smallvec::SmallVec;
 
-/// What a parked part costs beyond its own bytes: a heap block and its share of
-/// a map node. Leaving it out would let a flood of one byte parts hold a hundred
-/// times the memory a byte count admits to.
 const PARKED_PART_OVERHEAD: usize = 96;
 
-/// Resource limits for one direction of one connection.
 #[derive(Debug, Clone, Copy)]
 pub struct ReassemblyLimits {
-    /// Most contiguous bytes kept. Everything a passive fingerprinter reads
-    /// sits in the first kilobytes of a stream, so this is a cap on patience,
-    /// not on correctness.
     pub max_assembled_bytes: usize,
-    /// Most bytes parked ahead of a gap.
     pub max_pending_bytes: usize,
-    /// Most parts parked ahead of a gap, each of which is a heap block of its
-    /// own.
     pub max_pending_segments: usize,
 }
 
-/// What became of a part that was offered to a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushOutcome {
-    /// The contiguous bytes grew; whoever reads them should look again.
     Grew,
-    /// Nothing new: every byte of it had arrived before.
     Unchanged,
-    /// It lies ahead of a gap and was parked for later.
     Parked,
-    /// It lies further ahead than the stream is willing to track, or there was
-    /// no room left for it.
     Dropped,
 }
 
-/// The bytes of one stream, as far as they have arrived.
 #[derive(Debug)]
 pub struct Reassembly {
     limits: ReassemblyLimits,
-    /// The position of the first byte of `assembled`.
     start: u64,
     assembled: Vec<u8>,
-    /// What lies ahead of a gap, by position. No two parts overlap, and none of
-    /// them touches `assembled`.
     parked: BTreeMap<u64, Vec<u8>>,
     parked_bytes: usize,
     capped: bool,
@@ -84,38 +76,31 @@ impl Reassembly {
         &self.limits
     }
 
-    /// The position of the first byte that has not been skipped.
     #[must_use]
     pub fn start(&self) -> u64 {
         self.start
     }
 
-    /// The contiguous bytes from there on.
     #[must_use]
     pub fn data(&self) -> &[u8] {
         &self.assembled
     }
 
-    /// True while parts are parked behind bytes that have not arrived.
     #[must_use]
     pub fn has_gap(&self) -> bool {
         !self.parked.is_empty()
     }
 
-    /// True when there was more contiguous data than is kept. What was kept is
-    /// still a valid head of the stream, but nothing is added to it any more.
     #[must_use]
     pub fn capped(&self) -> bool {
         self.capped
     }
 
-    /// The heap memory the buffers occupy, spare capacity included.
     #[must_use]
     pub fn buffered_bytes(&self) -> usize {
         self.assembled.capacity() + self.parked_bytes + self.parked.len() * PARKED_PART_OVERHEAD
     }
 
-    /// Adds the bytes that belong at `position`, as far as they are new.
     pub fn add(&mut self, position: u64, part: &[u8]) -> PushOutcome {
         if self.capped {
             return PushOutcome::Dropped;
@@ -137,8 +122,6 @@ impl Reassembly {
         }
     }
 
-    /// Moves on by `count` bytes that have been read, or that nobody has to
-    /// read. The latter do not have to have arrived.
     pub fn skip(&mut self, count: u64) {
         let held = self.assembled.len();
         self.assembled.drain(..distance(0, count).min(held));
@@ -149,13 +132,11 @@ impl Reassembly {
         self.extend(&[]);
     }
 
-    /// Hands over the parked parts by their positions.
     pub fn take_parked(&mut self) -> BTreeMap<u64, Vec<u8>> {
         self.parked_bytes = 0;
         std::mem::take(&mut self.parked)
     }
 
-    /// Gives back all memory.
     pub fn clear(&mut self) {
         self.assembled = Vec::new();
         self.take_parked();
@@ -165,8 +146,6 @@ impl Reassembly {
         self.start + self.assembled.len() as u64
     }
 
-    /// Appends bytes that belong right behind the assembled ones, and every
-    /// parked part they reach. Where both hold a byte, the parked one was first.
     fn extend(&mut self, mut fresh: &[u8]) {
         while let Some(next) = self.parked.first_entry() {
             let end = self.start + self.assembled.len() as u64;
@@ -185,8 +164,6 @@ impl Reassembly {
         self.append(fresh);
     }
 
-    /// Nothing can become contiguous behind the last byte that is kept, so what
-    /// is parked there is of no more use.
     fn append(&mut self, bytes: &[u8]) {
         let room = self.limits.max_assembled_bytes - self.assembled.len();
         self.assembled
@@ -197,11 +174,6 @@ impl Reassembly {
         }
     }
 
-    /// Parks the bytes of a part that no earlier one holds.
-    ///
-    /// Only new bytes are copied. Joining the pieces to one block instead would
-    /// let a sender who repeats a long part with one more byte each time have
-    /// all of it copied again and again.
     fn park(&mut self, position: u64, part: &[u8]) -> PushOutcome {
         let mut new: SmallVec<[Range<usize>; 2]> = SmallVec::new();
         let mut from = 0;
@@ -236,8 +208,6 @@ impl Reassembly {
     }
 }
 
-/// How many bytes lie between two positions, which is none if they are the other
-/// way round.
 fn distance(from: u64, to: u64) -> usize {
     usize::try_from(to.saturating_sub(from)).unwrap_or(usize::MAX)
 }

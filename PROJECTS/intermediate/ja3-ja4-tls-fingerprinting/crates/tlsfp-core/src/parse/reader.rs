@@ -1,16 +1,20 @@
 // ©AngelaMos | 2026
 // reader.rs
+//
+// Bounds checked cursor over the bytes of a packet
+//
+// Every read checks how much is left before it moves on, and returns
+// ParseError::Truncated if that is too little. So a length that lies is an
+// ordinary error and never a read out of bounds. The slices borrow from the
+// packet, and nothing is copied. The u8, u16, or u24 in the name of a take or
+// sub method is the width of the length that stands in front of the data.
+//
+// Connects to:
+//   hello.rs, record.rs, cert.rs - read the wire format through it
+//   error.rs - ParseError
 
 use crate::error::{ParseError, Result};
 
-/// A forward only cursor over a borrowed byte slice with bounds checked reads.
-///
-/// Every read advances the cursor and returns an error rather than panicking
-/// when the buffer is too short. This is the foundation the whole parser stands
-/// on: because the cursor can never read past the end of the slice, the parser
-/// has no `unsafe`, cannot index out of bounds, and treats a truncated or
-/// hostile packet as an ordinary error instead of a crash. The slices it hands
-/// back borrow from the original packet buffer, so parsing copies nothing.
 pub struct Reader<'pkt> {
     buf: &'pkt [u8],
     pos: usize,
@@ -56,8 +60,6 @@ impl<'pkt> Reader<'pkt> {
         Ok(v)
     }
 
-    /// Reads a 24 bit big endian length, the width TLS uses for handshake
-    /// message bodies and certificate entries.
     pub fn u24(&mut self) -> Result<u32> {
         self.need(3)?;
         let v = u32::from_be_bytes([
@@ -82,7 +84,6 @@ impl<'pkt> Reader<'pkt> {
         Ok(v)
     }
 
-    /// Borrows the next `n` bytes and advances past them.
     pub fn take(&mut self, n: usize) -> Result<&'pkt [u8]> {
         self.need(n)?;
         let slice = &self.buf[self.pos..self.pos + n];
@@ -90,37 +91,27 @@ impl<'pkt> Reader<'pkt> {
         Ok(slice)
     }
 
-    /// Reads a one byte length prefix, then borrows that many bytes.
     pub fn take_u8_vec(&mut self) -> Result<&'pkt [u8]> {
         let len = self.u8()? as usize;
         self.take(len)
     }
 
-    /// Reads a two byte length prefix, then borrows that many bytes.
     pub fn take_u16_vec(&mut self) -> Result<&'pkt [u8]> {
         let len = self.u16()? as usize;
         self.take(len)
     }
 
-    /// Reads a three byte length prefix, then borrows that many bytes.
     pub fn take_u24_vec(&mut self) -> Result<&'pkt [u8]> {
         let len = self.u24()? as usize;
         self.take(len)
     }
 
-    /// Returns a sub reader over a two byte length prefixed region.
-    ///
-    /// This is the workhorse for nested vectors such as the extensions block,
-    /// where an outer length governs a region that itself contains a sequence of
-    /// length prefixed elements.
     pub fn sub_u16_vec(&mut self) -> Result<Reader<'pkt>> {
         let len = self.u16()? as usize;
         let slice = self.take(len)?;
         Ok(Reader::new(slice))
     }
 
-    /// Returns a sub reader over a three byte length prefixed region, the width
-    /// the Certificate message uses for its certificate list.
     pub fn sub_u24_vec(&mut self) -> Result<Reader<'pkt>> {
         let len = self.u24()? as usize;
         let slice = self.take(len)?;

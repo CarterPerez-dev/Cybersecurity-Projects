@@ -1,7 +1,23 @@
-/**
- * ©AngelaMos | 2026
- * search-panel.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// search-panel.tsx
+//
+// Panel that searches the catalogue by name, fingerprint and kind
+//
+// It asks 220 milliseconds after the last key, and keeps the old hits until the
+// new ones are there. Without a query it lists the start of the catalogue. At
+// SEARCH_PAGE hits it stops, and a plus behind their number says that there can
+// be more. KINDS repeats FP_KIND_VALUES, so a new kind has to go into both.
+//
+// Key components:
+//   SearchPanel - Takes a class name, and loads the hits itself
+//
+// Connects to:
+//   index.tsx (intel) - shows it
+//   index.ts (hooks) - useSearch() asks for the hits
+//   common.types.ts - has FP_KIND_VALUES
+//   atoms.tsx, marks.tsx - have the tags and the frame
+// ===================
 
 import { useEffect, useState } from 'react'
 import { useSearch } from '@/api/hooks'

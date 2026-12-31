@@ -1,12 +1,21 @@
 // ©AngelaMos | 2026
 // coverage.rs
-
-//! What the tool says about the parts of a capture it could not read.
-//!
-//! An analyst who sees no fingerprints has to know whether there were none or
-//! whether the capture was no good. Each of these runs a damaged copy of a
-//! vendored capture, or a small one made for the purpose, and checks that the
-//! damage is in the output and not only in the absence of a result.
+//
+// What the tool says about the parts of a capture it could not read
+//
+// An analyst who sees no fingerprints has to know whether there were none or whether
+// the capture was no good. Each of these runs a damaged copy of a vendored capture, or
+// a small one made for the purpose, and checks that the damage is in the output and
+// not only in the absence of a result.
+//
+// Tests:
+//   a capture cut to 512 bytes a frame - in the report, its JSON, and the closing log line
+//   QUIC answers without the packets of the client - counted as sealed
+//   a stream without its first bytes - counted as headless
+//
+// Connects to:
+//   common/mod.rs - runs tlsfp and writes the captures
+//   decode.rs - decode_frame, which tells what the QUIC client sent
 
 mod common;
 
@@ -18,7 +27,6 @@ use tempfile::TempDir;
 use tlsfp_core::pipeline::decode::{Decoded, decode_frame, link_type};
 use tlsfp_core::{PacketSource, PcapFileSource};
 
-/// The frames of the vendored browser session.
 fn session() -> Vec<Vec<u8>> {
     let mut source = PcapFileSource::open(capture("tls-handshake.pcapng")).unwrap();
     let mut frames = Vec::new();
@@ -28,9 +36,6 @@ fn session() -> Vec<Vec<u8>> {
     frames
 }
 
-/// The session as `tcpdump -s 512` would have taken it. Every ClientHello in it
-/// is longer than that, almost every ServerHello is shorter, and so is none of
-/// its forty QUIC datagrams.
 fn with_a_snap_length(dir: &TempDir) -> PathBuf {
     let path = dir.path().join("clipped.pcap");
     write_pcap(&path, &session(), 512);
@@ -104,8 +109,6 @@ fn the_closing_log_line_names_what_was_skipped_and_why() {
     }
 }
 
-/// The keys of a QUIC connection come from the first packet of the client. Without
-/// it what the server answers stays sealed, and the report has to say so.
 #[test]
 fn quic_packets_that_stay_sealed_are_told_apart_from_the_opened_ones() {
     let dir = TempDir::new().unwrap();
@@ -134,8 +137,6 @@ fn quic_packets_that_stay_sealed_are_told_apart_from_the_opened_ones() {
     }
 }
 
-/// A SYN and the second half of a ClientHello. The first half never made it
-/// into the capture, so nothing can say what the stream was.
 #[test]
 fn a_stream_whose_first_bytes_were_lost_is_reported() {
     let packet = |seq| {

@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // reading.rs
+//
+// What a reader gets from a database it may not write to, or that others use
+//
+// Most tests write-protect a seeded database in a temporary folder and ask an
+// IntelReader about it, often while a sensor writes to the same file. As root, all
+// but three of the tests pass without checking anything, because root may write
+// to any file. A reader tells by the time stamp and the length of a file whether
+// somebody wrote to it. set_modified(0) dates a file back, so that any write
+// after that shows.
+//
+// Tests:
+//   a write-protected database - answers, and its folder stays as it was
+//   a copy with its log, a half-written file, an empty one - are read or refused
+//   a question that a write overtakes - is asked again, and fails if no try gets through
+//   feeds that cannot be updated - still answer, and outdated() has the reason
+//
+// Connects to:
+//   reader.rs, resting.rs - IntelReader, and how it opens a protected file
+//   lib.rs - IntelStore and is_read_only; WAIT_FOR_A_LOCK repeats BUSY_TIMEOUT
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

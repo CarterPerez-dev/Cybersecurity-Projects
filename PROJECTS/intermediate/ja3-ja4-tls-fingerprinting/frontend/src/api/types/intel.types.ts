@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // intel.types.ts
+//
+// Schemas for what the database knows about fingerprints, and for its feeds
+//
+// They describe what model.rs and lib.rs in tlsfp-intel send, and have to
+// change together with them. total counts a fingerprint once. records counts
+// entries, and a fingerprint can have one in several feeds, so the records can
+// add up to more.
+//
+// Key exports:
+//   matchReportSchema, MatchReport - Verdict on a fingerprint, and its hits
+//   catalogEntrySchema, CatalogEntry - One result of a search
+//   intelStatsSchema, IntelStats - The feeds, and how much they hold
+//
+// Connects to:
+//   index.ts (hooks) - checks the results of /search
+//   stream.types.ts, alert.types.ts - have the reports and the stats in them
+//   events.ts - picks the worst verdict of several reports
 // ===================
 
 import { z } from 'zod'

@@ -1,21 +1,26 @@
 // ©AngelaMos | 2026
 // ja4h.rs
+//
+// JA4H, the fingerprint of an HTTP client
+//
+// parse_http_request reads the head of one cleartext HTTP/1.x request, and ja4h
+// describes it: method, version, cookie, referer, first language, the names of
+// the other headers in their order, and the cookies sorted by name. The parser
+// takes what web servers take, such as a bare LF, a folded line, a line without
+// a colon, or bytes that are not UTF-8. If it refused a request for a flaw that
+// servers forgive, a client could hide one that way.
+//
+// Key exports:
+//   parse_http_request - None if method, target, or version is missing
+//   HttpRequest - method, digits of the version, and headers in their order
+//   ja4h - the fingerprint of an HttpRequest
+//
+// Connects to:
+//   http.rs - finds the end of each head and calls both functions
 
 use crate::fingerprint::Ja4Family;
 use crate::hash::{EMPTY_SECTION, section_hash};
 
-/// A parsed HTTP request, holding what JA4H reads.
-///
-/// JA4H fingerprints an HTTP client from one request: its method, version,
-/// whether it carries cookies and a referer, the names of its other headers in
-/// the order they were sent, its accept language, and its cookie names and
-/// values. A request that omits an accept language and sends no cookies is far
-/// more likely to be a script than a person, and JA4H makes that visible in the
-/// first few characters.
-///
-/// This applies to cleartext HTTP only. Over HTTPS the request is encrypted and
-/// invisible to a passive observer, and HTTP/2 carries its headers in HPACK,
-/// which a passive tool cannot decode without following the whole connection.
 #[derive(Debug, Clone)]
 pub struct HttpRequest {
     pub method: String,
@@ -23,22 +28,6 @@ pub struct HttpRequest {
     pub headers: Vec<(String, String)>,
 }
 
-/// Parses an HTTP/1.x request from the start of a reassembled byte stream.
-///
-/// Returns `None` when the first line does not hold a method, a target, and a
-/// version. Header names keep their original case because JA4H hashes them as
-/// sent.
-///
-/// Servers read much more than what is well formed, and a request that is left
-/// out here for a flaw they forgive is one that a client can hide on purpose:
-///
-/// - RFC 9112 allows a server to end a line at an LF, with any number of CRs in
-///   front of it or none (Section 2.2), to split the first line at any whitespace
-///   (Section 3), and to join a line that starts with whitespace to the one before
-///   it (Section 5.2).
-/// - A line without a colon is no header, but the ones behind it are.
-/// - Any byte above 0x7f can turn up in a path or a header value, and old clients
-///   send Latin-1 there. What is not UTF-8 is read as U+FFFD.
 #[must_use]
 pub fn parse_http_request(bytes: &[u8]) -> Option<HttpRequest> {
     let text = String::from_utf8_lossy(bytes);
@@ -73,7 +62,6 @@ pub fn parse_http_request(bytes: &[u8]) -> Option<HttpRequest> {
     })
 }
 
-/// Computes the JA4H fingerprint for a parsed HTTP request.
 #[must_use]
 pub fn ja4h(req: &HttpRequest) -> Ja4Family {
     let method = method_code(&req.method);

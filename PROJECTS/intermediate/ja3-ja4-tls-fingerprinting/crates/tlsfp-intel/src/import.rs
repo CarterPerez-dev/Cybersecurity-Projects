@@ -1,38 +1,38 @@
 // ©AngelaMos | 2026
 // import.rs
-
-//! Importing a list of fingerprints that does not come with the tool.
-//!
-//! The list is FoxIO's `ja4plus-mapping.csv`, a table of a few dozen programs,
-//! devices, operating systems, and malware families. It is a download, because
-//! the terms for it are FoxIO's and not those of this project. JSON records with
-//! the field names of ja4db are read as well, which is what a dump of that
-//! database holds. The names of the fields tell the two apart.
-//!
-//! People keep such lists by hand. A value can be cut short, stand in the wrong
-//! column, or share its cell with another one. So every value is checked for the
-//! shape of its kind before it goes in, and whatever is not taken is counted and
-//! reported rather than hidden.
-//!
-//! Not everything in a malware record is the work of the malware, and no ordinary
-//! host may be accused of what the two have in common:
-//!
-//! - How a server answered and what the TCP stack of the system looks like is left
-//!   out and counted.
-//! - A JA4 is the work of a TLS library. If that is the one of Windows, the entry
-//!   is about Windows, as it is in the bundled feeds. If the record names another
-//!   one, the library gets a benign entry next to the malware.
-//! - A JA4H that names no cookies is the work of an HTTP library. Whoever else uses
-//!   the same one gets a benign entry next to the malware.
-//! - A JA4X is the work of whatever made the certificate. If that is Java's keytool,
-//!   it gets a benign entry next to the malware.
-//! - A note like `NOT Aegir` names a harmless program with the same fingerprint,
-//!   which gets a benign entry too.
-//!
-//! Many records list the same fingerprint, because many programs share a TLS
-//! library. They become one entry per category that names all of them. Malware
-//! therefore never disappears behind a harmless program that was listed first,
-//! and however often a list repeats itself, it has one vote for each category.
+//
+// Importing a list of fingerprints that does not come with the tool
+//
+// The list is FoxIO's ja4plus-mapping.csv, a table of a few dozen programs, devices, operating
+// systems, and malware families. It is a download, because the terms for it are FoxIO's and not
+// those of this project. JSON records with the field names of ja4db are read as well, which is
+// what a dump of that database holds. The names of the fields tell the two apart. People keep
+// such lists by hand. A value can be cut short, stand in the wrong column, or share its cell
+// with another one. So every value is checked for the shape of its kind before it goes in, and
+// whatever is not taken is counted and reported rather than hidden.
+//
+// Not everything in a malware record is the work of the malware, and no ordinary host may be
+// accused of what the two have in common. How a server answered and what the TCP stack of the
+// system looks like is left out and counted. A JA4 is the work of a TLS library. If that is the one
+// of Windows, the entry is about Windows, as it is in the bundled feeds. If the record names
+// another one, the library gets a benign entry next to the malware. A JA4H that names no cookies is
+// the work of an HTTP library. Whoever else uses the same one gets a benign entry next to the
+// malware. A JA4X is the work of whatever made the certificate. If that is Java's keytool, it gets
+// a benign entry next to the malware. A note like NOT Aegir names a harmless program with the same
+// fingerprint, which gets a benign entry too.
+// Many records list the same fingerprint, because many programs share a TLS library. They become
+// one entry per category that names up to five of them, browsers first. Malware therefore never
+// disappears behind a harmless program that was listed first, and however often a list repeats
+// itself, it has one vote for each category. A name in MALICIOUS_PROGRAMS can raise an alert of
+// high severity, so one that ordinary software has as well must not go there.
+//
+// Key exports:
+//   import_list, ImportSummary - stores a list, and counts what became of its values
+//   file_ja4db_again - migration four, which files the rows from ja4db by the rules of a new import
+//
+// Connects to:
+//   accusation.rs - says whether a text accuses, by the names in MALICIOUS_PROGRAMS
+//   lib.rs, schema.rs - call import_list and file_ja4db_again, and lib.rs has write_fingerprint
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -49,21 +49,16 @@ use super::model::{Category, FpKind, Severity};
 use super::signal::{contains_phrase, label_is_browser};
 use super::{Listing, get_or_create_source, ja4_parts, refresh_source_count, write_fingerprint};
 
-/// Where FoxIO publishes its list.
 pub const LIST_URL: &str =
     "https://raw.githubusercontent.com/FoxIO-LLC/ja4/main/ja4plus-mapping.csv";
 
-/// What the database records about the origin of a list.
 struct Source {
     name: &'static str,
     url: &'static str,
     license: &'static str,
-    /// Whether every copy holds the whole list, so that whatever is not in this
-    /// one has been withdrawn.
     complete: bool,
 }
 
-/// FoxIO has one license for JA4 and another for the rest of the suite, JA4+.
 const FOXIO: Source = Source {
     name: "FoxIO ja4plus-mapping",
     url: LIST_URL,
@@ -78,18 +73,12 @@ const JA4DB: Source = Source {
     complete: false,
 };
 
-/// What some programs put in front of a text file.
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
-/// How the names of the fields end in which ja4db has fingerprints. FoxIO's list calls
-/// its columns after the methods and nothing else.
 const FIELD_OF_JA4DB: &str = "_fingerprint";
 
-/// The fields that say whose a fingerprint is. Both lists have them.
 const SUBJECTS: [&str; 4] = ["application", "library", "device", "os"];
 
-/// The other fields that are known to hold no fingerprint. FoxIO's list has the first of
-/// them, and dumps of ja4db have more.
 const REMARKS: [&str; 9] = [
     "notes",
     "classification",
@@ -102,40 +91,25 @@ const REMARKS: [&str; 9] = [
     "verified",
 ];
 
-/// How the names of the fields end that spell a fingerprint out before it is hashed.
 const RAW_FORMS: [&str; 4] = ["_r", "_ro", "_raw", "_string"];
 
-/// How many programs the label of an entry names. A popular fingerprint can have
-/// hundreds.
 const MAX_NAMES: usize = 5;
 
 const MAX_NAME_LENGTH: usize = 200;
 const MAX_REFERENCE_LENGTH: usize = 512;
 
-/// The label of an entry whose records name no program at all.
 const UNNAMED: &str = "unknown";
 
-/// The label of what Windows sends for any program, as in the curated feed.
 const WINDOWS: &str = "Windows TLS socket";
 
-/// The label of whoever else writes the requests of a malware record.
 const SAME_HTTP_LIBRARY: &str = "any program with this HTTP library";
 
-/// The label of whoever else sends the hello of malware whose TLS library is not known.
 const SAME_TLS_LIBRARY: &str = "any program with this TLS library";
 
-/// The label of whoever else has the certificate of a malware record, as in the
-/// curated feed.
 const KEYTOOL: &str = "Java keytool";
 
-/// The JA4X of every certificate that Java's keytool makes with its defaults and all
-/// six parts of a name. `tests/stock_hellos.rs` computes it from one.
 const KEYTOOL_JA4X: &str = "2166164053c1_2166164053c1_30d204a01551";
 
-/// The cipher lists Windows offers for every program that leaves TLS to it, the
-/// way the second section of a JA4 has them: Windows 10 as Microsoft documents
-/// it, without DHE as WinINET uses it, and in TLS 1.0, then Windows 11 and
-/// Windows Server 2022 23H2. `tests/stock_hellos.rs` builds these hellos.
 const WINDOWS_CIPHERS: [&str; 5] = [
     "76e208dd3e22",
     "d83cc789557e",
@@ -144,11 +118,6 @@ const WINDOWS_CIPHERS: [&str; 5] = [
     "2b729b4bf6f3",
 ];
 
-/// Program names that make a record malicious: the ones FoxIO publishes for
-/// malware, and the families in the bundled feeds.
-///
-/// Each of these turns a match into a high severity alert, so a name that
-/// ordinary software also carries must not go here.
 pub(super) const MALICIOUS_PROGRAMS: &[(&str, Category)] = &[
     ("c2", Category::C2),
     ("cobalt strike", Category::C2),
@@ -185,8 +154,6 @@ pub(super) const MALICIOUS_PROGRAMS: &[(&str, Category)] = &[
     ("troldesh", Category::Malware),
 ];
 
-/// The ones of these names that harmless devices and systems have as well, such as the
-/// television LG C2 and the Android system Havoc-OS.
 const AMBIGUOUS_NAMES: [&str; 2] = ["c2", "havoc"];
 
 const CLASSIFICATIONS: [&str; 3] = ["classification", "tags", "category"];
@@ -207,18 +174,14 @@ const NEVER_IN_THE_NOTE_OF_A_HARMLESS_ROW: [&str; 9] = [
 
 const PROTOCOLS: [&str; 3] = ["http", "ssl", "tls"];
 
-/// How a note begins that names a harmless program with the same fingerprint.
 const EXCEPTION: &str = "not";
 const STARTS_OF_A_REMARK: [&str; 2] = ["seen", "signed"];
 
 const FALSE_POSITIVE: &str = "false positive";
 const DENIALS: [&str; 6] = ["benign", "clean", "harmless", "never", "no", "not"];
 
-/// The word in a note that makes a value in the JA4T column a JA4TS. FoxIO's list
-/// has no column for those.
 const ANSWER_TO_A_SYN: &str = "ja4ts";
 
-/// The name of the column of a cell that stands in none.
 const NO_COLUMN: &str = "";
 
 const NO_CLOSING_QUOTE: &str = "does not end with one";
@@ -268,29 +231,16 @@ const START_OF_A_JA4H: [&str; 12] = [
     LETTER_OR_DIGIT,
 ];
 
-/// What one import run did.
 #[derive(Debug, Clone, Default)]
 pub struct ImportSummary {
-    /// The name the list is on record under.
     pub source: &'static str,
     pub records: usize,
-    /// Entries that were on record from this source and are gone, because the list does
-    /// not have them.
     pub removed: usize,
     pub imported: usize,
     pub merged: usize,
-    /// Values that do not have the shape of the fingerprint they claim to be, or
-    /// that stand in no column.
     pub skipped: usize,
-    /// Fingerprints of malware records that ordinary hosts have as well.
     pub shared: usize,
-    /// Fingerprints of kinds that an import does not take, by the name of their
-    /// column. JA3 is one, and `kind_of` says why. The others are kinds this tool does
-    /// not compute. A JA4TScan ends in the pauses between the answers that a server
-    /// repeats while a scanner keeps silent, and no client that connects does.
     pub unsupported: BTreeMap<String, usize>,
-    /// Cells in columns that an import has never heard of, by the name of the column.
-    /// Whether they are fingerprints is for the reader to tell.
     pub unknown: BTreeMap<String, usize>,
 }
 
@@ -309,10 +259,8 @@ impl ImportSummary {
     }
 }
 
-/// What the records of one list say about a fingerprint in one category.
 #[derive(Default)]
 struct Entry {
-    /// The programs, numbered in the order they were listed.
     names: HashMap<Rc<str>, usize>,
     reference: Option<Rc<str>>,
 }
@@ -328,10 +276,6 @@ impl Entry {
         }
     }
 
-    /// Names the first few programs, and browsers before all others.
-    ///
-    /// The mismatch rule calls a client a liar if this label names a tool and no
-    /// browser. A browser must therefore not be among the names left out.
     fn label(&self) -> String {
         if self.names.is_empty() {
             return UNNAMED.to_owned();
@@ -349,11 +293,6 @@ impl Entry {
         }
     }
 
-    /// The label and the reference to store for a value.
-    ///
-    /// The mismatch and the monoculture rule go by the label. For a hello of
-    /// Windows it must therefore be Windows and none of the programs that a list
-    /// happens to name.
     fn described(&self, kind: FpKind, value: &str) -> (String, Option<Rc<str>>) {
         if is_sent_by_windows(kind, value) {
             let reference = format!(
@@ -366,7 +305,6 @@ impl Entry {
     }
 }
 
-/// One record of a list: the cells that say something, each with its column.
 struct Record {
     cells: Vec<(Rc<str>, String)>,
 }
@@ -394,8 +332,6 @@ impl Record {
         (!cells.is_empty()).then(|| cells.join(", "))
     }
 
-    /// What the fingerprints in the JA4T column are. A note about a JA4TS is about them
-    /// if there is no JA4TS in the record.
     fn kind_of_ja4t(&self) -> FpKind {
         let names_an_answer =
             |note: &str| contains_phrase(&note.to_ascii_lowercase(), ANSWER_TO_A_SYN);
@@ -408,15 +344,12 @@ impl Record {
         }
     }
 
-    /// The application, the library, or the device the record is about.
     fn program(&self) -> Option<String> {
         ["application", "library", "device"]
             .iter()
             .find_map(|column| self.get(column))
     }
 
-    /// What the record is about: its program, with the operating system in
-    /// parentheses when there is one. Either can be missing, and both of them too.
     fn subject(&self) -> Option<String> {
         match (self.program(), self.get("os")) {
             (Some(name), Some(os)) => Some(format!("{name} ({os})")),
@@ -441,7 +374,6 @@ impl Record {
         }
     }
 
-    /// Takes every fingerprint of the record, or counts why it does not.
     fn add_to_list(&self, listed: &mut Listed, summary: &mut ImportSummary) {
         let claim = LazyCell::new(|| Claim::of(self, self.category()));
         let kind_of_ja4t = LazyCell::new(|| self.kind_of_ja4t());
@@ -510,10 +442,6 @@ impl Claim {
         self.category.severity() != Severity::Benign
     }
 
-    /// Who has this fingerprint of a malware record without being malware.
-    ///
-    /// The library is one of them unless it is what the record is about. Malware can
-    /// be a library, and its name does not always give it away.
     fn harmless_twins(&self, kind: FpKind, value: &str) -> impl Iterator<Item = Rc<str>> {
         let libraries = self.libraries.iter().filter(move |_| kind == FpKind::Ja4);
         let is_from_a_library = kind == FpKind::Ja4h && !names_cookies(value);
@@ -558,13 +486,8 @@ impl Claim {
     }
 }
 
-/// What a list says about each of its fingerprints, by category.
-///
-/// One that ordinary hosts share with malware belongs in here as well, without an
-/// entry. Writing it that way removes what an earlier import has stored for it.
 type Listed = BTreeMap<(FpKind, String), BTreeMap<Category, Entry>>;
 
-/// Imports FoxIO's list or a dump of ja4db, checking every fingerprint in it.
 pub fn import_list(conn: &mut Connection, text: &str) -> Result<ImportSummary> {
     let (source, records) = read(text)?;
     let mut summary = ImportSummary {
@@ -598,13 +521,6 @@ pub fn import_list(conn: &mut Connection, text: &str) -> Result<ImportSummary> {
     Ok(summary)
 }
 
-/// Files what a database holds from ja4db once more, by the rules for a new import.
-///
-/// A database outlives the program that filled it, and nobody can get the dump it was
-/// filled from again. What is on record is less than the dump said:
-///
-/// - The TLS library is missing. So the JA4 of malware gets a benign entry for whoever
-///   else uses that library, whichever it is.
 pub(crate) fn file_ja4db_again(conn: &Connection) -> Result<()> {
     let source_id = conn
         .query_row(
@@ -677,8 +593,6 @@ fn begins_like_a_user_agent(reference: &str) -> bool {
     })
 }
 
-/// Removes everything on record from a source, and counts the entries that its new
-/// list does not have.
 fn clear(conn: &Connection, source_id: i64, listed: &Listed) -> Result<usize> {
     let mut delete = conn.prepare(
         "DELETE FROM intel_fingerprint WHERE source_id = ?1 RETURNING fp_kind, value, category",
@@ -695,8 +609,6 @@ fn clear(conn: &Connection, source_id: i64, listed: &Listed) -> Result<usize> {
     Ok(missing)
 }
 
-/// Writes what a list says about each of its fingerprints, and counts the entries on
-/// record about them that the list does not have.
 fn store(conn: &Connection, source_id: i64, listed: &Listed) -> Result<usize> {
     let mut missing = 0;
     for ((kind, value), entries) in listed {
@@ -721,8 +633,6 @@ fn store(conn: &Connection, source_id: i64, listed: &Listed) -> Result<usize> {
 
 type Records<'a> = Box<dyn Iterator<Item = Result<Record>> + 'a>;
 
-/// Splits a list into its records and says which of the two it is. The first character
-/// gives the format away.
 fn read(text: &str) -> Result<(Source, Records<'_>)> {
     let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     if text.trim_start().starts_with(['[', '{']) {
@@ -732,12 +642,6 @@ fn read(text: &str) -> Result<(Source, Records<'_>)> {
     }
 }
 
-/// Which of the two lists has these fields.
-///
-/// Their names tell and not the format, because a list can have been converted. The
-/// page of a web server has no field for fingerprints. A table that does not say whose
-/// they are is not FoxIO's list, and must not replace the copy on record. Records of
-/// ja4db replace nothing, and some name only a user agent.
 fn source_of(fields: &BTreeSet<String>) -> Result<Source> {
     ensure!(
         fields
@@ -755,8 +659,6 @@ fn source_of(fields: &BTreeSet<String>) -> Result<Source> {
     Ok(FOXIO)
 }
 
-/// Reads an array of records without a fixed schema. Dumps differ in which fields
-/// they have, and a field nobody here has heard of is no reason to refuse one.
 fn read_json(text: &str) -> Result<(Source, Records<'_>)> {
     let records: Vec<Value> =
         serde_json::from_str(text).context("this is not a JSON array of records")?;
@@ -796,7 +698,6 @@ fn text_of(value: Value) -> String {
     lines.join("\n")
 }
 
-/// Reads a table whose first row names the fields.
 fn read_csv(text: &str) -> Result<(Source, Records<'_>)> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
@@ -816,7 +717,6 @@ fn read_csv(text: &str) -> Result<(Source, Records<'_>)> {
     Ok((source, Box::new(records)))
 }
 
-/// The name of a field without the differences between one file and the next.
 fn field_name(name: &str) -> String {
     shortened(name.trim(), MAX_NAME_LENGTH).to_ascii_lowercase()
 }
@@ -831,7 +731,6 @@ fn shortened(text: &str, length: usize) -> &str {
     starts.nth(length).map_or(text, |(end, _)| &text[..end])
 }
 
-/// The column of FoxIO's list that has the same as a field of either list.
 fn column_of(field: &str) -> &str {
     field.strip_suffix(FIELD_OF_JA4DB).unwrap_or(field)
 }
@@ -868,16 +767,10 @@ fn misplaced_quote(text: &str) -> Option<(usize, &'static str)> {
     matches!(at, At::Quoted).then_some((opened, NO_CLOSING_QUOTE))
 }
 
-/// The kind of the fingerprints in a column of this name, if an import takes them.
-///
-/// JA3 and JA3S are left out. They are one hash of everything, and nothing in it
-/// shows that a hello offers the ciphers of Windows. A list that has one for malware
-/// could accuse every machine that runs Windows.
 fn kind_of(column: &str) -> Option<FpKind> {
     FpKind::from_token(column).filter(|kind| !matches!(kind, FpKind::Ja3 | FpKind::Ja3s))
 }
 
-/// Whether a column is named after a method of fingerprinting.
 fn names_a_method(column: &str) -> bool {
     is_of_the_family(column)
         && column
@@ -885,47 +778,32 @@ fn names_a_method(column: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-/// Whether a column is known to hold something else than fingerprints, or only the raw
-/// form of one, which is no value of its own.
 fn has_no_fingerprints(column: &str) -> bool {
     SUBJECTS.contains(&column)
         || REMARKS.contains(&column)
         || is_of_the_family(column) && RAW_FORMS.iter().any(|end| column.ends_with(end))
 }
 
-/// Whether the name of a column begins like those of the JA3 and JA4 methods.
 fn is_of_the_family(column: &str) -> bool {
     ["ja3", "ja4"]
         .iter()
         .any(|family| column.starts_with(family))
 }
 
-/// Whether the program a record names is what shapes a fingerprint of this kind.
-///
-/// A JA4S is the answer of whatever server the program talked to, and JA4T and
-/// JA4TS come from the operating systems at either end.
 const fn describes_the_program(kind: FpKind) -> bool {
     matches!(kind, FpKind::Ja4 | FpKind::Ja4h | FpKind::Ja4x)
 }
 
-/// Whether a hello offers what Windows does for any program that leaves TLS to it.
 fn is_sent_by_windows(kind: FpKind, value: &str) -> bool {
     kind == FpKind::Ja4
         && ja4_parts(value).is_some_and(|(_, ciphers)| WINDOWS_CIPHERS.contains(&ciphers.as_str()))
 }
 
-/// Whether a JA4H tells which cookies the request had. Its third section does, if
-/// there is one and there were any.
 fn names_cookies(value: &str) -> bool {
     let names = value.split('_').nth(2);
     names.is_some_and(|names| names != EMPTY_SECTION)
 }
 
-/// The category of the malware that a stored label names for certain.
-///
-/// A label does not say if it is the name of a program, of a device, or of a system.
-/// What stands in parentheses behind the name is a system, and no reason to accuse
-/// anybody.
 fn malware_in_label(label: &str) -> Option<Category> {
     let name = label.split(" (").next()?;
     let is_certain = malware_in(name).iter().any(|malware| {
@@ -963,9 +841,6 @@ fn is_a_harmless_name(text: &str) -> bool {
     is_written_like_a_name && malware_in(text).is_empty()
 }
 
-/// Whether a value has the right shape for its fingerprint kind. The checks are
-/// loose enough to admit real data and strict enough to reject the placeholders,
-/// the truncations, and the misplaced values that lists contain.
 fn valid_fingerprint(kind: FpKind, value: &str) -> bool {
     let parts: Vec<&str> = value.split('_').collect();
     match (kind, parts.as_slice()) {

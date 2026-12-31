@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // ja4.rs
+//
+// JA4 and JA4S, the TLS fingerprints that took over from JA3 and JA3S
+//
+// A JA4 has three sections: ten readable characters (transport, version, SNI,
+// cipher and extension counts, ALPN), a hash of the cipher suites, and a hash
+// of the extensions without SNI and ALPN. Suites and extensions are sorted
+// first, so a browser that shuffles them keeps its JA4. Signature algorithms
+// follow the extensions behind an underscore, in the order they were sent. A
+// hello without them has no underscore either: the specification asks for that,
+// although VirusTotal hashes one. A JA4S names the one cipher suite in hex and
+// does not sort the extensions, because servers do not shuffle them.
+//
+// Key exports:
+//   ja4, ja4s - the fingerprint of a ClientHello and of a ServerHello
+//   Transport - Tcp, Quic, or Dtls, which nothing in the pipeline passes yet
+//
+// Connects to:
+//   event.rs - calls ja4 and ja4s for every hello
+//   hello.rs, registry.rs - the hellos, extension numbers, and version codes
 
 use std::fmt::Write as _;
 
@@ -11,11 +30,6 @@ use crate::hash::section_hash;
 use crate::parse::{ClientHello, ServerHello};
 use crate::registry::{extension, ja4_version_code};
 
-/// The transport that carried the handshake.
-///
-/// JA4 records the transport in its first character because the same TLS stack
-/// produces a recognizably different ClientHello over QUIC than over TCP, and an
-/// analyst wants to see that difference at a glance rather than infer it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Tcp,
@@ -33,21 +47,6 @@ impl Transport {
     }
 }
 
-/// Computes the JA4 fingerprint of a ClientHello in both hashed and raw forms.
-///
-/// The fingerprint has three underscore separated sections. The first is ten
-/// human readable characters: transport, version, whether SNI was present,
-/// cipher count, extension count, and two characters derived from the first
-/// ALPN value. The second is a truncated SHA256 of the cipher list sorted by
-/// value. The third is a truncated SHA256 of the extension list sorted by value,
-/// with SNI and ALPN removed and the signature algorithms appended in their
-/// original order.
-///
-/// Sorting the cipher and extension lists before hashing is the whole reason
-/// JA4 survived what killed JA3. When Chrome began shuffling its extension order
-/// on every connection, JA3, which hashes extensions in wire order, produced a
-/// fresh hash for every Chrome request. JA4 sorts first, so order shuffling
-/// leaves the fingerprint unchanged.
 #[must_use]
 pub fn ja4(ch: &ClientHello, transport: Transport) -> Ja4Family {
     let prefix = ja4_prefix(ch, transport);
@@ -63,14 +62,6 @@ pub fn ja4(ch: &ClientHello, transport: Transport) -> Ja4Family {
     Ja4Family::new(hash, raw)
 }
 
-/// Computes the JA4S fingerprint of a ServerHello.
-///
-/// JA4S mirrors JA4 on the server side, with three differences that follow from
-/// what a server controls. The server picks exactly one cipher suite, so the
-/// cipher section is that single value in hex rather than a hash of a list. The
-/// extensions are hashed in the order the server sent them, not sorted, because
-/// a server does not shuffle its own extensions. And there is no SNI field,
-/// because the server is not the party naming a host.
 #[must_use]
 pub fn ja4s(sh: &ServerHello, transport: Transport) -> Ja4Family {
     let version = ja4_version_code(sh.selected_version());
@@ -123,8 +114,6 @@ fn ja4_prefix(ch: &ClientHello, transport: Transport) -> String {
     prefix
 }
 
-/// Selects the JA4 version word: the highest non GREASE value from the supported
-/// versions extension when present, otherwise the legacy record version.
 fn select_version(ch: &ClientHello) -> u16 {
     ch.supported_versions()
         .iter()
@@ -138,14 +127,6 @@ fn capped_count(values: impl Iterator<Item = u16>) -> usize {
     values.filter(|v| !is_grease(*v)).count().min(99)
 }
 
-/// Derives the two ALPN characters.
-///
-/// The implementation follows the published JA4 specification rather than the
-/// FoxIO Python reference. The two diverge for ALPN values whose first or last
-/// byte is not an ASCII alphanumeric: the specification says to print the first
-/// and last characters of the hex encoding of the value, while the Python
-/// reference emits a fixed fallback. The specification is the more informative
-/// and more portable choice, so it is what this code does.
 fn ja4_alpn(ch: &ClientHello) -> String {
     alpn_chars(ch.alpn_protocols().first().copied())
 }
@@ -182,13 +163,6 @@ const fn is_ascii_alphanumeric(byte: u8) -> bool {
     byte.is_ascii_digit() || byte.is_ascii_uppercase() || byte.is_ascii_lowercase()
 }
 
-/// Builds the raw, pre hash extension string for section three.
-///
-/// The extension types are sorted by hex value after removing GREASE, SNI, and
-/// ALPN. If a signature algorithms extension is present, its values are appended
-/// after an underscore, in their original order. If it is absent, the string
-/// ends without a trailing underscore, which is the behavior the specification
-/// requires and which changes the resulting hash.
 fn ja4_extension_raw(ch: &ClientHello) -> String {
     let excluded = [extension::SERVER_NAME, extension::ALPN];
     let ext_types: SmallVec<[u16; 16]> = ch.extensions.iter().map(|e| e.ext_type).collect();

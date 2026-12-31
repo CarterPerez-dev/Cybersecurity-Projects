@@ -1,7 +1,23 @@
-/**
- * ©AngelaMos | 2026
- * errors.ts
- */
+// ===================
+// ©AngelaMos | 2026
+// errors.ts
+//
+// Error of a failed request, with a code and a text for the user
+//
+// The code follows from the status, and is NETWORK_ERROR without an answer. A
+// toast shows the text for the code and not the reason the server gave, which
+// is in message. The declaration at the end makes ApiError the error type of
+// TanStack Query, but an answer that does not fit its schema still throws a
+// ZodError.
+//
+// Key exports:
+//   ApiError, ApiErrorCode - The error and its codes
+//   transformAxiosError - Makes an ApiError of what Axios throws
+//
+// Connects to:
+//   api.config.ts - sends every failed request through transformAxiosError()
+//   query.config.ts - decides by the code whether to try again
+// ===================
 
 import type { AxiosError } from 'axios'
 

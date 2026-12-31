@@ -1,7 +1,9 @@
-/**
- * ©AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// index.tsx
+//
+// Re-exports every component in this folder, and cx, as @/components
+// ===================
 
 export { AlertFeed } from './alert-feed'
 export { AnomalyHighlights } from './anomaly'

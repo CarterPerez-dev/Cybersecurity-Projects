@@ -1,5 +1,19 @@
 // ©AngelaMos | 2026
 // ja4x.rs
+//
+// JA4X, the fingerprint of how a certificate was built
+//
+// Hashes three lists of object identifiers from an X.509 certificate: those of
+// the issuer name, of the subject name, and of the extensions, each in the
+// order of the DER. What the fields say does not count, so certificates that
+// one tool made from one template share a JA4X. TLS 1.3 encrypts certificates,
+// so a passive sensor only sees those of earlier versions. A damaged one gives
+// an error or a value, never a panic, because strangers write these bytes.
+//
+// Connects to:
+//   tls.rs - calls ja4x for every certificate of a chain
+//   der.rs - Der reads the fields, tag names them
+//   hash.rs - section_hash
 
 use smallvec::SmallVec;
 
@@ -7,19 +21,6 @@ use crate::der::{Der, tag};
 use crate::error::{ParseError, Result};
 use crate::hash::section_hash;
 
-/// Computes the JA4X fingerprint of one DER encoded X.509 certificate.
-///
-/// JA4X does not fingerprint the contents of a certificate. It fingerprints how
-/// the certificate was built: which object identifiers appear in the issuer
-/// name, which appear in the subject name, and which appear among the
-/// extensions, each in the order they were written. Two certificates minted by
-/// the same software with the same template share a JA4X even when every name
-/// and serial differs, which is what makes it useful for clustering certificates
-/// from one toolchain or one malware family.
-///
-/// Passively this only works on TLS 1.2 and earlier, where the certificate
-/// travels in the clear. TLS 1.3 encrypts the certificate message, so a passive
-/// observer never sees it.
 pub fn ja4x(cert_der: &[u8]) -> Result<String> {
     let (issuer_oids, subject_oids, ext_oids) = certificate_oids(cert_der)?;
 
@@ -32,15 +33,6 @@ pub fn ja4x(cert_der: &[u8]) -> Result<String> {
 
 type OidList = SmallVec<[String; 8]>;
 
-/// Walks a certificate down to the issuer Name, the subject Name, and the
-/// extension block, the three field groups JA4X reads.
-///
-/// The TBSCertificate fields sit in a fixed order (RFC 5280): an optional
-/// explicit version tagged context zero, then the serial number, signature
-/// algorithm, issuer, validity, subject, and public key, with the extensions
-/// tagged context three at the end. The walk names every field it steps over and
-/// bounds checks each one, so a certificate truncated before the public key or
-/// the extensions is an error rather than a panic.
 fn certificate_oids(cert_der: &[u8]) -> Result<(OidList, OidList, OidList)> {
     let mut outer = Der::new(cert_der);
     let (_, certificate) = outer.read_tlv()?;
@@ -92,12 +84,6 @@ fn field_content<'a>(fields: &[(u8, &'a [u8])], idx: usize) -> Result<&'a [u8]> 
         .ok_or(ParseError::Truncated { needed: 1, have: 0 })
 }
 
-/// Collects the attribute type object identifiers from a Name, in order.
-///
-/// A Name is a sequence of relative distinguished names, each a set of attribute
-/// type and value pairs. The fingerprint reads only the attribute type, the
-/// leading object identifier of each pair, and renders it as the hex of its DER
-/// content bytes, which is exactly the form JA4X hashes.
 fn name_oids(name: &[u8]) -> Result<OidList> {
     let mut oids = OidList::new();
     let mut rdns = Der::new(name);
@@ -116,7 +102,6 @@ fn name_oids(name: &[u8]) -> Result<OidList> {
     Ok(oids)
 }
 
-/// Collects the extension object identifiers, in order.
 fn extension_oids(context: &[u8]) -> Result<OidList> {
     let mut oids = OidList::new();
     let mut wrapper = Der::new(context);

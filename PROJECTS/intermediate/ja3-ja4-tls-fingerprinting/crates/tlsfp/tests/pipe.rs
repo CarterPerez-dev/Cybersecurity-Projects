@@ -1,9 +1,18 @@
 // ©AngelaMos | 2026
 // pipe.rs
-
-//! Output that goes to a program like `head`, which stops reading once it has
-//! seen enough. That is what the user asked for, so no command may call it an
-//! error. Output that is lost for any other reason still is one.
+//
+// Output that goes to a program like head, which stops reading once it has seen enough
+//
+// That is what the user asked for, so no command may call it an error. Output that is
+// lost for any other reason still is one.
+//
+// Tests:
+//   pcap and the intel commands - status 0 when nobody reads, status 1 on a full disk
+//   a long capture - is not read to its end when nobody reads the output
+//
+// Connects to:
+//   common/mod.rs - runs tlsfp and writes a capture
+//   main.rs - tells an output that nobody reads from an error
 
 mod common;
 
@@ -17,7 +26,6 @@ use common::{capture, path_str, run, text, write_pcap};
 use etherparse::PacketBuilder;
 use tempfile::TempDir;
 
-/// The JA3 one of the bundled feeds lists for the trojan TrickBot.
 const LISTED: &str = "1aa7bf8b97e540ca5edd75f7b8384bfa";
 
 const LIST: &str = "Application,ja4\nChromium,t13d1516h2_8daaf6152771_02713d6af862\n";
@@ -34,14 +42,12 @@ fn run_into(args: &[&str], stdout: impl Into<Stdio>) -> (Output, String) {
     (output, log)
 }
 
-/// The end of a connection to a reader that is gone already.
 fn nobody() -> OwnedFd {
     let (reader, writer) = UnixStream::pair().unwrap();
     drop(reader);
     writer.into()
 }
 
-/// Every command that prints something, on a database with alerts in it.
 fn commands(dir: &TempDir) -> Vec<Vec<String>> {
     let db = path_str(&dir.path().join("intel.db")).to_owned();
     let list = path_str(&dir.path().join("list.csv")).to_owned();
@@ -81,8 +87,6 @@ fn a_reader_that_stops_reading_ends_a_command_without_an_error() {
     }
 }
 
-/// A capture can be larger than anybody wants to wait for. This one ends in a
-/// record that makes no sense, so a command that gets there fails.
 #[test]
 fn a_capture_is_not_read_on_for_nobody() {
     let dir = TempDir::new().unwrap();
@@ -112,7 +116,6 @@ fn a_capture_is_not_read_on_for_nobody() {
     assert!(output.status.success(), "{log}");
 }
 
-/// Linux has a file that is always full.
 #[cfg(target_os = "linux")]
 #[test]
 fn output_that_cannot_be_written_is_an_error() {

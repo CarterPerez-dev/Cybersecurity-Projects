@@ -1,6 +1,24 @@
 // ===================
 // ©AngelaMos | 2026
 // index.ts
+//
+// Hooks that load what the panels show, and the one for the live stream
+//
+// Stats and alerts are asked for again every 4 seconds while the page is in
+// view. An answer that does not fit its schema counts as a failed request, and
+// a message of the stream that does not fit is skipped. The browser reconnects
+// a stream that broke, but not one that was refused, for example with a 502 of
+// nginx, so useLiveStream opens a new one then.
+//
+// Key exports:
+//   useStats, useRecentAlerts, useSearch - Queries for /stats, /alerts, /search
+//   useLiveStream - The latest messages, and how many came since it started
+//   exportHref - Link to the alerts as a file, in JSON or CSV
+//
+// Connects to:
+//   config.ts, api.config.ts - have the settings, and send the requests
+//   alert.types.ts, intel.types.ts, stream.types.ts - check what comes back
+//   index.tsx (scope) - opens the stream and hands it to its panels
 // ===================
 
 import { type UseQueryResult, useQuery } from '@tanstack/react-query'
@@ -58,8 +76,6 @@ export function useStats(): UseQueryResult<StatsResponse> {
   })
 }
 
-// A page of recent alerts fills up with first sightings, so whoever is after a
-// rarer rule has to have the server leave out the rest.
 export function useRecentAlerts(
   limit: number = LIVE.ALERT_PAGE,
   only: readonly Rule[] = []
@@ -83,8 +99,6 @@ export function useSearch(
   })
 }
 
-// The href for a streamed export download, used directly by an anchor so the
-// browser handles the file rather than buffering it through fetch.
 export function exportHref(format: 'json' | 'csv', limit = 1000): string {
   return `${API_BASE}${API_ENDPOINTS.EXPORT}?format=${format}&limit=${limit}`
 }
@@ -117,11 +131,6 @@ function parseMessage(data: string): LiveMessage | null {
   }
 }
 
-// Subscribes to the Server-Sent Events stream and keeps a bounded, newest-first
-// window of what has come over the wire, plus running counts for the masthead.
-// EventSource only comes back on its own from a connection that broke. An answer
-// that is no stream, like the 502 of a proxy whose server restarts, closes it
-// for good, and then a new one has to be opened.
 export function useLiveStream(maxItems: number = LIVE.STREAM_BUFFER): LiveState {
   const [state, setState] = useState<LiveState>(EMPTY_LIVE)
   const max = useRef(maxItems)

@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // parse.rs
+//
+// The hello parsers and the frame decoder, on good and on damaged input
+//
+// The hellos are put together field by field, so what a parser returns can be
+// compared with what went in. The decoder gets a valid frame with a few bytes
+// changed or its end cut off, because that gets much deeper into it than random
+// bytes do. Whatever strangers send, neither may panic. LINK_TYPES repeats the
+// link types in decode.rs, and nothing fails if a new one is missing here.
+//
+// Tests:
+//   ClientHello - every field a fingerprint reads, and a name that is not UTF-8
+//   ServerHello, and a ClientHello inside a TLS record
+//   random bytes, and damaged frames read as every link type - no panic
+//
+// Connects to:
+//   hello.rs, record.rs, decode.rs - the code under test
+//   common/mod.rs, packets.rs - build the hellos and the frame
 
 mod common;
 
@@ -61,8 +78,6 @@ fn parses_every_field_a_fingerprint_reads() {
     assert!(!ch.is_sslv2);
 }
 
-/// A client can put any bytes into the extension. A name that cannot be read is
-/// not the same as no name, and an analyst has to see the difference.
 #[test]
 fn a_server_name_with_a_byte_that_is_not_utf_8_is_still_a_name() {
     let mut entry = vec![0, 0, 9];
@@ -119,8 +134,6 @@ proptest! {
         }
     }
 
-    /// A valid frame with a few bytes changed and its end cut off, read as every
-    /// link type, reaches far deeper into the slicing than random bytes do.
     #[test]
     fn decoder_never_panics_on_damaged_frames(
         damage in proptest::collection::vec((0usize..90, any::<u8>()), 0..6),

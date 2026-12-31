@@ -1,14 +1,29 @@
 // ©AngelaMos | 2026
 // ja4_suite.rs
+//
+// Known answers for JA4S and JA4H
+//
+// The published values are FoxIO's: one example for each of the two, and eight
+// languages from its capture http-accept-language.pcap, which is not in this
+// repository. FoxIO's own tools disagree about empty sections, rare methods, and
+// languages that are more than letters. There the tests pin what this project
+// prints.
+//
+// Tests:
+//   JA4S - the published example, hashed and raw
+//   JA4H - the published example and languages, and what a cookie or referer sets
+//   sections with nothing in them - are twelve zeros
+//   any method and language - the first section has twelve letters and digits
+//
+// Connects to:
+//   src/ja4.rs, ja4h.rs, hello.rs - the fingerprints, and the ServerHello parser
+//   CONFORMANCE.md - explains each choice where FoxIO's tools disagree
 
 use proptest::prelude::*;
 use tlsfp_core::ja4::{Transport, ja4s};
 use tlsfp_core::ja4h::{ja4h, parse_http_request};
 use tlsfp_core::parse::parse_server_hello;
 
-/// Builds the ServerHello behind the FoxIO JA4S example: TLS 1.3 selected via the
-/// supported versions extension, the cipher 0x1301, and two extensions in the
-/// order key share then supported versions.
 fn foxio_server_hello() -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&0x0303u16.to_be_bytes());
@@ -38,9 +53,6 @@ fn ja4s_reproduces_foxio_example() {
     assert_eq!(fp.raw, "t130200_1301_0033,002b");
 }
 
-/// The published JA4H example for a request with four uppercase headers, no
-/// cookies, no referer, and no accept language. The header hash is the SHA256 of
-/// the comma joined header names in wire order.
 #[test]
 fn ja4h_reproduces_published_example() {
     let raw = b"GET * HTTP/1.1\r\nHOST: a\r\nMAN: b\r\nMX: c\r\nST: d\r\n\r\n";
@@ -52,8 +64,6 @@ fn ja4h_reproduces_published_example() {
     );
 }
 
-/// An empty section is all zeros in JA4H too, whether the request had nothing
-/// to put in it or sent a header with nothing inside.
 #[test]
 fn ja4h_prints_zeros_for_every_empty_section() {
     for (raw, expected) in [
@@ -150,8 +160,6 @@ proptest! {
     }
 }
 
-/// Cookies and a referer must flip their flags and stop being counted as plain
-/// headers, while the accept language must populate the language characters.
 #[test]
 fn ja4h_flags_cookies_referer_and_language() {
     let raw = b"GET / HTTP/1.1\r\nHost: x\r\nAccept-Language: en-US,en;q=0.9\r\nReferer: http://x\r\nCookie: a=1; b=2\r\n\r\n";

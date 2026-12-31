@@ -1,6 +1,22 @@
 // ===================
 // ©AngelaMos | 2026
 // common.types.ts
+//
+// Schemas for the values that are one word out of a fixed list
+//
+// The words are those of the enums in model.rs and detect.rs. If the server
+// sends one that is missing here, the whole answer counts as invalid, and the
+// panel acts as if there was none. No test notices a missing word, because the
+// recordings do not have all of them.
+//
+// Key exports:
+//   fpKindSchema, FpKind - Kind of a fingerprint, from ja3 to ja4ts
+//   categorySchema, verdictSchema, matchStrengthSchema - For the intelligence
+//   ruleSchema, severitySchema - For the alerts
+//   ja4FamilySchema - A fingerprint as a hash, and with the values behind it
+//
+// Connects to:
+//   alert.types.ts, intel.types.ts, stream.types.ts - are built from these
 // ===================
 
 import { z } from 'zod'

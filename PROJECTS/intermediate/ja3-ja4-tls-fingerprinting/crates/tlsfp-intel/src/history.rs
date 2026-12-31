@@ -1,24 +1,35 @@
 // ©AngelaMos | 2026
 // history.rs
-
-//! What detection remembers of the traffic it has seen.
-//!
-//! The memory is the database, so a rule behaves the same whether it is fed a
-//! packet capture all at once or a live link one frame at a time, and a long
-//! running sensor keeps it across restarts. It has two parts. The sightings
-//! count how often each distinct fingerprint was seen, which says how new and
-//! how common one is. The observations are what single clients showed and
-//! claimed, with the connection each of them came over, for the rules that
-//! compare one with another.
-//!
-//! Observations are looked up within a span of capture time on both sides of an
-//! event. Captures are not analyzed in the order they were taken, private
-//! addresses repeat from one network to the next, and inside one capture the
-//! packets can be a little out of order.
-//!
-//! Every table keeps a fixed number of its newest rows. What a client sends
-//! decides how many there are, and a sensor must not fill the disk because of
-//! it.
+//
+// What detection remembers of the traffic it has seen
+//
+// The memory is the database, so a rule behaves the same whether it is fed a packet
+// capture all at once or a live link one frame at a time, and a long running sensor keeps
+// it across restarts. It has two parts. The sightings count how often each distinct
+// fingerprint was seen (a JA4H by its first two sections), which says how new and how
+// common one is. The observations are what single clients showed and claimed, with the
+// connection each of them came over, for the rules that compare one with another.
+//
+// Observations are looked up within a span of capture time on both sides of an event.
+// Captures are not analyzed in the order they were taken, private addresses repeat from
+// one network to the next, and inside one capture the packets can be a little out of
+// order.
+//
+// Every table keeps a fixed number of its newest rows. What a client sends decides how
+// many there are, and a sensor must not fill the disk because of it. The newest row itself
+// has to stay: SQLite gives the next one the highest id plus one, and a dashboard that
+// asks for alerts after the last id it saw would miss one that got an old id again.
+//
+// Key exports:
+//   Observation - of() makes one from an event, record() keeps it, the rest ask for others
+//   Window - a span of capture time, both ends included
+//   count_sighting, all_sightings - count one fingerprint, and add up all of them
+//   keep_newest - drops the oldest rows of a table after one was added
+//
+// Connects to:
+//   detect.rs - asks for earlier events with every new one, and then records it
+//   signal.rs - tells which requests claim something that a rule can check
+//   lib.rs - ja4_parts, for the cipher hash that a program keeps
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -33,17 +44,13 @@ use crate::signal::{ua_family, ua_os_class};
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 
-/// How much of a User-Agent is kept, in characters. Browsers send less than
-/// half of this, and a client can send any amount.
 const MAX_USER_AGENT: usize = 512;
 
-/// The longest name DNS can hold. Anything longer names no server.
 const MAX_SERVER_NAME: usize = 253;
 
 const COLUMNS: &str =
     "ts, ip, port, peer, peer_port, server, fp_kind, fp_value, identity, client, user_agent";
 
-/// A span of capture time, both ends included.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Window {
     pub from: i64,
@@ -56,7 +63,6 @@ impl Window {
         to: i64::MAX,
     };
 
-    /// The time up to `seconds` before and after an event.
     pub fn around(ts: i64, seconds: i64) -> Self {
         let reach = seconds.saturating_mul(NANOS_PER_SEC);
         Self {
@@ -66,8 +72,6 @@ impl Window {
     }
 }
 
-/// What one client showed or claimed at one moment, and the connection it did
-/// that on.
 #[derive(Debug)]
 pub(crate) struct Observation {
     pub ts: i64,
@@ -75,27 +79,15 @@ pub(crate) struct Observation {
     pub port: u16,
     pub peer: String,
     pub peer_port: u16,
-    /// The name the client asked for, or the address it connected to if it gave
-    /// no name.
     pub server: String,
     pub kind: FpKind,
     pub value: String,
-    /// The part of the fingerprint one program keeps from one connection to the
-    /// next.
     pub identity: Option<String>,
-    /// The program a handshake is known to come from if that is no browser, or
-    /// the browser a request claims to come from.
     pub client: Option<String>,
     pub user_agent: Option<String>,
 }
 
 impl Observation {
-    /// What an event says about the client that caused it, with the label of
-    /// the tool its handshake belongs to, if it belongs to one.
-    ///
-    /// What a server answers says nothing about the client, and a request that
-    /// claims neither a browser nor an operating system leaves the rules nothing
-    /// to check. Neither of them becomes an observation.
     pub fn of(event: &FingerprintEvent, ts: i64, tool: Option<&str>) -> Option<Self> {
         let (peer, port) = (event.dst.ip().to_string(), event.src.port());
         let seen = |kind, value: &str, name: Option<&String>| Self {
@@ -164,8 +156,6 @@ impl Observation {
         })
     }
 
-    /// Adds this to the history. The same capture can be analyzed again, or be
-    /// replayed in a loop, and then it is there already.
     pub fn record(&self, conn: &Connection, max_rows: i64) -> Result<()> {
         let added = conn
             .prepare_cached(&format!(
@@ -192,10 +182,6 @@ impl Observation {
         Ok(())
     }
 
-    /// The SYN that opened the connection this request came over.
-    ///
-    /// Behind a NAT gateway a port is handed on from one machine to another, so
-    /// it is the last SYN before the request, and never a later one.
     pub fn opening_syn(&self, conn: &Connection, window: Window) -> Result<Option<Self>> {
         let before = Window {
             to: self.ts,
@@ -204,11 +190,6 @@ impl Observation {
         self.on_same_connection(conn, FpKind::Ja4t, before, "DESC")
     }
 
-    /// A request that came over the connection of this SYN and is on record
-    /// before it, because the packets were captured out of order.
-    ///
-    /// One that has another SYN before it came over an earlier connection
-    /// between the same ports.
     pub fn request_without_syn(&self, conn: &Connection, window: Window) -> Result<Option<Self>> {
         let first_syn = self.on_same_connection(conn, FpKind::Ja4t, window, "ASC")?;
         let before = Window {
@@ -243,12 +224,6 @@ impl Observation {
         )
     }
 
-    /// The last handshake or request this client sent to the same server and
-    /// that names a program.
-    ///
-    /// The same server is the one of the same name. The address decides only
-    /// when one of the two gave no name, because a content network or a proxy
-    /// serves any number of sites from one address.
     pub fn counterpart(
         &self,
         conn: &Connection,
@@ -276,7 +251,6 @@ impl Observation {
         Ok(None)
     }
 
-    /// Whether this address has shown this identity before.
     pub fn identity_is_known(&self, conn: &Connection, window: Window) -> Result<bool> {
         number(
             conn,
@@ -292,7 +266,6 @@ impl Observation {
         )
     }
 
-    /// How many identities this address has shown.
     pub fn identities(&self, conn: &Connection, window: Window) -> Result<i64> {
         number(
             conn,
@@ -302,7 +275,6 @@ impl Observation {
         )
     }
 
-    /// Whether this address has shown this JA4 before.
     pub fn ja4_is_known(&self, conn: &Connection, window: Window) -> Result<bool> {
         number(
             conn,
@@ -312,7 +284,6 @@ impl Observation {
         )
     }
 
-    /// How many addresses have shown this JA4.
     pub fn addresses(&self, conn: &Connection, window: Window) -> Result<i64> {
         number(
             conn,
@@ -323,10 +294,6 @@ impl Observation {
     }
 }
 
-/// Counts one more sighting of a fingerprint and returns how many there are.
-///
-/// A JA4H counts by its first two sections, which describe the program. The
-/// other two hash the cookies, so every site and every visit has its own.
 pub(crate) fn count_sighting(
     conn: &Connection,
     kind: FpKind,
@@ -352,14 +319,10 @@ pub(crate) fn count_sighting(
     Ok(seen)
 }
 
-/// How many sightings of any fingerprint there are.
 pub(crate) fn all_sightings(conn: &Connection) -> Result<i64> {
     number(conn, "SELECT sum(seen) FROM sighting", [])
 }
 
-/// Drops all but the newest `max_rows` rows of a table, after one was added.
-///
-/// Row ids grow with every row, because the highest one is never deleted.
 pub(crate) fn keep_newest(conn: &Connection, table: &str, max_rows: i64) -> Result<()> {
     conn.prepare_cached(&format!("DELETE FROM {table} WHERE id <= ?1"))?
         .execute([conn.last_insert_rowid() - max_rows])?;
@@ -374,19 +337,12 @@ fn find(conn: &Connection, condition: &str, params: impl Params) -> Result<Optio
         .optional()?)
 }
 
-/// Runs a statement that answers with one number, or with a yes or no.
 fn number<T: FromSql>(conn: &Connection, sql: &str, params: impl Params) -> Result<T> {
     Ok(conn
         .prepare_cached(sql)?
         .query_row(params, |row| row.get(0))?)
 }
 
-/// The name in a Host header or a server name extension, in the form both have
-/// in common.
-///
-/// A Host header can end in a port, and a site that answers a request for
-/// `example.com` in the clear usually sends the client on to
-/// `www.example.com`. An address is not a name.
 fn server_name(asked_for: &str) -> Option<String> {
     let asked_for = asked_for.trim();
     if asked_for.starts_with('[') || asked_for.parse::<IpAddr>().is_ok() {

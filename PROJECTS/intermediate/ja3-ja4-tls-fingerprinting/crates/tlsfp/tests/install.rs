@@ -1,13 +1,27 @@
 // ©AngelaMos | 2026
 // install.rs
+//
+// What a user has after running install.sh
+//
+// Each test sets up a machine: a home directory and a PATH that holds a few basic tools
+// and nothing else. The network, the compiler, and everything that would change the real
+// machine are stand-ins. The script is the real one, and what the pretended build installs
+// is the real binary. The machine is a Linux one, because a new terminal on macOS reads
+// other files. ONE_AT_A_TIME keeps one test from starting a process while another writes a
+// script: the process would inherit the open file, and Linux does not run a script that is
+// open for writing.
+//
+// Tests:
+//   the PATH of new shells, and what happens to the startup files
+//   options, folders, and their owners - what is refused, and with which advice
+//   interrupted, failed, and repeated runs - what stays behind
+//   packages, git, Rust, and FoxIO's list - where each comes from, and what if it cannot
+//   sudo, doas, root, and live capture - who gets which rights, and is told what
+//
+// Connects to:
+//   install.sh - the script under test
+//   common/mod.rs - finds the project and the tools of this machine
 
-//! What a user has after running install.sh.
-//!
-//! Each test sets up a machine: a home directory and a PATH that holds a few
-//! basic tools and nothing else. The network, the compiler, and everything that
-//! would change the real machine are stand-ins. The script is the real one, and
-//! what the pretended build installs is the real binary. The machine is a Linux
-//! one, because a new terminal on macOS reads other files.
 #![cfg(target_os = "linux")]
 
 mod common;

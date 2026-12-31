@@ -1,9 +1,24 @@
 // ©AngelaMos | 2026
 // der.rs
+//
+// Minimal DER reader for X.509 certificates
+//
+// Decodes one tag, length, and value at a time and hands the value back as a
+// borrowed slice. What they mean is up to ja4x.rs, which decides what to enter
+// and what to skip. An attacker can write these bytes, so a length that is
+// indefinite, too big for a usize, or longer than what is left is an error and
+// never a panic.
+//
+// Key exports:
+//   Der - cursor over the bytes, read_tlv() returns the next tag and its value
+//   tag - names for the tag bytes found in a certificate
+//
+// Connects to:
+//   ja4x.rs - walks every certificate with Der
+//   error.rs - ParseError for truncated input and bad lengths
 
 use crate::error::{ParseError, Result};
 
-/// DER tag bytes that the certificate walk needs to recognize.
 pub mod tag {
     pub const OBJECT_IDENTIFIER: u8 = 0x06;
     pub const SEQUENCE: u8 = 0x30;
@@ -12,14 +27,6 @@ pub mod tag {
     pub const CONTEXT_3: u8 = 0xa3;
 }
 
-/// A minimal reader for the subset of DER that X.509 certificates use.
-///
-/// It decodes one tag length value triple at a time and hands back the content
-/// as a borrowed slice. It deliberately does not understand the meaning of any
-/// structure; the JA4X walk drives it, deciding which fields to descend into and
-/// which to skip. Keeping the reader this small keeps it auditable, which
-/// matters because certificate parsers are a classic source of memory safety
-/// bugs and this one has no `unsafe` and cannot read out of bounds.
 pub struct Der<'a> {
     buf: &'a [u8],
     pos: usize,
@@ -45,8 +52,6 @@ impl<'a> Der<'a> {
         Ok(b)
     }
 
-    /// Reads one tag length value triple and returns the tag and the content
-    /// slice, advancing past the whole triple.
     pub fn read_tlv(&mut self) -> Result<(u8, &'a [u8])> {
         let tag = self.byte()?;
         let len = self.read_length()?;

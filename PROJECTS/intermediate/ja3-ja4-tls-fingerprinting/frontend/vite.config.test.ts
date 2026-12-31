@@ -3,6 +3,21 @@
 // ===================
 // ©AngelaMos | 2026
 // vite.config.test.ts
+//
+// Tests for what Vite makes of index.html, and for where it finds its settings
+//
+// They load the real vite.config.ts. A variable in the environment, even an
+// empty one, goes before the .env files of whoever runs the tests. That is why
+// pageWith() always sets both.
+//
+// Tests:
+//   The page has the title and the address it is given
+//   Without them it names the project, and no other site
+//   The .env files are looked for in the folder that has .env.example
+//
+// Connects to:
+//   vite.config.ts - the settings under test
+//   index.html - the page that is filled in
 // ===================
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -12,11 +27,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const root = import.meta.dirname
 
-// Bounds a hang, not how fast Vite has to start.
 vi.setConfig({ testTimeout: 60_000 })
 
-// What a visitor is sent. A setting in the environment, even an empty one, goes
-// before the env files of the checkout the test runs in.
 async function pageWith(settings: {
   VITE_APP_TITLE: string
   VITE_SITE_URL: string

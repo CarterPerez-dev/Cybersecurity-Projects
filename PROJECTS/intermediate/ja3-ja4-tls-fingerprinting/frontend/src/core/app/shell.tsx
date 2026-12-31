@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2026
- * shell.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// shell.tsx
+//
+// Frame around the scope and the intel page, with tabs, a clock and the ticker
+//
+// An error that a page throws while it renders takes the place of the page. It
+// stays there on the other tab too, until somebody reloads or goes back to the
+// landing page. A failed request does not end up here. The clock shows UTC,
+// while the panels show local time. The coordinates are only decoration.
+//
+// Key components:
+//   Shell - Renders the page of the current route in its middle
+//
+// Connects to:
+//   routers.tsx - puts scope and intel inside it
+//   marks.tsx - has the cross and the ticker
+//   config.ts - ROUTES has the paths of the tabs
+// ===================
 
 import { Suspense, useEffect, useState } from 'react'
 import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'

@@ -1,23 +1,31 @@
 // ©AngelaMos | 2026
 // mod.rs
+//
+// Builders that assemble TLS handshake bytes for tests
+//
+// Hand assembling wire bytes keeps the fingerprint tests honest. Rather than
+// trusting a higher level library to produce a ClientHello, the tests state the
+// exact cipher list, extension list, and extension bodies, then assert that the
+// parser and the fingerprint algorithms read them back the way the
+// specifications require.
+//
+// Each integration test binary links this module independently, so a builder
+// method that one binary does not call reads as dead code there even though
+// another binary uses it. The allow keeps that shared infrastructure honest
+// without scattering per method annotations.
+//
+// Key exports:
+//   ClientHelloBuilder - gives the body, the handshake message, or the record
+//   packets - the module that puts such bytes into captured frames
+//
+// Connects to:
+//   ja3.rs, ja4.rs, parse.rs - fingerprint and parse the hellos
+//   connections.rs, limits.rs, recognition.rs, requests.rs - send them in frames
 
-//! Builders that assemble TLS handshake bytes for tests.
-//!
-//! Hand assembling wire bytes keeps the fingerprint tests honest. Rather than
-//! trusting a higher level library to produce a ClientHello, the tests state the
-//! exact cipher list, extension list, and extension bodies, then assert that the
-//! parser and the fingerprint algorithms read them back the way the
-//! specifications require.
-//!
-//! Each integration test binary links this module independently, so a builder
-//! method that one binary does not call reads as dead code there even though
-//! another binary uses it. The allow keeps that shared infrastructure honest
-//! without scattering per method annotations.
 #![allow(dead_code)]
 
 pub mod packets;
 
-/// Assembles a ClientHello handshake message body.
 #[derive(Default)]
 pub struct ClientHelloBuilder {
     legacy_version: u16,
@@ -54,7 +62,6 @@ impl ClientHelloBuilder {
         self
     }
 
-    /// Adds a server name indication extension for the given host.
     pub fn sni(self, host: &str) -> Self {
         let host = host.as_bytes();
         let mut entry = vec![0u8];
@@ -64,7 +71,6 @@ impl ClientHelloBuilder {
         self.extension(0x0000, data)
     }
 
-    /// Adds a supported groups extension.
     pub fn supported_groups(self, groups: &[u16]) -> Self {
         let mut list = Vec::new();
         for g in groups {
@@ -75,14 +81,12 @@ impl ClientHelloBuilder {
         self.extension(0x000a, data)
     }
 
-    /// Adds an elliptic curve point formats extension.
     pub fn ec_point_formats(self, formats: &[u8]) -> Self {
         let mut data = Vec::new();
         push_u8_vec(&mut data, formats);
         self.extension(0x000b, data)
     }
 
-    /// Adds a signature algorithms extension.
     pub fn signature_algorithms(self, algs: &[u16]) -> Self {
         let mut list = Vec::new();
         for a in algs {
@@ -93,7 +97,6 @@ impl ClientHelloBuilder {
         self.extension(0x000d, data)
     }
 
-    /// Adds an ALPN extension advertising the given protocols.
     pub fn alpn(self, protos: &[&[u8]]) -> Self {
         let mut list = Vec::new();
         for p in protos {
@@ -104,7 +107,6 @@ impl ClientHelloBuilder {
         self.extension(0x0010, data)
     }
 
-    /// Adds a supported versions extension.
     pub fn supported_versions(self, versions: &[u16]) -> Self {
         let mut list = Vec::new();
         for v in versions {
@@ -115,7 +117,6 @@ impl ClientHelloBuilder {
         self.extension(0x002b, data)
     }
 
-    /// Returns the handshake message body, the input to `parse_client_hello`.
     pub fn build_body(&self) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&self.legacy_version.to_be_bytes());
@@ -139,16 +140,12 @@ impl ClientHelloBuilder {
         body
     }
 
-    /// Wraps the handshake body in its four byte handshake header, the form a
-    /// QUIC CRYPTO stream carries.
     pub fn build_message(&self) -> Vec<u8> {
         let mut msg = vec![1u8];
         push_u24_vec(&mut msg, &self.build_body());
         msg
     }
 
-    /// Wraps the handshake message in a TLS record so the result is a complete
-    /// record stream.
     pub fn build_record(&self) -> Vec<u8> {
         let mut record = vec![22u8, 0x03, 0x01];
         push_u16_vec(&mut record, &self.build_message());

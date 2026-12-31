@@ -1,6 +1,22 @@
 // ===================
 // ©AngelaMos | 2026
 // unanswered.test.tsx
+//
+// Tests that no panel gives an all-clear that the server has not given
+//
+// An adapter stands in for the API. It is silent, it fails, or it works and has
+// an empty database. ALL_CLEAR lists what only that last answer can justify,
+// zeros included.
+//
+// Tests:
+//   Before the first answer and after failed requests the panels claim nothing
+//   An all-clear goes away when the server stops answering, old numbers may stay
+//   The live panel calls the scope open only while the stream is
+//
+// Connects to:
+//   alert-feed.tsx, anomaly.tsx, distribution.tsx, stat-cluster.tsx - tested
+//   index.tsx (intel), live-stream.tsx - tested too, the page with its search
+//   config.ts - has NO_ANSWER, which they show instead
 // ===================
 
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -16,7 +32,6 @@ import { Distribution } from './distribution'
 import { LiveStream } from './live-stream'
 import { StatCluster } from './stat-cluster'
 
-// What only a sensor that has answered can say.
 const ALL_CLEAR = [
   'no contradiction on the wire',
   'every handshake agrees with what it claims to be',
@@ -41,7 +56,6 @@ const EMPTY_STORE = {
   [API_ENDPOINTS.SEARCH]: [],
 }
 
-// Bounds how long a failure takes to show, not how long a pass may take.
 const PATIENCE = { timeout: 20_000 }
 
 let api: 'silent' | 'failing' | 'working'

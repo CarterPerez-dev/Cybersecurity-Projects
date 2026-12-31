@@ -1,7 +1,23 @@
-/**
- * ©AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// index.tsx
+//
+// Intel page, with the search, the feeds and the export
+//
+// The number at the top counts every fingerprint once. A feed counts its
+// entries, and a fingerprint can be in several feeds, so these numbers can add
+// up to more. The export has the latest 5000 alerts of all rules, and nothing
+// of the catalogue.
+//
+// Key components:
+//   Component - The page, under the name that React Router looks for
+//
+// Connects to:
+//   routers.tsx - loads it for /intel
+//   index.ts (hooks) - useStats() has the feeds, exportHref() makes the links
+//   search-panel.tsx - searches the catalogue
+//   marks.tsx - has the frames
+// ===================
 
 import { exportHref, useStats } from '@/api/hooks'
 import { formatCount } from '@/api/types'

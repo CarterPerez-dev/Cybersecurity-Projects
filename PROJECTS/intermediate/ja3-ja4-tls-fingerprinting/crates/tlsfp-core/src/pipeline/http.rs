@@ -1,57 +1,54 @@
 // ©AngelaMos | 2026
 // http.rs
-
-//! Follows the HTTP/1.x requests one client sends over a connection.
-//!
-//! A connection rarely carries a single request. Browsers keep theirs open, and
-//! a reverse proxy sends the requests of all its clients to the server behind it
-//! over a few connections that last for hours. Finding the next request means
-//! knowing where the one before it ends. The walk here therefore goes from head
-//! to head by the lengths the client declares and looks at nothing in between,
-//! so a body that contains what looks like a request is passed over like any
-//! other.
-//!
-//! What is passed over does not have to be there. A segment of an upload that
-//! is missing from the capture costs nothing.
-//!
-//! Servers read more than what is well formed, and a sensor that is stricter
-//! than they are is one a client can hide from. So a line may end in an LF
-//! without a CR here, any whitespace may stand in front of a request, and its
-//! method may be any word.
+//
+// Follows the HTTP/1.x requests one client sends over a connection
+//
+// A connection rarely carries a single request. Browsers keep theirs open, and
+// a reverse proxy sends the requests of all its clients to the server behind it
+// over a few connections that last for hours. Finding the next request means
+// knowing where the one before it ends. The walk here therefore goes from head
+// to head by the lengths the client declares and looks at nothing in between,
+// so a body that contains what looks like a request is passed over like any
+// other.
+//
+// Once the first byte of a body or a chunk has arrived, the rest of it can be
+// missing from the capture, up to a gigabyte at a time. Anything else that is
+// missing or makes no sense loses the walk, until a segment opens with a
+// request. TCP does not promise that one ever does, but nearly all requests
+// start a segment.
+//
+// Servers read more than what is well formed, and a sensor that is stricter
+// than they are is one a client can hide from. So a line may end in an LF
+// without a CR here, any whitespace may stand in front of a request, and its
+// method may be any word.
+//
+// Key exports:
+//   Requests - where the walk stands: in a head, a body, a chunk size, or lost
+//   Opening - what some bytes are the start of, judged by their first line
+//
+// Connects to:
+//   tls.rs - advances the walk, and lends can_turn_into_a_hello
+//   conversation.rs - counts Unreadable and Headless, and turns them into Lost
+//   ja4h.rs - reads and fingerprints each head
 
 use crate::ja4h::{HttpRequest, ja4h, parse_http_request};
 use crate::pipeline::event::StreamEvent;
 use crate::pipeline::tls::can_turn_into_a_hello;
 
-/// The methods that give a request away before its first line has ended.
 const COMMON_METHODS: [&[u8]; 9] = [
     b"GET", b"POST", b"PUT", b"HEAD", b"DELETE", b"OPTIONS", b"PATCH", b"TRACE", b"CONNECT",
 ];
 
-/// What the version starts with, in a request and in the answer to it.
 const VERSION_PREFIX: &[u8] = b"HTTP/";
 
-/// What opens HTTP/2. RFC 9113 Section 3.4 made it look like a request, and it is
-/// none.
 const HTTP_2_PREFACE: &[u8] = b"PRI * HTTP/2.0";
 
-/// A request head that has not finished inside this many bytes is not worth
-/// waiting on. Most servers refuse one long before that.
 const HEAD_CAP: usize = 64 * 1024;
 
-/// The longest line to wait for when its end decides what it is. Between two
-/// chunks of a body it holds a number and at most a few parameters.
 const LINE_CAP: usize = 4 * 1024;
 
-/// The most bytes one step passes over. A stream tells data ahead of its anchor
-/// from data behind it by half the sequence space each, so a longer body is
-/// passed over in several steps.
 const MAX_STEP: u32 = 1 << 30;
 
-/// How many bytes in front of a request are whitespace.
-///
-/// RFC 9112 tells a server to look past an empty line there (Section 2.2) and lets
-/// it look past any other whitespace (Section 3). Servers look past any amount.
 #[must_use]
 pub fn leading_whitespace(bytes: &[u8]) -> usize {
     bytes
@@ -60,15 +57,11 @@ pub fn leading_whitespace(bytes: &[u8]) -> usize {
         .count()
 }
 
-/// True when a stream that starts like this is HTTP and still holds no request
-/// that can be read: it is the side that answers, or it speaks HTTP/2.
 #[must_use]
 pub fn holds_no_request(stream: &[u8]) -> bool {
     opens_an_answer(stream) || stream.starts_with(HTTP_2_PREFACE)
 }
 
-/// True for the version and the status that an answer starts with. The first line
-/// of a request ends in a version as well, and nothing comes behind that one.
 fn opens_an_answer(stream: &[u8]) -> bool {
     let Some(line) = stream.strip_prefix(VERSION_PREFIX) else {
         return false;
@@ -77,7 +70,6 @@ fn opens_an_answer(stream: &[u8]) -> bool {
     status.is_some_and(|status| status.first().is_some_and(u8::is_ascii_digit))
 }
 
-/// True when these bytes are one of the common methods up to somewhere in it.
 #[must_use]
 pub fn starts_a_common_method(bytes: &[u8]) -> bool {
     COMMON_METHODS
@@ -85,7 +77,6 @@ pub fn starts_a_common_method(bytes: &[u8]) -> bool {
         .any(|method| method.starts_with(bytes))
 }
 
-/// True when these are the two parts of a common method, and what follows it.
 #[must_use]
 pub fn completes_a_common_method(begun: &[u8], rest: &[u8]) -> bool {
     COMMON_METHODS
@@ -94,24 +85,15 @@ pub fn completes_a_common_method(begun: &[u8], rest: &[u8]) -> bool {
         .any(|missing| rest.starts_with(missing))
 }
 
-/// What some bytes are the start of, as far as they go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
-    /// A request.
     Request,
-    /// A common method, and behind it no request.
     Senseless,
-    /// A line that can turn out to be the first one of a request.
     Unclear,
-    /// Something else.
     Other,
 }
 
 impl Opening {
-    /// Judges bytes by the line a request starts with: a method, a target, and a
-    /// version. A line that has not ended yet is taken for one if its method is
-    /// common. After its end only the version counts, because a method alone also
-    /// stands in every line of a log.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
         let line = &bytes[leading_whitespace(bytes)..];
@@ -138,7 +120,6 @@ impl Opening {
     }
 }
 
-/// True for a byte that can be part of a method, from RFC 9110 Section 5.6.2.
 fn is_token(byte: u8) -> bool {
     byte.is_ascii_alphanumeric()
         || matches!(byte, b'!' | b'#'..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'^'..=b'`' | b'|' | b'~')
@@ -152,43 +133,25 @@ fn ends_in_a_version(line: &[u8]) -> bool {
     version.is_some_and(|digits| digits.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'.')))
 }
 
-/// Where the walk over the requests of a connection stands.
 #[derive(Debug)]
 pub enum Requests {
-    /// At the start of a request, whose head does not end within the first
-    /// `scanned` bytes.
     Head { scanned: usize },
-    /// Inside a body or one chunk of it, with this many bytes left to pass over.
     Body { left: u64, chunked: bool },
-    /// At the line that says how long the next chunk is, or at the end of the one
-    /// before it.
     ChunkSize,
-    /// At one of the lines that may follow the last chunk.
     Trailer,
-    /// Somewhere unknown, because bytes are missing or make no sense. The next
-    /// segment that opens with a request leads out of here. TCP does not promise
-    /// that a request starts a segment, but nearly all do.
     Lost,
-    /// Lost inside a head that is there and cannot be read. Whoever keeps count
-    /// of those turns this into [`Requests::Lost`].
     Unreadable,
-    /// Lost from the start, because the stream begins in the middle of something.
-    /// Whoever keeps count of those turns this into [`Requests::Lost`] as well.
     Headless,
 }
 
 impl Requests {
     pub const START: Self = Self::Head { scanned: 0 };
 
-    /// True when the last request is over and the next one has not begun.
     #[must_use]
     pub fn between_two(&self) -> bool {
         matches!(self, Self::Head { scanned: 0 })
     }
 
-    /// Reads on from `stream`, which begins where the walk stands, and returns
-    /// how many bytes to move on by. That can be more than there are. Zero means
-    /// that what is there is not enough to go on.
     pub fn advance(&mut self, stream: &[u8], sink: &mut impl FnMut(StreamEvent)) -> u32 {
         match *self {
             Self::Head { scanned: 0 } if leading_whitespace(stream) > 0 => {
@@ -256,8 +219,6 @@ impl Requests {
         length(head)
     }
 
-    /// Where the body of a request leaves the walk, from RFC 9112 Section 6.3.
-    /// Lengths that contradict each other or cannot be read leave it nowhere.
     fn after(request: &HttpRequest) -> Self {
         let values = |wanted: &'static str| {
             request
@@ -267,8 +228,6 @@ impl Requests {
                 .flat_map(|(_, value)| value.split(','))
                 .map(str::trim)
         };
-        // What follows a CONNECT belongs to the tunnel, whatever length the
-        // request states. Believing one would let a client hide its handshake.
         if request.method == "CONNECT" {
             return Self::START;
         }
@@ -290,7 +249,6 @@ impl Requests {
         }
     }
 
-    /// Reads one line of a chunked body, which decides what comes next.
     fn line(&mut self, stream: &[u8], next: impl FnOnce(&[u8]) -> Option<Self>) -> u32 {
         let Some(end) = stream.iter().position(|byte| *byte == b'\n') else {
             return if stream.len() > LINE_CAP {
@@ -328,8 +286,6 @@ fn event(request: &HttpRequest) -> StreamEvent {
     }
 }
 
-/// Where the head at the start of a stream ends, which is behind its first empty
-/// line. The first `scanned` bytes hold no such end.
 fn end_of_head(stream: &[u8], scanned: usize) -> Option<usize> {
     (scanned..stream.len())
         .filter(|&at| stream[at] == b'\n')
@@ -337,14 +293,11 @@ fn end_of_head(stream: &[u8], scanned: usize) -> Option<usize> {
         .map(|at| at + 1)
 }
 
-/// What stands in front of an LF, without the CR that belongs to it.
 fn without_cr(line: &[u8]) -> &[u8] {
     let last = line.iter().rposition(|byte| *byte != b'\r');
     last.map_or(&[], |last| &line[..=last])
 }
 
-/// The length of bytes a stream holds, which its limits keep far below the size
-/// of the sequence space.
 fn length(bytes: &[u8]) -> u32 {
     u32::try_from(bytes.len()).unwrap_or(u32::MAX)
 }
@@ -381,7 +334,6 @@ mod tests {
         }
     }
 
-    /// Walks over one request and returns where that leaves the walk.
     fn after(method: &str, headers: &str) -> Requests {
         let mut walk = Requests::START;
         let head = format!("{method} / HTTP/1.1\r\n{headers}\r\n");

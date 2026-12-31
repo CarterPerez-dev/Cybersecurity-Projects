@@ -1,12 +1,23 @@
 // ©AngelaMos | 2026
 // recognition.rs
-
-//! What the pipeline takes for a handshake, and what it leaves alone.
-//!
-//! Most of what a sensor sees is neither TLS nor QUIC, or is the encrypted middle
-//! of a connection that began before the sensor did. Whatever of it passes for a
-//! handshake ends up as a made up fingerprint in the database, or as a miss that
-//! makes an operator distrust a good capture.
+//
+// What the pipeline takes for a handshake, and what it leaves alone
+//
+// Most of what a sensor sees is neither TLS nor QUIC, or is the encrypted middle
+// of a connection that began before the sensor did. Whatever of it passes for a
+// handshake ends up as a made up fingerprint in the database, or as a miss that
+// makes an operator distrust a good capture.
+//
+// Tests:
+//   SSLv2 hellos - read byte by byte, a miss if cut short, not seen in noise
+//   DNS - no query id makes it QUIC of an unknown version
+//   QUIC version 2 - opens only with its own salt, labels, and type bits
+//   QUIC draft 29 - counts as a version that is not supported
+//
+// Connects to:
+//   tls.rs, record.rs - recognize the start of a TLS or SSLv2 stream
+//   quic.rs - InitialPacket::parse tells QUIC from other datagrams
+//   common/mod.rs, packets.rs - build the packets
 
 mod common;
 
@@ -21,7 +32,6 @@ const CLIENT: Endpoint = ([10, 0, 0, 5], 49801);
 const SERVER: Endpoint = ([203, 0, 113, 9], 443);
 const RESOLVER: Endpoint = ([10, 0, 0, 53], 53);
 
-/// Bytes that look like encrypted data and are the same in every run.
 struct Noise(u64);
 
 impl Noise {
@@ -37,8 +47,6 @@ impl Noise {
     }
 }
 
-/// Every stream here starts like an SSLv2 hello as far as the length and the
-/// message type go, which one in 512 encrypted streams does by chance.
 #[test]
 fn encrypted_data_is_not_taken_for_an_sslv2_hello() {
     let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
@@ -62,8 +70,6 @@ fn encrypted_data_is_not_taken_for_an_sslv2_hello() {
     assert_eq!(sensor.pipeline.counters().unfinished_tls_streams, 0);
 }
 
-/// The hello of a client from before 2011 that offers TLS 1.0, RC4 with MD5, RC4
-/// with SHA, and one cipher that only exists in SSLv2.
 const SSLV2_HELLO: [u8; 36] = [
     0x80, 34, 1, 3, 1, 0, 9, 0, 0, 0, 16, 0, 0, 4, 0, 0, 5, 1, 0, 0x80, 0x5a, 0x5a, 0x5a, 0x5a,
     0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a,
@@ -97,8 +103,6 @@ fn an_sslv2_hello_that_was_cut_short_is_a_miss() {
     assert_eq!(sensor.pipeline.counters().unfinished_tls_streams, 1);
 }
 
-/// Half of all query ids have the first bit of a QUIC long header, and the count
-/// and flag bytes behind them make up a version nobody has heard of.
 #[test]
 fn dns_is_not_quic_of_an_unknown_version() {
     let mut sensor = Sensor::new();
@@ -110,8 +114,6 @@ fn dns_is_not_quic_of_an_unknown_version() {
     assert_eq!(counters.quic_initials, 0);
 }
 
-/// Version 2 has a salt, labels, and type bits of its own, and a packet with only
-/// some of them opens for nobody.
 #[test]
 fn quic_version_2_differs_in_more_than_its_salt() {
     let message = ClientHelloBuilder::new()
@@ -143,7 +145,6 @@ fn quic_version_2_differs_in_more_than_its_salt() {
     }
 }
 
-/// What a browser of early 2021 sent, whose QUIC was still draft 29.
 #[test]
 fn quic_of_an_unknown_version_is_counted() {
     let mut packet = vec![0xc3, 0xff, 0, 0, 29, 8];

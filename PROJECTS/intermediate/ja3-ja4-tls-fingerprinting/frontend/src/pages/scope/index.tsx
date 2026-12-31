@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2026
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// index.tsx
+//
+// Scope page, the live view with all its panels
+//
+// The page holds the one live stream and passes it to the two parts that need
+// it. The other panels load their own data. The stream ends when somebody
+// leaves the page, so the messages and their count start over afterwards.
+//
+// Key components:
+//   Component - The page, under the name that React Router looks for
+//
+// Connects to:
+//   routers.tsx - loads it for /scope
+//   index.ts (hooks) - has useLiveStream()
+//   live-stream.tsx, stat-cluster.tsx - get the messages and the count
+//   anomaly.tsx, distribution.tsx, alert-feed.tsx - load their own data
+// ===================
 
 import { useLiveStream } from '@/api/hooks'
 import {

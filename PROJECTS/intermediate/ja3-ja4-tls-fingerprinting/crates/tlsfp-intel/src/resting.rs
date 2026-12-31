@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // resting.rs
+//
+// Opens a write-protected database without leaving a file next to it
+//
+// SQLite creates the -wal and -shm of a WAL database for whoever reads it, and a sensor
+// that may not write to the files of a stranger does not start. So connect_to_read looks
+// at what is there first. If it finds both, a sensor may be at work, and it reads beside
+// that one with locks. If it finds only a -wal with something in it, SQLite keeps the index
+// of that log in its own memory. Otherwise it opens the file as immutable. Whoever closes a
+// database last deletes both files unless somebody has a lock, so the first connection
+// here keeps its lock until the second one has read. SQLITE_DBCONFIG_RESET_DATABASE erases
+// nothing here. It makes SQLite see an empty database, for which it creates no log.
+//
+// Key exports:
+//   connect_to_read - a connection, with a RestingFile if it reads without locks
+//   RestingFile - is_unchanged() tells whether somebody has written since
+//
+// Connects to:
+//   reader.rs - opens a protected file here, and calls is_unchanged() after every answer
+//   lib.rs, schema.rs - how long to wait, and user_version, the first read of a connection
 
 use std::fmt::Write as _;
 use std::io;

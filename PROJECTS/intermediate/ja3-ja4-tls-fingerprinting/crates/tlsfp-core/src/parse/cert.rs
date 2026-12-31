@@ -1,22 +1,28 @@
 // ©AngelaMos | 2026
 // cert.rs
+//
+// Splits a TLS Certificate message into its DER certificates
+//
+// Reads the framing of TLS 1.2 and earlier, one length for the whole list and
+// one for each certificate. TLS 1.3 frames the message in another way, but it
+// also encrypts it, so a passive sensor never gets to read that form. The
+// certificates come back in the order they were sent, the server's own first.
+//
+// Key exports:
+//   certificate_der_list - the certificates as slices of the message
+//   CertificateList - what it returns, with room for four without the heap
+//
+// Connects to:
+//   tls.rs - computes a JA4X for each of them
+//   reader.rs - Reader
 
 use smallvec::SmallVec;
 
 use crate::error::Result;
 use crate::parse::reader::Reader;
 
-/// The DER certificates carried by one TLS Certificate handshake message.
 pub type CertificateList<'pkt> = SmallVec<[&'pkt [u8]; 4]>;
 
-/// Extracts the DER encoded certificates from a Certificate message body.
-///
-/// The body is a three byte total length followed by entries that are each a
-/// three byte length and the raw DER bytes. This is the TLS 1.2 framing; it is
-/// the only framing a passive observer ever parses, because TLS 1.3 moved the
-/// Certificate message inside the encrypted part of the handshake. The
-/// certificates come back in wire order, leaf first, which is the order JA4X
-/// reports them in.
 pub fn certificate_der_list(body: &[u8]) -> Result<CertificateList<'_>> {
     let mut r = Reader::new(body);
     let mut list = r.sub_u24_vec()?;

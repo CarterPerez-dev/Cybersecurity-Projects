@@ -1,34 +1,38 @@
 // ©AngelaMos | 2026
 // schema.rs
-
-//! The database schema and its migration runner.
-//!
-//! Versions are tracked in SQLite's own `user_version` header field rather than
-//! a side table, so an empty database and a fully migrated one are told apart
-//! with a single pragma and no bootstrapping. Each migration is the whole step
-//! from one version to the next, applied inside a transaction so a half applied
-//! schema can never be left behind. Running the migrations on an already current
-//! database is a no op, which is what lets every command open the store and
-//! migrate without checking first.
-//!
-//! Migration one is the intelligence half: feeds and the fingerprints they
-//! carry. Migration two is the detection half: the observations the engine
-//! records as it watches traffic and the alerts it raises when a rule fires.
-//! Both halves stand on their own, so a detection run needs intelligence loaded
-//! only for the rules that consult it.
-//!
-//! Migration three splits what detection remembers in two. `sighting` counts how
-//! often each fingerprint was seen, for good. An observation is kept only while
-//! a rule may still compare something with it, and says which connection it came
-//! over and which server the client asked for. It also lets one feed list a
-//! fingerprint in more than one category, because malware shares its TLS library
-//! with harmless programs.
-//!
-//! Migration four leaves the tables alone. It files what is on record from ja4db
-//! by the rules of the importer, which decide whom a record accuses.
-//!
-//! Migration five gives a bundled feed a checksum, which tells whether the copy on
-//! record is the one in the program that opens the database.
+//
+// The database schema and its migration runner
+//
+// Versions are tracked in SQLite's own user_version header field rather than a side table,
+// so an empty database and a fully migrated one are told apart with a single pragma and no
+// bootstrapping. Each migration is the whole step from one version to the next, applied
+// inside a transaction so a half applied schema can never be left behind. Running the
+// migrations on an already current database is a no op, which is what lets every command
+// that may write open the store and migrate without checking first. A migration that was
+// released is never edited, only followed by another one, because a database that is past it
+// would silently stay different from a new one.
+//
+// Migration one is the intelligence half: feeds and the fingerprints they carry. Migration
+// two is the detection half: the observations the engine records as it watches traffic and
+// the alerts it raises when a rule fires. Both halves stand on their own, so a detection run
+// needs intelligence loaded only for the rules that consult it. Migration three splits what
+// detection remembers in two. The table sighting counts how often each fingerprint was seen,
+// and an observation says which connection it came over and which server the client asked
+// for. The same step lets one feed list a fingerprint in more than one category, because
+// malware shares its TLS library with harmless programs. Migration four leaves the tables
+// alone. It files what is on record from ja4db by the rules of the importer, which decide
+// whom a record accuses. Migration five gives a bundled feed a checksum, which tells whether
+// the copy on record is the one in the program that opens the database.
+//
+// Key exports:
+//   apply_migrations - brings a database to the latest version, one transaction per step
+//   is_current - whether it has that version, or an error if it has no tables of tlsfp yet
+//   user_version - the version on record
+//
+// Connects to:
+//   lib.rs - migrates every database that it may write to
+//   import.rs - file_ja4db_again is migration four
+//   resting.rs - calls user_version as the first read of a connection
 
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, TransactionBehavior};
@@ -37,11 +41,8 @@ use crate::import::file_ja4db_again;
 
 const OLDEST_READABLE_VERSION: u32 = 2;
 
-/// One step from a version of the database to the next.
 enum Migration {
     Sql(&'static str),
-    /// For what takes more than SQL. The code has to go on working with the tables of
-    /// its version, whatever a later migration makes of them.
     Code(fn(&Connection) -> Result<()>),
 }
 
@@ -54,9 +55,6 @@ impl Migration {
     }
 }
 
-/// The ordered list of migrations. Index zero moves a fresh database to version
-/// one, index one to version two, and so on. Append, never edit in place, or an
-/// existing database will silently disagree with a new one.
 const MIGRATIONS: &[Migration] = &[
     Migration::Sql(
         r"
@@ -198,11 +196,6 @@ CREATE INDEX idx_fp_kind_part_a ON intel_fingerprint(fp_kind, part_a);
     Migration::Sql("ALTER TABLE intel_source ADD COLUMN checksum TEXT;"),
 ];
 
-/// Brings a connection's schema up to the latest version, applying only the
-/// migrations it is missing. Safe to call on every open.
-///
-/// The version is read again once the write lock is held. Another process that
-/// opened the same file may have migrated it while this one waited for the lock.
 pub fn apply_migrations(conn: &mut Connection) -> Result<()> {
     while next_migration(user_version(conn)?).is_some() {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -229,7 +222,6 @@ pub fn user_version(conn: &Connection) -> rusqlite::Result<u32> {
     conn.pragma_query_value(None, "user_version", |row| row.get(0))
 }
 
-/// The migration that moves a database on from `version`, if there is one.
 fn next_migration(version: u32) -> Option<&'static Migration> {
     MIGRATIONS.get(version as usize)
 }
@@ -246,7 +238,6 @@ mod tests {
     use crate::model::{FpKind, Verdict};
     use crate::{IntelReader, IntelStore, Rule};
 
-    /// A database that has not been opened since version two.
     fn at_version_two() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         move_to_version_two(&conn);
@@ -342,9 +333,6 @@ mod tests {
         assert!(second.contains("observation") && second.contains("alert"));
     }
 
-    /// What a sensor knows must survive an update of the program: the feeds that
-    /// were imported, which fingerprints are not new, how common they are, and
-    /// every alert.
     #[test]
     fn migrating_a_database_in_use_keeps_what_it_knows() {
         let mut conn = at_version_two();
@@ -396,7 +384,6 @@ mod tests {
         );
     }
 
-    /// Opens a database of version two with these rows from ja4db in it.
     fn opened_with(rows: &str) -> IntelStore {
         let conn = at_version_two();
         conn.execute_batch(&format!(
@@ -408,9 +395,6 @@ mod tests {
         IntelStore::prepare(conn).unwrap()
     }
 
-    /// What is on record here accuses every machine that runs Windows and takes Qakbot
-    /// for harmless. Nobody can get the dump it came from again, so it has to be put
-    /// right where it is.
     #[test]
     fn what_ja4db_left_behind_is_filed_like_a_new_import() {
         const ON_RECORD: &str = "
@@ -679,9 +663,6 @@ mod tests {
         }
     }
 
-    /// A label is the name of a system where no program was known, and the TLS library
-    /// of a program is not on record at all. The first of these hellos is the one of any
-    /// program built with Go 1.17 to 1.20, of which the row only names Sliver.
     #[test]
     fn what_ja4db_left_behind_accuses_nobody_of_what_it_does_not_say() {
         let store = opened_with(
@@ -713,8 +694,6 @@ mod tests {
         }
     }
 
-    /// The rows on record call Cobalt Strike what Windows 10 sends for any program, and
-    /// know nothing of keytool. Nobody runs `tlsfp intel seed` here.
     #[test]
     fn an_update_of_the_program_brings_its_feeds_along() {
         let conn = at_version_two();

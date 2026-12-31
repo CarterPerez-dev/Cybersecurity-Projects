@@ -1,12 +1,25 @@
 // ©AngelaMos | 2026
 // packets.rs
-
-//! Builders that wrap handshake bytes in whole captured frames.
-//!
-//! The QUIC half protects an Initial packet from the RFC 9001 recipe with its
-//! own key schedule instead of borrowing the one in `quic.rs`, so a test that
-//! feeds the result to the pipeline checks the decryption against a second
-//! implementation rather than against itself.
+//
+// Builders that wrap handshake bytes in whole captured frames
+//
+// The QUIC half protects an Initial packet from the RFC 9001 recipe with its
+// own key schedule instead of borrowing the one in `quic.rs`, so a test that
+// feeds the result to the pipeline checks the decryption against a second
+// implementation rather than against itself.
+//
+// Key exports:
+//   segment, datagram - TCP or UDP over IPv4 in an Ethernet frame
+//   confirming - a segment that acknowledges everything before a given byte
+//   Initial - a QUIC Initial, sealed as its client or as the server
+//   V1, V2 - the constants of both versions, from RFC 9000, 9001, and 9369
+//   Sensor - a Pipeline that keeps every event it reports
+//
+// Connects to:
+//   common/mod.rs - push_u8_vec
+//   pipeline/mod.rs - Pipeline and PipelineConfig, behind Sensor
+//   connections.rs, limits.rs, recognition.rs, requests.rs - feed a Sensor
+//   parse.rs - damages a segment and decodes it
 
 use aes::Aes128;
 use aes::cipher::{BlockEncrypt, KeyInit as _, generic_array::GenericArray};
@@ -24,17 +37,14 @@ pub type Endpoint = ([u8; 4], u16);
 pub const ETHERNET: i32 = 1;
 pub const SECOND: u64 = 1_000_000_000;
 
-/// What an Initial has to look like in one version of QUIC.
 #[derive(Clone, Copy)]
 pub struct Version {
     pub code: u32,
     pub type_bits: u8,
     pub salt: [u8; 20],
-    /// What the labels of the key, the IV, and the header protection start with.
     pub label: &'static str,
 }
 
-/// From RFC 9000 Section 17.2.2 and RFC 9001 Section 5.2.
 pub const V1: Version = Version {
     code: 1,
     type_bits: 0b00,
@@ -45,7 +55,6 @@ pub const V1: Version = Version {
     label: "quic",
 };
 
-/// From RFC 9369 Section 3.
 pub const V2: Version = Version {
     code: 0x6b33_43cf,
     type_bits: 0b01,
@@ -56,8 +65,6 @@ pub const V2: Version = Version {
     label: "quicv2",
 };
 
-/// The smallest datagram a client may send an Initial in, from RFC 9000
-/// Section 14.1.
 const MIN_INITIAL_DATAGRAM: usize = 1200;
 
 const PACKET_NUMBER_LEN: usize = 4;
@@ -89,8 +96,6 @@ pub fn segment(src: Endpoint, dst: Endpoint, seq: u32, flag: Flag, payload: &[u8
     out
 }
 
-/// A segment that says that everything before `ack` has arrived, with or without
-/// data of its own.
 pub fn confirming(src: Endpoint, dst: Endpoint, seq: u32, ack: u32, payload: &[u8]) -> Vec<u8> {
     let builder = PacketBuilder::ethernet2([1; 6], [2; 6])
         .ipv4(src.0, dst.0, 64)
@@ -110,7 +115,6 @@ pub fn datagram(src: Endpoint, dst: Endpoint, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A query for example.com. Clients pick the id, its first two bytes, at random.
 pub fn dns_query(id: u16) -> Vec<u8> {
     let mut query = id.to_be_bytes().to_vec();
     query.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
@@ -118,7 +122,6 @@ pub fn dns_query(id: u16) -> Vec<u8> {
     query
 }
 
-/// One Initial, ready to be protected and sent.
 pub struct Initial<'a> {
     pub dcid: &'a [u8],
     pub token: &'a [u8],
@@ -128,23 +131,18 @@ pub struct Initial<'a> {
 }
 
 impl Initial<'_> {
-    /// Protects the packet as the client that opens a connection with it.
     pub fn seal(&self) -> Vec<u8> {
         self.seal_in(&V1)
     }
 
-    /// Does the same in another version of QUIC.
     pub fn seal_in(&self, version: &Version) -> Vec<u8> {
         self.seal_with(version, self.dcid, "client in")
     }
 
-    /// Protects the packet as the server that a client reached with this
-    /// connection ID.
     pub fn seal_as_the_server_of(&self, client_dcid: &[u8]) -> Vec<u8> {
         self.seal_with(&V1, client_dcid, "server in")
     }
 
-    /// Protects the packet and pads it to a full datagram.
     fn seal_with(&self, version: &Version, key_dcid: &[u8], secret_label: &str) -> Vec<u8> {
         let mut payload = vec![0x06];
         push_varint(&mut payload, self.crypto_offset);
@@ -196,8 +194,6 @@ impl Initial<'_> {
     }
 }
 
-/// Appends a variable length integer in its four byte form, which RFC 9000
-/// Section 16 allows for any value that fits in thirty bits.
 fn push_varint(out: &mut Vec<u8>, value: usize) {
     let value = u32::try_from(value).unwrap();
     assert!(value < 1 << 30);
@@ -216,7 +212,6 @@ fn expand_label<const N: usize>(secret: &[u8], label: &str) -> [u8; N] {
     out
 }
 
-/// A pipeline and everything it has reported.
 pub struct Sensor {
     pub pipeline: Pipeline,
     pub events: Vec<FingerprintEvent>,
@@ -246,7 +241,6 @@ impl Sensor {
         );
     }
 
-    /// The server names of every ClientHello seen, in order.
     pub fn server_names(&self) -> Vec<&str> {
         self.events
             .iter()

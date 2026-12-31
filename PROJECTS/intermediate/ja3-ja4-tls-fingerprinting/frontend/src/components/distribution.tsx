@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2026
- * distribution.tsx
- */
+// ===================
+// ©AngelaMos | 2026
+// distribution.tsx
+//
+// Panel with two bar charts, entries by category and alerts by rule
+//
+// Each chart has a scale of its own, and its largest bar fills the width. No
+// bar is shorter than 2.5 percent, so that a small number can still be seen.
+// Until the server has answered, only the second chart says that it has not.
+//
+// Key components:
+//   Distribution - Takes a class name, and loads the numbers itself
+//
+// Connects to:
+//   index.tsx (scope) - shows it beside the live stream
+//   index.ts (hooks) - useStats() loads the numbers
+//   styles.scss - has a color for every data-cat and data-rule
+//   marks.tsx - has the frame
+// ===================
 
 import { useStats } from '@/api/hooks'
 import { NO_ANSWER } from '@/config'

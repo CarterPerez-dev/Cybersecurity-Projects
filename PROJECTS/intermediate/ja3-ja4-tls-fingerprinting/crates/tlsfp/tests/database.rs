@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // database.rs
+//
+// What the commands do with a database they may not write to, or that fails them
+//
+// Each test runs the real binary on a seeded database in a temporary folder, and some
+// break it with SQL first. As root, the tests about permissions pass without checking
+// anything, because root may write to any file.
+//
+// Tests:
+//   a write-protected database - what still works, and what is refused
+//   a report - says whether the rules ran, and points to the alerts on record
+//   a failed lookup or detection - is in the exit status, the log, and the report
+//   a running sensor - its latest alert is read beside it, and from a copy
+//
+// Connects to:
+//   common/mod.rs - runs tlsfp and changes permissions
+//   checks.rs - opens the database and counts what fails
+//   lib.rs - IntelStore of tlsfp-intel, which plays the sensor
 
 mod common;
 

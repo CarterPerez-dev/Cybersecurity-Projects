@@ -3,12 +3,6 @@
 // _anti.scss
 // ===================
 
-// The surveillance-scan palette. The ground is true black; everything organic
-// and alive glows against it. Colour is rare and means something: the hot
-// channels are reserved for the signal the scan reveals, the cold channels for
-// the instrument itself. Neutral type sits between.
-
-// The void and the panels lifted just off it.
 $void: #000;
 $ink-1000: #050506;
 $ink-900: #0a0b0d;
@@ -17,35 +11,29 @@ $ink-700: #15181b;
 $ink-600: #1c2024;
 $ink-500: #262b30;
 
-// Bone white for the artifacts, chalk for the few things that must shout.
 $chalk: #fff;
 $bone: #f2f0e9;
 $paper: #d8d6cd;
 
-// The instrument's own dim labels, the small print on a scan sheet.
 $ash: #8b8f95;
 $dust: #5a5f65;
 $soot: #34383d;
 
-// Hairlines. The grid the specimens are pinned to.
 $line-faint: rgb(255, 255, 255, 6%);
 $line: rgb(255, 255, 255, 11%);
 $line-strong: rgb(255, 255, 255, 20%);
 $line-hot: rgb(255, 77, 18, 55%);
 
-// The hot channels: what the x-ray exposes, what bleeds through the black.
-$fire: #ff4d12; // the butterfly's fire, the snake; primary anomaly
+$fire: #ff4d12;
 $fire-soft: #ff7a45;
-$blood: #ff2733; // the wolf, the critical
-$magma: #ffae3a; // amber, the medium warning
-$volt: #2f7bff; // x-ray blue, the cold signal, information
+$blood: #ff2733;
+$magma: #ffae3a;
+$volt: #2f7bff;
 $volt-soft: #6ea3ff;
-$thermal: #14e7d2; // specimen-tag cyan, the benign-alive accent
-$orchid: #ff3ec8; // thermal magenta, the rare flag
-$acid: #c6ff2e; // used almost never, for the one thing that must sting
+$thermal: #14e7d2;
+$orchid: #ff3ec8;
+$acid: #c6ff2e;
 
-// Semantic mappings. Severity, verdict, and category all draw from the channels
-// above so the whole console agrees on what a colour means.
 $sev-critical: $blood;
 $sev-high: $fire;
 $sev-medium: $magma;
@@ -64,12 +52,9 @@ $cat-benign: $thermal;
 $cat-os: $volt;
 $cat-unknown: $dust;
 
-// The length of a registration crop mark and the weight of a hairline rule.
 $crop-len: 11px;
 $crop-weight: 1.5px;
 
-// A hot glow, the look of a signal burning through the panel. Kept faint on
-// purpose so it reads as emission, never as a web-app drop shadow.
 @mixin glow($color, $strength: 0.5) {
   box-shadow:
     0 0 0 1px rgba($color, 0.4),
@@ -82,8 +67,6 @@ $crop-weight: 1.5px;
   text-shadow: 0 0 9px rgba($color, $strength);
 }
 
-// Crop-mark corners drawn with two crossing gradients per corner, the frame a
-// specimen is pinned inside. The element needs position context.
 @mixin crop-corners($color: $line-strong, $len: $crop-len, $w: $crop-weight) {
   &::before,
   &::after {
@@ -110,7 +93,6 @@ $crop-weight: 1.5px;
   }
 }
 
-// The faint diagonal scan texture, the grain of a printed dossier.
 @mixin scanlines($opacity: 0.035) {
   background-image: repeating-linear-gradient(
     0deg,

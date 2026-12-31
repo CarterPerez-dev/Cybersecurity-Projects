@@ -99,7 +99,7 @@ The counters show when a bound was hit. `tlsfp pcap --report --json` prints all 
 
 ## Pattern three: passive QUIC decryption
 
-`quic.rs` is the most cryptographically involved part of the engine, and the comments in it are worth reading in full. The flow:
+`quic.rs` is the most cryptographically involved part of the engine, and worth reading in full. The flow:
 
 1. **Locate the Initial.** `InitialPacket::parse` finds an Initial packet inside a UDP datagram and reads the cleartext header fields: the version, the Destination Connection ID, the token. A connection ID longer than twenty bytes marks the packet as not the version we handle, and is rejected rather than misparsed. The first byte of half of all DNS queries looks like the one of a QUIC packet, so an unknown version only counts as one if the rest of the datagram fits QUIC as well.
 2. **Derive the keys.** `InitialPacket::keys(side)` calls `InitialKeys::derive(dcid, version, side)`. The derivation is straight from RFC 9001 (v1) and RFC 9369 (v2): `HKDF-Extract` the connection ID under the version's salt, `HKDF-Expand-Label` to the secret of one side, `"client in"` or `"server in"`, then expand that to the AEAD key, the IV, and the header-protection key. Each version has a salt of its own, its own labels for those three, and its own type bits for an Initial, and `QuicVersion` keeps them together. Both sides use the connection ID of the client's first packet, so `QuicFlow::read` (in `pipeline/conversation.rs`) derives both sets of keys from it and keeps them for the packets that follow.
@@ -119,7 +119,7 @@ A productive order, given the journey above:
 4. `pipeline/conversation.rs`, then `pipeline/table.rs`. How connections that share a four-tuple are told apart, and which flows are given up when room runs out.
 5. `pipeline/http.rs`. How the next request on a connection is found. `tests/requests.rs` shows what can sit in between.
 6. `pipeline/mod.rs`. The loop that ties the stages together, where `PipelineConfig` sets the bounds.
-7. `quic.rs`. Save it for last; it is self-contained and the comments carry it.
+7. `quic.rs`. Save it for last; it is self-contained, and the flow above is the map to it.
 
 Then cross to `tlsfp-intel`: `matcher.rs` for scoring, `detect.rs` for the rules, `history.rs` for what they compare with. Finally `tlsfp/src/cli.rs` to see it all wired.
 

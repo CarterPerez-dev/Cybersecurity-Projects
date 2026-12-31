@@ -1,22 +1,32 @@
 // ©AngelaMos | 2026
 // report.rs
-
-//! The forensic batch report for a capture file.
-//!
-//! Where the streaming `pcap` output prints one line per handshake as it is
-//! read, the report holds the whole capture in mind and answers the questions
-//! an analyst asks after the fact: who spoke, what they presented, which
-//! fingerprints the intelligence database recognised, what the detection rules
-//! flagged, and, just as important, how much of the capture the tool could not
-//! read. The last part is the honesty section: a miss rate and a throughput
-//! that let a reader tell a clean capture from a clipped one before trusting an
-//! absence of fingerprints.
-//!
-//! The aggregation is fed one event at a time so a multi gigabyte capture never
-//! has to be held in memory at once; only the distinct fingerprints, endpoints,
-//! and names survive between events. The [`Report`] it produces serialises
-//! straight to JSON and renders to aligned text, and the builder is unit tested
-//! on synthetic events with no capture file in the picture.
+//
+// The forensic batch report for a capture file
+//
+// Where the streaming pcap output prints one line per event as it is read, the report
+// holds the whole capture in mind and answers the questions an analyst asks after the
+// fact: who spoke, what they presented, which fingerprints the intelligence database
+// recognised, what the detection rules flagged, and, just as important, how much of the
+// capture the tool could not read. The last part is the honesty section: a miss rate and a
+// throughput that let a reader tell a clean capture from a clipped one before trusting an
+// absence of fingerprints.
+//
+// The aggregation is fed one event at a time so a multi gigabyte capture never has to be
+// held in memory at once; only the distinct fingerprints, endpoints, and names, and every
+// alert, survive between events. The Report it produces serialises straight to JSON and
+// renders to aligned text, and the builder is unit tested on synthetic events with no
+// capture file in the picture.
+//
+// Key exports:
+//   ReportBuilder - takes events in observe() and turns them into a Report in finish()
+//   Report - the finished report, with render_text() for a terminal
+//   DEFAULT_TOP - how many rows a ranked section has without --top
+//
+// Connects to:
+//   cli.rs - feeds the builder, and adds the failed checks and the alerts on record
+//   event.rs - StreamEvent, whose serialised names kind_label repeats
+//   model.rs, detect.rs - MatchReport and Alert, which observe() takes with an event
+//   printable.rs - escapes names, values, and titles before they are printed
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -28,12 +38,10 @@ use serde::Serialize;
 use tlsfp_core::{Counters, FingerprintEvent, Printable, StreamEvent};
 use tlsfp_intel::{Alert, Category, IntelHit, MatchReport, MatchStrength, Verdict};
 
-/// How many rows each ranked section shows by default.
 pub const DEFAULT_TOP: usize = 15;
 
 const MOST_NAMES_IN_A_LINE: usize = 5;
 
-/// One endpoint's running inventory while the capture is being read.
 #[derive(Default)]
 struct EndpointAgg {
     events: u64,
@@ -49,7 +57,6 @@ struct EndpointAgg {
     alerts: Option<u64>,
 }
 
-/// One intelligence finding's running aggregate, keyed by fingerprint.
 struct IntelAgg {
     verdict: Verdict,
     threat_score: f64,
@@ -58,7 +65,6 @@ struct IntelAgg {
     endpoints: BTreeSet<String>,
 }
 
-/// Accumulates a capture into a [`Report`], one event at a time.
 pub struct ReportBuilder {
     source: String,
     catalogue: Option<i64>,
@@ -74,9 +80,6 @@ pub struct ReportBuilder {
 }
 
 impl ReportBuilder {
-    /// Starts a report on `source`. What it can say about a capture depends on
-    /// how many known fingerprints there are to compare with, or on there being
-    /// a database at all, so it has to be told.
     #[must_use]
     pub fn new(source: &str, catalogue: Option<i64>, checked: bool) -> Self {
         Self {
@@ -94,8 +97,6 @@ impl ReportBuilder {
         }
     }
 
-    /// Folds one event, with any intelligence and alerts it produced, into the
-    /// running aggregates.
     pub fn observe(
         &mut self,
         event: &FingerprintEvent,
@@ -169,14 +170,11 @@ impl ReportBuilder {
         }
     }
 
-    /// The capture times of the first and the last event seen so far.
     #[must_use]
     pub fn span(&self) -> Option<(u64, u64)> {
         self.span
     }
 
-    /// Closes the books and produces the report from the running aggregates,
-    /// the pipeline's final counters, and the wall clock the run took.
     #[must_use]
     pub fn finish(
         self,
@@ -283,17 +281,12 @@ impl ReportBuilder {
     }
 }
 
-/// The full forensic report, ready to serialise or render.
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub capture: CaptureSummary,
     pub distribution: Distribution,
-    /// The endpoints with the most events.
     pub endpoints: Vec<EndpointSummary>,
-    /// How many endpoints the capture holds, listed or not.
     pub endpoints_total: usize,
-    /// How many known fingerprints the capture was compared with. Without a
-    /// database there is no number, and no detection rule has run either.
     pub catalogue: Option<i64>,
     pub failed_lookups: u64,
     pub intel: Vec<IntelFinding>,
@@ -399,11 +392,7 @@ fn listings(hits: &[IntelHit], strength: MatchStrength) -> Vec<Listing> {
 #[derive(Debug, Serialize)]
 pub struct AlertSummary {
     pub checked: bool,
-    /// Alerts this run raised.
     pub total: u64,
-    /// Alerts the store already held for the time the capture covers. The rules
-    /// do not repeat themselves, so a second look at the same evidence raises
-    /// nothing new.
     pub recorded_earlier: u64,
     pub by_rule: Vec<RuleCount>,
     pub recent: Vec<Alert>,
@@ -477,7 +466,6 @@ impl Coverage {
 }
 
 impl Report {
-    /// Renders the report as aligned, sectioned text for a terminal reader.
     #[must_use]
     pub fn render_text(&self) -> String {
         let mut out = String::new();
@@ -745,7 +733,6 @@ impl Report {
     }
 }
 
-/// Writes one labelled line listing a set's values, skipping an empty set.
 fn write_list(out: &mut String, label: &str, values: &[String]) {
     if values.is_empty() {
         return;
@@ -754,7 +741,6 @@ fn write_list(out: &mut String, label: &str, values: &[String]) {
     let _ = writeln!(out, "      {:<5} {}", label, Printable(values));
 }
 
-/// The snake case name a stream event carries, matching its serialised tag.
 fn kind_label(event: &StreamEvent) -> &'static str {
     match event {
         StreamEvent::ClientHello { .. } => "client_hello",
@@ -766,15 +752,12 @@ fn kind_label(event: &StreamEvent) -> &'static str {
     }
 }
 
-/// Ranks the keys of a count map by count descending then key ascending,
-/// keeping the top `n` and mapping each through `build`.
 fn rank<T>(counts: &HashMap<String, u64>, n: usize, build: impl Fn(&String) -> T) -> Vec<T> {
     let mut keys: Vec<&String> = counts.keys().collect();
     keys.sort_by(|a, b| counts[*b].cmp(&counts[*a]).then_with(|| a.cmp(b)));
     keys.into_iter().take(n).map(build).collect()
 }
 
-/// The more alarming of two verdicts, used to fold an endpoint's worst case.
 fn worse(current: Option<Verdict>, next: Verdict) -> Verdict {
     let rank = |v: Verdict| match v {
         Verdict::Malicious => 3,
@@ -788,8 +771,6 @@ fn worse(current: Option<Verdict>, next: Verdict) -> Verdict {
     }
 }
 
-/// Converts whole nanoseconds to fractional seconds without the precision loss
-/// lint, accepting that a capture span beyond `u32::MAX` seconds is unreachable.
 #[allow(clippy::cast_precision_loss)]
 fn nanos_to_secs(nanos: u64) -> f64 {
     nanos as f64 / 1_000_000_000.0

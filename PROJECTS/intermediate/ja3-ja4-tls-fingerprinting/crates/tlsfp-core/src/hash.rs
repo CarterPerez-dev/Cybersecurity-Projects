@@ -1,28 +1,32 @@
 // ©AngelaMos | 2026
 // hash.rs
+//
+// Truncated SHA-256 for the sections of the JA4 family
+//
+// A hashed section of a JA4, JA4S, JA4H, or JA4X is the first twelve hex
+// characters of a SHA-256. A section with nothing in it is twelve zeros, as the
+// JA4 specification asks, and not the hash of an empty string.
+//
+// Key exports:
+//   section_hash - the hash of one section, or EMPTY_SECTION
+//   sha256_hex12 - the truncated hash without that exception
+//   EMPTY_SECTION - twelve zeros
+//
+// Connects to:
+//   ja4.rs, ja4h.rs, ja4x.rs - hash their sections with section_hash
+//   seed.rs - uses sha256_hex12 as the checksum of a bundled feed
+//   import.rs - compares with EMPTY_SECTION to see if a JA4H names cookies
 
 use sha2::{Digest, Sha256};
 
-/// What every JA4 family fingerprint prints for a section with nothing in it.
 pub const EMPTY_SECTION: &str = "000000000000";
 
-/// Returns the first twelve hex characters of the SHA256 digest of `bytes`.
-///
-/// The whole JA4 family truncates SHA256 to twelve hex characters, which is six
-/// bytes of digest. Twelve characters is enough to make accidental collisions
-/// vanishingly unlikely across the fingerprint space while keeping the
-/// fingerprint short enough to read and to paste into a search box.
 #[must_use]
 pub fn sha256_hex12(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     hex::encode(&digest[..6])
 }
 
-/// Hashes one section of a JA4 family fingerprint.
-///
-/// An empty section is [`EMPTY_SECTION`] rather than the digest of nothing.
-/// The JA4 specification asks for that, and the published JA4X of a certificate
-/// with an empty issuer or no extensions only comes out right this way.
 #[must_use]
 pub fn section_hash(section: &str) -> String {
     if section.is_empty() {
