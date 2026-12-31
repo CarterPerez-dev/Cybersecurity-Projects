@@ -5,24 +5,26 @@ generator.v
 Hardened ruleset generation
 
 generate_hardened builds a complete firewall ruleset from scratch using
-CIS-aligned defaults: default-deny INPUT/FORWARD, loopback acceptance,
+these defaults: default-deny INPUT/FORWARD, loopback acceptance,
 conntrack early in the chain, RFC 1918 anti-spoofing, rate-limited ICMP
 and SSH, and a LOG rule before the final drop. SSH is limited per source
-address, because one limit for everybody lets any stranger use it up and
-lock the administrator out. Services are resolved through
-config.service_ports so DNS gets dual tcp/udp rules and NTP gets
-udp-only. A name that is not in there is an error, because the ruleset
-would block that service without saying so. The nftables form filters
-IPv6 as well, so it accepts the ICMPv6 and DHCPv6 messages a host needs
-to stay reachable, and it starts by deleting its own table, because nft
-would otherwise add the rules to the ones already loaded.
+address (per /64 network for IPv6), because one limit for everybody lets
+any stranger use it up and lock the administrator out. Services are
+resolved through config.service_ports. A name that is not in there is an
+error, because the ruleset would block that service without saying so.
+The map only holds ports, so the protocol is decided here: DNS gets dual
+tcp/udp rules, NTP gets udp-only, and any other service gets tcp. The
+nftables form filters IPv6 as well, so it accepts the ICMPv6 and DHCPv6
+messages a host needs to stay reachable, and it starts by deleting its
+own table, because nft would otherwise add the rules to the ones already
+loaded.
 
 Key exports:
   generate_hardened - Builds a hardened ruleset string for given services and format
 
 Connects to:
   config/config.v     - reads service_ports, private_ranges, rate-limit strings, ssh_limit_expiry,
-                         ipv6_subnet_mask, icmpv6_accepted, link_local_v6, log prefixes
+                         ipv6_subnet_mask, icmpv6_accepted, link_local_v6, log_prefix_dropped
   models/models.v     - imports RuleSource
   generator/export.v  - sibling file, converts parsed rulesets instead of building one
   main.v              - called from cmd_harden

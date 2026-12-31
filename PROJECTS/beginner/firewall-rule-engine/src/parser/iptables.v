@@ -4,26 +4,23 @@ iptables.v
 
 Parser for iptables-save output format
 
-Reads the *table / :CHAIN POLICY / -A rule / COMMIT structure that
-iptables-save produces, with or without the packet counters of
-iptables-save -c. Ruleset.rules holds the rules in the order the kernel
-checks them, so an -I line is stored as the -A line it turns into, at the
-position it asks for. tokenize_iptables splits each rule line into
-tokens while respecting double quotes and backslash escapes so log
-prefixes like "DROPPED: " stay intact. An apostrophe is plain text, as it
-is for iptables-restore. parse_iptables_rule walks the token stream
-option by option (-p, -s, -d, --dport, --state, -j, etc.) building a Rule
-struct. A ! token applies to the option right after it and to nothing
-else, so "! -s 10.0.0.0/8" sets NetworkAddr.negated. An option that
-MatchCriteria has no field for goes into MatchCriteria.unsupported with
-its arguments. So does a limit ahead of another match module: modules run
-in the order they are written, so it counts packets the rest of the rule
-does not match, and the model has no field for a position. Target
-arguments are stored in nftables spelling, which is the one form both
-exporters read, and one without such a spelling goes into unsupported as
-well. Chain default policies (":INPUT DROP [0:0]") are stored in
-Ruleset.policies, and every declared chain, user-defined ones included,
-in Ruleset.chains.
+Reads the *table / :CHAIN POLICY / -A rule / COMMIT structure that iptables-save
+produces, with or without the packet counters of iptables-save -c. Ruleset.rules
+holds the rules in the order the kernel checks them, so an -I line is stored as
+the -A line it turns into, at the position it asks for. tokenize_iptables splits
+each rule line into tokens while respecting double quotes and backslash escapes so
+log prefixes like "DROPPED: " stay intact. An apostrophe is plain text, as it is
+for iptables-restore. parse_iptables_rule walks the token stream option by option
+(-p, -s, -d, --dport, --state, -j, etc.) building a Rule struct. A ! token applies
+to the option right after it and to nothing else, so "! -s 10.0.0.0/8" sets
+NetworkAddr.negated. An option that MatchCriteria has no field for goes into
+MatchCriteria.unsupported with its arguments. So does a limit ahead of another
+match module: modules run in the order they are written, so it counts packets the
+rest of the rule does not match, and the model has no field for a position. Target
+arguments are stored in nftables spelling, which is the one form both exporters
+read, and one without such a spelling goes into unsupported as well. Chain default
+policies (":INPUT DROP [0:0]") are stored in Ruleset.policies, and every declared
+chain, user-defined ones included, in Ruleset.chains.
 
 Key exports:
   parse_iptables - Parses a full iptables-save string into a Ruleset

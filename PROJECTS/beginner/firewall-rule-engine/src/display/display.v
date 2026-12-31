@@ -4,23 +4,19 @@ display.v
 
 Terminal output formatting for rulesets, findings, and diffs
 
-Handles all user-facing output so the rest of the codebase never calls
-println directly for structured data. Every color and style goes through
-paint, which leaves the text alone when it is redirected or when NO_COLOR
-is set, so a saved report contains no escape codes. print_rule_table
-renders a fixed-width ASCII table with columns for rule number, chain,
-protocol, source, destination, ports, and action, followed by every other
-condition the rule has. Actions are color-coded green for ACCEPT, red for
-DROP/REJECT, yellow for LOG. print_findings groups analyzer results by
-severity with colored brackets and includes the suggestion arrow for each
-finding. compare_rulesets turns every chain into a list of its policy and
-its rules in order and compares the lists. print_diff shows the entries
-that only one side has, and the chains whose rules come in a different
-order. Two rulesets in different formats are compared by the iptables
-chain each nftables chain corresponds to. Two chains never share a list,
-because a packet has to pass both. A rule that logs and decides, or that
-lists more ICMP types or ports than one iptables rule holds, is compared
-as the rules iptables needs for it, unless they share one rate limit.
+Prints the reports of load, analyze, optimize and diff, which never call println directly. Every
+color and style goes through paint, which leaves the text alone when it is redirected or when
+NO_COLOR is set, so a saved report contains no escape codes. print_rule_table renders a fixed-width
+table with columns for rule number, chain, protocol, source, destination, ports, and action,
+followed by every other condition the rule has. Actions are color-coded green for ACCEPT, red for
+DROP/REJECT, yellow for LOG. print_findings counts analyzer results by severity and prints them in
+the order they come, with colored brackets and the suggestion arrow. compare_rulesets turns every
+chain into a list of its policy and its rules in order and compares the lists. print_diff shows the
+entries that only one side has, and the chains whose rules come in a different order. Two rulesets
+in different formats are compared by the iptables chain each nftables chain corresponds to. If two
+correspond to the same one, only one is compared with it, because a packet has to pass both. A rule
+that logs and decides, or that lists more ICMP types or ports than one iptables rule holds, is
+compared as the rules iptables needs for it, unless the export refuses to split it.
 
 Key exports:
   print_banner     - Renders the boxed FWRULE header with version
@@ -35,10 +31,9 @@ Key exports:
   Difference       - Entries of one side only, and chains in a different order
 
 Connects to:
-  config/config.v - reads column widths, Unicode symbols, version, no_color_variable,
-                     nft_unfollowed
+  config/config.v - reads column widths, Unicode symbols, version, no_color_variable, nft_unfollowed
   models/models.v - imports Ruleset, Chain, Finding, Action, Severity
-  main.v          - called from every cmd_* handler for display
+  main.v          - called from cmd_load, cmd_analyze, cmd_optimize and cmd_diff
 */
 
 module display

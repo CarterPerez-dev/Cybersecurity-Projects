@@ -4,22 +4,18 @@ common.v
 
 Shared parsing primitives and format auto-detection
 
-Provides the low-level converters that both iptables.v and nftables.v
-call: network addresses with optional CIDR or netmask and negation,
-single ports and port lists, protocol names and numbers, actions, tables,
-chain types, rate limits, ICMP types, and conntrack state flags. A value
-that cannot be read is always an error, never a default. Both parsers
-turn their own syntax into a Condition and hand it to store_condition,
-which either puts it into MatchCriteria or reports that it does not fit,
-so the caller can keep the original text instead. What only repeats a
-default of both tools is stored like its absence: unless_open,
-log_level_arg and reject_reason_arg take care of that. An address also
-sets MatchCriteria.ip_version, which is all that is left of 0.0.0.0/0.
-detect_format looks for the first line that only one of the formats can
-have to choose between the iptables and nftables parsers, because a
-config file for nft often starts with "flush ruleset" or a definition.
-Protocol and port parsing accept names ("tcp", "ssh") and numbers ("6",
-"22") so either style works in rule files.
+Provides the low-level converters that both iptables.v and nftables.v call: network addresses with
+optional CIDR or netmask and negation, single ports and port lists, protocol names and numbers,
+actions, tables, chain types, rate limits, ICMP types, and conntrack state flags. A value that
+cannot be read is an error, never a default, but an IPv6 address is only checked for its characters.
+Both parsers turn their own syntax into a Condition and hand it to store_condition, which either
+puts it into MatchCriteria or reports that it does not fit, so the caller can keep the original text
+instead. What only repeats a default of both tools is stored like its absence: unless_open,
+log_level_arg and reject_reason_arg take care of that. An address also sets
+MatchCriteria.ip_version, which is all that is left of 0.0.0.0/0. detect_format looks for the first
+line that only one of the formats can have to choose between the iptables and nftables parsers,
+because a config file for nft often starts with "flush ruleset" or a definition. Protocol and port
+parsing accept names ("tcp", "ssh") and numbers ("6", "22") so either style works in rule files.
 
 Key exports:
   parse_network_addr - Parses "!10.0.0.0/8" into a NetworkAddr with negation and CIDR
@@ -34,11 +30,9 @@ Key exports:
 
 Connects to:
   config/config.v     - reads port_max, service_names, limit_units, ICMP type names, defaults
-  models/models.v     - imports all enum and struct types
-  parser/iptables.v   - calls store_condition, strip_counters, parse_rate, parse_number, parse_action,
-                         parse_table, parse_chain_type, target argument helpers
-  parser/nftables.v   - calls store_condition, parse_rate, parse_number, parse_action, parse_table,
-                         parse_chain_type, target argument helpers
+  models/models.v     - imports MatchCriteria, NetworkAddr, PortSpec and every enum but Severity
+  parser/iptables.v, parser/nftables.v - call store_condition, parse_rate, parse_number, parse_table,
+    parse_action, parse_chain_type, target argument helpers, and iptables.v also strip_counters
   main.v              - calls detect_format for auto-detection
 */
 

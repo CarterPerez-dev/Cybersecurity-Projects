@@ -23,11 +23,10 @@ rules on sensitive ports, redundant terminal drops against chain policy,
 and CIDR /0 containment.
 
 Connects to:
-  analyzer/conflict.v  - tests analyze_conflicts, find_shadowed_rules,
-                          find_contradictions, find_duplicates, find_redundant_rules,
-                          matches_overlap, are_disjoint, match_is_superset, is_unconditional,
-                          criteria_equal, actions_conflict, ports_overlap,
-                          ports_is_superset, addr_is_superset, addrs_overlap,
+  analyzer/conflict.v  - tests analyze_conflicts, find_shadowed_rules, find_contradictions,
+                          find_duplicates, find_redundant_rules, matches_overlap, are_disjoint,
+                          match_is_superset, is_unconditional, criteria_equal, actions_conflict,
+                          ports_overlap, ports_is_superset, addr_is_superset, addrs_overlap,
                           iface_is_superset, iface_overlaps, opt_str_equal
   analyzer/optimizer.v - tests find_default_accept, find_mergeable_ports,
                           find_missing_rate_limits, find_missing_conntrack,

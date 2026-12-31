@@ -4,49 +4,36 @@ optimizer.v
 
 Optimization and hardening suggestions for firewall rulesets
 
-Produces advisory Findings that do not indicate bugs but highlight ways
-to tighten or simplify a ruleset. find_default_accept reports inbound
-chains that let unmatched traffic through, and judges IPv4 and IPv6
-separately because an inet chain can be closed for one and open for the
-other. catch_all tells it which rule decides about the packets no other
-rule has matched. That rule can be in another chain, as long as every
-packet is sent there and none comes back before it. find_mergeable_ports
-groups rules that differ only in destination port and suggests combining
-them into a single multiport rule. suggest_reordering flags high-traffic
-port rules (HTTP, HTTPS, DNS) buried deep in a chain where they slow
-traversal. Following either suggestion must not change what happens to
-any packet, so last_barrier finds the rule that another one cannot be
-moved past. find_missing_rate_limits warns when SSH accepts new
-connections and neither the rule nor a DROP ahead of it limits them.
-find_overly_permissive flags sensitive ports (SSH, MySQL, PostgreSQL,
-Redis) open to any source. Both ask opens_port, which looks inside port
-ranges and knows that a TCP rule without a port opens them all. Both only
-make sense for traffic that comes in, so they run for the chains
-inbound_chains returns: the input and forward chains and what they jump
-to. A user-defined chain without a known jump is one of them, because the
-parser does not see a jump inside a verdict map.
-find_missing_conntrack looks for an ESTABLISHED/RELATED rule near the top
-of the built-in filter chains, and find_missing_logging for a LOG rule in
-the chains that drop by default. A rule in a chain they jump to is just as
-good, because on a host with ufw the built-in chains contain only jumps.
-find_unreachable_after_drop and find_redundant_terminal_drop look for
-rules that drop everything, which is_unconditional decides from every
-field of MatchCriteria.
+Produces advisory Findings that do not indicate bugs but highlight ways to tighten or simplify a
+ruleset. find_default_accept reports inbound chains that let unmatched traffic through, and judges
+IPv4 and IPv6 separately because an inet chain can be closed for one and open for the other.
+catch_all tells it which rule decides about the packets no other rule has matched. That rule can be
+in another chain, as long as every packet is sent there and none comes back before it.
+find_mergeable_ports groups rules that differ only in destination port and suggests combining them
+into a single multiport rule. suggest_reordering flags high-traffic port rules (HTTP, HTTPS, DNS)
+buried deep in a chain where they slow traversal. Following either suggestion must not change what
+happens to any packet, so last_barrier finds the rule that another one cannot be moved past.
+find_missing_rate_limits warns when SSH accepts new connections and neither the rule nor a DROP ahead
+of it limits them. find_overly_permissive flags sensitive ports (SSH, MySQL, PostgreSQL, Redis) open
+to any source. Both ask opens_port, which looks inside port ranges and knows that a TCP rule without
+a port opens them all. Both only make sense for traffic that comes in, so they run for the chains
+inbound_chains returns: the input and forward chains and what they jump to. A user-defined chain
+without a known jump is one of them, because the parser does not see a jump inside a verdict map.
+find_missing_conntrack looks for an ESTABLISHED/RELATED rule near the top of the built-in filter
+chains, and find_missing_logging for a LOG rule in the chains that drop by default. A rule in a chain
+they jump to is just as good, because on a host with ufw the built-in chains contain only jumps.
+find_unreachable_after_drop and find_redundant_terminal_drop look for rules that drop everything.
 
 Key exports:
   suggest_optimizations - Scans a Ruleset and returns optimization Findings
 
 Connects to:
-  config/config.v        - reads port lists, leading_rules, rate-limit defaults, multiport_max,
-                            loopback_iface, builtin_chains, source_conditions,
-                            limit_conditions, excess_conditions
-  models/models.v        - imports Rule, Ruleset, Chain, MatchCriteria, IpVersion, Action,
-                            Finding
-  analyzer/conflict.v    - sibling module, both called from main.v cmd_analyze,
-                            provides is_exact, is_unconditional, match_is_superset,
-                            are_disjoint, same_verdict, covers_port
-  main.v                 - called from cmd_analyze and cmd_optimize
-  display/display.v      - Findings are rendered by print_findings
+  config/config.v - reads port lists, leading_rules, rate-limit defaults, multiport_max,
+    loopback_iface, builtin_chains, source_conditions, limit_conditions, excess_conditions
+  models/models.v - imports Rule, Ruleset, Chain, MatchCriteria, IpVersion, Action, Finding
+  analyzer/conflict.v - sibling module, both called from main.v cmd_analyze, provides is_exact,
+    is_unconditional, match_is_superset, are_disjoint, same_verdict, covers_port
+  main.v, display/display.v - called from cmd_analyze and cmd_optimize, rendered by print_findings
 */
 
 module analyzer

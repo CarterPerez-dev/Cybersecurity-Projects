@@ -4,26 +4,23 @@ nftables.v
 
 Parser for nftables ruleset format
 
-Works on tokens instead of lines, so a set may span several lines and
-several statements may share one. tokenize_nft keeps a quoted string in
-one token with its quotes, which means text inside a comment can never
-look like a keyword, and it rejects a file whose braces do not match.
-Every block is then read as a list of statements: a table holds chains
-and named objects (sets, maps, flowtables), a chain holds its hook, its
-policy and its rules. Objects are kept as raw text because an export has
-to define the sets its rules refer to. An include or a define next to
-them leaves a warning, because rules or values may be missing. The chains
-go into the Ruleset once the whole file has been read: a base chain
-"input" is only shown as INPUT if its table has no other chain of that
-name. parse_nft_rule reads one statement expression by expression. An
-expression that MatchCriteria has no field for goes into
-MatchCriteria.unsupported, so the rule is never mistaken for a wider one.
-A limit or log ahead of another condition goes there as well: it counts
-or logs packets the rest of the rule does not match, and the model has no
-field for a position. Some statements only apply to one IP version or to
-TCP without naming it as a condition, such as "reject with icmp" and
-"dnat ip to", so the parser adds that condition itself. In an ip or ip6
-table the version says nothing and is left out.
+Works on tokens instead of lines, so a set may span several lines and several
+statements may share one. tokenize_nft keeps a quoted string in one token with its
+quotes, which means text inside a comment can never look like a keyword, and it
+rejects a file whose braces do not match. Every block is then read as a list of
+statements: a table holds chains and named objects (sets, maps, flowtables), a chain
+holds its hook, its policy and its rules. Objects are kept as raw text because an
+export has to define the sets its rules refer to. An include or a define next to
+them leaves a warning, because rules or values may be missing. The chains go into
+the Ruleset once the whole file has been read: a base chain "input" is only shown as
+INPUT if its table has no other chain of that name. parse_nft_rule reads one
+statement expression by expression. An expression that MatchCriteria has no field
+for goes into MatchCriteria.unsupported, so the rule is never mistaken for a wider
+one. A limit or log ahead of another condition goes there as well: it counts or logs
+packets the rest of the rule does not match, and the model has no field for a
+position. Some statements only apply to one IP version or to TCP without naming it
+as a condition, such as "reject with icmp" and "dnat ip to", so the parser adds that
+condition itself. In an ip or ip6 table the version says nothing and is left out.
 
 Key exports:
   parse_nftables - Parses a full nftables ruleset string into a Ruleset

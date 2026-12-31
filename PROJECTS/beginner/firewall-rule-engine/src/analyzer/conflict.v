@@ -4,26 +4,22 @@ conflict.v
 
 Conflict detection engine for firewall rulesets
 
-Walks every chain pairwise comparing rules to find four classes of
-problems: shadowed rules (a broader rule with a different verdict appears
-earlier, making the narrower rule unreachable), contradictions (two
-rules about the same traffic overlap but have opposing accept/deny
-actions), duplicates (identical criteria and verdict), and redundant
-rules (a strict subset of an earlier rule with the same verdict). Only a
-rule that ends evaluation can hide a later one, so LOG and plain jumps
-never do. about_same_traffic keeps the closing default-deny rule, and
-blocked networks listed ahead of open ports, out of the contradictions.
-The comparison logic uses match_is_superset for subset testing and
-matches_overlap for partial intersection. Both compare every field of
-MatchCriteria. Addresses, ports and interfaces can be negated, and
-signed_superset and signed_overlap hold the logic for that in one place.
-is_exact is false for a rule with a rate limit or an unsupported
-condition. Such a rule is never a superset, because some packets it seems
-to cover pass it by, and never a duplicate, because each of two rules
-that count packets has a count of its own. matches_overlap and
-are_disjoint are not opposites: the first is true if some packet surely
-matches both rules, the second if surely none does, and what the model
-cannot tell is neither. CIDR containment delegates to
+Walks every chain pairwise comparing rules to find four classes of problems: shadowed
+rules (a broader rule with a different verdict appears earlier, making the narrower rule
+unreachable), contradictions (two rules about the same traffic overlap but have opposing
+accept/deny actions), duplicates (identical criteria and verdict), and redundant rules (a
+strict subset of an earlier rule with the same verdict). Only a rule that ends evaluation
+can hide a later one, so LOG and plain jumps never do. about_same_traffic keeps the
+closing default-deny rule, and blocked networks listed ahead of open ports, out of the
+contradictions. The comparison logic uses match_is_superset for subset testing and
+matches_overlap for partial intersection. Both compare every field of MatchCriteria but
+the comment and the rate limit. Addresses, ports and interfaces can be negated, and
+signed_superset and signed_overlap hold the logic for that in one place. is_exact is false
+for a rule with a rate limit or an unsupported condition. Such a rule is never a superset,
+because some packets it seems to cover pass it by, and never a duplicate, because each of
+two rules that count packets has a count of its own. matches_overlap and are_disjoint are
+not opposites: the first is true if some packet surely matches both rules, the second if
+surely none does, and what the model cannot tell is neither. CIDR containment delegates to
 models.cidr_contains for the actual prefix arithmetic.
 
 Key exports:
