@@ -6,11 +6,9 @@
 //
 // Manages sidebarOpen (mobile overlay) and sidebarCollapsed (desktop
 // compressed mode) flags. Only sidebarCollapsed is persisted across reloads.
-// Also exports two selector hooks for components that only need a single flag.
 //
 // Key exports:
 //   useUIStore - main Zustand store hook
-//   useSidebarOpen, useSidebarCollapsed - selector hooks
 //
 // Connects to:
 //   shell.tsx - reads and mutates all sidebar state
@@ -24,7 +22,6 @@ interface UIState {
   sidebarOpen: boolean
   sidebarCollapsed: boolean
   toggleSidebar: () => void
-  setSidebarOpen: (open: boolean) => void
   toggleSidebarCollapsed: () => void
 }
 
@@ -41,9 +38,6 @@ export const useUIStore = create<UIState>()(
             false,
             'ui/toggleSidebar'
           ),
-
-        setSidebarOpen: (open) =>
-          set({ sidebarOpen: open }, false, 'ui/setSidebarOpen'),
 
         toggleSidebarCollapsed: () =>
           set(
@@ -64,7 +58,3 @@ export const useUIStore = create<UIState>()(
     { name: 'UIStore' }
   )
 )
-
-export const useSidebarOpen = (): boolean => useUIStore((s) => s.sidebarOpen)
-export const useSidebarCollapsed = (): boolean =>
-  useUIStore((s) => s.sidebarCollapsed)

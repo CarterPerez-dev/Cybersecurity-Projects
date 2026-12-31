@@ -2,42 +2,41 @@
 // ©AngelaMos | 2026
 // useLogs.ts
 //
-// React Query hooks for the logs API: list, detail, substring search, and pivot
+// React Query hooks for the logs API: list, detail, event types, and pivot
 //
 // useLogs returns a paginated, filterable event list polled on the frequent
-// strategy. useLogSearch queries the substring search endpoint and is only
-// enabled when a query string is present. useLogPivot pages through the events
-// that share an IP, username, or hostname for alert investigation.
+// strategy, and useEventTypes the names to filter it by, as often as the list
+// itself. useLogPivot pages through the events that share an IP, username, or
+// hostname for alert investigation.
 //
 // Key exports:
-//   useLogs - paginated log list with source/severity filtering
+//   useLogs - paginated log list with source/severity/event type filtering
 //   useLogDetail - single event by ID
-//   useLogSearch - substring search across log events
+//   useEventTypes - the event types that exist, and whether those are all
 //   useLogPivot - cross-field pivot for forensic investigation
 //
 // Connects to:
 //   api.ts, config.ts - HTTP client and endpoint/key constants
-//   log.types.ts - LogEvent, LogQueryParams, LogSearchParams, PivotParams
+//   log.types.ts - LogEvent, EventTypes, LogQueryParams, PivotParams
 // ===================
 
 import type { UseQueryResult } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import type {
+  EventTypes,
   LogEvent,
   LogQueryParams,
-  LogSearchParams,
   PaginatedResponse,
   PivotParams,
 } from '@/api/types'
-import { API_ENDPOINTS, PAGINATION, QUERY_KEYS } from '@/config'
+import { API_ENDPOINTS, QUERY_KEYS } from '@/config'
 import { apiClient, QUERY_STRATEGIES } from '@/core/lib'
 
 export const logQueries = {
   all: () => QUERY_KEYS.LOGS.ALL,
   list: (params: LogQueryParams) => QUERY_KEYS.LOGS.LIST(params),
   byId: (id: string) => QUERY_KEYS.LOGS.BY_ID(id),
-  search: (query: string, page: number, size: number) =>
-    QUERY_KEYS.LOGS.SEARCH(query, page, size),
+  eventTypes: () => QUERY_KEYS.LOGS.EVENT_TYPES(),
   pivot: (params: PivotParams) => QUERY_KEYS.LOGS.PIVOT(params),
 } as const
 
@@ -70,22 +69,15 @@ export const useLogDetail = (logId: string): UseQueryResult<LogEvent, Error> => 
   })
 }
 
-export const useLogSearch = (
-  params: LogSearchParams
-): UseQueryResult<PaginatedResponse<LogEvent>, Error> => {
-  const page = params.page ?? PAGINATION.DEFAULT_PAGE
-  const perPage = params.per_page ?? PAGINATION.DEFAULT_SIZE
-
+export const useEventTypes = (): UseQueryResult<EventTypes, Error> => {
   return useQuery({
-    queryKey: logQueries.search(params.q, page, perPage),
+    queryKey: logQueries.eventTypes(),
     queryFn: async () => {
-      const response = await apiClient.get<PaginatedResponse<LogEvent>>(
-        API_ENDPOINTS.LOGS.SEARCH,
-        { params }
+      const response = await apiClient.get<EventTypes>(
+        API_ENDPOINTS.LOGS.EVENT_TYPES
       )
       return response.data
     },
-    enabled: params.q.length > 0,
     ...QUERY_STRATEGIES.frequent,
   })
 }

@@ -5,10 +5,12 @@
 // React Query client setup with caching strategies, retry logic, and global error handling
 //
 // Exports the queryClient singleton and QUERY_STRATEGIES presets for
-// standard, frequent, dashboard, static, and auth data. The query cache
-// shows toast errors only for background refetch failures when stale data
-// already exists. The mutation cache shows toast errors only for mutations
-// without their own onError handler.
+// standard, frequent, dashboard, static, and auth data. A failed query is
+// tried once more, unless the answer would be the same or took too long
+// already. The query cache shows toast errors only for background refetch
+// failures when stale data already exists, because a page without any data
+// shows the reason itself. The mutation cache shows toast errors only for
+// mutations without their own onError handler.
 //
 // Key exports:
 //   queryClient - configured QueryClient instance mounted in App.tsx
@@ -17,6 +19,7 @@
 // Connects to:
 //   errors.ts - ApiError and ApiErrorCode used for retry decisions
 //   config.ts - QUERY_CONFIG timing constants
+//   api.ts - has the account loaded again after a 403
 // ===================
 
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'
@@ -29,6 +32,7 @@ const NO_RETRY_ERROR_CODES: readonly ApiErrorCode[] = [
   ApiErrorCode.AUTHORIZATION_ERROR,
   ApiErrorCode.NOT_FOUND,
   ApiErrorCode.VALIDATION_ERROR,
+  ApiErrorCode.TIMEOUT,
 ] as const
 
 const shouldRetryQuery = (failureCount: number, error: Error): boolean => {

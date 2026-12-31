@@ -2,17 +2,17 @@
 // ©AngelaMos | 2026
 // common.types.ts
 //
-// Shared enum-like constants, Zod schemas, and types of the API
+// Shared enum-like constants and types of the API
 //
 // Defines the core domain value sets (SourceType, Severity, AlertStatus,
 // RuleType, RunStatus) as const objects with companion type aliases. Also
-// exports the generic paginatedResponseSchema factory, and the
-// PaginatedResponse<T> type used by every paginated API hook.
+// exports the PaginatedResponse<T> type used by every paginated API hook, and
+// what the API answers when something has been deleted.
 //
 // Key exports:
 //   Severity, AlertStatus, RuleType, SourceType, RunStatus - domain value sets
-//   paginatedResponseSchema - generic Zod factory for paginated list responses
 //   PaginatedResponse<T> - TypeScript type for paginated API responses
+//   DeleteResponse - answer of every endpoint that deletes
 // ===================
 
 import { z } from 'zod'
@@ -67,15 +67,6 @@ export const RunStatus = {
 
 export type RunStatus = (typeof RunStatus)[keyof typeof RunStatus]
 
-export const paginatedResponseSchema = <T extends z.ZodTypeAny>(itemSchema: T) =>
-  z.object({
-    items: z.array(itemSchema),
-    total: z.number(),
-    page: z.number(),
-    per_page: z.number(),
-    pages: z.number(),
-  })
-
 export type PaginatedResponse<T> = {
   items: T[]
   total: number
@@ -89,7 +80,3 @@ export const deleteResponseSchema = z.object({
 })
 
 export type DeleteResponse = z.infer<typeof deleteResponseSchema>
-
-export const isValidDeleteResponse = (data: unknown): data is DeleteResponse => {
-  return deleteResponseSchema.safeParse(data).success
-}

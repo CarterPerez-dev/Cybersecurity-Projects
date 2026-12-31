@@ -3,7 +3,7 @@
 // shell.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 $sidebar-width: 240px;
 $sidebar-collapsed-width: 64px;
@@ -357,34 +357,5 @@ $header-height: 56px;
 
   @include breakpoint-down('sm') {
     padding: $space-4;
-  }
-}
-
-.loading {
-  @include flex-center;
-  height: 100%;
-  color: $text-muted;
-}
-
-.error {
-  @include flex-column-center;
-  height: 100%;
-  gap: $space-4;
-  padding: $space-6;
-  color: $error-default;
-
-  h2 {
-    font-size: $font-size-xl;
-    font-weight: $font-weight-semibold;
-  }
-
-  pre {
-    font-family: $font-mono;
-    font-size: $font-size-sm;
-    padding: $space-4;
-    background: $bg-surface-200;
-    border-radius: $radius-lg;
-    overflow-x: auto;
-    max-width: 100%;
   }
 }

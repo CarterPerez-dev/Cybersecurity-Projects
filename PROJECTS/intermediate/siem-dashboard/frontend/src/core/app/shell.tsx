@@ -5,9 +5,9 @@
 // Authenticated application shell with sidebar navigation and page layout
 //
 // Renders the collapsible sidebar with nav links, an admin-conditional users
-// link, and a logout button. Wraps the main content in an ErrorBoundary, so a
-// page that crashes shows its error inside the shell. Sidebar open state is
-// managed via UIStore; collapse preference persists across reloads.
+// link, and a logout button. The page itself appears in the Outlet. Sidebar
+// open state is managed via UIStore; collapse preference persists across
+// reloads.
 //
 // Key components:
 //   Shell - the outer layout component used inside ProtectedRoute
@@ -18,11 +18,9 @@
 //   ui.store.ts - manages sidebar open/collapsed state
 //   stream.store.ts - reads whether live alerts are connected
 //   useEventStream.ts - useLiveAlerts announces alerts on every page behind the login
-//   useAuth.ts - calls useLogout for the logout button
+//   useAuth.ts - useCurrentUser keeps the role current, useLogout ends the session
 // ===================
 
-import { Suspense } from 'react'
-import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'
 import { GiButterflyWarning } from 'react-icons/gi'
 import {
   LuActivity,
@@ -38,7 +36,7 @@ import {
   LuUsers,
 } from 'react-icons/lu'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { useLiveAlerts, useLogout } from '@/api/hooks'
+import { useCurrentUser, useLiveAlerts, useLogout } from '@/api/hooks'
 import { ROUTES } from '@/config'
 import { useAuthStore, useStreamStore, useUIStore } from '@/core/stores'
 import styles from './shell.module.scss'
@@ -59,20 +57,6 @@ const ADMIN_NAV_ITEMS = [
   { path: ROUTES.ADMIN_USERS, label: 'Users', icon: LuUsers },
 ] as const
 
-function ShellErrorFallback({ error }: FallbackProps): React.ReactElement {
-  const message = error instanceof Error ? error.message : String(error)
-  return (
-    <div className={styles.error}>
-      <h2>Something went wrong</h2>
-      <pre>{message}</pre>
-    </div>
-  )
-}
-
-function ShellLoading(): React.ReactElement {
-  return <div className={styles.loading}>Loading...</div>
-}
-
 function getPageTitle(pathname: string): string {
   const all = [...NAV_ITEMS, ...BOTTOM_NAV_ITEMS, ...ADMIN_NAV_ITEMS]
   const item = all.find((i) => i.path === pathname)
@@ -86,6 +70,7 @@ export function Shell(): React.ReactElement {
   const { mutate: logout } = useLogout()
   const isLive = useStreamStore((s) => s.alertConnected)
   useLiveAlerts()
+  useCurrentUser()
   const user = useAuthStore((s) => s.user)
   const isAdmin = user?.role === 'admin'
 
@@ -210,11 +195,7 @@ export function Shell(): React.ReactElement {
         </header>
 
         <main className={styles.content}>
-          <ErrorBoundary FallbackComponent={ShellErrorFallback}>
-            <Suspense fallback={<ShellLoading />}>
-              <Outlet />
-            </Suspense>
-          </ErrorBoundary>
+          <Outlet />
         </main>
       </div>
     </div>

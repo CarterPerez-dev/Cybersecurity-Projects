@@ -2,17 +2,15 @@
 // ©AngelaMos | 2026
 // theme.ts
 //
-// Chart theme and color maps for @visx visualizations
+// Chart theme and severity colors for @visx visualizations
 //
 // Builds the chartTheme using the app's dark palette for use with visx
-// XYChart. Also exports SEVERITY_COLORS and STATUS_COLORS maps that map
-// domain string values to HSL color strings, the same colors that the
-// badges take from _tokens.scss.
+// XYChart. Also exports the SEVERITY_COLORS map for the donut chart, the same
+// colors that the badges take from _tokens.scss.
 //
 // Key exports:
 //   chartTheme - visx XYChart theme object
 //   SEVERITY_COLORS - severity-to-HSL color map
-//   STATUS_COLORS - alert status-to-HSL color map
 //
 // Connects to:
 //   event-timeline.tsx - uses chartTheme
@@ -43,12 +41,4 @@ export const SEVERITY_COLORS: Record<string, string> = {
   medium: 'hsl(45, 93%, 57%)',
   low: 'hsl(217, 91%, 70%)',
   info: 'hsl(0, 0%, 53.7%)',
-}
-
-export const STATUS_COLORS: Record<string, string> = {
-  new: 'hsl(217, 91%, 70%)',
-  acknowledged: 'hsl(38, 92%, 60%)',
-  investigating: 'hsl(263, 70%, 70%)',
-  resolved: 'hsl(142, 76%, 46%)',
-  false_positive: 'hsl(0, 0%, 53.7%)',
 }

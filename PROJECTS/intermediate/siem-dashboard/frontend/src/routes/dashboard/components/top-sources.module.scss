@@ -3,7 +3,7 @@
 // top-sources.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .panel {
   background-color: $bg-surface-100;

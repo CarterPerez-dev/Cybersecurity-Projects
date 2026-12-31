@@ -3,7 +3,7 @@
 // rules.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   @include flex-column;
@@ -248,7 +248,8 @@
 .testResults {
   margin-top: $space-3;
   display: flex;
-  gap: $space-4;
+  flex-wrap: wrap;
+  gap: $space-2 $space-4;
 }
 
 .testStat {

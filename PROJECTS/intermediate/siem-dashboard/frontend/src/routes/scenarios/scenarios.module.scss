@@ -3,7 +3,7 @@
 // scenarios.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   @include flex-column;
@@ -22,24 +22,24 @@
   margin-bottom: $space-4;
 }
 
-.runningList {
+.runList {
   @include flex-column;
   gap: $space-3;
 }
 
-.runningCard {
+.runCard {
   background-color: $bg-surface-100;
   border: 1px solid $border-default;
   border-radius: $radius-md;
   padding: $space-4;
 }
 
-.runningHeader {
+.runHeader {
   @include flex-between;
   margin-bottom: $space-2;
 }
 
-.runningName {
+.runName {
   font-size: $font-size-sm;
   font-weight: $font-weight-medium;
   color: $text-default;
@@ -78,18 +78,18 @@
   }
 }
 
-.runningStats {
+.runStats {
   display: flex;
   gap: $space-4;
   font-size: $font-size-xs;
   color: $text-lighter;
-  margin-bottom: $space-3;
 }
 
 .controls {
   display: flex;
   align-items: center;
   gap: $space-2;
+  margin-top: $space-3;
 }
 
 .controlBtn {

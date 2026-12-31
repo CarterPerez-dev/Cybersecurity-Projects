@@ -19,7 +19,7 @@
 // Connects to:
 //   useAuth.ts - consumes type guards, messages, and error class
 //   login/index.tsx, register/index.tsx - check their forms with the schemas
-//   admin.types.ts - imports userResponseSchema
+//   useAdmin.ts, admin/index.tsx - list accounts as UserResponse
 // ===================
 
 import { z } from 'zod'
@@ -110,7 +110,6 @@ export const AUTH_ERROR_MESSAGES = {
   INVALID_USER_RESPONSE: 'Invalid user data from server',
   INVALID_LOGIN_RESPONSE: 'Invalid login response from server',
   INVALID_TOKEN_RESPONSE: 'Invalid token response from server',
-  SESSION_EXPIRED: 'Session expired',
 } as const
 
 export const AUTH_SUCCESS_MESSAGES = {
@@ -130,7 +129,3 @@ export class AuthResponseError extends Error {
     Object.setPrototypeOf(this, AuthResponseError.prototype)
   }
 }
-
-export type AuthErrorMessage =
-  (typeof AUTH_ERROR_MESSAGES)[keyof typeof AUTH_ERROR_MESSAGES]
-export type AuthSuccessMessage = typeof AUTH_SUCCESS_MESSAGES

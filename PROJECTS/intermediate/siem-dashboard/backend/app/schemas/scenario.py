@@ -13,22 +13,24 @@ Key exports:
 
 Connects to:
   config.py - reads SCENARIO_MIN_SPEED, SCENARIO_MAX_SPEED
+  schemas/common.py - extends Body
   routes/scenarios.py - passed to S()
 """
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from app.config import settings
+from app.schemas.common import Body
 
 
-class ScenarioStartRequest(BaseModel):
+class ScenarioStartRequest(Body):
     """
     Request to start a scenario playbook by filename
     """
     filename: str = Field(min_length = 1)
 
 
-class SpeedRequest(BaseModel):
+class SpeedRequest(Body):
     """
     Request to adjust scenario playback speed
     """

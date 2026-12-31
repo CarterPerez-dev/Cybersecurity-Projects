@@ -11,7 +11,8 @@ take hold in the middle of such a delay.
 Tests:
   Playback - a run plays to its end, pauses, stops, and changes speed
   Conflicts - a finished run can no longer be changed
-  Failures - a run that breaks points to the engine log
+  Endings - shown for a while, with the reason if a run broke
+  Log - two lines for an outage, a traceback for what nobody expected
   Playbooks - only the bundled files can be started
   Restart - runs of an earlier engine are closed, requested ones kept
 
@@ -24,15 +25,20 @@ Connects to:
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta, UTC
+from typing import Any
 
 import pytest
+from mongoengine import OperationError
+from pymongo.errors import AutoReconnect
 
 from app.config import settings
 from app.models.LogEvent import LogEvent
 from app.models.ScenarioRun import RunStatus, ScenarioRun
+from app.scenarios import runner
 from app.scenarios.playbook import Playbook, PlaybookEvent
 from app.scenarios.runner import watch
-from tests.conftest import wait_until
+from tests.conftest import logged, wait_until
 
 
 PLAYBOOK = "brute_force_lateral.yml"
@@ -67,6 +73,9 @@ def play(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., None]]:
     stop.set()
     if watcher.ident is not None:
         watcher.join()
+    for thread in threading.enumerate():
+        if thread.name.startswith("scenario-"):
+            thread.join()
 
 
 @pytest.fixture
@@ -163,15 +172,167 @@ def test_changing_a_finished_scenario_is_a_conflict(
     assert status(run_id) == RunStatus.COMPLETED
 
 
-def test_a_scenario_that_fails_says_so(play, start, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("speed",
+     "code"),
+    [(-1,
+      422),
+     (0,
+      422),
+     (0.09,
+      422),
+     (0.1,
+      200),
+     (10,
+      200),
+     (10.1,
+      422)],
+)
+def test_the_speed_of_a_playback_has_limits(
+    speed: float,
+    code: int,
+    start,
+    client,
+    analyst,
+) -> None:
+    answer = client.put(
+        f"/v1/scenarios/{start()}/speed",
+        json = {"speed": speed},
+        headers = analyst,
+    )
+    assert answer.status_code == code
+
+
+@pytest.fixture
+def shown(client, analyst) -> Callable[[], list[dict[str, Any]]]:
+    """
+    Ask for the runs that the page shows
+    """
+    def _shown() -> list[dict[str, Any]]:
+        return client.get("/v1/scenarios/running", headers = analyst).get_json()
+
+    return _shown
+
+
+def test_a_scenario_that_fails_says_why_and_the_next_one_plays(
+    play,
+    start,
+    shown,
+    monkeypatch,
+    capsys,
+) -> None:
     play(0)
-    monkeypatch.setattr(Playbook, "find", lambda _: Playbook("Test", "", [], [], []))
+    with monkeypatch.context() as breakdown:
+        breakdown.setattr(runner, "store_event", lambda *_, **__: 1 / 0)
+        failed = start()
+        wait_until(lambda: status(failed) == RunStatus.ERROR)
+
+    (run,
+     ) = shown()
+    assert (run["id"], run["status"]) == (failed, "error")
+    assert f"see the engine log for run {failed}" in run["error_message"]
+    [report] = logged(capsys, "scenario_failed")
+    assert report["run_id"] == failed
+    assert "ZeroDivisionError" in report["exception"]
+
+    played = start()
+    wait_until(lambda: status(played) == RunStatus.COMPLETED)
+
+
+@pytest.mark.parametrize("problem", [AutoReconnect("gone"), OperationError("full")])
+def test_an_outage_is_two_lines_in_the_log_however_often_the_watcher_asks(
+    problem: Exception,
+    play,
+    start,
+    monkeypatch,
+    capsys,
+) -> None:
+    claim_next = ScenarioRun.claim_next
+    attempts = []
+
+    def fail_five_times() -> ScenarioRun | None:
+        attempts.append(problem)
+        if len(attempts) <= 5:
+            raise problem
+        return claim_next()
+
+    monkeypatch.setattr(ScenarioRun, "claim_next", fail_five_times)
     run_id = start()
-    monkeypatch.setattr(Playbook, "find", lambda _: 1 / 0)
-    run = ScenarioRun.request("Broken", PLAYBOOK)
-    wait_until(lambda: status(str(run.id)) == RunStatus.ERROR)
-    assert "engine log" in ScenarioRun.get_by_id(run.id).error_message
-    assert status(run_id) in (RunStatus.COMPLETED, RunStatus.ERROR)
+    play(0)
+    wait_until(lambda: status(run_id) == RunStatus.COMPLETED)
+    wait_until(lambda: len(attempts) > 7)
+
+    begin, end = logged(capsys)
+    assert (begin["event"], begin["level"]) == ("scenarios_interrupted", "warning")
+    assert begin["error"] == str(problem)
+    assert (end["event"], end["level"]) == ("scenarios_resumed", "info")
+
+
+def test_a_watcher_that_stumbles_over_a_mistake_logs_its_traceback(
+    play,
+    monkeypatch,
+    capsys,
+) -> None:
+    attempts = []
+
+    def stumble_twice() -> None:
+        attempts.append("a mistake in the code")
+        if len(attempts) <= 2:
+            raise ZeroDivisionError(attempts[-1])
+
+    monkeypatch.setattr(ScenarioRun, "claim_next", stumble_twice)
+    play()
+    wait_until(lambda: len(attempts) > 2)
+
+    reports = logged(capsys)
+    assert [report["event"] for report in reports] == ["scenario_watch_failed"] * 2
+    assert all("a mistake in the code" in report["exception"] for report in reports)
+
+
+@pytest.mark.parametrize("problem", [AutoReconnect("gone"), OperationError("full")])
+def test_a_failure_is_recorded_once_the_database_can_store_it(
+    problem: Exception,
+    play,
+    start,
+    monkeypatch,
+    capsys,
+) -> None:
+    finish = ScenarioRun.finish
+    attempts = []
+
+    def fail(*_: Any, **__: Any) -> None:
+        raise problem
+
+    def finish_at_the_third_attempt(run: ScenarioRun, *how: Any) -> None:
+        attempts.append(how)
+        if len(attempts) < 3:
+            fail()
+        finish(run, *how)
+
+    monkeypatch.setattr(runner, "store_event", fail)
+    monkeypatch.setattr(ScenarioRun, "finish", finish_at_the_third_attempt)
+    play(0)
+    run_id = start()
+    wait_until(lambda: status(run_id) == RunStatus.ERROR)
+    [report] = logged(capsys, "scenario_failed")
+    assert (report["run_id"], report["error"]) == (run_id, str(problem))
+    assert "exception" not in report
+
+
+def test_a_run_that_has_ended_is_shown_for_a_while(start, shown) -> None:
+    ended, active = start(), start()
+    a_minute_ago = datetime.now(UTC) - timedelta(minutes = 1)
+    ScenarioRun.objects(id = ended).update(started_at = a_minute_ago)
+    ScenarioRun.get_by_id(ended).finish(RunStatus.COMPLETED)
+    newest_first = [(run["id"], run["status"]) for run in shown()]
+    assert newest_first == [(active, "running"), (ended, "completed")]
+
+    long_ago = datetime.now(UTC) - timedelta(
+        seconds = settings.SCENARIO_ENDED_SECONDS + 1
+    )
+    ScenarioRun.objects(id = ended).update(completed_at = long_ago)
+    ScenarioRun.objects(id = active).update(started_at = long_ago)
+    assert [run["id"] for run in shown()] == [active]
 
 
 @pytest.mark.parametrize(

@@ -14,7 +14,6 @@ x-backend: &backend
     DEBUG: "true"
     SECRET_KEY: ${SECRET_KEY:-change-me-this-key-is-public-and-for-development-only}
     MONGO_URI: mongodb://mongo:27017/${MONGO_DB:-siem}
-    MONGO_DB: ${MONGO_DB:-siem}
     REDIS_URL: redis://redis:6379/0
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
   depends_on:
@@ -107,7 +106,11 @@ services:
       - "127.0.0.1:${REDIS_HOST_PORT:-6266}:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes
+    command: >-
+      redis-server
+      --appendonly yes
+      --maxmemory 128mb
+      --maxmemory-policy volatile-ttl
     networks:
       - backend
     healthcheck:

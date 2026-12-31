@@ -3,7 +3,7 @@
 // settings.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   @include flex-column;

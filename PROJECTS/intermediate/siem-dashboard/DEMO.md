@@ -52,7 +52,7 @@ Paginated event list that refreshes as events arrive, with filters for source, s
 
 ### Alert Investigation
 
-An alert with the events that caused it and a button for each step of its lifecycle: Acknowledge, Investigate, Resolve, False Positive
+An alert with the newest of the events that caused it and a button for each step of its lifecycle: Acknowledge, Investigate, Resolve, False Positive
 
 ![Alert Detail](assets/images/alert-detail.png)
 
@@ -68,7 +68,7 @@ Threshold, sequence, and aggregation rules with their conditions as JSON, a form
 
 ### Attack Scenarios
 
-Four playbooks mapped to MITRE ATT&CK that generate multi-stage events: brute force with lateral movement, data exfiltration via DNS tunneling, phishing to C2 beaconing, and privilege escalation with persistence. A running scenario can be paused, stopped, slowed down, or sped up
+Four playbooks mapped to MITRE ATT&CK that generate multi-stage events: brute force with lateral movement, data exfiltration via DNS tunneling, phishing to C2 beaconing, and privilege escalation with persistence. A running scenario can be paused, stopped, slowed down, or sped up, and one that has ended stays on the page for five minutes and says how it ended
 
 ![Scenarios](assets/images/scenarios.png)
 

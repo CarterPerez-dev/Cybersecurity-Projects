@@ -1,0 +1,57 @@
+// ===================
+// ©AngelaMos | 2026
+// page-state.module.scss
+// ===================
+
+@use '@/styles/index' as *;
+
+.loading {
+  @include flex-center;
+  flex: 1;
+  padding: $space-8;
+  color: $text-muted;
+}
+
+.failure {
+  @include flex-column-center;
+  flex: 1;
+  gap: $space-3;
+  padding: $space-8;
+  text-align: center;
+}
+
+.inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: $space-3;
+}
+
+.title {
+  font-size: $font-size-sm;
+  font-weight: $font-weight-medium;
+  color: $error-light;
+}
+
+.reason {
+  max-width: 100%;
+  font-size: $font-size-sm;
+  color: $text-light;
+  overflow-wrap: anywhere;
+}
+
+.retry {
+  padding: $space-2 $space-4;
+  background-color: transparent;
+  border: 1px solid $border-default;
+  border-radius: $radius-sm;
+  font-size: $font-size-sm;
+  color: $text-light;
+  cursor: pointer;
+  @include transition-fast;
+
+  @include hover {
+    border-color: $border-strong;
+    color: $text-default;
+  }
+}

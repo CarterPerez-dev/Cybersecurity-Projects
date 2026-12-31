@@ -13,7 +13,7 @@ Key exports:
   TopSourcesParams - result count limit for top source IPs
 
 Connects to:
-  config.py - reads TIMELINE_DEFAULT_HOURS, TIMELINE_BUCKET_MINUTES, TOP_SOURCES_LIMIT
+  config.py - reads the TIMELINE_* and TOP_SOURCES_* settings
   routes/dashboard.py - passed to S()
 """
 
@@ -36,6 +36,7 @@ class TimelineParams(BaseModel):
     bucket_minutes: int = Field(
         default = settings.TIMELINE_BUCKET_MINUTES,
         ge = 1,
+        le = settings.TIMELINE_MAX_HOURS * 60,
     )
 
     @model_validator(mode = "after")

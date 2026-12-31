@@ -10,7 +10,8 @@
 //
 // Tests:
 //   readEvents - keepalives, an event in pieces, an event that was cut off
-//   followStream - token header, Last-Event-ID, retry delay, ended session
+//   followStream - token header, Last-Event-ID, ended session
+//   Reconnecting - at once after a long stream, later after any other
 //
 // Connects to:
 //   sse.ts - readEvents and followStream under test
@@ -27,6 +28,11 @@ function streamOf(...chunks: string[]): ReadableStream<Uint8Array> {
       controller.close()
     },
   })
+}
+
+function streamInProgress() {
+  const { readable, writable } = new TransformStream<Uint8Array>()
+  return { body: readable, end: () => void writable.close() }
 }
 
 function respond(...chunks: string[]): Response {
@@ -134,6 +140,46 @@ describe('following a stream', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(request).toHaveBeenCalledTimes(2)
     expect(connected).not.toContain(true)
+  })
+
+  it('connects again at once after a stream that lasted', async () => {
+    const stream = streamInProgress()
+    request.mockResolvedValueOnce(new Response(stream.body))
+    request.mockReturnValue(new Promise(() => undefined))
+    const { connected } = follow()
+    await vi.advanceTimersByTimeAsync(3001)
+    expect(request).toHaveBeenCalledTimes(1)
+
+    stream.end()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(connected).toEqual([true])
+  })
+
+  it('waits after a stream that ended as soon as it began', async () => {
+    request.mockResolvedValueOnce(respond())
+    request.mockReturnValue(new Promise(() => undefined))
+    const { connected } = follow()
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(connected).toEqual([true, false])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
+  it('is not connected while the server refuses live updates', async () => {
+    const stream = streamInProgress()
+    request.mockResolvedValueOnce(new Response(stream.body))
+    request.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    request.mockResolvedValueOnce(new Response(streamInProgress().body))
+    const { connected } = follow()
+    await vi.advanceTimersByTimeAsync(3001)
+
+    stream.end()
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(connected).toEqual([true, false])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(connected).toEqual([true, false, true])
   })
 
   it('stops and reports it when the session has ended', async () => {

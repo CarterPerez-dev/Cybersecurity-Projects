@@ -4,19 +4,21 @@
 //
 // Scenario runner page showing available playbooks and active scenario controls
 //
-// The running section only renders when there are active runs. Each running
-// scenario renders as a RunningCard with pause/resume, stop, and speed
-// selector controls. The playbook grid shows static metadata (event count,
-// MITRE tactics and techniques) and a start button for each playbook.
-// RunningCard is an internal helper component.
+// The section for runs only renders when there are any. Each one is a RunCard.
+// While a run is active, the card has pause/resume, stop, and speed selector
+// controls. The server keeps a run in the list for a few minutes after it has
+// ended, so the card can say how it ended, and why if it failed. The playbook
+// grid shows static metadata (event count, MITRE tactics and techniques) and a
+// start button for each playbook. RunCard is an internal helper component.
 //
 // Key components:
 //   Component - lazy-loaded scenarios page; displayName "Scenarios"
 //
 // Connects to:
-//   useScenarios.ts - playbook list, running scenarios, and control mutations
+//   useScenarios.ts - playbook list, current runs, and control mutations
 //   scenario.types.ts - ScenarioRun type
 //   config.ts - SCENARIO_STATUS_LABELS for display strings
+//   page-state.tsx - Failure
 // ===================
 
 import { LuPause, LuPlay, LuSquare } from 'react-icons/lu'
@@ -31,6 +33,7 @@ import {
 } from '@/api/hooks'
 import type { ScenarioRun } from '@/api/types'
 import { SCENARIO_STATUS_LABELS } from '@/config'
+import { Failure } from '@/core/app/page-state'
 import styles from './scenarios.module.scss'
 
 const RUN_STATUS_STYLE: Record<string, string> = {
@@ -42,18 +45,26 @@ const RUN_STATUS_STYLE: Record<string, string> = {
 }
 
 export function Component(): React.ReactElement {
-  const { data: playbooks, isLoading: loadingPlaybooks } = useAvailablePlaybooks()
-  const { data: running } = useRunningScenarios()
+  const playbooks = useAvailablePlaybooks()
+  const runs = useRunningScenarios()
   const startScenario = useStartScenario()
 
   return (
     <div className={styles.page}>
-      {running && running.length > 0 && (
+      {runs.isLoadingError && (
+        <Failure
+          title="The runs could not be loaded"
+          error={runs.error}
+          onRetry={runs.refetch}
+        />
+      )}
+
+      {runs.data && runs.data.length > 0 && (
         <section>
-          <h2 className={styles.sectionTitle}>Running Scenarios</h2>
-          <div className={styles.runningList}>
-            {running.map((run) => (
-              <RunningCard key={run.id} run={run} />
+          <h2 className={styles.sectionTitle}>Current Runs</h2>
+          <div className={styles.runList}>
+            {runs.data.map((run) => (
+              <RunCard key={run.id} run={run} />
             ))}
           </div>
         </section>
@@ -61,15 +72,22 @@ export function Component(): React.ReactElement {
 
       <section>
         <h2 className={styles.sectionTitle}>Available Playbooks</h2>
+        {playbooks.isLoadingError && (
+          <Failure
+            title="The playbooks could not be loaded"
+            error={playbooks.error}
+            onRetry={playbooks.refetch}
+          />
+        )}
         <div className={styles.playbookGrid}>
-          {loadingPlaybooks ? (
+          {playbooks.isPending ? (
             Array.from({ length: 4 }, (_, i) => (
               <div key={`skel-${i}`} className={styles.cardSkeleton} />
             ))
-          ) : playbooks?.length === 0 ? (
+          ) : playbooks.data?.length === 0 ? (
             <div className={styles.empty}>No playbooks found</div>
           ) : (
-            playbooks?.map((pb) => (
+            playbooks.data?.map((pb) => (
               <div key={pb.filename} className={styles.playbookCard}>
                 <h3 className={styles.playbookName}>{pb.name}</h3>
                 <p className={styles.playbookDesc}>{pb.description}</p>
@@ -110,7 +128,7 @@ export function Component(): React.ReactElement {
 
 Component.displayName = 'Scenarios'
 
-function RunningCard({ run }: { run: ScenarioRun }): React.ReactElement {
+function RunCard({ run }: { run: ScenarioRun }): React.ReactElement {
   const stop = useStopScenario()
   const pause = usePauseScenario()
   const resume = useResumeScenario()
@@ -120,16 +138,16 @@ function RunningCard({ run }: { run: ScenarioRun }): React.ReactElement {
   const isActive = run.status === 'running' || run.status === 'paused'
 
   return (
-    <div className={styles.runningCard}>
-      <div className={styles.runningHeader}>
-        <h3 className={styles.runningName}>{run.scenario_name}</h3>
+    <div className={styles.runCard}>
+      <div className={styles.runHeader}>
+        <h3 className={styles.runName}>{run.scenario_name}</h3>
         <span
           className={`${styles.statusBadge} ${RUN_STATUS_STYLE[run.status] ?? ''}`}
         >
           {SCENARIO_STATUS_LABELS[run.status] ?? run.status}
         </span>
       </div>
-      <div className={styles.runningStats}>
+      <div className={styles.runStats}>
         <span>{run.events_generated} events</span>
         <span>{run.speed}x speed</span>
         <span>

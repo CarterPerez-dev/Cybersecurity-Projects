@@ -4,14 +4,15 @@ Alert.py
 
 MongoEngine model for correlation rule-triggered alerts
 
-Stores alerts with lifecycle status, severity, MITRE mappings, and
-references to the log events that matched. create_from_rule also
-publishes to the alert Redis Stream so the SSE endpoint picks it
-up in real time.
+Stores alerts with lifecycle status, severity, MITRE mappings, the
+number of log events that matched, and references to the newest of them.
+create_from_rule also publishes to the alert Redis Stream so the SSE
+endpoint picks it up in real time.
 
 Key exports:
   Alert - alert document with create_from_rule, update_status, get_with_events
   AlertStatus - StrEnum for alert lifecycle states
+  MAX_MATCHED_IDS - how many of the events behind an alert it refers to
 
 Connects to:
   models/Base.py - extends BaseDocument
@@ -26,7 +27,6 @@ from typing import Any
 from datetime import datetime, UTC
 from enum import StrEnum
 
-import structlog
 from mongoengine import (
     StringField,
     DateTimeField,
@@ -34,7 +34,6 @@ from mongoengine import (
     ListField,
     ObjectIdField,
 )
-from redis.exceptions import RedisError
 
 from app.config import settings
 from app.core.streaming import publish_event
@@ -42,7 +41,7 @@ from app.models.Base import BaseDocument
 from app.models.LogEvent import LogEvent, Severity
 
 
-logger = structlog.get_logger()
+MAX_MATCHED_IDS = 100
 
 
 class AlertStatus(StrEnum):
@@ -96,12 +95,7 @@ class Alert(BaseDocument):
     notes = StringField()
 
     @classmethod
-    def create_from_rule(
-        cls,
-        rule: Any,
-        matched_event_ids: list[str],
-        group_value: str,
-    ) -> Alert:
+    def create_from_rule(cls, rule: Any, result: Any) -> Alert:
         """
         Create an alert from a fired rule and publish to the alert stream
 
@@ -112,19 +106,15 @@ class Alert(BaseDocument):
             rule_id = rule.id,
             rule_name = rule.name,
             severity = rule.severity,
-            title = f"{rule.name} [{group_value}]",
-            matched_event_ids = matched_event_ids,
-            matched_event_count = len(matched_event_ids),
-            group_value = group_value,
+            title = f"{rule.name} [{result.group_value}]",
+            matched_event_ids = result.matched_event_ids,
+            matched_event_count = result.matched_event_count,
+            group_value = result.group_value,
             mitre_tactic = rule.mitre_tactic,
             mitre_technique = rule.mitre_technique,
         )
         alert.save()  # type: ignore[no-untyped-call]
-
-        try:
-            publish_event(settings.ALERT_STREAM_KEY, alert.summary())
-        except RedisError:
-            logger.exception("alert_not_published", alert_id = str(alert.id))
+        publish_event(settings.ALERT_STREAM_KEY, alert.summary())
         return alert
 
     def summary(self) -> dict[str, Any]:
@@ -156,21 +146,25 @@ class Alert(BaseDocument):
             self.notes = notes
 
         now = datetime.now(UTC)
-        if status == AlertStatus.ACKNOWLEDGED and username:
+        if status in OPEN_STATUSES:
+            self.resolved_at = None
+        else:
+            self.resolved_at = self.resolved_at or now
+        if status == AlertStatus.NEW:
+            self.acknowledged_by = None
+            self.acknowledged_at = None
+        elif status == AlertStatus.ACKNOWLEDGED:
             self.acknowledged_by = username
             self.acknowledged_at = now
-        elif status in (AlertStatus.RESOLVED, AlertStatus.FALSE_POSITIVE):
-            self.resolved_at = now
 
         self.save()  # type: ignore[no-untyped-call]
 
     def get_with_events(self) -> dict[str, Any]:
         """
-        Return the alert with its matched log events loaded
+        Return the alert with the newest of its matched log events loaded
         """
-        events = list(
-            LogEvent.objects(id__in = self.matched_event_ids)  # type: ignore[no-untyped-call]
-        )
+        newest = self.matched_event_ids[-MAX_MATCHED_IDS :]
+        events = list(LogEvent.objects(id__in = newest))  # type: ignore[no-untyped-call]
         return {
             "alert": self,
             "matched_events": events,

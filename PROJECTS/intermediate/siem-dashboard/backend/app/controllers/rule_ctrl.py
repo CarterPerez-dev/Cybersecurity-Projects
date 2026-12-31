@@ -7,12 +7,15 @@ Business logic for correlation rule management
 CRUD operations plus a test function that replays historical log
 events through a rule using an isolated CorrelationState, returning
 what alerts would have fired without touching production state or
-publishing real alerts.
+publishing real alerts. A busy system has more events in a day than one
+request can evaluate, so a test ends after RULE_TEST_SECONDS and says
+whether it got through all of them. Each web worker runs one at a time.
 
 Key exports:
   list_rules, get_rule, create_rule, update_rule, delete_rule, test_rule
 
 Connects to:
+  config.py - reads the RULE_TEST_* settings and the cooldown
   models/CorrelationRule.py - CRUD operations
   models/LogEvent.py - reads historical events for test_rule
   engine/correlation.py - imports CorrelationState, evaluate_rule
@@ -20,12 +23,15 @@ Connects to:
   routes/rules.py - called from route handlers
 """
 
+import threading
+import time
 from typing import Any
 from datetime import datetime, timedelta, UTC
 
 from flask import g
 
-from app.core.errors import ValidationError
+from app.config import settings
+from app.core.errors import ConflictError, ValidationError
 from app.engine.correlation import (
     CorrelationState,
     evaluate_rule,
@@ -33,6 +39,9 @@ from app.engine.correlation import (
 from app.models.CorrelationRule import CorrelationRule, RuleType
 from app.models.LogEvent import LogEvent
 from app.schemas.rule import check_conditions
+
+
+replay_lock = threading.Lock()
 
 
 def list_rules() -> list[Any]:
@@ -64,6 +73,8 @@ def update_rule(rule_id: str) -> CorrelationRule:
     """
     rule = CorrelationRule.get_by_id(rule_id)
     updates = g.validated.changes()
+    if not updates:
+        raise ValidationError("No fields to update")
     if "conditions" in updates:
         try:
             updates["conditions"] = check_conditions(
@@ -96,36 +107,60 @@ def test_rule(rule_id: str) -> dict[str, Any]:
     gives the alerts it would have raised when they happened
     """
     rule = CorrelationRule.get_by_id(rule_id)
-    since = datetime.now(UTC) - timedelta(hours = g.validated.hours)
-    events = LogEvent.objects(timestamp__gte = since).order_by("timestamp")  # type: ignore[no-untyped-call]
+    if not replay_lock.acquire(blocking = False):
+        raise ConflictError("Another rule is being tested, try again in a moment")
+    try:
+        return _replay(rule, g.validated.hours)
+    finally:
+        replay_lock.release()
 
+
+def _replay(rule: CorrelationRule, hours: int) -> dict[str, Any]:
+    """
+    Evaluate a rule on stored events until they or the time run out
+    """
+    since = datetime.now(UTC) - timedelta(hours = hours)
+    deadline = time.monotonic() + settings.RULE_TEST_SECONDS
+    remembered = max(
+        rule.conditions["window_seconds"],
+        settings.CORRELATION_COOLDOWN_SECONDS,
+    )
     state = CorrelationState()
     evaluated = 0
-    alerts_fired: list[dict[str, Any]] = []
-    for event in events:
+    fired = 0
+    is_complete = True
+    alerts: list[dict[str, Any]] = []
+    for event in LogEvent.walk(since):
+        if time.monotonic() > deadline:
+            is_complete = False
+            break
         evaluated += 1
+        state.forget_before(event["timestamp"].timestamp() - remembered)
         result = evaluate_rule(
             rule,
-            str(event.id),
-            event.timestamp,
-            event.rule_fields(),
+            str(event["_id"]),
+            event["timestamp"],
+            LogEvent.rule_fields(event),
             state,
         )
         if result is None:
             continue
         state.mark_fired(result)
-        alerts_fired.append(
-            {
-                "group_value": result.group_value,
-                "matched_event_count": len(result.matched_event_ids),
-                "matched_event_ids": result.matched_event_ids,
-            }
-        )
+        fired += 1
+        if fired <= settings.RULE_TEST_MAX_ALERTS:
+            alerts.append(
+                {
+                    "group_value": result.group_value,
+                    "matched_event_count": result.matched_event_count,
+                    "matched_event_ids": result.matched_event_ids,
+                }
+            )
 
     return {
         "rule_id": str(rule.id),
         "rule_name": rule.name,
         "events_evaluated": evaluated,
-        "alerts_would_fire": len(alerts_fired),
-        "alerts": alerts_fired,
+        "is_complete": is_complete,
+        "alerts_would_fire": fired,
+        "alerts": alerts,
     }

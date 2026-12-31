@@ -81,9 +81,9 @@ export function Component(): React.ReactElement {
             </div>
             <h2 className={styles.sectionTitle}>Alert Triage</h2>
             <p className={styles.sectionText}>
-              Review, acknowledge, investigate, and resolve alerts. Pivot from an
-              alert to matched log events by source IP, username, or hostname for
-              forensic analysis.
+              Review, acknowledge, investigate, and resolve alerts. Each one says
+              which rule found it, how many log events matched, and what the
+              newest of them were.
             </p>
           </section>
         </div>

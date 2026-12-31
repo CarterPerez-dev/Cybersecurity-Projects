@@ -8,7 +8,8 @@
 // prefix, as nginx does in the Docker stacks. VITE_API_TARGET says where the
 // backend is, set in the environment or in an env file one folder up. The
 // build splits react-dom with the router, TanStack Query, visx, and Zustand
-// into vendor chunks. Vitest runs every *.test.ts file below src.
+// into vendor chunks. Vitest runs every *.test.ts and *.test.tsx file below
+// src, with happy-dom in place of a browser.
 //
 // Connects to:
 //   dev.compose.yml - sets VITE_API_TARGET to the backend container
@@ -88,7 +89,9 @@ export default defineConfig(({ mode }) => {
     },
 
     test: {
-      include: ['src/**/*.test.ts'],
+      include: ['src/**/*.test.{ts,tsx}'],
+      environment: 'happy-dom',
+      testTimeout: 60_000,
     },
   }
 })

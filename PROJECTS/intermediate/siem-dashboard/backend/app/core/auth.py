@@ -76,7 +76,7 @@ def verify_password_timing_safe(
     Verify with constant-time behavior to prevent user enumeration
     """
     if hashed_password is None:
-        password_hasher.verify(plain_password, DUMMY_HASH)
+        verify_password(plain_password, DUMMY_HASH)
         return False, None
     return verify_password(plain_password, hashed_password)
 

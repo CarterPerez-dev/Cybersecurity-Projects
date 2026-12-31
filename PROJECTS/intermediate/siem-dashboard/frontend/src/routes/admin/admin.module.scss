@@ -3,7 +3,7 @@
 // admin.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 .page {
   @include flex-column;
@@ -48,25 +48,6 @@
   font-size: $font-size-sm;
   color: $text-default;
   border-bottom: 1px solid $border-muted;
-}
-
-.roleBadge {
-  display: inline-block;
-  padding: $space-0-5 $space-2;
-  border-radius: $radius-sm;
-  font-size: $font-size-xs;
-  font-weight: $font-weight-medium;
-  text-transform: capitalize;
-
-  &.admin {
-    color: $accent;
-    background-color: hsl(0 84% 39% / 15%);
-  }
-
-  &.analyst {
-    color: $severity-low;
-    background-color: $severity-low-bg;
-  }
 }
 
 .statusDot {

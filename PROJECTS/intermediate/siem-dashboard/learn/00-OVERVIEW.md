@@ -49,7 +49,7 @@ Before starting, you should understand:
 
 **Required knowledge:**
 - Python basics including classes, decorators, and type hints. You'll see decorators like `@endpoint(roles = ADMIN)` and `@_register(SourceType.FIREWALL)` throughout the codebase.
-- Basic understanding of REST APIs and HTTP. The backend has 37 endpoints under `/v1/`.
+- Basic understanding of REST APIs and HTTP. The backend has 38 endpoints under `/v1/`.
 - Familiarity with JSON and basic database concepts. MongoDB stores documents as JSON-like structures, and MongoEngine maps them to Python classes.
 
 **Tools you'll need:**
@@ -101,7 +101,7 @@ docker exec -it siem-backend-dev flask admin create \
   --email admin@example.com
 ```
 
-It asks for a password and then prints `Admin account 'admin' created successfully.` If the username or email already belongs to an account, that account is promoted instead. With `just`, the same command is `just create-admin --username admin --email admin@example.com`.
+It asks for a password, which has to follow the same rules as in the browser, and then prints `Admin account 'admin' created successfully.` If the username or email already belongs to an account, that account becomes an admin and keeps its password. If somebody has deactivated it, it is switched back on, so this is also the way back in when no admin can sign in any more. With `just`, the same command is `just create-admin --username admin --email admin@example.com`.
 
 ### Send your own events
 
@@ -157,7 +157,7 @@ siem-dashboard/
 ├── backend/
 │   ├── app/
 │   │   ├── __init__.py           # Flask app factory
-│   │   ├── config.py             # Pydantic settings (47 values, all with defaults)
+│   │   ├── config.py             # Pydantic settings (53 values, all with defaults)
 │   │   ├── extensions.py         # MongoDB and Redis connections
 │   │   ├── cli.py                # "flask admin create" and "flask engine run"
 │   │   ├── core/
@@ -238,7 +238,11 @@ The web process reloads when a Python file changes. The engine doesn't, so resta
 
 **The header says "Connecting..." instead of "Live"**
 
-The browser can't keep the alert stream open. On the log page, "Waiting for live updates..." says the same about the log stream. Both stream endpoints need `proxy_buffering off` and a long read timeout, which `conf/nginx/dev.nginx` and `conf/nginx/prod.nginx` set in the location for `^/api/v1/(logs|alerts)/stream$`. If you put another proxy in front, it needs the same. A stream that ends and reopens every five minutes is normal: the server does that to check the session again.
+The browser can't keep the alert stream open. On the log page, "Waiting for live updates..." says the same about the log stream. Both stream endpoints need `proxy_buffering off` and a long read timeout, which `conf/nginx/dev.nginx` and `conf/nginx/prod.nginx` set in the location for `^/api/v1/(logs|alerts)/stream$`. If you put another proxy in front, it needs the same. A stream that ends and reopens every five minutes is normal: the server does that to check the session again. The header says the same while Redis is unreachable. The browser then asks again every three seconds, and gets what it missed once Redis is back.
+
+**A page says that something could not be loaded**
+
+The line below it is the reason the server gave. "The database cannot be reached" means that MongoDB is away: look at `docker compose -f dev.compose.yml ps` and at the log of `siem-mongo-dev`. "The database took too long to answer" means that it has stopped answering, or that a query needed more than 20 seconds. Most pages ask again by themselves every 10 to 15 seconds, and "Try again" does it at once.
 
 **Production refuses to start**
 ```
@@ -248,7 +252,7 @@ Solution: The key signs every session, so the app doesn't accept a short one or 
 
 **Rate limiting blocks development requests**
 
-Registration and login allow 10 requests per minute each, log ingestion 600, and every other endpoint 200, counted per client address. nginx also allows 10 API requests per second with a burst on top. If you need more while testing, create `backend/.env` with a line like `RATELIMIT_AUTH=100/minute` and run `just dev-restart backend`.
+Registration, login, and changes to your profile allow 10 requests per minute each, log ingestion 600, and every other endpoint 200, counted per client address. nginx also allows 10 API requests per second with a burst on top. If you need more while testing, create `backend/.env` with a line like `RATELIMIT_AUTH=100/minute` and run `just dev-restart backend`.
 
 ## Related Projects
 

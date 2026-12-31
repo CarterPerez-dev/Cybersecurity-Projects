@@ -69,7 +69,7 @@ Normalization is lossy by definition, and during an investigation you'll often n
 
 Sources disagree about time. One sends its local time with an offset, one sends no offset at all, and one has a clock that is wrong. `LogIngestRequest.settle_timestamp()` in `backend/app/schemas/log_event.py` converts every time to UTC, and reads one without an offset as UTC.
 
-That leaves the clocks that are ahead. `normalize()` treats an event from the future as happening now, because the sliding windows end at the newest event: one event dated next year would push all real events out of them. The time the source claimed is still there under `raw`, so you can find out later whose clock is wrong.
+That leaves the clocks that are ahead. `normalize()` treats an event from the future as happening now. A rule only counts events together that happened around the same time, so a failed login dated next year would never count with the other nine. The time the source claimed is still there under `raw`, so you can find out later whose clock is wrong.
 
 **Mistake 4: Letting names from outside mean something**
 
@@ -133,15 +133,19 @@ The engine is a process of its own, started with `flask engine run`. It reads ev
 
 Four ideas make this work.
 
-**Groups.** Every rule names a field to group by, and each value of that field gets a window of its own. The bundled brute force rule groups by `source_ip`. That matters: the attacker in the bundled playbook tries 19 different usernames, once each. A rule that grouped by `username` would see 19 groups with one failure each and stay silent.
+**Groups.** Every rule names a field to group by, and the events of each value of that field are counted on their own. The bundled brute force rule groups by `source_ip`. That matters: the attacker in the bundled playbook tries 19 different usernames, once each. A rule that grouped by `username` would see 19 groups with one failure each and stay silent.
 
-**Sliding windows.** A window ends at the newest event of its group and reaches back `window_seconds`. Older events drop out. The windows live in the memory of the engine, which is why exactly one engine may run. With two, each would see only part of the events, and neither would reach a threshold.
+**Sliding windows.** A window is a stretch of `window_seconds` that ends with an event. When a new event comes in, the engine looks at every window that contains it, and the rule fires if it finds what it's looking for in one of them. The events for that are in the memory of the engine, which is why exactly one engine may run. With two, each would see only part of the events, and neither would reach a threshold.
 
-**Event time.** Windows and cooldowns go by the timestamp an event carries, never by the clock on the wall. A log shipper that was offline for a minute sends its events late, but they still land in the right place. There is a limit: an event that is older than the window of its group isn't counted once the group has newer events. The rule test finds those too, because it replays the stored events in order, as if every one of them had arrived on time.
+That memory needs a limit, because anybody who can send events can invent new groups. The engine keeps at most 200,000 events (`CORRELATION_MAX_EVENTS`). When there are more, those of the groups that were quiet the longest go first. An attacker who takes all of these places can make the engine forget a slow attack. That is the price for an engine that never runs out of memory. An event takes one place for each rule that it matches, whatever time it claims to come from, and the ingest endpoint takes 600 events per minute from one address. So a flood takes many machines: about 17 that send nothing but failed logins, if the slow attack has ten minutes. With enough patience, one machine can do it too. In about six hours it can take nearly all places for a few addresses, with events that never raise an alert. After that it only has to send one event for each address now and then, and everybody else shares the few places that are left.
 
-**Cooldown.** After a rule fires, it stays quiet for that group for `CORRELATION_COOLDOWN_SECONDS` (300 by default). Without this, every further event of a running attack would raise the same alert again. Events that arrive during the cooldown aren't added to the window, and neither are late ones from before the alert, so none of them can raise it a second time.
+**Event time.** Windows and cooldowns go by the timestamp an event carries, never by the clock on the wall. A log shipper that was offline for a minute sends its events late, but they still land in the right place. So do the events of one that was offline for a day. The engine keeps the events of a group in the order in which they happened, and not only the newest ones, but those around every time that somebody is just reporting about. While one source reports about this minute, another can report about this morning, and ten failed logins from this morning still raise their alert.
 
-Events are acknowledged only after all rules have seen them. If the engine stops halfway through a batch, it gets the rest again after the restart, and an event that is delivered twice still counts once. What it doesn't get back are the windows themselves. They start empty after a restart, and those of a single rule start over when you change its conditions.
+There is a limit: a late event only counts together with what the engine still has. It keeps the events of two windows behind the time a source has got to. So a source that is at most one window behind the others counts as if it were on time. But if half of an attack was reported on time, and the other half comes an hour later, newer events may have pushed the first half out. The rule test finds such an attack too, because it replays the stored events in order, as if every one of them had arrived on time.
+
+**Cooldown.** After a rule fires, it stays quiet for that group for `CORRELATION_COOLDOWN_SECONDS` (300 by default), counted from the newest event behind the alert. Without this, every further event of a running attack would raise the same alert again. Events from that time don't count. Neither do events from the 300 seconds before it that arrive after the alert, because a second source that saw the same attack may be a little late. An attack that is further away than that, in either direction, gets an alert of its own.
+
+Events are acknowledged only after all rules have seen them. If the engine stops halfway through a batch, it gets the rest again after the restart, and an event that is delivered twice still counts once. What it doesn't get back are the events it had already counted. The windows start empty after a restart, and those of a single rule start over when you change its conditions.
 
 ### Common Attacks This Detects
 
@@ -168,25 +172,25 @@ Then think about what the rules miss. An attacker who waits 40 seconds between t
 
 Not all security events are equally urgent. A firewall allowing an outbound HTTPS connection is informational. An endpoint agent reporting ransomware is not. Severity classification assigns a priority level to each event so analysts can focus on what matters.
 
-This project classifies events into five levels: `critical`, `high`, `medium`, `low`, and `info`. The classifier in `backend/app/engine/severity.py` uses two approaches: a lookup by event type (fast, for known event types) and regex pattern matching (flexible, for everything else).
+This project classifies events into five levels: `critical`, `high`, `medium`, `low`, and `info`. The classifier in `backend/app/engine/severity.py` matches the text of an event against regex patterns. A few event types whose name says nothing to a pattern have a severity of their own.
 
 The severity of an event doesn't raise an alert. Only rules do that, and an alert gets its severity from the rule that fired.
 
 ### How It Works
 
-The classifier checks the event type first, against two frozen sets:
-
-```
-HIGH_SEVERITY_EVENT_TYPES:   privilege_escalation, data_exfiltration,
-                             c2_communication, reverse_shell
-
-MEDIUM_SEVERITY_EVENT_TYPES: login_failure, port_scan,
-                             firewall_deny, ids_alert
-```
-
-If the event type isn't in either set, the classifier joins the text fields (event type, message, signature name, classification, and command line) into one string and tries the regex patterns from critical down to low. The first match wins.
+The classifier joins the text fields (event type, message, signature name, classification, and command line) into one string and tries the regex patterns from critical down to low. The first match wins.
 
 Critical patterns include `privilege.?escalat`, `ransomware`, and `c2.?beacon`. High patterns include `brute.?force`, `lateral.?movement`, and `reverse.?shell`. They're compiled with `re.IGNORECASE`, and `.?` allows any one character between the words or none, so "privilege escalation" and "privilege_escalation" both match.
+
+Because the event type is part of the text, `login_failure` is `medium` and `reverse_shell` is `high` without any message. Three event types match no pattern although they matter, so they have a severity of their own:
+
+```
+EVENT_TYPE_SEVERITY: c2_communication  high
+                     firewall_deny     medium
+                     ids_alert         medium
+```
+
+That is the least such an event gets, and its text can only raise it. An `ids_alert` is `medium`, but with the signature "ET MALWARE Emotet checkin" it is `high`. The order matters here: a classifier that stopped at the event type would rate every IDS alert the same, whatever its signature says.
 
 ### Common Pitfalls
 
@@ -240,9 +244,9 @@ During an active incident, analysts need to see events as they happen. This proj
 
 ### How It Works
 
-When a log event is stored or an alert is created, a short summary of it is published to a Redis Stream via `XADD`. The correlation engine reads the log stream with `XREADGROUP` as a consumer group, which keeps track of what has been acknowledged. The SSE endpoints read the same streams with plain `XREAD`, because they only show what is happening and don't have to remember anything.
+When a log event is stored or an alert is created, a short summary of it is published to a Redis Stream via `XADD`. Every text in it is cut after 128 characters (`STREAM_TEXT_LENGTH`), so that both streams fit into the memory of Redis whatever a source sends. The correlation engine reads the log stream with `XREADGROUP` as a consumer group, which keeps track of what has been acknowledged. The SSE endpoints read the same streams with plain `XREAD`, because they only show what is happening and don't have to remember anything.
 
-MongoDB always comes first. An event that is stored while Redis can't be reached is marked as waiting, and the engine publishes it later. The event itself is safe, and the rules get to see it late.
+MongoDB always comes first. An event that is stored while Redis can't be reached, or has no memory left, is marked as waiting, and the engine publishes it later. The event itself is safe, and the rules get to see it late.
 
 ```
 Event stored ───XADD───> Redis Stream (siem:logs)
@@ -266,13 +270,15 @@ Event stored ───XADD───> Redis Stream (siem:logs)
                                   (every open tab)
 ```
 
-Three details are worth knowing:
+Four details are worth knowing:
 
 **The token stays out of the URL.** Browsers have an API for SSE called `EventSource`, but it can't send an `Authorization` header. The usual workaround is to put the token into the address, and from there it ends up in access logs. This project reads the stream with `fetch` instead (`frontend/src/core/lib/sse.ts`), which can send headers like any other request.
 
 **A reconnect continues where it stopped.** Every event has an ID. When the connection breaks, the client sends the last ID it saw in the `Last-Event-ID` header, and the server continues right after it.
 
 **A stream doesn't last forever.** A session is only checked when a request begins, and a stream is one long request. So the server ends each stream after five minutes (`SSE_MAX_SECONDS`). The client reconnects at once, and a user who was deactivated in the meantime is turned away.
+
+**A quiet stream and a broken one look different.** If Redis goes away, the server ends the stream and refuses new ones with status 503. The header then says "Connecting..." until the client, which asks again every three seconds, gets a stream. If the server kept the connection open instead, the page would say "Live" while alerts pass it by.
 
 When nothing happens for two seconds, the server sends a comment line (`: keepalive`). It keeps proxies from closing a connection that looks idle, and it lets the server notice that a browser is gone, because writing to a closed connection fails. The nginx configs turn off buffering for the stream endpoints and set `proxy_read_timeout 3600s`.
 
@@ -316,7 +322,7 @@ Each concept builds on the previous one. Without normalization, correlation can'
 The OWASP Top 10 is about application security, but several categories of the 2025 edition apply to the SIEM itself:
 - **A01:2025 Broken Access Control** - `@endpoint(roles = ADMIN)` guards every admin route and checks the role in the database. `_prevent_self_action()` blocks admins from deactivating or deleting their own accounts.
 - **A04:2025 Cryptographic Failures** - Argon2id for password hashing, HS256 JWTs with configurable expiration. Production refuses to start with a `SECRET_KEY` that is shorter than 32 characters or still contains the placeholder `change-me`.
-- **A07:2025 Authentication Failures** - Timing-safe password verification, a limit of 10 requests per minute on login and registration, and deactivation that takes effect at once.
+- **A07:2025 Authentication Failures** - Timing-safe password verification, a limit of 10 requests per minute on login, registration, and everything else that checks a password, and deactivation that takes effect at once.
 - **A09:2025 Security Logging and Alerting Failures** - The reason SIEMs exist. The category covers missing logs, but also thresholds that aren't in place, alerts nobody reviews in time, and so many false positives that the important alert drowns.
 
 ### MITRE ATT&CK
@@ -342,7 +348,7 @@ Common weakness enumerations relevant to what this project teaches:
 - **CWE-223 (Omission of Security-relevant Information)** - The normalizer keeps the raw event next to the normalized fields, so nothing a source reported is thrown away.
 - **CWE-779 (Logging of Excessive Data)** - The Redis Streams are capped at about 10,000 entries (`STREAM_MAXLEN`). The events in MongoDB are not: nothing deletes old ones, and one of the challenges is about that.
 - **CWE-470 (Use of Externally-Controlled Input to Select Classes or Code)** - What would happen if the database library took a field named `_cls` in an event for the name of a class. `JSONField` prevents that.
-- **CWE-307 (Improper Restriction of Excessive Authentication Attempts)** - Rate limiting on login and registration, plus correlation rules for brute force against the systems you monitor.
+- **CWE-307 (Improper Restriction of Excessive Authentication Attempts)** - Rate limiting on login, on registration, and on profile changes, which ask for the current password. Plus correlation rules for brute force against the systems you monitor.
 
 ## Real World Examples
 
