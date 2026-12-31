@@ -2,13 +2,14 @@
 ©AngelaMos | 2026
 telemetry_test.go
 
-Test that a span gets to the collector
+Tests that a span gets to the collector, if it should
 
 The collector is a gRPC server on 127.0.0.1 that passes on the name of every
 span. The span has to be there when Shutdown returns.
 
 Tests:
   The endpoint can be host:port or a URL with http://
+  The sample rate decides which share is sent, from none to all
 
 Connects to:
   telemetry.go - the code under test
@@ -18,6 +19,7 @@ package core_test
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"testing"
 
@@ -65,25 +67,54 @@ func startCollector(t *testing.T) (address string, received <-chan string) {
 	return listener.Addr().String(), spans.received
 }
 
-func TestNewTelemetry_ExportsToEitherFormOfTheEndpoint(t *testing.T) {
+func newTelemetry(
+	t *testing.T,
+	endpoint string,
+	sampleRate float64,
+) *core.Telemetry {
+	t.Helper()
 	previous := otel.GetTracerProvider()
 	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	telemetry, err := core.NewTelemetry(
+		context.Background(),
+		config.OtelConfig{
+			Enabled:     true,
+			Insecure:    true,
+			Endpoint:    endpoint,
+			ServiceName: "canary",
+			SampleRate:  sampleRate,
+		},
+		config.AppConfig{},
+	)
+	require.NoError(t, err)
+	return telemetry
+}
 
+func TestNewTelemetry_SendsTheShareOfTheSampleRate(t *testing.T) {
+	const requests = 2000
+	for rate, tolerance := range map[float64]float64{0: 0, 0.1: 100, 1: 0} {
+		t.Run(fmt.Sprint(rate), func(t *testing.T) {
+			telemetry := newTelemetry(t, "127.0.0.1:1", rate)
+			sent := 0
+			for range requests {
+				_, span := otel.Tracer("test").Start(
+					context.Background(), "a request",
+				)
+				if span.SpanContext().IsSampled() {
+					sent++
+				}
+			}
+			require.InDelta(t, rate*requests, sent, tolerance)
+			require.NoError(t, telemetry.Shutdown(context.Background()))
+		})
+	}
+}
+
+func TestNewTelemetry_ExportsToEitherFormOfTheEndpoint(t *testing.T) {
 	for _, scheme := range []string{"", "http://"} {
 		t.Run(scheme+"host:port", func(t *testing.T) {
 			address, received := startCollector(t)
-			telemetry, err := core.NewTelemetry(
-				context.Background(),
-				config.OtelConfig{
-					Enabled:     true,
-					Insecure:    true,
-					Endpoint:    scheme + address,
-					ServiceName: "canary",
-					SampleRate:  1,
-				},
-				config.AppConfig{},
-			)
-			require.NoError(t, err)
+			telemetry := newTelemetry(t, scheme+address, 1)
 
 			_, span := otel.Tracer("test").Start(
 				context.Background(), "a request",

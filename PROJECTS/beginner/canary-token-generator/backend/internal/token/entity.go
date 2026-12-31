@@ -38,29 +38,12 @@ const (
 	TypeMySQL        Type = "mysql"
 )
 
-func (t Type) Valid() bool {
-	switch t {
-	case TypeWebbug, TypeSlowRedirect, TypeDocx, TypePDF,
-		TypeKubeconfig, TypeEnvfile, TypeMySQL:
-		return true
-	}
-	return false
-}
-
 type AlertChannel string
 
 const (
 	ChannelTelegram AlertChannel = "telegram"
 	ChannelWebhook  AlertChannel = "webhook"
 )
-
-func (c AlertChannel) Valid() bool {
-	switch c {
-	case ChannelTelegram, ChannelWebhook:
-		return true
-	}
-	return false
-}
 
 type Token struct {
 	ID            string          `db:"id"             json:"id"`

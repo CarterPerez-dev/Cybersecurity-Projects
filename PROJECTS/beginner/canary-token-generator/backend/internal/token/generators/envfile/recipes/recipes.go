@@ -11,8 +11,8 @@ names in envfileIncludeKeySchema (token.ts).
 
 Key exports:
   Recipe, EnvLine - What a recipe has to do, and one line of its section
-  Get, AvailableKeys - Find a recipe by its name, and list the names
-  RandomBase32, RandomAlnumMixed, RandomHexLower - Random text of one alphabet
+  Get - Finds a recipe by its name
+  RandomBase32, RandomAlnumMixed - Random text of one alphabet
   RandomBase64, RandomChoice - Random bytes as base64, and one of a list
 
 Connects to:
@@ -26,13 +26,11 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"math/big"
-	"sort"
 )
 
 const (
 	alphaBase32     = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 	alphaMixedAlnum = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	alphaHexLower   = "0123456789abcdef"
 
 	keyAWS    = "aws"
 	keyStripe = "stripe"
@@ -63,25 +61,12 @@ func Get(key string) (Recipe, bool) {
 	return r, ok
 }
 
-func AvailableKeys() []string {
-	keys := make([]string, 0, len(registry))
-	for k := range registry {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
 func RandomBase32(length int) string {
 	return randomString(alphaBase32, length)
 }
 
 func RandomAlnumMixed(length int) string {
 	return randomString(alphaMixedAlnum, length)
-}
-
-func RandomHexLower(length int) string {
-	return randomString(alphaHexLower, length)
 }
 
 func RandomBase64(byteCount int) string {

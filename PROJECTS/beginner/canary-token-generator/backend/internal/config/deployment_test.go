@@ -11,11 +11,14 @@ Tests:
   Every setting in .env.example is used by a Compose file
   The Compose files pass the backend only variables that it reads
   The directory of the GeoIP databases is a volume, and nonroot can write to it
-  README.md and learn/, except the challenges, name only settings that exist
+  The browser and nginx wait longer than an answer of the API can take
+  The tunnel uses the protocol over which cloudflared logs no addresses
+  README.md and learn/, except the challenges, name only settings that exist in
+    code, which a comment is not
 
 Connects to:
   config.go - has envKeyMap and the default directory
-  config_test.go - has withDefaults()
+  config_test.go - has mustLoad()
 */
 
 package config
@@ -26,8 +29,10 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -114,7 +119,7 @@ func TestComposePassesOnlySettingsTheBackendReads(t *testing.T) {
 }
 
 func TestBackendStoresGeoIPDatabasesOnAVolume(t *testing.T) {
-	dir := withDefaults(t, nil).GeoIP.Dir
+	dir := mustLoad(t, noFile, nil).GeoIP.Dir
 	for _, name := range []string{"compose.yml", "dev.compose.yml"} {
 		t.Run(name, func(t *testing.T) {
 			var stack struct {
@@ -143,11 +148,60 @@ func TestBackendStoresGeoIPDatabasesOnAVolume(t *testing.T) {
 }
 
 func TestProductionImageLetsTheBackendWriteItsGeoIPDirectory(t *testing.T) {
-	dir := withDefaults(t, nil).GeoIP.Dir
+	dir := mustLoad(t, noFile, nil).GeoIP.Dir
 	image := readProjectFile(t, "infra/docker/canary.prod.dockerfile")
 	owned := submatches(`(?m)^COPY .*--chown=nonroot:nonroot \S+ (\S+)$`, image)
 	if !slices.Contains(owned, dir) {
 		t.Errorf("a new volume at %s would belong to root", dir)
+	}
+}
+
+func TestNobodyHangsUpBeforeTheAPIAnswers(t *testing.T) {
+	longest := mustLoad(t, shippedFile, nil).Server.RequestTimeout
+	for name, pattern := range map[string]string{
+		"frontend/src/api/client.ts": `REQUEST_TIMEOUT_MS = (\d+)`,
+		"infra/nginx/prod.nginx":     `(?m)^    proxy_read_timeout (\d+)s;`,
+		"infra/nginx/dev.nginx":      `(?m)^    proxy_read_timeout (\d+)s;`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			unit := time.Second
+			if strings.Contains(pattern, "_MS") {
+				unit = time.Millisecond
+			}
+			limits := submatches(pattern, readProjectFile(t, name))
+			if len(limits) != 1 {
+				t.Fatalf("got %q, want one limit", limits)
+			}
+			count, err := strconv.Atoi(limits[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if waits := time.Duration(count) * unit; waits <= longest {
+				t.Errorf("waits %s, but an answer can take %s", waits, longest)
+			}
+		})
+	}
+}
+
+func TestTheTunnelLogsNoAddressOfARequest(t *testing.T) {
+	var overlay struct {
+		Services struct {
+			Cloudflared struct {
+				Environment []string `yaml:"environment"`
+			} `yaml:"cloudflared"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(
+		[]byte(readProjectFile(t, "cloudflared.compose.yml")), &overlay,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(
+		overlay.Services.Cloudflared.Environment,
+		"TUNNEL_TRANSPORT_PROTOCOL=http2",
+	) {
+		t.Error("over QUIC, its default, cloudflared logs the address of " +
+			"every request that fails, with the ID of the manage page")
 	}
 }
 
@@ -174,17 +228,47 @@ func sourceText(t *testing.T) string {
 				}
 				return nil
 			}
-			if !slices.Contains(sources, path.Ext(name)) {
+			if !slices.Contains(sources, path.Ext(name)) ||
+				strings.Contains(name, "_test.") ||
+				strings.Contains(name, ".test.") {
 				return nil
 			}
 			raw, rErr := fs.ReadFile(files, name)
-			text.Write(raw)
+			text.WriteString(withoutComments(string(raw)))
 			return rErr
 		},
 	); err != nil {
 		t.Fatal(err)
 	}
 	return text.String()
+}
+
+func withoutComments(source string) string {
+	return regexp.MustCompile(
+		`(?ms)^\s*/\*.*?\*/|(?:^|\s)(?://|#).*?$`,
+	).ReplaceAllString(source, "")
+}
+
+func TestACommentDoesNotMakeASettingExist(t *testing.T) {
+	for source, isCode := range map[string]bool{
+		"/*\nmain.go\n\nReads PUBLIC_BASE_URL\n*/": false,
+		"// main.ts\n// PUBLIC_BASE_URL":           false,
+		"services:\n  # PUBLIC_BASE_URL":           false,
+		"#PUBLIC_BASE_URL=x":                       false,
+		"port: 1 # PUBLIC_BASE_URL":                false,
+		"get(1) // PUBLIC_BASE_URL":                false,
+
+		"/*\nmain.go\n*/\nget(\"PUBLIC_BASE_URL\")":        true,
+		"r.Handle(\"/k/*\")\nget(\"PUBLIC_BASE_URL\")/**/": true,
+		"- API=http://${PUBLIC_BASE_URL}":                  true,
+		"PUBLIC_BASE_URL=https://x":                        true,
+	} {
+		if strings.Contains(
+			withoutComments(source), "PUBLIC_BASE_URL",
+		) != isCode {
+			t.Errorf("wrong for %q", source)
+		}
+	}
 }
 
 func TestDocsNameOnlySettingsThatExist(t *testing.T) {

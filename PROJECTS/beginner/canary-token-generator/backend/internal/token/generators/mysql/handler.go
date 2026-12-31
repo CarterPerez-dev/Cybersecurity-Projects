@@ -4,11 +4,14 @@ handler.go
 
 One connection to the MySQL decoy, from the greeting to the refusal
 
-HandleConnection greets the client, reads its login and refuses it, whoever it
-is. If the user name is canary_ and the ID of a token, it records the hit first.
-The login gets ten seconds, and storing the hit up to five more. Both go on when
-the context that is passed in ends, so a login that has begun still counts when
-the backend shuts down.
+HandleConnection greets the client, reads its login, refuses it and hangs up,
+whoever it is. That takes ten seconds at most. Only then does it look whether
+the user name is canary_ and the ID of a token, and records the hit, so that a
+slow database neither delays the refusal nor tells a token from root. Finding
+the token and storing the hit get five seconds each. If the database does not
+answer in that time, both go on in the background. All of it goes on when the
+context that is passed in ends, so a login that has begun still counts when the
+backend shuts down.
 
 Key exports:
   Handler, NewHandler - What server.go calls for every connection
@@ -17,7 +20,7 @@ Key exports:
 Connects to:
   server.go - accepts the connections
   protocol.go - builds and reads the packets
-  main.go (canary) - implements both interfaces
+  service.go (token), recorder.go (token) - implement the two interfaces
   clientip.go - Parse() makes the address storable
 */
 
@@ -34,12 +37,14 @@ import (
 	"time"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/clientip"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/core"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 )
 
 const (
 	connectionDeadline = 10 * time.Second
+	lookupTimeout      = 5 * time.Second
 
 	mysqlUsernamePrefix = "canary_"
 
@@ -56,6 +61,7 @@ type TokenLookup interface {
 
 type EventRecorder interface {
 	Record(ctx context.Context, t *token.Token, evt *event.Event) error
+	RecordLater(tokenID, sourceIP string, at time.Time, find token.FindHit)
 }
 
 type Handler struct {
@@ -71,42 +77,46 @@ func NewHandler(tokens TokenLookup, events EventRecorder) *Handler {
 }
 
 func (h *Handler) HandleConnection(ctx context.Context, conn net.Conn) {
-	ctx, cancel := context.WithTimeout(
-		context.WithoutCancel(ctx),
-		connectionDeadline,
-	)
-	defer cancel()
-	defer func() {
-		if err := conn.Close(); err != nil {
-			slog.WarnContext(ctx, "mysql: close connection", "error", err)
-		}
-	}()
-
-	if err := conn.SetDeadline(time.Now().Add(connectionDeadline)); err != nil {
-		slog.WarnContext(ctx, "mysql: set deadline", "error", err)
-		return
-	}
-
-	if err := h.writeHandshake(conn); err != nil {
-		return
-	}
-
-	auth, err := ReadClientAuth(conn)
-	if err != nil {
-		return
-	}
-
+	ctx = context.WithoutCancel(ctx)
 	sourceHost := remoteHost(conn)
+	auth := h.refuseLogin(ctx, conn, sourceHost)
+	if err := conn.Close(); err != nil {
+		slog.WarnContext(ctx, "mysql: close connection", "error", err)
+	}
+	if auth == nil {
+		return
+	}
 	if tokenID, ok := strings.CutPrefix(
 		auth.Username,
 		mysqlUsernamePrefix,
 	); ok {
 		h.recordHit(ctx, tokenID, sourceHost, auth)
 	}
+}
+
+func (h *Handler) refuseLogin(
+	ctx context.Context,
+	conn net.Conn,
+	sourceHost string,
+) *ClientAuth {
+	if err := conn.SetDeadline(time.Now().Add(connectionDeadline)); err != nil {
+		slog.WarnContext(ctx, "mysql: set deadline", "error", err)
+		return nil
+	}
+
+	if err := h.writeHandshake(conn); err != nil {
+		return nil
+	}
+
+	auth, err := ReadClientAuth(conn)
+	if err != nil {
+		return nil
+	}
 
 	if err := h.writeAccessDenied(conn, auth, sourceHost); err != nil {
 		slog.WarnContext(ctx, "mysql: write err packet", "error", err)
 	}
+	return auth
 }
 
 func (h *Handler) recordHit(
@@ -114,16 +124,44 @@ func (h *Handler) recordHit(
 	tokenID, sourceHost string,
 	auth *ClientAuth,
 ) {
-	tok, err := h.tokens.GetByID(ctx, tokenID)
+	if h.events == nil {
+		return
+	}
+	extra, err := buildMySQLExtra(auth)
 	if err != nil {
-		slog.WarnContext(ctx, "mysql: token lookup",
+		slog.WarnContext(ctx, "mysql: build extra",
 			"error", err, "token_id", tokenID)
 		return
 	}
-	if tok == nil || h.events == nil {
+	came := time.Now().UTC()
+	find := func(ctx context.Context) (*token.Token, *event.Event, error) {
+		tok, lookupErr := h.tokens.GetByID(ctx, tokenID)
+		if lookupErr != nil || tok == nil {
+			return nil, nil, lookupErr
+		}
+		return tok, &event.Event{
+			TokenID:     tok.ID,
+			TriggeredAt: came,
+			SourceIP:    sourceHost,
+			Extra:       extra,
+		}, nil
+	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	tok, evt, err := find(lookupCtx)
+	if err != nil {
+		slog.WarnContext(ctx, "mysql: token lookup",
+			"error", err, "token_id", tokenID)
+		if core.CanWorkLater(err) {
+			h.events.RecordLater(tokenID, sourceHost, came, find)
+		}
 		return
 	}
-	if err := h.recordEvent(ctx, tok, sourceHost, auth); err != nil {
+	if tok == nil {
+		return
+	}
+	if err := h.events.Record(ctx, tok, evt); err != nil {
 		slog.WarnContext(ctx, "mysql: record event",
 			"error", err, "token_id", tok.ID)
 	}
@@ -155,27 +193,6 @@ func (h *Handler) writeAccessDenied(
 	}
 	if _, err := conn.Write(pkt); err != nil {
 		return fmt.Errorf("write err packet: %w", err)
-	}
-	return nil
-}
-
-func (h *Handler) recordEvent(
-	ctx context.Context,
-	tok *token.Token,
-	sourceHost string,
-	auth *ClientAuth,
-) error {
-	extra, err := buildMySQLExtra(auth)
-	if err != nil {
-		return fmt.Errorf("build extra: %w", err)
-	}
-	evt := &event.Event{
-		TokenID:  tok.ID,
-		SourceIP: sourceHost,
-		Extra:    extra,
-	}
-	if err := h.events.Record(ctx, tok, evt); err != nil {
-		return fmt.Errorf("record: %w", err)
 	}
 	return nil
 }

@@ -6,18 +6,18 @@ Sends alerts as JSON to a webhook, signed if WEBHOOK_HMAC_SECRET is set
 
 Whoever creates a token picks the URL, so it must not lead into the private
 network unless WEBHOOK_ALLOW_PRIVATE_HOSTS allows it. Validate checks it before
-a token is stored and before every attempt. The dialer checks the address again,
-because a name can point elsewhere by then and a redirect never goes through
-Validate. No test covers that second check. Only a 307 or a 308 is followed,
-since the others turn the POST into a GET without the alert.
+a token is stored and before every attempt, and wall.go checks every connection.
+Only a 307 or a 308 is followed, since the others turn the POST into a GET
+without the alert.
 
 Key exports:
   Sender, NewSender, Config - Implements notify.Sender for the webhook channel
-  ErrInvalidWebhookURL, ErrBlockedHost - Why a URL is refused
+  ErrInvalidWebhookURL - The URL cannot be used
 
 Connects to:
   main.go (canary) - registers it, and gives Validate() to the token service
   service.go (token) - calls Validate() before it stores a token
+  wall.go - knows which addresses are public
   retry.go, secrets.go - read a reply, and take the URL out of an error
 */
 
@@ -72,16 +72,12 @@ var (
 		"webhook: webhook URL not configured",
 	)
 	ErrInvalidWebhookURL = errors.New("webhook: invalid url")
-	ErrBlockedHost       = errors.New(
-		"webhook: host resolves to a blocked address range",
-	)
-	ErrWebhookAPI = errors.New("webhook: api error")
+	ErrWebhookAPI        = errors.New("webhook: api error")
 )
 
 type Config struct {
 	ManageURL         string
 	HMACSecret        string
-	HTTPClient        *http.Client
 	MaxTries          uint
 	MaxElapsed        time.Duration
 	InitialInterval   time.Duration
@@ -100,14 +96,6 @@ func WithInitialInterval(d time.Duration) Option {
 	return func(c *Config) { c.InitialInterval = d }
 }
 
-func WithHTTPClient(client *http.Client) Option {
-	return func(c *Config) { c.HTTPClient = client }
-}
-
-func WithAllowPrivateHosts(allow bool) Option {
-	return func(c *Config) { c.AllowPrivateHosts = allow }
-}
-
 type Sender struct {
 	manageURL         string
 	hmacSecret        string
@@ -122,9 +110,6 @@ func NewSender(cfg Config, opts ...Option) *Sender {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = defaultHTTPClient(cfg.AllowPrivateHosts)
-	}
 	if cfg.MaxTries == 0 {
 		cfg.MaxTries = defaultMaxTries
 	}
@@ -137,7 +122,7 @@ func NewSender(cfg Config, opts ...Option) *Sender {
 	return &Sender{
 		manageURL:         strings.TrimRight(cfg.ManageURL, "/"),
 		hmacSecret:        cfg.HMACSecret,
-		httpClient:        cfg.HTTPClient,
+		httpClient:        newHTTPClient(cfg.AllowPrivateHosts),
 		maxTries:          cfg.MaxTries,
 		maxElapsed:        cfg.MaxElapsed,
 		initialInterval:   cfg.InitialInterval,
@@ -145,36 +130,16 @@ func NewSender(cfg Config, opts ...Option) *Sender {
 	}
 }
 
-func defaultHTTPClient(allowPrivateHosts bool) *http.Client {
-	base := &net.Dialer{Timeout: defaultDialTimeout}
-	dialFn := base.DialContext
+func newHTTPClient(allowPrivateHosts bool) *http.Client {
+	dialer := &net.Dialer{Timeout: defaultDialTimeout}
 	if !allowPrivateHosts {
-		dialFn = func(
-			ctx context.Context,
-			network, addr string,
-		) (net.Conn, error) {
-			if err := preDialIPCheck(addr); err != nil {
-				return nil, err
-			}
-			conn, err := base.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			if err := postDialIPCheck(conn); err != nil {
-				if cErr := conn.Close(); cErr != nil {
-					slog.Warn("webhook: close blocked conn",
-						"error", cErr)
-				}
-				return nil, err
-			}
-			return conn, nil
-		}
+		dialer.Control = onlyPublic
 	}
 	return &http.Client{
 		Timeout:       defaultOverallTimeout,
 		CheckRedirect: followWhilePosting,
 		Transport: &http.Transport{
-			DialContext:           dialFn,
+			DialContext:           dialer.DialContext,
 			TLSHandshakeTimeout:   defaultDialTimeout,
 			ResponseHeaderTimeout: defaultOverallTimeout,
 			ExpectContinueTimeout: time.Second,
@@ -188,32 +153,6 @@ func followWhilePosting(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
 	req.Header.Del(refererHeaderName)
-	return nil
-}
-
-func preDialIPCheck(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return fmt.Errorf("webhook: split host port: %w", err)
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return nil
-	}
-	if isBlockedIP(ip) {
-		return fmt.Errorf("%w: dial blocked %s", ErrBlockedHost, ip)
-	}
-	return nil
-}
-
-func postDialIPCheck(conn net.Conn) error {
-	tcpAddr, ok := conn.RemoteAddr().(*net.TCPAddr)
-	if !ok {
-		return nil
-	}
-	if isBlockedIP(tcpAddr.IP) {
-		return fmt.Errorf("%w: dial blocked %s", ErrBlockedHost, tcpAddr.IP)
-	}
 	return nil
 }
 
@@ -294,7 +233,11 @@ func (s *Sender) doRequest(
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("webhook: do request: %w", notify.WithoutURL(err))
+		err = fmt.Errorf("webhook: do request: %w", notify.WithoutURL(err))
+		if errors.Is(err, ErrBlockedHost) {
+			return backoff.Permanent(err)
+		}
+		return err
 	}
 	defer func() {
 		if cErr := resp.Body.Close(); cErr != nil {
@@ -358,60 +301,21 @@ func validateURL(
 	if host == "" {
 		return fmt.Errorf("%w: missing hostname", ErrInvalidWebhookURL)
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if isBlockedIP(ip) {
-			return fmt.Errorf("%w: %s", ErrBlockedHost, ip)
-		}
-		return nil
-	}
 	lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
-	ips, lookupErr := net.DefaultResolver.LookupIP(lookupCtx, "ip", host)
+	ips, lookupErr := net.DefaultResolver.LookupNetIP(lookupCtx, "ip", host)
 	if lookupErr != nil {
 		return fmt.Errorf(
 			"%w: lookup %s: %w",
 			ErrInvalidWebhookURL, host, lookupErr,
 		)
 	}
-	if len(ips) == 0 {
-		return fmt.Errorf("%w: no IPs for %s", ErrInvalidWebhookURL, host)
-	}
 	for _, ip := range ips {
-		if isBlockedIP(ip) {
+		if !isPublic(ip) {
 			return fmt.Errorf("%w: %s -> %s", ErrBlockedHost, host, ip)
 		}
 	}
 	return nil
-}
-
-func isBlockedIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsMulticast() ||
-		ip.IsUnspecified() {
-		return true
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		switch {
-		case ip4[0] == 10:
-			return true
-		case ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31:
-			return true
-		case ip4[0] == 192 && ip4[1] == 168:
-			return true
-		case ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127:
-			return true
-		case ip4[0] == 169 && ip4[1] == 254:
-			return true
-		}
-		return false
-	}
-	if len(ip) == net.IPv6len && ip[0]&0xfe == 0xfc {
-		return true
-	}
-	return false
 }
 
 type envelope struct {

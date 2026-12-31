@@ -23,8 +23,6 @@ export const ROUTES = {
   MANAGE: '/m/:manageId',
 } as const
 
-export type Route = typeof ROUTES
-
 export function manageRoute(manageId: string): string {
   return `/m/${encodeURIComponent(manageId)}`
 }

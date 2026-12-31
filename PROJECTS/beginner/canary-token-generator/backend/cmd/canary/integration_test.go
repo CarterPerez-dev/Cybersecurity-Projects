@@ -18,6 +18,8 @@ Tests:
   The link in an alert cannot delete, and a disabled token alerts nobody
   Rate limits count per client network, and health checks are not traced
   A shutdown still delivers and stores what is under way
+  While a table is locked, the API answers 503, and a hit is stored once the
+    lock is gone
 
 Connects to:
   main.go - the code under test
@@ -46,10 +48,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -61,9 +61,11 @@ import (
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/middleware"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/notify"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/testredis"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/testutil"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/mysql"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/pixel"
 )
 
 const (
@@ -146,16 +148,13 @@ type intgStack struct {
 	telegram  *telegramStub
 	db        *core.Database
 	rdb       *core.Redis
-	redis     *miniredis.Miniredis
+	redis     *testredis.Server
 	eventRepo *event.Repository
 	eventSvc  *event.Service
 	tokenSvc  *token.Service
 	notifySvc *notify.Service
+	spool     *core.Spool
 }
-
-var loadConfigOnce = sync.OnceValues(func() (*config.Config, error) {
-	return config.Load("../../config.yaml")
-})
 
 func intgConfig(t *testing.T) *config.Config {
 	t.Helper()
@@ -164,10 +163,9 @@ func intgConfig(t *testing.T) *config.Config {
 	t.Setenv("PUBLIC_BASE_URL", intgBaseURL)
 	t.Setenv("OPERATOR_TOKEN", intgOperatorToken)
 	t.Setenv("APP_ENVIRONMENT", "production")
-	loaded, err := loadConfigOnce()
+	cfg, err := config.Load("../../config.yaml")
 	require.NoError(t, err)
-	cfg := *loaded
-	return &cfg
+	return cfg
 }
 
 func bootStack(t *testing.T, tweak func(*config.Config)) *intgStack {
@@ -193,15 +191,7 @@ func bootStack(t *testing.T, tweak func(*config.Config)) *intgStack {
 	t.Cleanup(middleware.ClearTrustedProxyCIDRs)
 
 	db := &core.Database{DB: sqlx.NewDb(testutil.NewTestDB(t), "pgx")}
-	mr := miniredis.RunT(t)
-	rdb := &core.Redis{Client: redis.NewClient(
-		&redis.Options{Addr: mr.Addr()},
-	)}
-	t.Cleanup(func() {
-		if err := rdb.Close(); err != nil {
-			t.Logf("redis close: %v", err)
-		}
-	})
+	rdb, mr := testredis.Start(t)
 
 	tokenRepo := token.NewRepository(db.DB)
 	eventRepo := event.NewRepository(db.DB)
@@ -212,16 +202,20 @@ func bootStack(t *testing.T, tweak func(*config.Config)) *intgStack {
 	updates.Wait()
 	t.Cleanup(closeGeo)
 	whSender := newWebhookSender(cfg)
+	spool := core.NewSpool(logger)
 	notifySvc, eventSvc := buildEventStack(
-		cfg, logger, eventRepo, tokenRepo, rdb, geo, whSender,
+		cfg, logger, eventRepo, tokenRepo, spool, rdb, geo, whSender,
 	)
 	t.Cleanup(func() {
-		if err := notifySvc.Shutdown(context.Background()); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), intgWaitFor)
+		defer cancel()
+		if err := notifySvc.Shutdown(ctx); err != nil {
 			t.Logf("notify shutdown: %v", err)
 		}
+		spool.Shutdown(ctx)
 	})
 	tokenSvc, verifier, healthH, tokenH := buildHTTPDeps(
-		cfg, logger, db, rdb, eventRepo, tokenRepo, eventSvc, whSender,
+		cfg, logger, db, rdb, eventRepo, tokenRepo, spool, eventSvc, whSender,
 	)
 	adminH := admin.NewHandler(tokenRepo, eventRepo, tokenSvc, logger)
 	router := mountRouter(
@@ -244,6 +238,7 @@ func bootStack(t *testing.T, tweak func(*config.Config)) *intgStack {
 		eventSvc:  eventSvc,
 		tokenSvc:  tokenSvc,
 		notifySvc: notifySvc,
+		spool:     spool,
 	}
 }
 
@@ -956,6 +951,8 @@ func TestIntegration_UndeliverableWebhookIsRefusedAtCreation(t *testing.T) {
 		"ftp://hooks.example.com/x",
 		"htps://hooks.example.com/x",
 		"https://user:pass@8.8.8.8/x",
+		"https://hooks.example.com/100%off",
+		"https:///hooks.example.com/x",
 	} {
 		t.Run(url, func(t *testing.T) {
 			status, body := s.do(
@@ -1083,8 +1080,8 @@ func sendLogin(t *testing.T, client net.Conn, username string) string {
 func (s *intgStack) mysqlLogin(t *testing.T, username string) string {
 	t.Helper()
 	handler := mysql.NewHandler(
-		&mysqlTokenLookup{svc: s.tokenSvc},
-		&eventRecorderAdapter{svc: s.eventSvc},
+		s.tokenSvc,
+		token.Recorder{Events: s.eventSvc},
 	)
 	server, client := net.Pipe()
 	done := make(chan struct{})
@@ -1120,19 +1117,11 @@ func (s *intgStack) openAgain(t *testing.T) *event.Repository {
 	return event.NewRepository(db)
 }
 
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	require.NoError(t, l.Close())
-	return l.Addr().String()
-}
-
 func TestIntegration_ShutdownStoresWhatIsStillHappening(t *testing.T) {
 	const receiverDelay = 300 * time.Millisecond
 	s := bootStack(t, func(c *config.Config) {
 		c.MySQL.Enabled = true
-		c.MySQL.Addr = freeAddress(t)
+		c.MySQL.Addr = "127.0.0.1:0"
 	})
 	s.telegram.delay = receiverDelay
 	afterwards := s.openAgain(t)
@@ -1142,15 +1131,11 @@ func TestIntegration_ShutdownStoresWhatIsStillHappening(t *testing.T) {
 	ctx, sigterm := context.WithCancel(context.Background())
 	defer sigterm()
 	var background sync.WaitGroup
-	spawnMySQLListener(
-		ctx, s.cfg, s.logger, &background, s.tokenSvc, s.eventSvc,
-	)
-	var intruder net.Conn
-	require.Eventually(t, func() bool {
-		conn, err := net.Dial("tcp", s.cfg.MySQL.Addr)
-		intruder = conn
-		return err == nil
-	}, intgWaitFor, intgTick)
+	listener, err := listenForMySQL(ctx, s.cfg.MySQL)
+	require.NoError(t, err)
+	spawnMySQLDecoy(ctx, listener, &background, s.tokenSvc, s.eventSvc)
+	intruder, err := net.Dial("tcp", listener.Addr().String())
+	require.NoError(t, err)
 	readGreeting(t, intruder)
 	s.do(t, http.MethodGet, "/c/"+webbug.ID, "", fromClient(intgClientIP))
 
@@ -1158,7 +1143,8 @@ func TestIntegration_ShutdownStoresWhatIsStillHappening(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() {
 		closed <- drainAndClose(
-			s.cfg, s.logger, &background, s.notifySvc, nil, s.rdb, s.db,
+			s.cfg, s.logger, &background, s.notifySvc, s.spool,
+			nil, s.rdb, s.db,
 		)
 	}()
 	time.Sleep(receiverDelay / 3)
@@ -1173,6 +1159,86 @@ func TestIntegration_ShutdownStoresWhatIsStillHappening(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, list.Events, 1)
 		require.Equal(t, event.NotifySent, list.Events[0].NotifyStatus)
+	}
+}
+
+func (s *intgStack) lockTable(t *testing.T, name string) (unlock func()) {
+	t.Helper()
+	tx, err := s.db.DB.BeginTxx(context.Background(), nil)
+	require.NoError(t, err)
+	_, err = tx.Exec(`LOCK TABLE ` + name + ` IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
+	unlock = sync.OnceFunc(func() { require.NoError(t, tx.Rollback()) })
+	t.Cleanup(unlock)
+	return unlock
+}
+
+func TestIntegration_TheAPISaysThatPostgresDoesNotAnswer(t *testing.T) {
+	const patience = 300 * time.Millisecond
+	s := bootStack(t, func(c *config.Config) {
+		c.Server.RequestTimeout = patience
+	})
+	tok := s.mint(t, "webbug")
+	s.lockTable(t, "tokens")
+
+	for _, request := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/m/" + tok.ManageID, ""},
+		{http.MethodDelete, "/api/m/" + tok.ManageID, ""},
+		{http.MethodPost, "/api/tokens", createBody("webbug")},
+		{http.MethodGet, "/api/admin/stats", ""},
+	} {
+		t.Run(request.method+" "+request.path, func(t *testing.T) {
+			status, body := s.do(
+				t, request.method, request.path, request.body,
+				map[string]string{
+					"Authorization": "Bearer " + intgOperatorToken,
+				},
+			)
+
+			require.Equal(t, http.StatusServiceUnavailable, status, body)
+			require.Contains(t, body, "the database does not answer")
+		})
+	}
+	require.Zero(t, s.db.DB.Stats().WaitCount,
+		"a request that gives up must not keep its connection")
+}
+
+func TestIntegration_AHitDuringAnOutageIsStoredOnceItIsOver(t *testing.T) {
+	const imageOfAWebBug = "image/jpeg"
+	for table, tc := range map[string]struct {
+		alertsMeanwhile int
+		answer          string
+	}{
+		"tokens": {0, pixel.ContentType},
+		"events": {1, imageOfAWebBug},
+	} {
+		t.Run(table, func(t *testing.T) {
+			s := bootStack(t, nil)
+			tok := s.mint(t, "webbug")
+			unlock := s.lockTable(t, table)
+
+			resp, err := http.Get(s.srv.URL + "/c/" + tok.ID)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, tc.answer, resp.Header.Get("Content-Type"))
+			time.Sleep(intgSettle)
+			require.Len(t, s.telegram.alerts(), tc.alertsMeanwhile)
+			over := time.Now()
+			unlock()
+
+			require.Eventually(t, func() bool {
+				events := s.events(t, tok.ID)
+				return len(events) == 1 &&
+					events[0].NotifyStatus == event.NotifySent
+			}, intgWaitFor, intgTick)
+			require.True(t, s.events(t, tok.ID)[0].TriggeredAt.Before(over))
+			require.Len(t, s.telegram.alerts(), 1)
+			counted, err := token.NewRepository(s.db.DB).GetByID(
+				context.Background(), tok.ID,
+			)
+			require.NoError(t, err)
+			require.Equal(t, int64(1), counted.TriggerCount)
+		})
 	}
 }
 

@@ -27,9 +27,10 @@
 - Seven token types, each disguised as something an attacker would actually try to use: `webbug`, `slowredirect`, `pdf`, `docx`, `envfile`, `kubeconfig`, and a real `mysql` listener that speaks the MySQL v10 handshake
 - Per-token Telegram or webhook alerts the instant a token fires (HMAC-signed for webhooks, see [Production](#production))
 - Async notification worker pool with a 30-second limit per alert, a fair share of the workers for every token, and dedup gating (15-minute Redis silence window per token and source network, so a curious attacker reloading the page doesn't spam you). If an alert cannot be delivered, the window closes after 30 seconds, so the next hit from that network tries again
+- Hits outlive an outage of the database: the alert goes out, and the event is stored, once and with the time it happened, as soon as Postgres is back
 - GeoIP enrichment (country, region, city, ASN, ASN org) attached to every event, without an account or a key: the backend downloads the free databases of [DB-IP](https://db-ip.com) itself and renews them every month
 - Browser fingerprint capture for `slowredirect` tokens: a blank page collects the screen size, time zone, languages, CPU cores, plugins and WebGL renderer with JavaScript, and redirects as soon as they are sent
-- Manage URL (UUID-gated) to follow a token without operator credentials. It can also delete the token and its events, so keep it private. Every alert carries a second link that opens the same page read-only, and that one is safe to share
+- Manage URL (UUID-gated) to follow a token without operator credentials. It can also delete the token and its events, so keep it private. The logs and traces leave it out: nginx and the backend name `/api/m` or the route, never the ID, and the Cloudflare Tunnel names no path at all. Every alert carries a second link that opens the same page read-only, and that one is safe to share
 - Operator-only admin API (constant-time bearer comparison) for global stats, token listing, and muting a token while its events keep being recorded
 - Cloudflare Turnstile on token creation, dual-window rate limiting (per-minute + per-hour) keyed by client network: the IPv4 address or the IPv6 /64
 - Optional Cloudflare Tunnel overlay — expose the service publicly without opening a port or maintaining a TLS cert
@@ -93,7 +94,7 @@ Token creation, manage view, and admin are mounted under `/api/`. Trigger routes
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `POST` | `/api/tokens` | Turnstile + rate limit | Mint a new token (`type`, `memo`, `alert_channel`, channel config, type-specific metadata). Refuses a webhook URL it could not deliver to, and `mysql` while the listener is off |
+| `POST` | `/api/tokens` | Turnstile + rate limit | Mint a new token (`type`, `memo`, `alert_channel`, channel config, type-specific metadata). Refuses a webhook URL it could not deliver to, and a type that is disabled: `mysql` while the listener is off, `pdf` if `PUBLIC_BASE_URL` has more than 61 characters |
 | `GET` | `/api/tokens/types` | Public | List the token types: name, description, kind of artifact, and whether this server can mint them |
 | `GET` | `/api/m/{manageId}` | Manage UUID, or the view UUID from an alert | Token details + paginated event feed + number of silenced sources |
 | `DELETE` | `/api/m/{manageId}` | Manage UUID | Permanently delete the token and every event recorded for it. To silence a token and keep its events, use the admin `disable` route |
@@ -102,7 +103,7 @@ Token creation, manage view, and admin are mounted under `/api/`. Trigger routes
 | `POST` | `/api/admin/tokens/{id}/disable` | Bearer | Mute any token: hits are still recorded, alerts stop |
 | `POST` | `/api/admin/tokens/{id}/enable` | Bearer | Turn its alerts back on |
 | `GET` | `/healthz` | Public | Liveness: the backend is running (used by Docker healthchecks). It does not look at Postgres or Redis |
-| `GET` | `/readyz` | Public | Readiness: pings Postgres and Redis, answers 503 if either fails. Point an uptime monitor here |
+| `GET` | `/readyz` | Public | Readiness: pings Postgres and Redis, answers 503 if either fails and logs the reason. Point an uptime monitor here |
 | `*` | `/c/{tokenID}[/*]` | Public | **Trigger route.** Records event, fires notification, returns artifact body (JPEG, GIF, HTML interstitial, etc.) |
 | `POST` | `/c/{tokenID}/fingerprint` | Public | Receives the JSON fingerprint object from the `slowredirect` interstitial |
 | `*` | `/k/{tokenID}[/*]` | Public | Kubeconfig trigger — matches `kubectl`'s wildcard API paths |
@@ -141,13 +142,13 @@ canary-token-generator/
 │       ├── notify/                Worker pool, per-token queue, retry rules, status writer
 │       │   ├── webhook/           HMAC-signed POSTs with exponential backoff
 │       │   └── telegram/          Bot API client
-│       ├── middleware/            anymethod, tracing, request_id, logging, recovery, realip, fingerprint, ratelimit, turnstile, operator_bearer, headers
-│       ├── clientip/              Address parsing and the network key used by rate limits and dedup
+│       ├── middleware/            anymethod, tracing, request_id, logging, recovery, headers, deadline, realip, fingerprint, ratelimit, turnstile, operator_bearer
+│       ├── clientip/              Address parsing and the network key used by rate limits, dedup and the spool
 │       ├── geoip/                 City and ASN lookups, and the monthly download of the two databases
 │       ├── turnstile/             Cloudflare Turnstile siteverify
 │       ├── admin/                 Stats, listing, disable and enable
-│       ├── core/                  DB pool, Redis client, migrations, telemetry, errors, validation, response envelopes
-│       ├── health/                /healthz and /readyz handlers with readiness/shutdown flags
+│       ├── core/                  DB pool, the spool that keeps hits while Postgres is away, Redis client, migrations, telemetry
+│       ├── health/                /healthz and /readyz handlers, which answer 503 during a shutdown
 │       └── server/                chi router shell with graceful shutdown + drain delay
 ├── frontend/
 │   ├── public/fonts/              Departure Mono, Space Grotesk and Archivo Black with their licenses

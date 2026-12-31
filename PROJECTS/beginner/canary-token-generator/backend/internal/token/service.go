@@ -12,11 +12,13 @@ return nil without an error if there is no such token.
 Key exports:
   Service, NewService, ServiceConfig - The service, and what it needs
   ServiceRepository, Registry, MapRegistry - Where tokens and generators are
+  IDLength - What an ID takes up in the address of a hit
   ErrValidation, ErrWebhookURLRefused, ErrUnstorableValue - Why Create refuses
 
 Connects to:
   handler.go - calls it and turns its errors into status codes
   dto.go, repository.go - the rules for a request, and the store for tokens
+  generator.go (pdf) - leaves room for an ID in the address in its file
   main.go (canary) - creates it, with Validate() of sender.go (webhook)
 */
 
@@ -37,8 +39,8 @@ import (
 )
 
 const (
+	IDLength        = 12
 	tokenIDAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-	tokenIDLength   = 12
 
 	metadataDestinationURL = "destination_url"
 	metadataIncludeKeys    = "include_keys"
@@ -56,7 +58,7 @@ var (
 		"token: slowredirect requires metadata.destination_url",
 	)
 	ErrInvalidIncludeKeys = errors.New(
-		"token: envfile metadata.include_keys must be a subset of {aws,stripe,github,db}",
+		"token: envfile metadata.include_keys must name bait that exists",
 	)
 	ErrUnknownGeneratorType = errors.New(
 		"token: no generator registered for this type",
@@ -76,7 +78,6 @@ type ServiceRepository interface {
 	GetByID(ctx context.Context, id string) (*Token, error)
 	GetByLinkID(ctx context.Context, linkID string) (*Token, error)
 	DeleteByManageID(ctx context.Context, manageID string) error
-	IncrementTriggerCount(ctx context.Context, id string) error
 }
 
 type Registry interface {
@@ -251,13 +252,6 @@ func (s *Service) GetByLinkID(
 	return tok, nil
 }
 
-func (s *Service) IncrementTriggerCount(
-	ctx context.Context,
-	id string,
-) error {
-	return s.repo.IncrementTriggerCount(ctx, id)
-}
-
 func (s *Service) DeleteByManageID(
 	ctx context.Context,
 	manageID string,
@@ -307,23 +301,23 @@ func validateDestinationURL(raw json.RawMessage) error {
 }
 
 func validateIncludeKeys(raw json.RawMessage) error {
-	if raw == nil {
+	if raw == nil || string(raw) == jsonNull {
 		return nil
 	}
 	var keys []string
-	if err := json.Unmarshal(raw, &keys); err != nil {
+	if err := json.Unmarshal(raw, &keys); err != nil || len(keys) == 0 {
 		return ErrInvalidIncludeKeys
 	}
 	for _, k := range keys {
 		if _, ok := allowedIncludeKeys[k]; !ok {
-			return fmt.Errorf("%w: %q", ErrInvalidIncludeKeys, k)
+			return ErrInvalidIncludeKeys
 		}
 	}
 	return nil
 }
 
 func generateTokenID() (string, error) {
-	out := make([]byte, tokenIDLength)
+	out := make([]byte, IDLength)
 	bigLen := big.NewInt(int64(len(tokenIDAlphabet)))
 	for i := range out {
 		idx, err := rand.Int(rand.Reader, bigLen)

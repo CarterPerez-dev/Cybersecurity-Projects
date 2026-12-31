@@ -28,11 +28,11 @@ export const PAGE_COPY = {
   STRIP_FIELD_STATION: 'FIELD STATION',
   STRIP_ISSUE: 'ISSUE',
   STRIP_VOLUME: 'SPEC.003',
-  STRIP_FOLIO: 'FOLIO',
   SECTION_01_INDEX: '01 / SPECIES',
   SECTION_01_TITLE: 'SELECT SPECIES',
   SECTION_01_BODY:
     'Each type lives in a different habitat. Pick the one that fits where the trap will be set.',
+  CATALOG_ERROR: 'Could not load the species catalog.',
   SECTION_02_INDEX: '02 / FIELD LABEL',
   SECTION_02_TITLE: 'ANNOTATE THE SPECIMEN',
   SECTION_02_BODY:
@@ -42,10 +42,12 @@ export const PAGE_COPY = {
   SECTION_03_BODY:
     'When the trap is touched, where should the message land? Choose one channel.',
   SECTION_04_INDEX: '04 / SPECIES CONFIG',
-  SECTION_04_BODY: 'Configuration specific to the chosen species.',
   SECTION_05_INDEX: '05 / VERIFY',
   SECTION_05_BODY:
     'A one-touch human check from Cloudflare. Skipped in development.',
+  VERIFY_ERROR:
+    'Could not load the check from challenges.cloudflare.com. An ad blocker or the network may be in the way.',
+  RETRY_LABEL: 'Try again',
   SUBMIT_NOTE:
     'This server stores your alert channel details and every hit on the token. Whoever runs it can read them.',
   SUBMIT_LABEL: 'Release specimen',

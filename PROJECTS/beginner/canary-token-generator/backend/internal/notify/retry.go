@@ -53,7 +53,7 @@ func ClassifyHTTPFailure(
 		"%w: status=%d body=%s",
 		apiErr,
 		resp.StatusCode,
-		withoutPartsOf(resp.Request.URL.RequestURI(), string(reply)),
+		withoutPartsOf(resp.Request.URL, string(reply)),
 	)
 	if isPermanentStatus(resp.StatusCode) {
 		return backoff.Permanent(err)

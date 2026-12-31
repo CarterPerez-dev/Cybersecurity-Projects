@@ -51,11 +51,13 @@ func TestAnyMethod_LeavesRoutesForOneMethodAlone(t *testing.T) {
 	r := chi.NewRouter()
 	r.Use(middleware.AnyMethod)
 	r.Get("/types", func(http.ResponseWriter, *http.Request) {})
+	r.MethodFunc("QUERY", "/types", func(http.ResponseWriter, *http.Request) {})
 	for _, tc := range []struct {
 		method, path string
 		want         int
 	}{
 		{http.MethodGet, "/types", http.StatusOK},
+		{"QUERY", "/types", http.StatusOK},
 		{http.MethodPost, "/types", http.StatusMethodNotAllowed},
 		{"PROPFIND", "/types", http.StatusMethodNotAllowed},
 		{"PROPFIND", "/nothing", http.StatusNotFound},

@@ -56,13 +56,9 @@ func newSlowredirectRepos(
 func seedSlowredirectToken(
 	t *testing.T,
 	repo *token.Repository,
-	id, destination string,
+	id string,
 ) *token.Token {
 	t.Helper()
-	metaJSON, err := json.Marshal(map[string]string{
-		"destination_url": destination,
-	})
-	require.NoError(t, err)
 	tok := &token.Token{
 		ID:           id,
 		ManageID:     uuid.New().String(),
@@ -72,8 +68,10 @@ func seedSlowredirectToken(
 		WebhookURL:   testutil.Ptr("https://example.com/hook"),
 		CreatedIP:    clientIP,
 		CreatedFP:    "abcdef0123456789",
-		Metadata:     json.RawMessage(metaJSON),
-		Enabled:      true,
+		Metadata: json.RawMessage(
+			`{"destination_url":"https://news.example.com"}`,
+		),
+		Enabled: true,
 	}
 	require.NoError(t, repo.Insert(context.Background(), tok))
 	return tok
@@ -124,8 +122,7 @@ func TestFingerprintHandler_AttachesToRecentEvent(t *testing.T) {
 	tokRepo, evtRepo := newSlowredirectRepos(t)
 	ctx := context.Background()
 
-	tok := seedSlowredirectToken(t, tokRepo, "fpattach0001",
-		"https://news.example.com")
+	tok := seedSlowredirectToken(t, tokRepo, "fpattach0001")
 	evt := seedSlowredirectEvent(t, evtRepo, tok.ID)
 
 	router := mountFingerprintRouter(
@@ -155,8 +152,7 @@ func TestFingerprintHandler_NoMatchingEvent_Returns204(t *testing.T) {
 	t.Parallel()
 	tokRepo, evtRepo := newSlowredirectRepos(t)
 
-	tok := seedSlowredirectToken(t, tokRepo, "fpnomatch001",
-		"https://news.example.com")
+	tok := seedSlowredirectToken(t, tokRepo, "fpnomatch001")
 
 	router := mountFingerprintRouter(
 		slowredirect.NewFingerprintHandler(evtRepo),
@@ -181,8 +177,7 @@ func TestFingerprintHandler_InvalidJSON_Returns204AndDoesNotTouchEvent(
 	tokRepo, evtRepo := newSlowredirectRepos(t)
 	ctx := context.Background()
 
-	tok := seedSlowredirectToken(t, tokRepo, "fpinvjson001",
-		"https://news.example.com")
+	tok := seedSlowredirectToken(t, tokRepo, "fpinvjson001")
 	evt := seedSlowredirectEvent(t, evtRepo, tok.ID)
 
 	router := mountFingerprintRouter(
@@ -215,8 +210,7 @@ func TestFingerprintHandler_WrongContentType_Returns204AndDoesNotTouchEvent(
 	tokRepo, evtRepo := newSlowredirectRepos(t)
 	ctx := context.Background()
 
-	tok := seedSlowredirectToken(t, tokRepo, "fpctype00001",
-		"https://news.example.com")
+	tok := seedSlowredirectToken(t, tokRepo, "fpctype00001")
 	evt := seedSlowredirectEvent(t, evtRepo, tok.ID)
 
 	router := mountFingerprintRouter(
@@ -256,8 +250,7 @@ func TestFingerprintHandler_OversizeBody_Returns204AndDoesNotTouchEvent(
 	tokRepo, evtRepo := newSlowredirectRepos(t)
 	ctx := context.Background()
 
-	tok := seedSlowredirectToken(t, tokRepo, "fpoversz0001",
-		"https://news.example.com")
+	tok := seedSlowredirectToken(t, tokRepo, "fpoversz0001")
 	evt := seedSlowredirectEvent(t, evtRepo, tok.ID)
 
 	router := mountFingerprintRouter(
@@ -294,28 +287,15 @@ func TestFingerprintHandler_OversizeBody_Returns204AndDoesNotTouchEvent(
 func TestFingerprintHandler_EmptyTokenID_Returns204(t *testing.T) {
 	t.Parallel()
 	_, evtRepo := newSlowredirectRepos(t)
-
-	handler := slowredirect.NewFingerprintHandler(evtRepo)
-	r := chi.NewRouter()
-	r.Post("/c/{id}/fingerprint", handler.ServeHTTP)
-
 	req := httptest.NewRequest(
 		http.MethodPost,
-		"/c//fingerprint",
-		bytes.NewReader([]byte(`{}`)),
+		"/",
+		strings.NewReader(`{"tz":"UTC"}`),
 	)
 	req.Header.Set("Content-Type", jsonContentType)
 	rr := httptest.NewRecorder()
-	r.ServeHTTP(rr, req)
 
-	require.Contains(
-		t,
-		[]int{
-			http.StatusNoContent,
-			http.StatusNotFound,
-			http.StatusMovedPermanently,
-		},
-		rr.Code,
-		"empty token id must not produce a 5xx — handler's guard returns 204, chi may also redirect or 404 at the routing layer",
-	)
+	slowredirect.NewFingerprintHandler(evtRepo).ServeHTTP(rr, req)
+
+	require.Equal(t, http.StatusNoContent, rr.Code)
 }

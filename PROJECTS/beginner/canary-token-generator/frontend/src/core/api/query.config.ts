@@ -7,11 +7,12 @@
 // A failed query is tried again after 1, 2 and 4 seconds, unless its code is in
 // NO_RETRY_ERROR_CODES. It shows a toast only if there is older data, because
 // otherwise the page says what is wrong. A failed mutation is not tried again,
-// and shows a toast unless its hook, and not just mutate(), got an onError.
+// and shows a toast unless its hook, and not just mutate(), got an onError. The
+// console gets every error with its detail, which the texts leave out.
 //
 // Key exports:
 //   queryClient - The client, with the defaults for queries and mutations
-//   QUERY_STRATEGIES, QueryStrategy - When data is old, and when it is reloaded
+//   QUERY_STRATEGIES - When data is old, and when it is reloaded
 //
 // Connects to:
 //   config.ts - QUERY_CONFIG has the times
@@ -54,6 +55,7 @@ const handleQueryCacheError = (
   error: Error,
   query: { state: { data: unknown } }
 ): void => {
+  console.error(error)
   if (query.state.data !== undefined) {
     const message =
       error instanceof ApiError
@@ -69,6 +71,7 @@ const handleMutationCacheError = (
   _context: unknown,
   mutation: { options: { onError?: unknown } }
 ): void => {
+  console.error(error)
   if (mutation.options.onError === undefined) {
     const message =
       error instanceof ApiError ? error.getUserMessage() : 'Operation failed'
@@ -77,10 +80,6 @@ const handleMutationCacheError = (
 }
 
 export const QUERY_STRATEGIES = {
-  standard: {
-    staleTime: QUERY_CONFIG.STALE_TIME.USER,
-    gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
-  },
   frequent: {
     staleTime: QUERY_CONFIG.STALE_TIME.FREQUENT,
     gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
@@ -92,14 +91,7 @@ export const QUERY_STRATEGIES = {
     refetchOnMount: false,
     refetchOnWindowFocus: false,
   },
-  auth: {
-    staleTime: QUERY_CONFIG.STALE_TIME.USER,
-    gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
-    retry: QUERY_CONFIG.RETRY.NONE,
-  },
 } as const
-
-export type QueryStrategy = keyof typeof QUERY_STRATEGIES
 
 export const queryClient = new QueryClient({
   defaultOptions: {

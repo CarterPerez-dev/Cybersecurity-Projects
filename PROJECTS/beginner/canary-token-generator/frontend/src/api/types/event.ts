@@ -20,8 +20,8 @@
 //   copy.ts (manage) - has a credit for every source of locations (GeoSource)
 // ===================
 
-import { z } from 'zod'
 import { manageTokenViewSchema, timestampSchema } from './token'
+import { z } from './zod'
 
 export const notifyStatusSchema = z.enum([
   'pending',

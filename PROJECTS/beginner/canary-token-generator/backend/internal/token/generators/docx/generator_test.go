@@ -2,21 +2,19 @@
 ©AngelaMos | 2026
 generator_test.go
 
-Tests for the Word document and for the event of a hit
-
-No trusted proxies are set here, so the leftmost address of X-Forwarded-For
-counts. The backend sets some and takes the last address that is not a proxy.
+Tests for the Word document and for the answer to a hit
 
 Tests:
   The trigger URL is in the footer and is the target of its external image
   The archive can be read, and only the placeholder differs from the template
   Every entry is deflated, or LibreOffice refuses the document
   The filename is trimmed, and Document.docx if there is none
-  A hit gets the GIF, and its event has the address, User-Agent and Referer
+  A hit gets the GIF, and each one has its own bytes
 
 Connects to:
   generator.go - the code under test
   template.docx - what the result is compared with
+  registry_test.go - checks the event of a hit
 */
 
 package docx_test
@@ -386,164 +384,6 @@ func TestTrigger_ReturnsGIFLikeWebbug(t *testing.T) {
 		resp.ExtraHeaders["Cache-Control"],
 	)
 	require.Equal(t, pragmaNoCacheValue, resp.ExtraHeaders["Pragma"])
-}
-
-func TestTrigger_RecordsEventWithRequestMetadata(t *testing.T) {
-	g := docx.New()
-	tok := newDocxToken("token1")
-
-	t.Run(
-		"captures token id, source ip, user agent, referer",
-		func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodGet, "/c/token1", nil)
-			r.Header.Set("CF-Connecting-IP", "203.0.113.50")
-			r.Header.Set("User-Agent", "LibreOffice/24.2")
-			r.Header.Set("Referer", "https://victim.example.com/inbox")
-
-			evt, _, err := g.Trigger(context.Background(), tok, r)
-			require.NoError(t, err)
-			require.NotNil(t, evt)
-			require.Equal(t, "token1", evt.TokenID)
-			require.Equal(t, "203.0.113.50", evt.SourceIP)
-			require.NotNil(t, evt.UserAgent)
-			require.Equal(t, "LibreOffice/24.2", *evt.UserAgent)
-			require.NotNil(t, evt.Referer)
-			require.Equal(t, "https://victim.example.com/inbox", *evt.Referer)
-		},
-	)
-
-	t.Run("source ip precedence", func(t *testing.T) {
-		cases := []struct {
-			name    string
-			headers map[string]string
-			remote  string
-			wantIP  string
-		}{
-			{
-				name: "CF wins over XFF and XRI",
-				headers: map[string]string{
-					"CF-Connecting-IP": "203.0.113.10",
-					"X-Forwarded-For":  "198.51.100.1, 198.51.100.2",
-					"X-Real-IP":        "192.0.2.99",
-				},
-				remote: "127.0.0.1:9999",
-				wantIP: "203.0.113.10",
-			},
-			{
-				name: "XFF leftmost wins over XRI when no CF",
-				headers: map[string]string{
-					"X-Forwarded-For": "198.51.100.1, 198.51.100.7",
-					"X-Real-IP":       "192.0.2.99",
-				},
-				remote: "127.0.0.1:9999",
-				wantIP: "198.51.100.1",
-			},
-			{
-				name: "XFF trailing-comma falls through to last non-empty",
-				headers: map[string]string{
-					"X-Forwarded-For": "198.51.100.1, ",
-					"X-Real-IP":       "192.0.2.99",
-				},
-				remote: "127.0.0.1:9999",
-				wantIP: "198.51.100.1",
-			},
-			{
-				name: "XFF entirely empty entries fall through to XRI",
-				headers: map[string]string{
-					"X-Forwarded-For": ", ,",
-					"X-Real-IP":       "192.0.2.99",
-				},
-				remote: "127.0.0.1:9999",
-				wantIP: "192.0.2.99",
-			},
-			{
-				name: "XRI when no CF or XFF",
-				headers: map[string]string{
-					"X-Real-IP": "192.0.2.99",
-				},
-				remote: "127.0.0.1:9999",
-				wantIP: "192.0.2.99",
-			},
-			{
-				name:    "RemoteAddr IPv4 strips port",
-				headers: nil,
-				remote:  "127.0.0.1:9999",
-				wantIP:  "127.0.0.1",
-			},
-			{
-				name:    "RemoteAddr IPv6 strips brackets and port",
-				headers: nil,
-				remote:  "[2001:db8::1]:54321",
-				wantIP:  "2001:db8::1",
-			},
-			{
-				name:    "RemoteAddr loopback IPv6 strips brackets and port",
-				headers: nil,
-				remote:  "[::1]:9999",
-				wantIP:  "::1",
-			},
-			{
-				name:    "RemoteAddr without port falls back to raw value",
-				headers: nil,
-				remote:  "127.0.0.1",
-				wantIP:  "127.0.0.1",
-			},
-			{
-				name: "XFF mixed IPv4+IPv6 leftmost",
-				headers: map[string]string{
-					"X-Forwarded-For": "198.51.100.1, 2001:db8::dead",
-				},
-				remote: "127.0.0.1:9999",
-				wantIP: "198.51.100.1",
-			},
-			{
-				name: "CF value is trimmed of whitespace",
-				headers: map[string]string{
-					"CF-Connecting-IP": "  203.0.113.10  ",
-				},
-				remote: "127.0.0.1:9999",
-				wantIP: "203.0.113.10",
-			},
-		}
-		for _, tc := range cases {
-			tc := tc
-			t.Run(tc.name, func(t *testing.T) {
-				r := httptest.NewRequest(http.MethodGet, "/c/token1", nil)
-				for k, v := range tc.headers {
-					r.Header.Set(k, v)
-				}
-				r.RemoteAddr = tc.remote
-				evt, _, err := g.Trigger(context.Background(), tok, r)
-				require.NoError(t, err)
-				require.NotNil(t, evt)
-				require.Equal(t, tc.wantIP, evt.SourceIP)
-			})
-		}
-	})
-
-	t.Run(
-		"missing user agent and referer record as nil pointers",
-		func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodGet, "/c/token1", nil)
-			r.Header.Del("User-Agent")
-			r.Header.Del("Referer")
-			r.Header.Set("CF-Connecting-IP", "203.0.113.5")
-
-			evt, _, err := g.Trigger(context.Background(), tok, r)
-			require.NoError(t, err)
-			require.NotNil(t, evt)
-			require.Nil(
-				t,
-				evt.UserAgent,
-				"absent user agent must map to nil, not empty string",
-			)
-			require.Nil(
-				t,
-				evt.Referer,
-				"absent referer must map to nil, not empty string",
-			)
-		},
-	)
 }
 
 func TestTrigger_ResponseBodyIsIndependentCopyPerCall(t *testing.T) {

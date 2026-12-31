@@ -2,33 +2,53 @@
 // ©AngelaMos | 2026
 // shell.tsx
 //
-// Frame around every page, for the errors that a page throws while it renders
+// What the app shows in place of a page that cannot be shown
 //
-// The message of such an error takes the place of the page. A failed request
-// does not get here, and neither does a page whose code cannot be loaded.
+// Usually the code of the page did not arrive. An open tab asks for the files
+// of the version it was loaded with, and a new deployment has replaced them. A
+// page that throws while it renders ends up here as well. In both cases loading
+// everything again can help, and that is what the button does.
 //
 // Key components:
-//   Shell - Renders the page of the current route
+//   PageError - Looks like a page of its own, and logs the error
 //
 // Connects to:
-//   routers.tsx - puts all routes inside it
+//   routers.tsx - shows it for every route, and brings its code along
+//   notfound.module.scss - the two pages look the same
 // ===================
 
-import { Suspense } from 'react'
-import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'
-import { Outlet } from 'react-router-dom'
+import { useEffect } from 'react'
+import { useRouteError } from 'react-router-dom'
+import { Button, Strip, StripItem } from '@/components'
+import styles from '@/pages/notfound/notfound.module.scss'
 
-function ShellErrorFallback({ error }: FallbackProps): React.ReactElement {
-  const message = error instanceof Error ? error.message : String(error)
-  return <pre>{message}</pre>
-}
+export function PageError(): React.ReactElement {
+  const error = useRouteError()
 
-export function Shell(): React.ReactElement {
+  useEffect(() => {
+    console.error(error)
+  }, [error])
+
   return (
-    <ErrorBoundary FallbackComponent={ShellErrorFallback}>
-      <Suspense fallback={null}>
-        <Outlet />
-      </Suspense>
-    </ErrorBoundary>
+    <div className={styles.page}>
+      <Strip>
+        <StripItem label="FIELD STATION">canary</StripItem>
+        <StripItem label="STATUS" inverted>
+          page lost
+        </StripItem>
+      </Strip>
+      <main className={styles.body}>
+        <p className={styles.index}>NOT SHOWN · PAGE</p>
+        <h1 className={styles.headline}>THIS PAGE GOT LOST</h1>
+        <p className={styles.purpose}>
+          It could not be loaded or shown. The connection may be down, or the
+          server has a new version since you opened this tab. Your tokens are not
+          affected.
+        </p>
+        <div>
+          <Button onClick={() => window.location.reload()}>Load again</Button>
+        </div>
+      </main>
+    </div>
   )
 }

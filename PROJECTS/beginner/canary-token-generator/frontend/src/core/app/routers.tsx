@@ -2,29 +2,32 @@
 // ©AngelaMos | 2026
 // routers.tsx
 //
-// Routes of the app, which all show their page inside the shell
+// Routes of the app
 //
 // The code of a page is only downloaded when somebody opens it, and then React
-// Router renders what the file exports as Component. If the download fails, it
-// shows an error page of its own, because no route here has one.
+// Router renders what the file exports as Component. If the download fails or
+// the page throws, PageError takes its place. It is part of the main bundle, so
+// it is there when nothing else can be loaded.
 //
 // Key exports:
-//   router - The form, the manage page, and a page for every other path
+//   routes - The form, the manage page, and a page for every other path
+//   router - The same routes on the address bar of the browser
 //
 // Connects to:
 //   App.tsx - renders the router
-//   shell.tsx - the frame around every page
+//   shell.tsx - has PageError
 //   config.ts - ROUTES has the paths
 //   index.tsx - each page has one: landing, manage, notfound
+//   routers.test.tsx - opens the routes without a browser
 // ===================
 
 import { createBrowserRouter, type RouteObject } from 'react-router-dom'
 import { ROUTES } from '@/config'
-import { Shell } from './shell'
+import { PageError } from './shell'
 
-const routes: RouteObject[] = [
+export const routes: RouteObject[] = [
   {
-    element: <Shell />,
+    errorElement: <PageError />,
     children: [
       {
         path: ROUTES.HOME,

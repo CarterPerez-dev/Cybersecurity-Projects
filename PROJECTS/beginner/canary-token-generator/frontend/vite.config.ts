@@ -72,10 +72,6 @@ export default defineConfig(({ mode }) => {
                 name: 'vendor-query',
                 test: /node_modules[\\/]@tanstack[\\/]react-query[\\/]/,
               },
-              {
-                name: 'vendor-state',
-                test: /node_modules[\\/]zustand[\\/]/,
-              },
             ],
           },
         },

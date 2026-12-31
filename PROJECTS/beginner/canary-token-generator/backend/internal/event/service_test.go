@@ -11,14 +11,21 @@ Tests:
   The first hit alerts, but no repeat and no other address of the same /64
   A window always ends, and a lost alert shortens it to 30 seconds
   Without Redis or without a stored event the alert still goes out
+  While Postgres is away the alert goes out, and the event is stored later, once
+    and with the time of the hit
+  A hit that could not be looked up is stored and alerts once it can be, keeps
+    its place until then, and does not hold up a shutdown
+  An event that Postgres refuses is counted
   A muted token alerts nobody, and a client that hangs up is recorded
   Silenced sources are counted per token until the window ends
   The location is attached before the event is stored
-  The retention loop prunes on a timer and ends with its context
+  The retention loop prunes on a timer until its context ends, also after an
+    error and after a sweep that hangs
 
 Connects to:
   service.go - the code under test
   contract.go - the fakes implement its interfaces
+  testredis.go - has the Redis for the windows, which can also hang
 */
 
 package event_test
@@ -27,6 +34,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -34,47 +42,70 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/core"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/geoip"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/testredis"
 )
 
 const testTokenID = "tokevtsvc001"
 
 type fakeStore struct {
-	mu             sync.Mutex
-	inserted       []*event.Event
-	insertErr      error
-	pruneCount     int64
-	pruneErr       error
-	pruneLastLimit int
+	mu         sync.Mutex
+	inserted   []*event.Event
+	attempts   []string
+	insertErr  error
+	pruned     []int
+	pruneCount int64
+	pruneErr   error
+	pruneHangs bool
 }
 
 func (f *fakeStore) Insert(ctx context.Context, e *event.Event) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.attempts = append(f.attempts, e.HitID)
 	if err := errors.Join(ctx.Err(), f.insertErr); err != nil {
 		return err
 	}
-	e.ID = int64(len(f.inserted) + 1)
 	f.inserted = append(f.inserted, e)
 	return nil
 }
 
+func (f *fakeStore) failWith(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.insertErr = err
+}
+
+func (f *fakeStore) hitIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.attempts)
+}
+
 func (f *fakeStore) PruneToLimit(
-	_ context.Context,
+	ctx context.Context,
 	perTokenLimit int,
 ) (int64, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.pruneLastLimit = perTokenLimit
-	if f.pruneErr != nil {
-		return 0, f.pruneErr
+	f.pruned = append(f.pruned, perTokenLimit)
+	f.mu.Unlock()
+	if f.pruneHangs {
+		<-ctx.Done()
+		return 0, ctx.Err()
 	}
-	return f.pruneCount, nil
+	return f.pruneCount, f.pruneErr
+}
+
+func (f *fakeStore) prunes() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.pruned)
 }
 
 func (f *fakeStore) snapshot() []*event.Event {
@@ -150,18 +181,10 @@ func (f *fakeNotifier) callCount() int {
 	return len(f.calls)
 }
 
-func setupRedis(t *testing.T) (*redis.Client, *miniredis.Miniredis) {
+func setupRedis(t *testing.T) (*redis.Client, *testredis.Server) {
 	t.Helper()
-	mr, err := miniredis.Run()
-	require.NoError(t, err)
-	t.Cleanup(mr.Close)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() {
-		if cErr := rdb.Close(); cErr != nil {
-			t.Logf("redis close: %v", cErr)
-		}
-	})
-	return rdb, mr
+	rdb, server := testredis.Start(t)
+	return rdb.Client, server
 }
 
 func sampleInfo() event.NotifyInfo {
@@ -232,25 +255,9 @@ func TestService_Record_InsertsEvent(t *testing.T) {
 	inserted := store.snapshot()
 	require.Len(t, inserted, 1)
 	require.Equal(t, "203.0.113.1", inserted[0].SourceIP)
-	require.NotZero(t, evt.ID, "Insert assigns ID")
-}
-
-func TestService_Record_IncrementsTriggerCount(t *testing.T) {
-	t.Parallel()
-	store := &fakeStore{}
-	inc := &fakeIncrementer{}
-	rdb, _ := setupRedis(t)
-	svc := newSvc(t, store, inc, rdb, nil)
-
-	require.NoError(
-		t,
-		svc.Record(
-			context.Background(),
-			sampleInfo(),
-			sampleEvent("203.0.113.1"),
-		),
-	)
-	require.Equal(t, 1, inc.callCount())
+	require.NotEmpty(t, evt.HitID)
+	require.Equal(t, evt.HitID, inserted[0].HitID)
+	require.Zero(t, inc.callCount(), "Insert counts the hit as well")
 }
 
 func TestService_Record_FirstTriggerNotifies(t *testing.T) {
@@ -385,7 +392,7 @@ func TestService_Record_DedupTTLExpiry(t *testing.T) {
 }
 
 type expireBetweenCommands struct {
-	mr    *miniredis.Miniredis
+	mr    *testredis.Server
 	after time.Duration
 	armed bool
 	seen  int
@@ -544,53 +551,35 @@ func TestService_Record_RedisDownFailsOpen(t *testing.T) {
 		),
 	)
 	require.Equal(t, 1, notifier.callCount(),
-		"redis down → fail open → still notify so we don't miss alerts")
-}
-
-type hangingRedis struct{}
-
-func (hangingRedis) DialHook(next redis.DialHook) redis.DialHook {
-	return next
-}
-
-func (hangingRedis) ProcessPipelineHook(
-	next redis.ProcessPipelineHook,
-) redis.ProcessPipelineHook {
-	return next
-}
-
-func (hangingRedis) ProcessHook(redis.ProcessHook) redis.ProcessHook {
-	return func(ctx context.Context, _ redis.Cmder) error {
-		<-ctx.Done()
-		return ctx.Err()
-	}
+		"an outage of Redis must not cost an alert")
 }
 
 func TestService_Record_RedisThatHangsLeavesTimeForTheEvent(t *testing.T) {
+	t.Parallel()
 	store := &fakeStore{}
 	notifier := &fakeNotifier{}
-	rdb, _ := setupRedis(t)
-	rdb.AddHook(hangingRedis{})
+	rdb, server := setupRedis(t)
 	svc := newSvc(t, store, &fakeIncrementer{}, rdb, notifier)
+	server.Freeze()
 
-	synctest.Test(t, func(t *testing.T) {
-		require.NoError(t, svc.Record(
-			context.Background(), sampleInfo(), sampleEvent("203.0.113.1"),
-		))
-	})
+	require.NoError(t, svc.Record(
+		context.Background(), sampleInfo(), sampleEvent("203.0.113.1"),
+	))
 
 	require.Len(t, store.snapshot(), 1)
 	require.Equal(t, 1, notifier.callCount())
 }
 
-func TestService_Record_AlertsWhenTheInsertFails(t *testing.T) {
+var refusal = &pgconn.PgError{Code: "22021"}
+
+func TestService_Record_AnEventThatPostgresRefusesAlertsAndCounts(
+	t *testing.T,
+) {
 	t.Parallel()
-	insertErr := errors.New("db down")
-	store := &fakeStore{insertErr: insertErr}
 	inc := &fakeIncrementer{}
 	rdb, _ := setupRedis(t)
 	notifier := &fakeNotifier{}
-	svc := newSvc(t, store, inc, rdb, notifier)
+	svc := newSvc(t, &fakeStore{insertErr: refusal}, inc, rdb, notifier)
 
 	for range 2 {
 		require.ErrorIs(
@@ -600,17 +589,165 @@ func TestService_Record_AlertsWhenTheInsertFails(t *testing.T) {
 				sampleInfo(),
 				sampleEvent("203.0.113.1"),
 			),
-			insertErr,
+			refusal,
 		)
 	}
 
 	require.Equal(t, 1, notifier.callCount(),
 		"losing the row must not lose the alert, and the window still applies")
 	alerted := notifier.calls[0].evt
-	require.Zero(t, alerted.ID)
+	require.Empty(t, alerted.HitID, "there is no row for the outcome")
 	require.WithinDuration(t, time.Now(), alerted.TriggeredAt, time.Minute)
 	require.Equal(t, 2, inc.callCount(),
 		"without a row, only the counter shows that the trap was touched")
+}
+
+const (
+	outage        = 10 * time.Minute
+	timeToRecover = 20 * time.Second
+)
+
+func TestService_Record_DuringAnOutageTheAlertGoesFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &fakeStore{insertErr: context.DeadlineExceeded}
+		inc, notifier := &fakeIncrementer{}, &fakeNotifier{}
+		svc := newSvc(t, store, inc, nil, notifier)
+		evt := sampleEvent("203.0.113.1")
+		start := time.Now()
+
+		require.NoError(t, svc.Record(t.Context(), sampleInfo(), evt))
+
+		require.Equal(t, 1, notifier.callCount())
+		require.Equal(t, evt, notifier.calls[0].evt)
+		time.Sleep(outage)
+		require.Empty(t, store.snapshot())
+		store.failWith(nil)
+		time.Sleep(timeToRecover)
+		stored := store.snapshot()
+		require.Len(t, stored, 1)
+		require.Equal(t, "203.0.113.1", stored[0].SourceIP)
+		require.WithinDuration(t, start, stored[0].TriggeredAt, 0)
+		require.Equal(
+			t, []string{evt.HitID}, slices.Compact(store.hitIDs()),
+			"one of the attempts may have worked without saying so",
+		)
+		require.Equal(t, 1, notifier.callCount())
+		require.Zero(t, inc.callCount())
+	})
+}
+
+func TestService_RecordLater_WaitsUntilTheTokenIsFound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, notifier := &fakeStore{}, &fakeNotifier{}
+		svc := newSvc(t, store, &fakeIncrementer{}, nil, notifier)
+		start, over := time.Now(), time.Now().Add(outage)
+		came := start.Add(-time.Second)
+
+		svc.RecordLater(testTokenID, "203.0.113.1", came, func(
+			context.Context,
+		) (event.NotifyInfo, *event.Event, error) {
+			if time.Now().Before(over) {
+				return event.NotifyInfo{}, nil, context.DeadlineExceeded
+			}
+			return sampleInfo(), sampleEvent("203.0.113.1"), nil
+		})
+
+		require.Zero(t, time.Since(start), "a visitor is waiting")
+		time.Sleep(outage + timeToRecover)
+		stored := store.snapshot()
+		require.Len(t, stored, 1)
+		require.WithinDuration(t, came, stored[0].TriggeredAt, 0)
+		require.Equal(t, 1, notifier.callCount())
+		require.WithinDuration(
+			t, came, notifier.calls[0].evt.TriggeredAt, 0,
+			"the alert says when it was, and not when it was found",
+		)
+	})
+}
+
+func TestService_RecordLater_AHitKeepsItsPlaceUntilItIsStored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const asManyAsFit = 512
+		store := &fakeStore{insertErr: context.DeadlineExceeded}
+		notifier := &fakeNotifier{}
+		svc := newSvc(t, store, &fakeIncrementer{}, nil, notifier)
+		for i := range asManyAsFit {
+			visitor := "2001:db8:" + strconv.Itoa(i) + "::1"
+			svc.RecordLater(testTokenID, visitor, time.Now(), func(
+				context.Context,
+			) (event.NotifyInfo, *event.Event, error) {
+				return sampleInfo(), sampleEvent(visitor), nil
+			})
+		}
+
+		time.Sleep(outage)
+		store.failWith(nil)
+		time.Sleep(timeToRecover)
+
+		require.Len(t, store.snapshot(), asManyAsFit)
+		require.Equal(t, asManyAsFit, notifier.callCount(),
+			"the alert does not wait for the event, and is not repeated")
+		stored, alerted := []string{}, []string{}
+		for i, evt := range store.snapshot() {
+			stored = append(stored, evt.HitID)
+			alerted = append(alerted, notifier.calls[i].evt.HitID)
+		}
+		require.ElementsMatch(t, stored, alerted,
+			"without its ID nobody finds the event to note how the alert went")
+	})
+}
+
+func TestService_RecordLater_ForgetsAnUnknownToken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, notifier := &fakeStore{}, &fakeNotifier{}
+		svc := newSvc(t, store, &fakeIncrementer{}, nil, notifier)
+		lookups := 0
+
+		svc.RecordLater("nonexistent1", "203.0.113.1", time.Now(), func(
+			context.Context,
+		) (event.NotifyInfo, *event.Event, error) {
+			lookups++
+			return event.NotifyInfo{}, nil, nil
+		})
+		time.Sleep(outage)
+		synctest.Wait()
+
+		require.Equal(t, 1, lookups)
+		require.Empty(t, store.snapshot())
+		require.Zero(t, notifier.callCount())
+	})
+}
+
+type hangingStore struct{ fakeStore }
+
+func (*hangingStore) Insert(ctx context.Context, _ *event.Event) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestService_RecordLater_DoesNotHoldUpAShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const patience = time.Second
+		spool := core.NewSpool(slog.New(slog.DiscardHandler))
+		notifier := &fakeNotifier{}
+		svc := event.NewService(
+			&hangingStore{}, &fakeIncrementer{}, nil, notifier,
+			event.ServiceConfig{Spool: spool},
+		)
+		svc.RecordLater(testTokenID, "203.0.113.1", time.Now(), func(
+			context.Context,
+		) (event.NotifyInfo, *event.Event, error) {
+			return sampleInfo(), sampleEvent("203.0.113.1"), nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), patience)
+		defer cancel()
+		start := time.Now()
+
+		spool.Shutdown(ctx)
+
+		require.Equal(t, patience, time.Since(start))
+		require.Equal(t, 1, notifier.callCount())
+	})
 }
 
 func TestService_Record_OutlivesTheRequest(t *testing.T) {
@@ -648,7 +785,6 @@ func TestService_Record_MutedTokenIsStoredWithoutAlert(t *testing.T) {
 		context.Background(), muted, sampleEvent("203.0.113.1"),
 	))
 	require.Equal(t, 0, notifier.callCount())
-	require.Equal(t, 1, inc.callCount())
 	require.Equal(t, event.NotifyMuted, store.snapshot()[0].NotifyStatus)
 
 	require.NoError(t, svc.Record(
@@ -677,23 +813,23 @@ func TestService_Record_IPv6NeighboursShareOneWindow(t *testing.T) {
 	require.Equal(t, int64(1), silenced)
 }
 
-func TestService_Record_IncrementErrorDoesNotPropagate(t *testing.T) {
+func TestService_Record_AlertsAlsoWhenCountingFails(t *testing.T) {
 	t.Parallel()
-	store := &fakeStore{}
 	inc := &fakeIncrementer{err: errors.New("update failed")}
 	rdb, _ := setupRedis(t)
 	notifier := &fakeNotifier{}
-	svc := newSvc(t, store, inc, rdb, notifier)
+	svc := newSvc(t, &fakeStore{insertErr: refusal}, inc, rdb, notifier)
 
-	require.NoError(
+	require.ErrorIs(
 		t,
 		svc.Record(
 			context.Background(),
 			sampleInfo(),
 			sampleEvent("203.0.113.1"),
 		),
-		"increment failure is best-effort; record should still succeed",
+		refusal,
 	)
+	require.Equal(t, 1, inc.callCount())
 	require.Equal(t, 1, notifier.callCount())
 }
 
@@ -880,92 +1016,52 @@ func TestService_CountActiveDedup_NilRedisReturnsZero(t *testing.T) {
 	require.Equal(t, int64(0), n)
 }
 
-func TestService_RunRetentionLoop_PrunesAtInterval(t *testing.T) {
-	t.Parallel()
-	store := &fakeStore{pruneCount: 5}
-	rdb, _ := setupRedis(t)
-	svc := newSvc(t, store, &fakeIncrementer{}, rdb, nil)
+func TestService_RunRetentionLoop_PrunesUntilItsContextEnds(t *testing.T) {
+	const interval, limit = time.Hour, 100
+	for name, store := range map[string]*fakeStore{
+		"when there is something to delete": {pruneCount: 5},
+		"when there is nothing to delete":   {},
+		"when the database fails":           {pruneErr: errors.New("db down")},
+		"when the database hangs":           {pruneHangs: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc := newSvc(t, store, nil, nil, nil)
+				ctx, cancel := context.WithCancel(context.Background())
+				go svc.RunRetentionLoop(ctx, interval, limit)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		svc.RunRetentionLoop(ctx, 25*time.Millisecond, 100)
-		close(done)
-	}()
+				time.Sleep(interval - time.Second)
+				require.Empty(t, store.prunes())
+				time.Sleep(2*interval + time.Minute)
+				require.Equal(t, []int{limit, limit, limit}, store.prunes())
 
-	require.Eventually(t, func() bool {
-		store.mu.Lock()
-		defer store.mu.Unlock()
-		return store.pruneLastLimit == 100
-	}, 1*time.Second, 5*time.Millisecond)
-
-	cancel()
-	<-done
-}
-
-func TestService_RunRetentionLoop_StopsOnContextCancel(t *testing.T) {
-	t.Parallel()
-	store := &fakeStore{}
-	rdb, _ := setupRedis(t)
-	svc := newSvc(t, store, &fakeIncrementer{}, rdb, nil)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		svc.RunRetentionLoop(ctx, 10*time.Millisecond, 50)
-		close(done)
-	}()
-
-	time.Sleep(20 * time.Millisecond)
-	cancel()
-
-	select {
-	case <-done:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("retention loop did not stop on cancel")
+				cancel()
+				time.Sleep(interval)
+				require.Len(t, store.prunes(), 3)
+			})
+		})
 	}
-}
-
-func TestService_RunRetentionLoop_ContinuesOnPruneError(t *testing.T) {
-	t.Parallel()
-	store := &fakeStore{pruneErr: errors.New("db down")}
-	rdb, _ := setupRedis(t)
-	svc := newSvc(t, store, &fakeIncrementer{}, rdb, nil)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		svc.RunRetentionLoop(ctx, 10*time.Millisecond, 50)
-		close(done)
-	}()
-
-	time.Sleep(60 * time.Millisecond)
-	cancel()
-	<-done
 }
 
 func TestService_RunRetentionLoop_DisabledOnInvalidConfig(t *testing.T) {
-	t.Parallel()
-	store := &fakeStore{}
-	rdb, _ := setupRedis(t)
-	svc := newSvc(t, store, &fakeIncrementer{}, rdb, nil)
+	for name, setting := range map[string]struct {
+		interval time.Duration
+		limit    int
+	}{
+		"no interval": {0, 100},
+		"no limit":    {time.Hour, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := &fakeStore{}
 
-	ctx := context.Background()
-	done := make(chan struct{})
-	go func() {
-		svc.RunRetentionLoop(ctx, 0, 100)
-		close(done)
-	}()
+			newSvc(t, store, nil, nil, nil).RunRetentionLoop(
+				context.Background(), setting.interval, setting.limit,
+			)
 
-	select {
-	case <-done:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal(
-			"retention loop should have returned immediately on invalid interval",
-		)
+			require.Empty(t, store.prunes())
+		})
 	}
-
-	require.Equal(t, 0, store.pruneLastLimit)
 }
 
 func TestService_Record_EnrichesGeoBeforeInsert(t *testing.T) {
@@ -1049,7 +1145,7 @@ func TestService_Record_GeoEnrichmentBestEffort_InsertErrorBubbles(
 	t *testing.T,
 ) {
 	t.Parallel()
-	store := &fakeStore{insertErr: errors.New("db down")}
+	store := &fakeStore{insertErr: refusal}
 	inc := &fakeIncrementer{}
 	rdb, _ := setupRedis(t)
 	geo := &fakeLookuper{result: geoip.Lookup{Country: "US"}}

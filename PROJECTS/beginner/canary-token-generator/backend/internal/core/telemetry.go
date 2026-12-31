@@ -5,16 +5,16 @@ telemetry.go
 Sends the traces to an OpenTelemetry collector over gRPC
 
 NewTelemetry sets the global tracer provider, from which tracing.go gets its
-spans. Without OTEL_ENABLED or an endpoint it sets nothing, and no request is
-traced. Only OTEL_INSECURE turns TLS off, even if the endpoint begins with
-http://. A sample rate of 0 or less, or of more than 1, becomes 0.1.
+spans. Until then there is none, and no request is traced. Only OTEL_INSECURE
+turns TLS off, even if the endpoint begins with http://. With a sample rate of 0
+no span is sent, and with 1 every one is.
 
 Key exports:
   Telemetry, NewTelemetry - The provider, and what creates it
   Telemetry.Shutdown - Sends the spans that are still waiting
 
 Connects to:
-  main.go (canary) - creates it and shuts it down
+  main.go (canary) - creates it if OTEL_ENABLED is true, and shuts it down
   tracing.go - makes one span per request
   config.go - OtelConfig has the settings
 */
@@ -51,10 +51,6 @@ func NewTelemetry(
 	otelCfg config.OtelConfig,
 	appCfg config.AppConfig,
 ) (*Telemetry, error) {
-	if !otelCfg.Enabled || otelCfg.Endpoint == "" {
-		return &Telemetry{}, nil
-	}
-
 	endpoint := otlptracegrpc.WithEndpoint(otelCfg.Endpoint)
 	if strings.Contains(otelCfg.Endpoint, urlSchemeSeparator) {
 		endpoint = otlptracegrpc.WithEndpointURL(otelCfg.Endpoint)
@@ -96,11 +92,6 @@ func NewTelemetry(
 		return nil, fmt.Errorf("create resource: %w", err)
 	}
 
-	sampleRate := otelCfg.SampleRate
-	if sampleRate <= 0 || sampleRate > 1 {
-		sampleRate = 0.1
-	}
-
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exporter,
 			sdktrace.WithBatchTimeout(5*time.Second),
@@ -108,7 +99,7 @@ func NewTelemetry(
 		),
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.ParentBased(
-			sdktrace.TraceIDRatioBased(sampleRate),
+			sdktrace.TraceIDRatioBased(otelCfg.SampleRate),
 		)),
 	)
 
@@ -122,14 +113,7 @@ func NewTelemetry(
 }
 
 func (t *Telemetry) Shutdown(ctx context.Context) error {
-	if t.TracerProvider == nil {
-		return nil
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	if err := t.TracerProvider.Shutdown(shutdownCtx); err != nil {
+	if err := t.TracerProvider.Shutdown(ctx); err != nil {
 		return fmt.Errorf("shutdown tracer provider: %w", err)
 	}
 

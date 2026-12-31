@@ -24,7 +24,6 @@ package token_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -161,7 +160,7 @@ func TestRepository_DeleteByManageID_NotFound(t *testing.T) {
 	repo := newRepo(t)
 
 	err := repo.DeleteByManageID(context.Background(), uuid.New().String())
-	require.True(t, errors.Is(err, token.ErrNotFound))
+	require.ErrorIs(t, err, token.ErrNotFound)
 }
 
 func TestRepository_IncrementTriggerCount(t *testing.T) {

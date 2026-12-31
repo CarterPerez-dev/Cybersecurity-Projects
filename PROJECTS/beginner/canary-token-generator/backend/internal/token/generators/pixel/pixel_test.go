@@ -35,10 +35,6 @@ var (
 	gifTrailer  = byte(0x3b)
 )
 
-func TestLen_Is43(t *testing.T) {
-	require.Equal(t, expectedLength, pixel.Len())
-}
-
 func TestClone_Length(t *testing.T) {
 	require.Len(t, pixel.Clone(), expectedLength)
 }

@@ -6,7 +6,10 @@ A hit as the database stores it, and what became of its alert
 
 AttachGeoIP copies what is known about the address and leaves the rest NULL. A
 new status also has to go into the constraint of the events table, which
-0004_muted_status.sql has set, and into notifyStatusSchema (event.ts).
+0004_muted_status.sql has set, and into notifyStatusSchema (event.ts). Postgres
+gives every event its ID. HitID is there before, so that the backend can store a
+hit twice without having two events, and can find it again to note what has
+become of the alert.
 
 Key exports:
   Event - One row of the events table
@@ -37,16 +40,9 @@ const (
 	NotifyMuted   NotifyStatus = "muted"
 )
 
-func (s NotifyStatus) Valid() bool {
-	switch s {
-	case NotifyPending, NotifySent, NotifyFailed, NotifyDeduped, NotifyMuted:
-		return true
-	}
-	return false
-}
-
 type Event struct {
 	ID           int64           `db:"id"            json:"id"`
+	HitID        string          `db:"hit_id"        json:"-"`
 	TokenID      string          `db:"token_id"      json:"token_id"`
 	TriggeredAt  time.Time       `db:"triggered_at"  json:"triggered_at"`
 	SourceIP     string          `db:"source_ip"     json:"source_ip"`

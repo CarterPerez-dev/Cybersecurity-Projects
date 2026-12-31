@@ -49,6 +49,7 @@ type FingerprintAttacher interface {
 		ctx context.Context,
 		tokenID, sourceIP string,
 		fingerprint json.RawMessage,
+		sentAt time.Time,
 		window time.Duration,
 	) error
 }
@@ -93,6 +94,7 @@ func (h *FingerprintHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		tokenID,
 		middleware.RealIP(r),
 		json.RawMessage(body),
+		time.Now(),
 		h.window,
 	); err != nil && !errors.Is(err, event.ErrNotFound) {
 		slog.WarnContext(ctx, "attach fingerprint failed",

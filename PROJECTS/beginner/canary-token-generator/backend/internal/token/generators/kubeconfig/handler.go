@@ -4,13 +4,14 @@ handler.go
 
 What kubectl gets for an answer when somebody uses the file
 
-Trigger refuses every request with a 403 and a Kubernetes Status object. The
-message takes the last part of the path for the resource, and the verb depends
-on the method. The answer is the same without a token, only without an event, so
-it does not tell whether an ID is real. The event has the method, path, query
-string and User-Agent of the request.
+Trigger refuses every request with a 403 and a Kubernetes Status object, in the
+words of a real API server. A request with credentials comes from the user in
+the file, and any other from system:anonymous. The answer is the same without a
+token, only without an event, so it does not tell whether an ID is real. The
+event has the method, path, query string and User-Agent of the request.
 
 Connects to:
+  apirequest.go - finds out what was asked for, and words the refusal
   generator.go - has the Generator type and makes the file
   handler.go (token) - passes on every request under /k/
   realip.go - finds the visitor's address and makes the texts storable
@@ -23,7 +24,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/middleware"
@@ -32,10 +32,11 @@ import (
 )
 
 const (
-	headerReferer      = "Referer"
-	headerUserAgent    = "User-Agent"
-	headerCacheControl = "Cache-Control"
-	headerPragma       = "Pragma"
+	headerAuthorization = "Authorization"
+	headerReferer       = "Referer"
+	headerUserAgent     = "User-Agent"
+	headerCacheControl  = "Cache-Control"
+	headerPragma        = "Pragma"
 
 	cacheControlNoStore = "no-store, no-cache, must-revalidate, max-age=0"
 	pragmaNoCache       = "no-cache"
@@ -45,15 +46,8 @@ const (
 	statusAPIVersion = "v1"
 	statusFailure    = "Failure"
 	statusReason     = "Forbidden"
-	statusMessageFmt = `%s is forbidden: User "system:anonymous" cannot %s resource "%s" in API group "" in the namespace "default"`
 
-	defaultResource = "resource"
-
-	verbList   = "list"
-	verbCreate = "create"
-	verbUpdate = "update"
-	verbPatch  = "patch"
-	verbDelete = "delete"
+	anonymousUser = "system:anonymous"
 
 	extraKubectlPath   = "kubectl_path"
 	extraKubectlMethod = "kubectl_method"
@@ -68,20 +62,24 @@ type kubernetesStatus struct {
 	Status     string         `json:"status"`
 	Message    string         `json:"message"`
 	Reason     string         `json:"reason"`
+	Details    statusDetails  `json:"details"`
 	Code       int            `json:"code"`
 }
 
 type statusMetadata struct{}
+
+type statusDetails struct {
+	Name  string `json:"name,omitempty"`
+	Group string `json:"group,omitempty"`
+	Kind  string `json:"kind,omitempty"`
+}
 
 func (g *Generator) Trigger(
 	_ context.Context,
 	t *token.Token,
 	r *http.Request,
 ) (*event.Event, *generators.TriggerResponse, error) {
-	resource := resourceFromPath(r.URL.Path)
-	verb := verbFromMethod(r.Method)
-
-	body, err := buildForbiddenBody(resource, verb)
+	body, err := buildForbiddenBody(r)
 	if err != nil {
 		return nil, nil, fmt.Errorf(
 			"kubeconfig: build forbidden response: %w",
@@ -121,16 +119,25 @@ func (g *Generator) Trigger(
 	return evt, resp, nil
 }
 
-func buildForbiddenBody(resource, verb string) ([]byte, error) {
-	s := kubernetesStatus{
+func buildForbiddenBody(r *http.Request) ([]byte, error) {
+	user := anonymousUser
+	if r.Header.Get(headerAuthorization) != "" {
+		user = defaultUserName
+	}
+	asked := readAPIRequest(r)
+	body, err := json.Marshal(kubernetesStatus{
 		Kind:       statusKind,
 		APIVersion: statusAPIVersion,
 		Status:     statusFailure,
-		Message:    fmt.Sprintf(statusMessageFmt, resource, verb, resource),
+		Message:    asked.refusalFor(user),
 		Reason:     statusReason,
-		Code:       http.StatusForbidden,
-	}
-	body, err := json.Marshal(s)
+		Details: statusDetails{
+			Name:  asked.name,
+			Group: asked.group,
+			Kind:  asked.resource,
+		},
+		Code: http.StatusForbidden,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("marshal kubernetes status: %w", err)
 	}
@@ -151,27 +158,4 @@ func buildKubectlExtra(r *http.Request) (json.RawMessage, error) {
 		return nil, fmt.Errorf("marshal kubectl extra: %w", err)
 	}
 	return body, nil
-}
-
-func resourceFromPath(urlPath string) string {
-	last := path.Base(urlPath)
-	if last == "" || last == "/" || last == "." {
-		return defaultResource
-	}
-	return last
-}
-
-func verbFromMethod(method string) string {
-	switch method {
-	case http.MethodPost:
-		return verbCreate
-	case http.MethodPut:
-		return verbUpdate
-	case http.MethodPatch:
-		return verbPatch
-	case http.MethodDelete:
-		return verbDelete
-	default:
-		return verbList
-	}
 }

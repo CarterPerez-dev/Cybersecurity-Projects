@@ -6,11 +6,14 @@ Settings of the backend, from defaults, a YAML file and the environment
 
 Load reads them in this order, so the environment wins. A variable only counts
 if envKeyMap lists it and it is not blank. Links to the manage page use the
-base URL unless they have one of their own. The backend does not start with a
-missing database URL, a rate limit of 0 or another mistake that validate knows.
+base URL unless they have one of their own. A value that cannot work, such as a
+rate limit of 0, is an error and is never replaced by a default, and so is a
+name in the file that no setting has. The error names all that is wrong at once.
 
 Key exports:
   Config, Load - All settings, and the function that reads them
+  Config.IsProduction - Whether only encrypted connections are good enough
+  LogFormatJSON - The format of the log that is not plain text
 
 Connects to:
   main.go (canary) - calls Load() and hands out the settings
@@ -22,19 +25,34 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
+	"math"
+	"net"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/env"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
+	"github.com/redis/go-redis/v9"
 )
 
-const defaultCanaryBaseURL = "http://localhost:8080"
+const (
+	LogFormatJSON = "json"
+	logFormatText = "text"
 
-const defaultTimeout = "30s"
+	environmentDevelopment = "development"
+	environmentProduction  = "production"
+
+	defaultTimeout = "30s"
+	shortestTime   = time.Millisecond
+)
 
 const (
 	keyTrustedProxyCIDRs  = "server.trusted_proxy_cidrs"
@@ -42,6 +60,7 @@ const (
 	keyTurnstileSecretKey = "turnstile.secret_key"
 	keyMySQLEnabled       = "mysql.enabled"
 	keyMySQLAddr          = "mysql.addr"
+	keyOtelEndpoint       = "otel.endpoint"
 )
 
 type Config struct {
@@ -112,6 +131,7 @@ type ServerConfig struct {
 	Port              int           `koanf:"port"`
 	ReadTimeout       time.Duration `koanf:"read_timeout"`
 	WriteTimeout      time.Duration `koanf:"write_timeout"`
+	RequestTimeout    time.Duration `koanf:"request_timeout"`
 	IdleTimeout       time.Duration `koanf:"idle_timeout"`
 	ShutdownTimeout   time.Duration `koanf:"shutdown_timeout"`
 	TrustedProxyCIDRs []string      `koanf:"trusted_proxy_cidrs"`
@@ -150,8 +170,8 @@ type CORSConfig struct {
 }
 
 type LogConfig struct {
-	Level  string `koanf:"level"`
-	Format string `koanf:"format"`
+	Level  slog.Level `koanf:"level"`
+	Format string     `koanf:"format"`
 }
 
 type OtelConfig struct {
@@ -162,81 +182,71 @@ type OtelConfig struct {
 	SampleRate  float64 `koanf:"sample_rate"`
 }
 
-var (
-	cfg  *Config
-	once sync.Once
-)
-
 func Load(configPath string) (*Config, error) {
-	var loadErr error
+	k := koanf.New(".")
 
-	once.Do(func() {
-		k := koanf.New(".")
+	if err := loadDefaults(k); err != nil {
+		return nil, fmt.Errorf("load defaults: %w", err)
+	}
 
-		if err := loadDefaults(k); err != nil {
-			loadErr = fmt.Errorf("load defaults: %w", err)
-			return
+	var found complaints
+	if configPath != "" {
+		if err := found.loadFile(k, configPath); err != nil {
+			return nil, fmt.Errorf("load config file: %w", err)
 		}
+	}
 
-		if configPath != "" {
-			if err := k.Load(
-				file.Provider(configPath),
-				yaml.Parser(),
-			); err != nil {
-				loadErr = fmt.Errorf("load config file: %w", err)
-				return
-			}
-		}
+	if err := k.Load(
+		env.ProviderWithValue("", ".", envCallback),
+		nil,
+	); err != nil {
+		return nil, fmt.Errorf("load env vars: %w", err)
+	}
 
-		if err := k.Load(
-			env.ProviderWithValue("", ".", envCallback),
-			nil,
-		); err != nil {
-			loadErr = fmt.Errorf("load env vars: %w", err)
-			return
-		}
+	cfg := &Config{}
+	if err := k.Unmarshal("", cfg); err != nil {
+		found = append(found, err.Error())
+	}
 
-		cfg = &Config{}
-		if err := k.Unmarshal("", cfg); err != nil {
-			loadErr = fmt.Errorf("unmarshal config: %w", err)
-			return
-		}
+	cfg.App.Environment = strings.ToLower(cfg.App.Environment)
+	cfg.Log.Format = strings.ToLower(cfg.Log.Format)
+	if cfg.Canary.ManageURL == "" {
+		cfg.Canary.ManageURL = cfg.Canary.BaseURL
+	}
 
-		if cfg.Canary.ManageURL == "" ||
-			cfg.Canary.ManageURL == defaultCanaryBaseURL {
-			cfg.Canary.ManageURL = cfg.Canary.BaseURL
-		}
-
-		if err := validate(cfg); err != nil {
-			loadErr = fmt.Errorf("validate config: %w", err)
-			return
-		}
-	})
-
-	if loadErr != nil {
-		return nil, loadErr
+	found.validate(cfg)
+	if len(found) > 0 {
+		return nil, fmt.Errorf("validate config: %s", strings.Join(found, "; "))
 	}
 
 	return cfg, nil
 }
 
-func Get() *Config {
-	if cfg == nil {
-		panic("config not loaded: call Load() first")
+func (found *complaints) loadFile(k *koanf.Koanf, configPath string) error {
+	settings := koanf.New(".")
+	if err := settings.Load(
+		file.Provider(configPath),
+		yaml.Parser(),
+	); err != nil {
+		return err
 	}
-	return cfg
+	for _, key := range settings.Keys() {
+		found.unless(k.Exists(key), "there is no setting "+key)
+	}
+	return k.Merge(settings)
 }
 
 func loadDefaults(k *koanf.Koanf) error {
 	defaults := map[string]any{
 		"app.name":        "Canary Token Generator",
 		"app.version":     "1.0.0",
-		"app.environment": "development",
+		"app.environment": environmentDevelopment,
 
 		"server.host":             "0.0.0.0",
 		"server.port":             8080,
 		"server.read_timeout":     defaultTimeout,
 		"server.write_timeout":    defaultTimeout,
+		"server.request_timeout":  "12s",
 		"server.idle_timeout":     "120s",
 		"server.shutdown_timeout": "15s",
 		keyTrustedProxyCIDRs: []string{
@@ -247,11 +257,13 @@ func loadDefaults(k *koanf.Koanf) error {
 			"192.168.0.0/16",
 		},
 
+		"database.url":                "",
 		"database.max_open_conns":     25,
 		"database.max_idle_conns":     5,
 		"database.conn_max_lifetime":  "1h",
 		"database.conn_max_idle_time": "30m",
 
+		"redis.url":            "",
 		"redis.pool_size":      10,
 		"redis.min_idle_conns": 5,
 
@@ -282,17 +294,19 @@ func loadDefaults(k *koanf.Koanf) error {
 		"cors.max_age":           300,
 
 		"log.level":  "info",
-		"log.format": "json",
+		"log.format": LogFormatJSON,
 
 		"otel.enabled":      false,
+		keyOtelEndpoint:     "",
 		"otel.insecure":     false,
 		"otel.sample_rate":  0.1,
 		"otel.service_name": "canary-token-generator",
 
-		keyCanaryBaseURL:    defaultCanaryBaseURL,
-		"canary.manage_url": defaultCanaryBaseURL,
+		keyCanaryBaseURL:    "http://localhost:8080",
+		"canary.manage_url": "",
 
 		keyTurnstileSecretKey: "",
+		"operator.token":      "",
 
 		keyMySQLEnabled:     false,
 		keyMySQLAddr:        "0.0.0.0:3306",
@@ -310,8 +324,6 @@ func loadDefaults(k *koanf.Koanf) error {
 		"notify.webhook_allow_private_hosts": false,
 		"notify.telegram_api_base":           "https://api.telegram.org",
 		"notify.fingerprint_window":          defaultTimeout,
-
-		"operator.token": "",
 
 		"geoip.dir":                 "/data",
 		"geoip.maxmind_account_id":  "",
@@ -338,8 +350,8 @@ var envKeyMap = map[string]string{
 	"RATE_LIMIT_REQUESTS":          "rate_limit.requests",
 	"RATE_LIMIT_WINDOW":            "rate_limit.window",
 	"RATE_LIMIT_BURST":             "rate_limit.burst",
-	"OTEL_ENDPOINT":                "otel.endpoint",
-	"OTEL_EXPORTER_OTLP_ENDPOINT":  "otel.endpoint",
+	"OTEL_ENDPOINT":                keyOtelEndpoint,
+	"OTEL_EXPORTER_OTLP_ENDPOINT":  keyOtelEndpoint,
 	"OTEL_SERVICE_NAME":            "otel.service_name",
 	"OTEL_ENABLED":                 "otel.enabled",
 	"OTEL_INSECURE":                "otel.insecure",
@@ -409,69 +421,206 @@ func envCallback(key, value string) (string, any) {
 	return mapped, value
 }
 
-func validate(c *Config) error {
-	if c.Database.URL == "" {
-		return fmt.Errorf("DATABASE_URL is required")
-	}
+type complaints []string
 
-	if c.Redis.URL == "" {
-		return fmt.Errorf("REDIS_URL is required")
+func (found *complaints) unless(holds bool, complaint string) {
+	if !holds {
+		*found = append(*found, complaint)
 	}
+}
 
-	if c.CORS.AllowCredentials {
-		for _, origin := range c.CORS.AllowedOrigins {
-			if origin == "*" {
-				return fmt.Errorf(
-					"CORS wildcard '*' cannot be used with AllowCredentials",
-				)
-			}
-		}
-	}
+func (found *complaints) validate(c *Config) {
+	found.checkService(c)
+	found.checkTimes(c)
+	found.checkAddresses(c)
+	found.checkTracing(c)
+}
 
-	if c.App.Environment == "production" {
-		if c.Otel.Enabled && c.Otel.Insecure {
-			return fmt.Errorf("OTEL_INSECURE must be false in production")
-		}
-	}
-
-	if c.Server.ReadTimeout <= 0 {
-		return fmt.Errorf("server.read_timeout must be positive")
-	}
-
-	if c.Server.WriteTimeout <= 0 {
-		return fmt.Errorf("server.write_timeout must be positive")
-	}
-
+func (found *complaints) checkService(c *Config) {
+	found.unless(
+		c.Database.MaxOpenConns > 0, "database.max_open_conns must be above 0",
+	)
+	found.unless(c.Redis.PoolSize > 0, "redis.pool_size must be above 0")
+	found.unless(
+		c.IsProduction() || c.App.Environment == environmentDevelopment,
+		"APP_ENVIRONMENT must be development or production",
+	)
+	found.unless(
+		c.Log.Format == LogFormatJSON || c.Log.Format == logFormatText,
+		"LOG_FORMAT must be json or text",
+	)
+	found.unless(
+		!c.CORS.AllowCredentials ||
+			!slices.Contains(c.CORS.AllowedOrigins, "*"),
+		"cors.allowed_origins must not have a * with cors.allow_credentials",
+	)
 	limits := c.RateLimit
-	if limits.Window <= 0 || min(
-		limits.Requests, limits.Burst,
-		limits.CreateMinRate, limits.CreateMinBurst,
-		limits.CreateHourRate, limits.CreateHourBurst,
-	) <= 0 {
-		return fmt.Errorf("every RATE_LIMIT_* setting must be positive")
-	}
+	found.unless(
+		min(
+			limits.Requests, limits.Burst,
+			limits.CreateMinRate, limits.CreateMinBurst,
+			limits.CreateHourRate, limits.CreateHourBurst,
+		) > 0,
+		"every RATE_LIMIT_* setting must be above 0",
+	)
+	found.unless(c.Notify.MaxTries > 0, "NOTIFY_MAX_TRIES must be above 0")
+	found.unless(
+		c.Notify.RetentionLimit >= 0,
+		"NOTIFY_RETENTION_LIMIT must not be below 0",
+	)
+	found.unless(
+		(c.GeoIP.MaxMindAccountID == "") == (c.GeoIP.MaxMindLicenseKey == ""),
+		"MAXMIND_ACCOUNT_ID and MAXMIND_LICENSE_KEY only work together",
+	)
+}
 
-	if c.Notify.DedupTTL < time.Millisecond {
-		return fmt.Errorf(
-			"NOTIFY_DEDUP_TTL must be at least 1ms, Redis counts in milliseconds",
+func (found *complaints) checkTimes(c *Config) {
+	for _, limit := range []struct {
+		name  string
+		value time.Duration
+	}{
+		{"server.read_timeout", c.Server.ReadTimeout},
+		{"server.write_timeout", c.Server.WriteTimeout},
+		{"server.request_timeout", c.Server.RequestTimeout},
+		{"server.idle_timeout", c.Server.IdleTimeout},
+		{"server.shutdown_timeout", c.Server.ShutdownTimeout},
+		{"RATE_LIMIT_WINDOW", c.RateLimit.Window},
+		{"NOTIFY_DEDUP_TTL", c.Notify.DedupTTL},
+		{"NOTIFY_SEND_TIMEOUT", c.Notify.SendTimeout},
+		{"NOTIFY_MAX_ELAPSED", c.Notify.MaxElapsed},
+		{"NOTIFY_INITIAL_INTERVAL", c.Notify.InitialInterval},
+		{"NOTIFY_FINGERPRINT_WINDOW", c.Notify.FingerprintWindow},
+	} {
+		found.unless(
+			limit.value >= shortestTime,
+			fmt.Sprintf("%s must be at least %s", limit.name, shortestTime),
 		)
 	}
+	found.unless(
+		c.Server.RequestTimeout < c.Server.WriteTimeout,
+		"server.request_timeout must be shorter than server.write_timeout",
+	)
+	found.unless(
+		c.Notify.RetentionInterval == 0 ||
+			c.Notify.RetentionInterval >= shortestTime,
+		"NOTIFY_RETENTION_INTERVAL must be 0 or at least "+
+			shortestTime.String(),
+	)
+}
 
-	if c.Notify.SendTimeout <= 0 {
-		return fmt.Errorf("NOTIFY_SEND_TIMEOUT must be positive")
+func (found *complaints) checkAddresses(c *Config) {
+	const (
+		host       = " must be a name or an IP address, without a port"
+		port       = " must be from 1 to 65535"
+		webAddress = " must be an address like https://canary.example.com"
+	)
+	found.unless(
+		isDatabaseAddress(c.Database.URL),
+		"DATABASE_URL must be an address like "+
+			"postgres://user:password@host:5432/name, "+
+			"and a file that it names must be readable",
+	)
+	found.unless(
+		isRedisAddress(c.Redis.URL),
+		"REDIS_URL must be an address like redis://host:6379/0",
+	)
+	found.unless(c.Server.Host == "" || isHost(c.Server.Host), "HOST"+host)
+	found.unless(isPort(c.Server.Port), "PORT"+port)
+	found.unless(
+		!slices.ContainsFunc(c.Server.TrustedProxyCIDRs, isNoNetwork),
+		"TRUSTED_PROXY_CIDRS must be networks like 172.16.0.0/12",
+	)
+	found.unless(isWebAddress(c.Canary.BaseURL), "PUBLIC_BASE_URL"+webAddress)
+	found.unless(
+		isWebAddress(c.Canary.ManageURL), "CANARY_MANAGE_URL"+webAddress,
+	)
+	found.unless(
+		isWebAddress(c.Notify.TelegramAPIBase),
+		"NOTIFY_TELEGRAM_API_BASE"+webAddress,
+	)
+	found.unless(
+		isListenAddress(c.MySQL.Addr),
+		"MYSQL_FAKE_ADDR must be an address with a port, like 0.0.0.0:3306",
+	)
+	found.unless(isHost(c.MySQL.PublicHost), "MYSQL_PUBLIC_HOST"+host)
+	found.unless(isPort(c.MySQL.PublicPort), "MYSQL_PUBLIC_PORT"+port)
+}
+
+func (found *complaints) checkTracing(c *Config) {
+	found.unless(
+		c.Otel.SampleRate >= 0 && c.Otel.SampleRate <= 1,
+		"OTEL_SAMPLE_RATE must be from 0 to 1",
+	)
+	if !c.Otel.Enabled {
+		return
 	}
+	found.unless(
+		isCollector(c.Otel.Endpoint),
+		"OTEL_ENABLED needs OTEL_EXPORTER_OTLP_ENDPOINT, "+
+			"as host:port or as a URL",
+	)
+	found.unless(
+		!c.IsProduction() || !c.Otel.Insecure,
+		"OTEL_INSECURE must be false in production",
+	)
+}
 
-	return nil
+func isDatabaseAddress(address string) bool {
+	_, err := pgx.ParseConfig(address)
+	return address != "" && err == nil
+}
+
+func isRedisAddress(address string) bool {
+	_, err := redis.ParseURL(address)
+	return err == nil
+}
+
+func isPort(port int) bool {
+	return port > 0 && port <= math.MaxUint16
+}
+
+func isNoNetwork(cidr string) bool {
+	_, err := netip.ParsePrefix(cidr)
+	return err != nil
+}
+
+func isHost(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err == nil || host != "" && !strings.ContainsAny(host, ":/@ ")
+}
+
+func isWebAddress(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") &&
+		u.Hostname() != "" && u.RawQuery == "" && u.Fragment == ""
+}
+
+func isCollector(endpoint string) bool {
+	if strings.Contains(endpoint, "://") {
+		return isWebAddress(endpoint)
+	}
+	host, ok := cutPort(endpoint)
+	return ok && isHost(host)
+}
+
+func isListenAddress(address string) bool {
+	host, ok := cutPort(address)
+	return ok && (host == "" || isHost(host))
+}
+
+func cutPort(address string) (host string, ok bool) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", false
+	}
+	number, err := strconv.Atoi(port)
+	return host, err == nil && isPort(number)
 }
 
 func (c *Config) IsProduction() bool {
-	return c.App.Environment == "production"
-}
-
-func (c *Config) IsDevelopment() bool {
-	return c.App.Environment == "development"
+	return c.App.Environment == environmentProduction
 }
 
 func (s *ServerConfig) Address() string {
-	return fmt.Sprintf("%s:%d", s.Host, s.Port)
+	return net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
 }

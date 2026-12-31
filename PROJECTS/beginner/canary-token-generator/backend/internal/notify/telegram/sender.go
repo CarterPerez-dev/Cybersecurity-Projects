@@ -68,7 +68,6 @@ var (
 type Config struct {
 	APIBase         string
 	ManageURL       string
-	HTTPClient      *http.Client
 	MaxTries        uint
 	MaxElapsed      time.Duration
 	InitialInterval time.Duration
@@ -88,10 +87,6 @@ func WithInitialInterval(d time.Duration) Option {
 	return func(c *Config) { c.InitialInterval = d }
 }
 
-func WithHTTPClient(client *http.Client) Option {
-	return func(c *Config) { c.HTTPClient = client }
-}
-
 type Sender struct {
 	apiBase         string
 	manageURL       string
@@ -108,9 +103,6 @@ func NewSender(cfg Config, opts ...Option) *Sender {
 	if cfg.APIBase == "" {
 		cfg.APIBase = defaultAPIBase
 	}
-	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = defaultHTTPClient()
-	}
 	if cfg.MaxTries == 0 {
 		cfg.MaxTries = defaultMaxTries
 	}
@@ -123,14 +115,14 @@ func NewSender(cfg Config, opts ...Option) *Sender {
 	return &Sender{
 		apiBase:         strings.TrimRight(cfg.APIBase, "/"),
 		manageURL:       strings.TrimRight(cfg.ManageURL, "/"),
-		httpClient:      cfg.HTTPClient,
+		httpClient:      newHTTPClient(),
 		maxTries:        cfg.MaxTries,
 		maxElapsed:      cfg.MaxElapsed,
 		initialInterval: cfg.InitialInterval,
 	}
 }
 
-func defaultHTTPClient() *http.Client {
+func newHTTPClient() *http.Client {
 	dialer := &net.Dialer{Timeout: defaultDialTimeout}
 	return &http.Client{
 		Timeout: defaultOverallTimeout,

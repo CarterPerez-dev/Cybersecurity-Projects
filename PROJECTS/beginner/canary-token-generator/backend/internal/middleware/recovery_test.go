@@ -6,12 +6,13 @@ Tests for Recovery, with handlers that panic and one that does not
 
 Tests:
   A panic becomes a 500 with a JSON error, and its text is in the log
-  The log has the request ID
+  The log has the request ID and the route, but not the ID in the path
   Without a panic the answer stays as it is
 
 Connects to:
   recovery.go - the code under test
-  request_id.go - sets the ID
+  request_id.go - sets the request ID
+  logging_test.go - has secretRoutes()
 */
 
 package middleware_test
@@ -24,6 +25,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/middleware"
@@ -94,4 +96,21 @@ func TestRecovery_LogsRequestID(t *testing.T) {
 	chain.ServeHTTP(w, r)
 
 	require.Contains(t, buf.String(), "test-rid-123")
+}
+
+func TestRecovery_NamesTheRouteWithoutTheID(t *testing.T) {
+	var log bytes.Buffer
+	r := chi.NewRouter()
+	r.Use(middleware.Recovery(slog.New(slog.NewTextHandler(&log, nil))))
+	r.Group(secretRoutes(func(http.ResponseWriter, *http.Request) {
+		panic("boom")
+	}))
+
+	r.ServeHTTP(
+		httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodDelete, "/api/m/"+manageID, nil),
+	)
+
+	require.Contains(t, log.String(), "route=/api/m/{link_id} ")
+	require.NotContains(t, log.String(), manageID)
 }

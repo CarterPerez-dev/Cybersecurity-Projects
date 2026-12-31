@@ -5,10 +5,11 @@
 // Manage page, with the state of a token and the log of its hits
 //
 // The number of triggers is the larger of the counter and the stored events,
-// because old events are pruned and a database error can make either one miss a
-// hit. Events stay on the screen when a request fails, unless it is a 404, and
-// another page of them shows up only once it is loaded. Deleting is offered if
-// the API says can_delete, which it does not for the link in an alert.
+// because old events are pruned, and an event that the database refuses is only
+// counted. Events stay on the screen when a request fails, unless it is a 404,
+// and another page of them shows up only once it is loaded. If there are none to
+// show yet, the page says what went wrong. Deleting is offered if the API says
+// can_delete, which it does not for the link in an alert.
 //
 // Key components:
 //   Component - The page, under the name that React Router looks for
@@ -43,11 +44,17 @@ import {
   StripItem,
 } from '@/components'
 import { ApiError, ApiErrorCode } from '@/core/api'
-import { GEO_CREDIT, MANAGE_COPY } from './copy'
+import { ERROR_HEADLINE, GEO_CREDIT, MANAGE_COPY } from './copy'
 import { EventRow } from './event-row'
 import styles from './manage.module.scss'
 
 const PAGE_SIZE = 20
+
+const OFFLINE = new ApiError(
+  'the browser is offline',
+  ApiErrorCode.NETWORK_ERROR,
+  0
+)
 
 export function Component(): React.ReactElement {
   const params = useParams()
@@ -67,13 +74,18 @@ export function Component(): React.ReactElement {
     return <ManageNotFound />
   }
   if (query.isLoading) {
-    return <ManageLoading />
+    return <ManageLoading failure={query.failureReason} />
   }
   if (isNotFound(query.error) || isNotFound(loadPage.error)) {
     return <ManageNotFound />
   }
   if (!query.data) {
-    return <ManageError onRetry={() => query.refetch()} />
+    return (
+      <ManageError
+        error={query.error ?? OFFLINE}
+        onRetry={() => query.refetch()}
+      />
+    )
   }
 
   return (
@@ -294,7 +306,9 @@ function EventLogSection({
   return (
     <section className={styles.eventLog}>
       <header className={styles.eventLogHead}>
-        <span className={styles.eventLogIndex}>06 / EVENT LOG</span>
+        <span className={styles.eventLogIndex}>
+          06 / {MANAGE_COPY.EVENT_LOG_TITLE}
+        </span>
         <span className={styles.eventLogRule} aria-hidden="true" />
         <span className={styles.eventLogCount}>
           {events.length} {events.length === 1 ? 'entry' : 'entries'}
@@ -394,14 +408,27 @@ function DeleteSection({
   )
 }
 
-function ManageLoading(): React.ReactElement {
+type ManageLoadingProps = {
+  failure: ApiError | null
+}
+
+function ManageLoading({ failure }: ManageLoadingProps): React.ReactElement {
   return (
     <div className={styles.page}>
       <Strip>
         <StripItem label="FIELD STATION">canary</StripItem>
         <StripItem label="STATUS">loading dossier…</StripItem>
       </Strip>
-      <div className={styles.statusBlock}>fetching specimen record…</div>
+      <div className={styles.statusBlock}>
+        {failure ? (
+          <>
+            <p>{failure.getUserMessage()}</p>
+            <p>{MANAGE_COPY.LOADING_AGAIN}</p>
+          </>
+        ) : (
+          MANAGE_COPY.LOADING
+        )}
+      </div>
     </div>
   )
 }
@@ -428,22 +455,27 @@ function ManageNotFound(): React.ReactElement {
 }
 
 type ManageErrorProps = {
+  error: ApiError
   onRetry: () => void
 }
 
-function ManageError({ onRetry }: ManageErrorProps): React.ReactElement {
+function ManageError({ error, onRetry }: ManageErrorProps): React.ReactElement {
   return (
     <div className={styles.page}>
       <Strip>
         <StripItem label="FIELD STATION">canary</StripItem>
         <StripItem label="STATUS" inverted>
-          archive offline
+          no dossier
         </StripItem>
       </Strip>
       <header className={styles.hero}>
-        <p className={styles.heroIndex}>5xx · ARCHIVE</p>
-        <h1 className={styles.headline}>{MANAGE_COPY.ERROR_HEADLINE}</h1>
-        <p className={styles.purpose}>{MANAGE_COPY.ERROR_BODY}</p>
+        <p className={styles.heroIndex}>
+          {error.statusCode || 'NO ANSWER'} · ARCHIVE
+        </p>
+        <h1 className={styles.headline}>
+          {ERROR_HEADLINE[error.code] ?? MANAGE_COPY.ERROR_HEADLINE}
+        </h1>
+        <p className={styles.purpose}>{error.getUserMessage()}</p>
       </header>
       <div className={styles.heroActions}>
         <Button onClick={onRetry}>Try again</Button>

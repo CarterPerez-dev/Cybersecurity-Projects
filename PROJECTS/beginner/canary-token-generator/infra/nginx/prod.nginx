@@ -4,6 +4,11 @@
 # =============================================================================
 # Production server block: serves built static files
 # Note: SSL handled by Cloudflare, not here
+#
+# The error log is left with emerg, which no request can cause. Every message
+# about a request repeats the whole request line, and that can be the link that
+# deletes a token. The access log still has a 502 for each request that finds no
+# backend, and nginx.prod.conf keeps a log for what concerns nginx as a whole.
 
 server {
     listen 80;
@@ -14,7 +19,7 @@ server {
     index index.html;
 
     access_log /var/log/nginx/access.log main_timed buffer=32k flush=5s;
-    error_log /var/log/nginx/error.log warn;
+    error_log /var/log/nginx/error.log emerg;
 
     # Security headers belong in the locations below that serve files. An
     # add_header up here is lost in every location that has one of its own, and
@@ -80,6 +85,7 @@ server {
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
         add_header Permissions-Policy "geolocation=(), microphone=(), camera=()" always;
+        add_header Content-Security-Policy "default-src 'none'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self'; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
         try_files $uri $uri/ /index.html;
     }
 

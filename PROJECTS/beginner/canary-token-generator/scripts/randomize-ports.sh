@@ -9,12 +9,17 @@
 #   .env.development and dev.compose.yml   nginx and Vite in the dev stack
 # A PUBLIC_BASE_URL of http://localhost:<port> follows its nginx port.
 #
+# A number that stands in one of these files or in compose.yml is drawn again,
+# because it can be the port of MySQL or Jaeger. RANDOM is not read in $(...),
+# where bash seeds it anew, so that the test can choose the seed.
+#
 # sed -i.bak does the same on Linux and macOS. A bare -i does not: the sed of
 # macOS takes the next argument for the suffix of a backup file.
 #
 # Connects to:
 #   justfile - just ports runs it
 #   init.sh - creates the two .env files, which have to be there
+#   ports_test.go - runs it on a copy of the files
 # =============================================================================
 
 set -euo pipefail
@@ -28,9 +33,19 @@ for file in .env .env.development; do
   fi
 done
 
-PROD_NGINX=$((30000 + RANDOM % 10000))
-DEV_NGINX=$((40000 + RANDOM % 10000))
-DEV_FRONTEND=$((50000 + RANDOM % 10000))
+draw() {
+  while
+    PORT=$(($1 + RANDOM % 10000))
+    grep -qw "$PORT" "$DIR"/{.env,.env.development,*compose*.yml}
+  do :; done
+}
+
+draw 30000
+PROD_NGINX=$PORT
+draw 40000
+DEV_NGINX=$PORT
+draw 50000
+DEV_FRONTEND=$PORT
 
 echo "New ports:"
 echo "  prod  nginx:    $PROD_NGINX"

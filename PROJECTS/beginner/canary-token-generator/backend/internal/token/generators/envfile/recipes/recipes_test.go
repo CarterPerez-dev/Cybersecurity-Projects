@@ -6,7 +6,6 @@ Tests for the registry of the recipes and for the random text
 
 Tests:
   Get finds the four recipes by their names, and nothing else
-  AvailableKeys lists the names in alphabetical order
   Each random text keeps to its alphabet
   Of 100 random texts, nearly all are different
   A length of 0 or less gives an empty text, and so does an empty list
@@ -18,6 +17,7 @@ Connects to:
 package recipes_test
 
 import (
+	"encoding/base64"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,11 +40,6 @@ func TestGet_UnknownKeyReturnsFalse(t *testing.T) {
 	require.Nil(t, r)
 }
 
-func TestAvailableKeys_ReturnsSortedSnapshot(t *testing.T) {
-	keys := recipes.AvailableKeys()
-	require.Equal(t, []string{"aws", "db", "github", "stripe"}, keys)
-}
-
 func TestRandomBase32_LengthAndAlphabet(t *testing.T) {
 	const length = 500
 	got := recipes.RandomBase32(length)
@@ -63,16 +58,14 @@ func TestRandomAlnumMixed_LengthAndAlphabet(t *testing.T) {
 	require.Regexp(t, `^[A-Za-z0-9]{50}$`, got)
 }
 
-func TestRandomHexLower_LengthAndAlphabet(t *testing.T) {
-	got := recipes.RandomHexLower(32)
-	require.Len(t, got, 32)
-	require.Regexp(t, `^[0-9a-f]{32}$`, got)
-}
-
 func TestRandomBase64_DecodesToRequestedBytes(t *testing.T) {
-	got := recipes.RandomBase64(30)
-	require.NotEmpty(t, got)
-	require.Regexp(t, `^[A-Za-z0-9+/]+={0,2}$`, got)
+	for _, count := range []int{1, 29, 30, 31} {
+		decoded, err := base64.StdEncoding.DecodeString(
+			recipes.RandomBase64(count),
+		)
+		require.NoError(t, err)
+		require.Len(t, decoded, count)
+	}
 }
 
 func TestRandomBase64_ZeroReturnsEmpty(t *testing.T) {

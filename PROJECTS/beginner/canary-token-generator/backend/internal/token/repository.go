@@ -16,7 +16,8 @@ Key exports:
 
 Connects to:
   service.go - calls it through ServiceRepository
-  service.go (event) - counts hits with IncrementTriggerCount()
+  service.go (event) - counts a hit with IncrementTriggerCount() if its event
+    cannot be stored, because storing one counts it already
   handler.go (admin) - lists, counts and mutes tokens
 */
 

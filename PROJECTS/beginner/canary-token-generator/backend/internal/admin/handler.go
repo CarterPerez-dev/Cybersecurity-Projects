@@ -7,7 +7,8 @@ Admin API for the operator, with statistics, a list of all tokens and muting
 None of these handlers checks who is asking. main.go puts OperatorBearer in
 front of them, and leaves the routes out if OPERATOR_TOKEN is not set. Hits on a
 disabled token are still recorded, but nobody is alerted. A page of the list has
-50 tokens, or as many as the request asks for, up to 100.
+50 tokens, or as many as the request asks for, up to 100. If Postgres does not
+answer, the answer is a 503.
 
 Key exports:
   Handler, NewHandler - The four routes below /api/admin
@@ -17,6 +18,7 @@ Connects to:
   main.go (canary) - creates the handler and mounts its routes
   repository.go (token), repository.go (event) - implement the two repositories
   service.go (token) - builds the links to a token
+  database.go - CanWorkLater() decides between 500 and 503
 */
 
 package admin
@@ -32,6 +34,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/core"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 )
 
@@ -50,10 +53,12 @@ const (
 	errorCodeNotFound      = "NOT_FOUND"
 	errorCodeBadParam      = "BAD_PARAM"
 	errorCodeInternalError = "INTERNAL_ERROR"
+	errorCodeUnavailable   = "SERVICE_UNAVAILABLE"
 
 	respMessageNotFound      = "not found"
 	respMessageBadOffset     = "invalid offset"
 	respMessageInternalError = "internal server error"
+	respMessageDatabaseAway  = "the database does not answer, try again later"
 )
 
 type TokenRepository interface {
@@ -110,25 +115,25 @@ func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
 	tokensCount, err := h.tokens.CountAll(ctx)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "admin: count tokens", "error", err)
-		h.writeInternal(w)
+		h.writeFailure(w, err)
 		return
 	}
 	eventsCount, err := h.events.CountAll(ctx)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "admin: count events", "error", err)
-		h.writeInternal(w)
+		h.writeFailure(w, err)
 		return
 	}
 	byType, err := h.tokens.CountByType(ctx)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "admin: count by type", "error", err)
-		h.writeInternal(w)
+		h.writeFailure(w, err)
 		return
 	}
 	byChannel, err := h.tokens.CountByAlertChannel(ctx)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "admin: count by channel", "error", err)
-		h.writeInternal(w)
+		h.writeFailure(w, err)
 		return
 	}
 
@@ -159,14 +164,14 @@ func (h *Handler) ListTokens(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		h.logger.ErrorContext(ctx, "admin: list tokens", "error", err)
-		h.writeInternal(w)
+		h.writeFailure(w, err)
 		return
 	}
 
 	total, err := h.tokens.CountAll(ctx)
 	if err != nil {
 		h.logger.ErrorContext(ctx, "admin: count tokens", "error", err)
-		h.writeInternal(w)
+		h.writeFailure(w, err)
 		return
 	}
 
@@ -222,7 +227,7 @@ func (h *Handler) setEnabled(
 		}
 		h.logger.ErrorContext(r.Context(), "admin: set token enabled",
 			"error", err, "token_id", id, "enabled", enabled)
-		h.writeInternal(w)
+		h.writeFailure(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -267,7 +272,13 @@ func (h *Handler) writeJSON(
 	}
 }
 
-func (h *Handler) writeInternal(w http.ResponseWriter) {
+func (h *Handler) writeFailure(w http.ResponseWriter, err error) {
+	if core.CanWorkLater(err) {
+		h.writeJSON(w, http.StatusServiceUnavailable, envelopeError(
+			errorCodeUnavailable, respMessageDatabaseAway,
+		))
+		return
+	}
 	h.writeJSON(w, http.StatusInternalServerError, envelopeError(
 		errorCodeInternalError, respMessageInternalError,
 	))

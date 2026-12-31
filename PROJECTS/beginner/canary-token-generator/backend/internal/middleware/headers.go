@@ -4,9 +4,12 @@ headers.go
 
 Security headers for all answers of the backend, and CORS for the API
 
-In production there is HSTS as well, and the policy forbids inline scripts and
-eval. The pages of the frontend get their headers from nginx. CORS answers every
-OPTIONS request by itself, but only allows the origins that are in config.yaml.
+The backend answers with data and pictures, so its policy lets an answer load
+nothing at all. Only inline styles are allowed, because a browser that opens a
+picture builds a page around it with some. The page of a slowredirect token has
+a policy of its own, and the pages of the frontend get theirs from nginx. In
+production there is HSTS as well. CORS answers every OPTIONS request by itself,
+but only allows the origins that are in config.yaml.
 
 Key exports:
   SecurityHeaders - Adds the headers to every answer
@@ -16,7 +19,7 @@ Connects to:
   main.go (canary) - mounts SecurityHeaders everywhere, and CORS below /api
   config.go - CORSConfig has the origins, methods and headers
   prod.nginx - has the headers for the pages
-  generator.go (slowredirect) - sends a policy of its own with its page
+  generator.go (slowredirect) - replaces the policy for its page
 */
 
 package middleware
@@ -28,6 +31,9 @@ import (
 
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/config"
 )
+
+const loadNothing = "default-src 'none'; style-src 'unsafe-inline'; " +
+	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 func SecurityHeaders(isProduction bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -50,32 +56,11 @@ func SecurityHeaders(isProduction bool) func(http.Handler) http.Handler {
 				)
 			}
 
-			h.Set("Content-Security-Policy", buildCSP(isProduction))
+			h.Set("Content-Security-Policy", loadNothing)
 
 			next.ServeHTTP(w, r)
 		})
 	}
-}
-
-func buildCSP(isProduction bool) string {
-	directives := []string{
-		"default-src 'self'",
-		"script-src 'self' https://challenges.cloudflare.com",
-		"style-src 'self' 'unsafe-inline'",
-		"img-src 'self' data: https:",
-		"font-src 'self'",
-		"connect-src 'self' https://challenges.cloudflare.com",
-		"frame-src https://challenges.cloudflare.com",
-		"frame-ancestors 'none'",
-		"base-uri 'self'",
-		"form-action 'self'",
-	}
-
-	if !isProduction {
-		directives[1] = "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com"
-	}
-
-	return strings.Join(directives, "; ")
 }
 
 func CORS(cfg config.CORSConfig) func(http.Handler) http.Handler {

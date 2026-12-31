@@ -225,7 +225,6 @@
     background-color: $paper-deep;
     border-color: $rule-soft;
     border-style: dashed;
-    opacity: 0.55;
 
     &:hover {
       background-color: $paper-deep;
@@ -233,8 +232,7 @@
 
     .typeIndex,
     .typeName,
-    .typeCode,
-    .typeBlurb {
+    .typeCode {
       color: $ink-mute;
     }
 
@@ -309,7 +307,8 @@
 }
 
 .errorBlock,
-.statusBlock {
+.statusBlock,
+.failure {
   padding: $space-4;
   border: $hairline solid $rule;
   background-color: $paper-deep;
@@ -319,9 +318,18 @@
   color: $ink-soft;
 }
 
-.errorBlock {
+.errorBlock,
+.failure {
   border-color: $alarm;
   color: $alarm-deep;
+}
+
+.failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-3;
 }
 
 .channelToggle {
@@ -394,6 +402,11 @@
   padding: 0;
   margin: 0;
   min-inline-size: 0;
+
+  &[data-invalid='true'] {
+    outline: $hairline solid $alarm;
+    outline-offset: $space-2;
+  }
 
   @include breakpoint-up('sm') {
     grid-template-columns: repeat(4, 1fr);

@@ -33,6 +33,7 @@ var routableMethods = []string{
 	http.MethodPost,
 	http.MethodPut,
 	http.MethodTrace,
+	"QUERY",
 }
 
 func AnyMethod(next http.Handler) http.Handler {

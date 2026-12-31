@@ -7,17 +7,18 @@
 // useManageToken asks again every 30 seconds while the page is in view. With
 // useLoadManagePage another page of events is cached before it is shown. That
 // one is a mutation although it changes nothing, so that a button can show it
-// is running and its failure becomes a toast. useDeleteToken.ts drops what is
-// cached here, so MANAGE_KEY_PREFIX has to be the same there.
+// is running and its failure becomes a toast.
 //
 // Key exports:
 //   useManageToken - The token, with the events at a cursor
 //   useLoadManagePage - The events at another cursor, loaded or from the cache
+//   managePath, manageQueryKey - Where a token is, in the API and in the cache
 //
 // Connects to:
 //   index.tsx (manage) - shows the token and turns the pages
 //   client.ts, event.ts - send the request, and have the schema of the answer
 //   query.config.ts - has the strategy frequent, and shows the toast
+//   useDeleteToken.ts - deletes the token in both places
 // ===================
 
 import {
@@ -30,8 +31,11 @@ import { QUERY_STRATEGIES } from '@/core/api'
 import { apiGet } from '../client'
 import { type ManageResponse, manageResponseSchema } from '../types/event'
 
-const MANAGE_PATH_PREFIX = '/m/'
-const MANAGE_KEY_PREFIX = ['canary', 'manage'] as const
+export const managePath = (manageId: string): string =>
+  `/m/${encodeURIComponent(manageId)}`
+
+export const manageQueryKey = (manageId: string) =>
+  ['canary', 'manage', manageId] as const
 
 export type UseManageTokenParams = {
   cursor?: string
@@ -54,12 +58,10 @@ function buildSearch(params: UseManageTokenParams | undefined): string {
 }
 
 function manageTokenQuery(manageId: string, params?: UseManageTokenParams) {
-  const search = buildSearch(params)
-  const path = `${MANAGE_PATH_PREFIX}${encodeURIComponent(manageId)}${search}`
+  const path = managePath(manageId) + buildSearch(params)
   return queryOptions({
     queryKey: [
-      ...MANAGE_KEY_PREFIX,
-      manageId,
+      ...manageQueryKey(manageId),
       params?.cursor ?? null,
       params?.limit ?? null,
     ],

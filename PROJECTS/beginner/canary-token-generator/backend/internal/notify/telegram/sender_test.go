@@ -328,9 +328,10 @@ func TestSender_Send_PermanentOn4xx(t *testing.T) {
 
 func TestSender_Send_ErrorsHideTheBotToken(t *testing.T) {
 	t.Parallel()
-	const secret = "SECRETKEY"
-	unreachable := httptest.NewServer(http.NotFoundHandler())
-	unreachable.Close()
+	const (
+		secret      = "SECRETKEY"
+		unreachable = "http://127.0.0.1:1"
+	)
 	answering := func(page string) string {
 		srv, _ := newCaptureServer(
 			t,
@@ -346,13 +347,13 @@ func TestSender_Send_ErrorsHideTheBotToken(t *testing.T) {
 	cases := []struct{ name, apiBase, bot, stillSays string }{
 		{
 			"Telegram is unreachable",
-			unreachable.URL,
+			unreachable,
 			"111222:" + secret,
 			"connection refused",
 		},
 		{
 			"token that does not fit in a URL",
-			unreachable.URL,
+			unreachable,
 			"111222:\n" + secret,
 			"invalid control character",
 		},

@@ -4,6 +4,9 @@
 # =============================================================================
 # Cloudflare Tunnel for production remote access
 # Usage: docker compose -f compose.yml -f cloudflared.compose.yml up -d
+#
+# The tunnel speaks HTTP/2. Over QUIC, its default, cloudflared logs the address
+# of every request that fails, and that can be the link that deletes a token.
 # =============================================================================
 
 services:
@@ -16,6 +19,8 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: canary-token-generator-tunnel
     command: tunnel run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    environment:
+      - TUNNEL_TRANSPORT_PROTOCOL=http2
     networks:
       - app
     depends_on:

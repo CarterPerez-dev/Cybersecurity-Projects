@@ -5,9 +5,9 @@ types.go
 The two interfaces that the notification service calls
 
 When an alert fails, a sender returns the answer of the receiver in the error
-and never logs it. That text can repeat a bot token or a webhook URL, and
-dispatch (service.go) hides the longer parts of the token, the path and the
-query before it logs the error. The rule for that is in secrets.go.
+and never logs it. That text can repeat a bot token, a webhook URL or the link
+in the alert, and dispatch (service.go) hides their parts before it logs the
+error. The rule for that is in secrets.go.
 
 Key exports:
   Sender - One alert channel
@@ -15,7 +15,8 @@ Key exports:
 
 Connects to:
   sender.go (telegram), sender.go (webhook) - implement Sender
-  repository.go (event) - implements StatusWriter
+  main.go (canary) - implements StatusWriter, also for an event that is not
+    stored yet
   service.go - calls both
 */
 
@@ -40,7 +41,7 @@ type Sender interface {
 type StatusWriter interface {
 	UpdateNotifyStatus(
 		ctx context.Context,
-		eventID int64,
+		evt *event.Event,
 		status event.NotifyStatus,
 		sentAt *time.Time,
 	) error

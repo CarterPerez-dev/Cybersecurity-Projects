@@ -5,13 +5,19 @@ handler_test.go
 Tests for the handlers, with fakes for storage, events and generators
 
 Tests:
-  A refused request is a 400, a failing database a 500 and a line in the log
+  A type that cannot be made is listed with the reason, and refused with it
+  A refused request is a 400 that names the field, and a query that Postgres
+    refuses is a 500
+  If Postgres does not answer, the API says so with a 503
   Answers have their times in UTC, and no trigger URL for a mysql token
   A hit is recorded for every method and path, also after the client hung up
   An unknown ID, a failing generator and a hanging database all give the GIF
+  A hit during an outage is looked up again later, with all that was in it
+  A hit has the time of its request, however long the lookup takes
   Only JSON objects count as a fingerprint, and only up to a few kilobytes
-  The manage page gets its events in pages, and a failed query is a 500
+  The manage page gets its events in pages
   The link in an alert opens the page but cannot delete the token
+  No line in the log has the link to the manage page
 
 Connects to:
   handler.go, dto.go - the code under test
@@ -26,10 +32,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -41,6 +48,7 @@ import (
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/event"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators"
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/envfile"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/token/generators/pixel"
 )
 
@@ -70,9 +78,24 @@ func (g *triggerGen) Trigger(
 	return g.evt, g.resp, g.triggerErr
 }
 
+type hitForLater struct {
+	tokenID, sourceIP string
+	at                time.Time
+	find              token.FindHit
+}
+
 type recordingEvents struct {
 	tokens []*token.Token
 	events []*event.Event
+	later  []hitForLater
+}
+
+func (r *recordingEvents) RecordLater(
+	tokenID, sourceIP string,
+	at time.Time,
+	find token.FindHit,
+) {
+	r.later = append(r.later, hitForLater{tokenID, sourceIP, at, find})
 }
 
 func (r *recordingEvents) Record(
@@ -117,14 +140,18 @@ func newWebbugHandler(
 		nil,
 		nil,
 		quietHandlerLogger(),
-		false,
+		nil,
 	), repo, rec
 }
 
-func TestGetTypes_Returns7Types(t *testing.T) {
+func TestGetTypes_ListsAllSevenAndWhyOneCannotBeMade(t *testing.T) {
+	const reason = "no room for the address"
 	svc := token.NewService(newFakeRepo(), token.MapRegistry{},
 		token.ServiceConfig{BaseURL: "https://x.test"})
-	h := token.NewHandler(svc, nil, nil, nil, nil, quietHandlerLogger(), false)
+	h := token.NewHandler(
+		svc, nil, nil, nil, nil, quietHandlerLogger(),
+		map[token.Type]string{token.TypePDF: reason},
+	)
 
 	r := chi.NewRouter()
 	h.RegisterAPIRoutes(r)
@@ -140,6 +167,15 @@ func TestGetTypes_Returns7Types(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
 	require.True(t, body.Success)
 	require.Len(t, body.Data, 7)
+	for _, offered := range body.Data {
+		if offered.Type == token.TypePDF {
+			require.False(t, offered.Enabled)
+			require.Equal(t, reason, offered.DisabledReason)
+			continue
+		}
+		require.True(t, offered.Enabled, offered.Type)
+		require.Empty(t, offered.DisabledReason, offered.Type)
+	}
 }
 
 func TestCreateToken_HappyPath(t *testing.T) {
@@ -246,7 +282,7 @@ func TestCreateToken_RefusedWebhookURLIsABadRequest(t *testing.T) {
 			},
 		},
 	)
-	h := token.NewHandler(svc, nil, nil, nil, nil, quietHandlerLogger(), false)
+	h := token.NewHandler(svc, nil, nil, nil, nil, quietHandlerLogger(), nil)
 
 	w := postToken(t, h, `{"type":"webbug","alert_channel":"webhook",`+
 		`"webhook_url":"https://intranet.example/hook"}`)
@@ -258,6 +294,62 @@ func TestCreateToken_RefusedWebhookURLIsABadRequest(t *testing.T) {
 	require.Empty(t, repo.inserted)
 }
 
+func TestCreateToken_SaysWhichFieldIsWrong(t *testing.T) {
+	const telegram = `"alert_channel":"telegram","telegram_bot":"1:A",` +
+		`"telegram_chat":"2"`
+	h := token.NewHandler(
+		token.NewService(
+			newFakeRepo(),
+			token.MapRegistry{token.TypeWebbug: &triggerGen{}},
+			token.ServiceConfig{
+				ValidateWebhook: func(context.Context, string) error {
+					return errors.New("not public")
+				},
+			},
+		),
+		nil, nil, nil, nil, quietHandlerLogger(), nil,
+	)
+	webhook := func(url string) string {
+		return `{"type":"webbug","alert_channel":"webhook",` +
+			`"webhook_url":"` + url + `"}`
+	}
+	for _, tc := range []struct{ field, body string }{
+		{"webhook_url", webhook("https://intranet.example/hook")},
+		{"webhook_url", webhook("https://example.com/100%off")},
+		{"webhook_url", webhook("https:///hooks.example.com/abc")},
+		{
+			"metadata.destination_url",
+			`{"type":"slowredirect",` + telegram +
+				`,"metadata":{"destination_url":"javascript:alert(1)"}}`,
+		},
+		{
+			"metadata.include_keys",
+			`{"type":"envfile",` + telegram + `,"metadata":{"include_keys":[]}}`,
+		},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			w := postToken(t, h, tc.body)
+
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			var answer struct {
+				Error struct {
+					Code    string            `json:"code"`
+					Message string            `json:"message"`
+					Fields  map[string]string `json:"fields"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &answer))
+			require.Equal(t, "VALIDATION_ERROR", answer.Error.Code)
+			require.NotEmpty(t, answer.Error.Message)
+			require.Equal(
+				t,
+				map[string]string{tc.field: answer.Error.Message},
+				answer.Error.Fields,
+			)
+		})
+	}
+}
+
 func TestCreateToken_OnlyDataErrorsAreTheCallersFault(t *testing.T) {
 	for name, tc := range map[string]struct {
 		insertErr error
@@ -267,11 +359,17 @@ func TestCreateToken_OnlyDataErrorsAreTheCallersFault(t *testing.T) {
 		"value Postgres refuses": {
 			&pgconn.PgError{Code: "22021"}, http.StatusBadRequest, false,
 		},
+		"column is missing": {
+			&pgconn.PgError{Code: "42703"}, http.StatusInternalServerError, true,
+		},
 		"disk is full": {
-			&pgconn.PgError{Code: "53100"}, http.StatusInternalServerError, true,
+			&pgconn.PgError{Code: "53100"}, http.StatusServiceUnavailable, true,
 		},
 		"connection is gone": {
-			io.ErrUnexpectedEOF, http.StatusInternalServerError, true,
+			io.ErrUnexpectedEOF, http.StatusServiceUnavailable, true,
+		},
+		"no answer in time": {
+			context.DeadlineExceeded, http.StatusServiceUnavailable, true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -285,7 +383,7 @@ func TestCreateToken_OnlyDataErrorsAreTheCallersFault(t *testing.T) {
 			var log strings.Builder
 			h := token.NewHandler(
 				svc, nil, nil, nil, nil,
-				slog.New(slog.NewTextHandler(&log, nil)), false,
+				slog.New(slog.NewTextHandler(&log, nil)), nil,
 			)
 
 			w := postToken(t, h, `{"type":"webbug","alert_channel":"webhook",`+
@@ -299,30 +397,33 @@ func TestCreateToken_OnlyDataErrorsAreTheCallersFault(t *testing.T) {
 	}
 }
 
-func TestCreateToken_MySQLNeedsTheListener(t *testing.T) {
-	const body = `{"type":"mysql","alert_channel":"webhook",` +
-		`"webhook_url":"https://example.com/h"}`
-	for _, listening := range []bool{false, true} {
-		t.Run(strconv.FormatBool(listening), func(t *testing.T) {
+func TestCreateToken_RefusesOnlyADisabledTypeAndSaysWhy(t *testing.T) {
+	const reason = "nothing listens"
+	for kind, want := range map[token.Type]int{
+		token.TypeMySQL:  http.StatusBadRequest,
+		token.TypeWebbug: http.StatusCreated,
+	} {
+		t.Run(string(kind), func(t *testing.T) {
 			repo := newFakeRepo()
 			svc := token.NewService(
 				repo,
-				token.MapRegistry{token.TypeMySQL: &triggerGen{}},
+				token.MapRegistry{kind: &triggerGen{}},
 				token.ServiceConfig{},
 			)
 			h := token.NewHandler(
-				svc, nil, nil, nil, nil, quietHandlerLogger(), listening,
+				svc, nil, nil, nil, nil, quietHandlerLogger(),
+				map[token.Type]string{token.TypeMySQL: reason},
 			)
 
-			w := postToken(t, h, body)
+			w := postToken(t, h, `{"type":"`+string(kind)+`",`+
+				`"alert_channel":"webhook",`+
+				`"webhook_url":"https://example.com/h"}`)
 
-			if listening {
-				require.Equal(t, http.StatusCreated, w.Code)
-				return
+			require.Equal(t, want, w.Code)
+			if want == http.StatusBadRequest {
+				require.Contains(t, w.Body.String(), reason)
+				require.Empty(t, repo.inserted)
 			}
-			require.Equal(t, http.StatusBadRequest, w.Code)
-			require.Contains(t, w.Body.String(), "MYSQL_FAKE_ENABLED")
-			require.Empty(t, repo.inserted)
 		})
 	}
 }
@@ -494,7 +595,7 @@ func TestTriggerRoutes_FinishAfterTheClientHangsUp(t *testing.T) {
 		token.ServiceConfig{},
 	)
 	h := token.NewHandler(
-		svc, rec, fingerprints, nil, nil, quietHandlerLogger(), false,
+		svc, rec, fingerprints, nil, nil, quietHandlerLogger(), nil,
 	)
 	r := chi.NewRouter()
 	h.RegisterTriggerRoutes(r)
@@ -514,39 +615,166 @@ func TestTriggerRoutes_FinishAfterTheClientHangsUp(t *testing.T) {
 	require.Len(t, fingerprints.bodies, 1)
 }
 
-type hangingRepo struct{ *fakeRepo }
+type slowRepo struct {
+	*fakeRepo
+	takes time.Duration
+}
 
-func (hangingRepo) GetByID(
+func (s slowRepo) GetByID(
 	ctx context.Context,
-	_ string,
+	id string,
 ) (*token.Token, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
+	select {
+	case <-time.After(s.takes):
+		return s.fakeRepo.GetByID(ctx, id)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func hitWhileALookupTakes(
+	t *testing.T,
+	takes time.Duration,
+) (*httptest.ResponseRecorder, *recordingEvents) {
+	t.Helper()
+	const id = "abcdef012345"
+	repo := slowRepo{newFakeRepo(), takes}
+	require.NoError(t, repo.Insert(context.Background(), &token.Token{
+		ID: id, Type: token.TypeEnvfile, Enabled: true,
+	}))
+	svc := token.NewService(
+		repo,
+		token.MapRegistry{token.TypeEnvfile: envfile.New()},
+		token.ServiceConfig{},
+	)
+	rec := &recordingEvents{}
+	h := token.NewHandler(svc, rec, nil, nil, nil, quietHandlerLogger(), nil)
+	r := chi.NewRouter()
+	h.RegisterTriggerRoutes(r)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/c/"+id, nil))
+	return w, rec
 }
 
 func TestHandleTrigger_GivesUpOnADatabaseThatHangs(t *testing.T) {
 	const patience = 5 * time.Second
 	synctest.Test(t, func(t *testing.T) {
-		svc := token.NewService(
-			hangingRepo{newFakeRepo()},
-			token.MapRegistry{},
-			token.ServiceConfig{},
-		)
-		h := token.NewHandler(
-			svc, nil, nil, nil, nil, quietHandlerLogger(), false,
-		)
-		r := chi.NewRouter()
-		h.RegisterTriggerRoutes(r)
 		start := time.Now()
 
-		w := httptest.NewRecorder()
-		r.ServeHTTP(
-			w, httptest.NewRequest(http.MethodGet, "/c/abcdef012345", nil),
-		)
+		w, _ := hitWhileALookupTakes(t, time.Hour)
 
 		requirePixel(t, w)
 		require.Equal(t, patience, time.Since(start))
 	})
+}
+
+func TestHandleTrigger_AHitHasTheTimeOfItsRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		came := time.Now()
+		_, found := hitWhileALookupTakes(t, time.Second)
+		require.Len(t, found.events, 1)
+		require.WithinDuration(t, came, found.events[0].TriggeredAt, 0)
+
+		came = time.Now()
+		_, notFound := hitWhileALookupTakes(t, time.Hour)
+		require.Len(t, notFound.later, 1)
+		require.WithinDuration(t, came, notFound.later[0].at, 0)
+	})
+}
+
+type outageRepo struct {
+	*fakeRepo
+	outage error
+}
+
+func (o *outageRepo) GetByID(
+	ctx context.Context,
+	id string,
+) (*token.Token, error) {
+	if o.outage != nil {
+		return nil, o.outage
+	}
+	return o.fakeRepo.GetByID(ctx, id)
+}
+
+func hitDuring(
+	t *testing.T,
+	outage error,
+	id string,
+) (*outageRepo, *recordingEvents) {
+	t.Helper()
+	repo := &outageRepo{fakeRepo: newFakeRepo(), outage: outage}
+	require.NoError(t, repo.Insert(context.Background(), &token.Token{
+		ID: "abcdef012345", Type: token.TypeEnvfile, Enabled: true,
+	}))
+	svc := token.NewService(
+		repo,
+		token.MapRegistry{token.TypeEnvfile: envfile.New()},
+		token.ServiceConfig{},
+	)
+	rec := &recordingEvents{}
+	h := token.NewHandler(svc, rec, nil, nil, nil, quietHandlerLogger(), nil)
+	r := chi.NewRouter()
+	h.RegisterTriggerRoutes(r)
+	hit, hangUp := context.WithCancel(context.Background())
+	req := httptest.NewRequestWithContext(
+		hit, http.MethodPut, "/c/"+id+"/api/v1/series?key=1", nil,
+	)
+	req.RemoteAddr = "203.0.113.9:4711"
+	req.Header.Set("User-Agent", "curl/8.17.0")
+	w := httptest.NewRecorder()
+
+	r.ServeHTTP(w, req)
+
+	hangUp()
+	requirePixel(t, w)
+	require.Empty(t, rec.events)
+	return repo, rec
+}
+
+func TestHandleTrigger_AHitDuringAnOutageIsLookedUpAgain(t *testing.T) {
+	const id = "abcdef012345"
+	outage := io.ErrUnexpectedEOF
+	repo, rec := hitDuring(t, outage, id)
+	require.Len(t, rec.later, 1)
+	later := rec.later[0]
+	require.Equal(t, id, later.tokenID)
+	require.Equal(t, "203.0.113.9", later.sourceIP)
+
+	_, _, err := later.find(context.Background())
+	require.ErrorIs(t, err, outage)
+
+	repo.outage = nil
+	tok, evt, err := later.find(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, id, tok.ID)
+	require.Equal(t, id, evt.TokenID)
+	require.Equal(t, "203.0.113.9", evt.SourceIP)
+	require.Equal(t, "curl/8.17.0", *evt.UserAgent)
+	require.JSONEq(t, `{
+		"request_method": "PUT",
+		"request_path": "/c/`+id+`/api/v1/series",
+		"request_query": "key=1"
+	}`, string(evt.Extra))
+}
+
+func TestHandleTrigger_AnUnknownIDIsNoHitAfterTheOutageEither(t *testing.T) {
+	repo, rec := hitDuring(t, io.ErrUnexpectedEOF, "nonexistent1")
+	require.Len(t, rec.later, 1)
+
+	repo.outage = nil
+	_, evt, err := rec.later[0].find(context.Background())
+
+	require.NoError(t, err)
+	require.Nil(t, evt)
+}
+
+func TestHandleTrigger_AnIDThatPostgresRefusesIsNotLookedUpAgain(
+	t *testing.T,
+) {
+	_, rec := hitDuring(t, &pgconn.PgError{Code: "22021"}, "abcdef012345")
+
+	require.Empty(t, rec.later)
 }
 
 func TestHandleTrigger_DisabledTokenIsRecordedAsMuted(t *testing.T) {
@@ -634,7 +862,7 @@ func postFingerprint(t *testing.T, contentType, body string) []string {
 		newFakeRepo(), token.MapRegistry{}, token.ServiceConfig{},
 	)
 	h := token.NewHandler(
-		svc, nil, captured, nil, nil, quietHandlerLogger(), false,
+		svc, nil, captured, nil, nil, quietHandlerLogger(), nil,
 	)
 	r := chi.NewRouter()
 	h.RegisterTriggerRoutes(r)
@@ -799,7 +1027,7 @@ func exposeArtifactToJSON(a generators.Artifact) token.ArtifactJSON {
 	repo := newFakeRepo()
 	svc := token.NewService(repo, token.MapRegistry{token.TypeWebbug: gen},
 		token.ServiceConfig{BaseURL: "https://x"})
-	h := token.NewHandler(svc, nil, nil, nil, nil, quietHandlerLogger(), false)
+	h := token.NewHandler(svc, nil, nil, nil, nil, quietHandlerLogger(), nil)
 
 	r := chi.NewRouter()
 	h.RegisterAPIRoutes(r)
@@ -878,7 +1106,7 @@ func newManageHandler(
 			eq,
 			dc,
 			quietHandlerLogger(),
-			false,
+			nil,
 		),
 		repo
 }
@@ -955,6 +1183,8 @@ func TestGetManage_HappyPath(t *testing.T) {
 	require.Equal(t, int64(3), resp.Data.EventsSilencedActive)
 }
 
+const unknownLinkID = "00000000-0000-4000-8000-000000000000"
+
 func TestGetManage_404OnUnknownManageID(t *testing.T) {
 	t.Parallel()
 	h, _ := newManageHandler(t, &fakeEventQuery{}, &fakeDedupCounter{})
@@ -965,7 +1195,7 @@ func TestGetManage_404OnUnknownManageID(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(
 		w,
-		httptest.NewRequest(http.MethodGet, "/m/does-not-exist", nil),
+		httptest.NewRequest(http.MethodGet, "/m/"+unknownLinkID, nil),
 	)
 	require.Equal(t, http.StatusNotFound, w.Code)
 	require.Contains(t, w.Body.String(), "NOT_FOUND")
@@ -1039,17 +1269,40 @@ func TestManageRoutes_TheLinkInAnAlertCannotDelete(t *testing.T) {
 	)
 }
 
-func TestGetManage_500WhenTheEventLogIsUnreadable(t *testing.T) {
+func TestGetManage_SaysThatTheEventLogIsUnreadable(t *testing.T) {
 	t.Parallel()
-	queryErr := errors.New("connection reset")
-	cases := map[string]*fakeEventQuery{
-		"listing fails":  {listErr: queryErr, countN: 3},
-		"counting fails": {countErr: queryErr},
-	}
-	for name, eq := range cases {
+	const (
+		internal = `{"success":false,"error":{"code":"INTERNAL_ERROR",
+			"message":"internal server error"}}`
+		away = `{"success":false,"error":{"code":"SERVICE_UNAVAILABLE",
+			"message":"the database does not answer, try again later"}}`
+	)
+	refusal := &pgconn.PgError{Code: "42P01"}
+	for name, tc := range map[string]struct {
+		query  *fakeEventQuery
+		status int
+		body   string
+	}{
+		"listing is refused": {
+			&fakeEventQuery{listErr: refusal, countN: 3},
+			http.StatusInternalServerError, internal,
+		},
+		"counting is refused": {
+			&fakeEventQuery{countErr: refusal},
+			http.StatusInternalServerError, internal,
+		},
+		"listing gets no answer": {
+			&fakeEventQuery{listErr: context.DeadlineExceeded, countN: 3},
+			http.StatusServiceUnavailable, away,
+		},
+		"counting gets no answer": {
+			&fakeEventQuery{countErr: context.DeadlineExceeded},
+			http.StatusServiceUnavailable, away,
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h, repo := newManageHandler(t, eq, &fakeDedupCounter{})
+			h, repo := newManageHandler(t, tc.query, &fakeDedupCounter{})
 			tok := seedToken(t, repo, "99999999-9999-9999-9999-999999999999")
 			r := chi.NewRouter()
 			h.RegisterManageRoutes(r)
@@ -1059,8 +1312,52 @@ func TestGetManage_500WhenTheEventLogIsUnreadable(t *testing.T) {
 				http.MethodGet, "/m/"+tok.ManageID, nil,
 			))
 
-			require.Equal(t, http.StatusInternalServerError, w.Code)
-			require.Contains(t, w.Body.String(), "INTERNAL_ERROR")
+			require.Equal(t, tc.status, w.Code)
+			require.JSONEq(t, tc.body, w.Body.String())
+		})
+	}
+}
+
+type unreachableRepo struct{ *fakeRepo }
+
+var errUnreachable = &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}
+
+func (unreachableRepo) GetByLinkID(
+	context.Context,
+	string,
+) (*token.Token, error) {
+	return nil, errUnreachable
+}
+
+func (unreachableRepo) DeleteByManageID(context.Context, string) error {
+	return errUnreachable
+}
+
+func TestManageRoutes_KeepTheLinkOutOfTheLog(t *testing.T) {
+	t.Parallel()
+	const linkID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			var log strings.Builder
+			svc := token.NewService(
+				unreachableRepo{newFakeRepo()},
+				token.MapRegistry{},
+				token.ServiceConfig{},
+			)
+			h := token.NewHandler(
+				svc, nil, nil, nil, nil,
+				slog.New(slog.NewTextHandler(&log, nil)), nil,
+			)
+			r := chi.NewRouter()
+			h.RegisterManageRoutes(r)
+
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(method, "/m/"+linkID, nil))
+
+			require.Equal(t, http.StatusServiceUnavailable, w.Code)
+			require.Contains(t, log.String(), errUnreachable.Error())
+			require.NotContains(t, log.String(), linkID)
 		})
 	}
 }
@@ -1089,31 +1386,21 @@ func TestGetManage_SilencedCountIsBestEffort(t *testing.T) {
 
 func TestGetManage_400OnBadCursor(t *testing.T) {
 	t.Parallel()
-	h, repo := newManageHandler(t, &fakeEventQuery{}, &fakeDedupCounter{})
+	eq := &fakeEventQuery{}
+	h, repo := newManageHandler(t, eq, &fakeDedupCounter{})
 	tok := seedToken(t, repo, "22222222-2222-2222-2222-222222222222")
 
 	r := chi.NewRouter()
 	h.RegisterManageRoutes(r)
 
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
-		"/m/"+tok.ManageID+"?cursor=notanumber", nil))
-	require.Equal(t, http.StatusBadRequest, w.Code)
-	require.Contains(t, w.Body.String(), "BAD_CURSOR")
-}
-
-func TestGetManage_400OnNegativeCursor(t *testing.T) {
-	t.Parallel()
-	h, repo := newManageHandler(t, &fakeEventQuery{}, &fakeDedupCounter{})
-	tok := seedToken(t, repo, "33333333-3333-3333-3333-333333333333")
-
-	r := chi.NewRouter()
-	h.RegisterManageRoutes(r)
-
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
-		"/m/"+tok.ManageID+"?cursor=-1", nil))
-	require.Equal(t, http.StatusBadRequest, w.Code)
+	for _, cursor := range []string{"notacursor", "42", "-1", "1767139200123456-0"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+			"/m/"+tok.ManageID+"?cursor="+cursor, nil))
+		require.Equal(t, http.StatusBadRequest, w.Code, cursor)
+		require.Contains(t, w.Body.String(), "BAD_CURSOR")
+	}
+	require.Empty(t, eq.lastTokID)
 }
 
 func TestGetManage_PaginationCursorAndHasMore(t *testing.T) {
@@ -1122,11 +1409,15 @@ func TestGetManage_PaginationCursorAndHasMore(t *testing.T) {
 	for i := 20; i > 0; i-- {
 		full = append(full, event.Event{ID: int64(i), SourceIP: "1.1.1.1"})
 	}
+	lastEvent := event.Cursor{
+		TriggeredAt: time.Date(2025, 12, 31, 0, 0, 0, 123456000, time.UTC),
+		ID:          1,
+	}
 	eq := &fakeEventQuery{
 		listResult: event.ListResult{
 			Events:     full,
 			HasMore:    true,
-			NextCursor: 1,
+			NextCursor: lastEvent,
 		},
 		countN: 50,
 	}
@@ -1143,8 +1434,12 @@ func TestGetManage_PaginationCursorAndHasMore(t *testing.T) {
 	resp := decodeManage(t, w.Body.Bytes())
 	require.Len(t, resp.Data.Events, 20)
 	require.True(t, resp.Data.Page.HasMore)
-	require.Equal(t, "1", resp.Data.Page.NextCursor,
-		"cursor is the ID of the last event returned")
+	require.Zero(t, eq.lastOpts.Cursor)
+	require.Equal(t, "1767139200123456-1", resp.Data.Page.NextCursor)
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet,
+		"/m/"+tok.ManageID+"?cursor="+resp.Data.Page.NextCursor, nil))
+	require.Equal(t, lastEvent, eq.lastOpts.Cursor)
 }
 
 func TestGetManage_LimitParamRespected(t *testing.T) {
@@ -1206,7 +1501,7 @@ func TestDeleteManage_404OnUnknownManageID(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(
 		w,
-		httptest.NewRequest(http.MethodDelete, "/m/does-not-exist", nil),
+		httptest.NewRequest(http.MethodDelete, "/m/"+unknownLinkID, nil),
 	)
 	require.Equal(t, http.StatusNotFound, w.Code)
 }

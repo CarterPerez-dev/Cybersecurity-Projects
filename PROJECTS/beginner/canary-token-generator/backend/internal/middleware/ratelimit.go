@@ -4,9 +4,9 @@ ratelimit.go
 
 Limits how many requests a client can send
 
-The counters are in Redis. If Redis fails, the same limits are counted in the
-memory of this process, which no test covers. That cannot fail, so FailOpen
-makes no difference. A client over the limit gets a 429 with Retry-After.
+The counters are in Redis. While Redis is away, the same limits are counted in
+the memory of this process, which forgets a client once its whole budget is
+back. A client over the limit gets a 429 with Retry-After.
 
 Key exports:
   RateLimiter, NewRateLimiter, RateLimitConfig - One limit, as a middleware
@@ -15,8 +15,8 @@ Key exports:
 
 Connects to:
   main.go (canary) - has one limit for /api and two more for new tokens
+  redis.go - its client fails at once while Redis is away
   realip.go - ClientNetwork() tells the clients apart
-  integration_test.go (canary) - tests the limits
 */
 
 package middleware
@@ -26,10 +26,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	redis_rate "github.com/go-redis/redis_rate/v10"
@@ -38,11 +39,8 @@ import (
 )
 
 type RateLimitConfig struct {
-	Limit      redis_rate.Limit
-	KeyFunc    func(*http.Request) string
-	FailOpen   bool
-	BypassFunc func(*http.Request) bool
-	OnLimited  func(http.ResponseWriter, *http.Request, *redis_rate.Result)
+	Limit   redis_rate.Limit
+	KeyFunc func(*http.Request) string
 }
 
 type RateLimiter struct {
@@ -52,46 +50,20 @@ type RateLimiter struct {
 }
 
 func NewRateLimiter(rdb *redis.Client, cfg RateLimitConfig) *RateLimiter {
-	if cfg.KeyFunc == nil {
-		cfg.KeyFunc = KeyByIP
-	}
-
 	return &RateLimiter{
 		limiter:  redis_rate.NewLimiter(rdb),
-		fallback: newLocalLimiter(),
+		fallback: newLocalLimiter(cfg.Limit),
 		config:   cfg,
 	}
 }
 
 func (rl *RateLimiter) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rl.config.BypassFunc != nil && rl.config.BypassFunc(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		key := rl.config.KeyFunc(r)
-		res, err := rl.allow(r.Context(), key)
-		if err != nil {
-			if rl.config.FailOpen {
-				slog.Warn("rate limiter error, failing open",
-					"error", err,
-					"key", key,
-				)
-				next.ServeHTTP(w, r)
-				return
-			}
-			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
-			return
-		}
+		res := rl.allow(r.Context(), rl.config.KeyFunc(r))
 
 		setRateLimitHeaders(w, res, rl.config.Limit)
 
 		if res.Allowed == 0 {
-			if rl.config.OnLimited != nil {
-				rl.config.OnLimited(w, r, res)
-				return
-			}
 			writeRateLimitExceeded(w, res)
 			return
 		}
@@ -103,12 +75,12 @@ func (rl *RateLimiter) Handler(next http.Handler) http.Handler {
 func (rl *RateLimiter) allow(
 	ctx context.Context,
 	key string,
-) (*redis_rate.Result, error) {
+) *redis_rate.Result {
 	res, err := rl.limiter.Allow(ctx, key, rl.config.Limit)
 	if err != nil {
-		return rl.fallback.allow(key, rl.config.Limit)
+		return rl.fallback.allow(key)
 	}
-	return res, nil
+	return res
 }
 
 func KeyByIP(r *http.Request) string {
@@ -137,10 +109,7 @@ func setRateLimitHeaders(
 }
 
 func writeRateLimitExceeded(w http.ResponseWriter, res *redis_rate.Result) {
-	retryAfter := int(res.RetryAfter.Seconds())
-	if retryAfter < 1 {
-		retryAfter = 1
-	}
+	retryAfter := max(1, int(math.Ceil(res.RetryAfter.Seconds())))
 
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	w.Header().Set("Content-Type", "application/json")
@@ -162,93 +131,69 @@ func writeRateLimitExceeded(w http.ResponseWriter, res *redis_rate.Result) {
 	}
 }
 
-type limiterEntry struct {
-	limiter    *rate.Limiter
-	lastAccess atomic.Int64
-}
+const forgetInterval = 5 * time.Minute
 
 type localLimiter struct {
-	limiters sync.Map
+	limit   redis_rate.Limit
+	mu      sync.Mutex
+	budgets map[string]*rate.Limiter
 }
 
-const (
-	cleanupInterval = 5 * time.Minute
-	entryTTL        = 10 * time.Minute
-)
-
-func newLocalLimiter() *localLimiter {
-	l := &localLimiter{}
-	go l.cleanup()
-	return l
-}
-
-func (l *localLimiter) cleanup() {
-	ticker := time.NewTicker(cleanupInterval)
-	defer ticker.Stop()
-
-	for range ticker.C {
-		cutoff := time.Now().Add(-entryTTL).Unix()
-		l.limiters.Range(func(key, value any) bool {
-			entry, ok := value.(*limiterEntry)
-			if ok && entry.lastAccess.Load() < cutoff {
-				l.limiters.Delete(key)
-			}
-			return true
-		})
+func newLocalLimiter(limit redis_rate.Limit) *localLimiter {
+	return &localLimiter{
+		limit:   limit,
+		budgets: make(map[string]*rate.Limiter),
 	}
 }
 
-func (l *localLimiter) allow(
-	key string,
-	limit redis_rate.Limit,
-) (*redis_rate.Result, error) {
-	ratePerSec := float64(limit.Rate) / limit.Period.Seconds()
-	now := time.Now().Unix()
-
-	entryI, loaded := l.limiters.Load(key)
-	if !loaded {
-		newEntry := &limiterEntry{
-			limiter: rate.NewLimiter(
-				rate.Limit(ratePerSec),
-				limit.Burst,
-			),
-		}
-		newEntry.lastAccess.Store(now)
-		entryI, _ = l.limiters.LoadOrStore(key, newEntry)
+func (l *localLimiter) allow(key string) *redis_rate.Result {
+	budget := l.budgetOf(key)
+	allowed := budget.Allow()
+	left := budget.Tokens()
+	res := &redis_rate.Result{
+		Limit:      l.limit,
+		Remaining:  int(left),
+		RetryAfter: -1,
+		ResetAfter: l.timeToEarn(float64(l.limit.Burst) - left),
 	}
-
-	entry, ok := entryI.(*limiterEntry)
-	if !ok {
-		return nil, fmt.Errorf("invalid limiter entry type")
-	}
-	entry.lastAccess.Store(now)
-
-	allowed := entry.limiter.Allow()
-
-	remaining := int(entry.limiter.Tokens())
-	if remaining < 0 {
-		remaining = 0
-	}
-
-	var retryAfter time.Duration
-	if !allowed {
-		retryAfter = time.Duration(float64(time.Second) / ratePerSec)
-	} else {
-		retryAfter = -1
-	}
-
-	allowedInt := 0
 	if allowed {
-		allowedInt = 1
+		res.Allowed = 1
+	} else {
+		res.RetryAfter = l.timeToEarn(1 - left)
 	}
+	return res
+}
 
-	return &redis_rate.Result{
-		Limit:      limit,
-		Allowed:    allowedInt,
-		Remaining:  remaining,
-		RetryAfter: retryAfter,
-		ResetAfter: time.Duration(float64(time.Second) / ratePerSec),
-	}, nil
+func (l *localLimiter) budgetOf(key string) *rate.Limiter {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if budget, ok := l.budgets[key]; ok {
+		return budget
+	}
+	if len(l.budgets) == 0 {
+		time.AfterFunc(forgetInterval, l.forgetWholeBudgets)
+	}
+	perSecond := float64(l.limit.Rate) / l.limit.Period.Seconds()
+	budget := rate.NewLimiter(rate.Limit(perSecond), l.limit.Burst)
+	l.budgets[key] = budget
+	return budget
+}
+
+func (l *localLimiter) forgetWholeBudgets() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	maps.DeleteFunc(l.budgets, func(_ string, budget *rate.Limiter) bool {
+		return budget.Tokens() >= float64(l.limit.Burst)
+	})
+	if len(l.budgets) > 0 {
+		time.AfterFunc(forgetInterval, l.forgetWholeBudgets)
+	}
+}
+
+func (l *localLimiter) timeToEarn(requests float64) time.Duration {
+	return time.Duration(
+		requests / float64(l.limit.Rate) * float64(l.limit.Period),
+	)
 }
 
 func PerWindow(window time.Duration, rate, burst int) redis_rate.Limit {

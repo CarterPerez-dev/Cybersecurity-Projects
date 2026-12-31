@@ -86,7 +86,11 @@ func (s *Service) renew(ctx context.Context, src *source, db *database) {
 		}
 		s.logger.InfoContext(ctx, "geoip download started", "file", path)
 		received, err := s.download(ctx, src, db, month, path)
-		if err == nil || ctx.Err() != nil {
+		if err == nil {
+			s.removeBefore(ctx, db.edition, path)
+			return
+		}
+		if ctx.Err() != nil {
 			return
 		}
 		wait := updateInterval
@@ -132,7 +136,7 @@ func (s *Service) download(
 		return received, errors.Join(err, opened.Close())
 	}
 	s.use(db, path, opened)
-	return received, s.removeBefore(db.edition, path)
+	return received, nil
 }
 
 func (s *Service) fetch(
@@ -183,20 +187,27 @@ func withoutURL(err error) error {
 	return err
 }
 
-func (s *Service) removeBefore(edition, path string) error {
-	files, err := s.filesOf(edition)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, file := range files {
+func (s *Service) removeBefore(ctx context.Context, edition, path string) {
+	entries, err := os.ReadDir(s.dir)
+	for _, file := range s.pathsOf(edition, entries) {
 		if file < path {
-			errs = append(errs, os.Remove(file))
+			err = errors.Join(err, os.Remove(file))
 		}
 	}
-	return errors.Join(errs...)
+	if err != nil {
+		s.logger.WarnContext(ctx, "geoip old file not deleted", "error", err)
+	}
 }
 
-func (s *Service) filesOf(edition string) ([]string, error) {
-	return filepath.Glob(s.pathOf(edition, "????-??"))
+func (s *Service) pathsOf(edition string, entries []os.DirEntry) []string {
+	var paths []string
+	for _, entry := range entries {
+		matches, err := filepath.Match(
+			edition+"-????-??"+extension, entry.Name(),
+		)
+		if err == nil && matches {
+			paths = append(paths, filepath.Join(s.dir, entry.Name()))
+		}
+	}
+	return paths
 }

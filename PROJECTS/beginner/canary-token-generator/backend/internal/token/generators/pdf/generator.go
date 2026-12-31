@@ -12,9 +12,10 @@ are missing, and a longer one is an error. A hit is answered with the 1x1 GIF.
 Key exports:
   Generator, New - Implements token.Generator for pdf tokens
   PlaceholderLength, ErrTriggerURLTooLong - The 76 bytes, and what exceeds them
+  MaxBaseURLLength - What they leave for the base URL
 
 Connects to:
-  registry.go - creates the generator
+  registry.go - creates the generator, and disables pdf if the base URL is longer
   main.go (buildpdftemplate) - writes the template
   handler.go (token) - cuts underscores off the end of a token ID
   pixel.go (token) - PixelResponse() is the answer
@@ -45,6 +46,8 @@ const (
 	placeholderRoot = "HONEY_TRACK_URL_PADDED_TO_FIXED_WIDTH"
 
 	PlaceholderLength = 76
+	MaxBaseURLLength  = PlaceholderLength - len(triggerPathPrefix) -
+		token.IDLength
 
 	padChar = "_"
 

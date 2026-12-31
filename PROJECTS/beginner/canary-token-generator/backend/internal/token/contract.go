@@ -17,7 +17,7 @@ Key exports:
 Connects to:
   generator.go (generators) - repeats the types for the generators
   service.go, handler.go - call Generate() and Trigger()
-  main.go (canary) - passes NotifyInfo() on with every event
+  recorder.go - passes NotifyInfo() on with every event
 */
 
 package token
@@ -52,7 +52,6 @@ type TriggerResponse struct {
 	StatusCode   int
 	ContentType  string
 	Body         []byte
-	RedirectURL  string
 	ExtraHeaders map[string]string
 }
 

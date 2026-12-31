@@ -4,16 +4,17 @@ verifier_test.go
 
 Tests for the verifier, with a test server in place of Cloudflare
 
-fakeRedis never forgets, so nothing tests that a success expires.
-
 Tests:
   Without a secret everybody passes, and with one a blank token is refused
-  A success counts for the same fingerprint, and only if there is a Redis
+  A success counts for the same fingerprint, for five minutes, and only if
+    there is a Redis
+  A Redis that hangs does not hold up the visitor for long
   Three codes of Cloudflare are mistakes of the visitor, and no others
   A server that cannot be reached is no mistake of the visitor either
 
 Connects to:
   verifier.go - the code under test
+  testredis.go - has a Redis that forgets, and that can hang
 */
 
 package turnstile_test
@@ -30,6 +31,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
+	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/testredis"
 	"github.com/CarterPerez-dev/cybersecurity-projects/canary-token-generator/backend/internal/turnstile"
 )
 
@@ -126,6 +128,42 @@ func TestVerifier_SuccessCachesByFingerprint(t *testing.T) {
 		hits.Load(),
 		"cache hit must skip siteverify call",
 	)
+}
+
+func TestVerifier_ASuccessCountsForFiveMinutes(t *testing.T) {
+	t.Parallel()
+	url, hits := startMockSiteverify(t, true, nil)
+	rdb, server := testredis.Start(t)
+	v := turnstile.NewVerifier(turnstile.Config{
+		SecretKey: "secret",
+		VerifyURL: url,
+	}, rdb.Client)
+	askedAfter := func(pause time.Duration) int32 {
+		server.FastForward(pause)
+		require.NoError(t, v.Verify(context.Background(), "tok", "fp"))
+		return hits.Load()
+	}
+
+	require.Equal(t, int32(1), askedAfter(0))
+	require.Equal(t, int32(1), askedAfter(5*time.Minute-time.Second))
+	require.Equal(t, int32(2), askedAfter(time.Second))
+}
+
+func TestVerifier_DoesNotWaitLongForARedisThatHangs(t *testing.T) {
+	t.Parallel()
+	const whatGoRedisWaits = 5 * time.Second
+	url, _ := startMockSiteverify(t, true, nil)
+	rdb, server := testredis.Start(t)
+	v := turnstile.NewVerifier(turnstile.Config{
+		SecretKey: "secret",
+		VerifyURL: url,
+	}, rdb.Client)
+	server.Freeze()
+	start := time.Now()
+
+	require.NoError(t, v.Verify(context.Background(), "tok", "fp"))
+
+	require.Less(t, time.Since(start), whatGoRedisWaits)
 }
 
 func TestVerifier_CacheMissForDifferentFingerprint(t *testing.T) {

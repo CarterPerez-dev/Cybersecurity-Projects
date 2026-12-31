@@ -100,7 +100,7 @@ Each token type relies on a specific behaviour of a specific format or protocol.
 
 **Why a byte-exact substitution:** A PDF is fundamentally a stream of objects with byte-offset cross-references. If you rewrite a string and accidentally change the file length, every offset in the xref table is wrong and most readers will refuse to open the file. The trick: bake a fixed-width placeholder (`HONEY_TRACK_URL_PADDED_TO_FIXED_WIDTH`, 76 bytes) into the template, then replace it with a URL padded with `?p=____...` until it's exactly 76 bytes. Same length, same offsets, file still valid.
 
-**Why 76 bytes:** Long enough to hold `https://canary.example.com/c/abc123xyz789` plus some headroom for longer hostnames. If the operator's `PUBLIC_BASE_URL` makes the URL exceed 76 characters, the generator returns `ErrTriggerURLTooLong` rather than corrupt the file.
+**Why 76 bytes:** Long enough to hold `https://canary.example.com/c/abc123xyz789` plus some headroom for longer hostnames. A `PUBLIC_BASE_URL` of up to 61 characters fits. With a longer one the file could only be corrupted, so the form shows the PDF type as disabled and says why.
 
 **Caveat:** Chrome and Firefox's built-in PDF viewers (PDFium and PDF.js) do not fetch the URL of a page-open action. PDFium runs a `/URI` action only after a click or a key press. So plan for this token type to fire in Adobe Acrobat and Acrobat Reader only. Foxit, macOS Preview, and other readers have not been tested with this template; drill A in [04 - Challenges](04-CHALLENGES.md) is a quick way to check the ones you care about.
 
@@ -141,7 +141,7 @@ The first time the attacker tries to use the `INTERNAL_METRICS_ENDPOINT` — typ
 
 ### 6. Kubeconfig (fake cluster credential)
 
-**Files:** `backend/internal/token/generators/kubeconfig/generator.go`, `handler.go`, template at `template.yaml.tmpl`
+**Files:** `backend/internal/token/generators/kubeconfig/generator.go`, `handler.go`, `apirequest.go`, template at `template.yaml.tmpl`
 
 **Mechanism:** The artifact is a Kubernetes `kubeconfig` YAML file pointing at our server's `/k/{tokenID}` path. The bearer token in the file is `{tokenID}` itself. When the attacker copies the file to their machine and runs `kubectl --kubeconfig=stolen.yaml get pods`, kubectl tries to authenticate against our server. Our wildcard `/k/{tokenID}/*` route catches the request — including the API path kubectl appends — and fires the trigger.
 
@@ -155,11 +155,13 @@ The first time the attacker tries to use the `INTERNAL_METRICS_ENDPOINT` — typ
 
 **Files:** `backend/internal/token/generators/mysql/protocol.go`, `server.go`, `handler.go`, `generator.go`
 
-**Mechanism:** This is the most ambitious token. The artifact is a connection string like `mysql://canary_abc123xyz789@db.your-host.com:33606/internal_db`. When the attacker uses the `mysql` CLI or a programmatic MySQL client to connect, they hit a TCP listener on our server. Our listener speaks the **real** MySQL v10 wire protocol: it sends a `HandshakeV10` packet with server version `5.7.40-log`, reads the client's auth response, and extracts the username. If the name starts with `canary_` (`mysqlUsernamePrefix` in `backend/internal/token/generators/mysql/handler.go`), the rest of it is a token ID, and a hit on that token is recorded. Then the listener replies with a properly formatted ERR packet carrying SQL state `28000` and the standard MySQL error message:
+**Mechanism:** This is the most ambitious token. The artifact is a connection string like `mysql://canary_abc123xyz789@db.your-host.com:33606/internal_db`. When the attacker uses the `mysql` CLI or a programmatic MySQL client to connect, they hit a TCP listener on our server. Our listener speaks the **real** MySQL v10 wire protocol: it sends a `HandshakeV10` packet with server version `5.7.40-log`, reads the client's auth response, and extracts the username. Whatever the name is, the listener replies with a properly formatted ERR packet carrying SQL state `28000` and the standard MySQL error message, and hangs up:
 
 ```
 Access denied for user 'canary_abc123xyz789'@'attacker-ip' (using password: NO)
 ```
+
+Only then does it look at the name. If it starts with `canary_` (`mysqlUsernamePrefix` in `backend/internal/token/generators/mysql/handler.go`), the rest of it is a token ID, and a hit on that token is recorded.
 
 The connection string has no password in it, so a client that uses it unchanged reads `NO`. One that tries a password reads `YES`, as it would on a real server. They'll probably try a few passwords, then give up. Each attempt records an event.
 
@@ -248,7 +250,7 @@ The status, the headers and the body are the same, so the answer doesn't tell th
 | `webbug` | the picture | the 1x1 GIF |
 | `slowredirect` | the HTML page | the 1x1 GIF |
 
-The last two cannot hide. A web bug has to show its picture and a redirect has to redirect, so whoever holds such a URL can compare it with a made-up one and see the difference. A `kubeconfig` hides only under `/k/`, the path that is written in the file: under `/c/` it still answers like Kubernetes, and a made-up ID does not. The timing also gives something away for every type: a real hit is written to Redis and Postgres before the answer goes out, and that takes measurably longer than a lookup that finds nothing.
+The last two cannot hide. A web bug has to show its picture and a redirect has to redirect, so whoever holds such a URL can compare it with a made-up one and see the difference. A `kubeconfig` hides only under `/k/`, the path that is written in the file: under `/c/` it still answers like Kubernetes, and a made-up ID does not. The timing also gives something away for everything that answers over HTTP: a real hit is written to Redis and Postgres before the answer goes out, and that takes measurably longer than a lookup that finds nothing. The MySQL decoy does not have that weakness. It refuses a login first and looks for the token afterwards.
 
 None of this is free for the attacker. The only way to test an ID is to request it, and a request for a real one is a hit.
 

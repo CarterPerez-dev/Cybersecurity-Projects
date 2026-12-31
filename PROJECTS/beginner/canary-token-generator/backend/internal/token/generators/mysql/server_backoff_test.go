@@ -2,16 +2,20 @@
 ©AngelaMos | 2026
 server_backoff_test.go
 
-Tests for the accept loop, with the fake clock of testing/synctest
+Tests for the accept loop, with the fake clock of testing/synctest, and for the
+places it gives out
 
-They belong to the package itself, because serve is not exported. flakyListener
-takes the results of Accept from a list.
+They belong to the package itself, because acceptLogins and places are not
+exported.
+flakyListener takes the results of Accept from a list.
 
 Tests:
   After each failure the loop waits twice as long, up to a second
   A connection in between brings the wait back to 5 ms
   The loop returns once the open logins are done
   The end of the context interrupts a wait
+  Nothing is kept about a network that has left, or everybody who ever
+    connected would cost memory
 
 Connects to:
   server.go - the code under test
@@ -29,6 +33,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestPlaces_KeepNothingAboutWhoHasLeft(t *testing.T) {
+	open := places{heldBy: map[string]int{}}
+	for _, network := range []string{"203.0.113.1", "203.0.113.2"} {
+		require.True(t, open.take(network))
+		open.giveBack(network)
+	}
+	require.Zero(t, open.taken)
+	require.Empty(t, open.heldBy)
+}
 
 type flakyListener struct {
 	net.Listener
@@ -59,7 +73,7 @@ func (hangUp) HandleConnection(_ context.Context, conn net.Conn) {
 	}
 }
 
-func TestServe_WaitsLongerAfterEachAcceptError(t *testing.T) {
+func TestAcceptLogins_WaitsLongerAfterEachError(t *testing.T) {
 	const accepted = 9
 	outcomes := make([]error, 12)
 	for i := range outcomes {
@@ -72,7 +86,7 @@ func TestServe_WaitsLongerAfterEachAcceptError(t *testing.T) {
 		defer cancel()
 		listener := &flakyListener{outcomes: outcomes, exhaust: cancel}
 
-		serve(ctx, listener, hangUp{})
+		acceptLogins(ctx, listener, hangUp{})
 
 		waits := make([]time.Duration, 0, len(outcomes))
 		for i := range outcomes {
@@ -102,7 +116,7 @@ func (s slowLogin) HandleConnection(ctx context.Context, conn net.Conn) {
 	hangUp{}.HandleConnection(ctx, conn)
 }
 
-func TestServe_ReturnsOnceTheOpenLoginsAreDone(t *testing.T) {
+func TestAcceptLogins_ReturnsOnceTheOpenLoginsAreDone(t *testing.T) {
 	const loginTakes = 3 * time.Second
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -110,13 +124,13 @@ func TestServe_ReturnsOnceTheOpenLoginsAreDone(t *testing.T) {
 		listener := &flakyListener{outcomes: []error{nil}, exhaust: cancel}
 		start := time.Now()
 
-		serve(ctx, listener, slowLogin{loginTakes})
+		acceptLogins(ctx, listener, slowLogin{loginTakes})
 
 		require.Equal(t, loginTakes, time.Since(start))
 	})
 }
 
-func TestServe_StopsWhileItWaitsToAcceptAgain(t *testing.T) {
+func TestAcceptLogins_StopsWhileItWaitsToAcceptAgain(t *testing.T) {
 	const stopAfter = 1500 * time.Millisecond
 	outcomes := make([]error, 100)
 	for i := range outcomes {
@@ -130,7 +144,7 @@ func TestServe_StopsWhileItWaitsToAcceptAgain(t *testing.T) {
 		time.AfterFunc(stopAfter, cancel)
 		start := time.Now()
 
-		serve(ctx, listener, hangUp{})
+		acceptLogins(ctx, listener, hangUp{})
 
 		require.Equal(t, stopAfter, time.Since(start))
 	})
