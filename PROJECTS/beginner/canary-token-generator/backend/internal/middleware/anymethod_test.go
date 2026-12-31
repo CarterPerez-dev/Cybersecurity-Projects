@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// anymethod_test.go
+/*
+©AngelaMos | 2026
+anymethod_test.go
+
+Tests for AnyMethod, with common, rare and invented methods
+
+Tests:
+  A route for every method gets all of them, and sees the method that was sent
+  A route for GET still answers 405 to the others, and an unknown path 404
+
+Connects to:
+  anymethod.go - the code under test
+*/
 
 package middleware_test
 

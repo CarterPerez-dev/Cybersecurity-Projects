@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+Admin API for the operator, with statistics, a list of all tokens and muting
+
+None of these handlers checks who is asking. main.go puts OperatorBearer in
+front of them, and leaves the routes out if OPERATOR_TOKEN is not set. Hits on a
+disabled token are still recorded, but nobody is alerted. A page of the list has
+50 tokens, or as many as the request asks for, up to 100.
+
+Key exports:
+  Handler, NewHandler - The four routes below /api/admin
+  TokenRepository, EventRepository, URLBuilder - What the handler needs
+
+Connects to:
+  main.go (canary) - creates the handler and mounts its routes
+  repository.go (token), repository.go (event) - implement the two repositories
+  service.go (token) - builds the links to a token
+*/
 
 package admin
 

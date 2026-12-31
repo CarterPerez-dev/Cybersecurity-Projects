@@ -1,5 +1,17 @@
+// ===================
 // ©AngelaMos | 2026
 // stylelint.config.js
+//
+// Rules of Stylelint for the SCSS files
+//
+// They extend the standard rules for SCSS. A class name is in BEM or, as in the
+// CSS modules here, in camelCase. Only _reset.scss and _fonts.scss may use
+// !important.
+//
+// Connects to:
+//   package.json - lint:scss checks all SCSS files with these rules
+//   _reset.scss, _fonts.scss - are the exceptions under overrides
+// ===================
 
 /** @type {import('stylelint').Config} */
 export default {

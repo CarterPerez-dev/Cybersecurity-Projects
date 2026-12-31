@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// server.go
+/*
+©AngelaMos | 2026
+server.go
+
+TCP listener of the MySQL decoy
+
+Every connection gets a goroutine, 128 of them at most. A further one is closed
+at once, because anybody can connect and the HTTP server runs in the same
+process. When Accept fails, the loop waits 5 ms, then twice as long each time,
+up to a second. Run returns when the context has ended and the open connections
+are done.
+
+Key exports:
+  Run - Listens on an address until the context ends
+  ConnectionHandler - What is called for every connection
+
+Connects to:
+  main.go (canary) - starts Run() if MYSQL_FAKE_ENABLED is true
+  handler.go - Handler is the ConnectionHandler
+*/
 
 package mysql
 

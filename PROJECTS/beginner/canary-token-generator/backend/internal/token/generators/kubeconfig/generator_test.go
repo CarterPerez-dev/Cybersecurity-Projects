@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// generator_test.go
+/*
+©AngelaMos | 2026
+generator_test.go
+
+Tests for the generated kubeconfig
+
+Tests:
+  The file is YAML in which cluster, context and user refer to each other
+  The server is the base URL with /k/ and the token ID
+  The token ID is also the bearer token
+  The filename is trimmed, and kubeconfig if there is none
+
+Connects to:
+  generator.go - the code under test
+  handler_test.go - uses newKubeconfigToken() as well
+*/
 
 package kubeconfig_test
 

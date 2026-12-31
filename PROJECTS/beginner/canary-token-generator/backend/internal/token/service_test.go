@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// service_test.go
+/*
+©AngelaMos | 2026
+service_test.go
+
+Tests for the token service, with a fake repository and fake generators
+
+Like Postgres, fakeRepo returns an error for a link ID that is not a UUID.
+
+Tests:
+  A new token has a random ID and a manage ID, and is stored as enabled
+  Wrong fields and metadata are refused, and blanks around a value are dropped
+  The webhook URL is checked before the token is stored
+  If an ID is taken, Create tries another one, but not without end
+  Nothing is stored if the generator fails
+
+Connects to:
+  service.go, dto.go - the code under test
+  handler_test.go - uses fakeRepo as well
+*/
 
 package token_test
 

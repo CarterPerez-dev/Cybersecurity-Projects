@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// main.go
+/*
+©AngelaMos | 2026
+main.go
+
+Command that writes template.docx, the document behind every docx token
+
+The XML of its six parts is in the constants below. HONEY_TRACK_URL marks the
+two places for the trigger URL: the target of the image in the footer, and an
+INCLUDEPICTURE field, which is meant for Word but untested. After a change to
+the XML, main_test.go fails and shows the command that writes the file again.
+
+Connects to:
+  generator.go (docx) - embeds the document and fills in the trigger URL
+  main_test.go - compares the embedded document with this code
+*/
 
 package main
 

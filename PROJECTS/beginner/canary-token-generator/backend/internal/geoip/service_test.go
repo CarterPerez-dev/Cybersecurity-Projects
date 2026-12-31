@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// service_test.go
+/*
+©AngelaMos | 2026
+service_test.go
+
+Tests for the lookup and for closing the databases
+
+Fakes stand in for the databases, except in the tests of Open. One of those
+opens MaxMind's small ASN database from testdata/.
+
+Tests:
+  The city database can be missing, and so can both
+  A lookup joins both, and an unreadable record does not hide the other one
+  Text that is no IP address never gets to a database
+  The region is the first subdivision with an English name or an ISO code
+  Close closes every database and returns all of their errors
+
+Connects to:
+  service.go - the code under test
+  update_test.go - has store() and openWith()
+*/
 
 package geoip
 

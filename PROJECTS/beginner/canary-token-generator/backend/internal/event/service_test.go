@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// service_test.go
+/*
+©AngelaMos | 2026
+service_test.go
+
+Tests for the event service, with fakes around it and miniredis for the windows
+
+expireBetweenCommands ends the window if a repeat takes a second Redis command.
+It takes one today, so the hook only acts if somebody splits the Lua script.
+
+Tests:
+  The first hit alerts, but no repeat and no other address of the same /64
+  A window always ends, and a lost alert shortens it to 30 seconds
+  Without Redis or without a stored event the alert still goes out
+  A muted token alerts nobody, and a client that hangs up is recorded
+  Silenced sources are counted per token until the window ends
+  The location is attached before the event is stored
+  The retention loop prunes on a timer and ends with its context
+
+Connects to:
+  service.go - the code under test
+  contract.go - the fakes implement its interfaces
+*/
 
 package event_test
 

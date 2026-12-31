@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// update.go
+/*
+©AngelaMos | 2026
+update.go
+
+Downloads the databases, and new ones every month
+
+RunUpdateLoop compares the months in the file names once an hour. DB-IP puts the
+files of a month online in the course of its first day, so a month counts from
+its second day on, and the month before has to do while a file is missing. A
+download only becomes the new file once it could be opened as a database, so a
+broken one never replaces a good one. If it fails after the server has begun to
+send it, it is not repeated for a day, because each attempt costs the supplier
+up to 60 MB of traffic.
+
+Key exports:
+  Service.RunUpdateLoop - Looks for newer files until the context ends
+
+Connects to:
+  main.go (canary) - runs the loop in the background
+  source.go - has the URLs and unpacks the answers
+  service.go - opens the files and puts them into use
+*/
 
 package geoip
 
@@ -22,10 +42,8 @@ const (
 	downloadTimeout  = 3 * time.Hour
 	maxDatabaseBytes = 512 << 20
 
-	// DB-IP puts the files of a month online in the course of its first day
 	publishingTime = 24 * time.Hour
 
-	// Every attempt costs those who give the files away 60 MB of traffic
 	repeatInterval = 24 * time.Hour
 )
 
@@ -157,8 +175,6 @@ func copyAtMost(target io.Writer, content io.Reader, limit int64) error {
 	return err
 }
 
-// MaxMind redirects to an address that is signed for the account, and whoever
-// reads the log could use it
 func withoutURL(err error) error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {

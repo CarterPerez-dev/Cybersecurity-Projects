@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// realip_test.go
+/*
+©AngelaMos | 2026
+realip_test.go
+
+Tests for the address of a client behind proxies, and for storable text
+
+trustPrivateRanges trusts the same networks as the default in config.go.
+
+Tests:
+  The client is the last address in X-Forwarded-For that is no proxy
+  Forged entries change nothing, also in a header line of their own
+  An entry that is no address ends the search, and is never returned
+  NUL and invalid UTF-8 are replaced, and a long text is cut
+
+Connects to:
+  realip.go - the code under test
+  fingerprint_test.go - has newRequest()
+  ratelimit_test.go - uses proxyPeer as well
+*/
 
 package middleware_test
 

@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Tests for whole logins, over real connections on 127.0.0.1
+
+The token lookup and the event recorder are fakes.
+
+Tests:
+  The greeting comes first and does not mention the canary
+  The connection number goes up by one, from a random start
+  root, an unknown token and a failed lookup are refused without an event
+  The refusal says whether a password was sent
+  A login that has begun is still recorded after the signal to stop
+  The event has the address without a zone, the user name, flags and charset
+
+Connects to:
+  handler.go - the code under test
+  protocol_test.go - builds the packets of the client
+  server_test.go - uses closeQuietly() as well
+*/
 
 package mysql_test
 

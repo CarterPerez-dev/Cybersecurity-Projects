@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// realip.go
+/*
+©AngelaMos | 2026
+realip.go
+
+Finds the address of a client, and makes text from a request storable
+
+Headers only count if the peer is a trusted proxy. CF-Connecting-IP comes first,
+then the last address in X-Forwarded-For that is no proxy, then X-Real-IP. Until
+SetTrustedProxyCIDRs is called, every peer is trusted, and a client can claim
+any address. StorableText cuts at 1024 bytes and replaces what Postgres refuses.
+
+Key exports:
+  RealIP, ClientNetwork - Address of the client, and the network it counts as
+  SetTrustedProxyCIDRs, ClearTrustedProxyCIDRs - Whose headers count
+  StorableText, OptionalHeader - Text for the database, the second nil if blank
+
+Connects to:
+  main.go (canary) - sets the proxies from TRUSTED_PROXY_CIDRS
+  clientip.go - parses the addresses and finds the network
+  generator.go, handler.go (kubeconfig) - get what they store about a hit here
+*/
 
 package middleware
 

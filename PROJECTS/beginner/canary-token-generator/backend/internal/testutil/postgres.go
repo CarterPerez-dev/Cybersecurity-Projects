@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// postgres.go
+/*
+©AngelaMos | 2026
+postgres.go
+
+Starts a Postgres container for a test and removes it afterwards
+
+NewTestDB returns a database with all migrations. It waits until Postgres has
+said twice that it is ready, because the image starts it once to set it up and
+then again. It needs Docker, so every file that calls it has the build tag
+integration.
+
+Connects to:
+  migrations.go - RunMigrations() creates the tables
+  integration_test.go (canary), repository_test.go (event) - two of its callers
+*/
 
 package testutil
 

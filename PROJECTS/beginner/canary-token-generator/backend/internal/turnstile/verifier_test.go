@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// verifier_test.go
+/*
+©AngelaMos | 2026
+verifier_test.go
+
+Tests for the verifier, with a test server in place of Cloudflare
+
+fakeRedis never forgets, so nothing tests that a success expires.
+
+Tests:
+  Without a secret everybody passes, and with one a blank token is refused
+  A success counts for the same fingerprint, and only if there is a Redis
+  Three codes of Cloudflare are mistakes of the visitor, and no others
+  A server that cannot be reached is no mistake of the visitor either
+
+Connects to:
+  verifier.go - the code under test
+*/
 
 package turnstile_test
 

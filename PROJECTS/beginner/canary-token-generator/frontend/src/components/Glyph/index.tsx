@@ -1,6 +1,18 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Small picture for each token type, drawn as SVG
+//
+// The switch in renderGlyph has no default, so the build fails until a new type
+// has a picture.
+//
+// Key components:
+//   Glyph - Takes the type, a size in pixels, and a title for screen readers
+//
+// Connects to:
+//   type-picker.tsx - shows one on every card
+//   token.ts - has the type TokenType
 // ===================
 
 import type { TokenType } from '@/api'

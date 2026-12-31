@@ -1,5 +1,15 @@
-// ©AngelaMos | 2026
-// db.go
+/*
+©AngelaMos | 2026
+db.go
+
+Recipe for a bait Postgres URL and a bait Redis URL
+
+Only the passwords are random. The hosts are db.internal and
+cache-prod.internal, so this server never hears of a login attempt.
+
+Connects to:
+  recipes.go - registers the recipe and makes the passwords
+*/
 
 package recipes
 

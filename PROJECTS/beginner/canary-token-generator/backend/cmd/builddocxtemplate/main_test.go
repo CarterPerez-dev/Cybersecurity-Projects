@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// main_test.go
+/*
+©AngelaMos | 2026
+main_test.go
+
+Test that the embedded template.docx is what this command builds
+
+It compares the names and the text of the parts, not the bytes of the archives.
+
+Tests:
+  A new build has the same parts as the embedded document
+
+Connects to:
+  main.go - the code under test
+  template.docx - the document that generator.go (docx) embeds
+*/
 
 package main
 

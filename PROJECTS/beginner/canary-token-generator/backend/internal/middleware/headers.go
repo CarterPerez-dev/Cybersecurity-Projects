@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// headers.go
+/*
+©AngelaMos | 2026
+headers.go
+
+Security headers for all answers of the backend, and CORS for the API
+
+In production there is HSTS as well, and the policy forbids inline scripts and
+eval. The pages of the frontend get their headers from nginx. CORS answers every
+OPTIONS request by itself, but only allows the origins that are in config.yaml.
+
+Key exports:
+  SecurityHeaders - Adds the headers to every answer
+  CORS - Lets pages of the allowed origins call the API
+
+Connects to:
+  main.go (canary) - mounts SecurityHeaders everywhere, and CORS below /api
+  config.go - CORSConfig has the origins, methods and headers
+  prod.nginx - has the headers for the pages
+  generator.go (slowredirect) - sends a policy of its own with its page
+*/
 
 package middleware
 

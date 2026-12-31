@@ -1,6 +1,17 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Line with a label on the left and a value on the right
+//
+// A dashed line fills the space between them. The value is the children, so it
+// can be a Pill as well as text.
+//
+// Key components:
+//   DataRow - Takes the label, and mono, emphasize or alarm for the look
+//
+// Connects to:
+//   result.tsx, index.tsx (manage) - list the details of a token
 // ===================
 
 import type { PropsWithChildren, ReactNode } from 'react'

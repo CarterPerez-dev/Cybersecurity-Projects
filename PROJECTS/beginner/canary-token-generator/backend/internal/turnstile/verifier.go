@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// verifier.go
+/*
+©AngelaMos | 2026
+verifier.go
+
+Asks Cloudflare whether a visitor has passed the human check
+
+Without a secret everybody passes. A success is kept in Redis for five minutes,
+and until it expires the same address and User-Agent pass with any token that is
+not blank. ErrVerifyFailed is only for mistakes of the visitor. A wrong secret
+or an outage gives another error.
+
+Key exports:
+  Verifier, NewVerifier, Config - Asks Cloudflare, and remembers who has passed
+  ErrVerifyFailed, ErrEmptyToken - The visitor has to do the check again
+  RedisClient - The two commands it needs
+
+Connects to:
+  main.go (canary) - creates it with the secret
+  turnstile.go - calls Verify() and answers the visitor
+*/
 
 package turnstile
 

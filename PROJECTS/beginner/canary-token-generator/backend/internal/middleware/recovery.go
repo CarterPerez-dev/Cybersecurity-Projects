@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// recovery.go
+/*
+©AngelaMos | 2026
+recovery.go
+
+Turns a panic in a handler into a 500
+
+The log gets the panic, its stack and the request ID. The client gets a JSON
+error that mentions none of it. Without Recovery, net/http would close the
+connection and send no answer.
+
+Connects to:
+  main.go (canary) - mounts it after Logger, which then logs the 500 as well
+  request_id.go - RequestIDKey leads to the ID
+*/
 
 package middleware
 

@@ -1,7 +1,23 @@
-// ©AngelaMos | 2026
-// repository_test.go
-
 //go:build integration
+
+/*
+©AngelaMos | 2026
+repository_test.go
+
+Tests for the queries, each on a Postgres container of its own
+
+Tests:
+  Insert reads the creation time back, and GetByID finds what was stored
+  GetByLinkID takes the manage ID and the view ID
+  DeleteByManageID takes only the manage ID
+  The counter goes up with every hit, and a token can be disabled and enabled
+  Tokens are listed, and counted by type and by channel
+  Postgres refuses a type that it does not know
+
+Connects to:
+  repository.go - the code under test
+  postgres.go - NewTestDB() starts the container
+*/
 
 package token_test
 

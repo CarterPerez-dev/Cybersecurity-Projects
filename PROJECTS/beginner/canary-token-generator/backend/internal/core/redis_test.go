@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// redis_test.go
+/*
+©AngelaMos | 2026
+redis_test.go
+
+Test that a Redis that hangs does not hold up its caller
+
+miniredis gets a command for this, FREEZE, that does not answer until the test
+is over.
+
+Tests:
+  A command returns once the deadline of its context has passed
+
+Connects to:
+  redis.go - the code under test
+*/
 
 package core_test
 

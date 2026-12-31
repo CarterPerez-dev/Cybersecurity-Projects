@@ -1,6 +1,17 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Token ID under a row of bars that looks like a barcode
+//
+// There are 22 bars, and a character of the ID decides whether a bar is filled.
+// It is only decoration. No scanner can read it, and two IDs can look the same.
+//
+// Key components:
+//   SerialBar - Takes the ID, and a prefix that is SN by default
+//
+// Connects to:
+//   result.tsx, index.tsx (manage) - put it on the lower edge of a SpecimenCard
 // ===================
 
 import { useMemo } from 'react'

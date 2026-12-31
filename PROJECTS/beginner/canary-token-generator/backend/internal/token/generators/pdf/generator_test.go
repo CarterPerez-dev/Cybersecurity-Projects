@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// generator_test.go
+/*
+©AngelaMos | 2026
+generator_test.go
+
+Tests for the PDF and for the event of a hit
+
+No trusted proxies are set here, so the leftmost address of X-Forwarded-For
+counts. The backend sets some and takes the last address that is not a proxy.
+
+Tests:
+  The template has the placeholder exactly once, in plain bytes
+  The URL takes its place, the length stays, and pdfcpu accepts the result
+  No underscore follows the token ID, and a URL that is too long is an error
+  The filename is trimmed, and Document.pdf if there is none
+  A hit gets the GIF, and its event has the address, User-Agent and Referer
+
+Connects to:
+  generator.go - the code under test
+  template.pdf - is embedded here as well
+*/
 
 package pdf_test
 

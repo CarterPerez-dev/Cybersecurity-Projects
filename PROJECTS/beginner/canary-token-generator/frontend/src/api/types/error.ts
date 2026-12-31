@@ -1,6 +1,19 @@
 // ===================
 // ©AngelaMos | 2026
 // error.ts
+//
+// Schemas for the envelope that the API puts around its answers
+//
+// A success has data. A failure has a code and a message, and it has fields
+// only if the backend has refused a webhook URL.
+//
+// Key exports:
+//   successEnvelope, SuccessEnvelope - An answer whose data has a given schema
+//   apiErrorEnvelopeSchema, ApiErrorEnvelope - An answer that reports a failure
+//   apiErrorPayloadSchema, ApiErrorPayload - What such an answer has in error
+//
+// Connects to:
+//   client.ts - checks every envelope with these schemas and unwraps it
 // ===================
 
 import { type ZodType, z } from 'zod'

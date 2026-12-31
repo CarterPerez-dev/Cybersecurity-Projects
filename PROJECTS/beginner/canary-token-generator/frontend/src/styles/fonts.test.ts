@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // fonts.test.ts
+//
+// Tests that the site brings along every font its styles ask for
+//
+// A missing font causes no error, because the browser just takes the next one
+// in the list. In production nginx lets a browser keep a font for a year
+// without asking again, so a new version of a font needs a new file name.
+//
+// Tests:
+//   The first font of every rule is declared, and no other font is
+//   Each font is in public/fonts, together with its license
+//   The text can be read while a font is still loading
+//   index.html loads nothing from another host
+//
+// Connects to:
+//   styles.scss - the global styles, with the declarations of _font-faces.scss
+//   *.module.scss - the styles of the pages and components
+//   index.html - is searched for links to other hosts
 // ===================
 
 import { describe, expect, it } from 'vitest'

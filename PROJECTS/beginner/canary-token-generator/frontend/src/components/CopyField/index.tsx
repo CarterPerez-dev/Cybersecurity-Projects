@@ -1,6 +1,20 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Shows a value next to a button that copies it
+//
+// The button says "copied" for 1.2 seconds. Browsers have navigator.clipboard
+// only on https and on localhost. On any other address the copy fails, and a
+// toast says so.
+//
+// Key components:
+//   CopyField - Takes the value, a label and fullWidth
+//
+// Connects to:
+//   result.tsx, index.tsx (manage) - show the URLs of a token
+//   artifact.tsx - shows a URL or a connection string
+//   App.tsx - has the Toaster for the toast
 // ===================
 
 import { useState } from 'react'

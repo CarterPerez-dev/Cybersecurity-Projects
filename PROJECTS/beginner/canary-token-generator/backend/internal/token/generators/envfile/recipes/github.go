@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// github.go
+/*
+©AngelaMos | 2026
+github.go
+
+Recipe for a bait GitHub token and a bait deploy key
+
+The token ends in a checksum, as real ones do: the CRC32 of its 30 random
+characters, written as six digits in base 62. Anybody can check it without
+asking GitHub. The owner and the repository are the same in every file.
+
+Connects to:
+  recipes.go - registers the recipe and makes the random text
+*/
 
 package recipes
 

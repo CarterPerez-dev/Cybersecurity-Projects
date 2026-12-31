@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// sender_test.go
+/*
+©AngelaMos | 2026
+sender_test.go
+
+Tests for the Telegram sender, with a test server in place of the bot API
+
+parseMarkdownV2 reads a text the way Telegram does, to check what EscapeMD has
+made of it.
+
+Tests:
+  The message goes to the URL of the bot and has the main fields, escaped
+  A 5xx is tried again, a 4xx is not, and a 429 is waited out if there is time
+  The error has no bot token if Telegram is down or its error page repeats it
+  EscapeMD leaves no reserved character bare, and the text reads back the same
+  Without a bot token or a chat nothing is sent
+
+Connects to:
+  sender.go - the code under test
+*/
 
 package telegram_test
 

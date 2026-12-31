@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// pixel.go
+/*
+©AngelaMos | 2026
+pixel.go
+
+The transparent 1x1 GIF that hits get when nobody should notice the answer
+
+Clone returns a copy, so that no response can change the bytes of another.
+
+Key exports:
+  Clone, Len - The 43 bytes, and how many there are
+  ContentType - MIME type of the image
+
+Connects to:
+  pixel.go (token) - makes a complete response of it
+*/
 
 package pixel
 

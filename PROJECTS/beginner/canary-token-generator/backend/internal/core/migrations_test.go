@@ -1,7 +1,21 @@
-// ©AngelaMos | 2026
-// migrations_test.go
-
 //go:build integration
+
+/*
+©AngelaMos | 2026
+migrations_test.go
+
+Test for the migration that adds geo_source to the events table
+
+It goes back to version 6, stores events without that column and migrates again.
+Locations from that time can only have come from MaxMind.
+
+Tests:
+  An event with a location is credited to maxmind, and one without stays NULL
+
+Connects to:
+  migrations.go, 0007_geo_source.sql - the code under test
+  postgres.go - NewTestDB() starts the container
+*/
 
 package core_test
 

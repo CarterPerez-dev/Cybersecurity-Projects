@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// database.go
+/*
+©AngelaMos | 2026
+database.go
+
+Connection pool for Postgres, with the pgx driver and sqlx on top
+
+NewDatabase fails unless Postgres answers. A connection can live up to a seventh
+longer than conn_max_lifetime says, by a random time that is drawn once at the
+start. The helpers for transactions have no caller yet.
+
+Key exports:
+  Database, NewDatabase - The pool, and what opens it
+  InTx, InTxWithOptions - Run a function in a transaction
+  DBTX - What the pool and a transaction have in common
+
+Connects to:
+  main.go (canary) - opens it for the migrations and the repositories
+  handler.go (health) - calls Ping() for /readyz
+  config.go - DatabaseConfig has the URL and the limits
+*/
 
 package core
 

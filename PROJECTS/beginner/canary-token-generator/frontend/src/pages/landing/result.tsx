@@ -1,6 +1,20 @@
 // ===================
 // ©AngelaMos | 2026
 // result.tsx
+//
+// What the landing page shows once a token has been created
+//
+// The manage URL is shown here and nowhere else in the frontend. A mysql token
+// has no trigger URL, so the field for it is missing. The time is in UTC.
+//
+// Key components:
+//   ResultView - Takes the answer of the API, and what to do for another token
+//
+// Connects to:
+//   index.tsx - renders it in place of the form
+//   artifact.tsx - shows the artifact
+//   copy.ts - has the texts
+//   config.ts - manageRoute() makes the link to the manage page
 // ===================
 
 import { Link } from 'react-router-dom'

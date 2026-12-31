@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+One connection to the MySQL decoy, from the greeting to the refusal
+
+HandleConnection greets the client, reads its login and refuses it, whoever it
+is. If the user name is canary_ and the ID of a token, it records the hit first.
+The login gets ten seconds, and storing the hit up to five more. Both go on when
+the context that is passed in ends, so a login that has begun still counts when
+the backend shuts down.
+
+Key exports:
+  Handler, NewHandler - What server.go calls for every connection
+  TokenLookup, EventRecorder - What it needs from the rest of the backend
+
+Connects to:
+  server.go - accepts the connections
+  protocol.go - builds and reads the packets
+  main.go (canary) - implements both interfaces
+  clientip.go - Parse() makes the address storable
+*/
 
 package mysql
 

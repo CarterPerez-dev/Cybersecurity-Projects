@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// recipes.go
+/*
+©AngelaMos | 2026
+recipes.go
+
+Registry of the recipes for bait credentials, and the random text they use
+
+A recipe returns the lines of one section of the .env file. A new one needs more
+than an entry in registry: the API refuses every name that is not in
+allowedIncludeKeys (service.go of the token package), and the form offers the
+names in envfileIncludeKeySchema (token.ts).
+
+Key exports:
+  Recipe, EnvLine - What a recipe has to do, and one line of its section
+  Get, AvailableKeys - Find a recipe by its name, and list the names
+  RandomBase32, RandomAlnumMixed, RandomHexLower - Random text of one alphabet
+  RandomBase64, RandomChoice - Random bytes as base64, and one of a list
+
+Connects to:
+  generator.go (envfile) - calls Get() and writes the lines into the file
+  aws.go, db.go, github.go, stripe.go - the recipes
+*/
 
 package recipes
 

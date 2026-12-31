@@ -1,7 +1,22 @@
-// ©AngelaMos | 2026
-// e2e_test.go
-
 //go:build integration
+
+/*
+©AngelaMos | 2026
+e2e_test.go
+
+Test that uses an artifact of every token type, as whoever finds it would
+
+useArtifact takes the URL or the user name out of the artifact and sends the
+request, or the MySQL login. After that the alert has to arrive, and the manage
+page has to show the hit.
+
+Tests:
+  Each of the seven types records its hit and sends its alert
+
+Connects to:
+  integration_test.go - has bootStack(), mint() and mysqlLogin()
+  main.go - the code under test
+*/
 
 package main
 

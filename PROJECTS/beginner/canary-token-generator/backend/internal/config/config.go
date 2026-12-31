@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// config.go
+/*
+©AngelaMos | 2026
+config.go
+
+Settings of the backend, from defaults, a YAML file and the environment
+
+Load reads them in this order, so the environment wins. A variable only counts
+if envKeyMap lists it and it is not blank. Links to the manage page use the
+base URL unless they have one of their own. The backend does not start with a
+missing database URL, a rate limit of 0 or another mistake that validate knows.
+
+Key exports:
+  Config, Load - All settings, and the function that reads them
+
+Connects to:
+  main.go (canary) - calls Load() and hands out the settings
+  server.go, database.go, redis.go, telemetry.go, headers.go - take their part
+  deployment_test.go - compares envKeyMap with the Compose files
+*/
 
 package config
 
@@ -371,8 +388,6 @@ func envKeyReplacer(s string) string {
 	return ""
 }
 
-// A blank value has to leave the default alone: Compose passes a variable that
-// is missing from .env as an empty string
 func envCallback(key, value string) (string, any) {
 	mapped := envKeyReplacer(key)
 	if mapped == "" || strings.TrimSpace(value) == "" {

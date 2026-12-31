@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// telemetry_test.go
+/*
+©AngelaMos | 2026
+telemetry_test.go
+
+Test that a span gets to the collector
+
+The collector is a gRPC server on 127.0.0.1 that passes on the name of every
+span. The span has to be there when Shutdown returns.
+
+Tests:
+  The endpoint can be host:port or a URL with http://
+
+Connects to:
+  telemetry.go - the code under test
+*/
 
 package core_test
 

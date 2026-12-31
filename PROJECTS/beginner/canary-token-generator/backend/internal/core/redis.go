@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// redis.go
+/*
+©AngelaMos | 2026
+redis.go
+
+Connection pool for Redis, for everything in the backend that needs it
+
+NewRedis fails unless Redis answers. It sets ContextTimeoutEnabled, because
+go-redis would otherwise ignore the deadline of a context. A hit relies on that
+deadline, since it asks Redis before it is stored.
+
+Key exports:
+  Redis, NewRedis - The pool, and what opens it
+
+Connects to:
+  main.go (canary) - opens it and passes its client on
+  service.go (event), ratelimit.go, verifier.go - work with that client
+  handler.go (health) - calls Ping() for /readyz
+  config.go - RedisConfig has the URL and the size of the pool
+*/
 
 package core
 

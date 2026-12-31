@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// entity_test.go
+/*
+©AngelaMos | 2026
+entity_test.go
+
+Tests for the location of a hit and for the times that the API sends
+
+Tests:
+  Times are sent in UTC, and an alert that was not sent has none
+  AttachGeoIP fills in what is known and sets everything else to nil
+  An ASN of zero or below counts as unknown
+
+Connects to:
+  entity.go, dto.go - the code under test
+*/
 
 package event_test
 

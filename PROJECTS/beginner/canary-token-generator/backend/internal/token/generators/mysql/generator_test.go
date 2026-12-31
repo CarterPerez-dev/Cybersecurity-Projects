@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// generator_test.go
+/*
+©AngelaMos | 2026
+generator_test.go
+
+Tests for the connection string and for HTTP requests to a mysql token
+
+Tests:
+  The string has canary_ and the token ID as user, and the public address
+  The base URL makes no difference
+  The user name is added to the metadata, which is replaced if it is no JSON
+  Trigger returns ErrHTTPTriggerNotSupported, without an event or an answer
+
+Connects to:
+  generator.go - the code under test
+*/
 
 package mysql_test
 

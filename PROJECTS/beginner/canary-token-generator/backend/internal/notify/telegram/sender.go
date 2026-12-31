@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// sender.go
+/*
+©AngelaMos | 2026
+sender.go
+
+Sends alerts through a Telegram bot
+
+The message is MarkdownV2. Telegram refuses it if a reserved character is
+neither markup nor escaped, so all text from outside goes through EscapeMD. A
+429 says in its body how long to wait. The bot token is part of the URL, so
+WithoutURL takes the URL out of Go's own errors. An answer can repeat the token,
+and then it can be in the error until service.go (notify) hides it.
+
+Key exports:
+  Sender, NewSender, Config - Implements notify.Sender for the telegram channel
+  EscapeMD - Escapes text for MarkdownV2
+
+Connects to:
+  main.go (canary) - creates the sender and registers it
+  retry.go, secrets.go - read a reply, and take the URL out of an error
+  contract.go (event) - NotifyInfo has the bot token and the chat
+*/
 
 package telegram
 

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// generator.go
+/*
+©AngelaMos | 2026
+generator.go
+
+Generator for links to a picture that fire whenever the picture is loaded
+
+Trigger answers with asset/pixel.jpg, which is a visible photo of 368x368 in
+spite of its name. Another JPEG can take its place. The answer forbids caching,
+or a second visit would not reach this server.
+
+Key exports:
+  Generator, New - Implements token.Generator for webbug tokens
+
+Connects to:
+  registry.go - creates the generator
+  types.go (token) - describes the picture in the API
+  copy.ts (landing) - describes it to whoever creates a token
+  realip.go - finds the visitor's address and makes the headers storable
+*/
 
 package webbug
 

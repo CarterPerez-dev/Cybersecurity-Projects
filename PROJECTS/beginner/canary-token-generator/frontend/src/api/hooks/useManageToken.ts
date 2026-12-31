@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // useManageToken.ts
+//
+// Hooks that load a token with one page of its events, for the manage page
+//
+// useManageToken asks again every 30 seconds while the page is in view. With
+// useLoadManagePage another page of events is cached before it is shown. That
+// one is a mutation although it changes nothing, so that a button can show it
+// is running and its failure becomes a toast. useDeleteToken.ts drops what is
+// cached here, so MANAGE_KEY_PREFIX has to be the same there.
+//
+// Key exports:
+//   useManageToken - The token, with the events at a cursor
+//   useLoadManagePage - The events at another cursor, loaded or from the cache
+//
+// Connects to:
+//   index.tsx (manage) - shows the token and turns the pages
+//   client.ts, event.ts - send the request, and have the schema of the answer
+//   query.config.ts - has the strategy frequent, and shows the toast
 // ===================
 
 import {

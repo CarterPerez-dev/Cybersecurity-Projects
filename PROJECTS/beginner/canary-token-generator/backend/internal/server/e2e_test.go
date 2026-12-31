@@ -1,7 +1,25 @@
-// ©AngelaMos | 2026
-// e2e_test.go
-
 //go:build integration
+
+/*
+©AngelaMos | 2026
+e2e_test.go
+
+Test that every token type works, from its creation to the manage page
+
+setupE2EStack has a router of its own, so neither server.go nor main.go is under
+test. e2e_test.go in cmd/canary does the same with the router of main.go. A
+mysql token is only created here, because its hits come in over TCP.
+
+Tests:
+  The URL in each of the other six artifacts records a hit and sends an alert
+  The manage page counts the hit
+  In a PDF no underscore follows the token ID
+
+Connects to:
+  handler.go (token), service.go (event), service.go (notify) - under test
+  registry.go - has the generators
+  postgres.go - NewTestDB() starts the container
+*/
 
 package server_test
 

@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// generator.go
+/*
+©AngelaMos | 2026
+generator.go
+
+Generator for links that fingerprint a browser on the way to another page
+
+Trigger renders template.html, whose script sends the fingerprint and then opens
+destination_url from the metadata of the token. That URL comes from a request,
+so it has to begin with http:// or https://, and html/template escapes it. The
+answer has a Content-Security-Policy of its own, because the one of headers.go
+blocks inline scripts in production.
+
+Key exports:
+  Generator, New - Implements token.Generator for slowredirect tokens
+  ErrMissingDestination, ErrInvalidDestinationScheme - No usable destination
+
+Connects to:
+  registry.go - creates the generator
+  template.html - the page
+  handler.go (token) - HandleFingerprint receives the fingerprint
+*/
 
 package slowredirect
 

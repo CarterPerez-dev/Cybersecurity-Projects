@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// dto.go
+/*
+©AngelaMos | 2026
+dto.go
+
+One hit as the manage page gets it
+
+The location is an object of its own, and both times are in UTC. The frontend
+checks the answer with eventResponseSchema (event.ts), which has to change
+together with Response.
+
+Key exports:
+  Response, GeoView - A hit, and where it came from
+  Event.ToResponse - Makes the Response for a row of the database
+
+Connects to:
+  handler.go (token) - converts the events of a page
+  dto.go (token) - ManageResponse has a list of them
+*/
 
 package event
 

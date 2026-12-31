@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// turnstile_test.go
+/*
+©AngelaMos | 2026
+turnstile_test.go
+
+Tests for TurnstileVerify, with a fake verifier and with the real one
+
+The real one asks a server that refuses the secret, and one that is not there.
+
+Tests:
+  The token comes from the header, or from the body if there is no header
+  The next handler still gets the whole body
+  A failed check is a 400, and a broken one a 503 with the reason in the log
+  The verifier is asked even if there is no token
+
+Connects to:
+  turnstile.go - the code under test
+  verifier.go - has the real verifier and the errors
+*/
 
 package middleware_test
 

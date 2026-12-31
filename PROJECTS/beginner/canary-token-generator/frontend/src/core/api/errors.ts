@@ -1,6 +1,22 @@
 // ===================
 // ©AngelaMos | 2026
 // errors.ts
+//
+// Error of a failed request, with its code and a text for the user
+//
+// getUserMessage returns the message, which the backend or client.ts has
+// written. The texts in USER_FACING_COPY are only for an error without one. The
+// declaration at the end makes ApiError the error type of TanStack Query.
+//
+// Key exports:
+//   ApiError - The error, which can also have messages for single fields
+//   ApiErrorCode - The codes of the backend, and three that only client.ts sets
+//
+// Connects to:
+//   client.ts - makes an ApiError of every failed request
+//   query.config.ts - decides by the code whether to try again
+//   form-state.ts - puts the messages under their fields
+//   index.tsx (manage) - looks for the code NOT_FOUND
 // ===================
 
 export const ApiErrorCode = {

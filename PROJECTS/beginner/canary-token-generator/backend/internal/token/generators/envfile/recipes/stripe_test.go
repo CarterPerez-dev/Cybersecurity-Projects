@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// stripe_test.go
+/*
+©AngelaMos | 2026
+stripe_test.go
+
+Tests for the Stripe recipe
+
+Tests:
+  The section has a comment, both keys and the webhook secret
+  Each value has its prefix and the expected number of letters and digits
+  The secret key and the publishable key differ
+
+Connects to:
+  stripe.go - the code under test
+  aws_test.go - has linesByKey()
+*/
 
 package recipes_test
 

@@ -1,6 +1,23 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Manage page, with the state of a token and the log of its hits
+//
+// The number of triggers is the larger of the counter and the stored events,
+// because old events are pruned and a database error can make either one miss a
+// hit. Events stay on the screen when a request fails, unless it is a 404, and
+// another page of them shows up only once it is loaded. Deleting is offered if
+// the API says can_delete, which it does not for the link in an alert.
+//
+// Key components:
+//   Component - The page, under the name that React Router looks for
+//
+// Connects to:
+//   routers.tsx - loads it for /m/:manageId
+//   useManageToken.ts - loads the token with one page of its events
+//   useDeleteToken.ts - deletes the token
+//   event-row.tsx, copy.ts - one hit, and the texts
 // ===================
 
 import { useState } from 'react'

@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// validation.go
+/*
+©AngelaMos | 2026
+validation.go
+
+Turns the errors of the validator into text for the client
+
+A field that fails gets a phrase such as "memo must be at most 256 characters".
+Nothing calls these functions yet. The API only says that the validation has
+failed, in handler.go of the token package.
+
+Key exports:
+  FormatValidationError - One text for all fields that failed
+  FormatFieldError - The phrase for a single field
+*/
 
 package core
 

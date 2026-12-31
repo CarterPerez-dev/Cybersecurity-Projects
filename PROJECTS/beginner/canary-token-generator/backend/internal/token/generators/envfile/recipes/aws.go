@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// aws.go
+/*
+©AngelaMos | 2026
+aws.go
+
+Recipe for bait AWS credentials
+
+The key ID is AKIA and 16 characters of base32, which is the form that secret
+scanners look for. The secret has 40 characters of base64. The region is picked
+at random, and the bucket is the same in every file.
+
+Connects to:
+  recipes.go - registers the recipe and makes the random text
+*/
 
 package recipes
 

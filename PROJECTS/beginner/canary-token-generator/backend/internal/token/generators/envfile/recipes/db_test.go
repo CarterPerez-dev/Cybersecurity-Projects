@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// db_test.go
+/*
+©AngelaMos | 2026
+db_test.go
+
+Tests for the recipe with the Postgres and the Redis URL
+
+Tests:
+  The section has a comment and both URLs
+  Each URL can be parsed, with the expected user, host and database
+  The passwords have 24 and 32 letters and digits
+  Nearly every section has a new Postgres URL
+
+Connects to:
+  db.go - the code under test
+  aws_test.go - has linesByKey()
+*/
 
 package recipes_test
 

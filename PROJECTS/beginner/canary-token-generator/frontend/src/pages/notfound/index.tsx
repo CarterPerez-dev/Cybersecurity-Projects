@@ -1,6 +1,11 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Page for every path that has no page of its own, with a link to the form
+//
+// Connects to:
+//   routers.tsx - loads it when no other path fits
 // ===================
 
 import { Link } from 'react-router-dom'

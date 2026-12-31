@@ -1,6 +1,21 @@
 // ===================
 // ©AngelaMos | 2026
 // artifact.tsx
+//
+// Shows what was made for a new token, in a way that fits its kind
+//
+// A URL or a connection string has a button to copy it. A file or a text has a
+// link to download it, and a text can be read on the page as well. The link
+// leads to an object URL that is made from the answer of the API, so the server
+// is not asked again.
+//
+// Key components:
+//   ArtifactDisplay - Takes the artifact, and a filename in case it has none
+//
+// Connects to:
+//   result.tsx - renders it for the new token
+//   token.ts - has the type Artifact with its four kinds
+//   index.tsx (CopyField) - the field with the button
 // ===================
 
 import { useEffect, useState } from 'react'

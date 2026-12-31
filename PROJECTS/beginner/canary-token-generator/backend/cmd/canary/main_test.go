@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// main_test.go
+/*
+©AngelaMos | 2026
+main_test.go
+
+Tests that startGeoIP really starts the downloads
+
+offline takes the place of http.DefaultTransport. It keeps every request and
+lets it fail, so nothing is downloaded.
+
+Tests:
+  Without an account the first request goes to DB-IP
+  With a MaxMind account it goes to MaxMind and carries the credentials
+
+Connects to:
+  main.go - the code under test
+  config.go - GeoIPConfig has the account
+*/
 
 package main
 

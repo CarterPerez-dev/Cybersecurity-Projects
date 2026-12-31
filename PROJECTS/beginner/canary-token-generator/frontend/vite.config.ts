@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2026
- * vite.config.ts
- */
+// ===================
+// ©AngelaMos | 2026
+// vite.config.ts
+//
+// Settings of Vite for the dev server and the build, and of Vitest for tests
+//
+// The proxy for /api is only used without nginx. It sends requests to
+// VITE_API_TARGET, or else to localhost:8080. The build writes source maps that
+// no file refers to. Vitest must not keep modules in a cache between runs: the
+// cache misses a change in a Sass partial, and fonts.test.ts would then pass
+// with old styles.
+//
+// Connects to:
+//   dev.compose.yml - sets VITE_API_TARGET
+//   dev.nginx - sends /api to the backend by itself
+//   fonts.test.ts - checks the compiled stylesheets
+//   tsconfig.app.json - has the alias @ as well
+//   package.json - the scripts dev, build and test use these settings
+// ===================
 
 /// <reference types="vitest/config" />
 
@@ -74,7 +89,6 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: 'happy-dom',
       css: true,
-      // The cache does not notice when only a Sass partial has changed
       fsModuleCache: false,
     },
   }

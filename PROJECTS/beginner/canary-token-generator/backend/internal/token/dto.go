@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// dto.go
+/*
+©AngelaMos | 2026
+dto.go
+
+Requests and answers of the API for creating and managing a token
+
+No answer has the bot token or the webhook URL. The one for the manage page has
+no manage ID either, because readers of an alert see that page as well. The
+frontend checks all answers with schemas of its own (token.ts and event.ts),
+which have to change together with them.
+
+Key exports:
+  CreateRequest - Body of POST /api/tokens, with the rules in its validate tags
+  Response, Token.ToResponse - The token for its creator and for the admin API
+  ManageResponse, ManageTokenView, Token.ToManageView - The manage page
+
+Connects to:
+  handler.go, service.go - read the request, check it and send the answers
+  handler.go (admin) - lists tokens with ToResponse()
+  dto.go (event) - Response is one event in the log
+*/
 
 package token
 

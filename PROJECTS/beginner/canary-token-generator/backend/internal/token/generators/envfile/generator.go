@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// generator.go
+/*
+©AngelaMos | 2026
+generator.go
+
+Generator for .env files with bait credentials around one trigger URL
+
+Generate takes the lines of the chosen recipes (aws and db by default), adds a
+section with INTERNAL_METRICS_ENDPOINT and shuffles the sections. The
+credentials set off nothing. Only a request to the URL in the new section does.
+The event has its method, path and query string, and the answer is the 1x1 GIF.
+
+Key exports:
+  Generator, New - Implements token.Generator for envfile tokens
+
+Connects to:
+  registry.go - creates the generator
+  recipes.go - Get() returns a recipe by its name
+  pixel.go (token) - PixelResponse() is the answer
+  realip.go - finds the visitor's address and makes the texts storable
+*/
 
 package envfile
 

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// service.go
+/*
+©AngelaMos | 2026
+service.go
+
+Sends alerts in the background and stores how each of them went
+
+Notify queues an alert for the workers. By default there are eight, and each
+alert gets 30 seconds. One that fails, has no sender or is dropped by a full
+queue is stored as failed and reported to OnFailure. Register and OnFailure have
+to come before the first alert, because the workers read what they set without a
+lock. Shutdown sends what is queued, and fails the rest when its time is up.
+
+Key exports:
+  Service, NewService - The queue and the workers
+  WithLogger, WithSendTimeout, WithMaxConcurrent, WithQueueSize - Its options
+
+Connects to:
+  service.go (event) - calls Notify(), and shortens the window of a lost alert
+  queue.go - decides whose alert is next and whose is dropped
+  repository.go (event) - UpdateNotifyStatus() stores the outcome
+  main.go (canary) - registers the two senders
+*/
 
 package notify
 

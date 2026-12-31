@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// migrations.go
+/*
+©AngelaMos | 2026
+migrations.go
+
+Brings the database to the newest version of the schema
+
+The SQL files in migrations/ are built into the binary, and goose keeps a table
+of those it has run. Its settings are global variables, so a mutex lets only one
+caller in at a time.
+
+Connects to:
+  main.go (canary) - calls RunMigrations() at every start
+  postgres.go - calls it for every test database
+  migrations_test.go - goes back to an old version and calls it again
+*/
 
 package core
 

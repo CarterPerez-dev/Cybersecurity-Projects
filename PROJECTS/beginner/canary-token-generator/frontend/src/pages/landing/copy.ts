@@ -1,6 +1,21 @@
 // ===================
 // ©AngelaMos | 2026
 // copy.ts
+//
+// Texts of the landing page
+//
+// The cards of the token types show TOKEN_BLURB. The API sends descriptions as
+// well (types.go), but the form does not show them.
+//
+// Key exports:
+//   PAGE_COPY - Headlines, sections and buttons of the form and the result
+//   TOKEN_BLURB - One text for each token type
+//   ARTIFACT_LABEL - Heading for each kind of artifact
+//
+// Connects to:
+//   index.tsx, result.tsx - show PAGE_COPY, and result.tsx also ARTIFACT_LABEL
+//   type-picker.tsx - shows TOKEN_BLURB
+//   landing.test.tsx - expects parts of SUBMIT_NOTE word for word
 // ===================
 
 import type { TokenType } from '@/api'

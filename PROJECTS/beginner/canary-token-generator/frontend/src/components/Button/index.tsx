@@ -1,6 +1,19 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Button in three variants and three sizes
+//
+// While it is busy it is disabled, and an ellipsis follows the label. In a form
+// it only submits with type="submit". It takes every other attribute of a
+// button, except className.
+//
+// Key components:
+//   Button - Takes variant, size, fullWidth and busy
+//
+// Connects to:
+//   index.tsx (landing), result.tsx, index.tsx (manage) - use it
+//   Button.module.scss - has the variants and the sizes
 // ===================
 
 import type { ButtonHTMLAttributes, PropsWithChildren } from 'react'

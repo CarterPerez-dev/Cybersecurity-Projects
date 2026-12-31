@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// generator.go
+/*
+©AngelaMos | 2026
+generator.go
+
+Generator for connection strings that lead to the MySQL decoy
+
+The user in the string is canary_ and the token ID, by which handler.go finds
+the token. Generate writes that name into the metadata of the token as well.
+Hits come in over TCP. Trigger is for HTTP requests and always returns
+ErrHTTPTriggerNotSupported.
+
+Key exports:
+  Generator, New, NewWithAddress - Implements token.Generator for mysql tokens
+
+Connects to:
+  registry.go - creates the generator with the public address
+  handler.go - records the hits
+  protocol.go - has the error that Trigger returns
+*/
 
 package mysql
 

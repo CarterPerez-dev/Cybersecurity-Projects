@@ -1,6 +1,19 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Form fields with a label above and a hint or an error below
+//
+// An error takes the place of the hint, and screen readers announce it. The id
+// of a field is made from its name, so a page can use each name only once.
+//
+// Key components:
+//   TextField, TextareaField - The fields of the landing page
+//   SelectField - A third one, which no page uses yet
+//   FieldWrap - Label, hint and error around any field
+//
+// Connects to:
+//   index.tsx (landing) - builds its form from them
 // ===================
 
 import type {

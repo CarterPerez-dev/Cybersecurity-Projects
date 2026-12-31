@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// dto.go
+/*
+©AngelaMos | 2026
+dto.go
+
+Answers of the admin API, for the statistics and the list of tokens
+
+A token in the list is the same Response that its creator got. That includes
+the manage link, which can delete the token.
+
+Key exports:
+  Stats - Number of tokens and events, and of tokens per type and channel
+  TokenListResponse, TokenListPage - One page, and where the next one begins
+
+Connects to:
+  handler.go - fills them in
+  dto.go (token) - Response is one token in the list
+  repository.go (token) - has TypeCount and ChannelCount
+*/
 
 package admin
 

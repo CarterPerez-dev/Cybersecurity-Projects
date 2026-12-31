@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// tracing_test.go
+/*
+©AngelaMos | 2026
+tracing_test.go
+
+Tests for the spans, with a recorder in place of a collector
+
+RequestID and Logger run after Tracing here, as in main.go. Each of them passes
+on a copy of the request, and the span has to get the name of the route anyway.
+
+Tests:
+  The span is named after the route
+  A request that the caller skips has no span
+  A traceparent header does not put the span into the trace of the visitor
+
+Connects to:
+  tracing.go - the code under test
+  request_id.go, logging.go - the two in between
+*/
 
 package middleware_test
 

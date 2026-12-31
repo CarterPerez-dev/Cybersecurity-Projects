@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// sender_test.go
+/*
+©AngelaMos | 2026
+sender_test.go
+
+Tests for the webhook sender, with receivers on 127.0.0.1
+
+newSender allows private addresses, or it could not reach these receivers.
+newStrictSender has the default, which refuses them.
+
+Tests:
+  The JSON has the token and the hit, and the signature fits the secret
+  A URL that is unusable or leads to a private address is refused
+  Only a 307 or a 308 is followed, five of them at most
+  5xx, 408, 425, 429 and failed lookups are tried again, and Retry-After counts
+  The error has no secret of the URL if the receiver is down or its page has it
+  No redirect passes the URL on
+
+Connects to:
+  sender.go - the code under test
+*/
 
 package webhook_test
 

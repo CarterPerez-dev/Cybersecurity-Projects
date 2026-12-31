@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// request_id.go
+/*
+©AngelaMos | 2026
+request_id.go
+
+Gives every request an ID, for the log and for the answer
+
+If the client sends an X-Request-ID, it is used as it is, so an ID does not have
+to be unique. Otherwise it is a new UUID.
+
+Key exports:
+  RequestID - The middleware
+  GetRequestID, RequestIDKey - Read the ID from the context
+  RequestIDHeader - Name of the header
+
+Connects to:
+  main.go (canary) - mounts it
+  logging.go, recovery.go - put the ID into the log
+*/
 
 package middleware
 

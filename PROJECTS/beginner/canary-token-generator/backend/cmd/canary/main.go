@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// main.go
+/*
+©AngelaMos | 2026
+main.go
+
+Entry point of the backend, which creates all parts and connects them
+
+run starts the HTTP server, the MySQL decoy if it is enabled, and the loops that
+prune events and renew the GeoIP databases. After SIGINT or SIGTERM it ends them
+and sends the alerts that are still waiting. Redis and Postgres are closed last,
+because the outcome of those alerts goes into them. A shutdown can take 45
+seconds, which is why stop_grace_period in compose.yml is 50.
+
+Connects to:
+  config.go - Load() reads the settings
+  server.go - the HTTP server that gets its routes in mountRouter
+  service.go (token), service.go (event), service.go (notify) - created here
+  server.go (mysql) - Run() waits for logins to the decoy
+  integration_test.go - builds its stack with the functions below
+*/
 
 package main
 

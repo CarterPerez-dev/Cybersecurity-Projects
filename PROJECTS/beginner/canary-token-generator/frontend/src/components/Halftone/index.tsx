@@ -1,6 +1,14 @@
 // ===================
 // ©AngelaMos | 2026
 // index.tsx
+//
+// Band of printed dots that separates the headline from the rest of a page
+//
+// Key components:
+//   Halftone - Takes a density and a height in pixels
+//
+// Connects to:
+//   index.tsx (landing), index.tsx (manage) - show one each
 // ===================
 
 import styles from './Halftone.module.scss'

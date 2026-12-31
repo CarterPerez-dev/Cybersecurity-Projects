@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// turnstile.go
+/*
+©AngelaMos | 2026
+turnstile.go
+
+Puts Cloudflare's human check in front of a route
+
+The token of the widget is in the header CF-Turnstile-Response, or else in the
+JSON body, which the next handler can still read. A failed check is a 400. If
+the check itself does not work, the answer is a 503 and the reason is in the
+log, because another try would not help the visitor.
+
+Key exports:
+  TurnstileVerify - The middleware
+  TurnstileVerifier - What it asks
+
+Connects to:
+  main.go (canary) - puts it in front of POST /api/tokens, after the rate limits
+  verifier.go - asks Cloudflare, but lets everybody through without a secret
+  client.ts - sends the header
+*/
 
 package middleware
 

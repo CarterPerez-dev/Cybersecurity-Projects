@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// server_test.go
+/*
+©AngelaMos | 2026
+server_test.go
+
+Tests for the listener, over real connections on 127.0.0.1
+
+Tests:
+  Every connection reaches the handler, also ten at the same time
+  With 128 open connections a further one is closed, until some are done
+  The end of the context closes the listener
+  An address that cannot work is an error, and so is a missing handler
+
+Connects to:
+  server.go - the code under test
+  handler_test.go - has closeQuietly()
+*/
 
 package mysql_test
 
