@@ -4,10 +4,10 @@ output.py
 
 Rich terminal output formatting for DNS results
 
-Handles all visual presentation for query, reverse, trace, batch, and
-WHOIS results. Uses Rich tables, panels, and tree structures with color
-coding per record type. Also provides JSON serialization used when the
---json flag is passed from the CLI.
+Handles all visual presentation for query, reverse, trace, and batch
+results, and the heading of WHOIS results. Uses Rich tables, panels, and tree
+structures with color coding per record type. Also provides JSON serialization
+used when the --json flag is passed from the CLI.
 
 Names and values come from servers that anyone can run, so both consoles
 treat every string as text. Markup and emoji codes are off, because Rich would
@@ -15,22 +15,14 @@ hide "[text]" in a record, crash on "[/]", and turn ":b:" in an IPv6 address
 into an emoji. Control characters are written out as escape codes, because a
 terminal obeys them: they can clear the screen or rewrite what was printed.
 Rich leaves a ready-made Text object alone, so a value that needs a style has
-to go through plain(). Only fixed_label() reads markup.
-
-A narrow terminal cuts the batch table off on the right and keeps the domains.
-Rich takes the missing width from the columns that may wrap, and one that is
-alone in this can lose all of it, whatever its minimum width. So the counts may
-wrap as well, with a minimum that never lets them. MIN_DOMAIN_WIDTH is what 80
-columns leave for the domain when every other cell is as wide as it gets.
+to go through plain(). So does one in a panel title or a spinner message,
+because Rich reads markup there whatever the console says.
 
 Key exports:
   console - Shared console for results on stdout
   error_console - Shared console on stderr for warnings, errors, and progress
   fixed_label - Builds styled text from markup written in this code base
   plain - Builds styled text from a name or value that was looked up
-  print_warning - Prints a warning to stderr
-  print_json - Writes JSON to stdout exactly as serialized
-  print_header - Prints the heading above the output of every command
   print_results_table - Renders DNS records as a color-coded rounded table
   print_reverse_result - Renders PTR lookup output with hostname table
   print_trace_result - Renders the DNS resolution path as a Rich tree
@@ -39,7 +31,7 @@ Key exports:
   trace_to_json - Serializes a TraceResult to a JSON string
 
 Connects to:
-  resolver.py - imports DNSResult, TraceResult, RecordType for type annotations
+  resolver.py - imports DNSResult, TraceResult, RecordType
   cli.py - all print_* functions and JSON serializers called in command handlers
   whois_lookup.py - prints WHOIS results on the shared console
 """
@@ -100,14 +92,14 @@ def escape_controls(text: str) -> str:
 
 class PlainConsole(Console):
     """
-    Console that shows every string as text, whatever it contains
+    Console that prints every string as text, whatever it contains
     """
     def __init__(self, stderr: bool = False) -> None:
         super().__init__(markup = False, emoji = False, stderr = stderr)
 
     def render_str(self, text: str, **options: Any) -> Text:
         """
-        Convert a string to text, which Rich does for each string it is given
+        Convert a string to text, which Rich does for most strings it is given
         """
         return super().render_str(escape_controls(text), **options)
 

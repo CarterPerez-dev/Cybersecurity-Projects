@@ -17,7 +17,7 @@ Rich ignores the width of a dumb terminal unless its height is set as well.
 Fixtures:
   network - FakeNetwork that carries every DNS query of the test
   web - FakeWeb that carries every web request of the test
-  cache_folder - Empty folder that the system names as the one for caches
+  cache_folder - Folder that the system names as the one for caches, which does not exist yet
   whois_replies - Raw WHOIS text by domain, or by ending or server where a test needs it
   endless - Reply that keeps a client waiting until the test is over
   run - Runs one CLI command and returns its exit code, stdout and stderr
@@ -68,6 +68,9 @@ def network(monkeypatch: pytest.MonkeyPatch) -> FakeNetwork:
     read_resolv_conf = dns.resolver.BaseResolver.read_resolv_conf
 
     def read_fake_resolv_conf(resolver: dns.resolver.BaseResolver, _: Any) -> None:
+        """
+        Configure a resolver from the text of the fake network and not from a file
+        """
         read_resolv_conf(resolver, StringIO(fake.resolv_conf))
 
     monkeypatch.setattr(dns.query, "udp", fake.udp)
@@ -92,6 +95,9 @@ def web(monkeypatch: pytest.MonkeyPatch) -> FakeWeb:
     fake.pages[SERVER_LIST_URL] = page({"services": []})
 
     def connect(connection: http.client.HTTPConnection) -> None:
+        """
+        Record a connection and connect it to the fake web
+        """
         fake.connections.append(connection)
         is_secure = isinstance(connection, http.client.HTTPSConnection)
         scheme = "https" if is_secure else "http"
@@ -106,7 +112,7 @@ def web(monkeypatch: pytest.MonkeyPatch) -> FakeWeb:
 @pytest.fixture(autouse = True)
 def cache_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """
-    Name an empty folder as the one for caches, on Linux, macOS, and Windows
+    Name a folder that does not exist yet as the one for caches, on Linux, macOS, and Windows
     """
     folder = tmp_path / "cache"
     monkeypatch.setenv("XDG_CACHE_HOME", str(folder))
@@ -122,6 +128,9 @@ def whois_replies(monkeypatch: pytest.MonkeyPatch) -> Replies:
     scripted: Replies = {}
 
     def get_socket(_: whois.NICClient) -> WhoisSocket:
+        """
+        Give python-whois a socket that answers from the scripted replies
+        """
         return WhoisSocket(scripted)
 
     monkeypatch.setattr(whois.NICClient, "get_socket", get_socket)
@@ -149,6 +158,9 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Result]:
         env: dict[str,
                   str] | None = None
     ) -> Result:
+        """
+        Set the size of both consoles, then run the command
+        """
         monkeypatch.setattr(console, "size", (width, TERMINAL_HEIGHT))
         monkeypatch.setattr(error_console, "size", (width, TERMINAL_HEIGHT))
         monkeypatch.setenv("COLUMNS", str(width))

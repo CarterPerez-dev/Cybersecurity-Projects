@@ -20,7 +20,7 @@ Tests:
   TestBatchLookup - result order, empty list, and the limit on concurrent queries
 
 Connects to:
-  resolver.py - all public symbols imported and exercised here
+  resolver.py - calls create_resolver(), lookup(), reverse_lookup(), trace_dns(), batch_lookup()
   fake_network.py - scripted servers that the resolver talks to
 """
 
@@ -130,6 +130,9 @@ def hangs_up() -> Server:
     asked: list[dns.message.Message] = []
 
     def respond(query: dns.message.Message) -> dns.message.Message | None:
+        """
+        Send a long reply to a new query, and hang up on one that comes again
+        """
         if query in asked:
             raise EOFError("EOF")
         asked.append(query)
