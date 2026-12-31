@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_detector.py
+
+Tests every detection rule with events built by hand
+
+Most rules get an event that must raise them and a similar one that must not.
+An exec event names the calling program in comm, as the kernel does. With the
+new program in its place, a broken reverse shell rule could pass here and fail
+on every real system.
+
+Tests:
+  D001 to D005, D009, D010 - Rules for a single event
+  D007, D008 - Files written to or moved into cron and systemd directories
+  D006 - Connection and shell in either order, harmless lookalikes, time window
+
+Connects to:
+  detector.py - DetectionEngine
+  config.py - length of the window and of the history
+  conftest.py - make_event
 """
 from __future__ import annotations
 

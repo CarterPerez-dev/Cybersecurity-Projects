@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_processor.py
+
+Tests how records are parsed, enriched and filtered
+
+The records are RawEvent structures as the probes would write them. For names
+that the kernel shortens and parents that exit, the tests use real processes.
+
+Tests:
+  _decode_comm(), _decode_filename(), _ipv4_to_str() - Single fields
+  parse_raw_event() - Spellings of one path, mount sources, address families
+  enrich_event() - A parent that exits during the lookup
+  should_include() - Every filter of the command line
+
+Connects to:
+  processor.py - everything under test
+  config.py - EventType
+  conftest.py - make_event and rename_process
 """
 from __future__ import annotations
 

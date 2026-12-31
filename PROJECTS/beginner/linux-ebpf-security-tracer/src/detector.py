@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 detector.py
+
+Detection engine that checks every event against the rules D001 to D010
+
+Nine rules judge a single event. D006, the reverse shell, matches when a shell
+opens a TCP connection, or when a process opens one and starts a shell within
+ten seconds, in either order. So the engine remembers the TCP connections and
+the last exec of each process. An exec event still has the name of the caller,
+which is why the path of the new program decides whether it is a shell.
+
+Key exports:
+  DetectionEngine - evaluate() puts the first matching rule on the event
+
+Connects to:
+  config.py - rule metadata, paths, shell names and the time window
+  processor.py - TracerEvent
+  main.py - evaluates every event of the loaded probes, before the filters
 """
 from __future__ import annotations
 

@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_install.py
+
+Tests for install.sh on a machine whose system commands are stand-ins
+
+Every test copies the installer into an empty folder and gives it a PATH with
+plain tools and small scripts in place of sudo, uv, curl and the package
+managers. They only write down what they are asked for, so nothing is installed
+and nobody becomes root.
+
+Tests:
+  TestBindings - The environment imports the bcc of the distribution
+  TestUv - uv is found, brought or replaced
+  TestOptions - Help only prints, and an unknown option is an error
+  TestSystemPackages - The package names of every family of distributions
+  TestTracingFilesystem - The mount table decides whether tracing is there
+
+Connects to:
+  install.sh - the installer under test
 """
 from __future__ import annotations
 

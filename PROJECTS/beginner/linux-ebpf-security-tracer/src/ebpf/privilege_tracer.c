@@ -1,5 +1,17 @@
 // ©AngelaMos | 2026
 // privilege_tracer.c
+//
+// Probes for the calls that set user and group IDs
+//
+// setuid, setreuid and setresuid are reported as one event type, and the three
+// calls for groups as another. The event has the ID that the process asks for,
+// and where a call takes several, the real one. A call that leaves the real ID
+// alone (-1) is skipped, because programs like sudo switch only the effective
+// ID many times per run.
+//
+// Connects to:
+//   common.c - start_event()
+//   loader.py - adds it to the program for -t privilege and -t all
 
 #define EVENT_SETUID 10
 #define EVENT_SETGID 11

@@ -1,5 +1,24 @@
 // ©AngelaMos | 2026
 // common.c
+//
+// Event record, ring buffer and helpers that all five tracers use
+//
+// loader.py puts this text in front of the tracers, because BCC rewrites only
+// the text it is given and leaves included files alone. start_event() skips the
+// tracer's own calls and fills in the common fields. For a relative name,
+// fill_dir() stores up to DIR_DEPTH directory names on the way to the root.
+// struct mount repeats the start of the kernel's own, which is private to
+// fs/mount.h, so its members have to stay in this order. fill_dir() gets to it
+// with offsetof(), because BCC cannot compile container_of() before Linux 5.16.
+//
+// Key exports:
+//   struct event - One record, laid out like RawEvent in processor.py
+//   start_event(), fill_dir(), file_of() - For probes with fields of their own
+//   record_call(), record_path() - Whole probes for calls that need no more
+//
+// Connects to:
+//   loader.py - joins the files and sets RING_PAGES and the TRACER_ values
+//   *_tracer.c - call the helpers
 
 #include <uapi/linux/ptrace.h>
 #include <asm/unistd.h>
@@ -37,8 +56,6 @@ struct event {
     char dir[DIR_DEPTH][DIR_NAME_LEN];
 };
 
-// The kernel keeps struct mount private to fs/mount.h, so the members up to
-// mnt are repeated here and must stay in the kernel's order.
 struct mount {
     struct hlist_node mnt_hash;
     struct mount *mnt_parent;
@@ -109,8 +126,6 @@ static __always_inline void fill_dir(struct event *e, int dfd) {
         READ_KERNEL(at, &file->f_path);
     }
 
-    // Not container_of(): before Linux 5.16 it refers to an external function,
-    // which BCC refuses to compile.
     struct mount *mnt = (void *)at.mnt - offsetof(struct mount, mnt);
     struct mount *mnt_parent;
     struct dentry *dentry = at.dentry, *mnt_root, *parent;

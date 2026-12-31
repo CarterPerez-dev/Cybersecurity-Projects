@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_integration.py
+
+Tests the installed tracer in the running kernel, as root
+
+No other test loads the probes with the real BCC, so only this one shows whether
+the verifier of the kernel accepts them. It is skipped without root, and its
+marker lets the test recipe of the justfile leave it out.
+
+Tests:
+  The exec and the openat of a cat command are reported, with the full path
+  The calls of the tracer itself are not reported
+  SIGINT ends the tracer with status 0
+
+Connects to:
+  main.py - runs as the installed ebpf-tracer command
 """
 from __future__ import annotations
 

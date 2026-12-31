@@ -1,5 +1,16 @@
 // ©AngelaMos | 2026
 // network_tracer.c
+//
+// Probes for connect, bind, listen and accept
+//
+// connect and bind report the address family and the type of the socket. The
+// reverse shell rule in detector.py needs both to tell a TCP connection from a
+// DNS lookup or a local service. The address and the port are read for IPv4
+// only. listen, accept and accept4 report no more than the common fields.
+//
+// Connects to:
+//   common.c - start_event(), record_call(), and file_of() to find the socket
+//   loader.py - adds it to the program for -t network and -t all
 
 #include <linux/in.h>
 #include <linux/net.h>

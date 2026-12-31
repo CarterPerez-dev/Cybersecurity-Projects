@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_main.py
+
+Tests the command line tool as a whole, on records that a test makes up
+
+run_tracer starts the real Typer app, so the options, rules, filters and
+renderers work together as they do for a user. Only BCC and root are faked.
+
+Tests:
+  TestStreams - Events on stdout, messages on stderr, odd names, a closed pipe
+  TestEnrichment - Reads /proc for shown events only, and not with --no-enrich
+  TestOutputFile - Path that cannot be used, save before display, full disk
+
+Connects to:
+  conftest.py - run_tracer, fake_bcc and rename_process
+  main.py - VERSION, and two functions that the tests replace in it
+  processor.py, renderer.py - RawEvent, enrich_event() and JsonRenderer
 """
 from __future__ import annotations
 

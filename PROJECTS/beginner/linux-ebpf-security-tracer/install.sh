@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # install.sh
+#
+# Sets the tracer up in this folder: kernel headers and BCC from the
+# distribution, uv, and an environment for Python
+#
+# The package bcc on PyPI is an unrelated project. BCC comes from the
+# distribution and only for its own Python, so the environment uses that Python
+# and links to it.
 
 set -euo pipefail
 
@@ -182,8 +189,6 @@ install_python_deps() {
     uv sync --no-dev
 }
 
-# The bcc package on PyPI is an unrelated project. BCC comes from the
-# distribution and only for its own Python, so the environment links to it.
 link_bcc() {
     local package site
     package=$(find_bcc) \

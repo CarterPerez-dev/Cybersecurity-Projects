@@ -1,5 +1,17 @@
 // ©AngelaMos | 2026
 // system_tracer.c
+//
+// Probes for ptrace, mounts and kernel modules
+//
+// A ptrace event has the request and the process it is aimed at. mount, fsopen
+// and move_mount are reported as one event type. Its filename is the source for
+// mount, the filesystem type for fsopen and the target for move_mount.
+// init_module and finit_module are another, which has only the common fields
+// and so does not name the module.
+//
+// Connects to:
+//   common.c - start_event() and record_call()
+//   loader.py - adds it to the program for -t system and -t all
 
 #define EVENT_PTRACE      12
 #define EVENT_MOUNT       13

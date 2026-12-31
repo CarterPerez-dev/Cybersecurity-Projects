@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 renderer.py
+
+Shows events as live lines, tables or JSON, and saves them to a file
+
+A watched process can put terminal codes, line breaks or Rich markup into a
+name. So the live and the table renderer escape what is not printable and hand
+names to Rich as Text, which it does not read as markup. JSON keeps each name as
+the rules saw it. Tables come for every 20 events, and for the rest at the end.
+
+Key exports:
+  create_renderer() - Returns a JsonRenderer, LiveRenderer or TableRenderer
+  FileRenderer - Appends one line of JSON per event
+
+Connects to:
+  main.py - calls render() for every event that passes the filters
+  processor.py - TracerEvent
+  config.py - severity colors
 """
 from __future__ import annotations
 

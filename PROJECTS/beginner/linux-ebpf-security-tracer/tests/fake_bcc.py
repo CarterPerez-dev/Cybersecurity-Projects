@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 fake_bcc.py
+
+Stand-in for the bcc module that feeds prepared records to the tracer
+
+A test adds pairs of a syscall name and a record to FakeBPF.submitted. A program
+gets those whose syscall it has a probe for, and a negative answer of the
+callback ends the delivery, as in libbpf. When all records are read, the fake
+raises SIGINT, so the tracer stops as it does on Ctrl+C.
+
+Key exports:
+  FakeBPF - Offers the part of bcc.BPF that TracerLoader uses
+
+Connects to:
+  conftest.py - installs it as the bcc module
+  loader.py - TracerLoader imports it in load()
+  processor.py - RawEvent, the type of the records
 """
 from __future__ import annotations
 
@@ -51,6 +66,9 @@ class FakeBPF:
         Register the consumer behind the same C callback BCC uses
         """
         def deliver(ctx: Any, data: Any, size: int) -> int:
+            """
+            Pass on one record and answer 0 if the consumer returns no number
+            """
             result = callback(ctx, data, size)
             return result if isinstance(result, int) else 0
 

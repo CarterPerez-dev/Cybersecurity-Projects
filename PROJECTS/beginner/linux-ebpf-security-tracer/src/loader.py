@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 loader.py
+
+Compiles the probes with BCC and passes their events to a callback
+
+common.c and the selected tracers become one C program, because events keep
+their order only within one ring buffer. poll() runs until SIGINT or SIGTERM, or
+until the callback raises OSError or SystemExit. Such an exception cannot pass
+through libbpf, which is C code, so poll() raises it again after the cleanup.
+
+Key exports:
+  TracerLoader - load() attaches the probes, poll() delivers their events
+  check_privileges(), check_kernel_version() - Demand root and Linux 5.8
+  build_program(), compiler_flags() - C text, and the values compiled into it
+
+Connects to:
+  main.py - runs the checks, then load() and poll()
+  config.py - ring buffer size, poll timeout and oldest supported kernel
+  common.c, *_tracer.c - the text of the program
 """
 from __future__ import annotations
 
@@ -156,6 +173,9 @@ class TracerLoader:
         original_sigterm = signal.getsignal(signal.SIGTERM)
 
         def _handle_stop(signum: int, frame: Any) -> None:
+            """
+            Tell poll() to stop after the current event
+            """
             self._running = False
 
         signal.signal(signal.SIGINT, _handle_stop)

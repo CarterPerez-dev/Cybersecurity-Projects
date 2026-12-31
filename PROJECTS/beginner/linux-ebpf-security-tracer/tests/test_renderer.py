@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_renderer.py
+
+Tests the text that the renderers produce
+
+For the terminal, names hold cursor codes, line breaks and Rich markup, because
+any watched process can choose such a name. FileRenderer is tested in
+test_main.py, through the option -o.
+
+Tests:
+  _event_to_dict() - Which fields the JSON of an event has
+  JsonRenderer - Valid JSON, one line per event
+  LiveRenderer, TableRenderer - Escaped names, requested IDs, narrow terminals
+
+Connects to:
+  renderer.py - everything under test
+  conftest.py - make_event
 """
 from __future__ import annotations
 
