@@ -2,12 +2,12 @@
 // ©AngelaMos | 2026
 // common.types.ts
 //
-// Shared enum-like constants, Zod schemas, and types used across all API type modules
+// Shared enum-like constants, Zod schemas, and types of the API
 //
 // Defines the core domain value sets (SourceType, Severity, AlertStatus,
 // RuleType, RunStatus) as const objects with companion type aliases. Also
-// exports the generic paginatedResponseSchema factory and PaginatedResponse<T>
-// type used by every paginated API hook.
+// exports the generic paginatedResponseSchema factory, and the
+// PaginatedResponse<T> type used by every paginated API hook.
 //
 // Key exports:
 //   Severity, AlertStatus, RuleType, SourceType, RunStatus - domain value sets

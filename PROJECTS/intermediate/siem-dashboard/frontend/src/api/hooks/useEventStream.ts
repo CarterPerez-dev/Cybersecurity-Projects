@@ -4,9 +4,9 @@
 //
 // Live updates from the log and alert streams
 //
-// useLiveAlerts runs for as long as someone is signed in. Every new alert
+// useLiveAlerts runs on every page behind the login. Every new alert
 // shows a toast and refreshes the alert list and the dashboard at once
-// instead of at the next poll. useLiveLogs does the same for the log viewer
+// instead of at the next poll. useLiveLogs refreshes the log viewer
 // while that page is open, at most once per second, because one attack can
 // produce hundreds of events.
 //

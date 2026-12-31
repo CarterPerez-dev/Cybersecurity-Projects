@@ -6,7 +6,9 @@
 //
 // The browser's own EventSource cannot send headers, so using it would put
 // the session token into the URL and from there into access logs. fetch can
-// send the header, and the format is simple enough to parse here.
+// send the header, and the format is simple enough to parse here. The server
+// ends a healthy stream every few minutes to check the session again, so a
+// stream that ends is opened again at once, unless it only lasted seconds.
 //
 // Key exports:
 //   followStream - keeps a stream open and calls back for every event
@@ -58,11 +60,6 @@ export async function* readEvents(
   }
 }
 
-/**
- * Reconnects until aborted, naming the last event it saw so that nothing
- * is missed in between. The server ends a healthy stream every few minutes
- * to check the session again, so one that lasted a while reconnects at once
- */
 export async function followStream(
   url: string,
   token: string,

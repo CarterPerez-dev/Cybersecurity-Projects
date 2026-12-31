@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 test_scenarios.py
+
+Tests for playing a scenario and controlling it while it runs
+
+The play fixture runs the real watcher on a made-up playbook whose
+delays the test chooses, up to an hour. A stop or a new speed has to
+take hold in the middle of such a delay.
+
+Tests:
+  Playback - a run plays to its end, pauses, stops, and changes speed
+  Conflicts - a finished run can no longer be changed
+  Failures - a run that breaks points to the engine log
+  Playbooks - only the bundled files can be started
+  Restart - runs of an earlier engine are closed, requested ones kept
+
+Connects to:
+  runner.py - runs watch in a thread
+  playbook.py - replaces Playbook.find with the made-up playbook
+  ScenarioRun.py - reads and changes the stored runs
 """
 
 import threading

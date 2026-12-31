@@ -6,8 +6,8 @@
 //
 // Builds the chartTheme using the app's dark palette for use with visx
 // XYChart. Also exports SEVERITY_COLORS and STATUS_COLORS maps that map
-// domain string values to HSL color strings for consistent color coding
-// across charts and badge components.
+// domain string values to HSL color strings, the same colors that the
+// badges take from _tokens.scss.
 //
 // Key exports:
 //   chartTheme - visx XYChart theme object

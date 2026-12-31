@@ -1,7 +1,19 @@
-/**
- * ©AngelaMos | 2026
- * vite.config.ts
- */
+// ===================
+// ©AngelaMos | 2026
+// vite.config.ts
+//
+// Vite settings for the development server, the build, and the tests
+//
+// The development server passes /api on to the backend and removes the
+// prefix, as nginx does in the Docker stacks. VITE_API_TARGET says where the
+// backend is, set in the environment or in an env file one folder up. The
+// build splits react-dom with the router, TanStack Query, visx, and Zustand
+// into vendor chunks. Vitest runs every *.test.ts file below src.
+//
+// Connects to:
+//   dev.compose.yml - sets VITE_API_TARGET to the backend container
+//   package.json - the dev, build, and test scripts use this file
+// ===================
 
 import path from 'node:path'
 import react from '@vitejs/plugin-react'

@@ -9,8 +9,9 @@ throughout the backend. init_mongo and init_redis are called by
 the app factory during startup. get_redis is called anywhere that
 needs direct Redis access, raising if the client was never initialized.
 
-No call waits without end. A server that is gone refuses at once, but
-one that hangs says nothing, and every request would hang with it.
+No call waits without end. A Redis that is gone refuses at once, but a
+server that hangs says nothing, and every request would hang with it.
+Gone or hanging, MongoDB costs a request up to MONGO_QUERY_SECONDS.
 
 Key exports:
   init_mongo - connects MongoEngine to MongoDB
@@ -53,8 +54,9 @@ def init_mongo(app: Flask) -> None:
 
     MongoDB stores UTC. Reading it back timezone-aware is what puts the
     offset into API responses, which browsers need to show local time.
-    A missing server is noticed quickly, while a query over many events
-    may take longer
+    A query over many events may take long, and the time it gets covers
+    finding the server too, so a missing one is noticed only after
+    MONGO_QUERY_SECONDS
     """
     connect(
         db = app.config["MONGO_DB"],

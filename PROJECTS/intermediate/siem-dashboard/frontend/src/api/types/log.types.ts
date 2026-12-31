@@ -9,13 +9,13 @@
 // query param interfaces for list, search, and forensic pivot requests.
 //
 // Key exports:
-//   logEventSchema, LogEvent - complete log event document type
+//   logEventSchema, LogEvent - log event document type
 //   streamLogEventSchema, StreamLogEvent - compact SSE feed payload type
 //   LogQueryParams, LogSearchParams, PivotParams - API request param types
 //
 // Connects to:
 //   alert.types.ts - logEventSchema imported for alertDetailSchema
-//   useLogs.ts, useEventStream.ts - consume these types
+//   useLogs.ts, logs/index.tsx - consume these types
 // ===================
 
 import { z } from 'zod'

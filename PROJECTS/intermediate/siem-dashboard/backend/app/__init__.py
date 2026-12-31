@@ -44,8 +44,6 @@ def create_app() -> Flask:
         MAX_CONTENT_LENGTH = settings.MAX_REQUEST_BYTES,
     )
 
-    # nginx is the only hop in front of this app and replaces the header,
-    # so the one address in it is the client's and rate limits are per client
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for = 1)  # type: ignore[method-assign]
 
     CORS(app, origins = settings.CORS_ORIGINS)

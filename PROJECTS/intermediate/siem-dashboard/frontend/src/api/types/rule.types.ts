@@ -14,7 +14,7 @@
 //   RuleCreateRequest, RuleUpdateRequest, RuleTestRequest - mutation payloads
 //
 // Connects to:
-//   useRules.ts - consumes all rule types
+//   useRules.ts - consumes the request and response types
 //   rules/index.tsx - uses CorrelationRule and RuleTestResult for display
 // ===================
 

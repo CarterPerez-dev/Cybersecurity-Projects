@@ -5,7 +5,7 @@ response.py
 R() decorator for automatic JSON response serialization
 
 Wraps route handlers so their return values pass through auto_serialize
-before jsonify, removing explicit serialization from every controller.
+before jsonify, removing explicit serialization from most controllers.
 Handles plain objects, (data, status_code) tuples, and passes through
 existing Flask Response objects (such as SSE streams) unchanged.
 

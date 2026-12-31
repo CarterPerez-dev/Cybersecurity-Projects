@@ -6,8 +6,9 @@
 //
 // The form validates credentials against loginRequestSchema before sending.
 // On success, useLogin fetches the user profile and stores the token via
-// the auth store, then returns to the page that asked for a login, or to
-// the dashboard. Password visibility can be toggled via the eye icon button.
+// the auth store. This page then returns to the one that asked for a login,
+// or to the dashboard. Password visibility can be toggled via the eye icon
+// button.
 //
 // Key components:
 //   Component - lazy-loaded login page; displayName "Login"

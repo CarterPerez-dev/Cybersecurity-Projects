@@ -16,7 +16,8 @@
 // Connects to:
 //   useAdmin.ts - user list, role update, activate, deactivate, delete mutations
 //   auth.store.ts - reads current user ID for self-protection logic
-//   admin.types.ts - UserResponse, UserRole types
+//   auth.types.ts - UserResponse type
+//   admin.types.ts - UserRole type
 // ===================
 
 import { useState } from 'react'

@@ -7,7 +7,7 @@ YAML playbook loading for attack scenarios
 Parses scenario playbook files into typed Playbook and PlaybookEvent
 dataclasses. Playbook.find loads a bundled file by name for a run;
 Playbook.list_available scans the playbooks directory and returns
-lightweight metadata without loading full event lists.
+lightweight metadata with an event count instead of the events.
 
 Key exports:
   Playbook - dataclass with find(), load() and list_available() class methods

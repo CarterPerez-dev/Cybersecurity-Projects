@@ -101,7 +101,7 @@ def _normalize_firewall(raw: dict[str, Any]) -> dict[str, Any]:
 @_register(SourceType.IDS)
 def _normalize_ids(raw: dict[str, Any]) -> dict[str, Any]:
     """
-    Extract IDS-specific fields like signature and severity
+    Extract IDS-specific fields like signature and priority
     """
     return {
         "signature_id": raw.get("signature_id"),

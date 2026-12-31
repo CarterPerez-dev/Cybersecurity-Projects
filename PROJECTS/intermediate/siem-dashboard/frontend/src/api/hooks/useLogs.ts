@@ -2,17 +2,17 @@
 // ©AngelaMos | 2026
 // useLogs.ts
 //
-// React Query hooks for the logs API: list, detail, full-text search, and pivot
+// React Query hooks for the logs API: list, detail, substring search, and pivot
 //
 // useLogs returns a paginated, filterable event list polled on the frequent
-// strategy. useLogSearch queries the full-text search endpoint and is only
+// strategy. useLogSearch queries the substring search endpoint and is only
 // enabled when a query string is present. useLogPivot pages through the events
 // that share an IP, username, or hostname for alert investigation.
 //
 // Key exports:
 //   useLogs - paginated log list with source/severity filtering
 //   useLogDetail - single event by ID
-//   useLogSearch - full-text search across log events
+//   useLogSearch - substring search across log events
 //   useLogPivot - cross-field pivot for forensic investigation
 //
 // Connects to:

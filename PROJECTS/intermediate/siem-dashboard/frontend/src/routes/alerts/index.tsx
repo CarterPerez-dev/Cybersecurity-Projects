@@ -15,7 +15,7 @@
 //
 // Connects to:
 //   useAlerts.ts - paginated alert list with status filtering
-//   alert.types.ts - Alert, AlertDetail types
+//   alert.types.ts - Alert type
 //   config.ts - ALERT_STATUS_LABELS, SEVERITY_LABELS
 // ===================
 

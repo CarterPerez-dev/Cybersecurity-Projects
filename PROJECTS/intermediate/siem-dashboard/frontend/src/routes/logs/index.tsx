@@ -2,12 +2,13 @@
 // ©AngelaMos | 2026
 // index.tsx
 //
-// Log viewer page with source/severity filters, event type search, and detail drawer
+// Log viewer page with source/severity filters, event type search, and detail panel
 //
 // Source type and severity dropdowns narrow the paginated log list. The search
 // input filters by event_type. Clicking a table row fetches the full event
-// via useLogDetail and renders a side drawer showing all fields including
-// normalized and raw JSON blobs. LogDetail and DetailField are internal helpers.
+// via useLogDetail and renders a panel below the table showing its main fields
+// and the normalized and raw JSON blobs. LogDetail and DetailField are internal
+// helpers.
 //
 // Key components:
 //   Component - lazy-loaded log viewer page; displayName "LogViewer"

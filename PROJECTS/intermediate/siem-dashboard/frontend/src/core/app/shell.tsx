@@ -5,9 +5,9 @@
 // Authenticated application shell with sidebar navigation and page layout
 //
 // Renders the collapsible sidebar with nav links, an admin-conditional users
-// link, and a logout button. Wraps the main content in an ErrorBoundary and
-// Suspense so lazy-loaded routes load cleanly. Sidebar open state is managed
-// via UIStore; collapse preference persists across reloads.
+// link, and a logout button. Wraps the main content in an ErrorBoundary, so a
+// page that crashes shows its error inside the shell. Sidebar open state is
+// managed via UIStore; collapse preference persists across reloads.
 //
 // Key components:
 //   Shell - the outer layout component used inside ProtectedRoute
@@ -17,7 +17,7 @@
 //   auth.store.ts - reads user and role for admin nav and avatar letter
 //   ui.store.ts - manages sidebar open/collapsed state
 //   stream.store.ts - reads whether live alerts are connected
-//   useEventStream.ts - useLiveAlerts announces alerts on every page
+//   useEventStream.ts - useLiveAlerts announces alerts on every page behind the login
 //   useAuth.ts - calls useLogout for the logout button
 // ===================
 

@@ -4,7 +4,7 @@
 //
 // Zod schemas and types for scenario runs and playbook metadata
 //
-// Exports the full ScenarioRun document type and the PlaybookInfo type that
+// Exports the ScenarioRun document type and the PlaybookInfo type that
 // describes available YAML playbooks. Also exports plain interfaces for
 // start and speed mutation payloads.
 //

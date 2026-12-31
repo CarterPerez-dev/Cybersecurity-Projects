@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 conftest.py
+
+Fixtures that every backend test builds on
+
+One application serves the whole run, and each test starts with empty
+databases. The other fixtures are the first steps that tests share.
+
+Key exports:
+  client, sign_in, analyst - requests without and with a session
+  ingest, rule - send a log event, store a correlation rule
+  drain - evaluates everything that is new in the log stream
+  wait_until - gives another thread up to five seconds
+
+Connects to:
+  tests/__init__.py - points the application at test databases first
+  correlation.py - drain runs its CorrelationEngine
 """
 
 import threading

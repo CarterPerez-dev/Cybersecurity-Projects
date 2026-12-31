@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 test_engine.py
+
+Tests for the engine, from a stored event to an alert
+
+Events come in through the API or from a bundled playbook, and a real
+CorrelationEngine reads them from the stream. A test plays an outage by
+replacing the call that would fail. No alert may be lost or repeated.
+
+Tests:
+  Detection - failed logins, every bundled playbook, any field of a source
+  Default rules - deleted ones stay deleted, a half-done setup is finished
+  Broken rules - one of them does not stop the others
+  Outages - events left unfinished, unpublished, or without their alert
+  Web process - starts no detection and plays no scenario
+
+Connects to:
+  correlation.py - runs CorrelationEngine
+  pipeline.py - calls store_event and publish_waiting_events
+  defaults.py - calls install_default_rules
 """
 
 import threading

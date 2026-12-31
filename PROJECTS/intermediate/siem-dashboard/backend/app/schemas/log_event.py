@@ -6,7 +6,8 @@ Pydantic schemas for log event endpoints
 
 Covers raw log ingestion (LogIngestRequest with extra-field passthrough),
 paginated listing (LogQueryParams), substring search (LogSearchParams),
-and forensic pivot lookups (PivotParams).
+and forensic pivot lookups (PivotParams). Anyone may send events, and the
+limit of ShortText keeps them from filling the memory of Redis.
 
 Key exports:
   LogIngestRequest - raw event ingestion allowing extra metadata fields
@@ -30,8 +31,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from app.config import settings
 
 
-# These end up in every stream message and in the engine's memory, and
-# the endpoint takes events from anyone, so their size is bounded
 ShortText = Annotated[str, Field(max_length = 256)]
 Port = Annotated[int, Field(ge = 0, le = 65_535)]
 MAX_EVENT_DEPTH = 20

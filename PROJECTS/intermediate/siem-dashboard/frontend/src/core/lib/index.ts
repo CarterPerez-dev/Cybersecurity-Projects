@@ -1,6 +1,8 @@
 // ===================
 // ©AngelaMos | 2026
 // index.ts
+//
+// Exports the API client, errors, query client, and stream reader under one path, @/core/lib
 // ===================
 
 export { apiClient, getBaseURL } from './api'

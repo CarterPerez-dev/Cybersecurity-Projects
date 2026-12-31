@@ -12,7 +12,7 @@
 //
 // Key exports:
 //   queryClient - configured QueryClient instance mounted in App.tsx
-//   QUERY_STRATEGIES - named cache config presets used by all hooks
+//   QUERY_STRATEGIES - named cache config presets for the query hooks
 //
 // Connects to:
 //   errors.ts - ApiError and ApiErrorCode used for retry decisions

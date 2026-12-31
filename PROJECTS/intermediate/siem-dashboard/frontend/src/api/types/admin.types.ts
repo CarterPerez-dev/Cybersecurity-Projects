@@ -16,7 +16,8 @@
 //
 // Connects to:
 //   auth.types.ts - imports userResponseSchema
-//   useAdmin.ts - consumes all admin types
+//   useAdmin.ts - uses the request types and ADMIN_SUCCESS_MESSAGES
+//   admin/index.tsx - uses UserRole
 // ===================
 
 import { z } from 'zod'

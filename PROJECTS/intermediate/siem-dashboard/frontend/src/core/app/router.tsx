@@ -4,10 +4,11 @@
 //
 // Browser router definition with lazy-loaded routes and auth guards
 //
-// Public routes (landing, login, register) load without authentication. All
-// other routes nest under ProtectedRoute and the Shell layout. Admin routes
-// are further nested under AdminRoute. All page components are lazy-loaded
-// via dynamic import to enable code splitting.
+// Public routes (landing, login, register) load without authentication, and
+// an unknown path shows the landing page. All other routes nest under
+// ProtectedRoute and the Shell layout. Admin routes are further nested under
+// AdminRoute. All page components are lazy-loaded via dynamic import to
+// enable code splitting.
 //
 // Key exports:
 //   router - the createBrowserRouter instance mounted in App.tsx
