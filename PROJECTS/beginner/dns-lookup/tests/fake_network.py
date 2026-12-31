@@ -7,13 +7,13 @@ In-memory DNS, web, and WHOIS servers for the test suite
 Stands in for the four dnspython functions that open sockets. Everything
 above them stays real: this tool, dnspython's retry and CNAME logic, and the
 wire format, because every reply is encoded and decoded again. A UDP reply
-over 512 bytes comes back truncated, as it would from a real server.
+over 512 bytes comes back truncated, as it would from a real server. A query
+without a timeout fails its test, because a silent server would hold it forever.
 
 It also stands in for the socket under each web request. The request and the
 reply are the bytes that a real server would see and send, so redirects, status
-codes, and headers go through the real HTTP client. And it stands in for the
-socket under each WHOIS query. The real python-whois chooses the server, or asks
-IANA for it, and reads the reply.
+codes, and headers go through the real HTTP client. The socket under each WHOIS
+query is replaced too, and the real python-whois reads the reply.
 
 A web page or a WHOIS reply can also be an exception, which is raised, or an
 event, which keeps the client waiting until it is set. A client that would wait
@@ -21,8 +21,7 @@ forever is refused after LONGEST_WAIT, so its test fails and does not hang.
 
 Key exports:
   SYSTEM_RESOLVER - Address that stands in for the resolver in /etc/resolv.conf
-  FakeNetwork - Carries queries to scripted servers and records them, and holds the
-    text that is read in place of /etc/resolv.conf
+  FakeNetwork - Carries queries to scripted servers, records them, and has its own resolv.conf
   answers() - Server that answers from its own records
   delegates() - Server that refers each zone to the servers of that zone
   replies() - Server that sends the same reply to every query
@@ -30,6 +29,7 @@ Key exports:
   FakeWeb - Carries web requests to scripted pages and records them
   page() - Bytes of one HTTP reply
   WHOIS_REGISTRY - Server that IANA names for each ending without a script of its own
+  SLOW_REPLY - WHOIS reply for company.eu that python-whois takes far too long to read
   WhoisSocket - Carries one WHOIS query to a scripted reply
 
 Connects to:
@@ -69,6 +69,10 @@ LONGEST_WAIT = 10.0
 
 IANA_WHOIS = "whois.iana.org"
 WHOIS_REGISTRY = "whois.registry.example"
+GAP = " " * 10
+SLOW_REPLY = (
+    f"Domain: company.eu\nTechnical:Name:{GAP}Organisation:{GAP}Language:{GAP}Phone:{GAP}Fax:{GAP}\n"
+)
 
 Server = Callable[[dns.message.Message], dns.message.Message | None]
 Pages = dict[str, bytes | Exception | Event]
@@ -82,6 +86,7 @@ class Query(NamedTuple):
     server: str
     transport: str
     message: dns.message.Message
+    timeout: float | None
 
 
 def parse_records(text: str) -> list[dns.rrset.RRset]:
@@ -184,7 +189,7 @@ def delegates(zones: dict[str, dict[str, str | None]]) -> Server:
 
 class FakeNetwork:
     """
-    Carries queries to scripted servers, times out elsewhere, and fails a test that loops
+    Carries queries to scripted servers, times out elsewhere, and fails a test that never ends
     """
     def __init__(self) -> None:
         self.resolv_conf = f"nameserver {SYSTEM_RESOLVER}"
@@ -197,25 +202,27 @@ class FakeNetwork:
         self,
         q: dns.message.Message,
         where: str,
+        timeout: float | None = None,
         *args: Any,
         **kwargs: Any
     ) -> dns.message.Message:
         """
         Stand in for dns.query.udp
         """
-        return self._deliver(Query(where, "udp", q), UDP_LIMIT)
+        return self._deliver(Query(where, "udp", q, timeout), UDP_LIMIT)
 
     def tcp(
         self,
         q: dns.message.Message,
         where: str,
+        timeout: float | None = None,
         *args: Any,
         **kwargs: Any
     ) -> dns.message.Message:
         """
         Stand in for dns.query.tcp
         """
-        return self._deliver(Query(where, "tcp", q), TCP_LIMIT)
+        return self._deliver(Query(where, "tcp", q, timeout), TCP_LIMIT)
 
     async def async_udp(self, *args: Any, **kwargs: Any) -> dns.message.Message:
         """
@@ -244,6 +251,8 @@ class FakeNetwork:
             pytest.fail(
                 f"more than {QUERY_LIMIT} queries were sent, so the lookup is looping"
             )
+        if query.timeout is None:
+            pytest.fail("a query without a timeout waits for a silent server forever")
 
         server = self.servers.get(query.server)
         response = server(query.message) if server else None

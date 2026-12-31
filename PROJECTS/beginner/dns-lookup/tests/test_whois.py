@@ -16,11 +16,13 @@ Tests:
   TestAskedName - the registered part of what was typed is on the wire
   TestInternationalNames - the name on the wire is the one that was typed
   TestMissingData - a reply without registration data is an error
+  TestServerChoice - no ending is looked up at the registry of another one
   TestConnections - a server without an answer is named, and none can hold the tool
   TestRegistrar - the registrar fills gaps, and its failure hides nothing
 
 Connects to:
-  whois_lookup.py - lookup_whois() and print_whois_result() exercised here
+  whois_lookup.py - lookup_whois(), ask_registrar(), and print_whois_result() exercised here
+  whois_reader.py - READING_TIME is set low for replies that take far longer to read
   rdap_lookup.py - lookup_registration() turns what was typed into the name that is asked
   conftest.py - whois_replies supplies the raw text
 """
@@ -36,10 +38,17 @@ from typing import Any
 import pytest
 from typer.testing import Result
 
-from dnslookup import whois_lookup
+from dnslookup import whois_lookup, whois_reader
 from dnslookup.rdap_lookup import lookup_registration
-from dnslookup.whois_lookup import WhoisResult, lookup_whois
-from tests.fake_network import IANA_WHOIS, WHOIS_REGISTRY, Replies, refused
+from dnslookup.whois_lookup import WhoisClient, WhoisResult, ask_registrar, lookup_whois
+from tests.fake_network import (
+    GAP,
+    IANA_WHOIS,
+    SLOW_REPLY,
+    WHOIS_REGISTRY,
+    Replies,
+    refused,
+)
 
 
 Run = Callable[..., Result]
@@ -122,19 +131,26 @@ g. [Organization]               Example Company, Limited
 p. [Name Server]                ns1.example.net
 [State]                         Connected (2030/01/31)
 """
+HEADING_JP = "Contact Information:"
 CONTACT_JP = (
     "\r\n"
-    "Contact Information:\r\n"
+    f"{HEADING_JP}\r\n"
     "[Name]                          Example Company, Limited\r\n"
     "[Email]                         admin@example.com\r\n"
-    "[Web Page]                       \r\n"
+    "[Web Page]                      https://www.example.com/\r\n"
     "[Postal code]                   100-0001\r\n"
     "[Postal Address]                Example Building\r\n"
     "                                1-1 Example-cho\r\n"
     "                                Chiyoda-ku, Tokyo\r\n"
+    "    Japan\r\n"
     "[Phone]                         03-0000-0000\r\n"
     "[Fax]                           03-0000-0001\r\n"
 )
+SLOW_JP = CONTACT_JP.replace(HEADING_JP, f"{HEADING_JP}\N{NO-BREAK SPACE}")
+SLOW_EE = f"Domain:{'\n' * 50}name:{GAP * 8}status:{GAP * 8}registered:{GAP * 8}2020-01-01\n"
+SLOW_LV = f"[Holder]\nType:{GAP * 4}Country:{GAP * 4}Name:{GAP * 4}\n"
+SLOW_VE = f"Titular:{'\n' * 100}{GAP * 30}{', ' * 100}\n" * 6
+SLOW_HK = "Please read this.\n" * 900
 MISSING_JP = """[ JPRS database provides information on network administration. Its use is    ]
 [ restricted to network administration purposes. For further information,     ]
 
@@ -274,6 +290,17 @@ org:           Example Company
 registrar:     EXAMPLE-RF
 created:       2010-11-11T10:00:00Z
 paid-till:     2030-11-11T10:00:00Z
+"""
+COMPANY_UA = """domain:           company.ua
+status:           ok-until 20300131000000
+
+% Registrar:
+registrar:        ua.example
+organization-loc: Example Registrar
+
+% Registrant:
+organization-loc: Example Company
+country-loc:      UA
 """
 ANY_DOMAIN = """Domain Name: any
 Domain: any
@@ -595,6 +622,8 @@ class TestInternationalNames:
              "xn--bcher-kva.de"),
             ("\N{HOT BEVERAGE}.ws",
              "xn--53h.ws"),
+            ("faß\N{HOT BEVERAGE}.ws",
+             "xn--fa-hia8129a.ws"),
             ("例.公司.cn",
              "xn--fsq.xn--55qx5d.cn"),
             ("www.xn--fsq.xn--55qx5d.cn",
@@ -654,12 +683,12 @@ class TestInternationalNames:
 
     @pytest.mark.parametrize(
         "domain",
-        ["faß\N{HOT BEVERAGE}.ws",
-         "a\N{MONGOLIAN TODO SOFT HYPHEN}b.ws"]
+        ["\N{HOT BEVERAGE}\N{TRADE MARK SIGN}.ws",
+         "exam\N{NO-BREAK SPACE}ple.ws"]
     )
     def test_name_that_would_change_is_refused(self, domain: str) -> None:
         """
-        IDNA 2003 would turn ß into ss and drop the hyphen, which makes another name
+        The registration of a similar name must not be shown under the one that was typed
         """
         result = lookup_registration(domain)
         assert result.error
@@ -708,12 +737,98 @@ class TestMissingData:
             f"{WHOIS_REGISTRY} gave no usable answer: it sent an empty reply"
         )
 
-    @pytest.mark.parametrize("name", ["company.mil", "localhost"])
-    def test_ending_without_a_server(self, whois_replies: Replies, name: str) -> None:
+    def test_empty_reply_of_iana(self, whois_replies: Replies) -> None:
         """
-        An ending that IANA knows no server for is no failure of any server
+        A question that IANA did not answer says nothing about the ending
         """
-        whois_replies["mil"] = "domain: MIL\n"
+        whois_replies[IANA_WHOIS] = ""
+        assert lookup_whois("company.io").error == (
+            f"{IANA_WHOIS} gave no usable answer: it sent an empty reply"
+        )
+
+    @pytest.mark.parametrize("name", ["company.mil", "localhost", "id"])
+    def test_name_that_no_registry_has(self, whois_replies: Replies, name: str) -> None:
+        """
+        Nobody can be asked about an unknown ending, or about a name that has none
+        """
+        whois_replies["mil"] = "domain: MIL\nremarks: No whois: ask by phone\n"
+        assert lookup_whois(name) is None
+
+
+class TestServerChoice:
+    """
+    Tests for finding the server that is responsible for an ending
+    """
+    @pytest.mark.parametrize(
+        "domain",
+        [
+            "company.android",
+            "company.bid",
+            "company.madrid",
+            "company.pid",
+            "company.ruhr",
+            "company.bz",
+            "company.city",
+            "company.group",
+            "company.style",
+            "company.xn--p1acf",
+        ],
+    )
+    def test_iana_is_asked_where_python_whois_has_the_wrong_server(
+        self,
+        whois_replies: Replies,
+        domain: str
+    ) -> None:
+        """
+        The registry of Indonesia knows .id, and would call every .bid domain missing
+        """
+        whois_replies[WHOIS_REGISTRY] = ANY_DOMAIN
+        result = lookup_whois(domain)
+        assert result.error is None
+        assert result.registrar == "Example Registrar"
+
+    @pytest.mark.parametrize(
+        ("domain",
+         "server"),
+        [
+            ("company.id",
+             "whois.pandi.or.id"),
+            ("company.co.id",
+             "whois.pandi.or.id"),
+            ("company.hr",
+             "whois.dns.hr"),
+            ("company.de",
+             "whois.denic.de"),
+        ],
+    )
+    def test_server_that_python_whois_knows_is_asked_without_iana(
+        self,
+        whois_replies: Replies,
+        domain: str,
+        server: str
+    ) -> None:
+        """
+        An ending with a server of its own does not depend on IANA
+        """
+        whois_replies[IANA_WHOIS] = refused()
+        result = lookup_whois(domain)
+        assert result.error == f"{server} gave no usable answer: {refused()}"
+
+    def test_ending_that_iana_has_no_server_for_is_left_alone(
+        self,
+        whois_replies: Replies
+    ) -> None:
+        """
+        A registry without WHOIS is no reason to ask the one of another ending
+        """
+        whois_replies["bz"] = "domain: BZ\nstatus: ACTIVE\n"
+        assert lookup_whois("company.bz") is None
+
+    @pytest.mark.parametrize("name", ["3.400", "1.8", r"b.a\."])
+    def test_end_that_is_no_ending_has_no_registry(self, name: str) -> None:
+        """
+        A mistyped address ends with a number, and the registry of addresses has no domains
+        """
         assert lookup_whois(name) is None
 
 
@@ -780,55 +895,96 @@ class TestConnections:
             f"{IANA_WHOIS} gave no usable answer: no complete reply within 0.01 seconds"
         )
 
+    def test_reply_that_is_far_too_long_is_not_read(
+        self,
+        whois_replies: Replies
+    ) -> None:
+        """
+        A registry needs a few thousand characters, and nobody wants to be shown a megabyte
+        """
+        whois_replies["company.com"] = COMPANY_COM + "Please read this.\n" * 4_000
+        assert lookup_whois("company.com").error == (
+            f"{WHOIS_REGISTRY} gave no usable answer: it sent more than 65536 characters"
+        )
+
+    def test_terms_of_use_do_not_make_a_reply_too_long(
+        self,
+        whois_replies: Replies
+    ) -> None:
+        """
+        Many registries send more of them than of anything else
+        """
+        whois_replies["company.com"] = COMPANY_COM + "Please read this.\n" * 3_000
+        assert lookup_whois("company.com").registrant == "Example Company"
+
     @pytest.mark.parametrize(
         ("domain",
-         "sender",
-         "text",
-         "addition"),
+         "server",
+         "text"),
         [
-            ("company.dk",
-             "company.dk",
-             COMPANY_DK,
-             "Registrant" + "\n" * 30_000),
-            ("company.com",
-             "company.com",
-             COMPANY_COM,
-             "a" * 50_000),
-            ("person.com",
-             REGISTRAR,
-             REGISTRAR_COM,
-             "a" * 50_000),
+            ("company.eu",
+             WHOIS_REGISTRY,
+             SLOW_REPLY),
+            ("company.ee",
+             WHOIS_REGISTRY,
+             SLOW_EE),
+            ("company.lv",
+             WHOIS_REGISTRY,
+             SLOW_LV),
+            ("company.ve",
+             WHOIS_REGISTRY,
+             SLOW_VE),
+            ("company.hk",
+             "whois.hkirc.hk",
+             SLOW_HK),
             ("company.jp",
-             "company.jp",
-             COMPANY_JP,
-             CONTACT_JP),
+             "whois.jprs.jp",
+             SLOW_JP),
         ],
-        ids = [
-            "registry with blank lines",
-            "registry with a long word",
-            "registrar with a long word",
-            "registry with an address",
-        ],
+        ids = ["eu",
+               "ee",
+               "lv",
+               "ve",
+               "hk",
+               "jp"],
     )
     def test_reply_cannot_hold_the_tool(
         self,
+        monkeypatch: pytest.MonkeyPatch,
         whois_replies: Replies,
         domain: str,
-        sender: str,
-        text: str,
-        addition: str
+        server: str,
+        text: str
     ) -> None:
         """
-        No deadline can stop a search in a text, so nothing slow may get that far
+        The library takes far longer than the limit for each of these texts
         """
-        whois_replies["person.com"] = REGISTRY_COM
-        whois_replies[sender] = text
-        expected = lookup_whois(domain)
+        monkeypatch.setattr(whois_reader, "READING_TIME", 0.5)
+        whois_replies[domain] = text
+        assert lookup_whois(domain).error == (
+            f"{server} gave no usable answer: its reply takes too long to read"
+        )
 
-        whois_replies[sender] = text + addition
+    def test_address_in_an_ordinary_reply_is_no_problem(
+        self,
+        whois_replies: Replies
+    ) -> None:
+        """
+        The registry of Japan sends one with many domains, and the library would take too long
+        """
+        whois_replies["company.jp"] = COMPANY_JP
+        expected = lookup_whois("company.jp")
+        whois_replies["company.jp"] = COMPANY_JP + CONTACT_JP
+        assert lookup_whois("company.jp") == expected
+
+    def test_iana_cannot_hold_the_tool(self, whois_replies: Replies) -> None:
+        """
+        The tool searches this reply itself, so there is no process that could be stopped
+        """
+        whois_replies[IANA_WHOIS] = "% " + "whois: " * 9_000
         start = time.process_time()
-        assert lookup_whois(domain) == expected
-        assert time.process_time() - start < 5
+        assert lookup_whois("company.io") is None
+        assert time.process_time() - start < 1
 
 
 class TestRegistrar:
@@ -1015,6 +1171,23 @@ class TestRegistrar:
             "Warning: The registrant may be missing or incomplete. "
             f"{REGISTRAR} gave no usable answer: {reason}"
         ) in result.stderr
+
+    def test_registrar_cannot_hold_the_tool(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        whois_replies: Replies
+    ) -> None:
+        """
+        The search for a mail address in a word of this length takes far longer than the limit
+        """
+        monkeypatch.setattr(whois_reader, "READING_TIME", 0.5)
+        whois_replies[REGISTRAR] = "a" * 60_000
+        result = WhoisResult(domain = "person.com")
+        ask_registrar(WhoisClient(), REGISTRAR, result)
+        assert result.warnings == [
+            "The registrant may be missing or incomplete. "
+            f"{REGISTRAR} gave no usable answer: its reply takes too long to read"
+        ]
 
     def test_registrar_that_hides_the_registrant_is_no_problem(
         self,

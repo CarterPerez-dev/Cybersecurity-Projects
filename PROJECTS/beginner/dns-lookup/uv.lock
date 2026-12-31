@@ -195,10 +195,11 @@ wheels = [
 
 [[package]]
 name = "dnslookup-cli"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "dnspython", extra = ["idna"] },
+    { name = "idna" },
     { name = "python-whois" },
     { name = "rich" },
     { name = "typer" },
@@ -221,6 +222,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "dnspython", extras = ["idna"], specifier = ">=2.9.0" },
+    { name = "idna", specifier = ">=3.20" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.15.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.25.0" },

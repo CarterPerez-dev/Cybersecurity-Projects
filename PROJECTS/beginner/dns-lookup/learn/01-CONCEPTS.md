@@ -173,7 +173,23 @@ A hostname in DNS consists of ASCII letters, digits, and hyphens. Other letters 
 | `faß.de` | `fass.de` | `xn--fa-hia.de` |
 | `βόλος.gr` | `xn--nxasmq6b.gr` | `xn--nxasmm1c.gr` |
 
-`faß.de` and `fass.de` can belong to different people, and that is exactly what makes such a pair useful for phishing. A tool that follows IDNA 2003 shows you the records of one domain under the name of the other. `parse_name()` in `resolver.py` follows IDNA 2008. It falls back to IDNA 2003 only for names that the newer standard rejects, such as emoji, and refuses a name that would turn into a different domain on the way.
+`faß.de` and `fass.de` can belong to different people, and that is exactly what makes such a pair useful for phishing. A tool that follows IDNA 2003 shows you the records of one domain under the name of the other. `parse_name()` in `resolver.py` follows IDNA 2008.
+
+Before a browser encodes a name, it brings it into its usual form, by rules that are called [UTS 46](https://www.unicode.org/reports/tr46/). `BÜCHER.de` with capital letters is the same domain as `bücher.de`, and so is `ｂücher.de` with the wide `ｂ` of a Japanese keyboard. A sign that stands for letters or digits is taken for these: `™` becomes `tm`, and `²` becomes `2`. An invisible character, such as the soft hyphen that web pages put between syllables, is left out. The tool does the same, so it asks for the domain that you would get to if you put the name into a browser.
+
+**Names that IDNA 2008 rejects:** After this step, the standard allows letters and digits, and almost nothing else. It rejects about 10,000 characters wherever they stand, and emoji are among them. Domains with emoji exist all the same. Samoa registers them under `.ws` and Laos under `.la` ([SAC095](https://www.icann.org/en/system/files/files/sac-095-en.pdf)). Browsers open them, because UTS 46 leaves most of the rejected signs as they are: emoji, but also others such as `√` or `¶`. So the tool sends a name with such signs too. That is safe, because a name that goes out as it was typed cannot lead to another domain.
+
+Several hundred of the other rejected signs would turn into something that is no letter or digit either. `½` becomes `1⁄2`, and a no-break space becomes an ordinary one. A browser may still ask for the result, although it is no longer what you see on the screen. The tool refuses such a name and tells you why:
+```
+IDNA processing exception: '½' would turn into '1⁄2'
+```
+
+The remaining 200 or so are forbidden by UTS 46 itself, so no browser asks for them. The `…` that some editors make of three dots is one of them. The error then names the character:
+```
+IDNA processing exception: Codepoint U+2026 not allowed at position 2 in 'a…b'
+```
+
+In a part of a name that has an emoji in it, the tool is stricter than a browser as well. Nothing may change there except that a capital letter becomes a small one and an invisible character is left out. So `tm` for `™` is fine in an ordinary name and not next to an emoji, where IDNA 2008 has no say in what comes out.
 
 ## DNS Privacy Issues
 

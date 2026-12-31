@@ -23,7 +23,7 @@ The DNS lookup tool follows a clean three-layer architecture:
 │  (DNS resolution, data processing)          │
 │                                             │
 │  Files: resolver.py, rdap_lookup.py,        │
-│         whois_lookup.py                     │
+│         whois_lookup.py, whois_reader.py    │
 │  Libraries: dnspython, python-whois         │
 └──────────────┬──────────────────────────────┘
                │
@@ -54,7 +54,8 @@ User: dnslookup query example.com
             ▼
     cli.py: query()
             │
-            ├─> Parse arguments, server_callback() checks --server
+            ├─> Parse arguments: target_callback() and
+            │   server_callback() take off white space and check the rest
             ├─> parse_record_types() → [A, AAAA, MX, ...]
             │
             ▼
@@ -116,7 +117,7 @@ The key optimization: domains are queried concurrently, but never with more than
 
 The table has one column per requested record type. An A cell shows the first address and the other cells show a count. `-` means the domain has no such record, and `err` means the query failed, with the reason listed under the table. A null MX is no mail server, so it counts as `-` too.
 
-All seven types fit into 80 columns. On a narrower terminal the table is cut off on the right, because the counts are worth nothing without the domain on the left. `--json` always has everything.
+With the default timeout, all seven types fit into 80 columns, also if some of the lookups fail. No cell is wider than it has to be: `format_time()` shows the time of a domain that ran out of it as `10.0s` and not as `10002ms`. On a narrower terminal the table is cut off on the right, because the counts are worth nothing without the domain on the left. `--json` always has everything.
 
 The line under the table shows how long the whole run took. The time in each row is no use for that. The lookups overlap, so adding up the rows counts the same second many times over.
 
@@ -181,6 +182,8 @@ User: dnslookup whois www.example.com
             ├─> No server, or no usable answer
             │   └─> whois_lookup.py: lookup_whois(), which asks
             │       the registrar in the same way
+            │       └─> whois_reader.py: reads each reply in a
+            │           process that can be stopped
             │
             ├─> An IP address, or the name of a customer → warning
             │
@@ -250,7 +253,7 @@ class TraceHop:
     server: str            # "a.root-servers.net"
     server_ip: str | None  # "198.41.0.4", None if the name did not resolve
     response: str          # Human-readable response, or why there was none
-    is_authoritative: bool = False  # AA bit of the reply
+    is_authoritative: bool = False  # Has the answer, and sent it with the AA bit
 
 @dataclass
 class TraceResult:
@@ -445,17 +448,26 @@ All output goes through two shared console instances in `output.py`:
 ```python
 class PlainConsole(Console):
     def __init__(self, stderr: bool = False) -> None:
-        super().__init__(markup=False, emoji=False, stderr=stderr)
+        super().__init__(
+            markup=False,
+            emoji=False,
+            highlight=False,
+            stderr=stderr
+        )
 
     def render_str(self, text: str, **options: Any) -> Text:
         return super().render_str(escape_controls(text), **options)
+
+    def status(self, status: RenderableType, **options: Any) -> Status:
+        message = plain(status) if isinstance(status, str) else status
+        return super().status(message, **options)
 
 
 console = PlainConsole()
 error_console = PlainConsole(stderr=True)
 ```
 
-This ensures consistent styling and supports color detection. Three decisions are built into these lines.
+This ensures consistent styling and supports color detection. Four decisions are built into these lines.
 
 **Results and messages use different streams.** `console` prints results to stdout. Warnings, errors, and the spinner go to stderr through `error_console`. That is what makes `dnslookup query example.com --json | jq` work.
 
@@ -467,17 +479,35 @@ This ensures consistent styling and supports color detection. Three decisions ar
 | `hello [/] world` | Raises `MarkupError`, so the tool shows nothing at all |
 | `2001:db8:1:b::10` | Replaces `:b:` with an emoji, so the address is wrong |
 
-**Control characters are shown, not sent.** Some characters are commands to the terminal. Most commands start with the escape character: `ESC[2J` clears the screen, and `ESC]0;` sets the window title. A WHOIS server can put them into the name of an organization, and Rich passes them on. That is enough to wipe out a warning or to fake a result. Rich calls `render_str()` for every string it prints, so that is where `escape_controls()` turns the command into the visible text `\x1b[2J`.
+**Highlighting is off.** By default, Rich also looks for numbers, addresses, and links in a message, and gives them a color. The patterns for that take 20 to 30 seconds for a single word of 60,000 letters, and four times as long for one that is twice as long. One strange line in a list for `batch` would be enough, because the error for it repeats the line.
 
-With these defaults a plain string is safe whatever it contains, so there is nothing to remember to escape. Fixed labels opt in to markup through `fixed_label()`. The one case that needs attention is a value with a style. Rich leaves a ready-made `Text` object alone, so such a value is built with `plain(value, "bold white")`, which escapes it in the same way.
+**Control characters are shown, not sent.** Some characters are commands to the terminal. Most commands start with the escape character: `ESC[2J` clears the screen, and `ESC]0;` sets the window title. A WHOIS server can put them into the name of an organization, and Rich passes them on. That is enough to wipe out a warning or to fake a result. Rich calls `render_str()` for the strings that it prints, so that is where `escape_controls()` turns the command into the visible text `\x1b[2J`.
+
+The message beside a spinner takes another way. Rich reads markup in it, whatever the console says, and does not call `render_str()`. `PlainConsole` therefore has a `status()` of its own, which makes text of the message first.
+
+So a string that one of these consoles prints is safe whatever it contains, and nobody has to remember to escape it. Fixed labels opt in to markup through `fixed_label()`. Two cases need attention:
+
+- **A value with a style:** Rich leaves a ready-made `Text` object alone, so such a value is built with `plain(value, "bold white")`, which escapes it in the same way
+- **The title or subtitle of a panel:** Rich reads markup in it before a console gets to see it. It is never a plain string, but comes from `fixed_label()`, or from `plain()` if it holds a value
 
 JSON is safe already, because `json.dumps()` escapes control characters. It has another problem. `console.print()` wraps long lines at the width of the terminal, and at 80 columns when there is no terminal. A line break inside a JSON string is a syntax error, so `print_json()` writes the text unwrapped:
 ```python
+JSON_STYLE_PREFIX = "json."
+JSON_TOKEN = re.compile(
+    r'(?P<str>"(?:[^"\\]|\\.)*+")|(?P<number>-?\d[\d.eE+-]*)|(?P<brace>[][{}])'
+)
+
 if sys.stdout.isatty():
-    console.out(payload)
+    text = plain(payload)
+    text.highlight_regex(JSON_TOKEN, style_prefix=JSON_STYLE_PREFIX)
+    console.print(text, soft_wrap=True)
 else:
     print(payload)
 ```
+
+On a terminal, the JSON is in color. Another program gets it as it is. Each group of the pattern is named like one of Rich's styles for JSON, so a text is green, a number is cyan, and a bracket is bold.
+
+Rich has a highlighter for JSON as well, and it has the same weakness as the one for messages. JSON writes a backslash as `\\`, and the highlighter takes the quote behind it for a part of the text. If a value ends in a backslash, it finds no end and looks for numbers inside the value. For 40,000 digits with a letter behind them, that takes about half a minute. `JSON_TOKEN` reads a text the way it was written: each character is either an ordinary one or a backslash together with the one that follows. So there is only one way to read it, and twice as much text takes twice as long.
 
 ### Record Type Coloring (`RECORD_COLORS` in `output.py`)
 ```python
@@ -511,8 +541,10 @@ This makes TTL values easier to understand at a glance.
 
 ### Tree Visualization for Traces (`print_trace_result()` in `output.py`)
 ```python
-for zone, hops in groupby(result.hops, key=lambda hop: hop.zone):
-    zone_node = tree.add(plain(get_zone_label(zone), "bold yellow"))
+for zone, group in groupby(result.hops, key=lambda hop: hop.zone):
+    hops = list(group)
+    label = get_zone_label(zone, hops[-1].is_authoritative)
+    zone_node = tree.add(plain(label, "bold yellow"))
 
     for hop in hops:
         server_style = "green" if hop.is_authoritative else "cyan"
@@ -524,16 +556,19 @@ for zone, hops in groupby(result.hops, key=lambda hop: hop.zone):
 
 Groups hops by zone for clearer visualization. `groupby()` starts a new group whenever the zone changes. Servers of one zone that were tried in turn share a branch, while the second walk after a CNAME gets branches of its own.
 
+A zone is only called authoritative if the last server that was asked in it had the answer. A walk to `www.shop.co.uk` can pass through `co.uk`, which has a dot in it like any domain and still does nothing but refer to `shop.co.uk`.
+
 ## Configuration and Dependency Management
 
 ### Project Configuration (`[project]` in `pyproject.toml`)
 ```toml
 [project]
 name = "dnslookup-cli"
-version = "0.2.0"
+version = "0.3.0"
 license = "AGPL-3.0-or-later"
 dependencies = [
     "dnspython[idna]>=2.9.0",  # DNS protocol library, with IDNA 2008
+    "idna>=3.20",              # The rules for international names
     "rich>=14.2.0",            # Terminal formatting
     "typer>=0.20.0",           # CLI framework
     "python-whois>=0.9.6",     # WHOIS lookups
@@ -597,8 +632,9 @@ This simplifies development workflow without requiring knowledge of `uv` syntax.
 - A WHOIS server that is silent is given up after 10 seconds. An RDAP server can have several addresses, and each of them gets 10 seconds
 - `DEADLINE` (30 seconds) ends every exchange with an RDAP or WHOIS server, also if the server keeps sending and never finishes
 - An RDAP lookup reads at most `MAX_REPLY_SIZE` (1 MiB) of a reply
-- A WHOIS reply loses every word and every gap of more than 255 characters, because some patterns of `python-whois` could take minutes for them
-- A `.jp` reply loses the contact at its end for the same reason. The patterns for it can take minutes for an ordinary address, and the tool shows nothing from it
+- `python-whois` gets `READING_TIME` (10 seconds) to read a reply. A server can send a text of 150 characters that keeps one of its patterns busy for hours, and a deadline like the one above cannot stop that. So each reply is read in a process of its own (`whois_reader.py`), and the tool stops this process when the time is over. `03-IMPLEMENTATION.md` explains why nothing less is enough
+- A WHOIS reply of more than `MAX_REPLY_LENGTH` (65,536) characters is refused. A usual one has less than 10,000. The error for a missing domain is the whole reply, and Rich can need a minute to print 5 MB of it
+- The size of a WHOIS reply is only checked when it is complete. Until then it is held in memory. A server that sends as fast as it can gets about 20 MB across in 30 seconds
 
 **4. Error transparency**: All errors surfaced to user
 - No silent failures
@@ -609,9 +645,12 @@ This simplifies development workflow without requiring knowledge of `uv` syntax.
 - If an IP address was typed, a warning names its host and the domain whose registration is shown. If the lookup of the domain failed, it names the host alone
 
 **5. The name you type is the name that is asked**: No quiet replacement by a similar one
-- International names are encoded by IDNA 2008, as in a browser
-- A name that would turn into a different domain is refused
-- A name that is typed in its encoded form (`xn--...`) is sent as it is
+- International names are encoded by IDNA 2008, as in a browser. The step that a browser takes before that is the only replacement: a capital or a wide letter becomes the usual small one, a sign that stands for letters, such as `™`, becomes these letters, and an invisible character is left out
+- A name with emoji or other signs that IDNA 2008 rejects is sent if it goes out as it was typed. Domains with emoji exist, and browsers open them
+- A name in which such a sign would turn into something else is refused. So is one with an invisible joiner in the wrong place, because it looks exactly like the name without it
+- A name that is typed in its encoded form (`xn--...`) is sent as it is. One that starts like that and still has other letters in it, such as `xn--bücher-kva`, is refused
+- A backslash starts an escape code, as in the names that the tool prints: `\032` is a space. A code above `\127` stands for a byte and not for a letter, so it is refused in a name that has to be encoded. A single `@` is only a name, although it stands for the zone itself in a zone file
+- `01-CONCEPTS.md` explains these rules, and `TestParseName` in `test_resolver.py` checks them with every character that Unicode has
 
 **6. Untrusted text is never interpreted**: Records and registration data are written by strangers
 - Markup and emoji codes are off on both consoles

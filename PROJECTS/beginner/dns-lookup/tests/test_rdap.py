@@ -1087,8 +1087,6 @@ class TestAskedName:
             "company.dev:443",
             "jane@company.dev",
             ".company.dev",
-            "\tcompany.dev\r\n",
-            " https://company.dev ",
         ],
     )
     def test_host_is_taken_out_of_what_was_pasted(
@@ -1242,6 +1240,17 @@ class TestServerChoice:
         """
         lookup_registration("company.dev")
         assert RDAP_TYPE in web.requests[-1].headers["Accept"]
+
+    def test_request_does_not_come_in_the_name_of_urllib(self, web: FakeWeb) -> None:
+        """
+        A registry can refuse all scripts by the name that Python gives them, as .org does
+        """
+        web.pages[COMPANY_URL] = page(company(entities = [REGISTRAR_CONTACT]))
+        lookup_registration("company.dev")
+        assert web.urls == [SERVER_LIST_URL, COMPANY_URL, REGISTRAR_URL]
+        for request in web.requests:
+            assert request.headers["User-Agent"]
+            assert "python" not in request.headers["User-Agent"].lower()
 
     def test_server_has_to_prove_its_name_and_must_not_be_silent(
         self,

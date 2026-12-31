@@ -1,6 +1,6 @@
 [project]
 name = "dnslookup-cli"
-version = "0.2.0"
+version = "0.3.0"
 description = "Professional DNS lookup CLI with beautiful Rich output"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -20,6 +20,7 @@ classifiers = [
 ]
 dependencies = [
     "dnspython[idna]>=2.9.0",
+    "idna>=3.20",
     "rich>=14.2.0",
     "typer>=0.20.0",
     "python-whois>=0.9.6",

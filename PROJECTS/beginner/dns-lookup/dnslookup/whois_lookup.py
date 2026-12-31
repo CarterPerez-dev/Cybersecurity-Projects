@@ -11,14 +11,13 @@ missing fields, and a different field name for the same fact per registry).
 Also provides Rich table rendering and JSON serialization for the whois CLI
 command, whether the result comes from WHOIS or from RDAP.
 
-The function whois() of python-whois cuts a name by a simpler rule than
-registered_name(), writes it in lower case, and encodes it by IDNA 2003. Each of
-these can lead to the domain of somebody else. So its client is called directly,
-with the name as it goes over the wire. The deadline of in_time() ends with the
-last byte, and nothing can stop a pattern that takes long on the text. So words
-and gaps of more than 255 characters are taken out before anything reads a
-reply. The contact at the end of a .jp reply is cut off as well, because each
-line of its address multiplies the time of the patterns for it.
+The function whois() of python-whois can turn a name into that of somebody else,
+so its client is called directly. The client asks a wrong registry about .bid,
+.ruhr, and some other endings, so WhoisClient turns to IANA for those.
+
+python-whois can take hours for a short text that was made up for that, so a
+process that can be stopped reads each reply. ask_whois() refuses one that is far
+too long, because an error can hold all of it, and 5 MB can take Rich a minute.
 
 Key exports:
   WhoisResult - Dataclass with registrar, dates, name servers, DNSSEC, error, and warnings
@@ -34,6 +33,7 @@ Connects to:
   rdap_lookup.py - fills a WhoisResult too, and calls lookup_whois() where RDAP has no answer
   output.py - imports the shared console, fixed_label(), and print_header()
   resolver.py - imports parse_name()
+  whois_reader.py - imports read_in_time()
 """
 
 from __future__ import annotations
@@ -62,6 +62,7 @@ from whois.exceptions import WhoisDomainNotFoundError
 
 from dnslookup.output import console, fixed_label, print_header
 from dnslookup.resolver import parse_name
+from dnslookup.whois_reader import read_in_time
 
 
 REGISTRANT_FIELDS = (
@@ -76,10 +77,10 @@ REGISTRANT_FIELDS = (
 COUNTRY_FIELDS = ("country", "registrant_country")
 HIDDEN_REGISTRANT_TLD = ".be"
 MISREAD_COUNTRY_TLDS = (".hk", ".tw", ".uk")
+MISROUTED_ENDING = re.compile(r".+(?:id|hr)|bz|city|group|style|xn--p1acf")
+IANA_SERVER = re.compile(r"^whois:[ \t]+(\S+)", re.MULTILINE)
 REGISTRANT_WARNING = "The registrant may be missing or incomplete."
-LONG_RUN = re.compile(r"\S{256,}|\s{256,}")
-SLOW_CONTACT_TLD = ".jp"
-CONTACT_HEADING = "\nContact Information:"
+MAX_REPLY_LENGTH = 64 * 1024
 BLANK_FIELD_TLDS = (".ai", ".jp")
 BLANK_FIELD = re.compile(r"^(?:[\w ]+:|(?:\w\. )?\[[\w ]+\])[ \t]*\r?\n", re.MULTILINE)
 DNSSEC_LINE = re.compile(
@@ -175,7 +176,7 @@ def typed_host(domain: str) -> tuple[dns.name.Name, str | None]:
     """
     Get the host out of what was typed, and the IP address if one led to it
     """
-    host = domain.strip().lstrip(".").replace("\\", "/")
+    host = domain.lstrip(".").replace("\\", "/")
     if not dns.inet.is_address(host) and (match := URL_HOST.match(host)):
         host = match[1].strip("[]")
 
@@ -230,9 +231,34 @@ def registered_name(host: dns.name.Name) -> tuple[dns.name.Name, dns.name.Name |
     return name, None
 
 
-def ask_whois(client: whois.NICClient, name: str, server: str) -> str:
+class WhoisClient(whois.NICClient):
     """
-    Get the reply of a single WHOIS server, without the runs that would take long to read
+    Client of python-whois that knows which endings it would send to a wrong server
+    """
+    def choose_server(self, domain: str) -> str | None:
+        """
+        Get the server for the ending of a name, from IANA if python-whois has none or a wrong one
+        """
+        ending = domain.rpartition(".")[2]
+        server: str | None = None
+        if MISROUTED_ENDING.fullmatch(ending):
+            server = self.findwhois_iana(ending)
+        elif ending[: 1].isalpha():
+            server = super().choose_server(domain)
+
+        return server
+
+    def findwhois_iana(self, tld: str) -> str | None:
+        """
+        Ask IANA for the server of an ending, in the same way as any other server
+        """
+        line = IANA_SERVER.search(ask_whois(self, tld, self.IANAHOST))
+        return line[1] if line else None
+
+
+def ask_whois(client: WhoisClient, name: str, server: str) -> str:
+    """
+    Get the reply of a single WHOIS server, unless it is empty or far too long
     """
     reply: str = in_time(
         client.whois,
@@ -244,48 +270,48 @@ def ask_whois(client: whois.NICClient, name: str, server: str) -> str:
     )
     if not reply.strip():
         raise ConnectionError("it sent an empty reply")
+    if len(reply) > MAX_REPLY_LENGTH:
+        raise ConnectionError(f"it sent more than {MAX_REPLY_LENGTH} characters")
 
-    return LONG_RUN.sub("\n", reply)
+    return reply
 
 
-def read_reply(name: str, text: str) -> whois.WhoisEntry:
+def read_reply(name: str, text: str) -> dict[str, Any]:
     """
     Read a reply in the format of the ending, and refuse one that is about no domain
     """
     labels = [unicode_label(label) for label in name.encode().split(b".")]
-    if name.endswith(SLOW_CONTACT_TLD):
-        text = text.partition(CONTACT_HEADING)[0]
     if name.endswith(BLANK_FIELD_TLDS):
         text = BLANK_FIELD.sub("", text)
 
-    entry = whois.WhoisEntry.load(".".join(labels), text)
-    if entry.domain_name is None:
+    entry = read_in_time(".".join(labels), text)
+    if entry.get("domain_name") is None:
         raise WhoisDomainNotFoundError("Domain not found or WHOIS data unavailable")
 
     return entry
 
 
-def read_registrant(entry: whois.WhoisEntry) -> tuple[str | None, str | None]:
+def read_registrant(name: str, entry: dict[str, Any]) -> tuple[str | None, str | None]:
     """
     Get the registrant and the country, unless they would be those of another contact
     """
     registrant = country = None
-    if not entry.domain.endswith(HIDDEN_REGISTRANT_TLD):
+    if not name.endswith(HIDDEN_REGISTRANT_TLD):
         registrant = first_value(entry, *REGISTRANT_FIELDS)
-    if not entry.domain.endswith(MISREAD_COUNTRY_TLDS):
+    if not name.endswith(MISREAD_COUNTRY_TLDS):
         country = first_value(entry, *COUNTRY_FIELDS)
 
     return registrant, country
 
 
-def ask_registrar(client: whois.NICClient, server: str, result: WhoisResult) -> None:
+def ask_registrar(client: WhoisClient, server: str, result: WhoisResult) -> None:
     """
     Fill in what the registry leaves out about the registrant, or warn that it may be missing
     """
     name = result.domain
     try:
         entry = read_reply(name, ask_whois(client, name, server))
-        registrant, country = read_registrant(entry)
+        registrant, country = read_registrant(name, entry)
         result.registrant = result.registrant or registrant
         result.registrant_country = result.registrant_country or country
     except Exception as e:
@@ -304,35 +330,35 @@ def lookup_whois(name: str) -> WhoisResult | None:
         return None
 
     result = WhoisResult(domain = name)
-    client = whois.NICClient()
+    client = WhoisClient()
     server = client.IANAHOST
 
     try:
-        server = in_time(client.choose_server, name)
+        server = client.choose_server(name)
         if server is None:
             return None
 
         text = ask_whois(client, name, server)
-        w = read_reply(name, text)
+        entry = read_reply(name, text)
 
-        result.registrar = w.registrar
-        result.creation_date = w.creation_date
-        result.expiration_date = w.expiration_date
-        result.updated_date = w.updated_date
+        result.registrar = entry.get("registrar")
+        result.creation_date = entry.get("creation_date")
+        result.expiration_date = entry.get("expiration_date")
+        result.updated_date = entry.get("updated_date")
 
-        status = w.status or []
+        status = entry.get("status") or []
         result.status = [status] if isinstance(status, str) else status
 
-        name_servers = w.name_servers or []
+        name_servers = entry.get("name_servers") or []
         if isinstance(name_servers, str):
             name_servers = [name_servers]
         result.name_servers = [ns.lower() for ns in name_servers]
 
-        result.dnssec = first_value(w, "dnssec")
+        result.dnssec = first_value(entry, "dnssec")
         if result.dnssec is None and (line := DNSSEC_LINE.search(text)):
             result.dnssec = line[1]
 
-        result.registrant, result.registrant_country = read_registrant(w)
+        result.registrant, result.registrant_country = read_registrant(name, entry)
         is_complete = result.registrant and result.registrant_country
         if not is_complete and (registrar := REGISTRAR_SERVER.search(text)):
             ask_registrar(client, registrar[1], result)
