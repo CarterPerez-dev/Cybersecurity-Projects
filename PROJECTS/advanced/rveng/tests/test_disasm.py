@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 test_disasm.py
+
+Tests for the disassembler
+
+EXPECTED has the ten instructions of check(), which were compared with objdump.
+Every branch in BRANCHES_TO_THEMSELVES jumps to its own address, so one expected
+target fits all of them. A symbol whose bytes are not in the file has to be
+refused, because something else lies at its offset.
+
+Tests:
+  disassemble() - check() as in objdump, and the target of each kind of branch
+  disassemble_symbol() - a function, and symbols without bytes in the file
+  disassemble_text() - nothing if .text is not stored in the file
+  find_gate() - the comparison with 1337
+
+Connects to:
+  disasm.py - the code under test
+  elf.py - ElfImage, and a made-up Symbol in .bss
+  patch.py - turns .text into a section without bytes
 """
 
 import struct

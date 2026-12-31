@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2026
 // index.ts
+//
+// Hooks for everything the pages load, and for the answer they send
+//
+// The API reads the challenges only once, when it starts, so most of what it
+// says about them never goes stale. Only the progress and the disassembly
+// depend on the session and go stale after 5 minutes. useSubmit loads both
+// again after a right answer, because the API marks the gate from then on.
+//
+// Key exports:
+//   useChallenges, useChallenge, useProgress - list, challenge, and progress
+//   useHex, useElf, useDisasm, useCfg, useXrefs, useStrings - data of the tabs
+//   useSubmit - sends an answer
+//
+// Connects to:
+//   client.ts - sends the requests
+//   query.config.ts - QUERY_STRATEGIES says how long data is kept
+//   session.ts - has the id for progress, disassembly, and submissions
+//   Workspace.tsx, index.tsx (browser) and others - call the hooks
 // ===================
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'

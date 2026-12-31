@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 conftest.py
+
+Fixtures that several test files share
+
+gate, gate_stripped, and gate_hardened are three builds of gate.c, and the tests
+know the addresses in them. Building them again, even with just another version
+of gcc, can move everything. app_port is a web server that stands in for the
+running app and has nothing but an empty list of challenges.
+
+Key exports:
+  gate_bytes, gate_stripped_bytes, gate_hardened_bytes - the three builds
+  app_port - the port of the stand-in server
+
+Connects to:
+  gate.c - the source of all three builds
+  05-static-analysis.md - the gcc options for each of them
+  test_packaging.py, test_scripts.py - ask the stand-in server
 """
 
 import threading

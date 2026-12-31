@@ -1,7 +1,21 @@
-/**
- * ©AngelaMos | 2025
- * ui.store.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// shell.ui.store.ts
+//
+// Store for a theme and a sidebar, which nothing uses yet
+//
+// The app has one look and no sidebar, and the build leaves this file out. In
+// use, theme and sidebarCollapsed would survive a reload, in localStorage under
+// ui-storage. STORAGE_KEYS.UI in config.ts names another key, rveng-ui, which
+// this file does not read.
+//
+// Key exports:
+//   useUIStore - the store with all its actions
+//   useTheme, useSidebarOpen, useSidebarCollapsed - one value each
+//
+// Connects to:
+//   index.ts (lib) - exports it again
+// ===================
 
 import { create } from 'zustand'
 import { devtools, persist } from 'zustand/middleware'

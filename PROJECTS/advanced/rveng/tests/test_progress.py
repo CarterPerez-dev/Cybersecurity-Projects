@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 test_progress.py
+
+Tests for the stores that remember solved challenges
+
+They run in one thread, so they do not notice if SqliteProgress loses the lock
+that it needs behind the API.
+
+Tests:
+  SqliteProgress - sessions, solving twice, the file on disk, and :memory:
+  InMemoryProgress - remembers what one session has solved
+
+Connects to:
+  store.py - the code under test
 """
 
 from pathlib import Path

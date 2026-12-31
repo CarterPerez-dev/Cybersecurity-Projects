@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_strings.py
+
+Tests for finding text in bytes
+
+The secret of the fixture gate has to be found with its offset in the whole
+file, even when only its section is searched.
+
+Tests:
+  extract() - runs of text, and the minimum length
+  extract_in_section() - the secret in .rodata
+  find() - one exact text
+
+Connects to:
+  strings.py - the code under test
+  elf.py - ElfImage, for the section
 """
 
 from rveng.engine import elf, strings

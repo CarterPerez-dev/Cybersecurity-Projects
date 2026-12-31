@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 test_api.py
+
+Tests for the routes of the API, on the challenges that ship with rveng
+
+The app runs in this process and keeps progress in memory, except in one test.
+GATE_FUNCTION, MAIN, and GATES are addresses in the targets. They fit all six,
+because these have their code in the same place. Where a test needs a file that
+no challenge has, it patches the fixture gate or makes one up, and serves it.
+
+Tests:
+  Challenges - the list, details without the answer, and 404
+  Views - hex, disassembly, graph, xrefs, strings, and bad requests
+  ELF view - the entry point and the names of functions, but not the sections
+  Grading - all three kinds of answers, but not the source for a symbol or patch
+  Progress - of one session, after a restart, and for a challenge that is gone
+  CORS - which pages may read the API
+
+Connects to:
+  app.py, limits.py, store.py - the app with its routes, limits, and stores
+  patch.py, elf.py - change the fixture
 """
 
 import struct
@@ -47,6 +66,9 @@ def client() -> TestClient:
 
 
 def _added(binary: bytes) -> Challenge:
+    """
+    Make up a challenge around some bytes
+    """
     return Challenge(
         id = "added",
         module = "m",
@@ -59,6 +81,9 @@ def _added(binary: bytes) -> Challenge:
 
 
 def _client_over(binary: bytes) -> TestClient:
+    """
+    Start an app whose only challenge has these bytes as its target
+    """
     store = ChallengeStore([_added(binary)])
     return TestClient(create_app(store = store, progress = InMemoryProgress()))
 

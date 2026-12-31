@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_loader.py
+
+Tests that a broken challenge folder does not keep the others from loading
+
+The tests get two copies of 04-name-the-function in an empty folder, and most of
+them damage the second one. After that only the first one may load. The log also
+has to name the folder that was left out, but only the tests of a wrong answer,
+a missing file, a locked folder, and a reused id look at it. The test of the
+locked folder is skipped for root, who may enter any folder.
+
+Tests:
+  challenge.json - wrong types, missing fields, broken JSON, an id used twice
+  Files - one that is missing or not UTF-8
+  Folders - one that may not be entered, and a file that lies beside them
+
+Connects to:
+  store.py - load_store(), the code under test
+  app.py - CHALLENGES_ROOT, where the copies come from
 """
 
 import json
@@ -44,6 +61,9 @@ WRONG_FIELDS = {
 
 @pytest.fixture()
 def root(tmp_path: Path) -> Path:
+    """
+    A folder with two copies of a good challenge, each under an id of its own
+    """
     shutil.copytree(CHALLENGES_ROOT / GOOD, tmp_path / GOOD)
     shutil.copytree(CHALLENGES_ROOT / GOOD, tmp_path / ADDED)
     _rewrite(tmp_path, id = ADDED)
@@ -52,6 +72,9 @@ def root(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def locked(root: Path) -> Iterator[Path]:
+    """
+    The same folder, where nobody may enter the second copy
+    """
     folder = root / ADDED
     folder.chmod(0)
     yield root
@@ -59,11 +82,17 @@ def locked(root: Path) -> Iterator[Path]:
 
 
 def _rewrite(root: Path, **changes: object) -> None:
+    """
+    Change fields in the challenge.json of the second copy
+    """
     path = root / ADDED / MANIFEST
     path.write_text(json.dumps(json.loads(path.read_text()) | changes))
 
 
 def _loaded(root: Path) -> list[str]:
+    """
+    List the ids of the challenges that load from a folder
+    """
     return [challenge.id for challenge in load_store(root).list()]
 
 

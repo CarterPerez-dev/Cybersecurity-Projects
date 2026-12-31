@@ -1,7 +1,21 @@
-/**
- * ©AngelaMos | 2026
- * vite.config.ts
- */
+// ===================
+// ©AngelaMos | 2026
+// vite.config.ts
+//
+// Settings of Vite for the dev server and the build, and of Vitest for tests
+//
+// dev.nginx expects the dev server on port 5173 and sends /api to the backend
+// by itself. The proxy here is for a dev server without nginx. Its target is
+// VITE_API_TARGET from the environment or an .env file beside this one, or port
+// 8000 on localhost. The build writes source maps, but the scripts do not name
+// them. vendor-state stays empty until something uses Zustand.
+//
+// Connects to:
+//   dev.nginx - sends everything but /api to port 5173
+//   .env.example - has VITE_API_TARGET, and the command for the backend
+//   package.json - dev, build, preview, and test use these settings
+//   tsconfig.app.json - has the alias @ for src as well
+// ===================
 
 /// <reference types="vitest/config" />
 

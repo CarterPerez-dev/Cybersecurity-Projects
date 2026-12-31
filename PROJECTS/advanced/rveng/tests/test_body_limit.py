@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_body_limit.py
+
+Tests for the limit on the size of a request body
+
+One request sends its body in chunks and does not say how long it will be. The
+other one declares a length over the limit, and its body fails the test as soon
+as it is read. That refusal also needs the CORS header, because without it a
+page of the dev server could not read the answer.
+
+Tests:
+  In chunks - a body at the limit is graded, and one byte more gives 413
+  Declared - 413 before anything of the body is read
+
+Connects to:
+  app.py - create_app(), which brings the limited router along
+  limits.py - MAX_BODY_BYTES
+  store.py - InMemoryProgress
 """
 
 import asyncio
@@ -20,19 +36,31 @@ CHUNK = 4096
 
 
 def _right_answer_in(size: int) -> bytes:
+    """
+    Pad a right answer with blanks to an exact number of bytes
+    """
     return b'{"answer": "1337"'.ljust(size - 1) + b"}"
 
 
 async def _in_chunks(body: bytes) -> AsyncIterator[bytes]:
+    """
+    Hand out a body piece by piece, so that httpx cannot declare its length
+    """
     for start in range(0, len(body), CHUNK):
         yield body[start : start + CHUNK]
 
 
 async def _never_read() -> AsyncIterator[bytes]:
+    """
+    A body that fails the test as soon as somebody asks for it
+    """
     yield pytest.fail("the body was read")
 
 
 async def _post(content: AsyncIterator[bytes], **headers: str) -> httpx.Response:
+    """
+    Submit a body to a new app, as a page of the dev server would
+    """
     transport = httpx.ASGITransport(create_app(progress = InMemoryProgress()))
     async with httpx.AsyncClient(transport = transport, headers = HEADERS) as client:
         return await client.post(SUBMIT, content = content, headers = headers)

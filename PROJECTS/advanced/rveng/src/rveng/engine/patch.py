@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 patch.py
+
+Writes patches into a copy of a file and compares the result
+
+A patched file is never run, so a patch is judged by its bytes. verify_patch()
+writes the submitted ones into a copy of the original and compares that copy
+with the known-good file. Other bytes with the same effect are therefore wrong.
+A patch never changes the length of a file.
+
+Key exports:
+  apply() - returns a copy with new bytes at an offset
+  verify_patch() - whether a submission gives the known-good file
+  diff(), ByteDiff - the bytes in which two files differ, used only by the tests
+  PatchError - the patch does not fit into the file, or two lengths differ
+
+Connects to:
+  challenge.py - grades patches with verify_patch()
+  store.py - makes the known-good file with apply()
 """
 
 from dataclasses import dataclass

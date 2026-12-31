@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_robustness.py
+
+Tests for broken files and for submissions that make no sense
+
+A damaged ELF file has to end in a NotAnElfError, and a symbol without code in a
+ValueError, because the API turns these two into an answer with status 422. A
+submission that cannot be read is simply wrong.
+
+Tests:
+  ElfImage - a damaged section table, and a file that was cut off
+  disassemble_symbol() - symbols that are undefined or in no section
+  grade() - bad hex, and a number with a blank in it
+  disassemble() - the target of a jump is not taken for a constant
+
+Connects to:
+  elf.py, disasm.py, challenge.py - the code under test
+  patch.py - makes the known-good file
 """
 
 import struct
@@ -18,6 +34,9 @@ E_SHSTRNDX = 0x3E
 
 
 def _corrupt(data: bytes, offset: int, fmt: str, value: int) -> bytes:
+    """
+    Write one number into a copy of a file
+    """
     buf = bytearray(data)
     struct.pack_into("<" + fmt, buf, offset, value)
     return bytes(buf)

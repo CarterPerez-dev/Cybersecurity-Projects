@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 hex.py
+
+Writes bytes in the layout of hexdump -C
+
+A line has the offset, sixteen bytes in two groups, and the same bytes as text,
+with a dot for each one that is not printable ASCII. HexViewer.tsx takes these
+lines apart again with a pattern of its own, so a change of the layout has to be
+made there too.
+
+Key exports:
+  hexdump() - the whole dump as one text
+  iter_lines(), HexLine - the dump line by line
+
+Connects to:
+  routes.py - returns a part of the target as a dump
+  HexViewer.tsx - splits each line into offset, bytes, and text
 """
 
 from collections.abc import Iterator
@@ -25,6 +40,9 @@ class HexLine:
     data: bytes
 
     def hex_cells(self) -> str:
+        """
+        Return the bytes in hex, padded with blanks to the width of a full line
+        """
         cells = []
         for index in range(BYTES_PER_LINE):
             if index < len(self.data):
@@ -36,6 +54,9 @@ class HexLine:
         return " ".join(cells)
 
     def ascii_gutter(self) -> str:
+        """
+        Return the bytes as text, with a dot for each one that is not printable
+        """
         chars = []
         for byte in self.data:
             if PRINTABLE_LOW <= byte <= PRINTABLE_HIGH:
@@ -45,6 +66,9 @@ class HexLine:
         return "".join(chars)
 
     def render(self) -> str:
+        """
+        Put the offset, the hex, and the text together
+        """
         offset = f"{self.offset:0{OFFSET_WIDTH}x}"
         return f"{offset}  {self.hex_cells()}  |{self.ascii_gutter()}|"
 

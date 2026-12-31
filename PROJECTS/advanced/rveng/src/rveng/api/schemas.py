@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 schemas.py
+
+Pydantic models for challenge.json and for what the API takes and returns
+
+The models of challenge.json are strict. An offset written as "0x1154" or as
+4436.0 is an error, and the challenge is then not loaded. All other models are
+written out a second time in api/types/index.ts of the frontend, and no test
+compares the two, so a field that is renamed here has to be renamed there too.
+
+Key exports:
+  ChallengeManifest - a whole challenge.json, with one of three kinds of answer
+  ChallengeSummary, ChallengeDetail - a challenge in the list and on its own
+  HexView, ElfView, DisasmView, CfgView, XrefsView, StringsView - the analyses
+  SubmitRequest, SubmitResult, ProgressView - answers and what came of them
+
+Connects to:
+  store.py, routes.py - read challenge.json, and answer requests
+  limits.py - the longest answer and session name
+  index.ts (types) - the same models in TypeScript
 """
 
 from typing import Annotated, Literal
@@ -19,16 +37,28 @@ class ManifestModel(BaseModel):
 
 
 class FoundValueAnswer(ManifestModel):
+    """
+    An answer that is a number or a text
+    """
+
     category: Literal["found_value"]
     expected: int | str
 
 
 class IdentifiedSymbolAnswer(ManifestModel):
+    """
+    An answer that is the name of a symbol
+    """
+
     category: Literal["identified_symbol"]
     name: str
 
 
 class PatchedBytesAnswer(ManifestModel):
+    """
+    An answer that is bytes, written in hex, for one offset in the target
+    """
+
     category: Literal["patched_bytes"]
     offset: int
     patch: str
@@ -38,6 +68,10 @@ ManifestAnswer = FoundValueAnswer | IdentifiedSymbolAnswer | PatchedBytesAnswer
 
 
 class ChallengeManifest(ManifestModel):
+    """
+    Everything that challenge.json says about a challenge
+    """
+
     id: str
     module: str
     title: str
@@ -158,6 +192,9 @@ class SubmitRequest(BaseModel):
     session: str = Field(DEFAULT_SESSION, max_length = MAX_SESSION_LEN)
 
     def within_limits(self) -> bool:
+        """
+        Whether the answer is short enough to be graded
+        """
         return len(self.answer) <= MAX_ANSWER_LEN
 
 

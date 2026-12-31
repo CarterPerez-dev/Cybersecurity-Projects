@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 routes.py
+
+Every route of the API
+
+They all work on the challenges that were loaded at startup, and none of them
+takes a binary. /submit returns the source only for a right answer, and /disasm
+marks the gate only once the session has given one. There is no login, so a
+session is whatever name the client sends. An app that includes this router has
+to put both stores on app.state, as create_app() does.
+
+Key exports:
+  router - all routes under /api, with the limit on the request body
+  require(), elf_of(), instructions_for() - steps that several routes share
+
+Connects to:
+  app.py - includes the router
+  store.py, schemas.py, limits.py - the two stores, the models, and the limits
+  engine/ - one module for each view, and grade() in challenge.py
+  client.ts - calls every route from the frontend
 """
 
 from typing import Annotated

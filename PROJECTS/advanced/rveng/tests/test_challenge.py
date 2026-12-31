@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_challenge.py
+
+Tests for the grader, without the API
+
+The challenges here are made up, with one line of C as their source. Every kind
+of answer is graded with a right and with a wrong submission. Only the tests for
+a number also look at the source, and test_api.py does so for a text. No test
+notices if a wrong symbol, or a wrong patch in valid hex, reveals it.
+
+Tests:
+  normalize_int() - hex, a trailing h, and decimal
+  grade() - a number, a text, a symbol, and a patch
+  category - the name for each kind of answer
+
+Connects to:
+  challenge.py - the code under test
+  patch.py - makes the known-good file
 """
 
 from rveng.engine import challenge as ch
@@ -14,6 +30,9 @@ SOURCE = "int check(int n){ return n == 1337; }"
 
 
 def _challenge(answer, binary = b"") -> ch.Challenge:
+    """
+    Make up a challenge with this answer
+    """
     return ch.Challenge(
         id = "t",
         module = "m",

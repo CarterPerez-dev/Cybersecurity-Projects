@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // CfgPane.tsx
+//
+// Graph tab, a list of the basic blocks of a function and where each one leads
+//
+// A range ends with the address of the last instruction in the block. A block
+// is called terminal if no edge leads on from it, as after a ret or a jump that
+// leaves the function. The kind of an edge is also the name of its class in
+// CfgPane.module.scss, so a new kind in cfg.py needs a class there.
+//
+// Key components:
+//   CfgPane - takes cid, and target, the function to show
+//
+// Connects to:
+//   Workspace.tsx - shows it in the tab Graph
+//   index.ts (hooks) - useCfg() loads the blocks and the edges
+//   cfg.py - finds them, and names the kinds taken, fallthrough, and jump
+//   CfgPane.module.scss - has a class for each kind
 // ===================
 
 import { useMemo } from 'react'

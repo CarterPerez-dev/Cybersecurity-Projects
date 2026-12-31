@@ -1,6 +1,19 @@
 // ===================
 // © AngelaMos | 2026
 // index.tsx
+//
+// Page of one challenge, with a link back to the list
+//
+// The id of the challenge comes from the address. It is also the key of
+// Workspace, so every challenge starts with an empty form and the first tab.
+//
+// Key components:
+//   Component - the page, under the name that React Router looks for
+//
+// Connects to:
+//   routers.tsx - loads it for /c/:cid
+//   Workspace.tsx - has everything below the link
+//   config.ts - ROUTES.HOME is where the link leads
 // ===================
 
 import { Link, useParams } from 'react-router-dom'

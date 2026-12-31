@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // client.ts
+//
+// One function for each route of the API
+//
+// Each of them sends a request and returns the answer as it came, or throws an
+// ApiError. fetchDisasm() and fetchCfg() send the symbol and the address of a
+// target, and the API goes by the symbol. A target in a stripped binary has no
+// symbol, so only its address is sent.
+//
+// Key exports:
+//   fetchChallenges(), fetchChallenge() - the list, and one challenge
+//   fetchHex(), fetchElf(), fetchDisasm() and others - what the tabs show
+//   submitAnswer(), fetchProgress() - the verdict, and what is solved so far
+//
+// Connects to:
+//   index.ts (hooks) - calls all of them
+//   api.config.ts, config.ts - send the requests, and have the paths
+//   routes.py - has the routes
 // ===================
 
 import { API_ENDPOINTS } from '@/config'

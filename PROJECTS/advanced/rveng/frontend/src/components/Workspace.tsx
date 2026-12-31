@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // Workspace.tsx
+//
+// Everything on the page of one challenge: mission, answer form, and five tabs
+//
+// The functions to choose from are those in the symbol table that have an
+// address and a size. If there are none, as in a stripped binary, they are the
+// ones that discover.py finds. A file that cannot be read as ELF only affects
+// Disassembly, Graph, and Sections, and these three say why.
+//
+// Key components:
+//   Workspace - takes cid
+//
+// Connects to:
+//   index.tsx (workspace) - renders it, with a key for each challenge
+//   index.ts (hooks) - loads the challenge, the ELF view, and the progress
+//   MissionPanel.tsx, AnswerRunner.tsx - the task, and the form below it
+//   HexViewer.tsx, DisasmPane.tsx, CfgPane.tsx and others - the tabs
 // ===================
 
 import { useMemo, useState } from 'react'

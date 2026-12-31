@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 test_hex.py
+
+Tests for the hex dump
+
+HexViewer.tsx in the frontend takes lines apart that look like ELF_MAGIC_LINE.
+If the expected layout changes here, that file has to change too.
+
+Tests:
+  hexdump(), iter_lines() - the layout, the offsets, and a short last line
+  ascii_gutter() - a dot for what is not printable
+
+Connects to:
+  hex.py - the code under test
 """
 
 from rveng.engine import hex as hexmod

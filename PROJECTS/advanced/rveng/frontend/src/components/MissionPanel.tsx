@@ -1,6 +1,20 @@
 // ===================
 // © AngelaMos | 2026
 // MissionPanel.tsx
+//
+// Panel with the task of a challenge
+//
+// The module, the title, and the mission come from challenge.json. Below them
+// stand the kind of answer that is wanted and the size of the binary. A solved
+// challenge has a badge.
+//
+// Key components:
+//   MissionPanel - takes challenge and solved
+//
+// Connects to:
+//   Workspace.tsx - shows it above the answer form
+//   config.ts - CATEGORY_LABEL names the kind of answer
+//   format.ts - formatBytes() writes the size
 // ===================
 
 import type { ChallengeDetail } from '@/api/types'

@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 test_content.py
+
+Tests for the shipped challenges, and for the texts that go with them
+
+A revealed source must not answer another challenge, and a mission or a text in
+config.ts must not answer any. A target is compared with its source only by the
+strings in both, so another number or function name in source.c goes unnoticed.
+The offset of the patch in 03-flip-the-gate is not checked either.
+
+Tests:
+  Answers - missing in all other sources and texts, and right in learn/
+  Targets - have the strings of their source, and the text that is asked for
+  Gates, patch - the comparison is with the answer, and only one edit is right
+  site.webmanifest - names the app, and its icons exist
+
+Connects to:
+  store.py, app.py - load the challenges from CHALLENGES_ROOT
+  challenge.py - grade(), which decides whether a word is an answer
+  config.ts, 04-CHALLENGES.md, site.webmanifest - the texts under test
 """
 
 import json
@@ -39,10 +57,16 @@ PRINTED_ANSWER = re.compile(
 
 @pytest.fixture(scope = "module")
 def shipped() -> list[Challenge]:
+    """
+    The challenges that ship with rveng
+    """
     return load_store(CHALLENGES_ROOT).list()
 
 
 def _answers_in(text: str, challenge: Challenge) -> list[str]:
+    """
+    List the words of a text that would solve the challenge
+    """
     return [word for word in WORD.findall(text) if grade(challenge, word).correct]
 
 

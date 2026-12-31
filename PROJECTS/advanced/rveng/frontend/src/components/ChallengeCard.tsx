@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2026
 // ChallengeCard.tsx
+//
+// Card for one challenge in the list, and the link to its page
+//
+// Shows the module, the title, and the id, and a badge if the challenge is
+// solved.
+//
+// Key components:
+//   ChallengeCard - takes challenge and solved
+//
+// Connects to:
+//   index.tsx (browser) - shows a card for each challenge
+//   config.ts - ROUTES.challenge() has the address of the page
 // ===================
 
 import { Link } from 'react-router-dom'

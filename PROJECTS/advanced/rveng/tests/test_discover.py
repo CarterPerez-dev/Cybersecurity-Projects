@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_discover.py
+
+Tests for finding functions without a symbol table
+
+Most of them write another ending into check(), right in front of main(). If the
+ending stops there or never returns, main() has to be found. If it runs on into
+main(), that cannot be the start of a function, and only check() may be found.
+
+Tests:
+  discover_functions() - stripped and hardened builds, endings, false matches
+  label - made from the address
+  disassemble_at() - starts at a discovered address and stops at the ret
+
+Connects to:
+  discover.py - the code under test
+  disasm.py, xref.py - listings, and who calls what was found
+  patch.py, elf.py - write the endings into the fixture and read it
 """
 
 import pytest
@@ -33,10 +49,16 @@ ENDINGS = {
 
 
 def _entries(data: bytes) -> list[int]:
+    """
+    List the addresses of the functions that are found in a file
+    """
     return [f.address for f in discover_functions(ElfImage(data))]
 
 
 def _with_check_ending_in(data: bytes, code: str) -> bytes:
+    """
+    Replace the last bytes of check() with NOPs and this code
+    """
     tail = bytes.fromhex(code).rjust(CHECK_TAIL_SIZE, NOP)
     return patch.apply(data, CHECK_TAIL_OFFSET, tail)
 

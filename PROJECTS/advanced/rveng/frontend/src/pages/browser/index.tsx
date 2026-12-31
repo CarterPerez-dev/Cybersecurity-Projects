@@ -1,6 +1,19 @@
 // ===================
 // © AngelaMos | 2026
 // index.tsx
+//
+// First page, with all challenges and how many of them are solved
+//
+// If the progress cannot be loaded, the bar and the badges are missing without
+// a message. The challenges are still there.
+//
+// Key components:
+//   Component - the page, under the name that React Router looks for
+//
+// Connects to:
+//   routers.tsx - loads it for / and for every unknown path
+//   index.ts (hooks) - useChallenges() and useProgress() load what it shows
+//   ChallengeCard.tsx, ProgressBar.tsx - one challenge, and the bar
 // ===================
 
 import { useChallenges, useProgress } from '@/api/hooks'

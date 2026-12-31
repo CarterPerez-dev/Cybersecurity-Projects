@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 store.py
+
+Loads the challenges, and remembers who has solved which
+
+The folders are read once, at startup, and a broken one is left out with a
+warning in the log. SqliteProgress has its default file in data/, where both
+compose files mount a volume. Elsewhere it would be lost with the container. The
+routes run in several threads and share its one connection behind a lock.
+
+Key exports:
+  load_store(), load_challenge() - read all challenge folders, or one
+  ChallengeStore - the loaded challenges by id
+  ProgressStore - what a store needs to have if a host brings its own
+  SqliteProgress, InMemoryProgress - the two stores of rveng
+
+Connects to:
+  schemas.py - ChallengeManifest checks challenge.json
+  challenge.py, patch.py - Challenge, and the known-good file of a patch
+  app.py, routes.py - create the stores, and ask them
 """
 
 import logging
@@ -53,6 +71,9 @@ class ChallengeError(ValueError):
 
 
 def _build_answer(answer: ManifestAnswer, binary: bytes) -> AnswerSpec:
+    """
+    Turn the answer from challenge.json into what the grader works with
+    """
     match answer:
         case FoundValueAnswer():
             return FoundValue(answer.expected)
@@ -96,9 +117,15 @@ class ChallengeStore:
         self._by_id = {c.id: c for c in challenges}
 
     def list(self) -> list[Challenge]:
+        """
+        Return all challenges, sorted by id
+        """
         return sorted(self._by_id.values(), key = lambda c: c.id)
 
     def get(self, challenge_id: str) -> Challenge | None:
+        """
+        Return the challenge with this id, or None
+        """
         return self._by_id.get(challenge_id)
 
 
@@ -125,9 +152,15 @@ class ProgressStore(Protocol):
     Persistence boundary for solved-challenge tracking
     """
     def mark_solved(self, session: str, challenge_id: str) -> None:
+        """
+        Remember that a session has solved a challenge
+        """
         ...
 
     def solved(self, session: str) -> set[str]:
+        """
+        Return the ids of the challenges that a session has solved
+        """
         ...
 
 
@@ -139,9 +172,15 @@ class InMemoryProgress:
         self._solved: dict[str, set[str]] = {}
 
     def mark_solved(self, session: str, challenge_id: str) -> None:
+        """
+        Add the challenge to the set of the session
+        """
         self._solved.setdefault(session, set()).add(challenge_id)
 
     def solved(self, session: str) -> set[str]:
+        """
+        Return a copy of the set of the session
+        """
         return set(self._solved.get(session, set()))
 
 
@@ -159,11 +198,17 @@ class SqliteProgress:
         self._conn.commit()
 
     def mark_solved(self, session: str, challenge_id: str) -> None:
+        """
+        Add a row, unless the session has solved the challenge before
+        """
         with self._lock:
             self._conn.execute(INSERT_SOLVED, (session, challenge_id))
             self._conn.commit()
 
     def solved(self, session: str) -> set[str]:
+        """
+        Read the ids of a session from the table
+        """
         with self._lock:
             rows = self._conn.execute(SELECT_SOLVED,
                                       (session,

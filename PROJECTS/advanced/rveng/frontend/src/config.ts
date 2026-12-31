@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2026
 // config.ts
+//
+// Paths, query keys, cache times, limits, and labels of the frontend
+//
+// The paths of the API, the categories, and the limits in HEX and STRINGS are
+// written out in the backend as well, and no test compares the two. useSubmit()
+// repeats the start of QUERY_KEYS.DISASM. If only the key here is changed, a
+// listing that is already loaded gets no gate after a right answer.
+//
+// Key exports:
+//   API_ENDPOINTS, QUERY_KEYS, QUERY_CONFIG - what to load, and how to keep it
+//   ROUTES - the addresses of the two pages
+//   CATEGORY_LABEL, CATEGORY_HINT - the texts for each kind of answer
+//   HEX, STRINGS, PREFERRED_FUNCTIONS - settings of the analysis tabs
+//
+// Connects to:
+//   routes.py, limits.py, challenge.py - have the values of the backend
+//   client.ts, index.ts (hooks), query.config.ts - load data with these
+//   test_content.py - checks that no text in this file gives an answer away
 // ===================
 
 export const API_ENDPOINTS = {

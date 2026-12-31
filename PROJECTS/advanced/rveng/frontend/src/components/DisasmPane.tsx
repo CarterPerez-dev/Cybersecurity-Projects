@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2026
 // DisasmPane.tsx
+//
+// Disassembly tab, the listing of one function
+//
+// The API only names the gate once the session has solved the challenge. Until
+// then there is no banner and no marked line. The button beside a jump or a
+// call scrolls to its target, if that is in the same listing. The callers come
+// from a second request. If that one fails, they are missing without a message.
+//
+// Key components:
+//   DisasmPane - takes cid, and target, the function to show
+//
+// Connects to:
+//   Workspace.tsx - shows it in the tab Disassembly
+//   index.ts (hooks) - useDisasm() loads the listing, useXrefs() the callers
+//   routes.py - fills in gate_address and is_gate for a solved challenge
 // ===================
 
 import { useMemo, useRef } from 'react'

@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 strings.py
+
+Finds text in bytes, as runs of printable ASCII
+
+Every run of at least min_length characters counts, wherever it lies in the
+file, so bits of machine code that happen to be printable are among them. Text
+in UTF-16 is not found, and a letter outside of ASCII ends a run.
+
+Key exports:
+  extract() - all runs with their offsets
+  extract_in_section() - those of one section, used only by the tests
+  find() - the run that equals a given text, used only by the tests
+  FoundString - one run and where it begins
+
+Connects to:
+  elf.py - ElfImage and Section
+  routes.py - lists the strings of a target
 """
 
 from dataclasses import dataclass
@@ -28,6 +44,9 @@ class FoundString:
 
 
 def _is_printable(byte: int) -> bool:
+    """
+    Whether a byte is a printable ASCII character
+    """
     return PRINTABLE_LOW <= byte <= PRINTABLE_HIGH
 
 

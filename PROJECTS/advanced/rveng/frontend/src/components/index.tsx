@@ -1,6 +1,8 @@
 // ===================
 // © AngelaMos | 2026
 // index.tsx
+//
+// Re-exports every component in this folder as @/components
 // ===================
 
 export * from './AnswerRunner'
