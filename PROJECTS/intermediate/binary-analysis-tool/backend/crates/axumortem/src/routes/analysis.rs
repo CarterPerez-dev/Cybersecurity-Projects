@@ -53,7 +53,7 @@ use crate::state::AppState;
 use crate::worker::FailedPass;
 
 const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = Duration::from_secs(10);
 const JSON_TYPE: &str = "application/json";
 
 #[derive(Serialize)]
@@ -99,7 +99,7 @@ pub async fn get_by_slug(
     tokio::time::timeout(PATIENCE, answer)
         .await
         .unwrap_or_else(|_| {
-            Err(ApiError::Internal {
+            Err(ApiError::Unavailable {
                 reason: format!("no analysis loaded in {} seconds", PATIENCE.as_secs()),
             })
         })
@@ -226,7 +226,7 @@ mod tests {
             .collect();
 
         for request in requests {
-            assert_eq!(request.await.unwrap(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(request.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
         }
         assert!(started.elapsed() < 2 * PATIENCE);
     }

@@ -2,43 +2,45 @@
 // © AngelaMos | 2026
 // shell.tsx
 //
-// Root application shell with error boundary and
-// suspense wrapper around the router outlet
+// Root application shell around the router outlet, and what
+// it shows in the place of a page
 //
-// Shell renders a full-page layout container with an
-// ErrorBoundary (ShellErrorFallback displays the error
-// message) wrapping a Suspense boundary (ShellLoading
-// shows a line of text) around the react-router Outlet.
-// ShellErrorFallback gets the errors that a page throws
-// while it renders. The router loads the code of a page
-// before it renders it, so ShellLoading is only for a
-// page that suspends, and none does yet. A page whose
-// code cannot be loaded gets the error screen of
-// react-router
+// Shell renders a full-page layout container around the
+// react-router Outlet. PageError displays the message of an
+// error, and its button loads the document again, because
+// the browser remembers a file that it could not load.
+// PageLoading shows a line of text
 //
 // Connects to:
-//   routers.tsx        - mounted as parent route element
+//   routers.tsx        - mounted as parent route element, and
+//                        as error and loading elements
 //   shell.module.scss  - shell, content, error, loading
 //                        layout styles
 //   pages/             - rendered via Outlet
 // ===================
 
-import { Suspense } from 'react'
-import { ErrorBoundary, type FallbackProps } from 'react-error-boundary'
-import { Outlet } from 'react-router-dom'
+import { Outlet, useRouteError } from 'react-router-dom'
 import styles from './shell.module.scss'
 
-function ShellErrorFallback({ error }: FallbackProps): React.ReactElement {
+export function PageError(): React.ReactElement {
+  const error = useRouteError()
   const message = error instanceof Error ? error.message : String(error)
   return (
     <div className={styles.error}>
       <h2>Something went wrong</h2>
       <pre>{message}</pre>
+      <button
+        type="button"
+        className={styles.reload}
+        onClick={() => window.location.reload()}
+      >
+        LOAD AGAIN
+      </button>
     </div>
   )
 }
 
-function ShellLoading(): React.ReactElement {
+export function PageLoading(): React.ReactElement {
   return <div className={styles.loading}>Loading...</div>
 }
 
@@ -46,11 +48,7 @@ export function Shell(): React.ReactElement {
   return (
     <div className={styles.shell}>
       <main className={styles.content}>
-        <ErrorBoundary FallbackComponent={ShellErrorFallback}>
-          <Suspense fallback={<ShellLoading />}>
-            <Outlet />
-          </Suspense>
-        </ErrorBoundary>
+        <Outlet />
       </main>
     </div>
   )

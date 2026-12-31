@@ -9,11 +9,8 @@
 // the --healthcheck flag. main also reads the clap-driven
 // CLI configuration and initializes the tracing subscriber
 // with EnvFilter. serve bootstraps the Axum HTTP server with
-// a PostgreSQL connection pool (max 20 connections) via SQLx
-// PgPoolOptions and automatic database migrations. A
-// connection would keep its buffers at the size of the
-// largest result it has carried, so after_release shrinks
-// them. serve assembles AppState from the pool, the config,
+// a PostgreSQL connection pool and automatic database
+// migrations. serve assembles AppState from the pool, the config,
 // and the limits on memory use, then applies tower layers
 // for HTTP tracing and CORS before binding a TCP listener.
 // RESPONSE_SLOTS can be low, because Nginx takes a response
@@ -27,7 +24,7 @@
 //   config.rs        - AppConfig (clap Parser)
 //   state.rs         - AppState
 //   worker.rs        - run() in the analysis process
-//   db/mod.rs        - run_migrations
+//   db/mod.rs        - pool_options, run_migrations
 //   middleware/       - cors::layer
 //   routes/mod.rs    - api_router
 //   routes/health.rs - probe() for --healthcheck
@@ -44,8 +41,6 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use clap::Parser;
-use sqlx::Connection;
-use sqlx::postgres::PgPoolOptions;
 use tokio::sync::{Mutex, Semaphore};
 use tower::ServiceBuilder;
 use tower_http::trace::TraceLayer;
@@ -55,7 +50,6 @@ use tracing_subscriber::fmt::MakeWriter;
 use config::AppConfig;
 use state::AppState;
 
-const DB_MAX_CONNECTIONS: u32 = 20;
 const RESPONSE_SLOTS: usize = 2;
 
 fn main() -> anyhow::Result<()> {
@@ -89,14 +83,7 @@ where
 
 #[tokio::main]
 async fn serve(config: AppConfig) -> anyhow::Result<()> {
-    let db = PgPoolOptions::new()
-        .max_connections(DB_MAX_CONNECTIONS)
-        .after_release(|connection, _| {
-            Box::pin(async {
-                connection.shrink_buffers();
-                Ok(true)
-            })
-        })
+    let db = db::pool_options()
         .connect(&config.database_url)
         .await
         .context("failed to connect to database")?;

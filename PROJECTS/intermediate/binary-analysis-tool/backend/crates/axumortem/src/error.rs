@@ -3,16 +3,18 @@
 //
 // API error types and HTTP response mapping
 //
-// ApiError enumerates seven error variants: NoFile (400),
+// ApiError enumerates eight error variants: NoFile (400),
 // FileTooLarge (413), InvalidRequest (400), InvalidBinary
-// (400), AnalysisFailed (500), NotFound (404), and Internal
-// (500). Each variant maps to a JSON response body with
-// an error code string and human-readable message via the
-// IntoResponse implementation. From impls convert
-// sqlx::Error, serde_json::Error, and std::io::Error into
-// Internal variants. The reason of an Internal error only
-// goes to the log, because it can name tables, files, and
-// hosts of the server.
+// (400), AnalysisFailed (500), NotFound (404), Internal
+// (500), and Unavailable (503). Each variant maps to a JSON
+// response body with an error code string and human-readable
+// message via the IntoResponse implementation. From impls
+// convert serde_json::Error and std::io::Error into Internal
+// variants. A sqlx::Error is Unavailable when the database
+// is gone, hangs, or takes nothing now, and Internal when a
+// query is wrong. The reason of these two only goes to the
+// log, because it can name tables, files, and hosts of the
+// server.
 //
 // Connects to:
 //   routes/upload.rs   - returned from upload handler
@@ -25,6 +27,13 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 const INTERNAL_MESSAGE: &str = "Something went wrong on the server. Please try again later.";
+const UNAVAILABLE_MESSAGE: &str =
+    "The database does not answer right now. Please try again in a moment.";
+
+const CONNECTION_EXCEPTION: &str = "08";
+const INSUFFICIENT_RESOURCES: &str = "53";
+const SHUTDOWN: &str = "57P";
+const OUTAGES: [&str; 3] = [CONNECTION_EXCEPTION, INSUFFICIENT_RESOURCES, SHUTDOWN];
 
 #[derive(Serialize)]
 struct ErrorBody {
@@ -46,12 +55,26 @@ pub enum ApiError {
     AnalysisFailed { reason: String },
     NotFound { resource: String },
     Internal { reason: String },
+    Unavailable { reason: String },
+}
+
+fn is_outage(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => true,
+        sqlx::Error::Database(answer) => answer
+            .code()
+            .is_some_and(|code| OUTAGES.iter().any(|class| code.starts_with(class))),
+        _ => false,
+    }
 }
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
-        Self::Internal {
-            reason: e.to_string(),
+        let reason = e.to_string();
+        if is_outage(&e) {
+            Self::Unavailable { reason }
+        } else {
+            Self::Internal { reason }
         }
     }
 }
@@ -101,6 +124,14 @@ impl IntoResponse for ApiError {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "INTERNAL",
                     INTERNAL_MESSAGE.to_string(),
+                )
+            }
+            Self::Unavailable { reason } => {
+                tracing::error!(%reason, "the database does not answer");
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "UNAVAILABLE",
+                    UNAVAILABLE_MESSAGE.to_string(),
                 )
             }
         };
@@ -167,6 +198,11 @@ mod tests {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "INTERNAL",
             ),
+            (
+                ApiError::Unavailable { reason: reason() },
+                StatusCode::SERVICE_UNAVAILABLE,
+                "UNAVAILABLE",
+            ),
         ];
 
         for (error, status, code) in cases {
@@ -183,13 +219,83 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn internal_error_does_not_tell_the_client_what_broke() {
+    async fn the_client_does_not_learn_what_broke_in_the_server() {
         const REASON: &str = "duplicate key value violates unique constraint";
-        let (_, body) = render(ApiError::Internal {
-            reason: REASON.to_string(),
-        })
-        .await;
+        let reason = || REASON.to_string();
+        for error in [
+            ApiError::Internal { reason: reason() },
+            ApiError::Unavailable { reason: reason() },
+        ] {
+            let (_, body) = render(error).await;
 
-        assert!(!body.to_string().contains(REASON), "{body}");
+            assert!(!body.to_string().contains(REASON), "{body}");
+        }
+    }
+
+    #[derive(Debug)]
+    struct Refusal(&'static str);
+
+    impl std::fmt::Display for Refusal {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for Refusal {}
+
+    impl sqlx::error::DatabaseError for Refusal {
+        fn message(&self) -> &str {
+            self.0
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn an_outage_of_the_database_is_told_from_a_wrong_query() {
+        const CONNECTION_LOST: &str = "08006";
+        const TOO_MANY_CONNECTIONS: &str = "53300";
+        const STARTING_UP: &str = "57P03";
+        const UNDEFINED_COLUMN: &str = "42703";
+        const QUERY_CANCELED: &str = "57014";
+        let answer = |code| sqlx::Error::Database(Box::new(Refusal(code)));
+
+        for error in [
+            sqlx::Error::PoolTimedOut,
+            sqlx::Error::PoolClosed,
+            sqlx::Error::Io(std::io::ErrorKind::ConnectionRefused.into()),
+            answer(CONNECTION_LOST),
+            answer(TOO_MANY_CONNECTIONS),
+            answer(STARTING_UP),
+        ] {
+            let error = ApiError::from(error);
+            assert!(matches!(error, ApiError::Unavailable { .. }), "{error:?}");
+        }
+        for error in [
+            sqlx::Error::RowNotFound,
+            answer(UNDEFINED_COLUMN),
+            answer(QUERY_CANCELED),
+        ] {
+            let error = ApiError::from(error);
+            assert!(matches!(error, ApiError::Internal { .. }), "{error:?}");
+        }
     }
 }

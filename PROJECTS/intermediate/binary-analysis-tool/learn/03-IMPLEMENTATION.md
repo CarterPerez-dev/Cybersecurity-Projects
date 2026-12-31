@@ -1168,6 +1168,8 @@ docker compose exec -T backend axumortem analyze-upload 402653184 < sample.exe >
 docker compose logs backend | grep "request failed"
 ```
 
+`UNAVAILABLE` is the same for a database that is gone or hangs. Its line in the log begins with `the database does not answer`.
+
 **Threat score seems wrong:** Inspect the `categories` array in the `ThreatResult`. Each category shows its individual score, max, and the specific rules that fired with evidence strings. Compare the evidence against the binary to verify correctness.
 
 **Disassembly is empty for x86 binary:** Check that the entry point address maps to a valid section or segment with execute permissions. If the entry point is in a non-executable section (an anomaly itself), the disassembler can't find the code.

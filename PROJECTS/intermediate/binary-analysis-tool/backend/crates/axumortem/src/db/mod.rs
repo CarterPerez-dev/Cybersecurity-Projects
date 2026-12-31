@@ -3,7 +3,15 @@
 //
 // Database module exports and migration runner
 //
-// Declares the models and queries submodules.
+// Declares the models and queries submodules. pool_options
+// has the settings of the connection pool. A connection must
+// be there within PATIENCE, which covers the wait for a free
+// one, connecting, and the ping that sqlx sends over one that
+// was used before. So a database that is gone or that hangs
+// is noticed at the first question of a request. A
+// connection would keep its buffers at the size of the
+// largest result it has carried, so after_release shrinks
+// them.
 // run_migrations executes embedded SQLx migrations from
 // the ./migrations directory against the provided PgPool.
 //
@@ -15,7 +23,25 @@
 pub mod models;
 pub mod queries;
 
-use sqlx::PgPool;
+use std::time::Duration;
+
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{Connection, PgPool};
+
+const MAX_CONNECTIONS: u32 = 20;
+const PATIENCE: Duration = Duration::from_secs(5);
+
+pub fn pool_options() -> PgPoolOptions {
+    PgPoolOptions::new()
+        .max_connections(MAX_CONNECTIONS)
+        .acquire_timeout(PATIENCE)
+        .after_release(|connection, _| {
+            Box::pin(async {
+                connection.shrink_buffers();
+                Ok(true)
+            })
+        })
+}
 
 pub async fn run_migrations(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     sqlx::migrate!("./migrations").run(pool).await

@@ -3,7 +3,7 @@
 // shell.module.scss
 // ===================
 
-@use '@/styles' as *;
+@use '@/styles/index' as *;
 
 $sidebar-width: 240px;
 $sidebar-collapsed-width: 64px;
@@ -327,5 +327,20 @@ $header-height: 56px;
     border-radius: $radius-lg;
     overflow-x: auto;
     max-width: 100%;
+  }
+}
+
+.reload {
+  padding: $space-2 $space-4;
+  font-family: $font-mono;
+  font-size: $font-size-3xs;
+  letter-spacing: $tracking-widest;
+  color: $text-muted;
+  border: 1px solid $border-default;
+  @include transition-fast;
+
+  @include hover {
+    border-color: $accent;
+    color: $accent;
   }
 }

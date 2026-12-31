@@ -366,8 +366,11 @@ The backend describes an error as `{ "error": { "code": ..., "message": ... } }`
 | 413 | `FILE_TOO_LARGE` | The upload is larger than `MAX_UPLOAD_SIZE` |
 | 500 | `ANALYSIS_FAILED` | The analysis ran out of memory or time, or crashed |
 | 500 | `INTERNAL` | Something is wrong with the server itself |
+| 503 | `UNAVAILABLE` | The database is stopped, hangs, or takes nothing now |
 
-The messages are written for the user. The reason of an `INTERNAL` error only goes to the log, because it can name tables, files, and hosts.
+The messages are written for the user. The reason of an `INTERNAL` or `UNAVAILABLE` error only goes to the log, because it can name tables, files, and hosts.
+
+A database that hangs is harder to notice than one that is gone, because a query without an answer looks like a slow one. `pool_options` in `db/mod.rs` therefore gives every request five seconds to get a connection. That covers the ping that sqlx sends over a connection before it hands it out, so a database that hangs fails the first question of a request. An upload asks before it analyzes the file, and does not work for a minute on something that cannot be stored.
 
 In the frontend, an Axios interceptor in `core/api/api.config.ts` turns every failed request into an `ApiError` with a code and the message of the backend. A proxy such as Nginx answers with a web page instead, and for that case `core/api/errors.ts` has texts of its own.
 

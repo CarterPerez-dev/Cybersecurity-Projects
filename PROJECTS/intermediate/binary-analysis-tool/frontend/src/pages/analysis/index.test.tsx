@@ -12,6 +12,7 @@
 //   The disassembly, or the reason why a file has none
 //   An analysis of an earlier engine, which can be read in every tab
 //   An unknown analysis, a broken server, and an answer it cannot read
+//   A database that is away, and the way back once it answers
 //
 // Connects to:
 //   index.tsx - the page under test
@@ -412,6 +413,24 @@ describe('loading', () => {
     await vi.advanceTimersByTimeAsync(LONGER_THAN_ALL_RETRIES_MS)
     await screen.findByText(/^Something went wrong/)
     expect(screen.queryByText('404')).toBeNull()
+  })
+
+  it('says that the database is away and loads again on demand', async () => {
+    const reason = 'The database does not answer right now.'
+    let isAway = true
+    serve(() =>
+      isAway
+        ? refusal(HTTP_STATUS.SERVICE_UNAVAILABLE, 'UNAVAILABLE', reason)
+        : { data: createAnalysis() }
+    )
+    await openPage(PATH)
+    await vi.advanceTimersByTimeAsync(LONGER_THAN_ALL_RETRIES_MS)
+    await screen.findByText(reason)
+
+    isAway = false
+    fireEvent.click(screen.getByRole('button', { name: 'TRY AGAIN' }))
+
+    await screen.findByRole('heading', { name: TITLE_WITHOUT_A_NAME })
   })
 
   it('says so when it cannot read the answer', async () => {

@@ -114,7 +114,7 @@ function ScoreBar({
 export function Component(): React.ReactElement {
   const { slug = '' } = useParams<{ slug: string }>()
   const state: AnalysisRouteState | null = useLocation().state
-  const { data, error, isPending } = useAnalysis(slug)
+  const { data, error, isPending, isFetching, refetch } = useAnalysis(slug)
   const [activeTab, setActiveTab] = useState<TabId>('overview')
 
   if (isPending) {
@@ -135,6 +135,16 @@ export function Component(): React.ReactElement {
         <span className={styles.stateLabel}>
           {isMissing ? 'SUBJECT NOT FOUND' : error.message}
         </span>
+        {!isMissing && (
+          <button
+            type="button"
+            className={styles.stateBack}
+            disabled={isFetching}
+            onClick={() => void refetch()}
+          >
+            {isFetching ? 'LOADING\u2026' : 'TRY AGAIN'}
+          </button>
+        )}
         <Link to={ROUTES.HOME} className={styles.stateBack}>
           NEW ANALYSIS
         </Link>
