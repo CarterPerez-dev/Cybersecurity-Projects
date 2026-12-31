@@ -10,7 +10,7 @@ identified by a tag struct (MD5Tag, SHA1Tag, SHA256Tag, SHA512Tag) that
 provides the EVP_MD factory pointer, display name, and expected hex
 length. EVPHasher<Tag> satisfies the Hasher concept from Concepts.hpp.
 The HEX_TABLE constexpr lookup array converts raw digest bytes to hex
-characters in a single indexed load per byte, avoiding the overhead of
+characters in two indexed loads per byte, avoiding the overhead of
 std::format or snprintf in the hot path.
 
 Key exports:

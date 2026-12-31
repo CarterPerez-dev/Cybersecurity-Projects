@@ -6,7 +6,7 @@ Hash algorithm auto-detection by hex digest length
 
 Connects to:
   hash/HashDetector.cpp - implementation of detect()
-  core/Concepts.hpp     - CrackError for invalid/unsupported hash errors
+  core/Concepts.hpp     - CrackError::InvalidHash for non-hex input or unrecognized lengths
   main.cpp              - called when --type=auto (the default)
 */
 

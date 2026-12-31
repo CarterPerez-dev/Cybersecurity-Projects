@@ -7,8 +7,8 @@ Tests for password mutation rules and rule-based attack integration
 Verifies each individual mutation generator: capitalize_first, uppercase_all,
 leet_speak, append_digits (1000 candidates), prepend_digits, reverse,
 toggle_case. Tests apply_all produces >2000 mutations and contains expected
-entries. Integration tests confirm RuleAttack applies mutations to every
-dictionary word and that chain_rules mode produces more candidates than
+entries. Integration tests confirm RuleAttack yields a dictionary word and
+mutations of it, and that chain_rules mode produces more candidates than
 single-pass mode.
 
 Connects to:

@@ -4,7 +4,7 @@ Config.hpp
 
 Application-wide constants and configuration structs
 
-Defines every constant the tool references: character sets for brute-
+Defines most constants the tool references: character sets for brute-
 force, hex digest lengths for hash detection, ANSI color codes for
 terminal output, Unicode box-drawing and symbol characters for the
 progress display, and numeric defaults (thread count, max brute-force
@@ -14,7 +14,7 @@ a successful crack including plaintext, timing, and throughput stats.
 
 Key exports:
   config::VERSION, APP_NAME      - Binary identity
-  config::CHARSET_*              - Character sets for brute-force generation
+  config::CHARSET_LOWER et al.   - Character sets for brute-force generation
   config::MD5_HEX_LENGTH et al.  - Expected hex digest lengths per algorithm
   config::color::*               - ANSI escape sequences
   config::box::*                 - Box-drawing Unicode characters

@@ -14,7 +14,7 @@ reference to SharedState.
 Key exports:
   SharedState          - Shared atomic found flag, tested count, and result
   SharedState::set_result - Thread-safe first-writer-wins plaintext storage
-  ThreadPool           - Spawns jthreads and joins on destruction
+  ThreadPool           - Spawns jthreads in run() and joins them before it returns
   ThreadPool::run      - Launches work across all threads
   ThreadPool::state    - Access to SharedState for result checking
 

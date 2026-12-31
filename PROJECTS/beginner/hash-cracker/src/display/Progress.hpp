@@ -5,8 +5,8 @@ Progress.hpp
 Terminal progress display with live speed, ETA, and result rendering
 
 Connects to:
-  display/Progress.cpp  - implementation of banner, update loop, and result display
-  config/Config.hpp     - color, box, symbol constants and PROGRESS_* settings
+  display/Progress.cpp  - implementation of banner, update, and result display
+  config/Config.hpp     - defines CrackResult, which is only declared here
   core/Engine.hpp       - Engine::crack creates Progress and calls update in a jthread
 */
 
