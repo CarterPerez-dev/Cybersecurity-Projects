@@ -60,3 +60,12 @@
     overflow-x: auto;
   }
 }
+
+.reload {
+  align-self: flex-start;
+  padding: $space-2 $space-4;
+  font-weight: $font-weight-medium;
+  color: $color-white;
+  background: $color-gray-900;
+  border-radius: $radius-sm;
+}
