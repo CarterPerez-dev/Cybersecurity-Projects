@@ -1235,7 +1235,7 @@ docker compose up -d --build
 curl http://127.0.0.1:44380/api/health
 ```
 
-It answers `{"status":"healthy"}`. That request went through the nginx container to the backend, so everything behind the proxy works.
+It answers `{"status":"healthy","database":"ok"}`. That request went through the nginx container and the backend to the database, so everything behind the proxy works.
 
 5. **Put nginx with a certificate in front of it**:
 ```bash

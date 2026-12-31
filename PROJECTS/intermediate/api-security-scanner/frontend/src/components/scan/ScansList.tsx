@@ -5,12 +5,13 @@
 // Table of the user's scans, each with a link to its results
 //
 // The rows have the order of the backend, which sends the newest scan first. In
-// place of the table it can say that the scans are loading, that they could not
-// be loaded, or that there are none yet.
+// place of the table it can say that the scans are loading, why they could not be
+// loaded, with a button that tries again, or that there are none yet.
 //
 // Connects to:
 //   DashboardPage.tsx - shows it under Recent Scans
 //   useScan.ts - useGetScans() loads the scans
+//   errors.ts - describeApiError() has the reason
 //   scanSummary.ts - has the text and the tone for the column Vulnerabilities
 //   utils.ts - formatDate()
 //   ScansList.css - has the colors of each tone
@@ -18,13 +19,15 @@
 
 import { GiMagnifyingGlass } from 'react-icons/gi'
 import { Link } from 'react-router-dom'
+import { Button } from '@/components/common/Button'
 import { useGetScans } from '@/hooks/useScan'
+import { describeApiError } from '@/lib/errors'
 import { summarizeScan } from '@/lib/scanSummary'
 import { formatDate } from '@/lib/utils'
 import './ScansList.css'
 
 export const ScansList = (): React.ReactElement => {
-  const { data: scans, isLoading, error } = useGetScans()
+  const { data: scans, isLoading, isFetching, error, refetch } = useGetScans()
 
   if (isLoading) {
     return (
@@ -37,7 +40,15 @@ export const ScansList = (): React.ReactElement => {
   if (error !== null && error !== undefined) {
     return (
       <div className="scans-list__error">
-        <p>Failed to load scans. Please try again.</p>
+        <p>{describeApiError(error, 'Failed to load scans.')}</p>
+        <Button
+          variant="secondary"
+          size="sm"
+          isLoading={isFetching}
+          onClick={() => void refetch()}
+        >
+          Try Again
+        </Button>
       </div>
     )
   }

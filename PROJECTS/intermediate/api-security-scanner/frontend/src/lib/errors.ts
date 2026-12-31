@@ -14,6 +14,7 @@
 //
 // Connects to:
 //   LoginForm.tsx, RegisterForm.tsx - show the reason below the fields
+//   ScansList.tsx, ScanResultsPage.tsx - show it in place of what is missing
 //   useAuth.ts, useScan.ts - show it in a toast
 //   factory.py - lets slowapi answer an exceeded limit
 //   errors.test.ts - tries each of these answers

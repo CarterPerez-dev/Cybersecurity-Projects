@@ -4,8 +4,10 @@ factory.py
 
 FastAPI application factory for main.py
 
-create_app() creates the tables that are missing, then adds CORS, the answer
-to an exceeded rate limit, and the routes. There are no migrations: a table
+create_app() creates the tables that are missing, then adds CORS, the answers
+to an exceeded rate limit and to a missing database, and the routes. The
+health check says whether the database is there, and is a 200 either way.
+There are no migrations: a table
 that exists stays as it is, so an old database has to follow a changed model
 by hand. The limiter on app.state counts nothing, but slowapi's handler
 fails without one.
@@ -15,7 +17,8 @@ Key exports:
 
 Connects to:
   main.py - calls create_app()
-  database.py - engine, and Base with the tables
+  database.py - engine, Base with the tables, and database_answers()
+  outage.py - the 503 for a database that is away
   routes/__init__.py - both routers, which bring the models in with them
 """
 
@@ -30,7 +33,8 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from config import settings
-from core.database import Base, engine
+from core.database import Base, database_answers, engine
+from core.outage import register_outage_handlers
 from routes import auth_router, scans_router
 
 
@@ -56,6 +60,7 @@ def create_app() -> FastAPI:
     limiter = Limiter(key_func = get_remote_address)
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    register_outage_handlers(app)
 
     app.add_middleware(
         CORSMiddleware,
@@ -88,9 +93,12 @@ def _register_routes(app: FastAPI) -> None:
     @app.get("/health")
     def health_check() -> dict[str, str]:
         """
-        Health check endpoint
+        Health check endpoint, which also says whether the database is there
         """
-        return {"status": "healthy"}
+        return {
+            "status": "healthy",
+            "database": "ok" if database_answers() else "unreachable",
+        }
 
     app.include_router(auth_router)
     app.include_router(scans_router)

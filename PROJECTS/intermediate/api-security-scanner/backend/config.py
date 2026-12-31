@@ -53,6 +53,7 @@ class Settings(BaseSettings):
     DEBUG: bool = False
 
     DATABASE_URL: str
+    DATABASE_PATIENCE_SECONDS: int = 5
 
     SECRET_KEY: str
     ALGORITHM: str = "HS256"
