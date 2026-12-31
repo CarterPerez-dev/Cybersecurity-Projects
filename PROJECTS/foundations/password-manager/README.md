@@ -138,14 +138,12 @@ What this project does *not* defend against — and why — is documented honest
 
 ## Tooling
 
-```bash
-just            # list available recipes
-just test       # run pytest (190+ tests: crypto, vault, generator, CLI, install.sh)
-just test-cov   # tests + coverage report
-just lint       # ruff + mypy + pylint
-just format     # yang (needs the internet, because it comes from GitHub)
-just run -- <cmd> [args]
-```
+- `just` lists the available recipes
+- `just test` runs pytest (190+ tests: crypto, vault, generator, CLI, install.sh)
+- `just test-cov` runs the tests and reports the coverage
+- `just lint` runs ruff, mypy, and pylint
+- `just format` runs `yang` (needs the internet, because it comes from GitHub)
+- `just run -- <cmd> [args]` runs `pv` from this folder
 
 ## Requirements
 

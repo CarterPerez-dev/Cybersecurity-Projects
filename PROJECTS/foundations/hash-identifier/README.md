@@ -72,13 +72,11 @@ just run -- e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 
 ## Tooling
 
-```bash
-just            # list available recipes
-just test       # run pytest (100+ tests, takes a few seconds)
-just lint       # ruff + pylint + mypy in strict mode
-just format     # yang (needs the internet, because it comes from GitHub)
-just run -- <h> # identify a hash
-```
+- `just` lists the available recipes
+- `just test` runs pytest (100+ tests, takes a few seconds)
+- `just lint` runs ruff, pylint, and mypy in strict mode
+- `just format` runs `yang` (needs the internet, because it comes from GitHub)
+- `just run -- '<hash>'` identifies a hash
 
 ## Requirements
 

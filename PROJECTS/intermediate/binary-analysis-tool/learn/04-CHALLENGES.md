@@ -32,7 +32,7 @@ rule detect_hello_world {
 }
 EOF
 
-# Upload the rule (you'll need to build this endpoint)
+# Upload the rule (this endpoint is yours to build)
 curl -F "rule=@/tmp/custom.yar" http://localhost:22784/api/rules
 
 # Upload a binary containing "Hello, world" and check YARA results

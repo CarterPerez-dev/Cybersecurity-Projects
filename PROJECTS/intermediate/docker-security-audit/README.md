@@ -34,6 +34,8 @@ go install github.com/CarterPerez-dev/docksec/cmd/docksec@latest
 docksec scan
 ```
 
+Go puts it into `$(go env GOPATH)/bin`, usually `~/go/bin`. If your terminal does not find `docksec` there, run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
+
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see all available commands.
 >

@@ -67,7 +67,7 @@ Get the project running locally:
 git clone https://github.com/CarterPerez-dev/Cybersecurity-Projects.git
 cd Cybersecurity-Projects/PROJECTS/advanced/ai-threat-detection
 
-# Install just if you don't have it
+# Install just if it is missing
 # https://github.com/casey/just
 
 # One-time setup: install deps and create .env with random secrets

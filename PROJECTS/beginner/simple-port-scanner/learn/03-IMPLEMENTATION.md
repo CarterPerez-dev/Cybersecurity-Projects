@@ -764,7 +764,7 @@ UDP scanning is harder because UDP doesn't have connection states. You must send
 
 Check for vulnerabilities:
 ```bash
-# Boost doesn't have automated CVE scanning, but check your version
+# Boost has no automated CVE scanning, so check your version
 dpkg -l | grep libboost  # On Debian/Ubuntu
 brew info boost          # On macOS
 

@@ -171,7 +171,7 @@ The last command puts `v` on your PATH. Then run `./install.sh` again.
 
 The releases of V are made for glibc, and Alpine uses musl instead. `install.sh` adds the small package `gcompat` there, which lets V start. Without `-prod`, V also links a garbage collector that comes with the release and needs glibc. The recipes in the Justfile leave it out. Do the same when you call `v` yourself:
 ```bash
-v -gc none -o bin/fwrule src/
+mkdir -p bin && v -gc none -o bin/fwrule src/
 ```
 
 **`could not install gcompat` on Alpine**

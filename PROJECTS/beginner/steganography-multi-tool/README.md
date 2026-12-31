@@ -56,23 +56,24 @@ Not a stub. Every capability below is exercised by table-driven unit tests, roun
 curl -fsSL https://angelamos.com/crypha/install.sh | bash
 ```
 
-One command: it grabs a prebuilt binary for your platform (no Go toolchain needed) and puts it in `~/.local/bin`, or wherever `--prefix` says. If that directory is not on your `PATH` yet, the installer adds it for new terminals and prints the line that makes `crypha` work in the current one. Then hide your first message:
+One command: it grabs a prebuilt binary for your platform (no Go toolchain needed) and puts it in `~/.local/bin`, or wherever `--prefix` says. If that directory is not on your `PATH` yet, the installer adds it for new terminals and prints the line that makes `crypha` work in the current one. Type `crypha` to launch the guided wizard, or hide your first message right here:
 
 ```bash
-crypha                                                    # launch the guided wizard
-crypha capacity -i photo.png                              # how much can this cover hold?
+crypha capacity -i photo.png
 crypha hide -i photo.png -o secret.png --format image -m "meet at noon"
-crypha reveal secret.png                                  # auto-detects image, prints the message
+crypha reveal secret.png
 ```
+
+`capacity` tells you how much the cover can hold. `reveal` finds out by itself that it is an image, and prints the message.
 
 Add a passphrase and `reveal` will ask for it before it decrypts:
 
 ```bash
 crypha hide -i photo.png -o secret.png --format image -m "coordinates inside" --encrypt --compress
-crypha reveal secret.png                                  # prompts for the passphrase, then decrypts
+crypha reveal secret.png
 ```
 
-Prefer the Go toolchain? `CGO_ENABLED=0 go install github.com/CarterPerez-dev/crypha/cmd/crypha@latest` works too, and `just build` builds from a checkout. Both give you a static binary like the prebuilt ones; without `CGO_ENABLED=0`, Go links it to the C library if you have a C compiler. Building from source needs Go 1.26 or newer. From version 1.21 on, an older Go fetches it by itself. Alpine and the official `golang` Docker images switch that off, and `go env GOTOOLCHAIN` says `local` there. In that case, build with `GOTOOLCHAIN=auto just build`.
+Prefer the Go toolchain? `CGO_ENABLED=0 go install github.com/CarterPerez-dev/crypha/cmd/crypha@latest` works too, and puts it into `$(go env GOPATH)/bin`, which has to be on your `PATH`. `just build` builds from a checkout. Both give you a static binary like the prebuilt ones; without `CGO_ENABLED=0`, Go links it to the C library if you have a C compiler. Building from source needs Go 1.26 or newer. From version 1.21 on, an older Go fetches it by itself. Alpine and the official `golang` Docker images switch that off, and `go env GOTOOLCHAIN` says `local` there. In that case, build with `GOTOOLCHAIN=auto just build`.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see every recipe.
@@ -130,12 +131,12 @@ Each carrier is an isolated package implementing a single `Carrier` interface (`
 
 ## Build and Test
 
-```bash
-just build       # -> ./dist/crypha   (or: CGO_ENABLED=0 go build -o dist/crypha ./cmd/crypha)
-just test        # go test ./...
-just test-race   # the race detector across the suite
-just lint        # golangci-lint run ./...
-```
+| Command | What it does |
+|---|---|
+| `just build` | builds `./dist/crypha`, as `CGO_ENABLED=0 go build -o dist/crypha ./cmd/crypha` does |
+| `just test` | `go test ./...` |
+| `just test-race` | the race detector across the suite |
+| `just lint` | `golangci-lint run ./...` |
 
 Coverage is table-driven per carrier. Every carrier round-trips text and random-binary payloads. Image, audio, QR, and PDF metadata are checked at their exact capacity, where a payload at the limit succeeds and one byte over fails cleanly; for PDF attachments only the refusal is tested, because a full one takes gigabytes of memory. The crypto path is known-answer tested: crypha has to open envelopes that OpenSSL and Python built, and it has to refuse one whose header, ciphertext, or tag was changed, even if the checksum was made to fit. The QR carrier is differentially tested against `skip2/go-qrcode` (a symbol rebuilt from its data codewords must match module for module) and `gozxing` (the stego image must still scan to the cover), so an injection can never exceed the correctable budget without a test noticing.
 

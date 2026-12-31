@@ -58,13 +58,13 @@ The script needs no Crystal. If there is none, or only an old one, or if the bui
 
 ### Demo tiers
 
-```bash
-just demo               # Tier 1 — zero-deps SQLite + .env rotator (under 30s)
-just tui-demo           # Live TUI preview with synthetic events (8s, no setup)
-just demo-full          # Tier 2 — Docker Compose: PG + LocalStack + Vault + fake-GH, one credential each
-just demo-cre check     # any cre command against that stack, from a second terminal
-just demo-full-down     # tear down the stack
-```
+| Command | What it does |
+|---|---|
+| `just demo` | Tier 1: zero-deps SQLite + `.env` rotator (under 30s) |
+| `just tui-demo` | Live TUI preview with synthetic events (8s, no setup) |
+| `just demo-full` | Tier 2: Docker Compose with PG + LocalStack + Vault + fake-GH, one credential each |
+| `just demo-cre check` | any `cre` command against that stack, from a second terminal |
+| `just demo-full-down` | tears down the stack |
 
 ### Daemon usage
 
@@ -78,28 +78,28 @@ shards build cre --release
 
 Without Crystal, run `./scripts/install.sh` instead of `shards build`. It compiles your policies into the `cre` on your PATH.
 
-`cre run` and `cre watch` require two 32-byte secrets — the seed key for the audit-log HMAC ratchet and the KEK that wraps per-row data keys. Generate fresh values once and store them somewhere durable (password manager, secrets manager, sealed env file):
+`cre run` and `cre watch` require two 32-byte secrets — the seed key for the audit-log HMAC ratchet and the KEK that wraps per-row data keys. Generate fresh values once and store them somewhere durable (password manager, secrets manager, sealed env file). A third one, `CRE_SIGNING_KEY_HEX`, signs audit batches and evidence bundles:
 
 ```bash
 export CRE_HMAC_KEY_HEX=$(openssl rand -hex 32)
 export CRE_KEK_HEX=$(openssl rand -hex 32)
-export CRE_SIGNING_KEY_HEX=$(openssl rand -hex 32)   # signs audit batches and evidence bundles
+export CRE_SIGNING_KEY_HEX=$(openssl rand -hex 32)
 ```
 
 Then:
 
-```bash
-cre run --db=sqlite:cre.db                       # headless daemon
-cre watch --db=sqlite:cre.db                     # daemon + live TUI, log lines go to ./cre-watch.log
-cre check --db=sqlite:cre.db --output=json       # one-shot CI gate (no key required)
-cre rotate <credential-id>                       # manual rotation (uses same env-driven rotators as run)
-cre secret show <credential-id>                  # print the stored secret (recorded in the audit log)
-cre policy list                                  # inspect compiled policies
-cre audit verify                                 # hash chain + HMAC ratchet (+ Merkle if --public-key given)
-cre audit public-key > audit_pubkey.hex          # the key your auditors need, sent apart from any bundle
-cre export --framework=soc2 --out=evidence.zip   # signed compliance bundle
-cre verify-bundle evidence.zip --public-key=audit_pubkey.hex   # offline check of a bundle
-```
+| Command | What it does |
+|---|---|
+| `cre run --db=sqlite:cre.db` | headless daemon |
+| `cre watch --db=sqlite:cre.db` | daemon + live TUI, log lines go to `./cre-watch.log` |
+| `cre check --db=sqlite:cre.db --output=json` | one-shot CI gate (no key required) |
+| `cre rotate <credential-id>` | manual rotation (uses the same env-driven rotators as `run`) |
+| `cre secret show <credential-id>` | prints the stored secret (recorded in the audit log) |
+| `cre policy list` | lists the compiled policies |
+| `cre audit verify` | hash chain + HMAC ratchet (+ Merkle if `--public-key` is given) |
+| `cre audit public-key > audit_pubkey.hex` | the key your auditors need, sent apart from any bundle |
+| `cre export --framework=soc2 --out=evidence.zip` | signed compliance bundle |
+| `cre verify-bundle evidence.zip --public-key=audit_pubkey.hex` | offline check of a bundle |
 
 `cre check` exits 1 when any credential violates its policy or matches more than one, and 78 when it could not check anything: no policy is compiled in, or it was not pointed at a `cre` database. Without `--db`, every command uses `DATABASE_URL`, then `CRE_DB_PATH`, then `./cre.db`. `cre rotate` and `cre secret show` need `CRE_KEK_HEX` for the stored secret and `CRE_HMAC_KEY_HEX` for the audit log. `cre audit verify` needs `CRE_HMAC_KEY_HEX`.
 

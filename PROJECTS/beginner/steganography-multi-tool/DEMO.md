@@ -12,16 +12,15 @@ Two things to know before you start:
 
 ## Sample covers
 
-Any files work. To reproduce this page exactly, make a throwaway set with tools you probably already have:
+Any files work. To reproduce this page exactly, make a throwaway set with tools you probably already have. It is an 8-bit truecolor image, 2 seconds of mono audio, the same audio as FLAC, a one-page PDF, a text, and what the QR code shows to everybody:
 
 ```bash
-convert -size 640x480 gradient:navy-white -depth 8 PNG24:cover.png   # an 8-bit truecolor image
-ffmpeg -f lavfi -i "sine=frequency=440:duration=2" \
-       -ac 1 -c:a pcm_s16le cover.wav                        # 2 seconds of mono audio
-ffmpeg -i cover.wav cover.flac                               # the same audio, as FLAC
-convert -size 612x792 xc:white cover.pdf                     # a one-page PDF
+convert -size 640x480 gradient:navy-white -depth 8 PNG24:cover.png
+ffmpeg -f lavfi -i "sine=frequency=440:duration=2" -ac 1 -c:a pcm_s16le cover.wav
+ffmpeg -i cover.wav cover.flac
+convert -size 612x792 xc:white cover.pdf
 printf 'The quick brown fox jumps over the lazy dog.' > cover.txt
-printf 'https://angelamos.com/crypha' > qr.txt               # the QR's visible content
+printf 'https://angelamos.com/crypha' > qr.txt
 ```
 
 The image carrier wants an 8-bit truecolor PNG (or a 24-bit BMP); the `-depth 8 PNG24:` above forces that, since ImageMagick otherwise defaults to a 16-bit PNG, which crypha refuses. The stego image is a PNG for both kinds of cover.

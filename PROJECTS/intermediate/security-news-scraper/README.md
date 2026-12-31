@@ -76,12 +76,12 @@ curl -fsSL https://angelamos.com/nadezhda/install.sh | bash
 
 This installs a prebuilt binary for your platform to `~/.local/bin` (no Go toolchain needed) and adds that directory to your `PATH`. If the terminal you ran it in cannot see the change yet, the installer prints the line that fixes it; a new terminal needs nothing. Then pull the news and browse it:
 
-```bash
-nadezhda scrape              # pull every enabled feed, cluster, and enrich CVEs
-nadezhda tui                 # browse the ranked dossier (? for keys, o opens a story)
-nadezhda digest --top 20     # render a ranked Markdown digest (or --format json)
-nadezhda cve CVE-YYYY-NNNN   # one CVE from your stored news, enriched, and its stories
-```
+| Command | What it does |
+|---|---|
+| `nadezhda scrape` | pulls every enabled feed, clusters, and enriches the CVEs |
+| `nadezhda tui` | browses the ranked dossier (`?` for keys, `o` opens a story) |
+| `nadezhda digest --top 20` | renders a ranked Markdown digest (or `--format json`) |
+| `nadezhda cve CVE-YYYY-NNNN` | shows one CVE from your stored news, enriched, and its stories |
 
 The default flow is `scrape` then `tui`; scrape already runs enrichment best-effort, so there is nothing else to wire up. A scrape prints a per-source table and a short summary. This is the first one on December 26, 2026:
 
@@ -112,12 +112,12 @@ https://www.theregister.com/security/2026/12/24/apply-mitigations-now-for-this-u
 
 Two layers are optional:
 
-```bash
-nadezhda ai                  # set up AI ideation: paste one key, or point at a local Ollama
-nadezhda watch --interval 1h # scrape on a timer; alerts need a webhook, see Configuration
-```
+| Command | What it does |
+|---|---|
+| `nadezhda ai` | sets up AI ideation: paste one key, or point at a local Ollama |
+| `nadezhda watch --interval 1h` | scrapes on a timer; alerts need a webhook, see Configuration |
 
-Prefer the Go toolchain? `CGO_ENABLED=0 go install github.com/CarterPerez-dev/nadezhda/cmd/nadezhda@latest` works too, and `just build` builds from a checkout. Building from source needs Go 1.26 or newer. From version 1.21 on, an older Go fetches it by itself. Alpine and the official `golang` Docker images switch that off, and `go env GOTOOLCHAIN` says `local` there. In that case, build with `GOTOOLCHAIN=auto just build`.
+Prefer the Go toolchain? `CGO_ENABLED=0 go install github.com/CarterPerez-dev/nadezhda/cmd/nadezhda@latest` works too, and puts it into `$(go env GOPATH)/bin`, which has to be on your `PATH`. `just build` builds from a checkout. Building from source needs Go 1.26 or newer. From version 1.21 on, an older Go fetches it by itself. Alpine and the official `golang` Docker images switch that off, and `go env GOTOOLCHAIN` says `local` there. In that case, build with `GOTOOLCHAIN=auto just build`.
 
 > [!TIP]
 > This project uses [`just`](https://github.com/casey/just) as a command runner. Type `just` to see every recipe.
@@ -221,11 +221,11 @@ One Go module, no service boundary, no message queue, and no external database. 
 
 ## Build and Test
 
-```bash
-just build       # -> ./nadezhda   (or: CGO_ENABLED=0 go build -o nadezhda ./cmd/nadezhda)
-just test        # go test ./...   (19 packages)
-just ollama-up   # stand up the local Qwen runtime in Docker (optional AI)
-```
+| Command | What it does |
+|---|---|
+| `just build` | builds `./nadezhda`, as `CGO_ENABLED=0 go build -o nadezhda ./cmd/nadezhda` does |
+| `just test` | `go test ./...` (19 packages) |
+| `just ollama-up` | starts the local Qwen runtime in Docker (optional AI) |
 
 Ranking is a pure function pinned to golden-order tests: fixed inputs produce one exact ordering. Clustering is measured against two weeks of real headlines in [`testdata/headlines`](testdata/headlines/december-2026.yaml), each filed by hand under the story it tells. The test fails if two unrelated headlines share a cluster or if fewer stories are recognized, and `go test -v -run TwoWeeks ./internal/cluster` prints the numbers above and the pairs it misses. The keyless CVE client is pinned to a known-answer fixture, Log4Shell (CVE-2021-44228): the CVSS 10.0 score is read out of the CISA-ADP container because the vendor container holds only a placeholder, the weakness resolves to CWE-502, it is KEV-listed, and its EPSS score sits near the top of the scale. The `knownRansomwareCampaignUse` string mapping and the quoted-string EPSS parsing each have a regression test, because both fields are strings where you would expect a boolean and a number. The watch scheduler is tested with a fake ticker a test drives by hand, so its behavior is verified with no clock, no network, and no database.
 

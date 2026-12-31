@@ -27,9 +27,19 @@
 ## Quick Start
 
 ```bash
-CGO_ENABLED=0 go install github.com/CarterPerez-dev/sentinel/cmd/sentinel@latest
+curl -fsSL https://angelamos.com/sentinel/install.sh | bash
 sentinel scan
 ```
+
+The terminal you installed from may not find `sentinel` yet. Open a new one, or run the `export PATH=...` line that the installer prints, before `sentinel scan`. From a clone, `./install.sh` does the same.
+
+With Go installed, this works too:
+
+```bash
+CGO_ENABLED=0 go install github.com/CarterPerez-dev/sentinel/cmd/sentinel@latest
+```
+
+Go puts it into `$(go env GOPATH)/bin`, usually `~/go/bin`. If your terminal does not find `sentinel` there, run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
 
 `CGO_ENABLED=0` links the binary statically. It then runs on any Linux distribution, and a library listed in `/etc/ld.so.preload` is not loaded into the scanner itself. `just build` and `install.sh` build it the same way.
 

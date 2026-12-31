@@ -179,7 +179,7 @@ curl -k -s -o /dev/null -D - https://localhost:8443/ | grep -i "powered-by"
 
 ### Test Server Header Customization
 ```bash
-# The backend's own Server header, with its name and version, is replaced
+# The Server header of the backend, with its name and version, is replaced
 curl -k -s -o /dev/null -D - https://localhost:8443/ | grep -i "server:"
 
 # Expected: server: Aenebris

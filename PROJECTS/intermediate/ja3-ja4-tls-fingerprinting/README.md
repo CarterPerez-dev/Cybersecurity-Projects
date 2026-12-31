@@ -87,7 +87,7 @@ tlsfp pcap traffic.pcapng
 tlsfp intel seed
 tlsfp pcap traffic.pcapng --report
 
-# Add FoxIO's list, or bring the copy in the database up to date
+# Add the list of FoxIO, or bring the copy in the database up to date
 curl -fsSLo ja4plus-mapping.csv https://raw.githubusercontent.com/FoxIO-LLC/ja4/main/ja4plus-mapping.csv &&
     tlsfp intel import ja4plus-mapping.csv
 
@@ -157,7 +157,7 @@ The binary links against `libpcap`, whether or not it ever captures live, so eve
 
 ```bash
 cargo build --release            # the shipped binary → target/release/tlsfp
-cargo test --workspace           # 716 unit + integration tests, and 2 that need the right to capture
+cargo test --workspace           # 718 unit + integration tests, and 2 that need the right to capture
 just test-frontend               # the dashboard, against messages a real server sent
 cargo bench -p tlsfp-core        # criterion throughput benchmarks
 just clippy                      # clippy::pedantic, warnings as errors

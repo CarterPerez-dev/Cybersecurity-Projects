@@ -1588,7 +1588,7 @@ print(response.status_code, response.elapsed, response.history)
 
 # Check:
 # - Does connection succeed?
-# - What's the response time?
+# - How long does the response take?
 # - Are there redirects?
 ```
 

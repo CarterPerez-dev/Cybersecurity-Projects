@@ -31,19 +31,19 @@ Step-by-step setup for running `cre` against real systems. Read top-to-bottom on
 
 ## 1. Required env vars
 
-Bare minimum to boot:
+Bare minimum to boot. The database can also be `postgres://...`, and each key is 64 hex chars (32 bytes):
 
 ```bash
-export DATABASE_URL="sqlite:/var/lib/cre/cre.db"   # or postgres://...
-export CRE_KEK_HEX="$(openssl rand -hex 32)"        # 64 hex chars (32 bytes)
-export CRE_HMAC_KEY_HEX="$(openssl rand -hex 32)"   # 64 hex chars (32 bytes)
+export DATABASE_URL="sqlite:/var/lib/cre/cre.db"
+export CRE_KEK_HEX="$(openssl rand -hex 32)"
+export CRE_HMAC_KEY_HEX="$(openssl rand -hex 32)"
 ```
 
-Optional but worth setting:
+Optional but worth setting: the interval of the scheduler, 60 seconds by default, and the SQLite file to use when `DATABASE_URL` is not set:
 
 ```bash
-export CRE_TICK_SECONDS=60              # scheduler interval (default: 60)
-export CRE_DB_PATH=/var/lib/cre/cre.db  # SQLite file to use when DATABASE_URL is not set
+export CRE_TICK_SECONDS=60
+export CRE_DB_PATH=/var/lib/cre/cre.db
 ```
 
 Every command looks for the database in the same order: `--db`, `DATABASE_URL`, `CRE_DB_PATH`, then `./cre.db`. `--db` takes `sqlite:PATH`, a plain SQLite path, or `postgres://...`. Only `run`, `watch` and `migrate` set up a database. The other commands exit with code 78 when the SQLite file is missing or the database holds no `cre` tables, so a mistyped name cannot pass for an empty database.
@@ -115,12 +115,12 @@ On the audit tables the daemon role can add rows and read them, and nothing else
 
 ## 3. Generate the cryptographic keys
 
-Three distinct keys, each 32 random bytes (64 hex chars):
+Three distinct keys, each 32 random bytes (64 hex chars). The first line is for `CRE_KEK_HEX`, the second for `CRE_HMAC_KEY_HEX`, and the third for `CRE_SIGNING_KEY_HEX`, which is optional:
 
 ```bash
-openssl rand -hex 32   # use for CRE_KEK_HEX
-openssl rand -hex 32   # use for CRE_HMAC_KEY_HEX
-openssl rand -hex 32   # use for CRE_SIGNING_KEY_HEX (optional)
+openssl rand -hex 32
+openssl rand -hex 32
+openssl rand -hex 32
 ```
 
 | Variable | What it does | Loss impact |
@@ -345,11 +345,11 @@ The file then holds `{"username":"...","password":"..."}`. The application has t
 
 The daemon does not rotate a Vault credential that has no `deliver_to` tag. It logs the reason on every tick, and the policy violation stays open.
 
-**By hand: `cre secret show`.**
+**By hand: `cre secret show`.** The first command issues the new login and revokes the old one, the second prints the new one:
 
 ```bash
-cre rotate <credential-id>        # issues the new login and revokes the old one
-cre secret show <credential-id>   # prints the new one
+cre rotate <credential-id>
+cre secret show <credential-id>
 ```
 
 Every rotated secret, of any kind, is stored encrypted under `CRE_KEK_HEX`. `cre secret show` prints the current one, and `--version=<version-id>` an older one. A secret opens only as the version it was stored as. If `cre` says `AEAD authentication failed`, somebody changed or moved the stored row, or `CRE_KEK_HEX` is another key. `cre rotate` then gets you a new one.
@@ -510,10 +510,12 @@ For group chats: add the bot to the group, send `/status@your_bot` there, then c
 
 ### Env vars
 
+Both lists of chats are comma-separated:
+
 ```bash
 export TELEGRAM_TOKEN="123456:ABC-DEF..."
-export TELEGRAM_VIEWER_CHATS="123456789,987654321"   # comma-separated
-export TELEGRAM_OPERATOR_CHATS="123456789"           # operators also get /rotate
+export TELEGRAM_VIEWER_CHATS="123456789,987654321"
+export TELEGRAM_OPERATOR_CHATS="123456789"
 ```
 
 > Anyone in `OPERATOR_CHATS` can `/rotate` any credential. Anyone in `VIEWER_CHATS` (and operators) can `/status`, `/queue`, `/history`, `/alerts`, `/help`.
@@ -655,11 +657,10 @@ They find the database through `DATABASE_URL`. Do not put a URL with a password 
 ### Live monitoring
 
 ```bash
-cre watch        # the daemon with a live TUI
-just tui-demo    # synthetic 8-second preview (no daemon needed)
+cre watch
 ```
 
-`cre watch` is the daemon itself, with a screen in front. Run it instead of `cre run`, not beside it, or both will evaluate policies and rotate. Its log lines would spoil the screen, so they go to `cre-watch.log` in the current directory, or to the file that `--log=PATH` names.
+`just tui-demo` shows a synthetic preview of the screen for 8 seconds, without a daemon. `cre watch` is the daemon itself, with a screen in front. Run it instead of `cre run`, not beside it, or both will evaluate policies and rotate. Its log lines would spoil the screen, so they go to `cre-watch.log` in the current directory, or to the file that `--log=PATH` names.
 
 ### One-shot CI gate
 

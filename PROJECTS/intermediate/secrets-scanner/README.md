@@ -44,6 +44,8 @@ Or with Go:
 go install github.com/CarterPerez-dev/portia/cmd/portia@latest
 ```
 
+Go puts it into `$(go env GOPATH)/bin`, usually `~/go/bin`. If your terminal does not find `portia` there, run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
+
 ## Quick Start
 
 ```bash

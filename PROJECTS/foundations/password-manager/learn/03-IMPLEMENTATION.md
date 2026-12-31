@@ -1076,10 +1076,8 @@ error_console = Console(stderr=True, markup=False, emoji=False)
 
 **stdout** is for the "result" of the command (success output, the fields of an entry, the table of entries). **stderr** is for diagnostics and errors. This split lets users redirect cleanly:
 
-```bash
-pv gen 32 | pbcopy           # only the password goes to clipboard
-pv get foo 2>/dev/null       # swallow errors, keep the credentials
-```
+- `pv gen 32 | pbcopy` puts only the password into the clipboard.
+- `pv get foo 2>/dev/null` swallows the errors and keeps the credentials.
 
 If everything went through one console, neither redirect would work cleanly.
 

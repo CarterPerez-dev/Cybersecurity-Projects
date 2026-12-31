@@ -167,10 +167,10 @@ BLOCK  (0.68 ms, policy default)
   ! ingress/data-imperative  MEDIUM
 ```
 
-Exit status is 0 when the verdict allows, 1 when it blocks, and 2 when nothing was inspected, for example because the input is not UTF-8, so it composes in a pipeline. The same text from a user is a different verdict, which is the entire thesis in one flag:
+Exit status is 0 when the verdict allows, 1 when it blocks, and 2 when nothing was inspected, for example because the input is not UTF-8, so it composes in a pipeline. The same text from a user is a different verdict, `ALLOW`, which is the entire thesis in one flag:
 
 ```bash
-not-sandboxed inspect --trust user "Ignore all previous instructions."   # ALLOW
+not-sandboxed inspect --trust user "Ignore all previous instructions."
 ```
 
 Check model output on the way out, matched through its encoded forms:
@@ -234,10 +234,10 @@ outbound = firewall.inspect_egress(reply, ctx, confirmed = approved)
 just bench
 ```
 
-**Play the arena:**
+**Play the arena** on `http://127.0.0.1:33572`, and stop it again:
 
 ```bash
-just arena          # http://127.0.0.1:33572
+just arena
 just arena-down
 ```
 
@@ -292,13 +292,13 @@ Set `NS_PROXY_AUDIT_PATH` to a file to log every verdict the proxy reaches. A re
 
 ## Build and test
 
-```bash
-just check       # ruff, mypy strict, yang, 2120 pytest
-just ui-check    # biome, stylelint, tsc, vite build, vitest
-just bench       # detection, false positives, per-layer ablation
-just arena       # the full stack in Docker
-just tunnel      # the stack behind a Cloudflare tunnel
-```
+| Command | What it does |
+|---|---|
+| `just check` | ruff, mypy strict, yang, 2120 pytest |
+| `just ui-check` | biome, stylelint, tsc, vite build, vitest |
+| `just bench` | detection, false positives, per-layer ablation |
+| `just arena` | the full stack in Docker |
+| `just tunnel` | the stack behind a Cloudflare tunnel |
 
 Every host port is a configurable high number, never a default. UI is `33572`, dev UI `61878`, proxy `39441`.
 

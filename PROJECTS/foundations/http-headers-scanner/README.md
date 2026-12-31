@@ -126,22 +126,22 @@ The scanner returns shell-friendly exit codes so you can wire it into CI:
 | C, D | `1` | Worth investigating, often acceptable depending on context |
 | F, or the scan failed | `2` | Hard fail, must fix. When there is no grade at all, the reason is on stderr |
 
+This line fails the build only on an F or an error:
+
 ```bash
-just run -- https://my-deployed-site.com || [ $? -eq 1 ]   # fail the build only on F or error
+just run -- https://my-deployed-site.com || [ $? -eq 1 ]
 ```
 
 GitHub Actions and most other CI systems stop at the first command that does not exit with `0`. The part after `||` lets a C or D through.
 
 ## Tooling
 
-```bash
-just            # list available recipes
-just test       # run pytest (takes about a second, no network needed)
-just lint       # ruff + pylint + mypy in strict mode
-just ci         # lint and test in one command
-just format     # yang (needs the internet, because it comes from GitHub)
-just run -- <url>  # scan a URL
-```
+- `just` lists the available recipes
+- `just test` runs pytest (takes about a second, no network needed)
+- `just lint` runs ruff, pylint, and mypy in strict mode
+- `just ci` lints and tests in one command
+- `just format` runs `yang` (needs the internet, because it comes from GitHub)
+- `just run -- <url>` scans a URL
 
 ## Requirements
 

@@ -91,7 +91,7 @@ Add a passphrase and `reveal` asks for it before it decrypts:
 
 ```bash
 crypha hide -i photo.png -o secret.png --format image -m "coordinates inside" --encrypt --compress
-crypha reveal secret.png     # prompts for the passphrase, then decrypts
+crypha reveal secret.png
 ```
 
 A passphrase from any source, the `-k` flag, the `CRYPHA_PASSPHRASE` environment variable, or the no-echo prompt, always means the payload is encrypted. crypha never silently writes plaintext when you asked for a key: `--encrypt`, `--cipher`, and `--strength` all need a passphrase, and an empty one is refused. The wizard reads `CRYPHA_PASSPHRASE` too and starts with encryption switched on when it is set.

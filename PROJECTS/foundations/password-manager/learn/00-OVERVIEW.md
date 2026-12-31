@@ -149,11 +149,16 @@ Generate a strong random password without touching the vault:
 just run -- gen 32
 ```
 
-This prints one 32-character password to stdout (nothing else). You can pipe it directly into your clipboard:
+This prints one 32-character password to stdout (nothing else). You can pipe it directly into your clipboard. On macOS:
 
 ```bash
-just run -- gen 32 | pbcopy        # macOS
-just run -- gen 32 | xclip -sel c  # Linux
+just run -- gen 32 | pbcopy
+```
+
+On Linux:
+
+```bash
+just run -- gen 32 | xclip -sel c
 ```
 
 List every entry name:

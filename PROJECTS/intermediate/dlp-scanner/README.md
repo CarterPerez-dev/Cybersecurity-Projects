@@ -48,16 +48,16 @@ Two systems need more, because a package has no finished build for them. On an I
 
 ## Usage
 
-```bash
-dlp-scan file ./data/employees/              # scan a directory
-dlp-scan file ./report.pdf -f json           # scan a file, JSON output
-dlp-scan db postgres://user:pass@host/db     # scan PostgreSQL
-dlp-scan db sqlite:///path/to/local.db       # scan SQLite
-dlp-scan network capture.pcap               # scan network traffic
-dlp-scan file ./data -f sarif -o results.sarif  # SARIF for CI/CD
-dlp-scan report convert results.json -f csv  # convert report format
-dlp-scan report summary results.json         # print summary stats
-```
+| Command | What it does |
+|---|---|
+| `dlp-scan file ./data/employees/` | scans a directory |
+| `dlp-scan file ./report.pdf -f json` | scans a file and prints JSON |
+| `dlp-scan db postgres://user:pass@host/db` | scans PostgreSQL |
+| `dlp-scan db sqlite:///path/to/local.db` | scans SQLite |
+| `dlp-scan network capture.pcap` | scans network traffic |
+| `dlp-scan file ./data -f sarif -o results.sarif` | writes SARIF for CI/CD |
+| `dlp-scan report convert results.json -f csv` | converts a report |
+| `dlp-scan report summary results.json` | sums a report up |
 
 A scan exits with 0 if everything was read and with 1 if a file, table or network flow was not. Each of those is listed with the reason on stderr and in the report: below the table on the console, under `scan_metadata.errors` in JSON, and under `invocations` in SARIF. Findings from everything else are still reported.
 

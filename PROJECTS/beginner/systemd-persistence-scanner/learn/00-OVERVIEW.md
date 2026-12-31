@@ -75,6 +75,8 @@ CGO_ENABLED=0 go install github.com/CarterPerez-dev/sentinel/cmd/sentinel@latest
 sentinel scan
 ```
 
+Go puts it into `$(go env GOPATH)/bin`, usually `~/go/bin`. If your terminal does not find `sentinel` there, run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
+
 `CGO_ENABLED=0` matters for a tool you copy to other machines. Without it Go links some packages against the C library of the machine you build on, and the binary then depends on that library being present, in a recent enough version, on every machine you run it on. `./install.sh` and `just build` set it for you.
 
 Expected output: The tool prints the SENTINEL banner in alternating cyan/red, scans all 17 persistence categories in parallel, and displays any findings grouped by severity with color-coded labels, file paths, evidence snippets, and MITRE technique IDs. A clean system is not empty. It has information entries, such as the SSH keys that may log in and the kernel modules loaded at boot, and a medium finding for every systemd generator, because those run as root before logging starts. A few stock scripts that use `wget` or `/tmp` are rated medium as well.

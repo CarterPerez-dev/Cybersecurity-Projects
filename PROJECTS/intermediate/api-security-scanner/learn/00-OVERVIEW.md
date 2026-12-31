@@ -72,7 +72,7 @@ Before starting, you should understand:
 Get the project running locally:
 
 ```bash
-# Clone and navigate (assuming you're already in PROJECTS/intermediate)
+# From PROJECTS/intermediate of the clone
 cd api-security-scanner
 
 # Create the key that signs login tokens, once
