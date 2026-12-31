@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 test_port_scanner.cpp
+
+Tests the scanner against sockets on the loopback interface
+
+Most tests start the built program and read the rows it prints. connect()
+is replaced here, also for the linked PortScanner, to force two races: a
+probe that connects to itself, and a reset that arrives before the scanner
+looks. Without that, the tests for both can pass with a broken scanner.
+
+Tests:
+  main.cpp - options, error messages, the example commands in --help and the docs
+  PortScanner.cpp - port lists, states, banners, timeout and connection limits
+
+Connects to:
+  PortScanner.hpp - PortScanner, for the tests that need it in this process
+  CMakeLists.txt - passes the path of the program and the documents to check
 */
 
 #define BOOST_TEST_MODULE port_scanner
@@ -205,9 +220,6 @@ static bool ipv6_loopback_exists(utf::test_unit_id) {
 static bool source_port_is_the_scanned_port = false;
 static bool reset_arrives_first = false;
 
-// A probe connects to itself when the kernel happens to pick the scanned port as its source port.
-// Binding to that port first makes it happen every time. Whether a reset arrives before the scanner
-// looks at the new connection is a matter of luck too, unless connect() waits for it.
 extern "C" int connect(int socket, const sockaddr* address, socklen_t size) {
     if (source_port_is_the_scanned_port) {
         bind(socket, address, size);

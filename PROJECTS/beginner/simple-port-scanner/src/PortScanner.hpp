@@ -1,3 +1,20 @@
+/*
+PortScanner.hpp
+
+Declares PortScanner, which scans the TCP ports of one host
+
+Call set_options(), start() and run() in this order, and again for the
+next scan with the same object. Each port being scanned has a Probe with
+its own socket, timer and banner buffer, kept alive by the handlers that
+use it. <utility> has to stay above boost/asio.hpp, because Boost 1.74
+calls std::exchange without including that header.
+
+Connects to:
+  PortScanner.cpp - implements the methods
+  main.cpp - runs one scan with the options of the command line
+  test_port_scanner.cpp - calls the class directly in a few tests
+*/
+
 #ifndef PORTSCANNER_HPP
 #define PORTSCANNER_HPP
 #include <array>
@@ -10,7 +27,6 @@
 #include <unordered_map>
 #include <utility>
 
-// Boost 1.74 uses std::exchange without including <utility>, so this has to stay below that block.
 #include <boost/asio.hpp>
 
 using boost::asio::ip::tcp;
@@ -75,4 +91,4 @@ public:
     void run();
 };
 
-#endif // PORTSCANNER_HPP
+#endif
