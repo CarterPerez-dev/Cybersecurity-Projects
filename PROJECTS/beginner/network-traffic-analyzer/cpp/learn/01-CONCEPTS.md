@@ -93,10 +93,16 @@ The obvious shortcut is `reinterpret_cast<const ip *>(data)`. It has two problem
 
 The `ip` struct from `<netinet/ip.h>` maps the fields at known byte offsets — `ip_hl` at the low 4 bits of byte 0 (the IP header length in 4-byte words), `ip_src` and `ip_dst` at bytes 12–15 and 16–19.
 
-IP header length is `ip_hl * 4`. The minimum is 20 bytes (no options). The `IPv4` constructor checks this together with the version:
+IP header length is `ip_hl * 4`. The minimum is 20 bytes (no options), and the header is a part of the packet, so it cannot be longer than the whole packet. The `IPv4` constructor checks both together with the version:
 ```cpp
 const auto header = read_header<ip>(data);
-if (!header || header->ip_v != IPVERSION || static_cast<std::size_t>(header->ip_hl) * 4U < sizeof(ip)) {
+if (!header || header->ip_v != IPVERSION) {
+	return;
+}
+const std::size_t header_len = static_cast<std::size_t>(header->ip_hl) * 4U;
+const std::size_t total_len =
+	header->ip_len == 0 ? wire_len : std::min<std::size_t>(ntohs(header->ip_len), wire_len);
+if (header_len < sizeof(ip) || header_len > total_len) {
 	return;
 }
 valid = true;
@@ -227,7 +233,7 @@ For a pcap file the clock is useless: a minute of traffic is read in a fraction 
 
 The timestamps in a file do not always go up. `mergecap -a` puts one capture behind the other, whichever came first, and a network card with several queues can deliver two packets in the wrong order. A program that looks for the next second while it reads would count half an hour of older packets as the traffic of a single second. So the arrivals are collected first, and sorted when the file is at its end.
 
-The end of a file cuts its last second short. The bytes in it say how much traffic there was at least, which can still be the maximum. They do not show that the traffic went down, so the current bandwidth is taken from the second before.
+The end of a file cuts its last second short, and so does the end of a live capture. The bytes in it say how much traffic there was at least, which can still be the maximum. They do not show that the traffic went down, so the current bandwidth is taken from the second before.
 
 Raw bandwidth is noisy (bursty traffic, variable tick timing), so `Stats::record_bandwidth()` smooths it with an exponential moving average:
 ```cpp

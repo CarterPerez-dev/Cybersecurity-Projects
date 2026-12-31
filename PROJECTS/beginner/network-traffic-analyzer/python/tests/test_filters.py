@@ -12,13 +12,12 @@ interface they are meant for.
 
 Tests:
   TestFilterBuilder - filter construction for protocols, ports, hosts, networks, and chaining
-  TestCombineFilters - combine_filters with empty, single, and multiple inputs
   TestFilterValidation - ValidationError for bad ports, IPs, and CIDRs; valid boundaries pass
   TestValidateBpfFilter - what compiles depends on the interface and needs libpcap
 
 Connects to:
   models.py - imports Protocol
-  filters.py - imports FilterBuilder, combine_filters, validate_bpf_filter under test
+  filters.py - imports FilterBuilder, validate_bpf_filter under test
   exceptions.py - imports ValidationError for assertion
 """
 
@@ -32,7 +31,7 @@ from scapy.interfaces import NetworkInterface
 
 from netanal.models import Protocol
 from netanal.exceptions import ValidationError
-from netanal.filters import FilterBuilder, combine_filters, validate_bpf_filter
+from netanal.filters import FilterBuilder, validate_bpf_filter
 
 
 ARPHRD_ETHERNET = 1
@@ -191,44 +190,6 @@ class TestFilterBuilder:
         builder = FilterBuilder().port(80).port(443)
         builder.reset()
         assert builder.build() is None
-
-
-class TestCombineFilters:
-    """
-    Tests for the combine_filters helper function
-    """
-    def test_combine_empty(self):
-        """
-        Verify empty list returns None
-        """
-        assert combine_filters([]) is None
-
-    def test_combine_single(self):
-        """
-        Verify single filter returns as-is
-        """
-        assert combine_filters(["tcp port 80"]) == "tcp port 80"
-
-    def test_combine_multiple_and(self):
-        """
-        Verify multiple filters combine with AND
-        """
-        result = combine_filters(["tcp", "port 80"], operator = "and")
-        assert result == "(tcp) and (port 80)"
-
-    def test_combine_multiple_or(self):
-        """
-        Verify multiple filters combine with OR
-        """
-        result = combine_filters(["port 80", "port 443"], operator = "or")
-        assert result == "(port 80) or (port 443)"
-
-    def test_combine_leaves_out_blank_filters(self):
-        """
-        Verify a filter of nothing but spaces counts as empty
-        """
-        assert combine_filters(["", "  ", "tcp"]) == "tcp"
-        assert combine_filters(["", "  "]) is None
 
 
 class TestFilterValidation:

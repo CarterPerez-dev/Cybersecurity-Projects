@@ -15,6 +15,10 @@ build-debug:
 test: build-debug
     ctest --test-dir build/debug --output-on-failure
 
+[linux]
+test-live: build-debug
+    unshare --user --map-root-user --net bash -c 'ip link set lo up && ctest --test-dir build/debug --output-on-failure'
+
 run *ARGS:
     sudo ./build/release/network-traffic-analyzer "$@"
 

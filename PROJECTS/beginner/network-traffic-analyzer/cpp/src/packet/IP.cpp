@@ -1,10 +1,12 @@
 /*
 IP.cpp
 
-Parses IPv4 and IPv6 headers and the TCP or UDP header behind them
+Parses IPv4 and IPv6 headers and the TCP, UDP or ICMP header behind them
 
 The sender can write anything into the length fields, so nothing is read
-beyond the captured bytes and no length counts for more than was on the wire.
+beyond the captured bytes. A packet that claims to be longer than it was on the
+wire counts with the length it had there, in IPv4 and IPv6. An IPv4 header that
+is longer than its own packet makes the packet unreadable.
 An IP length of 0 is normal for a large packet that the network card has not
 split yet, and the length on the wire takes its place. IPv6 extension headers
 are skipped. A later fragment has no transport header, so all of it is
@@ -26,6 +28,7 @@ Connects to:
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <netinet/ip6.h>
+#include <netinet/ip_icmp.h>
 #include <netinet/tcp.h>
 #include <netinet/udp.h>
 #include <optional>
@@ -94,6 +97,9 @@ void IP_class::parse_transport(const Segment &segment) {
 	case TransportProtocol::UDP:
 		handle_udp(segment);
 		break;
+	case TransportProtocol::ICMP:
+		set_payload(segment, sizeof(icmphdr));
+		break;
 	case TransportProtocol::ICMP6:
 		set_payload(segment, sizeof(icmp6_hdr));
 		break;
@@ -134,16 +140,19 @@ void IP_class::set_payload(const Segment &segment, std::size_t header_len) {
 
 IPv4::IPv4(std::span<const uint8_t> data, std::size_t wire_len) {
 	const auto header = read_header<ip>(data);
-	if (!header || header->ip_v != IPVERSION || static_cast<std::size_t>(header->ip_hl) * 4U < sizeof(ip)) {
+	if (!header || header->ip_v != IPVERSION) {
+		return;
+	}
+	const std::size_t header_len = static_cast<std::size_t>(header->ip_hl) * 4U;
+	const std::size_t total_len =
+		header->ip_len == 0 ? wire_len : std::min<std::size_t>(ntohs(header->ip_len), wire_len);
+	if (header_len < sizeof(ip) || header_len > total_len) {
 		return;
 	}
 	valid = true;
 	src = to_text(AF_INET, header->ip_src);
 	dst = to_text(AF_INET, header->ip_dst);
 
-	const std::size_t total_len =
-		header->ip_len == 0 ? wire_len : std::min<std::size_t>(ntohs(header->ip_len), wire_len);
-	const std::size_t header_len = std::min(static_cast<std::size_t>(header->ip_hl) * 4U, total_len);
 	parse_transport({
 		.protocol = header->ip_p,
 		.later_fragment = (ntohs(header->ip_off) & IP_OFFMASK) != 0,

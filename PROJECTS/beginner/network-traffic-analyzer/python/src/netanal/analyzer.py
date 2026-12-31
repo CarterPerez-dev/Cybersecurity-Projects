@@ -19,26 +19,21 @@ Key exports:
   extract_packet_info() - Parses a Scapy packet into PacketInfo
   extract_dns_info() - Pulls query name or answer records from a DNS packet
   get_packet_summary() - Returns a one-line human-readable description of a packet
-  analyze_pcap_file() - Reads a pcap file with PcapReader and returns a list of PacketInfo
-  is_truncated() - Tells whether a pcap file ends in the middle of a record
+  analyze_pcap_file() - Reads a pcap file with PcapReader, returns its packets and whether they are all
 
 Connects to:
   models.py - imports PacketInfo, Protocol
-  constants.py - imports GZIP_MAGIC, DefaultIPs, IPProtocols, PcapLayout, PcapngLayout, Ports
+  capture_file.py - reads files and pipes through CaptureFile
+  constants.py - imports DefaultIPs, IPProtocols, Ports
   exceptions.py - raises AnalysisError for files that cannot be read
   capture.py - calls extract_packet_info() in the consumer thread
-  main.py - calls analyze_pcap_file() and is_truncated() for analyze, stats, export, and chart commands
+  main.py - calls analyze_pcap_file() for analyze, stats, export, and chart commands
 """
 
-import os
-import zlib
 from collections.abc import Generator
 from contextlib import contextmanager
-from gzip import GzipFile
-from io import BufferedIOBase
 from pathlib import Path
 
-from scapy.error import Scapy_Exception
 from scapy.layers.dns import DNS, DNSQR
 from scapy.layers.inet import (
     IP,
@@ -57,14 +52,8 @@ from scapy.layers.l2 import ARP, Ether
 from scapy.packet import Packet
 from scapy.utils import PcapReader
 
-from netanal.constants import (
-    GZIP_MAGIC,
-    DefaultIPs,
-    IPProtocols,
-    PcapLayout,
-    PcapngLayout,
-    Ports,
-)
+from netanal.capture_file import READ_ERRORS, CaptureFile
+from netanal.constants import DefaultIPs, IPProtocols, Ports
 from netanal.exceptions import AnalysisError, describe
 from netanal.models import PacketInfo, Protocol
 
@@ -255,69 +244,24 @@ def _reading(filepath: str) -> Generator[None]:
     """
     try:
         yield
-    except (OSError, EOFError, zlib.error, Scapy_Exception) as e:
+    except READ_ERRORS as e:
         raise AnalysisError(f"Cannot read {filepath}: {describe(e)}") from e
 
 
-def analyze_pcap_file(filepath: str) -> list[PacketInfo]:
+def analyze_pcap_file(filepath: str) -> tuple[list[PacketInfo], bool]:
     """
-    Analyze packets from a pcap file using
-    memory efficient PcapReader
+    Read the packets of a pcap file, and tell whether that was everything in it
     """
-    with _reading(filepath), PcapReader(filepath) as reader:
-        return [extract_packet_info(packet) for packet in reader]
-
-
-def is_truncated(filepath: str) -> bool:
-    """
-    Check whether a pcap or pcapng file ends in the middle of a record
-    """
-    if not Path(filepath).is_file():
-        return False
-
     with _reading(filepath), Path(filepath).open("rb") as raw:
-        compressed = raw.read(len(GZIP_MAGIC)) == GZIP_MAGIC
-        raw.seek(0)
+        file = CaptureFile(raw)
+        reader = PcapReader(file)  # type: ignore[arg-type]
+        packets: list[PacketInfo] = []
         try:
-            return _ends_inside_record(GzipFile(fileobj = raw) if compressed else raw)
-        except (EOFError, zlib.error):
-            return True
-
-
-def _ends_inside_record(file: BufferedIOBase) -> bool:
-    """
-    Follow the lengths stored in a capture file and compare them with its size
-    """
-    size = file.seek(0, os.SEEK_END)
-    file.seek(0)
-    magic = file.read(len(PcapngLayout.MAGIC))
-    is_pcapng = magic == PcapngLayout.MAGIC
-    little_endian = magic in PcapLayout.LITTLE_ENDIAN_MAGICS
-    position = 0 if is_pcapng else PcapLayout.FILE_HEADER_SIZE
-
-    while position < size:
-        file.seek(position)
-        if is_pcapng:
-            header = file.read(PcapngLayout.BLOCK_HEADER_SIZE)
-            if header.startswith(PcapngLayout.MAGIC):
-                little_endian = header.endswith(PcapngLayout.LITTLE_ENDIAN_MAGIC)
-            length = _read_length(header[PcapngLayout.BLOCK_LENGTH], little_endian)
-            if length < PcapngLayout.BLOCK_HEADER_SIZE:
-                return True
-            position += length
-        else:
-            header = file.read(PcapLayout.RECORD_HEADER_SIZE)
-            length = _read_length(header[PcapLayout.PACKET_LENGTH], little_endian)
-            position += PcapLayout.RECORD_HEADER_SIZE + length
-
-    return position > size
-
-
-def _read_length(field: bytes, little_endian: bool) -> int:
-    """
-    Decode a length field in the byte order of the capture file
-    """
-    return int.from_bytes(field, "little" if little_endian else "big")
+            for packet in reader:
+                packets.append(extract_packet_info(packet))
+        except READ_ERRORS:
+            return packets, False
+        return packets, file.is_complete()
 
 
 __all__ = [
@@ -326,5 +270,4 @@ __all__ = [
     "extract_packet_info",
     "get_packet_summary",
     "identify_protocol",
-    "is_truncated",
 ]

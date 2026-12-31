@@ -6,9 +6,11 @@ Entry point: runs one capture and shows it in the terminal
 A pcap file is read to its end before the screen opens. In a live capture,
 application_thread rebuilds the screen every 200 ms, while FTXUI draws it and
 handles the keys on the main thread. Ctrl+C closes the screen like q does,
-and from then on it is ignored until the exports are written. Every error
-ends as a message on stderr and exit code 1. A capture that breaks off does
-so too, but only after the exports.
+and from then on it is ignored until the exports are written. So is the
+signal that a pipe sends when its reader has left, which would end the program
+without a word. Every error ends as a message on stderr and exit code 1. A capture that breaks off does
+so too, but only after the exports, and an export that fails does not keep the
+other one from being written, because a live capture cannot be repeated.
 
 Connects to:
   argsParse.hpp, filter.hpp - read the options and build the BPF expression
@@ -30,6 +32,7 @@ Connects to:
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_options.hpp>
 #include <ftxui/component/screen_interactive.hpp>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -39,6 +42,8 @@ Connects to:
 
 namespace {
 constexpr std::chrono::milliseconds REFRESH_INTERVAL{200};
+
+void report(const std::string &error) { std::cerr << "Error: " << error << '\n'; }
 
 void update_tables(Stats &stats) {
 	stats.update_packets();
@@ -151,6 +156,9 @@ int run(int argc, char **argv) {
 
 				update_tables(stats);
 				stats.update_bandwidth();
+				if (capture_finished) {
+					stats.finish_bandwidth();
+				}
 
 				ftxui::Element new_frame = View::render(stats.get_snapshot(), source, filterString, state, position);
 				{
@@ -170,6 +178,7 @@ int run(int argc, char **argv) {
 
 	std::signal(SIGINT, SIG_IGN);
 	std::signal(SIGTERM, SIG_IGN);
+	std::signal(SIGPIPE, SIG_IGN);
 	screen.Loop(component);
 
 	ui_running = false;
@@ -177,18 +186,32 @@ int run(int argc, char **argv) {
 		application_thread.join();
 	}
 	capture.stop();
+	if (!isOffline) {
+		stats.finish_bandwidth();
+	}
 
+	std::vector<std::string> failures;
+	const auto attempt = [&failures](const std::function<void()> &write) {
+		try {
+			write();
+		} catch (const std::exception &e) {
+			failures.emplace_back(e.what());
+		}
+	};
 	if (parser.vm.contains("csv")) {
-		stats.export_csv(parser.vm["csv"].as<std::string>());
+		attempt([&] { stats.export_csv(parser.vm["csv"].as<std::string>()); });
 	}
 	if (parser.vm.contains("json")) {
-		stats.export_json(parser.vm["json"].as<std::string>());
+		attempt([&] { stats.export_json(parser.vm["json"].as<std::string>()); });
+	}
+	if (!capture.get_error().empty()) {
+		failures.push_back(source + ": " + capture.get_error());
 	}
 
-	if (!capture.get_error().empty()) {
-		throw std::runtime_error(source + ": " + capture.get_error());
+	for (const std::string &failure : failures) {
+		report(failure);
 	}
-	return EXIT_SUCCESS;
+	return failures.empty() ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 } // namespace
 
@@ -196,7 +219,7 @@ int main(int argc, char **argv) {
 	try {
 		return run(argc, argv);
 	} catch (const std::exception &e) {
-		std::cerr << "Error: " << e.what() << '\n';
+		report(e.what());
 		return EXIT_FAILURE;
 	}
 }

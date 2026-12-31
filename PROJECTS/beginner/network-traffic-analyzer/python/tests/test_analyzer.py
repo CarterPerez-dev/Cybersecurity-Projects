@@ -14,7 +14,6 @@ Tests:
   TestExtractPacketInfo - addresses and ports next to the protocol
   TestExtractDnsInfo - queries and answers, and packets that only quote one
   TestAnalyzePcapFile - totals of dual-stack, IPv6-only, and snapped captures, unreadable files
-  TestIsTruncated - capture files that end in the middle of a record
 
 Connects to:
   analyzer.py - imports the functions under test
@@ -23,8 +22,6 @@ Connects to:
   models.py - imports Protocol
   replay.py - imports ARP_WITHOUT_ADDRESSES and LINK
 """
-
-import gzip
 
 import pytest
 
@@ -47,7 +44,6 @@ from netanal.analyzer import (
     extract_packet_info,
     get_packet_summary,
     identify_protocol,
-    is_truncated,
 )
 from netanal.constants import DefaultIPs
 from netanal.exceptions import AnalysisError
@@ -375,7 +371,7 @@ class TestAnalyzePcapFile:
         path = tmp_path / "dual.pcap"
         wrpcap(str(path), [v4, v6] * 50)
 
-        packets = analyze_pcap_file(str(path))
+        packets, _ = analyze_pcap_file(str(path))
 
         assert len(packets) == 100
         assert sum(packet.size for packet in packets) == 50 * (150 + 1078)
@@ -387,7 +383,7 @@ class TestAnalyzePcapFile:
         path = tmp_path / "v6.pcap"
         wrpcap(str(path), [LINK / V6 / DNS_QUERY] * 20)
 
-        packets = analyze_pcap_file(str(path))
+        packets, _ = analyze_pcap_file(str(path))
 
         assert [packet.protocol for packet in packets] == [Protocol.DNS] * 20
 
@@ -402,7 +398,7 @@ class TestAnalyzePcapFile:
         path = tmp_path / "snapped"
         write(str(path), [packet] * 10)
 
-        packets = analyze_pcap_file(str(path))
+        packets, _ = analyze_pcap_file(str(path))
 
         assert [packet.size for packet in packets] == [1500] * 10
 
@@ -417,70 +413,3 @@ class TestAnalyzePcapFile:
 
         with pytest.raises(AnalysisError, match = r"traffic\.pcap"):
             analyze_pcap_file(str(path))
-
-
-class TestIsTruncated:
-    """
-    Tests for is_truncated
-    """
-    @pytest.fixture(params = [wrpcap, wrpcapng], ids = ["pcap", "pcapng"])
-    def capture(self, request, tmp_path):
-        """
-        Write a small capture in each file format and return its bytes
-        """
-        path = tmp_path / "whole"
-        request.param(str(path), [LINK / V4 / DNS_QUERY] * 3)
-        return path.read_bytes()
-
-    def test_whole_file(self, capture, tmp_path):
-        """
-        Verify a complete capture is not reported, compressed or not
-        """
-        plain, packed = tmp_path / "plain", tmp_path / "packed"
-        plain.write_bytes(capture)
-        packed.write_bytes(gzip.compress(capture))
-
-        assert not is_truncated(str(plain))
-        assert not is_truncated(str(packed))
-
-    def test_file_cut_anywhere_in_the_last_record(self, capture, tmp_path):
-        """
-        Verify a cut is noticed wherever it falls inside a record
-        """
-        path = tmp_path / "cut"
-        record = len(bytes(LINK / V4 / DNS_QUERY))
-
-        for missing in (1, 5, record, record + 1, record + 10):
-            path.write_bytes(capture[:-missing])
-            assert is_truncated(str(path)), missing
-
-    def test_unreadable_block_length(self, tmp_path):
-        """
-        Verify a pcapng block that claims to be empty ends the check
-        """
-        path = tmp_path / "broken.pcapng"
-        wrpcapng(str(path), [LINK / V4 / DNS_QUERY])
-        with path.open("ab") as file:
-            file.write(b"\x06\x00\x00\x00" + b"\x00" * 40)
-
-        assert is_truncated(str(path))
-
-    def test_compressed_file_cut_short(self, capture, tmp_path):
-        """
-        Verify a cut in the compressed data is noticed as well
-        """
-        path = tmp_path / "cut.gz"
-        path.write_bytes(gzip.compress(capture)[:-20])
-
-        assert is_truncated(str(path))
-
-    def test_compressed_file_damaged_in_the_middle(self, capture, tmp_path):
-        """
-        Verify compressed data that cannot be read to its end counts as cut off
-        """
-        packed = bytearray(gzip.compress(capture))
-        packed[40 : 70] = b"\xff" * 30
-        path = tmp_path / "damaged.gz"
-        path.write_bytes(packed)
-
-        assert is_truncated(str(path))

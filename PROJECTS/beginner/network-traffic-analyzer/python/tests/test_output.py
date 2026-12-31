@@ -11,6 +11,7 @@ of a file.
 Tests:
   TestTopTalkers - addresses and numbers in terminals of different widths
   TestMessages - file and interface names that look like markup
+  TestUnits - sizes and durations right below the next unit
 
 Connects to:
   output.py - imports the functions under test
@@ -21,6 +22,8 @@ import pytest
 
 from netanal.models import CaptureStatistics, EndpointStats
 from netanal.output import (
+    format_bytes,
+    format_duration,
     print_error,
     print_interfaces,
     print_status,
@@ -127,3 +130,64 @@ class TestMessages:
         Verify the name in the table is the one that --interface accepts
         """
         assert "Wi-Fi [red] 2" in printed(80, print_interfaces, ["Wi-Fi [red] 2"])
+
+
+class TestUnits:
+    """
+    Tests for format_bytes and format_duration
+    """
+    @pytest.mark.parametrize(
+        ("size",
+         "expected"),
+        [
+            (0,
+             "0.0 B"),
+            (1023,
+             "1023.0 B"),
+            (1023.96,
+             "1.0 KB"),
+            (1024,
+             "1.0 KB"),
+            (MEGABYTE - 1,
+             "1.0 MB"),
+            (1023.9 * MEGABYTE,
+             "1023.9 MB"),
+            (GIGABYTE - 1,
+             "1.0 GB"),
+            (3 * 1024**4 * GIGABYTE,
+             "3145728.0 PB"),
+        ],
+    )
+    def test_size_never_shows_a_full_next_unit(self, size, expected):
+        """
+        Verify 1024.0 KB is written as a megabyte
+        """
+        assert format_bytes(size) == expected
+
+    @pytest.mark.parametrize(
+        ("seconds",
+         "expected"),
+        [
+            (0.0,
+             "0.0s"),
+            (59.94,
+             "59.9s"),
+            (59.96,
+             "1m 0.0s"),
+            (119.96,
+             "2m 0.0s"),
+            (3599.94,
+             "59m 59.9s"),
+            (3599.97,
+             "1h 0m"),
+            (7199.97,
+             "2h 0m"),
+            (90061.0,
+             "25h 1m"),
+        ],
+    )
+    def test_duration_never_shows_sixty_seconds(self, seconds, expected):
+        """
+        Verify sixty seconds are written as a minute, and sixty minutes as an hour
+        """
+        assert format_duration(seconds) == expected

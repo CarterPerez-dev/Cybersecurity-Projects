@@ -6,7 +6,8 @@ Defines the command line options, their defaults and the help text
 Values that make no sense are refused right here. not_negative() checks the
 numbers, and the two operator>> read --sort and --order for Boost and know
 only the words that the help names. Boost skips a word without an option in
-front of it, so the constructor looks for such a word itself and throws.
+front of it, so the constructor looks for such a word itself and throws. It
+does the same for an interface or a time limit next to a file.
 
 Connects to:
   argsParse.hpp - declares argsParser
@@ -72,7 +73,7 @@ argsParser::argsParser(int argc, char **argv) {
 		   "Network interface to capture packets from (e.g. eth0, wlan0, any), "
 		   "without it the first one that --interfaces displays");
 	option("count,c", not_negative("count", 0), "Number of packets to capture (0 = unlimited)");
-	option("time,t", not_negative("time", INT_MAX), "Working time (in seconds)");
+	option("time,t", not_negative("time", INT_MAX), "End a live capture after this many seconds");
 	option("offline,r", po::value<std::string>(), "Read packets from an offline pcap file");
 	option("filter,f", po::value<std::vector<std::string>>()->composing(),
 		   "Traffic filter (can be used multiple times)\n"
@@ -100,6 +101,12 @@ argsParser::argsParser(int argc, char **argv) {
 	}
 	po::store(parsed, vm);
 	po::notify(vm);
+	for (const std::string live_option : {"interface", "time"}) {
+		if (vm.contains("offline") && vm.contains(live_option) && !vm[live_option].defaulted()) {
+			throw po::error("--" + live_option +
+							" is for a live capture and has no effect on a file, leave it out or --offline");
+		}
+	}
 }
 
 void argsParser::print_help() const {

@@ -20,7 +20,7 @@ Key exports:
   OptionLimits - Smallest packet count, timeout, and number of top talkers
   PacketSocket - Linux packet socket options for drop counts and loopback
   ChartDefaults - DPI, font sizes, figure dimensions, and line style values
-  ProtocolColors - Rich console colors and matplotlib hex colors per protocol
+  ProtocolColors - One hex color per protocol for the console and the charts
   DefaultIPs - Fallback IP for unknown packet endpoints
   PortRange - Valid port range boundaries (0-65535)
   NPCAP_MISSING, NpcapPaths - What to tell a Windows user without Npcap, and its DLL paths
@@ -29,7 +29,8 @@ Connects to:
   main.py - imports CaptureDefaults, OptionLimits
   models.py - imports OptionLimits
   filters.py - imports PortRange, Ports
-  analyzer.py - imports GZIP_MAGIC, DefaultIPs, IPProtocols, PcapLayout, PcapngLayout, Ports
+  analyzer.py - imports DefaultIPs, IPProtocols, Ports
+  capture_file.py - imports GZIP_MAGIC, PcapLayout, PcapngLayout
   capture.py - imports NPCAP_MISSING, CaptureDefaults, NpcapPaths, PacketSocket
   statistics.py - imports CaptureDefaults
   output.py - imports ByteUnits, ProtocolColors, TimeConstants
@@ -151,20 +152,8 @@ class ChartDefaults:
 
 class ProtocolColors:
     """
-    Color of every protocol, by name for the Rich console and in hex for the charts
+    Color of every protocol, the same in the console and in the charts
     """
-    RICH: Final[dict[str,
-                     str]] = {
-                         "TCP": "cyan",
-                         "UDP": "green",
-                         "ICMP": "yellow",
-                         "DNS": "magenta",
-                         "HTTP": "blue",
-                         "HTTPS": "blue",
-                         "ARP": "red",
-                         "OTHER": "white",
-                     }
-
     HEX: Final[dict[str,
                     str]] = {
                         "TCP": "#3498db",

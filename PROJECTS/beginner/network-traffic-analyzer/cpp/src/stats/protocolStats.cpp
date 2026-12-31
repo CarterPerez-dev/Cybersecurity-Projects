@@ -6,7 +6,9 @@ Implements Stats: the counting, the table rows, the bandwidth and the exports
 Applications are counted by payload bytes and everything else by whole
 frames, so the percentages in the application table do not add up to 100.
 update_bandwidth() samples a live capture by the clock, sample_arrivals()
-samples a pcap file by the timestamps of its packets. The graph is drawn from
+samples a pcap file by the timestamps of its packets. Both captures end in the
+middle of a second. Its value holds only the traffic up to the end, so the
+bandwidth on the screen is that of the second before. The graph is drawn from
 a smoothed bandwidth, the exports hold the measured one. They also hold every
 host, while the screen only shows the top ten.
 
@@ -182,7 +184,7 @@ void Stats::update_application_stats() {
 			  [](const auto &a, const auto &b) { return a.second.packets > b.second.packets; });
 
 	snapshot.app_rows.clear();
-	snapshot.app_rows.push_back({"Proto", "Packets", "Bytes (MB)", "%"});
+	snapshot.app_rows.push_back({"Proto", "Packets", "Payload (MB)", "% of all bytes"});
 
 	for (const auto &[proto, s] : apps) {
 		snapshot.app_rows.push_back({app_to_str(proto), std::to_string(s.packets),
@@ -276,6 +278,22 @@ void Stats::update_bandwidth() {
 	});
 }
 
+void Stats::finish_bandwidth() {
+	std::lock_guard<std::mutex> lock(mtx);
+	using namespace std::chrono;
+
+	const auto rest = static_cast<double>(snapshot.total_b - last_b);
+	if (rest == 0.0) {
+		return;
+	}
+	const double elapsed = duration<double>(steady_clock::now() - last_tick).count();
+	last_b = snapshot.total_b;
+	record_last_second({
+		.timestamp = duration<double>(system_clock::now().time_since_epoch()).count(),
+		.bytes_per_sec = rest / std::max(elapsed, SAMPLE_INTERVAL),
+	});
+}
+
 void Stats::add_arrival(double time) {
 	std::lock_guard<std::mutex> lock(mtx);
 	arrivals.push_back({.time = time, .bytes = 0});
@@ -305,7 +323,11 @@ void Stats::sample_arrivals() {
 		}
 		interval_bytes += arrival.bytes;
 	}
-	record_bandwidth({.timestamp = interval_end, .bytes_per_sec = interval_bytes / SAMPLE_INTERVAL});
+	record_last_second({.timestamp = interval_end, .bytes_per_sec = interval_bytes / SAMPLE_INTERVAL});
+}
+
+void Stats::record_last_second(BandwidthPoint measured) {
+	record_bandwidth(measured);
 
 	auto &history = snapshot.bandwidth_history;
 	if (history.size() > 1) {

@@ -18,11 +18,11 @@
 
 ## What It Does
 
-- Capture live traffic on one interface until a packet count, a timeout, or Ctrl+C, with a BPF filter if you want one
+- Capture live traffic on one interface until a packet count, a timeout, or Ctrl+C, all of it or only one protocol, port, or host
 - Print every packet as it arrives with `--verbose`, and a report when the capture ends
 - Protocol distribution with percentages, and the top talkers by traffic volume
 - Bandwidth on average, and in the busiest and the quietest second
-- The same analysis for pcap and pcapng files from tcpdump or Wireshark
+- The same analysis for pcap and pcapng files from tcpdump or Wireshark, packed with gzip or not, and a warning if the end of a file is missing
 - JSON and CSV export, and charts as PNG files
 
 ## Quick Start
@@ -36,7 +36,7 @@ sudo "$(command -v netanal)" capture -i eth0 -c 100
 
 With `--verbose` on a slow terminal, packets that were already captured can still be waiting for their turn when you press Ctrl+C. They are printed before the results. Press it again to skip them, and they count as dropped.
 
-The summary of a capture includes the packets that were dropped because they arrived faster than they could be processed. If that number is not 0, narrow the traffic down with `--filter "tcp port 443"` or another BPF expression.
+The summary of a capture includes the packets that were dropped because they arrived faster than they could be processed. If that number is not 0, narrow the traffic down with `--protocol https`, `--port`, or `--host`. `--filter` takes any other BPF expression, for example `--filter "tcp port 443 or tcp port 8443"`. macOS and Windows do not tell `netanal` what they dropped themselves. There the number is missing from the summary, unless `netanal` knows of a loss of its own.
 
 `netanal analyze traffic.pcap --json` writes nothing but JSON to stdout, so its output can go straight into `jq`. A file that cannot be read, an unknown interface, or an invalid filter ends a command with one line on stderr and exit code 1. An option with a value it does not accept, such as `-c 0`, ends it with exit code 2.
 
@@ -53,10 +53,10 @@ The summary of a capture includes the packets that were dropped because they arr
 | `netanal analyze FILE` | Report protocols and top talkers of a pcap file, or everything as JSON with `--json` |
 | `netanal stats FILE` | Choose the tables with `--protocols`, `--endpoints`, and `--bandwidth` |
 | `netanal export FILE -o OUT` | Write statistics and packets to a JSON file, or packets to a CSV file with `-f csv` |
-| `netanal chart FILE` | Draw protocols, top talkers, and bandwidth over time as PNG files |
+| `netanal chart FILE` | Draw protocols, top talkers, and bandwidth over time as PNG files, all of them into the directory after `-d`, or one with `--type protocols -o OUT` |
 | `netanal interfaces` | List the network interfaces |
 
-`FILE` is a pcap or pcapng file. `netanal` reads such files but does not write them. Wireshark saves its captures in this format, and so does `sudo tcpdump -i eth0 -c 1000 -w traffic.pcap`. `netanal COMMAND --help` lists all options.
+`FILE` is a pcap or pcapng file, or `/dev/stdin` for the output of another program. `netanal` reads such files but does not write them. If one is cut off or damaged, you get a warning and the results for the packets before that point. Wireshark saves its captures in this format, and so does `sudo tcpdump -i eth0 -c 1000 -w traffic.pcap`. `netanal COMMAND --help` lists all options.
 
 ## Learn
 

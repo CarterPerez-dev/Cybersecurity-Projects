@@ -6,8 +6,9 @@ Declares Stats, which counts packets and prepares the tables for the screen
 In a live capture, one thread adds packets while another one rebuilds the
 tables and takes a copy with get_snapshot(). A mutex keeps them apart, but not
 in set_packets_limit() and set_ip_order(), so call those two before the
-capture starts. add_arrival() is only for pcap files. It comes before the
-add_packet() of the same frame, and sample_arrivals() after the last one.
+capture starts. finish_bandwidth() is only for live captures, after the last
+packet. add_arrival() is only for pcap files. It comes before the add_packet()
+of the same frame, and sample_arrivals() after the last one.
 
 Key exports:
   Stats - Counters per protocol, host and pair, the bandwidth and the exports
@@ -92,6 +93,7 @@ class Stats {
 	};
 	std::vector<Arrival> arrivals;
 	void record_bandwidth(BandwidthPoint measured);
+	void record_last_second(BandwidthPoint measured);
 
 	double percent_of_total(uint64_t bytes) const;
 
@@ -123,6 +125,7 @@ class Stats {
 		return snapshot;
 	}
 	void update_bandwidth();
+	void finish_bandwidth();
 	void add_arrival(double time);
 	void sample_arrivals();
 

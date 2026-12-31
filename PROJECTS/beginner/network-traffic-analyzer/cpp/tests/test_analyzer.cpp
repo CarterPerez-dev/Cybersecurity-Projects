@@ -328,7 +328,7 @@ BOOST_AUTO_TEST_CASE(filters_select_packets) {
 BOOST_AUTO_TEST_CASE(exports_name_every_application_protocol) {
 	const Report report = analyze({HTTPS, HTTPS, NTP, PING});
 
-	const std::vector<std::string> expected{"HTTPS,2,200", "NTP,1,48", "UNKNOWN,1,0"};
+	const std::vector<std::string> expected{"HTTPS,2,200", "NTP,1,48", "UNKNOWN,1,56"};
 	std::vector<std::string> rows = report.application_rows;
 	std::ranges::sort(rows);
 	BOOST_TEST(rows == expected, boost::test_tools::per_element());
@@ -493,14 +493,14 @@ BOOST_AUTO_TEST_CASE(last_second_can_be_the_peak) {
 	BOOST_TEST(report.screen.find("Bandwidth: 9.77 KB/s, max: 97.66 KB/s") != std::string::npos);
 }
 
-BOOST_AUTO_TEST_CASE(tables_name_their_unit) {
+BOOST_AUTO_TEST_CASE(tables_name_what_they_count) {
 	const Report report = analyze({HTTPS});
 
 	const std::size_t header = report.screen.find("Proto");
 	BOOST_TEST_REQUIRE(header != std::string::npos);
 	const std::string line = report.screen.substr(header, report.screen.find('\n', header) - header);
-	const std::regex unit("Bytes \\(MB\\)");
-	BOOST_TEST(std::distance(std::sregex_iterator(line.begin(), line.end(), unit), {}) == 2);
+	const std::regex transport_then_application("Bytes \\(MB\\).*%.*Proto.*Payload \\(MB\\).*% of all bytes");
+	BOOST_TEST(std::regex_search(line, transport_then_application));
 }
 
 BOOST_AUTO_TEST_SUITE_END();
@@ -543,6 +543,14 @@ BOOST_AUTO_TEST_CASE(unreadable_frames_are_skipped_and_counted) {
 	short_header.bytes[14] = 0x44;
 	Frame wrong_version = HTTPS;
 	wrong_version.bytes[14] = 0x65;
+	Frame packet_shorter_than_its_header = HTTPS;
+	packet_shorter_than_its_header.bytes[14 + 3] = 10;
+	Frame options_past_the_end = HTTPS;
+	options_past_the_end.bytes[14] = 0x4f;
+	options_past_the_end.bytes[14 + 3] = 20;
+	Frame options_that_were_never_sent{ethernet(ETHERTYPE_IP, ipv4(IPPROTO_TCP, {}))};
+	options_that_were_never_sent.bytes[14] = 0x4f;
+	options_that_were_never_sent.bytes[14 + 3] = 0;
 	const Frame dual_stack{ethernet(ETHERTYPE_IPV6, ipv6(IPPROTO_TCP, tcp(443)))};
 	const Frame tagged{ethernet(ETH_P_8021Q, vlan(10, ETHERTYPE_IP, ipv4(IPPROTO_TCP, tcp(443))))};
 	Bytes nothing_but_tags;
@@ -552,6 +560,9 @@ BOOST_AUTO_TEST_CASE(unreadable_frames_are_skipped_and_counted) {
 	const std::vector<std::pair<Frame, Frame>> whole_and_damaged{
 		{HTTPS, short_header},
 		{HTTPS, wrong_version},
+		{HTTPS, packet_shorter_than_its_header},
+		{HTTPS, options_past_the_end},
+		{HTTPS, options_that_were_never_sent},
 		{HTTPS, cut_to(HTTPS, 10)},
 		{HTTPS, cut_to(HTTPS, 14)},
 		{HTTPS, cut_to(HTTPS, 14 + 19)},
@@ -572,7 +583,26 @@ BOOST_AUTO_TEST_CASE(unreadable_frames_are_skipped_and_counted) {
 	BOOST_TEST(report.exit_code == 0);
 	BOOST_TEST(report.packets == whole_and_damaged.size());
 	BOOST_TEST(report.skipped == whole_and_damaged.size());
-	BOOST_TEST(report.screen.find("(11 skipped)") != std::string::npos);
+	const std::string shown = "(" + std::to_string(whole_and_damaged.size()) + " skipped)";
+	BOOST_TEST(report.screen.find(shown) != std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(packet_that_ends_with_its_header_is_counted) {
+	const Report report = analyze({{ethernet(ETHERTYPE_IP, ipv4(IPPROTO_TCP, {}))}});
+
+	BOOST_TEST(report.packets == 1);
+	BOOST_TEST(report.skipped == 0);
+}
+
+BOOST_AUTO_TEST_CASE(packet_is_readable_although_its_options_were_not_captured) {
+	Frame with_options = HTTPS;
+	with_options.bytes[14] = 0x46;
+
+	const Report report = analyze({cut_to(with_options, 14 + 20)});
+
+	BOOST_TEST(report.packets == 1);
+	BOOST_TEST(report.skipped == 0);
+	BOOST_TEST(report.shown("TCP") == 1);
 }
 
 BOOST_AUTO_TEST_CASE(ipv6_extension_headers_end_with_the_packet) {
@@ -652,8 +682,11 @@ BOOST_AUTO_TEST_CASE(packets_cannot_claim_more_payload_than_was_on_the_wire) {
 	long_ipv6.bytes[14 + 4] = 0xff;
 	long_ipv6.bytes[14 + 40 + 4] = 0xff;
 
-	BOOST_TEST(analyze({long_ipv4}).payload_bytes == 10);
-	BOOST_TEST(analyze({long_ipv6}).payload_bytes == 10);
+	for (const Frame &frame : {long_ipv4, long_ipv6}) {
+		const Report report = analyze({frame});
+		BOOST_TEST(report.packets == 1);
+		BOOST_TEST(report.payload_bytes == 10);
+	}
 	BOOST_TEST(analyze({cut_to(HTTPS, 14 + 20 + 20)}).payload_bytes == 100);
 }
 
@@ -690,6 +723,8 @@ BOOST_AUTO_TEST_CASE(end_with_a_message_instead_of_a_crash) {
 		{{"-f", "proto:", "--offline", capture}, "'proto:'"},
 		{{"-f", "ip: ", "--offline", capture}, "'ip: '"},
 		{{"--offline", capture, "udp"}, "'udp'"},
+		{{"--offline", capture, "-i", "lo"}, "--interface is for a live capture"},
+		{{"--offline", capture, "-t", "5"}, "--time is for a live capture"},
 		{{capture}, capture},
 		{{"--offline", wireless}, "IEEE802_11_RADIO"},
 		{{"--offline", directory / "missing.pcap"}, "missing.pcap"},
@@ -715,7 +750,7 @@ BOOST_AUTO_TEST_CASE(running_without_options_does_not_crash) {
 }
 
 BOOST_AUTO_TEST_CASE(short_options_work) {
-	const Report report = analyze({HTTPS, HTTPS, HTTPS}, {"-t", "10", "-c", "2"});
+	const Report report = analyze({HTTPS, HTTPS, HTTPS}, {"-n", "1", "-s", "ip", "-c", "2"});
 
 	BOOST_TEST(report.exit_code == 0);
 	BOOST_TEST(report.packets == 2);
@@ -779,6 +814,66 @@ BOOST_AUTO_TEST_CASE(full_disk_is_reported) {
 			BOOST_TEST(session.exit_code == EXIT_FAILURE);
 			BOOST_TEST(session.screen.find("Couldn't write /dev/full") != std::string::npos);
 		}
+	}
+}
+
+BOOST_AUTO_TEST_CASE(export_that_fails_does_not_cost_the_other_one) {
+	const fs::path good = directory / "good";
+	for (const auto &[failing, working] :
+		 std::map<std::string, std::string>{{"--csv", "--json"}, {"--json", "--csv"}}) {
+		BOOST_TEST_CONTEXT(failing) {
+			fs::remove(good);
+			Session session(program(), {"--offline", capture, failing, "/dev/full", working, good});
+			session.press("q");
+			session.finish();
+			BOOST_TEST(session.exit_code == EXIT_FAILURE);
+			BOOST_TEST(session.screen.find("Couldn't write /dev/full") != std::string::npos);
+			std::ostringstream exported;
+			exported << std::ifstream(good).rdbuf();
+			BOOST_TEST(exported.str().find("bandwidth_history") != std::string::npos);
+		}
+	}
+}
+
+BOOST_AUTO_TEST_CASE(reader_that_leaves_early_does_not_cost_the_other_export) {
+	constexpr std::size_t MORE_HOSTS_THAN_A_PIPE_HOLDS = 5000;
+	std::vector<Frame> frames;
+	for (std::size_t host = 0; host < MORE_HOSTS_THAN_A_PIPE_HOLDS; ++host) {
+		Bytes packet = ipv4(IPPROTO_UDP, udp(53));
+		const Bytes last_half_of_the_source = be16(host);
+		std::copy(last_half_of_the_source.begin(), last_half_of_the_source.end(), packet.begin() + 14);
+		frames.push_back({ethernet(ETHERTYPE_IP, packet)});
+	}
+	write_pcap(capture, frames);
+	const fs::path pipe = create_pipe();
+	const fs::path good = directory / "good.json";
+	Session reader("/usr/bin/head", {"-c", "1", pipe});
+
+	Session session(program(), {"--offline", capture, "--csv", pipe, "--json", good});
+	session.press("q");
+	session.finish();
+
+	BOOST_TEST(session.exit_code == EXIT_FAILURE);
+	BOOST_TEST(session.screen.find("Error: Couldn't write " + pipe.string()) != std::string::npos);
+	boost::property_tree::ptree tree;
+	boost::property_tree::read_json(good.string(), tree);
+	BOOST_TEST(tree.get<std::size_t>("summary.total_packets") == frames.size());
+}
+
+BOOST_AUTO_TEST_CASE(everything_that_went_wrong_is_named) {
+	fs::resize_file(capture, fs::file_size(capture) - 1);
+	const fs::path second = directory / "second";
+	fs::create_symlink("/dev/full", second);
+
+	Session session(program(), {"--offline", capture, "--csv", "/dev/full", "--json", second});
+	session.press("q");
+	session.finish();
+
+	BOOST_TEST(session.exit_code == EXIT_FAILURE);
+	for (const std::string &error :
+		 Options{"Error: Couldn't write /dev/full", "Error: Couldn't write " + second.string(),
+				 "Error: " + capture.string() + ": truncated"}) {
+		BOOST_TEST(session.screen.find(error) != std::string::npos);
 	}
 }
 
@@ -1038,6 +1133,14 @@ BOOST_AUTO_TEST_CASE(reason_for_an_early_end_wraps_on_a_small_terminal) {
 
 BOOST_AUTO_TEST_SUITE_END();
 
+static double sampled_bytes(const boost::property_tree::ptree &exported) {
+	double sum = 0.0;
+	for (const auto &[_, sample] : exported.get_child("bandwidth_history")) {
+		sum += sample.get<double>("bytes_per_second");
+	}
+	return sum;
+}
+
 BOOST_AUTO_TEST_SUITE(live_capture, *utf::precondition(can_capture));
 
 BOOST_FIXTURE_TEST_CASE(time_limit_ends_the_capture_itself, Loopback) {
@@ -1055,8 +1158,26 @@ BOOST_FIXTURE_TEST_CASE(packets_shortly_before_the_time_limit_count, Loopback) {
 	std::this_thread::sleep_for(500ms);
 	send(10);
 	BOOST_TEST_REQUIRE(session.shows("Capture finished (3s)"));
+	BOOST_TEST(std::regex_search(session.screen, std::regex("max: 0\\.[1-9]")));
 
-	BOOST_TEST(quit_and_count_packets() == 10);
+	const boost::property_tree::ptree exported = quit_and_read_export();
+	BOOST_TEST(exported.get<int>("summary.total_packets") == 10);
+	const auto total = exported.get<double>("summary.total_bytes");
+	BOOST_TEST(sampled_bytes(exported) > 0.8 * total);
+	BOOST_TEST(sampled_bytes(exported) < 1.01 * total);
+}
+
+BOOST_FIXTURE_TEST_CASE(traffic_after_the_last_whole_second_is_sampled, Loopback) {
+	BOOST_TEST_REQUIRE(session.shows("time: 1s"));
+	std::this_thread::sleep_for(300ms);
+	send(100);
+	BOOST_TEST_REQUIRE(session.shows("Total packets: 100"));
+
+	const boost::property_tree::ptree exported = quit_and_read_export();
+	const auto total = exported.get<double>("summary.total_bytes");
+	BOOST_TEST(sampled_bytes(exported) > 0.8 * total);
+	BOOST_TEST(sampled_bytes(exported) < 1.01 * total);
+	BOOST_TEST(exported.get<double>("summary.bandwidth") == 0.0, "the bandwidth is that of the whole second before");
 }
 
 BOOST_FIXTURE_TEST_CASE(second_ctrl_c_does_not_cost_the_export, Loopback) {

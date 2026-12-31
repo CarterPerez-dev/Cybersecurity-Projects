@@ -5,7 +5,8 @@ Parsers for IPv4 and IPv6 packets and their common base class
 
 The constructors run in a libpcap callback, so a damaged packet does not throw.
 is_valid() is false only if the fixed header (20 or 40 bytes) is cut short, the
-version wrong or the IPv4 header length below 20. IPv4 options are not checked.
+version wrong, or the IPv4 header length below 20 or above that of the packet.
+IPv4 options are not checked.
 get_payload_len() comes from the headers, get_payload() from what was captured.
 wire_len is the number of bytes on the wire from the IP header on. It must not
 be smaller than data, or the payload length of an IPv6 packet can wrap around.

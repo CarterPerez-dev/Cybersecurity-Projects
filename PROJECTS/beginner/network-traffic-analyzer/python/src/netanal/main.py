@@ -12,17 +12,20 @@ which replays packets through StatisticsCollector.
 
 The modules below raise a NetAnalError for everything that can go wrong in daily
 use. _report_errors() is the one place that turns it into a line on stderr and
-exit code 1.
+exit code 1. An option with an impossible value, or one that does not go with the
+others, is a usage error of Typer instead and ends with exit code 2.
 
 Key exports:
   app - The Typer application instance, used as the entry point in __main__.py
 
 Connects to:
-  analyzer.py - calls analyze_pcap_file() and is_truncated() for all pcap-based commands
+  analyzer.py - calls analyze_pcap_file() for all pcap-based commands
   capture.py - imports CaptureConfig, CaptureEngine, GracefulCapture, check_capture_permissions, get_available_interfaces
   constants.py - imports CaptureDefaults for the sample interval, OptionLimits for the smallest value of an option
-  exceptions.py - imports NetAnalError and CapturePermissionError
+  exceptions.py - imports AnalysisError, CapturePermissionError, NetAnalError, and ValidationError
   export.py - calls check_export_path(), export_to_json(), export_to_csv(), statistics_to_dict()
+  filters.py - builds the filter of a capture with FilterBuilder
+  models.py - imports CaptureStatistics, PacketInfo, Protocol
   output.py - imports console and all print_* functions
   statistics.py - creates StatisticsCollector to process replayed pcap packets
   visualization.py - calls chart creation functions for the chart command
@@ -38,7 +41,7 @@ from typing import Annotated, Literal
 import typer
 
 from netanal import __version__
-from netanal.analyzer import analyze_pcap_file, is_truncated
+from netanal.analyzer import analyze_pcap_file
 from netanal.capture import (
     CaptureConfig,
     CaptureEngine,
@@ -47,14 +50,20 @@ from netanal.capture import (
     get_available_interfaces,
 )
 from netanal.constants import CaptureDefaults, OptionLimits
-from netanal.exceptions import CapturePermissionError, NetAnalError
+from netanal.exceptions import (
+    AnalysisError,
+    CapturePermissionError,
+    NetAnalError,
+    ValidationError,
+)
 from netanal.export import (
     check_export_path,
     export_to_csv,
     export_to_json,
     statistics_to_dict,
 )
-from netanal.models import CaptureStatistics, PacketInfo
+from netanal.filters import FilterBuilder
+from netanal.models import CaptureStatistics, PacketInfo, Protocol
 from netanal.output import (
     console,
     print_bandwidth_stats,
@@ -107,11 +116,11 @@ def _analyze_pcap_to_stats(pcap_file: Path) -> tuple[CaptureStatistics,
     """
     Analyze a PCAP file and return statistics with packet list
     """
-    packets = analyze_pcap_file(str(pcap_file))
-    if is_truncated(str(pcap_file)):
+    packets, is_complete = analyze_pcap_file(str(pcap_file))
+    if not is_complete:
         print_warning(
-            f"{pcap_file} ends in the middle of a packet. "
-            "Anything after that point is missing from the results"
+            f"{pcap_file} is cut off or damaged after packet {len(packets)}. "
+            "Whatever follows is missing from the results"
         )
 
     in_order = sorted(packets, key = lambda packet: packet.timestamp)
@@ -124,6 +133,33 @@ def _analyze_pcap_to_stats(pcap_file: Path) -> tuple[CaptureStatistics,
     collector.finish(in_order[-1].timestamp if in_order else 0.0)
 
     return collector.get_statistics(), packets
+
+
+def _build_filter(
+    protocol: Protocol | None,
+    port: int | None,
+    host: str | None,
+    expression: str | None,
+) -> str | None:
+    """
+    Join the filter options of a capture, and leave a lone expression as it was typed
+
+    The expression comes first, because vlan in it moves everything behind it
+    """
+    if protocol is None and port is None and host is None:
+        return expression
+
+    builder = FilterBuilder().raw(expression or "")
+    try:
+        if protocol is not None:
+            builder.protocol(protocol)
+        if port is not None:
+            builder.port(port)
+        if host is not None:
+            builder.host(host)
+    except ValidationError as e:
+        raise typer.BadParameter(str(e)) from e
+    return builder.build()
 
 
 def version_callback(value: bool) -> None:
@@ -169,12 +205,35 @@ def capture(
             help = "Network interface to capture on",
         ),
     ] = None,
+    protocol: Annotated[
+        Protocol | None,
+        typer.Option(
+            "--protocol",
+            "-p",
+            case_sensitive = False,
+            help = "Capture this protocol only",
+        ),
+    ] = None,
+    port: Annotated[
+        int | None,
+        typer.Option(
+            "--port",
+            help = "Capture packets from or to this port only",
+        ),
+    ] = None,
+    host: Annotated[
+        str | None,
+        typer.Option(
+            "--host",
+            help = "Capture packets from or to this IP address only",
+        ),
+    ] = None,
     filter_expr: Annotated[
         str | None,
         typer.Option(
             "--filter",
             "-f",
-            help = "BPF filter expression",
+            help = "BPF filter expression, for everything the options above cannot say",
         ),
     ] = None,
     count: Annotated[
@@ -216,16 +275,19 @@ def capture(
 
     Examples:
         netanal capture -i eth0 --count 100
-        netanal capture --filter "tcp port 80" --timeout 30
+        netanal capture --protocol dns --host 192.168.1.1
+        netanal capture --filter "tcp port 80 or tcp port 8080" --timeout 30
         netanal capture -i lo -c 50 --verbose
     """
+    bpf_filter = _build_filter(protocol, port, host, filter_expr)
+
     can_capture, msg = check_capture_permissions()
     if not can_capture:
         raise CapturePermissionError(f"Cannot capture packets: {msg}")
 
     config = CaptureConfig(
         interface = interface,
-        bpf_filter = filter_expr,
+        bpf_filter = bpf_filter,
         packet_count = count,
         timeout_seconds = timeout,
     )
@@ -401,7 +463,7 @@ def export_cmd(
     if format_type == "json":
         export_to_json(stats, output, packets)
     elif format_type == "csv":
-        export_to_csv(stats, output, packets)
+        export_to_csv(packets, output)
 
     print_success(f"Exported to {output}")
 
@@ -445,7 +507,22 @@ def chart(
         netanal chart traffic.pcap --type protocols -o protocols.png
         netanal chart traffic.pcap --type all -d ./charts/
     """
-    stats, _ = _analyze_pcap_to_stats(pcap_file)
+    if chart_type == "all" and output is not None:
+        raise typer.BadParameter(
+            "One file cannot hold all charts. Choose one with --type, or a "
+            "directory with --output-dir",
+            param_hint = "--output",
+        )
+    if chart_type != "all" and output_dir is not None:
+        raise typer.BadParameter(
+            "Only --type all writes to a directory. Name the file of a single "
+            "chart with --output",
+            param_hint = "--output-dir",
+        )
+
+    stats, packets = _analyze_pcap_to_stats(pcap_file)
+    if not packets:
+        raise AnalysisError(f"Cannot draw a chart: {pcap_file} holds no packets")
 
     if chart_type == "all":
         out_dir = output_dir or Path()

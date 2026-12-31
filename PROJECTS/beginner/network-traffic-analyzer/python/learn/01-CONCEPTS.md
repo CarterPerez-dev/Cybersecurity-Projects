@@ -73,7 +73,7 @@ This project implements several protections:
 
 **Privilege checking** - Before starting capture, the code validates permissions (`check_capture_permissions()` in `capture.py`). This prevents confusing error messages and clearly explains what's needed. Production tools fail fast with actionable errors.
 
-**BPF filtering** - Instead of processing every packet in userspace, BPF filters run in the kernel and drop irrelevant traffic. The `FilterBuilder` in `filters.py` validates inputs before sending filters to the kernel. This prevents filter injection attacks where malicious input could crash the capture engine.
+**BPF filtering** - Instead of processing every packet in userspace, BPF filters run in the kernel and drop irrelevant traffic. `netanal capture --port 443 --host 10.0.0.5` builds its filter with the `FilterBuilder` in `filters.py`, which refuses everything that is not a port or an IP address. A value that nobody has checked can change the meaning of a filter, see mistake 2 below. `--filter` takes a whole expression as it is, and `validate_bpf_filter()` makes sure that it compiles.
 
 **Read-only operations** - This tool captures and analyzes packets but never modifies or injects them. The principle of least privilege: capture requires elevated permissions, but we don't use those permissions for anything beyond reading.
 
@@ -330,7 +330,7 @@ with self._lock:
     write_to_disk(data)  # File I/O with lock held
 ```
 
-Locks serialize execution. Hold them only during the critical section, never during I/O or expensive computation. In `statistics.py`, the lock protects data copying, not computation:
+Locks serialize execution. Hold them only during the critical section, never during I/O or expensive computation. In `statistics.py`, the lock protects data copying, not computation (shortened):
 
 ```python
 def get_statistics(self) -> CaptureStatistics:
@@ -342,7 +342,7 @@ def get_statistics(self) -> CaptureStatistics:
         )
 ```
 
-The dict() copy happens inside the lock because it modifies shared data. Formatting and processing happen outside the lock.
+The copy is made inside the lock, because the consumer thread could change the data halfway through it otherwise. Formatting and processing happen outside the lock. For the endpoints `dict()` alone is not enough, [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) shows why.
 
 ## Network Baseline and Anomaly Detection
 
@@ -369,7 +369,7 @@ class CaptureStatistics:
 
 Protocol distribution shows normal traffic mix. If your network is usually 60% TCP, 30% UDP, 10% other, a sudden shift to 90% ICMP indicates something wrong (possibly a ping flood).
 
-Endpoint statistics track who talks to whom. From `statistics.py`:
+Endpoint statistics track who talks to whom. From `statistics.py` (shortened to the bytes):
 
 ```python
 def _update_endpoint(

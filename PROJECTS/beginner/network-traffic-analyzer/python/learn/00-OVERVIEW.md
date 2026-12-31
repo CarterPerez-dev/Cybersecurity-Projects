@@ -111,6 +111,7 @@ network-traffic-analyzer/python/
 ├── src/netanal/
 │   ├── capture.py        # Producer-consumer packet capture engine
 │   ├── analyzer.py       # Protocol identification and packet parsing
+│   ├── capture_file.py   # Notices when the end of a capture file is missing
 │   ├── filters.py        # BPF filter builder with validation
 │   ├── statistics.py     # Thread-safe stats collector
 │   ├── models.py         # Data structures (PacketInfo, Protocol enum)
@@ -124,12 +125,13 @@ network-traffic-analyzer/python/
 │   ├── replay.py              # Capture socket that delivers prepared frames
 │   ├── conftest.py            # Fixtures that capture from it and run commands without root
 │   ├── test_capture.py        # Capture engine and signal handling tests
-│   ├── test_loopback.py       # Tests on the real loopback interface, skipped without root
+│   ├── test_loopback.py       # Tests on the real loopback interface, run by just test-live
 │   ├── test_analyzer.py       # Protocol identification and pcap tests
+│   ├── test_capture_file.py   # Tests with capture files that are cut off or damaged
 │   ├── test_statistics.py     # Capture time and bandwidth sample tests
 │   ├── test_cli.py            # Command output and error message tests
-│   ├── test_output.py         # Tests for tables in narrow terminals and names with brackets
-│   ├── test_visualization.py  # Bandwidth chart test
+│   ├── test_output.py         # Tests for tables in narrow terminals, names with brackets, and units
+│   ├── test_visualization.py  # Tests for the bandwidth chart and the protocol colors
 │   ├── test_export.py         # Tests for reading exports back and for files that fail
 │   ├── test_filters.py        # BPF filter builder and validation tests
 │   ├── test_justfile.py       # Tests that recipes pass their arguments on, skipped without just
