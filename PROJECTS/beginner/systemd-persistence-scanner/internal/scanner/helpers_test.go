@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 helpers_test.go
+
+Helpers for the scanner tests, and tests for commands over several lines
+
+The plant functions build a small system in an empty directory. plantFile
+dates its files to 2020, because a new unit or generator is a finding by
+itself. assertTitles compares the whole list, so one too many fails as well.
+
+Tests:
+  A command split by a backslash or a pipe is judged as a whole
+  A comment ends with its line, and || joins no lines
+  Lines that say as much as the whole command stay findings of their own
+
+Connects to:
+  shell.go, helpers.go - the code under test
+  systemd_test.go - has testdataDir(), where assertFixture() reads
 */
 
 package scanner

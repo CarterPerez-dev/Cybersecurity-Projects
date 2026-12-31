@@ -1,6 +1,25 @@
 /*
 ©AngelaMos | 2026
 pam_test.go
+
+Tests for the PAM scanner and for the auth stacks it follows
+
+debianCommonAuth and the Fedora constants are auth rules from stock files,
+which must not raise an alarm.
+
+Tests:
+  pam_permit.so counts only where it lets in a user without credentials
+  A rule in capitals or brackets, split over lines or cut by comments is found
+  A shared file is reported once, and a finding quotes the file it names
+  Stacks that are shipped open are listed as information
+  Each module that checks no credentials is tried in two small stacks
+  A stack that never ends is followed in part, and that is recorded
+  pam_exec.so is rated by the program it runs
+
+Connects to:
+  pam.go, pamstack.go - the code under test
+  root_test.go - has assertSkipped()
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

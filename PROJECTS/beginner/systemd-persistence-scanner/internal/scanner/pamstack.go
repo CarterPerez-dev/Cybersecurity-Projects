@@ -6,27 +6,31 @@ Follows a PAM auth stack to find the pam_permit.so lines that let anyone in
 
 A pam_permit.so line proves nothing on its own. Debian ships one in
 common-auth, where a failed login never gets past the pam_deny.so line
-above it, and one changed number in another line opens that file to
+above it, and one changed action in another line opens that file to
 everybody. So the rules are followed the way libpam follows them, for a
-user without valid credentials.
+user without valid credentials. Some differences can hide an open stack
+or report a closed one, such as the action reset in a substack, brackets
+with a mistake or without a blank between two pairs, and a continued rule
+cut off by a blank line, a comment, or the end of the file.
 
-Every module counts as having refused that user unless it is listed
-here. The listed modules check no credentials. They come with Linux-PAM,
-util-linux, or Fedora's PAM package, which has pam_sepermit.so under a
-second name. Some have no say in the result. The answer of the others
-depends on who logs in, from where, or on their arguments, so each
-possible answer is tried.
+Every module counts as having refused that user with auth_err unless it
+is listed here. The listed modules check no credentials. They come with
+Linux-PAM, util-linux, or Fedora's PAM package, which has pam_sepermit.so
+under a second name. Some have no say in the result. The answer of the
+others depends on who logs in, from where, or on their arguments, so
+success, ignore, and auth_err are tried, but no other error.
 
 pam_exec.so answers for the program it runs. That may be a password
 check, so its success is not assumed, or just a notification, so neither
-is its failure. Its rule counts as one without a say, and pam.go reports
-the program in any case.
+is its failure. Its rule counts as one without a say. pam.go reports the
+program, but it only searches the files that lie in /etc/pam.d and
+/usr/lib/pam.d, not one that is included from another place.
 
 A backslash continues a rule on the next line. libpam releases disagree
 about a blank or comment line in the middle of a continued rule: older
 ones skip it, newer ones end the rule there. A line that begins with a
-rule type is therefore always read as a new rule, and any other line as
-the rest of the one before.
+rule type or @include, then a blank, is therefore always read as a new
+rule, and any other line as the rest of the one before.
 
 Includes can multiply, so a stack ends after pamMaxRules rules. A file
 that needs more is recorded as not read in full.

@@ -5,9 +5,9 @@ root.go
 Root cobra command and global flag definitions
 
 Defines the sentinel root command with persistent flags for JSON
-output, minimum severity filtering, verbose mode, and custom scan
-root. Subcommands are attached in their respective init functions.
-Usage text follows a mistake on the command line, but not an error that
+output, minimum severity filtering, verbose mode, custom scan root, and
+ignore file. Subcommands are attached in their respective init functions.
+Usage text follows a wrong flag or argument, but not an error that
 comes up once a command is running. The help text takes the scanner
 names from the registry, so a new scanner shows up there by itself.
 */

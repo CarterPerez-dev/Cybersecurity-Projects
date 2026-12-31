@@ -1,6 +1,20 @@
 /*
 ©AngelaMos | 2026
 preload_test.go
+
+Tests for the scanner of the dynamic linker files
+
+A variable name that is split over two lines is tested in scanner_test.go.
+
+Tests:
+  A library in ld.so.preload is rated high, or critical in a temp directory
+  A temp directory named in ld.so.conf or ld.so.conf.d is found
+  LD_PRELOAD and LD_AUDIT in /etc/environment are critical
+  LD_LIBRARY_PATH is medium there, and high with a temp directory in it
+
+Connects to:
+  preload.go - the code under test
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

@@ -2,7 +2,7 @@
 ©AngelaMos | 2026
 cron.go
 
-Scans all cron locations for persistence indicators
+Scans cron locations for persistence indicators
 
 Checks per-user crontabs, system crontab, cron.d drop-ins, periodic
 cron directories, and anacron. Each kind of file puts a different

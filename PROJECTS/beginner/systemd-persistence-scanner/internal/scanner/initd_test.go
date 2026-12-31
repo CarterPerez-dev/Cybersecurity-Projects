@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 initd_test.go
+
+Tests for the scanner of init scripts and rc.local
+
+World-writable scripts are tested in scanner_test.go.
+
+Tests:
+  Any command in rc.local is a finding, and so is each suspicious line
+  An rc.local with only comments and exit 0 gives none
+  A download in an init script is found, unless it is commented out
+
+Connects to:
+  initd.go - the code under test
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

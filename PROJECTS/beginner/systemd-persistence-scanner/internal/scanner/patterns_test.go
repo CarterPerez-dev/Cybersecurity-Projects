@@ -1,6 +1,17 @@
 /*
 ©AngelaMos | 2026
 patterns_test.go
+
+Tests for the patterns, each with single lines of text
+
+Tests:
+  A line gets the severity and the label of the worst pattern that fits
+  Other spellings of a command are found, such as sudo or env before bash
+  Harmless lines that look alike are rated lower or not at all
+  A hijacked alias is found in every kind of quotes, but ls --color is none
+
+Connects to:
+  patterns.go - the code under test
 */
 
 package scanner

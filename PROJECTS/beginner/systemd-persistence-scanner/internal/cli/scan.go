@@ -5,10 +5,10 @@ scan.go
 Scan subcommand that runs all persistence scanners
 
 Executes every registered scanner against the target root, filters
-findings by minimum severity, tallies results, and renders output
-in terminal or JSON format. The banner and the progress animation
-belong to a scan and not to the root command, whose other subcommands
-print shell scripts and completions.
+findings by ignore rules and minimum severity, tallies results, and
+renders output in terminal or JSON format. The banner and the progress
+animation belong to a scan and not to the root command, whose other
+subcommands print shell scripts and completions.
 */
 
 package cli

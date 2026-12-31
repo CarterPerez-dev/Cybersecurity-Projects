@@ -4,7 +4,7 @@ netifhook.go
 
 Scans network interface hook directories for persistence scripts
 
-Checks NetworkManager dispatcher scripts and if-up.d hooks that
+Checks NetworkManager dispatcher scripts in /etc and if-up.d hooks that
 trigger on network state changes. Attackers use these to establish
 C2 callbacks whenever a network interface activates.
 

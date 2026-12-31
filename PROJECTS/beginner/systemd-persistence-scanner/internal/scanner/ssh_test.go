@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 ssh_test.go
+
+Tests for the SSH scanner
+
+Tests:
+  A plain key is listed with its fingerprint
+  A key with a command or environment option is rated high, in any spelling
+  Dangerous sshd_config options are found with =, quotes, tabs or a comment
+  Safe settings, such as AuthorizedKeysFile none, give no finding
+  authorized_keys2, sshd_config.d and ~/.ssh/rc are read as well
+
+Connects to:
+  ssh.go - the code under test
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

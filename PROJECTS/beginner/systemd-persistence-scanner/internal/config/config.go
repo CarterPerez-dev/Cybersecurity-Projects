@@ -4,7 +4,7 @@ config.go
 
 Ignore-list configuration for suppressing known-good findings
 
-Loads a YAML ignore file that specifies findings to suppress by
+Loads a YAML-like ignore file that specifies findings to suppress by
 path, scanner name, title, or combinations thereof. Reduces noise
 on systems with many legitimate persistence entries. A field left out
 of a rule matches everything, so a line the parser cannot use is an

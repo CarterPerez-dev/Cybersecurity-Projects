@@ -4,8 +4,9 @@ symbol.go
 
 Named Unicode symbol constants and horizontal rule helper for terminal output
 
-Centralizes every UI glyph used across the CLI so report formatters
-stay readable without hard-coded Unicode literals.
+Centralizes the UI glyphs used across the CLI, except for the spinner
+frames and the banner art, so report formatters stay readable without
+hard-coded Unicode literals.
 */
 
 package ui

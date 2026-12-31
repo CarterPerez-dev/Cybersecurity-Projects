@@ -8,7 +8,8 @@ Renders findings in the order they come in, with color-coded labels,
 file paths, evidence snippets, and MITRE technique IDs. Prints
 the locations that were not read in full and a summary banner with
 counts per severity level. Paths get the scan root in front, so they can
-be opened on the machine that runs the scan. Paths and evidence come
+be opened on the machine that runs the scan, unless a link on the way
+leads out of the root, as an absolute one does. Paths and evidence come
 from the scanned system, so characters that could move the cursor or
 erase the screen are written as visible escapes.
 */

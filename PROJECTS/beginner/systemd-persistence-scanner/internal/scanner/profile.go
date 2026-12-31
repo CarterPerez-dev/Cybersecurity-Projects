@@ -7,9 +7,17 @@ Scans shell initialization files for injected persistence commands
 Checks the startup and logout files of bash and zsh, system-wide and per
 user, for suspicious patterns: network callbacks, encoded payloads,
 alias hijacking, PATH manipulation, LD_PRELOAD exports, and background
-process launchers. The lists hold the files both shells read themselves
-and those that the stock files of Debian, Fedora, and openSUSE source
-from there.
+process launchers. The lists hold most of the files that both shells read
+by themselves or that stock files of Debian, Fedora, and openSUSE source.
+
+Among the gaps, which nothing records, are ~/.zcompdump, ~/.i18n and
+/etc/locale.conf on Fedora and openSUSE, all of /etc/bash on Alpine,
+Void, and Gentoo, and on openSUSE ~/.bash.expert, /etc/sh.shrc.local, the
+two command_not_found files in /etc, and all of /usr/etc. bash-completion
+reads more than completion.go searches, and ZDOTDIR, BASH_ENV, and ENV
+can lead a shell to files in any other place. The compiled form of a zsh
+file, such as ~/.zshrc.zwc, is not searched either. zsh runs it instead
+of the file itself when it is newer.
 
 MITRE ATT&CK:
   T1546.004 - Event Triggered Execution: Unix Shell Configuration Modification

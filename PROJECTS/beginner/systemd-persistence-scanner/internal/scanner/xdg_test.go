@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 xdg_test.go
+
+Tests for the XDG autostart scanner
+
+Tests:
+  An ordinary entry gives no finding, and neither does TryExec or Comment
+  A download or a program in /tmp behind Exec is found
+  Blanks and continued lines do not hide it
+  Only .desktop files are read, in /etc/xdg and in a home directory
+
+Connects to:
+  xdg.go - the code under test
+  udev_test.go - has tempReference
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

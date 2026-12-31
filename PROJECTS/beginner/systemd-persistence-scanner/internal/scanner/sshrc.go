@@ -5,8 +5,9 @@ sshrc.go
 Scans /etc/ssh/sshrc for system-wide SSH login persistence
 
 The sshrc file executes as the connecting user on every SSH login,
-distinct from per-user ~/.ssh/rc files. Attackers plant callbacks
-here because it runs before the user's shell and is rarely audited.
+unless that user has a ~/.ssh/rc, which runs instead. Attackers plant
+callbacks here because it runs before the user's shell and is rarely
+audited.
 
 MITRE ATT&CK:
   T1546.004 - Event Triggered Execution: Unix Shell Configuration Modification

@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 baseline_test.go
+
+Tests for saving, loading and comparing baselines
+
+Text that is not valid UTF-8 comes back from the JSON file changed, and a diff
+must not take that for a new finding.
+
+Tests:
+  A saved baseline loads with its hostname and its finding
+  A baseline without findings holds an empty list, not null
+  Only findings that the baseline lacks are new
+  Saved findings are known again, whatever bytes they hold
+  A second finding in a known file is new, another severity is not
+
+Connects to:
+  baseline.go - the code under test
 */
 
 package baseline

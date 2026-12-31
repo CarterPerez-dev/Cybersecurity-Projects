@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 spinner_test.go
+
+Tests for what the spinner writes
+
+spin lets it run for a second of fake time, with a file as stdout. The spinner
+only asks color.NoColor whether it is on a terminal, so the tests set that.
+
+Tests:
+  Without a terminal it writes nothing
+  On a terminal it shows every frame and clears the line at the end
+  The cursor is never hidden, because Ctrl-C would leave it that way
+
+Connects to:
+  spinner.go - the code under test
 */
 
 package ui

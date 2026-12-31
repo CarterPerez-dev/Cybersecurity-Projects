@@ -1,6 +1,21 @@
 /*
 ©AngelaMos | 2026
 cron_test.go
+
+Tests for the cron scanner
+
+Each kind of file has the command at another field, so each gets a payload.
+
+Tests:
+  An ordinary crontab and a commented-out job give no finding
+  User crontabs in all three spools are searched for four payloads
+  The command is found in crontabs, anacrontab and periodic scripts
+  Settings such as LD_PRELOAD and PATH are judged as whole lines
+  extractCronCommand drops the schedule, and returns nothing for a setting
+
+Connects to:
+  cron.go - the code under test
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

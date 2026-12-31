@@ -1,6 +1,24 @@
 /*
 ©AngelaMos | 2026
 scanner_test.go
+
+Tests for running all scanners, and for what several of them share
+
+testdata is scanned like a real system. techniques has the ATT&CK IDs written
+out, so a wrong constant in a scanner cannot confirm itself.
+
+Tests:
+  Every scanner reports something, and for alice nothing above info
+  Each finding has the technique of its scanner, and a timer its own
+  Two runs give the same list with the worst first, sorted by every field
+  README.md has a row for every scanner
+  A command over two lines is found in every kind of script
+  World-writable files are found by the seven scanners that check for them
+
+Connects to:
+  scanner.go - has RunAll(), All() and compareFindings()
+  systemd_test.go - has testdataDir()
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner

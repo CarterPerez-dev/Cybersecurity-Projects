@@ -4,35 +4,35 @@ root.go
 
 Read access to the filesystem tree under scan
 
-Scanners name files the way the target does, such as /etc/crontab, and
-Root finds them below the --root directory. Whatever is reported keeps
-those names, so an image gives the same findings wherever it is mounted.
-Root follows links itself, because an absolute link in a mounted image
-has to restart at the top of the image, where the kernel would lead onto
-the scanning host.
+Scanners name files the way the target does, such as /etc/crontab, and Root
+finds them below the --root directory. Whatever is reported keeps those names,
+so an image gives the same findings wherever it is mounted. Root follows links
+itself, because an absolute link in a mounted image has to restart at the top
+of the image, where the kernel would lead onto the scanning host.
 
-Whoever controls the target controls these files, so only regular ones
-are opened. The open neither follows a link nor waits on a pipe, and the
-result is checked again, because the owner can swap a file after the
-first look at it. A read stops at maxFileSize or at the size the file
-reports. The second limit matters for files such as /proc/kmsg, which
-report no size and then block the reader. A checksum takes no memory for
-the content, so it goes up to maxHashedSize, which leaves room for
-generators that are compiled programs. Whatever exists but was not read
-in full is recorded, because a scan that skipped it silently would look
-clean.
+Whoever controls the target controls these files, so only regular ones are
+opened. The open neither follows a link at the end of the path nor waits on a
+pipe, and the result is checked again, because the owner can swap a file after
+the first look at it. A directory swapped for a link goes unnoticed and can
+lead out of the tree. A read stops at maxFileSize or at the size the file
+reports. The second limit matters for files such as /proc/kmsg, which report no
+size and then block the reader. Those count as empty. A checksum takes no
+memory for the content, so it goes up to maxHashedSize, which leaves room for
+generators that are compiled programs. Whatever else exists but was not read in
+full is recorded, because a scan that skipped it silently would look clean.
 
-Glob finds at least what glob(3) finds. It takes a character class for
-any text and does not leave out hidden files. Wildcards can multiply, so
-each level of a pattern ends after maxGlobMatches paths.
+Glob is meant to find at least what glob(3) finds. Known gaps, which nothing
+records, are . and .., a backslash in front of a slash, an escaped one in front
+of a bracket, and a ? for one byte of an accented letter. It takes a character
+class for any text and does not leave out hidden files. Wildcards can multiply,
+so each level of a pattern ends after maxGlobMatches paths.
 
-Home directories come from /home, /root and /etc/passwd. Domain accounts
-are in none of those lists when their homes sit one level deeper, as in
-/home/CORP/alice, so a directory in /home that does not look like a home
-is searched too. Those come last, since a user can plant links there and
-Distinct keeps the first of several paths that lead to one place. The
-scanners need the same for system paths, because most distributions link
-/lib to /usr/lib.
+Home directories come from /home, /root and /etc/passwd. Domain accounts are in
+none of those lists when their homes sit one level deeper, as in
+/home/CORP/alice, so a directory in /home that does not look like a home is
+searched too. Those come last, since a user can plant links there and Distinct
+keeps the first of several paths that lead to one place. The scanners need the
+same for system paths, because most distributions link /lib to /usr/lib.
 */
 
 package scanner

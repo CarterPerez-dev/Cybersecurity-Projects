@@ -1,6 +1,19 @@
 /*
 ©AngelaMos | 2026
 logrotate_test.go
+
+Tests for the logrotate scanner
+
+Tests:
+  An ordinary config gives no finding
+  The script of every hook is searched, and logrotate.conf is read too
+  A script may begin behind its keyword, an option or an opening brace
+  It ends at endscript, even after a backslash or with a brace behind it
+  A keyword in a file name, a comment or a script opens no block
+
+Connects to:
+  logrotate.go - the code under test
+  helpers_test.go - plants the files and compares the findings
 */
 
 package scanner
