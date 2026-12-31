@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // encryption.ts
+//
+// Types and limits of the encryption, from the keys to the encrypted message
+//
+// They follow a message through its stages: published keys, the handshake that
+// starts a session (X3DH), the state of the Double Ratchet, and what goes over
+// the wire. Keys are base64url text wherever they are stored or sent. The
+// constants at the end say how far a ratchet may skip and how long keys last.
+//
+// Key exports:
+//   PreKeyBundle, PublishedKeys - Public keys from the server
+//   X3DHHeader, DoubleRatchetState, PeerSession - A handshake and a session
+//   WireMessage, OutgoingCiphertext - An encrypted message with a readable header
+//
+// Connects to:
+//   x3dh.ts, double-ratchet.ts, crypto-service.ts - do the encryption
+//   key-store.ts - saves private keys and sessions in the browser
+//   prekey_service.py - PreKeyBundle and PublishedKeys on the server
 // ===================
 export interface PublicIdentity {
   identity_key: string

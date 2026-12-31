@@ -1,6 +1,25 @@
 // ===================
 // © AngelaMos | 2026
 // auth.service.ts
+//
+// Registers, signs in and signs out
+//
+// To register or to sign in, it gets options from the server, lets the browser
+// create or use a passkey with them, and sends the answer back. The server has
+// binary data as base64url text, so both directions are converted. Signing out
+// erases the keys and messages of the account from this browser, even if the
+// server cannot be reached.
+//
+// Key exports:
+//   authService - register(), login() and logout()
+//   isWebAuthnSupported, isPlatformAuthenticatorAvailable - What is supported
+//
+// Connects to:
+//   AuthForm.tsx, PasskeyButton.tsx, ConfirmLogout.tsx - use it
+//   api-client.ts, base64.ts - the requests, and the conversion
+//   session.service.ts - beginSession() accepts the account or refuses it
+//   chat.service.ts - stopChat() before signing out
+//   crypto-service.ts, auth.store.ts - erase() and forgetAccount() on sign-out
 // ===================
 
 import { cryptoService } from '../crypto'
@@ -109,11 +128,6 @@ async function login(typedName?: string): Promise<void> {
   beginSession(credential.id, user, username)
 }
 
-/**
- * Signs out and removes this account's keys and messages from the browser.
- * The local copy goes even when the server cannot be reached, because that
- * is what someone leaving a shared computer is asking for
- */
 async function logout(): Promise<{ endedOnServer: boolean }> {
   const userId = $userId.get()
   stopChat()

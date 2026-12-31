@@ -1,6 +1,26 @@
 // ===================
 // © AngelaMos | 2026
 // crypto-service.test.ts
+//
+// Tests for whole conversations between several people and tabs
+//
+// Each tab has its own crypto service. All of them share an in-memory
+// IndexedDB, unless a test needs a second browser, and a small stand-in for the
+// key server. In some tests the server is the attacker. It swaps keys, changes
+// names and dates, and delivers first messages twice.
+//
+// Tests:
+//   Conversations work in any order, and also if both people write first at once
+//   Several tabs work at the same time and never use a message key twice
+//   Damaged, forged and replayed messages do not open
+//   New keys of a contact bring a warning, and what does not fit them has a mark
+//   The safety number is the same on both sides and covers both keys
+//   Accounts in one browser are separate, and erasing one keeps the others
+//
+// Connects to:
+//   crypto-service.ts - under test, with the real encryption behind it
+//   database.ts - eraseAccount() stands for signing out
+//   api-client.ts - replaced by the class KeyServer
 // ===================
 
 import 'fake-indexeddb/auto'
@@ -221,9 +241,6 @@ function power(base: bigint, exponent: bigint): bigint {
   return exponent % 2n === 1n ? (half * base) % CURVE_PRIME : half
 }
 
-/**
- * On Curve25519, u and 1/u are two public keys with the same shared secrets
- */
 function inverted(publicKey: string): string {
   const bytes = base64ToBytes(publicKey)
   const start = bytes.length - X25519_KEY_SIZE

@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 factory.py
+
+Builds the FastAPI app and says what starts and stops with it
+
+create_app() puts the middleware, the exception handlers and the four routers
+together and adds the routes / and /health. On startup the app connects to Redis
+and SurrealDB, marks everybody offline, and starts the task that delivers
+messages. PostgreSQL is opened by the first query. The pages /docs and /redoc
+exist in development only.
+
+Connects to:
+  auth.py, encryption.py, rooms.py, websocket.py (api) - the routers
+  message_service.py - deliver_forever() runs until shutdown
+  redis_manager.py, surreal_manager.py - opened here and asked by /health
+  exception_handlers.py - registers its handlers on the app
+  main.py, conftest.py - use create_app() for uvicorn and for the tests
 """
 
 import asyncio
@@ -42,7 +57,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     """
-    Connect to every store, then deliver messages until shutdown
+    Connect to Redis and SurrealDB, then deliver messages until shutdown
     """
     logger.info("Starting %s in %s mode", settings.APP_NAME, settings.ENV)
     await redis_manager.connect()

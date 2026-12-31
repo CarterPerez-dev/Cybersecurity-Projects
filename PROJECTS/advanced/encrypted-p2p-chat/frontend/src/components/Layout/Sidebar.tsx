@@ -1,6 +1,22 @@
-/**
- * Sidebar - Room list only
- */
+// ===================
+// © AngelaMos | 2025
+// Sidebar.tsx
+//
+// Sidebar - Room list only
+//
+// The room that was active last comes first. Each row has the display name, the
+// username and the number of unread messages. Above the list stand the total of
+// unread messages and a button for a new chat.
+//
+// Key components:
+//   Sidebar - Takes onSelect, which is called after a room was picked
+//
+// Connects to:
+//   AppShell.tsx - renders it, and closes it on small screens in onSelect
+//   rooms.store.ts - $roomList, $totalUnreadCount and setActiveRoom()
+//   ui.store.ts - openModal() for a new chat
+//   Avatar.tsx, Badge.tsx, IconButton.tsx - what it is built from
+// ===================
 
 import type { JSX } from 'solid-js'
 import { createMemo, Index, Show } from 'solid-js'

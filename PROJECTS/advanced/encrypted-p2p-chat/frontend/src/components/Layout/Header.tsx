@@ -1,6 +1,20 @@
-/**
- * 8-bit styled header/navbar component
- */
+// ===================
+// © AngelaMos | 2025
+// Header.tsx
+//
+// 8-bit styled header/navbar component
+//
+// Somebody who is signed in gets the button for the sidebar, the search that
+// starts a chat, their own display name and username, and the button to sign out.
+// Everybody else gets links to sign in and to register. The names are left out on
+// small screens.
+//
+// Connects to:
+//   AppShell.tsx - renders it above the content
+//   auth.store.ts - $isAuthenticated and $currentUser
+//   ui.store.ts - toggleSidebar(), and openModal() for a new chat and signing out
+//   Avatar.tsx, Badge.tsx, IconButton.tsx - what it is built from
+// ===================
 
 import { A } from '@solidjs/router'
 import type { JSX } from 'solid-js'

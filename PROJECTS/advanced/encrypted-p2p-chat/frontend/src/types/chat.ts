@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2026
 // chat.ts
+//
+// Types for messages, rooms and the people in them
+//
+// A Message is what the app shows and keeps in the browser, with readable text.
+// StoredCiphertext is the same message as the server has it. from_other_keys
+// marks a message that was sent with other keys than the contact was using.
+//
+// Key exports:
+//   Message, MessageStatus - A readable message and what became of it
+//   Room, Participant, Person - A conversation and who takes part in it
+//   StoredCiphertext, MessagePage - Encrypted history from the server
+//
+// Connects to:
+//   encryption.ts - WireMessage, the ciphertext with its nonce and its header
+//   message.service.ts, crypto-service.ts - turn ciphertext into a Message
+//   messages.store.ts, rooms.store.ts - hold messages and rooms for the screen
+//   surreal.py, rooms.py (schemas) - the models behind them on the server
+//   rooms.py (api) - the model behind MessagePage
 // ===================
 import type { WireMessage } from './encryption'
 

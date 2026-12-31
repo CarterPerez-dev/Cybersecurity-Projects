@@ -1,6 +1,17 @@
-/**
- * Home page - landing or redirect to chat
- */
+// ===================
+// © AngelaMos | 2025
+// Home.tsx
+//
+// Home page - landing or link to chat
+//
+// Somebody who is signed in gets a button that leads to /chat. Everybody else
+// gets one for registering and one for signing in.
+//
+// Connects to:
+//   App.tsx - the route /
+//   auth.store.ts - $isAuthenticated
+//   Button.tsx - the buttons
+// ===================
 
 import { A } from '@solidjs/router'
 import type { JSX } from 'solid-js'

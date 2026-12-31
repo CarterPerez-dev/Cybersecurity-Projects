@@ -1,6 +1,26 @@
 // ===================
 // © AngelaMos | 2026
 // database.ts
+//
+// One IndexedDB database per account for keys, sessions and messages
+//
+// Two people who share a browser never share keys or message text, and signing
+// out can delete one account and leave the other alone. One account is open at
+// a time. transact() runs its work as one transaction, which is saved
+// completely or not at all. A browser that runs out of space may delete the only
+// copy of the keys, so it is asked to keep them, and nothing waits for the
+// answer, because some browsers ask the user first. Signing out also deletes
+// what an older version stored for all accounts, but does not wait for it: a tab
+// that still runs that version holds it open.
+//
+// Key exports:
+//   openAccount, closeAccount, eraseAccount - Choose the database, or delete it
+//   transact - Runs requests against the open database
+//   STORES, ROOM_HISTORY_INDEX - Names of the object stores and of the index
+//
+// Connects to:
+//   crypto-service.ts - opens, closes and erases the account
+//   key-store.ts, message-store.ts, people-store.ts - go through transact()
 // ===================
 
 export const STORES = {
@@ -57,11 +77,6 @@ async function connect(userId: string): Promise<IDBDatabase> {
   return database
 }
 
-/**
- * A browser that runs out of space may delete what a site has stored, and
- * the only copy of the keys and the history with it. Some ask the user
- * before they agree to keep it, so nothing waits for the answer
- */
 function askToKeepStorage(): void {
   if (!('storage' in navigator)) return
   navigator.storage.persist().catch((error: unknown) => {
@@ -69,11 +84,6 @@ function askToKeepStorage(): void {
   })
 }
 
-/**
- * Each account gets its own database, so two people sharing a browser
- * never share keys or plaintext, and signing out can erase one account
- * without touching the other
- */
 export async function openAccount(userId: string): Promise<void> {
   if (account !== userId) {
     await closeAccount()
@@ -91,20 +101,12 @@ export async function closeAccount(): Promise<void> {
   if (open !== null) (await open).close()
 }
 
-/**
- * The unused databases hold plaintext and private keys from a version that
- * shared them between accounts. Nothing waits for them, because a tab still
- * running that version keeps them until it is closed
- */
 export async function eraseAccount(userId: string): Promise<void> {
   if (account === userId) await closeAccount()
   await settled(indexedDB.deleteDatabase(databaseName(userId)))
   for (const name of UNUSED_DATABASES) indexedDB.deleteDatabase(name)
 }
 
-/**
- * Everything written inside one call is saved together or not at all
- */
 export async function transact<T>(
   stores: StoreName[],
   mode: IDBTransactionMode,

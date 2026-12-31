@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2025
 // NewConversation.tsx
+//
+// Dialog that finds somebody and starts a chat with them
+//
+// The person picked in the search is shown again before the chat starts, with the
+// username. The dialog closes once the room exists. If that fails, it stays open
+// and a toast says so.
+//
+// Key components:
+//   NewConversation - Takes isOpen, onClose and onCreateRoom
+//
+// Connects to:
+//   Chat.tsx - opens the room with openRoomWith() in onCreateRoom
+//   UserSearch.tsx - finds people by name
+//   Modal.tsx, Button.tsx - what the dialog is built from
+//   ui.store.ts - showToast()
 // ===================
 
 import type { JSX } from 'solid-js'

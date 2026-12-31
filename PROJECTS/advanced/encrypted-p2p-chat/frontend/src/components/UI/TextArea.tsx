@@ -1,6 +1,16 @@
-/**
- * 8-bit styled textarea component
- */
+// ===================
+// © AngelaMos | 2025
+// TextArea.tsx
+//
+// 8-bit styled textarea component
+//
+// Text field for several lines, with a label above it and an error below it. With
+// autoResize it grows with the text. With maxLength it shows a counter, which
+// changes color above 90 percent. Nothing uses it yet.
+//
+// Connects to:
+//   components.ts - TextAreaProps
+// ===================
 
 import type { JSX } from 'solid-js'
 import { createEffect, createSignal, onMount, Show, splitProps } from 'solid-js'

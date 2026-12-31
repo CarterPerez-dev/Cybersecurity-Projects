@@ -1,6 +1,25 @@
 // ===================
 // © AngelaMos | 2026
 // double-ratchet.ts
+//
+// The Double Ratchet, which gives every message a key of its own
+//
+// Every message moves a chain of keys one step forward, and every change of
+// direction mixes a new X25519 secret into it. The keys of missing messages are
+// kept, so they may arrive late or out of order. decryptMessage() works on a
+// copy, and a message that does not authenticate changes nothing.
+//
+// Key exports:
+//   initializeRatchetSender, initializeRatchetReceiver - The two ways to start
+//   encryptMessage, decryptMessage - Use the state and move it on
+//   serializeRatchetState, deserializeRatchetState - Text for IndexedDB, and back
+//   TooFarAheadError - Gap too large, until earlier messages have been opened
+//
+// Connects to:
+//   crypto-service.ts - loads the state, uses it and saves it
+//   message.service.ts - loads older messages after a TooFarAheadError
+//   primitives.ts - X25519, HKDF, HMAC-SHA256 and AES-GCM
+//   encryption.ts - DoubleRatchetState, and the limits for skipped keys
 // ===================
 import type {
   DoubleRatchetState,
@@ -30,10 +49,6 @@ const MESSAGE_KEY_BYTE = new Uint8Array([0x01])
 const CHAIN_KEY_BYTE = new Uint8Array([0x02])
 const KEY_LENGTH = 32
 
-/**
- * The gap before a message is larger than a stranger's header may make us
- * compute. Opening the messages before it closes the gap
- */
 export class TooFarAheadError extends Error {}
 
 export async function initializeRatchetSender(
@@ -246,11 +261,6 @@ export async function encryptMessage(
   return { ciphertext, nonce, header }
 }
 
-/**
- * Everything a header asks for is computed on a copy, because the header
- * is only proven genuine when the ciphertext authenticates. A forged one
- * must not be able to move the real state
- */
 export async function decryptMessage(
   state: DoubleRatchetState,
   message: EncryptedMessage

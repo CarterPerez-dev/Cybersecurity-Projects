@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // config.ts
+//
+// Addresses, limits and intervals of the app
+//
+// REST calls go to /api on the host of the page, unless the build was given a
+// VITE_API_URL. The WebSocket always uses the host of the page, and wss if the
+// page came over https. The limits for names and for searches are the same as on
+// the server.
+//
+// Key exports:
+//   API_URL, webSocketUrl - Where the server is
+//   MESSAGE_MAX_LENGTH, MESSAGE_PAGE_SIZE - Limits for a message and a page
+//
+// Connects to:
+//   api-client.ts, websocket-manager.ts - addresses, pauses and number of tries
+//   chat.service.ts, message.service.ts - key upkeep and the size of a page
+//   validators.ts, ChatInput.tsx, UserSearch.tsx - limits for what is typed
 // ===================
 
 export const API_URL = import.meta.env.VITE_API_URL ?? '/api'

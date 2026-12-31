@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 websocket_manager.py
+
+Keeps the open sockets of every user and writes to them
+
+Connection.send() only puts a message into the outbox. The transmit() task of
+that connection does the writing, so a client that stopped reading holds up
+nobody else. If a message has waited for 30 seconds, the connection is given up.
+The open sockets are known in memory only, so the app runs as a single process.
+
+Key exports:
+  Connection - One socket with its user, session, outbox and throttle
+  connection_manager - Finds the sockets of a user and works out their presence
+
+Connects to:
+  websocket.py (api) - runs transmit() and keep_alive() for each connection
+  message_service.py, presence_service.py, websocket_service.py - send to users
+  rooms.py (api) - sends a new room to the invited person
+  auth.py (api) - closes the sockets of a session that signs out
+  dependencies.py - keep_alive() looks the session up again
+  throttle.py - says how long a client that sends too much has to wait
 """
 
 import asyncio
@@ -62,6 +81,10 @@ class Connection:
     )
 
     def _queue(self, message: BaseModel | CloseRequest) -> None:
+        """
+        Add to the outbox with a deadline that counts from now, so a client
+        that reads slowly cannot build up a backlog
+        """
         now = asyncio.get_running_loop().time()
         self.outbox.put_nowait((now + WS_SEND_TIMEOUT_SECONDS, message))
 

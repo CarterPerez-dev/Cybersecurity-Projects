@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // ui.store.ts
+//
+// State of the screen: the sidebar, the open dialog and the toasts
+//
+// Only one dialog can be open at a time. A toast goes after five seconds or after
+// the duration it was given, and with 0 it stays until somebody dismisses it. The
+// same toast is not shown twice at the same time.
+//
+// Key exports:
+//   $sidebarOpen, toggleSidebar, closeSidebar - The sidebar
+//   $activeModal, openModal, closeModal - The dialog, by its name
+//   $toasts, showToast, dismissToast - The toasts
+//
+// Connects to:
+//   Header.tsx, AppShell.tsx - open and close the sidebar
+//   Chat.tsx - renders the dialog that is open
+//   Toast.tsx - renders the toasts
+//   message.service.ts, room.service.ts and seven more - report with showToast()
 // ===================
 
 import { atom } from 'nanostores'

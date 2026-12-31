@@ -1,6 +1,26 @@
 // ===================
 // © AngelaMos | 2026
 // message.service.ts
+//
+// Sends, receives and loads the messages of a chat
+//
+// What the user writes is stored and shown before it is encrypted and sent. The
+// server is not taken at its word. A confirmation or a receipt only counts for a
+// message that the user sent in that room, and what a stranger sent is never
+// opened. History comes in pages. If more was missed than the ratchet can skip,
+// older pages are opened first, until the newest one can be read.
+//
+// Key exports:
+//   sendMessage, retryMessage - Encrypt a text and send it
+//   receiveMessage, confirmMessage, rejectMessage - Act on what the server sends
+//   loadLatestMessages, loadOlderMessages - Load the history of a room
+//
+// Connects to:
+//   Chat.tsx, message-handlers.ts, chat.service.ts, session.service.ts - call it
+//   crypto-service.ts, message-store.ts - encrypt, open and store messages
+//   websocket-manager.ts, api-client.ts - send messages and load history
+//   messages.store.ts, rooms.store.ts - what the screen shows
+//   room.service.ts - loadRooms() when a message comes from an unknown room
 // ===================
 
 import { MESSAGE_PAGE_SIZE } from '../config'
@@ -87,11 +107,6 @@ function peerIn(roomId: string): Participant | null {
 
 type Origin = Pick<Message, 'room_id' | 'sender_id'>
 
-/**
- * The server chooses the ids of messages and may name one that belongs to
- * another chat or person, so what it says about a message only counts when
- * the room and the sender fit as well
- */
 function isMine<T extends Origin>(
   roomId: string,
   message: T | null
@@ -109,11 +124,6 @@ function isReading(roomId: string): boolean {
   return $activeRoomId.get() === roomId && document.visibilityState === 'visible'
 }
 
-/**
- * Several things can happen to a message at once. A stored status is only
- * changed while it still is the one the caller saw. That one is read first,
- * because a message taken from the screen changes together with it
- */
 async function setStatus(
   { id, room_id, status: seen }: Message,
   status: MessageStatus
@@ -124,11 +134,6 @@ async function setStatus(
   )
 }
 
-/**
- * After a long absence a new message can arrive before the ones it follows
- * have been opened. Loading the open room again opens those first, and any
- * other room does the same when it is opened
- */
 export async function receiveMessage(
   incoming: EncryptedMessageWS
 ): Promise<void> {
@@ -229,10 +234,6 @@ export async function confirmMessage(sent: MessageSentWS): Promise<void> {
   if (confirmed !== null) markRoomActive(sent.room_id, sent.created_at)
 }
 
-/**
- * Gives a message that was still waiting the id and the time it has on the
- * server. Any other message keeps both
- */
 async function confirm(
   roomId: string,
   tempId: string,
@@ -247,11 +248,6 @@ async function confirm(
   return confirmed
 }
 
-/**
- * A refusal because the recipient has new keys does not send the text to
- * those keys by itself. The server is the one naming them, so the sender
- * gets the warning first and decides whether to try again
- */
 export async function rejectMessage(tempId: string, code: string): Promise<void> {
   const refusedIdentity = sealedFor.get(tempId)
   const message = await getStoredMessage(tempId)
@@ -275,10 +271,6 @@ export async function acknowledgeRead(
   }
 }
 
-/**
- * Messages can arrive while a room is loading, so a request made in the
- * meantime loads it once more afterwards. All further ones share that run
- */
 export async function loadLatestMessages(roomId: string): Promise<void> {
   const current = loading.get(roomId)
   if (current === undefined) {
@@ -345,14 +337,6 @@ async function absorb(roomId: string, page: MessagePage): Promise<void> {
   }
 }
 
-/**
- * After a long absence the newest messages can be too far ahead to open
- * before earlier ones have been. Those are opened and stored here, and stay
- * hidden until their own page is loaded.
- *
- * A message that is still too far ahead once everything before it was tried
- * has a number nobody could have reached, and is stored as unreadable
- */
 async function catchUp(roomId: string, newest: MessagePage): Promise<void> {
   let page = newest
   let waiting = await openInOrder(roomId, page.messages)
@@ -373,10 +357,6 @@ async function catchUp(roomId: string, newest: MessagePage): Promise<void> {
   }
 }
 
-/**
- * A stored unreadable message is the end of an earlier search, which tried
- * everything before it. Going back any further would find nothing new
- */
 async function wasSearched({
   messages,
   has_more,
@@ -386,10 +366,6 @@ async function wasSearched({
   return stored.some((message) => message?.status === 'unreadable')
 }
 
-/**
- * Opens messages from the oldest to the newest. Stops at one that is too far
- * ahead and returns it with everything after it
- */
 async function openInOrder(
   roomId: string,
   messages: StoredCiphertext[]
@@ -405,11 +381,6 @@ async function openInOrder(
   return []
 }
 
-/**
- * Shows this page and everything after it. What this browser stored from
- * before the page stays hidden until its own page is loaded, because
- * messages may be missing in between
- */
 async function showHistoryFrom(roomId: string, page: MessagePage): Promise<void> {
   await absorb(roomId, page)
 
@@ -428,10 +399,6 @@ async function showHistoryFrom(roomId: string, page: MessagePage): Promise<void>
   }
 }
 
-/**
- * The server repeats a name with every message and could put any other one
- * there, so a message carries the name its sender has in the room
- */
 function usernameIn(roomId: string, senderId: string): string {
   const people = $rooms.get()[roomId]?.participants ?? []
   return people.find(({ user_id }) => user_id === senderId)?.username ?? ''

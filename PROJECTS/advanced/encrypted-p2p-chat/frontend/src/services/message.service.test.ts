@@ -1,6 +1,25 @@
 // ===================
 // © AngelaMos | 2026
 // message.service.test.ts
+//
+// Tests for what happens to a message, from sending it to the history
+//
+// Encryption, socket and server are replaced by small stand-ins, and each test
+// says what the server has. Messages are really stored, in an in-memory
+// IndexedDB. openTab() loads every module again, so a second call for the same
+// account is a reload.
+//
+// Tests:
+//   A message you send shows at once, survives a reload, and can be sent again
+//   It does not go to new keys of the contact until you try again
+//   A message you receive is acknowledged or counted, and stays readable
+//   The server cannot mix up messages with wrong ids, senders, names or rooms
+//   The history has no holes, even after more than the ratchet can skip
+//
+// Connects to:
+//   message.service.ts - under test
+//   message-store.ts, session.service.ts - real, and so are the stores
+//   crypto-service.ts, api-client.ts, websocket-manager.ts - replaced
 // ===================
 
 import 'fake-indexeddb/auto'

@@ -1,6 +1,25 @@
 // ===================
 // © AngelaMos | 2026
 // session.service.ts
+//
+// Begins and resumes a session, and clears the memory when it ends
+//
+// The server says which account is signed in, and this browser remembers which
+// one a passkey opened first. A different answer is refused when signing in, and
+// it ends the session with a warning when the app starts again. Whenever the
+// user changes, also in another tab, rooms, messages and keys leave the memory
+// of this one.
+//
+// Key exports:
+//   beginSession - Accepts the account that a passkey opened, or throws
+//   resumeSession - Asks the server who is signed in, and compares
+//
+// Connects to:
+//   auth.service.ts - beginSession() after registering or signing in
+//   index.tsx, chat.service.ts - resumeSession()
+//   auth.store.ts - who is signed in, and the accounts this browser knows
+//   api-client.ts - api.auth.me()
+//   crypto-service.ts, message.service.ts and four stores - cleared at the end
 // ===================
 
 import { cryptoService } from '../crypto'
@@ -25,11 +44,6 @@ import { forgetLoadedMessages } from './message.service'
 
 const UNAUTHORIZED = 401
 
-/**
- * Chats and keys belong to the account that is signed in. They leave the
- * memory with it, also when the session ran out or another tab ended it, so
- * the next person at this browser does not find them open
- */
 $userId.listen(() => {
   forgetLoadedMessages()
   clearMessages()
@@ -41,15 +55,6 @@ $userId.listen(() => {
   })
 })
 
-/**
- * Keys, history and known people are stored for the account that the server
- * says is signed in. With another answer all of them would start over and
- * nothing would warn about new keys, so a passkey keeps the account that it
- * opened first in this browser.
- *
- * Registering again under a name this browser knows is possible, because a
- * server can lose its accounts. It starts over as well, so it says so
- */
 export function beginSession(
   passkeyId: string,
   user: User,

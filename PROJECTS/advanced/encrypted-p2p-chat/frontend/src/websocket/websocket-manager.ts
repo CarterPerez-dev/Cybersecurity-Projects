@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2026
 // websocket-manager.ts
+//
+// Keeps one WebSocket to the server open and sends through it
+//
+// A lost connection is made again after one second, and after twice as long each
+// time that fails, up to 30 seconds. Until then, messages and read receipts wait
+// in memory, while typing and presence are dropped. It does not try again when
+// the session has ended or when the account has too many tabs open.
+//
+// Key exports:
+//   wsManager - start(), stop() and send() for the connection of this tab
+//   $connectionStatus - Whether it is connected, but no screen shows it yet
+//
+// Connects to:
+//   chat.service.ts - starts and stops it, and is told what arrives
+//   message.service.ts, ChatInput.tsx - send messages, receipts and typing
+//   guards.ts - isWSMessage() decides what is understood
+//   config.ts - the address, the heartbeat and the pauses
+//   websocket.py (api) - the other end, on the server
 // ===================
 import { atom } from 'nanostores'
 import {
@@ -52,10 +70,6 @@ class WebSocketManager {
     $connectionStatus.set('disconnected')
   }
 
-  /**
-   * Messages and receipts wait for the connection to come back. Typing and
-   * presence describe this moment, so they are dropped instead
-   */
   send(message: WSOutgoingMessage): void {
     if (this.socket?.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify(message))

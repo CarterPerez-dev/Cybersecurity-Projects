@@ -1,6 +1,17 @@
-/**
- * 8-bit styled input component
- */
+// ===================
+// © AngelaMos | 2025
+// Input.tsx
+//
+// 8-bit styled input component
+//
+// Text field with a label above it and a hint below it, which an error replaces.
+// onInput and onChange are called with the text. The name is also the id that the
+// label belongs to.
+//
+// Connects to:
+//   components.ts - InputProps
+//   AuthForm.tsx, UserSearch.tsx - use it
+// ===================
 
 import type { JSX } from 'solid-js'
 import { createSignal, Show, splitProps } from 'solid-js'

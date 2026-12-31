@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // double-ratchet.test.ts
+//
+// Tests for the Double Ratchet, from a short chat to a hostile network
+//
+// Alice and Bob start with a real X3DH handshake. The last group plays 120
+// random steps with delays, reordering and damaged copies, six times with fixed
+// seeds, and everything that is delivered has to open.
+//
+// Tests:
+//   Messages open in both directions, out of order, and after a change of keys
+//   A message that fails to authenticate leaves the state as it was
+//   Repeated messages, other identities and impossible numbers are refused
+//   The number of saved keys is limited, and the oldest go first
+//   A stored ratchet picks up where it left off
+//
+// Connects to:
+//   double-ratchet.ts - under test
+//   x3dh.ts, identity.ts, primitives.ts - set up the two sides
 // ===================
 
 import { describe, expect, it } from 'vitest'

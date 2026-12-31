@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 surreal.py
+
+Models for the records that SurrealDB returns
+
+The tables in SurrealDB have no fixed fields, so these models check what comes
+back. A MessageResponse has ciphertext, nonce and header as the browser of the
+sender made them. The server has no key for the ciphertext, but it can read the
+header, which is JSON with public keys and message numbers.
+
+Key exports:
+  MessageResponse, RoomResponse - A message and a room
+  RoomParticipant, PresenceResponse - A seat in a room, and a user's presence
+
+Connects to:
+  surreal_manager.py - builds them from the results of its queries
+  message_service.py - delivers each new MessageResponse
+  rooms.py (api) - returns the messages as the history of a room
+  enums.py - PresenceStatus and RoomType
 """
 
 from datetime import datetime

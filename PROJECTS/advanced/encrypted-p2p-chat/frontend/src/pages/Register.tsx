@@ -1,6 +1,16 @@
 // ===================
 // © AngelaMos | 2025
+// Register.tsx
+//
 // Registration page with WebAuthn passkey creation
+//
+// Only guests see the form. Once the account exists, its owner is signed in, and
+// GuestRoute goes on to the path in ?redirect=, or to /chat.
+//
+// Connects to:
+//   App.tsx - the route /register
+//   AuthForm.tsx - the form, with the mode register
+//   ProtectedRoute.tsx - GuestRoute
 // ===================
 
 import type { JSX } from 'solid-js'

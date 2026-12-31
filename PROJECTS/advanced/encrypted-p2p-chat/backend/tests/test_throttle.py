@@ -1,6 +1,16 @@
 """
 ©AngelaMos | 2026
 test_throttle.py
+
+Tests for Throttle, with times that the tests make up
+
+Tests:
+  A burst is free, and after it every action waits longer than the last
+  Whoever waits as told acts at the steady rate
+  A pause brings back the whole burst, but never more
+
+Connects to:
+  throttle.py - the class under test
 """
 
 import pytest

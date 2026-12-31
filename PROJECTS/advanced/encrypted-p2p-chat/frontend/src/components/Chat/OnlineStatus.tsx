@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2025
 // OnlineStatus.tsx
+//
+// Colored dot for a presence, which is online, away or offline
+//
+// The status comes from the caller, and the dot follows no store by itself.
+// Screen readers get it as text, and with showLabel everybody does.
+//
+// Key components:
+//   OnlineStatus - Takes status, and optionally size and showLabel
+//
+// Connects to:
+//   ChatHeader.tsx, ConversationItem.tsx - put it on the initials of a person
+//   chat.ts - PresenceStatus
 // ===================
 
 import type { JSX } from 'solid-js'

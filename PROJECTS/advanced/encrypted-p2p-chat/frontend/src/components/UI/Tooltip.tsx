@@ -1,6 +1,16 @@
-/**
- * 8-bit styled tooltip component
- */
+// ===================
+// © AngelaMos | 2025
+// Tooltip.tsx
+//
+// 8-bit styled tooltip component
+//
+// Shows a short text next to its children while the mouse is over them, after
+// 300 ms unless delay says otherwise. It can stand on any of the four sides.
+// Nothing uses it yet.
+//
+// Connects to:
+//   components.ts - TooltipProps
+// ===================
 
 import type { JSX } from 'solid-js'
 import { createSignal, onCleanup, Show } from 'solid-js'

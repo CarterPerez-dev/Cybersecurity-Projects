@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 surreal_manager.py
+
+The connection to SurrealDB, and every query for rooms, messages and presence
+
+All requests share one connection, which is replaced when it was lost. Opening
+it also creates the tables and indexes that are missing. Every statement is
+checked, and a failed one raises a DatabaseError. new_messages() is the live
+query that tells the server about each message as it is stored.
+
+Key exports:
+  surreal_db - The SurrealDBManager that the whole app shares
+
+Connects to:
+  message_service.py - stores messages and delivers what new_messages() yields
+  presence_service.py, websocket_service.py, rooms.py (api) - run queries here
+  surreal.py, websocket.py (schemas) - models of the records and of a new message
+  factory.py - opens the connection and marks everybody offline
 """
 
 import asyncio
@@ -105,14 +121,23 @@ MESSAGES_SINCE = "SELECT * FROM messages WHERE created_at > $since ORDER BY crea
 
 
 def _record(table: str, record_id: str) -> RecordID:
+    """
+    Make a record id from text, with or without the table name in front
+    """
     return RecordID(table, record_id.removeprefix(f"{table}:"))
 
 
 def _new_record(table: str) -> RecordID:
+    """
+    Make a random record id that starts with the first letter of its table
+    """
     return RecordID(table, f"{table[0]}{uuid4().hex}")
 
 
 def _with_string_id(row: dict[str, Any]) -> dict[str, Any]:
+    """
+    Copy a row with its record id turned into text
+    """
     return {**row, "id": str(row["id"])}
 
 
@@ -209,6 +234,9 @@ class SurrealDBManager:
         return response["result"][-1]["result"]
 
     async def _query(self, sql: str, **params: Any) -> Any:
+        """
+        Run SurrealQL on the shared connection, opening a new one if it was lost
+        """
         return await self._run(await self.connect(), sql, params)
 
     async def is_healthy(self) -> bool:

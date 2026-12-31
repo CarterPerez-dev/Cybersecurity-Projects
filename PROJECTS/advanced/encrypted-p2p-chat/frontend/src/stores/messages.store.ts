@@ -1,6 +1,25 @@
 // ===================
 // © AngelaMos | 2026
 // messages.store.ts
+//
+// Messages of all rooms as the screen shows them, sorted by time
+//
+// These are copies in memory, and IndexedDB has the stored ones. Messages of a
+// room that is not in the list of rooms are dropped. For each room, the store
+// also knows whether there is older history and whether missed messages are
+// still being loaded.
+//
+// Key exports:
+//   $activeRoomMessages, $activeRoomHasMore, $activeRoomCatchingUp - Open room
+//   mergeMessages - Adds messages, or replaces them with a copy that is readable
+//   restoreMessages - Adds stored ones, but keeps the copies on the screen
+//   replaceMessage, setMessageStatus - Change a single message
+//
+// Connects to:
+//   message.service.ts - fills the store and changes it
+//   rooms.store.ts - $activeRoomId, and $rooms for the rooms that exist
+//   MessageList.tsx, Chat.tsx - show the open room
+//   session.service.ts - empties it when a session ends
 // ===================
 
 import { computed, map } from 'nanostores'
@@ -32,10 +51,6 @@ export function getMessages(roomId: string): Message[] {
   return $messagesByRoom.get()[roomId] ?? []
 }
 
-/**
- * A room can disappear while its history is still loading, for example when
- * the session ends. What arrives afterwards is not kept
- */
 function setMessages(roomId: string, messages: Message[]): void {
   if ($rooms.get()[roomId] === undefined) return
   $messagesByRoom.setKey(
@@ -59,10 +74,6 @@ export function mergeMessages(roomId: string, incoming: Message[]): void {
   setMessages(roomId, combine(getMessages(roomId), incoming))
 }
 
-/**
- * Adds stored messages behind the versions already on screen, which may be
- * newer, and hides everything from before the start of the loaded history
- */
 export function restoreMessages(
   roomId: string,
   stored: Message[],

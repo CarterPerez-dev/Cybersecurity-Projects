@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 authenticator.py
+
+A passkey in software, so tests can register and sign in without a browser
+
+SoftAuthenticator holds a real key pair and answers WebAuthn options the way a
+browser with an authenticator does. A test picks the origin and the flags, so it
+can also send what no browser would, such as an answer from another site.
+
+Key exports:
+  SoftAuthenticator - Answers options with register() and authenticate()
+  USER_PRESENT, USER_VERIFIED, BACKUP_ELIGIBLE, BACKED_UP - Flags it can set
+
+Connects to:
+  conftest.py - registers users with it
+  test_api.py, test_passkeys.py - use it directly
 """
 
 import hashlib
@@ -95,6 +109,9 @@ class SoftAuthenticator:
         )
 
     def _authenticator_data(self, extra_flags: int = 0) -> bytes:
+        """
+        Pack the site, the flags and the counter the way an authenticator does
+        """
         return self.rp_id_hash + struct.pack(
             ">BI",
             self.flags | extra_flags,
@@ -102,6 +119,9 @@ class SoftAuthenticator:
         )
 
     def _client_data(self, kind: str, options: dict[str, Any]) -> bytes:
+        """
+        Write the challenge and the origin down as JSON, as a browser does
+        """
         return json.dumps(
             {
                 "type": kind,
@@ -112,6 +132,9 @@ class SoftAuthenticator:
         ).encode()
 
     def _credential(self, **response: bytes) -> dict[str, Any]:
+        """
+        Wrap the parts of an answer into the JSON that the API expects
+        """
         credential_id = bytes_to_base64url(self.credential_id)
         return {
             "id": credential_id,

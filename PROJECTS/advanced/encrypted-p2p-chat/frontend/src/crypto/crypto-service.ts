@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2026
 // crypto-service.ts
+//
+// Encrypts and opens messages, and looks after the keys of an account
+//
+// The rest of the app asks this service and never touches a private key. There
+// can be several sessions with one contact, and answers go out with the one
+// that the contact is using. An opened message is saved together with its
+// session, and it is marked if it came with other keys than the contact was
+// using. When a contact gets new keys, every open tab is told.
+//
+// Key exports:
+//   cryptoService - The instance that the app shares
+//
+// Connects to:
+//   x3dh.ts, double-ratchet.ts - start sessions and encrypt in them
+//   key-store.ts, message-store.ts, database.ts - keep keys, sessions and text
+//   api-client.ts - publishes the keys of the user and fetches those of others
+//   identity.ts, safety-number.ts - compare keys and compute the safety number
+//   message.service.ts, chat.service.ts and three more - use it
 // ===================
 
 import { api } from '../lib/api-client'
@@ -105,10 +123,6 @@ class CryptoService {
     await this.account
   }
 
-  /**
-   * Only the tab that opens a message first notices new keys in it, and it
-   * may be a hidden one. The warning has to show wherever the user is
-   */
   private listenToOtherTabs(userId: string): void {
     this.otherTabs?.close()
     this.otherTabs = new BroadcastChannel(`chat:${userId}`)
@@ -164,15 +178,6 @@ class CryptoService {
     })
   }
 
-  /**
-   * Opens a received message once and returns the saved copy ever after.
-   * The same message can reach every open tab and the history loader at
-   * once, but its key only works for the first of them.
-   *
-   * The server says who a message is from and when it was sent, so it can
-   * put a stranger's text into this chat with any date. Only the keys can
-   * tell, and a message from others than the peer was using is marked
-   */
   async open(sealed: Message, wire: WireMessage): Promise<Message> {
     const account = await this.requireAccount()
     const peerId = sealed.sender_id
@@ -210,13 +215,6 @@ class CryptoService {
     })
   }
 
-  /**
-   * The session a peer last used goes first and is the one we answer with.
-   * Messages also arrive late or out of order, so one from before the peer
-   * was seen with other keys is readable but does not bring its keys back.
-   * A later one does, because the server only takes messages from the
-   * browser whose keys it is publishing
-   */
   private withOpenedSession(
     peer: PeerRecord,
     opened: PeerSession,
@@ -253,12 +251,6 @@ class CryptoService {
     }
   }
 
-  /**
-   * Starts over with a peer who no longer publishes the identity a message
-   * was encrypted for. Several messages can be refused for one change, and
-   * only the first of them starts a session. Older sessions are kept to
-   * read what the peer already sent
-   */
   async renewSession(peer: Person, refusedIdentity: string): Promise<void> {
     const account = await this.requireAccount()
 
@@ -283,11 +275,6 @@ class CryptoService {
     )
   }
 
-  /**
-   * Rotates the signed prekey and refills the one-time prekeys while a tab
-   * stays open. A browser whose identity was replaced by a newer sign-in
-   * must leave the published keys alone
-   */
   async maintainKeys(): Promise<void> {
     const account = await this.requireAccount()
 
@@ -304,10 +291,6 @@ class CryptoService {
     return await this.account
   }
 
-  /**
-   * A ratchet step is a read, a computation and a write. Two of them at once
-   * for the same peer, even in two tabs, would use one message key twice
-   */
   private async exclusively<T>(
     { userId }: { userId: string },
     resource: string,

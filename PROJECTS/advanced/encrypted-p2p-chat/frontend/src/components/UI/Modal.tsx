@@ -1,6 +1,18 @@
-/**
- * 8-bit styled modal component
- */
+// ===================
+// © AngelaMos | 2025
+// Modal.tsx
+//
+// 8-bit styled modal component
+//
+// Dialog on top of the page, with a title, a button to close it and any content.
+// Escape closes it too, and so does a click next to it, unless the caller sets
+// closeOnOverlayClick to false. The page behind an open one does not scroll.
+//
+// Connects to:
+//   components.ts - ModalProps and Size
+//   IconButton.tsx - the button that closes it
+//   NewConversation.tsx, SafetyNumber.tsx, ConfirmLogout.tsx - the three dialogs
+// ===================
 
 import type { JSX } from 'solid-js'
 import { createEffect, onCleanup, Show } from 'solid-js'

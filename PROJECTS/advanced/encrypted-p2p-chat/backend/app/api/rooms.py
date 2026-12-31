@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 rooms.py
+
+Routes for conversations and their encrypted history
+
+A room belongs to two people and exists once per pair, so opening it again
+returns the same one. Anybody else gets the same 404 as for a room that does
+not exist. The history comes one page at a time, the newest messages first.
+Only the person who opened a room can delete it.
+
+Connects to:
+  surreal_manager.py - stores the rooms and messages
+  websocket_manager.py, presence_service.py - introduce both people in a new room
+  rooms.py, surreal.py (schemas) - request and response models
+  User.py - names of the people in a room
+  api-client.ts - lists and opens rooms and loads the history
 """
 
 import logging

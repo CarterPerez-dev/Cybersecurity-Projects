@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // chat.service.ts
+//
+// Starts and stops everything that runs while the chat page is open
+//
+// startChat() opens the WebSocket, reports whether the tab is visible, and has
+// the published keys checked once an hour. Whenever the connection is made, the
+// rooms and the open conversation are loaded again, which catches up on what was
+// missed. New keys of a contact bring a warning that stays until it is dismissed.
+//
+// Key exports:
+//   startChat, stopChat - Called when the chat page opens and when it is left
+//
+// Connects to:
+//   Chat.tsx - calls both
+//   auth.service.ts - stopChat() before signing out
+//   websocket-manager.ts, message-handlers.ts - the connection, and what arrives
+//   crypto-service.ts - initialize(), maintainKeys() and onIdentityChange()
+//   session.service.ts, room.service.ts, message.service.ts - load everything
 // ===================
 
 import { KEY_UPKEEP_INTERVAL } from '../config'

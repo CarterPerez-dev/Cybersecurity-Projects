@@ -1,6 +1,17 @@
 """
 ©AngelaMos | 2026
 test_session_auth.py
+
+Tests for sessions that must not sign anybody in
+
+Tests:
+  A session that has expired
+  A session token that somebody made up
+  A session of an account that was deactivated
+
+Connects to:
+  dependencies.py - current_user(), reached through /auth/me and /rooms
+  conftest.py - a signed-in user, and a Redis that a test can empty
 """
 
 from uuid import UUID

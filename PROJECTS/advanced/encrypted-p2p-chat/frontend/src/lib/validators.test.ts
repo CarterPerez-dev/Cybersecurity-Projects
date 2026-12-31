@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2026
 // validators.test.ts
+//
+// Tests for what a display name can be
+//
+// The backend has the same names in test_api.py, so that the form and the server
+// agree on what a name is.
+//
+// Tests:
+//   A name can have apostrophes, accents, digits, and letters of any alphabet
+//   Brackets, line breaks, characters nobody can see, or only blanks are refused
+//
+// Connects to:
+//   validators.ts - validateDisplayName()
 // ===================
 
 import { describe, expect, it } from 'vitest'

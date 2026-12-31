@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2025
 // UserSearch.tsx
+//
+// Search field for people, with the matches in a list below it
+//
+// Asks the server 300 ms after the last change, and only for two characters or
+// more. Picking somebody hands them to onSelect and empties the field. People in
+// excludeIds are left out.
+//
+// Key components:
+//   UserSearch - Takes onSelect, and optionally excludeIds and placeholder
+//
+// Connects to:
+//   api-client.ts - api.users.search()
+//   config.ts - USER_SEARCH_MIN_LENGTH and USER_SEARCH_DEFAULT_LIMIT
+//   NewConversation.tsx - keeps the person that was picked
+//   Input.tsx, Spinner.tsx - the field, and the sign that it is searching
 // ===================
 
 import type { JSX } from 'solid-js'

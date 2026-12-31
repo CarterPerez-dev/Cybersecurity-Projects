@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 prekey_service.py
+
+Stores the public keys of users and hands out prekey bundles
+
+A user has one identity, one signed prekey in use and a supply of one-time
+prekeys. A one-time prekey goes to a single sender, also when several ask at the
+same moment, because its row is locked while it is taken. When none is left, the
+bundle comes without one. A new X25519 identity key retires the supply that
+belonged to the old one.
+
+Key exports:
+  prekey_service - The instance that the app shares
+  PreKeyBundle - What a sender needs to start a chat
+  PublishedKeys - What the server holds for a user
+
+Connects to:
+  encryption.py - routes for uploads and bundles
+  websocket_service.py - compares messages with the published X25519 identity keys
+  User.py, IdentityKey.py, SignedPrekey.py, OneTimePrekey.py - its tables
 """
 
 import logging
@@ -196,6 +214,9 @@ class PrekeyService:
 
     @staticmethod
     async def _identity(session: AsyncSession, user_id: UUID) -> IdentityKey | None:
+        """
+        The identity that a user has published, if there is one
+        """
         result = await session.exec(
             select(IdentityKey).where(col(IdentityKey.user_id) == user_id)
         )
@@ -206,6 +227,9 @@ class PrekeyService:
         session: AsyncSession,
         user_id: UUID,
     ) -> SignedPrekey | None:
+        """
+        The signed prekey that goes into a user's bundles, if there is one
+        """
         result = await session.exec(
             select(SignedPrekey).where(
                 col(SignedPrekey.user_id) == user_id,
@@ -232,6 +256,9 @@ class PrekeyService:
         public_key: str,
         signature: str,
     ) -> None:
+        """
+        Put a signed prekey in place of the current one, unless it is the same
+        """
         current = await self._active_signed_prekey(session, user_id)
         if current is not None and current.public_key == public_key:
             return
@@ -287,6 +314,9 @@ class PrekeyService:
         model: type[SignedPrekey] | type[OneTimePrekey],
         user_id: UUID,
     ) -> int:
+        """
+        The number after the highest key id that a user has in a table
+        """
         result = await session.exec(
             select(func.max(model.key_id)).where(col(model.user_id) == user_id)
         )

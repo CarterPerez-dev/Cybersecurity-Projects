@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2026
 // api-client.ts
+//
+// HTTP client for the REST API of the backend
+//
+// Every function of api makes one request, with JSON in both directions and the
+// session cookie. A response that is not ok is thrown as an ApiError. A GET that
+// gets a 429, because requests came too fast, waits a second and is sent again,
+// with ten attempts at most. Other requests are never repeated.
+//
+// Key exports:
+//   api - All requests, grouped into users, auth, encryption and rooms
+//   UploadKeysRequest - The public keys that a browser publishes
+//
+// Connects to:
+//   config.ts - API_URL, RATE_LIMIT_DELAY and RATE_LIMIT_TRIES
+//   api.ts - ApiError
+//   crypto-service.ts, auth.service.ts, session.service.ts - keys and accounts
+//   room.service.ts, message.service.ts, UserSearch.tsx - rooms, history, people
+//   auth.py, encryption.py, rooms.py (api) - the routes on the server
 // ===================
 
 import { API_URL, RATE_LIMIT_DELAY, RATE_LIMIT_TRIES } from '../config'
@@ -33,11 +51,6 @@ export interface UploadKeysRequest {
   one_time_prekeys: string[]
 }
 
-/**
- * After a long absence there is more to load than one address may ask for
- * at once. Being told to slow down is not a failure, so this waits for the
- * next allowance and asks again
- */
 async function withPatience(ask: () => Promise<Response>): Promise<Response> {
   for (let tries = 1; ; tries++) {
     const response = await ask()

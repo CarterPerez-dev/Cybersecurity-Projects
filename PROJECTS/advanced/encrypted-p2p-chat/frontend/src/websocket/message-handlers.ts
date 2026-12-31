@@ -1,6 +1,20 @@
 // ===================
 // © AngelaMos | 2026
 // message-handlers.ts
+//
+// Passes every message from the server on to the code that acts on it
+//
+// A typing notice only counts if it comes from the other person in the room. An
+// error is shown as a toast, and if it names a message, that one is marked as
+// not sent. stale_identity gets no toast here, because the warning about the new
+// keys of the contact follows.
+//
+// Connects to:
+//   chat.service.ts - calls handleWSMessage() for everything that arrives
+//   message.service.ts - messages, confirmations, receipts and refusals
+//   room.service.ts - admitRoom() for a new room
+//   typing.store.ts, presence.store.ts - who is typing, and who is there
+//   websocket.ts - WSMessage, the messages that there are
 // ===================
 
 import {

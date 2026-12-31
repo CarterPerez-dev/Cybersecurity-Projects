@@ -1,6 +1,16 @@
-/**
- * 8-bit styled badge component
- */
+// ===================
+// © AngelaMos | 2025
+// Badge.tsx
+//
+// 8-bit styled badge component
+//
+// Small framed label in five sizes and five variants, of which primary and
+// warning look the same. With dot, a small square stands in front of the text.
+//
+// Connects to:
+//   components.ts - BadgeProps, BadgeVariant and Size
+//   Header.tsx, Sidebar.tsx - label the app and count unread messages
+// ===================
 
 import type { JSX } from 'solid-js'
 import { Show } from 'solid-js'

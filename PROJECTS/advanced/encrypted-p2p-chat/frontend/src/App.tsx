@@ -1,6 +1,15 @@
 // ===================
 // © AngelaMos | 2025
 // App.tsx
+//
+// Routes of the app, and the page behind each of them
+//
+// Every page is a chunk of its own that is loaded when it is needed. A path
+// without a route gets the 404 page.
+//
+// Connects to:
+//   index.tsx - renders it inside the router
+//   Home.tsx, Register.tsx, Login.tsx, Chat.tsx, NotFound.tsx - the pages
 // ===================
 import { Route } from '@solidjs/router'
 import { type Component, lazy } from 'solid-js'

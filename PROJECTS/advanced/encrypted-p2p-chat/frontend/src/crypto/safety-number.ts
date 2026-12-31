@@ -1,6 +1,18 @@
 // ===================
 // © AngelaMos | 2026
 // safety-number.ts
+//
+// Computes the safety number that two people compare
+//
+// The user id and both public keys of a person go through 5200 rounds of SHA-512
+// and become six groups of five digits. The halves of the two people are sorted,
+// so both screens show the same 60 digits. If the server has swapped a key, they
+// differ.
+//
+// Connects to:
+//   crypto-service.ts - getSafetyNumber() passes in the two people
+//   identity.ts - identityBytes(), both keys of a person
+//   primitives.ts - sha512() and concatBytes()
 // ===================
 import type { PublicIdentity } from '../types'
 import { identityBytes } from './identity'
@@ -32,11 +44,6 @@ async function fingerprint({ userId, identity }: Person): Promise<string> {
   }).join(' ')
 }
 
-/**
- * Both people compute the same number from the two identities. If the
- * server swapped any of their keys, the numbers they read to each other
- * differ
- */
 export async function computeSafetyNumber(
   own: Person,
   peer: Person

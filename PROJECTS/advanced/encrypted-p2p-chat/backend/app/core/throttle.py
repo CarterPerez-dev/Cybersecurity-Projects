@@ -1,6 +1,17 @@
 """
 ©AngelaMos | 2026
 throttle.py
+
+Slows a caller down to a steady rate once it has used up a burst
+
+Every action costs a fixed slice of time. A caller may run ahead of the clock by
+the length of the burst, and delay() says how long it has to wait beyond that.
+The time is passed in, so the class never looks at a clock itself and the tests
+can use any time they like.
+
+Connects to:
+  websocket_manager.py - each Connection has a Throttle and waits in pace()
+  test_throttle.py - tests the burst, the rate and the pause
 """
 
 

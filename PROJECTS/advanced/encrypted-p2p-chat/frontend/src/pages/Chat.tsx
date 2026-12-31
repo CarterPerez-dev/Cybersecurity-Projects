@@ -1,6 +1,20 @@
 // ===================
 // © AngelaMos | 2026
 // Chat.tsx
+//
+// Chat page with the open conversation and its dialogs
+//
+// Starts the connection when somebody is signed in, and stops it when the page
+// is left or the session ends. Opening a room loads its newest messages. While
+// no room is open, the page offers to start a new chat.
+//
+// Connects to:
+//   App.tsx - the route /chat
+//   chat.service.ts - startChat() and stopChat()
+//   message.service.ts, room.service.ts - load and send messages, open a room
+//   ChatHeader.tsx, MessageList.tsx, ChatInput.tsx - the open conversation
+//   NewConversation.tsx, SafetyNumber.tsx, ConfirmLogout.tsx - the dialogs
+//   AppShell.tsx, ProtectedRoute.tsx - the frame, and who may see the page
 // ===================
 
 import type { JSX } from 'solid-js'

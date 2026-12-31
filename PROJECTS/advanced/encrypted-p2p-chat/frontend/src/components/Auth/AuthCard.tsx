@@ -1,6 +1,19 @@
-/**
- * 8-bit styled auth card container
- */
+// ===================
+// © AngelaMos | 2025
+// AuthCard.tsx
+//
+// 8-bit styled auth card container
+//
+// Frame around the forms for signing in and registering. It draws a lock, the
+// title and the subtitle above the form, and below the frame a line that says
+// that the chat is end-to-end encrypted.
+//
+// Key components:
+//   AuthCard - Takes title, an optional subtitle, and the form as children
+//
+// Connects to:
+//   AuthForm.tsx - puts its fields, its button and its link inside
+// ===================
 
 import type { JSX, ParentProps } from 'solid-js'
 import { Show } from 'solid-js'

@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // x3dh.test.ts
+//
+// Tests for the X3DH key agreement between two people
+//
+// Both sides use real keys, and there is no server. The negative cases change one
+// thing at a time, such as a name or the spelling of a key, and look at what
+// stops matching.
+//
+// Tests:
+//   Both sides get the same secret, with and without a one-time prekey
+//   The associated data covers the identity keys, the handshake and the names
+//   Another sender identity leads to another secret
+//   A bundle with a swapped prekey or signature is refused
+//
+// Connects to:
+//   x3dh.ts - under test
+//   identity.ts - publicIdentityOf() for the bundle and for a forged handshake
+//   primitives.ts - joins the keys that the associated data has to begin with
 // ===================
 
 import { describe, expect, it } from 'vitest'

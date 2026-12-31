@@ -1,6 +1,19 @@
 // ===================
 // © AngelaMos | 2026
 // vite.config.ts
+//
+// Settings for the dev server, the build and the tests
+//
+// The dev server runs in a container and passes /api and /ws on to the backend.
+// That only matters on its own port, because nginx in front of it sends both to
+// the backend by itself. The build puts SolidJS, the router and solid-query into
+// chunks of their own. Tests run in Node, without a browser. The alias ~ stands
+// for src, here and in tsconfig.json, but no import uses it yet.
+//
+// Connects to:
+//   package.json - the scripts dev, build, preview and test
+//   dev.nginx - stands in front of the dev server
+//   vite.dockerfile - starts the dev server, or builds for production
 // ===================
 
 import path from 'node:path'

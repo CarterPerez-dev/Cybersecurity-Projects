@@ -1,7 +1,24 @@
-/**
- * Presence store
- * Manages user online/offline status
- */
+// ===================
+// © AngelaMos | 2026
+// presence.store.ts
+//
+// Presence store
+//
+// Manages user online/offline status. There is a third one, away, for somebody
+// who has the chat open but hidden in every tab. Whoever the server has not
+// mentioned counts as offline. Of the functions, only setUserPresence(),
+// getUserStatus() and clearAllPresences() are called from other files so far.
+//
+// Key exports:
+//   $presenceByUser - Status and last_seen for each user id
+//   setUserPresence - Saves what the server said
+//   getUserStatus - Status of one user at this moment
+//
+// Connects to:
+//   message-handlers.ts - saves every presence message
+//   ChatHeader.tsx, ConversationItem.tsx - show the status of the other person
+//   session.service.ts - empties it when a session ends
+// ===================
 
 import { map } from 'nanostores'
 import type { PresenceStatus, UserPresence } from '../types'

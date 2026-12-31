@@ -1,7 +1,23 @@
-/**
- * Typing indicators store
- * Manages typing status per room
- */
+// ===================
+// © AngelaMos | 2026
+// typing.store.ts
+//
+// Typing indicators store
+//
+// Manages typing status per room. Somebody who is typing is forgotten after five
+// seconds without a new notice, or as soon as one says that they stopped.
+//
+// Key exports:
+//   $activeRoomTypingUsernames - Who is typing in the open room
+//   setUserTyping - Takes one notice and starts the five seconds again
+//   clearAllTyping - Forgets everybody
+//
+// Connects to:
+//   message-handlers.ts - passes on the notices of the other person
+//   TypingIndicator.tsx - shows the names
+//   rooms.store.ts - $activeRoomId
+//   session.service.ts - empties it when a session ends
+// ===================
 
 import { computed, map } from 'nanostores'
 import type { TypingState } from '../types'

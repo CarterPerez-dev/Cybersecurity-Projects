@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // ConversationItem.tsx
+//
+// One row of the conversation list
+//
+// Shows the initials, the display name, the username, how long ago the room was
+// active and the number of unread messages, up to 99+. The presence dot keeps the
+// status from the moment the row was drawn, since getUserStatus() does not follow
+// the store.
+//
+// Key components:
+//   ConversationItem - Takes room, isActive and onClick
+//
+// Connects to:
+//   ConversationList.tsx - draws one for each room
+//   rooms.store.ts, presence.store.ts - the other person and their status
+//   date.ts - formatRelativeTime()
+//   EncryptionBadge.tsx, OnlineStatus.tsx - the lock and the dot
 // ===================
 
 import type { JSX } from 'solid-js'

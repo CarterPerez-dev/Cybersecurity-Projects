@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2026
 // AppShell.tsx
+//
+// Frame of the chat page, with the header and the sidebar around the content
+//
+// On small screens the sidebar lies on top of the content. It closes when a
+// room is picked or becomes active, so that the chat is not left covered, and
+// also with a click next to it. On wider screens it stands beside the content.
+//
+// Key components:
+//   AppShell - Takes children, and optionally showHeader and showSidebar
+//
+// Connects to:
+//   Chat.tsx - the page that it frames
+//   Header.tsx, Sidebar.tsx - the two parts
+//   ui.store.ts - $sidebarOpen and closeSidebar()
+//   rooms.store.ts - $activeRoomId
 // ===================
 
 import type { JSX, ParentProps } from 'solid-js'

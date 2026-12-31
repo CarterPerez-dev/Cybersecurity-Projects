@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2026
 // session.service.test.ts
+//
+// Tests for who is signed in, until the session ends
+//
+// The server is one function that says who is signed in. localStorage is an
+// object here, and a test can change it the way another tab would.
+//
+// Tests:
+//   A passkey always opens the same account, under the username that was typed
+//   A new account with a known username brings a warning, but only once
+//   Another answer after a reload ends the session, a lost connection does not
+//   At the end of a session, no rooms, messages or keys are left in the tab
+//
+// Connects to:
+//   session.service.ts - under test
+//   auth.store.ts, crypto-service.ts - real, and so are the other stores
+//   api-client.ts - replaced
 // ===================
 
 import 'fake-indexeddb/auto'

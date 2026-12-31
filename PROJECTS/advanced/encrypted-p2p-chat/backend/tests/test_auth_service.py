@@ -1,6 +1,17 @@
 """
 ©AngelaMos | 2026
 test_auth_service.py
+
+Tests for creating and finding users with AuthService
+
+Tests:
+  A new user is active and not verified
+  A username that is taken is refused
+  A user is found by name and by id
+
+Connects to:
+  auth_service.py - the service under test
+  conftest.py - db_session and test_user
 """
 
 import secrets

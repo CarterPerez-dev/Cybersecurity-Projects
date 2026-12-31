@@ -1,6 +1,16 @@
 // ===================
 // © AngelaMos | 2025
 // components.ts
+//
+// Props of the UI components, and the sizes and variants they come in
+//
+// ButtonProps belongs to Button.tsx, InputProps to Input.tsx, and so on for every
+// component in the UI folder. The last four, from MessageBubbleProps on, are not
+// used. The chat components of these names define their own props.
+//
+// Connects to:
+//   components/UI - each component takes its props from here
+//   chat.ts - MessageStatus and PresenceStatus
 // ===================
 import type { JSX } from 'solid-js'
 import type { MessageStatus, PresenceStatus } from './chat'

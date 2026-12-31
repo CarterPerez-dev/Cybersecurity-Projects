@@ -1,6 +1,25 @@
 // ===================
 // © AngelaMos | 2026
 // room.service.ts
+//
+// Loads rooms and opens chats, after checking who is in them
+//
+// The server says who the other person in a room is. That person needs a
+// username that accounts can have. If this browser already knows the room, the
+// username or the account, it has to be the same person as before. A room that
+// does not pass is not added, loadRooms() leaves it if it was open, and a
+// warning stays until somebody dismisses it.
+//
+// Key exports:
+//   loadRooms - Replaces the list with the rooms that pass
+//   openRoomWith - Opens the chat with a user, or throws if it does not pass
+//   admitRoom - Adds one room, and returns whether it passed
+//
+// Connects to:
+//   people-store.ts, people.ts - findReplaced() and isUsername()
+//   api-client.ts - lists the rooms and creates new ones
+//   rooms.store.ts, ui.store.ts - the list of rooms, and the warning
+//   chat.service.ts, message.service.ts, message-handlers.ts, Chat.tsx - call it
 // ===================
 
 import { findReplaced } from '../crypto'
@@ -38,11 +57,6 @@ export async function admitRoom(room: Room): Promise<boolean> {
   return trusted
 }
 
-/**
- * The server is the one naming the person in a room, and somebody else's
- * keys would be new to this browser and raise no warning. A chat that
- * changes hands stays closed for that reason
- */
 async function isTrusted(room: Room): Promise<boolean> {
   const peer = getOtherParticipant(room)
   if (peer === null) return true

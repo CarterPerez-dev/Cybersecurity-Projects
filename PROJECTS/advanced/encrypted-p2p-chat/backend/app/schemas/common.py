@@ -1,6 +1,14 @@
 """
 ©AngelaMos | 2026
 common.py
+
+Responses of the routes / and /health
+
+RootResponse has the name, version and environment of the app. HealthResponse
+says for each database whether it answered.
+
+Connects to:
+  factory.py - defines both routes
 """
 
 from pydantic import BaseModel

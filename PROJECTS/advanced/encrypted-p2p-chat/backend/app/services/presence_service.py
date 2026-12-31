@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 presence_service.py
+
+Tells people which of their contacts are online
+
+announce() stores the presence of a user and sends it to everybody who shares a
+room with them. send_contacts_to() goes the other way and sends a user the
+presence of all their contacts. If SurrealDB fails, that is logged and nobody
+loses a connection over it.
+
+Connects to:
+  websocket_manager.py - works out the presence of a user and reaches the sockets
+  surreal_manager.py - stores presence and finds the contacts
+  websocket.py (api), websocket_service.py - announce a user whose tabs changed
+  rooms.py (api) - sends it to both people in a new room
 """
 
 import logging

@@ -1,6 +1,25 @@
 // ===================
 // © AngelaMos | 2026
 // auth.store.ts
+//
+// Who is signed in, and which passkey belongs to which account
+//
+// The user id is kept in localStorage, so a reload and other tabs know it. The
+// user with all details is only in memory and goes when the id changes. The
+// account that each passkey opened first is in localStorage too, so a different
+// answer of the server can be noticed. logout() only clears the id and the user.
+//
+// Key exports:
+//   $userId, $currentUser, $isAuthenticated - Who is signed in
+//   setCurrentUser, logout - Set and clear it
+//   rememberAccount, forgetAccount - Tie a passkey to an account, or undo that
+//   accountOf, findAccount, hasNamesake - Look for an account that is known
+//
+// Connects to:
+//   session.service.ts - begins, checks and ends sessions
+//   auth.service.ts - signs out and forgets the account
+//   rooms.store.ts, MessageList.tsx - use $userId to tell people apart
+//   ProtectedRoute.tsx, Header.tsx, Home.tsx - react to $isAuthenticated
 // ===================
 
 import { persistentAtom, persistentMap } from '@nanostores/persistent'

@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 message_service.py
+
+Stores encrypted messages and delivers them to open sockets
+
+send() stores a message and confirms it to its sender. The recipient gets it
+from deliver_forever(), one task that follows a live query on all new messages.
+After a lost connection it replays what was stored in the meantime and skips the
+messages it remembers as delivered. mark_read() sends a receipt to the sender.
+
+Connects to:
+  surreal_manager.py - stores messages and yields the new ones
+  websocket_manager.py - queues messages for the sockets of a user
+  websocket_service.py - calls send() and mark_read()
+  factory.py - runs deliver_forever() while the app is up
 """
 
 import asyncio
@@ -105,6 +118,9 @@ class MessageService:
             await asyncio.sleep(SURREAL_RECONNECT_SECONDS)
 
     def _deliver(self, message: MessageResponse) -> None:
+        """
+        Queue a stored message for every open socket of its recipient
+        """
         connection_manager.send_to_user(
             UUID(message.recipient_id),
             EncryptedMessageWS(

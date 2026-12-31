@@ -1,6 +1,16 @@
 """
 ©AngelaMos | 2026
 OneTimePrekey.py
+
+The one-time prekeys that a user has published
+
+Each one goes to a single sender and is then marked as used. Used rows stay in
+the table, so that the server recognizes a key that is uploaded again and does
+not give it to a second sender.
+
+Connects to:
+  prekey_service.py - adds, hands out and retires the keys
+  Base.py - timestamps
 """
 
 from uuid import UUID

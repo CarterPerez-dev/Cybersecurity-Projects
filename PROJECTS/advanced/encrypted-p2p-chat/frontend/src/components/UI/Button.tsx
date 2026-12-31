@@ -1,6 +1,17 @@
-/**
- * 8-bit styled button component
- */
+// ===================
+// © AngelaMos | 2025
+// Button.tsx
+//
+// 8-bit styled button component
+//
+// Comes in five sizes and as primary, secondary, ghost or danger. While loading
+// is set, a spinner replaces the icons, and clicks do nothing.
+//
+// Connects to:
+//   components.ts - ButtonProps, ButtonVariant and Size
+//   Spinner.tsx - shown while loading
+//   ChatInput.tsx, ConfirmLogout.tsx and four more - use it
+// ===================
 
 import type { JSX } from 'solid-js'
 import { Show, splitProps } from 'solid-js'

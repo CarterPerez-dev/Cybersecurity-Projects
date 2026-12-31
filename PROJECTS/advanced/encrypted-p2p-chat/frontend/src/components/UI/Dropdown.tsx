@@ -1,6 +1,16 @@
-/**
- * 8-bit styled dropdown menu component
- */
+// ===================
+// © AngelaMos | 2025
+// Dropdown.tsx
+//
+// 8-bit styled dropdown menu component
+//
+// A click on the trigger opens the items, and picking one passes its value to
+// onSelect. Escape or a click somewhere else closes them. Items can be disabled
+// or marked as dangerous. Nothing uses it yet.
+//
+// Connects to:
+//   components.ts - DropdownProps and DropdownItem
+// ===================
 
 import type { JSX } from 'solid-js'
 import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
