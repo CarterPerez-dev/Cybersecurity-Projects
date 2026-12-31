@@ -234,7 +234,6 @@ func (f *Finding) WithCISControl(control *CISControl) *Finding {
 	return f
 }
 
-// Collection is a slice of findings with filtering and aggregation methods
 type Collection []*Finding
 
 func (c Collection) BySeverity(sev Severity) Collection {

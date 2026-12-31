@@ -6,8 +6,8 @@ CIS Docker Benchmark control registry with all Section 1-7 controls
 
 Defines the Control struct and a global map populated at init time
 across seven section registration functions. Controls are looked up
-by ID from all analyzer packages and converted to finding.CISControl
-via ToCISControl() for embedding in findings.
+by ID from all analyzers and converted to finding.CISControl via
+ToCISControl() for embedding in findings.
 
 Numbers, titles, levels, and scoring are those of version 1.6.0. The
 descriptions and remediations are for Docker 29, which no longer has
@@ -30,6 +30,7 @@ findings
   analyzer/daemon.go - fetches Section 2 controls by ID
   analyzer/dockerfile.go - fetches Section 4 controls by ID
   analyzer/image.go - fetches Section 4 controls by ID
+  analyzer/compose.go - fetches Section 4 and 5 controls by ID
   main.go - listBenchmarkControls and showBenchmarkControl CLI commands
 */
 

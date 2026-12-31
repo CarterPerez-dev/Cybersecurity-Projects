@@ -4,8 +4,9 @@ fixtures_test.go
 
 Tests: every fixture against the table in testdata/README.md
 
-The table says how many findings of each severity a fixture has. A rule
-that stops matching, or starts to match too much, changes a number here.
+The table says how many findings of each severity a fixture has. The test
+fails if docksec finds more or fewer. A rule that matches too much or too
+little only shows up here if it changes one of these numbers.
 
 Tests:
   TestFixtures_MatchReadme - one row for every fixture, with the counts a

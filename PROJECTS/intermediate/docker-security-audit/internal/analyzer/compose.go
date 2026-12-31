@@ -7,56 +7,18 @@ violations
 
 Reads compose YAML as resolved yaml.Node trees, which keep line numbers,
 then checks each container for privileged mode, dangerous capabilities,
-sensitive volume mounts, host namespace sharing, missing resource limits,
-hardcoded secrets in environment variables, and missing user or read-only
-configuration. Only values written in the file count as hardcoded, inline
-defaults included. If a variable is part of a value, the rest counts only
-when it is an address with a password.
+sensitive volume mounts, host namespace sharing, disabled security
+profiles, published ports, missing resource limits, hardcoded secrets in
+environment variables, and missing user or read-only configuration. Only
+values written in the file count as hardcoded, inline defaults included.
 
-Containers come from services, from the pre_start steps of a service, and
-from jobs. A step is an init container and has every setting of its
-service that it does not declare itself, except for deploy.
-
-What is set is reported where it is declared. A setting of a service is
-therefore not reported again for each of its steps. With thousands of both,
-the findings would fill the memory. What is missing can be missing in every
-container, so the checks for limits, a user, and a read-only filesystem
-also look at what a step inherits.
-
+Containers come from services, from the pre_start steps of a service, and from
+jobs. What is set is reported where it is declared. What is missing can be
+missing in every container, so the checks for limits, a user, and a read-only
+filesystem also look at what a step inherits. A step does not inherit deploy.
 The hooks of a service are post_start, pre_stop, and exec in develop.watch.
 They start no container. Compose runs their commands in the container of
 the service, as docker exec does, so the controls for docker exec apply.
-Compose runs exec only for the action sync+exec. With any other action its
-command never starts, and only the secrets in its environment count.
-Before develop was part of the specification it was called x-develop.
-Compose reads both, with the watch list of x-develop first. If they are
-the same list, through an alias, it counts once.
-
-A service with a provider is run by another program, but its settings
-count all the same: docker compose run starts a container with them, and
-another service can take them over with extends. Without an image there is
-no container that could lack a limit or a user. A service gets one from
-image, from build, or from the service it extends.
-
-A setting that an override file removes with !reset has no effect. A
-password behind the tag is in the file all the same, so variables are
-looked up in both trees.
-
-A service can be more than its file shows: include and extends bring in
-other files. Those are not read, so each one is returned as an error next
-to the findings.
-
-A file that declares no services or jobs is an error too, because it is
-usually the wrong one. An override file that only removes some of them is
-no error, because it declares them.
-
-The type of a mount is not checked. In the merged file that Compose
-prints, every source that starts with a variable has the type volume, and
-the name of a real volume is never a sensitive path.
-
-HOME and XDG_RUNTIME_DIR are the only variables whose value is known
-well enough to judge a mount by: a home directory, and the directory of
-that user's rootless Docker socket.
 
 Key exports:
   ComposeAnalyzer - implements Analyzer for docker-compose files

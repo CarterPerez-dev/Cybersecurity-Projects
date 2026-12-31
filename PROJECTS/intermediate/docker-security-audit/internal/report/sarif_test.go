@@ -5,13 +5,15 @@ sarif_test.go
 Tests: SARIF output against what GitHub code scanning accepts
 
 GitHub refuses a file that does not match the SARIF schema or that has a
-location outside the checkout, and it rates every result by its rule.
+location with another URI scheme than the checkout, and it rates every
+result by its rule.
 
 Tests:
   TestSARIF_NoFindings - empty lists, which the schema requires
   TestSARIF_RuleDescribesItsWorstFinding - in whatever order they come
   TestSARIF_CriticalScore - above 9.0, the limit GitHub documents
-  TestSARIF_Locations - relative, escaped URIs for every kind of target
+  TestSARIF_Locations - escaped URIs without a scheme for every kind of
+target
   TestSARIF_Fingerprints - one per finding, the same on every scan
   TestSARIF_Version - the version of the tool that ran
 

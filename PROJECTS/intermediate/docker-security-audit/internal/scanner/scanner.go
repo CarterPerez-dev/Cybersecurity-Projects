@@ -2,19 +2,13 @@
 ©AngelaMos | 2026
 scanner.go
 
-Main scan orchestrator that builds, runs, filters, and reports all
-analyzer results
+Scan orchestrator that builds, runs, filters, and reports all analyzer results
 
 Assembles analyzers from config targets, runs them concurrently in an
 errgroup worker pool, merges findings, applies severity and CIS control
 filters, calls the reporter, and checks the fail-on threshold for CI
-exit codes. ExitError signals to main.go that findings exceeded the
-configured threshold.
-
-A worker runs one analyzer: a file, the daemon, all images, or all
-containers. An errgroup with a limit of zero never starts anything, so
-workerCount turns zero and less into the default.
-
+exit codes. ExitError signals to main.go that findings reached the threshold.
+A worker runs one analyzer: a file, the daemon, all images, or all containers.
 An analyzer that fails does not stop the others. Its error goes into the
 report next to their findings, and Run returns an error, so a scan with
 gaps never passes as a clean one.
@@ -22,7 +16,6 @@ gaps never passes as a clean one.
 The two filters differ in reach. A CIS control filter narrows what the
 scan is about, so it also narrows what the threshold sees. A severity
 filter and MaxTotalFindings only shorten the report.
-
 A file is a compose file if its name says YAML or JSON. Everything else
 is read as a Dockerfile, because docker build -f takes any name.
 
@@ -33,6 +26,7 @@ Docker client unless only files are scanned
   ExitError - typed error carrying an exit code for the fail-on feature
 
 Connects to:
+  main.go - calls New and Run, and exits with the code of an ExitError
   config/config.go - all scan options and filter logic
   config/constants.go - DefaultWorkerCount, MaxWorkers, MaxTotalFindings,
 ExitFindings

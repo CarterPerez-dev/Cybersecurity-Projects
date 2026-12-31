@@ -8,7 +8,7 @@ Groups findings by category into test suites and maps each finding
 to a test case. Findings at or above LOW severity produce failure
 elements, and targets that could not be scanned produce error elements
 in a suite of their own. Produces standard JUnit XML consumable by
-GitHub Actions, Jenkins, CircleCI, and most other CI platforms.
+GitLab CI, Jenkins, CircleCI, and most other CI platforms.
 
 Key exports:
   JUnitReporter - implements Reporter for JUnit XML output

@@ -6,8 +6,7 @@ Tests: whole scans against a fake Docker daemon
 
 Tests:
   TestRun_UnreadableFileIsNotClean - missing, broken, and unrelated files
-  TestRun_FailedInspectIsNotClean - containers and images the daemon
-cannot describe
+  TestRun_FailedInspectIsNotClean - containers and images that cannot be read
   TestRun_RemovedTargetIsNotAFailure - gone between list and inspect
   TestRun_FailureKeepsOtherFindings - one failure does not hide the rest
   TestRun_EveryFormatNamesFailures - terminal, quiet, JSON, SARIF, JUnit

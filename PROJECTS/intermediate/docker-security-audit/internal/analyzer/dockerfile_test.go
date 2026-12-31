@@ -6,10 +6,10 @@ Tests: DockerfileAnalyzer against the forms BuildKit accepts
 
 Covers what a line-by-line reading gets wrong: several variables in one
 instruction, stages that build on other stages, base images named
-through build arguments, and scripts and files written as heredocs.
+through build arguments, and scripts and files written as heredocs. The
+list below is a selection.
 
 Tests:
-  TestDockerfile_RootUser - root with and without a group
   TestDockerfile_UserFromVariable - the user a plain docker build sets
   TestDockerfile_RootUserDuringBuild - only the user of the final image
 breaks the CIS control
@@ -22,24 +22,14 @@ variables that hold a switch, a file name, an address, or nothing
 could do with it
   TestDockerfile_AddGitSources - which addresses BuildKit clones, and which
 of those name a complete commit
-  TestDockerfile_AddFromVariable - the source a plain docker build adds
   TestDockerfile_AddChecksumFromVariable - an empty checksum verifies
 nothing, and one that the build requires cannot be empty
-  TestDockerfile_RandomValues - entropy check for ENV and ARG values
-  TestDockerfile_OrdinaryValuesAreNotRandom - paths, URLs, and options
   TestDockerfile_SecretRemediation - the same advice however a secret was
 found, never one that puts it into the image history
-  TestDockerfile_UnpinnedBaseImages - missing and :latest tags
-  TestDockerfile_PinnedBaseImages - scratch, stages, tags, and digests
-  TestDockerfile_InheritedInstructions - USER and HEALTHCHECK of a parent
-stage
   TestDockerfile_StagePerPlatform - every platform has to pass
-  TestDockerfile_FinalHealthcheck - the last one of the final stage counts
   TestDockerfile_DownloadsRunByAShell - every script a RUN can hold
-  TestDockerfile_HeredocSecrets - RUN, COPY, and ADD heredoc bodies
   TestDockerfile_Locations - a finding points at its instruction, and one
 about a missing USER at the final stage
-  TestDockerfile_FileWithoutStages - nothing to analyze is an error
 
 Connects to:
   dockerfile.go - DockerfileAnalyzer under test

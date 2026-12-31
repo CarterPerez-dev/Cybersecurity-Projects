@@ -55,7 +55,6 @@ type PathInfo struct {
 }
 
 var DockerSocketPaths = map[string]PathInfo{
-	// Docker sockets
 	"/run/docker.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "Docker daemon socket. Full control over Docker, container escape possible.",
@@ -73,19 +72,16 @@ var DockerSocketPaths = map[string]PathInfo{
 		Description: "Rootless Docker socket. Full control over the containers and files of the user that runs it.",
 	},
 
-	// Containerd sockets
 	"/run/containerd/containerd.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "Containerd socket. Direct container runtime access.",
 	},
 
-	// CRI-O sockets
 	"/run/crio/crio.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "CRI-O socket. Direct container runtime access.",
 	},
 
-	// Podman sockets
 	"/run/podman/podman.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "Podman socket. Container management access.",
@@ -95,7 +91,6 @@ var DockerSocketPaths = map[string]PathInfo{
 		Description: "Rootless Podman socket. Container management access.",
 	},
 
-	// Additional container runtimes
 	"/run/cri-dockerd.sock": {
 		Severity:    finding.SeverityCritical,
 		Description: "CRI-dockerd socket. Docker CRI implementation.",
@@ -107,13 +102,11 @@ var DockerSocketPaths = map[string]PathInfo{
 }
 
 var SensitiveHostPaths = map[string]PathInfo{
-	// Root and core system directories
 	"/": {
 		Severity:    finding.SeverityCritical,
 		Description: "Host root filesystem. Complete host access.",
 	},
 
-	// System configuration
 	"/etc": {
 		Severity:    finding.SeverityCritical,
 		Description: "Host configuration directory. Contains passwords, keys, configs.",
@@ -171,7 +164,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Time zone name (typically safe).",
 	},
 
-	// Container and orchestration configs
 	"/etc/kubernetes": {
 		Severity:    finding.SeverityCritical,
 		Description: "Kubernetes configuration files.",
@@ -217,7 +209,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Podman configuration directory.",
 	},
 
-	// Service mesh configurations
 	"/etc/istio": {
 		Severity:    finding.SeverityCritical,
 		Description: "Istio service mesh configuration.",
@@ -235,7 +226,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Envoy proxy configuration.",
 	},
 
-	// Cloud provider agent configs
 	"/etc/amazon": {
 		Severity:    finding.SeverityCritical,
 		Description: "AWS agent configurations.",
@@ -249,7 +239,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Azure agent configurations.",
 	},
 
-	// Systemd and init
 	"/etc/systemd": {
 		Severity:    finding.SeverityHigh,
 		Description: "Systemd configuration. Service manipulation possible.",
@@ -263,7 +252,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Runlevel configuration scripts.",
 	},
 
-	// Cron and scheduled tasks
 	"/etc/cron.d": {
 		Severity:    finding.SeverityHigh,
 		Description: "Cron job definitions. Scheduled code execution.",
@@ -289,7 +277,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "System crontab file.",
 	},
 
-	// Root user directories
 	"/root": {
 		Severity:    finding.SeverityCritical,
 		Description: "Root user home directory. May contain credentials and keys.",
@@ -351,13 +338,11 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Git stored credentials.",
 	},
 
-	// Home directories
 	"/home": {
 		Severity:    finding.SeverityHigh,
 		Description: "User home directories. May contain credentials.",
 	},
 
-	// Boot and kernel
 	"/boot": {
 		Severity:    finding.SeverityHigh,
 		Description: "Boot configuration and kernel images.",
@@ -371,7 +356,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "EFI boot configuration.",
 	},
 
-	// System libraries
 	"/lib": {
 		Severity:    finding.SeverityHigh,
 		Description: "System libraries. Tampering enables code injection.",
@@ -417,7 +401,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "System binaries.",
 	},
 
-	// Proc and sys filesystems
 	"/proc": {
 		Severity:    finding.SeverityCritical,
 		Description: "Process information. Can access other process memory and info.",
@@ -479,7 +462,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Block device information.",
 	},
 
-	// Device files
 	"/dev": {
 		Severity:    finding.SeverityCritical,
 		Description: "Device files. Direct hardware access.",
@@ -553,7 +535,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "KVM device. Hypervisor access.",
 	},
 
-	// Var directories
 	"/var": {
 		Severity:    finding.SeverityMedium,
 		Description: "Variable data directory.",
@@ -587,7 +568,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "System logs.",
 	},
 
-	// Docker data directories
 	"/var/lib/docker": {
 		Severity:    finding.SeverityCritical,
 		Description: "Docker data directory. Access to the volumes, configuration, and logs of all containers.",
@@ -613,7 +593,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Docker network configuration.",
 	},
 
-	// Container runtime data
 	"/var/lib/containerd": {
 		Severity:    finding.SeverityCritical,
 		Description: "Containerd data directory. New installations of Docker 29 keep images and the files of containers here.",
@@ -627,7 +606,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Container storage directory (Podman/Buildah).",
 	},
 
-	// Kubernetes data directories
 	"/var/lib/kubelet": {
 		Severity:    finding.SeverityCritical,
 		Description: "Kubelet data. Kubernetes node secrets.",
@@ -669,7 +647,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "MicroK8s data directory.",
 	},
 
-	// Kubernetes runtime paths
 	"/run/secrets": {
 		Severity:    finding.SeverityCritical,
 		Description: "Docker and Kubernetes secrets mount point.",
@@ -683,7 +660,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Service account token, CA cert, and namespace.",
 	},
 
-	// CI/CD runner directories
 	"/home/runner": {
 		Severity:    finding.SeverityCritical,
 		Description: "GitHub Actions runner home directory.",
@@ -733,7 +709,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "CircleCI runner installation.",
 	},
 
-	// Cloud provider agent paths
 	"/var/lib/amazon": {
 		Severity:    finding.SeverityCritical,
 		Description: "AWS agent data directory.",
@@ -783,7 +758,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Azure tools installation.",
 	},
 
-	// Secrets managers and vaults
 	"/var/lib/vault": {
 		Severity:    finding.SeverityCritical,
 		Description: "HashiCorp Vault data directory.",
@@ -809,7 +783,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Secrets Store CSI driver mount point.",
 	},
 
-	// Service mesh data directories
 	"/var/lib/istio": {
 		Severity:    finding.SeverityCritical,
 		Description: "Istio data directory.",
@@ -835,7 +808,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Envoy proxy data directory.",
 	},
 
-	// Logging and monitoring agents
 	"/var/lib/fluent": {
 		Severity:    finding.SeverityMedium,
 		Description: "Fluentd data directory.",
@@ -929,7 +901,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Splunk forwarder installation.",
 	},
 
-	// APM and tracing agents
 	"/etc/jaeger": {
 		Severity:    finding.SeverityMedium,
 		Description: "Jaeger tracing configuration.",
@@ -943,7 +914,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Zipkin tracing configuration.",
 	},
 
-	// Network and security tools
 	"/var/lib/calico": {
 		Severity:    finding.SeverityHigh,
 		Description: "Calico CNI data directory.",
@@ -977,7 +947,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Suricata configuration.",
 	},
 
-	// Database directories (commonly mounted)
 	"/var/lib/mysql": {
 		Severity:    finding.SeverityHigh,
 		Description: "MySQL/MariaDB data directory.",
@@ -995,7 +964,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Redis data directory.",
 	},
 
-	// Systemd directories
 	"/run/systemd": {
 		Severity:    finding.SeverityHigh,
 		Description: "Systemd runtime directory.",
@@ -1009,7 +977,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Systemd unit files and libraries.",
 	},
 
-	// Mount points
 	"/mnt": {
 		Severity:    finding.SeverityMedium,
 		Description: "Mount points. May expose host filesystems.",
@@ -1023,7 +990,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "WSL mount point. Windows filesystem access from WSL.",
 	},
 
-	// Temporary directories
 	"/tmp": {
 		Severity:    finding.SeverityMedium,
 		Description: "Temporary files. Information disclosure, privilege escalation.",
@@ -1033,7 +999,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Persistent temporary files.",
 	},
 
-	// SELinux and AppArmor
 	"/etc/selinux": {
 		Severity:    finding.SeverityHigh,
 		Description: "SELinux configuration. Security policy manipulation.",
@@ -1055,7 +1020,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "AppArmor kernel interface.",
 	},
 
-	// Kernel modules
 	"/lib/modules": {
 		Severity:    finding.SeverityHigh,
 		Description: "Kernel modules. Code execution in kernel space.",
@@ -1065,7 +1029,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Kernel modules (alternate path).",
 	},
 
-	// Firmware
 	"/lib/firmware": {
 		Severity:    finding.SeverityHigh,
 		Description: "Hardware firmware files.",
@@ -1075,7 +1038,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Hardware firmware files (alternate path).",
 	},
 
-	// Audit system
 	"/var/log/audit/audit.log": {
 		Severity:    finding.SeverityHigh,
 		Description: "Linux audit log file.",
@@ -1085,7 +1047,6 @@ var SensitiveHostPaths = map[string]PathInfo{
 		Description: "Audit system configuration.",
 	},
 
-	// Swap and hibernation
 	"/swap.img": {
 		Severity:    finding.SeverityHigh,
 		Description: "Swap file. May contain sensitive data from memory.",

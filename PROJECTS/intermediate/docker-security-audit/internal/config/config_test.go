@@ -7,7 +7,7 @@ Tests: which options a scan accepts and what it looks at by default
 Tests:
   TestValidate_UnknownValues - a typo is an error that names the flag, the
 value, and what it could have been
-  TestValidate_KnownValues - every documented value, in any case
+  TestValidate_KnownValues - every target, and every severity in any case
   TestValidate_IncludePatternNeedsContainers - asking for a container in a
 scan that looks at none
   TestShouldScan_Defaults - the whole host, or nothing but the given files

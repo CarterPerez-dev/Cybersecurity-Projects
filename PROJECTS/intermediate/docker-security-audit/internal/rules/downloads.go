@@ -4,11 +4,12 @@ downloads.go
 
 Detection of shell commands that run what they download
 
-Three forms hand a curl or wget download straight to an interpreter,
+Four forms hand a curl or wget download straight to an interpreter,
 with no chance to check it first:
 
   curl ... | sh                piped, possibly through other commands
   sh -c "$(curl ...)"          substituted into code to run
+  bash <<< "$(curl ...)"       put on standard input as a here-string
   bash <(curl ...)             read as a script file
 
 In a pipe, the download can be one of several commands in a group, as in

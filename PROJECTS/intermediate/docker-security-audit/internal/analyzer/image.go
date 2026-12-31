@@ -7,9 +7,9 @@ ImageAnalyzer inspects local Docker images for CIS Section 4 violations
 Lists all local images via the Docker API, inspects each one, and
 checks for root user configuration, missing or explicitly disabled
 HEALTHCHECK, privileged port exposure, and secrets. Findings reference
-CIS Section 4 controls. An image that is removed between listing and
-inspecting is skipped; any other error is returned next to the findings
-of the images that could be read.
+CIS Section 4 controls, except for those about ports. An image that is
+removed between listing and inspecting is skipped; any other error is
+returned next to the findings of the images that could be read.
 
 The history has every command an image was built with, including the
 values of its build arguments and of variables that a later step

@@ -18,7 +18,8 @@ their type from pflag, whose help would then print the default [] of a
 list, so that default is cleared.
 
 The justfile and the Dockerfile set version, commit, and buildDate with
--ldflags. go install cannot, but Go records which release it installed.
+-ldflags. A plain go install does not, but Go records which release it
+installed.
 
 Connects to:
   config/config.go - Config struct populated from cobra flags

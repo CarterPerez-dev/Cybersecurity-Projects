@@ -20,7 +20,7 @@ secrets
   TestDockerfileAnalyzer_GoodSecurity - best-practice Dockerfile without
 findings
   TestDockerfileAnalyzer_AllFiles - table-driven coverage across all
-fixtures
+fixtures but bad-add-command
 
 Connects to:
   analyzer/dockerfile.go - DockerfileAnalyzer under test

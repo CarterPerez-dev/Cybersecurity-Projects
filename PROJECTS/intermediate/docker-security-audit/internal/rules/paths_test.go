@@ -7,7 +7,8 @@ Tests: which host paths are sensitive to mount
 Tests:
   TestIsSensitivePath - the root, listed paths, and paths below them
   TestIsSensitivePath_OtherPaths - no path is not the root path
-  TestIsDockerSocket - every runtime socket, rootless ones included
+  TestIsDockerSocket - the sockets of Docker, dockershim, and containerd,
+and the rootless ones of Docker and Podman
   TestIsDockerSocket_OtherPaths - names that only start like a socket
   TestGetPathInfo_NearestEntry - the most specific listed directory decides
   TestGetPathInfo_TimeZoneFiles - not every file in /etc is a secret

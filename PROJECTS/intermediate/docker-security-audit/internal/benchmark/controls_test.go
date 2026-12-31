@@ -7,21 +7,24 @@ v1.6.0 list
 
 A wrong number sends the reader of a compliance report to the wrong
 control, so the numbers, levels, and scoring are compared with the
-published list instead of with the registry itself.
+published list instead of with the registry itself. titlesByNumber has all
+of Sections 2, 5, and 7, a few numbers of 3 and 4, and none of 1 and 6, so
+a wrong number among the others can go unnoticed.
 
 The advice has to work with Docker as it is now. testdata/docker-29.txt has
-the options of its commands, so a command or an option that is gone or
-misspelled fails here and not on the reader's machine.
+the options of its commands, so a remediation with a command or an option
+that is gone or misspelled fails here and not on the reader's machine.
 
 Tests:
-  TestControls_NumbersMatchCISv160 - each number names its v1.6.0 control
-  TestControls_SectionSizesMatchCISv160 - no control missing or invented
+  TestControls_NumbersMatchCISv160 - each number in titlesByNumber names its
+v1.6.0 control
+  TestControls_SectionSizesMatchCISv160 - the number of controls per section
   TestControls_LevelsMatchCISv160 - exactly the Level 2 controls are Level 2
   TestControls_ScoringMatchesCISv160 - exactly the manual controls are not
 scored
   TestControls_AreComplete - every control has text, a fix, and a reference,
 and the controls it points to exist
-  TestControls_CommandsExistInDocker29 - commands and options in the advice
+  TestControls_CommandsExistInDocker29 - commands and options in remediations
   TestControls_AdviceFitsDocker29 - defaults and features that Docker has
 changed since the benchmark was written
   TestControls_ContentTrustIsReplaced - control 4.5 says what to do instead

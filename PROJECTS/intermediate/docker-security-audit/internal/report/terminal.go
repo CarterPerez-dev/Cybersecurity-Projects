@@ -7,9 +7,10 @@ findings
 
 Groups findings by category, sorts each group from highest to lowest
 severity, and prints each finding with colored severity labels. A file
-gets the same text without ANSI codes. Prints a severity count
-summary after all findings, and only that summary in quiet mode. Targets
-that could not be scanned are listed last in either mode.
+written with --output-file gets the same text without ANSI codes, but
+redirected output keeps them. Prints a severity count summary after all
+findings, and only that summary in quiet mode. Targets that could not be
+scanned are listed last in either mode.
 
 Names, paths, and errors come from the files being scanned. A control
 character in them could clear the screen or hide the lines that follow,

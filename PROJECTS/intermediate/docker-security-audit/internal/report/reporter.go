@@ -16,8 +16,9 @@ would look like a finished scan.
 
 Report takes the targets that could not be scanned next to the findings.
 Every format has to show them: a report without findings reads as an
-all-clear. For the same reason, a report that a severity filter left
-empty has to name the severities instead of saying that all is well.
+all-clear. For the same reason, a terminal or JUnit report that a severity
+filter left empty names the severities instead of saying that all is well.
+JSON and SARIF do not mention the filter.
 
 Key exports:
   Reporter - interface with Report(findings, failures) error

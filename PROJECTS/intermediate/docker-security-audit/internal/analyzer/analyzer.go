@@ -2,24 +2,25 @@
 ©AngelaMos | 2026
 analyzer.go
 
-Analyzer interface, CIS category constants, and checks shared by all
+Analyzer interface, category constants, and checks shared by several
 analyzer implementations
 
 Analyzer is the common interface implemented by ContainerAnalyzer,
 DaemonAnalyzer, ImageAnalyzer, DockerfileAnalyzer, and ComposeAnalyzer.
 Controls names the CIS controls an analyzer can report. Without it,
 nobody could tell a control that passed from one that was never checked.
-The Category constants align with CIS Docker Benchmark sections and
-appear on every finding produced in this package. Images, Dockerfiles,
-and compose files all name a user as user[:group], and images and
-compose files both publish ports, so isRootUser and isPrivilegedPort
-live here. Docker runs a container as root if the user has no name.
+Three of the Category constants are CIS Docker Benchmark sections, the
+other two are for Dockerfiles and compose files. Every finding produced in
+this package has one of them. Images, Dockerfiles, and compose files all
+name a user as user[:group], images expose ports, and compose files
+publish them, so isRootUser and isPrivilegedPort live here. Docker runs a
+container as root if the user has no name.
 
 Key exports:
   Analyzer - interface with Name(), Controls(), and Analyze(ctx)
 (finding.Collection, error)
   Result - findings and error from a single analyzer run
-  Category - string type for CIS-aligned finding categories
+  Category - string type for finding categories
 
 Connects to:
   scanner.go - builds and runs a []Analyzer
@@ -37,27 +38,20 @@ import (
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
 
-// Analyzer defines the interface for security analyzers that inspect
-// Docker environments and produce security findings.
 type Analyzer interface {
 	Name() string
 	Controls() []string
 	Analyze(ctx context.Context) (finding.Collection, error)
 }
 
-// Result holds the output of a single analyzer run, including any
-// findings discovered and any error encountered during analysis.
 type Result struct {
 	Analyzer string
 	Findings finding.Collection
 	Error    error
 }
 
-// Category represents a grouping for security findings, typically
-// aligned with CIS Docker Benchmark sections.
 type Category string
 
-// Categories for organizing security findings by CIS Docker Benchmark section.
 const (
 	CategoryContainerRuntime Category = "Container Runtime"
 	CategoryDaemon           Category = "Docker Daemon Configuration"
