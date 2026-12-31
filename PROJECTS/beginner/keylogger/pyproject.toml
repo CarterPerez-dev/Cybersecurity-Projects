@@ -27,9 +27,9 @@ macos = [
 dev = [
     "pytest==9.2.0",
     "ruff==0.17.8",
-    "mypy==1.19.1",
-    "pylint==4.0.9",
-    "types-requests==2.32.4.20260107",
+    "mypy==2.4.1",
+    "pylint==4.2.1",
+    "types-requests==2.33.0.20261030",
     "yang-fmt==1.0.0",
 ]
 
@@ -38,7 +38,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.uv.sources]
-yang-fmt = { git = "https://github.com/CarterPerez-dev/yang", tag = "v1.0.0" }
+yang-fmt = { url = "https://github.com/CarterPerez-dev/yang/archive/refs/tags/v1.0.0.tar.gz" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["keylogger.py"]
