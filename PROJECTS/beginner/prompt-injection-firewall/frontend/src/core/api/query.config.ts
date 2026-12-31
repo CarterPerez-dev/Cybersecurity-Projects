@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2025
 // query.config.ts
+//
+// Query client of the app, with its rules for retries, toasts and old data
+//
+// Every hook sets its own number of retries, so NO_RETRY_ERROR_CODES has no
+// effect yet, and a query is tried once more even after a 404. If it fails, a
+// toast shows up only if there is older data. A failed mutation shows one only
+// if its hook has no onError, and useAttempt has one.
+//
+// Key exports:
+//   queryClient - the client, with the defaults for queries and mutations
+//   QUERY_STRATEGIES, QueryStrategy - settings for a hook, not used yet
+//
+// Connects to:
+//   config.ts - QUERY_CONFIG has the times
+//   errors.ts - ApiError has the code, and the text for a toast
+//   App.tsx - gives the client to the app
+//   index.ts (hooks) - sets the retries
 // ===================
 
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'

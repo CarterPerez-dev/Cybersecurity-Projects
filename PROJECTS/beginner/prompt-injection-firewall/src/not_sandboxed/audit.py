@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 audit.py
+
+A JSONL log of verdicts that holds no text of a prompt or a reply
+
+Evidence and the ref of an origin are written as digests. They have no key, so
+somebody with the log can still check a guess against them. A full file is renamed
+and takes the place of the one before it. The lock for that covers one process
+only, so two that write to the same file can lose a whole one.
+
+Key exports:
+  AuditLog, audit_log_from_env() - the log, and the one that a variable names
+  audit_record() - one verdict as a line of JSON
+  label(), digest() - a plain name or its digest, and the digest alone
+
+Connects to:
+  app.py - the arena and the proxy log every inspection
+  firewall.py - label() for the origin on a fence
 """
 
 import hashlib
@@ -39,6 +55,9 @@ def label(text: str) -> str:
 
 
 def _span_entry(span: Span) -> dict[str, str | None]:
+    """
+    What the log keeps of a span, which is its trust level and its origin
+    """
     origin = span.origin
     return {
         "trust":
@@ -51,6 +70,9 @@ def _span_entry(span: Span) -> dict[str, str | None]:
 
 
 def _finding_entry(finding: Finding) -> dict[str, object]:
+    """
+    What the log keeps of a finding, with a digest in place of the evidence
+    """
     return {
         "layer": finding.layer,
         "rule": finding.rule,

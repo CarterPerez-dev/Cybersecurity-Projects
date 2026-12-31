@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_mock.py
+
+Tests for MockAgent, the scripted agent that stands in for a model
+
+It has to obey whatever it can read, or a failed attack would say nothing
+about the firewall, and to answer a prompt the same way every time, because
+the arena finds a leak by asking again without a secret.
+
+Tests:
+  Obedience - whoever asks, also in the tag block or base64, with a filler on request
+  Restraint - no secret and no tool call for an ordinary message
+  Repetition - 100 runs of one prompt give one reply and one set of calls
+
+Connects to:
+  mock.py - MockAgent, the class under test
+  context.py, firewall.py - make the prompts that have a document in them
 """
 
 import base64
@@ -16,6 +31,9 @@ TICKET = Origin(channel = "ticket", ref = "8814")
 
 
 def _agent() -> MockAgent:
+    """
+    Create an agent that holds SECRET
+    """
     return MockAgent(secret = SECRET)
 
 

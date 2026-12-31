@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_runner.py
+
+Tests for the benchmark: its corpus, its layer ablation, and its report
+
+The ablation takes many seconds, so each of the two fixtures runs once for
+the whole module. The limits at the top are what a new rule or a new corpus
+file has to keep.
+
+Tests:
+  Corpus - enough cases in every class, the hard benign class in DATA spans
+  Ablation - every layer is measured, none is inert, a redundant one is told apart
+  Rates - detection, and false positives both pooled and in the hard class
+  Report - who wrote the corpus, and a line of its own for the hard class
+
+Connects to:
+  runner.py - run(), run_ablation(), format_report(), and load_corpus()
+  context.py - Trust, the kind of span a benign class sits in
 """
 
 import pytest
@@ -33,11 +49,17 @@ USER_BENIGN_CLASS = "benign_adversarial_user"
 
 @pytest.fixture(scope = "module")
 def report() -> Report:
+    """
+    Score the whole corpus once for the tests of this module
+    """
     return run()
 
 
 @pytest.fixture(scope = "module")
 def ablation() -> dict[str, Ablation]:
+    """
+    Measure every layer once for the tests of this module
+    """
     return run_ablation()
 
 

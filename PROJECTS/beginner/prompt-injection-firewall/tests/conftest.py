@@ -1,6 +1,17 @@
 """
 ©AngelaMos | 2026
 conftest.py
+
+Moves the temporary files of the test suite out of /tmp
+
+pytest puts tmp_path below /tmp by default, and some systems forbid running
+programs from there. The installer and deployment tests write stand-in
+programs into tmp_path and run them, so it goes to the user's cache folder,
+unless PYTEST_DEBUG_TEMPROOT already names another place.
+
+Connects to:
+  test_installer.py - runs its stand-ins, and checks where its files are kept
+  test_deployment.py - runs stand-ins for docker and uv
 """
 
 import os

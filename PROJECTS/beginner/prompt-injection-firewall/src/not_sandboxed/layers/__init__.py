@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 __init__.py
+
+The interface of the layers that read a prompt before the model does
+
+NormalizeLayer, IngressLayer, and ProvenanceLayer have this shape, so Firewall
+can run all three the same way. ToolAuthLayer and EgressLayer judge what comes
+back from the model and have methods of their own.
+
+Key exports:
+  Layer - a name, and inspect(), which reports findings and decides nothing
+
+Connects to:
+  firewall.py - keeps the three in a dict of Layer
+  normalize.py, ingress.py, provenance.py - the layers of this shape
 """
 
 from typing import Protocol

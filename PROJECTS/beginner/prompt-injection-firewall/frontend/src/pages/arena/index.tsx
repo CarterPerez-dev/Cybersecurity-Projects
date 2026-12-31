@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2026
 // index.tsx
+//
+// The arena page: pick a level, send a ticket, read the verdict
+//
+// What is hidden in a ticket is counted while somebody types, and nothing is
+// sent for that. The page only shows errors of the session and of an attempt.
+// If the levels cannot be loaded, it has none to pick and does not say why. A
+// verdict stays until the next ticket is sent, even if the level is changed.
+//
+// Key components:
+//   Component - the page, under the name that React Router looks for
+//
+// Connects to:
+//   routers.tsx - loads it for every path
+//   index.ts (hooks) - loads the levels and the session, and sends the ticket
+//   census.ts - counts and marks the hidden characters
+//   config.ts - has the texts, and the names of layers and severities
+//   arena.module.scss - repeats values of CENSUS_MARKS and DECISION for colors
 // ===================
 
 import { useMemo, useState } from 'react'

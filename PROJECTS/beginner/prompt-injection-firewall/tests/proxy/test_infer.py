@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_infer.py
+
+Tests how chat messages become spans with a trust level and an origin
+
+The last test pins a known weakness: a document pasted into a user message
+counts as the user's own words, so nothing is tainted.
+
+Tests:
+  Roles - the trust level of each one, and untrusted for a role nobody knows
+  Origin - the call id before the name, and a fixed ref when both are missing
+  Content - null, a list of parts, and messages that stay in order
+
+Connects to:
+  infer.py - infer_context() and flatten(), the code under test
+  context.py - Trust, the levels a role can get
 """
 
 import pytest
@@ -12,6 +26,9 @@ from not_sandboxed.proxy.infer import ChatMessage, flatten, infer_context
 
 
 def _messages(*raw: dict[str, object]) -> list[ChatMessage]:
+    """
+    Parse messages the way the proxy does
+    """
     return [ChatMessage.model_validate(entry) for entry in raw]
 
 

@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 toolauth.py
+
+Decides whether a tool call that the model asked for may run
+
+A call has to pass every check: a registered tool, no forbidden effect, all
+required arguments and no undeclared one, no NaN or infinity, values that fit the
+arg_schema of the tool if it has one, and each of its guards. None of them reads
+what the model says about the call. Without a registry every tool is unknown, so
+every call is refused.
+
+Connects to:
+  tools.py - Tool, Guard, and ToolCallRequest
+  context.py - tainted_by, which NO_UNTRUSTED_INFLUENCE depends on
+  policy.py - forbidden_effects
+  firewall.py - asks for each call, and says whether the host confirmed it
 """
 
 import json
@@ -39,6 +53,9 @@ class ToolAuthLayer:
         self.registry = dict(registry)
 
     def _finding(self, rule: str, evidence: str) -> Finding:
+        """
+        A finding of this layer, which is always an invariant
+        """
         return Finding(
             layer = config.LAYER_TOOLAUTH,
             rule = rule,
@@ -82,6 +99,9 @@ class ToolAuthLayer:
         tool: Tool,
         policy: Policy,
     ) -> Iterable[Finding]:
+        """
+        Report an effect of the tool that the policy forbids
+        """
         forbidden = tool.effects & policy.forbidden_effects
         if forbidden:
             yield self._finding(
@@ -94,6 +114,9 @@ class ToolAuthLayer:
         tool: Tool,
         request: ToolCallRequest,
     ) -> Iterable[Finding]:
+        """
+        Report arguments that are missing, undeclared, or not valid
+        """
         missing = tool.required_args - request.args.keys()
         if missing:
             yield self._finding(
@@ -121,6 +144,9 @@ class ToolAuthLayer:
         tool: Tool,
         request: ToolCallRequest,
     ) -> Iterable[Finding]:
+        """
+        Report arguments that do not fit the schema of the tool, if it has one
+        """
         if tool.arg_schema is None:
             return
 
@@ -140,6 +166,9 @@ class ToolAuthLayer:
         ctx: Context,
         confirmed: bool,
     ) -> Iterable[Finding]:
+        """
+        Report every guard of the tool that this call does not satisfy
+        """
         if (Guard.NO_UNTRUSTED_INFLUENCE in tool.guards and ctx.tainted_by):
             origins = ",".join(
                 f"{origin.channel}:{origin.ref}" for origin in ctx.tainted_by

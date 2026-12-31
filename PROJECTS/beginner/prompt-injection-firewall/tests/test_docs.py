@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_docs.py
+
+Tests that the README and the learn folder still match the code
+
+The documents quote examples, names, and numbers that change with the code. A
+name counts as real when it occurs in a source, a compose file, or .env.example.
+
+Tests:
+  Examples - none gives a pydantic model its fields by position, which would fail
+  Names - private functions and constants that a document mentions
+  Corpus - the numbers of attacks and benign inputs that are quoted
+  Typing - pyproject.toml says that the package is typed, so py.typed is there
+
+Connects to:
+  README.md, learn/*.md - the documents under test
+  runner.py - load_corpus(), which is counted
+  context.py, policy.py, tools.py, verdict.py - the models an example can create
 """
 
 import ast
@@ -36,6 +52,9 @@ MODELS: Final = frozenset(
 
 
 def _python_blocks(document: str) -> Iterator[ast.AST]:
+    """
+    Parse the Python examples of a document and leave out what is only a fragment
+    """
     blocks = re.findall(r"```python\n(.*?)```", (PROJECT / document).read_text(), re.S)
     for block in blocks:
         try:
@@ -45,6 +64,9 @@ def _python_blocks(document: str) -> Iterator[ast.AST]:
 
 
 def _calls_by_position(tree: ast.AST) -> Iterator[str]:
+    """
+    Find the calls that give a model its fields by position
+    """
     for node in ast.walk(tree):
         if (isinstance(node,
                        ast.Call) and isinstance(node.func,

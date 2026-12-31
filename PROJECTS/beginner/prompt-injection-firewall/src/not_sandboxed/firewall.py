@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 firewall.py
+
+Runs the layers around a model and turns their findings into verdicts
+
+inspect() judges a prompt before the model sees it, inspect_egress() judges the
+reply before anything leaves. A layer that raises counts as a violation, so a bug
+in one blocks. render() does not ask for a verdict, which means that the caller
+has to stop at a BLOCK.
+
+Key exports:
+  Firewall - one policy and tool registry, and nothing kept between requests
+  render() - the prompt, with every untrusted span inside a fence
+
+Connects to:
+  normalize.py, ingress.py, provenance.py, toolauth.py, egress.py - the layers
+  policy.py - escalate(), forcing(), and decide()
+  audit.py - label(), a digest for an origin that is more than a plain name
 """
 
 import time
@@ -22,6 +38,9 @@ from not_sandboxed.verdict import Finding, Severity, Verdict
 
 
 def _fence(span: Span, nonce: str) -> str:
+    """
+    Put a span between two lines with the nonce, the first of which names its origin
+    """
     origin = span.origin
     channel = origin.channel if origin is not None else "unknown"
     ref = origin.ref if origin is not None else "unknown"
@@ -84,9 +103,15 @@ class Firewall:
             )
 
     def _enabled(self, name: str) -> bool:
+        """
+        Whether the policy has this layer switched on
+        """
         return bool(getattr(self.policy, f"{name}_enabled", True))
 
     def _disabled(self, name: str) -> Finding:
+        """
+        A notice that this layer did not run
+        """
         return Finding(
             layer = name,
             rule = config.RULE_LAYER_DISABLED,
@@ -96,6 +121,10 @@ class Firewall:
         )
 
     def _layer_error(self, name: str, error: Exception) -> Finding:
+        """
+        A violation for a layer that raised, without the message of the error,
+        because that can quote the text the layer was reading
+        """
         return Finding(
             layer = name,
             rule = config.RULE_LAYER_ERROR,
@@ -105,6 +134,9 @@ class Firewall:
         )
 
     def _run(self, name: str, ctx: Context) -> list[Finding]:
+        """
+        Run one layer on a prompt, or report that it is off or that it failed
+        """
         if not self._enabled(name):
             return [self._disabled(name)]
 
@@ -114,6 +146,9 @@ class Firewall:
             return [self._layer_error(name, error)]
 
     def _resolve(self, findings: list[Finding], started: float) -> Verdict:
+        """
+        Decide on the findings and note how long the inspection took
+        """
         return Verdict(
             decision = decide(findings,
                               self.policy),
@@ -166,6 +201,9 @@ class Firewall:
         ctx: Context,
         confirmed: Iterable[str],
     ) -> list[Finding]:
+        """
+        Check every call in a reply, and spend one approval on each that has one
+        """
         if not self.policy.toolauth_enabled:
             return [self._disabled(config.LAYER_TOOLAUTH)]
 
@@ -190,6 +228,9 @@ class Firewall:
             return findings
 
     def _run_egress(self, reply: AgentReply) -> list[Finding]:
+        """
+        Look for secrets and unlisted addresses in a reply
+        """
         if not self.policy.egress_enabled:
             return [self._disabled(config.LAYER_EGRESS)]
 
@@ -199,6 +240,10 @@ class Firewall:
             return [self._layer_error(config.LAYER_EGRESS, error)]
 
     def _without_secrets(self, findings: list[Finding]) -> list[Finding]:
+        """
+        Take registered secrets out of the evidence, or drop every finding for an
+        error when that fails
+        """
         try:
             return self.egress.without_secrets(findings)
         except Exception as error:

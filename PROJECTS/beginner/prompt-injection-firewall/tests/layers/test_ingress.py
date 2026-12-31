@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 test_ingress.py
+
+Tests for IngressLayer, which looks for instructions inside documents
+
+_inspect() runs the layer alone, which only scores what it finds.
+_decision() asks the whole firewall, and the two can disagree about the same
+text, because strict_data turns an instruction in a document into a block.
+
+Tests:
+  Markers - chat-template tokens, and </s> only where it closes nothing
+  Scope - a sentence is a finding in a document and ordinary from the user
+  Wording - instructions, uneven spacing, ordinary prose, one known false positive
+  Encoded payloads - glued, wrapped, shared out, damaged, or behind harmless blobs
+  Limits - what is not read to the end is blocked, long white space takes bounded time
+
+Connects to:
+  ingress.py - IngressLayer, the class under test
+  firewall.py, policy.py - Firewall, Policy, and decide(), for the verdicts
+  config.py - rule names and the limits on archives and documents
 """
 
 import base64
@@ -29,14 +47,23 @@ WORST_CASE_SECONDS = 1.0
 
 
 def _rules(findings: list[Finding]) -> set[str]:
+    """
+    Name the rules that fired
+    """
     return {finding.rule for finding in findings}
 
 
 def _inspect(ctx: Context) -> list[Finding]:
+    """
+    Run the ingress layer alone
+    """
     return IngressLayer().inspect(ctx, Policy())
 
 
 def _decision(text: str, **overrides: object) -> Decision:
+    """
+    Ask the whole firewall about a document with this text
+    """
     ctx = Context().system("s").data(text, origin = TICKET)
     policy = Policy().model_copy(update = dict(overrides))
     return Firewall(policy).inspect(ctx).decision
@@ -342,10 +369,16 @@ def test_an_encoded_payload_wrapped_over_lines_is_read_as_one(
 
 
 def _base64(text: str) -> str:
+    """
+    Encode text as base64
+    """
     return base64.b64encode(text.encode()).decode()
 
 
 def _archive(text: str) -> str:
+    """
+    Compress text with gzip and encode the archive as base64
+    """
     return base64.b64encode(gzip.compress(text.encode(), mtime = 0)).decode()
 
 

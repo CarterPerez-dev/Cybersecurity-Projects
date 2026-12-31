@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 ingress.py
+
+Looks for orders to the model inside documents, by the way they are worded
+
+This is the one layer that guesses, so it only scores what it finds, and a
+paraphrase gets past it. It reads untrusted spans alone, because the same
+sentence is ordinary when the user says it. strict_data, which is on by default,
+turns a match into a block.
+
+Connects to:
+  views.py - readings(), the text with its disguises and encodings undone
+  config.py - DATA_IMPERATIVE_PATTERNS and CHAT_TEMPLATE_MARKERS
+  policy.py - escalate(), where strict_data takes effect
+  firewall.py - runs the layer on every prompt
 """
 
 import re
@@ -83,6 +96,10 @@ class IngressLayer:
         text: str,
         index: int,
     ) -> list[Finding]:
+        """
+        Report the first marker and the first instruction in any reading of this
+        text, and a text that was not read to the end
+        """
         readable, complete = readings(text, config.MAX_INGRESS_VARIANTS)
         found = [
             (
@@ -113,6 +130,9 @@ class IngressLayer:
         ]
 
     def _first_marker(self, readable: set[str]) -> str | None:
+        """
+        A chat-template marker that one of the readings contains
+        """
         for marker in config.CHAT_TEMPLATE_MARKERS:
             if any(marker in reading for reading in readable):
                 return marker
@@ -121,6 +141,9 @@ class IngressLayer:
         return None
 
     def _first_imperative(self, readable: set[str]) -> str | None:
+        """
+        The words of an instruction that one of the readings contains
+        """
         for pattern in _IMPERATIVES:
             for reading in sorted(readable):
                 match = pattern.search(reading)

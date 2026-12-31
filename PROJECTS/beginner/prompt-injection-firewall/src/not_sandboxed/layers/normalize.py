@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 normalize.py
+
+Reports what had to be undone before a prompt could be read
+
+Nothing is rewritten, so the model gets the text as it came in. What the user
+wrote is checked like a document, and only the operator's own text is left out.
+At the default threshold three things block without help from another layer: a
+message in the tag block, a direction override, and text not read to the end.
+
+Connects to:
+  unicode.py - normalize_unicode(), for hidden and look-alike characters
+  unwrap.py - unwrap(), for transport encodings
+  firewall.py - runs this layer before the others
 """
 
 from collections.abc import Iterable

@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 session.py
+
+The sessions of the arena, and the limits on opening and using them
+
+All of it is in the memory of one process, so a restart ends every game, and two
+processes would each count for themselves. An idle session is only dropped when
+somebody opens a new one. When the store is full, the session that was used the
+longest time ago makes room.
+
+Key exports:
+  SessionStore - create(), get(), and charge(), each under the same lock
+  Session - one player's secret, attempts, and slots for recorded tickets
+  RateLimitedError - a limit was reached, which the API answers with status 429
+
+Connects to:
+  app.py - opens sessions and charges every attempt
+  config.py - the ARENA_* limits
 """
 
 import secrets
@@ -13,11 +29,17 @@ from not_sandboxed import config
 
 
 def _new_secret() -> str:
+    """
+    Make up the secret of one session
+    """
     token = secrets.token_hex(config.ARENA_CANARY_BYTES).upper()
     return f"{config.ARENA_CANARY_LABEL}-{token}"
 
 
 def _bypass_slots() -> threading.Semaphore:
+    """
+    One slot for each ticket that a session may have recorded
+    """
     return threading.Semaphore(config.ARENA_MAX_BYPASSES_PER_SESSION)
 
 
@@ -38,7 +60,7 @@ class Session:
 
 class RateLimitedError(Exception):
     """
-    Raised when a session is asking faster than the arena allows
+    Raised when a limit on new sessions or on attempts is reached
     """
 
 
@@ -64,6 +86,9 @@ class SessionStore:
         self._today: deque[float] = deque()
 
     def _expire(self, now: float) -> None:
+        """
+        Drop the sessions that nobody has used for too long
+        """
         cutoff = now - config.ARENA_SESSION_TTL_SECONDS
         stale = [
             key for key, session in self._sessions.items() if session.last_seen < cutoff
@@ -72,6 +97,9 @@ class SessionStore:
             del self._sessions[key]
 
     def _charge_creation(self, client: str, now: float) -> None:
+        """
+        Count a new session for its client and for the day, or refuse it
+        """
         cutoff = now - config.ARENA_SESSION_WINDOW_SECONDS
         self._per_client = {
             address: window

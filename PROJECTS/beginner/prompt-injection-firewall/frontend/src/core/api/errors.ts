@@ -1,7 +1,24 @@
-/**
- * ©AngelaMos | 2025
- * errors.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// errors.ts
+//
+// Error of a failed request, with a code and a text for the user
+//
+// The code follows from the status, and without an answer it is NETWORK_ERROR.
+// The arena page goes by the status and has its own texts in config.ts, so
+// getUserMessage() is only for toasts. The declaration at the end makes
+// ApiError the error type of TanStack Query, but an answer that does not fit
+// its schema still throws a ZodError.
+//
+// Key exports:
+//   ApiError, ApiErrorCode - the error and its codes
+//   transformAxiosError() - makes an ApiError of what Axios throws
+//
+// Connects to:
+//   api.config.ts - sends every failure through transformAxiosError()
+//   query.config.ts - shows getUserMessage() in a toast
+//   index.ts (hooks), index.tsx (arena) - look at the status
+// ===================
 
 import type { AxiosError } from 'axios'
 

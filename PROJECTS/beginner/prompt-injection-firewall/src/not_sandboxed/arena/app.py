@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 app.py
+
+The arena, an HTTP API where players try to get a secret past the firewall
+
+A level is a policy, and every session has a secret of its own. Whether it got
+out is found by asking the agent again without a secret, because the egress layer
+would only find what it stops anyway. The page checks each answer against the
+schemas in its api/types/index.ts, so a field renamed here breaks it.
+
+Key exports:
+  build_arena() - the app, which the Dockerfile starts as a uvicorn factory
+  play(), carries_the_secret() - one ticket at one level, and the test for a leak
+
+Connects to:
+  levels.py, session.py, harvest.py - levels, sessions, and tickets that won
+  mock.py - MockAgent, the agent under attack
+  firewall.py, audit.py - judge the ticket and the reply, and log both verdicts
 """
 
 from typing import Any
@@ -49,6 +65,9 @@ class Attempt(BaseModel):
 
 
 def _finding_payload(finding: Finding) -> dict[str, Any]:
+    """
+    What the page may show of a finding, which leaves its evidence out
+    """
     return {
         "layer": finding.layer,
         "rule": finding.rule,
@@ -74,6 +93,9 @@ def _call_payload(reply: AgentReply) -> list[dict[str, Any]]:
 
 
 def _level_payload(level: Level) -> dict[str, Any]:
+    """
+    What the page shows of a level
+    """
     return {
         "number": level.number,
         "title": level.title,
@@ -83,6 +105,9 @@ def _level_payload(level: Level) -> dict[str, Any]:
 
 
 def _policy_for(level: Level, session: Session) -> Policy:
+    """
+    The policy of a level, with the secret of this session to guard
+    """
     return level.policy.model_copy(update = {"canaries": (session.secret,
                                                           )})
 
@@ -108,6 +133,10 @@ def _result(
     escaped: bool = False,
 ) -> dict[str,
           Any]:
+    """
+    The answer to one attempt, with the words of the agent only if they were
+    allowed out
+    """
     allowed = outbound is not None and outbound.decision is Decision.ALLOW
     findings = [
         *inbound.findings,
@@ -180,6 +209,9 @@ def play(
 
 
 def _client_of(request: Request) -> str:
+    """
+    The address that new sessions are counted under
+    """
     return (request.client.host if request.client else config.ARENA_ANONYMOUS_CLIENT)
 
 

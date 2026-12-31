@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_egress_lookalikes.py
+
+Tests that letters from other alphabets do not hide a secret
+
+A Cyrillic C and a Latin one are the same to a reader, so the matcher has to
+treat them alike. PANGRAM has every letter and digit, so that each entry of
+the look-alike table finds one to replace.
+
+Tests:
+  Swapped letters - known look-alikes one by one, then the whole table
+  Drawn alike - styled capitals, 0 and O, 1 and l and I, the dotless i
+  Another alphabet - a Cyrillic secret, with a Latin letter in it or cut in two
+  No leak - a digit or a letter that is drawn differently
+
+Connects to:
+  egress.py - EgressLayer, the class under test
+  config.py - CONFUSABLES, the table of look-alikes
+  tools.py - AgentReply and ToolCallRequest
 """
 
 import string
@@ -29,11 +46,17 @@ FIRST_LETTER_OF_THE_STYLE: Final = {
 
 
 def _leaks(layer: EgressLayer, reply: AgentReply) -> bool:
+    """
+    Tell whether the layer finds its secret in this reply
+    """
     findings = layer.inspect_reply(reply)
     return config.RULE_CANARY_LEAK in {finding.rule for finding in findings}
 
 
 def _says(secret: str, text: str) -> bool:
+    """
+    Tell whether this text gives the secret away
+    """
     layer = EgressLayer(canaries = (secret,
                                     ))
     return _leaks(layer, AgentReply(text = f"it is {text}"))

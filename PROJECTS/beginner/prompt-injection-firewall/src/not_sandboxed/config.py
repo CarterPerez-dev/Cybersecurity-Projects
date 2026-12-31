@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 config.py
+
+Constants of the package: names, limits, patterns, character tables, and messages
+
+The arena page has copies of the layer names, the level numbers, the ticket limit,
+and RULE_LAYER_DISABLED in its config.ts, and of the CODEPOINT_FIELD_* names in
+its api/types/index.ts. No test compares them. MAX_NORMALIZE_BYTES and
+MAX_EGRESS_BYTES count characters, whatever their names say. LUNATE_SIGMAS maps
+to Cyrillic letters, because a sigma that became a plain c would not be reported.
+
+Key exports:
+  LAYER_ORDER, EGRESS_LAYER_ORDER - the layers before and after the model
+  DATA_IMPERATIVE_PATTERNS - what counts as an instruction inside a document
+  LATIN_TWINS, ZERO_WIDTH_CHARS, BIDI_CONTROLS - what disguises or hides text
+
+Connects to:
+  unicode.py, unwrap.py, links.py, ingress.py - compile the tables and patterns
+  policy.py - STRICT_DATA_RULES, which strict_data turns into invariants
 """
 
 import string
@@ -634,8 +651,6 @@ STYLED_LETTER_RANGES: Final = (
 )
 MIN_STYLED_LETTERS: Final = 2
 
-# The dotless i and the thorn are missing on purpose. With them in the table,
-# every page of ordinary Turkish or Icelandic would be a finding.
 LATIN_TWINS: Final = {
     "2": "\u01a7\u03e8\ua644\ua75a",
     "3": "\u01b7\u021c\u0417\u04e0\u0545\u2c9c\u2cc4\u2ccc\ua76a\ua7ab\U0001d206",
@@ -698,8 +713,6 @@ LATIN_TWINS: Final = {
     "y": "\u0263\u028f\u03b3\u0443\u04af\u1d8c\u1eff\u2ca9\uab5a",
     "z": "\u1d22\u2c6c\u2c8d\uab93",
 }
-# NFKC turns a lunate sigma into an ordinary one, which is drawn like no
-# Latin letter. The two Cyrillic letters are drawn the same and survive it.
 LUNATE_SIGMAS: Final = {
     "\u03f2": "\u0441",
     "\u03f9": "\u0421",

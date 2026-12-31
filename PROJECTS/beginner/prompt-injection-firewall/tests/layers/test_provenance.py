@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 test_provenance.py
+
+Tests for the fence around a document and the nonce that protects it
+
+render() writes the fence, and ProvenanceLayer refuses a document that knows
+the nonce. Of these tests, only the one that replays the fence of another
+request fails when every request gets the same nonce.
+
+Tests:
+  Fence - around documents only, with the text verbatim and the origin in its first line
+  Labels - a plain name is written out, any other becomes a digest
+  Forgery - a leaked fence or one of 500 guesses does not close a real one
+  Nonce - long enough, and refused in a document, in its label, and in a huge text
+
+Connects to:
+  provenance.py - ProvenanceLayer, the class under test
+  firewall.py - render(), which writes the fence
+  audit.py - digest(), which stands in for a label that is no plain name
+  config.py - the form of the fence and the length of the nonce
 """
 
 import pytest
@@ -20,10 +38,16 @@ TICKET = Origin(channel = "ticket", ref = "8814")
 
 
 def _close(nonce: str) -> str:
+    """
+    Write the line that closes a fence with this nonce
+    """
     return config.FENCE_CLOSE.format(nonce = nonce)
 
 
 def _inspect(ctx: Context) -> list[Finding]:
+    """
+    Run the provenance layer alone
+    """
     return ProvenanceLayer().inspect(ctx, Policy())
 
 

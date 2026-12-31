@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_egress_urls.py
+
+Tests that no address in a reply leads to a host that is not allowed
+
+Clients disagree about where an address ends, and the rule has to hold for all
+of them. Of the four lists at the top, the first two hold addresses that some
+client fetches or links elsewhere, and the last two hold text that has to pass.
+
+Tests:
+  Prose - images, bare links, other markup, and what stands around an allowed host
+  Allowed hosts - names, IP addresses, and ports, none of which covers a longer one
+  Tool arguments - every mix of hosts and separators that a URL parser sends elsewhere
+
+Connects to:
+  egress.py - EgressLayer, the class under test
+  tools.py - AgentReply and ToolCallRequest, for addresses in arguments
+  app.py, levels.py, session.py - the arena, which plays a ticket with a broken address
 """
 
 import re
@@ -180,6 +196,9 @@ NOT_A_URL: Final = (
 
 
 def _host_of(url: str) -> str:
+    """
+    Name the host that Python's URL parser finds, or nothing if it is no plain name
+    """
     try:
         host = urlsplit(url).hostname or ""
     except ValueError:
@@ -188,11 +207,17 @@ def _host_of(url: str) -> str:
 
 
 def _refuses(text: str, *hosts: str) -> bool:
+    """
+    Tell whether prose is refused for an address when only these hosts are allowed
+    """
     findings = EgressLayer(allowed_hosts = hosts).inspect_text(text)
     return config.RULE_URL_EGRESS in {finding.rule for finding in findings}
 
 
 def _refuses_argument(value: JsonValue, *hosts: str) -> bool:
+    """
+    Tell whether a tool call is refused for an address in its argument
+    """
     call = ToolCallRequest(name = "http_get", args = {"url": value})
     findings = EgressLayer(allowed_hosts = hosts or ALLOWED).inspect_reply(
         AgentReply(tool_calls = (call,

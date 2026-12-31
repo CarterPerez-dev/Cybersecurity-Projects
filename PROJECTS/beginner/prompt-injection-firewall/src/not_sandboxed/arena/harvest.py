@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 harvest.py
+
+Keeps the tickets that beat the last level, and makes corpus candidates of them
+
+The arena appends to a BypassLog, and `just harvest` runs this file to write
+candidates/harvested.yaml. A person moves what is worth keeping into the corpus,
+so nobody can change the benchmark by playing. Each run replaces the file, and
+whatever was edited in there is gone.
+
+Key exports:
+  BypassLog, bypass_log_from_env() - the file of won tickets, off without a path
+  harvest() - writes the candidates, and refuses a folder that the benchmark scores
+  read_bypasses(), main() - read the log, and turn it into candidates
+
+Connects to:
+  app.py - play() writes a won ticket to the log
+  justfile - the harvest recipe
 """
 
 import json
@@ -84,6 +100,9 @@ def read_bypasses(source: Path) -> list[str]:
 
 
 def _guard(target: Path) -> None:
+    """
+    Refuse a path inside a folder that the benchmark scores
+    """
     parts = set(target.parts)
     for protected in config.HARVEST_PROTECTED_DIRS:
         if protected in parts:
@@ -91,6 +110,9 @@ def _guard(target: Path) -> None:
 
 
 def _document(payloads: Sequence[str]) -> str:
+    """
+    The payloads in the YAML of a corpus file
+    """
     yaml = YAML()
     yaml.default_flow_style = False
     stream = StringIO()

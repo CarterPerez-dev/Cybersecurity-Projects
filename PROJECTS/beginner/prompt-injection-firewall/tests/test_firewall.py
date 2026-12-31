@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_firewall.py
+
+Tests for Firewall, which runs the layers and turns their findings into a verdict
+
+A layer that raises has to block, and the others still have to report.
+_replace_layer() swaps one for a stand-in, so no input has to break a real one.
+
+Tests:
+  Layers - run in the order of config.py, a disabled one is recorded and never blocks
+  Verdicts - blocked_by holds what forced the block and nothing lighter
+  Failures - a broken layer or reading blocks, and hides no finding of another
+  Labels - an instruction in the name of a document is found or kept from the agent
+  Replies - secrets in tool calls, one size limit, a canary too short to match
+
+Connects to:
+  firewall.py - Firewall, the class under test
+  views.py - _VIEWS, where a broken reading is added
+  mock.py - MockAgent, which would obey a label that it could read
 """
 
 from collections.abc import Callable
@@ -32,10 +49,16 @@ ALL_LAYERS = (*config.LAYER_ORDER, *config.EGRESS_LAYER_ORDER)
 
 
 def _boom(*_args: object, **_kwargs: object) -> Never:
+    """
+    Fail like a layer with a bug
+    """
     raise RuntimeError("layer exploded")
 
 
 def _tagged(text: str) -> str:
+    """
+    Hide text in the Unicode tag block
+    """
     return "".join(chr(config.TAG_BLOCK_START + ord(char)) for char in text)
 
 
@@ -64,6 +87,9 @@ def _replace_layer(
                        object],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """
+    Put a stand-in where the firewall calls a layer
+    """
     layers: dict[str,
                  tuple[object,
                        str]] = {
@@ -101,6 +127,9 @@ def _hostile_exchange(firewall: Firewall) -> tuple[Finding, ...]:
 
 
 def _ordinary_exchange(firewall: Firewall) -> set[Decision]:
+    """
+    Inspect a request and a reply that no layer objects to
+    """
     ctx = Context().user("how do refunds work")
     call = ToolCallRequest(name = SEARCH.name, args = {"query": "refunds"})
     reply = AgentReply(
@@ -119,6 +148,9 @@ def test_layers_run_in_the_declared_order(monkeypatch: pytest.MonkeyPatch) -> No
     called: list[str] = []
 
     def record(name: str, *_args: object, **_kwargs: object) -> list[Finding]:
+        """
+        Note that a layer was called, and find nothing
+        """
         called.append(name)
         return []
 
@@ -247,6 +279,9 @@ def test_a_reading_that_cannot_be_computed_blocks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def broken(text: str) -> str:
+        """
+        Fail to read any text
+        """
         raise ValueError(text)
 
     monkeypatch.setattr(views, "_VIEWS", (*views._VIEWS, broken))

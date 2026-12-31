@@ -1,6 +1,24 @@
 // ===================
 // © AngelaMos | 2026
 // config.ts
+//
+// Fixed values of the arena page: paths, cache times, limits and texts
+//
+// Much of this repeats the backend, and no test compares the two: the paths of
+// the API, the names of layers, severities and decisions, the numbers of the
+// levels, the ticket limit and the rule layer-disabled.
+//
+// Key exports:
+//   API_ENDPOINTS, QUERY_KEYS, QUERY_CONFIG - what to load, and how to keep it
+//   LAYER_ORDER, DECISION, SEVERITY_WEIGHT, ARENA - repeated from the backend
+//   CODEPOINT_CLASSES - hidden characters, until the server has sent its ranges
+//   COPY - texts of the page, also for a 404, a 413 and a 429
+//
+// Connects to:
+//   app.py, config.py, verdict.py - have the values that are repeated here
+//   test_arena.py - compares CODEPOINT_CLASSES with the ranges of the backend
+//   index.ts (hooks), query.config.ts - load data with these settings
+//   index.tsx (arena), shell.tsx - show the texts
 // ===================
 
 export const API_ENDPOINTS = {
@@ -95,11 +113,6 @@ export const NUMERAL_PAD = 2
 
 export const SESSION_ID_HEAD = 8
 
-// The firewall is the source of truth for these ranges and serves them
-// from /api/codepoints. What follows is only the pre-fetch fallback,
-// and it is kept identical to the backend tuples on purpose: two
-// independent definitions of "invisible" means the panel a player
-// reads and the layer that enforces disagree.
 export const CODEPOINT_CLASSES = {
   TAG: [[0xe0000, 0xe007f]],
   BIDI: [

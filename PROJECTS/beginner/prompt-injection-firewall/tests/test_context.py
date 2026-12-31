@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_context.py
+
+Tests for Context, where taint follows from what was added
+
+A caller can neither set taint nor clear it. Adding a document taints the
+context, and nothing takes that back. The nonce of a context stays the same
+while it is built, and no other context has it.
+
+Tests:
+  Span - a document needs an origin, no other span may have one, none can change
+  Taint - set by data(), not lifted by a later turn of the user
+  Builder - every step returns a new context and leaves the old one as it was
+  Nonce - kept while building, different in every context
+
+Connects to:
+  context.py - Context, Span, Origin, and Trust, the classes under test
 """
 
 import pytest

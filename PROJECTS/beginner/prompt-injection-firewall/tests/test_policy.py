@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_policy.py
+
+Tests for how findings become a decision
+
+An invariant always blocks, a scored finding blocks from the threshold on,
+and a notice never does. strict_data makes an invariant of an instruction
+that stands in a document.
+
+Tests:
+  decide() - invariants, both sides of the threshold, notices, nothing found
+  escalate() - an instruction in a document, an unrelated rule, a lenient policy
+  Severity - the levels are in order
+
+Connects to:
+  policy.py - Policy, decide(), and escalate(), the code under test
+  verdict.py - Finding, Severity, and Decision
+  config.py - the rule names
 """
 
 from not_sandboxed import config
@@ -13,6 +29,9 @@ def _finding(
     invariant: bool,
     rule: str = "rule",
 ) -> Finding:
+    """
+    Create a finding of which only the weight and the rule matter
+    """
     return Finding(
         layer = "test",
         rule = rule,

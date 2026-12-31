@@ -1,5 +1,17 @@
+// ===================
 // ©AngelaMos | 2025
 // stylelint.config.js
+//
+// Rules of Stylelint for the SCSS files
+//
+// They extend the standard rules for SCSS. A class name is in BEM, which allows
+// names like .level-plate, or in camelCase. Only _reset.scss and _fonts.scss
+// may use !important, and neither does.
+//
+// Connects to:
+//   package.json - lint:scss checks all SCSS files with these rules
+//   _reset.scss, _fonts.scss - are the exceptions under overrides
+// ===================
 
 /** @type {import('stylelint').Config} */
 export default {

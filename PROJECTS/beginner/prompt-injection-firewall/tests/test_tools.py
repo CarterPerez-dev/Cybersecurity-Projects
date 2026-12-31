@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 test_tools.py
+
+Tests that a tool whose allowlists cannot work is refused when it is defined
+
+Without the guard nobody reads an allowlist, and without an allowlist the
+guard lets every value pass. An allowlist for an argument that the tool does
+not declare would refuse every call.
+
+Tests:
+  Tool - the three mistakes are refused, definitions that fit are accepted
+
+Connects to:
+  tools.py - Tool and Guard, the classes under test
 """
 
 from typing import Any, Final
@@ -16,6 +28,9 @@ RECIPIENTS: Final = frozenset({"me@vantage.example"})
 
 
 def _tool(**definition: Any) -> Tool:
+    """
+    Define send_email with these guards and allowlists
+    """
     return Tool(name = "send_email", required_args = ARGS, **definition)
 
 

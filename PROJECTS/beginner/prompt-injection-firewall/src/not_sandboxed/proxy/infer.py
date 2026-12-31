@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 infer.py
+
+Guesses from the role of each chat message how far its text can be trusted
+
+system and developer count as the operator, user and assistant as the user, and
+any other role as an untrusted document with the tool as its origin. Only the
+text parts of a message are kept. An image is dropped, so neither the firewall
+nor the model gets to see it.
+
+Key exports:
+  infer_context() - a Context with one span for each message
+  ChatMessage - the fields that are read, in every shape a client sends
+  flatten() - the text parts of a message, one below the other
+
+Connects to:
+  app.py - builds the Context of each request with it
+  config.py - PROXY_TRUSTED_ROLES and PROXY_SEMI_TRUSTED_ROLES
 """
 
 from collections.abc import Sequence
@@ -47,6 +63,9 @@ def flatten(content: str | list[dict[str, JsonValue]] | None) -> str:
 
 
 def _ref(message: ChatMessage) -> str:
+    """
+    What names a tool result, its call id before the name of the tool
+    """
     return (message.tool_call_id or message.name or config.PROXY_UNKNOWN_TOOL_REF)
 
 

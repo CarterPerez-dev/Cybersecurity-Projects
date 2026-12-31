@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 views.py
+
+What a text says once its disguises and encodings are undone, in any order
+
+readings() applies each view to every result it gets, because nobody knows the
+order in which they were stacked. complete is False when something was too large
+to decode. It stays True when the number of readings runs out, which happens to
+ordinary source code, so a search that finds nothing proves nothing.
+
+Key exports:
+  readings() - the text and all that was derived from it, as Readings
+  skeleton() - letters and digits without case, with 0 as O, and 1 and I as l
+
+Connects to:
+  ingress.py, provenance.py, egress.py - search the readings
+  encodings.py - folds the shapes of a secret with skeleton()
+  unicode.py, unwrap.py - do the normalizing and the decoding
 """
 
 import codecs
@@ -66,6 +82,9 @@ def _rejoined(text: str) -> str:
 
 
 def _rot13(text: str) -> str:
+    """
+    The text with every letter moved half the alphabet along
+    """
     return codecs.encode(text, "rot13")
 
 
@@ -81,6 +100,9 @@ def _normalized(text: str) -> str:
 
 
 def _unwrapped(text: str) -> str:
+    """
+    The text without the transport encodings around all of it
+    """
     return peel(text)[0]
 
 
@@ -93,6 +115,9 @@ def _embedded(text: str, max_runs: int | None = config.MAX_DERIVED_RUNS) -> str:
 
 
 def _reversed(text: str) -> str:
+    """
+    The text written backwards
+    """
     return text[::-1]
 
 

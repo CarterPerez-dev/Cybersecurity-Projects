@@ -1,6 +1,17 @@
 // ===================
 // © AngelaMos | 2026
 // census.test.ts
+//
+// Tests for the census of hidden characters, with the ranges it begins with
+//
+// Tests:
+//   Characters of all three kinds are counted: tag, bidi and zero width
+//   Characters right next to a range are not, nor is an emoji of one character
+//   A hidden character gets its mark, and the text on both sides gets none
+//
+// Connects to:
+//   census.ts - the code under test
+//   config.ts - CENSUS_MARKS has the mark for each kind
 // ===================
 
 import { describe, expect, it } from 'vitest'

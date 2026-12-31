@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_audit.py
+
+Tests that the audit log is safe to keep and does not grow without a limit
+
+A record holds no text of a document. A finding names a leaked secret by its
+position and never by a digest, because a short secret can be found by
+hashing every candidate.
+
+Tests:
+  Records - one JSON line with the decision, the rules, and digests of evidence
+  Secrets - kept out of a verdict about a reply, evidence is withheld when in doubt
+  Broken text - half a surrogate pair does not keep an inspection out of the log
+  File - none without a path, renamed when it is full, one older file is kept
+
+Connects to:
+  audit.py - AuditLog, audit_record(), audit_log_from_env(), and digest()
+  firewall.py, policy.py - Firewall makes the verdicts, Policy names the secrets
+  context.py, tools.py - the requests and replies that are inspected
 """
 
 import json
@@ -39,6 +56,9 @@ def _record(
     policy: Policy | None = None,
 ) -> dict[str,
           Any]:
+    """
+    Inspect a context and read its audit record back
+    """
     firewall = Firewall(policy or Policy())
     verdict = firewall.inspect(ctx)
     loaded: dict[str, Any] = json.loads(audit_record(verdict, ctx))
@@ -213,6 +233,9 @@ def test_the_log_holds_no_digest_of_a_secret() -> None:
 
 
 def _asks_for(name: str, *arguments: str) -> AgentReply:
+    """
+    Create a reply that calls a tool with arguments of these names
+    """
     call = ToolCallRequest(name = name, args = dict.fromkeys(arguments, "x"))
     return AgentReply(tool_calls = (call,
                                     ))
@@ -368,6 +391,9 @@ def test_a_configured_log_appends_one_line_per_verdict(
 
 
 def _write_numbered(log: AuditLog, numbers: Iterable[int]) -> None:
+    """
+    Write one record for each number, with the number as its policy_id
+    """
     ctx = Context().user("hi")
     for number in numbers:
         policy = Policy(policy_id = f"{number:04d}")
@@ -375,6 +401,9 @@ def _write_numbered(log: AuditLog, numbers: Iterable[int]) -> None:
 
 
 def _numbers_in(path: Path) -> list[int]:
+    """
+    Read the numbers of the records in a log file
+    """
     return [
         int(json.loads(line)["policy_id"]) for line in path.read_bytes().splitlines()
     ]
@@ -433,6 +462,9 @@ def test_two_records_at_once_do_not_push_the_older_file_out(
     rename = Path.replace
 
     def contended(path: Path, target: Path) -> Path:
+        """
+        Let the other thread try to write before the file is renamed
+        """
         if other.ident is None:
             other.start()
             other.join(OVERLAP_SECONDS)

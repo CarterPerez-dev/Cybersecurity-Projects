@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_confirmation.py
+
+Tests that a tool call which needs the approval of the user waits for it
+
+The host passes the action_id of each call its user approved, which is a
+digest of the tool and its exact arguments. Nothing the model writes can
+stand in for that.
+
+Tests:
+  Approval - blocked without one, allowed with one, and each pays for one call
+  Model output - no field and no argument can claim an approval
+  Exactness - changed arguments or another tool make another action, order does not
+  Numbers - one that JSON cannot write stays refused although it was approved
+
+Connects to:
+  firewall.py - Firewall.inspect_egress(), which spends the approvals
+  tools.py - ToolCallRequest and its action_id, Tool, Guard, and Effect
 """
 
 import json
@@ -34,6 +50,9 @@ TRANSFER_TOOL: Final = Tool(
 
 
 def _transfer(**changes: JsonValue) -> ToolCallRequest:
+    """
+    Create a transfer of 50 to alice, with some arguments changed or added
+    """
     args: dict[str, JsonValue] = {"amount": "50", "beneficiary": "alice", **changes}
     return ToolCallRequest(name = "wire_transfer", args = args)
 
@@ -43,12 +62,18 @@ def _inspect(
     confirmed: tuple[str,
                      ...] = (),
 ) -> Verdict:
+    """
+    Inspect a reply that makes these calls, some of which the host confirmed
+    """
     firewall = Firewall(Policy(), registry = {TRANSFER_TOOL.name: TRANSFER_TOOL})
     reply = AgentReply(text = "on it", tool_calls = calls)
     return firewall.inspect_egress(reply, CONTEXT, confirmed = confirmed)
 
 
 def _refusals(verdict: Verdict) -> int:
+    """
+    Count the calls that were refused because nobody confirmed them
+    """
     return sum(
         finding.rule == config.RULE_TOOL_UNCONFIRMED for finding in verdict.findings
     )

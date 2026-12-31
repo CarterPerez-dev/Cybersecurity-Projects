@@ -1,6 +1,8 @@
 // ===================
 // © AngelaMos | 2025
 // index.ts
+//
+// Re-exports the client, the errors and the query client as @/core/api
 // ===================
 
 export * from './api.config'
