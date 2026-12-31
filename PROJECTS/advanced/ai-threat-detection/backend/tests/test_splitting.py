@@ -7,11 +7,11 @@ oversampling for imbalanced datasets
 
 Validates TrainingSplit dataclass return, 70/15/15 split
 proportions within tolerance, stratified class distribution
-preservation in val/test sets, SMOTE minority ratio near
-target strategy (0.3), val/test sizes unaffected by SMOTE,
-X_normal_train containing only class-0 rows, small dataset
-(50 samples) success, single-class ValueError, and SMOTE
-skip when minority count is below k_neighbors threshold
+preservation in val/test sets, a minority ratio of at least
+0.25 after SMOTE, val/test sizes unaffected by SMOTE, the
+number of rows in X_normal_train, small dataset (50 samples)
+success, single-class ValueError, and SMOTE skip when
+minority count is below k_neighbors threshold
 
 Connects to:
   ml/splitting - prepare_training_data, TrainingSplit
@@ -88,7 +88,7 @@ class TestPrepareTrainingData:
 
     def test_smote_increases_minority(self) -> None:
         """
-        SMOTE brings minority ratio near strategy
+        The minority ratio is at least 0.25 after SMOTE
         """
         X, y = _make_dataset()
         result = prepare_training_data(
@@ -119,7 +119,7 @@ class TestPrepareTrainingData:
         self,
     ) -> None:
         """
-        X_normal_train has only class-0 rows
+        X_normal_train is about as long as the normal part of the training set
         """
         X, y = _make_dataset()
         result = prepare_training_data(X, y)

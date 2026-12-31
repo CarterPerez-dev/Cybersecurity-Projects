@@ -13,8 +13,8 @@
 // a live AlertFeed capped at 360px, and two RankedList
 // panels for top source IPs and most attacked paths. Shows
 // a WebSocket connection error banner when present, and a
-// LoadError as long as there are no statistics to show.
-// Connects to api/hooks/useStats, api/hooks/useModels,
+// LoadError if loading failed and there are no statistics to
+// show. Connects to api/hooks/useStats, api/hooks/useModels,
 // api/hooks/useAlerts, components/alert-feed,
 // components/load-error, components/stat-card
 // ===================

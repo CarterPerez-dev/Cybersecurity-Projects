@@ -83,7 +83,7 @@ def _make_entry(
     user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
 ) -> ParsedLogEntry:
     """
-    Build a ParsedLogEntry with sensible defaults for testing.
+    Build a ParsedLogEntry with sensible defaults for testing
     """
     if timestamp is None:
         timestamp = datetime(2026, 2, 11, 14, 30, 0, tzinfo = UTC)
@@ -104,7 +104,7 @@ def _make_entry(
 
 def test_extract_returns_all_23_feature_keys() -> None:
     """
-    Feature dict contains exactly the 23 per-request keys.
+    Feature dict contains exactly the 23 per-request keys
     """
     features = extract_request_features(_make_entry())
     assert set(features.keys()) == FEATURE_KEYS
@@ -112,7 +112,7 @@ def test_extract_returns_all_23_feature_keys() -> None:
 
 def test_path_depth() -> None:
     """
-    Path depth counts non-empty segments between slashes.
+    Path depth counts non-empty segments between slashes
     """
     assert extract_request_features(_make_entry(path = "/"))["path_depth"] == 0
     assert extract_request_features(_make_entry(path = "/api"))["path_depth"] == 1
@@ -122,7 +122,7 @@ def test_path_depth() -> None:
 
 def test_path_entropy_high_vs_low() -> None:
     """
-    Random-character paths have higher entropy than simple paths.
+    Random-character paths have higher entropy than simple paths
     """
     low = extract_request_features(_make_entry(path = "/index.html"))["path_entropy"]
     high = extract_request_features(_make_entry(path = "/x8Kp2mQz7wR4vL1n")
@@ -132,7 +132,7 @@ def test_path_entropy_high_vs_low() -> None:
 
 def test_query_string_features() -> None:
     """
-    Query param count and length are extracted correctly.
+    Query param count and length are extracted correctly
     """
     features = extract_request_features(
         _make_entry(query_string = "page=1&sort=name&limit=50")
@@ -147,7 +147,7 @@ def test_query_string_features() -> None:
 
 def test_url_encoding_detection() -> None:
     """
-    Percent-encoded sequences are detected in path and query.
+    Percent-encoded sequences in the query are detected
     """
     encoded = extract_request_features(
         _make_entry(path = "/search",
@@ -164,7 +164,7 @@ def test_url_encoding_detection() -> None:
 
 def test_double_encoding_detection() -> None:
     """
-    Double-encoded sequences like %2527 are flagged.
+    Double-encoded sequences like %2527 are flagged
     """
     double = extract_request_features(_make_entry(path = "/path%2527trick"))
     assert double["has_double_encoding"] is True
@@ -175,7 +175,7 @@ def test_double_encoding_detection() -> None:
 
 def test_status_class() -> None:
     """
-    Status class groups status codes into Nxx buckets.
+    Status class groups status codes into Nxx buckets
     """
     assert extract_request_features(_make_entry(status_code = 200)
                                     )["status_class"] == "2xx"
@@ -187,7 +187,7 @@ def test_status_class() -> None:
 
 def test_temporal_features() -> None:
     """
-    Hour, day of week, and weekend flag derived from timestamp.
+    Hour, day of week, and weekend flag derived from timestamp
     """
     wednesday_2pm = datetime(2026, 2, 11, 14, 0, 0, tzinfo = UTC)
     features = extract_request_features(_make_entry(timestamp = wednesday_2pm))
@@ -204,7 +204,7 @@ def test_temporal_features() -> None:
 
 def test_ua_bot_detection() -> None:
     """
-    Known bot user agents are flagged.
+    Known bot user agents are flagged
     """
     bot = extract_request_features(
         _make_entry(
@@ -222,7 +222,7 @@ def test_ua_bot_detection() -> None:
 
 def test_ua_scanner_detection() -> None:
     """
-    Known vulnerability scanner user agents are flagged.
+    Known vulnerability scanner user agents are flagged
     """
     nikto = extract_request_features(
         _make_entry(user_agent = "Mozilla/5.00 (Nikto/2.1.6)")
@@ -235,7 +235,7 @@ def test_ua_scanner_detection() -> None:
 
 def test_attack_pattern_detection() -> None:
     """
-    SQLi, XSS, and path traversal patterns in paths are detected.
+    SQLi and XSS in the query and path traversal in the path are detected
     """
     sqli = extract_request_features(
         _make_entry(path = "/users",
@@ -258,7 +258,7 @@ def test_attack_pattern_detection() -> None:
 
 def test_special_char_ratio() -> None:
     """
-    Paths with many non-alphanumeric characters have higher ratios.
+    Paths with many non-alphanumeric characters have higher ratios
     """
     clean = extract_request_features(_make_entry(path = "/api/users")
                                      )["special_char_ratio"]
@@ -272,7 +272,7 @@ def test_special_char_ratio() -> None:
 
 def test_private_ip_detection() -> None:
     """
-    RFC 1918 and loopback addresses are classified as private.
+    RFC 1918 and loopback addresses are classified as private
     """
     assert extract_request_features(_make_entry(ip = "192.168.1.1")
                                     )["is_private_ip"] is True
@@ -286,7 +286,7 @@ def test_private_ip_detection() -> None:
 
 def test_file_extension() -> None:
     """
-    File extension is extracted from the path.
+    File extension is extracted from the path
     """
     assert extract_request_features(_make_entry(path = "/style.css")
                                     )["file_extension"] == ".css"
@@ -297,7 +297,7 @@ def test_file_extension() -> None:
 
 def test_country_code_passthrough() -> None:
     """
-    Country code is passed through from the caller.
+    Country code is passed through from the caller
     """
     features = extract_request_features(_make_entry(), country_code = "US")
     assert features["country_code"] == "US"
@@ -325,7 +325,7 @@ AGGREGATOR_KEYS = {
 @pytest.fixture
 async def aggregator():
     """
-    WindowAggregator backed by an in-memory fake Redis.
+    WindowAggregator backed by an in-memory fake Redis
     """
     redis = fakeredis.aioredis.FakeRedis(decode_responses = True)
     yield WindowAggregator(redis)
@@ -346,7 +346,7 @@ async def _record(
 ) -> dict[str,
           float]:
     """
-    Shorthand for record_and_aggregate with sensible defaults.
+    Shorthand for record_and_aggregate with sensible defaults
     """
     return await agg.record_and_aggregate(
         ip = ip,
@@ -364,7 +364,7 @@ async def _record(
 @pytest.mark.asyncio
 async def test_aggregator_single_request(aggregator) -> None:
     """
-    A single request yields count of 1.
+    A single request yields count of 1
     """
     result = await _record(aggregator)
     assert set(result.keys()) == AGGREGATOR_KEYS
@@ -376,7 +376,7 @@ async def test_aggregator_single_request(aggregator) -> None:
 @pytest.mark.asyncio
 async def test_aggregator_ten_requests(aggregator) -> None:
     """
-    Ten requests within 30 seconds all count in the 1-minute window.
+    Ten requests within 30 seconds all count in the 1-minute window
     """
     now = time.time()
     result = None
@@ -393,7 +393,7 @@ async def test_aggregator_ten_requests(aggregator) -> None:
 @pytest.mark.asyncio
 async def test_aggregator_error_rate(aggregator) -> None:
     """
-    Error rate is the ratio of 4xx/5xx responses.
+    Error rate is the ratio of 4xx/5xx responses
     """
     now = time.time()
     for i in range(8):
@@ -416,7 +416,7 @@ async def test_aggregator_error_rate(aggregator) -> None:
 @pytest.mark.asyncio
 async def test_aggregator_unique_paths(aggregator) -> None:
     """
-    Unique paths counts distinct URL paths in the window.
+    Unique paths counts distinct URL paths in the window
     """
     now = time.time()
     paths = ["/api/users", "/api/posts", "/api/users", "/api/health"]
@@ -435,7 +435,7 @@ async def test_aggregator_unique_paths(aggregator) -> None:
 @pytest.mark.asyncio
 async def test_aggregator_unique_uas(aggregator) -> None:
     """
-    Unique UAs counts distinct user agents in the 10-minute window.
+    Unique UAs counts distinct user agents in the 10-minute window
     """
     now = time.time()
     uas = ["Mozilla/5.0", "curl/8.0", "Mozilla/5.0", "python-httpx/0.28"]
@@ -454,7 +454,7 @@ async def test_aggregator_unique_uas(aggregator) -> None:
 @pytest.mark.asyncio
 async def test_aggregator_ttl_set(aggregator) -> None:
     """
-    All Redis keys are set with a 900-second TTL.
+    The Redis key with a client's requests has a TTL of 900 seconds at most
     """
     await _record(aggregator, ip = "5.5.5.5")
     ttl = await aggregator._redis.ttl("ip:5.5.5.5:requests")
@@ -465,7 +465,7 @@ async def test_aggregator_ttl_set(aggregator) -> None:
 async def test_aggregator_window_boundary(aggregator) -> None:
     """
     Requests outside the 1-minute window are excluded from req_count_1m
-    but still counted in req_count_5m.
+    but still counted in req_count_5m
     """
     now = time.time()
     await _record(
@@ -525,10 +525,16 @@ async def test_aggregator_reads_back_a_bounded_window(
     open_pipeline = aggregator._redis.pipeline
 
     def recording_pipeline() -> object:
+        """
+        Open a pipeline that keeps the replies to its commands
+        """
         pipe = open_pipeline()
         execute = pipe.execute
 
         async def record() -> list[object]:
+            """
+            Send the commands, and keep what comes back
+            """
             replies.extend(await execute())
             return replies
 
@@ -565,7 +571,7 @@ async def test_aggregator_judges_a_busy_client_by_its_latest_requests(
 
 def _full_features() -> dict[str, int | float | bool | str]:
     """
-    Build a complete 35-key feature dict with realistic values.
+    Build a complete 35-key feature dict with realistic values
     """
     return {
         "http_method": "GET",
@@ -608,7 +614,7 @@ def _full_features() -> dict[str, int | float | bool | str]:
 
 def test_encoder_output_shape_and_type() -> None:
     """
-    Encoded vector has exactly 35 float elements.
+    Encoded vector has exactly 35 float elements
     """
     result = encode_for_inference(_full_features())
     assert len(result) == 35
@@ -617,7 +623,7 @@ def test_encoder_output_shape_and_type() -> None:
 
 def test_encoder_method_ordinal() -> None:
     """
-    HTTP methods map to deterministic ordinal indices.
+    HTTP methods map to deterministic ordinal indices
     """
     features = _full_features()
     features["http_method"] = "GET"
@@ -631,7 +637,7 @@ def test_encoder_method_ordinal() -> None:
 
 def test_encoder_status_class_ordinal() -> None:
     """
-    Status classes map to deterministic ordinal indices.
+    Status classes map to deterministic ordinal indices
     """
     features = _full_features()
     features["status_class"] = "4xx"
@@ -642,7 +648,7 @@ def test_encoder_status_class_ordinal() -> None:
 
 def test_encoder_boolean_to_float() -> None:
     """
-    Boolean features encode to 0.0 or 1.0.
+    Boolean features encode to 0.0 or 1.0
     """
     features = _full_features()
     features["is_known_bot"] = True
@@ -654,7 +660,7 @@ def test_encoder_boolean_to_float() -> None:
 
 def test_encoder_numerical_passthrough() -> None:
     """
-    Numerical features pass through as raw float values.
+    Numerical features pass through as raw float values
     """
     features = _full_features()
     vec = encode_for_inference(features)
@@ -665,7 +671,7 @@ def test_encoder_numerical_passthrough() -> None:
 
 def test_encoder_unknown_categorical() -> None:
     """
-    Unknown categorical values fall back to 0.
+    Unknown categorical values fall back to 0
     """
     features = _full_features()
     features["http_method"] = "BREW"

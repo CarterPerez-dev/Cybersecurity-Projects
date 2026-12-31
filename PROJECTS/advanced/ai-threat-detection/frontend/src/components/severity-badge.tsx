@@ -9,7 +9,7 @@
 // lowercasing the severity prop (HIGH, MEDIUM, LOW).
 // Used across the alert feed, threats table, and threat
 // detail modal. Connects to components/alert-feed,
-// components/threat-detail, pages/threats, pages/dashboard
+// components/threat-detail, pages/threats
 // ===================
 
 import styles from './severity-badge.module.scss'

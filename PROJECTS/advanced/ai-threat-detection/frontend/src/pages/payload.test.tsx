@@ -14,7 +14,7 @@
 // and the detail panel has both. The panel also has the
 // location of the client, and next to it a link to whoever
 // published it, which both publishers demand. Connects to
-// pages/threats, pages/dashboard, components/threat-detail,
+// pages/threats, components/threat-detail,
 // components/alert-feed, testing/api
 // ===================
 // @vitest-environment jsdom

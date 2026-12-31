@@ -19,8 +19,8 @@ a Throttle first, which allows each kind of message once per
 LOG_REPEAT_SECONDS
 
 Connects to:
-  config.py               - settings.log_level
-  factory.py              - called first in create_app
+  factory.py              - called first in create_app, with
+                             settings.log_level
   cli/main                - called by the train command
   core/alerts/dispatcher  - logs threat_event fields
   core/ingestion/pipeline - Throttle for failures

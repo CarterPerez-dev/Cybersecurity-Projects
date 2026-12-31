@@ -128,6 +128,9 @@ async def process(
     models = UnsuspiciousModels() if request.param == "hybrid" else None
 
     async def run(lines: Sequence[str]) -> Outcome:
+        """
+        Send the lines through a new pipeline and read what it stored and published
+        """
         async with redis.pubsub() as channel:
             await channel.subscribe(ALERTS_CHANNEL)
             pipeline = Pipeline(

@@ -30,10 +30,13 @@ from ml.train_classifiers import train_isolation_forest, train_random_forest
 
 
 class TestAutoencoderTraining:
+    """
+    Test what the training of the autoencoder returns
+    """
     @pytest.fixture
     def normal_data(self) -> np.ndarray:
         """
-        Three-hundred samples of clipped 35-dimensional float32 data representing normal traffic.
+        Three-hundred samples of clipped 35-dimensional float32 data representing normal traffic
         """
         rng = np.random.default_rng(42)
         return (rng.standard_normal((300,
@@ -42,7 +45,7 @@ class TestAutoencoderTraining:
 
     def test_returns_model_and_threshold(self, normal_data: np.ndarray) -> None:
         """
-        Training returns model, threshold, scaler, and history keys.
+        Training returns model, threshold, scaler, and history keys
         """
         result = train_autoencoder(normal_data, epochs = 5, batch_size = 32)
         assert "model" in result
@@ -52,14 +55,14 @@ class TestAutoencoderTraining:
 
     def test_threshold_is_positive(self, normal_data: np.ndarray) -> None:
         """
-        Computed reconstruction error threshold is a positive value.
+        Computed reconstruction error threshold is a positive value
         """
         result = train_autoencoder(normal_data, epochs = 5, batch_size = 32)
         assert result["threshold"] > 0.0
 
     def test_history_has_train_loss(self, normal_data: np.ndarray) -> None:
         """
-        Training history includes one train_loss entry per epoch.
+        Training history includes one train_loss entry per epoch
         """
         result = train_autoencoder(normal_data, epochs = 5, batch_size = 32)
         assert "train_loss" in result["history"]
@@ -67,7 +70,7 @@ class TestAutoencoderTraining:
 
     def test_custom_percentile(self, normal_data: np.ndarray) -> None:
         """
-        Higher percentile produces a higher or equal reconstruction threshold.
+        Higher percentile produces a higher or equal reconstruction threshold
         """
         result_95 = train_autoencoder(
             normal_data,
@@ -85,17 +88,20 @@ class TestAutoencoderTraining:
 
     def test_model_is_in_eval_mode(self, normal_data: np.ndarray) -> None:
         """
-        Returned model is in eval mode after training completes.
+        Returned model is in eval mode after training completes
         """
         result = train_autoencoder(normal_data, epochs = 3, batch_size = 32)
         assert not result["model"].training
 
 
 class TestRandomForestTraining:
+    """
+    Test what the training of the random forest returns
+    """
     @pytest.fixture
     def labeled_data(self) -> tuple[np.ndarray, np.ndarray]:
         """
-        Four-hundred samples with 300 benign and 100 attack labels.
+        Four-hundred samples with 300 benign and 100 attack labels
         """
         rng = np.random.default_rng(42)
         X = rng.standard_normal((400, 35)).astype(np.float32)
@@ -113,7 +119,7 @@ class TestRandomForestTraining:
                             np.ndarray]
     ) -> None:
         """
-        Training returns model and metrics dict.
+        Training returns model and metrics dict
         """
         X, y = labeled_data
         result = train_random_forest(X, y)
@@ -126,7 +132,7 @@ class TestRandomForestTraining:
                             np.ndarray]
     ) -> None:
         """
-        Trained model exposes predict_proba for probability scoring.
+        Trained model exposes predict_proba for probability scoring
         """
         X, y = labeled_data
         result = train_random_forest(X, y)
@@ -138,7 +144,7 @@ class TestRandomForestTraining:
                             np.ndarray]
     ) -> None:
         """
-        Metrics dict contains f1, pr_auc, accuracy, precision, and recall.
+        Metrics dict contains f1, pr_auc, accuracy, precision, and recall
         """
         X, y = labeled_data
         result = train_random_forest(X, y)
@@ -151,7 +157,7 @@ class TestRandomForestTraining:
                             np.ndarray]
     ) -> None:
         """
-        Predicted probabilities are within the [0, 1] range.
+        Predicted probabilities are within the [0, 1] range
         """
         X, y = labeled_data
         result = train_random_forest(X, y)
@@ -165,7 +171,7 @@ class TestRandomForestTraining:
                             np.ndarray]
     ) -> None:
         """
-        All metric values fall within [0, 1].
+        All metric values fall within [0, 1]
         """
         X, y = labeled_data
         result = train_random_forest(X, y)
@@ -174,31 +180,34 @@ class TestRandomForestTraining:
 
 
 class TestIsolationForestTraining:
+    """
+    Test what the training of the isolation forest returns
+    """
     @pytest.fixture
     def normal_data(self) -> np.ndarray:
         """
-        Two-hundred samples of 35-dimensional standard normal float32 data.
+        Two-hundred samples of 35-dimensional standard normal float32 data
         """
         rng = np.random.default_rng(42)
         return rng.standard_normal((200, 35)).astype(np.float32)
 
     def test_returns_model(self, normal_data: np.ndarray) -> None:
         """
-        Training returns a model key in the result dict.
+        Training returns a model key in the result dict
         """
         result = train_isolation_forest(normal_data)
         assert "model" in result
 
     def test_model_has_score_samples(self, normal_data: np.ndarray) -> None:
         """
-        Trained model exposes score_samples for anomaly scoring.
+        Trained model exposes score_samples for anomaly scoring
         """
         result = train_isolation_forest(normal_data)
         assert hasattr(result["model"], "score_samples")
 
     def test_returns_metrics_with_n_samples(self, normal_data: np.ndarray) -> None:
         """
-        Metrics include n_samples matching the training set size.
+        Metrics include n_samples matching the training set size
         """
         result = train_isolation_forest(normal_data)
         assert result["metrics"]["n_samples"] == 200
@@ -208,7 +217,7 @@ class TestIsolationForestTraining:
         normal_data: np.ndarray
     ) -> None:
         """
-        Normal training data scores higher than extreme outliers.
+        Normal training data scores higher than extreme outliers
         """
         result = train_isolation_forest(normal_data)
         model = result["model"]

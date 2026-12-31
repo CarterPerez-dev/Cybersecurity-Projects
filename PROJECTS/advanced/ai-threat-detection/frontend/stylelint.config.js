@@ -1,5 +1,18 @@
+// ===================
 // ©AngelaMos | 2025
 // stylelint.config.js
+//
+// Stylelint rules for the SCSS of the dashboard
+//
+// Starts from the standard rules for SCSS, minus the ones
+// that conflict with Prettier. A class name has to be BEM or,
+// as in the CSS modules here, camelCase. !important is an
+// error in every file but _reset.scss and _fonts.scss.
+//
+// Connects to:
+//   package.json - lint:scss checks all SCSS files with it
+//   _reset.scss, _fonts.scss - the exceptions in overrides
+// ===================
 
 /** @type {import('stylelint').Config} */
 export default {

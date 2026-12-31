@@ -5,9 +5,9 @@ test_lifespan.py
 Tests application startup and shutdown with the real lifespan,
 on a SQLite file and without a usable Redis
 
-Checks that the settings documented for tuning arrive in the
-pipeline, that a Redis or an nginx log that cannot be used is
-reported by /ready while the API stays up, that a Redis that
+Checks that the batch size and the ensemble weights arrive in
+the pipeline, that a Redis or an nginx log that cannot be used
+is reported by /ready while the API stays up, that a Redis that
 does not answer holds up one request and not each of them,
 that a new installation knows where its first attack came
 from, and one that cannot download the GeoIP databases works
@@ -256,6 +256,9 @@ async def test_start_brings_an_old_database_up_to_date() -> None:
     revisions = ScriptDirectory.from_config(Config(ALEMBIC_INI))
 
     def create_first_schema(connection: Connection) -> None:
+        """
+        Create the tables of the first revision, and drop the record of it
+        """
         command.upgrade(alembic_config(connection), revisions.get_base())
         connection.execute(text("DROP TABLE alembic_version"))
 

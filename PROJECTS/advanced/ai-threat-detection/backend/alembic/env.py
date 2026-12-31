@@ -45,7 +45,7 @@ if shared_connection is None:
 
 def run_migrations_offline() -> None:
     """
-    Run migrations in offline mode for SQL script generation.
+    Run migrations in offline mode for SQL script generation
     """
     context.configure(
         url=settings.database_url,
@@ -60,7 +60,7 @@ def run_migrations_offline() -> None:
 
 def do_run_migrations(connection) -> None:
     """
-    Execute migrations against a synchronous connection.
+    Execute migrations against a synchronous connection
     """
     context.configure(
         connection=connection,
@@ -73,7 +73,7 @@ def do_run_migrations(connection) -> None:
 
 async def run_migrations_online() -> None:
     """
-    Run migrations in online mode using an async engine.
+    Run migrations in online mode using an async engine
     """
     engine = create_async_engine(
         settings.database_url,

@@ -48,7 +48,7 @@ async def _make_pipeline(
     alert_queue_size: int = 100,
 ) -> Pipeline:
     """
-    Build a Pipeline wired to an in-memory Redis and a results collector.
+    Build a Pipeline wired to an in-memory Redis and a results collector
     """
     redis = fakeredis.aioredis.FakeRedis(decode_responses = True)
 
@@ -71,7 +71,7 @@ async def _make_pipeline(
 @pytest.mark.asyncio
 async def test_end_to_end_valid_line() -> None:
     """
-    A valid log line flows through all 4 stages and produces a scored result.
+    A valid log line flows through all 4 stages and produces a scored result
     """
     results: list[ScoredRequest] = []
     pipeline = await _make_pipeline(results)
@@ -89,7 +89,7 @@ async def test_end_to_end_valid_line() -> None:
 @pytest.mark.asyncio
 async def test_malformed_line_dropped() -> None:
     """
-    Malformed lines are dropped at the parse stage without crashing.
+    Malformed lines are dropped at the parse stage without crashing
     """
     results: list[ScoredRequest] = []
     pipeline = await _make_pipeline(results)
@@ -104,7 +104,7 @@ async def test_malformed_line_dropped() -> None:
 @pytest.mark.asyncio
 async def test_backpressure_with_tiny_queues() -> None:
     """
-    Items flow through correctly even when all queues have maxsize=1.
+    Items flow through correctly even when all queues have maxsize=1
     """
     results: list[ScoredRequest] = []
     pipeline = await _make_pipeline(
@@ -125,7 +125,7 @@ async def test_backpressure_with_tiny_queues() -> None:
 @pytest.mark.asyncio
 async def test_shutdown_drains_and_exits() -> None:
     """
-    Calling stop() drains remaining items and all tasks exit cleanly.
+    Calling stop() drains remaining items and all tasks exit cleanly
     """
     results: list[ScoredRequest] = []
     pipeline = await _make_pipeline(results)
@@ -141,7 +141,7 @@ async def test_shutdown_drains_and_exits() -> None:
 @pytest.mark.asyncio
 async def test_attack_line_scored_high() -> None:
     """
-    A SQLi payload in the log line is scored as HIGH by the rule engine.
+    A SQLi payload in the log line is scored as HIGH by the rule engine
     """
     results: list[ScoredRequest] = []
     pipeline = await _make_pipeline(results)

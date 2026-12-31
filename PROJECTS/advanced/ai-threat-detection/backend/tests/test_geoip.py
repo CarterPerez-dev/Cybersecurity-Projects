@@ -6,12 +6,12 @@ Tests the GeoIPService: what a lookup says, which databases
 it uses, and how they come, change, and are renewed
 
 The databases are files in the real format, read by the real
-library, which place every address in one country and network.
-They are replaced the way geoipupdate and the backend do it.
-A database has to be used soon after it appears, a file that
-is not one, or one of another kind, must not cost the one in
-use, and a lookup that is under way when an update comes still
-gets its answer
+library, which place every address they know in one country
+and network. They are replaced the way geoipupdate and the
+backend do it. A database has to be used soon after it
+appears, a file that is not one, or one of another kind, must
+not cost the one in use, and a lookup that is under way when
+an update comes still gets its answer
 
 DB-IP is played by a server in this process. The service has
 to download what is missing or old, and nothing else, and has
@@ -102,6 +102,9 @@ async def new_service(downloads: Path, maxmind: Path) -> AsyncIterator[NewServic
     services: list[GeoIPService] = []
 
     def new() -> GeoIPService:
+        """
+        Create a service, and remember to stop it
+        """
         service = GeoIPService(str(maxmind / "GeoLite2-City.mmdb"), str(downloads))
         services.append(service)
         return service
@@ -647,6 +650,9 @@ async def test_lookup_under_way_survives_an_update(
     assert reader is not None
 
     def answer_late(ip: str) -> object:
+        """
+        Read the old database, but only once the update is there
+        """
         under_way.set()
         updated.wait(TIMEOUT_SECONDS)
         return reader.city(ip)

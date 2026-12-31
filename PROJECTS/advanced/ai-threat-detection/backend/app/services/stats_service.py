@@ -50,7 +50,7 @@ async def get_stats(
     time_range: TimeRange = "24h",
 ) -> StatsResponse:
     """
-    Compute aggregate threat statistics for a given time window.
+    Compute aggregate threat statistics for a given time window
     """
     cutoff = datetime.now(UTC) - _RANGE_MAP[time_range]
 

@@ -10,8 +10,8 @@ feature vector with the one the training code computed for the
 same request. Also checks that training rows cover the
 situations live traffic comes in: every weekday, clients with
 and without a known country, first requests and long sessions,
-and query strings encoded the way clients encode them. The
-CSIC loader has to meet the same standard
+and query strings encoded the way clients encode them. Rows
+from the CSIC loader need clients, times, and answers as well
 
 Connects to:
   ml/sessions             - as_sessions, vectorize, country_of

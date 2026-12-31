@@ -27,7 +27,7 @@ TimeRange = Literal["1h", "6h", "24h", "7d", "30d"]
 
 class SeverityBreakdown(BaseModel):
     """
-    Count of threats per severity tier.
+    Count of threats per severity tier
     """
 
     high: int = 0
@@ -37,7 +37,7 @@ class SeverityBreakdown(BaseModel):
 
 class IPStatEntry(BaseModel):
     """
-    Source IP with associated threat count.
+    Source IP with associated threat count
     """
 
     source_ip: str
@@ -46,7 +46,7 @@ class IPStatEntry(BaseModel):
 
 class PathStatEntry(BaseModel):
     """
-    Request path with associated threat count.
+    Request path with associated threat count
     """
 
     path: str
@@ -55,7 +55,7 @@ class PathStatEntry(BaseModel):
 
 class StatsResponse(BaseModel):
     """
-    Aggregate threat statistics for a given time range.
+    Aggregate threat statistics for a given time range
     """
 
     time_range: TimeRange

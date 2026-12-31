@@ -34,7 +34,7 @@ from datetime import datetime
 @dataclass(frozen = True, slots = True)
 class ParsedLogEntry:
     """
-    Structured representation of a single nginx access log line.
+    Structured representation of a single nginx access log line
     """
 
     ip: str

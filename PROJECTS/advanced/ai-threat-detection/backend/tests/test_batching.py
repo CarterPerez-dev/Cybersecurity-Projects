@@ -14,7 +14,7 @@ the scores of its own row, and that a failing model call
 costs the model scores and not the requests
 
 Connects to:
-  core/ingestion/pipeline - Pipeline, BATCH_SIZE setting
+  core/ingestion/pipeline - Pipeline and its batch_size
 """
 
 import asyncio
@@ -68,7 +68,7 @@ class BrokenModels(RecordingModels):
     """
     def predict(self, batch: np.ndarray) -> dict[str, list[float]]:
         """
-        Fail the way a corrupt model file does
+        Raise an error in place of returning scores
         """
         raise RuntimeError("invalid model")
 
@@ -92,6 +92,9 @@ async def _score(models: RecordingModels) -> tuple[list[ScoredRequest], dict[str
     )
 
     async def release_when_queued() -> None:
+        """
+        Let the first model call return once every line is enriched
+        """
         while pipeline.stats["enriched"] < N_REQUESTS:
             await asyncio.sleep(0.001)
         models.rest_is_queued.set()

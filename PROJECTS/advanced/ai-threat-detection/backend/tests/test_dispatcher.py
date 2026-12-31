@@ -281,6 +281,9 @@ async def test_alert_is_published_when_the_event_cannot_be_stored(
     A refused insert costs the stored row, not the live alert
     """
     def refuse() -> AsyncSession:
+        """
+        Fail the way a database does that is not running
+        """
         raise ConnectionRefusedError("database is down")
 
     stats, alerts = await _run(_sqli_line(), redis, refuse)

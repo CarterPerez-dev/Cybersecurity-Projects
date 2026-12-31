@@ -14,7 +14,8 @@ model scores. blend_scores combines ML ensemble and rule
 engine scores with configurable ml_weight (default 0.7).
 classify_severity maps unified score to HIGH (>=0.7),
 MEDIUM (>=0.5), or LOW. The pipeline and the quality gates
-share these functions and DEFAULT_ENSEMBLE_WEIGHTS
+share normalize_predictions, fuse_scores, and
+DEFAULT_ENSEMBLE_WEIGHTS
 
 Connects to:
   core/detection/

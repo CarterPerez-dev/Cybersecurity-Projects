@@ -12,9 +12,9 @@ triggers PATH_TRAVERSAL, command injection triggers
 COMMAND_INJECTION at HIGH severity, scanner UAs fire
 SCANNER_UA, high request rates fire RATE_ANOMALY, multiple
 rules aggregate to higher scores, scores are clamped to
-[0, 1], severity thresholds align with architecture
-(LOW < 0.5, MEDIUM >= 0.5, HIGH >= 0.7), component_scores
-match matched_rules, FILE_INCLUSION detects PHP stream
+[0, 1], severity follows the score (test_ensemble checks
+the exact thresholds), component_scores match
+matched_rules, FILE_INCLUSION detects PHP stream
 wrappers, DOUBLE_ENCODING detects %25-prefixed sequences,
 CRLF_INJECTION detects %0d%0a header injection, and
 OPEN_REDIRECT detects redirect params to external URLs
@@ -38,7 +38,7 @@ def _make_entry(
     user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
 ) -> ParsedLogEntry:
     """
-    Build a ParsedLogEntry with sensible defaults for rule engine testing.
+    Build a ParsedLogEntry with sensible defaults for rule engine testing
     """
     return ParsedLogEntry(
         ip = "93.184.216.34",
@@ -62,7 +62,7 @@ def _make_entry(
 
 def _empty_windowed() -> dict[str, float]:
     """
-    Windowed features representing a quiet IP.
+    Windowed features representing a quiet IP
     """
     return {
         "req_count_1m": 1.0,
@@ -85,7 +85,7 @@ ENGINE = RuleEngine()
 
 def test_normal_request_low_severity() -> None:
     """
-    A benign GET request scores below 0.5 with LOW severity.
+    A benign GET request scores below 0.5 with LOW severity
     """
     result = ENGINE.score_request(_empty_windowed(), _make_entry())
     assert result.threat_score < 0.5
@@ -95,7 +95,7 @@ def test_normal_request_low_severity() -> None:
 
 def test_sqli_in_query_string() -> None:
     """
-    SQL injection payload triggers HIGH severity with SQL_INJECTION rule.
+    SQL injection payload triggers HIGH severity with SQL_INJECTION rule
     """
     entry = _make_entry(
         path = "/users",
@@ -109,7 +109,7 @@ def test_sqli_in_query_string() -> None:
 
 def test_xss_in_query_string() -> None:
     """
-    XSS payload triggers HIGH severity with XSS rule.
+    XSS payload triggers HIGH severity with XSS rule
     """
     entry = _make_entry(
         path = "/comment",
@@ -123,7 +123,7 @@ def test_xss_in_query_string() -> None:
 
 def test_path_traversal() -> None:
     """
-    Path traversal triggers at least MEDIUM severity.
+    Path traversal triggers at least MEDIUM severity
     """
     entry = _make_entry(path = "/static/../../etc/passwd")
     result = ENGINE.score_request(_empty_windowed(), entry)
@@ -134,7 +134,7 @@ def test_path_traversal() -> None:
 
 def test_command_injection() -> None:
     """
-    Command injection triggers HIGH severity.
+    Command injection triggers HIGH severity
     """
     entry = _make_entry(
         path = "/ping",
@@ -148,7 +148,7 @@ def test_command_injection() -> None:
 
 def test_scanner_ua_contributes() -> None:
     """
-    Known scanner UA fires the SCANNER_UA rule.
+    Known scanner UA fires the SCANNER_UA rule
     """
     entry = _make_entry(user_agent = "Mozilla/5.00 (Nikto/2.1.6)")
     result = ENGINE.score_request(_empty_windowed(), entry)
@@ -158,7 +158,7 @@ def test_scanner_ua_contributes() -> None:
 
 def test_rate_anomaly() -> None:
     """
-    High request rate in the 1-minute window fires RATE_ANOMALY.
+    High request rate in the 1-minute window fires RATE_ANOMALY
     """
     windowed = _empty_windowed()
     windowed["req_count_1m"] = 400.0
@@ -169,7 +169,7 @@ def test_rate_anomaly() -> None:
 
 def test_multiple_rules_aggregate() -> None:
     """
-    Multiple triggered rules produce a higher score than any single rule alone.
+    Multiple triggered rules produce a higher score than any single rule alone
     """
     entry = _make_entry(
         path = "/users",
@@ -188,7 +188,7 @@ def test_multiple_rules_aggregate() -> None:
 
 def test_score_clamped_to_unit_range() -> None:
     """
-    Score never exceeds 1.0 even with many triggered rules.
+    Score never exceeds 1.0 even with many triggered rules
     """
     entry = _make_entry(
         path = "/static/../../etc/passwd;cat /etc/shadow",
@@ -205,7 +205,7 @@ def test_score_clamped_to_unit_range() -> None:
 
 def test_severity_thresholds() -> None:
     """
-    Severity classification follows the architecture thresholds.
+    An ordinary request is LOW, path traversal at least MEDIUM, and SQLi HIGH
     """
     low = ENGINE.score_request(_empty_windowed(), _make_entry())
     assert low.severity == "LOW"
@@ -228,7 +228,7 @@ def test_severity_thresholds() -> None:
 
 def test_result_has_component_scores() -> None:
     """
-    RuleResult includes individual scores per triggered rule.
+    RuleResult includes individual scores per triggered rule
     """
     entry = _make_entry(
         path = "/users",
@@ -243,7 +243,7 @@ def test_result_has_component_scores() -> None:
 
 def test_file_inclusion() -> None:
     """
-    PHP stream wrapper in query string triggers FILE_INCLUSION rule.
+    PHP stream wrapper in query string triggers FILE_INCLUSION rule
     """
     entry = _make_entry(
         path = "/include",
@@ -256,7 +256,7 @@ def test_file_inclusion() -> None:
 
 def test_double_encoding() -> None:
     """
-    Double-encoded characters trigger the DOUBLE_ENCODING rule.
+    Double-encoded characters trigger the DOUBLE_ENCODING rule
     """
     entry = _make_entry(path = "/path%2527trick")
     result = ENGINE.score_request(_empty_windowed(), entry)

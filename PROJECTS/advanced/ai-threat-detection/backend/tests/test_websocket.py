@@ -16,8 +16,9 @@ the dashboard has to learn that by losing its connection
 The tests play the browser and the server in front of the
 application. Like uvicorn, that server raises an OSError for
 a browser that is gone, and refuses messages after the end of
-a connection. Redis is fakeredis, except where it goes away:
-a small server then answers a subscription and is gone
+a connection. Redis is fakeredis, except where it is missing:
+either nothing listens at its address, or a small server
+answers a subscription and is gone
 
 Connects to:
   api/websocket      - /ws/alerts
@@ -147,6 +148,9 @@ async def redis_goes_away(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        """
+        Answer every command, and hang up after a subscription once the event is set
+        """
         while request := await reader.read(4096):
             for command in re.findall(rb"\*\d+\r\n\$\d+\r\n(\w+)", request):
                 writer.write(SUBSCRIBED if command == b"SUBSCRIBE" else b"+OK\r\n")

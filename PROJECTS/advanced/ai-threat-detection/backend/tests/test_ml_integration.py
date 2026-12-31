@@ -69,7 +69,7 @@ SQLI_LINE = (
 @pytest.fixture
 def trained_model_dir(tmp_path: Path) -> Path:
     """
-    Create a temp directory with trained ONNX models,
+    Create a temp directory with ONNX models,
     scaler, and threshold
     """
     rng = np.random.default_rng(42)
@@ -141,6 +141,9 @@ async def _make_pipeline_rules_only(
 
 
 class TestMLIntegration:
+    """
+    Test a pipeline with models, and one without them
+    """
     @pytest.mark.asyncio
     async def test_pipeline_with_ml_sets_hybrid_mode(
         self,

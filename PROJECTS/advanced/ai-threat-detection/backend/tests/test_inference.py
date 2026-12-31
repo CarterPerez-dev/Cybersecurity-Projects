@@ -76,23 +76,26 @@ def model_dir(tmp_path: Path) -> Path:
 
 
 class TestInferenceEngine:
+    """
+    Test which models the engine loads, and the scores it returns
+    """
     def test_loads_all_models(self, model_dir: Path) -> None:
         """
-        Engine reports is_loaded=True when all three ONNX models are present.
+        Engine reports is_loaded=True when all three ONNX models are present
         """
         engine = InferenceEngine(model_dir = str(model_dir))
         assert engine.is_loaded
 
     def test_returns_none_when_no_models(self) -> None:
         """
-        Engine reports is_loaded=False when the model directory does not exist.
+        Engine reports is_loaded=False when the model directory does not exist
         """
         engine = InferenceEngine(model_dir = "/nonexistent/path")
         assert not engine.is_loaded
 
     def test_predict_returns_none_when_not_loaded(self) -> None:
         """
-        predict returns None when the engine has no models loaded.
+        predict returns None when the engine has no models loaded
         """
         engine = InferenceEngine(model_dir = "/nonexistent/path")
         result = engine.predict(np.zeros((1, 35), dtype = np.float32))
@@ -100,7 +103,7 @@ class TestInferenceEngine:
 
     def test_predict_returns_scores(self, model_dir: Path) -> None:
         """
-        predict returns a dict with ae, rf, and if score arrays.
+        predict returns a dict with ae, rf, and if scores
         """
         engine = InferenceEngine(model_dir = str(model_dir))
         rng = np.random.default_rng(99)
@@ -113,7 +116,7 @@ class TestInferenceEngine:
 
     def test_predict_ae_scores_are_positive(self, model_dir: Path) -> None:
         """
-        AE reconstruction error scores are non-negative for all samples.
+        AE reconstruction error scores are non-negative for all samples
         """
         engine = InferenceEngine(model_dir = str(model_dir))
         rng = np.random.default_rng(99)
@@ -124,7 +127,7 @@ class TestInferenceEngine:
 
     def test_predict_rf_probabilities_in_range(self, model_dir: Path) -> None:
         """
-        RF malicious-class probabilities are within [0, 1].
+        RF malicious-class probabilities are within [0, 1]
         """
         engine = InferenceEngine(model_dir = str(model_dir))
         rng = np.random.default_rng(99)
@@ -135,7 +138,7 @@ class TestInferenceEngine:
 
     def test_predict_single_sample(self, model_dir: Path) -> None:
         """
-        predict works on a single sample and returns one score per model.
+        predict works on a single sample and returns one score per model
         """
         engine = InferenceEngine(model_dir = str(model_dir))
         rng = np.random.default_rng(99)
@@ -163,7 +166,7 @@ class TestInferenceEngine:
 
     def test_threshold_loaded(self, model_dir: Path) -> None:
         """
-        Autoencoder threshold is read from threshold.json on initialization.
+        Autoencoder threshold is read from threshold.json on initialization
         """
         engine = InferenceEngine(model_dir = str(model_dir))
         assert engine.threshold == 0.05
@@ -211,7 +214,7 @@ class TestInferenceEngine:
 
     def test_partial_models_not_loaded(self, tmp_path: Path) -> None:
         """
-        Engine with only the AE model present reports is_loaded=False.
+        Engine with only the AE model present reports is_loaded=False
         """
         ae = ThreatAutoencoder(input_dim = 35)
         export_autoencoder(ae, tmp_path / "ae.onnx")

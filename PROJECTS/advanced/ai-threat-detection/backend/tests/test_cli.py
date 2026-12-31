@@ -7,8 +7,8 @@ validation, what train leaves behind, and what config prints
 
 TestCLICommands validates train --help shows csic-dir and
 synthetic options, nonexistent csic-dir exits with error,
-replay/serve/config/health --help exit cleanly with
-expected content, and missing replay log file fails.
+replay/serve/config/health --help exit cleanly, replay and
+serve with expected content, and missing replay log file fails.
 TestCLIServer checks that the address of the server comes
 from the settings, and what health says about a server that
 does not work. TestCLITrain replaces the orchestrator, whose

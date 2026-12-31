@@ -4,41 +4,32 @@ dbip.py
 
 Downloads the free Lite databases of DB-IP
 
-DB-IP publishes a city and an ASN database on the first day
-of every month. Anybody can download them without an account
-and use them under CC BY 4.0, as long as the pages that show
-their content link back to DB-IP. In the first hours of a
-month the new edition can be missing, and the one before is
-the newest there is
+DB-IP publishes a city and an ASN database on the first day of every month.
+Anybody can download them without an account and use them under CC BY 4.0, as
+long as the pages that show their content link back to DB-IP. In the first
+hours of a month the new edition can be missing, and the one before is the
+newest there is
 
-DbIpClient.download unpacks the file next to its destination,
-has it opened as a test, and moves it over the old one at the
-end. What is at the destination is therefore always a database
-that works, however a download fails. The file keeps the time
-at which DB-IP published it. That is its age, and it lets the
+DbIpClient.download unpacks the file next to its destination, has it opened as
+a test, and moves it over the old one at the end. What is at the destination is
+therefore always a database that works, however a download fails. The file
+keeps the time at which DB-IP published it. That is its age, and it lets the
 server answer 304 instead of sending the same edition twice
 
-A file that is of no use is rejected, and the edition before
-takes its place. With a try every hour, the same file would
-come to 1.4 GB a day. The client therefore remembers the ETag
-and the date of a rejected file, and asks for any other one
-from then on. It does not remember an answer from which
-nothing can be unpacked. That is an error page, which is newer
-than the file it hides, and a server that only compares dates
-would keep the file back. A broken connection or a full disk
-is not the fault of the file, and the next try starts over
+A file that is of no use is rejected, and the edition before takes its place.
+With a try every hour, the same file would come to 1.4 GB a day. The client
+therefore remembers the ETag and the date of a rejected file, and asks for any
+other one from then on. It does not remember an answer from which nothing can
+be unpacked. That is an error page, which is newer than the file it hides, and
+a server that only compares dates would keep the file back. A broken connection
+or a full disk is not the fault of the file, and the next try starts over
 
-Every download ends, whatever the server does. TIMEOUT_SECONDS
-is how long it may be silent, MAX_DOWNLOAD_SECONDS how long a
-try may take altogether, which is enough for a line with 300
-kbit/s, and MAX_DATABASE_BYTES how much of the disk a file may
-take, four times as much as the largest one does today. What
-comes after the end of a file is not read, because zlib would
-collect it in memory
-
-Unpacking happens on the event loop. A chunk is 64 KB at most
-and takes about a millisecond, so nothing else has to wait for
-long, and a download can be cancelled between two of them
+Every download ends, whatever the server does. TIMEOUT_SECONDS is how long it
+may be silent, MAX_DOWNLOAD_SECONDS how long a try may take altogether, which
+is enough for a line with 300 kbit/s, and MAX_DATABASE_BYTES how much of the
+disk a file may take, four times as much as the largest one does today. What
+comes after the end of a file is not read, because zlib would collect it in
+memory
 
 Connects to:
   core/enrichment/geoip - calls download for its databases, and
@@ -177,7 +168,10 @@ async def _store(
     open_database: Opener,
 ) -> Rejection | None:
     """
-    Unpack the answer and move it to the path, unless it is of no use
+    Unpack the answer and move it to the path, unless it is of no use.
+    Unpacking happens on the event loop. A chunk is 64 KB at most and takes
+    about a millisecond, so nothing else has to wait for long, and a download
+    can be cancelled between two of them
     """
     logger.info("Downloading %s", response.url)
     unfinished = path.with_suffix(UNFINISHED_SUFFIX)

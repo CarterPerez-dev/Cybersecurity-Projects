@@ -7,16 +7,16 @@ using log lines in the form nginx writes them
 
 Every request goes through parse_combined first, because
 nginx logs the request line still percent-encoded and with
-quotes and backslashes escaped, and a payload with literal
-spaces never reaches a log. Covers each attack payload the
-training data uses under four encodings, from every character
-encoded twice to only those a request line cannot hold, a
-payload behind padding, Log4Shell strings in the User-Agent
-and Referer, ordinary URLs and search text that resemble
-attacks, client names that contain a scanner name, and the
-time spent on input built to make regexes backtrack. The
-has_attack_pattern and is_known_scanner features must agree
-with the rules in every case
+quotes and backslashes escaped, and refuses one with literal
+spaces in the URI. Covers each query payload the training
+data uses under four encodings, from every special character
+encoded twice to only those a request line cannot hold, its
+traversal paths as they are, a payload behind padding,
+Log4Shell strings in the User-Agent and Referer, ordinary
+URLs and search text that resemble attacks, client names that
+contain a scanner name, and the time spent on input built to
+make regexes backtrack. The has_attack_pattern and
+is_known_scanner features must agree with the rules
 
 Connects to:
   core/detection/rules     - RuleEngine

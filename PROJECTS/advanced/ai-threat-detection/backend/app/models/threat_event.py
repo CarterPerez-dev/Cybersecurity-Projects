@@ -24,11 +24,11 @@ the event was stored. They are far apart when an old log is
 replayed or a backlog is read
 
 Connects to:
-  models/base             - inherits TimestampedModel
-  services/threat_service - CRUD operations
-  api/models_api          - training data source for
-                             retrain
-  core/alerts/dispatcher  - persisted on MEDIUM+ severity
+  models/base               - inherits TimestampedModel
+  services/threat_service   - creates and reads events
+  services/training_service - training data source for
+                               retrain
+  core/alerts/dispatcher    - persisted on MEDIUM+ severity
 """
 
 from datetime import datetime
@@ -55,7 +55,7 @@ RESPONSE_SIZE_MAX = 2**31 - 1
 
 class ThreatEvent(TimestampedModel, table = True):
     """
-    Primary table for detected threat events.
+    Primary table for detected threat events
     """
 
     __tablename__ = "threat_events"

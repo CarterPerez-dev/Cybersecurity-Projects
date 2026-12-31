@@ -71,6 +71,9 @@ class _Handler(BaseHTTPRequestHandler):
     server: RecordingServer
 
     def do_GET(self) -> None:
+        """
+        Note the request, and answer it without a body
+        """
         self.server.request_lines.append(self.requestline)
         self.server.headers.append(self.headers)
         self.send_response(200)

@@ -39,7 +39,7 @@ from ml.validation import ValidationResult, validate_ensemble
 @pytest.fixture
 def trained_model_dir(tmp_path: Path) -> Path:
     """
-    Create a temp directory with trained ONNX models for validation testing
+    Create a temp directory with ONNX models for validation testing
     """
     rng = np.random.default_rng(42)
     X_normal = rng.standard_normal((200, 35)).astype(np.float32)

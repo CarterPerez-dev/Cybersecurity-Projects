@@ -9,12 +9,12 @@ An attack has to be scored while Redis refuses connections,
 while Redis accepts them and never answers, and while GeoIP
 lookups fail. Without Redis a request gets the features of a
 client's first request, which are values the models know, and
-the history of a client counts again as soon as Redis is back.
+the history of a client counts again after the outage.
 Every command costs a timeout while Redis does not answer, so
 the pipeline and the dispatcher stop asking it together.
 Lines in another log format are counted and reported. A
-failure that hits every request is logged once, because the
-log would otherwise hold nothing else
+failure that hits every request is not logged for each of
+them, because the log would otherwise hold nothing else
 
 Failing models are covered by test_batching
 
@@ -200,6 +200,9 @@ def test_redis_is_left_alone_for_a_while(monkeypatch: pytest.MonkeyPatch) -> Non
     sent = []
 
     def send() -> None:
+        """
+        Note when a command is sent, and fail as if nobody answered
+        """
         with breaker.guard():
             sent.append(clock.now)
             raise RedisError("no answer")
@@ -288,8 +291,8 @@ async def test_lines_in_another_format_are_counted_and_reported(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """
-    An nginx with its own log_format shows up as a warning. The line itself may
-    hold credentials and stays out of the log
+    An nginx with its own log_format shows up in the log as an error. The line
+    itself may hold credentials and stays out of it
     """
     line = (
         '{"remote_addr": "203.0.113.9", "status": 200, '

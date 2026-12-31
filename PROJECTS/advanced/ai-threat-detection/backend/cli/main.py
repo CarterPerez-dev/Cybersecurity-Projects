@@ -5,23 +5,23 @@ main.py
 Typer CLI application with serve, train, replay, config,
 and health commands
 
-serve launches uvicorn on HOST and PORT, where replay and
-health look for a server unless they are given a URL.
-train loads CSIC 2010 dataset and/or synthetic data, runs
+serve launches uvicorn on HOST and PORT. replay and health look
+for a server at PORT on this machine unless they are given a
+URL. train loads CSIC 2010 dataset and/or synthetic data, runs
 TrainingOrchestrator, exports ONNX models to MODEL_DIR, where
-the backend loads them, and writes metadata to the database
-via _write_metadata (creates an async engine, calls
+the backend loads them, and writes metadata to the database via
+_write_metadata (creates an async engine, calls
 save_model_metadata). Models exported to another directory get
 no metadata, because it says which models the backend uses.
-train exits with 1 if the models fail the quality gates.
-replay sends historical log lines in batches to a running
-server's /ingest/batch endpoint via httpx. The server says how
-many lines of a batch it queued, and the rest is sent again a
-second later. replay exits with 1 if lines are left because
-the server refuses them or stays full. config prints all
-settings with secrets redacted. Any of them can be a URL with
-credentials in it, so _redact_url goes over all values. health
-pings /health and displays status, uptime, and pipeline state
+train exits with 1 if the models fail the quality gates. replay
+sends historical log lines in batches to a running server's
+/ingest/batch endpoint via httpx. The server says how many lines
+of a batch it queued, and the rest is sent again a second later.
+replay exits with 1 if lines are left because the server refuses
+them or stays full. config prints all settings with secrets
+redacted. Any of them can be a URL with credentials in it, so
+_redact_url goes over all values. health pings /health and
+displays status, uptime, and pipeline state
 
 Connects to:
   app/config            - settings of every command

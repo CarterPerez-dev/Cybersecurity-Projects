@@ -5,7 +5,7 @@ test_deployment.py
 Tests that the files around the backend fit together: compose
 files, images, justfile, .env.example, nginx, and Redis
 
-A setting only works in Docker if .env.example documents it,
+A tuning setting is only of use if .env.example documents it,
 both compose files pass it to the backend, and some code reads
 it. The checks also cover the credentials that two containers
 have to share: the Redis password, and the API key that the
@@ -31,7 +31,7 @@ Connects to:
   infra/docker/entrypoint.sh - first-start training
   infra/nginx/vigil.conf     - dashboard proxy
   frontend/src/config.ts     - DASHBOARD_HEADERS
-  justfile                   - env and database recipes
+  justfile                   - recipes, and what they start
 """
 
 import ast
@@ -673,6 +673,9 @@ def run_recipe(tmp_path: Path) -> Callable[..., list[Call]]:
         script.chmod(0o755)
 
     def run(*command: str) -> list[Call]:
+        """
+        Start just in the copy, and read what the stand-ins wrote down
+        """
         record.unlink(missing_ok = True)
         path = f"{stand_ins}:{os.environ['PATH']}"
         subprocess.run(
@@ -948,6 +951,9 @@ def test_env_recipe_generates_secrets(tmp_path: Path) -> None:
         shutil.copy(PROJECT / name, tmp_path)
 
     def variables() -> dict[str, str]:
+        """
+        Run the recipe, and read the .env that is there afterwards
+        """
         subprocess.run(
             ["just",
              "--justfile",

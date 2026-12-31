@@ -20,6 +20,9 @@ Connects to:
   ml/validation         - ValidationResult with the metrics
   cli/main              - called from _write_metadata
   api/models_api        - called after retrain
+  core/detection/
+    inference           - compute_model_version for the models
+                           it has loaded
 """
 
 import hashlib

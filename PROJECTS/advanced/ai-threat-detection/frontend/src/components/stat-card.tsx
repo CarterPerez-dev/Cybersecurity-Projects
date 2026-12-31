@@ -7,8 +7,8 @@
 // Renders a card displaying a prominent value (string or
 // number), a descriptive label underneath, and an optional
 // sublabel for secondary context. Used on the dashboard
-// page to show threat counts, detection rates, and time
-// range indicators. Connects to pages/dashboard
+// page to show threat counts and the detection mode.
+// Connects to pages/dashboard
 // ===================
 
 import styles from './stat-card.module.scss'

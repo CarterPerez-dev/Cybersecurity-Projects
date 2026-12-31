@@ -8,10 +8,16 @@ has tables
 
 alembic check compares the migrated database with the models
 the way autogenerate does, so a changed model without a
-migration fails here. A database whose tables were made
-without Alembic has no recorded revision and may hold several
-active versions of a model. It has to reach the same schema
-without losing a row
+migration fails here if autogenerate can see the change. It
+cannot see every one. It does not compare server defaults,
+conditions of indexes, primary keys, or CHECK constraints,
+for example, and on SQLite, which these tests use, a timestamp
+with a timezone looks like one without. Such a change needs
+its migration even though these tests pass
+
+A database whose tables were made without Alembic has no
+recorded revision and may hold several active versions of a
+model. It has to reach the same schema without losing a row
 
 Connects to:
   core/migrations - upgrade_database, alembic_config
@@ -70,7 +76,7 @@ async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
 
 async def _check(engine: AsyncEngine) -> None:
     """
-    Fail if the models describe a schema the database does not have
+    Fail if autogenerate would write a migration for this database
     """
     async with engine.begin() as connection:
         await connection.run_sync(lambda sync: command.check(alembic_config(sync)))
@@ -324,6 +330,9 @@ def test_training_can_be_the_first_to_use_the_database(
     asyncio.run(_write_metadata(tmp_path, 300, None, None, 0.5))
 
     async def verify() -> None:
+        """
+        Check the schema, and that the ensemble and its three models are active
+        """
         engine = create_async_engine(url)
         await _check(engine)
         async with engine.connect() as connection:

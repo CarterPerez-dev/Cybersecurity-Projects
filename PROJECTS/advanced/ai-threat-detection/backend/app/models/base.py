@@ -25,7 +25,7 @@ from sqlmodel import Field, SQLModel
 
 class TimestampedModel(SQLModel):
     """
-    Abstract base providing UUID primary key and timezone-aware created_at.
+    Abstract base providing UUID primary key and timezone-aware created_at
     """
 
     id: uuid.UUID = Field(default_factory = uuid.uuid4, primary_key = True)

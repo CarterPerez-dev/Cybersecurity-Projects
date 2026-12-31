@@ -2,8 +2,7 @@
 ©AngelaMos | 2026
 threats.py
 
-Threat event CRUD endpoints with filtering and
-pagination
+Threat event endpoints with filtering and pagination
 
 GET /threats lists events with optional severity (422 for one
 that does not exist), source_ip, since/until datetime filters
@@ -13,12 +12,11 @@ returning 404 if not found. Both need the API key and
 delegate to threat_service for database queries
 
 Connects to:
-  deps.py               - get_session, require_api_key
-  schemas/threats       - ThreatEventResponse,
-                           ThreatListResponse,
-                           SeverityFilter
-  services/threat_
-    service             - get_threats, get_threat_by_id
+  deps.py                 - get_session, require_api_key
+  schemas/threats         - ThreatEventResponse,
+                             ThreatListResponse,
+                             SeverityFilter
+  services/threat_service - get_threats, get_threat_by_id
 """
 
 import uuid
@@ -57,7 +55,7 @@ async def list_threats(
     until: datetime | None = Query(None),
 ) -> ThreatListResponse:
     """
-    List threat events with optional filters and pagination.
+    List threat events with optional filters and pagination
     """
     return await threat_service.get_threats(
         session,
@@ -76,7 +74,7 @@ async def get_threat(
     session: AsyncSession = Depends(get_session),
 ) -> ThreatEventResponse:
     """
-    Fetch a single threat event by ID.
+    Fetch a single threat event by ID
     """
     result = await threat_service.get_threat_by_id(session, threat_id)
     if result is None:

@@ -58,14 +58,14 @@ class FeatureScaler:
     @property
     def n_features(self) -> int:
         """
-        Number of features the scaler was fitted on.
+        Number of features the scaler was fitted on
         """
         center, _ = self._parameters()
         return len(center)
 
     def fit(self, X: np.ndarray) -> FeatureScaler:
         """
-        Fit the scaler on training data.
+        Fit the scaler on training data
         """
         logged = self._log(X)
         self._center = logged.mean(axis = 0)
@@ -74,7 +74,7 @@ class FeatureScaler:
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         """
-        Transform features using the fitted scaler parameters.
+        Transform features using the fitted scaler parameters
         """
         center, scale = self._parameters()
         scaled: np.ndarray = (self._log(X) - center) / scale
@@ -82,7 +82,7 @@ class FeatureScaler:
 
     def inverse_transform(self, X: np.ndarray) -> np.ndarray:
         """
-        Reverse the scaling transformation.
+        Reverse the scaling transformation
         """
         center, scale = self._parameters()
         restored: np.ndarray = X * scale + center
@@ -93,7 +93,7 @@ class FeatureScaler:
 
     def fit_transform(self, X: np.ndarray) -> np.ndarray:
         """
-        Fit and transform in one step.
+        Fit and transform in one step
         """
         self.fit(X)
         return self.transform(X)
@@ -104,7 +104,7 @@ class FeatureScaler:
         feature_names: list[str] | None = None,
     ) -> None:
         """
-        Serialize scaler parameters to a human-readable JSON file.
+        Serialize scaler parameters to a human-readable JSON file
         """
         center, scale = self._parameters()
         data: dict[str,
@@ -125,7 +125,7 @@ class FeatureScaler:
         expected_feature_names: list[str] | None = None,
     ) -> FeatureScaler:
         """
-        Reconstruct a fitted scaler from a JSON file.
+        Reconstruct a fitted scaler from a JSON file
         """
         data = json.loads(Path(path).read_text(encoding = "utf-8"))
 

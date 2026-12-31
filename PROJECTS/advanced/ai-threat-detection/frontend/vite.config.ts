@@ -11,12 +11,11 @@
  * API key to requests that carry DASHBOARD_HEADERS, as
  * vigil.conf does in production. The key stays on the server:
  * only VITE_ variables reach the browser. Sets @ path alias
- * to src, enables SCSS preprocessing, builds to esnext with
- * oxc minification and hidden sourcemaps in production, and
- * splits vendor chunks into vendor-react (react-dom,
- * react-router), vendor-query (TanStack), and vendor-state
- * (zustand). Connects to src/main.tsx, src/App.tsx,
- * src/config.ts
+ * to src, builds to esnext with oxc minification and hidden
+ * sourcemaps in production, and splits vendor chunks into
+ * vendor-react (react-dom, react-router), vendor-query
+ * (TanStack), and vendor-state (zustand). Connects to
+ * src/config.ts, vite.config.test.ts
  */
 
 import path from 'node:path'

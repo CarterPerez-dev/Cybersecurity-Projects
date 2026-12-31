@@ -9,7 +9,7 @@ encode_for_inference iterates FEATURE_ORDER, applying
 boolean 0/1 encoding for 7 BOOLEAN_FEATURES, ordinal
 lookup via CATEGORICAL_ENCODERS for http_method, status_
 class, and file_extension, deterministic country code
-encoding via _encode_country (A-Z ordinal to 1-676), and
+encoding via _encode_country (AA to ZZ become 27 to 702), and
 direct float cast for all numeric features
 
 Connects to:
@@ -29,7 +29,7 @@ from app.core.features.mappings import (
 
 def _encode_country(code: str) -> float:
     """
-    Deterministic ordinal encoding for 2-letter ISO country codes.
+    Deterministic ordinal encoding for 2-letter ISO country codes
     """
     if not code or len(code) != 2:
         return 0.0
@@ -42,7 +42,7 @@ def encode_for_inference(
 ) -> list[float]:
     """
     Encode a combined feature dict into a 35-element float vector
-    matching the model input specification.
+    matching the model input specification
     """
     vector: list[float] = []
 

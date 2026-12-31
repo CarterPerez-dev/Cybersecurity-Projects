@@ -5,50 +5,35 @@ geoip.py
 Async lookup of where an address is and whose network it
 belongs to, in databases on the local disk
 
-lookup resolves an IP to a GeoResult: country, city, and
-coordinates from a city database, number and owner of the
-network from an ASN database, and the publisher of the two,
-whom a page that shows the result has to credit. Private
-addresses and those that neither database knows have none.
-Without a database, every lookup returns None. All blocking
-geoip2 calls run in a thread via asyncio.to_thread
+GeoIPService.lookup resolves an IP to a GeoResult: country, city, and
+coordinates from a city database, number and owner of the network from an ASN
+database, and the publisher of the two, whom a page that shows the result has
+to credit. Private addresses and those that neither database knows have none.
+Without a database, every lookup returns None. Lookups run in a thread via
+asyncio.to_thread, opening a database does not
 
-There can be databases of two publishers. Those of DB-IP need
-no account, and the service downloads them itself. Those of
-MaxMind do, and MaxMind's program geoipupdate puts them where
-GEOIP_DB_PATH points. The publisher of the newest city database
-is in use, for both databases, because a result names one. As
-long as somebody keeps MaxMind's up to date, nothing is
-downloaded
+There can be databases of two publishers. Those of DB-IP need no account, and
+the service downloads them itself. Those of MaxMind do, and MaxMind's program
+geoipupdate puts them where GEOIP_DB_PATH points. The publisher of the newest
+city database is in use, for both databases, because a result names one. As
+long as somebody keeps MaxMind's up to date, nothing is downloaded
 
-start looks for databases that are missing or older than
-MAX_AGE_SECONDS, now and every RENEWAL_INTERVAL_SECONDS. This
-goes on in the background. Only a start without a city database
-waits for the first downloads, so that the first requests have
-a place too, and never longer than FIRST_DOWNLOAD_SECONDS. A
-download that fails leaves the old database in use
+GeoIPService.start looks for databases that are missing or older than
+MAX_AGE_SECONDS, now and every RENEWAL_INTERVAL_SECONDS. This goes on in the
+background. Only a start without a city database waits for the first
+downloads, so that the first requests have a place too, and never longer than
+FIRST_DOWNLOAD_SECONDS. A download that fails leaves the old database in use
 
-Every RELOAD_INTERVAL_SECONDS the service also looks at the
-files and opens those that are other ones than before, whoever
-wrote them. A database that was replaced is not closed, because
-lookups in other threads may still be reading it. Python frees
-it after the last one
-
-If such a file cannot be used, the log says so once, and the
-database in use stays. geoip2 opens every kind of database, and
-then refuses each lookup that does not suit it. DatabaseFile
-therefore makes a lookup before it accepts a file, be it a
-download or one that somebody else has put there
+Every RELOAD_INTERVAL_SECONDS the service also looks at the files and opens
+those that are other ones than before, whoever wrote them. If such a file
+cannot be used, the log says so once, and the database in use stays
 
 Connects to:
-  config.py             - settings.geoip_db_path,
-                           settings.geoip_download_dir
-  factory.py            - created, started, and stopped in
-                           lifespan
-  core/enrichment/dbip  - DbIpClient
-  schemas/threats       - GeoSource
-  core/ingestion/
-    pipeline            - lookup called in feature_worker
+  factory.py              - created with settings.geoip_db_path and
+                             geoip_download_dir, started and stopped in lifespan
+  core/enrichment/dbip    - DbIpClient
+  schemas/threats         - GeoSource
+  core/ingestion/pipeline - lookup called in feature_worker
 """
 
 import asyncio
@@ -117,7 +102,10 @@ class DatabaseFile:
     def open(self, path: Path) -> Reader:
         """
         Open a file that is this database, or is to become it. A database for
-        another kind of lookup is an error as well
+        another kind of lookup is an error as well. geoip2 opens every kind of
+        database, and then refuses each lookup that does not suit it, so this
+        makes a lookup before it accepts a file, be it a download or one that
+        somebody else has put there
         """
         reader = Reader(path)
         with suppress(AddressNotFoundError):
@@ -126,7 +114,9 @@ class DatabaseFile:
 
     def load(self) -> None:
         """
-        Open the file, unless this version of it was tried before
+        Open the file, unless this version of it was tried before. A database
+        that was replaced is not closed, because lookups in other threads may
+        still be reading it. Python frees it after the last one
         """
         if not self.path.exists():
             return

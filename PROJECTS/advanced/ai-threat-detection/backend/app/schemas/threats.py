@@ -54,7 +54,7 @@ class GeoInfo(BaseModel):
 
 class ThreatEventResponse(BaseModel):
     """
-    Single threat event returned by the API.
+    Single threat event returned by the API
     """
 
     id: uuid.UUID
@@ -82,7 +82,7 @@ class ThreatEventResponse(BaseModel):
 
 class ThreatListResponse(BaseModel):
     """
-    Paginated list of threat events.
+    Paginated list of threat events
     """
 
     total: int

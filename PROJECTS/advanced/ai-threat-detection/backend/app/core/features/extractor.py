@@ -42,7 +42,7 @@ from app.core.ingestion.parsers import ParsedLogEntry
 
 def _shannon_entropy(s: str) -> float:
     """
-    Compute Shannon entropy of a string.
+    Compute Shannon entropy of a string
     """
     if not s:
         return 0.0
@@ -53,7 +53,7 @@ def _shannon_entropy(s: str) -> float:
 
 def _is_private_ip(ip_str: str) -> bool:
     """
-    Check whether an IP address is in a private or loopback range.
+    Check whether an IP address is in a private or loopback range
     """
     try:
         return ipaddress.ip_address(ip_str).is_private
@@ -67,7 +67,7 @@ def extract_request_features(
 ) -> dict[str,
           int | float | bool | str]:
     """
-    Extract 23 stateless per-request features from a parsed log entry.
+    Extract 23 stateless per-request features from a parsed log entry
     """
     uri = request_uri(entry)
     ua_lower = entry.user_agent.lower()

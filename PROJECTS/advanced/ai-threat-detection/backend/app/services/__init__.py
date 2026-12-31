@@ -2,6 +2,6 @@
 ©AngelaMos | 2026
 __init__.py
 
-Service layer package with threat event CRUD and
-statistics aggregation business logic
+Service layer package that stores and reads threat events,
+aggregates statistics, and selects training data
 """

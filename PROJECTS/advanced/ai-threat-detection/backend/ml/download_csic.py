@@ -3,7 +3,7 @@
 download_csic.py
 
 CSIC 2010 dataset downloader with progress display and
-integrity checking
+size checks
 
 download_csic fetches normalTrafficTraining.txt, normal
 TrafficTest.txt, and anomalousTrafficTest.txt from the

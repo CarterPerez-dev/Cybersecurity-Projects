@@ -12,14 +12,15 @@ they are has only ever seen zeros where live traffic has
 counts and intervals, and calls every live request anomalous
 
 as_sessions splits a list of bare requests into runs. Each run
-becomes one client, with an address, a user agent, a pace, a
-start within the last TRAINING_WINDOW_DAYS, and a share of
-requests that fail. Attacks and normal requests go through the
-same function, so nothing it adds gives the label away: a
-classifier has to look at the request itself. vectorize
-replays the result in order, the way the feature stage of the
-pipeline handles live traffic, with the same extractor,
-ClientWindow, and encoder
+becomes one client, with an address, a user agent or several,
+a pace, a start within the last TRAINING_WINDOW_DAYS, and a
+share of requests that fail. Attacks and normal requests go
+through the same function, so nothing it adds gives the label
+away: a classifier has to look at the request itself. The
+exception is the user agent, which the caller chooses: a scan
+gets the name of a scanner. vectorize replays the result in
+order, the way the feature stage of the pipeline handles live
+traffic, with the same extractor, ClientWindow, and encoder
 
 Connects to:
   core/features/aggregator - ClientWindow, window sizes

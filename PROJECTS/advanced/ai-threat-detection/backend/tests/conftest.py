@@ -11,7 +11,7 @@ DB-IP address that nothing else uses. Trained models, MLflow
 runs, GeoIP databases, and the .env file are found relative
 to the working directory. No test can therefore overwrite the
 models of the project, write to a database somebody has
-configured, or download anything, and no result depends on
+configured, or download from DB-IP, and no result depends on
 the environment. mute_redis puts a server at the Redis address
 that never answers, and dbip_server one at the DB-IP address
 that has databases to download. db_engine creates a
@@ -21,7 +21,8 @@ AsyncSession bound to the shared engine. db_client builds
 a full HTTPX AsyncClient with ASGITransport wrapping the
 FastAPI app, overriding get_session to use the in-memory
 database with auto-commit. default_loggers undoes the
-logging setup of create_app after every test
+logging setup of create_app after every test. isolated_mlflow
+sends the runs of a test to a store that all tests share
 
 Connects to:
   app/config          - Settings defaults, settings
@@ -127,6 +128,9 @@ async def mute_redis(
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        """
+        Note the connection, and read from it without ever answering
+        """
         connections.append(writer)
         await reader.read()
 
@@ -167,7 +171,7 @@ def isolated_mlflow(mlflow_uri: str, monkeypatch: pytest.MonkeyPatch) -> str:
 @pytest.fixture
 async def db_engine():
     """
-    In-memory SQLite engine shared across all sessions via StaticPool.
+    In-memory SQLite engine shared across all sessions via StaticPool
     """
     from app.models.threat_event import ThreatEvent  # noqa: F401
 
@@ -185,7 +189,7 @@ async def db_engine():
 @pytest.fixture
 async def db_session(db_engine) -> AsyncIterator[AsyncSession]:
     """
-    Async session bound to the shared in-memory DB.
+    Async session bound to the shared in-memory DB
     """
     factory = async_sessionmaker(
         db_engine,
@@ -199,7 +203,7 @@ async def db_session(db_engine) -> AsyncIterator[AsyncSession]:
 @pytest.fixture
 async def db_client(db_engine) -> AsyncIterator[AsyncClient]:
     """
-    HTTPX async client with DB dependency overridden to use in-memory SQLite.
+    HTTPX async client with DB dependency overridden to use in-memory SQLite
     """
     factory = async_sessionmaker(
         db_engine,
@@ -210,6 +214,9 @@ async def db_client(db_engine) -> AsyncIterator[AsyncClient]:
     test_app = create_app()
 
     async def override_get_session() -> AsyncIterator[AsyncSession]:
+        """
+        Session on the in-memory database, committed when the request is done
+        """
         async with factory() as session:
             yield session
             await session.commit()

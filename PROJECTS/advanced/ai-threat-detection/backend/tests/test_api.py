@@ -5,12 +5,14 @@ test_api.py
 Tests the FastAPI REST endpoints for health, threats, stats,
 and model management using an in-memory database
 
+Checks that all routes in the OpenAPI schema but the probes
+ask for the API key.
 Validates /health returns status, uptime, and pipeline flag.
-Tests /threats CRUD: empty list returns zero total, random
-UUID returns 404, seeded event is fetchable by ID with all
-fields, severity filter returns only matching items and
-refuses unknown severities, and events are filtered and
-sorted by the time of the request.
+Tests /threats: empty list returns zero total, random UUID
+returns 404, seeded event is fetchable by ID with its score,
+severity, and rules, severity filter returns only matching
+items and refuses unknown severities, and events are filtered
+and sorted by the time of the request.
 Tests /stats returns zeroed counts on empty window, counts
 exactly the range it was asked for, and refuses others.
 Tests /models/status returns detection_mode and
@@ -20,7 +22,7 @@ test_retrain runs it
 
 Connects to:
   api/health     - liveness endpoint
-  api/threats    - threat CRUD
+  api/threats    - list of threats, and one by ID
   api/stats      - statistics endpoint
   api/models_api - model status and retrain
 """
@@ -76,6 +78,9 @@ def retrain_jobs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     jobs: list[str] = []
 
     async def record(job: models_api.RetrainJob, *_args: object) -> None:
+        """
+        Note the ID of a job in place of training
+        """
         jobs.append(job.job_id)
 
     monkeypatch.setattr(models_api, "_run_retrain", record)
@@ -164,7 +169,7 @@ async def test_every_route_accepts_the_api_key(
 @pytest.mark.asyncio
 async def test_health_returns_200(db_client) -> None:
     """
-    Health endpoint returns 200 with status, uptime, and pipeline flag.
+    Health endpoint returns 200 with status, uptime, and pipeline flag
     """
     response = await db_client.get("/health")
 
@@ -178,7 +183,7 @@ async def test_health_returns_200(db_client) -> None:
 @pytest.mark.asyncio
 async def test_list_threats_empty(db_client) -> None:
     """
-    GET /threats on an empty database returns zero items.
+    GET /threats on an empty database returns zero items
     """
     response = await db_client.get("/threats")
 
@@ -193,7 +198,7 @@ async def test_list_threats_empty(db_client) -> None:
 @pytest.mark.asyncio
 async def test_get_threat_not_found(db_client) -> None:
     """
-    GET /threats/{random_id} returns 404 when the event does not exist.
+    GET /threats/{random_id} returns 404 when the event does not exist
     """
     fake_id = uuid.uuid4()
     response = await db_client.get(f"/threats/{fake_id}")
@@ -205,7 +210,7 @@ async def test_get_threat_not_found(db_client) -> None:
 @pytest.mark.asyncio
 async def test_get_threat_by_id(db_session, db_client) -> None:
     """
-    Seed a threat event, then fetch it by ID.
+    Seed a threat event, then fetch it by ID
     """
     event = _event()
     event_id = event.id
@@ -347,7 +352,7 @@ async def test_threats_of_one_second_keep_their_order(
 @pytest.mark.asyncio
 async def test_stats_empty_window(db_client) -> None:
     """
-    GET /stats on an empty database returns zero counts.
+    GET /stats on an empty database returns zero counts
     """
     response = await db_client.get("/stats")
 
@@ -419,7 +424,7 @@ async def test_stats_refuse_a_range_they_do_not_know(
 @pytest.mark.asyncio
 async def test_model_status(db_client) -> None:
     """
-    GET /models/status returns detection mode and active model list.
+    GET /models/status returns detection mode and active model list
     """
     response = await db_client.get("/models/status")
 

@@ -29,12 +29,10 @@ attacks stored during an outage would teach the models that
 zeros mean an attack
 
 Connects to:
-  core/ingestion/
-    pipeline         - called in feature_worker stage
-  core/features/
-    mappings         - WINDOWED_FEATURE_NAMES defines the
-                        12 windowed feature keys
-  ml/sessions        - ClientWindow for training rows
+  core/ingestion/pipeline - called in feature_worker stage
+  core/features/mappings  - WINDOWED_FEATURE_NAMES defines the
+                             12 windowed feature keys
+  ml/sessions             - ClientWindow for training rows
 """
 
 import hashlib
@@ -124,7 +122,7 @@ class ClientWindow:
 
 class WindowAggregator:
     """
-    Per-IP sliding window feature aggregator backed by Redis sorted sets.
+    Per-IP sliding window feature aggregator backed by Redis sorted sets
     """
     def __init__(self, redis_client: aioredis.Redis[str]) -> None:
         self._redis = redis_client
@@ -144,7 +142,7 @@ class WindowAggregator:
               float]:
         """
         Record a request into Redis sorted sets and return all 12
-        per-IP windowed features.
+        per-IP windowed features
         """
         members = {
             "requests": request_id,
@@ -207,7 +205,7 @@ class WindowAggregator:
 
 def _hash_member(value: str) -> str:
     """
-    Produce a compact 16-char hex digest for sorted set deduplication.
+    Produce a compact 16-char hex digest for sorted set deduplication
     """
     return hashlib.md5(value.encode(), usedforsecurity = False).hexdigest()[: 16]
 

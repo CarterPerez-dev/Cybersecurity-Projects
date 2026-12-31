@@ -42,21 +42,33 @@ PRODUCTS = [
 
 @app.get("/", response_class=HTMLResponse)
 async def index() -> str:
+    """
+    Return a page with nothing but a heading
+    """
     return "<html><body><h1>DevLog Target</h1></body></html>"
 
 
 @app.get("/health")
 async def health() -> dict[str, str]:
+    """
+    Say that the app is up
+    """
     return {"status": "healthy"}
 
 
 @app.get("/api/users")
 async def list_users() -> list[dict[str, object]]:
+    """
+    Return all users
+    """
     return USERS
 
 
 @app.get("/api/users/{user_id}")
 async def get_user(user_id: int) -> JSONResponse:
+    """
+    Return one user, or a 404 for an unknown ID
+    """
     for u in USERS:
         if u["id"] == user_id:
             return JSONResponse(u)
@@ -65,21 +77,33 @@ async def get_user(user_id: int) -> JSONResponse:
 
 @app.post("/api/login")
 async def login(request: Request) -> JSONResponse:
+    """
+    Return the same fake token, whatever is sent
+    """
     return JSONResponse({"token": "eyJhbGciOiJIUzI1NiJ9.fake.token"})
 
 
 @app.get("/api/search")
 async def search(q: str = "") -> dict[str, object]:
+    """
+    Repeat the search term, and never find anything
+    """
     return {"query": q, "results": [], "total": 0}
 
 
 @app.get("/api/products")
 async def list_products() -> list[dict[str, object]]:
+    """
+    Return all products
+    """
     return PRODUCTS
 
 
 @app.get("/api/products/{product_id}")
 async def get_product(product_id: int) -> JSONResponse:
+    """
+    Return one product, or a 404 for an unknown ID
+    """
     for p in PRODUCTS:
         if p["id"] == product_id:
             return JSONResponse(p)
@@ -88,19 +112,31 @@ async def get_product(product_id: int) -> JSONResponse:
 
 @app.post("/api/checkout")
 async def checkout() -> dict[str, object]:
+    """
+    Confirm every order under the same number
+    """
     return {"order_id": "ORD-12345", "status": "confirmed"}
 
 
 @app.get("/admin")
 async def admin_panel() -> JSONResponse:
+    """
+    Refuse everybody with a 403
+    """
     return JSONResponse({"error": "forbidden"}, status_code=403)
 
 
 @app.get("/admin/dashboard")
 async def admin_dashboard() -> JSONResponse:
+    """
+    Refuse everybody with a 403
+    """
     return JSONResponse({"error": "forbidden"}, status_code=403)
 
 
 @app.get("/static/{path:path}")
 async def static_files(path: str) -> JSONResponse:
+    """
+    Answer every path with a 404
+    """
     return JSONResponse({"error": "not found"}, status_code=404)

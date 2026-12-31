@@ -2,48 +2,38 @@
 ©AngelaMos | 2026
 patterns.py
 
-Attack pattern rules covering 10 web attack categories, plus
-encoding anomaly patterns
+Attack pattern rules covering 10 web attack categories, plus encoding anomaly patterns
 
-PATTERN_RULES holds one PatternRule per category: a name, a
-case-insensitive regex, a score, and which text it is matched
-against. LOG4SHELL covers ${jndi:...} lookups and nested
-${${...}} obfuscation, and also inspects the logged headers.
-COMMAND_INJECTION needs a separator followed by a shell
-command with a shell-like argument, which is an option, a
-path, or the name of a file or a host. "cats; cat food" is
-ordinary text. A name that is no word, such as wget, counts
-with any argument. id, pwd, and env take none and are ordinary
-field names too, so behind a single pipe they only count after
-an empty value or an address. Inside $() and backticks the
-command alone is enough. Text also quotes names in backticks,
-so a command alone in them does not count if a word follows.
-SQLI needs a quote, a stacked statement, or an SQL construct
-such as union select or order by N followed by a comment. XSS
-covers script tags, tags with event handlers, script URIs, and
-DOM sinks. XXE_INJECTION covers entity and doctype
-declarations, FILE_INCLUSION covers stream wrappers, SSRF
-covers cloud metadata hosts and parameters holding an internal
-URL, and CRLF_INJECTION covers a line break followed by a
-response header. PATH_TRAVERSAL covers ../ sequences and
-sensitive file names. OPEN_REDIRECT is matched against the URI
-as sent, because a properly encoded redirect_uri is part of
-every OAuth login
+PATTERN_RULES holds one PatternRule per category: a name, a case-insensitive
+regex, a score, and which text it is matched against. LOG4SHELL covers
+${jndi:...} lookups and nested ${${...}} obfuscation, and also inspects the
+logged headers. COMMAND_INJECTION covers a separator followed by a shell
+command with a shell-like argument, which is an option, a path, or the name of
+a file or a host. "cats; cat food" is ordinary text. A name that is no word,
+such as wget, counts with any argument, and whoami, ls, and a few others count
+without one. id, pwd, and env take none and are ordinary field names too, so
+behind a single pipe they only count after an empty value or an address. Inside
+$() and backticks the command alone is enough. Text also quotes names in
+backticks, so a command alone in them does not count if a word follows.
+SQL_INJECTION needs a quote, a stacked statement, or an SQL construct such as
+union select or order by N. XSS covers script tags, tags with event handlers,
+script URIs, and DOM sinks. XXE_INJECTION covers entity and doctype
+declarations, FILE_INCLUSION covers stream wrappers, SSRF covers cloud metadata
+hosts and parameters holding an internal URL, and CRLF_INJECTION covers a line
+break followed by a response header. PATH_TRAVERSAL covers ../ sequences and
+sensitive file names. OPEN_REDIRECT is matched against the URI as sent, because
+a properly encoded redirect_uri is part of every OAuth login
 
-The regexes run on hostile input inside the event loop, so
-each one has to finish in time proportional to the length of
-the text. matcher.py reduces every whitespace run to one
-character, which is why \\s is never repeated here. Any other
-repetition that can restart at many offsets is bounded, or
-excludes the character it starts with
+The regexes run on hostile input inside the event loop, so each one has to
+finish in time proportional to the length of the text. matcher.py reduces every
+whitespace run to one character, which is why \\s is never repeated here. Any
+other repetition that can restart at many offsets is bounded, or excludes the
+character it starts with
 
 Connects to:
-  core/features/
-    matcher      - runs PATTERN_RULES on a request
-  core/features/
-    extractor    - DOUBLE_ENCODED, ENCODED_CHARS
-  core/detection/
-    rules        - DOUBLE_ENCODED
+  core/features/matcher   - runs PATTERN_RULES on a request
+  core/features/extractor - DOUBLE_ENCODED, ENCODED_CHARS
+  core/detection/rules    - DOUBLE_ENCODED
 """
 
 import re

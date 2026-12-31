@@ -5,14 +5,13 @@ dispatcher.py
 Alert dispatcher routing scored threat events to storage,
 Redis pub/sub, and structured logging
 
-AlertDispatcher.dispatch receives a ScoredRequest from the
-pipeline, classifies severity via classify_severity, logs
-every event with credentials masked, and for MEDIUM+
-severity persists to PostgreSQL via create_threat_event and
-publishes a WebSocketAlert JSON payload to the ALERTS_CHANNEL
-for real-time WebSocket relay. The alert is published even
-when the event cannot be stored. Requests below MEDIUM are
-offered to the NormalSampler as training data
+AlertDispatcher.dispatch receives a ScoredRequest from the pipeline,
+classifies severity via classify_severity, logs every event with
+credentials masked, and for MEDIUM+ severity persists to PostgreSQL
+via create_threat_event and publishes a WebSocketAlert JSON payload
+to the ALERTS_CHANNEL for real-time WebSocket relay. The alert is
+published even when the event cannot be stored. Requests below
+MEDIUM are offered to the NormalSampler as training data
 
 A request that matched only behavioral rules is one of many:
 a scan or a flood makes every request of that client match.
@@ -26,19 +25,15 @@ pipeline uses as well. During an outage the event is stored,
 and what needs Redis is skipped without waiting for it
 
 Connects to:
-  core/alerts/__init__ - ALERTS_CHANNEL
-  core/detection/
-    ensemble           - classify_severity
-  core/ingestion/
-    pipeline           - ScoredRequest dataclass
-  core/log_config      - Throttle for repeated warnings
-  core/redaction       - redact_query, redact_url
-  core/redis_manager   - RedisBreaker
-  schemas/websocket    - WebSocketAlert model
-  services/threat_
-    service            - create_threat_event
-  services/training_
-    service            - NormalSampler
+  core/alerts/__init__      - ALERTS_CHANNEL
+  core/detection/ensemble   - classify_severity
+  core/ingestion/pipeline   - ScoredRequest dataclass
+  core/log_config           - Throttle for repeated warnings
+  core/redaction            - redact_query, redact_url
+  core/redis_manager        - RedisBreaker
+  schemas/websocket         - WebSocketAlert model
+  services/threat_service   - create_threat_event
+  services/training_service - NormalSampler
 """
 
 import logging
@@ -73,7 +68,7 @@ class AlertDispatcher:
 
     MEDIUM+ severity events are persisted to PostgreSQL
     and published to the Redis alerts channel for
-    WebSocket relay. All events are logged to stdout.
+    WebSocket relay. All events are logged to stdout
     """
     def __init__(
         self,

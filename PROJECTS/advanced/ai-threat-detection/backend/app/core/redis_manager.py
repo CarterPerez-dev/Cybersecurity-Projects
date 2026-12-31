@@ -77,7 +77,7 @@ class RedisBreaker:
 
 class RedisManager:
     """
-    Async Redis connection lifecycle manager.
+    Async Redis connection lifecycle manager
     """
     def __init__(self) -> None:
         self._client: aioredis.Redis[str] | None = None
@@ -96,7 +96,7 @@ class RedisManager:
 
     async def disconnect(self) -> None:
         """
-        Close the Redis connection and release resources.
+        Close the Redis connection and release resources
         """
         if self._client:
             await self._client.aclose()  # type: ignore[attr-defined]
@@ -105,7 +105,7 @@ class RedisManager:
     @property
     def client(self) -> aioredis.Redis[str] | None:
         """
-        Return the active Redis client or None if not connected.
+        Return the active Redis client or None if not connected
         """
         return self._client
 

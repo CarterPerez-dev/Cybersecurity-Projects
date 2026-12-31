@@ -9,9 +9,9 @@
 // client-side), literal 'threat' event discriminator,
 // timestamp, source_ip, request_method (defaults to GET),
 // request_path, query_string, threat_score, severity string,
-// and per-model component_scores record. The WebSocketAlert
-// type is inferred via z.infer. Connects to
-// api/hooks/useAlerts, components/alert-feed
+// and component_scores record with per-rule and per-model
+// scores. The WebSocketAlert type is inferred via z.infer.
+// Connects to api/hooks/useAlerts, components/alert-feed
 // ===================
 
 import { z } from 'zod'

@@ -187,6 +187,9 @@ ATTACK_POOLS = {
 
 
 def send(target, path, user_agent=None, method="GET", client=None):
+    """
+    Send one request and return its status code, or 0 if there was no answer
+    """
     path, separator, query = path.partition("?")
     url = (
         target
@@ -213,6 +216,9 @@ def send(target, path, user_agent=None, method="GET", client=None):
 
 
 def run_normal(target, count, delay):
+    """
+    Send ordinary requests, about one in ten of them a login or a checkout
+    """
     print(f"Sending {count} normal requests...")
     methods = ["GET"] * 9 + ["POST"]
     post_paths = ["/api/login", "/api/checkout"]
@@ -228,6 +234,9 @@ def run_normal(target, count, delay):
 
 
 def run_attack(target, count, delay, pool_name):
+    """
+    Send payloads of one kind of attack, picked at random
+    """
     pool = ATTACK_POOLS[pool_name]
     print(f"Sending {count} {pool_name} attack requests...")
     for i in range(count):
@@ -238,6 +247,9 @@ def run_attack(target, count, delay, pool_name):
 
 
 def run_scanner(target, count, delay):
+    """
+    Probe typical scan targets from one client, under the names of scanners
+    """
     print(f"Sending {count} scanner-style requests...")
     scan_paths = [
         "/admin",
@@ -271,6 +283,9 @@ def run_scanner(target, count, delay):
 
 
 def run_flood(target, count, delay):
+    """
+    Send ordinary requests from one client, as fast as the delay allows
+    """
     print(f"Flooding {count} rapid-fire requests (delay={delay}s)...")
     client = random.choice(CLIENT_ADDRESSES)
     for i in range(count):
@@ -281,6 +296,9 @@ def run_flood(target, count, delay):
 
 
 def run_mixed(target, count, delay):
+    """
+    Mix ordinary requests with attacks, some of those under a scanner's name
+    """
     print(f"Sending {count} mixed traffic (normal + attacks)...")
     all_attack_payloads = []
     for pool in ATTACK_POOLS.values():
@@ -321,6 +339,9 @@ MODES = {
 
 
 def main():
+    """
+    Read the options, check that the target answers, and send the traffic
+    """
     parser = argparse.ArgumentParser(
         description="Simulate traffic against the dev-log target app"
     )

@@ -11,9 +11,9 @@
 // threat record: uuid id, the time of the request
 // (requested_at) and of its detection (created_at),
 // source_ip, HTTP request details, threat_score, severity
-// enum (HIGH, MEDIUM, LOW), per-model component_scores
-// record, geo info, nullable matched_rules array,
-// model_version, reviewed flag, and review_label.
+// enum (HIGH, MEDIUM, LOW), per-rule and per-model
+// component_scores record, geo info, nullable matched_rules
+// array, model_version, reviewed flag, and review_label.
 // ThreatListSchema wraps paginated results with total, limit,
 // offset, and items array. Connects to api/hooks/useThreats,
 // pages/threats, components/threat-detail

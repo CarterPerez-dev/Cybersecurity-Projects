@@ -64,6 +64,9 @@ class _Handler(BaseHTTPRequestHandler):
     server: DatasetServer
 
     def do_GET(self) -> None:
+        """
+        Answer with the file that is asked for, or with 404 if it is missing
+        """
         name = self.path.rpartition("/")[2]
         self.server.requested.append(name)
         if name in self.server.missing:

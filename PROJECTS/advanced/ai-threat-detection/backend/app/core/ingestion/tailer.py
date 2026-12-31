@@ -2,43 +2,38 @@
 ©AngelaMos | 2026
 tailer.py
 
-Follows the nginx access log and queues every new line for
-the pipeline
+Follows the nginx access log and queues every new line for the pipeline
 
 LogTailer runs one asyncio task that looks for new lines every
-POLL_INTERVAL_SECONDS. It polls because inotify events do not
-cross every kind of Docker mount. When the queue is full, the
-tailer waits, and the lines stay in the file. The offset only
-moves past lines that were queued, and is saved together with
-the inode of the file, so the next start continues there. The
+POLL_INTERVAL_SECONDS. It polls because inotify events do not cross every kind
+of Docker mount. When the queue is full, the tailer waits, and the lines stay
+in the file. The offset only moves past lines that were queued, and is saved
+together with the inode of the file, so the next start continues there. The
 very first start begins at the end of the log
 
-nginx writes to a renamed log until it is told to reopen it.
-The tailer therefore stays with the open file until that one
-has not grown for a whole interval and the file at the log
-path has lines. After a restart it looks for the saved inode
-among the log and its rotated files, reads on from there, and
-follows the same way. A file that is shorter than the offset
-was truncated in place, and is read from its start
+nginx writes to a renamed log until it is told to reopen it. The tailer
+therefore stays with the open file until that one has not grown for a whole
+interval and the file at the log path has lines. After a restart it looks for
+the saved inode among the log and its rotated files, reads on from there, and
+follows the same way. A file that is shorter than the offset was truncated in
+place, and is read from its start
 
-A log that cannot be read is looked for again with every poll,
-and is_reading is False meanwhile. Only a regular file is
-taken for a log. Docker fills a new volume from the nginx
-image, which has a link to /dev/stdout in place of the log.
-Until that nginx starts and creates one, the link would lead
-to the output of the backend itself
+A log that cannot be read is looked for again with every poll, and is_reading
+is False meanwhile. Only a regular file is taken for a log. Docker fills a new
+volume from the nginx image, which has a link to /dev/stdout in place of the
+log. Until that nginx starts and creates one, the link would lead to the output
+of the backend itself
 
-The file is read on the event loop. nginx has just written the
-lines, so they come from the page cache, and a read of
-READ_BYTES takes less time than passing it to a thread
+The file is read on the event loop. nginx has just written the lines, so they
+come from the page cache, and a read of READ_BYTES takes less time than passing
+it to a thread
 
 Connects to:
-  factory.py       - started and stopped in lifespan
-  api/health       - is_reading for the readiness probe
-  core/ingestion/
-    pipeline       - feeds pipeline.raw_queue
-  core/log_config  - Throttle for repeated warnings
-  config.py        - settings.nginx_log_path
+  factory.py              - started and stopped in lifespan, with
+                             settings.nginx_log_path
+  api/health              - is_reading for the readiness probe
+  core/ingestion/pipeline - feeds pipeline.raw_queue
+  core/log_config         - Throttle for repeated warnings
 """
 
 import asyncio
