@@ -58,7 +58,7 @@ The concurrency model is an `errgroup` with a limit:
 
 ```go
 var g errgroup.Group
-g.SetLimit(workerCount(s.cfg.Workers))
+g.SetLimit(min(s.cfg.Workers, config.MaxWorkers))
 
 results := make([]analyzer.Result, len(analyzers))
 for i, a := range analyzers {
@@ -74,7 +74,7 @@ One analyzer is one unit of work: all containers, all images, the daemon, or one
 
 A `Result` holds the findings and the error of one analyzer. An analyzer that fails does not stop the others: its error goes into the report, and the scan exits with 2.
 
-The two filters work at different points. `--cis` is applied before the `--fail-on` check, `--severity` only to the report. A severity you chose not to look at still fails the build.
+The two filters work at different points. `--cis` is applied before the `--fail-on` check, `--severity` only to the report. A severity you chose not to look at still fails the build. Both filters keep what they take out in `Content.LeftOut`, and the report says how much that is. The containers that a name pattern skips are in there too, but only as a number, because nobody looked at them.
 
 ## internal/analyzer
 
@@ -88,17 +88,17 @@ type Analyzer interface {
 }
 ```
 
-`Controls` lists the CIS controls the analyzer checks. The scanner uses it to refuse a `--cis` value that nothing in the scan checks.
+`Controls` lists the CIS controls the analyzer checks. The scanner uses it to refuse a `--cis` value that nothing in the scan checks. An analyzer that leaves out targets because of an option also has the method of the `Skipper` interface, which says how many those were. So far, only the container analyzer does.
 
 There are five implementations:
 
 | File | Target | What it checks |
 |------|--------|----------------|
-| container.go | Containers | Privileged mode, capabilities, bind mounts, sharing the host's network, PID, IPC, or UTS namespace, AppArmor, seccomp, no-new-privileges, memory, CPU, and PIDs limits, read-only root filesystem |
+| container.go | Containers, running or stopped | Privileged mode, capabilities, bind mounts, sharing the host's network, PID, IPC, or UTS namespace, AppArmor, seccomp, no-new-privileges, memory, CPU, and PIDs limits, read-only root filesystem |
 | image.go | Local images | User, HEALTHCHECK, secrets in variables and in the build history, exposed privileged ports |
 | daemon.go | Docker daemon | Insecure registries, default seccomp profile, user namespace remapping, live restore, experimental features, logging driver, and whether it can limit the resources of containers at all |
 | dockerfile.go | Dockerfiles | USER, HEALTHCHECK, ADD where COPY would do or without a checksum for a download, secrets, unpinned base images, downloads that go straight to a shell, sudo |
-| compose.go | Compose files | Services, their init containers, and jobs. The same settings as for containers, except no-new-privileges and a seccomp profile that was never set, and also the user, `use_api_socket`, hardcoded secrets, and published ports. A service with a `provider` and none of `image`, `build`, and `extends` is not asked for limits, a user, or a read-only root filesystem. Of the hooks `post_start`, `pre_stop`, and `exec` in `develop.watch`: privileged mode, root, and hardcoded secrets |
+| compose.go | Compose files | Services, their init containers, and jobs. The same settings as for containers, except no-new-privileges and what depends on the daemon, and also the user, `use_api_socket`, hardcoded secrets, and published ports that are below 1024 or open on every network interface. A service with a `provider` and none of `image`, `build`, and `extends` is not asked for limits, a user, or a read-only root filesystem. Of the hooks `post_start`, `pre_stop`, and `exec` in `develop.watch`: privileged mode, root, and hardcoded secrets |
 
 What is not in the table is not checked. The daemon analyzer does not look at traffic between containers on the default bridge, for example. That setting is not in `docker info`, and [Challenge 2.1](./04-CHALLENGES.md) shows where to find it.
 
@@ -108,11 +108,12 @@ The container analyzer is the most complex. It lists all containers, inspects ea
 func (a *ContainerAnalyzer) Analyze(ctx context.Context) (finding.Collection, error) {
     containers, err := a.client.ListContainers(ctx, true)
     // ...
+    a.readDefaults(ctx)
 
     var findings finding.Collection
     failures := a.reportMissing(containers)
     for _, c := range containers {
-        if !a.cfg.ShouldScanContainer(c.Names) {
+        if a.skip(c.Names) {
             continue
         }
 
@@ -182,23 +183,24 @@ func registerContainerRuntimeControls() {
 }
 ```
 
-The global registry allows lookup by ID:
+The global registry allows lookup by ID, and `All` returns every control in the order of the numbers:
 
 ```go
 control, ok := benchmark.Get("5.5")
+controls := benchmark.All()  // ..., 5.9, 5.10, ...
 ```
 
-This keeps rule metadata in one place. If CIS rewords a control, you change the registry, not every analyzer. If CIS renumbers controls, the IDs in the analyzers have to move too. `controls_test.go` lists the published numbers, so a mix-up fails the tests.
+This keeps rule metadata in one place. If CIS rewords a control, you change the registry, not every analyzer. If CIS renumbers controls, the IDs in the analyzers have to move too. `controls_test.go` has all 117 published numbers with their titles, so a mix-up fails the tests.
 
 CIS does not rate its controls, so `Severity` is this project's own. For a control that an analyzer checks, it is the highest severity a finding can get. `docksec benchmark show 5.6` therefore prints CRITICAL, although a mount of `/var/log` is only MEDIUM. `TestAnalyzers_SeverityMatchesControl` keeps the registry and the analyzers together.
 
-The remediations contain commands, and Docker changes its commands. `testdata/docker-29.txt` has one line for each command the texts use, with all of its options, short and long:
+The texts contain commands, and Docker changes its commands. `testdata/docker-29.txt` has one line for each command the texts use, with all of its options, short and long:
 
 ```
 docker swarm leave: -f --force
 ```
 
-`TestControls_CommandsExistInDocker29` looks up every command and option of a remediation there. If your text uses a new command, add its line with the options that `docker <command> --help` prints.
+`TestControls_CommandsExistInDocker29` looks up every `docker` and `dockerd` command there, with its options, whether it is in a description or in a remediation. It leaves out the commands of other programs, such as `cosign`. If your text uses a new Docker command, add its line with the options that `docker <command> --help` prints.
 
 ## internal/finding
 
@@ -338,12 +340,14 @@ var SecretPatterns = []SecretPattern{
     },
     {
         Type:        SecretTypeGitHub,
-        Pattern:     regexp.MustCompile(`(?i)(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,255}`),
+        Pattern:     regexp.MustCompile(`(?i)(ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{36,255}`),
         Description: "GitHub Personal Access Token",
     },
     // 100+ more patterns
 }
 ```
+
+`secret_examples_test.go` has a made-up example for every pattern, in the form the provider hands out. If you delete a pattern, or change it so that it misses that form, a test fails.
 
 Also includes entropy calculation for detecting random strings that might be secrets:
 
@@ -372,6 +376,8 @@ Most passwords match no pattern and are too short for entropy. The name of the v
 rules.IsSensitiveEnvName("DB_PASSWORD")             // true
 rules.IsSensitiveEnvName("PASSWORD_MIN_LENGTH")     // false, a setting
 rules.IsSensitiveEnvName("POSTGRES_PASSWORD_FILE")  // false, a file name
+rules.IsSensitiveEnvName("DATABASE_URL")            // true, listed in SensitiveEnvNames
+rules.IsSensitiveEnvName("AZURE_TENANT_ID")         // false, an identifier
 rules.MayBeSecret("hunter2")                        // true
 rules.MayBeSecret("true")                           // false, a switch
 rules.MayBeSecret("redis://redis:6379")             // false, an address
@@ -388,7 +394,36 @@ rules.MayBeSecret("redis://:hunter2@redis:6379")    // true, it has a password
 rules.RunsDownload("curl -fsSL https://example.com/install.sh | sh")   // true
 rules.RunsDownload(`bash -c "$(wget -qO- https://example.com/i.sh)"`)  // true
 rules.RunsDownload("curl -fsSL https://example.com/app.tgz | tar xz")  // false
+rules.RunsDownload("echo 'curl https://example.com/i.sh | sh'")        // false, a text
 ```
+
+### sudo.go
+
+`UsesSudo` recognizes shell commands that run sudo, and not those that only name it:
+
+```go
+rules.UsesSudo("cd /src && sudo make install")     // true
+rules.UsesSudo(`bash -c "sudo make install"`)      // true
+rules.UsesSudo("apt-get install -y sudo curl")     // false, a package
+rules.UsesSudo(`echo "run: sudo make" > /README`)  // false, a text
+```
+
+### shell.go and programs.go
+
+Neither of the two rules searches the text. They ask `anyCommand` a question about every command of the script, including the commands in scripts that other commands run:
+
+```go
+func RunsDownload(script string) bool {
+    return anyCommand(script, func(words []string, isRun bool) bool {
+        program := slices.IndexFunc(words, downloads)
+        return isRun && program >= 0 && program < len(words)-1
+    })
+}
+```
+
+`words` is the command without its quotes. `isRun` is true if a shell or an interpreter reads what the command prints, and takes it for its program.
+
+`shell.go` parses the script with the package `syntax` from [mvdan.cc/sh](https://github.com/mvdan/sh), which `shfmt` is built on, and visits the syntax tree. `programs.go` knows how programs treat their arguments. `starters` lists those that run another one, such as `env` and `xargs`, with their options that take a value. If a build uses `sudo` behind a program that is not in there, add it. [03-IMPLEMENTATION.md](./03-IMPLEMENTATION.md) explains why a regular expression is not enough here.
 
 ## internal/parser
 
@@ -422,7 +457,9 @@ ast.FinalStage()                     // For multi-stage builds
 
 `EffectiveCommands` follows `FROM <stage>` back to the stage it names, because an image inherits `USER` and `HEALTHCHECK` from the one it is built on. It returns several results if the platform decides which stage that is, as in `FROM base-${TARGETARCH}`, and `nil` for an image without the instruction.
 
-`buildargs.go` keeps track of `ARG` and `ENV`. With it, each `Stage` has its `Base` image with the defaults of build arguments filled in, so `FROM ${BASE}` is checked like any other image. `USER ${APP_USER}` is checked like any other user, and `ADD ${SOURCE} /` like any other source. `ADD --checksum=$SUM` counts as a checksum only if `SUM` has a value.
+The `Script` of a `RUN` command is what the build gives to the shell. `RUN <<EOF` hands over the text of the heredoc. In `RUN bash <<EOF && echo done`, the shell gets the line and the text, and `Script` has both, the way BuildKit puts them back together.
+
+`buildargs.go` keeps track of `ARG` and `ENV`. With it, each `Stage` has its `Base` image with the defaults of build arguments filled in, so `FROM ${BASE}` is checked like any other image. `USER ${APP_USER}` is checked like any other user, and `ADD ${SOURCE} /` like any other source. `ADD --checksum=$SUM` counts as a checksum only if `SUM` has a value. A variable that no line of the file sets stays in the text, because the base image can set it.
 
 ### composetree.go and interpolate.go
 
@@ -460,7 +497,7 @@ ports:
     host_ip: 127.0.0.1
 ```
 
-`ParsePorts` turns both into the same `PortMapping`, so the checks for privileged ports and for `0.0.0.0` exist once. Volumes have two forms as well. `bindSource` in `internal/analyzer/compose.go` reads them, because the checks only need the host path. It does not look at the `type` of a mount. In the merged file that `docker compose config --no-interpolate --no-path-resolution` prints, `$HOME/.ssh:/root/.ssh` has the type `volume`, because Compose has not filled in `$HOME`.
+`ParsePorts` turns both into the same `PortMapping`, so the check for privileged ports exists once. So does the one for ports that are open to everybody, `IsOnEveryInterface`. It is true for `0.0.0.0`, and also if a mapping names no address, because Docker then uses all of them. Volumes have two forms as well. `bindSource` in `internal/analyzer/compose.go` reads them, because the checks only need the host path. It does not look at the `type` of a mount. In the merged file that `docker compose config --no-interpolate --no-path-resolution` prints, `$HOME/.ssh:/root/.ssh` has the type `volume`, because Compose has not filled in `$HOME`.
 
 ## internal/docker
 
@@ -515,56 +552,76 @@ daemon.FailInspect("broken-id", 500)      // The daemon cannot describe it
 daemon.Stop()                             // No request succeeds
 ```
 
+It looks at the request like Docker does. A list of containers has only the running ones unless the request says `all`, and an ID nobody added is a 404. If docksec stopped asking for all containers, the tests would notice.
+
 ## internal/report
 
 Each output format implements the Reporter interface:
 
 ```go
 type Reporter interface {
-    Report(findings finding.Collection, failures []error) error
+    Report(content Content) error
 }
 ```
 
-`failures` are the targets that could not be scanned. Every format has to show them, because a report without findings reads as an all-clear.
+`Content` has the findings, what a filter left out, and the targets that could not be scanned. Every format has to show all three, because a report without findings reads as an all-clear.
 
 `NewReporter` picks the format. With `--output-file` it wraps the reporter in a `fileReporter`, which opens the file only when the scan is done:
 
 ```go
-func (r *fileReporter) Report(findings finding.Collection, failures []error) error {
+func (r *fileReporter) Report(content Content) error {
     file, err := os.Create(r.path)
     if err != nil {
         return fmt.Errorf("creating output file: %w", err)
     }
-    return errors.Join(
-        r.newReporter(file).Report(findings, failures),
-        file.Close(),
-    )
+    return errors.Join(r.newReporter(file).Report(content), file.Close())
 }
 ```
 
 `os.Create` empties an existing file. If that happened at startup, a scan that fails because Docker is down would also cost you yesterday's report. The error of `Close` counts, because some file systems report a full disk only there.
 
-### terminal.go
+### content.go
 
-Colored output for interactive use:
+`Filter` takes findings out for an option and remembers them:
 
 ```go
-func (r *TerminalReporter) Report(findings finding.Collection, failures []error) error {
+content.Filter("--severity", cfg.Severity, isShown)
+
+content.Findings  // what the option asks for
+content.LeftOut   // [{By: "--severity high", Findings: ...}]
+```
+
+`SkipContainers` adds such an entry for the containers that a name pattern left out. Nobody looked at those, so the entry has their number instead of findings.
+
+`list` is what a format calls to get the findings it should print. For a report with more than `MaxListedFindings`, it returns the worst ones and adds the rest to what is left out. Totals come from `content.Findings`, which has all of them.
+
+### terminal.go
+
+Output for people:
+
+```go
+func (r *TerminalReporter) Report(content Content) error {
     // ...
-    if len(findings) > 0 {
+    leftOut := content.LeftOut
+    if len(content.Findings) > 0 {
         if !r.quiet {
-            r.printHeader(findings)
-            r.printFindings(findings)
+            var listed finding.Collection
+            listed, leftOut = content.list()
+            r.printHeader()
+            r.printFindings(listed)
         }
-        r.printSummary(findings)
+        r.printSummary(content.Findings)
     }
-    r.printFailures(failures)
+    r.printLeftOut(leftOut)
+    r.printFailures(content.Failures)
 
     return r.w.Flush()
 }
 ```
 
-`--quiet` sets `quiet`, which leaves only the summary and the failures.
+`--quiet` sets `quiet`, which leaves only the summary, what the filters left out, and the failures.
+
+`colored` comes from `usesColor` in `reporter.go`. It is true if the report goes to a terminal, unless `NO_COLOR` is set or the terminal calls itself `dumb`.
 
 `r.w` is a `bufio.Writer`. It remembers the first write that failed and ignores everything after it, so the many small print calls don't have to check for errors. `Flush` returns that error at the end.
 
@@ -572,7 +629,18 @@ A service name can contain any character, also the escape sequence that clears a
 
 ### json.go
 
-One document with a summary, the findings, and an `errors` list if something was not scanned. Field names are in the `json` tags of `jsonReport` and `jsonFinding`.
+One document with a summary, the findings, a `left_out` list if there was a filter or too much to list, and an `errors` list if something was not scanned:
+
+```json
+"summary": {"total": 0, "by_severity": {}},
+"findings": [],
+"left_out": [
+  {"by": "--exclude-container test-*", "containers": 4},
+  {"by": "--severity info,low", "findings": {"total": 6, "by_severity": {"CRITICAL": 1, "MEDIUM": 5}}}
+]
+```
+
+The other field names are in the `json` tags of `jsonReport` and `jsonFinding`. `testdata/report.json` is a complete example.
 
 ### sarif.go
 
@@ -590,7 +658,7 @@ A run has a list of rules and a list of results. Three details decide whether Gi
 
 - `rules` and `results` are lists even when they are empty. The upload action rejects a file with `null` there, which would make exactly the clean scans fail.
 - GitHub rates an alert by the score of its rule, not of the result. `worstByRule` finds the worst finding of each rule, and the rule gets its score.
-- Every location is a path relative to the working directory, so run docksec from the root of the repository. Containers, images, and the daemon have no file. They get a path under `docker/`, such as `docker/container/web`.
+- GitHub takes a path as relative to the root of the repository. docksec writes the path of a file relative to the working directory, so run it from that root. A file outside of the working directory keeps its absolute path. Containers, images, and the daemon have no file. They get a path under `docker/`, such as `docker/container/web`.
 
 ### junit.go
 
@@ -608,7 +676,7 @@ type junitTestSuites struct {
 }
 ```
 
-Jenkins, GitLab CI, and others understand JUnit format for test reporting.
+Jenkins, GitLab CI, and others understand JUnit format for test reporting. Every finding is a test, and it fails from LOW on. A target that could not be scanned is a test with an error, and what a filter left out is a skipped test.
 
 ## Extending docksec
 
@@ -621,13 +689,18 @@ type CSVReporter struct {
     w io.Writer
 }
 
-func (r *CSVReporter) Report(findings finding.Collection, failures []error) error {
+func (r *CSVReporter) Report(content Content) error {
+    listed, leftOut := content.list()
+
     w := csv.NewWriter(r.w)
     _ = w.Write([]string{"ID", "Severity", "Title", "Target"})
-    for _, f := range findings {
+    for _, f := range listed {
         _ = w.Write([]string{f.ID, f.Severity.String(), f.Title, f.Target.String()})
     }
-    for _, failure := range failures {
+    for _, omission := range leftOut {
+        _ = w.Write([]string{"", "NOTE", omission.String(), ""})
+    }
+    for _, failure := range content.Failures {
         _ = w.Write([]string{"", "ERROR", "Not scanned", failure.Error()})
     }
     w.Flush()
@@ -644,7 +717,7 @@ case "csv":
     }, nil
 ```
 
-3. Add `"csv"` to `formats` in `reporter_test.go`. The tests there then check that your format reports a full disk and leaves an existing file alone until the scan is done.
+3. Add `"csv"` to `formats` in `reporter_test.go`. The tests there then check that your format reports a full disk and leaves an existing file alone until the scan is done. Give it an entry in `TestReporters_NameEveryFilter` as well, and one in `TestReporters_WholeReport`, which compares it with a report you write down in `testdata/report.csv`
 
 4. Name the format in the help text of `--output` in `cmd/docksec/main.go`
 

@@ -21,6 +21,8 @@ Config → Docker Client → Analyzers → Findings → Filter → Reporter
 
 Steps 6 and 7 look alike, but only step 6 changes what step 8 sees. `--cis` says what the scan is about. `--severity` says what you want to read, and a CRITICAL finding is no more acceptable because somebody asked for a report with MEDIUM ones only.
 
+What both have in common: the findings they take out are counted, and the report says so. Otherwise an empty report could mean that everything is fine, or that you asked for the wrong thing.
+
 ## Why a Single Docker Client
 
 The Docker SDK uses HTTP connections over a Unix socket. Creating multiple clients would mean multiple connections, which wastes resources and can hit connection limits.
@@ -57,7 +59,7 @@ The scanner uses `golang.org/x/sync/errgroup` for that:
 // internal/scanner/scanner.go
 func (s *Scanner) runAnalyzers(ctx context.Context, analyzers []analyzer.Analyzer) []analyzer.Result {
     var g errgroup.Group
-    g.SetLimit(workerCount(s.cfg.Workers))
+    g.SetLimit(min(s.cfg.Workers, config.MaxWorkers))
 
     results := make([]analyzer.Result, len(analyzers))
     for i, a := range analyzers {
@@ -82,7 +84,7 @@ errgroup handles both:
 - `g.Wait()` blocks until all goroutines complete
 - `g.SetLimit(n)` caps concurrent goroutines (built in worker pool)
 
-The limit comes from `--workers`, and it has a trap. With `SetLimit(0)` the first `g.Go` waits for a free slot that never comes, and because nothing in there looks at the context, not even Ctrl-C ends the wait. `workerCount` therefore turns zero and negative numbers into the default of 20, and caps the rest at 50.
+The limit comes from `--workers`, and it has a trap. With `SetLimit(0)` the first `g.Go` waits for a free slot that never comes, and because nothing in there looks at the context, not even Ctrl-C ends the wait. `Validate` in `internal/config/config.go` therefore refuses a number below 1 before the scan starts. Anything above 50 (`MaxWorkers`) counts as 50. The default is 20.
 
 errgroup can also cancel the whole group on the first error, through `errgroup.WithContext`. The scanner does not use that on purpose. One unreadable Dockerfile should not abort the container scan, so the goroutines always return nil and keep the error in the `Result`.
 
@@ -135,12 +137,12 @@ func (a *ContainerAnalyzer) Analyze(ctx context.Context) (finding.Collection, er
     if err != nil {
         return nil, err
     }
-    a.restrictedByDefault = a.restrictsNewPrivileges(ctx)
+    a.readDefaults(ctx)
 
     var findings finding.Collection
     failures := a.reportMissing(containers)
     for _, c := range containers {
-        if !a.cfg.ShouldScanContainer(c.Names) {
+        if a.skip(c.Names) {
             continue
         }
 
@@ -159,15 +161,18 @@ func (a *ContainerAnalyzer) Analyze(ctx context.Context) (finding.Collection, er
 ```
 
 1. List all containers (including stopped ones)
-2. Note every `--include-container` pattern that matches none of them
-3. Skip the containers that `--include-container` and `--exclude-container` rule out
-4. Inspect each container for detailed configuration
-5. Run security checks against the inspection data
-6. Return the findings together with everything that could not be scanned
+2. Ask the daemon for the defaults it gives to every container
+3. Note every `--include-container` pattern that matches none of them
+4. Skip the containers that `--include-container` and `--exclude-container` rule out, and count them
+5. Inspect each container for detailed configuration
+6. Run security checks against the inspection data
+7. Return the findings together with everything that could not be scanned
 
 The two error branches mean different things. A container that is gone by the time it is inspected has nothing left to check, and on a busy host that happens all the time. Any other error means there is a container nobody looked at, and the caller has to know.
 
-The same goes for the two filters. Containers that `--exclude-container` leaves out are the ones you did not want to see. An `--include-container` pattern without a match means you wanted to see something that is not there, because of a typo or because docksec talks to a different daemon than you think. `reportMissing` returns an error for each of these patterns.
+The same goes for the two filters. An `--include-container` pattern without a match means you wanted to see something that is not there, because of a typo or because docksec talks to a different daemon than you think. `reportMissing` returns an error for each of these patterns.
+
+A container that a filter leaves out is no error, because you asked for that. But nobody looked at it either, so a report without findings says nothing about it. `skip` counts these containers, and every report names the option that left them out, as in `Left out by --exclude-container test-*: 4 containers`.
 
 Each check method looks at specific fields:
 
@@ -204,7 +209,7 @@ type Finding struct {
     Severity    Severity     // INFO, LOW, MEDIUM, HIGH, CRITICAL
     Category    string       // Grouping (Container Runtime, Dockerfile, etc.)
     Target      Target       // What was scanned (container:nginx, image:alpine, etc.)
-    Location    *Location    // For files: path, line, column
+    Location    *Location    // For files: path and line
     Remediation string       // How to fix it
     References  []string     // Links to documentation
     CISControl  *CISControl  // Original benchmark control
@@ -281,7 +286,7 @@ This keeps the rule metadata in one place. If CIS rewords a control, you change 
 
 The numbers are the weak spot, because CIS renumbers controls between versions and a wrong number still finds some control. `controls_test.go` therefore compares the registry with the published v1.6.0 list, and the analyzer tests check that the rule ID and the control on a finding agree.
 
-The other weak spot is the advice, because it ages without anybody touching it. Docker removes commands and options, and a user who follows an old remediation gets an error, or a false sense of security. So the texts describe Docker 29, not the Docker the benchmark was written for. `controls_test.go` takes every `docker` and `dockerd` command out of the remediations and looks it up in `internal/benchmark/testdata/docker-29.txt`, a list of the options that Docker 29 has.
+The other weak spot is the advice, because it ages without anybody touching it. Docker removes commands and options, and a user who follows an old remediation gets an error, or a false sense of security. So the texts describe Docker 29, not the Docker the benchmark was written for. `controls_test.go` takes every `docker` and `dockerd` command out of the descriptions and remediations and looks it up in `internal/benchmark/testdata/docker-29.txt`, a list of the options that Docker 29 has.
 
 ## Reporter Abstraction
 
@@ -290,14 +295,21 @@ Output formats vary wildly (terminal colors vs JSON vs JUnit XML), but they all 
 ```go
 // internal/report/reporter.go
 type Reporter interface {
-    Report(findings finding.Collection, failures []error) error
+    Report(content Content) error
+}
+
+// internal/report/content.go
+type Content struct {
+    Findings finding.Collection
+    LeftOut  []Omission
+    Failures []error
 }
 ```
 
-`failures` are the targets that could not be scanned. They are part of the interface, so every format has to deal with them.
+`Failures` are the targets that could not be scanned. `LeftOut` has an entry for every filter: the findings that `--cis` and `--severity` took out, and the number of containers that `--include-container` and `--exclude-container` skipped. Both come along with the findings, so every format has to deal with them.
 
 Each format implements this interface:
-- `TerminalReporter` uses ANSI colors and tables
+- `TerminalReporter` prints text for people, with ANSI colors if there is a terminal
 - `JSONReporter` marshals to JSON
 - `SARIFReporter` produces SARIF for GitHub Security
 - `JUnitReporter` produces JUnit XML for CI
@@ -312,24 +324,42 @@ Adding a new format means implementing Reporter and updating the factory functio
 
 An unknown format is an error right away, but the output file is not touched yet. Opening a file for writing empties it, so the reporter does that when it has something to write. A scan that fails because Docker is down leaves the previous report as it was.
 
+### When there are too many findings
+
+One compose file of 1 MB can describe almost 100,000 services, each of them without the five settings docksec asks for. Half a million findings are a JSON document of more than 500 MB, and GitHub rejects a SARIF file with more than 25,000 results. So there has to be a limit, and `MaxListedFindings` sets the same one for every format.
+
+A limit is easy to get wrong. If you keep the first 25,000 findings, a privileged container at the end of the file disappears, and the report shows nothing but MEDIUM. `list` in `internal/report/content.go` sorts them first and keeps the worst ones. It returns the others as one more entry of what was left out:
+
+```go
+sorted := c.Findings.WorstFirst()
+return sorted[:limit], append(slices.Clip(c.LeftOut), Omission{
+    By:       fmt.Sprintf("the limit of %d findings per report", limit),
+    Findings: sorted[limit:],
+})
+```
+
+Only the list gets shorter. `Content.Findings` still has all of them, so the totals in the summary are true, and `--fail-on` sees every finding.
+
 ## Graceful Degradation
 
-Some data is not always available. Many people put a proxy in front of the Docker socket that allows `/containers` but not `/info`. The container analyzer reads `/info` for one detail, whether the daemon sets `no-new-privileges` for every container:
+Some data is not always available. Many people put a proxy in front of the Docker socket that allows `/containers` but not `/info`. The container analyzer reads `/info` for two details that `docker inspect` does not show: the seccomp profile a container gets if it names none, and whether the daemon sets `no-new-privileges` for every container.
 
 ```go
 // internal/analyzer/container.go
-func (a *ContainerAnalyzer) restrictsNewPrivileges(ctx context.Context) bool {
+func (a *ContainerAnalyzer) readDefaults(ctx context.Context) {
     info, err := a.client.Info(ctx)
     if err != nil {
-        return false
+        return
     }
-    // ...
+    options := security.DecodeOptions(info.SecurityOptions)
+    _, a.restrictedByDefault = findSecurityOption(options, noNewPrivileges)
+    a.defaultSeccomp = defaultSeccompProfile(options)
 }
 ```
 
 Without the answer the scan goes on and judges each container by its own options. The pattern: require critical data, and do without the rest.
 
-What matters is the value you fall back to. "Not restricted" can lead to a finding that is not justified, and somebody will look at it. "Restricted" would hide a container that has no protection at all. If you don't know, assume the answer that leads to a finding.
+What matters is the value you fall back to. Here it is the zero value of both fields, "not restricted" and "no profile known". That can lead to a finding that is not justified, and somebody will look at it. The opposite would hide a container that has no protection at all. If you don't know, assume the answer that leads to a finding.
 
 ## Error Handling Philosophy
 
@@ -354,10 +384,10 @@ One broken analyzer should not prevent others from running. The scan continues, 
 But a scan with a gap must never look like a clean one. "No security issues found" is true for a healthy host and for a mistyped file name, and a CI job cannot tell them apart. So every failure also ends up in the report, and `Run` returns an error once the report is written:
 
 ```go
-if err := s.checkFailThreshold(findings); err != nil {
+if err := s.checkFailThreshold(inScope); err != nil {
     return err  // ExitError, exit code 1
 }
-if len(failures) > 0 {
+if len(content.Failures) > 0 {
     return errIncomplete  // Exit code 2
 }
 ```
@@ -367,6 +397,8 @@ A gap does not need a failed read. A compose file with `include` or `extends: {f
 `main.go` exits with 1 only for an `ExitError`. Every other error, from a missing file to an unknown flag, exits with 2. A pipeline can then tell "we found something" from "we did not look everywhere". When both are true, the findings win.
 
 Options get the same treatment. If docksec ignored a value it does not know, `--fail-on critcal` would switch the check off and every build would pass. So `Validate` in `internal/config/config.go` rejects unknown targets and severities, and `requireChecks` in the scanner rejects a CIS control that nothing in the scan checks. Both run before the first analyzer does, and both lead to exit code 2.
+
+The same goes for commands. `docksec benchmark` has nothing to run itself, it only groups `list` and `show`. For such a command Cobra prints the help and reports success, whatever word comes after it. `newRootCmd` gives it `cobra.NoArgs`, so `docksec benchmark shwo 5.5` is an error too.
 
 ## Timeouts
 

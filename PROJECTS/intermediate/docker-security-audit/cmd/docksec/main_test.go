@@ -10,7 +10,9 @@ Tests:
   TestRun_ReportsItsVersion - SARIF names the build that wrote it
   TestModuleVersion - the release Go recorded, or dev when there is none
   TestCommands_RejectUnusedArguments - a stray word after scan, version, or
-benchmark list is an error
+benchmark list is an error, and so is a command that benchmark does not have
+  TestBenchmarkList_FollowsTheNumbers - sections and controls, 5.9 before
+5.10, and what a line says about a control
   TestScan_EmptyValueNamesItsFlag - what an unset variable leads to
   TestScan_HelpShowsOnlyRealDefaults - an empty list is not one
   TestReadme_CommandsWork - every docksec command in a README code block runs
@@ -26,6 +28,7 @@ Connects to:
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,8 +116,19 @@ func TestRun_ExitCodes(t *testing.T) {
 		"scan -f compose.yml --cis 5.5 --fail-on low":       findings,
 		"scan -f compose.yml --cis 5.10 --fail-on low":      0,
 		"scan -f compose.yml --severity low --fail-on high": findings,
+		"scan -f Dockerfile --workers=-5":                   incomplete,
+		"scan -f Dockerfile --workers=0":                    incomplete,
+		"scan -f Dockerfile --workers=1":                    0,
+		"scan -f Dockerfile --workers=100":                  0,
+		"scan -f compose.yml --severity HIGH":               0,
+		"scan -f compose.yml --output JSON":                 0,
+		"scan --target Images":                              0,
+		"benchmark":                                         0,
+		"benchmark shwo 5.5":                                incomplete,
+		"benchmark extra":                                   incomplete,
 		"benchmark show 5.5":                                0,
 		"benchmark show 99.1":                               incomplete,
+		"completion bsah":                                   incomplete,
 	} {
 		assert.Equal(t, want, run(strings.Fields(command)), command)
 	}
@@ -167,10 +181,52 @@ func TestCommands_RejectUnusedArguments(t *testing.T) {
 		"scan --file a.yml compose.yml": `"compose.yml": use --file`,
 		"version extra":                 `"extra"`,
 		"benchmark list extra":          `"extra"`,
+		"benchmark shwo 5.5":            `"shwo" for "docksec benchmark"`,
 	} {
 		root := newRootCmd()
 		root.SetArgs(strings.Fields(command))
 		assert.ErrorContains(t, root.Execute(), want, command)
+	}
+}
+
+func TestBenchmarkList_FollowsTheNumbers(t *testing.T) {
+	list, err := os.Create(filepath.Join(t.TempDir(), "list"))
+	require.NoError(t, err)
+	defer func() { _ = list.Close() }()
+
+	stdout := os.Stdout
+	os.Stdout = list
+	exitCode := run([]string{"benchmark", "list"})
+	os.Stdout = stdout
+	require.Zero(t, exitCode)
+
+	text, err := os.ReadFile(list.Name())
+	require.NoError(t, err)
+	order := regexp.MustCompile(`(?m)^\[.*\]$|5\.\d+ `).
+		FindAllString(string(text), -1)
+
+	want := []string{
+		"[Host Configuration]",
+		"[Docker Daemon Configuration]",
+		"[Docker Daemon Configuration Files]",
+		"[Container Images and Build Files]",
+		"[Container Runtime]",
+	}
+	for number := range 32 {
+		want = append(want, fmt.Sprintf("5.%d ", number+1))
+	}
+	want = append(
+		want,
+		"[Docker Security Operations]",
+		"[Docker Swarm Configuration]",
+	)
+	assert.Equal(t, want, order)
+
+	for _, line := range []string{
+		"  S  5.1    L1 Ensure swarm mode is not Enabled, if not needed\n",
+		"     4.8    L2 Ensure setuid and setgid permissions are removed\n",
+	} {
+		assert.Contains(t, string(text), line)
 	}
 }
 

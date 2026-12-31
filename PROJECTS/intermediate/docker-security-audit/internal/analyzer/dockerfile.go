@@ -9,17 +9,15 @@ instruction, missing or disabled HEALTHCHECK, ADD vs COPY usage,
 hardcoded secrets in ENV/ARG/RUN/LABEL and in files written by COPY/ADD
 heredocs, implicit or explicit :latest tags, downloads piped to a shell,
 and sudo in RUN instructions. USER and HEALTHCHECK are judged for the
-final image, including what it inherits from the stages it builds on. A
-root USER that a later one replaces does not break the CIS control.
+final image, including what it inherits from the stages it builds on.
 
 A secret does not have to be in the file. An ARG without a value asks for
 one in the build command, and from there it ends up in the history of the
-image. An empty ENV asks for nothing.
-
-ADD is right for the two things COPY cannot do: unpack a local archive,
-and download a file or a Git repository whose checksum it verifies. For a
-repository that is a commit, which its URL can name as well. It has to be
-complete, because BuildKit compares only the digits it gets.
+image. ADD is right for the two things COPY cannot do: unpack a local archive,
+and download a file or a Git repository whose checksum it verifies. A heredoc in
+a RUN can be a script, as in bash <<EOF, or the content of a file, as in
+cat <<EOF > /setup.sh. The build runs only the first kind. A secret counts in
+either.
 
 Key exports:
   DockerfileAnalyzer - implements Analyzer for Dockerfiles
@@ -27,10 +25,8 @@ Key exports:
 
 Connects to:
   analyzer.go - implements Analyzer interface, uses CategoryDockerfile
-  parser/dockerfile.go - stages, instructions, and ENV/ARG entries
-  rules/secrets.go - DetectSecrets, IsSensitiveEnvName,
-IsHighEntropyString
-  rules/downloads.go - RunsDownload
+  parser/dockerfile.go - stages, instructions, and the script of a RUN
+  rules/secrets.go, downloads.go, sudo.go - judge what an instruction holds
   benchmark/controls.go - fetches CIS Section 4 controls by ID
   config/constants.go - reads MinSecretLength and MinEntropyForSecret
   finding.go - creates findings with line-accurate locations
@@ -399,7 +395,7 @@ func (a *DockerfileAnalyzer) checkCurlPipe(
 	var findings finding.Collection
 
 	for _, cmd := range ast.GetInstructions("RUN") {
-		if rules.RunsDownload(literalText(cmd)) {
+		if rules.RunsDownload(cmd.Script) {
 			loc := &finding.Location{Path: a.path, Line: cmd.StartLine}
 			f := finding.New("DS-CURL-PIPE", "Piping curl/wget to shell detected", finding.SeverityHigh, target).
 				WithDescription("Piping downloaded content directly to a shell is dangerous and can execute malicious code.").
@@ -420,7 +416,7 @@ func (a *DockerfileAnalyzer) checkSudo(
 	var findings finding.Collection
 
 	for _, cmd := range ast.GetInstructions("RUN") {
-		if strings.Contains(literalText(cmd), "sudo ") {
+		if rules.UsesSudo(cmd.Script) {
 			loc := &finding.Location{Path: a.path, Line: cmd.StartLine}
 			f := finding.New("DS-SUDO", "sudo used in RUN instruction", finding.SeverityLow, target).
 				WithDescription("Using sudo in Dockerfiles is usually unnecessary since commands run as root by default.").

@@ -247,7 +247,7 @@ Docker applies a default seccomp profile unless you override it. The profile is 
 }
 ```
 
-`checkSecurityOptions` in `internal/analyzer/container.go` checks for missing or disabled profiles. Docker accepts both `seccomp=unconfined` and `seccomp:unconfined`, so each option is split into a name and a value first:
+`checkSecurityOptions` in `internal/analyzer/container.go` checks for disabled profiles. Docker accepts both `seccomp=unconfined` and `seccomp:unconfined`, so each option is split into a name and a value first:
 
 ```go
 for _, opt := range info.HostConfig.SecurityOpt {
@@ -289,17 +289,24 @@ The project reports this as HIGH, for seccomp and for AppArmor.
 
 **Relying on a default you didn't check**
 
-A container without a seccomp option runs with the daemon's default profile. That is safe only if the daemon has one, so the container check asks for an explicit profile:
+A container without a seccomp option runs with the daemon's default profile. That is safe only if the daemon has one. `docker inspect` does not say, but `docker info` does:
 
-```go
-if seccompProfile == "" && !info.HostConfig.Privileged {
-    // Creates MEDIUM severity finding
-}
+```bash
+$ docker info --format '{{.SecurityOptions}}'
+[name=apparmor name=seccomp,profile=builtin name=cgroupns]
 ```
 
-You don't have to write one for that. `--security-opt seccomp=builtin` names the profile that comes with Docker, whatever the daemon uses by default.
+`readDefaults` in `internal/analyzer/container.go` asks for it once per scan. `checkDefaultSeccomp` then judges every container that has no profile of its own:
 
-`checkSeccompDefault` in `internal/analyzer/daemon.go` looks at the other side. A daemon whose default profile is `unconfined` gets a HIGH finding, because every container without its own profile runs unfiltered.
+| Default of the daemon | Finding for the container |
+|-----------------------|---------------------------|
+| `builtin`, or a file with your own profile | none |
+| `unconfined` | HIGH, because nothing filters its system calls |
+| not known, for example because a proxy refuses `/info` | MEDIUM |
+
+`--security-opt seccomp=builtin` makes a container independent of the daemon. It names the profile that comes with Docker, whatever the default is.
+
+`checkSeccompDefault` in `internal/analyzer/daemon.go` looks at the daemon itself, which gets a finding of its own if its default is `unconfined`.
 
 **Reading an empty AppArmor field as "no AppArmor"**
 
@@ -313,7 +320,7 @@ The daemon applies its setting when it creates a container. A container that is 
 
 ### Defense Strategies
 
-Always use security profiles in production. Start with Docker's defaults and customize only when needed. The project separates a profile that was switched off (HIGH) from one that was never set explicitly (MEDIUM, seccomp only).
+Always use security profiles in production. Start with Docker's defaults and customize only when needed. The project separates a profile that was switched off (HIGH) from one that it could not find out about (MEDIUM, seccomp only).
 
 ## Sensitive Path Mounts
 
@@ -497,11 +504,16 @@ Neither test sees a hexadecimal key. Hex has only 16 different characters, which
 | `DB_PASSWORD=hunter2` | yes | |
 | `PASSWORD_MIN_LENGTH=12` | no, a setting | `IsSensitiveEnvName` |
 | `DB_PASSWORD_FILE=/run/secrets/db` | no, it says where the password is | `IsSensitiveEnvName` |
+| `AZURE_TENANT_ID=1b2c...` | no, an identifier | `IsSensitiveEnvName` |
 | `BASIC_AUTH=true` | no, a switch | `MayBeSecret` |
 | `DATABASE_URL=postgres://db/app` | no, an address | `MayBeSecret` |
 | `DATABASE_URL=postgres://app:hunter2@db/app` | yes, an address with a password | `MayBeSecret` |
 
 An address can also carry the password as a parameter, as in `jdbc:postgresql://db/app?password=hunter2`. With `https` a path is enough to count as a secret, because the address of a webhook is all you need to use it.
+
+An identifier says who somebody is and proves nothing. Whoever knows your Azure tenant ID, your OAuth client ID, or your Sentry DSN still cannot act as you. Some providers even hand out keys that are meant to be public, such as `pk_live_...` from Stripe. No pattern looks for any of these.
+
+The API key of a Firebase app is public too, but docksec reports it. Google allows it in your code, as long as it is [restricted to Firebase services](https://firebase.google.com/docs/projects/api-keys). It starts with `AIza`, and so does every key for Gemini from before May 2026, which must never be there. The file does not say which one it is, so a person has to look. Newer keys for Gemini start with `AQ.` and are always a secret.
 
 `checkSecrets` in `internal/analyzer/dockerfile.go` checks the name and the entropy of every variable an `ENV` or `ARG` line sets, and applies the patterns to the whole instruction:
 
@@ -537,14 +549,16 @@ RUN |1 NPM_TOKEN=npm_aB3x... /bin/sh -c npm ci
 
 The project detects:
 - AWS keys: `AKIA...`, `aws_secret_access_key=...`
-- GitHub tokens: `ghp_...`, `gho_...`
-- Google API keys: `AIza...`
+- GitHub tokens: `github_pat_...`, `ghp_...`, `gho_...`
+- Google API keys: `AIza...`, and `AQ.Ab...` for Gemini since May 2026
 - Private keys: `-----BEGIN PRIVATE KEY-----`
 - JWTs: `eyJ...` (base64 encoded JSON)
 - Database URLs: `postgres://user:pass@host/db`
 - Generic patterns: `API_KEY=...`, `PASSWORD=...`
 
 See `SecretPatterns` in `internal/rules/secrets.go` for the complete list.
+
+Such a list ages. GitHub's fine-grained tokens start with `github_pat_`, not with `ghp_` like the older kind, and Cloudflare, Confluent, and Supabase have changed theirs as well. A pattern for the old form then finds nothing, and nobody notices. When you check the list, go by the documentation of the provider.
 
 ### Defense Strategies
 

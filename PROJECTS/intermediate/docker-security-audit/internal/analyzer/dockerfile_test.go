@@ -27,7 +27,10 @@ nothing, and one that the build requires cannot be empty
   TestDockerfile_SecretRemediation - the same advice however a secret was
 found, never one that puts it into the image history
   TestDockerfile_StagePerPlatform - every platform has to pass
-  TestDockerfile_DownloadsRunByAShell - every script a RUN can hold
+  TestDockerfile_DownloadsRunByAShell - in every script a RUN can hold, but
+not in a text, a comment, or a file that is only written
+  TestDockerfile_Sudo - in every script a RUN can hold, but not as a package
+or in a file that is only written
   TestDockerfile_Locations - a finding points at its instruction, and one
 about a missing USER at the final stage
 
@@ -84,6 +87,9 @@ func TestDockerfile_UserFromVariable(t *testing.T) {
 		"FROM alpine:3.20\nENV APP_USER=root\nUSER $APP_USER",
 		"FROM alpine:3.20\nARG UID=0 GID=1000\nUSER ${UID}:${GID}",
 		"FROM alpine:3.20\nUSER ${APP_USER:-root}",
+		"FROM alpine:3.20\nENV 0=app\nUSER ${APP_USER:-root}",
+		"FROM alpine:3.20\nUSER root:${APP_GROUP}",
+		"FROM alpine:3.20\nARG PREFIX\nUSER ${PREFIX}root",
 		"FROM alpine:3.20\nARG APP_USER\nUSER ${APP_USER}",
 		"FROM alpine:3.20\nARG APP_USER\nUSER ${APP_USER?is not set}",
 		"ARG APP_USER=app\nFROM alpine:3.20\nUSER ${APP_USER}",
@@ -99,11 +105,16 @@ func TestDockerfile_UserFromVariable(t *testing.T) {
 	for _, file := range []string{
 		"FROM alpine:3.20\nARG APP_USER=app\nUSER ${APP_USER}",
 		"FROM alpine:3.20\nARG APP_USER\nUSER ${APP_USER:-app}",
+		"FROM alpine:3.20\nENV 0=root\nUSER ${APP_USER:-app}",
+		"FROM alpine:3.20\nENV 0=app\nUSER $0",
 		"FROM alpine:3.20\nARG APP_USER\nUSER ${APP_USER:?is not set}",
 		"FROM alpine:3.20\nARG APP_USER\nENV RUN_AS=${APP_USER:?}\n" +
 			"USER ${RUN_AS}",
 		"FROM jupyter/base-notebook:x86_64-python-3.11.6\nUSER ${NB_UID}",
 		"FROM jupyter/base-notebook:x86_64-python-3.11.6\nUSER ${NB_UID?}",
+		"FROM alpine:3.20\nUSER ${PREFIX}root",
+		"FROM alpine:3.20\nUSER root${SUFFIX}",
+		"FROM alpine:3.20\nENV RUN_AS=${APP_USER}\nUSER ${RUN_AS}",
 	} {
 		findings := analyzeDockerfile(t, file+rest)
 		assert.Empty(t, findings, "%s\n%s", file, describe(findings))
@@ -601,7 +612,12 @@ func TestDockerfile_DownloadsRunByAShell(t *testing.T) {
 		"RUN " + script,
 		"RUN apk add --no-cache curl && \\\n    " + script,
 		"RUN [\"sh\", \"-c\", \"" + script + "\"]",
+		`RUN ["bash", "-c", "bash -c \"` + script + `\""]`,
 		"RUN <<EOF\napk add --no-cache curl\n" + script + "\nEOF",
+		"RUN <<EOF bash\n" + script + "\nEOF",
+		"RUN <<EOF\n#!/bin/bash\n" + script + "\nEOF",
+		"RUN bash <<-EOF && echo done\n\t" + script + "\n\tEOF",
+		"RUN bash <<EOF\n$(curl -fsSL https://example.com/i.sh)\nEOF",
 	} {
 		findings := analyzeDockerfile(t, buildSteps(step))
 		if assert.Len(t, findings, 1, "%s\n%s", step, describe(findings)) {
@@ -609,11 +625,82 @@ func TestDockerfile_DownloadsRunByAShell(t *testing.T) {
 		}
 	}
 
-	findings := analyzeDockerfile(
-		t,
-		buildSteps("RUN curl -fsSL https://example.com/app.tgz | tar xz"),
-	)
-	assert.Empty(t, findings, describe(findings))
+	for _, step := range []string{
+		"RUN curl -fsSL https://example.com/app.tgz | tar xz",
+		"RUN echo '" + script + "' > /README",
+		"RUN true # " + script,
+		"RUN grep -q '" + script + "' /README",
+		`RUN ["echo", "` + script + `"]`,
+		"RUN cat <<EOF > /INSTALL\n" + script + "\nEOF",
+		"RUN <<EOF\ncat <<README > /README\n" + script + "\nREADME\nEOF",
+		"RUN <<EOF python3\nprint('" + script + "')\nEOF",
+		"RUN python3 <<EOF\nprint('" + script + "')\nEOF",
+		"COPY <<EOF /setup.sh\n" + script + "\nEOF",
+	} {
+		findings := analyzeDockerfile(t, buildSteps(step))
+		assert.Empty(t, findings, "%s\n%s", step, describe(findings))
+	}
+}
+
+func TestDockerfile_Sudo(t *testing.T) {
+	const indented = "\tset -e\n\tcat <<LIST > /etc/apt/sources.list\n" +
+		"\tdeb https://example.com stable main\n\tLIST\n" +
+		"\tsudo apt-get update\n\tEOF"
+
+	for _, step := range []string{
+		"RUN <<-\"EOF\"\n\t#!/bin/bash\n" + indented,
+		"RUN <<-EOF bash\n" + indented,
+		"RUN bash <<-\"EOF\"\n" + indented,
+		"RUN sudo apk add curl",
+		"RUN sudo\tapk add curl",
+		"RUN --network=none sudo apk add ./curl.apk",
+		"RUN cd /src && \\\n    sudo make install",
+		`RUN ["sudo", "apk", "add", "curl"]`,
+		`RUN ["sh", "-c", "cd /src && sudo make install"]`,
+		`RUN ["sh", "-c", "cd /src\nsudo make install"]`,
+		`RUN ["sh", "-c", "cd \"$SRC\"; sudo make install"]`,
+		"RUN <<EOF\napk add make\nsudo make install\nEOF",
+		"RUN <<-'EOF'\n\tsudo make install\nEOF",
+		"RUN <<EOF\n#!/usr/bin/env bash\nsudo make install\nEOF",
+		"RUN <<EOT bash\n  set -ex\n  sudo apt-get update\nEOT",
+		"RUN /bin/bash -e <<EOF\nsudo make install\nEOF",
+		"RUN bash -euxo pipefail <<EOF\nsudo make install\nEOF",
+		"RUN /usr/bin/env bash <<EOF\nsudo make install\nEOF",
+		"RUN bash <<EOF && echo done\nsudo make install\nEOF",
+		"RUN set -e; bash <<EOF\nsudo make install\nEOF",
+		"RUN cat <<EOF | bash\nsudo make install\nEOF",
+		"RUN su app <<EOF\nsudo make install\nEOF",
+		"RUN cat <<ONE > /log && bash <<TWO\nmade\nONE\nsudo make\nTWO",
+	} {
+		findings := analyzeDockerfile(t, buildSteps(step))
+		if assert.Len(t, findings, 1, "%s\n%s", step, describe(findings)) {
+			assert.Equal(t, "DS-SUDO", findings[0].RuleID, step)
+		}
+	}
+
+	for _, step := range []string{
+		"RUN apt-get install -y sudo curl",
+		"RUN apt-get install -y \\\n    sudo \\\n    curl",
+		"RUN usermod -aG sudo app",
+		`RUN ["apt-get", "install", "sudo", "curl"]`,
+		`RUN ["echo", "first; sudo make"]`,
+		`RUN ["echo", "$(sudo make)"]`,
+		`RUN ["echo", "it's", "; sudo make"]`,
+		`RUN ["sudo make"]`,
+		`RUN ["sh", "-c", "echo \"first; sudo make\""]`,
+		"RUN <<EOF\napt-get install -y sudo curl\nEOF",
+		"RUN <<EOF\npackages=(\n  sudo\n  curl\n)\nEOF",
+		"RUN <<EOF\ncat <<CONFIG > /setup.sh\nsudo make\nCONFIG\nEOF",
+		"RUN <<EOF\n#!/usr/bin/env python3\nsudo = 1\nEOF",
+		"RUN <<EOF python3\nsudo = 1\nEOF",
+		"RUN xargs apt-get install -y <<EOF\nsudo\ncurl\nEOF",
+		"RUN cat <<EOF > /setup.sh\nsudo make install\nEOF",
+		"RUN bash /setup.sh <<EOF\nsudo make install\nEOF",
+		"COPY <<EOF /setup.sh\nsudo make install\nEOF",
+	} {
+		findings := analyzeDockerfile(t, buildSteps(step))
+		assert.Empty(t, findings, "%s\n%s", step, describe(findings))
+	}
 }
 
 func TestDockerfile_HeredocSecrets(t *testing.T) {
@@ -640,12 +727,6 @@ func TestDockerfile_HeredocSecrets(t *testing.T) {
 			describe(findings),
 		)
 	}
-
-	findings := analyzeDockerfile(
-		t,
-		buildSteps("RUN <<EOF\nsudo apk add curl\nEOF"),
-	)
-	assert.Len(t, byRule(findings, "DS-SUDO"), 1, describe(findings))
 }
 
 func TestDockerfile_Locations(t *testing.T) {

@@ -134,6 +134,16 @@ func findSecurityOption(
 	return opts[i], true
 }
 
+func defaultSeccompProfile(opts []security.Option) string {
+	seccomp, _ := findSecurityOption(opts, "seccomp")
+	for _, setting := range seccomp.Options {
+		if setting.Key == "profile" {
+			return setting.Value
+		}
+	}
+	return ""
+}
+
 func (a *DaemonAnalyzer) checkInsecureRegistries(
 	target finding.Target,
 	registries *registry.ServiceConfig,
@@ -191,13 +201,9 @@ func (a *DaemonAnalyzer) checkSeccompDefault(
 	var findings finding.Collection
 
 	control, _ := benchmark.Get("2.17")
-	seccomp, isSupported := findSecurityOption(securityOpts, "seccomp")
-	isUnconfined := slices.Contains(
-		seccomp.Options,
-		security.KeyValue{Key: "profile", Value: unconfinedProfile},
-	)
+	_, isSupported := findSecurityOption(securityOpts, "seccomp")
 
-	if isUnconfined {
+	if defaultSeccompProfile(securityOpts) == unconfinedProfile {
 		f := finding.New("CIS-2.17", "Seccomp is unconfined by default for every container", finding.SeverityHigh, target).
 			WithDescription("The daemon's default seccomp profile is unconfined, so containers that do not set their own profile run without system call filtering.").
 			WithCategory(string(CategoryDaemon)).

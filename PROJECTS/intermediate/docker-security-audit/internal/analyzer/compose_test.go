@@ -504,12 +504,12 @@ func TestCompose_PrivilegedPorts(t *testing.T) {
 		"{target: 8080, published: '80-81'}":         "80-81",
 		"{target: 53, published: 53, protocol: udp}": "53/udp",
 	} {
-		findings := analyzeCompose(
+		findings := byRule(analyzeCompose(
 			t,
 			hardenedService+"    ports:\n      - "+port+"\n",
-		)
+		), "CIS-5.8")
 		if assert.Len(t, findings, 1, port) {
-			assert.Equal(t, "DS-COMPOSE-PRIVPORT", findings[0].RuleID)
+			assert.Equal(t, finding.SeverityInfo, findings[0].Severity)
 			assert.Equal(
 				t,
 				"Service 'web' exposes privileged port "+want,
@@ -528,42 +528,97 @@ func TestCompose_PrivilegedPorts(t *testing.T) {
 			t,
 			hardenedService+"    ports:\n      - "+port+"\n",
 		)
+		assert.Empty(t, byRule(findings, "CIS-5.8"), port)
+	}
+}
+
+func TestCompose_PortsOnEveryInterface(t *testing.T) {
+	for port, want := range map[string]struct{ published, local string }{
+		"'8080:80'":            {"8080:80", "127.0.0.1:8080:80"},
+		"8080:80":              {"8080:80", "127.0.0.1:8080:80"},
+		"'5353:53/udp'":        {"5353:53/udp", "127.0.0.1:5353:53/udp"},
+		"'8000-8001:80-81'":    {"8000-8001:80-81", "127.0.0.1:8000-8001:80-81"},
+		"'80'":                 {"80", "127.0.0.1::80"},
+		"80":                   {"80", "127.0.0.1::80"},
+		"'0.0.0.0:8080:80'":    {"0.0.0.0:8080:80", "127.0.0.1:8080:80"},
+		"'0.0.0.0::80'":        {"0.0.0.0::80", "127.0.0.1::80"},
+		"'[::]:8080:80'":       {"[::]:8080:80", "127.0.0.1:8080:80"},
+		"'${PORT:-8080}:80'":   {"8080:80", "127.0.0.1:8080:80"},
+		"'8080:${PORT}'":       {"8080:${PORT}", "127.0.0.1:8080:${PORT}"},
+		"'${IP:-0.0.0.0}::80'": {"0.0.0.0::80", "127.0.0.1::80"},
+		"{target: 80}":         {"80", "127.0.0.1::80"},
+		"{target: 80, published: 8080}": {
+			"8080:80", "127.0.0.1:8080:80",
+		},
+		"{target: 80, published: '${PORT}'}": {
+			"${PORT}:80", "127.0.0.1:${PORT}:80",
+		},
+		"{target: 80, published: 8080, host_ip: 0.0.0.0}": {
+			"0.0.0.0:8080:80", "127.0.0.1:8080:80",
+		},
+		"{target: 80, published: 8080, host_ip: '::'}": {
+			"[::]:8080:80", "127.0.0.1:8080:80",
+		},
+	} {
+		findings := analyzeCompose(
+			t,
+			hardenedService+"    ports:\n      - "+port+"\n",
+		)
+		if assert.Len(t, findings, 1, "%s\n%s", port, describe(findings)) {
+			assert.Equal(t, "CIS-5.14", findings[0].RuleID, port)
+			assert.Equal(t, finding.SeverityInfo, findings[0].Severity)
+			assert.Equal(
+				t,
+				"Service 'web' opens port "+want.published+
+					" on every network interface",
+				findings[0].Title,
+			)
+			assert.Contains(t, findings[0].Remediation, want.local)
+		}
+	}
+	for _, port := range []string{
+		"'127.0.0.1:8080:80'",
+		"'192.168.1.10:8080:80'",
+		"'127.0.0.1::80'",
+		"'${WEB_ADDRESS}:8080:80'",
+		"'${WEB_PORT}:80'",
+		"'${WEB_PORT}'",
+		"''",
+		"{target: 80, published: 8080, host_ip: '::1'}",
+		"{target: 80, published: 8080, host_ip: '${WEB_ADDRESS}'}",
+	} {
+		findings := analyzeCompose(
+			t,
+			hardenedService+"    ports:\n      - "+port+"\n",
+		)
 		assert.Empty(t, findings, port)
 	}
 }
 
-func TestCompose_BindsToAllInterfaces(t *testing.T) {
-	for port, want := range map[string]string{
-		"'0.0.0.0:8080:80'":     "80 to 0.0.0.0:8080",
-		"'0.0.0.0:5353:53/udp'": "53/udp to 0.0.0.0:5353",
-		"'0.0.0.0::80'":         "80 to 0.0.0.0",
-		"'[::]:8080:80'":        "80 to [::]:8080",
-		"{target: 80, published: 8080, host_ip: 0.0.0.0}": "80 to 0.0.0.0:8080",
-		"{target: 80, published: 8080, host_ip: '::'}":    "80 to [::]:8080",
+func TestCompose_PortsWithoutANetwork(t *testing.T) {
+	open := []string{"CIS-5.14", "CIS-5.8"}
+
+	for mode, want := range map[string][]string{
+		"host":             {"CIS-5.10"},
+		"${NETWORK:-host}": {"CIS-5.10"},
+		"none":             nil,
+		"service:vpn":      nil,
+		"container:vpn":    nil,
+		"bridge":           open,
+		"host-only":        open,
+		"${NETWORK}":       open,
+		"''":               open,
 	} {
 		findings := analyzeCompose(
 			t,
-			hardenedService+"    ports:\n      - "+port+"\n",
+			hardenedService+"    network_mode: "+mode+
+				"\n    ports: ['80:80']\n",
 		)
-		if assert.Len(t, findings, 1, port) {
-			assert.Equal(t, "DS-COMPOSE-BIND", findings[0].RuleID)
-			assert.Equal(
-				t,
-				"Service 'web' binds container port "+want,
-				findings[0].Title,
-			)
+		var ruleIDs []string
+		for _, f := range findings {
+			ruleIDs = append(ruleIDs, f.RuleID)
 		}
-	}
-	for _, port := range []string{
-		"'8080:80'",
-		"'127.0.0.1:8080:80'",
-		"{target: 80, published: 8080, host_ip: '::1'}",
-	} {
-		findings := analyzeCompose(
-			t,
-			hardenedService+"    ports:\n      - "+port+"\n",
-		)
-		assert.Empty(t, findings, port)
+		assert.Equal(t, want, ruleIDs, mode)
 	}
 }
 
@@ -740,7 +795,8 @@ func TestCompose_InheritedSettings(t *testing.T) {
 		"network_mode: host":                   "CIS-5.10",
 		"pid: host":                            "CIS-5.16",
 		"use_api_socket: true":                 "CIS-5.32",
-		"ports: ['80:8080']":                   "DS-COMPOSE-PRIVPORT",
+		"ports: ['8080:8080']":                 "CIS-5.14",
+		"ports: ['127.0.0.1:80:8080']":         "CIS-5.8",
 	} {
 		findings := analyzeCompose(
 			t,
@@ -984,7 +1040,7 @@ func TestCompose_Locations(t *testing.T) {
       MODE: fast
       DB_PASSWORD: hunter2
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
       - "80:8080"
     post_start:
       - command: ./setup.sh
@@ -1003,7 +1059,8 @@ func TestCompose_Locations(t *testing.T) {
 		"CIS-5.6 - /etc:/host-etc",
 		"CIS-5.32 - /run/docker.sock:/docker.sock",
 		"CIS-4.10 DB_PASSWORD: hunter2",
-		`DS-COMPOSE-PRIVPORT - "80:8080"`,
+		`CIS-5.14 - "80:8080"`,
+		`CIS-5.8 - "80:8080"`,
 		"CIS-4.1 user: root",
 		"CIS-5.23 privileged: yes",
 		`CIS-5.24 user: "0"`,

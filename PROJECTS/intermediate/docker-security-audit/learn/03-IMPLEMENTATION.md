@@ -10,7 +10,7 @@ docker-security-audit/
 ├── internal/
 │   ├── analyzer/
 │   │   ├── analyzer.go      # Interface definition
-│   │   ├── container.go     # Running container security checks
+│   │   ├── container.go     # Checks of running and stopped containers
 │   │   ├── daemon.go        # Docker daemon config validation
 │   │   ├── image.go         # Image metadata and history inspection
 │   │   ├── dockerfile.go    # Dockerfile static analysis
@@ -33,7 +33,8 @@ docker-security-audit/
 │   │   └── compose.go       # Reads both forms of published ports
 │   ├── report/
 │   │   ├── reporter.go      # Reporter factory
-│   │   ├── terminal.go      # Colored terminal output
+│   │   ├── content.go       # What a report shows and leaves out
+│   │   ├── terminal.go      # Terminal output
 │   │   ├── json.go          # Structured JSON
 │   │   ├── sarif.go         # SARIF 2.1.0 for GitHub
 │   │   └── junit.go         # JUnit XML for CI/CD
@@ -41,7 +42,10 @@ docker-security-audit/
 │   │   ├── capabilities.go  # 41 capabilities with risk levels
 │   │   ├── downloads.go     # Shell commands that run downloads
 │   │   ├── paths.go         # 200+ sensitive host paths
-│   │   └── secrets.go       # 100+ secret patterns + entropy
+│   │   ├── programs.go      # Programs that run their arguments
+│   │   ├── secrets.go       # 100+ secret patterns + entropy
+│   │   ├── shell.go         # Every command of a shell script
+│   │   └── sudo.go          # Shell commands that run sudo
 │   └── scanner/
 │       └── scanner.go       # Orchestration: concurrent execution
 ├── Dockerfile               # Multi-stage build
@@ -429,6 +433,8 @@ FROM base-${TARGETARCH}
 
 docksec reports the first three. The second is an easy mistake to make: `USER` gets an empty name, and Docker runs the container as root without a warning. In the third case, give the argument a default, or write `${APP_USER:?}`, which stops the build when the value is missing or empty.
 
+In the last case nobody can tell, so there is no finding, and `buildargs.go` leaves the variable in the text. That matters most when only a part of the name is unknown. `USER ${PREFIX}root` is root if `PREFIX` is empty. If the base image sets it to `non`, the same line does the right thing.
+
 The colon matters. `${APP_USER?}` stops the build only if nobody passes a value, and an empty one is a value. `docker build --build-arg APP_USER="$APP_USER" .` passes that when the shell does not have the variable, for example in a CI job where somebody forgot to set it. So docksec treats `${APP_USER?}` like `$APP_USER`.
 
 `checkLatestTag` relies on the same model. `FROM base` names a stage and `FROM scratch` is an empty image, so neither can have a tag. For everything else it reads the base image with the defaults of build arguments filled in: `ARG BASE=node:latest` followed by `FROM ${BASE}` is reported.
@@ -556,8 +562,10 @@ In a random token, about six in ten pairs of neighboring characters differ in ki
 curl -fsSL https://example.com/install.sh | sh
 wget -qO- https://example.com/install.sh | sudo -E bash -
 { curl -fsSL https://example.com/install.sh; } | timeout 60 bash
+curl -fsSL https://example.com/install.sh | (cd /srv && bash)
 bash -c "$(curl -fsSL https://example.com/install.sh)"
 bash <(curl -s https://example.com/install.sh)
+retry 3 sh -c "curl -fsSL https://example.com/install.sh | sh"
 ```
 
 The hard part is what must not match:
@@ -567,11 +575,60 @@ curl -fsSL https://example.com/app.tgz | tar xz
 curl -s https://example.com/data.json | python3 -m json.tool
 curl -s https://example.com/names.txt | bash - count.sh
 curl -fsSL https://example.com/app.sh -o app.sh && sh ./app.sh
+until $(curl -sfo /dev/null http://localhost:8080); do sleep 1; done
+echo "Run this: curl -fsSL https://example.com/install.sh | sh" > /README
 ```
 
-In the first three the download is data. In the last one it is a file, so there is a place to put a checksum. An interpreter counts only when it reads its program from the pipe.
+In the first three the download is data. In the fourth it is a file, so there is a place to put a checksum. The fifth waits for a server. The shell would run what `$(...)` prints, but that is nothing, and only the exit status counts. The last one only writes the command down. An interpreter counts only when it reads its program from the pipe.
 
-Looking at a command does not always tell you which list it belongs to. The third one looks like a pipe into `bash -`, but bash takes `count.sh` as its program. Before you change the patterns, put a script named `curl` that prints `echo RAN` into your `PATH` and see what happens.
+Looking at a command does not always tell you which list it belongs to. The third one looks like a pipe into `bash -`, but bash takes `count.sh` as its program. If you are not sure about a command, put a script named `curl` that prints `echo RAN` into your `PATH` and see what happens.
+
+**Commands and words** (`checkSudo`):
+
+A build runs as root, so `sudo` in a RUN instruction is usually a leftover. A search for the word finds too much, and a search for the word with a blank behind it is no better:
+
+```dockerfile
+RUN apt-get install -y sudo curl
+RUN usermod -aG sudo app
+RUN echo "app ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers.d/app
+```
+
+All three name it, and none runs it. What counts is the first word of a command. That sounds like a job for a regular expression, until you collect the places where a command can start:
+
+```dockerfile
+RUN echo it\'s time; sudo make install
+RUN ls *.deb | xargs -P 4 sudo dpkg -i
+RUN case "$GROUP" in root|sudo) echo "$GROUP" ;; esac
+RUN <<EOF bash
+  sudo make install
+EOF
+```
+
+Only the third one does not run `sudo`. Each of them needs a rule of its own: for escaped quotes, for options that take a value, for the pattern of a `case`, and for heredocs. All these rules together are the grammar of the shell, and the package `syntax` from [mvdan.cc/sh](https://github.com/mvdan/sh) already has it.
+
+`anyCommand` in `internal/rules/shell.go` lets it parse the script, and then asks a question about every command in the syntax tree. With that, the rule itself is one line:
+
+```go
+func UsesSudo(script string) bool {
+    return anyCommand(script, func(words []string, _ bool) bool {
+        return path.Base(words[0]) == "sudo"
+    })
+}
+```
+
+`words` is the command without its quotes. The second argument is true if somebody runs what the command prints. `UsesSudo` does not care, but it is all that `RunsDownload` has to know about a `curl`.
+
+Three questions are left that the grammar does not answer:
+
+- **Which programs start another one?** To the shell, `sudo` in `xargs -P 4 sudo dpkg -i` is an argument, just like the 4. The table `starters` in `internal/rules/programs.go` has the programs that run their arguments, and which of their options take a value. A program that is missing there can be a function of the script, such as `retry`. If `eval` or a shell with a script is among its arguments, that one counts as started. `accountPrograms` lists the exceptions: in `useradd -s /bin/bash -c "sudo user" app` the shell is a setting and the text behind `-c` a comment.
+- **Which text is a script?** `sh -c "..."` runs its argument. A heredoc is run if a shell reads it, as in the example above or in `cat <<EOF | bash`. In `cat <<EOF > /setup.sh` it is only the content of a file. And `printf 'set -e\nmake\n' | sh` prints a script of two lines.
+- **Who reads what a command prints?** In `curl ... | tee log | sh` it is the shell at the end, because `tee` passes on what it reads. A pipe is therefore visited from its end to its start. When it is the turn of `curl`, the answer is known.
+
+A script can contain another one, and that one a third. A hostile file can nest thousands of them, and nearly all of its text would be read once for each. The search stops when it has read `maxReads` times the length of the script.
+
+It also has blind spots. It does not know what a variable holds, so it misses `SUDO=sudo; $SUDO make`. It reads a function where it is defined, not where it is called. A file that the script writes first and runs later is not read at all. The header of `shell.go` lists them, together with the forms that the parser reads in another way than a shell.
+
+Before you change the table, put a script named `sudo` that prints `RAN` into your `PATH`, and see what the shell does.
 
 ## Building Core Feature 3: Compose File Analysis
 
@@ -637,6 +694,22 @@ A compose file can also bring in other files: `include` adds their services, and
 
 `extends` without a `file` is no gap, because docksec checks both services, each of them the way it is written. A dangerous setting is reported for the service that declares it, and not again for the one that takes it over. A limit that a service only inherits is reported as missing. In the merged file it is there. The same goes for a file like `compose.override.yml`: docksec checks it on its own, without what the base file sets. With secrets it is the other way round. A password that an override file replaces is not in the merged file, only in the file it came from.
 
+**Ports without an address** (`checkPorts`):
+
+`"0.0.0.0:8080:80"` opens a port to everybody who reaches the host, and the address makes that easy to see. `"8080:80"` does the same, because Docker uses all network interfaces if the mapping names none. That is how most people write it, so a check has to look for the address that is missing. `IsOnEveryInterface` in `internal/parser/compose.go` does both:
+
+| Port | Who can reach it | Finding |
+|------|------------------|---------|
+| `"127.0.0.1:8080:80"` | the host itself | none |
+| `"0.0.0.0:8080:80"` | everybody | CIS-5.14, INFO |
+| `"8080:80"` | everybody | CIS-5.14, INFO |
+| `"80"` | everybody, on a port that Docker picks | CIS-5.14, INFO |
+| `"${WEB_PORT}:80"` | unknown, because `WEB_PORT` can be `127.0.0.1:8080` | none |
+
+It is only INFO, because many services are there to be reached. The finding asks whether this one is, and says how to bind the port to one address if it is not.
+
+All of this is about a container with a network of its own. With `network_mode: host` it uses the ports of the host directly, and [Docker discards the ones in the list](https://docs.docker.com/engine/network/drivers/host/). With `none` there is no network to publish anything to, and Docker refuses to start a container that has ports and shares the network of another one, as in `network_mode: service:vpn`. `checkPorts` has nothing to say in these cases. For `host` there is a finding anyway: CIS-5.10, HIGH.
+
 **More containers than services** (`initContainers`):
 
 A service is not always one container. Since Compose 5.3 it can have `pre_start` steps, and each of them runs in a container of its own before the service starts:
@@ -659,9 +732,11 @@ An init container also has the settings of its service that it does not declare 
 
 ```go
 func (p composeProcess) setting(key string) *yaml.Node {
-    return cmp.Or(findNode(p.settings, key), findNode(p.service, key))
+    return cmp.Or(findNode(p.settings, key), p.inherited[key])
 }
 ```
+
+`inherited` is a map of all settings of the service. `initContainers` fills it once for all steps, so a service with thousands of them does not have to be searched again for each one.
 
 Only the checks for something missing use it. If `web` has a `mem_limit`, its init containers have one too, and docksec does not ask for it. A limit under `deploy.resources.limits` is different: Compose does not pass `deploy` on, so the init containers have none.
 
@@ -875,16 +950,17 @@ scanner, _ := scanner.New(cfg)
 ```
 
 At this point:
-- Targets, severities, and container name patterns validated
+- Targets, severities, container name patterns, and the number of workers validated
 - Docker client created, because the `containers` target needs one
 - Analyzers built: [ContainerAnalyzer]
-- Terminal reporter instantiated with colored output
+- Terminal reporter instantiated, with colors if stdout is a terminal
 
 ### Processing Layer
 ```go
 // Processing: Run in internal/scanner/scanner.go
 results := s.runAnalyzers(ctx, s.analyzers)
-findings, failures := mergeResults(results)
+// ...
+content, skipped := mergeResults(results)
 ```
 
 This code:
@@ -892,8 +968,9 @@ This code:
 - ContainerAnalyzer calls Docker API ListContainers, which includes stopped containers
 - Calls InspectContainer for one container after the other
 - Runs all checks on each result: privileged, capabilities, mounts, etc.
-- Findings from all checks merged into single collection
-- Inspections that failed collected in `failures`
+- Findings from all checks merged into single collection, `content.Findings`
+- Inspections that failed collected in `content.Failures`
+- Containers that a name pattern left out counted in `skipped`
 
 Why errgroup instead of waitgroup: `SetLimit` caps how many analyzers run at once, which a WaitGroup cannot do. Failures do not travel through the group. If the Docker daemon becomes unreachable mid-scan, every pending call fails, and each failure is in the report.
 
@@ -902,20 +979,37 @@ If the user presses Ctrl-C, `ctx` is canceled and every pending API call returns
 ### Storage/Output
 ```go
 // Run in internal/scanner/scanner.go
-findings = s.filterByControl(findings)
+content.Filter("--cis", s.cfg.CISControls, s.isRequested)
 // Without --cis this keeps everything
+inScope := content.Findings
 
-err := s.reporter.Report(s.filterBySeverity(findings), failures)
-// The report has the HIGH findings only
+content.Filter("--severity", s.cfg.Severity, s.isShown)
+if err := s.reporter.Report(content); err != nil {
+    // The report has the HIGH findings only
+}
 
-if err := s.checkFailThreshold(findings); err != nil {
+if err := s.checkFailThreshold(inScope); err != nil {
     // With --fail-on, this check still sees the CRITICAL ones
 }
 ```
 
-`filterBySeverity` returns a new collection and leaves `findings` alone. That is what keeps the `--fail-on` check independent of the report.
+`Filter` gives `content.Findings` a new collection and does not touch the old one. `inScope` therefore still has every finding, which is what keeps the `--fail-on` check independent of the report.
 
-The result is terminal output with ANSI colors. We write to stdout directly because outputFile == "". Each finding gets formatted with severity color, title, target, location, description, remediation.
+The findings that `Filter` takes out are not thrown away. They go into `content.LeftOut` together with the option that asked for it, and the report counts them:
+
+```
+Left out by --severity high: 3 findings (1 CRITICAL, 2 MEDIUM)
+```
+
+Every format has such an entry, even if the number is 0. JSON has a list named `left_out`, SARIF a notification, and JUnit a skipped test. Without it, a report with no HIGH finding would look the same whether the container is hardened or privileged.
+
+`--include-container` and `--exclude-container` get an entry as well. Nobody looked at the containers they leave out, so there are no findings to count, only containers:
+
+```
+Left out by --exclude-container test-*: 4 containers
+```
+
+We write to stdout directly because outputFile == "". Each finding gets formatted with severity, title, target, location, description, remediation. `usesColor` in `internal/report/reporter.go` decides about ANSI colors. It wants a terminal, and it respects `NO_COLOR`, the variable [many programs agreed on](https://no-color.org) for switching colors off. In `docksec scan > report.txt` the codes would only be garbage between the words.
 
 ## Error Handling Patterns
 
@@ -1065,7 +1159,7 @@ if err := requireChecks(cfg.CISControls, analyzers); err != nil {
 }
 ```
 
-We validate early because invalid config should fail at startup, not after scanning 500 containers. `Validate` checks targets, severities, and the patterns of `--include-container` and `--exclude-container`. All of them would fail quietly otherwise. `--fail-on critcal` would never fail a build. A malformed pattern such as `test-[` matches nothing, so `--exclude-container` would exclude nothing. And `--file Dockerfile --include-container web` would scan the Dockerfile only, because `--file` without `--target` leaves the host out.
+We validate early because invalid config should fail at startup, not after scanning 500 containers. `Validate` checks targets, severities, the number of workers, and the patterns of `--include-container` and `--exclude-container`. Most of them would fail quietly otherwise. `--fail-on critcal` would never fail a build. A malformed pattern such as `test-[` matches nothing, so `--exclude-container` would exclude nothing. And `--file Dockerfile --include-container web` would scan the Dockerfile only, because `--file` without `--target` leaves the host out.
 
 An empty value needs its own check. In a script, `--file "$COMPOSE_FILE"` passes an empty string when the variable is not set. pflag, which Cobra uses to read flags, then adds nothing to the list. `--file "$COMPOSE_FILE" --file Dockerfile` would scan the Dockerfile and look like a complete scan. By the time the config is there, nobody can tell. So `newScanCmd` puts a check in front of every text flag:
 
@@ -1247,7 +1341,7 @@ Compose accepts `true`, `yes`, `y`, and `on` for booleans, in any case. `IsTrue`
 
 **Common causes:**
 - docksec talks to another daemon than `docker` does. `docker context show` prints the context that `docker` uses, and docksec reads only `DOCKER_HOST`
-- The container is left out by `--include-container` or `--exclude-container`
+- The container is left out by `--include-container` or `--exclude-container`. The end of the report says how many each of them left out
 - `--file` without `--target` scans only the files
 
 A stopped container is not a reason. docksec scans everything `docker ps -a` lists.
@@ -1329,7 +1423,7 @@ sharesHost.HostConfig.UsernsMode = "host"
 
 Done. `docksec scan --cis 5.31` lists the containers that opted out.
 
-The control itself was already there, because `internal/benchmark/controls.go` has all 117. For a problem that the benchmark does not cover, use a rule ID that starts with `DS-`, such as `DS-COMPOSE-BIND`, and leave out `WithCISControl` and steps 3 and 4.
+The control itself was already there, because `internal/benchmark/controls.go` has all 117. For a problem that the benchmark does not cover, use a rule ID that starts with `DS-`, such as `DS-LATEST-TAG`, and leave out `WithCISControl` and steps 3 and 4.
 
 ### Adding a New Secret Pattern
 
@@ -1342,7 +1436,14 @@ In `internal/rules/secrets.go`, append to SecretPatterns slice:
 },
 ```
 
-The Dockerfile, compose, and image analyzers automatically use all patterns. No other changes needed.
+The Dockerfile, compose, and image analyzers automatically use all patterns.
+
+`TestSecretPatterns_FindTheirSecrets` now fails, because the new pattern has no example. Add one to `secretExamples` in `internal/rules/secret_examples_test.go`, under the same description:
+```go
+"MyService API Key": {"myservice_" + mixed(32)},
+```
+
+Take the form from the documentation of the provider, not from your pattern. Otherwise the test only shows that the pattern matches itself. `mixed(32)` builds 32 letters and digits when the test runs, so there is no token in the source that a scanner could report.
 
 `TestDetectSecrets_RoutineText` runs every pattern over checksums, UUIDs, and commands that look like they contain a password. If your token has no prefix of its own and the new pattern matches there, tie it to the name of the variable that holds the token. The PayPal and Postmark patterns do that.
 

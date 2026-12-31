@@ -20,7 +20,8 @@ get, and a --fail-on above it never fails for that control.
 Key exports:
   Control - CIS control with ID, section, severity, remediation, and
 references
-  Register, Get, All - registry access
+  Register, Get - registry access by ID
+  All - every control in the order of the numbers, 5.9 before 5.10
   Control.ToCISControl - converts to finding.CISControl
 
 Connects to:
@@ -36,7 +37,14 @@ findings
 
 package benchmark
 
-import "github.com/CarterPerez-dev/docksec/internal/finding"
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/CarterPerez-dev/docksec/internal/finding"
+)
 
 type Control struct {
 	ID          string
@@ -73,11 +81,20 @@ func Get(id string) (Control, bool) {
 }
 
 func All() []Control {
-	controls := make([]Control, 0, len(controlRegistry))
-	for _, c := range controlRegistry {
-		controls = append(controls, c)
-	}
-	return controls
+	return slices.SortedFunc(
+		maps.Values(controlRegistry),
+		func(a, b Control) int { return compareNumbers(a.ID, b.ID) },
+	)
+}
+
+func compareNumbers(a, b string) int {
+	return slices.CompareFunc(
+		strings.Split(a, "."),
+		strings.Split(b, "."),
+		func(a, b string) int {
+			return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b))
+		},
+	)
 }
 
 func init() {
@@ -1246,7 +1263,7 @@ func registerContainerRuntimeControls() {
 		ID:          "5.8",
 		Section:     "Container Runtime",
 		Title:       "Ensure privileged ports are not mapped within containers",
-		Severity:    finding.SeverityLow,
+		Severity:    finding.SeverityInfo,
 		Description: "On the host only privileged programs may open a port below 1024, so clients expect a trusted service there. Docker opens such a port for any container that asks for it.",
 		Remediation: "Use non-privileged ports (1024+) on the host, for example docker run -p 8080:80 <image>, and configure port forwarding externally if needed. The port inside the container does not matter, because a container with a network of its own needs no privileges for any port.",
 		Scored:      true,
@@ -1331,9 +1348,9 @@ func registerContainerRuntimeControls() {
 		ID:          "5.14",
 		Section:     "Container Runtime",
 		Title:       "Ensure that incoming container traffic is bound to a specific host interface",
-		Severity:    finding.SeverityMedium,
-		Description: "Binding to 0.0.0.0 exposes containers on all network interfaces. Bind to specific interfaces to reduce exposure.",
-		Remediation: "Bind to specific interface: docker run -p 127.0.0.1:8080:80 <image>",
+		Severity:    finding.SeverityInfo,
+		Description: "A port that is published without an address, or on 0.0.0.0, is open on all network interfaces of the host. Bind it to one address to reduce exposure.",
+		Remediation: "Bind to a specific address: docker run -p 127.0.0.1:8080:80 <image>",
 		Scored:      true,
 		Level:       1,
 		References: []string{

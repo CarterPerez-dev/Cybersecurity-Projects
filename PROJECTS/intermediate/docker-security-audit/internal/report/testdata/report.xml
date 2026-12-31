@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="docksec Security Scan" tests="6" failures="2" errors="1" time="0.001" timestamp="2000-01-01T00:00:00Z">
+  <testsuite name="Scan Errors" tests="1" failures="0" errors="1" skipped="0" time="0.001" timestamp="2000-01-01T00:00:00Z">
+    <testcase name="Not scanned: image: inspecting image api: timeout" classname="docksec.scan" time="0.001">
+      <error message="image: inspecting image api: timeout"></error>
+    </testcase>
+  </testsuite>
+  <testsuite name="Container Images and Build Files" tests="1" failures="0" errors="0" skipped="0" time="0.001" timestamp="2000-01-01T00:00:00Z">
+    <testcase name="web:1.4: Image exposes privileged ports: 80" classname="docksec.image.DS-IMG-PRIVPORT" time="0.001"></testcase>
+  </testsuite>
+  <testsuite name="Container Runtime" tests="1" failures="1" errors="0" skipped="0" time="0.001" timestamp="2000-01-01T00:00:00Z">
+    <testcase name="web: Ensure that privileged containers are not used" classname="docksec.container.CIS-5.5" time="0.001">
+      <failure message="Ensure that privileged containers are not used" type="CRITICAL">Severity: CRITICAL&#xA;Target: container:web (3f1c2a9b8d7e)&#xA;&#xA;Description:&#xA;Full access to &lt;every&gt; device &amp; file.&#xA;&#xA;Remediation:&#xA;Do not use --privileged.&#xA;&#xA;CIS Control: 5.5 - Ensure that privileged containers are not used&#xA;</failure>
+    </testcase>
+  </testsuite>
+  <testsuite name="Dockerfile" tests="1" failures="1" errors="0" skipped="0" time="0.001" timestamp="2000-01-01T00:00:00Z">
+    <testcase name="Dockerfile: Ensure that COPY is used instead of ADD in Dockerfiles" classname="docksec.dockerfile.CIS-4.9" time="0.001">
+      <failure message="Ensure that COPY is used instead of ADD in Dockerfiles" type="LOW">Severity: LOW&#xA;Target: dockerfile:Dockerfile&#xA;Location: Dockerfile:3&#xA;&#xA;Description:&#xA;ADD does more than its name says.&#xA;&#xA;Remediation:&#xA;Use COPY.&#xA;&#xA;CIS Control: 4.9 - Ensure that COPY is used instead of ADD in Dockerfiles&#xA;</failure>
+    </testcase>
+  </testsuite>
+  <testsuite name="Left Out" tests="2" failures="0" errors="0" skipped="2" time="0.001" timestamp="2000-01-01T00:00:00Z">
+    <testcase name="Left out by --exclude-container test-*,ci-*" classname="docksec.scan" time="0.001">
+      <skipped message="4 containers"></skipped>
+    </testcase>
+    <testcase name="Left out by --severity critical,low,info" classname="docksec.scan" time="0.001">
+      <skipped message="3 findings (1 HIGH, 2 MEDIUM)"></skipped>
+    </testcase>
+  </testsuite>
+</testsuites>

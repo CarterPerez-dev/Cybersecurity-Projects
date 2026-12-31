@@ -8,9 +8,15 @@ Compose accepts a port as a string ("127.0.0.1:8080:80/tcp") or as a
 mapping with target, published, host_ip, and protocol. ParsePorts turns
 both into the same PortMapping, with the line it was written on.
 
+Docker opens a port on every interface of the host if the mapping names no
+address. In "${PORT}:80" nobody can tell, because PORT can be
+127.0.0.1:8080. The long form has a key of its own for the address, so a
+variable in published says nothing about it.
+
 Key exports:
   ParsePorts - reads a ports list in short and long syntax
   PortMapping - one entry, with ranges kept as written
+  PortMapping.IsOnEveryInterface - whether other machines can reach it
 
 Connects to:
   composetree.go - resolves the nodes ParsePorts reads
@@ -29,11 +35,12 @@ import (
 const defaultProtocol = "tcp"
 
 type PortMapping struct {
-	HostIP        string
-	HostPort      string
-	ContainerPort string
-	Protocol      string
-	Line          int
+	HostIP           string
+	HostPort         string
+	ContainerPort    string
+	Protocol         string
+	Line             int
+	IsAddressUnknown bool
 }
 
 func (p PortMapping) HostAddress() string {
@@ -51,8 +58,22 @@ func (p PortMapping) Published() string {
 	return p.withProtocol(p.HostAddress())
 }
 
-func (p PortMapping) Target() string {
-	return p.withProtocol(p.ContainerPort)
+func (p PortMapping) String() string {
+	mapping := p.ContainerPort
+	switch {
+	case p.HostIP != "":
+		mapping = net.JoinHostPort(p.HostIP, p.HostPort) + ":" + mapping
+	case p.HostPort != "":
+		mapping = p.HostPort + ":" + mapping
+	}
+	return p.withProtocol(mapping)
+}
+
+func (p PortMapping) IsOnEveryInterface() bool {
+	if p.HostIP == "" {
+		return p.ContainerPort != "" && !p.IsAddressUnknown
+	}
+	return net.ParseIP(p.HostIP).IsUnspecified()
 }
 
 func (p PortMapping) withProtocol(port string) string {
@@ -103,6 +124,8 @@ func parsePortString(s string, line int) PortMapping {
 	if last >= 2 {
 		pm.HostIP = strings.Trim(strings.Join(parts[:last-1], ":"), "[]")
 	}
+	pm.IsAddressUnknown = pm.HostIP == "" &&
+		unknownVariable.MatchString(parts[0])
 
 	return pm
 }

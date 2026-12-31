@@ -4,11 +4,12 @@ dockerfile_test.go
 
 Tests: Dockerfile structure as BuildKit resolves it
 
-Expected bases, parents, and users were checked against dockerfile2llb,
-the converter docker build uses, without build arguments. Where that build
-stops because a value is missing, an empty one was passed. A user whose
-variable stays in place and an empty base are docksec's own answers, not
-BuildKit's.
+Expected bases, parents, users, and scripts were checked against
+dockerfile2llb, the converter docker build uses, without build arguments.
+Where that build stops because a value is missing, an empty one was passed. A
+user whose variable stays in place and an empty base are docksec's own
+answers, not BuildKit's. So are the scripts of the exec form, and of a heredoc
+that names its program.
 
 Tests:
   TestDockerfileAST_Stages - names, resolved bases, and parent stages
@@ -21,6 +22,7 @@ Tests:
 its start
   TestCommand_Variables - every ENV and ARG entry
   TestCommand_Heredocs - bodies are kept with their instruction
+  TestCommand_Script - what the shell of a RUN gets to read
 
 Connects to:
   dockerfile.go, buildargs.go - under test
@@ -251,11 +253,96 @@ func TestDockerfileAST_UserVariables(t *testing.T) {
 		}},
 
 		{"unknown variable", "${NB_UID}", []string{"USER ${NB_UID}"}},
-		{"unknown variable that has to be set", "${NB_UID?}", []string{
+		{"unknown variable that has to be set", "${NB_UID}", []string{
 			"USER ${NB_UID?}",
+		}},
+		{"unknown value of a variable", "${NB_UID}", []string{
+			"ENV U=${NB_UID}", "USER $U",
+		}},
+		{"unknown part of an argument", "${PREFIX}root", []string{
+			"ARG U=${PREFIX}root", "USER $U",
+		}},
+		{"variable made of its own value", "$U-x", []string{
+			"ENV U=$U-x", "USER $U",
+		}},
+		{"argument without default from the same line", "", []string{
+			"ARG A B=$A", "USER $B",
 		}},
 		{"unknown user of a known group", "$NB_UID:0", []string{
 			"USER $NB_UID:0",
+		}},
+		{"known user of an unknown group", "root:${GID}", []string{
+			"USER root:${GID}",
+		}},
+		{"unknown start of a name", "${PREFIX}root", []string{
+			"USER ${PREFIX}root",
+		}},
+		{"unknown end of a name", "root$SUFFIX", []string{
+			"USER root$SUFFIX",
+		}},
+		{"unknown part next to a known one", "${PREFIX}root", []string{
+			"ARG U=root", "USER ${PREFIX}$U",
+		}},
+		{"unknown variable without its end", "${PREFIX%-}root", []string{
+			"USER ${PREFIX%-}root",
+		}},
+		{"unknown switch", "app${DEBUG:+root}", []string{
+			"USER app${DEBUG:+root}",
+		}},
+		{"unknown variable in a default", "$OTHER", []string{
+			"ARG U", "USER ${U:-$OTHER}",
+		}},
+		{"variable that the stage unset", "root", []string{
+			"ENV --unset PREFIX", "USER ${PREFIX}root",
+		}},
+		{"unknown variable in a default nobody needs", "root", []string{
+			"ARG U=root", "USER ${U:-$OTHER}",
+		}},
+		{"unknown variable with an empty default", "root", []string{
+			"USER ${PREFIX:-}root",
+		}},
+		{"unknown variable in braces in a default", "${OTHER}-x", []string{
+			"ARG U", "USER ${U:-${OTHER}-x}",
+		}},
+		{"unknown braces in a default nobody needs", "root", []string{
+			"ARG U=root", "USER ${U:-${OTHER}}",
+		}},
+		{
+			"unknown braces in a default of an unknown variable", "${B}-x",
+			[]string{`USER "${A:-${B}}-x"`},
+		},
+		{"unknown variable in another switch", "app${A:+${B}}", []string{
+			"USER app${A:+${B}}",
+		}},
+		{"unknown variable between quotes in quotes", "'$X'", []string{
+			`USER "'$X'"`,
+		}},
+		{"default without a colon", "app", []string{
+			"ARG U", "USER ${U-app}",
+		}},
+		{"default without a colon of an empty argument", "", []string{
+			"ARG U=", "USER ${U-app}",
+		}},
+		{"switch without a colon", "app", []string{
+			"ARG U", "USER app${U+root}",
+		}},
+		{"switch without a colon of an empty argument", "approot", []string{
+			"ARG U=", "USER app${U+root}",
+		}},
+		{"dollar that starts no variable", "$X", []string{`USER \$X`}},
+		{"variable named 0", "app", []string{"ENV 0=app", "USER $0"}},
+		{"unknown variable named 0", "$0", []string{"USER $0"}},
+		{"unknown variable named 0 with a default", "app", []string{
+			"USER ${0:-app}",
+		}},
+		{"default in a file with a variable named 0", "app", []string{
+			"ENV 0=root", "USER ${U:-app}",
+		}},
+		{"default next to a variable named 0", "x-app", []string{
+			"ENV 0=app", "USER ${U:-x-}$0",
+		}},
+		{"default that is made of zeros", "1000", []string{
+			"ENV 0=root 00=root 000=root", "USER ${U:-1000}",
 		}},
 
 		{"required argument", "${U:?}", []string{"ARG U", "USER ${U:?}"}},
@@ -306,7 +393,7 @@ func TestDockerfileAST_ValuesStayShort(t *testing.T) {
 	ast := parseDockerfile(t, "FROM alpine:3.22", "ENV A="+half, "USER $A$A")
 	assert.Equal(t, "$A$A", ast.GetInstructions("USER")[0].Arguments[0])
 
-	variables := newScope()
+	variables := newScope(make(map[string]bool))
 	variables.set("A", "12345")
 	values := &limitedValues{scope: variables, left: 12}
 	for _, want := range []string{"12345", "12345", "", ""} {
@@ -389,4 +476,42 @@ func TestCommand_Heredocs(t *testing.T) {
 	require.Len(t, ast.Commands, 3)
 	assert.Equal(t, []string{"first\n", "second\n"}, ast.Commands[1].Heredocs)
 	assert.Equal(t, "USER", ast.Commands[2].Instruction)
+}
+
+func TestCommand_Script(t *testing.T) {
+	for _, tc := range []struct{ name, step, want string }{
+		{"one line", "RUN a && b", "a && b"},
+		{"several lines", "RUN a && \\\n  b", "a &&   b"},
+		{"option of the instruction", "RUN --network=none a", "a"},
+		{"exec form", `RUN ["sh", "-c", "it's; b"]`, `'sh' '-c' 'it'\''s; b'`},
+		{"exec form of one word", `RUN ["a b"]`, "'a b'"},
+		{"heredoc", "RUN <<EOF\na\nb\nEOF", "a\nb\n"},
+		{"heredoc behind an option", "RUN --mount=type=ssh <<EOF\na\nEOF", "a\n"},
+		{"heredoc behind a broken option", "RUN --mount=${ <<EOF", "<<EOF"},
+		{"heredoc with quotes", "RUN << 'E F'\na $B\nE F", "a $B\n"},
+		{"heredoc with tabs", "RUN <<-EOF\n\ta\n\tEOF", "a\n"},
+		{
+			"heredoc that names its program",
+			"RUN <<EOF\n#!/bin/bash -e\na\nEOF",
+			"<<EOF /bin/bash -e\n#!/bin/bash -e\na\nEOF",
+		},
+		{
+			"heredoc with tabs that names its program",
+			"RUN <<-EOF\n\t#!/bin/bash\n\ta\n\tEOF",
+			"<<-EOF /bin/bash\n\t#!/bin/bash\n\ta\nEOF",
+		},
+		{"#! behind a tab", "RUN <<EOF\n\t#!a\nb\nEOF", "\t#!a\nb\n"},
+		{"#! in the second line", "RUN <<EOF\n\n#!a\nEOF", "\n#!a\n"},
+		{"heredoc behind a command", "RUN a <<EOF\nb\nEOF", "a <<EOF\nb\nEOF"},
+		{"heredoc in front of it", "RUN <<EOF a\nb\nEOF", "<<EOF a\nb\nEOF"},
+		{
+			"two heredocs",
+			"RUN a <<ONE && b <<TWO\n1\nONE\n2\nTWO",
+			"a <<ONE && b <<TWO\n1\nONE\n2\nTWO",
+		},
+		{"another instruction", "CMD a", ""},
+	} {
+		ast := parseDockerfile(t, "FROM scratch", tc.step)
+		assert.Equal(t, tc.want, ast.Commands[1].Script, tc.name)
+	}
 }

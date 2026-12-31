@@ -50,9 +50,9 @@ services:
     networks:
       - frontend
 
-    # Only necessary ports
+    # Only necessary ports, and only for a reverse proxy on the same host
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
 
     # Safe volume mounts
     volumes:

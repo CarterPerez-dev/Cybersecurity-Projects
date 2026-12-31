@@ -5,9 +5,12 @@ json.go
 JSON reporter that emits a structured scan result document
 
 Builds a top-level document with schema version, timestamp, severity
-summary, and a full finding list. CISControl, Location, and References
-are included when present, and so is an errors list naming the targets
-that could not be scanned. Output is indented JSON written via
+summary, and a finding list. CISControl, Location, and References are
+included when present. So is an errors list naming the targets that could
+not be scanned, and a left_out list with what the finding list lacks. Each
+entry says which option or limit it was, and either how many findings of each
+severity or how many containers it kept out. The summary counts every finding
+the filters let through, listed or not. Output is indented JSON written via
 json.Encoder with HTML escaping disabled.
 
 Key exports:
@@ -15,6 +18,7 @@ Key exports:
 
 Connects to:
   reporter.go - implements Reporter interface, returned by NewReporter
+  content.go - the listed findings, and what is left out
   finding.go - converts Finding and Collection to JSON structures
 */
 
@@ -28,21 +32,30 @@ import (
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
 
+const jsonVersion = "1.1.0"
+
 type JSONReporter struct {
 	w io.Writer
 }
 
 type jsonReport struct {
-	Version   string        `json:"version"`
-	Timestamp string        `json:"timestamp"`
-	Summary   jsonSummary   `json:"summary"`
-	Findings  []jsonFinding `json:"findings"`
-	Errors    []string      `json:"errors,omitempty"`
+	Version   string         `json:"version"`
+	Timestamp string         `json:"timestamp"`
+	Summary   jsonSummary    `json:"summary"`
+	Findings  []jsonFinding  `json:"findings"`
+	LeftOut   []jsonOmission `json:"left_out,omitempty"`
+	Errors    []string       `json:"errors,omitempty"`
 }
 
 type jsonSummary struct {
 	Total      int            `json:"total"`
 	BySeverity map[string]int `json:"by_severity"`
+}
+
+type jsonOmission struct {
+	By         string       `json:"by"`
+	Findings   *jsonSummary `json:"findings,omitempty"`
+	Containers *int         `json:"containers,omitempty"`
 }
 
 type jsonFinding struct {
@@ -67,9 +80,8 @@ type jsonTarget struct {
 }
 
 type jsonLocation struct {
-	Path   string `json:"path"`
-	Line   int    `json:"line,omitempty"`
-	Column int    `json:"column,omitempty"`
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
 }
 
 type jsonCIS struct {
@@ -81,43 +93,50 @@ type jsonCIS struct {
 	Level       int    `json:"level"`
 }
 
-func (r *JSONReporter) Report(
-	findings finding.Collection,
-	failures []error,
-) error {
-	report := r.buildReport(findings)
-	for _, failure := range failures {
-		report.Errors = append(report.Errors, failure.Error())
-	}
-
+func (r *JSONReporter) Report(content Content) error {
 	enc := json.NewEncoder(r.w)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
 
-	return enc.Encode(report)
+	return enc.Encode(r.buildReport(content))
 }
 
-func (r *JSONReporter) buildReport(findings finding.Collection) jsonReport {
-	counts := findings.CountBySeverity()
+func (r *JSONReporter) buildReport(content Content) jsonReport {
+	listed, leftOut := content.list()
+	report := jsonReport{
+		Version:   jsonVersion,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Summary:   r.summarize(content.Findings),
+		Findings:  make([]jsonFinding, 0, len(listed)),
+	}
+
+	for _, f := range listed {
+		report.Findings = append(report.Findings, r.convertFinding(f))
+	}
+	for _, omission := range leftOut {
+		entry := jsonOmission{
+			By:         omission.By,
+			Containers: omission.Containers,
+		}
+		if omission.Containers == nil {
+			findings := r.summarize(omission.Findings)
+			entry.Findings = &findings
+		}
+		report.LeftOut = append(report.LeftOut, entry)
+	}
+	for _, failure := range content.Failures {
+		report.Errors = append(report.Errors, failure.Error())
+	}
+
+	return report
+}
+
+func (r *JSONReporter) summarize(findings finding.Collection) jsonSummary {
 	bySeverity := make(map[string]int)
-	for sev, count := range counts {
+	for sev, count := range findings.CountBySeverity() {
 		bySeverity[sev.String()] = count
 	}
-
-	jsonFindings := make([]jsonFinding, 0, len(findings))
-	for _, f := range findings {
-		jsonFindings = append(jsonFindings, r.convertFinding(f))
-	}
-
-	return jsonReport{
-		Version:   "1.0.0",
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-		Summary: jsonSummary{
-			Total:      len(findings),
-			BySeverity: bySeverity,
-		},
-		Findings: jsonFindings,
-	}
+	return jsonSummary{Total: len(findings), BySeverity: bySeverity}
 }
 
 func (r *JSONReporter) convertFinding(f *finding.Finding) jsonFinding {
@@ -140,9 +159,8 @@ func (r *JSONReporter) convertFinding(f *finding.Finding) jsonFinding {
 
 	if f.Location != nil {
 		jf.Location = &jsonLocation{
-			Path:   f.Location.Path,
-			Line:   f.Location.Line,
-			Column: f.Location.Column,
+			Path: f.Location.Path,
+			Line: f.Location.Line,
 		}
 	}
 

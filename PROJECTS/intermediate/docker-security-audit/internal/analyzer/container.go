@@ -9,29 +9,27 @@ CIS Section 5 controls: privileged mode, dangerous capabilities, Docker
 socket and sensitive path mounts, host network/PID/IPC/UTS namespace
 sharing, seccomp and AppArmor profiles, no-new-privileges flag, read-only
 root filesystem, and memory/CPU/PIDs resource limits. A container that is
-removed between listing and inspecting is skipped; any other inspect error
-is returned next to the findings of the containers that could be read. If the
-user asked for a container by name and there is none, that is an error too.
+removed between listing and inspecting is forgotten; any other inspect error
+is returned next to the findings of the containers that could be read. A
+container that the user asked for by name and that is not there is an error too.
 
-AppArmorProfile is the profile the daemon applied, docker-default
-included. It is empty only when the container was never started or the
-host has no AppArmor, and neither is a missing profile.
-A daemon can restrict new privileges for every container it creates, and
-inspect does not show that. Only /info does, so it is read once per scan.
-A proxy in front of the Docker socket may refuse /info. The scan then
-goes on and judges each container by its own options.
+AppArmorProfile is the profile the daemon applied, docker-default included. It
+is empty only when the container was never started or the host has no AppArmor,
+and neither is a missing profile. The daemon's default seccomp profile, and new
+privileges that it restricts for every container, are not in the inspect
+response but in /info, which is read once per scan. If a proxy in front of the
+Docker socket refuses /info, each container is judged by its own options.
 
 Key exports:
-  ContainerAnalyzer - implements Analyzer for containers
+  ContainerAnalyzer - implements Analyzer and Skipper for containers
   NewContainerAnalyzer - constructor taking a docker.Client and scan options
 
 Connects to:
-  analyzer.go - implements Analyzer interface, uses Category constants
+  analyzer.go - implements its interfaces, uses Category constants
   config/config.go - container name patterns
-  daemon.go - findSecurityOption reads the daemon's defaults
+  daemon.go - reads the daemon's defaults
   docker/client.go - lists and inspects containers, calls Info()
-  rules/capabilities.go - classifies cap_add entries
-  rules/paths.go - identifies sensitive and socket mounts
+  rules/capabilities.go, paths.go - classify cap_add entries and mounts
   benchmark/controls.go - fetches CIS control metadata for each finding
   finding.go - creates findings with CISControl references
 */
@@ -67,7 +65,9 @@ const (
 type ContainerAnalyzer struct {
 	client              *docker.Client
 	cfg                 *config.Config
+	skipped             Skipped
 	restrictedByDefault bool
+	defaultSeccomp      string
 }
 
 func NewContainerAnalyzer(
@@ -95,12 +95,12 @@ func (a *ContainerAnalyzer) Analyze(
 	if err != nil {
 		return nil, err
 	}
-	a.restrictedByDefault = a.restrictsNewPrivileges(ctx)
+	a.readDefaults(ctx)
 
 	var findings finding.Collection
 	failures := a.reportMissing(containers)
 	for _, c := range containers {
-		if !a.cfg.ShouldScanContainer(c.Names) {
+		if a.skip(c.Names) {
 			continue
 		}
 
@@ -116,6 +116,22 @@ func (a *ContainerAnalyzer) Analyze(
 	}
 
 	return findings, errors.Join(failures...)
+}
+
+func (a *ContainerAnalyzer) skip(names []string) bool {
+	switch {
+	case !a.cfg.IncludesContainer(names):
+		a.skipped.NotIncluded++
+	case a.cfg.ExcludesContainer(names):
+		a.skipped.Excluded++
+	default:
+		return false
+	}
+	return true
+}
+
+func (a *ContainerAnalyzer) Skipped() Skipped {
+	return a.skipped
 }
 
 func (a *ContainerAnalyzer) reportMissing(
@@ -136,18 +152,14 @@ func (a *ContainerAnalyzer) reportMissing(
 	return missing
 }
 
-func (a *ContainerAnalyzer) restrictsNewPrivileges(
-	ctx context.Context,
-) bool {
+func (a *ContainerAnalyzer) readDefaults(ctx context.Context) {
 	info, err := a.client.Info(ctx)
 	if err != nil {
-		return false
+		return
 	}
-	_, isRestricted := findSecurityOption(
-		security.DecodeOptions(info.SecurityOptions),
-		noNewPrivileges,
-	)
-	return isRestricted
+	options := security.DecodeOptions(info.SecurityOptions)
+	_, a.restrictedByDefault = findSecurityOption(options, noNewPrivileges)
+	a.defaultSeccomp = defaultSeccompProfile(options)
 }
 
 func (a *ContainerAnalyzer) analyzeContainer(
@@ -376,9 +388,13 @@ func (a *ContainerAnalyzer) checkSecurityOptions(
 	}
 
 	if seccompProfile == "" && !info.HostConfig.Privileged {
-		control, _ := benchmark.Get("5.22")
-		f := finding.New("CIS-5.22", "No seccomp profile set", finding.SeverityMedium, target).
-			WithDescription("The container runs with whatever profile the daemon has as its default. That is Docker's built-in one unless somebody changed it, and it can be none at all.").
+		findings = append(findings, a.checkDefaultSeccomp(target)...)
+	}
+
+	if !hasNoNewPrivileges {
+		control, _ := benchmark.Get("5.26")
+		f := finding.New("CIS-5.26", control.Title, finding.SeverityHigh, target).
+			WithDescription(control.Description).
 			WithCategory(string(CategoryContainerRuntime)).
 			WithRemediation(control.Remediation).
 			WithReferences(control.References...).
@@ -386,10 +402,28 @@ func (a *ContainerAnalyzer) checkSecurityOptions(
 		findings = append(findings, f)
 	}
 
-	if !hasNoNewPrivileges {
-		control, _ := benchmark.Get("5.26")
-		f := finding.New("CIS-5.26", control.Title, finding.SeverityHigh, target).
-			WithDescription(control.Description).
+	return findings
+}
+
+func (a *ContainerAnalyzer) checkDefaultSeccomp(
+	target finding.Target,
+) finding.Collection {
+	var findings finding.Collection
+	control, _ := benchmark.Get("5.22")
+
+	if a.defaultSeccomp == unconfinedProfile {
+		f := finding.New("CIS-5.22", "No seccomp profile set, and the daemon's default is unconfined", finding.SeverityHigh, target).
+			WithDescription("Nothing filters the system calls of this container, because the daemon applies no profile unless a container names one.").
+			WithCategory(string(CategoryContainerRuntime)).
+			WithRemediation(control.Remediation).
+			WithReferences(control.References...).
+			WithCISControl(control.ToCISControl())
+		findings = append(findings, f)
+	}
+
+	if a.defaultSeccomp == "" {
+		f := finding.New("CIS-5.22", "No seccomp profile set", finding.SeverityMedium, target).
+			WithDescription("The container runs with the daemon's default profile, and the daemon did not say which one that is. It is Docker's built-in one unless somebody changed it, and it can be none at all.").
 			WithCategory(string(CategoryContainerRuntime)).
 			WithRemediation(control.Remediation).
 			WithReferences(control.References...).

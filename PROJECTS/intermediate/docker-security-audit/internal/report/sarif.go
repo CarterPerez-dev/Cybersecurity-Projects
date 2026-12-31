@@ -6,11 +6,12 @@ SARIF 2.1.0 reporter for GitHub Advanced Security and IDE integration
 
 Builds a SARIF run with deduplicated rule entries and individual result
 records. Severity maps to SARIF levels (error/warning/note) and numeric
-security-severity scores. Output is capped at SARIFMaxResults. Targets
-that could not be scanned become tool execution notifications and mark
-the invocation as unsuccessful.
+security-severity scores. Targets that could not be scanned become tool
+execution notifications and mark the invocation as unsuccessful. What is
+left out becomes a notification too, but the scan was still successful.
 
 GitHub code scanning sets some limits of its own:
+  - a file with more than MaxListedFindings results is rejected
   - rules and results must be lists, even when they are empty
   - it rates a result by the score of its rule, so each rule gets the
     score of its worst finding
@@ -25,7 +26,7 @@ Key exports:
 
 Connects to:
   reporter.go - implements Reporter interface, returned by NewReporter
-  config/constants.go - reads SARIFMaxResults
+  content.go - the listed findings, and what is left out
   finding.go - converts Finding and Collection to SARIF structures
 */
 
@@ -42,7 +43,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/CarterPerez-dev/docksec/internal/config"
 	"github.com/CarterPerez-dev/docksec/internal/finding"
 )
 
@@ -132,8 +132,7 @@ type sarifArtifactLocation struct {
 }
 
 type sarifRegion struct {
-	StartLine   int `json:"startLine,omitempty"`
-	StartColumn int `json:"startColumn,omitempty"`
+	StartLine int `json:"startLine"`
 }
 
 type sarifInvocation struct {
@@ -147,31 +146,23 @@ type sarifNotification struct {
 	Message sarifMessage `json:"message"`
 }
 
-func (r *SARIFReporter) Report(
-	findings finding.Collection,
-	failures []error,
-) error {
-	report := r.buildReport(findings, failures)
-
+func (r *SARIFReporter) Report(content Content) error {
 	enc := json.NewEncoder(r.w)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
 
-	return enc.Encode(report)
+	return enc.Encode(r.buildReport(content))
 }
 
-func (r *SARIFReporter) buildReport(
-	findings finding.Collection,
-	failures []error,
-) sarifReport {
-	findings = findings[:min(len(findings), config.SARIFMaxResults)]
-	worst := worstByRule(findings)
+func (r *SARIFReporter) buildReport(content Content) sarifReport {
+	listed, leftOut := content.list()
+	worst := worstByRule(listed)
 
 	rulesMap := make(map[string]int)
 	rules := []sarifRule{}
 	results := []sarifResult{}
 
-	for _, f := range findings {
+	for _, f := range listed {
 		ruleIndex, exists := rulesMap[f.RuleID]
 		if !exists {
 			ruleIndex = len(rules)
@@ -183,10 +174,16 @@ func (r *SARIFReporter) buildReport(
 	}
 
 	var notifications []sarifNotification
-	for _, failure := range failures {
+	for _, failure := range content.Failures {
 		notifications = append(notifications, sarifNotification{
 			Level:   "error",
 			Message: sarifMessage{Text: failure.Error()},
+		})
+	}
+	for _, omission := range leftOut {
+		notifications = append(notifications, sarifNotification{
+			Level:   "note",
+			Message: sarifMessage{Text: omission.String()},
 		})
 	}
 
@@ -206,7 +203,7 @@ func (r *SARIFReporter) buildReport(
 				Results: results,
 				Invocations: []sarifInvocation{
 					{
-						ExecutionSuccessful: len(failures) == 0,
+						ExecutionSuccessful: len(content.Failures) == 0,
 						EndTimeUTC: time.Now().
 							UTC().
 							Format(time.RFC3339),
@@ -302,9 +299,6 @@ func (r *SARIFReporter) buildResult(
 		if f.Location != nil && f.Location.Line > 0 {
 			loc.PhysicalLocation.Region = &sarifRegion{
 				StartLine: f.Location.Line,
-			}
-			if f.Location.Column > 0 {
-				loc.PhysicalLocation.Region.StartColumn = f.Location.Column
 			}
 		}
 

@@ -18,10 +18,10 @@ the stage it starts from unless FROM --reset clears them. It returns one
 command for each stage the search ends in, and nil for a platform whose
 image does not have the instruction.
 
-The arguments of USER and ADD, and the options of ADD, come without quotes
-and with their variables filled in. Buildkit keeps an ENV entry as three
-arguments (name, value, separator), except in ENV --unset, which lists bare
-names.
+The arguments of USER and ADD come without quotes and with their variables
+filled in. The Script of a RUN is what the build gives to the shell, with its
+heredocs. If the text begins with #!, the Script names that program. The exec
+form has no shell, so its Script has every argument in quotes.
 
 Key exports:
   DockerfileAST - parsed Dockerfile with Stages and Commands
@@ -72,6 +72,7 @@ type Command struct {
 	Flags       []string
 	Arguments   []string
 	Heredocs    []string
+	Script      string
 	Original    string
 	StartLine   int
 	EndLine     int
@@ -116,17 +117,15 @@ func (d *DockerfileAST) extractStructure() {
 	for _, node := range d.Root.Children {
 		cmd := newCommand(node)
 
-		switch {
-		case cmd.Instruction == "FROM":
+		switch cmd.Instruction {
+		case "FROM":
 			stage := newStage(cmd, scopes.bases(cmd), stageNames)
 			scopes.enterStage(stage.Parents, cmd.resets("ENV"))
 			if stage.Name != "" {
 				stageNames[stage.Name] = len(d.Stages)
 			}
 			d.Stages = append(d.Stages, stage)
-		case cmd.Instruction == "USER" && len(cmd.Arguments) > 0:
-			cmd.Arguments[0] = scopes.user(cmd.Arguments[0])
-		case cmd.Instruction == "ADD":
+		case "USER", "ADD":
 			scopes.fillIn(cmd.Flags)
 			scopes.fillIn(cmd.Arguments)
 		default:
@@ -159,8 +158,47 @@ func newCommand(node *parser.Node) Command {
 	for _, heredoc := range node.Heredocs {
 		cmd.Heredocs = append(cmd.Heredocs, heredoc.Content)
 	}
+	if cmd.Instruction == "RUN" {
+		cmd.Script = runScript(cmd.Arguments, node)
+	}
 
 	return cmd
+}
+
+func runScript(arguments []string, node *parser.Node) string {
+	if node.Attributes["json"] {
+		return quoteWords(arguments)
+	}
+
+	line := strings.Join(arguments, " ")
+	if len(node.Heredocs) > 0 && parser.MustParseHeredoc(line) != nil {
+		text := node.Heredocs[0].Content
+		if node.Heredocs[0].Chomp {
+			text = parser.ChompHeredocContent(text)
+		}
+		firstLine, _, _ := strings.Cut(text, "\n")
+		program, isNamed := strings.CutPrefix(firstLine, "#!")
+		if !isNamed {
+			return text
+		}
+		line += " " + program
+	}
+
+	var script strings.Builder
+	script.WriteString(line)
+	for _, heredoc := range node.Heredocs {
+		script.WriteString("\n" + heredoc.Content + heredoc.Name)
+	}
+	return script.String()
+}
+
+func quoteWords(words []string) string {
+	var quoted []string
+	for _, word := range words {
+		word = strings.ReplaceAll(word, "'", `'\''`)
+		quoted = append(quoted, "'"+word+"'")
+	}
+	return strings.Join(quoted, " ")
 }
 
 func newStage(

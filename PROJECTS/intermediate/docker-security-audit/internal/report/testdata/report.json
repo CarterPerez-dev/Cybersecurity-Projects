@@ -1,0 +1,104 @@
+{
+  "version": "1.1.0",
+  "timestamp": "2000-01-01T00:00:00Z",
+  "summary": {
+    "total": 3,
+    "by_severity": {
+      "CRITICAL": 1,
+      "INFO": 1,
+      "LOW": 1
+    }
+  },
+  "findings": [
+    {
+      "id": "e6ac44ec08fc8961",
+      "rule_id": "CIS-4.9",
+      "title": "Ensure that COPY is used instead of ADD in Dockerfiles",
+      "description": "ADD does more than its name says.",
+      "severity": "LOW",
+      "category": "Dockerfile",
+      "target": {
+        "type": "dockerfile",
+        "name": "Dockerfile"
+      },
+      "location": {
+        "path": "Dockerfile",
+        "line": 3
+      },
+      "remediation": "Use COPY.",
+      "references": [
+        "https://docs.docker.com/build/building/best-practices/#add-or-copy"
+      ],
+      "cis_control": {
+        "id": "4.9",
+        "section": "Container Images and Build Files",
+        "title": "Ensure that COPY is used instead of ADD in Dockerfiles",
+        "description": "COPY is more predictable.",
+        "scored": false,
+        "level": 1
+      },
+      "timestamp": "2000-01-01T00:00:00Z"
+    },
+    {
+      "id": "534c2725e0421ec8",
+      "rule_id": "CIS-5.5",
+      "title": "Ensure that privileged containers are not used",
+      "description": "Full access to <every> device & file.",
+      "severity": "CRITICAL",
+      "category": "Container Runtime",
+      "target": {
+        "type": "container",
+        "name": "web",
+        "id": "3f1c2a9b8d7e4f60"
+      },
+      "remediation": "Do not use --privileged.",
+      "references": [
+        "https://docs.docker.com/privileged/",
+        "https://example.com/"
+      ],
+      "cis_control": {
+        "id": "5.5",
+        "section": "Container Runtime",
+        "title": "Ensure that privileged containers are not used",
+        "description": "Privileged containers have all capabilities.",
+        "scored": true,
+        "level": 2
+      },
+      "timestamp": "2000-01-01T00:00:00Z"
+    },
+    {
+      "id": "86abadb8ab1c99dd",
+      "rule_id": "DS-IMG-PRIVPORT",
+      "title": "Image exposes privileged ports: 80",
+      "description": "Only matters with --network host.",
+      "severity": "INFO",
+      "category": "Container Images and Build Files",
+      "target": {
+        "type": "image",
+        "name": "web:1.4",
+        "id": "sha256:4bcff63911fcb444"
+      },
+      "remediation": "Use a port above 1023.",
+      "timestamp": "2000-01-01T00:00:00Z"
+    }
+  ],
+  "left_out": [
+    {
+      "by": "--exclude-container test-*,ci-*",
+      "containers": 4
+    },
+    {
+      "by": "--severity critical,low,info",
+      "findings": {
+        "total": 3,
+        "by_severity": {
+          "HIGH": 1,
+          "MEDIUM": 2
+        }
+      }
+    }
+  ],
+  "errors": [
+    "image: inspecting image api: timeout"
+  ]
+}

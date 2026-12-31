@@ -19,7 +19,7 @@
 
 ## What It Does
 
-- Scans containers, images, the Docker daemon, Dockerfiles, and compose files for misconfigurations
+- Scans containers, running or stopped, images, the Docker daemon, Dockerfiles, and compose files for misconfigurations
 - Checks against CIS Docker Benchmark v1.6.0 with severity scoring
 - Detects privileged containers, dangerous capabilities, socket mounts, and namespace sharing
 - Finds hardcoded secrets in Dockerfiles, compose files, and the variables and build history of images
@@ -44,7 +44,7 @@ Go puts it into `$(go env GOPATH)/bin`, usually `~/go/bin`. If your terminal doe
 ## Commands
 
 ```bash
-docksec scan                                             # scan all targets with colored output
+docksec scan                                             # scan containers, images, and the daemon
 docksec scan --file Dockerfile --file compose.yml        # scan only these files, Docker not needed
 docksec scan --target all --file compose.yml             # scan all targets and a file
 docksec scan --output sarif --output-file results.sarif  # export SARIF for GitHub Security tab
@@ -69,6 +69,10 @@ In a compose file, docksec checks services, their init containers (`pre_start`) 
 A compose file with more than 100,000 values is not scanned, and the report says so. An alias counts with everything behind it, because a file of 40 KB can use aliases to describe a million containers. A text counts once more for every 64 characters. 500 services with 150 short settings each stay below the limit.
 
 `--severity` only changes what the report shows. `--fail-on` still sees every finding. `--cis` changes what the scan is about, so it narrows both. A control that nothing in the scan checks is an error, because it would otherwise look like a pass. So is an `--include-container` pattern that no container matches, and an empty value, which `--file "$COMPOSE_FILE"` passes when the variable is not set.
+
+An empty report looks like an all-clear, so all four formats name `--severity` and `--cis` if you use them, and say how many findings of each severity they left out. For `--include-container` and `--exclude-container` they say how many containers were left out, because docksec did not look at those. The same goes for the limit on the length of a report: it lists at most 25,000 findings, which is also the most that GitHub accepts in a SARIF file. If there are more, the report has the worst ones and says how many are missing. The totals and `--fail-on` count all of them.
+
+The terminal report is colored on a terminal. In a file or a pipe it has no color codes, and with `NO_COLOR=1` it has none anywhere.
 
 Hardcoded secrets are rated HIGH, so `--fail-on critical` lets them pass. `docksec benchmark show 4.10` prints the highest severity a finding of that control can have.
 

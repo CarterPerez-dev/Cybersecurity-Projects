@@ -20,8 +20,8 @@ longer than maxTitleLength.
 Key exports:
   Finding - single security issue with rule ID, severity, target, and
 location
-  Collection - slice of findings with BySeverity, AtOrAbove,
-CountBySeverity
+  Collection - slice of findings with BySeverity, AtOrAbove, Split,
+WorstFirst, CountBySeverity
   Severity - ordered enum Info < Low < Medium < High < Critical
   Target, Location, CISControl - embedded context types
   ShortID - the first digits of a container or image ID, as docker ps and
@@ -38,9 +38,11 @@ Connects to:
 package finding
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -127,9 +129,8 @@ func ShortID(id string) string {
 }
 
 type Location struct {
-	Path   string
-	Line   int
-	Column int
+	Path string
+	Line int
 }
 
 func (l Location) String() string {
@@ -254,6 +255,27 @@ func (c Collection) AtOrAbove(sev Severity) Collection {
 		}
 	}
 	return result
+}
+
+func (c Collection) Split(
+	isWanted func(f *Finding) bool,
+) (wanted, others Collection) {
+	for _, f := range c {
+		if isWanted(f) {
+			wanted = append(wanted, f)
+		} else {
+			others = append(others, f)
+		}
+	}
+	return wanted, others
+}
+
+func (c Collection) WorstFirst() Collection {
+	sorted := slices.Clone(c)
+	slices.SortStableFunc(sorted, func(a, b *Finding) int {
+		return cmp.Compare(b.Severity, a.Severity)
+	})
+	return sorted
 }
 
 func (c Collection) CountBySeverity() map[Severity]int {

@@ -8,21 +8,23 @@ Verifies that analyzeContainer correctly flags privileged mode, critical
 and high-severity capabilities, Docker socket mounts, sensitive path
 mounts, host namespace modes, missing resource limits, and writable
 root filesystem. Also confirms that nothing is wrong with a secure
-fixture except its implicit seccomp profile. The default and unconfined
-fixtures are what docker inspect prints for a container started without
-security options and for one with its confinement switched off. The names
-below leave out TestContainerAnalyzer_, which every test starts with.
+fixture. The default and unconfined fixtures are what docker inspect prints
+for a container started without security options and for one with its
+confinement switched off. An empty ContainerAnalyzer does not know the
+defaults of the daemon. The names below leave out TestContainerAnalyzer_,
+which every test starts with.
 
 Tests:
   PrivilegedContainer - all dangerous flags detected
-  SecureContainer - a hardened container has one finding
-  DefaultContainer - Docker's own AppArmor profile is not reported as missing
+  SecureContainer - a hardened container has no finding
+  DefaultContainer - Docker's own AppArmor and seccomp profiles are not
+reported as missing
   UnconfinedContainer - disabled profiles and all capabilities detected
   AppArmor - only an unconfined profile is a finding
   Seccomp - a named profile, whichever it is, does not depend on the daemon
   NoNewPrivileges - every spelling Docker accepts
-  DaemonWideNoNewPrivileges - the daemon's default applies until a
-container overrides it
+  DaemonWideNoNewPrivileges, DaemonWideSeccomp - the daemon's default applies
+until a container overrides it, and a missing one counts as no protection
   AllCapabilities - ALL in every spelling is critical
   RuntimeSockets - each finding names its socket
   Limits - settings that limit nothing do not count
@@ -272,7 +274,7 @@ func TestContainerAnalyzer_PrivilegedContainer(t *testing.T) {
 func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 	container := loadContainerJSON(t, "secure-container.json")
 
-	analyzer := &ContainerAnalyzer{}
+	analyzer := &ContainerAnalyzer{defaultSeccomp: "builtin"}
 	findings := analyzer.analyzeContainer(container)
 
 	t.Run("no privileged mode", func(t *testing.T) {
@@ -383,21 +385,23 @@ func TestContainerAnalyzer_SecureContainer(t *testing.T) {
 		)
 	})
 
-	t.Run("only the implicit seccomp profile", func(t *testing.T) {
-		require.Len(t, findings, 1, describe(findings))
-		assert.Equal(t, "CIS-5.22", findings[0].RuleID)
-		assert.Equal(t, finding.SeverityMedium, findings[0].Severity)
+	t.Run("no other findings", func(t *testing.T) {
+		assert.Empty(t, findings, describe(findings))
 	})
 }
 
 func TestContainerAnalyzer_DefaultContainer(t *testing.T) {
-	analyzer := &ContainerAnalyzer{}
+	analyzer := &ContainerAnalyzer{defaultSeccomp: "builtin"}
 	findings := analyzer.analyzeContainer(
 		loadContainerJSON(t, "default-container.json"),
 	)
 
 	t.Run("docker-default profile is not a finding", func(t *testing.T) {
 		assert.Empty(t, byRule(findings, "CIS-5.2"), describe(findings))
+	})
+
+	t.Run("built-in seccomp profile is not a finding", func(t *testing.T) {
+		assert.Empty(t, byRule(findings, "CIS-5.22"), describe(findings))
 	})
 
 	t.Run("volume and tmpfs are not host mounts", func(t *testing.T) {
@@ -580,6 +584,82 @@ func TestContainerAnalyzer_DaemonWideNoNewPrivileges(t *testing.T) {
 				tc.want,
 				describe(findings),
 			)
+		})
+	}
+}
+
+func TestContainerAnalyzer_DaemonWideSeccomp(t *testing.T) {
+	withDefault := func(profile string) func() {
+		return func() {
+			daemon.ChangeInfo(withSecurityOptions(
+				"name=apparmor",
+				"name=seccomp,profile="+profile,
+			))
+		}
+	}
+	withoutSeccomp := func() { daemon.ChangeInfo(withSecurityOptions()) }
+
+	testCases := []struct {
+		name       string
+		prepare    func()
+		options    []string
+		privileged bool
+		want       map[finding.Severity]int
+	}{
+		{"built-in default", withDefault("builtin"), nil, false, nil},
+		{"custom default", withDefault("/etc/seccomp.json"), nil, false, nil},
+		{
+			"unconfined default", withDefault("unconfined"), nil, false,
+			map[finding.Severity]int{finding.SeverityHigh: 1},
+		},
+		{
+			"unconfined default, own profile", withDefault("unconfined"),
+			[]string{"seccomp=builtin"},
+			false, nil,
+		},
+		{
+			"unconfined default, privileged", withDefault("unconfined"),
+			nil, true, nil,
+		},
+		{
+			"built-in default, switched off", withDefault("builtin"),
+			[]string{"seccomp=unconfined"},
+			false,
+			map[finding.Severity]int{finding.SeverityHigh: 1},
+		},
+		{
+			"daemon without seccomp", withoutSeccomp, nil, false,
+			map[finding.Severity]int{finding.SeverityMedium: 1},
+		},
+		{
+			"info is not available", daemon.BlockInfo, nil, false,
+			map[finding.Severity]int{finding.SeverityMedium: 1},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctr := loadContainerJSON(t, "secure-container.json")
+			ctr.HostConfig.SecurityOpt = tc.options
+			ctr.HostConfig.Privileged = tc.privileged
+			daemon.Reset()
+			daemon.AddContainer(ctr)
+			tc.prepare()
+
+			client, err := docker.NewClient()
+			require.NoError(t, err)
+			findings, err := NewContainerAnalyzer(client, config.New()).
+				Analyze(t.Context())
+			require.NoError(t, err)
+
+			seccomp := byRule(findings, "CIS-5.22")
+			assert.Len(t, seccomp, len(tc.want), describe(findings))
+			for severity, count := range tc.want {
+				assert.Len(t, seccomp.BySeverity(severity), count)
+			}
+			for _, f := range seccomp {
+				assert.Contains(t, f.Remediation, "seccomp=builtin")
+			}
 		})
 	}
 }

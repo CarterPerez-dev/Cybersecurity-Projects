@@ -1,0 +1,43 @@
+
+Security Scan Results
+============================================================
+
+[ Container Images and Build Files ]
+
+[INFO    ] Image exposes privileged ports: 80
+           Target: image:web:1.4 (4bcff63911fc)
+           Only matters with --network host.
+           Fix: Use a port above 1023.
+
+
+[ Container Runtime ]
+
+[CRITICAL] Ensure that privileged containers are not used
+           Target: container:web (3f1c2a9b8d7e)
+           Full access to <every> device & file.
+           Fix: Do not use --privileged.
+           CIS: 5.5 - Ensure that privileged containers are not used
+
+
+[ Dockerfile ]
+
+[LOW     ] Ensure that COPY is used instead of ADD in Dockerfiles
+           Target: dockerfile:Dockerfile
+           Location: Dockerfile:3
+           ADD does more than its name says.
+           Fix: Use COPY.
+           CIS: 4.9 - Ensure that COPY is used instead of ADD in Dockerfiles
+
+
+------------------------------------------------------------
+Summary
+
+  Total findings: 3
+
+  CRITICAL: 1
+  LOW:      1
+  INFO:     1
+
+Left out by --exclude-container test-*,ci-*: 4 containers
+Left out by --severity critical,low,info: 3 findings (1 HIGH, 2 MEDIUM)
+Not scanned: image: inspecting image api: timeout

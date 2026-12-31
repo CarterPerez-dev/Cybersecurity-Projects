@@ -9,6 +9,8 @@ Analyzer is the common interface implemented by ContainerAnalyzer,
 DaemonAnalyzer, ImageAnalyzer, DockerfileAnalyzer, and ComposeAnalyzer.
 Controls names the CIS controls an analyzer can report. Without it,
 nobody could tell a control that passed from one that was never checked.
+The same goes for a target that the options leave out. An analyzer that
+does so is a Skipper, and says how many targets that were.
 Three of the Category constants are CIS Docker Benchmark sections, the
 other two are for Dockerfiles and compose files. Every finding produced in
 this package has one of them. Images, Dockerfiles, and compose files all
@@ -19,7 +21,9 @@ container as root if the user has no name.
 Key exports:
   Analyzer - interface with Name(), Controls(), and Analyze(ctx)
 (finding.Collection, error)
-  Result - findings and error from a single analyzer run
+  Result - findings, skipped targets, and error from a single analyzer run
+  Skipper - interface of an analyzer that leaves out targets
+  Skipped - how many targets each option left out
   Category - string type for finding categories
 
 Connects to:
@@ -47,7 +51,17 @@ type Analyzer interface {
 type Result struct {
 	Analyzer string
 	Findings finding.Collection
+	Skipped  Skipped
 	Error    error
+}
+
+type Skipper interface {
+	Skipped() Skipped
+}
+
+type Skipped struct {
+	NotIncluded int
+	Excluded    int
 }
 
 type Category string
