@@ -1,6 +1,20 @@
 // ===========================
-// NewScanForm.tsx
 // ©AngelaMos | 2025
+// NewScanForm.tsx
+//
+// Form for a new scan: the target, a token for it, the tests and their limit
+//
+// uiStore.ts keeps what was typed, except for the token. It belongs to the
+// target and is only in the state of this component. All fields are checked
+// when the form is sent. An overlay covers the page while the scan runs.
+//
+// Connects to:
+//   DashboardPage.tsx - shows it
+//   useScan.ts - useCreateScan() starts the scan, then opens its results
+//   validation.ts - scanSchema has the rules
+//   uiStore.ts - keeps the other fields until a scan has worked
+//   constants.ts - SCAN_TEST_TYPES, there is a checkbox for each
+//   LoadingOverlay.tsx - the overlay
 // ===========================
 
 import { useEffect, useState } from 'react'

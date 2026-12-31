@@ -1,6 +1,22 @@
 // ===========================
-// authStore.ts
 // ©AngelaMos | 2025
+// authStore.ts
+//
+// Store for the login: the user, the token, and whether they are known yet
+//
+// localStorage has a copy, so a login survives a reload. isLoading stays true
+// until loadUserFromStorage() has looked there. An expired token is not noticed
+// before the first request. Login and logout also empty the query cache and the
+// scan form, because the next user may be somebody else.
+//
+// Key exports:
+//   useAuthStore - setAuth(), clearAuth(), loadUserFromStorage(), setLoading()
+//
+// Connects to:
+//   useAuth.ts, App.tsx - set and clear the login, and restore it at the start
+//   ProtectedRoute.tsx, DashboardPage.tsx, useScan.ts - read it
+//   api.ts - sends the stored token, and removes the stored login after a 401
+//   queryClient.ts, uiStore.ts - have what is emptied
 // ===========================
 
 import { create } from 'zustand'
@@ -26,9 +42,6 @@ interface AuthActions {
 
 type AuthStore = AuthState & AuthActions
 
-/**
- * Drop loaded scans and the scan form, the next user may be somebody else
- */
 const forgetPreviousUser = (): void => {
   queryClient.clear()
   useUIStore.getState().clearScanForm()

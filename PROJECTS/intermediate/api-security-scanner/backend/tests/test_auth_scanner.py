@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_auth_scanner.py
+
+Tests for the authentication scanner
+
+Every test gives the target one way to treat tokens and checks the verdict.
+One of the targets is the API of this project, which has to pass. An answer
+that shows neither open nor protected access has to raise
+ScanInconclusiveError.
+
+Tests:
+  AuthScanner - open endpoints, and redirects to a login page
+  AuthScanner - weak secrets, unsigned tokens, and invalid ones
+
+Connects to:
+  auth_scanner.py - the scanner under test
+  fake_target.py - handlers, and the requests that arrived
+  conftest.py - target, and client and account for the API of this project
 """
 
 import base64

@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2026
+factory.py
+
 FastAPI application factory for main.py
+
+create_app() creates the tables that are missing, then adds CORS, the answer
+to an exceeded rate limit, and the routes. There are no migrations: a table
+that exists stays as it is, so an old database has to follow a changed model
+by hand. The limiter on app.state counts nothing, but slowapi's handler
+fails without one.
+
+Key exports:
+  create_app() - builds the app and leaves no database connection open
+
+Connects to:
+  main.py - calls create_app()
+  database.py - engine, and Base with the tables
+  routes/__init__.py - both routers, which bring the models in with them
 """
 
 from fastapi import FastAPI
@@ -23,7 +39,7 @@ def create_app() -> FastAPI:
     Application factory function
 
     gunicorn runs this before it forks its workers. Closing the pooled
-    connection keeps them from talking to the database over the same socket.
+    connection keeps them from talking to the database over the same socket
     """
     Base.metadata.create_all(bind = engine)
     engine.dispose()

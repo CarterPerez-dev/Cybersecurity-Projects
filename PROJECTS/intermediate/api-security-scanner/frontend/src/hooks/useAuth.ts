@@ -1,6 +1,23 @@
 // ===========================
-// useAuth.ts
 // ©AngelaMos | 2025
+// useAuth.ts
+//
+// Hooks for sign-up, login and logout
+//
+// Each of them shows a toast and opens the page that comes next. A login is
+// answered with a token and nothing about the user, so useLogin makes the user
+// up from the email, with 0 as the id. A logout only happens in the browser.
+// The backend has no route for it, so the token stays valid until it expires.
+//
+// Key exports:
+//   useRegister, useLogin - mutations for the two forms
+//   useLogout - returns the function that logs out
+//
+// Connects to:
+//   RegisterForm.tsx, LoginForm.tsx, DashboardPage.tsx - use one hook each
+//   authService.ts, guards.ts - send the requests, and check the answers
+//   authStore.ts - setAuth() and clearAuth()
+//   errors.ts - has the reason of a failure for the toast
 // ===========================
 
 import { type UseMutationResult, useMutation } from '@tanstack/react-query'

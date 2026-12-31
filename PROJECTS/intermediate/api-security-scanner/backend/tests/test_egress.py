@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_egress.py
+
+Tests that scans only connect to public addresses
+
+FakeDNS answers for the names that end in .test. InternalService is a real
+port on 127.0.0.1 and tells whether somebody connected to it. A small HTTPS
+server shows that a certificate is still checked against the name.
+
+Tests:
+  PublicHTTPConnection - internal addresses, redirects, names that change
+  find_public_addresses() - one message for internal and for missing names
+  PublicHTTPSConnection - the certificate has to match the name
+
+Connects to:
+  egress.py - the connections under test
+  auth_scanner.py - sends the requests, as any scanner would
+  fake_target.py, conftest.py - clock, client, and account
 """
 
 import socket
@@ -57,7 +73,7 @@ class FakeDNS:
     """
     Resolver that knows the names a test sets and no others
 
-    A name has one list of addresses for each lookup, the last one stays.
+    A name has one list of addresses for each lookup, the last one stays
     """
     def __init__(self) -> None:
         self.names: Names = {}

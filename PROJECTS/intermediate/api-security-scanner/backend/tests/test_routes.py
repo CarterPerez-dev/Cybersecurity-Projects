@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 test_routes.py
+
+Tests that no route handler blocks the event loop
+
+Handlers and their dependencies wait for the database, or for a whole scan.
+FastAPI runs plain functions in a thread pool. An async one that waits would
+stop all other requests of the worker.
+
+Tests:
+  auth.py, scans.py - no handler or direct dependency is a coroutine
+
+Connects to:
+  auth.py, scans.py - the routers
 """
 
 import inspect

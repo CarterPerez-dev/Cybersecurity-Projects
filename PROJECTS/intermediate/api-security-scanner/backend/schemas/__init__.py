@@ -1,5 +1,7 @@
 """
 ⒸAngelaMos | 2025
+__init__.py
+
 Pydantic schemas for API validation and serialization
 """
 
@@ -18,16 +20,14 @@ from .test_result_schemas import (
     TestResultResponse,
 )
 
+
 __all__ = [
-    # User schemas
     "UserCreate",
     "UserLogin",
     "UserResponse",
     "TokenResponse",
-    # Scan schemas
     "ScanRequest",
     "ScanResponse",
-    # Test result schemas
     "TestResultCreate",
     "TestResultResponse",
 ]

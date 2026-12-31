@@ -1,6 +1,18 @@
 // ===========================
-// RegisterForm.tsx
 // ©AngelaMos | 2025
+// RegisterForm.tsx
+//
+// Sign-up form: email, password, and the password once more
+//
+// It works like LoginForm.tsx: uiStore.ts keeps the email, and both passwords
+// are only in the state of this component. A new user still has to log in.
+//
+// Connects to:
+//   RegisterPage.tsx - shows it
+//   useAuth.ts - useRegister() sends the sign-up, then opens the login page
+//   validation.ts - registerSchema has the rules
+//   uiStore.ts - keeps the email until a sign-up has worked
+//   errors.ts - finds the reason of a refusal in the answer
 // ===========================
 
 import { isAxiosError } from 'axios'

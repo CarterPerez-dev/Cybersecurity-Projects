@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2025
+base_scanner.py
+
 Base scanner class with common HTTP logic and evidence collection
+
+Every request passes LimitedAdapter, also each step of a redirect. It counts
+them, cuts the timeout to what the test has left, and refuses internal
+addresses unless they are allowed. make_request() adds spacing, retries, and
+waiting after a 429. No scanner calls collect_evidence() yet.
+
+Key exports:
+  BaseScanner - parent of the four scanners, each of them adds scan()
+  ScanInconclusiveError - ends a test without a verdict
+
+Connects to:
+  egress.py - PUBLIC_POOLS, connections to public addresses only
+  *_scanner.py - the four scanners inherit BaseScanner
+  scan_service.py - runs scan() and turns errors into results
 """
 
 from __future__ import annotations
@@ -38,7 +54,7 @@ class ScanInconclusiveError(Exception):
     Raised when a test cannot reach a verdict
 
     ScanService stores it as a result with status "error", so a target that
-    was not tested is never reported as safe
+    could not be tested does not pass for a safe one
     """
 
 
@@ -47,7 +63,7 @@ class LimitedAdapter(HTTPAdapter):
     Applies the limits of a test to every request that leaves the session
 
     A redirect makes the session send more than one, and the target chooses
-    how many.
+    how many
     """
     def __init__(self, claim_request: Callable[[float], float]) -> None:
         """
@@ -102,7 +118,7 @@ class BaseScanner(ABC):
 
     Provides common HTTP functionality, request spacing, retry logic,
     evidence collection, and the limits on time and requests every test has
-    to keep. Specific scanners inherit and implement scan().
+    to keep. Specific scanners inherit and implement scan()
     """
     def __init__(
         self,
@@ -184,11 +200,12 @@ class BaseScanner(ABC):
 
     def _read_body(self, response: requests.Response, **_: Any) -> None:
         """
-        Read a response body within the size and time limits of the test
+        Read a response body and check the size and time limits before every read
 
-        Runs as a hook, which also covers every step of a redirect. read1
-        returns as soon as data arrives, so a server that trickles its body
-        cannot hold the test past its time limit.
+        Runs as a hook, which also covers every step of a redirect. A plain body
+        that trickles in holds the test past its time limit by one timeout at
+        most, because read1 returns as soon as data arrives. A compressed or
+        chunked one can hold it for as long as the server keeps sending.
 
         Args:
             response: Response whose body has not been read yet
@@ -258,7 +275,7 @@ class BaseScanner(ABC):
         Implement request spacing to avoid overwhelming target
 
         Based on research: production-safe scanning requires spacing
-        requests to avoid triggering rate limits or affecting service.
+        requests to avoid triggering rate limits or affecting service
         """
         interval = settings.SCANNER_REQUEST_INTERVAL_MS / 1000
         jitter = random.uniform(0, settings.DEFAULT_JITTER_MS / 1000)

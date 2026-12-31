@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2025
+scan_service.py
+
 Coordinates scanners and saves results
+
+run_scan() runs the tests within the request, one after the other, and stores
+the scan with all results at the end. Every worker process counts its own
+scans in scan_slots. The scan of somebody else is answered with a 403.
+
+Key exports:
+  ScanService - run, read, list, and delete the scans of a user
+  scanner_mapping - scanner class for each TestType
+
+Connects to:
+  scans.py - calls ScanService from every route
+  scanners/ - one scanner for each test, their errors become results
+  scan_repository.py, test_result_repository.py - store and load
+  scan_schemas.py, test_result_schemas.py - requests, answers, and outcomes
 """
 
 from __future__ import annotations

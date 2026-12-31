@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_idor_scanner.py
+
+Tests for the IDOR scanner
+
+The target is an API for orders that names one ID in its answers. The tests
+check that other objects are requested from the collection of that order,
+also when the URL already names it, and what lost requests do to the verdict.
+
+Tests:
+  IDORScanner - where other objects are looked for
+  IDORScanner - one lost request, and no answer at all
+
+Connects to:
+  idor_scanner.py - the scanner under test
+  fake_target.py - handlers, and the requests that arrived
+  conftest.py - target
 """
 
 import pytest

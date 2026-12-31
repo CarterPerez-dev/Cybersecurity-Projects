@@ -1,6 +1,19 @@
 // ===========================
-// ScansList.tsx
 // ©AngelaMos | 2025
+// ScansList.tsx
+//
+// Table of the user's scans, each with a link to its results
+//
+// The rows have the order of the backend, which sends the newest scan first. In
+// place of the table it can say that the scans are loading, that they could not
+// be loaded, or that there are none yet.
+//
+// Connects to:
+//   DashboardPage.tsx - shows it under Recent Scans
+//   useScan.ts - useGetScans() loads the scans
+//   scanSummary.ts - has the text and the tone for the column Vulnerabilities
+//   utils.ts - formatDate()
+//   ScansList.css - has the colors of each tone
 // ===========================
 
 import { GiMagnifyingGlass } from 'react-icons/gi'

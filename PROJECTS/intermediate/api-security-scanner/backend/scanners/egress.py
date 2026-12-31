@@ -1,9 +1,22 @@
 """
 ©AngelaMos | 2026
+egress.py
+
 Connections that only lead to public addresses
 
 Whoever can start a scan decides where this server connects to. Without a
 check that includes the database and everything else in its own network.
+A name is looked up once, and the connection goes to the address that passed.
+A redirect to another host opens a connection of its own and is checked too.
+
+Key exports:
+  PUBLIC_POOLS - connection pools that refuse internal addresses
+  find_public_addresses() - looks a name up and leaves internal ones out
+  PrivateTargetError - raised in place of the connection
+
+Connects to:
+  base_scanner.py - uses the pools unless the settings allow internal targets
+  scan_service.py - stores the error as a test without a verdict
 """
 
 from __future__ import annotations

@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_rate_limit_scanner.py
+
+Tests for the rate limit scanner
+
+FixedWindow and TokenBucket are limiters that run on the fake clock. A
+client_key that believes X-Forwarded-For, or counts every spelling of a URL
+on its own, makes one that can be bypassed. The tests with random timing use
+a fixed seed.
+
+Tests:
+  RateLimitScanner - limits that are enforced, announced, or missing
+  TestBypass - finds real bypasses, and hardly ever takes a refill for one
+
+Connects to:
+  rate_limit_scanner.py - the scanner under test
+  fake_target.py - Clock and FakeTarget
+  conftest.py - clock and target
 """
 
 import random

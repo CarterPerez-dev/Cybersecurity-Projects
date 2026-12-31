@@ -1,9 +1,21 @@
 """
 ©AngelaMos | 2025
+auth.py
+
 Authentication routes
 
 The handlers block, so they are plain functions: FastAPI runs those in its
 thread pool, an async handler would stop every other request
+
+Key exports:
+  router - POST /auth/register and POST /auth/login
+  limiter - counts requests per client address, in the memory of one worker
+
+Connects to:
+  auth_service.py - AuthService does the work
+  user_schemas.py - bodies of requests and answers
+  config.py - API_RATE_LIMIT_REGISTER and API_RATE_LIMIT_LOGIN
+  routes/__init__.py - hands the router to factory.py as auth_router
 """
 
 from fastapi import (

@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_sqli_scanner.py
+
+Tests for the SQL injection scanner
+
+The target reacts to a payload like a database or a firewall would, with an
+error, a delay, or silence. A payload that vanished must count neither as a
+delay nor as a clean result. Delays run on the fake clock.
+
+Tests:
+  SQLiScanner - errors and delays, also behind a filter
+  SQLiScanner - slow answers that are no proof
+  parameter - which part of the URL the payloads go into
+
+Connects to:
+  sqli_scanner.py - the scanner under test
+  fake_target.py - FakeTarget and Clock
+  conftest.py - target and clock
 """
 
 import pytest

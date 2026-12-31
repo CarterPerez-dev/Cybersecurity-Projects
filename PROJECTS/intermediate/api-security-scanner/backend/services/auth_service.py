@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2025
+auth_service.py
+
 Authentication service for user registration and login
+
+An unknown address and a wrong password get the same message, and only the
+right password reveals that an account is inactive. The token carries the
+address in "sub", which is how later requests find their user.
+
+Key exports:
+  AuthService - sign-up and login, get_user_by_email() has no caller yet
+
+Connects to:
+  auth.py - calls it from both routes
+  user_repository.py - finds and creates accounts
+  security.py - hashes and checks passwords, signs the token
+  user_schemas.py - what goes in and what comes out
+  config.py - ACCESS_TOKEN_EXPIRE_MINUTES
 """
 
 from __future__ import annotations

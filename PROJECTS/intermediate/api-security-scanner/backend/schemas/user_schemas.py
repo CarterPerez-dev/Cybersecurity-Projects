@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
+user_schemas.py
+
 User model API validation and serialization
+
+The rules for a password apply at sign-up only, and 72 bytes is the most that
+bcrypt can hash. The form of the frontend repeats them in validation.ts. The
+docstrings of these classes are shown in the API documentation at /docs.
+
+Key exports:
+  UserCreate, UserLogin - bodies of sign-up and login
+  UserResponse - an account without the hash of its password
+  TokenResponse - the token that a login returns
+
+Connects to:
+  auth.py, auth_service.py - use all four
+  dependencies.py, scans.py - pass the logged in user on as UserResponse
+  config.py - PASSWORD_MIN_LENGTH and BCRYPT_MAX_PASSWORD_BYTES
 """
 
 from __future__ import annotations
@@ -14,7 +30,7 @@ from config import BCRYPT_MAX_PASSWORD_BYTES, settings
 
 class UserCreate(BaseModel):
     """
-    Schema for user registration request.
+    Schema for user registration request
     """
 
     email: EmailStr
@@ -41,7 +57,7 @@ class UserCreate(BaseModel):
 
 class UserLogin(BaseModel):
     """
-    Schema for user login request.
+    Schema for user login request
     """
 
     email: EmailStr
@@ -64,7 +80,7 @@ class UserResponse(BaseModel):
 
 class TokenResponse(BaseModel):
     """
-    Schema for JWT token response.
+    Schema for JWT token response
     """
 
     access_token: str

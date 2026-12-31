@@ -1,5 +1,7 @@
 """
 ⒸAngelaMos | 2025
+__init__.py
+
 Biz logic layer for orchestrating repositories and scanners
 """
 

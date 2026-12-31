@@ -1,6 +1,24 @@
 // ===========================
 // ©AngelaMos | 2025
+// validation.ts
+//
 // Zod Validation Schemas
+//
+// They check a form before it is sent. The backend checks again and refuses
+// more, for example a URL that is not http or https. The limits are repeated
+// from there, and no test compares them. 50 is SCANNER_MAX_REQUESTS_PER_TEST in
+// config.py, and NewScanForm.tsx and uiStore.ts have that number as well. The
+// maximum of a password is in bytes, because that is what bcrypt counts.
+//
+// Key exports:
+//   loginSchema, registerSchema, scanSchema - one for each form
+//   LoginFormData, RegisterFormData, ScanFormData - their types, not used yet
+//
+// Connects to:
+//   LoginForm.tsx, RegisterForm.tsx, NewScanForm.tsx - check their fields
+//   user_schemas.py, scan_schemas.py - the rules of the backend
+//   constants.ts - the test types and two of the limits
+//   validation.test.ts - tests the bytes and the test types
 // ===========================
 
 import { z } from 'zod'

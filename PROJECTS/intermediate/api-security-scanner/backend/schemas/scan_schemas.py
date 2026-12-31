@@ -1,6 +1,22 @@
 """
 ⒸAngelaMos | 2025
+scan_schemas.py
+
 Scan model API validation and serialization
+
+ScanRequest decides what a user may ask for: max_requests can only lower the
+limit from the settings, and a token has to fit into a header. The form of
+the frontend repeats the numbers in validation.ts. The docstrings of both
+classes are shown in the API documentation at /docs.
+
+Key exports:
+  ScanRequest - body of POST /scans/
+  ScanResponse - a stored scan with its results
+
+Connects to:
+  scans.py, scan_service.py - take the first and return the second
+  test_result_schemas.py - TestResultResponse for the results
+  config.py, enums.py - limits and test types
 """
 
 from __future__ import annotations

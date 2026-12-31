@@ -1,6 +1,20 @@
 // ===========================
-// utils.ts
 // ©AngelaMos | 2025
+// utils.ts
+//
+// Turns the dates of the API into text
+//
+// All three functions write American English and use the time zone of the
+// browser.
+//
+// Key exports:
+//   formatDate() - Dec 1, 2026
+//   formatDateTime() - Dec 1, 2026, 3:30 PM
+//   formatRelativeTime() - 5m ago, after a week the date, no page uses it yet
+//
+// Connects to:
+//   ScansList.tsx - shows the date of each scan
+//   ScanResultsPage.tsx - shows the date and time of one scan
 // ===========================
 
 export const formatDate = (dateString: string): string => {

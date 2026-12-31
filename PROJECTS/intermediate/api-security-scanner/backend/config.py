@@ -1,6 +1,24 @@
 """
 ⒸAngelaMos | 2025
-All environment variables and constants are centralized here
+config.py
+
+All environment variables and shared constants are centralized here
+
+A setting comes from the environment, else from ../.env as seen from the
+working directory, else from its default. The backend does not start without
+DATABASE_URL, or with a SECRET_KEY that is short or still a placeholder.
+With SCANNER_ALLOW_PRIVATE_TARGETS on, everybody who can register may scan
+the network this server is in.
+
+Key exports:
+  settings - the instance that the whole backend reads
+  Settings - every setting with its default
+  BCRYPT_MAX_PASSWORD_BYTES, POSTGRES_MAX_INTEGER - limits of other software
+
+Connects to:
+  base_scanner.py, scan_service.py - limits of a test and of parallel scans
+  auth.py, scans.py - rate limits and page sizes
+  test_deployment.py - checks defaults against compose, nginx, and api.ts
 """
 
 from functools import lru_cache
@@ -18,9 +36,9 @@ class Settings(BaseSettings):
     """
     Application settings loaded from environment variables
 
-    All magic numbers and configuration values are defined here to avoid
-    hardcoding throughout the application. The .env file is shared with the
-    compose files, so keys without a field here are ignored.
+    Configuration values are defined here to avoid hardcoding throughout the
+    application. The .env file is shared with the compose files, so keys
+    without a field here are ignored
     """
     model_config = SettingsConfigDict(
         env_file = "../.env",
@@ -30,59 +48,46 @@ class Settings(BaseSettings):
         hide_input_in_errors = True,
     )
 
-    # Application metadata
     APP_NAME: str = "API Security Tester"
     VERSION: str = "1.0.0"
     DEBUG: bool = False
 
-    # Database configuration
     DATABASE_URL: str
 
-    # Security - JWT
     SECRET_KEY: str
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440  # 24 hours
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
 
-    # Backend server
     BACKEND_HOST: str = "0.0.0.0"
     BACKEND_PORT: int = 8000
 
-    # CORS origins (comma-separated string)
     CORS_ORIGINS: str = "http://localhost:44173,http://localhost:44380"
 
-    # Scanner retries
     DEFAULT_RETRY_COUNT: int = 3
     DEFAULT_RETRY_BACKOFF: float = 2.0
 
-    # API endpoint rate limiting (incoming requests - slowapi format)
     API_RATE_LIMIT_LOGIN: str = "20/minute"
     API_RATE_LIMIT_REGISTER: str = "15/minute"
     API_RATE_LIMIT_SCAN: str = "15/minute"
     API_RATE_LIMIT_DEFAULT: str = "100/minute"
 
-    # Pagination
     DEFAULT_PAGINATION_LIMIT: int = 100
     MAX_PAGINATION_LIMIT: int = 1000
 
-    # Field validation constants
     PASSWORD_MIN_LENGTH: int = 8
     EMAIL_MAX_LENGTH: int = 255
     URL_MAX_LENGTH: int = 2048
     AUTH_TOKEN_MAX_LENGTH: int = 8192
 
-    # Allow scans of internal addresses, by every user who can register
     SCANNER_ALLOW_PRIVATE_TARGETS: bool = False
 
-    # Scanner timeouts and limits
     SCANNER_MAX_CONCURRENT_SCANS: int = 10
     SCANNER_MAX_REQUESTS_PER_TEST: int = 50
     SCANNER_MAX_RESPONSE_BYTES: int = 1_048_576
     SCANNER_CONNECTION_TIMEOUT: int = 10
 
-    # All four tests have to end before nginx and the frontend give up at 180 s
     SCANNER_MAX_SECONDS_PER_TEST: int = 40
 
-    # Scanner request spacing and timing
     SCANNER_REQUEST_INTERVAL_MS: int = 200
     DEFAULT_JITTER_MS: int = 100
     DEFAULT_BASELINE_SAMPLES: int = 5
@@ -111,7 +116,7 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     """
-    Get cached settings instance.
+    Get cached settings instance
 
     The @lru_cache decorator ensures settings are loaded only once
     and cached for the application lifetime.

@@ -1,8 +1,23 @@
 """
 ©AngelaMos | 2025
-Authentication and authorization vulnerability scanner
+auth_scanner.py
+
+Authentication vulnerability scanner
 
 OWASP API2:2023
+
+Asks the target without a token, then tests the supplied JWT (weak secret,
+"none" algorithm, missing signature), then sends values that are no token at
+all. The first weakness ends the test. A redirect to a login page counts as a
+refusal. Without a JWT the middle part is skipped.
+
+Key exports:
+  AuthScanner - the test behind TestType.AUTH
+
+Connects to:
+  base_scanner.py - BaseScanner sends the requests
+  payloads.py - AuthPayloads has tokens, secrets, and login addresses
+  scan_service.py - runs the scanner
 """
 
 from __future__ import annotations

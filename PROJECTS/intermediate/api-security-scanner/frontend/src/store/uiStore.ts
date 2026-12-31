@@ -1,6 +1,24 @@
 // ===========================
-// uiStore.ts
 // ©AngelaMos | 2025
+// uiStore.ts
+//
+// Store for what was typed into the forms, and for which results are open
+//
+// All of it is written to localStorage and stays there when the browser is
+// closed, so a password or a token must not be added. Those belong in the state
+// of their form. Data of another version is dropped and not migrated, as it can
+// hold passwords. Opening a form clears every form that has not changed for
+// seven days.
+//
+// Key exports:
+//   useUIStore - the fields, and the functions that set, clear and expire them
+//
+// Connects to:
+//   LoginForm.tsx, RegisterForm.tsx - keep the email here
+//   NewScanForm.tsx - keeps every field but the token for the target
+//   TestResultCard.tsx - keeps whether its evidence is open
+//   authStore.ts - clears the scan form at login and logout
+//   constants.ts - SCAN_TEST_TYPES has the test that is selected at first
 // ===========================
 
 import { create } from 'zustand'
@@ -90,10 +108,6 @@ const initialState: UIState = {
   testResults: initialTestResults,
 }
 
-/**
- * Everything in here is written to localStorage and outlives the session, so
- * passwords and tokens belong in the state of their form instead
- */
 export const useUIStore = create<UIStore>()(
   persist(
     immer((set) => ({
@@ -175,7 +189,6 @@ export const useUIStore = create<UIStore>()(
     {
       name: 'ui-storage',
       version: 1,
-      // Data stored under another version can hold passwords, so none is kept
       migrate: () => initialState,
       partialize: (state) => ({
         loginForm: state.loginForm,

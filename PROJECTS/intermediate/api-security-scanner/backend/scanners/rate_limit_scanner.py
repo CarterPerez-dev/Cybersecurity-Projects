@@ -1,8 +1,23 @@
 """
 ©AngelaMos | 2025
+rate_limit_scanner.py
+
 Rate limiting detection and bypass testing scanner
 
 OWASP API4:2023
+
+Sends requests back to back until one is refused with a 429, then tries
+disguised ones while the limiter refuses the plain ones. If no limit shows,
+it takes MIN_BURST requests to call that a finding. The test uses up what the
+target allows, which is why ScanService runs it last.
+
+Key exports:
+  RateLimitScanner - the test behind TestType.RATE_LIMIT
+  BypassTechnique - a header or a spelling of the URL to try
+
+Connects to:
+  base_scanner.py - send_once(), make_request() would wait after a 429
+  payloads.py - RateLimitBypassPayloads has the headers and spellings
 """
 
 from __future__ import annotations
@@ -347,9 +362,9 @@ class RateLimitScanner(BaseScanner):
         Send one disguised request and check if the target answers normally
 
         Every spoofed address is new. All are from the documentation range
-        203.0.113.0/24 (RFC 5737), which is public but belongs to nobody. The
-        content type tells the target apart from an error or fallback page
-        that is served with the same status.
+        203.0.113.0/24 (RFC 5737), which belongs to nobody. The content type
+        tells the target apart from an error or fallback page that is served
+        with the same status.
 
         Args:
             technique: Technique to use

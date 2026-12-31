@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_scan_api.py
+
+Tests for the scan routes, with whole scans behind them
+
+PausedTarget stops a scan while it waits for its target, so that a test can
+look at the API and the database in the meantime.
+
+Tests:
+  run_scan() - nothing stored and no connection held until the end
+  run_scan() - order of the tests, concurrent scans, and lost verdicts
+  ScanRequest - tokens, repeated tests, and the default of max_requests
+  routes - bounds of limit, skip, and scan_id
+
+Connects to:
+  scan_service.py - scan_slots is replaced to reach the limit
+  database.py, Scan.py - open connections and stored scans
+  conftest.py, fake_target.py - client, account, and the target
 """
 
 from collections.abc import Iterator

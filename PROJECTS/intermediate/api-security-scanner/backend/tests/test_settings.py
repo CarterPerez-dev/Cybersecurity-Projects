@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 test_settings.py
+
+Tests for the settings of the backend
+
+Every test builds its own Settings and says which .env file to read, if any,
+so the one of the project has no part in it.
+
+Tests:
+  SECRET_KEY - guessable keys are refused and not printed
+  .env - may hold keys that only the compose files read
+
+Connects to:
+  config.py - Settings
 """
 
 import secrets

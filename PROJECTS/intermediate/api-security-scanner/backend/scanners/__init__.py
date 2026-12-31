@@ -1,5 +1,7 @@
 """
 ⒸAngelaMos | 2025
+__init__.py
+
 Security scanner modules for API vulnerability testing
 """
 

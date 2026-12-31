@@ -1,6 +1,16 @@
 // ===========================
 // ©AngelaMos | 2026
 // RegisterPage.test.tsx
+//
+// Tests for the sign-up page, with the whole app around it
+//
+// Tests:
+//   A refused sign-up keeps the form, and neither password is in localStorage
+//   An address that only the backend refuses gets the reason of the backend
+//
+// Connects to:
+//   app.tsx - opens the app and answers its requests
+//   RegisterForm.tsx, errors.ts, uiStore.ts - the code under test
 // ===========================
 // @vitest-environment jsdom
 

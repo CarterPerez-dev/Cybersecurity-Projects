@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 conftest.py
+
+Fixtures for the backend tests, and the settings they run with
+
+config.settings is replaced before anything else of the backend is imported,
+because database.py reads it on import. The database is a SQLite file in a
+temporary folder, the signing key is random, and the .env file of the project
+is left out.
+
+Key exports:
+  client, account - API on an empty database, and the header of a user on it
+  target, clock - stand-ins for the network and the time of a scanner
+
+Connects to:
+  fake_target.py - FakeTarget and Clock
+  accounts.py - OWNER is the user behind account
+  config.py, main.py - the settings to replace, and the app to test
 """
 
 import atexit

@@ -1,6 +1,21 @@
 """
 ⒸAngelaMos | 2025
+scan_repository.py
+
 Handles all Scan model database queries
+
+get_by_id() and the lists fetch the results in the same query, so a list of
+scans does not cost a further query for each of them. get_by_id() and
+delete() do not check who owns a scan, ScanService does. Nothing calls
+get_recent() and count_by_user() yet.
+
+Key exports:
+  ScanRepository - create, read, list, count, and delete scans
+
+Connects to:
+  Scan.py - the model
+  scan_service.py - the only caller in the backend
+  config.py - DEFAULT_PAGINATION_LIMIT
 """
 
 from __future__ import annotations
@@ -74,7 +89,7 @@ class ScanRepository:
                     skip: int = 0,
                     limit: int | None = None) -> list[Scan]:
         """
-        Get all scans for a user with pagination.
+        Get all scans for a user with pagination
 
         Args:
             db: Database session
@@ -97,7 +112,7 @@ class ScanRepository:
     @staticmethod
     def get_recent(db: Session, limit: int | None = None) -> list[Scan]:
         """
-        Get most recent scans across all users.
+        Get most recent scans across all users
 
         Args:
             db: Database session
@@ -118,7 +133,7 @@ class ScanRepository:
     @staticmethod
     def delete(db: Session, scan_id: int, commit: bool = True) -> bool:
         """
-        Delete a scan (cascades to test results).
+        Delete a scan (cascades to test results)
 
         Args:
             db: Database session
@@ -139,7 +154,7 @@ class ScanRepository:
     @staticmethod
     def count_by_user(db: Session, user_id: int) -> int:
         """
-        Count total scans for a user.
+        Count total scans for a user
 
         Args:
             db: Database session

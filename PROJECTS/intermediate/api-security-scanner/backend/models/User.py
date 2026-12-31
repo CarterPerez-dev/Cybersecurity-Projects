@@ -1,6 +1,20 @@
 """
 ⒸAngelaMos | 2025
+User.py
+
 User model for authentication and user management
+
+An account is an email address, the bcrypt hash of a password, and is_active.
+Only the unique index keeps it to one account for each address, since
+register_user() does not look first. While is_active is off, the user can
+neither log in nor go on with an old token.
+
+Connects to:
+  Base.py - BaseModel
+  user_repository.py - all queries for accounts
+  auth_service.py - checks password and is_active at login
+  dependencies.py - checks is_active at every later request
+  Scan.py - adds scans, the list of what the user scanned
 """
 
 from sqlalchemy import (
@@ -38,7 +52,7 @@ class User(BaseModel):
     @property
     def is_authenticated(self) -> bool:
         """
-        Check if user is active and authenticated
+        Check if user is active
 
         Returns:
             bool: True if user is active

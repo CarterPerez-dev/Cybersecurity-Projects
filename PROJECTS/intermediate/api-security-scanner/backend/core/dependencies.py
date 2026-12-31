@@ -1,5 +1,22 @@
 """
-FastAPI dependency injection functions.
+ⒸAngelaMos | 2025
+dependencies.py
+
+FastAPI dependency injection functions
+
+get_current_user() turns the bearer token of a request into its user. A valid
+signature is not enough: the account must still exist and be active, so a
+deactivated user is locked out at once. Every refusal is a 401, because the
+frontend drops the stored token on that status and on no other.
+
+Key exports:
+  get_current_user() - returns the user as UserResponse, or answers 401
+
+Connects to:
+  scans.py - all four routes depend on it
+  security.py - decode_token() checks signature and expiry
+  user_repository.py - finds the account by the address in the token
+  database.py - get_db() opens the session
 """
 
 from fastapi import (

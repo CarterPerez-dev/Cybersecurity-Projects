@@ -1,6 +1,20 @@
 """
 ⒸAngelaMos | 2025
+TestResult.py
+
 TestResult model for storing individual security test results
+
+One row for every test of a scan: the outcome, how bad it is, and the details
+a user reads. evidence_json has no fixed keys, each scanner puts in what its
+verdict rests on. The three enum columns are types of their own in
+PostgreSQL, enums.py says what that means for a new member.
+
+Connects to:
+  Base.py - BaseModel
+  enums.py - values of test_name, status, and severity
+  Scan.py - the scan, which takes its results along when it is deleted
+  test_result_repository.py - creates the rows
+  scan_repository.py - loads them together with their scan
 """
 
 from sqlalchemy import (

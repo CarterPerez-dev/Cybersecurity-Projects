@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_auth_api.py
+
+Tests for sign-up, login, and a deactivated account
+
+They go through the API down to the database, since the unique index is what
+decides between two sign-ups for the same address. A barrier holds both in
+the hashing of the password until they are side by side.
+
+Tests:
+  /auth/register - passwords of 72 bytes at most, one account per address
+  /auth/login - an overlong password gets the same answer for every address
+  get_current_user() - a deactivated account is locked out at once
+
+Connects to:
+  auth_service.py - its hash_password is replaced for the barrier
+  user_repository.py - deactivates the account
+  conftest.py, accounts.py - client, account, OWNER, and STRANGER
 """
 
 from concurrent.futures import ThreadPoolExecutor

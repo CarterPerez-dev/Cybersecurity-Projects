@@ -1,6 +1,19 @@
 // ===================
 // © AngelaMos | 2025
 // eslint.config.js
+//
+// ESLint rules for the TypeScript and TSX files in src
+//
+// They build on the strict and stylistic rules of typescript-eslint, which
+// need the types of the project. Rules for React, its hooks and accessible JSX
+// come on top, and the Prettier config at the end turns off what is only about
+// layout. CI runs Biome and not ESLint, so a broken rule goes unnoticed until
+// somebody starts the script.
+//
+// Connects to:
+//   package.json - the script lint:eslint, which fails on a warning too
+//   tsconfig.app.json, tsconfig.node.json - where the types come from
+//   main.tsx - may use a non-null assertion, no other file may
 // ===================
 import js from '@eslint/js'
 import prettierConfig from 'eslint-config-prettier'
@@ -140,7 +153,7 @@ export default tseslint.config(
   {
     files: ['src/main.tsx'],
     rules: {
-      '@typescript-eslint/no-non-null-assertion': 'off', // Allow document.getElementById('root')!
+      '@typescript-eslint/no-non-null-assertion': 'off',
     },
   },
 

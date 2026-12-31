@@ -1,5 +1,7 @@
 """
 ⒸAngelaMos | 2025
+__init__.py
+
 Database repository layer for data access operations
 """
 

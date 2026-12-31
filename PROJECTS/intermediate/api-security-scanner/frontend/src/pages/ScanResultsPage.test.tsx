@@ -1,6 +1,19 @@
 // ===========================
 // ©AngelaMos | 2026
 // ScanResultsPage.test.tsx
+//
+// Tests for the summary at the top of a scan's results
+//
+// Tests:
+//   Clean results alone are a 0 in the tone "safe"
+//   One finding is "danger", even next to a test that ended in an error
+//   Without a finding, such a test is "unknown", and so is having no result
+//
+// Connects to:
+//   app.tsx - opens the app and answers its requests
+//   ScanResultsPage.tsx - the page under test
+//   scanSummary.ts - makes the text and the tone
+//   constants.ts - STORAGE_KEYS for a user who is logged in
 // ===========================
 // @vitest-environment jsdom
 

@@ -1,6 +1,22 @@
 // ===========================
-// errors.ts
 // ©AngelaMos | 2025
+// errors.ts
+//
+// Finds the reason of a failed request and puts it into words for the user
+//
+// The backend gives its reason in "detail", as a text or as a list of invalid
+// fields. Only slowapi, which answers an exceeded rate limit, calls it "error".
+// Without a reason that can be read, the text of the caller is used.
+//
+// Key exports:
+//   describeApiError() - the reason from the answer, or the fallback
+//   createApiErrorHandler() - an onError that shows the reason in a toast
+//
+// Connects to:
+//   LoginForm.tsx, RegisterForm.tsx - show the reason below the fields
+//   useAuth.ts, useScan.ts - show it in a toast
+//   factory.py - lets slowapi answer an exceeded limit
+//   errors.test.ts - tries each of these answers
 // ===========================
 
 import { isAxiosError } from 'axios'
@@ -11,9 +27,6 @@ const RULE_PREFIX = /^Value error, /
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
-/**
- * Join the messages of the invalid fields in a 422 answer
- */
 const readInvalidFields = (fields: unknown[]): string =>
   fields
     .map((field) => (isRecord(field) ? field.msg : null))
@@ -21,10 +34,6 @@ const readInvalidFields = (fields: unknown[]): string =>
     .map((message) => message.replace(RULE_PREFIX, ''))
     .join('. ')
 
-/**
- * Read the reason from an answer of the API. A 429 has it in "error", every
- * other refusal in "detail".
- */
 const readReason = (data: unknown): string => {
   if (!isRecord(data)) return ''
 
