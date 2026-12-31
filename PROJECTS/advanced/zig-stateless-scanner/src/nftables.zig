@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // nftables.zig
+//
+// Packet filter rule that stops the kernel from resetting our connections
+//
+// The kernel knows nothing of a connection that raw frames open, so it answers the
+// SYN-ACK with a RST. RstGuard drops the resets that leave from the IPv4 address and
+// the ports of a scan. Its table belongs to the netlink socket, so the rule is gone
+// when the process ends, even after a SIGKILL. This takes Linux 5.12 or newer and
+// CAP_NET_ADMIN. An nft program called from here would need that capability too.
+//
+// Key exports:
+//   RstGuard - install() and remove()
+//   explain - why the rule could not be installed
+//
+// Connects to:
+//   scancmd.zig, txcmd.zig - install it for --suppress-rst, a scan also for --banners
+//   netlink.zig - Request for the batch, Socket as the owner of the table
 
 const std = @import("std");
 const linux = std.os.linux;
@@ -235,7 +251,6 @@ pub const RstGuard = struct {
         return .{ .owner = owner };
     }
 
-    // The kernel deletes an owned table when its owner's socket closes, however the process ends.
     pub fn remove(self: RstGuard) void {
         self.owner.close();
     }

@@ -1,5 +1,25 @@
 // ©AngelaMos | 2026
 // service.zig
+//
+// The banner phase: completes the handshake on open ports and names the service
+//
+// The kernel knows nothing of these connections, so every segment is built by hand,
+// and a rule of nftables.zig has to keep the kernel from resetting them. The ACK
+// takes the payload for the port along, and the first data that comes back names the
+// service. A RST ends the connection then, or after four seconds without data. If the
+// service closes first without sending any, its FIN gets no answer: the engine only
+// forgets the connection, and the target keeps it half closed. A port that was sent no
+// payload gets an HTTP request after two silent seconds, unless a printer may listen
+// there. While 8192 connections are open, new ones are dropped.
+//
+// Key exports:
+//   run, Engine - the loop, and the connections that are open
+//   Config, Finding - what a scan passes in, and what was found on a port
+//
+// Connects to:
+//   scancmd.zig - runs it in a task of its own for --banners
+//   probe.zig - gives the payload for a port and names the answer
+//   segment.zig, cookie.zig, rawsock.zig - build, check and carry the segments
 
 const std = @import("std");
 const packet = @import("packet");

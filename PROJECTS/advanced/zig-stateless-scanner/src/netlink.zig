@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // netlink.zig
+//
+// Builds and reads netlink messages
+//
+// Netlink is how a program asks the kernel for a route or hands it a packet filter
+// rule. Request collects messages in a fixed buffer of 1024 bytes and fills in
+// their lengths and padding. One request can hold several messages, which an
+// nf_tables batch needs. Socket sends it and waits up to two seconds for an answer.
+//
+// Key exports:
+//   Request - begin() a message, then attr(), with open() and close() for nesting
+//   Socket - send() and receive()
+//   Message, Attributes - an answer; an acknowledgement has the errorCode() SUCCESS
+//
+// Connects to:
+//   route.zig - asks for a route
+//   nftables.zig - installs its rule with one batch
 
 const std = @import("std");
 const linux = std.os.linux;

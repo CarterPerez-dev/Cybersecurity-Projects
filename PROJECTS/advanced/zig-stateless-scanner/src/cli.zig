@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // cli.zig
+//
+// Help, version and banner of zingela
+//
+// The help text is written by hand and repeats the defaults, most of them from
+// scancmd.zig, txcmd.zig, smoke.zig, connect.zig and targets.zig. No test compares
+// them, so one that changes there has to change here. A new option also needs an entry
+// in the table in options.zig. The text ends with the setcap command for this binary.
+//
+// Key exports:
+//   printHelp, printVersion - write to stdout
+//   refuseCommand - names an unknown command on stderr and returns exit status 2
+//
+// Connects to:
+//   main.zig - calls all three
+//   output.zig - gives the banner its colors
+//   rawsock.zig - need_cap_hint, the setcap command
 
 const std = @import("std");
 const builtin = @import("builtin");

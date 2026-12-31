@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // route.zig
+//
+// Asks the kernel how it would route a packet to an address
+//
+// lookup() sends RTM_GETROUTE over netlink, so the answer is the one that an
+// ordinary connection would get, policy routing included. A Route names the
+// interface, the gateway and the source address, and says whether the address
+// belongs to this machine or is a broadcast address.
+//
+// Key exports:
+//   lookup - the Route to an address, through a given interface if one is named
+//
+// Connects to:
+//   nexthop.zig - looks up the target and then its next hop
+//   stealth.zig - takes a source address that is not local for a forged one
+//   connect.zig - leaves broadcast addresses out
+//   netlink.zig - writes the request and reads the reply
 
 const std = @import("std");
 const linux = std.os.linux;

@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // cookie.zig
+//
+// The keyed hash that takes the place of a connection table
+//
+// The sequence number of a TCP probe is 32 bits of a SipHash of its addresses and
+// ports. An answer counts only if its numbers match the same hash, computed again
+// from the answer itself, so nothing has to be remembered about what was sent. A
+// UDP header has no such field. There the hash picks the source port, and a genuine
+// answer comes back to it. validateSynAck() serves the benchmark and the tests:
+// classify.zig and service.zig compare with seq() themselves.
+//
+// Key exports:
+//   Cookie - the key of a scan, with seq(), seq6() and udpSrcPort() for its probes
+//
+// Connects to:
+//   template.zig, udp.zig - put the hash into every probe
+//   classify.zig, service.zig - check an answer with it
 
 const std = @import("std");
 

@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // rx.zig
+//
+// The receiving side of a raw scan
+//
+// run() shows every frame to the classifier and passes each address and port on
+// once. Receiver supplies frames while probes are being sent and for the wait window
+// after the last one. Then it reads only what is already in the buffer: a machine
+// that was too busy still gets it, and a busy network cannot keep the scan alive.
+//
+// Key exports:
+//   run - the loop, for any source of frames, classifier and sink
+//   Receiver, QueueSink - read a packet socket, and hand results to the main thread
+//
+// Connects to:
+//   scancmd.zig - runs the loop next to the sending side
+//   rawsock.zig - Socket, and tally() for the frames that still wait
+//   classify.zig, dedup.zig - what an answer means, and whether it is new
 
 const std = @import("std");
 const classify = @import("classify");

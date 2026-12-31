@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_banners.py
+
+Tests for --banners, and for the rule that keeps its connections from being reset
+
+The services are small servers in the lab. Two tests run the scanner like a user
+whose only privilege is a capability on the file, which is how install.sh leaves
+it. One of them fails in a sandbox such as bwrap, which mounts everything with
+nosuid, because the kernel ignores capabilities on files there.
+
+Tests:
+  Services - SSH, HTTP and TLS are named, HTTP also on a port that no list has
+  ResetSuppression - file capabilities are enough, rotating source ports are
+    covered, no program from the PATH is run, and the rule ends with the scan
+
+Connects to:
+  netlab.py - LabCase, with_file_caps() and nft()
+  service.zig, probe.zig - what --banners runs
+  nftables.zig - the rule
 """
 
 import os
@@ -43,6 +60,9 @@ def tls(folder):
     context.load_cert_chain(cert, key)
 
     def answer(conn):
+        """
+        Finish the TLS handshake and then answer like a web server
+        """
         with context.wrap_socket(conn, server_side = True) as wrapped:
             http(wrapped)
 
@@ -78,6 +98,9 @@ class ResetSuppression(LabCase):
     The kernel stays quiet on the scan's source ports while the scan runs
     """
     def setUp(self):
+        """
+        Build a lab with a web server on port 80
+        """
         super().setUp()
         self.lab.listen(80, http)
 

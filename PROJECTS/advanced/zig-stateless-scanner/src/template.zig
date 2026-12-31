@@ -1,5 +1,22 @@
 // ©AngelaMos | 2026
 // template.zig
+//
+// The TCP probe, built once and then completed for every target
+//
+// init() writes the headers with all that the probes of a scan share. stamp() copies
+// them and adds the target, the ports, the cookie and the checksums. An OS template
+// also gets an IP ID and, if that system sends one, a TCP timestamp, because a zero
+// in either would give a scanner away. A probe with the ACK flag carries the cookie
+// twice: a RST returns the one in ack, and an ICMP error quotes the one in seq.
+//
+// Key exports:
+//   SynTemplate - stamp(), and stampVariant() for the copies with a decoy as source
+//   SynTemplate6 - the same over IPv6, without decoys and source port rotation
+//
+// Connects to:
+//   scancmd.zig, txcmd.zig - create the template of a scan
+//   tx.zig - calls stampVariant() for every frame
+//   cookie.zig, packet.zig - the hash, and the headers and checksums
 
 const std = @import("std");
 const packet = @import("packet");

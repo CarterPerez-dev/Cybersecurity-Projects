@@ -1,5 +1,18 @@
 // ©AngelaMos | 2026
 // build.zig
+//
+// Builds zingela, and has the steps for its tests, the benchmark and the releases
+//
+// A source file is only compiled if it has a module in here, with an addImport() for
+// each file it imports, and its tests only run if that module is in test_mods. The
+// e2e step builds the scanner twice, with and without AF_XDP, and release makes
+// static binaries for x86_64 and aarch64, both always as ReleaseSafe. The names in
+// release_targets are the ones that install.sh downloads.
+//
+// Connects to:
+//   main.zig, bench.zig - the scanner and the benchmark
+//   cli.zig, packet_io.zig - read the version and -Dxdp from build_config
+//   run.py - gets both scanners from the e2e step
 
 const std = @import("std");
 

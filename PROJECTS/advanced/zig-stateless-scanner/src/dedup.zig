@@ -1,5 +1,19 @@
 // ©AngelaMos | 2026
 // dedup.zig
+//
+// The set of answers seen so far, so that each port is reported once
+//
+// An open port sends its SYN-ACK several times if nobody acknowledges or resets it.
+// Every answer is one 64-bit key in an open-addressed table, which needs no locks
+// because a single thread owns it. At 80 percent it doubles: it extends its memory
+// and moves the keys inside it, so that no second table is needed. If it cannot
+// grow, it fills up, and an answer it has no room for counts as new every time. A
+// key with all bits set marks an empty slot, so no caller may insert one.
+//
+// Connects to:
+//   rx.zig - makes the key of an answer and inserts it
+//   scancmd.zig - creates one table for ports and one for banners
+//   bench.zig - times insert()
 
 const std = @import("std");
 
@@ -47,8 +61,6 @@ pub const Dedup = struct {
         self.mask = self.slots.len - 1;
         @memset(self.slots[old_len..], EMPTY);
 
-        // Moving the keys in probe order, starting behind an empty slot, never puts one behind a
-        // slot that has yet to be emptied. A gap there would hide the key from find().
         const gap = std.mem.indexOfScalar(u64, self.slots, EMPTY).?;
         for (1..old_len) |step| {
             const at = (gap + step) & (old_len - 1);
@@ -64,7 +76,6 @@ pub const Dedup = struct {
         }
         const slot = self.find(k);
         if (self.slots[slot] == k) return false;
-        // Without memory to grow, the last empty slot stays empty, because it is what ends find().
         if (self.len < self.mask) {
             self.slots[slot] = k;
             self.len += 1;

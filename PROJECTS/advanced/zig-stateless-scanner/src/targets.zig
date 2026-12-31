@@ -1,5 +1,25 @@
 // ©AngelaMos | 2026
 // targets.zig
+//
+// Hands out the targets of a scan, each one once and in scrambled order
+//
+// An engine numbers every pair of address and port and visits them as the powers of
+// a primitive root modulo a prime, so it keeps no list of what is left. Reserved
+// addresses are never handed out. An IPv6 address behind the NAT64 prefix leads to
+// the IPv4 address in its last four bytes, so the IPv4 ranges count there as well.
+// Keep reserved and reserved6 free of overlaps, and reserved sorted: the number of
+// IPv6 targets and the search in isReserved() depend on that. The help text in cli.zig
+// repeats default_max_hosts6, and no test compares the two.
+//
+// Key exports:
+//   Engine, Engine6 - next() gives a target, first() the lowest address
+//   parseCidr, parseCidr6 - turn the text of --target into a range
+//   isReserved, isReserved6 - whether a scan leaves an address out
+//
+// Connects to:
+//   scancmd.zig, txcmd.zig - create an engine from the command line
+//   connect.zig - takes its targets from one, as tx.zig does in a raw scan
+//   numtheory.zig - finds the prime and the primitive root
 
 const std = @import("std");
 const numtheory = @import("numtheory");
@@ -244,8 +264,6 @@ const zeros: [16]u8 = @splat(0);
 const nat64_prefix = [_]u8{ 0x00, 0x64, 0xff, 0x9b } ++ zeros[0..8].*;
 const nat64_bits: u8 = 96;
 
-// A NAT64 gateway forwards to the IPv4 address in the last four bytes, so the IPv4 floor has to
-// hold there too.
 const behind_nat64 = blk: {
     var blocks: [reserved.len]Reserved6 = undefined;
     for (&blocks, reserved) |*block, range| {

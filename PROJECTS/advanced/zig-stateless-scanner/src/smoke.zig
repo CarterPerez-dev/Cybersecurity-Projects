@@ -1,5 +1,19 @@
 // ©AngelaMos | 2026
 // smoke.zig
+//
+// The smoke command, which shows whether this machine can send a raw frame
+//
+// run() puts one SYN together by hand and sends it through a plain packet socket,
+// without the ring that a scan uses. The SYN goes from 127.0.0.1 to port 80 of
+// 127.0.0.1, whatever interface is named. Nobody waits for an answer, so OK only
+// means that the kernel has taken the frame. The help text in cli.zig repeats the
+// default interface, and no test compares the two.
+//
+// Connects to:
+//   main.zig - calls run()
+//   netutil.zig - linkNamed() checks the interface
+//   packet.zig - the headers and their checksums
+//   rawsock.zig - need_cap_hint, if the capability is missing
 
 const std = @import("std");
 const linux = std.os.linux;

@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // xdp.zig
+//
+// The kernel interface of AF_XDP: constants, structs and the rings
+//
+// Nothing in here makes a system call, which is left to afxdp.zig. The rings lie in
+// memory that the kernel uses at the same time. Whoever adds entries publishes a
+// counter with release order, and the other side reads it with acquire order, so the
+// entries are there when the counter says so. The size of a ring has to be a power
+// of two, because a mask turns the counter into a slot.
+//
+// Key exports:
+//   Prod, Comp - the ring with frames to send, and the one with frames that are done
+//   FrameStack - the free frames of the pool that is shared with the kernel
+//   UmemReg, MmapOffsets, Desc, Options - structs with the layout of the kernel
+//
+// Connects to:
+//   afxdp.zig - opens the socket, maps the rings and moves frames through them
 
 const std = @import("std");
 const linux = std.os.linux;

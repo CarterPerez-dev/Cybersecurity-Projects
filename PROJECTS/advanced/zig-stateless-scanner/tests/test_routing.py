@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_routing.py
+
+Tests that a scan finds its way out by itself, or says why it cannot
+
+A target should be all that a scan needs. The tests add links, gateways, IPv6 or a
+tunnel, and only frames that take the right way get an answer. A scan that cannot
+send raw frames to its target stops, or goes on with connect() and says so.
+
+Tests:
+  NextHop - interface, source and MAC address from the route, or from the options
+  Refusals - no route or gateway, a bad interface, a silent hop, no capability
+  Fallback - a plain scan that goes on with connect(), and says so
+
+Connects to:
+  netlab.py - LabCase, Capture, and the links that a test adds
+  nexthop.zig - Search, which finds the way or explains what is missing
+  route.zig, arp.zig, ndp.zig - ask the kernel and the next hop
 """
 
 import socket

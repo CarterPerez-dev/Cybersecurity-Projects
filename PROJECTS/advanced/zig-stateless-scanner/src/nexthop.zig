@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // nexthop.zig
+//
+// Finds the way out: interface, source address and MAC address of the next hop
+//
+// A raw frame has to carry what the kernel decides for an ordinary connection.
+// Search.run() asks the kernel for the route to the first address of the scan, and
+// the next hop for its MAC address. Every frame goes to that one MAC address, so a
+// range on the local link is refused, where each host has its own. Values from the
+// command line (Pins) take the place of those that would be looked up.
+//
+// Key exports:
+//   Search - run() returns a Path, explain() says in a sentence why there is none
+//
+// Connects to:
+//   scancmd.zig, txcmd.zig - run a Search before the first probe
+//   route.zig, arp.zig, ndp.zig - the route, and the MAC address of the next hop
+//   netutil.zig - checks the interface and parses the values
 
 const std = @import("std");
 const linux = std.os.linux;

@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_xdp.py
+
+Tests for the AF_XDP backend in copy mode
+
+They run the scanner that was built with -Dxdp. Its frames lie in locked memory,
+which the kernel limits for each user. Three of the tests set that limit, with room
+for two scans, for one and for none. Zero-copy mode takes a network card whose
+driver can do it, and no interface of a lab has one, so nothing here tests it.
+
+Tests:
+  CopyMode - answers arrive, a scan waits for the memory of one that is ending, a
+    limit without room is named, and only frames that have left are counted
+
+Connects to:
+  netlab.py - LabCase, and a TAP device that takes no frames at first
+  afxdp.zig - Backend, the code under test
+  packet_io.zig - goes back to AF_PACKET when there is no room
 """
 
 import resource

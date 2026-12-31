@@ -1,5 +1,20 @@
 // ©AngelaMos | 2026
 // regex.zig
+//
+// Small regular expressions with a limit on the work of a search
+//
+// The text they search is a banner that a stranger has written. More than 200,000
+// steps or 8192 levels of recursion count as no match, so no banner can hang the
+// scanner. compile() needs no allocator and also runs at compile time. It knows
+// literals, classes, \d \w \s, groups, alternatives, ^ and $, and greedy and lazy
+// repetition. {n,m} works on a single character or class, but not on a group.
+//
+// Key exports:
+//   Regex - compile() a pattern, then search() a text
+//   Captures - group() returns what a pair of parentheses matched
+//
+// Connects to:
+//   probe.zig - compiles its patterns at compile time
 
 const std = @import("std");
 

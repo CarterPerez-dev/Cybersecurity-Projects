@@ -1,5 +1,18 @@
 // ©AngelaMos | 2026
 // payloads.zig
+//
+// UDP requests that make a service answer
+//
+// A UDP service replies only to a request it understands, so an open port mostly
+// stays silent when an empty probe comes in. The table has one request each for
+// DNS, NTP, NetBIOS, SNMP, SSDP and mDNS. A probe to any other port is empty.
+//
+// Key exports:
+//   lookup - the payload for a port, empty if the table has none
+//   max_len - the longest payload, which sets the size of the frame buffer
+//
+// Connects to:
+//   udp.zig - puts the payload into the probe
 
 const std = @import("std");
 

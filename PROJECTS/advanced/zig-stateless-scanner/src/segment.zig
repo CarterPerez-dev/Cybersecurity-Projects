@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // segment.zig
+//
+// Builds one TCP segment from the numbers and the payload it is given
+//
+// template.zig stamps the same probe for every target. The banner phase talks to a
+// service, so each of its segments has sequence numbers, flags and a payload of its
+// own. build() writes the Ethernet, IPv4 and TCP headers, the payload and both
+// checksums. It writes no TCP options, and a payload has at most 128 bytes, which
+// service.zig checks at compile time for the payloads it sends.
+//
+// Key exports:
+//   build, Params - the frame, and what goes into it
+//   max_len, max_payload - the size of the buffer and of the payload
+//
+// Connects to:
+//   service.zig - builds every segment it sends with it
+//   packet.zig - the headers and both checksums
 
 const std = @import("std");
 const packet = @import("packet");

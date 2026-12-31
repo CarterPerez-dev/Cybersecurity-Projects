@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // output.zig
+//
+// Everything a scan prints: dashboard, tables, NDJSON and colors
+//
+// The callers pass stderr for the dashboard and stdout for the results, so a pipe
+// gets the results only. With --json, Results writes every answer when it comes, and
+// otherwise it keeps them for the table at the end. It remembers why the first one
+// could not be written or kept, and the scan then stops with that error.
+//
+// Key exports:
+//   Results - add() an answer, flush(), print(), and the first failure
+//   Stats, Dashboard - the counters, and the live view of them
+//   renderTable, renderServices, renderSummary - what is printed at the end
+//
+// Connects to:
+//   scancmd.zig, connect.zig - feed Results and draw the dashboard
+//   classify.zig - Result and State
 
 const std = @import("std");
 const classify = @import("classify");

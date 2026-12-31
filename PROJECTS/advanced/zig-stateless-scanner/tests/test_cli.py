@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_cli.py
+
+Tests for the command line: what is refused, what is printed, and the exit status
+
+A command with a mistake may not send a single probe, which the tests check at the
+other end of the link. The exit status is 2 for such a mistake and 1 for a scan
+that could not run.
+
+Tests:
+  Options - both spellings, mistakes, options a mode cannot honor, and --help
+  Safeguards - the warning about a high rate, and forged source addresses
+  ExitStatus - reserved ranges, a missing capability, a backend not compiled in
+  Redirection, Dashboard - a file loses no line, and a terminal gets a live view
+
+Connects to:
+  netlab.py - LabCase, Capture, and NO_CAPS to take every capability away
+  options.zig, stealth.zig, output.zig - check the options and print the results
 """
 
 import contextlib

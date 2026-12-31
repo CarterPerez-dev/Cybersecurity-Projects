@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 netlab.py
+
+A small network inside this machine that the end-to-end tests scan
+
+Every test gets a Lab: the scanner sits in a network namespace of its own, and
+behind a veth pair a router owns the targets. Making one takes the rights of root,
+which zig build e2e gets from a user namespace.
+
+Key exports:
+  Lab, LabCase - the network, and a test case that runs the scanner in it
+  Capture, Probe - what has arrived at the other end, and the fields of a probe
+  Tun - a TUN or TAP device that can be slower than the scanner
+
+Connects to:
+  run.py - fills SCANNER with the paths of the two scanners
+  test_routing.py, test_results.py, test_transmit.py - each test is a LabCase
+  test_banners.py, test_cli.py, test_xdp.py - and so is each test in these
 """
 
 import contextlib
@@ -134,7 +150,7 @@ class Capture:
     Every IPv4 probe that arrives at the far ends of the lab's links
 
     The scanner sends past the packet taps of its own interfaces, so only the
-    receiving side can tell whether a frame has left.
+    receiving side can tell whether a frame has left
     """
     def __init__(self, lab):
         self.seen = []
@@ -202,7 +218,7 @@ class Lab:
 
     Every address is public because the scanner never probes reserved ranges.
     Nothing can leave: each lab starts in a new network namespace with no
-    link to the machine it runs on.
+    link to the machine it runs on
     """
     def __init__(self):
         os.unshare(os.CLONE_NEWNET)
@@ -298,6 +314,9 @@ class Lab:
             noise = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
         def talk():
+            """
+            Send 50 datagrams every two milliseconds until the lab closes
+            """
             with noise, contextlib.suppress(OSError):
                 while not stop.wait(0.002):
                     for _ in range(50):
@@ -319,11 +338,17 @@ class Lab:
             return
 
         def attend(conn):
+            """
+            Answer one connection and close it, even if it breaks off in between
+            """
             with conn, contextlib.suppress(OSError):
                 conn.settimeout(8)
                 answer(conn)
 
         def serve():
+            """
+            Give every connection a thread of its own
+            """
             with contextlib.suppress(OSError):
                 while True:
                     conn, _ = server.accept()
@@ -342,6 +367,9 @@ class Lab:
         self.cleanups.append(server.close)
 
         def serve():
+            """
+            Send every datagram back to where it came from
+            """
             with contextlib.suppress(OSError):
                 while True:
                     server.sendto(*server.recvfrom(2048))
@@ -371,6 +399,9 @@ class LabCase(unittest.TestCase):
     build = "default"
 
     def setUp(self):
+        """
+        Build a lab that is closed again after the test
+        """
         self.lab = Lab()
         self.addCleanup(self.lab.close)
 
@@ -423,7 +454,7 @@ class LabCase(unittest.TestCase):
         Copy the scanner and grant it what the installer grants
 
         The copy stays beside the original. /tmp is often mounted with
-        nosuid, and there the kernel ignores capabilities on files.
+        nosuid, and there the kernel ignores capabilities on files
         """
         scanner = os.path.abspath(SCANNER[self.build])
         copy = os.path.join(self.scratch(os.path.dirname(scanner)), "zingela")

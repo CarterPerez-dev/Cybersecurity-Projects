@@ -1,5 +1,23 @@
 // ©AngelaMos | 2026
 // afxdp.zig
+//
+// Sends raw frames through an AF_XDP socket, with system calls only
+//
+// The first choice of a build with -Dxdp. open() shares a pool of frames with the
+// kernel, and two rings hand them over and give them back. The pool locks 4 MiB. A
+// user may usually lock 8 MiB in all, so two scans fit at the same time. The kernel
+// needs a moment to release the memory and the queue of a closed socket, which is
+// why open() keeps trying for up to a second. Some drivers accept a zero-copy
+// socket without an XDP program and then refuse every send. zingela attaches no
+// program, so open() sends one empty wakeup to find that out.
+//
+// Key exports:
+//   Backend - the same methods as in afpacket.zig
+//   Mode - fastest, which is zero-copy if the driver can do it, or copy
+//
+// Connects to:
+//   packet_io.zig - opens it, and once more in copy mode if the wakeup fails
+//   xdp.zig - the rings and the constants of the kernel interface
 
 const std = @import("std");
 const netutil = @import("netutil");
@@ -27,8 +45,6 @@ pub const OpenError = error{
     OutOfMemory,
 };
 
-// The frames lock 4 MiB. The usual limit is 8 MiB for everything that a user locks, so there is
-// room for two scans at the same time.
 pub const Config = struct {
     frame_size: u32 = 2048,
     num_frames: u32 = 2048,
@@ -106,8 +122,6 @@ pub const Backend = struct {
             .flags = 0,
             .tx_metadata_len = 0,
         };
-        // The kernel takes back the locked memory and the queue of a closed socket a moment later, so
-        // a scan that has just ended can still hold both.
         var clock = netutil.RealClock{};
         const give_up_ns = clock.now() + release_ns;
         while (true) switch (linux.errno(linux.setsockopt(fd, xdp.SOL_XDP, xdp.sockopt.UMEM_REG, std.mem.asBytes(&reg), @sizeOf(xdp.UmemReg)))) {
@@ -164,7 +178,6 @@ pub const Backend = struct {
             else => return error.BindFailed,
         };
 
-        // Several drivers bind in zero-copy mode without an XDP program and then refuse every send.
         switch (wake(fd)) {
             .SUCCESS, .AGAIN, .BUSY => {},
             else => return error.WakeupFailed,
@@ -219,7 +232,6 @@ pub const Backend = struct {
         return self.frame_backing.len - self.frames.available();
     }
 
-    // In copy mode EBUSY means the driver threw one frame away, which still counts as completed.
     pub fn lost(self: *const Backend) u64 {
         return self.refused;
     }

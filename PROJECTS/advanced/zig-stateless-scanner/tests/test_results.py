@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_results.py
+
+Tests that a scan reports what the network answers, and fails when it cannot
+
+The router of the lab gives real answers, so its kernel decides what a closed or a
+rejected port sends back. Results that cannot be written are an error, and an
+answer that finds no room in the receive buffer has to be counted as dropped.
+
+Tests:
+  Classification - all scan types, UDP, connect(), ICMP errors, silence, evasion
+  ConnectReach - no route, broadcast addresses, too few file descriptors
+  Recording - a full disk, a reader that is gone, memory while results stream
+  Reception - answers at a high rate, after a pause, beyond the receive buffer
+
+Connects to:
+  netlab.py - LabCase, Capture, and what the kernel says about its sockets
+  classify.zig, rx.zig, connect.zig, output.zig - read answers, write results
 """
 
 import os
@@ -267,7 +283,7 @@ class Recording(LabCase):
 
 class Reception(LabCase):
     """
-    Answers are not lost on the way from the wire to the results
+    No answer is lost on the way to the results without being counted
     """
     def test_a_fast_scan_keeps_most_of_the_answers(self):
         for _ in range(ATTEMPTS_ON_A_BUSY_MACHINE):

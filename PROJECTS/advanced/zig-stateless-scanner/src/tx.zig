@@ -1,5 +1,19 @@
 // ©AngelaMos | 2026
 // tx.zig
+//
+// The sending side of a raw scan
+//
+// run() stamps a frame for each target and hands it to the sink, at the pace of the
+// token bucket or, with jitter, at random intervals. Then it waits until the sink is
+// empty, so that the number it returns only counts frames that have left. It gives
+// up once no frame has moved for stall_ns. max_targets counts targets, not frames,
+// because each decoy is a frame of its own.
+//
+// Connects to:
+//   scancmd.zig, txcmd.zig - call run(), a scan in a task of its own
+//   packet_io.zig - Backend, the sink that both of them use
+//   targets.zig, template.zig - next() gives a target, stampVariant() its frame
+//   ratelimit.zig - grants the frames, and draws the gaps for jitter
 
 const std = @import("std");
 const targets = @import("targets");

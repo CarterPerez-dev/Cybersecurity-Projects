@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // afpacket.zig
+//
+// Sends raw frames through a ring that the kernel reads (AF_PACKET TX_RING)
+//
+// The backend of a normal build, and the fallback of one with -Dxdp. submit()
+// copies a frame into a free slot of the mapped ring, and kick() makes the kernel
+// send what waits there. A frame the device did not take stays in its slot for the
+// next kick(), so none is lost, and pending() counts those that have not left yet.
+// PACKET_QDISC_BYPASS takes the frames past the queues of the kernel, and also past
+// a tcpdump on this machine.
+//
+// Key exports:
+//   Backend - open(), submit(), kick(), pending(), lost() and close()
+//
+// Connects to:
+//   packet_io.zig - opens it and passes the calls on
+//   netutil.zig - ifaceIndex()
 
 const std = @import("std");
 const netutil = @import("netutil");
@@ -99,8 +115,6 @@ pub const Backend = struct {
     link_down: bool = false,
 
     pub fn open(ifname: []const u8, cfg: RingConfig) OpenError!Backend {
-        // Protocol 0, here and in bind(), means this socket sends and never receives. Nobody reads
-        // from it, so with a protocol the kernel would fill its buffer with a copy of all traffic.
         const rc_sock = linux.socket(linux.AF.PACKET, linux.SOCK.RAW | linux.SOCK.CLOEXEC, 0);
         switch (linux.errno(rc_sock)) {
             .SUCCESS => {},

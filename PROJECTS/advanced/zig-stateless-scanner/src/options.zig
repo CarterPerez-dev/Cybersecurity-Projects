@@ -1,5 +1,21 @@
 // ©AngelaMos | 2026
 // options.zig
+//
+// The table of command line options, and the check of the arguments against it
+//
+// An option has a name, a kind of value and the modes that honor it. check() refuses
+// whatever does not fit, because a scan that skipped a misspelled --rate would run at
+// the default rate, however slow it was meant to be. A new option needs an entry in
+// the table and a line in the help text in cli.zig.
+//
+// Key exports:
+//   check, Problem - what is wrong with the arguments, or null
+//   unsuitable - also decides whether a raw scan may fall back to connect()
+//   stop, exit_failed, exit_usage - end a command with a message and a status
+//
+// Connects to:
+//   scancmd.zig, txcmd.zig - call check() before anything is sent
+//   netutil.zig - finds options and parses their values
 
 const std = @import("std");
 const netutil = @import("netutil");
