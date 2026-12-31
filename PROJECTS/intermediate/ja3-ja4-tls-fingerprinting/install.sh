@@ -8,10 +8,31 @@
 #
 #   curl -fsSL https://angelamos.com/tlsfp/install.sh | bash
 #
-# Pass --live to also grant the capability live capture needs.
+# Pass --live to also grant the capability live capture needs. cap_net_raw is
+# all it takes, promiscuous mode included, and a program that reads what
+# strangers send should have no other right.
+#
+# Where a program may not have a capability, as in most containers, the kernel
+# refuses to start one that asks for it, and where a filesystem is mounted with
+# nosuid it ignores them.
+#
+# FoxIO's list of fingerprints comes from FoxIO, because their terms apply to it
+# and not the ones of this project; NOTICE.md says more. It is replaced as a
+# whole, so nothing is imported unless all of it has arrived, and it has a limit
+# for the size and the time. System packages come before Rust, because the cargo
+# of rustup does not start on Alpine without a library that comes with the
+# compiler.
+#
+# The functions that other installers here have too are the same text in all of
+# them, so they are changed together. It builds in a folder below ~/.cache,
+# because /tmp may be small or forbid programs. New terminals find the command
+# through .bashrc and the first of .bash_profile, .bash_login and .profile that
+# exists. bash reads only one of those, so a new one would switch off the user's
+# own. On Arch, package lists are never renewed without the whole system,
+# because that would leave it half updated. A clone gets its name when it is
+# complete, because git takes an interrupted one for one that is up to date.
 
 set -euo pipefail
-# With CDPATH set, cd prints where it went, which would end up in a path below
 unset CDPATH
 
 # ============================================================================
@@ -25,17 +46,12 @@ TAGLINE="JA3/JA4 TLS fingerprinting, intel matching, anomaly detection"
 REPO_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}.git"
 DEFAULT_BRANCH="main"
 
-# FoxIO's list of fingerprints comes from FoxIO, because their terms apply to it
-# and not the ones of this project; NOTICE.md says more. It has a few kilobytes, so
-# the limits are for whatever else may answer.
 FOXIO_LIST_URL="${FOXIO_LIST_URL:-https://raw.githubusercontent.com/FoxIO-LLC/ja4/main/ja4plus-mapping.csv}"
-FOXIO_LIST_TIMEOUT="${FOXIO_LIST_TIMEOUT:-30}"      # seconds
+FOXIO_LIST_TIMEOUT="${FOXIO_LIST_TIMEOUT:-30}"
 FOXIO_LIST_MAX_BYTES=1048576
 FOXIO_LIST_FILE="ja4plus-mapping.csv"
-FOXIO_LIST_NAME="FoxIO ja4plus-mapping"             # what tlsfp calls it
+FOXIO_LIST_NAME="FoxIO ja4plus-mapping"
 
-# All that capturing takes, promiscuous mode included. A program that reads what
-# strangers send should have no other right.
 CAPTURE_CAP="cap_net_raw=eip"
 
 START_PATH="$PATH"
@@ -69,7 +85,7 @@ TMP_DIR=""
 NEW_BINARY=""
 finish() {
     local status=$?
-    trap '' HUP INT TERM # a second Ctrl-C would stop rm halfway
+    trap '' HUP INT TERM
     if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
     if [ -n "$NEW_BINARY" ]; then rm -f "$NEW_BINARY"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
@@ -80,10 +96,7 @@ trap 'stopped 129' HUP
 trap 'stopped 130' INT
 trap 'stopped 143' TERM
 
-# Not in /tmp, which some systems keep in memory, too small for a build, and
-# where others do not let a program run
 make_tmp_dir() {
-    # A run that was killed, or lost its power, could not remove its own
     find "$CACHE_DIR/" -maxdepth 1 -name "$BINARY-build.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
         || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
@@ -135,9 +148,6 @@ pkg_install() {
     else die "no known package manager. Install manually: $*"; fi
 } >&2
 
-# The mirrors of Arch only keep the newest packages, so old lists name files
-# that are gone. New lists alone would leave a half updated system, and to
-# update all of it is up to its user. Only a container has no lists at all.
 pacman_install() {
     if ! compgen -G "/var/lib/pacman/sync/*.db" >/dev/null; then
         $SUDO pacman -Syu --needed --noconfirm "$@"
@@ -153,8 +163,6 @@ download() {
     else die "need curl or wget"; fi
 }
 
-# download_list DEST: gets FoxIO's list, or says why not. Only the newer versions of
-# curl stop at a size, and wget has no limit for the whole time.
 download_list() {
     local status=0
     if ! have curl && ! have wget; then
@@ -166,14 +174,13 @@ download_list() {
         if have curl; then curl -fsSL -w '' --max-time "$FOXIO_LIST_TIMEOUT" "$FOXIO_LIST_URL"
         else timeout "$FOXIO_LIST_TIMEOUT" wget -q --tries=1 -O - "$FOXIO_LIST_URL"; fi
     } | head -c "$((FOXIO_LIST_MAX_BYTES + 1))" > "$1" || status=$?
-    # A download that was cut off here fails as well, so the size comes first
     if [ "$(wc -c < "$1")" -gt "$FOXIO_LIST_MAX_BYTES" ]; then
         warn "${FOXIO_LIST_URL} sent more than ${FOXIO_LIST_MAX_BYTES} bytes and was cut off"
         return 1
     fi
     case "$status" in
         0) return 0 ;;
-        28|124|143) # how curl, timeout, and the timeout of BusyBox say that the time is up
+        28|124|143)
             warn "could not download ${FOXIO_LIST_URL} within ${FOXIO_LIST_TIMEOUT} seconds" ;;
         *) warn "could not download ${FOXIO_LIST_URL}" ;;
     esac
@@ -214,7 +221,7 @@ done
 case "$INSTALL_DIR" in
     "")      die "--prefix needs a directory" ;;
     /*)      ;;
-    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;; # no shell expands it behind --prefix=
+    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;;
     *)       INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
 esac
 INSTALL_DIR="${INSTALL_DIR%/}/bin"
@@ -343,9 +350,9 @@ clone_at_hand() {
 }
 
 resolve_project() {
-    trap 'exit 130' INT # $( ) starts without the traps of the script
+    trap 'exit 130' INT
     if clone_at_hand; then return; fi
-    cd / # git fails in a folder whose path it cannot open
+    cd /
 
     have git || { warn "git missing, installing it"; pkg_install git ca-certificates; }
     have git || die "could not install git; install it then re-run"
@@ -354,8 +361,6 @@ resolve_project() {
         info "updating cached clone at $cache"
         git -C "$cache" pull --ff-only --quiet 2>/dev/null || warn "pull failed; using existing clone"
     else
-        # It gets its name when it is complete, because git takes the rest of
-        # one that was interrupted for an up to date clone without files
         info "cloning ${REPO_URL} (only ${SUBDIR})"
         rm -rf "$cache.part"
         clone_repo "$cache.part" || die "clone failed from ${REPO_URL}"
@@ -381,7 +386,7 @@ need_system_deps() {
     if [ "$OS" = darwin ] || can_link; then return; fi
     info "installing build dependencies (libpcap headers + C toolchain)"
     if   have apt-get; then pkg_install libpcap-dev pkg-config build-essential
-    elif have dnf;     then # Rocky and Alma keep the headers in crb, which is off
+    elif have dnf;     then
                             pkg_install libpcap-devel pkgconf-pkg-config gcc make \
                                 || pkg_install --enablerepo=crb libpcap-devel pkgconf-pkg-config gcc make
     elif have pacman;  then pkg_install libpcap pkgconf base-devel
@@ -409,11 +414,11 @@ leave_the_settings_of_the_user() {
 
 fetch_rust() {
     leave_the_settings_of_the_user
-    cd / # cargo and rustup obey the files in all folders above this one
+    cd /
     export CARGO_HOME="$TMP_DIR/cargo" RUSTUP_HOME="$TMP_DIR/rustup" RUSTUP_TOOLCHAIN="$RUST"
     export RUSTUP_INIT_SKIP_PATH_CHECK=yes PATH="$TMP_DIR/cargo/bin:$PATH"
     case "$(command -v curl || true)" in
-        ""|*/snap/*) have wget || pkg_install wget ca-certificates || true ;; # rustup refuses the curl of snap
+        ""|*/snap/*) have wget || pkg_install wget ca-certificates || true ;;
     esac
     info "downloading Rust ${RUST} for this build only"
     download https://sh.rustup.rs "$TMP_DIR/rustup.sh" || die "cannot reach sh.rustup.rs to download Rust"
@@ -470,7 +475,6 @@ install_binary() {
 # ============================================================================
 # PATH wiring
 # ============================================================================
-# How the user gets a shell that has read the files changed below
 NEW_SHELL="open a new one"
 
 add_to_path_in() {
@@ -517,18 +521,13 @@ wire_path() {
     case "$(basename "${SHELL:-bash}")" in
         zsh)  add_to_path_in "$(folder_of_zshrc)/.zshrc" ;;
         fish) add_to_path_of_fish ;;
-        bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
-              # else. One on macOS and a login over ssh read the first of the
-              # others, which often reads .bashrc in turn. Creating .bash_profile
-              # would switch off the user's .bash_login or .profile.
+        bash)
               add_to_path_in "$HOME/.bashrc"
               for login in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
                   [ -f "$login" ] && break
               done
               grep -qs '^[^#]*bashrc' "$login" || add_to_path_in "$login" ;;
         sh|ash|dash|*ksh*)
-              # What other shells read in a new terminal is up to each of them.
-              # All of them read this at a login.
               NEW_SHELL="log in again"
               add_to_path_in "$HOME/.profile" ;;
         *)    NEW_SHELL="" ;;
@@ -559,7 +558,6 @@ path_hint() {
     esac
     user="$(id -un 2>/dev/null || true)"
     if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
-    # su leaves the name of whoever becomes root in USER
     if [ -z "$caller" ] && [ "$(id -u)" -eq 0 ] && id "${USER:-}" >/dev/null 2>&1; then caller="${USER:-}" tool=su; fi
     if [ "${caller:-$user}" != "$user" ] && [ -O "$HOME" ]; then
         case "$INSTALL_DIR/" in
@@ -588,11 +586,9 @@ caller_can_open() {
 # Seed the intelligence database
 # ============================================================================
 
-# What the last lines say about FoxIO's list, until it has been imported.
 LIST_RESULT="not imported"
 LIST_ADVICE="import it later:"
 
-# Whether the database has the list already. An installation can be an update.
 has_list() {
     local stats
     stats="$("$INSTALL_DIR/$BINARY" intel stats)"
@@ -625,8 +621,6 @@ seed_intel() {
     fi
 }
 
-# The command that downloads and imports the list, for the user to type. FoxIO's
-# list is replaced as a whole, so nothing is imported unless all of it arrived.
 import_command() {
     local fetch="curl -fsSLo"
     if ! have curl && have wget; then fetch="wget -qO"; fi
@@ -638,11 +632,8 @@ import_command() {
 # Live-capture capability
 # ============================================================================
 
-# Where setcap is. Debian has it in /usr/sbin, which only root has on PATH.
 find_setcap() { sh -c 'PATH="$PATH:/usr/sbin:/sbin"; command -v setcap'; }
 
-# live_as_root INTERFACE: the command for it. root has another PATH, and a
-# database of its own that nobody has seeded, so both are spelled out.
 live_as_root() {
     printf '%s%q live --db %q --intel %s' "$BECOME_ROOT" "$INSTALL_DIR/$BINARY" "$DATA_DIR/$BINARY/intel.db" "$1"
 }
@@ -658,7 +649,6 @@ install_setcap() {
     else                    pkg_install libcap; fi
 }
 
-# The kernel does it wherever a filesystem is mounted with nosuid, as some homes are
 ignores_capabilities() {
     local mounted_at
     mounted_at="$(df -P "$1" 2>/dev/null | awk 'NR == 2 { print $NF }')"
@@ -685,8 +675,6 @@ grant_live() {
         setcap="$(find_setcap)" || true
     fi
     if [ -n "$setcap" ] && $SUDO "$setcap" "$CAPTURE_CAP" "$bin"; then
-        # Where a program may not have it, as in most containers, the kernel
-        # refuses to start one that asks.
         if "$bin" --version >/dev/null 2>&1; then
             ok "live capture enabled for $bin (no sudo needed to run ${BINARY} live)"
         else
@@ -743,8 +731,6 @@ next_steps() {
 
 FOOTER
     if [ "$DO_LIVE" -eq 0 ]; then live_hint; fi
-    # The recipes call cargo, and a copy that this installer brought is deleted.
-    # The just of Ubuntu 24.04 is too old to read them.
     if caller_can_open "$project" && [ ! -d "$TMP_DIR/cargo" ] && just --list >/dev/null 2>&1; then
         printf '%s\n' "  ${DIM}dev commands:${RESET}            ${CYAN}cd $(printf '%q' "$project") && just${RESET}" >&2
     fi
@@ -772,8 +758,6 @@ main() {
     project="$(resolve_project)"
     cd "$project"
     header "Build"
-    # In this order, because the cargo of rustup does not start on Alpine
-    # without a library that comes with the compiler
     need_system_deps
     need_toolchain
     build_from_source "$project"

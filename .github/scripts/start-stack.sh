@@ -6,6 +6,12 @@
 # container stays up and the given page answers. COMPOSE_FILE and
 # COMPOSE_ENV_FILES choose another file, as they do for docker compose.
 #
+# A container without a health check counts as started even if it crashes a
+# moment later, so all of them are looked at again after a while. One that has
+# done its work and ended with 0 is fine. The page gets minutes to answer,
+# because a development backend may still be compiling, and an image is asked for
+# again when the registry is down for a moment.
+#
 #   start-stack.sh <page> [options of docker compose up]
 
 set -euo pipefail
@@ -24,7 +30,6 @@ report() {
 }
 trap report EXIT
 
-# A registry that is down for a moment says nothing about the stack
 retry() {
     "$@" || { sleep 15; "$@"; } || { sleep 30; "$@"; }
 }
@@ -32,12 +37,9 @@ retry docker compose pull --quiet --ignore-buildable
 retry docker compose build --quiet
 
 docker compose up --detach --wait --wait-timeout "$SECONDS_TO_START" "$@"
-# A development backend may still be compiling
 curl --silent --show-error --fail --location --output /dev/null \
     --retry 150 --retry-delay 2 --retry-all-errors "$PAGE"
 
-# A container without a health check counts as started even if it crashes a
-# moment later. One that has done its work and ended with 0 is fine.
 sleep "$SECONDS_TO_SETTLE"
 docker compose ps --all --quiet \
     | xargs docker inspect --format '{{.Name}} {{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}' \

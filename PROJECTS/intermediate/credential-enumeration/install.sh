@@ -5,10 +5,24 @@
 # One-shot installer for credenum. Takes a fresh machine to `credenum` runnable
 # by its bare name, whether run from a clone or piped from a domain via curl.
 # Nim is only needed for the build. If it is missing, too old or cannot build
-# this, a verified copy is used from a temporary directory and removed again.
+# this, a verified copy is used from a temporary directory and removed again. On
+# macOS it comes from Homebrew, because the builds of nim-lang.org need macOS
+# 15.
+#
+# The recipes are only named where they can work: the just of Ubuntu 24.04 is
+# too old to read them, and a compiler that was brought for this build is gone
+# afterwards.
+#
+# The functions that other installers here have too are the same text in all of
+# them, so they are changed together. It builds in a folder below ~/.cache,
+# because /tmp may be small or forbid programs. New terminals find the command
+# through .bashrc and the first of .bash_profile, .bash_login and .profile that
+# exists. bash reads only one of those, so a new one would switch off the user's
+# own. On Arch, package lists are never renewed without the whole system,
+# because that would leave it half updated. A clone gets its name when it is
+# complete, because git takes an interrupted one for one that is up to date.
 
 set -euo pipefail
-# With CDPATH set, cd prints where it went, which would end up in a path below
 unset CDPATH
 
 # ============================================================================
@@ -53,7 +67,7 @@ TMP_DIR=""
 NEW_BINARY=""
 finish() {
     local status=$?
-    trap '' HUP INT TERM # a second Ctrl-C would stop rm halfway
+    trap '' HUP INT TERM
     if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
     if [ -n "$NEW_BINARY" ]; then rm -f "$NEW_BINARY"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
@@ -64,10 +78,7 @@ trap 'stopped 129' HUP
 trap 'stopped 130' INT
 trap 'stopped 143' TERM
 
-# Not in /tmp, which some systems keep in memory, too small for a build, and
-# where others do not let a program run
 make_tmp_dir() {
-    # A run that was killed, or lost its power, could not remove its own
     find "$CACHE_DIR/" -maxdepth 1 -name "$BINARY-build.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
         || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
@@ -100,9 +111,6 @@ pkg_install() {
     else die "no known package manager. Install manually: $*"; fi
 } >&2
 
-# The mirrors of Arch only keep the newest packages, so old lists name files
-# that are gone. New lists alone would leave a half updated system, and to
-# update all of it is up to its user. Only a container has no lists at all.
 pacman_install() {
     if ! compgen -G "/var/lib/pacman/sync/*.db" >/dev/null; then
         $SUDO pacman -Syu --needed --noconfirm "$@"
@@ -153,7 +161,7 @@ done
 case "$INSTALL_DIR" in
     "")      die "--prefix needs a directory" ;;
     /*)      ;;
-    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;; # no shell expands it behind --prefix=
+    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;;
     *)       INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
 esac
 [ "$INSTALL_DIR" = / ] || INSTALL_DIR="${INSTALL_DIR%/}"
@@ -287,9 +295,9 @@ clone_at_hand() {
 }
 
 resolve_project() {
-    trap 'exit 130' INT # $( ) starts without the traps of the script
+    trap 'exit 130' INT
     if clone_at_hand; then return; fi
-    cd / # git fails in a folder whose path it cannot open
+    cd /
 
     have git || { warn "git missing, installing it"; pkg_install git ca-certificates; }
     have git || die "could not install git; install it then re-run"
@@ -298,8 +306,6 @@ resolve_project() {
         info "updating cached clone at $cache"
         git -C "$cache" pull --ff-only --quiet 2>/dev/null || warn "pull failed; using existing clone"
     else
-        # It gets its name when it is complete, because git takes the rest of
-        # one that was interrupted for an up to date clone without files
         info "cloning ${REPO_URL} (only ${SUBDIR})"
         rm -rf "$cache.part"
         clone_repo "$cache.part" || die "clone failed from ${REPO_URL}"
@@ -345,7 +351,6 @@ has_nim() {
 }
 
 fetch_nim() {
-    # nim-lang.org makes its builds for macOS 15 and newer
     if [ "$OS" = darwin ]; then pkg_install nim || true; return; fi
     local root="nim-${NIM_VERSION}"
     local archive="${root}-linux_${ARCH}.tar.xz"
@@ -420,7 +425,6 @@ install_binary() {
 # ============================================================================
 # PATH wiring
 # ============================================================================
-# How the user gets a shell that has read the files changed below
 NEW_SHELL="open a new one"
 
 add_to_path_in() {
@@ -467,18 +471,13 @@ wire_path() {
     case "$(basename "${SHELL:-bash}")" in
         zsh)  add_to_path_in "$(folder_of_zshrc)/.zshrc" ;;
         fish) add_to_path_of_fish ;;
-        bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
-              # else. One on macOS and a login over ssh read the first of the
-              # others, which often reads .bashrc in turn. Creating .bash_profile
-              # would switch off the user's .bash_login or .profile.
+        bash)
               add_to_path_in "$HOME/.bashrc"
               for login in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
                   [ -f "$login" ] && break
               done
               grep -qs '^[^#]*bashrc' "$login" || add_to_path_in "$login" ;;
         sh|ash|dash|*ksh*)
-              # What other shells read in a new terminal is up to each of them.
-              # All of them read this at a login.
               NEW_SHELL="log in again"
               add_to_path_in "$HOME/.profile" ;;
         *)    NEW_SHELL="" ;;
@@ -509,7 +508,6 @@ path_hint() {
     esac
     user="$(id -un 2>/dev/null || true)"
     if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
-    # su leaves the name of whoever becomes root in USER
     if [ -z "$caller" ] && [ "$(id -u)" -eq 0 ] && id "${USER:-}" >/dev/null 2>&1; then caller="${USER:-}" tool=su; fi
     if [ "${caller:-$user}" != "$user" ] && [ -O "$HOME" ]; then
         case "$INSTALL_DIR/" in
@@ -575,7 +573,6 @@ main() {
     ${CYAN}${BINARY} --format json${RESET}       JSON output
 
 FOOTER
-    # An old just, such as the 1.21 of Ubuntu 24.04, cannot read every justfile.
     if caller_can_open "$project" \
         && [ "$(PATH="$START_PATH" command -v nim)" -ef "$compiler" ] \
         && PATH="$START_PATH" just --list >/dev/null 2>&1; then

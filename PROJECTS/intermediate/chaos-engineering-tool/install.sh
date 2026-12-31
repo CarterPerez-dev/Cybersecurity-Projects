@@ -1,9 +1,33 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # install.sh
+#
+# One-shot installer for khaos. Takes a fresh machine to `khaos` runnable by its
+# bare name, with Docker and Compose if they are missing and --no-docker does
+# not say otherwise. Go is only needed for the build.
+#
+# The script of Docker refuses distributions it does not know, such as Kali, and
+# those get their own package. sudo is tried with a command and not with sudo
+# -v, which asks for a password as soon as any rule in sudoers wants one. There
+# is no link where another khaos comes first on the PATH, because nobody would
+# find it.
+#
+# Go 1.21 is enough, because it fetches the version that go.mod asks for by
+# itself. The build runs with -buildvcs=false, because git does not answer root
+# in a clone that belongs to somebody else. The recipes are only named where
+# they can work: the just of Ubuntu 24.04 is too old to read them, and a
+# compiler that was brought for this build is gone afterwards.
+#
+# The functions that other installers here have too are the same text in all of
+# them, so they are changed together. It builds in a folder below ~/.cache,
+# because /tmp may be small or forbid programs. New terminals find the command
+# through .bashrc and the first of .bash_profile, .bash_login and .profile that
+# exists. bash reads only one of those, so a new one would switch off the user's
+# own. On Arch, package lists are never renewed without the whole system,
+# because that would leave it half updated. A clone gets its name when it is
+# complete, because git takes an interrupted one for one that is up to date.
 
 set -euo pipefail
-# With CDPATH set, cd prints where it went, which would end up in a path below
 unset CDPATH
 
 REPO_OWNER="CarterPerez-dev"
@@ -15,7 +39,6 @@ REPO_URL="${KHAOS_REPO_URL:-https://github.com/${REPO_OWNER}/${REPO_NAME}.git}"
 RELEASE_URL="${KHAOS_RELEASE_URL:-https://github.com/${REPO_OWNER}/${REPO_NAME}/releases}"
 COMPOSE_URL="https://github.com/docker/compose/releases/download/v5.8.1"
 DEFAULT_BRANCH="main"
-# The oldest Go that fetches the version go.mod asks for by itself
 GO_MIN="1.21"
 
 START_PATH="$PATH"
@@ -48,7 +71,7 @@ TMP_DIR=""
 NEW_BINARY=""
 finish() {
     local status=$?
-    trap '' HUP INT TERM # a second Ctrl-C would stop rm halfway
+    trap '' HUP INT TERM
     if [ -n "$TMP_DIR" ]; then rm -rf "$TMP_DIR"; fi
     if [ -n "$NEW_BINARY" ]; then rm -f "$NEW_BINARY"; fi
     if [ "$status" -ne 0 ]; then printf '%s\n' "${RED}x install failed${RESET}" >&2; fi
@@ -59,10 +82,7 @@ trap 'stopped 129' HUP
 trap 'stopped 130' INT
 trap 'stopped 143' TERM
 
-# Not in /tmp, which some systems keep in memory, too small for a build, and
-# where others do not let a program run
 make_tmp_dir() {
-    # A run that was killed, or lost its power, could not remove its own
     find "$CACHE_DIR/" -maxdepth 1 -name "$BINARY-build.*" -mtime +1 -exec rm -rf {} + 2>/dev/null || true
     { mkdir -p "$CACHE_DIR" && TMP_DIR="$(mktemp -d "$CACHE_DIR/$BINARY-build.XXXXXX")"; } \
         || die "cannot write to $CACHE_DIR; give the folder back to your user or set XDG_CACHE_HOME"
@@ -88,8 +108,6 @@ if [ "$(id -u)" -ne 0 ]; then
     elif have doas; then SUDO="doas"; fi
 fi
 
-# sudo -v would ask for a password as soon as any rule in sudoers wants one, and
-# openSUSE has such a rule for everybody
 may_become_root() {
     [ "$(id -u)" -eq 0 ] || { [ -n "$SUDO" ] && $SUDO true; }
 }
@@ -104,9 +122,6 @@ pkg_install() {
     else die "no known package manager. Install manually: $*"; fi
 } >&2
 
-# The mirrors of Arch only keep the newest packages, so old lists name files
-# that are gone. New lists alone would leave a half updated system, and to
-# update all of it is up to its user. Only a container has no lists at all.
 pacman_install() {
     if ! compgen -G "/var/lib/pacman/sync/*.db" >/dev/null; then
         $SUDO pacman -Syu --needed --noconfirm "$@"
@@ -171,7 +186,7 @@ done
 case "$INSTALL_DIR" in
     "")      die "--prefix needs a directory" ;;
     /*)      ;;
-    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;; # no shell expands it behind --prefix=
+    \~|\~/*) INSTALL_DIR="$HOME${INSTALL_DIR#\~}" ;;
     *)       INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
 esac
 [ "$INSTALL_DIR" = / ] || INSTALL_DIR="${INSTALL_DIR%/}"
@@ -286,9 +301,9 @@ clone_at_hand() {
 }
 
 resolve_project() {
-    trap 'exit 130' INT # $( ) starts without the traps of the script
+    trap 'exit 130' INT
     if clone_at_hand; then return; fi
-    cd / # git fails in a folder whose path it cannot open
+    cd /
 
     have git || { warn "git missing, installing it"; pkg_install git ca-certificates; }
     have git || die "could not install git; install it then re-run"
@@ -297,8 +312,6 @@ resolve_project() {
         info "updating cached clone at $cache"
         git -C "$cache" pull --ff-only --quiet 2>/dev/null || warn "pull failed; using existing clone"
     else
-        # It gets its name when it is complete, because git takes the rest of
-        # one that was interrupted for an up to date clone without files
         info "cloning ${REPO_URL}"
         rm -rf "$cache.part"
         git clone -c core.autocrlf=false --depth 1 --branch "$DEFAULT_BRANCH" --quiet "$REPO_URL" "$cache.part" \
@@ -382,8 +395,6 @@ need_toolchain() {
 
 build_from_source() {
     local vcs=auto
-    # The version comes from git, which does not answer root about a clone
-    # that belongs to somebody else
     git rev-parse HEAD >/dev/null 2>&1 || vcs=false
     info "building ${BINARY}"
     CGO_ENABLED=0 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" \
@@ -451,7 +462,6 @@ install_docker() {
         download https://get.docker.com "$TMP_DIR/docker-install.sh" || die "cannot reach get.docker.com to install Docker"
         $SUDO sh "$TMP_DIR/docker-install.sh" >&2 || true
     fi
-    # The script of Docker refuses distributions that it does not know, such as Kali
     have docker || docker_of_the_distribution || true
     have docker || die "could not install Docker; install it then re-run, or leave it out with --no-docker"
 }
@@ -500,7 +510,6 @@ is_for_everybody() {
     case "$INSTALL_DIR/" in "$HOME"/*) return 1 ;; esac
 }
 
-# How the user gets a shell that has read the files changed below
 NEW_SHELL="open a new one"
 
 add_to_path_in() {
@@ -547,18 +556,13 @@ wire_path() {
     case "$(basename "${SHELL:-bash}")" in
         zsh)  add_to_path_in "$(folder_of_zshrc)/.zshrc" ;;
         fish) add_to_path_of_fish ;;
-        bash) # A terminal on Linux starts a bash that reads .bashrc and nothing
-              # else. One on macOS and a login over ssh read the first of the
-              # others, which often reads .bashrc in turn. Creating .bash_profile
-              # would switch off the user's .bash_login or .profile.
+        bash)
               add_to_path_in "$HOME/.bashrc"
               for login in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
                   [ -f "$login" ] && break
               done
               grep -qs '^[^#]*bashrc' "$login" || add_to_path_in "$login" ;;
         sh|ash|dash|*ksh*)
-              # What other shells read in a new terminal is up to each of them.
-              # All of them read this at a login.
               NEW_SHELL="log in again"
               add_to_path_in "$HOME/.profile" ;;
         *)    NEW_SHELL="" ;;
@@ -589,7 +593,6 @@ path_hint() {
     esac
     user="$(id -un 2>/dev/null || true)"
     if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
-    # su leaves the name of whoever becomes root in USER
     if [ -z "$caller" ] && [ "$(id -u)" -eq 0 ] && id "${USER:-}" >/dev/null 2>&1; then caller="${USER:-}" tool=su; fi
     if [ "${caller:-$user}" != "$user" ] && [ -O "$HOME" ]; then
         case "$INSTALL_DIR/" in
@@ -631,7 +634,6 @@ choose_link_dir() {
     local -a folders
     if is_on_path "$INSTALL_DIR"; then LINK_DIR="$INSTALL_DIR"; return; fi
     if is_for_everybody && others_can_change "$INSTALL_DIR"; then return; fi
-    # Behind another khaos on the PATH, such as one for everybody, nobody would find a link
     found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
     if [ -f "$found" ] && [ ! -L "$found" ] && ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then return; fi
     IFS=: read -r -a folders <<< "$START_PATH"
@@ -675,7 +677,6 @@ install_binary() {
     fi
     if [ -z "$LINK_DIR" ]; then return; fi
     found="$(PATH="$START_PATH" command -v "$BINARY" || true)"
-    # An earlier run with another --prefix made this link
     if [ -L "$found" ] && ! [ "$found" -ef "$INSTALL_DIR/$BINARY" ]; then link_in "$(dirname "$found")"; fi
 }
 
@@ -683,7 +684,6 @@ tell_who_can_run_it() {
     local user caller="${SUDO_USER:-}" tool=sudo
     user="$(id -un 2>/dev/null || true)"
     if [ -z "$caller" ]; then caller="${DOAS_USER:-}" tool=doas; fi
-    # su leaves the name of whoever becomes root in USER
     if [ -z "$caller" ] && [ "$(id -u)" -eq 0 ] && id "${USER:-}" >/dev/null 2>&1; then caller="${USER:-}" tool=su; fi
     if [ "${caller:-$user}" = "$user" ] || [ ! -O "$HOME" ]; then return; fi
     case "$INSTALL_DIR" in
@@ -734,8 +734,6 @@ main() {
 
   ${DIM}every option:${RESET}    ${CYAN}${BINARY} --help${RESET}
 FOOTER
-    # The recipes call go, and a copy that this installer brought is deleted.
-    # The just of Ubuntu 24.04 is too old to read them.
     if [ -n "$project" ] && caller_can_open "$project" && [ ! -d "$TMP_DIR/go" ] && [ ! -d "$TMP_DIR/source" ] \
         && just --list >/dev/null 2>&1; then
         printf '%s\n' "  ${DIM}dev commands:${RESET}    cd $(printf '%q' "$project") && just" >&2

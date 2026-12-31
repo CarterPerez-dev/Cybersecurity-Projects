@@ -358,9 +358,6 @@ khaos version
 	}
 }
 
-// A terminal starts a bash that reads .bashrc. A login reads only the first of
-// .bash_profile, .bash_login and .profile that exists, so creating one of them
-// can switch off another.
 func TestInstallerAddsToTheFilesThatBashReads(t *testing.T) {
 	candidates := []string{
 		".bashrc", ".bash_profile", ".bash_login", ".profile",
@@ -475,8 +472,6 @@ func TestInstallerKnowsADirectoryHoweverItIsSpelled(t *testing.T) {
 	}
 }
 
-// What a package manager prints on stdout is not what the installer says, and
-// `installer | something` must not read it as that.
 func TestInstallerKeepsAPackageManagerOffItsOutput(t *testing.T) {
 	for _, becomesRoot := range []string{"sudo", "doas"} {
 		t.Run(becomesRoot, func(t *testing.T) {
@@ -496,7 +491,6 @@ func installsWithAPackageManager(t *testing.T, becomesRoot string) {
 	if err := os.Remove(tar); err != nil {
 		t.Fatal(err)
 	}
-	// openSUSE has a rule in sudoers that makes -v ask for a password
 	fixture.command(t, becomesRoot, `[ "$1" != -v ] || exit 1
 BY_ROOT=yes "$@"
 `)
@@ -689,8 +683,6 @@ func readFile(t *testing.T, path string) string {
 	return string(text)
 }
 
-// git takes the rest of an interrupted clone for one that is up to date, without
-// a file in it.
 func TestInstallerReplacesACloneThatWasInterrupted(t *testing.T) {
 	fixture, clone := newFixtureThatClones(t)
 	for _, left := range []string{clone, clone + ".part"} {
@@ -2086,7 +2078,6 @@ func TestInstallerFinishesWithoutADirectoryItMayWriteTo(t *testing.T) {
 		t.Context(), "/bin/bash", "-ic", "khaos version",
 	)
 	terminal.Env = fixture.env
-	// Without a session of its own it takes the terminal of whoever runs this
 	terminal.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if found, err := terminal.Output(); err != nil ||
 		string(found) != "khaos fixture\n" {
@@ -2134,7 +2125,6 @@ fi' DEBUG
 				fixture.env,
 				"KHAOS_TEST_SIGNAL="+signal, "BASH_ENV="+inTheCleanUp,
 			)
-			// Not in bash, which would read BASH_ENV as well
 			curl := filepath.Join(fixture.bin, "curl")
 			if err := os.WriteFile(
 				curl,

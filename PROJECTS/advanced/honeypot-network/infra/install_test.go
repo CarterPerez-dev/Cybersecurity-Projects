@@ -242,8 +242,6 @@ func (m *machine) run(script string) (string, error) {
 	}
 	cmd.Stdin = strings.NewReader(script)
 	cmd.Dir = m.other
-	// Some systems let no program run from the folder for temporary files, and
-	// others have little room there, so this one does not exist
 	cmd.Env = append([]string{
 		"HOME=" + m.home, "SHELL=/bin/bash",
 		"PATH=" + m.tools + ":" + filepath.Join(m.root, "snap/bin"),
@@ -1202,7 +1200,6 @@ func TestInstallerWritesToTheFileThatTheShellReads(t *testing.T) {
 	} {
 		t.Run(env, func(t *testing.T) {
 			m := newMachine(t)
-			// The installer then brings Go and gives it a config folder
 			m.env = []string{"GO_VERSION="}
 
 			output, err := m.run("export " + env + "\n" + fromAPipe)
@@ -1231,7 +1228,6 @@ func TestInstallerAsksZshForAFolderThatItDoesNotExport(t *testing.T) {
 			folder := filepath.Join(m.root, tt.folder)
 			require.NoError(t, os.MkdirAll(folder, 0o750))
 			m.move(t, moves{"zsh": "tools/zsh"})
-			// The installer then brings Go and gives it a config folder
 			m.env = []string{"GO_VERSION="}
 			m.env = append(m.env, "SHELL=/bin/zsh", "ZSHENV="+tt.zshenv)
 
@@ -1291,7 +1287,6 @@ func TestInstallerSaysWhatIsLeftToDoWhenAFileCannotBeWritten(t *testing.T) {
 		t.Run(shell, func(t *testing.T) {
 			m := newMachine(t)
 			m.env = append(m.env, "SHELL=/bin/"+shell)
-			// A folder in its place stops even root from writing the file
 			file := filepath.Join(m.home, tt.file)
 			require.NoError(t, os.MkdirAll(file, 0o750))
 

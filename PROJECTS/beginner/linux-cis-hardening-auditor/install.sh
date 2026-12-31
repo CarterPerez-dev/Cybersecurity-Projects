@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # install.sh
+#
+# Installs cisaudit, a set of Bash scripts, into PREFIX (/usr/local without
+# another word), and what it needs with the package manager. sudo or doas is
+# only used where PREFIX cannot be written.
+#
+# The commands it prints for sudo have the full path: sudo searches a list of
+# folders of its own, which has no place in a home directory, and on openSUSE
+# not even /usr/local/bin. The tests are only named where python3 and the GNU
+# tools are there.
 
 set -euo pipefail
-# With CDPATH set, cd prints where it went, which would end up in a path below
 unset CDPATH
 
 RED='\033[0;31m'
@@ -24,7 +32,7 @@ MIN_BASH_VERSION="4.2"
 PREFIX="${PREFIX:-/usr/local}"
 case "$PREFIX" in
     /*)      ;;
-    \~|\~/*) PREFIX="${HOME}${PREFIX#\~}" ;; # no shell expands it in quotes
+    \~|\~/*) PREFIX="${HOME}${PREFIX#\~}" ;;
     *)       PREFIX="${PWD}/${PREFIX}" ;;
 esac
 INSTALL_DIR="${PREFIX}/bin"
@@ -235,8 +243,6 @@ verify_install() {
     fi
 }
 
-# sudo searches a list of folders of its own, which has no place in a home
-# directory and on openSUSE not even /usr/local/bin
 as_root_command() {
     if (( EUID == 0 )); then
         if   [[ "${SUDO_USER:-root}" != root ]]; then echo "sudo ${COMMAND}"
@@ -273,8 +279,6 @@ echo "  ${COMMAND} -t ${CLONE}/testdata/fixtures -f terminal"
 echo "  ${COMMAND} --list-controls"
 echo ""
 
-# The tests read reports back with python3 and need the GNU tools. An old just,
-# such as the one of Ubuntu 24.04, cannot read the groups in the Justfile.
 if command -v python3 > /dev/null && stat --version &> /dev/null; then
     TESTS="bash tests/test_runner.sh"
     if (cd "$SCRIPT_DIR" && just --summary) &> /dev/null; then TESTS="just test"; fi

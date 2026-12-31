@@ -236,8 +236,6 @@ proc install(
     args = "",
     settings: openArray[(string, string)] = [],
 ): tuple[output: string, exitCode: int] =
-  ## Runs the installer of the sources from the directory above them. With
-  ## CDPATH set, bash prints where a `cd` to such a relative path went.
   let script = quoteShell(sources.extractFilename / "install.sh")
   run("bash " & script & " " & args, sources.parentDir, tools, settings)
 
@@ -287,8 +285,6 @@ proc setting(script: string, name: string): string =
       return line.split('"')[1]
 
 proc offerDownload(home: string, sources: string, compiler = StandInCompiler): string =
-  ## Puts a curl first on PATH that hands out the stand-in compiler, and
-  ## returns the checksum of the archive it hands out
   let root = "nim-" & readFile(sources / "install.sh").setting("NIM_VERSION")
   home.plant("mirror" / root / "bin/nim", compiler, 0o755)
   for dir in ["config", "lib"]:

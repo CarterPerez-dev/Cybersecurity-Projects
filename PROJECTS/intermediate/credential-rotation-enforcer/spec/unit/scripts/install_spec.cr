@@ -48,7 +48,6 @@ private CRYSTAL = <<-SH
   echo "Crystal %s [stub]"
   SH
 
-# The tools for development do not have to work with every Crystal, so the installer may not ask for them.
 private SHARDS = <<-'SH'
   case " $* " in *" --production "*) ;; *) exit 1 ;; esac
   case "$CC$CRYSTAL_PATH$CRYSTAL_LIBRARY_PATH$CRYSTAL_OPTS$SHARDS_OPTS$SHARDS_OVERRIDE" in *broken*) exit 1 ;; esac
@@ -143,7 +142,6 @@ private NAMELESS = "belongs to somebody without a name on this system; choose an
 
 private CANNOT_INSTALL = "  x cannot write to %s; choose another directory with --prefix\nx install failed\n"
 
-# Has to talk on stdout and to read its stdin, because the real one does and the installer must cope.
 private APT_GET = <<-SH
   cat > /dev/null
   echo "Reading package lists..."
@@ -320,7 +318,6 @@ private class Machine
     "#{@directory}/keep-home"
   end
 
-  # TMPDIR names a directory that does not exist, so nothing can be put there.
   private def bash(arguments : Array(String), shell : String = "bash", input : String = "", settings = {} of String => String, without : String? = nil) : ShellSpec::Result
     environment = {"PATH" => @tools, "HOME" => @home, "TMPDIR" => "#{@directory}/missing", "SHELL" => "/bin/#{shell}", "BASH_ENV" => keep_home}
     environment = environment.merge(settings)
