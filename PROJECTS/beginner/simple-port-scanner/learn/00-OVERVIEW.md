@@ -128,9 +128,9 @@ Solution: Install Boost development libraries. On Ubuntu/Debian: `sudo apt insta
 
 **Every port is CLOSED**
 ```
-1	CLOSED	---	---
-22	CLOSED	SSH	---
-80	CLOSED	HTTP	---
+1      CLOSED    ---          ---
+22     CLOSED    SSH          ---
+80     CLOSED    HTTP         ---
 ```
 Solution: This is normal if scanning a machine with no services running. Try scanning `scanme.nmap.org` which has intentional open ports for testing, or scan your own machine after starting a web server (`python3 -m http.server 8000`, then `-p 8000`).
 

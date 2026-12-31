@@ -84,7 +84,6 @@ if (vm.count("help")) {
               << "    ./simplePortScanner -i example.com -p 80-443 -e 5\n\n"
               << "  Postscriptum:\n"
               << "  Scan only systems you own or have explicit permission to test.\n";
-    return EXIT_SUCCESS;
 }
 ```
 
@@ -103,7 +102,7 @@ Boost.Program_Options generates descriptions automatically, but examples must be
 
 ### Step 3: Passing Config to Scanner
 
-Hand the parsed arguments to the scanner and run it:
+Without `--help`, hand the parsed arguments to the scanner and run it:
 ```cpp
 PortScanner scanner;
 scanner.set_options(vm["dname"].as<std::string>(), vm["ports"].as<std::string>(),
@@ -112,7 +111,7 @@ scanner.start();
 scanner.run();
 ```
 
-`set_options()` checks the values before anything is sent: at least one connection, a timeout from 1 to 255 seconds (longer than 4 minutes doesn't make sense for port scanning), and a valid port list. It throws an exception if one of them is wrong.
+`set_options()` checks the values before anything is sent: at least one connection, a timeout from 1 to 255 seconds (longer than 4 minutes doesn't make sense for port scanning), and a valid port list. Then it looks up the host. It throws an exception if one of them is wrong, and until everything is right it stores nothing. Otherwise a program that catches the exception and goes on would have the new name with the old address, and the report would name a host that nobody scanned.
 
 This pattern (default constructor + `set_options`) allows reusing a scanner object for multiple scans. Call `set_options()`, `start()`, and `run()` again for the next one. Two lines at the top of `start()` make that work:
 ```cpp
@@ -132,6 +131,15 @@ Everything in `main()` sits inside one `try` block:
 ```
 
 A bad option, an invalid port list, and an unknown host name all end here. The user gets one readable line instead of a crash, and a script can tell from the exit status that the scan did not complete.
+
+That is only true if a lost report counts as an error too. `printf` and `std::cout` do not complain when the disk is full. They collect the text in a buffer, and nobody looks at the moment when the buffer is written. So the last lines of the `try` block write what is left and ask whether anything went wrong on the way:
+```cpp
+const int reason = std::fflush(stdout) == 0 ? EIO : errno;
+if (std::ferror(stdout) != 0) {
+    throw std::system_error(reason, std::generic_category(), "cannot write the output");
+}
+```
+Linux has a file for trying this: everything written to `/dev/full` fails as if the disk had no space left. `./simplePortScanner -p 1-3 > /dev/full; echo $?` prints 1.
 
 ## Building the Core Scanner
 
@@ -231,16 +239,24 @@ void PortScanner::finish(Probe& probe, State& state, const std::string& detail) 
     probe.socket.close(ignored);
 
     const auto service = basicPorts.find(probe.port);
-    printf("%i\t%s%s%s\t%s\t%s\n", probe.port, state.color, state.name,
-           *state.color == '\0' ? "" : RESET,
-           service == basicPorts.end() ? NO_VALUE : service->second.c_str(),
-           detail.empty() ? NO_VALUE : detail.c_str());
+    print_row(std::to_string(probe.port), state,
+              service == basicPorts.end() ? NO_VALUE : service->second,
+              detail.empty() ? NO_VALUE : detail);
     ++state.count;
     --cnt;
     scan();
 }
 ```
 The last line is what keeps the scan going - as soon as one port finishes, that worker grabs the next port from the queue. No central dispatcher needed. The socket is closed first so that its descriptor is free again when `scan()` opens the next one. The cancelled timer still holds the probe for a moment, so waiting for the destructor would be too late.
+
+`print_row()` gives every column a fixed width. Tabs would be shorter, but they only line up while every value is shorter than the distance between two tab stops. That is eight characters, and `FILTERED` has exactly eight, so its row would jump one column too far:
+```cpp
+const int padding = STATE_WIDTH - static_cast<int>(std::strlen(state.name));
+printf("%-*s  %s%s%s%*s  %-*s  %s\n", PORT_WIDTH, port.c_str(), state.color, state.name,
+       *state.color == '\0' ? "" : RESET, padding, "", SERVICE_WIDTH, service.c_str(),
+       banner.c_str());
+```
+`%-*s` takes the width as an argument of its own and fills up on the right. The state is padded by hand, because `printf` would count the characters of the color codes although a terminal shows none of them. The spaces come after `RESET`. Before it, `awk '{print $3}'` would find the reset code there instead of the service.
 
 FILTERED has no color, so it gets no `RESET` either and its row stays free of escape codes. OPEN and CLOSED are wrapped in theirs, which matters when a script compares the second column.
 

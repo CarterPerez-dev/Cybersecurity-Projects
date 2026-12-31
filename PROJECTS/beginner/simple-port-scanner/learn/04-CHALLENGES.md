@@ -21,7 +21,7 @@ Security teams need machine-readable output for feeding into other tools. CSV lo
 
 **Hints:**
 - Add new option next to the others in `main()`: `("output,o", po::value<std::string>(), "CSV output file")`
-- `PortScanner::finish()` prints every row. Write to a file stream there instead of using `printf`
+- `PortScanner::print_row()` prints every row. Write to a file stream there instead of using `printf`. The method is `static`, so take that word out of its declaration, or it cannot reach a stream that belongs to the scanner
 - Write `state.name` and leave out `state.color`, which holds a terminal escape sequence
 - CSV format: `port,state,service,banner` with proper escaping for quotes/commas in banners
 - Don't forget to close the file when scanning completes
@@ -111,7 +111,7 @@ CI/CD pipelines run port scans and check results programmatically. JSON integrat
 
 2. **Collect results during scan** instead of immediate printing
    - Create `std::vector<ScanResult>` where `ScanResult` has port, state, service, banner fields
-   - In `PortScanner::finish()`, append to vector instead of `printf`
+   - In `PortScanner::finish()`, append to vector instead of calling `print_row()`
    - Print JSON at end in `run()`
 
 3. **Structure JSON output:**
@@ -743,8 +743,8 @@ Finished a challenge? Share it back:
 2. **Implement your extension** in a new branch: `git checkout -b feature/syn-scan`
 3. **Document it** - Add section to this file explaining your implementation
 4. **Submit a PR** with:
-   - Code changes with comments
-   - Unit tests if applicable
+   - Code that explains itself through its names, as the rest of the project does
+   - A test that fails without your change
    - Updated README.md mentioning new feature
    - Example usage in documentation
 

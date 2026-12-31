@@ -9,7 +9,8 @@ the handler that was waiting reports FILTERED or OPEN. printable() escapes
 banners, because the scanned host may send terminal escape sequences.
 
 Key exports:
-  PortScanner::set_options - Checks the values and resolves the host, IPv4 first
+  PortScanner::set_options - Checks the values and resolves the host, IPv4 first.
+    If that fails, nothing is changed
   PortScanner::start - Resets the counters and posts the first calls to scan()
   PortScanner::run - Scans until every port is done and prints the totals
 
@@ -24,6 +25,7 @@ Connects to:
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -102,10 +104,7 @@ void PortScanner::set_options(const std::string& domainName, const std::string& 
         throw std::invalid_argument("the timeout must be from 1 to " + std::to_string(MAX_TIMEOUT) +
                                     " seconds");
     }
-    this->domainName = domainName;
-    this->max_connections = max_connections;
-    this->expiry_time = expiry_time;
-    ports = parse_ports(port_list);
+    std::set<std::uint16_t> chosen_ports = parse_ports(port_list);
 
     boost::system::error_code ec;
     const auto results = resolver.resolve(domainName, "", ec);
@@ -115,6 +114,11 @@ void PortScanner::set_options(const std::string& domainName, const std::string& 
     const auto ipv4 = std::find_if(results.begin(), results.end(), [](const auto& result) {
         return result.endpoint().address().is_v4();
     });
+
+    this->domainName = domainName;
+    this->max_connections = max_connections;
+    this->expiry_time = expiry_time;
+    ports = std::move(chosen_ports);
     endpoint = ipv4 == results.end() ? *results.begin() : *ipv4;
 }
 
@@ -128,9 +132,17 @@ void PortScanner::start() {
     }
 }
 
+void PortScanner::print_row(const std::string& port, const State& state, const std::string& service,
+                            const std::string& banner) {
+    const int padding = STATE_WIDTH - static_cast<int>(std::strlen(state.name));
+    printf("%-*s  %s%s%s%*s  %-*s  %s\n", PORT_WIDTH, port.c_str(), state.color, state.name,
+           *state.color == '\0' ? "" : RESET, padding, "", SERVICE_WIDTH, service.c_str(),
+           banner.c_str());
+}
+
 void PortScanner::run() {
     printf("Scanning %s (%s)\n", domainName.c_str(), endpoint.address().to_string().c_str());
-    printf("PORT\tSTATE\tSERVICE\tBANNER\n");
+    print_row("PORT", {"STATE", ""}, "SERVICE", "BANNER");
     io.run();
     printf("\nResult:\n");
     printf("  Open ports: %d\n", open_ports.count);
@@ -200,10 +212,9 @@ void PortScanner::finish(Probe& probe, State& state, const std::string& detail) 
     probe.socket.close(ignored);
 
     const auto service = basicPorts.find(probe.port);
-    printf("%i\t%s%s%s\t%s\t%s\n", probe.port, state.color, state.name,
-           *state.color == '\0' ? "" : RESET,
-           service == basicPorts.end() ? NO_VALUE : service->second.c_str(),
-           detail.empty() ? NO_VALUE : detail.c_str());
+    print_row(std::to_string(probe.port), state,
+              service == basicPorts.end() ? NO_VALUE : service->second,
+              detail.empty() ? NO_VALUE : detail);
     ++state.count;
     --cnt;
     scan();
