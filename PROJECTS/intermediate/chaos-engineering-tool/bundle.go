@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// bundle.go
+/*
+©AngelaMos | 2026
+bundle.go
+
+Carries the source of the practice range and unpacks it into the user's cache
+
+That way `khaos range up` works without a checkout. The folder in the cache is
+named after the SHA-256 of its files. khaos computes that again before every
+use, and refuses the folder if a file in it was changed, added or removed. The
+program of the range imports this package through rangelab.go, so Docker has to
+compile this file as well. Whatever go:embed names therefore has to be copied in
+range/Dockerfile and allowed in .dockerignore too.
+
+Key exports:
+  RangeDirectory - Returns the folder with compose.yml and the Dockerfile
+
+Connects to:
+  rangelab.go - runs Docker Compose there, unless KHAOS_RANGE_DIR is set
+  Dockerfile - builds the range from these files
+*/
 
 package khaos
 

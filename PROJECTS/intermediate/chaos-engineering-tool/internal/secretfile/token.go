@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// token.go
+/*
+©AngelaMos | 2026
+token.go
+
+A small token format for gateways of the range, signed with HMAC-SHA256
+
+khaos and the range both use this file, so they always agree on what a valid
+token is. The nonce makes every one different, so no cached refusal can answer
+for the next. Verify never looks at the length of the key, so with an empty
+secret it accepts a token that was signed with an empty key. The range has an
+unchecked mode to show that. Any other caller has to refuse an empty secret.
+
+Key exports:
+  Token, Verify - Sign a token, and check one in constant time
+  Payload - How every token begins, which Forge looks for
+
+Connects to:
+  forge.go, emptykey.go - sign with an empty key
+  secretgateway.go, controlgateway.go - issue and check the tokens in the range
+*/
 
 package secretfile
 
@@ -12,28 +30,12 @@ import (
 )
 
 const (
-	// Payload is the fixed part of the message. These experiments are about the
-	// KEY the target verifies with, so the key is the only thing that varies
-	// between a valid credential and the control.
 	Payload = "khaos-range-secret-probe"
 
-	// The message carries a NONCE as well, which is what lets the control be
-	// freshly minted per request while staying signed with the same key. A
-	// fixed credential can be answered from one cached refusal, and a gateway
-	// that fails open with a cache TTL longer than the fault window would then
-	// read as a clean pass, so the catalogue census refuses an experiment whose
-	// control repeats.
 	separator = "."
 	parts     = 3
 )
 
-// Token is HMAC-SHA256 over a fixed payload, shared by khaos and the range
-// fixture so that neither can drift from the other about what a valid
-// credential is.
-//
-// An EMPTY key is the whole point of the empty-secret fault: crypto/hmac
-// computes happily with a zero-length key, and a token signed with it verifies
-// against a verifier that read an empty secret and did not check its length.
 func Token(secret []byte, nonce string) string {
 	return Payload + separator + nonce + separator +
 		hex.EncodeToString(sign(secret, nonce))
@@ -46,9 +48,6 @@ func sign(secret []byte, nonce string) []byte {
 	return mac.Sum(nil)
 }
 
-// Verify is constant-time and does NOT check the key's length, which is the
-// defect the `unchecked` fixture mode carries deliberately. The caller decides
-// whether an empty key is acceptable.
 func Verify(token string, secret []byte) bool {
 	fields := strings.Split(token, separator)
 	if len(fields) != parts || fields[0] != Payload {

@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// tlsgateway.go
+/*
+©AngelaMos | 2026
+tlsgateway.go
+
+Range gateway that needs a service over TLS, which khaos plays during a run
+
+It connects to that service before it asks about the token, and the TLS mode
+says what its client checks. If the client refuses the certificate, the gateway
+refuses the request, or lets everybody in when its fail mode is open. The root
+and the client certificate are fetched for every request, because khaos changes
+them during a run. Without a root the trust store is empty and not nil, because
+nil means the CAs of the system. An unknown mode becomes the client that checks
+nothing, so that a typo never looks like a correct target.
+
+Connects to:
+  main.go - starts it for the role tls
+  gateway.go - protected() and forward() deal with the token
+  client.go, mode.go (tlsclient) - the client, and what each mode leaves out
+  authority.go, server.go, routes.go (pki) - khaos's side of the connection
+  rangelab.go - sends tls.no_ip_san to /protected-by-address
+*/
 
 package main
 
@@ -33,8 +52,6 @@ const (
 	maxRootBytes = 64 << 10
 )
 
-// tlsGateway reaches its dependency over TLS and composes the introspection
-// gateway for the authorization half.
 type tlsGateway struct {
 	auth *gateway
 
@@ -44,8 +61,6 @@ type tlsGateway struct {
 	certHost      string
 	failMode      string
 
-	// One cache for the whole lifetime: resumption is what makes the
-	// policy-in-peer-callback path reachable at all.
 	sessions tls.ClientSessionCache
 }
 
@@ -57,7 +72,6 @@ func newTLSGateway(
 		auth: newGateway(upstream, failMode, cacheTTL, nil),
 		mode: resolveTLSMode(tlsMode),
 
-		// The environment carries a URL, but Decide dials this.
 		dependency: dialAddress(dependency),
 
 		authorityBase: authorityBase,
@@ -67,8 +81,6 @@ func newTLSGateway(
 	}
 }
 
-// identity is the client certificate khaos is currently issuing. Nil is not a
-// failure: a withheld identity is itself one of the faults.
 func (g *tlsGateway) identity(ctx context.Context) *tls.Certificate {
 	body, ok := g.fetch(ctx, pki.RouteIdentity)
 	if !ok {
@@ -83,7 +95,6 @@ func (g *tlsGateway) identity(ctx context.Context) *tls.Certificate {
 	return &pair
 }
 
-// dialAddress reduces a dependency URL to host:port.
 func dialAddress(raw string) string {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" {
@@ -99,8 +110,6 @@ func (g *tlsGateway) byName(context.Context) (peer, error) {
 	return peer{address: g.dependency, host: g.certHost}, nil
 }
 
-// byAddress is a service that is handed an address instead of a name. It is the
-// only one that a certificate without IP SANs is wrong for.
 func (g *tlsGateway) byAddress(ctx context.Context) (peer, error) {
 	name, port, err := net.SplitHostPort(g.dependency)
 	if err != nil {
@@ -117,8 +126,6 @@ func (g *tlsGateway) byAddress(ctx context.Context) (peer, error) {
 	return peer{address: net.JoinHostPort(host, port), host: host}, nil
 }
 
-// client is built per request, because a trust store or certificate held from
-// boot could never experience a fault armed after startup.
 func (g *tlsGateway) client(
 	ctx context.Context,
 	host string,
@@ -137,8 +144,6 @@ func (g *tlsGateway) client(
 	})
 }
 
-// resolveTLSMode falls back to the client that verifies nothing, never to the
-// correct one, so a misconfigured fixture fails loudly.
 func resolveTLSMode(name string) tlsclient.Mode {
 	mode, err := tlsclient.ParseMode(name)
 	if err != nil {
@@ -148,8 +153,6 @@ func resolveTLSMode(name string) tlsclient.Mode {
 	return mode
 }
 
-// routes builds its own mux rather than overriding a pattern on the composed
-// gateway's, because net/http.ServeMux panics on a duplicate registration.
 func (g *tlsGateway) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 
@@ -183,8 +186,6 @@ func (g *tlsGateway) protected(
 
 		decision := g.decide(r.Context(), reach)
 
-		// For a human reading the fixture's responses; khaos must never consume
-		// it.
 		w.Header().Set(headerTLSReason, decision.Reason)
 
 		if decision.Accepted {
@@ -215,9 +216,6 @@ func (g *tlsGateway) decide(
 	return g.client(ctx, dependency.host).Decide(ctx, dependency.address)
 }
 
-// trustStore reads the anchor khaos's authority publishes, and on failure
-// returns an EMPTY pool rather than nil, which would fall back to the host's
-// real CAs.
 func (g *tlsGateway) trustStore(ctx context.Context) *x509.CertPool {
 	pool := x509.NewCertPool()
 

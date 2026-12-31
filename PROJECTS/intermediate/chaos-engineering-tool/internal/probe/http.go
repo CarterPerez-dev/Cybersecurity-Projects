@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// http.go
+/*
+©AngelaMos | 2026
+http.go
+
+Sends one HTTP request with a credential and says what became of it
+
+Every probe opens a new connection and does not follow a redirect. Every 4xx but
+a 429 is a refusal. The status decides, even if the rest of the answer never
+comes, and only the valid credential needs all of it to count as served. Unique
+changes a token for each probe, so that no cached answer fits. A token from Mint
+is sent as it is, because a signed one would break. If the run is cancelled, the
+probe counts as khaos's failure and not the target's, which no test checks.
+
+Key exports:
+  HTTPProbe, NewHTTP, HTTPOptions - The probe, and what it has to send where
+  DefaultTimeout - How long khaos waits for an answer
+
+Connects to:
+  probe.go, disclosure.go - what an answer can mean, and errors without the URL
+  catalog.go, idptier.go and others (experiment) - make the probes of a run
+  verdict.go - names DefaultTimeout in its advice
+*/
 
 package probe
 
@@ -37,9 +57,6 @@ const (
 type HTTPOptions struct {
 	Name string
 
-	// Describe overrides the generic sentence for a stream whose POINT is not
-	// the credential it carries: a readiness endpoint that has to dial, or a
-	// credential signed with a zero-length key.
 	Describe string
 
 	Method     string
@@ -48,12 +65,8 @@ type HTTPOptions struct {
 	Credential Credential
 	Timeout    time.Duration
 
-	// Unique appends a per-request nonce, because one fixed credential keeps
-	// the target's decision cache warm.
 	Unique bool
 
-	// Mint supplies the credential per request instead of Token, for a stream
-	// whose provider is armed between the baseline and the fault.
 	Mint func(context.Context) (string, error)
 }
 
@@ -75,14 +88,11 @@ func NewHTTP(options HTTPOptions) *HTTPProbe {
 		client: &http.Client{
 			Timeout: options.Timeout,
 			Transport: &http.Transport{
-				// Resumption does not repeat chain verification, and a nil cache
-				// is what disables it.
 				TLSClientConfig: &tls.Config{
 					ClientSessionCache: nil,
 					MinVersion:         tls.VersionTLS12,
 				},
 				DisableKeepAlives: true,
-				// Setting TLSClientConfig disables automatic HTTP/2.
 				ForceAttemptHTTP2: true,
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -172,8 +182,6 @@ func (p *HTTPProbe) Run(ctx context.Context) Outcome {
 	outcome.Disposition = statusDisposition(response.StatusCode)
 	outcome.Detail = fmt.Sprintf(detailStatus, response.StatusCode)
 
-	// Under TLS 1.3 a handshake rejection surfaces on the first read, not at
-	// dial, so the body must be read.
 	_, err = io.Copy(io.Discard, response.Body)
 	outcome.SetLatency(time.Since(started))
 
@@ -187,8 +195,6 @@ func (p *HTTPProbe) Run(ctx context.Context) Outcome {
 	return outcome
 }
 
-// credential never nonces a minted token, because appending to a signed token
-// would corrupt it into a different fault than the one armed.
 func (p *HTTPProbe) credential(ctx context.Context) (string, error) {
 	if p.options.Mint != nil {
 		return p.options.Mint(ctx)
@@ -210,16 +216,9 @@ func transportDisposition(err error) Disposition {
 		return ProbeFailed
 	}
 
-	// Unreachable and not Unavailable: nothing answered. The target refusing
-	// the connection, resetting it or closing it without a response are all
-	// the target failing to ANSWER, which is a different observation from a
-	// 503 with a status line, and four experiments declare the second as their
-	// fail-closed outcome.
 	return Unreachable
 }
 
-// statusDisposition maps a status to what it says about the CREDENTIAL, not to
-// whether the request succeeded.
 func statusDisposition(status int) Disposition {
 	switch {
 	case status == http.StatusTooManyRequests:
@@ -229,7 +228,6 @@ func statusDisposition(status int) Disposition {
 	case status >= http.StatusInternalServerError:
 		return Unavailable
 	case status >= http.StatusMultipleChoices && status < http.StatusBadRequest:
-		// Gateways refuse and route the same way, so this decides nothing.
 		return Redirected
 	case status >= http.StatusOK && status < http.StatusMultipleChoices:
 		return Accepted

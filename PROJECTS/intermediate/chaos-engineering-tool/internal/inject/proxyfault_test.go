@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// proxyfault_test.go
+/*
+©AngelaMos | 2026
+proxyfault_test.go
+
+Tests for the proxy faults, and for what `khaos inject` must not offer
+
+Tests:
+  Every proxy fault is journaled in full, applied, confirmed and reverted
+  Without a proxy all steps fail by name, except that a revert succeeds
+  A fault that this run did not arm is refused
+  `khaos inject` offers no fault of a tier that lives inside a run
+  The proxy does not listen on every address of the host
+
+Connects to:
+  proxyfault.go, registry.go - the code under test
+  proxy.go, fault.go - the proxy that armed() opens
+  idpfault_test.go - has testDelay
+*/
 
 package inject
 
@@ -60,12 +76,7 @@ func kinds() []proxy.Fault {
 	}
 }
 
-// The whole mutation, end to end, for every registered proxy fault: journal the
-// fault, arm it, confirm it by socket read-back, revert it, and prove the
-// dependency is reachable again afterwards.
 func TestEveryProxyFaultAppliesConfirmsAndReverts(t *testing.T) {
-	// Counted by the PROXY prefix, not by "not direct", because the other tiers
-	// that live inside a run are not direct either.
 	registered := 0
 	for _, kind := range Kinds() {
 		if strings.HasPrefix(kind, KindProxyPrefix) {
@@ -138,8 +149,6 @@ func TestEveryProxyFaultAppliesConfirmsAndReverts(t *testing.T) {
 				)
 			}
 
-			// The run record has to carry what was MEASURED. A constant naming the
-			// technique is not evidence a reader can audit.
 			if method == "" || method == confirmProxy {
 				t.Fatalf(
 					"%s confirmed with %q rather than the observable it measured",
@@ -229,7 +238,6 @@ func TestAProxyMutationWithoutAProxyIsRefusedByName(t *testing.T) {
 	}
 }
 
-// A run cannot arm one fault and journal another.
 func TestPlanRefusesAFaultTheRunDidNotArm(t *testing.T) {
 	env := armed(t, proxy.Fault{Kind: proxy.Reset})
 
@@ -248,10 +256,6 @@ func TestPlanRefusesAFaultTheRunDidNotArm(t *testing.T) {
 	}
 }
 
-// A cold start has no proxy, and the fault provably died with the process that
-// held it. Reporting that as a failure would wedge the journal record forever,
-// and `khaos reap` stops on a sweep error, which disables the dead man's switch
-// for every other fault on the machine.
 func TestRevertingWithoutAProxyIsResolvedRatherThanFailed(t *testing.T) {
 	mutator, err := Lookup(ProxyKind(proxy.Hang))
 	if err != nil {
@@ -271,12 +275,6 @@ func TestRevertingWithoutAProxyIsResolvedRatherThanFailed(t *testing.T) {
 	}
 }
 
-// khaos inject acts on containers. A proxy fault acts on a path and an identity
-// provider trap acts on a goroutine inside the run; both exist only while the
-// run that owns them does, so neither may be offered there.
-//
-// The exclusion is asserted PER PREFIX rather than in aggregate. Checking only
-// that something is excluded lets one tier's exclusion alibi the other's.
 func TestInProcessKindsAreNotOfferedForDirectInjection(t *testing.T) {
 	prefixes := PerRunPrefixes()
 
@@ -286,8 +284,6 @@ func TestInProcessKindsAreNotOfferedForDirectInjection(t *testing.T) {
 		)
 	}
 
-	// Obligations are the third category and are DERIVED too: khaos's own
-	// recovery bookkeeping, resolvable by Lookup and never offered.
 	obligations := ObligationKinds()
 
 	for _, kind := range Kinds() {

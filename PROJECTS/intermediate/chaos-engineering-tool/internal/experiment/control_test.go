@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// control_test.go
+/*
+©AngelaMos | 2026
+control_test.go
+
+Tests for the control experiments, above all when no new input is issued
+
+The stand-in services are target and issuer in one, and can stop issuing during
+the fault. cutOff stands for a connection that is closed without an answer.
+
+Tests:
+  The last input proves a bypass if it gets in, and hardly anything if not
+  A target that takes no connection at all lets nobody in
+  A limit that is too low for one round is named with the number it needs
+  Probes that failed are named with their cause, but not with a credential
+
+Connects to:
+  control.go, verdict.go - the code under test
+  delivery_test.go, open_end_test.go - have authorityFault, answers() and more
+  recovery_test.go - uses listening() and runControlAt() as well
+*/
 
 package experiment
 

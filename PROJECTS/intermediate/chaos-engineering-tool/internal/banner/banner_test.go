@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// banner_test.go
+/*
+©AngelaMos | 2026
+banner_test.go
+
+Tests for the khaos banner and for the art in it
+
+Tests:
+  The art has 9 rows, is 43 columns wide, and has no header that would show
+  The banner has the tagline, the version and the author
+  Without color it has no escape sequences, but still its block characters
+  It is the same on every call, and an error of the writer is passed on
+
+Connects to:
+  banner.go, khaos.ascii - what is tested
+  profile.go - has Plain(), which takes the color out
+*/
 
 package banner
 

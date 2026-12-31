@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// lease.go
+/*
+©AngelaMos | 2026
+lease.go
+
+The lease on a fault, after which another khaos process may revert it
+
+khaos renews it for as long as it holds the fault. If khaos is killed, the lease
+runs out, and `khaos reap` or the next `khaos run` reverts the fault. They read
+the end of the lease from the journal, but this file only has it in memory. So
+the function that Keep() calls after each renewal has to write it there.
+
+Key exports:
+  Lease, New - An ID and an end, with a TTL of at least MinimumTTL (2 s)
+  Keep - Renews three times per TTL, until ctx ends or that function fails
+  DefaultTTL - 30 seconds, for the flag --ttl
+
+Connects to:
+  session.go (run) - has the lease of a run, and writes its end to the journal
+  inject.go, experiment.go (cli) - call Keep() with Renew() from session.go
+  configuration.go (cli) - takes DefaultTTL for --ttl too
+  journal.go - makes the ID
+*/
 
 package lease
 

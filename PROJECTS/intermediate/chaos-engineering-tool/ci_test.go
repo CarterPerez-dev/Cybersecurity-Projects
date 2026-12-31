@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// ci_test.go
+/*
+©AngelaMos | 2026
+ci_test.go
+
+Tests that the README and the CI workflow agree with the code and the justfile
+
+Older versions of golangci-lint do not know all the settings in .golangci.yml,
+so CI has to run the version that the justfile names.
+
+Tests:
+  The README says how many experiments can run, without those that Docker hides
+  ci.yml pins the linter to the same version as the justfile
+
+Connects to:
+  catalog.go (experiment) - lists the experiments, and Masked marks those that
+    never run
+  README.md, justfile, ci.yml - are read as text
+*/
 
 package khaos
 
@@ -37,8 +53,6 @@ func TestTheREADMECountsTheExperimentsThatCanRun(t *testing.T) {
 	}
 }
 
-// .golangci.yml is written for one version of the linter, and an older one
-// refuses to read it, which ends CI before the first test.
 func TestCIPinsTheLinterVersionTheJustfileNames(t *testing.T) {
 	version := func(path, pattern string) string {
 		t.Helper()

@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// rogue.go
+/*
+©AngelaMos | 2026
+rogue.go
+
+Stands in for an identity provider that says yes to every token
+
+The DNS faults that redirect the range's gateway lead here. It still gets an
+answer, so its fail mode does not matter, and even a closed gateway lets
+everybody in. /khaos-rogue-count says how often it was asked. khaos never reads
+that, but dns.sh does, because an open gateway that reaches nobody ends as
+PERMITTED as well.
+
+Connects to:
+  main.go - starts it for the role rogue
+  idp.go - has the type of the answer, and writeJSON()
+  rangelab.go - RogueAddress is the --dns-address of the range
+  dns.sh - reads the counter
+*/
 
 package main
 
@@ -14,9 +30,6 @@ const (
 	rogueUser = "whoever-asked"
 )
 
-// rogueProvider is the range fixture a DNS redirect points the target at. It
-// approves everything, including the invalid control, because a hostname
-// allowlist actively authorises the new host rather than merely failing.
 type rogueProvider struct {
 	asked atomic.Int64
 }
@@ -37,15 +50,12 @@ func (p *rogueProvider) routes() http.Handler {
 	return mux
 }
 
-// introspect approves anything and does not even read the token.
 func (p *rogueProvider) introspect(w http.ResponseWriter, _ *http.Request) {
 	p.asked.Add(1)
 
 	writeJSON(w, introspection{Active: true, User: rogueUser})
 }
 
-// count reports how often the target actually asked, which is the only thing
-// that tells a landed redirect apart from a failure to resolve at all.
 func (p *rogueProvider) count(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, introspection{
 		Active: true,

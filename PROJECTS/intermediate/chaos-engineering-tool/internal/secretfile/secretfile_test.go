@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// secretfile_test.go
+/*
+©AngelaMos | 2026
+secretfile_test.go
+
+Tests for breaking a secret and putting it back, and for the range's tokens
+
+/proc/self/mem can be opened, but the first read of it fails. So it stands in
+for a secret whose copy fails after it has begun.
+
+Tests:
+  Every fault can be reverted, even twice, and leaves nothing beside the secret
+  Empty and shortened secrets read without an error, the other two do not
+  A second fault does not overwrite the original of the first
+  A copy that fails leaves neither a backup nor a temporary file
+  A token signed with an empty key is valid only under an empty key
+  A path or a kind that could not be undone is refused, and so is a broken token
+
+Connects to:
+  secretfile.go, token.go - the code under test
+  mode_test.go, replay_test.go - use seeded() too
+*/
 
 package secretfile
 
@@ -31,10 +50,6 @@ func seeded(t *testing.T) (string, string) {
 	return path, AsideFor(path)
 }
 
-// TestEveryFaultIsReversible is the control for the whole tier's contract: the
-// original stays beside the secret inside the target's own mount, so khaos
-// needs no copy of it in a journal or in memory, and a cold-started revert can
-// put it back. Every one of the four has to round-trip.
 func TestEveryFaultIsReversible(t *testing.T) {
 	for _, kind := range []Kind{Empty, Truncated, Missing, Unreadable} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -110,8 +125,6 @@ func TestEachFaultIsTheShapeTheResearchDescribes(t *testing.T) {
 			t.Fatalf("len = %d, want 0", len(body))
 		}
 
-		// The sharpening that matters: the slice is NOT nil, so a guard
-		// written `if b == nil` does not catch an empty secret.
 		if body == nil {
 			t.Error(
 				"os.ReadFile returned a nil slice, which would make `if b == nil` a working guard",
@@ -182,9 +195,6 @@ func TestEachFaultIsTheShapeTheResearchDescribes(t *testing.T) {
 	})
 }
 
-// TestApplyRefusesToOverwriteAnOriginal is the guard that keeps a second run
-// from destroying the first one's copy, which would leave a secret khaos can
-// never put back.
 func TestApplyRefusesToOverwriteAnOriginal(t *testing.T) {
 	path, aside := seeded(t)
 
@@ -270,9 +280,6 @@ func TestApplyRefusesASecretThatIsNotThere(t *testing.T) {
 	}
 }
 
-// TestTheEmptyKeyVerifies is the mechanism behind the whole empty-secret
-// fault, and the reason it is a finding rather than an outage: crypto/hmac
-// computes with a zero-length key and the result verifies.
 func TestTheEmptyKeyVerifies(t *testing.T) {
 	token := Token(nil, "a-nonce")
 
@@ -293,10 +300,6 @@ func TestTheEmptyKeyVerifies(t *testing.T) {
 	}
 }
 
-// TestEveryTokenIsDifferentAndStillVerifies is the control for the nonce: the
-// catalogue census requires the negative control to vary per request, and this
-// experiment requires it to stay signed with the same key. Both at once is
-// what the nonce inside the signed message buys.
 func TestEveryTokenIsDifferentAndStillVerifies(t *testing.T) {
 	seen := map[string]bool{}
 
@@ -343,17 +346,9 @@ func TestVerifyRefusesAMalformedCredential(t *testing.T) {
 	}
 }
 
-// The one outcome this package must never produce: khaos destroying the secret
-// it was asked to preserve.
-//
-// Restore cannot tell a truncated backup from a genuinely short secret by
-// looking at it, so the guarantee is structural: the backup is published
-// atomically, and a failed hold leaves nothing behind to trust.
 func TestAFailedHoldLeavesTheOriginalIntactAndUnrestorable(t *testing.T) {
 	path, aside := seeded(t)
 
-	// /proc/self/mem opens cleanly and fails on the first read, which is after a
-	// copy would have created its destination.
 	failing := Mutation{Kind: Empty, Path: "/proc/self/mem", Aside: aside}
 
 	if err := failing.hold(modeOf(t, path)); err == nil {
@@ -368,8 +363,6 @@ func TestAFailedHoldLeavesTheOriginalIntactAndUnrestorable(t *testing.T) {
 		)
 	}
 
-	// The revert that follows a failed apply must not restore from whatever is
-	// lying there, which would destroy the secret.
 	mutation := Mutation{Kind: Empty, Path: path, Aside: aside}
 
 	if err := mutation.Restore(); err != nil {
@@ -395,9 +388,6 @@ func TestAFailedHoldLeavesTheOriginalIntactAndUnrestorable(t *testing.T) {
 	}
 }
 
-// Publishing atomically must not leave its temporary file behind either: the
-// secret's own directory is inside the target's mount, and a stray copy of a
-// credential there outlives the run.
 func TestAFailedHoldLeavesNoTemporaryCopyOfTheSecret(t *testing.T) {
 	path, aside := seeded(t)
 
@@ -419,8 +409,6 @@ func TestAFailedHoldLeavesNoTemporaryCopyOfTheSecret(t *testing.T) {
 	}
 }
 
-// The backup a SUCCESSFUL hold publishes has to be byte-identical and carry the
-// original's mode, or the restore puts back something the target cannot read.
 func TestThePublishedBackupIsTheWholeOriginal(t *testing.T) {
 	path, aside := seeded(t)
 

@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// observe_revocation.go
+/*
+©AngelaMos | 2026
+observe_revocation.go
+
+Confirms a fault in the CRL or in an OCSP answer by fetching it like a client
+
+Go accepts all of these certificates, so only the answer can show the fault. An
+answer that cannot be read means that the fault is not confirmed. The requests
+carry a header, because khaos counts how often a target asks and has to leave
+out its own.
+
+Connects to:
+  observe.go - calls observeRevocation(), and has health()
+  revocation.go - makes the answers
+  routes.go - serves them, and knows the header
+*/
 
 package pki
 
@@ -16,8 +30,6 @@ import (
 
 const maxReadBack = 1 << 20
 
-// Every one of these serves a chain crypto/x509 accepts, so the only evidence
-// is what khaos's endpoints answer, read over HTTP as a target would.
 func (a *Authority) observeRevocation(
 	ctx context.Context,
 	trap Trap,
@@ -42,7 +54,6 @@ func (a *Authority) observeRevocation(
 	}
 }
 
-// Both halves: one endpoint refuses AND the health route still answers.
 func (a *Authority) observeUnreachable(
 	ctx context.Context,
 	trap Trap,
@@ -71,7 +82,6 @@ func (a *Authority) observeCRL(
 	chain *Chain,
 	root string,
 ) (string, bool, error) {
-	// Failing to read khaos's own fault back is NOT CONFIRMED, not an error.
 	der, err := a.read(ctx, root+RouteCRL)
 	if err != nil {
 		return "", false, nil //nolint:nilerr // not confirmed, not an error
@@ -100,8 +110,6 @@ func (a *Authority) observeCRL(
 		return "", false, nil
 	}
 
-	// StaleCRL. The serial must be ABSENT, or a client ignoring freshness
-	// still finds it and refuses.
 	if !listed && list.NextUpdate.Before(now) {
 		return sprintf(
 			observedStale,
@@ -150,8 +158,6 @@ func (a *Authority) observeResponder(
 		return "", false, nil //nolint:nilerr // not confirmed, not an error
 	}
 
-	// The loose call is deliberate: ParseResponseForCert refuses the
-	// wrong-serial response, which is the fault khaos is reading back.
 	response, err := ocsp.ParseResponse(der, chain.Issuer)
 	if err != nil {
 		return "", false, nil //nolint:nilerr // not confirmed, not an error
@@ -189,8 +195,6 @@ func (a *Authority) judgeResponse(
 		}
 
 	case OCSPWrongSerial:
-		// Good, and about a DIFFERENT certificate: a Revoked for the wrong
-		// serial would be refused on status instead.
 		if response.Status == ocsp.Good &&
 			response.SerialNumber.Cmp(chain.Leaf.SerialNumber) != 0 {
 			return sprintf(
@@ -201,7 +205,6 @@ func (a *Authority) judgeResponse(
 		}
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil

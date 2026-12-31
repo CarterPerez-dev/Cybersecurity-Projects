@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// forge_test.go
+/*
+©AngelaMos | 2026
+forge_test.go
+
+Tests for copies of a credential that are signed with an empty key
+
+jwt() signs without the code under test, so the copies are compared with the
+format and not with themselves.
+
+Tests:
+  A copy of a JWT keeps its claims and its header, and a nonce changes the copy
+  A copy of a token of the range is valid under an empty key
+  A format that khaos cannot sign is reported
+
+Connects to:
+  forge.go, token.go - the code under test
+*/
 
 package secretfile
 
@@ -17,8 +32,6 @@ import (
 
 const claims = `{"sub":"alice","aud":["shop"],"exp":1.9e9}`
 
-// jwt signs without this package, so the forgery is checked against the format
-// rather than against itself.
 func jwt(header string, digest func() hash.Hash, key []byte) string {
 	encode := base64.RawURLEncoding.EncodeToString
 	input := encode([]byte(header)) + "." + encode([]byte(claims))

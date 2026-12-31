@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// shell.go
+/*
+©AngelaMos | 2026
+shell.go
+
+The interactive console, in which every line runs as a khaos command
+
+exit refuses while a khaos run holds the instance lock, because the end of the
+process would also be the end of its rollback. Ctrl-C frees the prompt at once,
+so a command can still be reverting behind it. A signal that ends khaos waits
+for that command, and is raised again to show the parent how khaos ended.
+
+Key exports:
+  Run - Shows the console until the user leaves it
+  Ending - The signals that end khaos, without a hangup that nohup ignores
+
+Connects to:
+  main.go (khaos) - calls Run(), and Ending() for a single command as well
+  root.go (cli) - builds the commands again for every line
+  lock_unix.go, statedir.go - show whether a run is going on
+*/
 
 package shell
 
@@ -57,8 +75,6 @@ func Run(ctx context.Context, out io.Writer) error {
 	return app.StartContext(ctx)
 }
 
-// Ending is every signal that means khaos itself has to go. A hangup the parent
-// chose to ignore is left out, because trapping it would undo what nohup is for.
 func Ending() []os.Signal {
 	ending := []os.Signal{syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) {
@@ -68,10 +84,6 @@ func Ending() []os.Signal {
 	return ending
 }
 
-// endAfterCommands replaces the default action, which would end khaos in the
-// middle of a rollback: the one this signal has just started, or one that an
-// earlier ctrl-c left running behind the prompt. Raising the signal again once
-// they are done is what shows the parent how khaos ended.
 func endAfterCommands(ending []os.Signal) {
 	var commands sync.RWMutex
 	cobra.OnInitialize(commands.RLock)
@@ -130,11 +142,6 @@ func newExitCmd(out io.Writer) *cobra.Command {
 	}
 }
 
-// leaveOrSayWhyNot is the interrupt path's leave. The callback cannot return an
-// error, so a refusal has to be written here or Ctrl-D is a silent no-op.
-//
-// The pause is for a terminal that has closed, which answers every read with
-// another end of file for as long as the rollback takes.
 func leaveOrSayWhyNot(out io.Writer) {
 	if err := leave(out); err != nil {
 		_, _ = io.WriteString(out, err.Error()+newline)

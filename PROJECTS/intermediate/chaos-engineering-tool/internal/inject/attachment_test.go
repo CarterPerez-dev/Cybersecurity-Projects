@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// attachment_test.go
+/*
+©AngelaMos | 2026
+attachment_test.go
+
+Tests for comparing a reconnected network endpoint with the recorded one
+
+Tests:
+  An endpoint with the same ID has to match the record field by field
+  An address that Docker chose is not asked for again
+  The aliases may come back in another order
+  A new endpoint may have another MAC, but it has to keep a pinned address
+
+Connects to:
+  registry.go - has attachment and verify(), the code under test
+*/
 
 package inject
 

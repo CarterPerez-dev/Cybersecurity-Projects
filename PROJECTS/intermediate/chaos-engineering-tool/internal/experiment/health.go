@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// health.go
+/*
+©AngelaMos | 2026
+health.go
+
+Ends a fault window after as many bad rounds in a row as --abort-after says
+
+A round is bad if the valid credential is not accepted or the invalid one is.
+One good round starts the count again, and a limit of 0 switches it off. What
+khaos measured until then still counts. The engine skips the later windows under
+the fault, and reverts it.
+
+Connects to:
+  engine.go - calls sampleFault(), and says which rounds were bad
+  experiment.go - has AbortAfter
+*/
 
 package experiment
 

@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// self_test.go
+/*
+©AngelaMos | 2026
+self_test.go
+
+Tests for finding the ID of khaos's own container in /proc
+
+Tests:
+  The cgroup file gives it for v1, v2, rootless and nested Docker
+  The mount table gives it for each of the three files that Docker mounts
+  Paths of the host, other mount points and hashes of other programs give none
+
+Connects to:
+  self.go - the code under test
+*/
 
 package dockerx
 

@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// self.go
+/*
+©AngelaMos | 2026
+self.go
+
+Finds out in which container khaos itself runs
+
+/proc/self/cgroup has the ID, unless the container has a cgroup namespace of its
+own. Then the mount table helps, because Docker mounts /etc/hostname, /etc/hosts
+and /etc/resolv.conf from a directory that is named after the ID. Outside of a
+Docker container SelfContainerID() returns an empty string.
+
+Connects to:
+  refuse.go - refuses that container, because khaos could not undo a fault there
+  targets.go, inject.go (cli), experiment.go (cli) - put the ID into the Guard
+*/
 
 package dockerx
 

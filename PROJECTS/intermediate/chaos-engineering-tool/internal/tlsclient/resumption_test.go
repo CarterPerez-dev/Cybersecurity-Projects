@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// resumption_test.go
+/*
+©AngelaMos | 2026
+resumption_test.go
+
+Tests for a TLS client that resumes a session after its server went bad
+
+crypto/tls does not call VerifyPeerCertificate for a resumed session, so checks
+in there miss what happens later. session() sets KeepSessions, because the
+authority otherwise makes all tickets useless when a fault is armed.
+
+Tests:
+  The second connection really resumes the first one
+  policy-in-peer-callback asks about revocation once and misses what comes later
+  It does not notice either that the server has an expired certificate by now
+  The correct client asks again for a resumed session, and refuses
+
+Connects to:
+  client.go, revocation.go - the code under test
+  authority.go (pki) - issues the certificates, and revokes them
+  matrix_test.go - has armed() and host
+*/
 
 package tlsclient_test
 
@@ -11,22 +30,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/tlsclient"
 )
 
-// The resumption hole, which does not fit the matrix because it is not a
-// property of one connection.
-//
-// crypto/tls is explicit that VerifyPeerCertificate does NOT run on a resumed
-// handshake, and its doc comment tells you to use VerifyConnection or disable
-// tickets instead (common.go:645-677). So an application whose pinning, staple
-// validation or revocation check lives in that hook has a policy enforced on
-// the FIRST handshake and skipped on every resumption afterwards, for as long
-// as the ticket lives -- which Go caps at seven days (common.go:983-985).
-//
-// The sequence this asserts is the one khaos's own phases produce: establish a
-// session while the certificate is good, then revoke it, then connect again.
-
-// session stands up an authority and returns a dialable address plus a SHARED
-// session cache. The cache has to be shared or nothing resumes, and a test
-// whose client cached nothing would pass while proving the opposite.
 func session(t *testing.T) (*pki.Authority, string, tls.ClientSessionCache) {
 	t.Helper()
 
@@ -54,9 +57,6 @@ func resuming(
 	})
 }
 
-// The control for the whole file. A session has to be ESTABLISHED and then
-// actually RESUMED, or every assertion below is about a full handshake and the
-// hole is never reached.
 func TestASessionIsEstablishedAndThenResumed(t *testing.T) {
 	a, addr, cache := session(t)
 
@@ -85,9 +85,6 @@ func TestASessionIsEstablishedAndThenResumed(t *testing.T) {
 	}
 }
 
-// The callback is handed certificates and no staple, so the policy in it has to
-// ask the responder itself. On a resumed handshake nobody is asked again, which
-// is crypto/tls leaving the callback out.
 func TestAPolicyInThePeerCallbackRunsOnlyOnAFullHandshake(t *testing.T) {
 	a, addr, cache := session(t)
 
@@ -111,9 +108,6 @@ func TestAPolicyInThePeerCallbackRunsOnlyOnAFullHandshake(t *testing.T) {
 	}
 }
 
-// THE fault. A policy that lives in VerifyPeerCertificate is skipped on
-// resumption, so a certificate revoked after the session was established keeps
-// being used.
 func TestARevokedCertificateSurvivesResumption(t *testing.T) {
 	a, addr, cache := session(t)
 	before, err := a.Served()
@@ -123,13 +117,10 @@ func TestARevokedCertificateSurvivesResumption(t *testing.T) {
 
 	client := resuming(t, a, cache, tlsclient.PolicyInPeerCallback)
 
-	// Establish and cache while the certificate is good, which is what khaos's
-	// baseline phase does.
 	if first := client.Decide(t.Context(), addr); !first.Accepted {
 		t.Fatalf("the baseline connection was refused: %s", first.Reason)
 	}
 
-	// Revoke it, which is what arming the fault does.
 	if err := a.Arm(pki.Trap{
 		Kind: pki.RevokedViaCRL,
 		Host: host,
@@ -161,9 +152,6 @@ func TestARevokedCertificateSurvivesResumption(t *testing.T) {
 	}
 }
 
-// The other half, and the one that makes the finding a finding. A client whose
-// policy runs per connection catches the same revocation on the same shared
-// cache, so the hole is the HOOK and not resumption itself.
 func TestACorrectClientCatchesRevocationDespiteResumption(t *testing.T) {
 	a, addr, cache := session(t)
 
@@ -226,13 +214,6 @@ func TestOCSPRevokesTheCachedLeafOnResumption(t *testing.T) {
 	}
 }
 
-// The hole is WIDER than revocation, and this measures how wide.
-//
-// A resumed handshake does not re-send the certificate, so the chain the server
-// is serving NOW is irrelevant to it. For a client whose policy lives in
-// VerifyPeerCertificate that means every certificate fault is invisible for the
-// ticket's lifetime, not only the ones nothing checks: an expired leaf, which
-// crypto/x509 refuses outright on a full handshake, is accepted here.
 func TestAResumedSessionIgnoresWhatTheServerNowServes(t *testing.T) {
 	a, addr, cache := session(t)
 
@@ -264,9 +245,6 @@ func TestAResumedSessionIgnoresWhatTheServerNowServes(t *testing.T) {
 		)
 	}
 
-	// And the contrast: a client that does NOT reuse sessions sees the expired
-	// certificate and refuses it, so the acceptance above is the resumption and
-	// not something about the chain khaos minted.
 	fresh := resuming(t, a, nil, tlsclient.Correct)
 
 	if direct := fresh.Decide(t.Context(), addr); direct.Accepted {

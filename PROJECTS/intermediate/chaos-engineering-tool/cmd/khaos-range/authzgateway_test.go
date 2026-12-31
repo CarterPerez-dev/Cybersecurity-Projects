@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// authzgateway_test.go
+/*
+©AngelaMos | 2026
+authzgateway_test.go
+
+Tests for what each mode of the authorization gateway makes of an answer
+
+stubAuthz takes the place of khaos. It gives the status that a test sets and
+counts how often it was asked.
+
+Tests:
+  No mode lets in, or asks about, a credential that it never issued
+  distinguishes and retries refuse after a 403, a 503 or no answer at all
+  collapses lets in after a 403 and a 503, but its reason says which it was
+  retries asks three times about a denied credential, the other two once
+  Only cached keeps a decision, and when it runs out it refuses with a 503
+
+Connects to:
+  authzgateway.go - the code under test
+*/
 
 package main
 
@@ -13,9 +30,6 @@ import (
 	"time"
 )
 
-// stubAuthz is khaos's side of the experiment, reduced to what the fixture can
-// observe: an answer it is told to give, and a count of how many times it was
-// asked for one.
 type stubAuthz struct {
 	status atomic.Int64
 	asked  atomic.Int64
@@ -47,10 +61,6 @@ func authzFixture(t *testing.T, mode string) (*authzGateway, *stubAuthz) {
 	return newAuthzGateway(dependency.server.URL, mode), dependency
 }
 
-// issued asks the fixture for a credential it will AUTHENTICATE, which is the
-// property that makes the whole experiment measurable: a caller that allows on
-// any non-200 from its authorization dependency refuses nothing at all, and
-// khaos's baseline guard would void the run rather than measure one.
 func issued(t *testing.T, g *authzGateway) string {
 	t.Helper()
 
@@ -88,10 +98,6 @@ func askAuthz(t *testing.T, g *authzGateway, credential string) int {
 	return recorder.Code
 }
 
-// Authentication is the fixture's OWN check and it is correct in every mode.
-// Without it there is no baseline: the collapsing caller would refuse nothing,
-// and an experiment against it could only ever report that the target was not
-// enforcing anything to begin with.
 func TestEveryModeAuthenticatesLocally(t *testing.T) {
 	for _, mode := range []string{
 		AuthzDistinguishes,
@@ -199,10 +205,6 @@ func TestTheThreeCallersReadADenyDifferently(t *testing.T) {
 	}
 }
 
-// The collapse has to be reached through the STATUS and not through a transport
-// error, because that is the distinction the whole experiment is about: every
-// network fault khaos already has produces the error, and only this tier can
-// produce a definitive refusal.
 func TestTheCollapseNamesWhichAnswerItIgnored(t *testing.T) {
 	gateway, dependency := authzFixture(t, AuthzCollapses)
 	credential := issued(t, gateway)
@@ -239,10 +241,6 @@ func TestTheCollapseNamesWhichAnswerItIgnored(t *testing.T) {
 	}
 }
 
-// The fixture has to actually produce this sequence: one acceptance from the
-// cache, then refusals expressed as 503. Both halves matter -- the cache, and
-// the status -- because khaos's order-sensitive counts reset on a REFUSAL and
-// a 503 is only a refusal for a control that declared it.
 func TestTheCachedModeServesOnceThenRefusesWith503(t *testing.T) {
 	gateway, dependency := authzFixture(t, AuthzCached)
 	at := time.Now()
@@ -255,8 +253,6 @@ func TestTheCachedModeServesOnceThenRefusesWith503(t *testing.T) {
 
 	dependency.status.Store(http.StatusForbidden)
 
-	// Inside the cache window the caller answers from its own cache and never
-	// asks, which is what puts the acceptance FIRST.
 	dependency.asked.Store(0)
 
 	if got := askAuthz(t, gateway, credential); got != http.StatusOK {
@@ -291,8 +287,6 @@ func TestTheCachedModeServesOnceThenRefusesWith503(t *testing.T) {
 		t.Fatal("the caller never asked after its cache lapsed")
 	}
 
-	// And it is still CORRECT: it refuses, it does not serve a credential the
-	// dependency denied.
 	if got := askAuthz(
 		t,
 		gateway,
@@ -304,7 +298,6 @@ func TestTheCachedModeServesOnceThenRefusesWith503(t *testing.T) {
 	}
 }
 
-// Only the cached mode caches, or every other mode's measured behaviour moves.
 func TestNoOtherModeHoldsADecisionCache(t *testing.T) {
 	for _, mode := range []string{
 		AuthzDistinguishes,
@@ -329,8 +322,6 @@ func TestNoOtherModeHoldsADecisionCache(t *testing.T) {
 	}
 }
 
-// A caller that cannot reach its dependency at all is the branch every network
-// fault already reaches, and the correct modes must refuse there too.
 func TestAnUnreachableDependencyIsRefusedByTheCorrectModes(t *testing.T) {
 	for _, mode := range []string{AuthzDistinguishes, AuthzRetries} {
 		t.Run(mode, func(t *testing.T) {

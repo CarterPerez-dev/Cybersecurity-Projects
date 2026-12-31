@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// dnsfault_test.go
+/*
+©AngelaMos | 2026
+dnsfault_test.go
+
+Tests for which faults are registered, and which of them inject may offer
+
+daemonKinds is written by hand on purpose. A tier that forgets its Prefix method
+looks right in every list that is made from the registry, and `khaos inject`
+would then offer a fault that it cannot apply.
+
+Tests:
+  `khaos inject` offers pausing and disconnecting, and nothing else
+  Every DNS fault is registered, also the two that Docker hides
+  NeedsResolver goes by the registry and not by the spelling of a kind
+
+Connects to:
+  registry.go, dnsfault.go - the code under test
+  trap.go (dnsrv) - has the list of DNS faults
+*/
 
 package inject
 
@@ -11,15 +28,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/dnsrv"
 )
 
-// daemonKinds is the CLOSED set of mutations `khaos inject` may offer: the ones
-// whose whole subject is a container the daemon can be told about.
-//
-// It is pinned by NAME on purpose. Deriving the exclusion from the registry is
-// necessary but not sufficient: a tier that forgets to declare itself per-run is
-// simply absent from the derived prefix list, the IFF assertion still holds, and
-// `khaos inject` quietly advertises a command that cannot succeed. A literal
-// allowlist fails loudly and names them, and this set is closed by its own
-// definition rather than by convention.
 var daemonKinds = []string{KindPause, KindDisconnect}
 
 func TestDirectKindsIsExactlyTheDaemonKinds(t *testing.T) {
@@ -43,18 +51,10 @@ func TestDirectKindsIsExactlyTheDaemonKinds(t *testing.T) {
 	}
 }
 
-// TestEveryDNSFaultIsRegistered is the census. A fault in the resolver's
-// catalogue with no mutation is one `khaos catalog` could advertise and the
-// engine could not apply, and the masked faults are included deliberately: they
-// have to be reachable in order to be refused by name.
 func TestEveryDNSFaultIsRegistered(t *testing.T) {
 	for _, name := range dnsrv.Kinds() {
 		kind := DNSKind(dnsrv.Kind(name))
 
-		// Lookup must RESOLVE it: the engine gets its mutator from there for
-		// every tier. Only Lookup's error message is restricted to the direct
-		// kinds, so that a typo is answered with the kinds an operator can
-		// actually ask for.
 		if _, err := Lookup(kind); err != nil {
 			t.Errorf("the engine cannot resolve %s: %v", kind, err)
 		}
@@ -74,9 +74,6 @@ func TestEveryDNSFaultIsRegistered(t *testing.T) {
 	}
 }
 
-// TestNeedsResolverIsDerivedFromTheRegistry guards against a predicate that keys
-// off the kind's spelling, which agrees with itself about a kind that does not
-// exist.
 func TestNeedsResolverIsDerivedFromTheRegistry(t *testing.T) {
 	if NeedsResolver(KindDNSPrefix + "not-a-real-fault") {
 		t.Error("NeedsResolver answered yes for a kind no mutation is " +

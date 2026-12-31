@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// read.go
+/*
+©AngelaMos | 2026
+read.go
+
+Reads a run.json and checks that its events are still the ones of that run
+
+The record has the name of the events file and its SHA-256. khaos looks for that
+name only in the folder of the record, so a run.json from somebody else cannot
+make it open any other file. No test checks that.
+
+Connects to:
+  record.go - has the shape, and the highest version that khaos can read
+  write.go - writes both files
+  history.go, configuration.go (cli) - show a run, or repeat it
+*/
 
 package record
 

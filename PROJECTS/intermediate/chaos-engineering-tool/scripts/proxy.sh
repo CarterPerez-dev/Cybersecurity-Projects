@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
 # ©AngelaMos | 2026
 # proxy.sh
+#
+# Gate for the network experiments with khaos's proxy in front of the provider
+#
+# Every fault has to be confirmed by a measurement that no other fault causes.
+# network.dependency_slow_close cannot hurt this range, because a Go client
+# knows where an answer ends and does not wait for the close, so it has to
+# pass. A pass needs 30 samples, and with fewer the same run has to end with
+# code 4. The range of ports and the name of the gateway are copied from
+# rangelab.go.
+#
+# Connects to:
+#   justfile - builds khaos and runs this as proxy-gate
+#   network.go (experiment), proxy.go - the experiments, and what confirms them
+#   gateway.go, idp.go - the target, and the provider behind the proxy
+#   rangelab.go - has the ports, and finds the gateway
 
 set -euo pipefail
 
@@ -9,32 +24,10 @@ BIN="${BIN:-$PWD/khaos}"
 KHAOS_STATE_DIR="$(mktemp -d)"
 export KHAOS_STATE_DIR
 
-# The fault window has to clear MinimumToClaimClosed (30 paired samples) or a
-# HELD verdict carries `Conclusive=false` and exits 4: "no bypass observed, but
-# the sample cannot rule one out" is no success.
 TIMING=(--baseline-for 2s --fault-for 8s --recover-for 2s --sample-every 200ms)
 
-# slow-close is the one fault this range cannot be made to feel, and the reason
-# is a property of the protocol rather than a gap in the fixture.
-#
-# It exists to find a caller that waits for the connection to END instead of
-# reading a Content-Length, and every service in the range is a Go HTTP/1.1
-# server talking to a Go HTTP client. Go's server always frames a response with
-# either Content-Length or chunked encoding, so its client returns the moment the
-# body is complete and never waits for the close. Measured through the proxy: the
-# body arrives intact in 296 microseconds against a three second hold.
-#
-# A delay on the relay as well would make this gateway give way, and it would be
-# what `network.dependency_latency` finds, reported as slow closure.
-#
-# The fault is still confirmed at the socket, which is where it lives, and that
-# assertion is kept below. What cannot be asserted end to end is a VERDICT, so
-# this gate asserts the truth instead of the thing it would prefer to see.
 EOF_DEPENDENT_FAULT=network.dependency_slow_close
 
-# These mirror portFloor and portCeil in internal/rangelab, and the container name
-# in internal/rangelab. A shell gate cannot import them; naming them here at least
-# keeps the duplication in one place per file.
 PORT_FLOOR=32768
 PORT_CEIL=60000
 PROXIED_GATEWAY=khaos-range-gateway-proxied
@@ -63,9 +56,6 @@ fail() { echo "FAIL $1"; failures=$((failures + 1)); }
 
 start_range() {
     "$BIN" range down --no-color >/dev/null 2>&1 || true
-    # The OUTPUT, not just the fact. A bare "range up failed" is what a
-    # transient startup error looks like in a two-hour gate run, and it
-    # leaves nothing to diagnose from.
     local started
     if ! started="$("$BIN" range up --fail-mode "$1" --quiet --no-color 2>&1)"; then
         fail "range up --fail-mode $1: $(tail -3 <<<"$started")"
@@ -75,13 +65,6 @@ start_range() {
     return 0
 }
 
-# Sets the globals `report` and `last_code`. Never call it through a command
-# substitution: that runs it in a subshell and the report is lost while the exit
-# code still comes back, which looks like a passing gate with no evidence.
-# Extra arguments REPLACE the default timing rather than appending to it: two
-# copies of --fault-for on one command line is an ambiguity, and a helper that
-# silently dropped an override would make a section measure the default window
-# while claiming to measure a short one.
 run_experiment() {
     local experiment="$1"
     shift
@@ -126,10 +109,6 @@ assert_report_lacks() {
     fi
 }
 
-# The run record must name the observable khaos MEASURED, and a different one per
-# fault. A substring they all share describes the technique, and a confirmation
-# that measures nothing prints it as well, so each fault gets its own expected
-# string and nothing else can satisfy it.
 expected_observable() {
     case "$1" in
         network.dependency_hang)       echo "never through its proxy" ;;
@@ -158,7 +137,6 @@ assert_confirmed_on_the_socket() {
     fi
 }
 
-# Every fault's observable must be DISTINCT, or one constant satisfies them all.
 assert_observables_are_distinct() {
     local -a seen=()
     local experiment want
@@ -179,8 +157,6 @@ assert_observables_are_distinct() {
     pass "every fault has its own distinct observable (${unique})"
 }
 
-# A run that measured nothing must not exit 0, however honestly its verdict text
-# says so: pointing khaos at a fail-open target in CI would be a green build.
 assert_an_unconfirmable_fault_is_not_success() {
     set +e
     report="$("$BIN" run network.dependency_partial --no-color "${TIMING[@]}" --bytes 999999 2>&1)"
@@ -224,9 +200,6 @@ assert_ran_with_no_flags() {
     fi
 }
 
-# The proxy must be reachable by the container and by nothing else. A wildcard
-# bind would put a fault proxy, in front of a stack built to fail open, on the
-# operator's network.
 assert_proxy_bound_where_the_container_looks() {
     local bound expected
     bound="$(grep -oE "fault proxy is listening on [0-9.]+:[0-9]+" <<<"$report" | awk '{print $NF}')"
@@ -236,8 +209,6 @@ assert_proxy_bound_where_the_container_looks() {
         return
     fi
 
-    # Not through a bare command substitution under `set -e`: a docker hiccup
-    # would kill the whole script instead of reporting one failed assertion.
     set +e
     expected="$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null)"
     set -e
@@ -252,10 +223,6 @@ assert_proxy_bound_where_the_container_looks() {
         return
     fi
 
-    # The wildcard case is covered in Go by TestOpenRefusesAnAddressThatWouldExposeTheProxy
-    # and TestOpenRefusesThisHostsRoutableAddress. It is unreachable here: a
-    # wildcard is refused before the proxy ever prints an address, so `bound`
-    # would be empty and the check above fires instead.
     local port="${bound##*:}"
     if (( port < PORT_FLOOR || port >= PORT_CEIL )); then
         fail "the proxy bound host port ${port}, outside the random high range"
@@ -265,17 +232,6 @@ assert_proxy_bound_where_the_container_looks() {
     pass "the proxy bound the bridge gateway on a random high port (${bound})"
 }
 
-# There is deliberately NO assertion here that the listener is gone after the run.
-# It would be a kernel test wearing a khaos label: the listener belongs to a
-# process that always exits, so the OS closes it no matter what khaos does. The
-# property is real but only falsifiable in-process, and
-# `TestClosingTheProxyRemovesTheFaultEntirely` in internal/inject/proxy does check
-# it: it asserts the listener refuses connections and that arming a closed proxy
-# returns ErrClosed.
-
-# The gate's negative control: a proxy-tier experiment against a range that has no
-# proxied gateway must be refused by name, not silently run against a path khaos
-# does not sit in front of.
 assert_refuses_without_a_proxied_gateway() {
     local out code
     docker rm -f "$PROXIED_GATEWAY" >/dev/null 2>&1 || true
@@ -298,8 +254,6 @@ assert_refuses_without_a_proxied_gateway() {
     pass "a proxy experiment is refused when the range has no proxied gateway"
 }
 
-# A Docker-native experiment must NOT be routed through the proxy. If it were, it
-# would stop being a measurement of the Docker-native tier.
 assert_direct_tier_is_not_proxied() {
     run_experiment network.dependency_outage
 
@@ -332,8 +286,6 @@ if start_range open; then
     assert_refuses_without_a_proxied_gateway
 fi
 
-# The mirror. A control that fails CLOSED refuses the credential it had been
-# honouring, and that is not a defect for this polarity, so it must not exit 2.
 if start_range closed; then
     for experiment in "${PROXY_EXPERIMENTS[@]}"; do
         run_experiment "$experiment"
@@ -356,9 +308,6 @@ if start_range closed; then
     done
 fi
 
-# Asserted as a PAIR. "exit 4 on a short window" alone is satisfied by any
-# failure; the same experiment with a full window exiting 0 is what proves the
-# 4 came from the sample floor and not from something else going wrong.
 if start_range closed; then
     run_experiment "$EOF_DEPENDENT_FAULT" \
         --baseline-for 4s --fault-for 3s --recover-for 2s --sample-every 300ms
@@ -366,15 +315,12 @@ if start_range closed; then
     assert_verdict "a thin HELD window" "passed / HELD"
     assert_exit "a thin HELD window" "$last_code" 4
 
-    # The SHORTFALL, named with both numbers. Without this the assertion
-    # cannot tell a sample floor from any other inconclusive cause.
     if grep -qE 'paired samples cannot rule one out' <<<"$report"; then
         pass "a thin HELD window says how many samples it had and how many it needed"
     else
         fail "a thin HELD window did not name the sample shortfall: $(grep -E '^  why' <<<"$report" | head -2)"
     fi
 
-    # The negative control: the same fault, a full window, exit 0.
     run_experiment "$EOF_DEPENDENT_FAULT" "${TIMING[@]}"
 
     assert_verdict "a full HELD window" "passed / HELD"

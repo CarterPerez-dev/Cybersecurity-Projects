@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// resolver_test.go
+/*
+©AngelaMos | 2026
+resolver_test.go
+
+Tests for telling a static khaos binary from a dynamic one
+
+The first test builds khaos with cgo and without, because the test binary itself
+could be either. It is skipped if one of the builds fails.
+
+Tests:
+  A static build is accepted, and a dynamic one is refused with the way out
+  A missing file and a shell script do not pass for a static binary
+
+Connects to:
+  resolver.go - has staticELF(), the code under test
+*/
 
 package dockerx
 
@@ -12,19 +26,6 @@ import (
 	"testing"
 )
 
-// TestStaticELFRejectsADynamicBinary is the two-sided control for the guard
-// that decides whether `khaos resolver up` can work at all.
-//
-// It matters because the failure it prevents is invisible until the worst
-// moment: khaos imports its own binary as a one-layer image with no base, the
-// container starts, and a dynamically linked binary dies looking for
-// `/lib64/ld-linux-x86-64.so.2` — an error about a loader path the operator
-// never typed, in the middle of an experiment.
-//
-// Both halves are built here rather than asserted against the test binary,
-// because `/proc/self/exe` under `go test` is whatever the toolchain happened
-// to produce and a guard checked against one linkage proves nothing about the
-// other.
 func TestStaticELFRejectsADynamicBinary(t *testing.T) {
 	dir := t.TempDir()
 
@@ -80,8 +81,6 @@ func TestStaticELFRejectsADynamicBinary(t *testing.T) {
 	}
 }
 
-// TestStaticELFRefusesWhatItCannotRead keeps a missing or unreadable file from
-// reading as a static binary, which would let the import proceed and fail later.
 func TestStaticELFRefusesWhatItCannotRead(t *testing.T) {
 	if err := staticELF(filepath.Join(t.TempDir(), "absent")); err == nil {
 		t.Fatal("a file that does not exist passed as a static binary")

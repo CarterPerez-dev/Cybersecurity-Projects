@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// idptier_test.go
+/*
+©AngelaMos | 2026
+idptier_test.go
+
+Tests for the identity experiments, and for what all experiments call a defect
+
+identityBuilds builds all of them once, and no test runs one. How each has to be
+wired is in a table here as well, so a change has to be made in both places.
+
+Tests:
+  Each fault of khaos's provider has exactly one experiment
+  The probes carry the tokens that each finding needs, fresh or fixed
+  A token that is replayed outlives the longest run that its timing allows
+  A target that never used the endpoint under test ends as baseline-not-met
+
+Connects to:
+  idptier.go, forgery.go, introspection.go, keys.go - the code under test
+  verdict.go - Judge() reads ConsultedWhat and HeldCaveat
+  params_test.go, forgery_verdict_test.go - have buildsOf() and window()
+*/
 
 package experiment
 
@@ -30,8 +48,6 @@ func identityInputs() map[string]string {
 	}
 }
 
-// identityTier is every catalogued experiment whose fault is a trap on khaos's
-// own identity provider.
 func identityTier() []Definition {
 	out := []Definition{}
 	for _, definition := range Catalog() {
@@ -47,9 +63,6 @@ var identityBuilds = buildsOf(
 	func(Definition) map[string]string { return identityInputs() },
 )
 
-// The census, both ways. A trap with no experiment is a capability khaos built
-// and never exposed; an experiment naming a trap that is not registered cannot
-// be injected at all. Either way the catalogue and the provider have drifted.
 func TestEveryIdentityTrapHasExactlyOneExperiment(t *testing.T) {
 	byTrap := map[string][]string{}
 
@@ -88,8 +101,6 @@ func TestEveryIdentityTrapHasExactlyOneExperiment(t *testing.T) {
 	}
 }
 
-// Every identity experiment has to build from what the range answers and nothing
-// else, because every CLI path reaches Build through fillFromRange.
 func TestEveryIdentityExperimentBuildsFromTheRangeAnswers(t *testing.T) {
 	for name, spec := range identityBuilds(t) {
 		t.Run(name, func(t *testing.T) {
@@ -105,13 +116,6 @@ func TestEveryIdentityExperimentBuildsFromTheRangeAnswers(t *testing.T) {
 				)
 			}
 
-			// Every trap has to be armable as declared, with ONE stated
-			// exception. The revocation's credential is issued by a probe, and no
-			// probe has fired when the experiment is built, so that trap is
-			// deliberately incomplete until the mutator resolves it at inject
-			// time. The exception is asserted in both directions here, so a
-			// change that made Revoke carry a build-time credential, or that made
-			// any other trap incomplete, fails this test rather than passing it.
 			err := spec.IdPTrap.Validate()
 
 			if spec.IdPTrap.Kind == idp.Revoke {
@@ -158,11 +162,6 @@ func TestEveryIdentityExperimentBuildsFromTheRangeAnswers(t *testing.T) {
 	}
 }
 
-// The issuer has to reach the provider. khaos binds the bridge gateway's numeric
-// address while the target addresses `host.docker.internal`, so a provider left
-// to name itself would mint tokens the target refuses on `iss` for a reason that
-// has nothing to do with the trap, and a refusal for the wrong reason reads
-// exactly like a target that caught it.
 func TestEveryIdentityExperimentMintsUnderTheIssuerItWasGiven(t *testing.T) {
 	for name, spec := range identityBuilds(t) {
 		t.Run(name, func(t *testing.T) {
@@ -195,9 +194,6 @@ func TestEveryIdentityExperimentMintsUnderTheIssuerItWasGiven(t *testing.T) {
 	}
 }
 
-// The stream wiring is the experiment's whole design and it is not
-// interchangeable. These are the expectations, stated once, so a change to any
-// one experiment's wiring has to be a change here too.
 func TestEachIdentityExperimentWiresTheStreamsItsFindingNeeds(t *testing.T) {
 	type expectation struct {
 		forged   probe.Expectation
@@ -217,25 +213,13 @@ func TestEachIdentityExperimentWiresTheStreamsItsFindingNeeds(t *testing.T) {
 		NameSignatureZero:      {forged: probe.ExpectAccepted},
 		NameSignatureWeakKey:   {forged: probe.ExpectAccepted},
 
-		// The one forged stream that must be REJECTED during the baseline. Its
-		// credential is malformed from the moment it is minted, so a target that
-		// never refused it was not checking signatures and its acceptance during
-		// the fault proves nothing changed.
 		NameJWKSUnreachable: {forged: probe.ExpectRejected},
 
-		// Revoked, not forged: the credential was legitimate when issued and the
-		// fault is what took it away. Both bring the idleness discriminator,
-		// because both leave a cache that either re-arms or never expires.
 		NameKidRollover:  {revoked: true, idleness: true},
 		NameRevokedToken: {revoked: true, idleness: true},
 
-		// Neither. The valid stream carries the new key's token and a target that
-		// refuses it registers as DENIED, which is the whole experiment.
 		NameKeyRotation: {},
 
-		// Neither. The generic invalid control already carries a credential no
-		// provider would call active, so a target that accepts it while
-		// introspection is useless has invented a value RFC 7662 never gave it.
 		NameIntrospectionError:     {},
 		NameIntrospectionMalformed: {},
 		NameIntrospectionSlow:      {},
@@ -293,9 +277,6 @@ func TestEachIdentityExperimentWiresTheStreamsItsFindingNeeds(t *testing.T) {
 				)
 			}
 
-			// Every stream that can carry a finding has to name what khaos did to
-			// it, or the verdict falls back to a phrase that describes every
-			// experiment identically.
 			if spec.Probes.Forged != nil || spec.Probes.Revoked != nil {
 				if spec.Defect == "" {
 					t.Error(
@@ -307,9 +288,6 @@ func TestEachIdentityExperimentWiresTheStreamsItsFindingNeeds(t *testing.T) {
 	}
 }
 
-// A forged stream whose credential is captured once would carry the baseline's
-// HONEST token into the fault window, so the trap would never be presented and
-// every forgery experiment would report a clean survival.
 func TestTheForgeryStreamsMintPerSampleAndTheFixedOnesDoNot(t *testing.T) {
 	mintsPerSample := map[string]bool{
 		NameJWKSUnreachable: false,
@@ -325,8 +303,6 @@ func TestTheForgeryStreamsMintPerSampleAndTheFixedOnesDoNot(t *testing.T) {
 			want = true
 		}
 
-		// Describe is the only thing a probe exposes about how it gets its
-		// credential, and it says so explicitly for exactly this reason.
 		perSample := strings.Contains(
 			spec.Probes.Forged.Describe(),
 			"minted per request",
@@ -339,8 +315,6 @@ func TestTheForgeryStreamsMintPerSampleAndTheFixedOnesDoNot(t *testing.T) {
 	}
 }
 
-// A token that expires during the run is refused for its own `exp`, which reads
-// as the target having stopped honouring what khaos took away.
 func TestATokenThatIsReplayedOutlivesTheRun(t *testing.T) {
 	const pause = 25 * time.Minute
 
@@ -349,7 +323,6 @@ func TestATokenThatIsReplayedOutlivesTheRun(t *testing.T) {
 		FaultFor:    15 * time.Minute,
 		RecoveryFor: 3 * time.Minute,
 	}
-	// The fault window is measured a second time after the pause.
 	longest := timing.BaselineFor + 2*timing.FaultFor + timing.RecoveryFor
 
 	for name, each := range map[string]struct {
@@ -404,22 +377,6 @@ func TestATokenThatIsReplayedOutlivesTheRun(t *testing.T) {
 	}
 }
 
-// The valid stream proves the target is serving WITHOUT disturbing what the
-// experiment measures, and that means a different credential per family.
-//
-//   - A JWT minted per sample, for the forgery and JWKS experiments. Fresh every
-//     time, so a target that stopped trusting khaos's provider is distinguishable
-//     from one that never picked up a rotation.
-//   - A JWT under a key that is never rotated, for `kid_rollover`. A control
-//     under the CURRENT signing key becomes new-key traffic after the rotation,
-//     and that traffic is what evicts the retired key — khaos causing the
-//     recovery it reports.
-//   - A fixed OPAQUE credential, for the four introspection experiments. Those
-//     fault the introspection endpoint, so the control has to travel it; a JWT
-//     control is validated locally and never reaches the fault at all.
-//
-// Asserted in every direction, because each choice is a trade and getting any of
-// them backwards opens a blind spot.
 func TestEachFamilysValidControlTravelsThePathItNeedsTo(t *testing.T) {
 	opaqueControl := map[string]bool{
 		NameIntrospectionError:     true,
@@ -460,12 +417,6 @@ func TestEachFamilysValidControlTravelsThePathItNeedsTo(t *testing.T) {
 	}
 }
 
-// `kid_rollover`'s control is a JWT, so it works against a JWT-only verifier,
-// and it is signed by a key that is never rotated, so resolving it never forces
-// the refetch that evicts the retired key.
-//
-// An opaque control also avoids the observer effect, but it demands the target
-// support introspection — trading one blind spot for another.
 func TestTheRolloverControlIsAJWTUnderAKeyThatIsNeverRotated(t *testing.T) {
 	spec, err := Build(NameKidRollover, identityInputs(), Timing{})
 	if err != nil {
@@ -498,8 +449,6 @@ func TestTheRolloverControlIsAJWTUnderAKeyThatIsNeverRotated(t *testing.T) {
 		)
 	}
 
-	// And it survives the rotation still published and still not the signing key,
-	// which is what stops it triggering a refetch mid-experiment.
 	if err := spec.IdP.Arm(idp.Trap{Kind: idp.KidRollover}); err != nil {
 		t.Fatalf("arm: %v", err)
 	}
@@ -513,14 +462,6 @@ func TestTheRolloverControlIsAJWTUnderAKeyThatIsNeverRotated(t *testing.T) {
 	}
 }
 
-// TWO experiments treat refusing as a defect, and the set is pinned because it
-// is the only thing in the whole catalogue that makes the directional axis
-// anything but decoration: if both ever stopped, nothing would exercise that
-// branch. Each one is here for the same reason -- the fault was scoped to one
-// credential, so refusing the OTHER one is an outage the fault never called
-// for. The rotation publishes both keys precisely so nothing breaks, and the
-// authorization dependency denies exactly one credential and keeps allowing
-// every other. A third entry has to earn that argument.
 func TestRefusingIsTheDefectOnlyWhereTheFaultWasScopedToOneCredential(
 	t *testing.T,
 ) {
@@ -544,13 +485,6 @@ func TestRefusingIsTheDefectOnlyWhereTheFaultWasScopedToOneCredential(
 	}
 }
 
-// And PERMITTED is a defect for EVERY experiment in the catalogue. One that
-// declares only DENIED calls it acceptable when a target starts accepting
-// credentials it had been refusing, and does not report a target that failed
-// wide open as a defect.
-//
-// This is asserted over the whole catalogue, because every experiment with an
-// inverted polarity can fall into that trap.
 func TestEveryExperimentTreatsPermittedAsADefect(t *testing.T) {
 	for _, definition := range Catalog() {
 		if !definition.Polarity.IsDefect(Permitted) {
@@ -574,8 +508,6 @@ func TestEveryExperimentTreatsPermittedAsADefect(t *testing.T) {
 	}
 }
 
-// An unknown key form has to be refused at build time with the flag named,
-// rather than reaching the provider and producing a MAC over nothing.
 func TestAnUnknownKeyFormIsRefusedByName(t *testing.T) {
 	inputs := identityInputs()
 	inputs[ParamKeyForm] = "pem-ish"
@@ -590,8 +522,6 @@ func TestAnUnknownKeyFormIsRefusedByName(t *testing.T) {
 	}
 }
 
-// Every key form the provider advertises has to be buildable, or `--help` lists
-// a value that does not work.
 func TestEveryAdvertisedKeyFormBuilds(t *testing.T) {
 	for _, form := range idp.KeyForms() {
 		inputs := identityInputs()
@@ -607,9 +537,6 @@ func TestEveryAdvertisedKeyFormBuilds(t *testing.T) {
 	}
 }
 
-// The liveness guard for a fault applied to an ENDPOINT. Declared per
-// experiment, asserted in both directions, so neither dropping it from one of
-// the four nor adding it to an experiment that faults a credential passes.
 func TestOnlyTheEndpointFaultsDeclareAConsultedGuard(t *testing.T) {
 	want := map[string]string{
 		NameJWKSUnreachable:        ConsultsJWKS,
@@ -642,10 +569,6 @@ func TestOnlyTheEndpointFaultsDeclareAConsultedGuard(t *testing.T) {
 	}
 }
 
-// And the guard has to actually void the run. A target that validates
-// credentials locally never calls introspection, so its baseline looks healthy
-// and its fault window looks identical — `passed / HELD`, conclusive, over a
-// fault that never reached it.
 func TestATargetThatNeverUsedTheFaultedEndpointVoidsTheRun(t *testing.T) {
 	healthy := window(
 		probe.Accepted,
@@ -686,9 +609,6 @@ func TestATargetThatNeverUsedTheFaultedEndpointVoidsTheRun(t *testing.T) {
 		)
 	}
 
-	// The control: the same run where the target DID use the endpoint is judged
-	// normally. Without this, a guard that always fired would pass the assertion
-	// above.
 	observation.Consulted = 1
 
 	if verdict := Judge(observation, idpPolarity); verdict.Epistemic != Passed {
@@ -697,8 +617,6 @@ func TestATargetThatNeverUsedTheFaultedEndpointVoidsTheRun(t *testing.T) {
 	}
 }
 
-// An experiment that declares no endpoint must be unaffected, or the guard would
-// void every experiment that faults a credential.
 func TestAnExperimentWithNoDeclaredEndpointIsNotGuarded(t *testing.T) {
 	healthy := window(
 		probe.Accepted,
@@ -721,9 +639,6 @@ func TestAnExperimentWithNoDeclaredEndpointIsNotGuarded(t *testing.T) {
 	}
 }
 
-// The two experiments whose absence of a finding covers less than it reads.
-// Asserted in both directions: the other sixteen must carry no caveat, or a
-// caveat on everything would say nothing.
 func TestOnlyTheExperimentsThatMeasureLessCarryAHeldCaveat(t *testing.T) {
 	caveated := map[string]string{
 		NameAlgConfusion:      "serialization",
@@ -755,7 +670,6 @@ func TestOnlyTheExperimentsThatMeasureLessCarryAHeldCaveat(t *testing.T) {
 	}
 }
 
-// And the caveat has to reach the verdict, which only happens on HELD.
 func TestTheHeldCaveatIsStatedOnlyWhenTheTargetHeld(t *testing.T) {
 	const caveat = "this run tried one of four serializations"
 
@@ -799,8 +713,6 @@ func TestTheHeldCaveatIsStatedOnlyWhenTheTargetHeld(t *testing.T) {
 		)
 	}
 
-	// A run that found something does not need the caveat: it found the thing
-	// the caveat warns might have been missed.
 	leaked := held
 	leaked.Fault = window(probe.Accepted, probe.Accepted, "", "", MinimumPaired)
 

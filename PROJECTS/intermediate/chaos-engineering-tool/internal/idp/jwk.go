@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// jwk.go
+/*
+©AngelaMos | 2026
+jwk.go
+
+The public keys as the provider publishes them, and how they are read back
+
+RSAPublicKey() refuses an exponent below 3, because with e = 1 a signature is
+just the padded hash, and anyone can write that down. It refuses one that does
+not fit into an int32 as well, since a huge number could come out as 1.
+
+Key exports:
+  JWK, JWKSet - One key, and the set that the provider serves
+  ParseJWKSet, RSAPublicKey, ECPublicKey - Read a set, and the key in a JWK
+  ErrNoSuchKey - The key is not in the set, or khaos cannot use it
+
+Connects to:
+  key.go - has the private half
+  provider.go - PublishedSet() puts the set together
+  token.go - a Header can carry a JWK
+  observe.go, verifier.go (verifier) - verify signatures with these keys
+*/
 
 package idp
 
@@ -23,8 +42,6 @@ const (
 
 var ErrNoSuchKey = errors.New("that key is not in the published JWK Set")
 
-// JWK is the published form of one key. The `alg` member is deliberate:
-// RFC 8725 rule 2 says a verifier MUST cross-check it against the header.
 type JWK struct {
 	Kid string `json:"kid"`
 	Kty string `json:"kty"`
@@ -85,8 +102,6 @@ func joinKids(kids []string) string {
 	return out
 }
 
-// PublicJWK is the published form. It is a superset of the members the
-// thumbprint covers, so the two forms are built separately.
 func (k *Key) PublicJWK() JWK {
 	out := JWK{
 		Kid: k.ID,
@@ -112,10 +127,6 @@ func (k *Key) PublicJWK() JWK {
 	return out
 }
 
-// RSAPublicKey rebuilds a verifiable key from a published JWK. Both guards are
-// load-bearing: decodeBigInt("") yields zero with a nil error, and
-// big.Int.Int64 is undefined on overflow, where 2^64 + 1 truncates to e = 1,
-// the one exponent that makes the signature and the encoded message identical.
 func (j JWK) RSAPublicKey() (*rsa.PublicKey, error) {
 	if j.N == "" || j.E == "" {
 		return nil, fmt.Errorf(errIncompleteJWK, ErrNoSuchKey, j.Kid, "n and e")
@@ -139,7 +150,6 @@ func (j JWK) RSAPublicKey() (*rsa.PublicKey, error) {
 	return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
 }
 
-// ECPublicKey rebuilds an EC key, and refuses a curve khaos does not serve.
 func (j JWK) ECPublicKey() (*ecdsa.PublicKey, error) {
 	if j.Crv != curveP256 {
 		return nil, fmt.Errorf(
@@ -196,5 +206,4 @@ func bigFromBytes(raw []byte) *big.Int {
 	return new(big.Int).SetBytes(raw)
 }
 
-// UseSignature is RFC 7517's `use` value for a signing key.
 const UseSignature = useSignature

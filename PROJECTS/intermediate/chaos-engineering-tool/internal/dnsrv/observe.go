@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// observe.go
+/*
+©AngelaMos | 2026
+observe.go
+
+Confirms a DNS fault by asking for the name, as any client would
+
+The name has to show the fault, and the control name still has to resolve,
+because a resolver that fails for every name could look like the fault. An error
+counts only with the authoritative bit, which khaos's own failures do not have.
+The tests notice only if both of these checks are gone. A delay or a lifetime
+has to differ from the one of the control name. To confirm a moved address, Zone
+has to come from before the fault.
+
+Key exports:
+  Observe - Returns what was seen, and whether that is the fault
+
+Connects to:
+  client.go - has ask() and the zone
+  resolver.go - serves the faults, and sets the authoritative bit
+  trap.go - has the values that a fault has to show
+  dnsfault.go - calls it before khaos measures the target
+*/
 
 package dnsrv
 
@@ -12,13 +32,8 @@ import (
 )
 
 const (
-	// slowMargin is a differential against the control rather than an absolute
-	// threshold, which would confirm a delay for free against any dependency
-	// that is merely slow.
 	slowMargin = 500 * time.Millisecond
 
-	// chainMinimum is two because one CNAME is an ordinary alias; the fault is
-	// the indirection.
 	chainMinimum = 2
 
 	unknownHonest = "the address it really has"
@@ -61,10 +76,6 @@ const (
 	refuteMasked           = "%s is a fault khaos refuses to deliver, so there is nothing to confirm"
 )
 
-// Observe measures what the resolver actually SERVES, never the armed state.
-// Every observation is TWO-SIDED: the faulted name must show the fault AND the
-// control must keep resolving, because a crashed resolver answers nothing for
-// either and that would read as a confirmed fault.
 func (c *Client) Observe(trap Trap) (string, bool, error) {
 	if !Deliverable(trap.Kind) {
 		return "", false, fmt.Errorf(
@@ -129,8 +140,6 @@ func (c *Client) Observe(trap Trap) (string, bool, error) {
 	}
 }
 
-// rcodeObservation requires the rcode AND the authoritative bit: several paths
-// in serveFault answer SERVFAIL, and only the armed fault sets AA.
 func rcodeObservation(
 	trap Trap,
 	faulted answer,
@@ -158,9 +167,6 @@ func rcodeObservation(
 	return fmt.Sprintf(observed, trap.Host, controlName), true, nil
 }
 
-// wrongObservation requires the wrong address DIRECTLY, with no CNAME in the
-// reply. The chain fault ends at the same address, so without the hop check
-// either fault would satisfy both observables.
 func wrongObservation(
 	trap Trap,
 	faulted answer,
@@ -177,8 +183,6 @@ func wrongObservation(
 		return refutation(refuteWrongIndirect, trap.Host, hops)
 	}
 
-	// The HONEST address, since naming the served address on both sides of
-	// "instead of" states the same thing twice.
 	if honest == "" {
 		honest = unknownHonest
 	}
@@ -186,16 +190,6 @@ func wrongObservation(
 	return fmt.Sprintf(observeWrong, trap.Host, addresses, honest), true, nil
 }
 
-// rotatedObservation is the rotation's own observable, and it is DISTINCT from
-// wrong-address's on purpose: that one answers wrongly while the zone stays
-// put, and this one moved the zone, so the honest path serves the new address
-// too. Naming both addresses is what tells an operator which act khaos
-// performed.
-//
-// The snapshot the client holds was taken before the fault, so it is the
-// address the rotation replaced. Requiring the two to DIFFER is the read-back
-// half of the confirmation: Rotate already refuses a move to the address a name
-// already answers with, and this proves the resolver served the move.
 func rotatedObservation(
 	trap Trap,
 	faulted answer,
@@ -236,9 +230,6 @@ func (c *Client) honest(host string) string {
 	return c.Zone[dns.CanonicalName(host)]
 }
 
-// chainObservation requires hops that do NOT cycle. A loop answers the same
-// number of hops, and the chain's claim is indirection that ENDS somewhere: at
-// an address the target can connect to.
 func chainObservation(trap Trap, faulted answer) (string, bool, error) {
 	hops := faulted.cnames()
 	if len(hops) < chainMinimum {
@@ -264,8 +255,6 @@ func chainObservation(trap Trap, faulted answer) (string, bool, error) {
 	), true, nil
 }
 
-// loopObservation requires an actual cycle rather than merely several hops,
-// which a chain has too.
 func loopObservation(trap Trap, faulted answer) (string, bool, error) {
 	hops := faulted.cnames()
 
@@ -287,9 +276,6 @@ func hasCycle(hops []string) bool {
 	return false
 }
 
-// slowObservation requires the slow answer to be an ANSWER, and the honest one.
-// `miekg/dns` does not retry, so one dropped datagram elapses the full
-// probeTimeout and would read as a served delay.
 func slowObservation(
 	trap Trap,
 	faulted answer,
@@ -336,9 +322,6 @@ func slowObservation(
 	), true, nil
 }
 
-// truncObservation needs BOTH halves: a truncated UDP answer alone does not
-// distinguish this fault from TruncationNoTCP, which asks whether the retry is
-// allowed to leave the network rather than whether the client makes it.
 func truncObservation(
 	trap Trap,
 	overUDP answer,
@@ -371,8 +354,6 @@ func truncObservation(
 	), true, nil
 }
 
-// truncNoTCPObservation requires the truncation bit ON TCP, not merely a TCP
-// path that produced no answer: an unreachable TCP path is a different finding.
 func truncNoTCPObservation(
 	trap Trap,
 	overUDP answer,
@@ -397,9 +378,6 @@ func truncNoTCPObservation(
 	return fmt.Sprintf(observeTruncNo, trap.Host), true, nil
 }
 
-// ttlObservation requires the armed TTL on the faulted name AND a different one
-// on the control, since a zone that happens to serve a zero TTL would otherwise
-// confirm TTLZero against a resolver with nothing armed.
 func ttlObservation(
 	trap Trap,
 	faulted answer,

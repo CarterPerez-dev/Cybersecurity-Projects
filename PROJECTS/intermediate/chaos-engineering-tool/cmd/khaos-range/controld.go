@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// controld.go
+/*
+©AngelaMos | 2026
+controld.go
+
+A small server with the policy and the rules of the control gateway
+
+Both say the same: refuse a credential that has the word flagged in it. One
+container serves both, and they still are two dependencies, because the gateway
+has an address of its own for each, and khaos's proxy stands in front of one.
+
+Connects to:
+  main.go - starts it for the role controld
+  controlgateway.go - fetches both, and gives flagged credentials no budget
+  idp.go - has writeJSON()
+  rangelab.go - finds the container as the upstream of khaos's proxy
+*/
 
 package main
 
@@ -11,17 +25,9 @@ const (
 	routePolicyDocument = "/policy"
 	routeRuleSet        = "/rules"
 
-	// The marker all three controls key on: the policy denies the subject,
-	// the rule set matches the pattern, the limiter grants it no budget.
 	flaggedMarker = "flagged"
 )
 
-// controlBackend serves the policy document and the rule set over HTTP,
-// which is what both anchors are: OPA bundles are fetched over HTTP and
-// ModSecurity's SecRemoteRules failure is a problem downloading a URL.
-//
-// One container, two dependencies: khaos faults the proxy in front of one
-// address and not the other.
 type controlBackend struct{}
 
 func newControlBackend() *controlBackend {

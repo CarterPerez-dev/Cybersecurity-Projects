@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// unavailable_test.go
+/*
+©AngelaMos | 2026
+unavailable_test.go
+
+Tests for targets that answer 503, are down, or run as several instances
+
+A 503 is an answer that lets nobody in, so it counts as failing closed. 1000
+simulated fleets check each case of the README's table on several instances.
+
+Tests:
+  A 503 to everybody is DENIED, and a target that nobody reaches is CRASHED
+  Where carrying on is the defect, a target is cleared once it stops for good
+  A lost probe is counted, whichever credential it carried
+  A 503 is a refusal for a revoked credential too, also after the pause
+
+Connects to:
+  verdict.go - the code under test
+  open_end_test.go, shift_test.go - have amongHealthy(), byTurns() and shifted()
+  silence_test.go, verdict_test.go and others - use underFault() and inTurn()
+*/
 
 package experiment
 

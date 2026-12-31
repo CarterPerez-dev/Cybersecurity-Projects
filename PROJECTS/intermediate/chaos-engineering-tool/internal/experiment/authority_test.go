@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// authority_test.go
+/*
+©AngelaMos | 2026
+authority_test.go
+
+Tests for revoking a credential at an identity provider
+
+provider answers as RFC 7009 and RFC 7662 ask: it takes the token from the body
+of a POST, can insist on a client, and answers 200 even if it revoked nothing.
+knownClient and clientSecret contain characters that a header needs encoded.
+With plain ones, no test would notice that the encoding is missing.
+
+Tests:
+  The request is right for every kind of client, also below the path of a realm
+  A revocation that did not happen is an error that says what is wrong
+  The verdict says when khaos could not confirm the revocation
+  A secret without a client is refused, and no secret gets into the record
+
+Connects to:
+  authority.go, identity.go - the code under test
+  revocation_test.go - has authority, the gateway with a cache, and the tokens
+  delivery_test.go - has freeAddress()
+*/
 
 package experiment
 
@@ -16,16 +36,12 @@ import (
 const (
 	realm = "/realms/shop/protocol/openid-connect"
 
-	// Neither can go into an Authorization header the way it is written.
 	knownClient  = "khaos:operator"
 	clientSecret = "a/secret?with%&+"
 
 	loginRoute = "/login"
 )
 
-// provider answers as RFC 7009 and RFC 7662 ask an authorization server to: the
-// token comes in the body of a POST from a client it knows, and a token it
-// cannot revoke gets a 200 as well.
 type provider struct {
 	*authority
 	knows func(*http.Request) bool

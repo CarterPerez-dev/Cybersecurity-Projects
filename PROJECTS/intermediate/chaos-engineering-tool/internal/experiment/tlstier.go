@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// tlstier.go
+/*
+©AngelaMos | 2026
+tlstier.go
+
+Turns a tlsSpec from tls.go into an experiment with khaos's own authority
+
+khaos takes the place of the dependency and gets one thing about TLS wrong, such
+as a date, the chain or an answer about revocation. A target that carries on has
+accepted that, so a hold is the defect, except in tls.ca_swap. fallback() counts
+how often it asked elsewhere about a good certificate, because then carrying on
+was right. SetBase() has to come before khaos listens. Otherwise certificates
+name the address that khaos binds, not --authority-base, and no test notices.
+
+Key exports:
+  ParamAuthorityListen, ParamAuthorityTLS - Where khaos listens
+  ParamAuthorityBase - The URL at which the target reaches the first of them
+  ConsultsCRL, ConsultsOCSP - The two places to ask, as the verdict calls them
+
+Connects to:
+  tls.go - has the specs
+  authority.go, server.go, trap.go (pki) - the authority and its faults
+  experiment.go (cli) - starts the listeners
+*/
 
 package experiment
 
@@ -13,9 +34,6 @@ import (
 )
 
 const (
-	// Two parameters, not one: khaos binds the bridge gateway's address while the
-	// target addresses `host.docker.internal`, so a URL derived from khaos's own
-	// listener is unreachable from the target's network namespace.
 	ParamAuthorityListen = "authority-listen"
 	ParamAuthorityTLS    = "authority-tls"
 	ParamAuthorityBase   = "authority-base"
@@ -53,9 +71,6 @@ const (
 	hintCRL       = "A client may keep the list it already has until its nextUpdate, and doing so is not a defect. This run can measure such a target only if it drops that list while the fault is applied, for example because it is restarted"
 	hintOCSP      = "A client may keep a signed OCSP answer from before the fault until its nextUpdate, and then a responder that stops answering changes nothing for it. This run can measure such a target only if it drops that answer while the fault is applied"
 
-	// A property of the CHECK, not of any one language: no mainstream TLS stack
-	// checks revocation by default and Go's does not check it at all. One that
-	// does need not use both channels.
 	checksByCRL  = "revocation checking by CRL"
 	checksByOCSP = "revocation checking by OCSP"
 
@@ -64,8 +79,6 @@ const (
 	caveatNameNotAddress = "The certificate names --cert-host, so a target that asks for it by name is right to go on, and this run says nothing about one that dials an address. To measure that one, give the address it dials as --cert-host"
 )
 
-// tlsPolarity is the one polarity where HELD is a defect: carrying on unchanged
-// means the target ACCEPTED a certificate khaos broke. DENIED is the pass here.
 var tlsPolarity = Polarity{
 	Defects:   []Direction{Held, Permitted},
 	Rationale: "a target that carries on unchanged has accepted a certificate khaos deliberately broke, which means it will talk to anything presenting one; refusing the dependency and declining to serve is the correct outcome, and refusing it and then letting invalid credentials through is the worst",
@@ -103,9 +116,6 @@ var certWindowParam = Param{
 	Default: defaultCertWindow,
 }
 
-// Derived, not restated: the authority falls back to these same constants when
-// a trap carries no magnitude, and a default that drifts below pki.MinimumBits
-// would make every weak-key run fail validation instead of serving a fault.
 var certBitsParam = Param{
 	Name:    ParamCertBits,
 	Usage:   usageCertBits,
@@ -125,21 +135,14 @@ type tlsSpec struct {
 
 	polarity Polarity
 
-	// consults turns on the UNSUPPORTED reading: a target that never asked has no
-	// revocation check that could have failed.
 	consults   string
 	heldCaveat string
 
-	// keepsSessions is for the question of what a session from before the fault
-	// can still do. Everywhere else such a session would hide the fault.
 	keepsSessions bool
 
 	extra []Param
 }
 
-// delivery is what the target has to do for this fault to reach it. Most travel
-// in the handshake; the rest are in something the target fetches ABOUT the
-// certificate, and it may still hold a copy from before.
 func (s tlsSpec) delivery(
 	authority *pki.Authority,
 ) (what, hint string, count func() int64) {
@@ -156,16 +159,9 @@ func (s tlsSpec) delivery(
 	return deliversHandshake, hintHandshake, authority.Handshakes
 }
 
-// fallback is where else the target can get an answer about the certificate
-// while this fault is applied. The certificate is good in all of these, so a
-// target that goes there is right to carry on, and that includes one that went
-// there all along: it needs one good answer and has it.
 func (s tlsSpec) fallback(
 	authority *pki.Authority,
 ) (where string, count func() int64) {
-	// A list is about every certificate of its issuer until its nextUpdate, so
-	// one from before the fault still answers. An OCSP answer is about a single
-	// certificate, and khaos replaces that one along with the fault.
 	lists := func() int64 {
 		return authority.CRLFetchesBefore() + authority.CRLFetches()
 	}
@@ -197,9 +193,6 @@ func (s tlsSpec) fallback(
 	}
 }
 
-// insteadOf counts nothing for a target that never used what khaos broke. The
-// fault took nothing away from that one, so the run does not apply to it,
-// wherever else it asks.
 func insteadOf(broken, other func() int64) func() int64 {
 	return func() int64 {
 		if broken() == 0 {
@@ -244,8 +237,6 @@ func buildTLS(spec tlsSpec) func(*Params) (Shape, error) {
 			return Shape{}, err
 		}
 
-		// Pinned BEFORE anything binds, so the certificates khaos mints name a
-		// URL the target can actually reach.
 		authority.SetBase(params.Get(ParamAuthorityBase))
 
 		trap := pki.Trap{Kind: spec.trap, Host: host}
@@ -300,8 +291,6 @@ func buildTLS(spec tlsSpec) func(*Params) (Shape, error) {
 	}
 }
 
-// readMagnitude reads whichever parameter this experiment declared, since Params
-// refuses a read of a name it never declared.
 func readMagnitude(
 	params *Params,
 	spec tlsSpec,
@@ -334,15 +323,12 @@ func readMagnitude(
 			trap.Days = days
 
 		default:
-			// A parameter this tier does not read, which is legal: the shared
-			// set carries several.
 		}
 	}
 
 	return nil
 }
 
-// counting is for a counter khaos keeps itself, which is always readable.
 func counting(read func() int64) func() (int64, error) {
 	return func() (int64, error) { return read(), nil }
 }

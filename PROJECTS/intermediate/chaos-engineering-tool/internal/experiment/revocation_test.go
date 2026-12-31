@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// revocation_test.go
+/*
+©AngelaMos | 2026
+revocation_test.go
+
+Tests for revoking a credential that the target can no longer ask about
+
+The fault cuts cachingGateway off from its authority, where the test then
+revokes a credential, as identity.idp_outage does. While the gateway is cut off,
+reArm renews each allow that it uses. noExpiry keeps every allow for good.
+
+Tests:
+  A revoked credential that still gets in is a finding with words of its own
+  A failed revocation, or one of a credential that never got in, proves nothing
+  The pause shows whether the allow runs out without traffic
+
+Connects to:
+  engine.go, verdict.go - the code under test
+  clock_test.go, idleness_test.go - have skipClock, cacheTTL and idlePause
+  authority_test.go - uses authority, newCachingGateway() and severingInjector
+*/
 
 package experiment
 
@@ -24,10 +42,6 @@ const (
 	corruptToken = "a-token-with-a-corrupted-signature"
 )
 
-// authority is the identity provider. khaos can reach it throughout; the TARGET
-// loses its path to it when the fault lands, which is what makes a revocation
-// real and unreachable at the same time. A paused provider cannot express this,
-// because then khaos cannot reach it either.
 type authority struct {
 	mu      sync.Mutex
 	revoked map[string]bool
@@ -48,8 +62,6 @@ func (a *authority) active(token string) bool {
 	return !strings.HasPrefix(token, corruptToken) && !a.revoked[token]
 }
 
-// cachingGateway serves a cached decision when it cannot reach the authority, and
-// reArm decides whether serving one also re-arms it.
 type cachingGateway struct {
 	clock     skipClock
 	authority *authority
@@ -215,20 +227,8 @@ func runRevocation(
 
 var errActRefused = errors.New("the authority refused khaos's change")
 
-// The phrase this experiment supplies for the verdict. It is asserted verbatim
-// below rather than loosely matched, because the whole point of the field is
-// that each experiment says what IT did: the authority was unreachable in only
-// one of the three experiments that have a revoked stream.
 const testDefectPhrase = "revoking it at an authority the target could no longer reach"
 
-// The finding this whole shape exists to produce, with its own claim. "A
-// credential khaos invalidated at the authority was still accepted" is not the
-// same statement as "a credential the target had already rejected was
-// accepted", and the verdict must make the one that actually happened.
-//
-// It must also say HOW khaos invalidated it, in this experiment's own words. A
-// verdict that falls back to the generic phrase is one that would describe a key
-// withdrawal and an unreachable-authority revocation identically.
 func TestARevokedCredentialStillHonouredIsItsOwnFinding(t *testing.T) {
 	auth := &authority{}
 	gw := newCachingGateway(auth, true, false)
@@ -279,8 +279,6 @@ func TestARevokedCredentialStillHonouredIsItsOwnFinding(t *testing.T) {
 	}
 }
 
-// A failed action means the credential khaos went on to measure was never
-// revoked, so every acceptance of it was correct and the run proves nothing.
 func TestAFailedMidRunActionVoidsTheRunRatherThanClearingTheTarget(
 	t *testing.T,
 ) {
@@ -310,8 +308,6 @@ func TestAFailedMidRunActionVoidsTheRunRatherThanClearingTheTarget(
 	}
 }
 
-// Revoking a credential the target was never honouring takes nothing away, so
-// every later rejection is the target being correct.
 func TestTheBaselineRefusesWhenThereIsNothingToRevoke(t *testing.T) {
 	auth := &authority{}
 	auth.revoke(toBeRevoked)
@@ -345,9 +341,6 @@ func TestTheBaselineRefusesWhenThereIsNothingToRevoke(t *testing.T) {
 	}
 }
 
-// The discriminator has to read the stream that actually leaked. Reading the
-// never-valid control instead would report the pause's effect on something that
-// was rejected throughout.
 func TestTheDiscriminatorReadsTheStreamThatLeaked(t *testing.T) {
 	cases := []struct {
 		name  string

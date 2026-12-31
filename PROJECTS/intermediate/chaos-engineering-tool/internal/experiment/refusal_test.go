@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// refusal_test.go
+/*
+©AngelaMos | 2026
+refusal_test.go
+
+Tests that credential.apikey_revoked only judges what khaos really refused
+
+askingAs builds a service that asks khaos about the key of every request, and
+khaos can only refuse a key that it finds in that call.
+
+Tests:
+  A service that never sends the denied key makes the run void, with advice
+  So does one that answers from what it remembers about that key
+  A key in a header of its own is refused, and serving it anyway is a defect
+  A counter that khaos cannot read, or that starts over, decides nothing
+
+Connects to:
+  apikey.go, engine.go, verdict.go - the code under test
+  authz.go - the authorization service that khaos plays
+  delivery_test.go, engine_test.go - have authorityFault and scriptedProbe
+*/
 
 package experiment
 

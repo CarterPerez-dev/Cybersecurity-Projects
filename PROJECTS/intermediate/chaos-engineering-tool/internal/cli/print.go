@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// print.go
+/*
+©AngelaMos | 2026
+print.go
+
+The kinds of lines that the commands print: text, note, event, and fix
+
+say prints a sentence, note a dimmer one, event puts a colored mark in front,
+and fixLine says what to do about a refusal. reverting prints each fault as it
+is reverted, and what is not as it was before, such as a new address.
+
+Connects to:
+  inject.go, reclaim.go, rangecmd.go, experiment.go - print through these
+  targets.go - calls fixLine() for a refused container
+  session.go (run) - calls the Progress function that reverting() returns
+  render.go, palette.go - have the indents and the colors
+*/
 
 package cli
 

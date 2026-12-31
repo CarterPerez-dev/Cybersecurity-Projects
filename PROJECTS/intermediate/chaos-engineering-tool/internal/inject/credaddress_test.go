@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// credaddress_test.go
+/*
+©AngelaMos | 2026
+credaddress_test.go
+
+Tests that a revert after a crash calls the database at its current address
+
+Two listeners on loopback have the same port. One has the address from the
+journal, the other the one that the container has now, and each reports a call.
+Neither is a database, so the revert itself always fails.
+
+Tests:
+  A database that came back on another address is called there
+  A stopped one is not called, because its old address may belong to somebody
+
+Connects to:
+  credfault.go, credlifecycle.go - the code under test
+  disconnect_test.go - has connected(), pinnedTo() and apiID
+  daemon.go - stands in for Docker
+*/
 
 package inject
 

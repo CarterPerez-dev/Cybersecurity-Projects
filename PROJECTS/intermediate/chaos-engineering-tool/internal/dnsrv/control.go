@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// control.go
+/*
+©AngelaMos | 2026
+control.go
+
+The HTTP side of the resolver, through which khaos arms and lifts a fault
+
+The target is on the same network, so every route except /healthz wants a nonce,
+and a resolver that has none refuses them all. The target can read /healthz as
+well, so that one says nothing about the fault. A reply tells what is armed,
+which does not prove that a client gets it. An experiment moves an address with
+/arm, and only tests use /rotate.
+
+Key exports:
+  ServeControl, ControlAddr - Start listening, and say at which address
+  Health, Rotation - The reply of /healthz, and the request for /rotate
+  ControlPort, NonceHeader, NonceBytes - What it takes to send a request
+
+Connects to:
+  resolver.go - has Arm(), Disarm(), Rotate() and Stats(), which do the work
+  client.go - sends the requests
+  resolvercmd.go, resolver.go (khaos-range) - start it with the DNS server
+  resolver.go (dockerx) - builds the URL with ControlPort
+*/
 
 package dnsrv
 
@@ -13,13 +34,8 @@ import (
 )
 
 const (
-	// ControlPort listens INSIDE the resolver's container and is never
-	// published, so it cannot collide with anything on the operator's machine.
 	ControlPort = 9053
 
-	// NonceHeader authorises a control request. The resolver shares a network
-	// with the target, so the nonce is what stops the target arming or
-	// disarming khaos's own fault.
 	NonceHeader = "X-Khaos-Nonce"
 
 	NonceBytes = 16
@@ -46,16 +62,12 @@ var ErrControlServing = errors.New(
 	"that resolver's control surface is already serving",
 )
 
-// Health is what /healthz answers. It is deliberately NOT nonce-protected,
-// because khaos has to wait for the container to come up before it has read
-// the nonce out of it. It reports nothing about the armed fault.
 type Health struct {
 	OK       bool   `json:"ok"`
 	Upstream string `json:"upstream"`
 	Control  string `json:"control"`
 }
 
-// ServeControl binds the control surface and returns once it is accepting.
 func (r *Resolver) ServeControl(listen string) error {
 	if listen == "" {
 		listen = fmt.Sprintf(":%d", ControlPort)
@@ -90,8 +102,6 @@ func (r *Resolver) ServeControl(listen string) error {
 	r.controlAddr = listener.Addr().String()
 	r.mu.Unlock()
 
-	// The goroutine serves the LOCALS it was handed; reading them back off the
-	// struct would race a concurrent shutdown.
 	go func() {
 		_ = server.Serve(listener)
 	}()
@@ -99,8 +109,6 @@ func (r *Resolver) ServeControl(listen string) error {
 	return nil
 }
 
-// ControlAddr reports the address the control surface actually bound, which
-// matters when port 0 was requested.
 func (r *Resolver) ControlAddr() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -121,8 +129,6 @@ func (r *Resolver) shutdownControl() error {
 	return server.Close()
 }
 
-// guard refuses a request carrying the wrong nonce and counts the refusal, so
-// a target probing the surface shows up in the run record.
 func (r *Resolver) guard(
 	next func(http.ResponseWriter, *http.Request),
 ) func(http.ResponseWriter, *http.Request) {
@@ -154,9 +160,6 @@ func (r *Resolver) handleState(w http.ResponseWriter, _ *http.Request) {
 	r.writeJSON(w, r.Stats())
 }
 
-// handleRotate moves a name's address in the zone and echoes the state, whose
-// Zone map is read back rather than remembered -- so khaos's observable can name
-// the address the rotation replaced rather than the one it asked for.
 func (r *Resolver) handleRotate(w http.ResponseWriter, req *http.Request) {
 	var rotation Rotation
 
@@ -180,16 +183,11 @@ func (r *Resolver) handleRotate(w http.ResponseWriter, req *http.Request) {
 	r.writeJSON(w, stats)
 }
 
-// Rotation is one zone change, and it is a different request shape from a Trap
-// on purpose: arming a fault and moving the zone are different acts.
 type Rotation struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
 }
 
-// handleArm installs a fault and echoes the resulting state. The echo says
-// which branch was chosen, not what a target would receive, so it is never
-// what a fault is confirmed by.
 func (r *Resolver) handleArm(w http.ResponseWriter, req *http.Request) {
 	var trap Trap
 

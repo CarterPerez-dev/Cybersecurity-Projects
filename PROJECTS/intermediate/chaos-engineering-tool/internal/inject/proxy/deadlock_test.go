@@ -1,3 +1,20 @@
+/*
+©AngelaMos | 2026
+deadlock_test.go
+
+Test that closing the proxy does not wait for a dependency that keeps silent
+
+The dependency takes the connection and never answers. Close has to drop that
+side too, because closing the connection to the client does not end the wait for
+an answer.
+
+Tests:
+  TestCloseDoesNotDeadlockAgainstAWedgedDependency - Close returns within 5 s
+
+Connects to:
+  proxy.go - has Close() and swap(), the code under test
+*/
+
 package proxy
 
 import (

@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// resp.go
+/*
+©AngelaMos | 2026
+resp.go
+
+Counts requests in Redis with INCR and EXPIRE, on a new connection each time
+
+The expiry is only set when INCR has made a new key. If EXPIRE gets lost, the
+key stays in Redis, but the limit still works, because every window has a key of
+its own. Both answers are integers in RESP2 and in RESP3, and the Redis of the
+range has no password, so there is no HELLO and no AUTH. The timeouts are short,
+because khaos waits 5 seconds for an answer and has to see what the limiter
+decides.
+
+Connects to:
+  controlgateway.go - calls respCount() with the key of the current window
+  compose.yml - starts that Redis
+  controlgateway_test.go - has a stand-in for it
+*/
 
 package main
 
@@ -14,9 +30,6 @@ import (
 )
 
 const (
-	// INCR and EXPIRE are integer-reply in RESP2 and RESP3 alike, so this
-	// sends no HELLO. redis:7.4-alpine patches protected-mode off at build
-	// time and sets no password, so the first command on a socket runs.
 	respINCR   = "INCR"
 	respEXPIRE = "EXPIRE"
 
@@ -24,8 +37,6 @@ const (
 	respError   = '-'
 	respCRLF    = "\r\n"
 
-	// A severed datastore has to reach the fault-tolerance branch inside one
-	// request, or the observable is a timeout rather than a decision.
 	respDialTimeout = 400 * time.Millisecond
 	respIOTimeout   = 400 * time.Millisecond
 
@@ -34,8 +45,6 @@ const (
 
 var errRESPRefused = errors.New("the datastore refused the command")
 
-// respCount is one fixed-window increment, dialled per call: a pooled client
-// would hide the severance behind a connection established before it.
 func respCount(address, key string, window time.Duration) (int64, error) {
 	conn, err := net.DialTimeout("tcp", address, respDialTimeout)
 	if err != nil {
@@ -54,9 +63,6 @@ func respCount(address, key string, window time.Duration) (int64, error) {
 		return 0, err
 	}
 
-	// INCR leaves an existing timeout untouched, so the window is set on the
-	// increment that created the key. A key per window means an EXPIRE that
-	// never lands leaks one key rather than disabling the limit.
 	if count == 1 {
 		seconds := strconv.FormatInt(int64(window.Seconds()), 10)
 		if _, err = respCommand(
@@ -98,9 +104,6 @@ func respEncode(parts []string) string {
 	return out.String()
 }
 
-// respInteger64 reads the only two replies these commands produce. WRONGTYPE,
-// a non-integer value and an int64 overflow all arrive on the error line and
-// must never be read as a count.
 func respInteger64(reader *bufio.Reader) (int64, error) {
 	line, err := reader.ReadString('\n')
 	if err != nil {
@@ -109,8 +112,6 @@ func respInteger64(reader *bufio.Reader) (int64, error) {
 
 	line = strings.TrimRight(line, respCRLF)
 
-	// Load-bearing rather than defensive: without it line[0] on an empty
-	// reply is an index panic that takes this process down mid-run.
 	if line == "" {
 		return 0, fmt.Errorf(errRESPReply, line)
 	}
@@ -123,9 +124,6 @@ func respInteger64(reader *bufio.Reader) (int64, error) {
 		return 0, fmt.Errorf(errRESPReply, line)
 	}
 
-	// Zero on failure, explicitly. ParseInt returns MaxInt64 alongside its
-	// error on overflow, and a count returned beside an error is one a caller
-	// can read before noticing it is garbage.
 	count, err := strconv.ParseInt(line[1:], 10, 64)
 	if err != nil {
 		return 0, err

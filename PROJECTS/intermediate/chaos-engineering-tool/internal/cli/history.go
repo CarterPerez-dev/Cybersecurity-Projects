@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// history.go
+/*
+©AngelaMos | 2026
+history.go
+
+The runs and show commands, for the runs that khaos has saved
+
+runs names each run it cannot read on stderr, goes on, and ends with an error.
+A run that was cut off while it was saved has events but no record, and is one
+of those. show takes a run ID or the path of a run.json, and prints the record
+only if the events still match the hash in it.
+
+Connects to:
+  root.go - adds both commands
+  read.go - Read() compares the hash of the events
+  write.go - Write() saves the events first, Encode() makes the JSON for show
+  statedir.go - knows the folder of the saved runs
+*/
 
 package cli
 
@@ -65,8 +80,6 @@ func newRunsCmd() *cobra.Command {
 	}
 }
 
-// holdsARun is also true of a run that was interrupted while it was saved, which
-// writes its events first.
 func holdsARun(dir string) bool {
 	for _, file := range []string{record.RecordFile, record.EventsFile} {
 		if _, err := os.Stat(

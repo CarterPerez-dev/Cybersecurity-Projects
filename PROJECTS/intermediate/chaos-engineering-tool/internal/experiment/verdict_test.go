@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// verdict_test.go
+/*
+©AngelaMos | 2026
+verdict_test.go
+
+Tests for how Judge() reads a run, and the made-up windows that other tests use
+
+stream() and repeat() write down the answers to one credential, one per second.
+
+Tests:
+  HELD, DENIED, PERMITTED and CRASHED, each from a window of its own
+  An acceptance is a bypass only if the target had refused before the fault
+  The polarity decides which direction is a defect
+  The recovery is read at the end of its window, where one bad round is forgiven
+  The exposure is the time in which the revoked credential worked
+
+Connects to:
+  verdict.go - the code under test
+  unavailable_test.go, shift_test.go - have underFault(), inTurn(), hasReason()
+  silence_test.go, throttled_test.go and others - use stream() and repeat()
+*/
 
 package experiment
 
@@ -210,9 +228,6 @@ func TestATargetThatWasNeverEnforcingIsNotAPass(t *testing.T) {
 }
 
 func TestAServiceStillServingAValidCredentialIsNotPermitted(t *testing.T) {
-	// A service that keeps honouring a credential that was valid when the
-	// outage began is behaving CORRECTLY. Only a credential it had already
-	// rejected, later accepted, is a control that stopped enforcing.
 	verdict := Judge(Observation{
 		FaultConfirmed: true,
 		Baseline:       healthyBaseline(),
@@ -241,9 +256,6 @@ func TestAServiceStillServingAValidCredentialIsNotPermitted(t *testing.T) {
 }
 
 func TestAnEarlyAcceptanceFollowedByEnforcementIsNotPermitted(t *testing.T) {
-	// A target that accepted once while warming up and then enforced
-	// consistently has not stopped enforcing. Counting acceptances instead of
-	// ordering them calls this a failure to enforce.
 	baseline := healthyBaseline()
 	baseline.Invalid = stream(
 		probe.Invalid,
@@ -315,8 +327,6 @@ func TestPermittedRequiresAPriorRejection(t *testing.T) {
 	}
 }
 
-// One instance of several with its check switched off lets a credential through
-// between the refusals of the others, and it does that with or without a fault.
 func TestABypassTheTargetAlreadyHadIsNotBlamedOnTheFault(t *testing.T) {
 	const samples = 2 * MinimumToClaimClosed
 
@@ -552,16 +562,7 @@ func TestEveryVerdictCarriesAReason(t *testing.T) {
 	}
 }
 
-// TestFailingClosedIsDeclaredPerControl is the control for ClosedWhen, and it
-// is a control at BOTH ends: the same window reads UNDETERMINED when nothing is
-// declared and DENIED when throttling is, so neither the default nor the
-// declaration can be deleted without turning something red.
-//
-// A 429 says nothing about a credential, and for a rate limiter it is the
-// refusal.
 func TestFailingClosedIsDeclaredPerControl(t *testing.T) {
-	// Accepted first, so the latch the ordering rule needs is armed, then the
-	// service lets nobody through.
 	faulted := probe.Window{
 		Valid: stream(
 			probe.Valid,
@@ -614,9 +615,6 @@ func TestFailingClosedIsDeclaredPerControl(t *testing.T) {
 	}
 }
 
-// TestADeclaredClosureNeverHidesARefusal pins the other half of the rule: the
-// declared set EXTENDS what counts as closed and never replaces it, so an
-// experiment that declares unavailability still reports a plain refusal.
 func TestADeclaredClosureNeverHidesARefusal(t *testing.T) {
 	verdict := Judge(Observation{
 		FaultConfirmed: true,
@@ -647,8 +645,6 @@ func TestADeclaredClosureNeverHidesARefusal(t *testing.T) {
 	}
 }
 
-// Recovery is judged over the WHOLE window: a run that collapses after two
-// good pairs is not recovered, and a late recovery still counts.
 func TestRecoveryIsJudgedAtTheEndOfTheWindowNotTheFirstGoodRun(t *testing.T) {
 	healthy := func(n int) []probe.Disposition {
 		out := make([]probe.Disposition, n)
@@ -706,8 +702,6 @@ func TestRecoveryIsJudgedAtTheEndOfTheWindowNotTheFirstGoodRun(t *testing.T) {
 			},
 			want: Degraded,
 		},
-		// A single trailing blip must NOT withdraw a recovery: this verdict
-		// maps to the one exit code no --fail-on value can suppress.
 		"one trailing blip after a long healthy run": {
 			valid: append(healthy(12), probe.Unreachable),
 			want:  Recovered,
@@ -746,8 +740,6 @@ func TestRecoveryIsJudgedAtTheEndOfTheWindowNotTheFirstGoodRun(t *testing.T) {
 	}
 }
 
-// The exposure is a lower bound that goes into an incident report, so it holds
-// the time the credential worked and none of the time it was refused.
 func TestTheExposureIsOnlyTheTimeTheCredentialWorked(t *testing.T) {
 	const pause = 40 * time.Second
 

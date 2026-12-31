@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// signals_test.go
+/*
+©AngelaMos | 2026
+signals_test.go
+
+Tests for khaos as a process that a signal or its terminal brings to an end
+
+With KHAOS_TEST_RUNS_MAIN set, this test binary is khaos. The console is told
+not to ask where the cursor is, because it throws away what was typed before its
+terminal answers. The terminal is handled through SyscallConn. Fd() would make
+it block, so closing it would wait for the read that is going on, and the hangup
+would come late.
+
+Tests:
+  SIGINT, SIGTERM and SIGHUP revert a held fault and end khaos with code 10
+  Under nohup, a hangup does not stop khaos
+  khaos also reverts when nobody reads its output any more
+  Closing the terminal of a console reverts what it applied
+  Ctrl-C ends one command of the console, and SIGTERM an idle console
+
+Connects to:
+  main.go, shell.go - the code under test
+  daemon.go (dockertest) - stands in for Docker, with one container to break
+*/
 
 package main
 
@@ -39,13 +60,9 @@ const (
 	prompt = "khaos >"
 	ctrlC  = "\x03"
 
-	// Between keys the console asks its terminal where the cursor is, and it
-	// drops what was typed ahead of the answer.
 	noCursorQueries = "set cursor-position-probe off\n"
 )
 
-// TestMain lets a test start khaos itself, because what a signal does to it can
-// only be seen from outside the process that receives it.
 func TestMain(m *testing.M) {
 	if os.Getenv(actAsKhaos) != "" {
 		main()
@@ -91,8 +108,6 @@ func (s shop) paused() bool {
 	return there && found.State.Paused
 }
 
-// asked stays true once it is. A run puts back what it changed, and a test that
-// is held up for that long would never see it paused.
 func (s shop) asked(change string) func() bool {
 	return func() bool { return len(s.daemon.Calls("/"+change)) != 0 }
 }
@@ -221,8 +236,6 @@ func TestAHangupItsParentIgnoredDoesNotStopKhaos(t *testing.T) {
 	shop.assertRestored(t)
 }
 
-// `khaos ... 2>&1 | tee log` loses its reader to the same ctrl-c that stops
-// khaos, and `khaos ... | head` loses it in the middle of a run.
 func TestLosingTheReaderOfItsOutputDoesNotSkipTheRollback(t *testing.T) {
 	service := httptest.NewServer(http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
@@ -307,8 +320,6 @@ func pseudoTerminal(t *testing.T) (terminal, screen *os.File) {
 	return terminal, screen
 }
 
-// openConsole runs khaos on a terminal of its own, as the leader of the session
-// a hangup is sent to.
 func openConsole(t *testing.T, shop shop) *console {
 	t.Helper()
 
@@ -327,9 +338,6 @@ func openConsole(t *testing.T, shop shop) *console {
 	return out
 }
 
-// unlocked prepares the other end of a terminal and returns its number. It goes
-// through SyscallConn because Fd would put the file in blocking mode, and then
-// closing it waits for the read in progress and the hangup comes late.
 func unlocked(t *testing.T, terminal *os.File) int {
 	t.Helper()
 
@@ -388,8 +396,6 @@ func (c *console) await(t *testing.T, want string, from int) {
 	})
 }
 
-// types returns how much was on the screen before the line, so what follows can
-// be told from what was already there.
 func (c *console) types(line string) int {
 	from := len(c.text())
 	_, _ = io.WriteString(c.terminal, line+"\r")

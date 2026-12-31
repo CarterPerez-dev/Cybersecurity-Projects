@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// lock_unix_test.go
+/*
+©AngelaMos | 2026
+lock_unix_test.go
+
+Tests for the file locks, with a second process that holds one
+
+TestMain turns this test binary into that second process if envHolder is set. It
+takes the lock, says so on stdout and keeps it for 10 seconds.
+
+Tests:
+  A second Acquire is refused, and the error names the pid and what to do
+  The lock is free again after a release, and after its process was killed
+  Discard deletes only a file that nobody holds
+  A lock on a file that was deleted is not taken for the lock
+  The state directory gets mode 700, and the lock file 600
+
+Connects to:
+  lock_unix.go - the code under test
+*/
 
 package lock
 
@@ -120,8 +137,6 @@ func TestOnlyALockNobodyHoldsIsDiscarded(t *testing.T) {
 	}
 }
 
-// A lock on a file that has left its path excludes nobody, because the next
-// process makes a new file there and locks that.
 func TestALockTakenOnADiscardedFileIsNotTheLock(t *testing.T) {
 	path := lockPath(t)
 	overtaken, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, fileMode)

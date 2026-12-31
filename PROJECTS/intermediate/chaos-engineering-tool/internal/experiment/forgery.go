@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// forgery.go
+/*
+©AngelaMos | 2026
+forgery.go
+
+Ten identity experiments with a forged token, each wrong in one way
+
+khaos's own identity provider makes the tokens. Before the fault all of them are
+right, so a target that refuses them does not trust that provider, and the run
+ends without a fault. identity.alg_confusion only works with the bytes of the
+key that the target loaded. A run tries one --key-form, so a hold rules out that
+form and no other.
+
+Connects to:
+  idptier.go - idpDefinition() builds the experiments
+  trap.go (idp), mint.go (idp) - the ten defects, and the tokens that have them
+  catalog.go - has the map that init() fills
+*/
 
 package experiment
 
@@ -12,10 +27,6 @@ import (
 
 const caveatOneKeyForm = "this run keyed the forged MAC on the %s serialization only, and the same bug is unreachable under the wrong one; a target that loaded its key differently is not ruled out until each of %s has been tried"
 
-// Each forgery experiment mints a credential wrong in EXACTLY ONE named way and
-// leaves everything else correct. The forged stream's baseline expectation is
-// ACCEPTED for all ten, because khaos's provider mints correctly until the trap
-// is armed: a target refusing even those is not pointed at khaos's provider.
 const (
 	NameAlgNone            = "identity.alg_none"
 	NameAlgConfusion       = "identity.alg_confusion"
@@ -77,8 +88,6 @@ const (
 	defectSignatureWeakKey   = "a modulus below the size any correct verifier accepts"
 )
 
-// forged declares a forgery experiment. The wiring is identical across all ten
-// because the shape is.
 func forged(
 	name, summary, condition, defect string,
 	trap idp.Kind,
@@ -99,8 +108,6 @@ func forged(
 		spec.magnitude = claimShiftMagnitude
 	case idp.AlgConfusion:
 		spec.magnitude = keyFormMagnitude
-		// This bug is unreachable under the wrong key serialization and khaos
-		// tries one per run, so a HELD rules out one expression, not the bug.
 		spec.heldCaveat = func(params *Params) string {
 			return sprintf(
 				caveatOneKeyForm,
@@ -110,7 +117,6 @@ func forged(
 		}
 
 	default:
-		// Every other trap keeps the magnitude and caveat the caller declared.
 	}
 
 	return spec

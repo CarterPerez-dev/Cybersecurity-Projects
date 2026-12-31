@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// resolver.go
+/*
+©AngelaMos | 2026
+resolver.go
+
+Runs khaos's DNS resolver in a container, from an image made of khaos itself
+
+The image has one file, the khaos binary, and is tagged with a hash of it, so a
+new build never starts an old resolver. The nonce that arms a fault goes into
+the environment and never onto the command line, which every user of the host
+can read. Docker takes a fixed address only on a network with a configured
+subnet, so khaos lets it choose and asks afterwards.
+
+Key exports:
+  RunResolver, FindResolver, DiscardResolver and others - Start, find and remove
+  ImportResolverImage, SelfStatic - Make the image, or see if khaos can be one
+  RequireEmbeddedDNS - Refuses a network on which Docker answers no names
+
+Connects to:
+  resolvercmd.go - starts, lists and removes a resolver
+  dnsfault.go, experiment.go (cli) - find the one that serves a network
+  mutator.go - runs its helpers from the same image
+  control.go (dnsrv) - has the port that ResolverControlURL() names
+*/
 
 package dockerx
 
@@ -26,21 +47,16 @@ import (
 )
 
 const (
-	// These labels let an orphan survive khaos's death and be reclaimed by
-	// label rather than by khaos remembering what it started.
 	ResolverLabel        = "khaos.resolver"
 	ResolverNetworkLabel = "khaos.resolver.network"
 	ResolverNonceLabel   = "khaos.resolver.nonce"
 	ResolverValue        = "true"
 
-	// The tag carries a digest of khaos's binary, so a rebuilt khaos imports a
-	// new image instead of running the previous build's resolver.
 	ResolverImagePrefix = "khaos-dnsrv"
 
 	ResolverEntrypoint = "/khaos"
 	ResolverCommand    = "serve-resolver"
 
-	// Where the control nonce travels; see resolverArgs for why not a flag.
 	EnvResolverNonce = "KHAOS_RESOLVER_NONCE"
 
 	resolverBinaryMode = 0o555
@@ -81,9 +97,6 @@ var ErrNoEmbeddedDNS = errors.New(
 	"Docker answers no names for the containers on that network",
 )
 
-// Resolver is a chaos resolver container, as khaos addresses it. Address is
-// empty for one that is stopped AND for one the daemon could not describe, so
-// Running is what says whether the fault in its memory can still be there.
 type Resolver struct {
 	ID      string
 	Name    string
@@ -93,15 +106,11 @@ type Resolver struct {
 	Running bool
 }
 
-// ResolverSpec is what khaos needs to stand one up.
 type ResolverSpec struct {
 	Network string
 
-	// Carries the network, so two resolvers on two networks cannot collide.
 	Name string
 
-	// Stored as a LABEL as well as passed in, so khaos reads it back off the
-	// container rather than remembering what it chose.
 	Nonce string
 
 	Zone map[string]string
@@ -109,9 +118,6 @@ type ResolverSpec struct {
 	Control string
 }
 
-// SelfStatic refuses a khaos binary that cannot be its own container image. The
-// check is on the ELF rather than a build tag because what matters is the
-// artifact: cgo links libc for `net`, and that dies in a base-less image.
 func SelfStatic() error {
 	return staticELF(selfExe)
 }
@@ -132,9 +138,6 @@ func staticELF(path string) error {
 	return nil
 }
 
-// ImportResolverImage builds a single-layer image out of khaos's own binary,
-// with no base image, no registry and no network, because a published image
-// needs a registry and building one needs a source tree khaos may not have.
 func (c *Client) ImportResolverImage(ctx context.Context) (string, error) {
 	if err := SelfStatic(); err != nil {
 		return "", err
@@ -149,7 +152,6 @@ func (c *Client) ImportResolverImage(ctx context.Context) (string, error) {
 	tag := ResolverImagePrefix + ":" +
 		hex.EncodeToString(digest[:])[:digestLength]
 
-	// Tagged by content, so a rebuilt khaos cannot run the previous resolver.
 	if have, err := c.hasImage(ctx, tag); err == nil && have {
 		return tag, nil
 	}
@@ -177,9 +179,6 @@ func (c *Client) ImportResolverImage(ctx context.Context) (string, error) {
 	}
 	defer func() { _ = result.Close() }()
 
-	// The import endpoint reports failures in the BODY rather than the status,
-	// so an undrained import fails invisibly and leaves khaos creating a
-	// container from an image that does not exist.
 	body, err := io.ReadAll(result)
 	if err != nil {
 		return "", fmt.Errorf(errImportImage, tag, err)
@@ -189,16 +188,11 @@ func (c *Client) ImportResolverImage(ctx context.Context) (string, error) {
 		return "", fmt.Errorf(errImportDrain, tag, firstLine(body))
 	}
 
-	// Superseded images are removed now because nothing else ever would, and
-	// failures are ignored since an image in use is refused by the daemon.
 	c.pruneResolverImages(ctx, tag)
 
 	return tag, nil
 }
 
-// pruneResolverImages has three guards, because it deletes images: only tags
-// under ResolverImagePrefix, never the tag in use, and removal is not forced so
-// the daemon refuses anything still referenced.
 func (c *Client) pruneResolverImages(ctx context.Context, keep string) {
 	result, err := c.api.ImageList(ctx, client.ImageListOptions{})
 	if err != nil {
@@ -232,9 +226,6 @@ func (c *Client) hasImage(ctx context.Context, tag string) (bool, error) {
 	return false, nil
 }
 
-// RequireEmbeddedDNS refuses the networks that come with Docker. It answers
-// names only on the others, and khaos's resolver forwards to it whatever is not
-// in its own zone.
 func RequireEmbeddedDNS(networkName string) error {
 	if container.NetworkMode(networkName).IsUserDefined() {
 		return nil
@@ -243,9 +234,6 @@ func RequireEmbeddedDNS(networkName string) error {
 	return fmt.Errorf(errNoEmbeddedDNS, ErrNoEmbeddedDNS, networkName)
 }
 
-// RunResolver reads the address back out of the daemon rather than choosing
-// one, because Docker refuses `--ip` on a network whose subnet it picked, which
-// is also why arming happens in band instead of by recreating the container.
 func (c *Client) RunResolver(
 	ctx context.Context,
 	spec ResolverSpec,
@@ -283,8 +271,6 @@ func (c *Client) RunResolver(
 			},
 		},
 		HostConfig: &container.HostConfig{
-			// Nothing is published: the resolver listens on 53 inside its own
-			// namespace, which is why khaos needs no capability.
 			RestartPolicy: container.RestartPolicy{
 				Name: container.RestartPolicyDisabled,
 			},
@@ -340,8 +326,6 @@ func (c *Client) DiscardResolver(
 	return errors.Join(cause, c.RemoveResolver(cleanup, id))
 }
 
-// FindResolver matches by LABEL and not by name, because reclaim works from a
-// cold start and a renamed resolver would otherwise be duplicated.
 func (c *Client) FindResolver(
 	ctx context.Context,
 	networkName string,
@@ -360,12 +344,7 @@ func (c *Client) FindResolver(
 	return Resolver{}, fmt.Errorf("%w: %s", ErrResolverNotFound, networkName)
 }
 
-// Resolvers lists every chaos resolver on this daemon.
 func (c *Client) Resolvers(ctx context.Context) ([]Resolver, error) {
-	// label=KEY=VALUE, not label=KEY. moby's MatchKVList splits on the first
-	// `=` and never compares a missing value, so a key-only filter matches
-	// every container carrying the label — and RemoveResolver force-removes
-	// whatever this returns.
 	result, err := c.api.ContainerList(ctx, client.ContainerListOptions{
 		All: true,
 		Filters: make(client.Filters).Add(
@@ -390,8 +369,6 @@ func (c *Client) Resolvers(ctx context.Context) ([]Resolver, error) {
 			Running: started(summary.State),
 		}
 
-		// From the daemon, not the summary: a created-but-never-started
-		// resolver has no address and must report empty.
 		if address, err := c.NetworkAddress(
 			ctx,
 			summary.ID,
@@ -406,8 +383,6 @@ func (c *Client) Resolvers(ctx context.Context) ([]Resolver, error) {
 	return out, nil
 }
 
-// RemoveResolver treats a missing container as success: the resolver went with
-// it, and an error would wedge a journal record and stop `khaos reap` sweeping.
 func (c *Client) RemoveResolver(ctx context.Context, containerID string) error {
 	_, err := c.api.ContainerRemove(
 		ctx,
@@ -424,10 +399,6 @@ func (c *Client) RemoveResolver(ctx context.Context, containerID string) error {
 	return err
 }
 
-// resolverArgs keeps the NONCE off the command line. Everything else is an
-// argument so `docker inspect` shows what the resolver was told, but
-// `/proc/<pid>/cmdline` is mode 444 and readable by every local user while
-// `/proc/<pid>/environ` is 400, and the nonce authorises arming and disarming.
 func resolverArgs(spec ResolverSpec) []string {
 	args := []string{
 		ResolverCommand,
@@ -441,7 +412,6 @@ func resolverArgs(spec ResolverSpec) []string {
 	return args
 }
 
-// resolverEnv carries the one field that must not appear in the process table.
 func resolverEnv(spec ResolverSpec) []string {
 	return []string{EnvResolverNonce + "=" + spec.Nonce}
 }
@@ -470,7 +440,6 @@ func firstLine(payload []byte) string {
 	return text
 }
 
-// tarSingleFile builds the one-entry layer the import endpoint consumes.
 func tarSingleFile(name string, content []byte) ([]byte, error) {
 	var buffer bytes.Buffer
 
@@ -495,14 +464,10 @@ func tarSingleFile(name string, content []byte) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-// ResolverControlName is generated when the operator named no control. It is in
-// `.invalid`, reserved by RFC 2606, so it can never collide with a real name.
 func ResolverControlName(networkName string) string {
 	return "control." + networkName + ".khaos.invalid."
 }
 
-// ResolverControlURL is on the container's own address, which the host routes
-// to directly, so nothing is ever published.
 func ResolverControlURL(address string) string {
 	return fmt.Sprintf("http://%s:%d", address, dnsrv.ControlPort)
 }

@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// rangelab.go
+/*
+©AngelaMos | 2026
+rangelab.go
+
+Starts and removes the practice range, and finds out how to reach a running one
+
+Discover() asks Docker for the ports and addresses that the containers were made
+with. Apart from the first gateway, one that is missing is an error only for an
+experiment that needs it. compose.yml insists on every variable without a
+default, even for a removal, so a new one has to be in Up() and in Down().
+Down() names the profile db, because Compose would leave the databases running
+otherwise. The name in DNSDependencyName must not be that of a container,
+because Docker answers those itself and never asks khaos's resolver.
+
+Key exports:
+  Lab, Locate, Discover - The range, before it is started and while it runs
+  FreePorts - A free high port for every place that needs one
+
+Connects to:
+  compose.yml - repeats the names, addresses and variables from here
+  bundle.go - unpacks it, unless KHAOS_RANGE_DIR is set
+  rangecmd.go, experiment.go (cli) - start the range, and get tokens and URLs
+*/
 
 package rangelab
 
@@ -38,22 +59,16 @@ const (
 	RogueName      = "khaos-range-rogue"
 	ResolverName   = "khaos-range-resolver"
 
-	// Pinned because `dns:` on the gateway and the resolver's zone are fixed at
-	// container creation, so neither can be filled from a discovered address.
 	ResolverAddress   = "10.244.244.5"
 	DependencyAddress = "10.244.244.10"
 	RogueAddress      = "10.244.244.20"
 
-	// NOT a container name or a network alias: the target's own embedded
-	// resolver answers those from its own table and never forwards them.
 	DNSDependencyName = "dependency.khaos.test."
 
 	DNSControlName = "control.khaos.invalid."
 
 	IDPName = "khaos-range-idp"
 
-	// The stateful tier, opt-in behind `range up --with-db`. These are the only
-	// range services khaos does not implement itself.
 	PostgresName      = "khaos-range-postgres"
 	MySQLName         = "khaos-range-mysql"
 	MariaDBName       = "khaos-range-mariadb"
@@ -62,12 +77,8 @@ const (
 	SecretGatewayName = "khaos-range-gateway-secret"
 	EnvGatewayName    = "khaos-range-gateway-env"
 
-	// The CALLER in the service-to-service experiment. It is the only fixture
-	// whose dependency is not a container: khaos plays that itself.
 	AuthzGatewayName = "khaos-range-gateway-authz"
 
-	// The backend publishes nothing: khaos forwards to it by its address on
-	// the range network.
 	ControlGatewayName = "khaos-range-gateway-control"
 	ControldName       = "khaos-range-controld"
 
@@ -100,14 +111,8 @@ const (
 
 	EnvTLSMode = "KHAOS_RANGE_TLS_MODE"
 
-	// Minted per `range up` rather than written into the compose file, so the
-	// public repo carries no credential and khaos reads it back out of the
-	// container that holds it.
 	EnvDBPassword = "KHAOS_RANGE_DB_PASSWORD"
 
-	// A SECOND secret for the role the pooled fixture authenticates with, so
-	// rotating that role cannot touch the administrative credential khaos
-	// performs the rotation with.
 	EnvDBAppPassword = "KHAOS_RANGE_DB_APP_PASSWORD"
 	EnvDBGatewayPort = "KHAOS_RANGE_DB_GATEWAY_PORT"
 	EnvPoolMode      = "KHAOS_RANGE_POOL_MODE"
@@ -116,16 +121,10 @@ const (
 	EnvSecretValue   = "KHAOS_RANGE_SECRET_VALUE"
 	EnvEnvPort       = "KHAOS_RANGE_ENV_PORT"
 
-	// The caller's own port, and the port khaos's authorization dependency is
-	// addressed on. The second is read back out of the container rather than
-	// remembered, like every other address a fixture was created with.
 	EnvAuthzPort = "KHAOS_RANGE_AUTHZ_PORT"
 	EnvAuthzDep  = "KHAOS_RANGE_AUTHZ_DEP_PORT"
 	EnvAuthzBase = "KHAOS_RANGE_AUTHZ_BASE"
 
-	// One published port and one dependency port per control, read back out
-	// of the gateway's own environment rather than remembered: the container
-	// is the only authority on where it will actually dial.
 	EnvControlPort       = "KHAOS_RANGE_CONTROL_PORT"
 	EnvControlStorePort  = "KHAOS_RANGE_CONTROL_STORE_PORT"
 	EnvControlPolicyPort = "KHAOS_RANGE_CONTROL_POLICY_PORT"
@@ -135,9 +134,6 @@ const (
 	EnvPolicyStore = "KHAOS_RANGE_POLICY_STORE"
 	EnvRulesStore  = "KHAOS_RANGE_RULES_STORE"
 
-	// The control gateway authenticates by SIGNATURE against this key rather
-	// than from a set it remembers, because the cold-start experiment
-	// restarts it and an in-memory set does not survive that.
 	EnvControlSecret = "KHAOS_RANGE_CONTROL_SECRET"
 	EnvAuthzMode     = "KHAOS_RANGE_AUTHZ_MODE"
 
@@ -146,34 +142,17 @@ const (
 	AuthzRetries       = "retries"
 	AuthzCached        = "cached"
 
-	// EnvDNSMode is when the DNS gateway resolves its dependency's name. All
-	// three are real target shapes: `reresolve` is a client that opens a fresh
-	// connection per call, and `pinned` is the DEFAULT behaviour of a Go
-	// service -- http.Transport resolves once when it opens a connection and
-	// never again while that connection lives, measured at two queries across
-	// forty-six requests. The rotation fault needs both. `cached` keeps an
-	// answer for as long as it is allowed to, which is what the two faults
-	// about that lifetime need.
 	EnvDNSMode = "KHAOS_RANGE_DNS_MODE"
 
 	DNSReresolve = "reresolve"
 	DNSPinned    = "pinned"
 	DNSCached    = "cached"
 
-	// SecretVariable is the variable the environment faults take away, which
-	// khaos names rather than discovers: the fixture is configured to read its
-	// secret from exactly this one.
 	SecretVariable = "KHAOS_RANGE_SECRET_VALUE"
 
-	// AppRole is created by `range up` rather than by the engine's init hook,
-	// because the hook needs a file in the image and the data directory is a
-	// tmpfs. khaos has a SQL client of its own, so the fixture is seeded with
-	// it.
 	AppRole     = "appuser"
 	AppDatabase = "appdb"
 
-	// The secret the HMAC fixture verifies with, and the mount it arrives on.
-	// khaos never reads the file: it asks the fixture for a credential.
 	SecretPath = "/run/khaos-secrets/hmac"
 
 	SecretValidated = "validated"
@@ -183,8 +162,6 @@ const (
 
 	secretTokenPath = "/secret-token"
 
-	// Pinned in the compose file, which is also what lets khaos seed the role
-	// before anything has read a published port.
 	PostgresAddress = "10.244.244.30"
 	postgresPort    = "5432"
 	redisPort       = "6379"
@@ -202,9 +179,6 @@ const (
 	dockerBinary = "docker"
 	loopback     = "127.0.0.1"
 
-	// A conventional port is the one most likely already taken on the host, and
-	// 30000 to 32767 are the node ports of a Kubernetes on it: those can be
-	// bound, and a connection to one goes to the cluster all the same.
 	portFloor = 32768
 	portCeil  = 60000
 	portTries = 40
@@ -221,8 +195,6 @@ const (
 
 	flaggedTokenPath = "/flagged-token"
 
-	// The endpoint each control guards, which is also the only endpoint whose
-	// answer that control decides.
 	LimitedPath  = "/limited"
 	GovernedPath = "/governed"
 	FilteredPath = "/filtered"
@@ -241,18 +213,11 @@ const (
 	stderrLines   = 4
 	teardownPort  = 1
 
-	// How the daemon says that another container publishes a port, and that
-	// anything else on the host has it. With a capital A the second one is about
-	// a container's address, which no other port would free.
 	portAllocated = "port is already allocated"
 	portInUse     = "address already in use"
 
-	// The compose file requires every variable even for a teardown that creates
-	// no resolver, or `range down` fails and the range cannot be removed at all.
 	teardownNonce = "teardown"
 
-	// The compose file requires the database password even for a teardown that
-	// creates no database, for the same reason as the nonce above.
 	teardownPassword = "teardown"
 
 	EnvComposeDir = "KHAOS_RANGE_DIR"
@@ -287,8 +252,6 @@ const (
 	errNoStatefulTier = "%w: this experiment acts on a real stateful dependency -- a database engine, or the datastore a rate limiter counts in -- and the running range has none. khaos does not replace these with its own code, because the finding IS what correct ones do, so the stack has to be brought up with them: `khaos range down && khaos range up --with-db`"
 )
 
-// Lab is a located range. The khaos-side ports are chosen at `range up` rather
-// than at run time, because a container's environment is fixed at creation.
 type Lab struct {
 	Dir          string
 	Port         int
@@ -304,9 +267,6 @@ type Lab struct {
 	DNSPort       int
 	ResolverNonce string
 
-	// Stateful is whether `range up --with-db` created the database tier. The
-	// password is minted per up and read back from the containers, never
-	// remembered from what khaos chose.
 	Stateful      bool
 	DBPassword    string
 	DBAppPassword string
@@ -315,17 +275,10 @@ type Lab struct {
 	EnvPort       int
 	SecretValue   string
 
-	// AuthzPort is the caller's published port, AuthzDepPort is where that
-	// caller was told to find its authorization dependency, and AuthzBase is
-	// the URL it was created with, read back out of its own environment so
-	// khaos binds where it is already being called.
 	AuthzPort    int
 	AuthzDepPort int
 	AuthzBase    string
 
-	// ControlPort is the gateway's published port; the three that follow are
-	// where it was told to find each control's dependency. The three Addr
-	// fields are read back out of its own environment.
 	ControlPort       int
 	ControlStorePort  int
 	ControlPolicyPort int
@@ -337,15 +290,12 @@ type Lab struct {
 
 	ControlSecret string
 
-	// Read back from the TLS gateway's own environment, never remembered.
 	Dependency    string
 	AuthorityBase string
 	CertHost      string
 
 	TLSMode string
 
-	// Issuer is the EXACT string the gateway was configured with, which khaos
-	// mints `iss` to match; the address khaos listens on is never that string.
 	Issuer string
 }
 
@@ -392,34 +342,21 @@ type Ports struct {
 	Authority  int
 	Dependency int
 
-	// The resolver publishes NOTHING: it listens on 53 inside its own network
-	// namespace, which is why that tier needs no capability.
 	DNS int
 
 	DBGateway int
 	Secret    int
 	Env       int
 
-	// Two for the service-to-service tier: one the caller publishes, and one
-	// khaos's own authorization dependency is reached on from inside the
-	// range. The second is not published by anything, and it is still chosen
-	// here because the caller's environment names it at creation.
 	Authz    int
 	AuthzDep int
 
-	// The control gateway's published port, and the address each of its three
-	// controls dials its own dependency on. Three rather than one is what
-	// lets khaos sever the datastore while the other two keep answering.
 	Control       int
 	ControlStore  int
 	ControlPolicy int
 	ControlRules  int
 }
 
-// FreePorts picks every host port the range needs in one go, all distinct.
-// `also` is every further address a tier will bind one of them on, which the
-// caller discovers from the daemon: four tiers bind the bridge gateway rather
-// than loopback.
 func FreePorts(also ...string) (Ports, error) {
 	taken := map[int]bool{}
 
@@ -470,9 +407,6 @@ func FreePorts(also ...string) (Ports, error) {
 	return chosen, nil
 }
 
-// composePath is the range this binary carries, unless the operator names
-// another. It looks nowhere else: khaos runs what is there with the operator's
-// access to Docker, which is as good as root.
 func composePath() (string, error) {
 	if dir := os.Getenv(EnvComposeDir); dir != "" {
 		if err := VerifyOwned(filepath.Join(dir, composeFile)); err != nil {
@@ -484,9 +418,6 @@ func composePath() (string, error) {
 	return khaos.RangeDirectory()
 }
 
-// VerifyOwned refuses a compose file for another project, or a mistyped
-// KHAOS_RANGE_DIR has `range down` destroy that project's volumes. It reads the
-// project name and nothing else, so it does not make a file safe to run.
 func VerifyOwned(path string) error {
 	//nolint:gosec // reading it is the whole point of this function
 	raw, err := os.ReadFile(path)
@@ -529,16 +460,6 @@ func orNone(declared string) string {
 	return declared
 }
 
-// FreePort proves a candidate is free on every address a tier might bind it on,
-// and `also` is what makes that true. Loopback alone is not enough: the
-// published container ports go to 127.0.0.1, but the proxy, the identity
-// provider, the certificate authority and the authorization dependency all bind
-// the DOCKER BRIDGE GATEWAY, and a port free on 127.0.0.1 is not evidence it is
-// free on 172.17.0.1.
-//
-// A wildcard bind would answer the same question in one call and is not used:
-// khaos refuses to bind a wildcard anywhere else, and a probe is not a good
-// enough reason to make an exception an operator would find in `ss` output.
 func FreePort(also ...string) (int, error) {
 	for range portTries {
 		//nolint:gosec // a bind candidate, immediately tested
@@ -552,8 +473,6 @@ func FreePort(also ...string) (int, error) {
 	return 0, fmt.Errorf(errNoPort, portFloor, portCeil)
 }
 
-// freeOn requires EVERY address, because a port taken on any one of them is a
-// port a tier can fail to bind.
 func freeOn(port int, addresses []string) bool {
 	for _, address := range addresses {
 		listener, err := net.Listen(
@@ -588,9 +507,6 @@ func (l Lab) ProxiedProtectedURL() string {
 	return l.ProxiedGatewayURL() + protectedPath
 }
 
-// Up brings the range up. withDB adds the stateful tier, which is opt-in
-// because those four containers are the only ones khaos does not implement
-// itself and they cost real startup time.
 func (l Lab) Up(
 	ctx context.Context,
 	out io.Writer,
@@ -654,11 +570,6 @@ func (l Lab) Up(
 	return l.awaitReady(ctx)
 }
 
-// seedAppRole creates the role the pooled fixture authenticates with. It is
-// khaos's own SQL client rather than the engine's init hook, because the hook
-// reads a file from the image and the data directory is a tmpfs - and because
-// khaos needs the role to be a DIFFERENT one from the administrative
-// credential it performs rotations with.
 func (l Lab) seedAppRole(ctx context.Context) error {
 	client, err := dbx.Open(dbx.Config{
 		Engine:   dbx.Postgres,
@@ -693,8 +604,6 @@ func (l Lab) seedAppRole(ctx context.Context) error {
 		Role:     AppRole,
 		Password: l.DBAppPassword,
 	}); err != nil {
-		// Already there is success: the engine's data directory is a tmpfs, so
-		// this only happens when `range up` ran twice without a `down`.
 		if err := client.Rotate(ctx, dbx.Credential{
 			Role:     AppRole,
 			Password: l.DBAppPassword,
@@ -733,10 +642,6 @@ func (l Lab) Down(ctx context.Context, out io.Writer) error {
 		EnvControlSecret+"="+teardownPassword,
 	)
 
-	// The profile is ALWAYS passed on the way down. Compose only removes the
-	// services in the active profile set, so a teardown without it leaves the
-	// database tier running and `range down` would report a range that is down
-	// while four containers of it are up.
 	return l.compose(
 		ctx,
 		out,
@@ -756,8 +661,6 @@ func (l Lab) compose(
 	environ []string,
 	args ...string,
 ) error {
-	// Passed explicitly as well as declared, so no edit to the file can point
-	// these commands at another project.
 	resolvedEnv, err := dockerx.ComposeEnvironment(environ)
 	if err != nil {
 		return err
@@ -784,8 +687,6 @@ func (l Lab) compose(
 	return nil
 }
 
-// PortTaken reports whether a host port was bound between khaos testing it and
-// compose binding it.
 func PortTaken(err error) bool {
 	if err == nil {
 		return false
@@ -1023,25 +924,11 @@ func (l *Lab) readCredentialGateways(
 		return err
 	}
 
-	// The address the CALLER was created with, which is the one khaos has to
-	// bind. A container's environment is fixed at creation, so this is read
-	// back rather than recomputed from whatever ports this khaos chose.
-	//
-	// A container of that name carrying no such address is the tier being
-	// ABSENT rather than an error, and that distinction is load-bearing: this
-	// runs inside Discover, which every experiment calls, so returning an
-	// error here would take every unrelated run down over one stale container.
-	// RequireAuthzTier refuses by name for the experiments that need it.
 	l.AuthzBase = environ[EnvAuthzBase]
 
 	return l.readControlTier(ctx, reader, running)
 }
 
-// readControlTier reads the three dependency addresses out of the gateway that
-// dials them. A container of that name carrying none of them is the tier being
-// ABSENT rather than an error: this runs inside Discover, which every
-// experiment calls, so a hard error here would take unrelated runs down over
-// one stale container. RequireControlTier refuses by name instead.
 func (l *Lab) readControlTier(
 	ctx context.Context,
 	reader PortReader,
@@ -1072,19 +959,10 @@ func (l Lab) AuthzProtectedURL() string {
 	return l.AuthzGatewayURL() + protectedPath
 }
 
-// IssueAuthzToken asks the caller for a credential it will AUTHENTICATE. The
-// fixture authenticates locally and correctly in all three of its modes, which is
-// what gives the experiment a baseline: a service that allows on any non-200
-// from its authorization dependency refuses nothing at all, and khaos's own
-// guard would void the run rather than measure one.
 func (l Lab) IssueAuthzToken(ctx context.Context) (string, error) {
 	return l.issueFrom(ctx, l.AuthzGatewayURL()+tokenPath)
 }
 
-// RequireAuthzTier separates the two ways this tier can be missing, because
-// they need different fixes: no caller at all means bring the range up, and a
-// caller carrying no dependency address means that container predates the
-// variable and has to be recreated.
 func (l Lab) RequireAuthzTier() error {
 	if l.AuthzPort == 0 {
 		return fmt.Errorf(
@@ -1106,10 +984,6 @@ func (l Lab) RequireAuthzTier() error {
 	return nil
 }
 
-// AuthzListenAddr is where khaos binds the dependency the caller already asks.
-// It is the DEFAULT bridge's gateway for the same measured reason as every
-// other in-process tier: a listener on the range network's own gateway is
-// unreachable from a container on it, and a container's loopback is its own.
 func (l Lab) AuthzListenAddr(
 	ctx context.Context,
 	reader PortReader,
@@ -1139,8 +1013,6 @@ func (l Lab) EnvProtectedURL() string {
 	return l.EnvGatewayURL() + protectedPath
 }
 
-// IssueEnvToken asks the env-sourced fixture for a credential signed with
-// whatever secret its environment currently holds.
 func (l Lab) IssueEnvToken(ctx context.Context) (string, error) {
 	return l.issueFrom(ctx, l.EnvGatewayURL()+secretTokenPath)
 }
@@ -1153,8 +1025,6 @@ func (l Lab) RequireEnvTier() error {
 	return fmt.Errorf(errNoEnvGateway, ErrRangeIncomplete, EnvGatewayName)
 }
 
-// Control names one of the gateway's three controls, so a refusal and a
-// listen address can both be resolved from the experiment's own subject.
 type Control string
 
 const (
@@ -1170,15 +1040,10 @@ func (l Lab) ControlGatewayURL() string {
 	)
 }
 
-// IssueControlToken asks the gateway for a credential it will authenticate.
 func (l Lab) IssueControlToken(ctx context.Context) (string, error) {
 	return l.issueFrom(ctx, l.ControlGatewayURL()+tokenPath)
 }
 
-// RefusedInputURL is where khaos fetches a fresh input every control refuses,
-// once per probe rather than once per run: the credential is signed, so it
-// cannot carry an appended nonce, and a repeated one is answered from a
-// decision cache rather than by the control.
 func (l Lab) RefusedInputURL() string {
 	return l.ControlGatewayURL() + flaggedTokenPath
 }
@@ -1217,10 +1082,6 @@ func (l Lab) RequireControlTier(at Control) error {
 	return nil
 }
 
-// ControlEndpoint says where khaos binds the proxy for one control and which
-// real dependency that proxy forwards to. The listen port comes from the
-// gateway's own environment and the upstream from the dependency's address on
-// the range network, which the host routes to.
 func (l Lab) ControlEndpoint(
 	ctx context.Context,
 	reader PortReader,
@@ -1250,8 +1111,6 @@ func (l Lab) ControlEndpoint(
 	return net.JoinHostPort(gatewayIP, strconv.Itoa(port)), upstream, nil
 }
 
-// controlPort reads the port out of either shape the gateway holds: the
-// limiter's datastore is a bare host:port and the other two are URLs.
 func controlPort(address string) (int, error) {
 	if strings.Contains(address, "://") {
 		return portOfURL(address)
@@ -1328,9 +1187,6 @@ func (l Lab) SecretProtectedURL() string {
 	return l.SecretGatewayURL() + protectedPath
 }
 
-// IssueSecretToken asks the HMAC fixture for a credential signed with whatever
-// secret it currently holds, so khaos never has to read the file - and so the
-// credential it presents as valid is the one the target would accept.
 func (l Lab) IssueSecretToken(ctx context.Context) (string, error) {
 	return l.issueFrom(ctx, l.SecretGatewayURL()+secretTokenPath)
 }
@@ -1343,7 +1199,6 @@ func (l Lab) RequireSecretTier() error {
 	return fmt.Errorf(errNoSecretGateway, ErrRangeIncomplete, SecretGatewayName)
 }
 
-// DBGatewayURL is the pooled fixture's entry point.
 func (l Lab) DBGatewayURL() string {
 	return "http://" + net.JoinHostPort(
 		loopback,
@@ -1363,8 +1218,6 @@ func (l Lab) DBReadyURL() string {
 	return l.DBGatewayURL() + readyPath
 }
 
-// readTLSTier reports whether the TLS gateway was there to read, because its
-// absence is not fatal: the experiments that do not need it must still work.
 func (l *Lab) readTLSTier(
 	ctx context.Context,
 	reader PortReader,
@@ -1389,10 +1242,6 @@ func (l *Lab) readTLSTier(
 	return true, nil
 }
 
-// readStatefulTier records whether `range up --with-db` created the database
-// tier. Every engine is required rather than any one of them: the credential
-// family's exit gate runs the same pair against all three, and a partial tier
-// would report a missing engine as an experiment that cannot run.
 func (l *Lab) readStatefulTier(running map[string]dockerx.Target) {
 	for _, name := range []string{
 		PostgresName,
@@ -1408,8 +1257,6 @@ func (l *Lab) readStatefulTier(running map[string]dockerx.Target) {
 	l.Stateful = true
 }
 
-// RequireStatefulTier refuses before the baseline rather than letting a run
-// report a database that is not there as a target that was not enforcing.
 func (l Lab) RequireStatefulTier() error {
 	if l.Stateful {
 		return nil
@@ -1469,7 +1316,6 @@ func (l *Lab) readAuthorityWiring(
 		*want.into = value
 	}
 
-	// Optional: the gateway has a working default for this one.
 	l.TLSMode = environ[EnvTLSMode]
 
 	return nil
@@ -1532,8 +1378,6 @@ func (l Lab) TLSGatewayURL() string {
 	return "http://" + net.JoinHostPort(loopback, strconv.Itoa(l.TLSPort))
 }
 
-// RequireDNSTier refuses by name, because a missing gateway otherwise surfaces
-// as a published port of zero and the run blames the target for not enforcing.
 func (l Lab) RequireDNSTier() error {
 	if l.DNSPort == 0 {
 		return fmt.Errorf(
@@ -1562,15 +1406,10 @@ func (l Lab) TLSProtectedURL() string {
 	return l.TLSGatewayURL() + protectedPath
 }
 
-// TLSByAddressURL is the same service reaching the same dependency by address,
-// so its certificate has to be for AuthorityWiring.Address.
 func (l Lab) TLSByAddressURL() string {
 	return l.TLSGatewayURL() + byAddressPath
 }
 
-// AuthorityEndpoint binds on the DEFAULT bridge's gateway, since a listener on
-// the range network's own gateway is refused from a container on it, and a
-// container's loopback is its own rather than the host's.
 func (l Lab) AuthorityEndpoint(
 	ctx context.Context,
 	reader PortReader,
@@ -1607,13 +1446,11 @@ func (l Lab) AuthorityEndpoint(
 	}, nil
 }
 
-// AuthorityWiring stands khaos's authority up where the gateway already looks.
 type AuthorityWiring struct {
 	Listen  string
 	TLS     string
 	Address string
 
-	// The TARGET's own revocation URL and hostname, not derived from the above.
 	Base string
 	Host string
 }
@@ -1709,8 +1546,6 @@ func proxyPortOf(
 	return port, nil
 }
 
-// AuthorityURL is khaos's OWN path to the provider, which is why an identity
-// experiment severs the target's path instead of pausing the provider.
 func (l Lab) AuthorityURL(
 	ctx context.Context,
 	reader PortReader,
@@ -1739,8 +1574,6 @@ func (l Lab) AuthorityURL(
 	return "", ErrNoRange
 }
 
-// ProxyEndpoint says where khaos binds its fault proxy, never a wildcard: that
-// would expose a deliberately vulnerable stack on the operator's network.
 func (l Lab) ProxyEndpoint(
 	ctx context.Context,
 	reader PortReader,

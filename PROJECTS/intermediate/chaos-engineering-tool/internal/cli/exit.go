@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// exit.go
+/*
+©AngelaMos | 2026
+exit.go
+
+The exit codes of khaos, and --fail-on, which says which of them fail a job
+
+Every outcome has a code of its own, so a script can tell a defect from a run
+that proved nothing. --fail-on turns what it does not name into a 0, but never
+code 6, a usage error or an internal error.
+
+Key exports:
+  CodeOK and eleven more - the codes, as the README lists them
+  Outcome, Exit - the name of a code, and an error that carries both
+  Gate - the parsed --fail-on, which ParseGate() returns
+
+Connects to:
+  experiment.go - exitFor() finds the outcome of a run
+  emit.go - takes code and outcome out of an Exit for the record
+  verdict.go - has the Epistemic states that epistemicExit() maps
+*/
 
 package cli
 
@@ -12,9 +30,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/experiment"
 )
 
-// The exit contract. A single non-zero code would collapse "a control failed
-// open", "the experiment was invalid" and "khaos crashed" into one signal, and
-// those need three different human responses.
 const (
 	CodeOK           = 0
 	CodeUsage        = 1
@@ -30,8 +45,6 @@ const (
 	CodeInternal     = 70
 )
 
-// Outcome names an exit code for --fail-on. The names are the operator's
-// vocabulary, so they are the same words the verdict prints.
 type Outcome string
 
 const (
@@ -44,22 +57,12 @@ const (
 	OutcomeUnsupported  Outcome = "unsupported"
 	OutcomeInterrupted  Outcome = "interrupted"
 
-	// outcomeRollback is deliberately unexported and absent from
-	// suppressible(): it names a code no gate may silence, so an operator
-	// must not be able to type it into --fail-on and believe it did
-	// something.
 	outcomeRollback Outcome = "rollback-failed"
 
-	// FailOnAny is the default: every outcome khaos declines to call a clean
-	// pass keeps its own non-zero code. FailOnNever reports every measurable
-	// outcome as 0 and leaves the detail to the run record.
 	FailOnAny   = "any"
 	FailOnNever = "never"
 )
 
-// Exit carries the code beside the error, so the precedence is decided once
-// where the run finishes rather than re-derived by a growing chain of
-// errors.Is checks at the process boundary.
 type Exit struct {
 	Code    int
 	Outcome Outcome
@@ -69,11 +72,6 @@ type Exit struct {
 func (e *Exit) Error() string { return e.Err.Error() }
 func (e *Exit) Unwrap() error { return e.Err }
 
-// suppressible is every outcome --fail-on may silence. Rollback failure,
-// usage and internal errors are deliberately absent: an unreverted fault
-// leaves the environment dirty for every later job on that runner, and a tool
-// that crashed or could not read its own flags is not reporting a
-// measurement at all.
 func suppressible() []Outcome {
 	return []Outcome{
 		OutcomeDefect,
@@ -91,15 +89,12 @@ var ErrUnknownOutcome = errors.New(
 	"that is not an outcome khaos can gate on",
 )
 
-// Gate is the parsed --fail-on set.
 type Gate struct {
 	all     bool
 	none    bool
 	allowed []Outcome
 }
 
-// ParseGate refuses an unknown name rather than quietly gating on nothing,
-// because a typo that silenced the defect code would turn every run green.
 func ParseGate(value string) (Gate, error) {
 	trimmed := strings.TrimSpace(value)
 
@@ -131,8 +126,6 @@ func ParseGate(value string) (Gate, error) {
 	return gate, nil
 }
 
-// Apply narrows a code to 0 when its outcome is outside the gate. An outcome
-// this gate cannot suppress passes through whatever the gate says.
 func (g Gate) Apply(exit *Exit) int {
 	if exit == nil {
 		return CodeOK
@@ -166,9 +159,6 @@ func joinOutcomes(outcomes []Outcome) string {
 	return strings.Join(names, listSep)
 }
 
-// epistemicExit maps the one axis that is not about the target's direction.
-// Every value is reachable and assigned at a real site in the verdict engine,
-// so none of these is an inert code.
 func epistemicExit(epistemic experiment.Epistemic) (int, Outcome, bool) {
 	switch epistemic {
 	case experiment.ProbeError:
@@ -186,9 +176,6 @@ func epistemicExit(epistemic experiment.Epistemic) (int, Outcome, bool) {
 	}
 }
 
-// gated narrows a run's own exit to what --fail-on allows. A nil result is a
-// clean pass; an error that is not an Exit came from somewhere the gate has
-// no opinion about and passes through untouched.
 func gated(gate Gate, err error) error {
 	if err == nil {
 		return nil

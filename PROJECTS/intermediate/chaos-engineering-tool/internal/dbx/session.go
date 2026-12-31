@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// session.go
+/*
+©AngelaMos | 2026
+session.go
+
+Logs in as the role under test, for one question or to keep the session
+
+Try() makes a new connection each time, because a database checks the password
+only at the login. Hold() takes a connection out of its pool for good, because
+database/sql would replace a closed one there with a new login and say nothing.
+A session that stops answering counts as terminated only while the admin
+connection still works, and Query() checks that again on every call.
+
+Key exports:
+  Session - A login that is kept, which Hold() returns
+  Try, Query - Ask with a new login, or ask the session that is kept
+
+Connects to:
+  dbx.go - Client has the address and the admin connection
+  answer.go - classify() says what the database answered
+  tier.go - asks with both of them for the probes
+*/
 
 package dbx
 
@@ -17,9 +36,6 @@ const (
 	detailAlreadyLost = "this session is still closed, and khaos's administrative connection still reaches the engine: %s"
 )
 
-// Try opens a connection of its own and asks the engine one question. It never
-// reuses a pooled connection, because the whole measurement is what happens at
-// authentication time and a reused connection skips it.
 func (c *Client) Try(ctx context.Context, cred Credential) Result {
 	pool, err := sql.Open(
 		c.config.Engine.driver(),
@@ -47,10 +63,6 @@ func (c *Client) Try(ctx context.Context, cred Credential) Result {
 	)
 }
 
-// Session is one connection, authenticated once and then held. It is pinned
-// through sql.Conn rather than left in a pool on purpose: a checked-out
-// connection is age-unbounded in database/sql, which is the shape a real
-// service reproduces with an open transaction or a long poll.
 type Session struct {
 	client *Client
 	pool   *sql.DB
@@ -62,8 +74,6 @@ type Session struct {
 	lostWhy  string
 }
 
-// Hold authenticates now and proves the session works now, so a later refusal
-// is the fault rather than a credential that was never accepted.
 func (c *Client) Hold(
 	ctx context.Context,
 	cred Credential,
@@ -116,10 +126,6 @@ func (s *Session) OpenedAt() time.Time {
 	return s.openedAt
 }
 
-// Query asks the held session one question. A session that will not answer the
-// next one either is gone, and that is put to a liveness control before it is
-// called a termination: khaos's own administrative connection must still reach
-// the engine, or losing the session says nothing about the credential.
 func (s *Session) Query(ctx context.Context) Result {
 	if s.lost {
 		return s.confirmStillLost(ctx)
@@ -151,9 +157,6 @@ func (s *Session) Query(ctx context.Context) Result {
 	return terminated
 }
 
-// confirmStillLost re-runs the liveness control on every later sample rather
-// than latching on the first one, so the claim stays measured for as long as
-// it is reported.
 func (s *Session) confirmStillLost(ctx context.Context) Result {
 	if err := s.client.Ping(ctx); err != nil {
 		return transport(err)

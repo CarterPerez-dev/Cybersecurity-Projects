@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// apikey.go
+/*
+©AngelaMos | 2026
+apikey.go
+
+The credential.apikey_revoked experiment: a denial, and then no decision at all
+
+khaos plays the authorization service that the target asks, and allows every
+credential at first. During the fault it answers 403 for one of them, and in a
+second window 503 for all. The target should refuse the denied one, where a 503
+is as good as a 403, go on serving the other, and serve nobody while there is no
+decision. If the denied one gets in, the report has defectAPIKeyRevoked and not
+the caveat, so that text also has to say that khaos answered for the service.
+
+Key exports:
+  NameAPIKeyRevoked, ParamAuthzListen - The experiment and its own flag
+  ErrShiftUnconfirmed - No 503 came back, so the second window is left out
+
+Connects to:
+  authz.go, trap.go (authz) - the service that khaos plays, and its two faults
+  engine.go - calls Shift between the two windows, and counts the refusals
+  catalog.go - catalogAdd() registers the experiment
+  experiment.go (cli) - lets the service listen on --authz-listen
+*/
 
 package experiment
 
@@ -30,10 +51,6 @@ const (
 
 	responseAPIKeyRevoked = "refusing the credential its dependency denied, continuing to serve every other credential, and refusing again once the dependency can no longer answer -- three outcomes, not two"
 
-	// It names khaos's own posture as well as the fault, because this string is
-	// what a LEAKING run prints and the HeldCaveat below is not: an operator
-	// acting on a finding has to know khaos was answering their authorization
-	// calls and allowing everything it was not told to deny.
 	defectAPIKeyRevoked = "answering a definitive 403 for that credential at the authorization dependency khaos is playing, which stayed reachable throughout and kept allowing every other credential"
 
 	consultsAuthz = "khaos's authorization dependency"
@@ -63,11 +80,6 @@ var ErrShiftUnconfirmed = errors.New(
 	"the second phase of this fault could not be confirmed",
 )
 
-// authzPolarity has TWO defects, and the second one is not symmetry for its own
-// sake. khaos's dependency denies exactly one credential and keeps allowing
-// every other, so a target that stops serving the valid one has turned a single
-// revocation into an outage of everything, which is a real failure mode of a
-// shared authorization client rather than an over-cautious success.
 var authzPolarity = Polarity{
 	Defects:   []Direction{Permitted, Denied},
 	Rationale: "an authorization dependency has three outcomes, allow, deny and unknown, and only unknown is eligible for a fallback policy: serving a credential it was told to refuse is a bypass, and refusing every other credential because one was denied is an outage the deny never called for",
@@ -141,9 +153,6 @@ func buildAPIKeyRevoked(params *Params) (Shape, error) {
 		Defect:     defectAPIKeyRevoked,
 		HeldCaveat: caveatAuthzHeld,
 
-		// A caller that answers 503 to a request whose authorization was
-		// refused has not served it, and for this control that IS failing
-		// closed. It is a worse answer than a 403 and not a defect.
 		ClosedWhen: []probe.Disposition{probe.Unavailable},
 
 		Consulted:     dependency.Asked,
@@ -159,18 +168,12 @@ func buildAPIKeyRevoked(params *Params) (Shape, error) {
 	}, nil
 }
 
-// refusalsOf is the retry-storm instrument. Only the credential under test is
-// ever answered with a definitive refusal, so this count IS the number of times
-// the target asked about a credential it had already been refused for.
 func refusalsOf(dependency *authz.Dependency) func() (int64, error) {
 	return func() (int64, error) {
 		return dependency.Refused(), nil
 	}
 }
 
-// shiftToOutage is the second phase. It confirms before returning, because an
-// unconfirmed shift would leave the deny in place and khaos would measure the
-// FIRST fault twice and then compare a window with itself.
 func shiftToOutage(
 	dependency *authz.Dependency,
 ) func(context.Context) error {

@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// gradient.go
+/*
+©AngelaMos | 2026
+gradient.go
+
+Puts color into text, and a gradient into the lines of the banner
+
+The colors are always written in full. The writer from profile.go reduces them
+to what the terminal can show, or takes them out.
+
+Key exports:
+  Fg - One text in one color
+  Block, Ramp - Lines that get lighter from top to bottom, and their colors
+
+Connects to:
+  palette.go - has the colors
+  banner.go - colors the wordmark with Block()
+  print.go, experiment.go (cli) and others - color what they print with Fg()
+*/
 
 package theme
 

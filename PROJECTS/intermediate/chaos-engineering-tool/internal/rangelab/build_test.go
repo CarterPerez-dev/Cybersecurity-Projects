@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// build_test.go
+/*
+©AngelaMos | 2026
+build_test.go
+
+Tests for building the range, with a script in place of the docker command
+
+Tests:
+  The image is built first, and nothing is started if that fails
+  All services that are built share one image, so building idp is enough
+
+Connects to:
+  rangelab.go - has Up(), the code under test
+  compose.yml - has the services that the second test looks at
+*/
 
 package rangelab
 

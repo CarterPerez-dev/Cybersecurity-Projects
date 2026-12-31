@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// configuration.go
+/*
+©AngelaMos | 2026
+configuration.go
+
+The run-file and replay commands, which run an experiment from a saved file
+
+run-file reads YAML and replay the record of an earlier run. Both then go the
+same way as `khaos run`. If the file has the ID of a container, an image or a
+Docker daemon, as every record does, the target has to match it. What the range
+supplied is marked in the record, and a replay asks the range for it again.
+
+Connects to:
+  root.go - adds both commands
+  experiment.go - has runPlan() and runExperiment(), and fills in the
+    configuration of every run with attachConfiguration()
+  configuration.go (experiment) - has the Configuration type and resolves it
+  read.go - reads the record for a replay
+*/
 
 package cli
 

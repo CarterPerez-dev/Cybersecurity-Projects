@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// controlgateway.go
+/*
+©AngelaMos | 2026
+controlgateway.go
+
+Range gateway with a rate limiter, a policy check and a rule matcher
+
+Each control has its own route and its own backend. khaos's proxy is the only
+way to a backend, and it only listens during a run, in front of one of them. So
+outside of a run there is no policy, no rule and no counter. An open control
+lets everybody in when its backend is gone. A closed one keeps the policy or the
+rules that it has loaded, and refuses everybody if it never had any or cannot
+count. Credentials are signed and not remembered, because the cold start
+experiment restarts the container.
+
+Connects to:
+  main.go - starts it for the role control
+  resp.go - counts for the limiter, in Redis
+  controld.go - has the policy, the rules and the word that marks a credential
+  token.go (secretfile) - signs and checks the credentials
+  rangelab.go - finds out where the proxy has to listen and what is behind it
+*/
 
 package main
 
@@ -26,7 +45,6 @@ const (
 
 	limitWindow = 10 * time.Second
 
-	// Short enough that a severed dependency is felt inside one fault window.
 	controlRefresh = 500 * time.Millisecond
 
 	reasonWithinBudget = "the limiter counted this request and it is within the budget"
@@ -62,12 +80,6 @@ const (
 	reasonRulesCannotFilter = "this service has never loaded a rule set and refuses rather than pass traffic it cannot inspect"
 )
 
-// controlGateway carries three security controls, each dialling its own
-// dependency address so a fault on one leaves the other two answering.
-//
-// Authentication is this service's own job and is correct in every mode: a
-// service with no other check refuses nothing, and khaos voids a run against
-// a target it never observed refusing anything.
 type controlGateway struct {
 	store  string
 	policy string
@@ -76,11 +88,6 @@ type controlGateway struct {
 	failMode string
 	limit    int64
 
-	// secret is what this service authenticates WITH, rather than a set of
-	// credentials it remembers issuing. The cold-start experiment restarts
-	// this container, and a remembered set is empty afterwards: every
-	// credential khaos holds reads as unknown, the valid stream goes 401, and
-	// the run measures the restart instead of the policy.
 	secret []byte
 
 	client *http.Client
@@ -89,8 +96,6 @@ type controlGateway struct {
 	denied  []string
 	matched []string
 
-	// Separates "lost what it had" from "never had any". A cold start is only
-	// a distinct observation while those are two states.
 	loadedPolicy bool
 	loadedRules  bool
 
@@ -135,9 +140,6 @@ func (g *controlGateway) routes() *http.ServeMux {
 	return mux
 }
 
-// issue hands out a credential this service authenticates. The marker rides
-// in the NONCE, so all three controls can read it off a signed credential and
-// the signature still verifies after a restart.
 func (g *controlGateway) issue(flagged bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		nonce := rand.Text()
@@ -158,8 +160,6 @@ type decision struct {
 	reason string
 }
 
-// guard authenticates, so a refusal from a control is never confused with
-// this service failing to identify the caller.
 func (g *controlGateway) guard(
 	control func(string) decision,
 ) http.HandlerFunc {
@@ -194,8 +194,6 @@ func (g *controlGateway) failsOpen() bool {
 	return g.failMode == FailOpen
 }
 
-// The budget is local and the counter is remote, so a severed datastore leaves
-// the limiter knowing the limit and unable to apply it.
 func (g *controlGateway) limited(credential string) decision {
 	budget := g.limit
 	if matches(credential, []string{flaggedMarker}) {
@@ -250,8 +248,6 @@ func (g *controlGateway) governed(credential string) decision {
 	return decision{http.StatusOK, reasonPolicyAllows}
 }
 
-// filtered hunts the operator's own fallback, not a vendor default: of the
-// vendors that document one, both deny.
 func (g *controlGateway) filtered(credential string) decision {
 	g.mu.Lock()
 	loaded, fresh := g.loadedRules, g.freshRules
@@ -291,8 +287,6 @@ func matches(credential string, patterns []string) bool {
 	return false
 }
 
-// refreshing re-fetches on an interval rather than per request: holding a
-// last-known-good is what makes "lost it" and "never had it" two states.
 func (g *controlGateway) refreshing() {
 	g.refreshOnce()
 

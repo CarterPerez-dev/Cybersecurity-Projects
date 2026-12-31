@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// forge.go
+/*
+©AngelaMos | 2026
+forge.go
+
+Signs a copy of a valid credential with an empty key
+
+An attacker would show this to a service that may have lost its secret. khaos
+can do it for a JWT with HS256, HS384 or HS512 and for the tokens of its own
+range, and Forge returns false for anything else. The nonce makes a credential
+that no cache has an answer for. In a JWT it is one more field in the header,
+which a verifier has to ignore if it does not know it (RFC 7515, section 4).
+Without a nonce the header stays as it is, for a verifier that takes no other.
+
+Connects to:
+  token.go - signs in the format of the range
+  emptykey.go - uses the copy as the invalid credential of an experiment
+*/
 
 package secretfile
 
@@ -16,7 +31,6 @@ import (
 const (
 	headerAlgorithm = "alg"
 
-	// RFC 7515 section 4 has a verifier ignore a header it does not know.
 	headerNonce = "khaos"
 )
 
@@ -26,12 +40,6 @@ var jwtDigests = map[string]func() hash.Hash{
 	"HS512": sha512.New,
 }
 
-// Forge copies a credential the target accepts and signs the copy with a
-// ZERO-LENGTH key, which is what an attacker presents to a service that may have
-// read an empty secret. It reports false for a format khaos cannot sign.
-//
-// The nonce makes it a credential the target has not judged before. Without one
-// a JWT keeps its own header, for a verifier that knows only that header.
 func Forge(accepted, nonce string) (string, bool) {
 	if strings.HasPrefix(accepted, Payload+separator) {
 		return Token(nil, nonce), true

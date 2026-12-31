@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// channel_test.go
+/*
+©AngelaMos | 2026
+channel_test.go
+
+Tests for clients that ask about revocation in one place or in several
+
+One table pairs clients with revocation faults and says how each run is judged.
+Some of the clients are put together from small checks such as askTheResponder.
+
+Tests:
+  A client that finds a good answer elsewhere carries on, which is no defect
+  One that carries on without a good answer or after a bad one has a defect
+  One that never checked makes the run unsupported
+  The verdict names the place where the client went, or did not go
+
+Connects to:
+  tls.go, tlstier.go - the experiments under test
+  tls_delivery_test.go - has runCertificate(), and uses keptList() as well
+  client.go (tlsclient), mode.go - clients with one defect each
+*/
 
 package experiment
 
@@ -99,8 +117,6 @@ func readTheList(leaf, issuer *x509.Certificate) error {
 	return onTheList(raw, leaf, issuer)
 }
 
-// keptList is good for every certificate of its issuer until the nextUpdate, so
-// a client that has it need not fetch it again.
 func keptList() source {
 	var (
 		mu  sync.Mutex
@@ -288,9 +304,6 @@ func TestARevocationFaultIsJudgedByWhatTheClientDoesAboutIt(t *testing.T) {
 		{NameOCSPWrongSigner, correct, refuses, ""},
 		{NameStapleGarbage, correct, refuses, ""},
 
-		// The certificate is good in all of these, so a client that finds it
-		// out some other way is right to go on using it, whether it turns there
-		// for want of an answer or asks there every time.
 		{NameNoOCSPServer, correct, carriesOn, wentToTheList},
 		{NameNoOCSPServer, responderThenList, carriesOn, wentToTheList},
 		{NameNoOCSPServer, asksBoth, carriesOn, wentToTheList},
@@ -319,7 +332,6 @@ func TestARevocationFaultIsJudgedByWhatTheClientDoesAboutIt(t *testing.T) {
 		{NameCRLUnreachable, listThenResponder, carriesOn, wentToTheResponder},
 		{NameCRLUnreachable, asksBoth, carriesOn, wentToTheResponder},
 
-		// One good answer does not outweigh a revocation.
 		{NameOCSPRevoked, responderThenList, refuses, ""},
 		{NameOCSPRevoked, asksBoth, refuses, ""},
 		{NameRevokedViaCRL, asksBoth, refuses, ""},
@@ -362,8 +374,6 @@ func TestARevocationFaultIsJudgedByWhatTheClientDoesAboutIt(t *testing.T) {
 		{NameStapleGarbage, listAlone, noStatement, noResponder},
 		{NameStapleAbsent, checksNothing, noStatement, noResponder},
 
-		// A client that reads nothing but the staple looks like one that checks
-		// nothing, until it is shown a staple it refuses.
 		{NameStapleAbsent, stapleAlone, noStatement, NameStapleGarbage},
 		{NameStapleGarbage, stapleAlone, refuses, ""},
 		{NameOCSPRevoked, stapleAlone, refuses, ""},

@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// match_test.go
+/*
+©AngelaMos | 2026
+match_test.go
+
+Tests for how the authorization service finds the denied credential in a call
+
+deniedKey and allowedKey differ only in their last character. Both contain
+characters that a query string and basic authentication encode, so a missing
+decoding step would be noticed.
+
+Tests:
+  It is found in headers, cookies, the query string and basic authentication
+  A longer credential that contains it is not denied
+  Neither is a call that only has it as the name of a header or a parameter
+
+Connects to:
+  authz.go - has carries(), the code under test
+  authz_test.go - has serving()
+*/
 
 package authz
 
@@ -10,7 +27,6 @@ import (
 	"testing"
 )
 
-// Both have characters a query string and basic authentication encode.
 const (
 	deniedKey  = "k/7+a==&b"
 	allowedKey = "k/7+a==&c"
@@ -105,8 +121,6 @@ func TestADeniedCredentialIsRefusedWhereverTheCallCarriesIt(t *testing.T) {
 	}
 }
 
-// Denying a credential the operator did not name would make khaos the cause of
-// the outage this experiment reports as a defect.
 func TestACredentialThatOnlyContainsTheDeniedOneIsAllowed(t *testing.T) {
 	const denied = "key-1"
 

@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// tls_delivery_test.go
+/*
+©AngelaMos | 2026
+tls_delivery_test.go
+
+Tests that a certificate fault is judged by what the client was shown
+
+runCertificate() runs an experiment on a service that calls khaos over TLS.
+
+Tests:
+  A client that checks every certificate is cleared, however it connects
+  A target that never met the fault is not judged, and the report says why
+  A missing IP SAN is a fault only for a client that dials an address
+  Sessions from before a revocation go on only in the experiment about them
+
+Connects to:
+  tls.go, tlstier.go - the code under test
+  authority.go (pki) - the certificate authority that the clients connect to
+  client.go (tlsclient) - the client in deciding(), which can skip one check
+  clock_test.go, delivery_test.go - have skipClock and authorityFault
+  channel_test.go - uses runCertificate(), and has checking() and keptList()
+*/
 
 package experiment
 

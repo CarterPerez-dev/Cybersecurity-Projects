@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// render.go
+/*
+©AngelaMos | 2026
+render.go
+
+Pads and cuts text to a width in terminal columns
+
+A character can take two columns, as in Japanese, so nothing here counts bytes.
+Cell() cuts a text two columns before its cell ends, which keeps it apart from
+the next one. A name that somebody has to type again must not be cut, so its
+column gets the width that Fit() returns. Cut a text before you color it,
+because the code that ends the color would be cut as well.
+
+Key exports:
+  Cell, Fit - A cell of a table, and a width that leaves every name whole
+  Pad, Truncate, Width - What they are made of
+  Indent, FixIndent, FixPrefix - What khaos puts in front of a line
+
+Connects to:
+  experiment.go (cli), targets.go - print their tables with Cell() and Fit()
+  doctor.go (cli), print.go - use the indents, and doctor.go also Pad()
+*/
 
 package render
 
@@ -56,8 +75,6 @@ func Truncate(s string, width int) string {
 	return ellipsis
 }
 
-// Cell cuts what is wider than its column. Fit makes a column wide enough for
-// one that must not be cut, because somebody types it again.
 func Cell(s string, width int) string {
 	return Pad(Truncate(s, width-Gutter), width)
 }

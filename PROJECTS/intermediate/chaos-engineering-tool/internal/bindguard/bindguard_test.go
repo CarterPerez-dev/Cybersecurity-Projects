@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// bindguard_test.go
+/*
+©AngelaMos | 2026
+bindguard_test.go
+
+Tests for the two checks of a listen address, without a real bridge
+
+Addresses on a bridge or on another real interface are tested in proxy_test.go,
+which looks for one of each on this machine and skips the test if there is none.
+
+Tests:
+  Check() refuses wildcards, hostnames, ports below 1024 and broken addresses
+  It accepts loopback from port 1024 on, and on port 0
+  The refusal of a wildcard says what it would have exposed
+  Managed() accepts loopback and the gateways in its list, and nothing else
+
+Connects to:
+  bindguard.go - the code under test
+*/
 
 package bindguard
 
@@ -11,10 +27,6 @@ import (
 
 const subject = "a listener under test"
 
-// The syntactic branches, which are the ones no tier's own test reaches: the
-// proxy's cases cover the wildcards and this host's routable address, and the
-// authorization tier's cover the wildcards again. Loopback is in the same table
-// because a guard that refuses everything is not a guard.
 func TestTheGuardRefusesWhatItMustAndAcceptsLoopback(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -64,9 +76,6 @@ func TestTheGuardRefusesWhatItMustAndAcceptsLoopback(t *testing.T) {
 	}
 }
 
-// The refusal has to name what was about to be exposed, in the tier's own
-// words, because one sentinel serves several listeners and "khaos will not bind
-// there" alone does not tell an operator which one.
 func TestAWildcardRefusalNamesTheSubject(t *testing.T) {
 	err := Check("0.0.0.0:45999", subject)
 	if err == nil {
@@ -81,11 +90,6 @@ func TestAWildcardRefusalNamesTheSubject(t *testing.T) {
 	}
 }
 
-// Managed is the check a kernel bridge cannot satisfy. A development host can
-// have a CNI pod bridge, a swarm gateway bridge and dozens of user-defined ones
-// that carry the containers of other projects -- every one of them carrying the
-// sysfs marker Check reads, and none of them an address khaos should serve an
-// allow-everything listener on.
 func TestManagedTakesTheAllowedSetFromTheDaemon(t *testing.T) {
 	gateways := []string{"172.17.0.1", "10.244.244.1"}
 

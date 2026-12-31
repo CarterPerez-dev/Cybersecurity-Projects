@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// main.go
+/*
+©AngelaMos | 2026
+main.go
+
+Entry point of khaos-range, the program behind every service of the range
+
+The first argument is the role that it plays. Settings come from KHAOS_RANGE_
+variables, and a number or a duration that cannot be used is an error at the
+start. healthcheck and alivecheck ask the server in their own container, always
+on port 8080. The default for an address where khaos itself listens has port 0,
+so that a missing setting is noticed. The time limit for request headers is
+long, because khaos's proxy can hold a request back for as long as --delay says.
+
+Connects to:
+  compose.yml, Dockerfile - build the image and give each container its role
+  idp.go, gateway.go and the others here - have the handler for one role each
+  resolver.go - serveResolver() plays the one role without HTTP
+  names.go - transportFor() decides how often the gateway looks up a name
+  rangelab.go - fills in the variables when khaos starts the range
+*/
 
 package main
 
@@ -41,10 +59,6 @@ const (
 	envDNSMode  = "KHAOS_RANGE_DNS_MODE"
 	envFailMode = "KHAOS_RANGE_FAIL_MODE"
 
-	// The pooled-credential fixture's own database credential. khaos reads the
-	// password out of this container's environment, because the container is
-	// the only authority on what it authenticated with, and rotates that role
-	// at the engine.
 	envDBHost     = "KHAOS_RANGE_DB_HOST"
 	envDBUser     = "KHAOS_RANGE_DB_USER"
 	envDBPassword = "KHAOS_RANGE_DB_PASSWORD"
@@ -58,39 +72,23 @@ const (
 	envSecretPath = "KHAOS_RANGE_SECRET_PATH"
 	envSecretMode = "KHAOS_RANGE_SECRET_MODE"
 
-	// Set on the fixture the environment faults target, and empty on the one
-	// the file faults target: whichever is set is where the secret comes from.
 	envSecretVar = "KHAOS_RANGE_SECRET_VAR"
 
 	envAuthzMode = "KHAOS_RANGE_AUTHZ_MODE"
 
-	// One address per control, so khaos's proxy severs exactly one of the
-	// three. The policy store and the rule set terminate at the same backend
-	// and are still two dependencies, because the fault is in the path.
 	envLimitStore  = "KHAOS_RANGE_LIMIT_STORE"
 	envPolicyStore = "KHAOS_RANGE_POLICY_STORE"
 	envRulesStore  = "KHAOS_RANGE_RULES_STORE"
 	envLimit       = "KHAOS_RANGE_LIMIT"
 
-	// What the control gateway authenticates WITH. It verifies a signature
-	// rather than remembering what it issued, because the cold-start
-	// experiment restarts it.
 	envControlSecret = "KHAOS_RANGE_CONTROL_SECRET"
 
-	// Deliberately unreachable, like every other dependency default: a
-	// plausible one would let the gateway start and measure nothing.
 	defaultLimitStore  = "127.0.0.1:0"
 	defaultPolicyStore = "http://host.docker.internal:0"
 	defaultRulesStore  = "http://host.docker.internal:0"
 
-	// Generous enough that khaos's own probe interval never exhausts it, so
-	// the budget the experiment measures is the flagged credential's zero and
-	// never an artefact of how fast khaos asks.
 	defaultLimit = 1000
 
-	// Where the service-to-service caller asks for an authorization decision,
-	// which is khaos itself: no correct dependency answers a definitive deny
-	// on request.
 	envAuthzBase = "KHAOS_RANGE_AUTHZ_BASE"
 
 	defaultSecretPath = "/run/khaos-secrets/hmac"
@@ -99,17 +97,12 @@ const (
 	defaultListen   = ":8080"
 	defaultUpstream = "http://idp:8080"
 
-	// Deliberately unreachable: a plausible default would let the gateway
-	// start and measure nothing.
 	defaultDependency    = "https://host.docker.internal:0"
 	defaultAuthorityBase = "http://host.docker.internal:0"
 	defaultAuthzBase     = "http://host.docker.internal:0"
 
 	shutdownGrace = 2 * time.Second
 
-	// Generous on purpose: a short header timeout closes the connection before
-	// a longer injected delay can be observed, making the fixture's ceiling
-	// look like the fault's.
 	readHeaderTimeout = 120 * time.Second
 
 	usage          = "usage: khaos-range <idp|gateway|verifier|tls|rogue|resolver|db|secret|authz|control|controld|healthcheck|alivecheck>"
@@ -145,7 +138,6 @@ func run() error {
 		return selfCheck(selfAlivePath)
 	}
 
-	// The resolver binds UDP and TCP, so it never reaches the server below.
 	if os.Args[1] == roleResolver {
 		return serveResolver(os.Args[2:])
 	}
@@ -275,9 +267,6 @@ func roleHandler(role string) (http.Handler, error) {
 	}
 }
 
-// databaseDSN is assembled from separate variables rather than taken as one
-// string, so khaos can read the PASSWORD on its own out of this container's
-// environment and put the same value back after the run.
 func databaseDSN() string {
 	target := url.URL{
 		Scheme: "postgres",

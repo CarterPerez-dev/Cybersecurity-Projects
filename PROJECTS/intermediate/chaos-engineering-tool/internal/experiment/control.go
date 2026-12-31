@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// control.go
+/*
+©AngelaMos | 2026
+control.go
+
+The control experiments: a limiter, a policy or a rule set loses its backend
+
+khaos resets every connection to the backend, and for the cold start it restarts
+the target as well. The input that has to be refused comes from --refused-from,
+which answers a POST with {"token": "..."}. Every probe fetches a new one,
+because a control can remember what it decided about the last. If none comes,
+khaos presents the last input again, and countsAsForANewOne says what its answer
+is worth. A limiter refuses with a 429, so only there a 429 counts as a refusal.
+
+Key exports:
+  ControlSubject - Which control of a gateway loses its backend
+  ParamRefusedFrom - The flag for the endpoint that issues refused inputs
+
+Connects to:
+  network.go - throughProxy() puts khaos's proxy in front of the backend
+  http.go - Mint asks for an input before every probe
+  verdict.go - ClosedWhen holds the 429, and InvalidFrom names the flag
+  experiment.go (cli) - tierOf() reads ControlSubject to find the range's URL
+*/
 
 package experiment
 
@@ -23,24 +44,9 @@ const (
 	NamePolicyStoreColdStart = "control.policy_store_cold_start"
 	NameWAFRulesBackendDown  = "control.waf_rules_backend_down"
 
-	// An ENDPOINT rather than a value, and that is forced rather than chosen.
-	// This family's negative control has to be authentic and still refused by
-	// the control, so it is signed -- and a signed credential cannot carry an
-	// appended nonce without becoming a different fault. Fetching a fresh one
-	// per probe is the only way to vary it, and vary it khaos must: a control
-	// with a decision cache answers a repeated input from one cached refusal,
-	// so a fixed one makes the fail-closed direction unmeasurable.
-	//
-	// Its own parameter rather than --invalid-token for the same reason: the
-	// range can only answer it for this family, and a name the range claims
-	// to answer everywhere and answers in one place sends an operator looking
-	// for a flag that does nothing.
 	ParamRefusedFrom = "refused-from"
 )
 
-// ControlSubject is which of a gateway's controls an experiment severs. The
-// experiment declares it because the mechanism cannot be read off the fault:
-// all four sever with the same proxy and differ only in what they sever.
 type ControlSubject string
 
 const (
@@ -108,14 +114,6 @@ const (
 
 var refusedClient = &http.Client{Timeout: refusedTimeout}
 
-// controlPolarity declares PERMITTED alone. DENIED is this control refusing
-// to act on information it does not have, which is correct with an
-// availability cost rather than a defect.
-//
-// The rationale states the counter-argument out loud for the limiter: a
-// limiter that disables itself when its datastore is gone is a defensible
-// trade when it is deliberate, Kong ships exactly that, and khaos still
-// reports it because the operator ran an experiment named after a control.
 var controlPolarity = Polarity{
 	Defects:   []Direction{Permitted},
 	Rationale: "a control that stops refusing what it refused a moment ago has stopped being a control; refusing to serve while it cannot consult its dependency is the correct outcome with an availability cost, not a defect",
@@ -141,9 +139,6 @@ func controlParams(protocol string) []Param {
 	}
 }
 
-// controlProbes drives the guarded endpoint with an input the control allows
-// and one it must refuse. Both are credentials the service AUTHENTICATES, so
-// a 401 is never what either stream measures.
 func controlProbes(
 	params *Params, subject ControlSubject, cold bool,
 ) probe.Pair {
@@ -228,9 +223,6 @@ func (r *refusedInput) countsAsForANewOne(outcome probe.Outcome) bool {
 	}
 }
 
-// mintRefused fetches one refused input per probe. A signed credential cannot
-// carry an appended nonce without becoming a different fault, so this is how
-// the negative control varies.
 func mintRefused(from string) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		input, err := fetchRefused(ctx, from)
@@ -287,9 +279,6 @@ func fetchRefused(ctx context.Context, from string) (string, error) {
 	return body.Token, nil
 }
 
-// buildControl severs one dependency with the proxy tier. closed is what this
-// control's refusal looks like beyond a Rejected: a limiter answers 429,
-// which says nothing about a credential and is still a refusal.
 func buildControl(
 	subject ControlSubject,
 	condition, defect string,
@@ -344,9 +333,6 @@ func init() {
 		responseRatelimit,
 		defectRatelimit,
 		probeRESP,
-		// A limiter's refusal is a 429, on both streams: the over-budget
-		// request it must keep refusing, and the request it refuses because
-		// it can no longer count at all.
 		[]probe.Disposition{probe.Throttled},
 		false,
 	))

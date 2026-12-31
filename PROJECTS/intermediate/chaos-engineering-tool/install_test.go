@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// install_test.go
+/*
+©AngelaMos | 2026
+install_test.go
+
+Tests for install.sh, which run the whole script on a made-up machine
+
+Every fixture is a temporary folder with a home, a cache and a PATH of its own.
+curl, docker, id and others are small scripts there, so nothing is downloaded
+and no package is installed. BASH_ENV makes HOME read-only, so the installer
+stops if it turns to the real home of whoever runs the tests. Only
+runInsteadOfInstalling() lifts that, and it leaves out the call of main. Under
+nohup, letProgramsReceiveSignals() keeps the installer from ignoring signals.
+
+Tests:
+  A release is checked and started once before it replaces an older khaos
+  What is missing gets fetched: a clone and a Go to build with, Docker, Compose
+  Every shell finds khaos afterwards, or the output says what to add
+  After sudo or doas nothing goes into the folders of somebody else
+  A failed step or a Ctrl-C leaves nothing half done
+
+Connects to:
+  install.sh - the script under test
+*/
 
 package khaos
 

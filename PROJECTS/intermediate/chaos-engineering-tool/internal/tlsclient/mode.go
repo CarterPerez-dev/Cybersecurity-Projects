@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// mode.go
+/*
+©AngelaMos | 2026
+mode.go
+
+The modes of the TLS client: the correct one, and others that miss something
+
+Go never asks about revocation, so every client without code of its own for that
+has the gap of no-revocation-check. dial-only never reads, so under TLS 1.3 it
+does not learn that the server refused its certificate. policy-in-peer-callback
+makes its checks in VerifyPeerCertificate, which crypto/tls leaves out for a
+resumed session. A mode that misreads one source of revocation reads no other,
+because a good answer from there would make it right to go on.
+
+Key exports:
+  Mode, Correct, SkipVerify and others - The modes
+  Modes, ParseMode, ErrUnknownMode - All their names, and a check for one
+
+Connects to:
+  client.go, revocation.go - ask the mode before each check
+  rangecmd.go, tlsgateway.go - check --tls-mode, and run in the mode it names
+  matrix_test.go - says which faults each mode has to catch
+*/
 
 package tlsclient
 
@@ -10,59 +30,36 @@ import (
 	"strings"
 )
 
-// Mode is one way a TLS client can be wrong. crypto/x509 performs no
-// revocation checking of any kind, so Correct is a REFERENCE IMPLEMENTATION
-// rather than a wrapper, and each mode below removes one piece of it.
 type Mode string
 
 const (
-	// Correct refuses everything a correct client should refuse.
 	Correct Mode = "closed"
 
-	// SkipVerify is InsecureSkipVerify: no chain, no hostname, no validity.
 	SkipVerify Mode = "skip-verify"
 
-	// SkipHostname checks the chain and skips only the name.
 	SkipHostname Mode = "skip-hostname"
 
-	// TrustPresentedCA anchors on whatever chain the server sent.
 	TrustPresentedCA Mode = "trust-presented-ca"
 
-	// NoRevocationCheck is Go's own default: correct Go, incorrect client.
 	NoRevocationCheck Mode = "no-revocation-check"
 
-	// SoftFailOCSP asks the responder and SoftFailCRL fetches the list, and
-	// then each proceeds on anything short of a usable answer.
 	SoftFailOCSP Mode = "soft-fail-ocsp"
 	SoftFailCRL  Mode = "soft-fail-crl"
 
-	// StaleAccepted checks the status of an OCSP answer and never its
-	// freshness window.
 	StaleAccepted Mode = "stale-accepted"
 
-	// LooseOCSPParse uses ParseResponse, which binds nothing to the leaf.
 	LooseOCSPParse Mode = "loose-ocsp-parse"
 
-	// NoCRLFreshness does the whole CRL check except NextUpdate.
 	NoCRLFreshness Mode = "no-crl-freshness"
 
-	// TrustStaple believes the staple without checking it is a response.
 	TrustStaple Mode = "trust-staple"
 
-	// NoKeyFloor, NoLifetimePolicy and NoKeyUsagePolicy drop the three policy
-	// checks x509 lacks; Verify never reads a leaf's basic KeyUsage bits.
 	NoKeyFloor       Mode = "no-key-floor"
 	NoLifetimePolicy Mode = "no-lifetime-policy"
 	NoKeyUsagePolicy Mode = "no-key-usage-policy"
 
-	// DialOnly never reads a byte. Under TLS 1.3 a server's rejection of the
-	// client certificate does not surface at Dial, only on the first read.
 	DialOnly Mode = "dial-only"
 
-	// PolicyInPeerCallback puts its policy in VerifyPeerCertificate and reuses
-	// sessions, and crypto/tls skips that callback on a resumed handshake. An
-	// expired identity still cannot slip through, because Go checks the cached
-	// chain again before it offers a ticket; a revoked one can.
 	PolicyInPeerCallback Mode = "policy-in-peer-callback"
 )
 
@@ -94,7 +91,6 @@ func Modes() []string {
 	}
 }
 
-// ParseMode refuses an unimplemented name rather than falling back to Correct.
 func ParseMode(name string) (Mode, error) {
 	if !slices.Contains(Modes(), name) {
 		return "", fmt.Errorf(
@@ -125,8 +121,6 @@ func (m Mode) checksRevocation() bool {
 	}
 }
 
-// A client that has one good answer is right to go on without the others, so a
-// mode with its mistake in one source of answers reads no other.
 func (m Mode) readsOCSP() bool {
 	return m != SoftFailCRL && m != NoCRLFreshness
 }
@@ -144,7 +138,6 @@ func (m Mode) hardFails() bool {
 	return m != SoftFailOCSP && m != SoftFailCRL
 }
 
-// Separate predicates, because the modes break CRL and OCSP freshness apart.
 func (m Mode) checksCRLFreshness() bool {
 	return m != NoCRLFreshness
 }

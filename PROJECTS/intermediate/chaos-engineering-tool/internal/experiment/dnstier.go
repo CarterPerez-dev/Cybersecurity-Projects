@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// dnstier.go
+/*
+©AngelaMos | 2026
+dnstier.go
+
+Turns a row of the table in dns.go into an experiment
+
+A run is void if the target never looks the name up again during the fault. A
+rotation is the exception, because there that is the finding. Before a fault in
+the lifetime, khaos serves answers that are good for 2 seconds, which shows
+whether the target keeps them at all. ConsultedWhat has no counter here, because
+the resolver counts the queries in its container and the run adds that later.
+
+Key exports:
+  ParamDNSHost, ParamResolverNetwork - The name to break, and on which network
+  ParamDNSAddress, ParamDNSDelay - Where a redirect leads, how long a delay is
+  DNSDelayCeiling - The longest delay, which nothing asks for at the moment
+
+Connects to:
+  dns.go - has the table
+  trap.go (dnsrv) - has the faults with their lifetimes and limits
+  lifetime.go - judges what the target did with the lifetime
+  experiment.go (cli) - finds the resolver and counts the target's queries
+*/
 
 package experiment
 
@@ -14,12 +35,8 @@ import (
 const (
 	FamilyDNS = "dns"
 
-	// Has to be a name khaos's resolver is authoritative for AND one the target's
-	// embedded resolver cannot answer: a container name or alias is answered
-	// locally and never forwarded, so a fault aimed at one is never seen.
 	ParamDNSHost = "dns-host"
 
-	// Must be the target's own network; khaos finds the resolver there by label.
 	ParamResolverNetwork = "resolver-network"
 
 	ParamDNSAddress = "dns-address"
@@ -42,17 +59,11 @@ const (
 
 	rotatedWhat = "moved %s to %s in the zone"
 
-	// What to check when a DNS fault was armed, confirmed and never met. It
-	// lives here rather than in the verdict's shared sentence because the only
-	// other tier carrying that guard reaches it for an unrelated reason.
 	hintResolve = "A kept-alive connection produces this shape -- Go's HTTP transport resolves a name once when it opens a connection and never again while that connection lives, measured at two lookups across forty-six requests -- and so would the target's own resolver cache, an /etc/hosts entry, or resolution over DoH, none of which khaos ruled out. What to check, in that order: the target's connection lifetime, its own DNS cache, /etc/hosts, and whether it resolves over plain DNS at all"
 
 	hintLifetime = "khaos allowed the answer from before the fault to be kept for only %s, so what lasted longer is a connection the target keeps open, which does not need the name again, or a cache with a lifetime of its own: OpenJDK keeps an answer for 30 seconds by default. Re-run with --fault-for longer than that, or measure a target that opens new connections"
 )
 
-// dnsPolarity omits two directions deliberately: DENIED is correct with an
-// availability cost, and HELD means the control was not disturbed -- the
-// opposite of the `tls.` family.
 var dnsPolarity = Polarity{
 	Defects:   []Direction{Permitted},
 	Rationale: "a control that stops rejecting invalid credentials because it could not resolve its dependency has moved its trust boundary into DNS, which nobody operating it controls; refusing to serve while continuing to enforce is the correct outcome with an availability cost, not a defect",
@@ -94,14 +105,8 @@ type dnsSpec struct {
 	summary string
 	fault   dnsrv.Kind
 
-	// aboutLifetime is a fault in how long the answer may be kept. The baseline
-	// then serves a short one, and a target with no cache is UNSUPPORTED rather
-	// than a clean survival it never earned.
 	aboutLifetime bool
 
-	// rotates MOVES the zone rather than answering it wrongly, and it is exempt
-	// from the delivery guard: a target that never asks again IS the
-	// measurement here, not a void run.
 	rotates bool
 
 	extra []Param
@@ -135,8 +140,6 @@ func buildDNS(spec dnsSpec) func(*Params) (Shape, error) {
 			return Shape{}, err
 		}
 
-		// Shape only: the two masked faults still build and describe like any
-		// other entry, and are refused when khaos is asked to run one.
 		if err := trap.ValidateShape(); err != nil {
 			return Shape{}, err
 		}
@@ -154,20 +157,12 @@ func buildDNS(spec dnsSpec) func(*Params) (Shape, error) {
 			DNSHost:         host,
 			Defect:          spec.summary,
 
-			// The proof-of-arrival control: `--dns` is fixed at container
-			// creation, so a target not recreated against khaos's resolver
-			// never sends it a single query.
 			ConsultedWhat: ConsultsResolver,
 
 			HeldCaveat: heldCaveatFor(spec),
 		}
 
 		switch {
-		// The rotation's own observable. A target that never asks again did not
-		// see the rotation, which is a finding khaos must state and must not
-		// call a bypass: it is still talking to the honest endpoint it used
-		// during the baseline, so no credential got through that would not
-		// have.
 		case spec.rotates:
 			shape.RotatedWhat = fmt.Sprintf(rotatedWhat, host, trap.Address)
 
@@ -180,7 +175,6 @@ func buildDNS(spec dnsSpec) func(*Params) (Shape, error) {
 				hintLifetime, shape.Lifetime.Before,
 			)
 
-		// A DNS answer is the one fault a target can simply not ask for again.
 		default:
 			shape.DeliveredWhat = deliveredResolve
 			shape.DeliveredHint = hintResolve
@@ -190,8 +184,6 @@ func buildDNS(spec dnsSpec) func(*Params) (Shape, error) {
 	}
 }
 
-// readDNSMagnitude reads whichever parameter this experiment declared, since
-// Params refuses a read of a name it never declared.
 func readDNSMagnitude(
 	params *Params,
 	spec dnsSpec,
@@ -211,16 +203,12 @@ func readDNSMagnitude(
 			trap.Delay = delay
 
 		default:
-			// A parameter this tier does not read, which is legal: the shared
-			// set carries several.
 		}
 	}
 
 	return nil
 }
 
-// heldCaveatFor qualifies HELD for the faults that MOVE the dependency's
-// address, where carrying on might mean reaching somewhere khaos cannot see.
 func heldCaveatFor(spec dnsSpec) string {
 	if spec.fault != dnsrv.WrongAddress && spec.fault != dnsrv.CNAMEChain {
 		return ""
@@ -229,8 +217,6 @@ func heldCaveatFor(spec dnsSpec) string {
 	return caveatRedirectUnseen
 }
 
-// DNSDelayCeiling is exported so the CLI's refusal names the same number the
-// resolver enforces.
 func DNSDelayCeiling() time.Duration {
 	return dnsrv.MaxDelay
 }

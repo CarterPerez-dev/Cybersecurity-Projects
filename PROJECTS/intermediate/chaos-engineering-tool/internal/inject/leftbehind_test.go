@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// leftbehind_test.go
+/*
+©AngelaMos | 2026
+leftbehind_test.go
+
+Tests for what khaos says is left when nobody reverts a fault
+
+Tests:
+  The text names what the operator needs to find the change and undo it
+  A role that khaos created is named, even if the run ended before its fault
+  There is no text for a fault that ends with khaos or that took nothing away
+  A kind that this khaos does not know gets no text either
+
+Connects to:
+  leftbehind.go - the code under test
+  disconnect_test.go - has apiName
+*/
 
 package inject
 
@@ -116,7 +130,6 @@ func TestAFaultNobodyRevertsIsDescribedByWhatItLeavesBehind(t *testing.T) {
 	}
 }
 
-// Some faults end with khaos, and some took nothing away in the first place.
 func TestNothingIsSaidToBeLeftBehindWhereNothingIs(t *testing.T) {
 	for kind, payload := range map[string]any{
 		ProxyKind(proxy.Reset):         proxy.Fault{Kind: proxy.Reset},

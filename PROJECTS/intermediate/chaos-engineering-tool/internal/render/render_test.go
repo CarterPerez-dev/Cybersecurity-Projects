@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// render_test.go
+/*
+©AngelaMos | 2026
+render_test.go
+
+Tests for cutting and padding text to a width on the screen
+
+Tests:
+  A cell is exactly as wide as its column, also for Japanese or accented names
+  Padding measures the width on the screen and not the bytes
+  Truncate leaves a short text alone, marks what it cut and never panics
+
+Connects to:
+  render.go - the code under test
+*/
 
 package render
 

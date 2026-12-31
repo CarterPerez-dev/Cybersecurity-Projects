@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// key_test.go
+/*
+©AngelaMos | 2026
+key_test.go
+
+Tests for the IDs of keys, and for the RSA signatures that khaos computes itself
+
+One key and its thumbprint come from RFC 7638, section 3.1, so khaos is compared
+with the standard and not only with itself.
+
+Tests:
+  A key ID is the thumbprint of the RFC, and different keys have different ones
+  The coordinates of an EC key keep their leading zeros
+  khaos signs like crypto/rsa, with a key that both accept
+  A changed, cut or empty signature is refused
+  crypto/rsa refuses the weak key, and khaos signs and verifies with it
+  A key signs with no other algorithm than its own
+
+Connects to:
+  key.go, jwk.go - the code under test
+*/
 
 package idp
 
@@ -11,11 +29,6 @@ import (
 	"testing"
 )
 
-// The worked example from RFC 7638 section 3.1. The specification publishes both
-// the JWK and the thumbprint it must produce, which makes this a real
-// known-answer test rather than a self-consistency check: khaos's
-// canonicalization is implemented from the spec text and this is the spec's own
-// answer.
 const (
 	rfc7638Modulus = "0vx7agoebGcQSuuPiLJXZptN9nndrQmbXEps2aiAFbWhM78LhWx4cbbfAAtVT86zwu1RK7aPFF" +
 		"xuhDR1L6tSoc_BJECPebWKRXjBZCiFV4n3oknjhMstn64tZ_2W-5JsGY4Hc5n9yBXArwl93lqt7_RN5w6Cf0h4" +
@@ -45,10 +58,6 @@ func TestThumbprintMatchesRFC7638WorkedExample(t *testing.T) {
 	}
 }
 
-// The canonical form is written literally rather than marshalled, so a test has
-// to pin the exact bytes: encoding/json would order members by struct
-// declaration, and a field reorder would silently change every kid khaos derives
-// without changing any key material.
 func TestCanonicalRSAJWKIsExactlyTheRequiredMembersInLexicographicOrder(
 	t *testing.T,
 ) {
@@ -101,9 +110,6 @@ func TestECThumbprintUsesTheRequiredMembers(t *testing.T) {
 
 	canonical := string(canonicalECJWK(&key.ecKey.PublicKey))
 
-	// crv, kty, x, y is lexicographic, and the coordinates are fixed-width per
-	// RFC 7518 section 6.2.1.2: a short coordinate left unpadded would change the
-	// thumbprint for the same key roughly one time in 256.
 	for _, member := range []string{`{"crv":"P-256"`, `"kty":"EC"`, `"x":"`, `"y":"`} {
 		if !contains(canonical, member) {
 			t.Fatalf("canonical EC form is missing %s: %s", member, canonical)
@@ -118,10 +124,6 @@ func TestECThumbprintUsesTheRequiredMembers(t *testing.T) {
 	}
 }
 
-// This is the differential that makes the weak-key trap trustworthy. khaos
-// carries its own PKCS#1 v1.5 implementation because crypto/rsa refuses to sign
-// or verify below 1024 bits, so the arithmetic has nowhere to be checked except
-// against the standard library at a size the standard library will accept.
 func TestRawPKCS1v15AgreesWithTheStandardLibrary(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, strongBits)
 	if err != nil {
@@ -162,9 +164,6 @@ func TestRawPKCS1v15AgreesWithTheStandardLibrary(t *testing.T) {
 	}
 }
 
-// The negative control for that verifier. A verify that always said yes would
-// pass the agreement test above, because the agreement test only ever hands it
-// correct signatures.
 func TestRawPKCS1v15VerifyRejectsWrongSignatures(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, strongBits)
 	if err != nil {
@@ -201,8 +200,6 @@ func TestRawPKCS1v15VerifyRejectsWrongSignatures(t *testing.T) {
 	}
 }
 
-// The whole premise of the weak-key trap, asserted rather than remembered: the
-// standard library will not touch this key, and khaos can.
 func TestWeakKeyIsBelowTheLibraryFloorAndStillSigns(t *testing.T) {
 	key, err := NewWeakRSAKey()
 	if err != nil {

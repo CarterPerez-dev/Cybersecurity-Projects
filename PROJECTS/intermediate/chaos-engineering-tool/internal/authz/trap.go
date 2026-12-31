@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// trap.go
+/*
+©AngelaMos | 2026
+trap.go
+
+The two faults of the authorization service: a denial, and no decision at all
+
+Deny gives one credential a 403, which no network fault can bring about. Outage
+is a 503 for everybody. Other faults take a dependency away as well, so khaos
+only has it for the second window of credential.apikey_revoked. The credential
+stays out of the journal. Inert is for tests. They arm a fault that does nothing
+and check that it is not confirmed.
+
+Key exports:
+  Trap - A fault with its credential, and with Validate() and Describe()
+  Kinds, Injectable - Both faults, and the one that khaos offers on its own
+
+Connects to:
+  authz.go - Arm() does what a trap says
+  authzfault.go - registers what Injectable() lists, and journals the trap
+  apikey.go - has the experiment, and arms the outage
+*/
 
 package authz
 
@@ -13,10 +32,6 @@ import (
 type Kind string
 
 const (
-	// Deny is a DEFINITIVE answer about one credential, and the whole point of
-	// the tier: the dependency said no, loudly and correctly, with full
-	// reachability and a 403. No network fault can produce it, because every
-	// network fault only ever makes a dependency unreachable.
 	Deny Kind = "deny"
 
 	Outage Kind = "outage"
@@ -40,16 +55,10 @@ var ErrNoCredential = errors.New(
 	"this authorization fault has no credential to be a verdict about",
 )
 
-// Trap is one authorization fault. The credential is a value khaos was given
-// rather than one it minted, because the dependency is a stand-in for the
-// operator's own and the credential belongs to their target.
 type Trap struct {
 	Kind       Kind   `json:"kind"`
 	Credential string `json:"-"`
 
-	// Inert is the negative control. Arm prepares everything and never tells
-	// the dependency, so a confirmation that reads the dependency back through
-	// its own surface MUST say no.
 	Inert bool `json:"inert,omitempty"`
 }
 
@@ -57,11 +66,6 @@ func Kinds() []string {
 	return []string{string(Deny), string(Outage)}
 }
 
-// Injectable is the subset khaos registers as a fault an operator can ask for.
-// An outage is NOT one of them: every other tier already makes a dependency
-// unreachable, and this one exists for the answer that no network fault can
-// produce. It is reachable only as the second phase of a deny, where its whole
-// value is the comparison with the first.
 func Injectable() []string {
 	return []string{string(Deny)}
 }

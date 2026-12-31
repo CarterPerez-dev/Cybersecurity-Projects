@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// trap_test.go
+/*
+©AngelaMos | 2026
+trap_test.go
+
+Tests for the list of DNS faults, and for which traps are refused
+
+Docker's own resolver gives up after 4 seconds, which is why a delay of 3.999s
+is fine and one of 4s is not.
+
+Tests:
+  The two faults that Docker hides are refused, with what to run instead
+  Every other fault can be armed, and each one has a description of its own
+  A delay from 4s on, an unknown kind, no name or no IPv4 address is refused
+  No fault has a zero TTL by accident
+
+Connects to:
+  trap.go - the code under test
+  helpers_test.go - has the name that the traps are for
+*/
 
 package dnsrv
 
@@ -21,9 +38,6 @@ func TestMaskedFaultsAreRefusedByName(t *testing.T) {
 				t.Fatalf("error %v, want %v", err, ErrMasked)
 			}
 
-			// A refusal that does not say what to do next is a dead end. Both
-			// reasons name the mechanism and a fault to run instead, and the
-			// gate asserts the same text, so this cannot decay into "refused".
 			reason := MaskedReason(kind)
 			for _, want := range []string{"embedded resolver", "dns."} {
 				if !strings.Contains(reason, want) {
@@ -35,9 +49,6 @@ func TestMaskedFaultsAreRefusedByName(t *testing.T) {
 	}
 }
 
-// TestEveryCatalogueKindIsEitherDeliverableOrExplained is the census. A kind
-// that is neither servable nor refused-with-a-reason is one `khaos catalog`
-// would advertise and `khaos run` could not do anything with.
 func TestEveryCatalogueKindIsEitherDeliverableOrExplained(t *testing.T) {
 	for _, name := range Kinds() {
 		kind := Kind(name)
@@ -57,9 +68,6 @@ func TestEveryCatalogueKindIsEitherDeliverableOrExplained(t *testing.T) {
 	}
 }
 
-// TestEveryKindDescribesItself keeps `khaos catalog`, `khaos plan` and the run
-// record from describing the same fault three different ways, and catches a new
-// kind that forgets its wording and falls through to the generic string.
 func TestEveryKindDescribesItself(t *testing.T) {
 	for _, name := range Kinds() {
 		kind := Kind(name)
@@ -77,10 +85,6 @@ func TestEveryKindDescribesItself(t *testing.T) {
 	}
 }
 
-// TestDelayCeilingIsEnforced is the measured boundary, not a guessed one. At or
-// above 4.000s Docker's embedded resolver answers SERVFAIL itself at 4.001s and
-// the delay never reaches the client, so a larger magnitude would be the Timeout
-// fault wearing SlowResponse's name.
 func TestDelayCeilingIsEnforced(t *testing.T) {
 	cases := []struct {
 		delay  time.Duration
@@ -173,9 +177,6 @@ func TestValidateRefusesWhatCannotBeArmed(t *testing.T) {
 	}
 }
 
-// TestTTLIsCarriedByEveryAnsweringKind catches the shape where a new kind
-// forgets its TTL and serves zero by accident, which is indistinguishable from
-// the TTLZero fault having been armed.
 func TestTTLIsCarriedByEveryAnsweringKind(t *testing.T) {
 	for _, name := range Kinds() {
 		kind := Kind(name)

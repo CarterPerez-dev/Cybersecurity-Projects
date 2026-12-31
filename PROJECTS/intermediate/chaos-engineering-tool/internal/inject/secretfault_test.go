@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// secretfault_test.go
+/*
+©AngelaMos | 2026
+secretfault_test.go
+
+Tests for which secrets khaos refuses to break, and for confirming a fault
+
+The stand-in for Docker cannot run a helper. So these tests set the size and the
+mode of the secret themselves, and a revert always fails at the end.
+
+Tests:
+  A secret that is mounted as a single file is refused
+  An empty or shortened secret counts only while the service can still read it
+  A revert first removes the helpers of its own fault, and no others
+  A secret that another running service mounts needs consent there as well
+  Only a target that has to obey a mode can lose its secret to one
+
+Connects to:
+  secretfault.go - the code under test
+  mutator.go, refuse_fault.go - have MountFor() and the refusals
+  disconnect_test.go - has connected(), apiID and apiName
+  daemon.go - stands in for Docker
+*/
 
 package inject
 
@@ -167,8 +187,6 @@ func TestABrokenSecretIsConfirmedOnlyWhileTheServiceCanStillReadIt(
 	}
 }
 
-// A helper that outlived the khaos it belonged to holds the target's volume, and
-// one that is still running would undo what the restore puts back.
 func TestARevertBeginsByRemovingTheHelpersOfItsOwnFault(t *testing.T) {
 	daemon := &dockertest.Daemon{}
 	daemon.Add(holding(volumeAt(secretDir)))
@@ -192,8 +210,6 @@ func TestARevertBeginsByRemovingTheHelpersOfItsOwnFault(t *testing.T) {
 		))
 	}
 
-	// What follows needs khaos to be its own image, which takes a statically
-	// linked binary, and this test is not one.
 	if err := mutator.Revert(
 		t.Context(), Env{Docker: env.Docker}, journal.Record{Payload: raw},
 	); err == nil {

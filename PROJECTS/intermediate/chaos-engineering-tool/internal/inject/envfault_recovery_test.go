@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// envfault_recovery_test.go
+/*
+©AngelaMos | 2026
+envfault_recovery_test.go
+
+Tests for what the revert of an environment fault removes, on a real Docker
+
+They run only with KHAOS_DOCKER_TESTS=1. The records do not name the copy by its
+ID, as after a crash. The revert then looks under the name of the original, and
+what it finds there can be the original itself.
+
+Tests:
+  The original is never removed, and a second revert is no error
+  The copy is removed, and the original gets its name back
+  A container of somebody else that took the name is an error, and stays
+
+Connects to:
+  envfault.go - has Revert and removeReplacement(), the code under test
+  recreate.go - has HeldName(), HeldSuffix and Identify()
+*/
 
 package inject
 
@@ -20,9 +37,6 @@ const (
 	fixtureImage = "alpine:3.22"
 )
 
-// dockerOrSkip connects to the daemon, or skips: this package's other tiers
-// are in-process, and the environment tier is the one that cannot be tested
-// without a real container to rename.
 func dockerOrSkip(t *testing.T) *dockerx.Client {
 	t.Helper()
 	if os.Getenv("KHAOS_DOCKER_TESTS") != "1" {
@@ -40,10 +54,6 @@ func dockerOrSkip(t *testing.T) *dockerx.Client {
 	return client
 }
 
-// seedOriginal creates a container that stands in for the operator's own, and
-// returns its immutable id. Created through the CLI rather than through
-// dockerx, because dockerx creates only from a captured spec and the point
-// here is to own a container khaos did not make.
 func seedOriginal(t *testing.T, name string, labels ...string) string {
 	t.Helper()
 
@@ -97,25 +107,11 @@ func alive(name string) bool {
 	return exec.Command("docker", "inspect", name).Run() == nil
 }
 
-// THE one outcome this tier must never produce: khaos destroying the
-// operator's own container.
-//
-// On a cold start the revert has only a NAME to find the replacement by, and
-// that name is the original's. It resolves to the original in two windows:
-// khaos dying after the PENDING record and before the rename, and a replay
-// after a revert that already succeeded.
 func TestARevertNeverRemovesTheOriginalContainer(t *testing.T) {
 	client := dockerOrSkip(t)
 	defer func() { _ = client.Close() }()
 
 	for name, tc := range map[string]struct {
-		// mustSucceed is the difference between the two windows. Dying
-		// before the rename leaves a state the revert cannot complete, and
-		// it is allowed to say so. A revert that ALREADY succeeded and lost
-		// only its journal append is a different thing: replaying it has to
-		// be a no-op that reports success, because an error there keeps the
-		// record outstanding, makes reap retry it forever, and reports
-		// rollback-failed -- exit 6, which no --fail-on may suppress.
 		mustSucceed bool
 	}{
 		"the rename never happened": {mustSucceed: false},
@@ -165,9 +161,6 @@ func TestARevertNeverRemovesTheOriginalContainer(t *testing.T) {
 	}
 }
 
-// The NEGATIVE CONTROL: a removeReplacement that never removed anything
-// would satisfy the test above, so this drives the state the fault really
-// produces and requires the replacement to go and the original to come back.
 func TestARevertStillRemovesAGenuineReplacement(t *testing.T) {
 	client := dockerOrSkip(t)
 	defer func() { _ = client.Close() }()
@@ -177,8 +170,6 @@ func TestARevertStillRemovesAGenuineReplacement(t *testing.T) {
 
 	originalID := seedOriginal(t, fixtureName)
 
-	// The fault's own sequence: original aside, a different container on the
-	// name it vacated.
 	if err := exec.Command("docker", "rename", fixtureName, held).
 		Run(); err != nil {
 		t.Skipf("could not rename the fixture aside: %v", err)
@@ -197,8 +188,6 @@ func TestARevertStillRemovesAGenuineReplacement(t *testing.T) {
 		Held:       held,
 		OriginalID: originalID,
 		Owner:      owner,
-		// ReplacedID deliberately empty: the cold-start shape, which is the
-		// dangerous path.
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

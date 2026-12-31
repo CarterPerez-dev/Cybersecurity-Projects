@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// resp_test.go
+/*
+©AngelaMos | 2026
+resp_test.go
+
+Tests for the commands that the limiter sends to Redis, and for the replies
+
+The stand-in for Redis in controlgateway_test.go skips the length in front of
+each part, so a wrong one is noticed only here.
+
+Tests:
+  Only an integer is a count, and any other reply is an error with a zero
+  An error that Redis sends can be told from a broken connection
+  A command is an array of bulk strings with the right lengths
+
+Connects to:
+  resp.go - the code under test
+*/
 
 package main
 
@@ -10,13 +25,6 @@ import (
 	"testing"
 )
 
-// An error reply must never be read as a count. A limiter that read -ERR as a
-// number would compare garbage against its budget and decide from it, which
-// is worse than failing: it would decide WRONGLY and report confidently.
-//
-// The empty row is the one whose guard is load-bearing rather than redundant:
-// without it `line[0]` on an empty reply is an index panic that takes the
-// gateway down mid-run.
 func TestOnlyAnIntegerReplyIsReadAsACount(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -80,8 +88,6 @@ func TestOnlyAnIntegerReplyIsReadAsACount(t *testing.T) {
 	}
 }
 
-// The error line is classified, so a refusal is distinguishable from a
-// transport failure by something other than its text.
 func TestARefusalIsDistinguishableFromATransportFailure(t *testing.T) {
 	_, err := respInteger64(
 		bufio.NewReader(strings.NewReader("-ERR unknown command\r\n")),
@@ -92,9 +98,6 @@ func TestARefusalIsDistinguishableFromATransportFailure(t *testing.T) {
 	}
 }
 
-// The exact bytes, because the stub datastore's own parser discards the bulk
-// length lines: a wrong length is invisible to it and a protocol error to
-// real Redis.
 func TestTheEncodingIsAnArrayOfBulkStrings(t *testing.T) {
 	got := respEncode([]string{respINCR, "a-key"})
 	want := "*2\r\n$4\r\nINCR\r\n$5\r\na-key\r\n"

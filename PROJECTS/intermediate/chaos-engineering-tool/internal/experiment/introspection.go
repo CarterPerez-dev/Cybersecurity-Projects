@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// introspection.go
+/*
+©AngelaMos | 2026
+introspection.go
+
+The identity experiments about introspection, and one that revokes a token
+
+khaos's provider stays reachable in all four. In three it answers introspection
+with a 503, with a body that is not JSON, or only after --delay. In the fourth
+it revokes a token and says so when it is asked. The valid and the revoked
+credential are opaque, because a target can check a JWT on its own and would
+never ask. The trap of the revocation is made before its token, so the mutator
+adds the token when it plans the fault.
+
+Connects to:
+  idptier.go - idpDefinition() builds them, with a counter of the calls
+  trap.go (idp), routes.go (idp) - the faults, and the answers that carry them
+  idpfault.go - completes the trap of the revocation
+  network.go, identity.go - have the flags ParamDelay and ParamIdleFor
+  catalog.go - has the map that init() fills
+*/
 
 package experiment
 
@@ -9,9 +27,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/idp"
 )
 
-// These leave khaos's provider REACHABLE and ANSWERING, so a caller's
-// `err != nil` branch is never taken: only its status handling, its decoder's
-// error branch or its timeout decides what happens.
 const (
 	NameIntrospectionError     = "identity.introspection_error"
 	NameIntrospectionMalformed = "identity.malformed_response"
@@ -69,8 +84,6 @@ func init() {
 			wiring:    streams{validOpaque: true},
 			magnitude: holdMagnitude,
 			extra:     []Param{idpDelayParam},
-			// khaos cannot discover a timeout it is probing from outside, so a
-			// HELD here has to say which hold it used.
 			heldCaveat: func(params *Params) string {
 				return sprintf(caveatHoldAbsorbed, params.Get(ParamDelay))
 			},
@@ -81,10 +94,8 @@ func init() {
 			condition: conditionRevokedToken,
 			defect:    defectRevokedToken,
 			trap:      idp.Revoke,
-			// Both streams are OPAQUE, because revocation is a no-op on a locally
-			// validated JWT until `exp`.
-			wiring: streams{revoked: revocableCredential, validOpaque: true},
-			extra:  []Param{{Name: ParamIdleFor, Usage: usageIdleFor, Default: defaultRevokeIdleFor}},
+			wiring:    streams{revoked: revocableCredential, validOpaque: true},
+			extra:     []Param{{Name: ParamIdleFor, Usage: usageIdleFor, Default: defaultRevokeIdleFor}},
 		},
 	} {
 		definition := idpDefinition(spec)
@@ -92,9 +103,6 @@ func init() {
 	}
 }
 
-// revocableCredential is read back by the mutator at inject time, because the
-// trap cannot carry a credential that does not exist when the experiment builds.
-// It is opaque, so it has no lifetime of its own.
 func revocableCredential(
 	provider *idp.Provider,
 	_ time.Duration,

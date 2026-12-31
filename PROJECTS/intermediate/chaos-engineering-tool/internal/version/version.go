@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// version.go
+/*
+©AngelaMos | 2026
+version.go
+
+The name of khaos, and the version that it prints
+
+A release has its version from the linker, and any other build has the one that
+Go recorded for the module. Where there is none, it says dev, with the commit if
+Go recorded that. The linker ignores a name that it does not find, so whoever
+renames ldflagsVersion has to change .goreleaser.yaml as well.
+
+Key exports:
+  Version - The first of these that there is
+  Name, Tagline, Author - For the banner and for messages
+
+Connects to:
+  .goreleaser.yaml - sets ldflagsVersion in a release
+  banner.go, root.go, main.go (khaos) - print the name or the version
+  emit.go - puts the version into the record
+*/
 
 package version
 

@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// gradient_test.go
+/*
+©AngelaMos | 2026
+gradient_test.go
+
+Tests for the gradient between the two brand colors of khaos
+
+Tests:
+  It begins and ends with exactly these colors, and its red never decreases
+  Every row keeps its text and gets one color
+  Without rows the result is empty
+
+Connects to:
+  gradient.go, palette.go - the code under test
+*/
 
 package theme
 

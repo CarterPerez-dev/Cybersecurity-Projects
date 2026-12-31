@@ -1,13 +1,28 @@
-// ©AngelaMos | 2026
-// dns.go
+/*
+©AngelaMos | 2026
+dns.go
+
+The dns experiments, as one table with a name, a summary and a fault for each
+
+The dependency is healthy in all of them. What changes is the answer to its
+name, such as an error, another address, a delay or another lifetime.
+dns.refused and dns.timeout never run, because Docker turns both into another
+answer on the way to a container. They are listed so that khaos can say why.
+
+Key exports:
+  DNSNames - All names in the order of the table, for the tests
+  NameDNSNXDomain, NameDNSTTLRotate and others - The names of the experiments
+
+Connects to:
+  dnstier.go - dnsDefinition() makes an experiment out of a row
+  trap.go (dnsrv) - has the faults, and says which of them Docker hides
+  catalog.go - has the map that init() fills
+*/
 
 package experiment
 
 import "github.com/CarterPerez-dev/khaos/internal/dnsrv"
 
-// The `dns.` family, where the dependency is HEALTHY and the target cannot find
-// it, or finds something else. The two faults khaos cannot deliver are entries
-// as well, so asking for one gets the mechanism instead of silence.
 const (
 	NameDNSNXDomain        = "dns.nxdomain"
 	NameDNSServFail        = "dns.servfail"
@@ -133,7 +148,6 @@ func init() {
 	}
 }
 
-// DNSNames is the family in catalogue order.
 func DNSNames() []string {
 	out := make([]string, 0, len(dnsCatalogue))
 	for _, spec := range dnsCatalogue {

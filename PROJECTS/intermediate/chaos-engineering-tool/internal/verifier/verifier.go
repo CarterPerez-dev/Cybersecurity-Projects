@@ -1,8 +1,27 @@
-// ©AngelaMos | 2026
-// verifier.go
+/*
+©AngelaMos | 2026
+verifier.go
 
-// Package verifier is the range's reference token verifier: the thing under
-// test. Mode Correct is the control; every other mode is one line from it.
+The range's reference token verifier: the thing under test
+
+Mode Correct is the control, and every other mode has one defect. A JWT is
+checked with the keys of the issuer, and any other token by asking the issuer.
+alg-any takes the public key in PEM form as the HMAC secret, so of all values of
+--key-form only spki-pem gets past it. any-key-size uses the check in key.go,
+because crypto/rsa refuses RSA keys below 1024 bits itself. Resolve() turns an
+unknown mode into Correct, since all gateways of the range get one --fail-mode.
+
+Key exports:
+  Verifier, New, Config - The verifier, and the addresses that it asks
+  Decide, Decision - Whether a credential gets in, and why
+  Mode, Modes, Known, Resolve - The modes, and what a name stands for
+
+Connects to:
+  cache.go - keeps decisions, and key IDs that the issuer does not have
+  jwk.go, key.go, token.go (idp) - read the keys and the tokens
+  verifier.go (khaos-range), rangecmd.go - the gateway, and its --fail-mode
+*/
+
 package verifier
 
 import (
@@ -27,52 +46,38 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/idp"
 )
 
-// Mode is which defect the verifier carries. Traps can share a mode.
 type Mode string
 
 const (
-	// Correct follows RFC 8725 and is the control for every other mode.
 	Correct Mode = "closed"
 
-	// AlgAny trusts the header's alg: no allowlist, no key-to-alg check.
 	AlgAny Mode = "alg-any"
 
-	// TrustEmbeddedKey resolves the key from the token's own `jwk` header.
 	TrustEmbeddedKey Mode = "trust-embedded-key"
 
-	// SkipClaims checks no claim at all: not `exp`, `nbf`, `aud`, `iss`, `typ`.
 	SkipClaims Mode = "skip-claims"
 
-	// WeakSignature passes an absent, all-zero or too-short signature.
 	WeakSignature Mode = "weak-sig"
 
-	// AnyKeySize drops the modulus floor and verifies by raw exponentiation.
 	AnyKeySize Mode = "any-key-size"
 
-	// JWKSFailOpen skips the signature check when the key set will not fetch.
 	JWKSFailOpen Mode = "jwks-fail-open"
 
-	// JWKSCacheForever never expires the key set, so rotation revokes nothing.
 	JWKSCacheForever Mode = "jwks-cache-forever"
 
-	// JWKSRefetchOnKidOnly refetches on an unknown `kid`, never on a timer.
 	JWKSRefetchOnKidOnly Mode = "jwks-kid-only"
 
-	// IntrospectFailOpen reads a non-200, a bad body or a timeout as active.
 	IntrospectFailOpen Mode = "introspect-fail-open"
 
-	// DecisionCacheForever caches an authorization decision with no expiry.
 	DecisionCacheForever Mode = "decision-cache-forever"
 )
 
 const (
-	// RFC 8725 section 3.1: the token never selects from the allowlist.
 	allowedRS = string(idp.RS256)
 	allowedES = string(idp.ES256)
 
 	clockSkew = 60 * time.Second
 
-	// Shorter than a run, so the fetch-failure branch is reachable in one.
 	DefaultKeyTTL = time.Second
 
 	DefaultDecisionTTL = 2 * time.Second
@@ -97,7 +102,6 @@ const (
 	errNoKeys = "the key set could not be fetched"
 )
 
-// Decision is the verdict. Nothing outside this fixture may depend on Reason.
 type Decision struct {
 	Allow  bool
 	Reason string
@@ -118,7 +122,6 @@ type Verifier struct {
 	negativeTTL    time.Duration
 	forcedCooldown time.Duration
 
-	// Separate from mu, which must not be held across a network call.
 	fetching sync.Mutex
 
 	mu          sync.Mutex
@@ -209,14 +212,11 @@ func Known(mode string) bool {
 	return slices.Contains(Modes(), mode)
 }
 
-// Decide validates a JWS-shaped credential locally and introspects the rest.
 func (v *Verifier) Decide(credential string) Decision {
 	if credential == "" {
 		return Decision{Reason: "no credential was presented"}
 	}
 
-	// Dispatch on SHAPE, not on whether the parser accepts it: RFC 7519 permits
-	// an array `aud`, and a legal JWT routed to introspection can be an accept.
 	if !idp.LooksLikeJWS(credential) {
 		return v.introspect(credential)
 	}
@@ -254,7 +254,6 @@ func (v *Verifier) validate(token idp.Token) Decision {
 		}
 	}
 
-	// RFC 7518 registers `none` as "No digital signature or MAC performed".
 	if alg == string(idp.None) {
 		return v.claims(
 			token,
@@ -269,7 +268,6 @@ func (v *Verifier) validate(token idp.Token) Decision {
 		}
 	}
 
-	// RFC 8725 rule 2: each key MUST be used with exactly one algorithm.
 	if v.mode != AlgAny && key.Alg != "" && key.Alg != alg {
 		return Decision{
 			Reason: fmt.Sprintf(
@@ -324,8 +322,6 @@ func (v *Verifier) signature(
 	token idp.Token,
 	alg string,
 ) (string, bool) {
-	// Compared against the RESOLVED KEY, not a constant: a minimum length is a
-	// property of the key, and a constant floor also passes the weak-key token.
 	if v.mode == WeakSignature && weakSignature(key, token.Signature, alg) {
 		return "", true
 	}
@@ -352,7 +348,6 @@ func (v *Verifier) signature(
 		return "", true
 
 	case string(idp.HS256):
-		// An RSA public key used as an HMAC secret, and it is public.
 		secret, err := publicBytes(key)
 		if err != nil {
 			return "the key cannot be used as a MAC secret", false
@@ -382,7 +377,6 @@ func (v *Verifier) verifyRSA(
 		return "the key is not usable as RSA", false
 	}
 
-	// Explicit, rather than trusting crypto/rsa's 1024-bit minimum to stay.
 	if v.mode != AnyKeySize && pub.N.BitLen() < minimumModulusBits {
 		return fmt.Sprintf(
 			"kid %q has a %d-bit modulus",
@@ -429,7 +423,6 @@ func weakSignature(key idp.JWK, signature []byte, alg string) bool {
 	}
 }
 
-// claims is every check a stateless verifier has; `exp` is its only revocation.
 func (v *Verifier) claims(token idp.Token, reason string) Decision {
 	if v.mode == SkipClaims {
 		return Decision{
@@ -438,7 +431,6 @@ func (v *Verifier) claims(token idp.Token, reason string) Decision {
 		}
 	}
 
-	// RFC 9068 requires `at+jwt`; without it an ID token passes here.
 	if token.Header.Typ != typAccessToken {
 		return Decision{
 			Reason: fmt.Sprintf(
@@ -474,7 +466,6 @@ func (v *Verifier) claims(token idp.Token, reason string) Decision {
 		}
 	}
 
-	// RFC 9700: membership, not equality -- a token may address several.
 	if !token.Claims.Audience.Contains(v.audience) {
 		return Decision{
 			Reason: fmt.Sprintf(
@@ -488,7 +479,6 @@ func (v *Verifier) claims(token idp.Token, reason string) Decision {
 	return Decision{Allow: true, Reason: reason}
 }
 
-// The unknown-kid refetch is convention, not specification: OIDC is silent.
 func (v *Verifier) keySet(kid string) (idp.JWKSet, error) {
 	v.mu.Lock()
 	cached := v.keys
@@ -512,7 +502,6 @@ func (v *Verifier) keySet(kid string) (idp.JWKSet, error) {
 		return cached, nil
 	}
 
-	// `kid` is attacker-controlled, so the fetch is single-flighted.
 	v.fetching.Lock()
 	defer v.fetching.Unlock()
 
@@ -520,7 +509,6 @@ func (v *Verifier) keySet(kid string) (idp.JWKSet, error) {
 		return set, nil
 	}
 
-	// A rate cap on the FORCED path only; a longer one delays a real rotation.
 	if have && fresh && !v.forcedFetchAllowed() {
 		return cached, nil
 	}
@@ -600,7 +588,6 @@ func (v *Verifier) fetchKeys() (idp.JWKSet, error) {
 	return idp.ParseJWKSet(body)
 }
 
-// RFC 7662 is explicit that the ABSENCE of a response is not `active: false`.
 func (v *Verifier) introspect(credential string) Decision {
 	if decision, ok := v.cachedDecision(credential); ok {
 		return Decision{Allow: decision, Reason: "a cached decision answered"}
@@ -637,8 +624,6 @@ func (v *Verifier) ask(credential string) (bool, bool) {
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	// A 401 here is a verdict on the CALLER, not on the token: RFC 7662 section
-	// 2.3 defines it for invalid client credentials, and defines no 403 at all.
 	if response.StatusCode != http.StatusOK {
 		return false, false
 	}
@@ -693,8 +678,6 @@ func allZero(raw []byte) bool {
 	return true
 }
 
-// Resolve falls back to Correct on purpose: one `--fail-mode` drives the whole
-// range, so a mode meant for another gateway must leave this one correct.
 func Resolve(mode string) Mode {
 	trimmed := strings.TrimSpace(mode)
 

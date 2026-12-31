@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// server_test.go
+/*
+©AngelaMos | 2026
+server_test.go
+
+Tests for the authority over real connections
+
+verify_test.go checks each chain without a server. Here a client connects, and
+asks for the CRL and the OCSP answer.
+
+Tests:
+  A handshake ends as Go's verification does, for every fault but NoIPSAN
+  A certificate that the client refuses puts nothing on stderr
+  While the CRL or the OCSP route is closed, /healthz still answers
+  The CRL lists the leaf, and the responder takes a request in the URL
+  Listen keeps a base that was set before
+
+Connects to:
+  server.go, routes.go - the code under test
+  verify_test.go - has the table of faults and authority_t()
+*/
 
 package pki
 
@@ -30,9 +48,6 @@ const (
 	probeTimeout = 5 * time.Second
 )
 
-// listening stands the authority up on both of its listeners, which is how
-// every experiment uses it: a TLS endpoint where khaos plays the dependency,
-// and an HTTP endpoint for the revocation data its certificate points at.
 func listening(t *testing.T) *Authority {
 	t.Helper()
 
@@ -53,8 +68,6 @@ func listening(t *testing.T) *Authority {
 	return a
 }
 
-// dial does what the target does: connect over TLS, verifying against the root
-// the target was configured to trust, and asking for the name it expects.
 func dial(t *testing.T, a *Authority) error {
 	t.Helper()
 
@@ -82,8 +95,6 @@ func dial(t *testing.T, a *Authority) error {
 	return nil
 }
 
-// The control for the whole file. A target that cannot complete a handshake
-// against an unarmed authority would make every fault below unattributable.
 func TestAHandshakeSucceedsAgainstAnUnarmedAuthority(t *testing.T) {
 	a := listening(t)
 
@@ -114,8 +125,6 @@ func (l *transcript) String() string {
 	return l.said.String()
 }
 
-// A target that refuses the certificate is the answer khaos asks for, on every
-// request of the run, and stderr is where khaos reports what went wrong.
 func TestARefusedCertificateIsNotReportedAsAnError(t *testing.T) {
 	const requests = 20
 
@@ -141,19 +150,13 @@ func TestARefusedCertificateIsNotReportedAsAnError(t *testing.T) {
 	}
 }
 
-// The fault table verifies chains in isolation. This asserts the same verdict
-// survives a real handshake, because a chain that is wrong on paper and fine
-// over the wire would make every experiment in the family report HELD.
 func TestTheServedChainFailsAHandshakeWhenGoRefusesIt(t *testing.T) {
 	for _, row := range faultTable() {
 		if row.want == accepted {
-			// Go accepts these, so a handshake MUST succeed. Asserting the
-			// opposite would be asserting khaos's own wrong expectation.
 			continue
 		}
 
 		if row.dialAs != "" {
-			// Dialled by address, which this helper does not do.
 			continue
 		}
 
@@ -182,9 +185,6 @@ func TestTheServedChainFailsAHandshakeWhenGoRefusesIt(t *testing.T) {
 	}
 }
 
-// The seventeen traps Go ACCEPTS have to complete a handshake, or the
-// experiments built on them would be measuring a connection failure khaos
-// caused rather than a policy the target lacks.
 func TestTheServedChainCompletesAHandshakeWhenGoAcceptsIt(t *testing.T) {
 	for _, row := range faultTable() {
 		if row.want != accepted {
@@ -217,10 +217,6 @@ func TestTheServedChainCompletesAHandshakeWhenGoAcceptsIt(t *testing.T) {
 	}
 }
 
-// The control for both unreachable traps. Their whole design rests on the
-// health route staying up while one endpoint dies: if the whole listener went
-// down, khaos could not tell "I broke the responder" from "I fell over", and
-// the experiment would be unattributable.
 func TestAnUnreachableEndpointLeavesHealthServing(t *testing.T) {
 	cases := []struct {
 		kind  Kind
@@ -279,8 +275,6 @@ func TestAnUnreachableEndpointLeavesHealthServing(t *testing.T) {
 	}
 }
 
-// A revoked certificate is only a finding if the CRL khaos serves actually says
-// so. This checks the served bytes rather than the intent.
 func TestTheServedCRLRevokesTheServedLeaf(t *testing.T) {
 	a := listening(t)
 
@@ -325,8 +319,6 @@ func TestTheServedCRLRevokesTheServedLeaf(t *testing.T) {
 		)
 	}
 
-	// Freshness, because a stale CRL is a DIFFERENT fault and this one must not
-	// accidentally be it.
 	if !list.NextUpdate.After(a.Now()) {
 		t.Fatalf(
 			"the CRL for %s is already stale (NextUpdate %s); that is the StaleCRL fault, and these two have to stay distinguishable",
@@ -336,8 +328,6 @@ func TestTheServedCRLRevokesTheServedLeaf(t *testing.T) {
 	}
 }
 
-// RFC 6960 appendix A.1 lets a client put a small request in the URL as base64,
-// and clients differ in whether they escape the "/" that can contain.
 func TestTheResponderAnswersARequestMadeInTheURL(t *testing.T) {
 	a := listening(t)
 	base, err := a.Addr()
@@ -459,10 +449,6 @@ func fetch(url string) ([]byte, error) {
 	return io.ReadAll(response.Body)
 }
 
-// SetBase must not be overwritten by Listen. A URL derived from khaos's own
-// listener is unreachable from the target's network namespace, so certificates
-// that named it would send the target's revocation check nowhere, and the run
-// would blame the target.
 func TestListenDoesNotOverwriteAPinnedBase(t *testing.T) {
 	const pinned = "http://host.docker.internal:48123"
 

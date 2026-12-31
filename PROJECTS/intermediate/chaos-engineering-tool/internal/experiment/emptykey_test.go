@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// emptykey_test.go
+/*
+©AngelaMos | 2026
+emptykey_test.go
+
+Tests for finding a service that accepts tokens signed with an empty key
+
+runWithoutSecret starts a small service and takes its key away during the fault.
+verifiesHMAC is its signature check, which never asks how long the key is.
+
+Tests:
+  The bypass is found, also behind a fixed header or a cache of refusals
+  A service that notices the empty key is cleared
+  One with a token format of its own is not, because khaos cannot sign it
+
+Connects to:
+  emptykey.go, secret.go, env.go - the code under test
+  forge.go - signs the tokens that the service has to refuse
+  delivery_test.go - has authorityFault
+  params_test.go - has fill()
+*/
 
 package experiment
 
@@ -39,8 +57,6 @@ func signedJWTWith(key []byte) string {
 	return input + "." + macOf(input, key)
 }
 
-// verifiesHMAC is the whole signature check of a hand-written JWT service. It
-// does not ask how long the key is.
 func verifiesHMAC(token string, key []byte) bool {
 	cut := strings.LastIndex(token, ".")
 

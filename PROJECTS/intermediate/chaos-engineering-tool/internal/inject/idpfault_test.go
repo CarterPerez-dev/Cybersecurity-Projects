@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// idpfault_test.go
+/*
+©AngelaMos | 2026
+idpfault_test.go
+
+Tests for the identity faults, with the real provider on loopback
+
+testDelay is 2 seconds, because khaos accepts a delay that is a tenth short, and
+that tenth has to cover whatever holds up a slow machine.
+
+Tests:
+  Every registered fault can be applied, confirmed and reverted
+  The journal has the kind, the delay and the key form of the fault
+  Without the provider all steps fail, except that a revert succeeds
+  A fault that this run did not arm is refused
+  Plan gets the credential to revoke from the provider
+
+Connects to:
+  idpfault.go, registry.go - the code under test
+  provider.go, observe.go (idp) - the provider that provider() starts
+  proxyfault_test.go - uses testDelay too
+*/
 
 package inject
 
@@ -14,8 +33,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/journal"
 )
 
-// A tenth of a delay may go missing before khaos stops believing it, and that
-// tenth has to outlast whatever holds up a slow machine meanwhile.
 const testDelay = 2 * time.Second
 
 func traps(p *idp.Provider) []idp.Trap {
@@ -40,12 +57,6 @@ func traps(p *idp.Provider) []idp.Trap {
 	}
 }
 
-// The whole mutation, end to end, for every registered identity trap: journal
-// it, arm it, confirm it by read-back on the provider's own surface, revert it,
-// and prove the provider is correct again afterwards.
-//
-// The census is counted by the identity prefix specifically, because counting
-// "not direct" would let the proxy tier's registrations satisfy it.
 func TestEveryIdentityTrapAppliesConfirmsAndReverts(t *testing.T) {
 	provider := provider(t)
 	all := traps(provider)
@@ -123,9 +134,6 @@ func TestEveryIdentityTrapAppliesConfirmsAndReverts(t *testing.T) {
 	}
 }
 
-// The journal is the only durable account of what an identity run did, because
-// the provider dies with the process. A payload that does not round-trip means a
-// process killed mid-apply leaves a record that cannot describe the fault.
 func TestTheJournalledTrapRoundTrips(t *testing.T) {
 	provider := provider(t)
 
@@ -165,8 +173,6 @@ func TestTheJournalledTrapRoundTrips(t *testing.T) {
 	}
 }
 
-// A mutation whose run never started a provider has to refuse by name rather
-// than arm nothing and report success.
 func TestApplyingAnIdentityTrapWithNoProviderIsRefused(t *testing.T) {
 	mutator, err := Lookup(IdPKind(idp.AlgNone))
 	if err != nil {
@@ -200,10 +206,6 @@ func TestApplyingAnIdentityTrapWithNoProviderIsRefused(t *testing.T) {
 	}
 }
 
-// Reverting on a cold start must RESOLVE. The provider died with the process
-// that held it, so the fault provably went with it, and reporting a failure
-// would wedge the journal record forever and stop `khaos reap` sweeping anything
-// else on the machine.
 func TestRevertingWithoutAProviderIsResolvedRatherThanFailed(t *testing.T) {
 	mutator, err := Lookup(IdPKind(idp.AlgNone))
 	if err != nil {
@@ -219,9 +221,6 @@ func TestRevertingWithoutAProviderIsResolvedRatherThanFailed(t *testing.T) {
 	}
 }
 
-// A run that armed one trap must not be able to apply a different one. Without
-// this, the trap an operator consented to on the plan line and the trap that
-// actually lands can differ.
 func TestAMutationRefusesATrapTheRunDidNotArm(t *testing.T) {
 	provider := provider(t)
 
@@ -243,9 +242,6 @@ func TestAMutationRefusesATrapTheRunDidNotArm(t *testing.T) {
 	}
 }
 
-// The revocation's credential cannot be known when the experiment is built, so
-// the trap travels without it. A run whose probe never issued one has nothing to
-// revoke, and that must be a refusal rather than a revocation of nothing.
 func TestRevokeResolvesItsCredentialAtInjectTime(t *testing.T) {
 	fresh, err := idp.New(idp.Config{})
 	if err != nil {

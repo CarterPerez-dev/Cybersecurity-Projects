@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// daemon_test.go
+/*
+©AngelaMos | 2026
+daemon_test.go
+
+Tests for real faults on a stand-in for Docker
+
+To interrupt a fault, a test cancels the context once the stand-in has the
+request. The stand-in finishes the change all the same, as Docker does.
+
+Tests:
+  An interrupted change is undone after Docker has finished it
+  A container that RefuseStop() turns down is not stopped, and nothing is owed
+  The copy for an environment fault runs the image and volumes of the original
+  A fault settles if its original is gone, and only khaos's copy is removed
+
+Connects to:
+  session.go, injector.go, reclaim.go - the code under test
+  envfault.go, recreate.go, refuse_fault.go - are tested here as well
+  daemon.go - stands in for Docker
+*/
 
 package run
 
@@ -300,12 +318,9 @@ type storage struct {
 	source   string
 	readOnly bool
 
-	// untouched is a volume the daemon will not copy the image's files into.
 	untouched bool
 }
 
-// mounted is what the daemon gives a container by path. One that nobody named a
-// volume for gets a new and empty one, and two mounts on one are refused.
 func mounted(
 	t *testing.T,
 	c container.InspectResponse,

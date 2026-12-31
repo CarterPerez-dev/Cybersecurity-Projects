@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// envfault.go
+/*
+©AngelaMos | 2026
+envfault.go
+
+Replaces a container with a copy that lacks one variable, or has it empty
+
+khaos stops the container, renames it and starts a copy with another environment
+in its place. The revert removes the copy and renames the original back, so its
+volumes, logs and ID survive. The journal is written before the copy exists, so
+after a crash khaos knows only its name. It removes a container only if its
+label khaos.replacement has the owner ID from the journal, not the mutation ID.
+
+Key exports:
+  EnvPlan - The variable, and how the revert finds the original again
+  EnvKind, ValidEnvKind - EnvUnset or EnvEmpty, and a check for any other name
+  EnvFaultKind, NeedsEnv - The kind of such a fault, and whether a kind is one
+
+Connects to:
+  recreate.go - reads, renames, copies and removes containers
+  refuse_fault.go - RefuseStop() refuses what could not be stopped and restored
+  env.go - has the two experiments, which also name the variable
+  session.go (run) - settles the fault if the original no longer exists
+*/
 
 package inject
 
@@ -19,14 +40,8 @@ import (
 type EnvKind string
 
 const (
-	// EnvUnset takes the variable away. Deliverable only where the IMAGE does
-	// not also define it, because the daemon merges the image's environment
-	// into any key a create request omits.
 	EnvUnset EnvKind = "unset"
 
-	// EnvEmpty shadows it with `NAME=`, which is the more interesting of the
-	// two: os.Getenv cannot tell it from unset and os.LookupEnv can, so a
-	// required-field check written with the wrong one does not fire.
 	EnvEmpty EnvKind = "empty"
 
 	KindEnvPrefix    = "env-"
@@ -67,31 +82,17 @@ func EnvFaultKind(kind EnvKind) string {
 	return KindEnvPrefix + string(kind)
 }
 
-// EnvPlan is what the revert needs, and it carries no value: the original is
-// held inside the replacement's own environment under a name the target does
-// not read, so the journal records names only.
 type EnvPlan struct {
 	Kind     EnvKind `json:"kind"`
 	Variable string  `json:"variable"`
 
-	// Held is the name the ORIGINAL container was renamed to. The revert
-	// removes the replacement and renames this back, which is why neither the
-	// anonymous volume, the logs nor the original id are lost.
 	Held string `json:"held"`
 
-	// OriginalID is the container khaos resolved in the plan, and ReplacedID
-	// is what it created. khaos goes by the immutable id, and this fault mints
-	// a new one, so the handover is recorded rather than left for the rollback
-	// to guess.
 	OriginalID string `json:"original_id"`
 	ReplacedID string `json:"replaced_id,omitempty"`
 	Owner      string `json:"owner,omitempty"`
 }
 
-// envMutator is the only tier that REPLACES the target. Everything else mutates
-// a dependency, a file or a credential; a container's environment is fixed at
-// creation and `ContainerUpdate` accepts an Env field, returns HTTP 200 with no
-// warning, and changes nothing.
 type envMutator struct {
 	kind EnvKind
 }
@@ -119,9 +120,6 @@ func (m envMutator) Describe(env Env, target dockerx.Target) string {
 	return fmt.Sprintf(describeEnvUnset, target.Name, variable)
 }
 
-// Plan refuses a target khaos could not restart, and both ways this fault can
-// be a no-op: a variable the target does not carry, and one the IMAGE defines
-// as well, where a replacement created without it gets the image's value back.
 func (m envMutator) Plan(
 	ctx context.Context,
 	env Env,
@@ -191,9 +189,6 @@ func (m envMutator) Plan(
 	return journal.EncodePayload(*plan)
 }
 
-// Apply renames the original aside and creates the replacement under its name,
-// in that order, so nothing is destroyed: a failed create leaves the original
-// present and the revert renames it back.
 func (m envMutator) Apply(
 	ctx context.Context,
 	env Env,
@@ -217,8 +212,6 @@ func (m envMutator) Apply(
 	}
 	spec.Config.Labels[ReplacementLabel] = plan.Owner
 
-	// Stopped before the rename, because two containers cannot both hold the
-	// network's static address and the service's aliases.
 	if err := env.Docker.Stop(ctx, target.ID); err != nil {
 		return err
 	}
@@ -229,8 +222,6 @@ func (m envMutator) Apply(
 
 	replaced, err := env.Docker.Recreate(ctx, spec, environ)
 	if err != nil {
-		// The original is still there under its held name, so the revert can
-		// put it back whatever happened here.
 		return err
 	}
 
@@ -243,7 +234,6 @@ func (m envMutator) Apply(
 	return nil
 }
 
-// replacement is the one line that differs between the two faults.
 func (m envMutator) replacement(environ []string, variable string) []string {
 	if m.kind == EnvEmpty {
 		return dockerx.ShadowedEmpty(environ, variable)
@@ -251,9 +241,6 @@ func (m envMutator) replacement(environ []string, variable string) []string {
 
 	value, _ := dockerx.EnvValue(environ, variable)
 
-	// The original value stays INSIDE the container, under a name the target
-	// does not read, so khaos can restore it from a cold start without ever
-	// writing it to disk.
 	held := dockerx.HeldFor(variable) + "=" + value
 
 	return append(
@@ -262,8 +249,6 @@ func (m envMutator) replacement(environ []string, variable string) []string {
 	)
 }
 
-// Confirm reads the REPLACEMENT's own environment back from the daemon, which
-// is the only authority on what the process was started with.
 func (m envMutator) Confirm(
 	ctx context.Context,
 	env Env,
@@ -309,8 +294,6 @@ func (m envMutator) Confirm(
 	), true, nil
 }
 
-// subject is the replacement when there is one: the id khaos resolved in the
-// plan is not the id it is measuring by the time this runs.
 func (m envMutator) subject(plan *EnvPlan, target dockerx.Target) string {
 	if plan.ReplacedID != "" {
 		return plan.ReplacedID
@@ -319,9 +302,6 @@ func (m envMutator) subject(plan *EnvPlan, target dockerx.Target) string {
 	return target.ID
 }
 
-// Revert removes the replacement and renames the original back, so the
-// anonymous volume, every prior log line and the original container id all
-// survive a fault that would otherwise have destroyed all three.
 func (m envMutator) Revert(
 	ctx context.Context,
 	env Env,
@@ -351,7 +331,6 @@ func (m envMutator) Revert(
 
 	original := strings.TrimSuffix(plan.Held, dockerx.HeldSuffix)
 
-	// A cold start has only the NAME, and that name is the original's.
 	replaced := plan.ReplacedID
 	if replaced == "" {
 		replaced = original
@@ -365,8 +344,6 @@ func (m envMutator) Revert(
 
 	removal := m.removeReplacement(ctx, env, plan, replaced)
 
-	// With no original there is nothing to put back, and a container khaos did
-	// not create may have its name for good.
 	if gone && (removal == nil || errors.Is(removal, errNotOurs)) {
 		return err
 	}
@@ -391,8 +368,6 @@ func (m envMutator) Revert(
 	return env.Docker.Start(ctx, plan.OriginalID)
 }
 
-// NeedsEnv tells the run this mutation replaces the target, derived from the
-// registry rather than from the kind's spelling.
 func NeedsEnv(kind string) bool {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -404,7 +379,6 @@ func NeedsEnv(kind string) bool {
 	return isEnv
 }
 
-// ValidEnvKind refuses an invented fault before anything is captured.
 func ValidEnvKind(kind EnvKind) error {
 	if slices.Contains(EnvKinds(), string(kind)) {
 		return nil
@@ -418,7 +392,6 @@ func ValidEnvKind(kind EnvKind) error {
 	)
 }
 
-// Prefix declares this tier's kinds to the registry.
 func (envMutator) Prefix() string { return KindEnvPrefix }
 
 func (m envMutator) removeReplacement(

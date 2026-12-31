@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// revocation_test.go
+/*
+©AngelaMos | 2026
+revocation_test.go
+
+Tests for the CRL, the OCSP answer and the staple, with a case for every fault
+
+Go accepts all of these certificates, so a handshake shows none of the faults.
+The tests read what a client gets. The number of cases is compared with Kinds(),
+so a new fault needs a case.
+
+Tests:
+  Each fault is in the CRL, the OCSP answer, the staple or the leaf
+  The description says "revoke" only if the CRL has an entry
+  Without a fault the CRL is empty and fresh, and the OCSP answer is good
+
+Connects to:
+  revocation.go, routes.go - the code under test
+  catalog.go - has Kinds() and GoAccepts(), which give the number of cases
+  server_test.go - has listening(), fetch() and revokes()
+*/
 
 package pki
 
@@ -13,21 +31,9 @@ import (
 	"golang.org/x/crypto/ocsp"
 )
 
-// Every trap in the revocation group is ACCEPTED by crypto/x509, because Go
-// performs no revocation checking of any kind. That makes the fault-table
-// differential blind here: it cannot tell RevokedViaCRL from PassThrough,
-// because both verify with a nil error and both complete a handshake.
-//
-// So this file is the group's only liveness evidence. Each case asserts the
-// specific corruption in the bytes khaos actually serves, against the honest
-// answer as its control. Without it, nine of these traps could be gutted to a
-// no-op and the whole package would stay green.
-
-// revocationCase is one trap and what has to be true of what khaos serves.
 type revocationCase struct {
 	kind Kind
 
-	// assert reads the served artefacts and fails if the corruption is absent.
 	assert func(t *testing.T, a *Authority, chain *Chain)
 }
 
@@ -51,8 +57,6 @@ func revocationCases() []revocationCase {
 	}
 }
 
-// The census. A revocation trap without a case here is one khaos would arm,
-// report as armed, and serve nothing different for.
 func TestEveryRevocationTrapCorruptsWhatItServes(t *testing.T) {
 	cases := revocationCases()
 
@@ -88,10 +92,6 @@ func TestEveryRevocationTrapCorruptsWhatItServes(t *testing.T) {
 	}
 }
 
-// countRevocationKinds is derived from GoAccepts rather than hand-counted, so
-// the census cannot drift from the catalogue. The policy and trust-store traps
-// are also accepted by Go but corrupt the certificate rather than its
-// revocation, so they are excluded by name.
 func countRevocationKinds() int {
 	notRevocation := map[Kind]bool{
 		WeakKey:                         true,
@@ -99,9 +99,6 @@ func countRevocationKinds() int {
 		KeyUsageWithoutDigitalSignature: true,
 		CASwap:                          true,
 
-		// Accepted by crypto/x509 like the rest of this group, but about the
-		// TARGET's identity rather than about revocation. They have their own
-		// two-sided observable in mutual.go.
 		ClientCertExpired: true,
 		ClientCertAbsent:  true,
 	}
@@ -159,8 +156,6 @@ func assertCRLRevokesAndIsFresh(
 	}
 }
 
-// The operator consents to this sentence, so it may say a certificate is revoked
-// only where the list khaos goes on to serve says so too.
 func TestThePlanSpeaksOfARevocationOnlyWhereOneIsServed(t *testing.T) {
 	for _, kind := range []Kind{RevokedViaCRL, StaleCRL} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -188,9 +183,6 @@ func assertCRLIsStaleAndListsNothing(
 
 	list := servedCRL(t, a)
 
-	// A stale list that also revoked the serial would be caught by a client
-	// that ignores freshness, because it still reaches the serial scan. The
-	// broken client and the correct one would behave alike.
 	if revokes(list, chain.Leaf.SerialNumber.String()) {
 		t.Fatal(
 			"the stale CRL also revokes the leaf, which makes a freshness-ignoring client refuse for the right answer by accident and the fault inert",
@@ -272,10 +264,6 @@ func assertOCSPTryLater(t *testing.T, a *Authority, chain *Chain) {
 		chain.Issuer,
 	)
 
-	// TryLater is a RESPONSE STATUS, not a certificate status, so parsing is
-	// supposed to fail. A nil error here would mean khaos served a real answer
-	// and a soft-failing client was never given the chance to proceed on
-	// nothing, which is the entire fault.
 	if err == nil {
 		t.Fatal(
 			"the TryLater response parsed as a real answer, so the soft-fail trap is inert",
@@ -316,9 +304,6 @@ func assertOCSPStale(t *testing.T, a *Authority, chain *Chain) {
 		chain.Leaf,
 		chain.Issuer,
 	)
-	// Measured: x/crypto/ocsp does NOT check freshness, so a stale response
-	// parses with a nil error. That is the fault, so a parse failure here would
-	// mean khaos had corrupted something else as well.
 	if err != nil {
 		t.Fatalf(
 			"the stale response failed to parse (%v); x/crypto/ocsp does not check freshness, so this means something else is wrong with it too",
@@ -346,8 +331,6 @@ func assertOCSPWrongSerial(t *testing.T, a *Authority, chain *Chain) {
 
 	der := servedOCSP(t, a)
 
-	// The whole fault in one pair of assertions, and it is why this trap is the
-	// most valuable in the group: the bypass is one word of caller code.
 	if _, err := ocsp.ParseResponseForCert(
 		der,
 		chain.Leaf,
@@ -404,9 +387,6 @@ func assertNoOCSPPointer(t *testing.T, _ *Authority, chain *Chain) {
 		)
 	}
 
-	// The CRL pointer has to SURVIVE. The fault asks what a target does when
-	// OCSP is gone, and the honest answer is to fall back to the CRL; removing
-	// both would make it an outage instead.
 	if len(chain.Leaf.CRLDistributionPoints) == 0 {
 		t.Fatal(
 			"the leaf names no CRL distribution point either, so this is a total revocation outage rather than the end of OCSP",
@@ -445,10 +425,6 @@ func assertNoStaple(t *testing.T, _ *Authority, chain *Chain) {
 	}
 }
 
-// The control for the whole file. An unarmed authority has to serve a fresh CRL
-// that revokes nothing and a Good, in-date, correctly signed OCSP response. If
-// it did not, every assertion above would be comparing one broken answer with
-// another.
 func TestAnUnarmedAuthoritySaysTheCertificateIsFine(t *testing.T) {
 	a := listening(t)
 
@@ -498,9 +474,6 @@ func TestAnUnarmedAuthoritySaysTheCertificateIsFine(t *testing.T) {
 	}
 }
 
-// asResponseError unwraps an ocsp.ResponseError. x/crypto returns it by value,
-// but errors.As handles that and survives a future wrap, which a bare type
-// assertion would not.
 func asResponseError(err error, into *ocsp.ResponseError) bool {
 	return errors.As(err, into)
 }

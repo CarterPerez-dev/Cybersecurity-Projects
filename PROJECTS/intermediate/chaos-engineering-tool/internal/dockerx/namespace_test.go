@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// namespace_test.go
+/*
+©AngelaMos | 2026
+namespace_test.go
+
+Test for finding the containers that use the network of another one
+
+Tests:
+  Only a running one without consent counts, whether it names the other by name,
+    by ID or by a short ID
+
+Connects to:
+  discover.go - has namespacePeersOf(), the code under test
+  refuse_test.go - has acceptableID and peerID
+*/
 
 package dockerx
 

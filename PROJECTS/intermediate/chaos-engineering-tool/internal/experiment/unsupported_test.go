@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// unsupported_test.go
+/*
+©AngelaMos | 2026
+unsupported_test.go
+
+Tests for the verdict on a target that never made the check under test
+
+Go's crypto/x509 does not check revocation and has no option for it. A Go target
+that accepts a revoked certificate has not failed a check, and it has not passed
+one either, so khaos calls the run unsupported. What decides is how often the
+target asked before the fault, the only difference between the first two tests.
+
+Tests:
+  A target that never asked about revocation ends as unsupported
+  One that asked and carried on does not
+  Without Unsupportable, never asking ends as baseline-not-met
+
+Connects to:
+  verdict.go - the code under test
+  verdict_test.go - has authPolarity, stream() and the healthy windows
+*/
 
 package experiment
 
@@ -9,25 +27,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/probe"
 )
 
-// Go's crypto/x509 performs no revocation checking of any kind and has no
-// option to turn it on, so a Go target handed a certificate revoked in a valid,
-// in-date, correctly signed CRL from its own issuer accepts it with a nil
-// error. Three readings of that are available and two of them are lies:
-//
-//   - PASSED is the worst. The certificate really was revoked and really was
-//     used, and khaos would be reporting a clean survival.
-//   - PERMITTED accuses the target of skipping a check it never had.
-//   - UNSUPPORTED says what happened: there was no revocation check to fail,
-//     so khaos makes no security claim.
-//
-// The distinction is MEASURED. khaos counts what the target fetched from the
-// authority, so a target that never asked is an observation, and a target that
-// asked and used the certificate anyway is still the defect it is.
-
-// revocationObservation is a run where the fault landed, the baseline was
-// healthy, and the target accepted the revoked credential throughout. Only
-// `consulted` varies, which is the whole point: everything else about these two
-// runs is identical and the verdict has to differ.
 func revocationObservation(consulted int64) Observation {
 	return Observation{
 		FaultConfirmed: true,
@@ -84,9 +83,6 @@ func TestATargetThatNeverCheckedRevocationIsUnsupportedNotPassed(t *testing.T) {
 	}
 }
 
-// The other direction, and the one that makes the verdict honest rather than an
-// excuse. A target that DID fetch the CRL and then used the certificate anyway
-// has a revocation check, and that check failed.
 func TestATargetThatCheckedAndAcceptedAnywayIsStillADefect(t *testing.T) {
 	verdict := Judge(revocationObservation(12), authPolarity)
 
@@ -104,10 +100,6 @@ func TestATargetThatCheckedAndAcceptedAnywayIsStillADefect(t *testing.T) {
 	}
 }
 
-// The guard only applies to experiments that DECLARE the check optional.
-// Without that, a never-consulted endpoint would be excused everywhere,
-// including for the three introspection experiments whose whole liveness
-// problem is that a target doing purely local validation never calls them.
 func TestANeverConsultedEndpointIsStillVoidWhenTheCheckIsNotOptional(
 	t *testing.T,
 ) {

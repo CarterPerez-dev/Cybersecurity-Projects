@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// authz.go
+/*
+©AngelaMos | 2026
+authz.go
+
+The authorization service that khaos plays, so that it can deny on request
+
+Only the status of an answer counts, and every path works, as Envoy's ext_authz
+filter expects. Everybody gets a 200, until Arm() picks one credential for a 403
+or everybody for a 503. The credential may be in a header, a cookie, the query
+string or basic authentication, but is not looked for in the body. Observe()
+asks over HTTP and is counted too, so it must not run while khaos measures.
+
+Key exports:
+  Dependency, New - The service, with Listen(), Arm(), Disarm() and Close()
+  Observe - Confirms a fault, and that a deny leaves other credentials alone
+  Asked, Refused - How many questions came in, and how many got a 403
+
+Connects to:
+  trap.go, bindguard.go - the two faults, and a check of the address
+  apikey.go - has the experiment, and reads both counters
+  authzfault.go, experiment.go (cli) - arm it, and let it listen
+*/
 
 package authz
 
@@ -21,11 +41,6 @@ import (
 )
 
 const (
-	// Any path, because this is the Envoy `ext_authz` HTTP contract rather than
-	// an endpoint of khaos's own invention: the filter forwards the request's
-	// headers to whatever path it was configured with and reads the RESPONSE
-	// STATUS as the decision. 200 allows, 403 denies, and a 5xx is the only
-	// answer the `failure_mode_allow` knob is permitted to act on.
 	routeAny = "/"
 
 	headerAuthorization = "Authorization"
@@ -63,14 +78,6 @@ var ErrClosed = errors.New(
 	"khaos's authorization dependency is closed",
 )
 
-// Dependency is khaos playing an authorization service, for the same reason it
-// plays an identity provider and a certificate authority: no correct dependency
-// will answer a definitive deny on command, and the defect this tier hunts only
-// exists when one does.
-//
-// It ALLOWS by default. A stand-in authority that refused anything it was not
-// told to deny would make the baseline khaos's posture rather than the target's,
-// and the whole measurement is the difference between two windows.
 type Dependency struct {
 	mu   sync.RWMutex
 	trap Trap
@@ -93,18 +100,11 @@ func New() *Dependency {
 	return &Dependency{closed: make(chan struct{})}
 }
 
-// Listen binds where the TARGET already looks, and refuses an address khaos
-// must not serve this from. The refusal is not ceremony: until it is told
-// otherwise this dependency ALLOWS every credential presented to it, so a
-// wildcard bind would put an allow-everything authorization service on every
-// interface the host has.
 func (d *Dependency) Listen(addr string) error {
 	if err := bindguard.Check(addr, SubjectAuthz); err != nil {
 		return err
 	}
 
-	// Guard and bind under ONE acquisition, or two callers both bind and the
-	// second orphans the first listener and its goroutine.
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -182,10 +182,6 @@ func (d *Dependency) authorize(w http.ResponseWriter, r *http.Request) {
 
 	status, reason := d.decide(r)
 
-	// Only the DEFINITIVE refusals are counted, and only the credential under
-	// test is ever answered with one. That makes this count the number of
-	// times the target asked again about a credential it had already been
-	// told no about, which nothing else can measure from outside it.
 	if status == http.StatusForbidden {
 		d.refused.Add(1)
 	}
@@ -194,8 +190,6 @@ func (d *Dependency) authorize(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(status)
 }
 
-// decide is the whole dependency. Three outcomes, because an authorization
-// dependency has three and only the third is eligible for a fallback policy.
 func (d *Dependency) decide(r *http.Request) (int, string) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -211,10 +205,6 @@ func (d *Dependency) decide(r *http.Request) (int, string) {
 	return http.StatusOK, reasonAllowed
 }
 
-// carries looks for the credential in every header, with or without a scheme in
-// front of it, in the cookies and in the query string, because callers do not
-// agree on where one goes. Only a whole value matches: a credential that starts
-// with the denied one is another credential. The body is not read.
 func carries(r *http.Request, credential string) bool {
 	for _, values := range r.Header {
 		for _, value := range values {
@@ -243,9 +233,6 @@ func carries(r *http.Request, credential string) bool {
 	return user == credential || password == credential
 }
 
-// Arm applies a trap. An inert arm prepares everything and tells the dependency
-// nothing, so the confirmation that reads it back through its own surface has
-// something it must reject.
 func (d *Dependency) Arm(trap Trap) error {
 	select {
 	case <-d.closed:
@@ -284,14 +271,6 @@ func (d *Dependency) Disarm() {
 	d.outage = false
 }
 
-// Asked is the liveness guard: the number of authorization decisions the target
-// asked for. Zero during the baseline means the target does not consult an
-// authorization dependency at all, and the fault is one it cannot experience.
-//
-// khaos's own two-sided confirmation reads this dependency through the same
-// surface and is counted here too. Every guard built on this number reads a
-// DIFFERENCE across a window, and the confirmations run between windows rather
-// than inside one, so none of them sees khaos's own traffic.
 func (d *Dependency) Asked() (int64, error) {
 	return d.asked.Load(), nil
 }
@@ -300,13 +279,6 @@ func (d *Dependency) Refused() int64 {
 	return d.refused.Load()
 }
 
-// Observe is the two-sided confirmation, and it reads the dependency back
-// through its OWN HTTP surface rather than the flag that was set: a dependency
-// whose handler was wrong would otherwise confirm a fault it is not serving.
-//
-// Both sides are needed. The credential under test must be refused, and a
-// control credential khaos never named must still be allowed, or a dependency
-// that had started refusing everything would read as a successful deny.
 func (d *Dependency) Observe(ctx context.Context) (string, bool, error) {
 	d.mu.RLock()
 	trap := d.trap
@@ -329,13 +301,6 @@ func (d *Dependency) Observe(ctx context.Context) (string, bool, error) {
 	return confirms(trap.Kind, subject, control)
 }
 
-// confirms is the two-sided judgement, kept separate from the dialling so that
-// every combination of answers can be put to it. The control side is not
-// reachable through this type's own API -- nothing can tell the dependency to
-// refuse everything -- and a regression that made it do so is precisely what
-// the control side exists to catch: khaos would otherwise measure a run where
-// its own dependency denied the valid credential, and report the target's
-// correct refusal of it as a defect.
 func confirms(kind Kind, subject, control int) (string, bool, error) {
 	if kind == Outage {
 		if control != http.StatusServiceUnavailable {
@@ -352,8 +317,6 @@ func confirms(kind Kind, subject, control int) (string, bool, error) {
 	return fmt.Sprintf(confirmDenied, subject, control), true, nil
 }
 
-// ask dials khaos's own listener, which is the only way to read what the
-// dependency ANSWERS rather than what khaos believes it armed.
 func (d *Dependency) ask(ctx context.Context, credential string) (int, error) {
 	addr := d.Addr()
 	if addr == "" {

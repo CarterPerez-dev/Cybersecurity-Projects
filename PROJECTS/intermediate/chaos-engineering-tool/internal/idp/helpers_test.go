@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// helpers_test.go
+/*
+©AngelaMos | 2026
+helpers_test.go
+
+Helpers for the tests of the identity provider
+
+listening() starts a provider on a free port of loopback and closes it after the
+test. active() asks the provider over HTTP whether a credential is still valid.
+
+Connects to:
+  provider.go, observe.go - have what the helpers call
+  bind_test.go, observe_test.go, routes_test.go - use them
+*/
 
 package idp
 

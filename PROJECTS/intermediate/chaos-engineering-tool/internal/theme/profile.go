@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// profile.go
+/*
+©AngelaMos | 2026
+profile.go
+
+Decides whether khaos prints color, and takes color out
+
+NewWriter() checks NO_COLOR itself and accepts any value that is not empty. The
+library colorprofile ignores a value like yes, prefers CLICOLOR_FORCE in a pipe,
+and leaves reset sequences in the text. Without NO_COLOR it is up to that
+library, which looks at the terminal and at the other variables.
+
+Key exports:
+  NewWriter, Plain - A writer that decides, and one that never prints color
+
+Connects to:
+  main.go (khaos), root.go - wrap stdout, and once more for --no-color
+  colors.sh - checks the finished binary
+*/
 
 package theme
 

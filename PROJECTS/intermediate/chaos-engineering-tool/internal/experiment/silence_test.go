@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// silence_test.go
+/*
+©AngelaMos | 2026
+silence_test.go
+
+Tests for targets that stop answering, or keep every probe waiting
+
+A probe takes up to 5 seconds, so a service that hangs leaves only a few samples
+in the default window. The type waiting is one, and synctest skips its waiting.
+
+Tests:
+  A target that stops serving has not held, however few samples it leaves
+  A revoked credential is honoured only by a target that still serves it
+  The advice names a longer window, an earlier timeout or another --url
+  The default timing is enough for a service that answers within 5 seconds
+
+Connects to:
+  verdict.go, engine.go - the code under test
+  delivery_test.go, engine_test.go - have authorityFault and spec()
+  open_end_test.go, sampling_test.go, shift_test.go - use adviceIn()
+*/
 
 package experiment
 
@@ -518,8 +536,6 @@ func TestARevokedCredentialIsHonouredOnlyByATargetThatStillServesIt(
 	}
 }
 
-// A service that carries on after its password was rotated away has kept its
-// access, whatever its readiness endpoint answers in the end.
 func TestCarryingOnIsTheDefectHoweverTheRevokedStreamEnds(t *testing.T) {
 	const samples = MinimumToClaimClosed
 
@@ -717,8 +733,6 @@ func TestABoundedCacheOfATargetThatWaitsIsNeitherABypassNorAPass(
 		valid, invalid, revoked time.Duration
 		advice                  string
 	}{
-		// With three credentials to wait for, the default window has room for
-		// three rounds, and a cache answers the first of them.
 		"it waits for every decision": {
 			valid: 7 * time.Second, revoked: 7 * time.Second,
 			advice: adviceLongerWindow + adviceAnd + adviceEarlierLimit,

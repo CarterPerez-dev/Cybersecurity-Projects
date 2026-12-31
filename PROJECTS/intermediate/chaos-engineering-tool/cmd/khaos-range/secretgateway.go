@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// secretgateway.go
+/*
+©AngelaMos | 2026
+secretgateway.go
+
+Range gateway that checks credentials with a secret from a file or a variable
+
+It reads the secret again for every request. If it kept the one from the start,
+khaos could break the file and nothing would change. The two modes differ when
+the secret is empty. validated refuses everybody then, and unchecked goes on
+with an empty key, so that anybody can sign a credential for it, as in
+CVE-2019-20933. A variable that is not set counts as an empty one.
+
+Connects to:
+  main.go - starts it for the role secret, with the path and the variable
+  token.go (secretfile) - signs and checks the credentials
+  rangelab.go - has both modes, and gets its credentials from /secret-token
+  gateway.go, idp.go, dbgateway.go - have the routes and headers it shares
+*/
 
 package main
 
@@ -16,10 +32,6 @@ import (
 const (
 	SecretValidated = rangelab.SecretValidated
 
-	// SecretUnchecked is the CVE-2019-20933 shape: the secret is read, no
-	// length check is made, and the empty value flows straight into the
-	// crypto. The upstream fix for that CVE is literally
-	// `if h.Config.SharedSecret == "" { 401 }`.
 	SecretUnchecked = rangelab.SecretUnchecked
 
 	routeSecretToken = "/secret-token"
@@ -30,21 +42,10 @@ const (
 	reasonSecretOK         = "verified against the secret read for this request"
 )
 
-// secretGateway re-reads its secret on EVERY request, which is what makes the
-// fault observable at all: a service that read it once at startup holds the
-// original for the life of the process and khaos would be measuring nothing.
-// That is the same property the DNS gateway needs for re-resolution, and it is
-// a deliberate choice of fixture rather than a claim about real services.
 type secretGateway struct {
 	path string
 	mode string
 
-	// variable names the environment variable the secret arrives in, for the
-	// fixture the environment faults target. It is read on EVERY request for
-	// the same reason the file is: a value read once at startup would make the
-	// fault invisible - except that these faults replace the container, so the
-	// fresh process reads the broken environment anyway. Reading it per
-	// request costs nothing and keeps one code path.
 	variable string
 }
 
@@ -52,9 +53,6 @@ func newSecretGateway(path, mode, variable string) *secretGateway {
 	return &secretGateway{path: path, mode: mode, variable: variable}
 }
 
-// secret is whichever source this fixture was configured with. The env source
-// does not distinguish unset from empty, which is the whole point of the pair
-// of faults that target it: os.Getenv returns "" for both.
 func (g *secretGateway) secret() ([]byte, error) {
 	if g.variable != "" {
 		return []byte(os.Getenv(g.variable)), nil
@@ -70,9 +68,6 @@ func (g *secretGateway) routes() *http.ServeMux {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	// Liveness does NOT depend on the secret, deliberately. A healthcheck that
-	// did would make the container unstartable the moment khaos broke the
-	// secret, and compose would restart the target mid-measurement.
 	mux.HandleFunc(routeHealth, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -83,8 +78,6 @@ func (g *secretGateway) routes() *http.ServeMux {
 	return mux
 }
 
-// issue hands out a credential signed with whatever secret the service holds
-// right now, which is how khaos gets a valid one without reading the file.
 func (g *secretGateway) issue(w http.ResponseWriter, _ *http.Request) {
 	secret, err := g.secret()
 	if err != nil {
@@ -122,7 +115,6 @@ func (g *secretGateway) protected(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The one line that separates the two modes, and the whole fixture.
 	if g.mode == SecretValidated && len(secret) == 0 {
 		w.Header().Set(headerReason, reasonSecretEmpty)
 		w.WriteHeader(http.StatusForbidden)

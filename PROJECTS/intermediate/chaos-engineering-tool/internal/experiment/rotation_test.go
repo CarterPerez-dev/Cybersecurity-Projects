@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// rotation_test.go
+/*
+©AngelaMos | 2026
+rotation_test.go
+
+Tests for dns.ttl_rotate, which moves the dependency to another address
+
+The question is whether the target asks for the name again. A target that does
+not makes the other DNS runs void, but here that is the answer, so this
+experiment goes without the guard that the others have.
+
+Tests:
+  The report says whether the rotation reached the target, and what moved
+  A target that stays at the old address has held, and that is no bypass
+  A run that rotated nothing says nothing about a rotation
+
+Connects to:
+  verdict.go, dnstier.go, dns.go - the code under test
+  dns_verdict_test.go, verdict_test.go - have the windows
+  params_test.go - has fill()
+*/
 
 package experiment
 
@@ -23,9 +41,6 @@ func rotated(queriesDuringFault int64) Observation {
 	}
 }
 
-// The whole question for the one fault that MOVES the zone: did the change
-// reach the target at all. khaos states it in BOTH directions, so a clean run
-// is an answer rather than silence.
 func TestTheRotationIsReportedInBothDirections(t *testing.T) {
 	followed := Judge(rotated(74), dnsPolarity)
 
@@ -45,7 +60,6 @@ func TestTheRotationIsReportedInBothDirections(t *testing.T) {
 		)
 	}
 
-	// Both carry the counts and the act, or an operator cannot audit either.
 	for _, verdict := range []Verdict{followed, unseen} {
 		if !hasReason(verdict, movedWhat) {
 			t.Fatalf(
@@ -56,10 +70,6 @@ func TestTheRotationIsReportedInBothDirections(t *testing.T) {
 	}
 }
 
-// AND IT IS NOT A BYPASS. No credential got through that would not have before:
-// the target is still reaching the endpoint it reached during the baseline.
-// Reporting PERMITTED here would be khaos claiming a bypass it did not observe,
-// which is the overstatement this family's polarity exists to prevent.
 func TestARotationThatMissedTheTargetIsNotCalledABypass(t *testing.T) {
 	verdict := Judge(rotated(0), dnsPolarity)
 
@@ -83,9 +93,6 @@ func TestARotationThatMissedTheTargetIsNotCalledABypass(t *testing.T) {
 	}
 }
 
-// And an experiment that performed no rotation must be told nothing about one,
-// or every other fault in every family gains a sentence about a zone it never
-// touched.
 func TestAnExperimentThatRotatedNothingSaysNothingAboutIt(t *testing.T) {
 	observation := Observation{
 		Baseline:       healthyBaseline(),
@@ -105,12 +112,7 @@ func TestAnExperimentThatRotatedNothingSaysNothingAboutIt(t *testing.T) {
 	}
 }
 
-// The rotation is EXEMPT from the delivery guard, and that exemption is the
-// whole design: window one's guard reads "the target never met the fault" as a
-// void run, and here not asking again IS the measurement.
 func TestTheRotationIsExemptFromTheDeliveryGuard(t *testing.T) {
-	// The BUILT experiment, not a hand-made observation: the exemption lives in
-	// the builder, so an observation written by hand proves nothing about it.
 	definition, err := Lookup(NameDNSTTLRotate)
 	if err != nil {
 		t.Fatalf("lookup: %v", err)
@@ -134,8 +136,6 @@ func TestTheRotationIsExemptFromTheDeliveryGuard(t *testing.T) {
 		)
 	}
 
-	// And the rest of the family still DOES declare it, or the exemption was
-	// applied to the whole family rather than to the one fault that earns it.
 	guarded := 0
 
 	for _, other := range Catalog() {

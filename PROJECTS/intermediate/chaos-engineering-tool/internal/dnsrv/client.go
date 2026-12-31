@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+The client for khaos's DNS resolver, for control requests and for DNS queries
+
+It reaches the resolver at the address of its container, so no port has to be
+published. Prepare refuses a resolver that an older khaos started, because that
+one would ignore HonestTTL without saying so. probeTimeout has to stay longer
+than MaxDelay in trap.go. Otherwise khaos takes a slow answer for none, and no
+test notices. Disarm leaves the reply unread. The fault is gone by then, and a
+reply that breaks off must not fail the revert.
+
+Key exports:
+  Client, NewClient - Arms and disarms a fault, and reads the counters
+  ErrOldResolver, ErrReplyTooLarge, ErrControlRefused - Why a request failed
+
+Connects to:
+  control.go - answers the control requests
+  observe.go - sends its queries with ask(), and judges the answers
+  dnsfault.go - arms, disarms and confirms a fault with it
+  experiment.go (cli), resolvercmd.go - connect to a resolver, or wait for one
+*/
 
 package dnsrv
 
@@ -18,14 +39,10 @@ import (
 )
 
 const (
-	// probeTimeout must clear the largest delay khaos can arm plus a client's
-	// re-ask over TCP, or confirmation times out and reports the resolver dead.
 	probeTimeout = 10 * time.Second
 
 	controlTimeout = 5 * time.Second
 
-	// A reply holds the zone and a count for each container and each name it
-	// looked up. A /24 full of containers that use two hundred names fits.
 	controlReplyLimit = 4 << 20
 
 	errControlStatus = "%w: %s answered %s"
@@ -47,22 +64,15 @@ var ErrOldResolver = errors.New(
 	"this chaos resolver was started by an older khaos and cannot shorten the lifetime of its answers, which this fault is measured against. Start it again with `khaos resolver down` and `khaos resolver up`, which need the --network and --zone it was started with, or with `khaos range up` if it belongs to the range",
 )
 
-// Client talks to a resolver running in a container. Both addresses are the
-// CONTAINER's own, reached directly over the bridge network, so neither the DNS
-// port nor the control port is ever published to the host.
 type Client struct {
 	DNS string
 
 	Control string
 
-	// Nonce authorises every control call. The target shares the network, so
-	// without it the target could arm or disarm khaos's own fault.
 	Nonce string
 
 	ControlName string
 
-	// Zone is read back from the resolver rather than remembered, so a
-	// redirect's observable can name the address the fault replaced.
 	Zone map[string]string
 
 	http *http.Client
@@ -87,9 +97,6 @@ func (c *Client) Arm(ctx context.Context, trap Trap) (Stats, error) {
 	return c.call(ctx, http.MethodPost, PathArm, body)
 }
 
-// Rotate moves a name's address in the zone. A non-2xx is an error rather than
-// a silent no-op, which is what lets a failed rotation VOID the run instead of
-// leaving khaos measuring a name nobody moved.
 func (c *Client) Rotate(
 	ctx context.Context,
 	name, address string,
@@ -102,8 +109,6 @@ func (c *Client) Rotate(
 	return c.call(ctx, http.MethodPost, PathRotate, body)
 }
 
-// Disarm leaves the reply unread. The fault is gone once the resolver has
-// accepted the request, and a revert must not fail over what comes after that.
 func (c *Client) Disarm(ctx context.Context) error {
 	response, err := c.send(ctx, http.MethodPost, PathDisarm, nil)
 	if err != nil {
@@ -134,8 +139,6 @@ func (c *Client) State(ctx context.Context) (Stats, error) {
 	return c.call(ctx, http.MethodGet, PathState, nil)
 }
 
-// Healthy reports whether the resolver is up without sending the nonce, so
-// khaos can wait on a container before it has read the nonce back out of it.
 func (c *Client) Healthy(ctx context.Context) bool {
 	request, err := http.NewRequestWithContext(
 		ctx,
@@ -197,7 +200,6 @@ func (c *Client) send(
 	return c.do(request)
 }
 
-// do returns only a reply that carries out the request, for the caller to close.
 func (c *Client) do(request *http.Request) (*http.Response, error) {
 	response, err := c.client().Do(request)
 	if err != nil {
@@ -221,8 +223,6 @@ func (c *Client) do(request *http.Request) (*http.Response, error) {
 	)
 }
 
-// decode reads one byte past the limit to tell a reply that is too long from
-// one that is broken.
 func decode(body io.Reader, path string, into any) error {
 	payload, err := io.ReadAll(io.LimitReader(body, controlReplyLimit+1))
 	if err != nil {
@@ -254,8 +254,6 @@ type answer struct {
 	elapsed   time.Duration
 	err       error
 
-	// authoritative is the AA bit. Several paths in serveFault answer SERVFAIL,
-	// so the rcode alone cannot tell an armed fault from khaos's own failure.
 	authoritative bool
 }
 
@@ -296,9 +294,6 @@ func (a answer) resolved() bool {
 		len(a.addresses()) > 0
 }
 
-// ask performs one exchange and records what came back, including the failure.
-// A timeout is data rather than an error to propagate, because
-// TruncationNoTCP's whole observable is that neither transport ever completes.
 func (c *Client) ask(name, proto string) answer {
 	client := &dns.Client{Net: proto, Timeout: probeTimeout}
 
@@ -345,9 +340,6 @@ func firstLine(payload []byte, fallback string) string {
 	return text
 }
 
-// Queries reads how many times one source asked about one name the resolver is
-// authoritative for. A read failure returns an error rather than zero, because
-// zero is the sentinel meaning the target never asked.
 func (c *Client) Queries(
 	ctx context.Context,
 	source, zoneName string,
@@ -360,9 +352,6 @@ func (c *Client) Queries(
 	return stats.Queries[QueryKey(source, zoneName)], nil
 }
 
-// Health reads the resolver's liveness endpoint, which also reports the control
-// name no fault touches. That name is read back rather than remembered, since
-// the resolver is the only authority on which name it will refuse to fault.
 func (c *Client) Health(ctx context.Context) (Health, error) {
 	request, err := http.NewRequestWithContext(
 		ctx,

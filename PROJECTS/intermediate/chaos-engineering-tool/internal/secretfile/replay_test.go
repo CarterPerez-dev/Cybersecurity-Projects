@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// replay_test.go
+/*
+©AngelaMos | 2026
+replay_test.go
+
+Tests for restoring a secret again, or before anything has happened to it
+
+Tests:
+  Without a copy, Restore succeeds only if the file has its recorded mode
+  A secret that had no permissions to begin with is fine without any
+
+Connects to:
+  secretfile.go - has Restore() and alreadyRestored(), the code under test
+  secretfile_test.go - has seeded() and the text of the secret
+*/
 
 package secretfile
 

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// network.go
+/*
+©AngelaMos | 2026
+network.go
+
+The network experiments that put khaos's proxy in front of a dependency
+
+The proxy holds, resets, closes, delays or cuts what goes through it. Where it
+listens and what it forwards to are parameters, so the experiments also work
+without khaos's own range. The default --delay of 2s is longer than the 500ms
+that the range's proxied gateway waits. The default --bytes of 16 ends inside
+the status line of an HTTP answer, so an HTTP client gets an error and no body.
+
+Key exports:
+  NameDependencyHang, NameDependencyPartial and others - The experiments
+  ParamProxyListen, ParamProxyUpstream, ParamProxyProbe - The proxy's flags
+
+Connects to:
+  proxy.go, fault.go - the proxy and its faults
+  identity.go, control.go - put the same proxy in front of their dependencies
+  idptier.go - uses ParamDelay for faults of its own
+  experiment.go (cli) - starts the proxy, and counts what the target sends
+*/
 
 package experiment
 
@@ -23,8 +43,6 @@ const (
 	ParamDelay = "delay"
 	ParamBytes = "bytes"
 
-	// Declared PARAMETERS rather than something startProxy discovers, because
-	// discovery would make every proxy experiment require the bundled range.
 	ParamProxyListen   = "proxy-listen"
 	ParamProxyUpstream = "proxy-upstream"
 	ParamProxyProbe    = "proxy-probe"
@@ -41,12 +59,8 @@ const (
 	usageDelay = "how long khaos's proxy holds each exchange with the dependency"
 	usageBytes = "how many bytes of the dependency's answer to deliver before closing"
 
-	// Past the range gateway's own upstream timeout, so the default reaches the
-	// branch the experiment exists to test rather than producing a slow success.
 	defaultDelay = "2s"
 
-	// Enough for a status line and the start of a body, so the target receives a
-	// well-formed beginning and a truncated end.
 	defaultBytes = "16"
 
 	hangCondition      = "%s accepting connections and never answering them"
@@ -141,7 +155,6 @@ var bytesParam = Param{
 	Default: defaultBytes,
 }
 
-// plainProxyShape covers the three faults that carry no magnitude.
 func plainProxyShape(
 	kind proxy.Kind,
 	condition string,
@@ -208,7 +221,6 @@ func proxyDefinition(
 	case proxy.Partial:
 		build = buildDependencyPartial
 	default:
-		// Hang, Reset and EOF take no parameters, so the plain shape stands.
 	}
 
 	return Definition{

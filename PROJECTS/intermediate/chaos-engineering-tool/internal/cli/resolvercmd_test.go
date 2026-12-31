@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// resolvercmd_test.go
+/*
+©AngelaMos | 2026
+resolvercmd_test.go
+
+Tests for what `khaos resolver up` refuses, and for the advice to run it
+
+A DNS experiment without a resolver prints the command that starts one. The
+test takes that command from the error and runs it.
+
+Tests:
+  A network where Docker answers no names is refused: bridge, host and none
+  khaos takes the command in the advice with the flags it has there
+  A zone with an IPv6 address, or without its control name, is refused before a
+    container is started
+
+Connects to:
+  resolvercmd.go, experiment.go - the code under test
+  resolver.go (dockerx), resolver.go (dnsrv) - have the errors
+  recovery_test.go - has onDaemon() and khaos()
+*/
 
 package cli
 
@@ -32,8 +50,6 @@ func resolvingOn(network string) []string {
 	}
 }
 
-// Docker answers names for containers only on a network somebody created. A
-// resolver on any other one answers its own zone and nothing else.
 func TestNoResolverIsStartedOrOfferedWhereDockerAnswersNoNames(t *testing.T) {
 	for _, network := range []string{"bridge", "host", "none"} {
 		for name, args := range map[string][]string{
@@ -96,8 +112,6 @@ func TestTheAdviceToStartAResolverIsACommandKhaosTakes(t *testing.T) {
 	}
 }
 
-// The container that serves the zone checks it as well, and all an operator
-// sees of a refusal in there is a resolver that never becomes ready.
 func TestAZoneNoResolverCanServeIsRefusedBeforeAContainerIsStarted(
 	t *testing.T,
 ) {

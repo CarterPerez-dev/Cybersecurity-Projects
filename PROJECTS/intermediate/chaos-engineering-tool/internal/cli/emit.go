@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// emit.go
+/*
+©AngelaMos | 2026
+emit.go
+
+Writes the results of a run: the record, JUnit XML, metrics, JSON on stdout
+
+JUnit and the metrics are made from the record, so all of them say the same.
+If a file cannot be written, a run that would end with 0 ends with 1, and any
+other keeps its code. The files are then written again with the final code.
+
+Key exports:
+  Projections - the paths of the JUnit file and the metrics file
+  ExitCode - the exit status for an error, and also the code in the record
+
+Connects to:
+  experiment.go - calls emitRecord() at the end of a run, has the Output type
+  main.go (khaos) - calls ExitCode() when a command fails
+  write.go, junit.go, metrics.go - build and write the files
+  exit.go - has the codes and the Exit type
+*/
 
 package cli
 
@@ -31,9 +49,6 @@ var ErrRecordUnwritten = errors.New(
 	"the run finished and khaos could not write the record you asked for",
 )
 
-// outputShape refuses an unrecognised value rather than falling back to the
-// terminal report: a pipeline that asked for json and silently got a banner
-// fails downstream in a place that does not name the cause.
 func outputShape(cmd *cobra.Command) (string, error) {
 	shape, err := cmd.Flags().GetString(flagOutput)
 	if err != nil {
@@ -54,8 +69,6 @@ func outputShape(cmd *cobra.Command) (string, error) {
 	}
 }
 
-// Projections are the files that are derived from the record rather than
-// being it. Each is a path or empty.
 type Projections struct {
 	JUnit   string
 	Metrics string
@@ -75,15 +88,6 @@ func projectionsOf(cmd *cobra.Command) (Projections, error) {
 	return Projections{JUnit: junit, Metrics: metrics}, nil
 }
 
-// emitRecord writes the canonical record where it was asked for and returns
-// the run's own outcome.
-//
-// The ORDER of the two failures matters. The verdict outranks the
-// bookkeeping, so a record khaos could not write never masks a defect: a run
-// that found a bypass still exits 2 and says the record is missing. But a
-// record an operator explicitly asked for and did not get must not be
-// SILENT either, because in CI they believe they have an artifact and do
-// not. So a clean run that could not write its record fails on the write.
 func emitRecord(
 	out io.Writer,
 	definition experiment.Definition,
@@ -152,9 +156,6 @@ func correctArtifacts(rec record.Record, emit Output) error {
 	return errors.Join(err, writeProjections(rec, emit.Projections))
 }
 
-// writeProjections writes each derived file that was asked for. They are
-// derived from the record alone, which is what makes them projections rather
-// than second opinions.
 func writeProjections(rec record.Record, into Projections) error {
 	var failures error
 
@@ -182,18 +183,11 @@ func writeProjections(rec record.Record, into Projections) error {
 	return failures
 }
 
-// exitDetail reads the code and the outcome name back off a finished run, so
-// the record can carry what khaos is about to return to the shell.
-//
-// It is the SAME classification the process boundary uses, so the status and
-// the artifact cannot disagree.
 func exitDetail(outcome error) (int, string) {
 	if outcome == nil {
 		return CodeOK, ""
 	}
 
-	// Matched on the sentinels BEFORE any carried code: nothing may suppress
-	// these, so they cannot depend on another layer having wrapped them.
 	if errors.Is(outcome, run.ErrRevertFailed) ||
 		errors.Is(outcome, ErrNotRecovered) {
 		return CodeRollback, string(outcomeRollback)
@@ -211,9 +205,6 @@ func exitDetail(outcome error) (int, string) {
 	return CodeUsage, ""
 }
 
-// ExitCode is the one authority on what a finished run returns to the shell.
-// The process boundary reads it rather than carrying its own table, so the
-// status and the record cannot disagree.
 func ExitCode(outcome error) int {
 	code, _ := exitDetail(outcome)
 

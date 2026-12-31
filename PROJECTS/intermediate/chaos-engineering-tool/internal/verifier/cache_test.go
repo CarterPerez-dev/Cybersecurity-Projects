@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// cache_test.go
+/*
+©AngelaMos | 2026
+cache_test.go
+
+Tests that the caches of the verifier cannot grow without end
+
+They belong to the package itself, and not to verifier_test like the others,
+because they look at fields of the verifier that are not exported.
+
+Tests:
+  50 strangers one after the other leave one decision and one key ID behind
+  A full cache takes nothing new, and still updates what it has
+  When everything has run out, there is room again
+
+Connects to:
+  cache.go, verifier.go - the code under test
+  provider.go (idp), token.go (idp) - make the tokens of the strangers
+*/
 
 package verifier
 

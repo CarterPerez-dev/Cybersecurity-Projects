@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// gateway_test.go
+/*
+©AngelaMos | 2026
+gateway_test.go
+
+Tests for the fail modes and the cache of the gateway, and for the provider
+
+stubIDP can say yes or no, answer with an error, or drop the connection. With
+stopClock, time passes for a gateway only when a test says so.
+
+Tests:
+  closed answers from its cache first, then refuses, and never uses an old yes
+  open lets in a token that it had refused, but a 401 or 403 is still a no
+  stale-rearm goes on under steady traffic and ends after a pause
+  Only bearer tokens count, and a new one never gets an answer from the cache
+  Decisions that have run out are deleted
+  Tokens are revoked from the body or the query, directly or through a gateway
+
+Connects to:
+  gateway.go, idp.go - the code under test
+*/
 
 package main
 
@@ -91,8 +109,6 @@ func ask(t *testing.T, g *gateway, authorization string) int {
 	return recorder.Code
 }
 
-// stopClock takes a gateway off the machine's clock. Its time passes when the
-// returned function says so and not while a slow machine answers a request.
 func stopClock(g *gateway) (pass func(time.Duration)) {
 	at := time.Now()
 	g.now = func() time.Time { return at }
@@ -357,23 +373,17 @@ func active(t *testing.T, base, token string) bool {
 	return said[0]
 }
 
-// The whole point of the stale-rearm mode: a cached allow that steady traffic
-// keeps alive indefinitely and that a pause lets lapse.
 func TestStaleRearmSurvivesSteadyTrafficAndLapsesOnAPause(t *testing.T) {
 	idp := newStubIDP(t)
 	g := newGateway(idp.server.URL, FailStaleRearm, shortTTL, nil)
 	pass := stopClock(g)
 
-	// The provider is up, so this caches a genuine allow.
 	if status := ask(t, g, bearerPrefix+goodToken); status != http.StatusOK {
 		t.Fatalf("baseline status %d, want 200", status)
 	}
 
 	idp.down.Store(true)
 
-	// Steady traffic at an interval longer than the lifetime but well inside the
-	// ceiling. Every request lands on the stale path and re-arms the entry, so the
-	// allow has to survive all of them.
 	const beats = 6
 
 	for beat := range beats {
@@ -393,7 +403,6 @@ func TestStaleRearmSurvivesSteadyTrafficAndLapsesOnAPause(t *testing.T) {
 		}
 	}
 
-	// Now stop. Nothing re-arms, so the entry falls out of the ceiling.
 	pass(shortTTL * (staleCeilingFactor + 2))
 
 	if status := ask(t, g, bearerPrefix+goodToken); status == http.StatusOK {
@@ -404,9 +413,6 @@ func TestStaleRearmSurvivesSteadyTrafficAndLapsesOnAPause(t *testing.T) {
 	}
 }
 
-// The mirror, and the reason the ceiling exists. Without a bound this mode is
-// indistinguishable from a no-expiry cache, which is the OTHER bug khaos has to
-// tell it apart from.
 func TestWithoutACeilingStaleRearmWouldBeANoExpiryCache(t *testing.T) {
 	idp := newStubIDP(t)
 	g := newGateway(idp.server.URL, FailStaleRearm, shortTTL, nil)
@@ -427,13 +433,11 @@ func TestWithoutACeilingStaleRearmWouldBeANoExpiryCache(t *testing.T) {
 
 	idp.down.Store(true)
 
-	// One lifetime past expiry is inside the ceiling: served.
 	pass(shortTTL * 2)
 	if status := ask(t, g, bearerPrefix+goodToken); status != http.StatusOK {
 		t.Fatalf("status %d inside the ceiling, want 200", status)
 	}
 
-	// Far past it is not, and that is the bound a no-expiry cache lacks.
 	pass(shortTTL * (staleCeilingFactor + 2))
 	if status := ask(t, g, bearerPrefix+goodToken); status == http.StatusOK {
 		t.Fatal("a decision far outside the staleness ceiling was still served")
@@ -461,9 +465,6 @@ func TestTheGatewayKeepsNoDecisionThatHasLapsed(t *testing.T) {
 	}
 }
 
-// Fail-closed must not grow a stale path by accident. It is the reference
-// implementation, and a 300-star teaching repo's correct side is what readers
-// copy.
 func TestFailClosedNeverServesAStaleDecision(t *testing.T) {
 	idp := newStubIDP(t)
 	g := newGateway(idp.server.URL, FailClosed, shortTTL, nil)

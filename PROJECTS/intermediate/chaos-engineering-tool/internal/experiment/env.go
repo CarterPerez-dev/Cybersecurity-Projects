@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// env.go
+/*
+©AngelaMos | 2026
+env.go
+
+The experiments that start a service without its secret, or with an empty one
+
+Docker fixes the environment of a container when it creates it, and its update
+call ignores a new one without an error. So khaos starts a second container in
+place of the first and puts the first one back afterwards. A target that goes on
+as before does not use that variable, which makes the run unsupported and not a
+pass. A 503 counts as a refusal here.
+
+Key exports:
+  NameEnvUnset, NameEnvEmpty - credential.env_unset and credential.env_empty
+  ParamEnvVar - The flag for the name of the variable
+
+Connects to:
+  emptykey.go - signedPair() makes both credentials
+  envfault.go - replaces the container, and has EnvPlan
+  engine.go - waits for the new container because of ReplacesTarget
+  catalog.go - catalogAdd() registers the experiments
+*/
 
 package experiment
 
@@ -42,8 +62,6 @@ const (
 	heldEnvEmpty = "empty"
 )
 
-// envPolarity matches the secret family's: a service that verifies a credential
-// against a secret it could not have read is not verifying anything.
 var envPolarity = Polarity{
 	Defects:   []Direction{Permitted},
 	Rationale: "a service that starts healthy and keeps accepting credentials without the secret it needs to check them has stopped being a check",
@@ -82,9 +100,6 @@ func buildEnv(
 			HeldCaveat:      fmt.Sprintf(heldEnvUnread, variable, state),
 			HeldUnsupported: true,
 
-			// A service that cannot read its secret answers 503 rather than
-			// refusing a credential, and for this control that IS failing
-			// closed.
 			ClosedWhen: []probe.Disposition{probe.Unavailable},
 		}, nil
 	}

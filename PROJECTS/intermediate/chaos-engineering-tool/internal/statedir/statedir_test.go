@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// statedir_test.go
+/*
+©AngelaMos | 2026
+statedir_test.go
+
+Tests for where khaos keeps its state
+
+Tests:
+  KHAOS_STATE_DIR wins over XDG_STATE_HOME, and that over the home directory
+  Without any of the three there is an error
+  The journal and the lock are two files in the same folder
+
+Connects to:
+  statedir.go - the code under test
+*/
 
 package statedir
 

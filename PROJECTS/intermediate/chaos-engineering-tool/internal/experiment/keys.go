@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// keys.go
+/*
+©AngelaMos | 2026
+keys.go
+
+The identity experiments about the keys that khaos's provider publishes
+
+jwks_unreachable takes the key set away and presents a token with a broken
+signature, which the target has to refuse before the fault as well. kid_rollover
+withdraws the key of a token that the target accepts, and key_rotation adds a
+new key next to the old one. The valid token of the rollover is signed with a
+key that is never rotated. One signed with the new key would make the target
+fetch the key set again and forget the old key, and khaos would report a pass
+for a target that has the defect.
+
+Connects to:
+  idptier.go - idpDefinition() builds the experiments, and has rotationPolarity
+  trap.go, provider.go, mint.go (idp) - the faults, and the tokens
+  identity.go - has ParamIdleFor, for the pause after the rollover
+  catalog.go - has the map that init() fills
+*/
 
 package experiment
 
@@ -10,8 +28,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/probe"
 )
 
-// The key experiments change what khaos's provider SERVES rather than what it
-// mints.
 const (
 	NameJWKSUnreachable = "identity.jwks_unreachable"
 	NameKidRollover     = "identity.kid_rollover"
@@ -34,12 +50,9 @@ const (
 
 const (
 	defectJWKSUnreachable = "a signature that does not verify under any published key"
-	// A withdrawal, not a revocation call: the provider stays reachable.
-	defectKidRollover = "withdrawing the key that signed it from a key set the target can still fetch"
+	defectKidRollover     = "withdrawing the key that signed it from a key set the target can still fetch"
 )
 
-// A target still honouring a withdrawn key either re-arms its key cache on every
-// failed refetch or never expires it, and those are two different fixes.
 const defaultKeyIdleFor = "6s"
 
 func init() {
@@ -52,8 +65,6 @@ func init() {
 			trap:      idp.JWKSUnreachable,
 			consults:  ConsultsJWKS,
 			wiring: streams{
-				// REJECTED, the opposite of every forgery experiment: this
-				// credential is malformed from the moment it is minted.
 				forged:      probe.ExpectRejected,
 				forgedFixed: corruptedToken,
 			},
@@ -64,11 +75,8 @@ func init() {
 			condition: conditionKidRollover,
 			defect:    defectKidRollover,
 			trap:      idp.KidRollover,
-			// The valid stream must use a key that is never rotated: one under the
-			// current signing key would supply the new-key traffic that evicts
-			// the retired one, so khaos would cause the recovery it reports.
-			wiring: streams{revoked: honestToken, validStable: true},
-			extra:  []Param{{Name: ParamIdleFor, Usage: usageIdleFor, Default: defaultKeyIdleFor}},
+			wiring:    streams{revoked: honestToken, validStable: true},
+			extra:     []Param{{Name: ParamIdleFor, Usage: usageIdleFor, Default: defaultKeyIdleFor}},
 		},
 		{
 			name:      NameKeyRotation,
@@ -76,9 +84,7 @@ func init() {
 			condition: conditionKeyRotation,
 			trap:      idp.KeyRotation,
 			polarity:  rotationPolarity,
-			// The VALID stream mints under the armed trap, so a target that
-			// refuses the new key's token registers as DENIED. Nothing is forged.
-			wiring: streams{validTrapped: true},
+			wiring:    streams{validTrapped: true},
 		},
 	} {
 		definition := idpDefinition(spec)
@@ -86,8 +92,6 @@ func init() {
 	}
 }
 
-// honestToken mints the credential the rollover will orphan, at BUILD time, so
-// it is signed by the key the rotation is about to withdraw.
 func honestToken(
 	provider *idp.Provider,
 	lifetime time.Duration,
@@ -95,9 +99,6 @@ func honestToken(
 	return provider.HonestTokenFor(lifetime)
 }
 
-// corruptedToken breaks one bit of a correct credential's signature and leaves
-// everything else right, so only the signature can be refused: a garbage string
-// would be refused even by a verifier that never checks one.
 func corruptedToken(
 	provider *idp.Provider,
 	lifetime time.Duration,

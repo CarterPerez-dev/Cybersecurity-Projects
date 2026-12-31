@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// rotate_test.go
+/*
+©AngelaMos | 2026
+rotate_test.go
+
+Tests for moving a name in the zone to another address
+
+An experiment does that by arming AddressRotated, and Disarm moves it back. The
+address stays where Rotate() puts it, and only tests call that.
+
+Tests:
+  The name has the new address, and the old one is returned
+  The same address, an unknown name or a bad address is refused
+  Over HTTP it takes the nonce
+
+Connects to:
+  resolver.go, client.go, control.go - have Rotate() and its route
+  helpers_test.go - starts the resolver
+*/
 
 package dnsrv
 
@@ -34,9 +50,6 @@ func TestARotationChangesWhatTheNameAnswersWith(t *testing.T) {
 	}
 }
 
-// A rotation to the address a name already answers with is not a rotation, and
-// accepting it would let khaos measure a change that never happened -- the same
-// reason the credential tier's inert control must be REJECTED by confirmation.
 func TestARotationThatChangesNothingIsRefused(t *testing.T) {
 	resolver, _ := startResolver(t)
 
@@ -48,8 +61,6 @@ func TestARotationThatChangesNothingIsRefused(t *testing.T) {
 	}
 }
 
-// And a name outside the zone, for the same reason arming one is refused: it
-// would succeed, answer nothing, and report a survival against nothing.
 func TestARotationOutsideTheZoneIsRefused(t *testing.T) {
 	resolver, _ := startResolver(t)
 
@@ -71,9 +82,6 @@ func TestARotationToAnUnusableAddressIsRefused(t *testing.T) {
 	}
 }
 
-// The control surface carries it, nonce-guarded like every other route, and a
-// failure is an ERROR rather than a silent no-op: that is what lets a failed
-// rotation void a run instead of leaving khaos measuring a name nobody moved.
 func TestTheControlSurfaceRotatesAndRefusesWithoutTheNonce(t *testing.T) {
 	_, client := startResolver(t)
 

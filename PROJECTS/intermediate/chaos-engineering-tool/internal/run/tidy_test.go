@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// tidy_test.go
+/*
+©AngelaMos | 2026
+tidy_test.go
+
+Tests for what stays in the state directory once a fault is settled
+
+Tests:
+  A settled fault leaves neither a lock file nor a line in the journal
+  A fault that is still owed keeps both
+  One that is forgotten while it is being applied is owed again afterwards
+  A journal with a damaged line still says how each fault was settled
+
+Connects to:
+  reclaim.go - has tidy() and Forget(), the code under test
+  session.go - RevertAll() tidies up as well
+  session_test.go, daemon_test.go - have fake and outstandingIn()
+*/
 
 package run
 

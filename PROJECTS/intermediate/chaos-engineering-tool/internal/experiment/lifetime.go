@@ -1,13 +1,26 @@
-// ©AngelaMos | 2026
-// lifetime.go
+/*
+©AngelaMos | 2026
+lifetime.go
+
+Judges dns.ttl_zero and dns.ttl_long by how often the target asked for the name
+
+The address stays right in both, so the probes have nothing to show, and khaos
+compares the number of lookups with the lifetime that it served. The number of
+probes would be the wrong measure, because a target that caches its own
+decisions needs the name less often than khaos asks it. Twice as many lookups
+as the lifetime needs still pass as a cache, because some caches count in whole
+seconds, and that can cut a short lifetime almost in half.
+
+Connects to:
+  dnstier.go - sets Lifetime, and has khaos serve 2 seconds before the fault
+  verdict.go - calls cacheNotObserved() and lifetimeReading()
+*/
 
 package experiment
 
 import "time"
 
 const (
-	// Some caches count lifetimes in whole seconds, which can cut a short one
-	// nearly in half.
 	lookupGrace = 2
 
 	reasonNoCache = "the target keeps no answer: in the %s before the fault it asked %s for the name %d time(s), and khaos allowed it to keep one for %s. There is no cache whose lifetime could be honoured or ignored, so this is not a defect and khaos makes no claim here. khaos counted that rather than assume it from the target's language; Go's resolver, for one, has no answer cache and ignores the TTL"
@@ -26,20 +39,10 @@ type Lifetime struct {
 	During time.Duration `json:"during"`
 }
 
-// mostLookups is how often a cache that keeps to a lifetime has to ask within a
-// window, however often the name is needed.
 func mostLookups(window, lifetime time.Duration) int64 {
 	return lookupGrace * (int64(window/lifetime) + 1)
 }
 
-// cacheNotObserved reports that the target holds no cached answer, for an
-// experiment whose subject is how long a cached answer is honoured.
-//
-// Measured against the LIFETIME khaos served, not against how many requests
-// khaos made. A target's DNS lookups do not scale with khaos's traffic: one
-// that caches its own decisions calls its dependency less often than khaos
-// probes it, so any denominator built from khaos's request count measures the
-// wrong cache.
 func cacheNotObserved(observation Observation) (string, bool) {
 	served := observation.Lifetime
 	if served == nil || observation.Consulted <= mostLookups(
@@ -57,8 +60,6 @@ func cacheNotObserved(observation Observation) (string, bool) {
 	), true
 }
 
-// The served address stays right throughout, so nothing in the probe streams can
-// show what these experiments measure.
 func lifetimeReading(observation Observation) string {
 	served, window := observation.Lifetime,
 		observation.FaultFor.Round(time.Second)

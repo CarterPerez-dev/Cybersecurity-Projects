@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// refuse_fault.go
+/*
+©AngelaMos | 2026
+refuse_fault.go
+
+Refusals that only some faults need, after Refuse() has accepted the target
+
+A container that one of them turns down is still a good target for other faults.
+khaos changes the volume or directory behind a mount, so a secret needs the
+consent of every running container that mounts it.
+
+Key exports:
+  RefuseStop - Docker would delete it, move its port or never be done stopping
+  RefuseUnreadable - It starts as root with DAC_OVERRIDE, which ignores modes
+  RefuseSharedSecret - Another container without consent has the same secret
+
+Connects to:
+  envfault.go, session.go (run), experiment.go (cli) - want to stop a container
+  secretfault.go - wants to break a secret
+  refuse.go - has Refusal, and the checks that every fault needs
+*/
 
 package dockerx
 
@@ -13,8 +31,6 @@ import (
 	"github.com/moby/moby/api/types/container"
 )
 
-// These depend on WHICH fault is asked for, so they are not in the list Refuse
-// walks: a target one of them turns down is a good target for most faults.
 const (
 	PredicateAutoRemove    = "removed-when-stopped"
 	PredicateFloatingPort  = "host-port-assigned-at-start"
@@ -60,8 +76,6 @@ func RefuseStop(t Target) *Refusal {
 	return nil
 }
 
-// Root reads past a file's mode through CAP_DAC_OVERRIDE, which Docker grants
-// unless it is dropped.
 func RefuseUnreadable(t Target) *Refusal {
 	kept := !holds(t.DroppedCapabilities, capAll, capDACOverride) ||
 		holds(t.Capabilities, capDACOverride)
@@ -102,8 +116,6 @@ func capabilityName(raw string) string {
 	)
 }
 
-// khaos writes to the volume or the host directory behind the mount, so the
-// consent of the target covers only what the target alone sees.
 func (c *Client) RefuseSharedSecret(
 	ctx context.Context,
 	t Target,

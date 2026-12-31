@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// daemon.go
+/*
+©AngelaMos | 2026
+daemon.go
+
+A stand-in for the Docker daemon, for tests that must not touch a real one
+
+It answers the API calls that khaos makes, from containers that exist only in
+memory. Three habits of the real daemon have to stay, because tests are about
+them: a change goes on after its client has left (Settle waits for it), a
+container with AutoRemove disappears when it stops, and an address that nobody
+pinned is the lowest free one.
+
+Key exports:
+  Daemon - Serve() starts it, and Calls() lists the requests it got
+  Container, ContainerID - Make a running container with consent, and an ID
+  ID, Network - The ID of the daemon, and the network of those containers
+
+Connects to:
+  client.go (dockerx) - khaos's own client, which the tests connect to it
+  daemon_test.go (run), disconnect_test.go - need the habits above
+  recovery_test.go (cli), preflight_test.go, signals_test.go - run khaos with it
+*/
 
 package dockertest
 
@@ -37,14 +57,7 @@ const (
 	imageEnv     = "PATH=/usr/bin"
 )
 
-// Daemon answers the Docker API calls khaos makes, from containers described in
-// the API's own types. Three behaviours have to stay true of it, because the
-// tests built on it are about them: a change it was asked for finishes after
-// the client has gone, an auto-remove container disappears when it stops, and a
-// dynamic address is the lowest one free.
 type Daemon struct {
-	// Before runs once a change has arrived and ahead of it. The change is named
-	// by the last element of its path, such as "stop".
 	Before func(change string)
 
 	mu         sync.Mutex
@@ -411,8 +424,6 @@ func (d *Daemon) attachAll(c *container.InspectResponse) {
 	}
 }
 
-// attach gives a running container an endpoint and leaves a stopped one with
-// the configuration alone, which is what the daemon reports for each.
 func (d *Daemon) attach(
 	c *container.InspectResponse,
 	name string,

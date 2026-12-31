@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// idp.go
+/*
+©AngelaMos | 2026
+idp.go
+
+The identity provider of the range, which issues, revokes and checks tokens
+
+Everybody who asks gets a token. Tokens only exist in memory, so a restart of
+the container makes them all invalid. The one to revoke or to check can be in
+the form body, where RFC 7009 and RFC 7662 want it, or in the query string,
+where the range's gateways put it. Revoking an unknown token is a 200, as in the
+RFC, but revoking without one is a 400, because the sender would take it for
+revoked.
+
+Connects to:
+  main.go - starts it for the role idp
+  gateway.go, dbgateway.go - ask it about tokens, and have it issue and revoke
+  rogue.go, controld.go - answer with writeJSON() as well
+  authority.go (experiment) - revokes here while the gateway is cut off
+*/
 
 package main
 
@@ -29,8 +46,6 @@ type introspection struct {
 	Active bool   `json:"active"`
 	User   string `json:"user,omitempty"`
 
-	// Asked counts introspections of the ROGUE provider and is only ever set
-	// by that fixture.
 	Asked int64 `json:"asked,omitempty"`
 }
 
@@ -72,11 +87,6 @@ func (p *identityProvider) issue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{paramToken: token, paramUser: user})
 }
 
-// revoke and introspect read the token from the form body, where RFC 7009 and
-// RFC 7662 put it, and from the query string, where the range's gateways do.
-//
-// An unknown token is still a 200, as RFC 7009 has it. A missing one is not: a
-// caller that sent it where nobody looks would believe that it is revoked.
 func (p *identityProvider) revoke(w http.ResponseWriter, r *http.Request) {
 	token := r.FormValue(paramToken)
 	if token == "" {

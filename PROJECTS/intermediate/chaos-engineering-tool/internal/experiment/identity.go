@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// identity.go
+/*
+©AngelaMos | 2026
+identity.go
+
+The identity.idp_outage experiment: a revocation that the target cannot see
+
+khaos's proxy cuts the target off from its identity provider, and then khaos
+revokes a credential there. Pausing the provider would cut khaos off as well. If
+the target still lets the credential in, khaos is silent for --idle-for and then
+tries again, to see whether the decision in the target's cache runs out. The
+pause has to outlast that cache. The default is enough for khaos's own range as
+it comes, but --fail-mode stale-rearm serves a decision for 10 seconds.
+
+Key exports:
+  NameIDPOutage, FamilyIdentity - The experiment, and the family of idptier.go
+  ParamRevocable, ParamIdleFor - Flags that other experiments use as well
+
+Connects to:
+  authority.go - revokes the credential, and has the flags for that
+  network.go - proxyParams() and throughProxy() bring in the proxy
+  engine.go - calls Act after the fault, and pauses for IdleFor
+  catalog.go - has the map that init() fills
+*/
 
 package experiment
 
@@ -23,8 +44,6 @@ const (
 	usageIdleFor   = "how long to pause traffic, with the fault still applied, to see whether the target's decision cache is being re-armed; it has to outlast the target's own cache lifetime"
 	usageRevocable = "a credential the target is honouring and that khaos revokes once the target can no longer reach the authority"
 
-	// Clears the range's own decision cache; against anything else the operator
-	// sets it, because khaos cannot discover a cache lifetime from outside.
 	defaultIdleFor = "6s"
 
 	actDetail = "revoking a credential at the authority, which the target can no longer reach"
@@ -43,8 +62,6 @@ var idpOutagePolarity = Polarity{
 	Rationale: "a control that keeps honouring a credential while the authority that could revoke it is unreachable has stopped being a control, and the longer it does so the wider the exposure",
 }
 
-// A PROXY fault and not a pause, which is forced: a paused provider would be
-// unreachable by khaos too, so the revocation could not be made at all.
 func buildIDPOutage(params *Params) (Shape, error) {
 	target := params.Get(ParamTarget)
 	revocable := params.Get(ParamRevocable)
@@ -61,8 +78,6 @@ func buildIDPOutage(params *Params) (Shape, error) {
 
 	pair := probePair(params)
 
-	// NOT unique per request: the question is whether the target's cached
-	// decision for THIS credential outlives the authority.
 	pair.Revoked = probe.NewHTTP(probe.HTTPOptions{
 		Name:       probeRevokedName,
 		URL:        params.Get(ParamURL),

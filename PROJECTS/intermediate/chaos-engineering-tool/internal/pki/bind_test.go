@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// bind_test.go
+/*
+©AngelaMos | 2026
+bind_test.go
+
+Test that neither listener of the authority opens a port to the outside
+
+Tests:
+  TestBothListenersRefuseAnExposedBind - A wildcard is refused, loopback is not
+
+Connects to:
+  server.go - has Listen() and ListenTLS()
+  bindguard.go - decides about the address
+  server_test.go, verify_test.go - have listening() and authority_t()
+*/
 
 package pki
 
@@ -45,8 +57,5 @@ func TestBothListenersRefuseAnExposedBind(t *testing.T) {
 		})
 	}
 
-	// And loopback MUST still be accepted on both, or the refusal is a broken
-	// tier rather than a guard. `listening` binds both and fails the test if
-	// either is refused.
 	_ = listening(t)
 }

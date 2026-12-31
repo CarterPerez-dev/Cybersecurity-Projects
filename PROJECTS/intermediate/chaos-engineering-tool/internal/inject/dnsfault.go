@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// dnsfault.go
+/*
+©AngelaMos | 2026
+dnsfault.go
+
+The DNS faults, which khaos arms at its own resolver in a container
+
+The resolver needs a container, because Docker's --dns takes no port and a
+process without privileges cannot listen on port 53. So it outlives khaos. A
+revert after a crash looks for it on the recorded network and disarms it. If the
+resolver is gone or stopped, that counts as reverted, because the fault was only
+in its memory.
+
+Key exports:
+  DNSKind, NeedsResolver - The kind of such a fault, and whether a kind is one
+  ErrNoResolver, ErrResolverUnreachable - It is missing, or has no address
+
+Connects to:
+  registry.go - has the list that init() adds the faults to
+  client.go, observe.go (dnsrv) - arm, disarm and confirm the fault
+  resolver.go (dockerx) - finds the resolver and its nonce after a crash
+  dnstier.go - builds the experiments with these faults
+  experiment.go (cli) - attachResolver() connects to it before the baseline
+*/
 
 package inject
 
@@ -32,15 +53,10 @@ var ErrResolverUnreachable = errors.New(
 	"khaos's chaos resolver is running and has no address khaos can reach it on",
 )
 
-// DNSKind is one-to-one with the fault kinds, so the catalogue names the actual
-// defect rather than a generic "DNS" entry.
 func DNSKind(kind dnsrv.Kind) string {
 	return KindDNSPrefix + string(kind)
 }
 
-// dnsMutator's authority is a CONTAINER, not a goroutine like the others:
-// `--dns` carries no port and an unprivileged process cannot bind 53. The
-// dependency also stays healthy here; the target simply cannot find it.
 type dnsMutator struct {
 	kind dnsrv.Kind
 }
@@ -61,8 +77,6 @@ func (m dnsMutator) Describe(env Env, target dockerx.Target) string {
 	return fmt.Sprintf(describeDNS, trap.Describe(target.Name))
 }
 
-// dnsPayload records how to reach the resolver as well as the fault, because
-// this tier's authority outlives the khaos process that armed it.
 type dnsPayload struct {
 	Trap    dnsrv.Trap `json:"trap"`
 	Network string     `json:"network"`
@@ -122,9 +136,6 @@ func (m dnsMutator) Apply(
 	return err
 }
 
-// Revert disarms, so recovery is measured through a WORKING resolver rather
-// than no resolution at all. The container does not die with khaos, so a cold
-// start rebuilds the client and reads the nonce off the container's own label.
 func (m dnsMutator) Revert(
 	ctx context.Context,
 	env Env,
@@ -145,8 +156,6 @@ func (m dnsMutator) Revert(
 		}
 	}
 
-	// Nothing left to disarm is SUCCESS: the resolver named is gone, so it took
-	// the fault with it.
 	if client == nil {
 		return nil
 	}
@@ -171,12 +180,10 @@ func reconnectResolver(
 		return nil, err
 	}
 
-	// The fault is held in the resolver's memory, so a stopped one has none.
 	if !resolver.Running {
 		return nil, nil
 	}
 
-	// An empty host in a URL is localhost, and the nonce would go to it.
 	if resolver.Address == "" {
 		return nil, fmt.Errorf(
 			errResolverUnreachable,
@@ -194,8 +201,6 @@ func reconnectResolver(
 	), nil
 }
 
-// Confirm asks the resolver the same question the target asks, never reading
-// the armed state back, which would confirm against a broken serving path.
 func (m dnsMutator) Confirm(
 	_ context.Context,
 	env Env,
@@ -217,8 +222,6 @@ func (m dnsMutator) Confirm(
 	return env.Resolver.Observe(trap)
 }
 
-// NeedsResolver tells the run to find a resolver before the baseline, derived
-// from the registry rather than from the kind's spelling.
 func NeedsResolver(kind string) bool {
 	mutator, ok := registry[kind]
 	if !ok {
@@ -230,5 +233,4 @@ func NeedsResolver(kind string) bool {
 	return isDNS
 }
 
-// Prefix declares this tier's kinds to the registry.
 func (dnsMutator) Prefix() string { return KindDNSPrefix }

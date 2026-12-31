@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// proxy.go
+/*
+©AngelaMos | 2026
+proxy.go
+
+A TCP proxy in front of a dependency, which breaks the connection on demand
+
+Arm and Disarm drop every open connection, so a target that keeps one meets the
+fault too. A reset first waits up to 250 ms for the request. Linux reports it
+only once, to the next call of the target, and that has to be the read and not
+the write. To confirm a cut answer or a slow close, a probe has to bring back
+more than --bytes (16 by default), and the dependency has to close after that.
+Redis 7.4 and 8 answer ProbeRESP with 38 bytes, and ProbeHTTP with none.
+
+Key exports:
+  Proxy, Open - The proxy, with Arm(), Disarm() and Close()
+  ProbeHTTP, ProbeRESP - What khaos says to a dependency to confirm a fault
+
+Connects to:
+  fault.go, observe.go (proxy), delivery.go - faults, confirmation and counters
+  bindguard.go - refuses an address that other machines could reach
+  network.go - chooses the probe from --proxy-probe
+  proxyfault.go, experiment.go (cli) - arm the proxy, and open and close it
+*/
 
 package proxy
 
@@ -17,7 +38,6 @@ import (
 const (
 	dialTimeout = 5 * time.Second
 
-	// Only a ceiling, so an unreverted hang cannot leak the goroutine forever.
 	hangCeiling = 10 * time.Minute
 
 	noLinger   = 0
@@ -30,11 +50,6 @@ const (
 
 	SubjectProxy = "a fault proxy in front of a dependency under test"
 
-	// What khaos says to a dependency to confirm a fault in front of it. The
-	// answer has to be longer than a truncation leaves of it, and the dependency
-	// has to close after it, or a slow close cannot be told from a connection
-	// that is simply kept. Measured on redis 7.4 and 8, which answer the RESP
-	// one with 38 bytes and the HTTP one with none.
 	ProbeHTTP = "GET / HTTP/1.1\r\nHost: khaos.confirm\r\nConnection: close\r\n\r\n"
 	ProbeRESP = "*2\r\n$4\r\nPING\r\n$26\r\nkhaos is testing this path\r\n*1\r\n$4\r\nQUIT\r\n"
 
@@ -49,8 +64,6 @@ const (
 
 var ErrClosed = errors.New("the fault proxy is closed")
 
-// ErrUnsafeBind is the shared sentinel. It stays spelled here because every
-// caller and test in this tier asks about it by this name.
 var ErrUnsafeBind = bindguard.ErrUnsafeBind
 
 type armed struct {
@@ -58,24 +71,18 @@ type armed struct {
 	generation uint64
 }
 
-// Proxy is a TCP man-in-the-middle, modelled on Toxiproxy. It holds no
-// capabilities and writes no kernel state, and the fault is one swapped value.
 type Proxy struct {
 	upstream string
 	listener net.Listener
 	state    atomic.Pointer[armed]
 
-	// What the confirmation says to the dependency, in the protocol it speaks:
-	// the differential needs an answer on the direct path.
 	probe string
 
-	// Both ends are held; closing the client cannot unblock the dependency.
 	mu           sync.Mutex
 	held         map[net.Conn]struct{}
 	sources      map[string]int64
 	faultSources map[string]int64
 
-	// inert forwards normally with a fault armed: a negative control.
 	inert atomic.Bool
 
 	wg     sync.WaitGroup
@@ -88,8 +95,6 @@ type Proxy struct {
 	probes   atomic.Int64
 }
 
-// Open binds the proxy and refuses an address that would expose it. An empty
-// probe is the HTTP one.
 func Open(listenAddr, upstream, probe string) (*Proxy, error) {
 	if err := bindguard.Check(listenAddr, SubjectProxy); err != nil {
 		return nil, err
@@ -128,7 +133,6 @@ func (p *Proxy) Upstream() string { return p.upstream }
 
 func (p *Proxy) Fault() Fault { return p.state.Load().fault }
 
-// Arm swaps the fault in and drops held connections, pooled keepalives too.
 func (p *Proxy) Arm(fault Fault) error {
 	if err := fault.Validate(); err != nil {
 		return err
@@ -145,13 +149,10 @@ func (p *Proxy) Arm(fault Fault) error {
 	return nil
 }
 
-// Disarm returns to pass-through and releases every held connection.
 func (p *Proxy) Disarm() {
 	p.swap(Fault{Kind: PassThrough})
 }
 
-// swap replaces the state and releases what the old one held, as ONE
-// transaction: a new fault with a stale generation is one track refuses.
 func (p *Proxy) swap(fault Fault) {
 	p.mu.Lock()
 
@@ -174,7 +175,6 @@ func (p *Proxy) swap(fault Fault) {
 	}
 }
 
-// Counts is telemetry for the run record, never evidence that a fault landed.
 type Counts struct {
 	Accepted int64
 	Severed  int64
@@ -219,7 +219,6 @@ func (p *Proxy) serve() {
 			if errors.Is(err, net.ErrClosed) {
 				return
 			}
-			// Or a persistent accept error spins a core for the whole run.
 			time.Sleep(drainWindow)
 			continue
 		}
@@ -235,8 +234,6 @@ func (p *Proxy) serve() {
 	}
 }
 
-// handle retries under the current armed state rather than closing a stale
-// connection: closing one with an unread request in its queue IS a reset.
 func (p *Proxy) handle(client net.Conn) {
 	defer func() { _ = client.Close() }()
 
@@ -269,13 +266,9 @@ func (p *Proxy) handle(client net.Conn) {
 	}
 }
 
-// sever reports whether it handled the connection; false means try again.
 func (p *Proxy) sever(client net.Conn, fault Fault, generation uint64) bool {
 	switch fault.Kind {
 	case Reset:
-		// SO_LINGER 0 forces the RST but does not decide who sees it: the
-		// kernel delivers it once through sk_err and the first syscall to
-		// touch the socket clears it, so this wait puts it on the READ.
 		settle(client)
 
 		if tcp, ok := client.(*net.TCPConn); ok {
@@ -291,7 +284,6 @@ func (p *Proxy) sever(client net.Conn, fault Fault, generation uint64) bool {
 	}
 }
 
-// settle waits for the target's first write, or for the window.
 func settle(client net.Conn) {
 	if err := client.SetReadDeadline(
 		time.Now().Add(settleWindow),
@@ -320,7 +312,6 @@ func (p *Proxy) eof(client net.Conn, generation uint64) bool {
 	return true
 }
 
-// hold implements Hang: keep the connection open and answer nothing.
 func (p *Proxy) hold(client net.Conn, generation uint64) bool {
 	if !p.track(generation, client) {
 		return false
@@ -348,11 +339,9 @@ func (p *Proxy) hold(client net.Conn, generation uint64) bool {
 	return true
 }
 
-// forward reports whether it handled the connection; false means try again.
 func (p *Proxy) forward(client net.Conn, fault Fault, generation uint64) bool {
 	upstream, err := net.DialTimeout(network, p.upstream, dialTimeout)
 	if err != nil {
-		// Passing the real failure through keeps the proxy transparent.
 		if tcp, ok := client.(*net.TCPConn); ok {
 			_ = tcp.SetLinger(noLinger)
 		}
@@ -365,7 +354,6 @@ func (p *Proxy) forward(client net.Conn, fault Fault, generation uint64) bool {
 	}
 	defer p.untrack(client, upstream)
 
-	// Only LATENCY delays the bytes, or slow-close is latency by another name.
 	chunkDelay := time.Duration(0)
 	if fault.Kind == Latency {
 		chunkDelay = fault.Delay
@@ -384,7 +372,6 @@ func (p *Proxy) forward(client net.Conn, fault Fault, generation uint64) bool {
 
 		p.pump(client, upstream, chunkDelay, limitFor(fault), false)
 
-		// The hold belongs to the ANSWER's half-close, not to the exchange.
 		if fault.Kind == SlowClose {
 			select {
 			case <-time.After(fault.Delay):
@@ -397,13 +384,11 @@ func (p *Proxy) forward(client net.Conn, fault Fault, generation uint64) bool {
 		}
 	}()
 
-	// Both directions must finish, or an answer or a request is truncated.
 	relay.Wait()
 
 	return true
 }
 
-// pump delays per chunk, which is a slow dependency, not a slow connection.
 func (p *Proxy) pump(
 	dst, src net.Conn,
 	delay time.Duration,
@@ -452,7 +437,6 @@ func (p *Proxy) pump(
 	}
 }
 
-// limitFor applies Partial to the DEPENDENCY's answer only.
 func limitFor(fault Fault) int {
 	if fault.Kind == Partial {
 		return fault.Bytes

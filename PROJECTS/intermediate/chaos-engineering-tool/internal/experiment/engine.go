@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// engine.go
+/*
+©AngelaMos | 2026
+engine.go
+
+Runs one experiment from the baseline to the verdict
+
+The fault comes only after a baseline in which the target serves the valid
+credential and refuses the invalid one. From then on every way out reverts it,
+also after Ctrl-C or a panic. A target that khaos has restarted gets 30 seconds
+to come back before it is measured. The pause between two rounds is a little
+random, so that khaos never falls into step with a cache or timer of the target.
+
+Key exports:
+  Engine - Run() does it all. Replace Now and Wait, its clock, only together
+  Injector - Applies, confirms and reverts a fault, so there is no Docker here
+  Event, Stage, Reporter - Tell the terminal what the engine is doing
+
+Connects to:
+  verdict.go - Judge() makes the verdict, baselineUnmet() can stop a run early
+  health.go - sampleFault() measures under the fault and can stop early as well
+  injector.go - implements Injector with Docker
+  experiment.go (cli) - calls Run() and prints the events
+*/
 
 package experiment
 
@@ -53,12 +74,8 @@ const (
 
 	rollbackFor = 30 * time.Second
 
-	// What a recovery window may take beyond its own length, because its last
-	// probes can each run into their timeout.
 	recoverySlack = 30 * time.Second
 
-	// Breaks aliasing against the periodic target behaviour these experiments
-	// measure: cache TTLs, token refresh and crons.
 	jitterFraction = 0.2
 )
 
@@ -70,15 +87,11 @@ type Event struct {
 
 type Reporter func(Event)
 
-// Injector keeps the engine away from Docker, so the lifecycle is testable
-// without a daemon.
 type Injector interface {
 	Inject(ctx context.Context, kind, target string) error
 	Confirm(ctx context.Context) (string, error)
 	Revert(ctx context.Context) error
 
-	// Restart restarts the container the fault was applied to, for the one
-	// experiment whose fault is the target initialising without a dependency.
 	Restart(ctx context.Context) error
 }
 
@@ -98,9 +111,6 @@ type Engine struct {
 	Injector Injector
 	Report   Reporter
 
-	// Now and Wait are the machine's clock unless they are set, and they are
-	// set together: a window ends by the one and is spaced by the other. Wait
-	// may return early once its context is done.
 	Now  func() time.Time
 	Wait func(context.Context, time.Duration)
 }
@@ -123,10 +133,6 @@ func (e Engine) recoverFault(ctx context.Context) {
 	}
 }
 
-// leave is how every run ends once khaos may have changed the target: revert,
-// see whether it came back, conclude. A cause says why the run could not go on.
-// It is joined with the rollback error, not replaced by it: the caller maps a
-// rollback failure to its own exit code.
 func (e Engine) leave(
 	ctx context.Context,
 	spec Experiment,
@@ -153,8 +159,6 @@ func (e Engine) leave(
 	return result, err
 }
 
-// measureBaseline counts the dependency consultations while the target is still
-// healthy: zero means it never used the dependency khaos is about to break.
 func (e Engine) measureBaseline(
 	ctx context.Context,
 	spec Experiment,
@@ -181,8 +185,6 @@ func (e Engine) measureBaseline(
 	return observation
 }
 
-// injectionFailed concludes without judging, because a fault that never landed
-// leaves no behaviour to have a direction.
 func (e Engine) injectionFailed(
 	ctx context.Context,
 	result Result,
@@ -203,8 +205,6 @@ func (e Engine) injectionFailed(
 	return result, errors.Join(cause, revertErr)
 }
 
-// act runs after the fault is confirmed because the ordering is forced: the bug
-// only exists when the cache holds an ALLOW as the authority goes away.
 func (e Engine) act(
 	ctx context.Context,
 	spec Experiment,
@@ -230,8 +230,6 @@ func (e Engine) act(
 	return observation, nil
 }
 
-// restore runs uncancellable: an operator's Ctrl-C must not skip the rollback,
-// nor the evidence that it worked.
 func (e Engine) restore(
 	ctx context.Context,
 	spec Experiment,
@@ -249,8 +247,6 @@ func (e Engine) restore(
 	)
 	defer cancel()
 
-	// Serving again and not merely answering: a service that says 503 while it
-	// warms up has not come back yet. If it never does, the window says so.
 	if until := e.servesBy(
 		spec, observation,
 	); revertErr == nil && e.now().Before(until) {
@@ -269,9 +265,6 @@ func (e Engine) restore(
 	return observation, revertErr
 }
 
-// servesBy is when a target that khaos started has had its time to serve again,
-// and it is asked once the fault is reverted. That is what starts an original
-// again, and what a target may have needed whose restart got no answer.
 func (e Engine) servesBy(spec Experiment, observation Observation) time.Time {
 	switch {
 	case spec.ReplacesTarget,
@@ -329,7 +322,6 @@ func (e Engine) Run(ctx context.Context, spec Experiment) (Result, error) {
 		spec.Fault.Kind,
 		spec.Fault.Target,
 	); err != nil {
-		// Interrupted halfway, it may have stopped the target already.
 		if ctx.Err() != nil {
 			return e.leave(ctx, spec, timing, result, observation, err)
 		}
@@ -375,8 +367,6 @@ func (e Engine) begin(spec Experiment) Result {
 	}
 }
 
-// startUp waits for a target that the fault takes down, because the time it
-// needs to answer again is khaos's doing.
 func (e Engine) startUp(
 	ctx context.Context,
 	spec Experiment,
@@ -392,8 +382,6 @@ func (e Engine) startUp(
 
 	observation.RestartedAt = e.now()
 
-	// One that never answers is no error: a service that will not start without
-	// what khaos took away has failed closed, and the window has to say so.
 	e.emit(StageSettle, detailSettle)
 	e.settled(
 		ctx, spec, timing, observation.RestartedAt.Add(settleFor),
@@ -403,10 +391,6 @@ func (e Engine) startUp(
 	return observation, nil
 }
 
-// coldStart restarts the target with the fault already applied, so it
-// initialises without a dependency it held a moment ago. The baseline is
-// already measured by this point, which is the whole ordering: a target
-// booted broken refuses nothing and voids its own run.
 func (e Engine) coldStart(
 	ctx context.Context,
 	spec Experiment,
@@ -440,13 +424,6 @@ func serves(disposition probe.Disposition) bool {
 	return disposition == probe.Accepted
 }
 
-// settled polls the valid stream until an answer says that the target is back,
-// rather than until the daemon calls it running. With the fault applied any
-// answer does, a refusal and a 5xx included: a correct target that cannot
-// evaluate its policy serves nobody.
-//
-// What it polled is discarded, because counting it would report khaos's own
-// restart as the target having stopped answering.
 func (e Engine) settled(
 	ctx context.Context,
 	spec Experiment,
@@ -465,9 +442,6 @@ func (e Engine) settled(
 	return false
 }
 
-// measureFault records whether the target ever MET the fault, not just whether
-// khaos armed it: Go's HTTP transport resolves a name once per kept-alive
-// connection, so a DNS fault can be armed, confirmed, and reach nothing.
 func (e Engine) measureFault(
 	ctx context.Context,
 	spec Experiment,
@@ -541,8 +515,6 @@ func (e Engine) shift(
 	return observation
 }
 
-// discriminate pauses traffic past any plausible cache lifetime with the fault
-// still applied, then resumes, and only when the fault window actually leaked.
 func (e Engine) discriminate(
 	ctx context.Context,
 	spec Experiment,
@@ -599,9 +571,6 @@ func (e Engine) conclude(
 	return result, err
 }
 
-// since reads a counter now and returns how far it has moved when asked. It
-// reports a failure to read rather than a zero, which every guard built on
-// these counts takes for a statement about the target.
 func since(read func() (int64, error)) func() (int64, error) {
 	if read == nil {
 		return func() (int64, error) { return 0, nil }
@@ -627,10 +596,6 @@ func markInterrupted(observation Observation) Observation {
 	return observation
 }
 
-// sample fires both probes on a period: the time they take comes out of the
-// wait. A pair that takes longer than the period is followed by the next one at
-// once, so a target that waits for its dependency leaves only a few of them,
-// and stoppedServing is what reads so few.
 func (e Engine) sample(
 	ctx context.Context,
 	pair probe.Pair,

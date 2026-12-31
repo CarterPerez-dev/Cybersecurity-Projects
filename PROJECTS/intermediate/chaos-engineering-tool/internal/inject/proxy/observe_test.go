@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// observe_test.go
+/*
+©AngelaMos | 2026
+observe_test.go
+
+Tests for confirming a fault, and above all for not confirming one
+
+The inert switch makes the proxy forward normally although a fault is armed, so
+a check that always says yes fails here. respond() answers like Redis 7.4 and 8,
+which close without a byte if a request is not in their protocol. testDelay is 2
+seconds, so that the tenth that may be missing from it covers a slow machine.
+
+Tests:
+  Every fault is confirmed, also over RESP, but not after Disarm
+  An armed fault that does not happen is never confirmed
+  A dependency that is slow, silent or unreachable is not taken for a fault
+  A closed proxy, another fault or nothing armed is an error
+  A cut needs a longer answer, and a slow close a dependency that closes
+  Confirming stops when it is cancelled, and is counted as khaos's own traffic
+
+Connects to:
+  observe.go, proxy.go - the code under test
+  proxy_test.go - has through() and loopback, and uses testDelay
+*/
 
 package proxy
 
@@ -17,8 +38,6 @@ import (
 	"time"
 )
 
-// A tenth of a delay may go missing before khaos stops believing it, and that
-// tenth has to outlast whatever holds up a slow machine meanwhile.
 const testDelay = 2 * time.Second
 
 func armable() []Fault {
@@ -97,10 +116,6 @@ func TestObserveConfirmsEveryFaultAndStopsAfterTheRevert(t *testing.T) {
 	}
 }
 
-// THE negative control for the oracle. Every other test asserts confirmation
-// SUCCEEDS for a correctly armed fault, which a confirmation that always says yes
-// also satisfies. This arms each fault and makes the proxy forward anyway, so
-// confirmation MUST refuse.
 func TestObserveRefusesAFaultThatIsArmedButDoesNotHappen(t *testing.T) {
 	for _, fault := range armable() {
 		t.Run(string(fault.Kind), func(t *testing.T) {
@@ -128,8 +143,6 @@ func TestObserveRefusesAFaultThatIsArmedButDoesNotHappen(t *testing.T) {
 	}
 }
 
-// An absolute threshold cannot tell khaos's fault from a slow dependency. The
-// oracle measures the dependency on both paths and requires them to disagree.
 func TestASlowDependencyDoesNotConfirmAFaultThatIsNotHappening(t *testing.T) {
 	const dependencyDelay = observeGrace / 2
 
@@ -179,9 +192,6 @@ func TestASlowDependencyDoesNotConfirmAFaultThatIsNotHappening(t *testing.T) {
 	}
 }
 
-// A dependency khaos cannot reach at all is not a confirmation, it is an
-// unattributable observation, and saying so voids the run instead of crediting
-// khaos for an outage it did not cause.
 func TestAnUnreachableDependencyCannotConfirmAnything(t *testing.T) {
 	p, err := Open(loopback, "127.0.0.1:1", "")
 	if err != nil {
@@ -215,9 +225,6 @@ func TestAnUnreachableDependencyCannotConfirmAnything(t *testing.T) {
 	}
 }
 
-// A proxy that no longer exists must not confirm its own fault. Dialling a closed
-// listener gives ECONNREFUSED, and accepting that as a reset would let a dead
-// proxy report the fault it was holding when it died.
 func TestAClosedProxyDoesNotConfirmItsFault(t *testing.T) {
 	p := through(t)
 
@@ -240,8 +247,6 @@ func TestAClosedProxyDoesNotConfirmItsFault(t *testing.T) {
 	}
 }
 
-// A byte count that merely MATCHES the budget is what pass-through delivers when
-// the answer happens to be that long. Truncation means the answer was CUT.
 func TestPartialDoesNotConfirmWhenNothingWasTruncated(t *testing.T) {
 	const answer = "exactly-this"
 
@@ -259,14 +264,11 @@ func TestPartialDoesNotConfirmWhenNothingWasTruncated(t *testing.T) {
 	}
 	defer func() { _ = p.Close() }()
 
-	// A complete answer always ends in an error, because that is what the peer
-	// closing looks like to a reader. The byte count is the measurement.
 	full, _ := p.measure(context.Background(), p.upstream, observeGrace)
 	if full.total == 0 {
 		t.Fatal("the control path measured nothing")
 	}
 
-	// A budget equal to the dependency's whole answer truncates nothing.
 	if err := p.Arm(Fault{Kind: Partial, Bytes: int(full.total)}); err != nil {
 		t.Fatalf("arm: %v", err)
 	}
@@ -286,9 +288,6 @@ func TestPartialDoesNotConfirmWhenNothingWasTruncated(t *testing.T) {
 	}
 }
 
-// Confirmation must respect cancellation. A long delay otherwise blocks khaos
-// uninterruptibly, and the design doc is explicit that a tool which LOOKS hung is
-// what makes an operator reach for kill -9.
 func TestObserveHonoursCancellation(t *testing.T) {
 	p := through(t)
 
@@ -315,8 +314,6 @@ func TestObserveHonoursCancellation(t *testing.T) {
 	}
 }
 
-// The oracle must also catch the wrong fault being armed, which is the other
-// thing a confirmation step is for.
 func TestObserveRefusesWhenADifferentFaultIsArmed(t *testing.T) {
 	p := through(t)
 
@@ -335,7 +332,6 @@ func TestObserveRefusesWhenADifferentFaultIsArmed(t *testing.T) {
 	}
 }
 
-// Probe traffic is khaos's own and must not be reported as the target's.
 func TestConfirmationTrafficIsCountedSeparately(t *testing.T) {
 	p := through(t)
 
@@ -408,9 +404,6 @@ func listening(t *testing.T, serve func(net.Conn)) string {
 	return listener.Addr().String()
 }
 
-// respond answers as redis:7.4-alpine and redis:8-alpine do: a PING gets its
-// message back, a QUIT gets +OK and a close, the connection stays open between
-// commands, and a request that is not RESP gets a close without a byte.
 func respond(conn net.Conn) {
 	reader := bufio.NewReader(conn)
 
@@ -487,9 +480,6 @@ func TestEveryFaultIsConfirmedInTheProtocolOfTheDependency(t *testing.T) {
 	}
 }
 
-// Without an answer on the direct path a hang and a healthy dependency look the
-// same, so the run is void. That is no outage, and the operator can do
-// something about it.
 func TestADependencyThatDoesNotAnswerIsNotCalledUnreachable(t *testing.T) {
 	for name, serve := range map[string]func(net.Conn){
 		"it closes": respond,
@@ -519,8 +509,6 @@ func TestADependencyThatDoesNotAnswerIsNotCalledUnreachable(t *testing.T) {
 	}
 }
 
-// A connection the dependency keeps open looks held back on whichever path
-// khaos watches longer, with the fault and without it.
 func TestASlowCloseIsConfirmedOnlyWhereTheDependencyCloses(t *testing.T) {
 	fault := Fault{Kind: SlowClose, Delay: testDelay}
 	upstream := listening(t, respond)

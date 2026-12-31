@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// discover_test.go
+/*
+©AngelaMos | 2026
+discover_test.go
+
+Tests for turning Docker's description of a container into a Target
+
+Each case has one setting that khaos must refuse, and expects the refusal for
+exactly that one, so a setting that gets lost on the way is noticed.
+
+Tests:
+  A healthy container becomes a target that counts as inspected and is accepted
+  Every setting that refuse.go looks at is carried over
+  One without a host configuration is an error, because empty fields look safe
+  One without the other parts is refused and does not crash khaos
+
+Connects to:
+  discover.go - has targetFrom(), the code under test
+  refuse_test.go - has acceptableID, peerID and project
+*/
 
 package dockerx
 

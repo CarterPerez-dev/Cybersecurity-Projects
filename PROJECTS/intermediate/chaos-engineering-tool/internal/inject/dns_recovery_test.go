@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// dns_recovery_test.go
+/*
+©AngelaMos | 2026
+dns_recovery_test.go
+
+Tests for disarming the resolver after a crash
+
+Tests:
+  A resolver that is gone or stopped has lost the fault, so the revert succeeds
+  One that runs without an address is an error, and so is a daemon that fails
+
+Connects to:
+  dnsfault.go - has reconnectResolver(), the code under test
+  resolver.go (dockerx) - finds the resolver by its labels
+  daemon.go - stands in for Docker
+  disconnect_test.go - has connected() and apiID
+*/
 
 package inject
 

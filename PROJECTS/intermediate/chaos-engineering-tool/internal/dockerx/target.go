@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// target.go
+/*
+©AngelaMos | 2026
+target.go
+
+What khaos knows about a container, and the names it looks for there
+
+BindSources has the path on the host of every mount, so also those of volumes.
+Mounts adds where each one is in the container. Inspected says that the Target
+was filled in from Docker, and without it Refuse() turns the target down.
+
+Key exports:
+  Target - One container, with everything that the checks read
+  Guard, Filter - What it is checked against, and which ones to look for
+  LabelConsent, ConsentValue - The label with which a container consents
+
+Connects to:
+  discover.go - fills in a Target
+  refuse.go, refuse_fault.go - check it
+  mutator.go - finds the mount of a secret in it
+*/
 
 package dockerx
 
@@ -62,9 +80,6 @@ type Target struct {
 	SecurityOpt  []string
 	BindSources  []string
 
-	// Mounts is every mount with its type and destination, which is what the
-	// mutator tier needs to reach a file inside one. BindSources carries only
-	// the sources, because the refusal predicates judge by resolved path.
 	Mounts         []Mount
 	NamespacePeers []string
 	Inspected      bool

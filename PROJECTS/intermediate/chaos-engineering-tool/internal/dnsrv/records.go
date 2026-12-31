@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// records.go
+/*
+©AngelaMos | 2026
+records.go
+
+Builds the DNS records that the resolver answers with
+
+Every address is IPv4. A question for IPv6 gets neither an address nor an error,
+because the name does exist. The hops of a CNAME chain or cycle have names under
+.invalid, which is reserved (RFC 2606). With a real domain there, a target could
+end up at the server of a stranger.
+
+Connects to:
+  resolver.go - answers with these records
+  trap.go - has the address and the lifetime, and calls validAddress()
+*/
 
 package dnsrv
 
@@ -15,22 +28,15 @@ const (
 	chainLabel = "hop"
 	loopLabel  = "cycle"
 
-	// chainExit is the zone the chain ends OUTSIDE. `.invalid` is reserved by
-	// RFC 2606 and can never resolve publicly.
 	chainExit = "khaos-elsewhere.invalid."
 
 	errRecord = "build a %s record for %s: %w"
 )
 
-// ErrNoRecord means the question asked for a type these faults do not
-// synthesize, so it should be forwarded rather than answered with an invention.
 var ErrNoRecord = errors.New(
 	"this fault does not synthesize an answer for that query type",
 )
 
-// addressAnswer answers for the IPv4 address every zone entry and every trap
-// has. An empty NOERROR is the honest answer about another family: the name
-// exists and has no address of that kind.
 func addressAnswer(question dns.Question, trap Trap) ([]dns.RR, error) {
 	if question.Qtype != dns.TypeA {
 		return nil, nil
@@ -39,9 +45,6 @@ func addressAnswer(question dns.Question, trap Trap) ([]dns.RR, error) {
 	return newRR(dns.TypeA, question.Name, trap.ttl(), trap.address())
 }
 
-// chainAnswer is CNAMEChain: a multi-hop CNAME whose last hop lands in a
-// different zone from the one the target asked about. The whole chain is
-// returned at once, which is what a real authoritative server does.
 func chainAnswer(question dns.Question, trap Trap) ([]dns.RR, error) {
 	if question.Qtype != dns.TypeA && question.Qtype != dns.TypeAAAA {
 		return nil, nil
@@ -52,7 +55,6 @@ func chainAnswer(question dns.Question, trap Trap) ([]dns.RR, error) {
 
 	records := make([]dns.RR, 0, chainHops)
 
-	// chainHops counts CNAME records, so the bound is inclusive.
 	for hop := 1; hop <= chainHops; hop++ {
 		next := fmt.Sprintf("%s%d.%s", chainLabel, hop, chainExit)
 		rr, err := newRR(dns.TypeCNAME, name, ttl, next)
@@ -74,9 +76,6 @@ func chainAnswer(question dns.Question, trap Trap) ([]dns.RR, error) {
 	return append(records, final...), nil
 }
 
-// loopAnswer is CNAMELoop: two CNAMEs pointing at each other plus the entry
-// hop. Serving it does not hang the server; the client's loop handling is what
-// is under test.
 func loopAnswer(question dns.Question, trap Trap) ([]dns.RR, error) {
 	if question.Qtype != dns.TypeA && question.Qtype != dns.TypeAAAA {
 		return nil, nil
@@ -105,9 +104,6 @@ func loopAnswer(question dns.Question, trap Trap) ([]dns.RR, error) {
 	return records, nil
 }
 
-// rettl rewrites every TTL in an answer, including the authority and additional
-// sections: a resolver keyed off an SOA's TTL there would otherwise honour a
-// lifetime khaos did not set, leaving the fault partially applied.
 func rettl(msg *dns.Msg, ttl uint32) *dns.Msg {
 	if msg == nil {
 		return nil
@@ -125,9 +121,6 @@ func rettl(msg *dns.Msg, ttl uint32) *dns.Msg {
 	return msg
 }
 
-// validAddress is the one check every address passes before khaos serves it. An
-// address no A record can hold arms cleanly and then answers with nothing, which
-// is an outage that khaos would report as a redirect.
 func validAddress(address string) error {
 	parsed, err := netip.ParseAddr(address)
 	if err != nil {

@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// call.go
+/*
+©AngelaMos | 2026
+call.go
+
+A probe that calls a function, for targets that do not speak HTTP
+
+The function asks the question and says what the answer means, so this package
+does not have to know any other protocol.
+
+Key exports:
+  CallProbe, NewCall, CallOptions - The probe, and the function that it calls
+
+Connects to:
+  probe.go - has the interface that it implements
+  credtier.go - asks the databases with it
+*/
 
 package probe
 
@@ -8,9 +22,6 @@ import (
 	"time"
 )
 
-// CallOptions is a probe whose transport is not HTTP. The caller supplies the
-// one function that asks a question and says what the answer was, which keeps
-// this package free of every protocol khaos learns to speak.
 type CallOptions struct {
 	Name       string
 	Describe   string

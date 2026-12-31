@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// mint.go
+/*
+©AngelaMos | 2026
+mint.go
+
+Makes the RSA keys and signs the certificates of khaos's authority
+
+issue() reads each certificate back after signing it. Go adds the SubjectKeyId
+only while it signs, and a CRL needs the one of its issuer. The leaf for a name
+has 127.0.0.1 in it as well, so that NoIPSAN has an address to take away.
+
+Key exports:
+  ErrMint - A key, a serial number or a signature could not be made
+
+Connects to:
+  authority.go, defect.go, mutual.go - sign CAs, leaves and client certificates
+  revocation.go - returns ErrMint as well
+*/
 
 package pki
 
@@ -27,8 +42,6 @@ const (
 
 var ErrMint = errors.New("khaos could not mint the certificate material")
 
-// pair is always re-parsed from its own DER: CreateRevocationList reads
-// SubjectKeyId from the PARSED certificate and ignores the template.
 type pair struct {
 	cert *x509.Certificate
 	der  []byte
@@ -105,7 +118,6 @@ func issue(
 	return &pair{cert: cert, der: der, key: subject}, nil
 }
 
-// Every CA gets crlSign, because CreateRevocationList refuses one without it.
 func caTemplate(name string, from, until time.Time) (
 	*x509.Certificate,
 	error,
@@ -148,14 +160,12 @@ func leafTemplate(host string, now time.Time, days int) (
 		BasicConstraintsValid: true,
 	}
 
-	// A client that dials an address looks for it among the IP SANs alone.
 	if address := net.ParseIP(host); address != nil {
 		template.IPAddresses = []net.IP{address}
 
 		return template, nil
 	}
 
-	// The loopback IP SAN is there for NoIPSAN to have something to REMOVE.
 	template.DNSNames = []string{host}
 	template.IPAddresses = []net.IP{net.ParseIP(loopbackSAN)}
 

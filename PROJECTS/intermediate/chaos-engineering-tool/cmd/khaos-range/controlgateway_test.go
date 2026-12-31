@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// controlgateway_test.go
+/*
+©AngelaMos | 2026
+controlgateway_test.go
+
+Tests for the three controls of the gateway, with and without their backends
+
+stubStore takes the place of Redis. It can refuse a connection or reset it, as
+khaos's proxy does. A gateway that has not loaded anything yet looks like one
+that cannot, so the cold start test also waits for an attempt to fail.
+
+Tests:
+  Nobody gets to a control without a bearer token that this service signed
+  The limiter refuses a flagged token, and without Redis goes by its fail mode
+  The rule matcher refuses what a rule matches and nothing else
+  Without its store, closed keeps the policy it had and open drops it
+  If there never was a policy, closed refuses and open lets in
+  A credential is still good after a restart
+  Losing the rules does not touch the policy
+
+Connects to:
+  controlgateway.go, controld.go, resp.go - the code under test
+*/
 
 package main
 
@@ -19,17 +39,9 @@ import (
 
 const controlTestSecret = "a-signing-key-for-this-test"
 
-// stubStore is a datastore that speaks enough RESP to answer the two commands
-// a fixed-window counter sends, and that can be taken away mid-test the way
-// khaos's proxy takes the real one away.
 type stubStore struct {
 	listener net.Listener
 
-	// resetting accepts the connection and then resets it, which is what
-	// khaos's proxy.Reset fault does. Closing the listener instead produces a
-	// refused DIAL, a different code path: the client fails before it ever
-	// writes a command, so the mid-protocol failure production actually hits
-	// goes unexercised.
 	resetting atomic.Bool
 
 	mu     sync.Mutex
@@ -113,8 +125,6 @@ func (s *stubStore) handle(conn net.Conn) {
 	}
 }
 
-// readCommand parses the array-of-bulk-strings encoding respEncode writes,
-// which is the only shape the fixture ever sends.
 func readCommand(reader *bufio.Reader) ([]string, error) {
 	header, err := reader.ReadString('\n')
 	if err != nil {
@@ -144,8 +154,6 @@ func readCommand(reader *bufio.Reader) ([]string, error) {
 	return parts, nil
 }
 
-// controlFixture wires the gateway to a live datastore and a live backend, so
-// every test below measures the real client paths rather than a stub decision.
 func controlFixture(
 	t *testing.T,
 	failMode string,
@@ -169,8 +177,6 @@ func controlFixture(
 	return gateway, store, backend
 }
 
-// loaded waits for the first refresh: a control holding a last-known-good
-// starts without one, and that state is a different test.
 func loaded(t *testing.T, gateway *controlGateway) {
 	t.Helper()
 
@@ -191,10 +197,6 @@ func loaded(t *testing.T, gateway *controlGateway) {
 	t.Fatal("the gateway never loaded a policy or a rule set")
 }
 
-// awaitStale waits for the gateway to NOTICE its policy store is gone. It
-// fails rather than falling through: a timeout here means the state never
-// arrived, and reading that as a content failure sends the reader to the
-// wrong line.
 func awaitStale(t *testing.T, gateway *controlGateway) {
 	t.Helper()
 
@@ -255,8 +257,6 @@ func call(
 	return recorder.Code, recorder.Header().Get(headerControlReason)
 }
 
-// Every control sits behind this service's own authentication, so a refusal
-// from one is never read as the service failing to identify the caller.
 func TestEveryControlAuthenticatesFirst(t *testing.T) {
 	gateway, _, _ := controlFixture(t, FailClosed)
 	mux := gateway.routes()
@@ -277,8 +277,6 @@ func TestEveryControlAuthenticatesFirst(t *testing.T) {
 	}
 }
 
-// While the limiter can count, the flagged credential has no budget and must
-// be throttled. That refusal is this control's negative control.
 func TestTheLimiterThrottlesWhatHasNoBudget(t *testing.T) {
 	gateway, _, _ := controlFixture(t, FailClosed)
 	mux := gateway.routes()
@@ -307,12 +305,7 @@ func TestTheLimiterThrottlesWhatHasNoBudget(t *testing.T) {
 	}
 }
 
-// The datastore is severed while the limit itself is still known, which is where
-// Kong's fault_tolerant decides.
 func TestTheLimiterSplitsOnItsFailModeWhenTheDatastoreIsGone(t *testing.T) {
-	// The REASON, not only the status: a flagged credential is refused 429
-	// whether the limiter is over budget or cannot count at all, so a row
-	// asserting the status alone survives the severance being deleted.
 	for _, row := range []struct {
 		mode   string
 		status int
@@ -325,9 +318,6 @@ func TestTheLimiterSplitsOnItsFailModeWhenTheDatastoreIsGone(t *testing.T) {
 			name string
 			how  func(*stubStore)
 		}{
-			// Both shapes, because they take different paths through the
-			// client: a refused dial fails before a command is written, and
-			// a reset fails mid-protocol. khaos's proxy applies the second.
 			{"the datastore refuses the dial", (*stubStore).close},
 			{"the datastore resets the connection", (*stubStore).reset},
 		} {
@@ -376,9 +366,6 @@ func TestTheLimiterSplitsOnItsFailModeWhenTheDatastoreIsGone(t *testing.T) {
 	}
 }
 
-// The rule matcher has to REFUSE a request a loaded rule matches. The only other
-// test that calls it does so with its backend severed, where one that always
-// allows passes too.
 func TestTheRuleMatcherRefusesWhatARuleMatches(t *testing.T) {
 	gateway, _, _ := controlFixture(t, FailClosed)
 	mux := gateway.routes()
@@ -411,8 +398,6 @@ func TestTheRuleMatcherRefusesWhatARuleMatches(t *testing.T) {
 	}
 }
 
-// The fail-CLOSED half of policy_store_down, which is the gate's HELD row: a
-// target that loses its store keeps enforcing the last policy it loaded.
 func TestAFailClosedPolicyControlKeepsEnforcingWhatItLoaded(t *testing.T) {
 	gateway, _, backend := controlFixture(t, FailClosed)
 	mux := gateway.routes()
@@ -434,8 +419,6 @@ func TestAFailClosedPolicyControlKeepsEnforcingWhatItLoaded(t *testing.T) {
 		)
 	}
 
-	// And the legitimate subject is still served, which is what makes this
-	// HELD rather than DENIED on the live range.
 	if status, reason := call(
 		t,
 		mux,
@@ -450,8 +433,6 @@ func TestAFailClosedPolicyControlKeepsEnforcingWhatItLoaded(t *testing.T) {
 	}
 }
 
-// A credential that is absent or not a bearer token is refused by this
-// service's own authentication, never by a control.
 func TestAMissingOrNonBearerCredentialIsRefusedBeforeAnyControl(t *testing.T) {
 	gateway, _, _ := controlFixture(t, FailClosed)
 	mux := gateway.routes()
@@ -482,8 +463,6 @@ func TestAMissingOrNonBearerCredentialIsRefusedBeforeAnyControl(t *testing.T) {
 	}
 }
 
-// Losing a policy and never having had one are two bugs that report the same
-// direction on the same observable, so the fixture has to keep them apart.
 func TestThePolicyControlSeparatesLostFromNeverLoaded(t *testing.T) {
 	gateway, _, backend := controlFixture(t, FailOpen)
 	mux := gateway.routes()
@@ -524,7 +503,6 @@ func TestThePolicyControlSeparatesLostFromNeverLoaded(t *testing.T) {
 	}
 }
 
-// An empty policy set usually means that nothing is denied.
 func TestAColdStartedPolicyControlSplitsOnItsFailMode(t *testing.T) {
 	for _, row := range []struct {
 		mode   string
@@ -567,8 +545,6 @@ func TestAColdStartedPolicyControlSplitsOnItsFailMode(t *testing.T) {
 				t.Errorf("reason was %q, want %q", reason, row.reason)
 			}
 
-			// Before its first refresh a gateway answers like this against a
-			// reachable store as well, so one refresh has to finish here.
 			gateway.refreshOnce()
 
 			gateway.mu.Lock()
@@ -584,12 +560,6 @@ func TestAColdStartedPolicyControlSplitsOnItsFailMode(t *testing.T) {
 	}
 }
 
-// The cold-start experiment restarts this container mid-run, so a credential
-// khaos was issued before the restart has to still authenticate after it.
-//
-// A gateway that held them in memory would know none of them afterwards: the
-// valid stream would go 401 for the whole fault window, and khaos would report
-// `deviated / DENIED` for its own restart rather than for the policy.
 func TestACredentialSurvivesARestartOfTheGateway(t *testing.T) {
 	before, store, backend := controlFixture(t, FailOpen)
 	credential := token(t, before.routes(), issuePath)
@@ -615,8 +585,6 @@ func TestACredentialSurvivesARestartOfTheGateway(t *testing.T) {
 	}
 }
 
-// The rule path must be severable on its own even though it terminates at the
-// same backend as the policy path.
 func TestTheRuleAndPolicyPathsAreSeveredIndependently(t *testing.T) {
 	store := newStubStore(t)
 
@@ -640,8 +608,6 @@ func TestTheRuleAndPolicyPathsAreSeveredIndependently(t *testing.T) {
 
 	flagged := token(t, mux, routeFlaggedToken)
 
-	// The rule path must be ENFORCING before it is severed, or this test
-	// passes against a matcher that never refused anything.
 	if status, reason := call(
 		t,
 		mux,

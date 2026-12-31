@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// pkifault.go
+/*
+©AngelaMos | 2026
+pkifault.go
+
+The certificate faults, which khaos arms at its own certificate authority
+
+No real authority issues an expired or revoked certificate on request, so khaos
+plays the authority, and the TLS dependency as well. The target can still reach
+it, but one thing about the certificates or their revocation is wrong. Revert
+issues a good chain again. If khaos was killed, nothing is left to revert.
+
+Key exports:
+  PKIKind - The kind of such a fault
+  ErrNoAuthority - This run did not start the authority
+
+Connects to:
+  authority.go (pki), observe.go (pki) - arm, lift and confirm the fault
+  tlstier.go - builds the experiments with these faults
+  experiment.go (cli) - starts the authority and puts it into Env
+*/
 
 package inject
 
@@ -26,15 +44,10 @@ var ErrNoAuthority = errors.New(
 	"this mutation needs khaos's certificate authority, which is not running",
 )
 
-// PKIKind is one-to-one with the trap kinds, so the catalogue names the actual
-// defect rather than a generic "certificate" entry.
 func PKIKind(kind pki.Kind) string {
 	return KindPKIPrefix + string(kind)
 }
 
-// pkiMutator leaves the dependency REACHABLE and presenting a certificate
-// wrong in one specific way, which is the only shape that is a TLS finding. No
-// correct CA mints an expired or revoked certificate, so khaos has to be the CA.
 type pkiMutator struct {
 	kind pki.Kind
 }
@@ -55,8 +68,6 @@ func (m pkiMutator) Describe(env Env, target dockerx.Target) string {
 	return fmt.Sprintf(describePKI, trap.Describe(target.Name))
 }
 
-// Plan validates before journaling, because a record that cannot be armed is
-// one `khaos reclaim` would retry forever.
 func (m pkiMutator) Plan(
 	_ context.Context,
 	env Env,
@@ -106,9 +117,6 @@ func (m pkiMutator) Apply(
 	return env.Authority.Arm(trap)
 }
 
-// Revert re-mints an honest chain, so recovery is measured through a WORKING
-// authority. A cold start has nothing to disarm and is RESOLVED rather than
-// failed: the authority died with the process, so the fault went with it.
 func (m pkiMutator) Revert(_ context.Context, env Env, _ journal.Record) error {
 	if env.Authority == nil {
 		return nil
@@ -117,9 +125,6 @@ func (m pkiMutator) Revert(_ context.Context, env Env, _ journal.Record) error {
 	return env.Authority.Disarm()
 }
 
-// Confirm compares what the authority SERVES against an honest chain from it,
-// never the flag that was set: a flag records which branch was chosen, so an
-// authority whose minting broke would confirm a trap it is not producing.
 func (m pkiMutator) Confirm(
 	ctx context.Context,
 	env Env,
@@ -136,6 +141,4 @@ func (m pkiMutator) Confirm(
 	return env.Authority.Observe(ctx, m.kind)
 }
 
-// Prefix declares this tier's kinds to the registry, which keeps `khaos inject`
-// from offering them: the authority is a goroutine inside a run.
 func (pkiMutator) Prefix() string { return KindPKIPrefix }

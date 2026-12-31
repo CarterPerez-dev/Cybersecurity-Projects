@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// replay_test.go
+/*
+©AngelaMos | 2026
+replay_test.go
+
+Tests for repeating a recorded run, with and without values from the range
+
+rangeOn() puts a gateway and its identity provider on the fake daemon, which is
+all that a dependency outage needs. quickly() measures for 500 ms with a sample
+every 10 ms. That still makes the 5 pairs a conclusion needs if each pair takes
+ten times as long.
+
+Tests:
+  TestAReplayOfARangeRunNeedsNothingButTheRange - also a replay of a replay
+  TestAReplayAsksTheOperatorOnlyForACredentialTheyGave - by its variable
+
+Connects to:
+  configuration.go - the code under test
+  experiment_test.go - runs leavesItsReplayToTheRange() for every experiment
+  exit_test.go, recovery_test.go - use quickly()
+*/
 
 package cli
 
@@ -24,8 +42,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/record"
 )
 
-// quickly holds the pairs a conclusion needs even where each of them takes ten
-// times its period.
 func quickly(args ...string) []string {
 	return append(
 		args,
@@ -38,9 +54,6 @@ func unavailable(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusServiceUnavailable)
 }
 
-// rangeOn puts the part of the range on a daemon that a dependency outage
-// needs: a gateway that accepts only what it issued, and the provider that
-// tells it, without which it leaves every answer to outage.
 func rangeOn(
 	t *testing.T, daemon *dockertest.Daemon, outage http.HandlerFunc,
 ) string {
@@ -167,8 +180,6 @@ func TestAReplayAsksTheOperatorOnlyForACredentialTheyGave(t *testing.T) {
 	}
 }
 
-// Whatever the range answered it has to answer again: a value left over from it
-// would read as the operator's half of a set that khaos refuses to complete.
 func leavesItsReplayToTheRange(
 	t *testing.T,
 	definition experiment.Definition,

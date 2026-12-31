@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// control_test.go
+/*
+©AngelaMos | 2026
+control_test.go
+
+Tests for finding the backends of the three controls in the control gateway
+
+The limiter has its address as host:port, the policy and the rules as a URL.
+
+Tests:
+  The port is read from both forms, and an address without one is refused
+  A missing gateway and a missing address are different errors
+  An address that is missing for one control does not get another one refused
+  Each control has an address of its own
+
+Connects to:
+  rangelab.go - has controlPort(), RequireControlTier() and
+    controlDependency(), the code under test
+*/
 
 package rangelab
 
@@ -9,10 +25,6 @@ import (
 	"testing"
 )
 
-// controlPort is the only address parser in the project that accepts two
-// shapes: the limiter's datastore is a bare host:port and the other two
-// controls are URLs. A port it misreads is a proxy khaos binds where nothing
-// dials.
 func TestControlPortReadsBothAddressShapes(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -36,8 +48,6 @@ func TestControlPortReadsBothAddressShapes(t *testing.T) {
 	}
 }
 
-// Each refusal names the address it could not read, because an operator
-// seeing "khaos cannot read that" needs to know which of three it meant.
 func TestControlPortRefusesWhatItCannotRead(t *testing.T) {
 	for _, row := range []struct{ name, address string }{
 		{"no port at all", "host.docker.internal"},
@@ -63,9 +73,6 @@ func TestControlPortRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// The two ways this tier can be missing need different fixes, so they are
-// different refusals: no gateway means bring the range up, and a gateway
-// carrying no dependency address means that container predates the variable.
 func TestRequireControlTierSeparatesTheTwoWaysItIsMissing(t *testing.T) {
 	absent := Lab{}
 
@@ -78,8 +85,6 @@ func TestRequireControlTierSeparatesTheTwoWaysItIsMissing(t *testing.T) {
 		t.Fatalf("the refusal does not name the missing gateway: %v", err)
 	}
 
-	// The gateway is there and carries no address for THIS control, which is
-	// a different fix: the container has to be recreated.
 	partial := Lab{
 		ControlPort:      30015,
 		ControlStoreAddr: "host.docker.internal:30016",
@@ -99,8 +104,6 @@ func TestRequireControlTierSeparatesTheTwoWaysItIsMissing(t *testing.T) {
 		)
 	}
 
-	// And the control that IS wired must not be refused, or one missing
-	// address would take the other two experiments down with it.
 	if err := partial.RequireControlTier(ControlLimiter); err != nil {
 		t.Fatalf(
 			"the limiter was refused although its address is present: %v",
@@ -109,8 +112,6 @@ func TestRequireControlTierSeparatesTheTwoWaysItIsMissing(t *testing.T) {
 	}
 }
 
-// Each control resolves to its OWN address and variable. Collapsing any two
-// would make khaos sever one dependency while reporting another.
 func TestEachControlResolvesItsOwnDependency(t *testing.T) {
 	lab := Lab{
 		ControlPort:       30015,

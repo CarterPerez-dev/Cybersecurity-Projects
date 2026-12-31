@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// control_test.go
+/*
+©AngelaMos | 2026
+control_test.go
+
+Negative controls, which are traps and answers that khaos has to refuse
+
+The file is named after these, and not after control.go. Three of the tests use
+answers made by hand, because the real resolver does not give all of them.
+
+Tests:
+  Arm refuses what Validate refuses, also over HTTP
+  A resolver that khaos never armed does not confirm a fault
+  A zero TTL is a fault only if the control name has another one
+  A CNAME chain needs the right address at its end
+  Neither truncation fault takes the answers of the other, or no TCP at all
+
+Connects to:
+  resolver.go, observe.go - the code under test
+  helpers_test.go - starts the resolver, and one that khaos never armed
+*/
 
 package dnsrv
 
@@ -11,16 +29,6 @@ import (
 	"github.com/miekg/dns"
 )
 
-// The tests of the features pass without the mechanisms this file is about. These
-// are the controls, not the features.
-
-// TestArmValidates is the control for Arm's call to Validate.
-//
-// The masked-fault test calls Validate directly, and the zone guard sits in
-// Arm's own body, so neither says that arming a trap validates it at all. The
-// control surface reaches Arm from outside khaos, so a masked fault or an
-// over-ceiling delay arriving there has to be refused by Arm itself and not by
-// the caller remembering to check first.
 func TestArmValidates(t *testing.T) {
 	cases := []struct {
 		name string
@@ -68,15 +76,6 @@ func TestArmValidates(t *testing.T) {
 	}
 }
 
-// TestObserveRefutesAgainstAForeignResolver is the control for Observe's
-// control-name check.
-//
-// A dead resolver does not need that check, because it fails the fault-side query
-// as well. The case the check guards is worse and quieter: khaos pointed at a
-// resolver it never armed. A resolver that NXDOMAINs everything answers NXDOMAIN
-// for the faulted name too, so without the control half khaos confirms a fault
-// it did not inject and reports a finding about a resolver that was never part
-// of the experiment.
 func TestObserveRefutesAgainstAForeignResolver(t *testing.T) {
 	foreign := testUpstreamServer(t)
 
@@ -93,14 +92,6 @@ func TestObserveRefutesAgainstAForeignResolver(t *testing.T) {
 	}
 }
 
-// TestTTLObservationRequiresADifference is the control for ttlObservation's
-// control half.
-//
-// That arm is unreachable through the live resolver, because khaos always serves
-// HonestTTL for the control name. It encodes a real rule even so: the fault is a
-// DIFFERENCE from what the same resolver serves for a name it is not faulting,
-// and a zone that happened to serve a zero TTL would otherwise confirm TTLZero
-// against a resolver with nothing armed.
 func TestTTLObservationRequiresADifference(t *testing.T) {
 	trap := Trap{Kind: TTLZero, Host: testHost}
 
@@ -135,8 +126,6 @@ func TestTTLObservationRequiresADifference(t *testing.T) {
 	}
 }
 
-// A client that follows a chain without an address at its end connects nowhere,
-// which is an outage and not a redirect.
 func TestAChainIsConfirmedByTheAddressAtItsEnd(t *testing.T) {
 	trap := Trap{Kind: CNAMEChain, Host: testHost, Address: "203.0.113.9"}
 
@@ -187,12 +176,6 @@ func TestAChainIsConfirmedByTheAddressAtItsEnd(t *testing.T) {
 	}
 }
 
-// TestTruncationObservablesRejectEachOthersAnswers is the control for the
-// truncation arms.
-//
-// Both faults set the bit over UDP, so UDP alone cannot separate them. Driving
-// the pure functions directly gives each arm an input it must reject, which a
-// live resolver does not.
 func TestTruncationObservablesRejectEachOthersAnswers(t *testing.T) {
 	resolved := func() answer {
 		record, err := dns.NewRR("x.test. 600 IN A 10.0.0.1")

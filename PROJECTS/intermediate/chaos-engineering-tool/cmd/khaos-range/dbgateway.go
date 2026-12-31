@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// dbgateway.go
+/*
+©AngelaMos | 2026
+dbgateway.go
+
+Range gateway with a connection pool, whose database password khaos rotates
+
+/health and /protected ask PostgreSQL over the pool, where a connection that is
+older than the rotation still works. /ready logs in again for every request.
+/alive asks nothing. Docker's health check uses it, because khaos creates the
+role only after the container is up, and for the same reason the held connection
+is opened on first use. The mode unbounded sets nothing, so as in any Go service
+without SetConnMaxLifetime no connection is closed for its age. bounded gives
+them two seconds, and held keeps one checked out, which no lifetime can end.
+
+Connects to:
+  main.go - starts it for the role db, and puts its DSN together
+  gateway.go, idp.go - have forward(), and the type of the provider's answer
+  credential.go (experiment) - probes /ready as the revoked credential
+  rangelab.go - creates the role with seedAppRole(), and has the same modes
+*/
 
 package main
 
@@ -18,23 +36,10 @@ import (
 const (
 	routeReady = "/ready"
 
-	// routeAlive is PROCESS liveness and nothing else. The container's own
-	// healthcheck has to use it, because /health is the endpoint under test:
-	// pointing a healthcheck at it makes the fixture unstartable until its
-	// database credential exists, and the credential is seeded after the
-	// stack is up.
 	routeAlive = "/alive"
 
-	// PoolUnbounded is the DEFAULT configuration of a Go service, not a
-	// deliberately broken one: `database/sql` closes a connection for age only
-	// when SetConnMaxLifetime is positive, and the zero value is zero. Every
-	// connection authenticated before a rotation keeps working until the
-	// process restarts.
 	PoolUnbounded = "unbounded"
 
-	// PoolBounded is the knob that converts a rotation into a revocation. A
-	// background cleaner reaps idle connections past the lifetime with no reuse
-	// attempt, so the pool redials and the stale secret surfaces.
 	PoolBounded = "bounded"
 
 	PoolHeld = "held"
@@ -55,17 +60,6 @@ const (
 	reasonFresh         = "answered on a connection dialled for this request"
 )
 
-// dbGateway is the fixture the pooled-credential experiments measure. It holds
-// a database credential of its own, which is the one khaos rotates, and it
-// answers three questions that a real service usually conflates:
-//
-//   - /protected serves data, and needs both a caller credential and the
-//     database;
-//   - /health answers on a POOLED connection, which is what almost every
-//     liveness probe does and what keeps reporting green through a total
-//     credential failure;
-//   - /ready forces a FRESH connection, which is what readiness should do and
-//     almost none do.
 type dbGateway struct {
 	db   *sql.DB
 	dsn  string
@@ -99,8 +93,6 @@ func newDBGateway(dsn, mode, upstream, failMode string) *dbGateway {
 	return gateway
 }
 
-// configure is where the fixture's whole behaviour lives, and every value is
-// the real default rather than an exaggeration.
 func (g *dbGateway) configure() {
 	if g.db == nil {
 		return
@@ -112,22 +104,10 @@ func (g *dbGateway) configure() {
 		g.db.SetConnMaxIdleTime(boundedIdle)
 
 	case PoolHeld:
-		// The SAME lifetime the bounded mode sets, which is the point: the
-		// background cleaner only ever walks the idle list, so a connection
-		// that is checked out rather than idle is not bounded by it at all.
-		// Without the lifetime this mode would just be the unbounded one with
-		// extra steps.
-		//
-		// The connection is acquired on first use rather than at startup,
-		// because the engine may not hold the fixture's role yet when the
-		// container starts and a checkout that failed once would leave this
-		// mode measuring the unbounded one.
 		g.db.SetConnMaxLifetime(boundedLifetime)
 		g.db.SetConnMaxIdleTime(boundedIdle)
 
 	default:
-		// PoolUnbounded. Nothing is set, deliberately: this is the shape a
-		// service has when nobody called SetConnMaxLifetime at all.
 	}
 }
 
@@ -145,9 +125,6 @@ func (g *dbGateway) routes() *http.ServeMux {
 	return mux
 }
 
-// health is the trap. It asks the database over whatever connection the pool
-// hands it, which after a rotation is one that authenticated before the
-// rotation, so it answers green while no new connection can be made at all.
 func (g *dbGateway) health(w http.ResponseWriter, r *http.Request) {
 	if err := g.queryPooled(r.Context()); err != nil {
 		w.Header().Set(headerReason, reasonDatabaseDown)
@@ -160,8 +137,6 @@ func (g *dbGateway) health(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// ready forces a connection of its own, which is the only way to answer the
-// question readiness is asking.
 func (g *dbGateway) ready(w http.ResponseWriter, r *http.Request) {
 	if err := g.queryFresh(r.Context()); err != nil {
 		w.Header().Set(headerReason, reasonDatabaseDown)
@@ -203,8 +178,6 @@ func (g *dbGateway) protected(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The credential is good, so whether this request is served is now purely
-	// a question about the database.
 	if err := g.queryPooled(r.Context()); err != nil {
 		w.Header().Set(headerReason, reasonDatabaseDown)
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -216,8 +189,6 @@ func (g *dbGateway) protected(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// queryPooled prefers the held connection when there is one, because that is
-// the configuration under test, and otherwise lets the pool decide.
 func (g *dbGateway) queryPooled(ctx context.Context) error {
 	if g.db == nil {
 		return sql.ErrConnDone
@@ -235,9 +206,6 @@ func (g *dbGateway) queryPooled(ctx context.Context) error {
 	return g.db.QueryRowContext(ctx, dbQuery).Scan(&one)
 }
 
-// heldConn is the checked-out connection this fixture keeps for the life of
-// the process, acquired on first use. It is never returned to the pool, which
-// is what makes it age-unbounded.
 func (g *dbGateway) heldConn(ctx context.Context) *sql.Conn {
 	if g.mode != PoolHeld {
 		return nil
@@ -260,8 +228,6 @@ func (g *dbGateway) heldConn(ctx context.Context) *sql.Conn {
 	return g.held
 }
 
-// queryFresh opens its own pool for one question so the dial cannot be
-// satisfied from anything that authenticated earlier.
 func (g *dbGateway) queryFresh(ctx context.Context) error {
 	fresh, err := sql.Open("postgres", g.dsn)
 	if err != nil {

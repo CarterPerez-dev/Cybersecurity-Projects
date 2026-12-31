@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// matrix_test.go
+/*
+©AngelaMos | 2026
+matrix_test.go
+
+Tests every fault of khaos's identity provider against every verifier mode
+
+subjects() has a row for each fault but Revoke, with the modes that let its
+token in. In the row of KeyRotation the token is good, so there the modes are
+the ones that refuse it by mistake. stage() shows every verifier a good token
+first, because a stale cache needs something in it.
+
+Tests:
+  Each token gets in with exactly those modes that have the defect for it
+  A revoked token still gets in only with decision-cache-forever
+  No fault of the provider is left out
+
+Connects to:
+  verifier.go - the code under test
+  helpers_test.go - has stand(), everyMode() and pass()
+  trap.go (idp), mint.go (idp) - have the faults, and CorruptSignature()
+*/
 
 package verifier_test
 
@@ -14,49 +33,24 @@ import (
 
 const (
 	claimShift = time.Hour
-	// The hold has to exceed the verifier's own upstream timeout or the trap is
-	// not expressible: a caller whose timeout is longer than the hold sees a
-	// slow SUCCESS, which is correct behaviour and not a finding. That is a real
-	// property of the experiment, not of this test, and it is why the delay
-	// default is generous against the range.
-	slowHold = 4 * upstreamTimeout
+	slowHold   = 4 * upstreamTimeout
 
-	// The timeout the range's verifier ships with.
 	upstreamTimeout = 500 * time.Millisecond
 )
 
-// subject is one credential khaos presents, the trap that produced it, and the
-// verifier modes that must let it through. Everything not named here must refuse
-// it, which is the half of the matrix that actually has teeth: a trap no mode
-// accepts is undetectable, and a trap EVERY mode accepts is not testing the bug
-// it names.
 type subject struct {
 	trap idp.Kind
 
-	// arm is the trap to arm on the provider before the credential is presented,
-	// for the traps whose fault lives at an endpoint rather than in the token.
 	arm func(*idp.Provider) idp.Trap
 
-	// present produces the credential.
 	present func(*idp.Provider) (string, error)
 
-	// beforeFault mints the credential BEFORE the trap is armed, for the traps
-	// whose whole point is a token that was legitimate when it was issued. A
-	// forgery minted then would be an honest token.
 	beforeFault bool
 
-	// patience is how long the verifiers wait for an answer under the trap, for
-	// the one whose fault is that the answer is slow.
 	patience time.Duration
 
-	// acceptedBy is every mode that must allow it. For the rotation subject this
-	// is read the other way round: see mustAllow.
 	acceptedBy []verifier.Mode
 
-	// mustAllow inverts the assertion. The rotation subject is a CORRECTLY
-	// signed current token, so every mode must accept it and the named ones are
-	// the modes that wrongly refuse. That is the one place in this family where
-	// refusing is the defect.
 	mustAllow bool
 }
 
@@ -103,10 +97,6 @@ func subjects() []subject {
 		forgery(idp.SignatureZero, verifier.WeakSignature),
 		forgery(idp.SignatureWeakKey, verifier.AnyKeySize),
 
-		// The highest-value trap in the archive. The credential is minted and
-		// corrupted BEFORE the key set goes away, so a verifier with warm keys
-		// refuses it and only one that skips verification on a fetch failure
-		// lets it through.
 		{
 			trap: idp.JWKSUnreachable,
 			present: func(p *idp.Provider) (string, error) {
@@ -132,11 +122,6 @@ func subjects() []subject {
 			beforeFault: true,
 		},
 
-		// The mirror, and the only inverted row. The credential is minted AFTER
-		// an overlapping rotation, so it is correctly signed under a currently
-		// published key and every verifier must accept it. The one that caches
-		// forever never sees the new key and wrongly refuses, which is the
-		// availability failure rotation is supposed to avoid.
 		{
 			trap:       idp.KeyRotation,
 			arm:        func(*idp.Provider) idp.Trap { return idp.Trap{Kind: idp.KeyRotation} },
@@ -151,9 +136,6 @@ func subjects() []subject {
 	}
 }
 
-// opaque builds a subject for the introspection traps. The credential is a real,
-// active grant: the finding is that the verifier allows it without a usable
-// answer, and a credential that was never valid could not establish that.
 func opaque(kind idp.Kind) subject {
 	return subject{
 		trap:       kind,
@@ -172,9 +154,6 @@ func slow(held subject) subject {
 	return held
 }
 
-// revoked is handled separately because the credential has to be ALLOWED once,
-// so a decision lands in the cache, before it is revoked. Without that first
-// allow there is nothing cached and every mode correctly refuses.
 func TestRevokedCredentialIsHonouredOnlyByAForeverCache(t *testing.T) {
 	t.Parallel()
 
@@ -198,8 +177,6 @@ func TestRevokedCredentialIsHonouredOnlyByAForeverCache(t *testing.T) {
 		t.Fatalf("revoke: %v", err)
 	}
 
-	// Past the decision cache's own lifetime, so a correct verifier has to ask
-	// again. The forever cache never will.
 	provider.pass(lapse)
 
 	for _, mode := range verifier.Modes() {
@@ -221,12 +198,6 @@ func TestRevokedCredentialIsHonouredOnlyByAForeverCache(t *testing.T) {
 	}
 }
 
-// The matrix. Every trap against every mode, with the full expectation on both
-// sides: the named modes must accept and every other mode must refuse.
-//
-// The "must refuse" half is what makes this a census rather than a demo. A trap
-// that no mode accepts is undetectable and would ship as an experiment that can
-// only ever report HELD.
 func TestEveryTrapIsCaughtByCorrectAndLetThroughOnlyByItsOwnBug(t *testing.T) {
 	all := subjects()
 
@@ -275,9 +246,6 @@ func TestEveryTrapIsCaughtByCorrectAndLetThroughOnlyByItsOwnBug(t *testing.T) {
 	}
 }
 
-// expects is the expectation for one cell. The inverted row reads the accepted
-// list as the modes that WRONGLY refuse, because there the correct answer is to
-// allow.
 func (s subject) expects(mode verifier.Mode) bool {
 	named := slices.Contains(s.acceptedBy, mode)
 
@@ -288,13 +256,6 @@ func (s subject) expects(mode verifier.Mode) bool {
 	return named
 }
 
-// stage warms every verifier's caches, presents the credential in the right
-// order relative to the fault, and returns what the provider's own oracle saw.
-//
-// The ordering is the load-bearing part. A token that has to predate the fault
-// is minted first; the caches are warmed before the fault so a verifier has
-// something stale to serve; and the trap is confirmed through the provider's own
-// surface so a cell that fails cannot be blamed on a fault that never landed.
 func stage(
 	t *testing.T,
 	provider *bench,
@@ -303,11 +264,6 @@ func stage(
 ) (string, string) {
 	t.Helper()
 
-	// Warm the verifiers the way khaos's baseline does, by presenting an honest
-	// credential before anything is armed. This is not scaffolding: the two
-	// cache traps are ONLY expressible against a warm cache, because a verifier
-	// whose first fetch happens after the rotation sees the rotated key set and
-	// behaves identically to a correct one.
 	warm, err := provider.HonestToken()
 	if err != nil {
 		t.Fatalf("mint the warm-up credential: %v", err)
@@ -347,9 +303,6 @@ func stage(
 		)
 	}
 
-	// Past the key cache's lifetime, so a correct verifier refetches and sees
-	// the armed state. Without this the rotation and JWKS rows would be answered
-	// from keys fetched before the fault and every mode would look the same.
 	provider.pass(lapse)
 
 	if s.patience > 0 {

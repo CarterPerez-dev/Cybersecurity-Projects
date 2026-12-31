@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// decision_evidence_test.go
+/*
+©AngelaMos | 2026
+decision_evidence_test.go
+
+Tests for which answers count as a decision about a credential
+
+Tests:
+  A redirect, a 429, a 503 or no answer at all does not prove that a target held
+  A 503 is counted once, even if the experiment declares it as a refusal
+  A fixed expiry that falls into the pause is reported as LAPSED-ON-PAUSE
+
+Connects to:
+  verdict.go - the code under test
+  forgery_verdict_test.go - has window()
+  open_end_test.go - has showing(), amongHealthy() and mustJudge()
+  verdict_test.go - has repeat() and the healthy windows
+*/
 
 package experiment
 
@@ -48,8 +63,6 @@ func TestNonDecisionsCannotEstablishAHold(t *testing.T) {
 	}
 }
 
-// A service that answers 503 to a credential may not have looked at it, so that
-// is no proof that it would turn it away.
 func TestPrimaryStreamsWithoutDecisionsCannotEstablishAHold(t *testing.T) {
 	for name, fault := range map[string]probe.Window{
 		"the invalid credential is redirected": window(

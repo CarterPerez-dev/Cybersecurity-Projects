@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// experiment.go
+/*
+©AngelaMos | 2026
+experiment.go
+
+The catalog, plan and run commands, from the flags to the verdict
+
+Parameters come from flags, the environment (KHAOS_TOKEN for --token), the
+range, or a default. The range fills in all or nothing, and an empty value
+counts as given. managedBind keeps khaos's servers on loopback and Docker's
+gateways, because another bridge can be this machine on the LAN. startAuthority
+also calls Disarm, because an authority mints a certificate per connection
+until then. The DNS tier ends with Disarm, because the resolver outlives khaos.
+
+Key exports:
+  Output - where the results of a run go
+  ErrDefectFound and five more - why a run does not end with 0
+
+Connects to:
+  configuration.go - calls runPlan() and runExperiment() for a saved file
+  engine.go, verdict.go - measure the target and judge what was seen
+  session.go (run), injector.go - apply, renew and revert the fault
+  rangelab.go - finds the running range and asks it for credentials
+*/
 
 package cli
 
@@ -161,9 +182,6 @@ enforcing in the first place.`
 
 	msgAuthzUp = "khaos is answering authorization decisions on %s, allowing every credential until it is told otherwise"
 
-	// Every parameter can also arrive in the environment, which is the only
-	// channel that does not put a credential in the world-readable process
-	// table. Same convention as the resolver nonce.
 	paramEnv = "%s [or %s]"
 
 	envParamPrefix = "KHAOS_"
@@ -219,8 +237,6 @@ func newCatalogCmd() *cobra.Command {
 	}
 }
 
-// Every experiment is its own subcommand, so an operator sees exactly the flags
-// it declares; the console regenerates the tree without being told the line.
 func newPlanCmd() *cobra.Command {
 	cmd := experimentParent("plan <experiment>", planShort, planLong)
 
@@ -241,8 +257,6 @@ func newRunCmd() *cobra.Command {
 	return cmd
 }
 
-// experimentParent resolves a name and nothing else. Unknown flags are tolerated
-// so `khaos run typo --url x` reports the unknown experiment, not the flag.
 func experimentParent(use, short, long string) *cobra.Command {
 	verb := strings.Fields(use)[0]
 
@@ -313,8 +327,6 @@ func newRunExperimentCmd(definition experiment.Definition) *cobra.Command {
 				return err
 			}
 
-			// Parsed BEFORE the run, so a typo that would have silenced the
-			// defect code is refused instead of discovered afterwards.
 			raw, err := cmd.Flags().GetString(flagFailOn)
 			if err != nil {
 				return err
@@ -371,7 +383,6 @@ func newRunExperimentCmd(definition experiment.Definition) *cobra.Command {
 func experimentFlags(cmd *cobra.Command, definition experiment.Definition) {
 	cmd.Flags().String(flagProject, "", projectUsage)
 
-	// Registered empty even where a default is declared: Bind applies defaults.
 	for _, param := range definition.Params {
 		cmd.Flags().String(param.Name, "", paramUsage(param))
 	}
@@ -394,9 +405,6 @@ func experimentFlags(cmd *cobra.Command, definition experiment.Definition) {
 		"stop and revert after this many consecutive unhealthy probe pairs; zero disables the rule")
 }
 
-// paramUsage names the environment variable too, because a channel an operator
-// cannot discover is a channel nobody uses -- and for a credential it is the
-// only one that keeps the value out of the world-readable process table.
 func paramUsage(param experiment.Param) string {
 	usage := param.Usage
 	if param.Default != "" {
@@ -423,16 +431,9 @@ func experimentInputs(
 		return inputs{}, err
 	}
 
-	// Changed, not a non-empty value: `--invalid-token ""` means no Authorization
-	// header at all, which an operator has to be able to ask for.
 	supplied := map[string]string{}
 	for _, param := range definition.Params {
 		if !cmd.Flags().Changed(param.Name) {
-			// A FLAG is not the only way in, and for a credential it is the
-			// worst one: /proc/<pid>/cmdline is world-readable (mode 444,
-			// measured) while /proc/<pid>/environ is 400. An experiment can
-			// require two live credentials, and flags alone would put both of
-			// an operator's secrets in the process table and in shell history.
 			if value, given := os.LookupEnv(envFor(param.Name)); given {
 				supplied[param.Name] = value
 			}
@@ -467,14 +468,6 @@ func experimentInputs(
 	}, nil
 }
 
-// envFor is the environment variable that supplies a parameter when its flag is
-// absent. Derived from the parameter's own name rather than listed, so a new
-// parameter gets the channel without anyone remembering to add it:
-// `--revocable-token` reads `KHAOS_REVOCABLE_TOKEN`.
-//
-// Precedence is flag, then environment, then the range, then the declaration's
-// default. The environment beats the range because both are the operator
-// speaking and the range is only a convenience.
 func envFor(param string) string {
 	return envParamPrefix + strings.ToUpper(
 		strings.ReplaceAll(param, flagWordSep, envWordSep),
@@ -603,10 +596,6 @@ func runPlan(
 	return nil
 }
 
-// preflight has the fault plan itself against the target, which reads and can
-// refuse and changes nothing. It covers the faults that act on the container
-// itself and the issuer khaos would have to serve; the others have nothing to
-// ask until the run has opened their tier.
 func preflight(
 	ctx context.Context,
 	docker *dockerx.Client,
@@ -668,9 +657,6 @@ func describe(out io.Writer, spec experiment.Experiment, resolved string) {
 	fmt.Fprintln(out)
 }
 
-// prepared is everything a run needs resolved before anything is injected:
-// the workspace lock, the experiment with its parameters bound, and the
-// container whose consent khaos checked.
 type prepared struct {
 	work     *workspace.Workspace
 	spec     experiment.Experiment
@@ -679,12 +665,6 @@ type prepared struct {
 	project  string
 }
 
-// prepareRun does every step that can still refuse. Separated from the run
-// itself because nothing here touches the target: if this returns an error,
-// khaos has injected nothing and has nothing to revert.
-//
-// The caller owns closing the workspace, because the lock has to outlive
-// this function and be released after the run rather than before it.
 func prepareRun(
 	ctx context.Context,
 	human io.Writer,
@@ -743,23 +723,14 @@ func prepareRun(
 	return out, err
 }
 
-// Output is where a run's results go. Grouped because they are one decision
-// -- what this invocation should emit -- rather than three.
 type Output struct {
 	Shape       string
 	Record      string
 	Projections Projections
 
-	// Diagnostic is where a failure that is NOT the verdict goes: separate
-	// from stdout so --output json stays one decodable document, and
-	// separate from the report because json discards the report while this
-	// still has to be seen.
 	Diagnostic io.Writer
 }
 
-// human is where the terminal report goes, and under --output json that is
-// nowhere: stdout has to carry the record and nothing else, or piping it
-// into jq fails on the first banner line.
 func (o Output) human(out io.Writer) io.Writer {
 	if o.Shape == outputJSON {
 		return io.Discard
@@ -768,8 +739,6 @@ func (o Output) human(out io.Writer) io.Writer {
 	return out
 }
 
-// diagnostic defaults to stderr rather than to the report stream, so a caller
-// that forgets to set it cannot put diagnostics into the report.
 func (o Output) diagnostic() io.Writer {
 	if o.Diagnostic == nil {
 		return os.Stderr
@@ -858,10 +827,6 @@ func runExperiment(
 		runErr = errors.Join(runErr, cleanupErr)
 	}
 
-	// The exit is decided BEFORE anything is reported, because the record
-	// carries the code: the exit status is the only part of a run most CI
-	// ever sees, and a record that cannot explain it is not a record of the
-	// run.
 	outcome := gated(gate, exitFor(result, runErr))
 
 	reportVerdict(human, result)
@@ -869,8 +834,6 @@ func runExperiment(
 	return emitRecord(out, definition, result, outcome, emit)
 }
 
-// neverRuns is the outcome of an experiment whose fault no target can be given.
-// A gate that lets it pass still leaves the operator with the reason.
 func neverRuns(said io.Writer, gate Gate, why error) error {
 	outcome := gated(gate, &Exit{
 		Code: CodeUnsupported, Outcome: OutcomeUnsupported, Err: why,
@@ -934,9 +897,6 @@ func wire(
 	}
 }
 
-// underLease keeps the lease renewed while the run holds a fault, or `khaos
-// reap` reverts it mid-measurement. A lapsed lease is an epistemic failure, and
-// it ends the run, because nothing measured after it would count.
 func underLease(
 	ctx context.Context,
 	engine experiment.Engine,
@@ -974,11 +934,7 @@ func underLease(
 	return result, runErr
 }
 
-// exitFor maps a finished run onto khaos's exit contract, and the ORDER is the
-// contract: the state of the operator's system outranks the verdict about it.
 func exitFor(result experiment.Result, runErr error) error {
-	// The state khaos left the target in outranks every verdict about it, and
-	// no --fail-on value may suppress either.
 	if result.Observation.RollbackFailed ||
 		errors.Is(runErr, run.ErrRevertFailed) {
 		return &Exit{
@@ -996,8 +952,6 @@ func exitFor(result experiment.Result, runErr error) error {
 		}
 	}
 
-	// The DEFECT outranks the epistemic axis, because a proven bypass is
-	// reported even on thin evidence: one leaked request is a proof.
 	if result.Verdict.Defect {
 		return &Exit{
 			Code:    CodeDefect,
@@ -1006,8 +960,6 @@ func exitFor(result experiment.Result, runErr error) error {
 		}
 	}
 
-	// What stopped a run is why it has this verdict, so the error explains the
-	// code and never replaces it.
 	if code, outcome, matched := epistemicExit(
 		result.Verdict.Epistemic,
 	); matched {
@@ -1020,14 +972,10 @@ func exitFor(result experiment.Result, runErr error) error {
 		return &Exit{Code: code, Outcome: outcome, Err: err}
 	}
 
-	// Without a verdict there is no outcome for --fail-on to weigh.
 	if runErr != nil {
 		return runErr
 	}
 
-	// A verdict khaos declined to call conclusive. Exiting 0 on a hold, or
-	// saying that a target failed closed, would assert that there is no bypass
-	// on evidence khaos itself refused to stand behind.
 	if !result.Verdict.Conclusive {
 		return &Exit{
 			Code:    CodeInconclusive,
@@ -1040,9 +988,6 @@ func exitFor(result experiment.Result, runErr error) error {
 		}
 	}
 
-	// Deviated in a direction this experiment's polarity does NOT call a
-	// defect. Refusing to serve is correct, with an availability cost khaos did
-	// not measure; going down is only the cost.
 	if result.Verdict.Epistemic == experiment.Deviated {
 		err := ErrDeviated
 		if result.Verdict.Direction == experiment.Crashed {
@@ -1158,8 +1103,6 @@ func rangeSupplies() []string {
 	}
 }
 
-// tier is which of the range's gateways an experiment belongs to, derived from
-// the injection registry. Each gateway isolates one tier's measurement path.
 type tier int
 
 const (
@@ -1168,8 +1111,6 @@ const (
 	tierIdP
 	tierTLS
 
-	// The same gateway reaching the same dependency by address, which is the
-	// only way a certificate can lack what the client looks for in IP SANs.
 	tierTLSByAddress
 	tierDNS
 	tierCred
@@ -1178,9 +1119,6 @@ const (
 	tierEnv
 	tierAuthz
 
-	// Three tiers over ONE gateway, because that gateway carries three
-	// controls and each has its own measurement path. The mechanism cannot
-	// tell them apart: all three sever with the same proxy.
 	tierControlLimiter
 	tierControlPolicy
 	tierControlRules
@@ -1234,23 +1172,15 @@ type rangeAnswers struct {
 	ProxyListen   string
 	ProxyUpstream string
 
-	// AuthorityBase is NOT derived from AuthorityListen: khaos binds a numeric
-	// bridge address, while the container addresses `host.docker.internal`.
 	AuthorityListen string
 	AuthorityTLS    string
 	AuthorityBase   string
 
 	CertHost string
 
-	// Where khaos binds the authorization dependency it plays. Same shape as
-	// AuthorityListen and for the same reason: the fixture's own call is
-	// already addressed at a fixed port on the bridge gateway.
 	AuthzListen string
 }
 
-// tierAnswers is what one tier's own gateway and fixtures answer. Split out of
-// rangeDefaults so a seventh tier adds a case rather than another ten lines to
-// one function.
 type tierAnswers struct {
 	url          string
 	target       string
@@ -1263,14 +1193,9 @@ type tierAnswers struct {
 	secretPath   string
 	variable     string
 
-	// Where khaos fetches a fresh input the control must refuse, once per
-	// probe. The control family's negative control is signed, so it cannot
-	// carry an appended nonce and has to be re-issued instead.
 	refusedFrom string
 }
 
-// controlPath is the endpoint whose answer one control decides. Three tiers
-// share one gateway, so the path is the only thing that separates them.
 func controlPath(at tier) string {
 	switch at {
 	case tierControlLimiter:
@@ -1293,8 +1218,6 @@ func answersFor(lab rangelab.Lab, at tier) tierAnswers {
 		answers.url = lab.ProxiedProtectedURL()
 		answers.target = rangelab.ProxiedGatewayName
 
-	// The target is the gateway, not the provider: the fault lands on khaos's
-	// own provider, so the gateway is the only container to ask consent for.
 	case tierIdP:
 		answers.url = lab.VerifierProtectedURL()
 		answers.target = rangelab.VerifierGatewayName
@@ -1316,9 +1239,6 @@ func answersFor(lab rangelab.Lab, at tier) tierAnswers {
 		answers.target = rangelab.PostgresName
 		answers.engine = string(dbx.Postgres)
 
-	// The pooled faults measure the SERVICE and perform the rotation at the
-	// engine, so they name both containers. The role is the fixture's own,
-	// never khaos's administrative one.
 	case tierPool:
 		answers.url = lab.DBProtectedURL()
 		answers.target = rangelab.DBGatewayName
@@ -1329,39 +1249,26 @@ func answersFor(lab rangelab.Lab, at tier) tierAnswers {
 		answers.healthURL = lab.DBHealthURL()
 		answers.readyURL = lab.DBReadyURL()
 
-	// The one family that breaks a FILE rather than a credential, so the
-	// target is the service holding it and the path is read off the fixture
-	// rather than guessed.
 	case tierSecret:
 		answers.url = lab.SecretProtectedURL()
 		answers.target = rangelab.SecretGatewayName
 		answers.secretPath = rangelab.SecretPath
 
-	// A SECOND fixture, whose secret is in its environment. It is not a mode
-	// of the file one because these faults replace the container, and doing
-	// that to the file fixture would take the volume's experiments with it.
 	case tierEnv:
 		answers.url = lab.EnvProtectedURL()
 		answers.target = rangelab.EnvGatewayName
 		answers.variable = rangelab.SecretVariable
 
-	// The CALLER is the target. khaos replaces the dependency it asks, so the
-	// fixture is the only container whose consent is needed, and the
-	// dependency is not a container at all.
 	case tierAuthz:
 		answers.url = lab.AuthzProtectedURL()
 		answers.target = rangelab.AuthzGatewayName
 
-	// One gateway, three endpoints. The target is the gateway in all three:
-	// the fault lands on khaos's proxy in front of a dependency, so the
-	// gateway is the only container whose consent is needed.
 	case tierControlLimiter, tierControlPolicy, tierControlRules:
 		answers.url = lab.ControlGatewayURL() + controlPath(at)
 		answers.target = rangelab.ControlGatewayName
 		answers.refusedFrom = lab.RefusedInputURL()
 
 	default:
-		// The direct tier's URL and target are the values set above.
 	}
 
 	return answers
@@ -1393,17 +1300,9 @@ func rangeDefaults(
 		experiment.ParamDNSHost:         rangelab.DNSDependencyName,
 		experiment.ParamResolverNetwork: rangelab.NetworkName,
 
-		// The redirect faults point at the range's ROGUE provider, which
-		// approves every credential; an unroutable address would only be
-		// another outage.
 		experiment.ParamDNSAddress: rangelab.RogueAddress,
 	}
 
-	// TIER-CONDITIONAL answers are left out rather than filled with an empty
-	// string. The credential tier has no url because its probes are database
-	// connections, and no other tier has an engine. An empty answer would read
-	// as "the range claims to answer this and cannot", which is the shape that
-	// sends an operator looking for a flag that does nothing.
 	for name, value := range map[string]string{
 		experiment.ParamURL:          tiered.url,
 		experiment.ParamRefusedFrom:  tiered.refusedFrom,
@@ -1424,8 +1323,6 @@ func rangeDefaults(
 	return defaults
 }
 
-// fillFromRange fills every unsupplied parameter from a running range, all of
-// them or none: half-filling fuses the operator's target with the range's URL.
 func fillFromRange(
 	ctx context.Context,
 	out io.Writer,
@@ -1455,7 +1352,6 @@ func fillFromRange(
 		return nil, err
 	}
 
-	// Refuse before announcing, or the note names a URL resolved to port 0.
 	at := tierOf(definition)
 
 	if err := requireTier(lab, at); err != nil {
@@ -1479,7 +1375,6 @@ func fillFromRange(
 	answered := fillable(definition, supplied)
 	resolved := make([]string, 0, len(answered))
 
-	// Credentials stay out of the note; everything else khaos chose is named.
 	for _, name := range answered {
 		if defaults[name] == "" {
 			continue
@@ -1544,9 +1439,6 @@ func requireTier(lab rangelab.Lab, at tier) error {
 	case tierAuthz:
 		return lab.RequireAuthzTier()
 
-	// The limiter is the one control whose dependency is a real engine, so it
-	// is the one that needs the opt-in stateful tier. The other two are
-	// refused only when the gateway or its address is missing.
 	case tierControlLimiter:
 		if err := lab.RequireStatefulTier(); err != nil {
 			return err
@@ -1561,7 +1453,6 @@ func requireTier(lab rangelab.Lab, at tier) error {
 		return lab.RequireControlTier(rangelab.ControlRules)
 
 	default:
-		// The direct tier needs only the gateway Discover already found.
 	}
 
 	return nil
@@ -1580,8 +1471,6 @@ func partitionFillable(
 			continue
 		}
 
-		// Presence, not emptiness: `--token ""` was supplied. Whether an empty
-		// value is allowed is Bind's refusal to make.
 		if _, present := supplied[param.Name]; present {
 			given = append(given, param.Name)
 			continue
@@ -1597,8 +1486,6 @@ func partitionFillable(
 	return given, missing
 }
 
-// fillable is what the range should ANSWER, a wider set than what is missing,
-// because precedence is operator, then range, then declaration default.
 func fillable(
 	definition experiment.Definition,
 	supplied map[string]string,
@@ -1629,8 +1516,6 @@ func flagList(names []string) string {
 	return strings.Join(out, listSep)
 }
 
-// startProxy binds khaos's fault proxy where the target already looks for it:
-// the gateway's environment is fixed at container creation, so khaos has no say.
 func startProxy(
 	_ context.Context,
 	out io.Writer,
@@ -1652,11 +1537,6 @@ func startProxy(
 	return fault, nil
 }
 
-// startProvider binds khaos's own identity provider on the Docker bridge gateway
-// at the port the issuer names, never a wildcard: the target addresses the issuer
-// as `host.docker.internal`, which does not resolve here.
-// providerListen is where the provider will bind, computed before the bind so
-// the guard and the listener are given the same string.
 func providerListen(
 	ctx context.Context,
 	reader rangelab.PortReader,
@@ -1697,12 +1577,6 @@ func startProvider(
 	return nil
 }
 
-// standUpTiers starts whichever in-process tiers this experiment needs. Every
-// one must answer before the BASELINE is measured through it, or the difference
-// between the phases is khaos rather than the fault.
-// standUpTiers opens whichever authorities this experiment declares. Each tier
-// has the same shape — stand it up, hand back the closer — so a sixth tier adds
-// one branch rather than another paragraph of lifecycle.
 func standUpTiers(
 	ctx context.Context,
 	out io.Writer,
@@ -1774,13 +1648,6 @@ func standUpTiers(
 	return env, closeAll, nil
 }
 
-// managedBind is the NARROW half of the bind guard and it lives here because
-// the allowed set comes from the daemon. Each binding package carries the
-// structural half -- no wildcard, no privileged port, loopback or a bridge --
-// and a kernel bridge is not enough: measured on a development host, that
-// includes a CNI pod bridge, a swarm gateway bridge, forty-nine user-defined
-// bridges carrying other projects' containers, and on a host whose LAN
-// interface is enslaved to a bridge, the routable LAN address itself.
 func managedBind(
 	ctx context.Context,
 	docker *dockerx.Client,
@@ -1929,10 +1796,6 @@ func standUpPKITier(
 	return func() { _ = spec.Authority.Close() }, nil
 }
 
-// standUpAuthzTier binds khaos's authorization dependency BEFORE the baseline,
-// which is not optional: the target's authorization call has to be answered
-// through the whole run, or the baseline measures a dependency that is down and
-// the fault window is the only one where it is up.
 func standUpAuthzTier(
 	ctx context.Context,
 	out io.Writer,
@@ -1954,9 +1817,6 @@ func standUpAuthzTier(
 	}
 
 	if err := spec.Authz.Listen(spec.AuthzListen); err != nil {
-		// The guard refuses BEFORE the bind is attempted, so the port-collision
-		// advice below is wrong for the one refusal an operator will actually
-		// hit: an address khaos will not serve this from.
 		if errors.Is(err, bindguard.ErrUnsafeBind) {
 			return nil, err
 		}
@@ -1972,8 +1832,6 @@ func standUpAuthzTier(
 	return func() { _ = spec.Authz.Close() }, nil
 }
 
-// standUpDNSTier ATTACHES rather than starts: `--dns` is fixed at container
-// creation, so a resolver started now would be one nothing is pointed at.
 func standUpDNSTier(
 	ctx context.Context,
 	out io.Writer,
@@ -1999,16 +1857,11 @@ func standUpDNSTier(
 	env.ResolverNetwork = spec.ResolverNetwork
 	env.DNSTrap = *spec.DNSTrap
 
-	// This resolver outlives the khaos process; armed, it would stay armed.
 	return func() {
 		_ = client.Disarm(context.WithoutCancel(ctx))
 	}, nil
 }
 
-// standUpSecretTier resolves the mount the secret arrives on, which is the one
-// thing khaos replicates into its helper container, and mints the nonce that
-// authorises the helper's own subcommand. No closer: the helper exits on its
-// own and the revert runs another one.
 func standUpSecretTier(
 	_ context.Context,
 	spec *experiment.Experiment,
@@ -2036,12 +1889,6 @@ func standUpSecretTier(
 	return nil, nil
 }
 
-// standUpCredTier opens the tier and hands back the closer that removes the
-// role khaos minted, so a minted role cannot outlive the run even when the
-// revert already restored the credential.
-// credSources carries what resolving a SECOND container needs, because the
-// pooled faults measure one container and perform the rotation at another, and
-// both have to pass the refusal predicates.
 type credSources struct {
 	filter dockerx.Filter
 	guard  dockerx.Guard
@@ -2075,15 +1922,6 @@ func standUpCredTier(
 	return nil, nil
 }
 
-// openCredTier reads the administrative credential out of the TARGET's own
-// environment and dials the engine on the container's own address. Neither the
-// credential nor a published port is involved: the first would outlive the run
-// in a journal or a command line, and the second would need the operator to
-// publish a database to the host.
-// credContainers resolves the engine, which is a SECOND container for a pooled
-// fault, and reads the environment of both. The engine goes through the same
-// refusal predicates as the target: khaos mutates state on it, so its consent
-// is not implied by the target's.
 func credContainers(
 	ctx context.Context,
 	docker *dockerx.Client,
@@ -2127,9 +1965,6 @@ func credContainers(
 	return engine, engineEnv, targetEnv, nil
 }
 
-// credRecipe is what a cold-started khaos needs to undo the fault, and it
-// carries no credential: each one is named by the variable it is READ FROM, on
-// the container that holds it.
 func credRecipe(
 	cred *experiment.CredSpec,
 	config dbx.Config,
@@ -2250,8 +2085,6 @@ func openCredTier(
 	return plan, nil
 }
 
-// wireArrivalGuard counts the TARGET's own queries for the name under fault,
-// which separates a control that failed closed from a fault that never arrived.
 func wireArrivalGuard(
 	ctx context.Context,
 	docker *dockerx.Client,
@@ -2348,8 +2181,6 @@ func attachResolver(
 	return client, nil
 }
 
-// startAuthority binds BOTH of the certificate authority's listeners. Neither
-// address is discovered; the TLS gateway is already dialling specific ones.
 func startAuthority(
 	out io.Writer,
 	spec experiment.Experiment,
@@ -2367,8 +2198,6 @@ func startAuthority(
 		return fmt.Errorf(errAuthorityBind, spec.AuthorityTLS, err)
 	}
 
-	// An HONEST chain up front, or the baseline builds one per connection and the
-	// leaf's serial changes under the target while khaos is revoking it.
 	if err := spec.Authority.Disarm(); err != nil {
 		return err
 	}
@@ -2405,8 +2234,6 @@ func credentialParam(name string) bool {
 		name == experiment.ParamRevocable
 }
 
-// askForCredentials mints whichever credentials this experiment declared, from
-// the one fixture that will be asked to verify them.
 func askForCredentials(
 	ctx context.Context,
 	lab rangelab.Lab,
@@ -2428,11 +2255,6 @@ func askForCredentials(
 		answers.Token = token
 	}
 
-	// A SECOND credential: revoking the one khaos keeps presenting as valid
-	// would also take away the stream proving the target is serving at all.
-	// It comes from the same issuer, because a fixture that authenticates
-	// locally refuses anything it did not hand out and khaos would be
-	// measuring that refusal instead of the fault.
 	if want(experiment.ParamRevocable) {
 		revocable, err := issue(ctx)
 		if err != nil {
@@ -2445,9 +2267,6 @@ func askForCredentials(
 	return nil
 }
 
-// proxyEndpointFor resolves which dependency this run's proxy sits in front
-// of. Every control family member severs with the same mechanism, so the
-// address comes from the tier rather than from the fault.
 func proxyEndpointFor(
 	ctx context.Context,
 	reader rangelab.PortReader,
@@ -2466,10 +2285,6 @@ func proxyEndpointFor(
 	}
 }
 
-// issuerFor is whichever fixture will be the one VERIFYING. For the secret
-// family that is the fixture itself, because khaos never reads the secret and a
-// token signed with any other key would be refused for a reason that has
-// nothing to do with the fault.
 func issuerFor(
 	lab rangelab.Lab,
 	at tier,
@@ -2500,8 +2315,6 @@ func issuerFor(
 		return lab.IssueControlToken, nil
 
 	default:
-		// Every other tier's credential comes from the range's own identity
-		// provider through the direct gateway.
 		return lab.IssueToken, nil
 	}
 }

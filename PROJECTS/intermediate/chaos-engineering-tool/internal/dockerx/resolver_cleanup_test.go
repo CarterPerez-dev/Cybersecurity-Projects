@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// resolver_cleanup_test.go
+/*
+©AngelaMos | 2026
+resolver_cleanup_test.go
+
+Test that a resolver is removed even if khaos was told to stop meanwhile
+
+Tests:
+  The container is deleted although the context is cancelled, and the error says
+    why it had to go
+
+Connects to:
+  resolver.go - has DiscardResolver(), the code under test
+*/
 
 package dockerx
 

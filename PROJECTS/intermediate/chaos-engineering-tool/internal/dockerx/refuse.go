@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// refuse.go
+/*
+©AngelaMos | 2026
+refuse.go
+
+The checks that every container has to pass before khaos touches it
+
+Refuse() returns the first objection, with a reason and a fix. A Target that was
+never inspected is refused first, because its empty fields would look safe to
+all the other checks. Mounts are judged by their path on the host, and of
+Docker's own directory only the data of a single volume may be among them.
+
+Key exports:
+  Refuse, Refusal - Check a Target against a Guard, and say what is wrong
+  PredicateSelfTarget, PredicatePrivileged and others - The names of the checks
+
+Connects to:
+  discover.go - Accept() asks it about every target
+  refuse_fault.go - has the refusals that only some faults need
+  targets.go, rangecmd.go, main.go (khaos) - print what a Refusal says
+*/
 
 package dockerx
 
@@ -325,12 +343,6 @@ func socketPaths() []string {
 func socketReachableFrom(source string) (string, bool) {
 	resolved := resolvePath(source)
 
-	// Containment is DIRECTIONAL. A mount that contains the daemon's state
-	// directory exposes it; one the daemon handed out from inside it does not.
-	// Every named and anonymous volume lives at
-	// /var/lib/docker/volumes/<name>/_data, so a symmetric test refuses every
-	// container with a volume - which is every database, every cache and every
-	// queue - while blaming the operator for a bind mount they never wrote.
 	if !managedVolume(resolved) && overlaps(resolved, daemonStatePath) {
 		return "exposes the Docker daemon state directory", true
 	}
@@ -352,16 +364,6 @@ func socketReachableFrom(source string) (string, bool) {
 	return "", false
 }
 
-// managedVolume reports whether this path is ONE volume's data directory under
-// the daemon's volume root. The `_data` component is required, so the volume
-// root itself, the volume metadata beside it, and every other subtree of
-// /var/lib/docker stay refused: those expose every volume on the host, or
-// another container's filesystem, rather than the one volume the daemon handed
-// to this container.
-//
-// A volume created with `--opt device=/var/run` resolves to the device path and
-// never reaches this check, so the narrow allowance cannot be used to smuggle
-// the socket in.
 func managedVolume(resolved string) bool {
 	if !isAncestor(daemonVolumePath, resolved) {
 		return false

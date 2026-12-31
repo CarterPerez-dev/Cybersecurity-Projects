@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// bindguard.go
+/*
+©AngelaMos | 2026
+bindguard.go
+
+Two checks that keep khaos's servers on loopback or on a Docker bridge
+
+They break things on purpose, and the authorization service lets in everybody it
+was not told to refuse, so the LAN must not reach them. Check() accepts every
+bridge, because Linux marks them all alike, and one can hold the LAN address of
+this machine. So khaos also calls Managed(), which takes only loopback and the
+gateways of Docker's networks. Managed() does not look at the port.
+
+Key exports:
+  Check - Accepts loopback and any bridge, but no port from 1 to 1023
+  Managed - Accepts loopback and the gateways in the list that it gets
+  ErrUnsafeBind - The error that every refusal wraps
+  SysClassNet, BridgeMarker - Where Linux says that an interface is a bridge
+
+Connects to:
+  proxy.go, provider.go, server.go, authz.go - call Check() before they listen
+  experiment.go (cli) - calls Managed() with the gateways of all Docker networks
+  proxy_test.go - finds a bridge with the two constants, and not with Check()
+*/
 
 package bindguard
 
@@ -16,11 +37,6 @@ const (
 	lowestUnprivilegedPort = 1024
 	ephemeralPort          = 0
 
-	// Exported because the tiers' own tests derive a bridge and a non-bridge
-	// address from sysfs INDEPENDENTLY, rather than asking this package which
-	// is which: a test that picked its input with the predicate under test
-	// would agree with that predicate's mistake. These two are facts about
-	// Linux, not logic, so sharing them costs nothing.
 	SysClassNet  = "/sys/class/net"
 	BridgeMarker = "bridge"
 
@@ -35,23 +51,8 @@ const (
 	errUnmanaged = "%w: %q is not a gateway of any network the Docker daemon manages, and %s must not be reachable from anything but the target under test. khaos checked %d network gateway(s). A kernel bridge is not enough: a CNI pod bridge, a swarm gateway bridge and a host interface enslaved to a bridge all look like one, and the last of those is the host's own routable address"
 )
 
-// ErrUnsafeBind is one sentinel for every listener khaos opens. Each tier
-// wraps it with its own subject, so a refusal names what was about to be
-// exposed rather than the rule that stopped it.
 var ErrUnsafeBind = errors.New("khaos will not bind there")
 
-// Check refuses an address khaos must not serve a deliberately broken
-// dependency on. It is shared rather than restated because every one of these
-// listeners is a thing an operator would be horrified to find on their
-// network: a fault proxy in front of a dependency under test, and an
-// authorization service that allows every credential it was not told to deny.
-//
-// subject is what the refusal names, in words, from the tier's own vocabulary.
-//
-// The test is the ROUTING property rather than the address: loopback, or a
-// bridge, identified by its sysfs `bridge` directory rather than by its name,
-// because a target in a container has to be able to reach it and nothing else
-// should.
 func Check(listenAddr, subject string) error {
 	host, portText, err := net.SplitHostPort(listenAddr)
 	if err != nil {
@@ -88,19 +89,6 @@ func Check(listenAddr, subject string) error {
 	return nil
 }
 
-// Managed is the narrow check, and Check is the structural one. Check asks
-// "could a container reach this and nothing off the host"; this asks "is this
-// an address DOCKER manages", which is the question `/sys/class/net/<if>/bridge`
-// cannot answer: that file exists for every kernel bridge device, including a
-// CNI pod bridge, a swarm gateway bridge, every user-defined Docker network's
-// bridge, and -- on a host whose LAN interface is enslaved to one -- the
-// routable LAN address itself. Check accepted all of those while its own
-// comment claimed nothing but the target could reach the listener.
-//
-// gateways comes from the daemon, so this lives wherever a Docker client does
-// and the structural check stays in the packages that bind. An empty set is a
-// refusal rather than a pass: khaos could not establish the allowed addresses,
-// and binding anyway is the behaviour this exists to stop.
 func Managed(listenAddr, subject string, gateways []string) error {
 	host, _, err := net.SplitHostPort(listenAddr)
 	if err != nil {

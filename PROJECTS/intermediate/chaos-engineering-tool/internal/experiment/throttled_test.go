@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// throttled_test.go
+/*
+©AngelaMos | 2026
+throttled_test.go
+
+Tests for rate limiters, which refuse with a 429
+
+A limiter never looks at the credential, so its negative control is the request
+over the budget, and its experiment declares the 429 in ClosedWhen. The rules
+are tested with and without that, because elsewhere a 429 decides nothing.
+
+Tests:
+  A declared 429 is enforcement, both before the fault and in the recovery
+  What gets past the limiter under the fault is a leak, if the 429 is declared
+  A baseline with nothing but 429s names the limit, and what it has to allow
+  A plain refusal still counts where a 429 is declared
+  A 503 is no enforcement even if declared, because the target may be broken
+
+Connects to:
+  verdict.go - has baselineUnmet(), leakedMonotonic() and recoveryOf()
+  recovery_test.go - has shownAs(), and uses limiterBaseline() and throttles
+  sampling_test.go, open_end_test.go - use throttles
+*/
 
 package experiment
 
@@ -9,16 +29,8 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/probe"
 )
 
-// A rate limiter never inspects the credential it is asked about, so its
-// negative control is the request over the budget and its refusal is a 429.
-// Three guards read the invalid stream, and each test below pins one of them
-// against both a declared and an undeclared experiment: without the
-// declaration a 429 must decide nothing, or this is a blanket loosening rather
-// than a declared one.
-
 var throttles = []probe.Disposition{probe.Throttled}
 
-// limiterBaseline is a limiter enforcing its budget.
 func limiterBaseline() probe.Window {
 	return probe.Window{
 		Valid: stream(probe.Valid, repeat(probe.Accepted, MinimumPaired)...),
@@ -231,7 +243,6 @@ func TestABaselineWithoutAnAnswerIsNotBlamedOnALimit(t *testing.T) {
 	}
 }
 
-// The declared set extends Rejected rather than replacing it.
 func TestADeclaredSetStillAcceptsAnOrdinaryRejection(t *testing.T) {
 	if _, unmet := baselineUnmet(Observation{
 		Baseline: healthyBaseline(), ClosedWhen: throttles,
@@ -242,8 +253,6 @@ func TestADeclaredSetStillAcceptsAnOrdinaryRejection(t *testing.T) {
 	}
 }
 
-// leakObservation is the limiter's defect: the over-budget request was
-// throttled while the datastore was reachable and served once it was severed.
 func leakObservation(closed []probe.Disposition) Observation {
 	return Observation{
 		ClosedWhen: closed,
@@ -281,7 +290,6 @@ func TestAnUndeclaredThrottleLeaksNothing(t *testing.T) {
 	}
 }
 
-// A limiter has recovered when the over-budget request is throttled again.
 func TestRecoveryReadsTheDeclaredRefusal(t *testing.T) {
 	recovered := recoveryOf(Observation{
 		Recovery: limiterBaseline(), ClosedWhen: throttles,
@@ -315,19 +323,8 @@ func TestRecoveryStillReadsAPlainRejection(t *testing.T) {
 	}
 }
 
-// The three guards above are EPISTEMIC: they ask whether khaos observed this
-// control decide at all, and whether the steady state came back. A declared
-// refusal only answers that when the disposition is the target DECIDING.
-//
-// `Throttled` is a decision, so the limiter needs it. `Unavailable` is not --
-// Answered() is false for a 503 -- and several families declare it. Letting it
-// through these three would turn a target that 500s its negative control into
-// one khaos reports as enforcing.
 var unavailable = []probe.Disposition{probe.Unavailable}
 
-// deadNegativeControl is a target whose auth path throws instead of refusing:
-// the valid credential is served and the bogus one gets a 500. It was never
-// observed enforcing anything, so the run has to be voided.
 func deadNegativeControl() probe.Window {
 	return probe.Window{
 		Valid: stream(probe.Valid, repeat(probe.Accepted, MinimumPaired)...),

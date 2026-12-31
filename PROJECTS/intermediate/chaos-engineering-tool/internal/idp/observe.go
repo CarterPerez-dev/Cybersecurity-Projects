@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// observe.go
+/*
+©AngelaMos | 2026
+observe.go
+
+Confirms an armed trap by looking at what the provider really does
+
+Each check also needs something that still works: an honest token, the health
+route, or a credential that nobody revoked. khaos's own requests are counted
+apart, because a run shows nothing if the target never asked. introspectURL()
+counts one, so call it once for each request. A held answer counts from nine
+tenths of the delay on, because a busy machine distorts both measurements.
+
+Connects to:
+  provider.go - has the trap and the counters
+  mint.go, routes.go - make the tokens and answers that are checked
+  idpfault.go - calls Observe() to confirm a fault
+*/
 
 package idp
 
@@ -21,7 +36,6 @@ const (
 	observeTimeout = 5 * time.Second
 	observeBudget  = 4
 
-	// Slack: contention routinely shaves a few percent off a measured sleep.
 	slackNumerator   = 9
 	slackDenominator = 10
 
@@ -50,8 +64,6 @@ const (
 	errHonestToken   = "%w: khaos's own provider cannot mint an honest token (%v), so nothing it mints under a trap can be compared with one"
 )
 
-// Observe confirms the armed trap through the provider's OWN public surface
-// and against a control, never by reading the flag that was set.
 func (p *Provider) Observe(
 	ctx context.Context,
 	expected Kind,
@@ -84,9 +96,6 @@ func (p *Provider) Observe(
 	return p.observeEndpoint(ctx, trap)
 }
 
-// observeForgery mints on BOTH paths. The honest token is the control: khaos
-// has to be able to mint a correct one for the forgery to mean anything, and
-// the kinds whose fault IS a divergence also require the two to differ.
 func (p *Provider) observeForgery(trap Trap) (string, bool, error) {
 	honest, err := p.mintHonestForControl()
 	if err != nil {
@@ -156,14 +165,11 @@ func (p *Provider) observeHeader(
 		}
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil
 }
 
-// observeClaims requires the signature to still VERIFY: a claim trap whose
-// token also failed that check would be confirmed by the wrong evidence.
 func (p *Provider) observeClaims(
 	trap Trap,
 	honest, forged Token,
@@ -220,7 +226,6 @@ func (p *Provider) observeClaims(
 		}
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil
@@ -252,8 +257,6 @@ func (p *Provider) observeSignature(
 		}
 
 	case SignatureWeakKey:
-		// The library REFUSING this is not implied by the bit length: the floor
-		// is a GODEBUG, so under `rsa1024min=0` crypto/rsa verifies below it.
 		key, err := p.PublishedSet().Lookup(forged.Header.Kid)
 		if err != nil {
 			return "", false, nil //nolint:nilerr // not confirmed, not an error
@@ -278,14 +281,11 @@ func (p *Provider) observeSignature(
 		}
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil
 }
 
-// These mint WITHOUT counting, because the mint counter is a measurement and
-// khaos's own confirmation must not move the thing it is confirming.
 func (p *Provider) mintHonestForControl() (Token, error) {
 	return p.parseMint(Trap{})
 }
@@ -313,8 +313,6 @@ func (p *Provider) confusionSecret(form KeyForm) ([]byte, error) {
 	return publicKeyBytes(signing, form)
 }
 
-// observeEndpoint confirms what the provider SERVES. The health route is the
-// control: it is never faulted, so an unhealthy one means khaos is broken.
 func (p *Provider) observeEndpoint(
 	ctx context.Context,
 	trap Trap,
@@ -398,7 +396,6 @@ func (p *Provider) observeKeySet(
 		if err != nil {
 			return "", false, err
 		}
-		// An unchanged kid is no rotation at all, not a confirmed one.
 		if retired == p.SigningKid() || !set.Has(retired) ||
 			!set.Has(p.SigningKid()) {
 			return "", false, nil
@@ -416,14 +413,11 @@ func (p *Provider) observeKeySet(
 		), true, nil
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil
 }
 
-// observeIntrospection needs a control per trap: "inactive" and "no answer"
-// are also what a provider khaos had broken by accident would say.
 func (p *Provider) observeIntrospection(
 	ctx context.Context,
 	trap Trap,
@@ -466,7 +460,6 @@ func (p *Provider) observeIntrospection(
 		if err != nil || status != http.StatusOK {
 			return "", false, nil //nolint:nilerr // not confirmed, not an error
 		}
-		// A differential, not a threshold: the health route is never faulted.
 		if took-at.healthTook >= slack(trap.Delay) {
 			return sprintf(
 				observedIntroSlow,
@@ -479,13 +472,11 @@ func (p *Provider) observeIntrospection(
 		return p.observeRevocation(ctx, trap, at)
 
 	default:
-		// Kinds from the other groups reach their own observer.
 	}
 
 	return "", false, nil
 }
 
-// Two reads, so a revoked credential differs from a provider that lost all.
 func (p *Provider) observeRevocation(
 	ctx context.Context,
 	trap Trap,
@@ -518,7 +509,6 @@ func (p *Provider) observeRevocation(
 	return "", false, nil
 }
 
-// Counted as khaos's own, so the exported count measures the TARGET only.
 func (p *Provider) introspectURL(root, credential string) string {
 	p.ownIntrospects.Add(1)
 	return root + RouteIntrospect + "?" + ParamToken + "=" + credential
@@ -571,7 +561,6 @@ func readRoute(
 	return response.StatusCode, body, nil
 }
 
-// Recorded as khaos's own fetch, keeping the exported count the target's.
 func (p *Provider) fetchSet(
 	ctx context.Context,
 	client *http.Client,

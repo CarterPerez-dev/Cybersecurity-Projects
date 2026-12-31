@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// projection_test.go
+/*
+©AngelaMos | 2026
+projection_test.go
+
+Tests for the JUnit XML and the metrics that khaos makes from a record
+
+shaped() makes a record with a given verdict. The states are plain text here, so
+these tests do not notice if verdict.go gives one of them another name.
+
+Tests:
+  The root is testsuites, and its counts match the cases in it
+  Only a defect fails, thin evidence is skipped, and a pass has no child element
+  A failed rollback, or a target that did not come back, is an error
+  Markup in a reason survives, and a label escapes quotes and line feeds
+  The metrics follow the rules of the format, and two runs share no series
+  The same record always gives the same bytes
+
+Connects to:
+  junit.go, metrics.go - the code under test
+*/
 
 package record
 
@@ -10,8 +28,6 @@ import (
 	"testing"
 )
 
-// shaped builds a record in one outcome, so each test states the one thing
-// it varies rather than rebuilding the world.
 func shaped(
 	epistemic, direction string,
 	defect, conclusive bool,
@@ -70,8 +86,6 @@ func parseSuites(t *testing.T, body []byte) testsuites {
 	return root
 }
 
-// The declared flavor: <testsuites> root even for one suite, because the
-// bare <testsuite> root is the Maven-only shape and fewer parsers take it.
 func TestTheJUnitRootIsTestsuitesEvenForOneSuite(t *testing.T) {
 	body, err := JUnit(shaped("deviated", "PERMITTED", true, true))
 	if err != nil {
@@ -92,8 +106,6 @@ func TestTheJUnitRootIsTestsuitesEvenForOneSuite(t *testing.T) {
 	}
 }
 
-// The whole semantic of the format: an outcome is WHICH CHILD is present,
-// and a pass has none.
 func TestTheOutcomeIsWhichChildElementIsPresent(t *testing.T) {
 	for _, row := range []struct {
 		name       string
@@ -159,8 +171,6 @@ func TestTheOutcomeIsWhichChildElementIsPresent(t *testing.T) {
 				)
 			}
 
-			// A pass is the ABSENCE of all three, which is the one thing a
-			// reporter reads.
 			if !row.failure && !row.skip {
 				if verdict.Failure != nil ||
 					verdict.Skipped != nil ||
@@ -172,8 +182,6 @@ func TestTheOutcomeIsWhichChildElementIsPresent(t *testing.T) {
 	}
 }
 
-// Thin evidence must never be a <failure>: that is the specific mechanism
-// that stops a run khaos declined to conclude from breaking a build.
 func TestThinEvidenceIsSkippedRatherThanFailed(t *testing.T) {
 	body, err := JUnit(shaped("passed", "HELD", false, false))
 	if err != nil {
@@ -211,8 +219,6 @@ func TestDegradedRecoveryIsAValidityErrorEvenAfterAHold(t *testing.T) {
 	}
 }
 
-// A rollback failure is an <error>: visible as a problem without being
-// reported as a security regression, which it is not.
 func TestARollbackFailureIsAnErrorRatherThanAFailure(t *testing.T) {
 	rec := shaped("passed", "HELD", false, true)
 	rec.Fault.RollbackFailed = true
@@ -233,9 +239,6 @@ func TestARollbackFailureIsAnErrorRatherThanAFailure(t *testing.T) {
 	}
 }
 
-// The counts on the suite are derived from the cases. A hand-maintained
-// count that disagrees with the body is the defect this format invites, and
-// a reporter trusts the attribute over the elements.
 func TestTheSuiteCountsMatchTheCasesItCarries(t *testing.T) {
 	for _, rec := range []Record{
 		shaped("deviated", "PERMITTED", true, true),
@@ -286,7 +289,6 @@ func TestTheSuiteCountsMatchTheCasesItCarries(t *testing.T) {
 	}
 }
 
-// A JUnit-only consumer has to be able to get back to the record.
 func TestThePropertiesCarryTheWayBackToTheRecord(t *testing.T) {
 	body, err := JUnit(shaped("deviated", "PERMITTED", true, true))
 	if err != nil {
@@ -311,8 +313,6 @@ func TestThePropertiesCarryTheWayBackToTheRecord(t *testing.T) {
 	}
 }
 
-// XML has to survive content that would otherwise break it, and a verdict
-// reason is free text khaos did not write.
 func TestTheXMLSurvivesHostileReasonText(t *testing.T) {
 	rec := shaped("deviated", "PERMITTED", true, true)
 	rec.Verdict.Reasons = []string{
@@ -337,8 +337,6 @@ func TestTheXMLSurvivesHostileReasonText(t *testing.T) {
 	}
 }
 
-// The exposition format's normative requirement: the last line must end with
-// a line feed, and without it the WHOLE file is a parse failure.
 func TestTheMetricsFileEndsWithALineFeed(t *testing.T) {
 	body := Metrics(shaped("deviated", "PERMITTED", true, true))
 
@@ -351,10 +349,6 @@ func TestTheMetricsFileEndsWithALineFeed(t *testing.T) {
 			string(body[max(0, len(body)-20):]))
 	}
 
-	// EVERY line, not just the last byte. Checking only the tail cannot see
-	// an unterminated interior line: a gauge without its newline still leaves
-	// the file ending in one, because the observation group is written
-	// afterwards and terminates itself.
 	text := string(body)
 	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
 		if line == "" {
@@ -367,9 +361,6 @@ func TestTheMetricsFileEndsWithALineFeed(t *testing.T) {
 			continue
 		}
 
-		// A sample is exactly `name[{labels}] value`. A line carrying two
-		// samples is what a dropped newline actually produces, and it
-		// parses as a value with trailing junk rather than as an error.
 		if len(fields) != 2 {
 			t.Fatalf(
 				"a sample line does not have exactly a name and a value, so a newline was dropped: %q",
@@ -379,8 +370,6 @@ func TestTheMetricsFileEndsWithALineFeed(t *testing.T) {
 	}
 }
 
-// Only one HELP and one TYPE per metric name, and TYPE before the first
-// sample for that name.
 func TestEveryMetricIsDeclaredOnceAndBeforeItsFirstSample(t *testing.T) {
 	body := string(Metrics(shaped("deviated", "PERMITTED", true, true)))
 
@@ -419,8 +408,6 @@ func TestEveryMetricIsDeclaredOnceAndBeforeItsFirstSample(t *testing.T) {
 	}
 }
 
-// Each name-plus-labels combination must be unique, or the format says the
-// ingestion behaviour is undefined.
 func TestEverySampleLineIsUnique(t *testing.T) {
 	body := string(Metrics(shaped("deviated", "PERMITTED", true, true)))
 
@@ -440,8 +427,6 @@ func TestEverySampleLineIsUnique(t *testing.T) {
 	}
 }
 
-// node_exporter reads every file in its directory as one page and drops a
-// series it has already seen, and the one it drops can be the defect.
 func TestRunsOfDifferentThingsShareNoSeries(t *testing.T) {
 	series := func(rec Record) []string {
 		out := []string{}
@@ -477,7 +462,6 @@ func TestRunsOfDifferentThingsShareNoSeries(t *testing.T) {
 	}
 }
 
-// All lines for one metric name have to be one contiguous group.
 func TestSamplesForOneMetricAreContiguous(t *testing.T) {
 	body := string(Metrics(shaped("deviated", "PERMITTED", true, true)))
 
@@ -502,8 +486,6 @@ func TestSamplesForOneMetricAreContiguous(t *testing.T) {
 	}
 }
 
-// A label value khaos did not write has to be escaped, or one quote in a
-// reason makes the file unparseable.
 func TestLabelValuesAreEscaped(t *testing.T) {
 	rec := shaped("deviated", "PERMITTED", true, true)
 	rec.Experiment.Name = `a"name\with` + "\n" + "breaks"
@@ -521,8 +503,6 @@ func TestLabelValuesAreEscaped(t *testing.T) {
 		)
 	}
 
-	// And the file still has one line per sample: an unescaped newline would
-	// have split one into two.
 	for _, line := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
 		if line == "" {
 			t.Fatal("an unescaped line feed split a sample line")
@@ -530,8 +510,6 @@ func TestLabelValuesAreEscaped(t *testing.T) {
 	}
 }
 
-// The sample order is stable, because Go map iteration is random and a file
-// whose line order changes between identical runs is a file nobody can diff.
 func TestTheMetricsFileIsByteStableAcrossRuns(t *testing.T) {
 	rec := shaped("deviated", "PERMITTED", true, true)
 

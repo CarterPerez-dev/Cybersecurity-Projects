@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// main_test.go
+/*
+©AngelaMos | 2026
+main_test.go
+
+Test that no role starts with a setting that it cannot use
+
+With another value than the given one, khaos would measure something that nobody
+asked for.
+
+Tests:
+  A number or duration that cannot be used is an error with its name and value
+  An empty variable and a usable one are fine
+
+Connects to:
+  main.go - the code under test
+*/
 
 package main
 
@@ -8,8 +22,6 @@ import (
 	"testing"
 )
 
-// A fixture that starts with another value than it was given measures something
-// the operator did not ask about.
 func TestASettingAFixtureCannotUseIsRefusedByName(t *testing.T) {
 	for _, each := range []struct {
 		role, name string

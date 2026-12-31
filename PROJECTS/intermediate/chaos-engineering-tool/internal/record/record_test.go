@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// record_test.go
+/*
+©AngelaMos | 2026
+record_test.go
+
+Tests for run.json and events.jsonl
+
+finished() makes up a run with all five windows, so that one which gets lost is
+noticed. A file that was renamed into place has another inode than before. One
+that was overwritten keeps it, and a reader could have seen half of it.
+
+Tests:
+  The record has what the verdict rests on, and leaves out what never ran
+  Every observation is in events.jsonl, and the record has the right hash of it
+  A record that is read back and written again is the same
+  A second run replaces both files and leaves nothing else in the folder
+
+Connects to:
+  record.go, write.go - the code under test
+  catalog.go (experiment) - has the definition that the record describes
+*/
 
 package record
 
@@ -32,8 +50,6 @@ func outcome(
 	}
 }
 
-// finished is a run with every window populated, so a test that drops a
-// window or a stream fails instead of quietly measuring a smaller shape.
 func finished() experiment.Result {
 	base := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 
@@ -64,9 +80,6 @@ func finished() experiment.Result {
 			Baseline: window(0, probe.Rejected),
 			Fault:    window(10*time.Second, probe.Accepted),
 
-			// Shift is the authorization tier's second fault window and
-			// Resumed is what the idleness discriminator reads. A fixture
-			// missing either lets a serializer drop it unnoticed.
 			Shift:          window(15*time.Second, probe.Accepted),
 			Shifted:        true,
 			Resumed:        window(18*time.Second, probe.Rejected),
@@ -97,9 +110,6 @@ func definition(t *testing.T) experiment.Definition {
 	return found
 }
 
-// The record has to carry what the terminal shows. These are the fields a
-// reader cannot reconstruct from anything else, and a record missing one is
-// a record that cannot answer why khaos said what it said.
 func TestTheRecordCarriesWhatTheVerdictRestsOn(t *testing.T) {
 	rec := Of("1.2.3", finished(), definition(t), 2, "defect")
 
@@ -141,9 +151,6 @@ func TestTheRecordCarriesWhatTheVerdictRestsOn(t *testing.T) {
 		t.Error("the record does not carry the defect flag")
 	}
 
-	// The DECLARED defects, because the same direction is a finding for one
-	// control and correct for another: a reader with the direction alone
-	// cannot tell which they are looking at.
 	if len(rec.Experiment.Defects) == 0 {
 		t.Error(
 			"the record does not say which directions this experiment calls a defect",
@@ -155,9 +162,6 @@ func TestTheRecordCarriesWhatTheVerdictRestsOn(t *testing.T) {
 	}
 }
 
-// A window khaos never reached is ABSENT, not zero. "khaos did not get here"
-// and "khaos measured nothing here" are different facts and a reader cannot
-// tell them apart from a zero.
 func TestAnUnmeasuredWindowIsAbsentRatherThanZero(t *testing.T) {
 	result := finished()
 	result.Observation.Recovery = probe.Window{}
@@ -174,7 +178,6 @@ func TestAnUnmeasuredWindowIsAbsentRatherThanZero(t *testing.T) {
 		}
 	}
 
-	// And a stream nothing drove is absent for the same reason.
 	if _, present := rec.Windows["baseline"].Streams["forged"]; present {
 		t.Fatal("a stream that never fired is recorded as zero")
 	}
@@ -189,8 +192,6 @@ func TestTheWindowAggregatesMatchTheObservations(t *testing.T) {
 		t.Errorf("fault paired = %d, want 3", fault.Paired)
 	}
 
-	// Six requests over two streams, which is the number the probe footprint
-	// is read from and the number a reader checks the verdict against.
 	if fault.Requests != 6 {
 		t.Errorf("fault requests = %d, want 6", fault.Requests)
 	}
@@ -212,19 +213,10 @@ func TestTheWindowAggregatesMatchTheObservations(t *testing.T) {
 	}
 }
 
-// Every observation reaches the events file. A record that summarises 800
-// observations and ships 600 of them is unauditable in the way that matters:
-// the missing ones are invisible.
 func TestEveryObservationReachesTheEventsFile(t *testing.T) {
 	result := finished()
 	events := EventsOf(result.Observation)
 
-	// Requests, not Len: Len is Paired, and one paired sample is at least
-	// two requests. Counting pairs here would have asserted half the
-	// observations reached the file and called that complete.
-	//
-	// Summed over Phases rather than a list written here, so a new phase
-	// cannot go uncounted.
 	want := 0
 	for _, phase := range Phases(result.Observation) {
 		want += phase.Window.Requests()
@@ -250,8 +242,6 @@ func TestEveryObservationReachesTheEventsFile(t *testing.T) {
 	}
 }
 
-// Within a window the streams are recorded one after another, so a naive
-// concatenation reads as four separate runs rather than one interleaved one.
 func TestEventsWithinAWindowAreTimeOrdered(t *testing.T) {
 	events := EventsOf(finished().Observation)
 
@@ -271,8 +261,6 @@ func TestEventsWithinAWindowAreTimeOrdered(t *testing.T) {
 	}
 }
 
-// The hash is what stops a record being silently separated from its data, so
-// it has to be the hash of the bytes that actually landed.
 func TestTheRecordHashesTheEventsItActuallyWrote(t *testing.T) {
 	dir := t.TempDir()
 	result := finished()
@@ -314,8 +302,6 @@ func TestTheRecordHashesTheEventsItActuallyWrote(t *testing.T) {
 	}
 }
 
-// The record on disk must parse back into the same shape, or every
-// projection built on it is built on a guess.
 func TestTheWrittenRecordParsesBackIdentically(t *testing.T) {
 	dir := t.TempDir()
 	result := finished()
@@ -354,9 +340,6 @@ func TestTheWrittenRecordParsesBackIdentically(t *testing.T) {
 	}
 }
 
-// Every events line is its own JSON object. A single malformed line makes
-// the whole file useless to a streaming reader, which is the only kind of
-// reader a 1,200-line file gets.
 func TestEveryEventsLineIsItsOwnObject(t *testing.T) {
 	dir := t.TempDir()
 	result := finished()
@@ -388,10 +371,6 @@ func TestEveryEventsLineIsItsOwnObject(t *testing.T) {
 	}
 }
 
-// Atomicity is the requirement that fails silently: a reader that opens a
-// half-written file gets no error, just a truncated record. Proven by there
-// being no leftover temporary file and by the destination never existing in
-// a partial state, which is what rename-into-place buys.
 func TestTheWriteLeavesNoPartialFileBehind(t *testing.T) {
 	dir := t.TempDir()
 	result := finished()
@@ -429,8 +408,6 @@ func TestTheWriteLeavesNoPartialFileBehind(t *testing.T) {
 	}
 }
 
-// A second run into the same directory replaces the pair rather than failing
-// or appending, because re-running one experiment is the normal thing to do.
 func TestWritingTwiceReplacesTheRecord(t *testing.T) {
 	dir := t.TempDir()
 	result := finished()
@@ -455,18 +432,11 @@ func TestWritingTwiceReplacesTheRecord(t *testing.T) {
 	}
 }
 
-// Rename-into-place versus truncate-in-place, discriminated by the INODE.
-// This is the half of atomicity a single-threaded test can actually prove: a
-// truncating write reuses the destination's inode and is visible to a reader
-// in a partial state, while a rename installs a different inode whose
-// contents were complete before it became reachable under that name.
 func TestTheRecordIsRenamedIntoPlaceRatherThanTruncated(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, RecordFile)
 	result := finished()
 
-	// A first write, so the destination already exists and a truncating
-	// implementation has something to truncate.
 	if _, err := Write(
 		dir,
 		Of("1.2.3", result, definition(t), 2, "defect"),
@@ -499,7 +469,6 @@ func TestTheRecordIsRenamedIntoPlaceRatherThanTruncated(t *testing.T) {
 		)
 	}
 
-	// And the new content is actually there, or "it moved" is meaningless.
 	body, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read: %v", err)
@@ -528,9 +497,6 @@ var errNoInode = errors.New(
 	"this platform does not expose an inode, so the rename cannot be distinguished from a truncation here",
 )
 
-// Every window the VERDICT reads has to survive serialization, or a defect
-// is saved without the observations that established it -- with an events
-// hash and count internally consistent about the wrong set.
 func TestEveryMeasuredPhaseSurvivesTheRecord(t *testing.T) {
 	result := finished()
 

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// workspace.go
+/*
+©AngelaMos | 2026
+workspace.go
+
+Opens the state directory, the journal and Docker for one khaos command
+
+OpenExclusive takes the instance lock and reverts every fault whose lease has
+expired. OpenShared does neither, so reap can run beside a live fault.
+RequireClean refuses a new fault while the journal is damaged or this Docker
+daemon still needs a revert. Elsewhere lists what other daemons still need.
+
+Key exports:
+  Workspace - The Docker client, the journal, the paths and what was reverted
+  OpenExclusive, OpenShared - Open one, and Close() gives everything back
+
+Connects to:
+  experiment.go (cli), inject.go (cli), reclaim.go (cli), rangecmd.go - open one
+  reclaim.go (run) - Reclaim() reverts, and Outstanding() lists what is left
+  lock_unix.go, journal.go, statedir.go, client.go (dockerx) - what it opens
+*/
 
 package workspace
 
@@ -26,7 +44,6 @@ const (
 )
 
 type Workspace struct {
-	// Reconciled is what the startup sweep of EXPIRED orphans did.
 	Reconciled run.Sweep
 
 	Docker  *dockerx.Client
@@ -72,9 +89,6 @@ func open(ctx context.Context, exclusive bool) (*Workspace, error) {
 
 	work := &Workspace{Docker: client, Journal: log, Paths: paths, held: held}
 
-	// The half of the `--ttl` promise that says "or the next khaos invocation
-	// reclaims it". Expired leases only, and only on an exclusive open: a live
-	// lease belongs to a session that is still running.
 	if exclusive {
 		work.Reconciled = run.Reclaim(
 			ctx,
@@ -92,8 +106,6 @@ func (w *Workspace) Env() inject.Env {
 	return inject.Env{Docker: w.Docker}
 }
 
-// RequireClean refuses to add a fault to a daemon that is still owed a revert.
-// What is owed to another daemon does not count, and Elsewhere names it.
 func (w *Workspace) RequireClean() error {
 	if w.Reconciled.Damage != nil {
 		return errors.Join(run.ErrRevertFailed, w.Reconciled.Damage)

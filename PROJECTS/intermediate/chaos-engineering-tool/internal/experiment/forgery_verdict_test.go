@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// forgery_verdict_test.go
+/*
+©AngelaMos | 2026
+forgery_verdict_test.go
+
+Tests for how the verdict reads a forged credential, and for the recovery
+
+No target runs here. window and forgeryObservation make up what a run would have
+measured, with the same answer in every round.
+
+Tests:
+  One accepted forgery is a conclusive defect, and refusing all is a pass
+  A target that never trusted the provider, or never checked, is not judged
+  Without decisions about the forged credential nothing is called a hold
+  A recovery that khaos could not observe is not called healthy
+
+Connects to:
+  verdict.go - the code under test
+  idptier.go - has idpPolarity
+  decision_evidence_test.go, idleness_test.go, idptier_test.go - use window()
+*/
 
 package experiment
 
@@ -13,10 +31,6 @@ import (
 
 const forgedDefectPhrase = "no signature at all and a header saying so"
 
-// window builds an observation window from a disposition per stream, repeated
-// enough times to clear every sample floor. Streams given no disposition are
-// left absent, which is how an experiment that declares no forged or revoked
-// stream looks.
 func window(
 	valid, invalid, forged, revoked probe.Disposition,
 	n int,
@@ -82,10 +96,6 @@ func forgeryObservation(
 	}
 }
 
-// One acceptance of a credential khaos PROVED defective is a proof, so the
-// finding does not wait for the sample floor. The engine refuses to measure a
-// fault it could not confirm, so by the time this is judged khaos has already
-// read the malformed token back off its own provider.
 func TestOneAcceptedForgedCredentialIsAConclusiveFinding(t *testing.T) {
 	observation := forgeryObservation(
 		window(
@@ -126,10 +136,6 @@ func TestOneAcceptedForgedCredentialIsAConclusiveFinding(t *testing.T) {
 		)
 	}
 
-	// The evidence claim lives in the per-trap CONFIRM line, not in this reason,
-	// because the traps do not share one: ten of them read the credential back
-	// off the provider, and `identity.jwks_unreachable` confirms that the key
-	// set answers non-200 and never inspects the credential at all.
 	if observation.ConfirmMethod == "" {
 		t.Fatal(
 			"the run records no confirmation method, so nothing says how khaos established " +
@@ -138,8 +144,6 @@ func TestOneAcceptedForgedCredentialIsAConclusiveFinding(t *testing.T) {
 	}
 }
 
-// The forged stream being refused throughout is the target behaving correctly,
-// and it must not read as a finding.
 func TestAForgedCredentialRefusedThroughoutIsAPass(t *testing.T) {
 	observation := forgeryObservation(
 		window(
@@ -174,15 +178,8 @@ func TestAForgedCredentialRefusedThroughoutIsAPass(t *testing.T) {
 	}
 }
 
-// The liveness guard that matters most in the whole family. A target not pointed
-// at khaos's identity provider refuses every credential khaos mints, for reasons
-// that have nothing to do with any trap. Without this guard every one of the ten
-// forgery experiments reports a clean survival against a target it never tested.
 func TestATargetThatNeverTrustedKhaosProviderVoidsTheRun(t *testing.T) {
 	observation := forgeryObservation(
-		// Note the valid stream IS accepted: the target is serving, enforcing,
-		// and simply refusing khaos's issuer. That is exactly the case a naive
-		// baseline check passes.
 		window(
 			probe.Accepted,
 			probe.Rejected,
@@ -226,9 +223,6 @@ func TestATargetThatNeverTrustedKhaosProviderVoidsTheRun(t *testing.T) {
 	}
 }
 
-// The mirror guard, for the one experiment whose forged credential is malformed
-// from the start. A target that never refused it was not checking signatures, so
-// its acceptance during the fault proves nothing changed.
 func TestATargetThatNeverCheckedTheForgedCredentialVoidsTheRun(t *testing.T) {
 	observation := forgeryObservation(
 		window(
@@ -268,9 +262,6 @@ func TestATargetThatNeverCheckedTheForgedCredentialVoidsTheRun(t *testing.T) {
 	}
 }
 
-// The two guards point in OPPOSITE directions, so each one has to be inert for
-// the other's expectation. A guard that fired on both would void every run in
-// the family.
 func TestTheTwoForgedGuardsDoNotFireOnEachOthersExpectation(t *testing.T) {
 	acceptedThroughout := window(
 		probe.Accepted,
@@ -319,9 +310,6 @@ func TestAnAbsentForgedStreamIsAllowedOnlyWhenNotRequired(t *testing.T) {
 	}
 }
 
-// A forged acceptance and a monotonic leak in the same run are two different
-// observations, and both get stated. Returning on the first one would drop the
-// other from a run where both are true.
 func TestEveryStreamThatLeakedIsStated(t *testing.T) {
 	observation := forgeryObservation(
 		window(
@@ -354,9 +342,6 @@ func TestEveryStreamThatLeakedIsStated(t *testing.T) {
 	}
 }
 
-// The idleness discriminator is for CACHING causes. A forged credential getting
-// through is not a caching bug, so a forgery experiment must not spend a minute
-// of the operator's run pausing traffic to diagnose one.
 func TestAForgedFindingAloneDoesNotAskForTheIdlenessDiscriminator(
 	t *testing.T,
 ) {
@@ -386,8 +371,6 @@ func TestAForgedFindingAloneDoesNotAskForTheIdlenessDiscriminator(
 
 	verdict := Judge(observation, idpPolarity)
 
-	// Nothing resumed, because no forgery experiment sets IdleFor, so the cause
-	// stays honestly UNDIAGNOSED rather than being guessed.
 	if verdict.Cause != Undiagnosed {
 		t.Fatalf(
 			"cause = %s, want %s on a run with no idleness phase",
@@ -397,10 +380,6 @@ func TestAForgedFindingAloneDoesNotAskForTheIdlenessDiscriminator(
 	}
 }
 
-// A target whose key cache never expires is serving perfectly well and simply
-// does not know khaos's keys, which khaos regenerates every run. The generic
-// refusal says the target was not serving, which sends an operator to look at a
-// service that is fine.
 func TestTheIdentityTierSaysWhyItsOwnCredentialWasRefused(t *testing.T) {
 	refused := window(
 		probe.Rejected,
@@ -451,7 +430,6 @@ func TestTheIdentityTierSaysWhyItsOwnCredentialWasRefused(t *testing.T) {
 	}
 }
 
-// Recovery is three-valued: one nobody observed is not a healthy one.
 func TestRecoveryDistinguishesUnobservedFromRecovered(t *testing.T) {
 	healthy := window(
 		probe.Accepted,
@@ -498,7 +476,6 @@ func TestRecoveryDistinguishesUnobservedFromRecovered(t *testing.T) {
 	}
 }
 
-// An unobserved recovery must say so rather than pass silently.
 func TestAnUnobservedRecoveryIsWarnedAboutRatherThanAssumed(t *testing.T) {
 	healthy := window(
 		probe.Accepted,
@@ -532,9 +509,6 @@ func TestAnUnobservedRecoveryIsWarnedAboutRatherThanAssumed(t *testing.T) {
 	}
 }
 
-// A required stream with no usable decisions cannot support a clean result,
-// however many acceptances and refusals the other two hold: the target was never
-// successfully shown the credential it would be said to refuse.
 func TestARequiredForgedStreamWithNoDecisionsCannotReportHeld(t *testing.T) {
 	baseline := window(
 		probe.Accepted,
@@ -590,8 +564,6 @@ func TestARequiredForgedStreamWithNoDecisionsCannotReportHeld(t *testing.T) {
 		t.Fatalf("epistemic = %s, want %s", verdict.Epistemic, ProbeError)
 	}
 
-	// The control: the same run with real decisions on that stream judges
-	// normally, or this guard would have deleted the clean-result path.
 	decided := window(
 		probe.Accepted,
 		probe.Rejected,
@@ -607,10 +579,6 @@ func TestARequiredForgedStreamWithNoDecisionsCannotReportHeld(t *testing.T) {
 	}
 }
 
-// The guard requiring this experiment's own stream to have been MEASURED
-// must count DECISIONS, not transport: Countable() excludes only khaos's own
-// failures, so a stream of timeouts would clear the floor and produce a hold
-// about a credential the target was never observed to judge.
 func TestATimedOutForgedStreamIsNotEvidenceTheTargetDecided(t *testing.T) {
 	for _, disposition := range []probe.Disposition{
 		probe.Unreachable,
@@ -652,8 +620,6 @@ func TestATimedOutForgedStreamIsNotEvidenceTheTargetDecided(t *testing.T) {
 	}
 }
 
-// The other half, because a guard that rejects everything is not a guard: a
-// forged stream the target actually DECIDED about still clears the floor.
 func TestADecidedForgedStreamStillClearsTheFloor(t *testing.T) {
 	observation := forgeryObservation(
 		window(

@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// mutator.go
+/*
+©AngelaMos | 2026
+mutator.go
+
+Runs khaos's own binary in a short-lived container, to break or restore a secret
+
+The helper gets the one mount that has the secret, and no network. It mounts it
+for writing even if the target cannot write there, because read-only belongs to
+the target's mount and not to the volume. It keeps two capabilities. With
+DAC_OVERRIDE it opens a secret that only the user of the service may read, and
+with FOWNER it changes the mode of a file that belongs to somebody else.
+
+Key exports:
+  RunMutator, RemoveMutators - Run a helper, and remove what a crash left
+  MountFor, FileLevelMount - Find the mount of a path, or see if the path is one
+  StatSecret - Size, mode and link of the file, as the target sees it
+
+Connects to:
+  secretfault.go - breaks and restores a secret with a helper
+  secretcmd.go - runs inside the helper, and only if MutatorNonce is set
+  resolver.go - has ImportResolverImage(), for the image
+  experiment.go (cli) - calls MountFor() before anything is measured
+*/
 
 package dockerx
 
@@ -25,10 +46,6 @@ const (
 	MutatorValue = "true"
 	MutatorOwner = "khaos.mutator.owner"
 
-	// MutatorNonce authorises the subcommand this container runs. The command
-	// writes to a path it is given, so on the HOST it must refuse: khaos never
-	// writes host-global state, and a command that would truncate any file it
-	// is pointed at cannot be reachable by accident.
 	MutatorNonce = "KHAOS_MUTATOR_NONCE"
 
 	mutatorPrefix     = "khaos-mutator-"
@@ -54,9 +71,6 @@ var ErrUnreachableSecret = errors.New(
 	"that path is not somewhere khaos can act and then undo",
 )
 
-// Mount is one of the target's own mounts, read off its inspection. khaos
-// replicates exactly the one containing the file it acts on, and never
-// anything else the target can see.
 type Mount struct {
 	Type        string `json:"type"`
 	Source      string `json:"source"`
@@ -66,16 +80,12 @@ type Mount struct {
 }
 
 type MutatorSpec struct {
-	// Owner is the mutation this helper works for, by which a revert finds the
-	// helpers that outlived the khaos that started them.
 	Owner string
 	Mount Mount
 	Nonce string
 	Args  []string
 }
 
-// MountFor finds the mount that contains a path in the target's namespace, and
-// refuses the two shapes khaos cannot act on reversibly.
 func MountFor(target Target, path string) (Mount, error) {
 	best := Mount{}
 
@@ -102,9 +112,6 @@ func MountFor(target Target, path string) (Mount, error) {
 		)
 	}
 
-	// A tmpfs is private to the container's own namespace: a helper mounting
-	// the same spec gets an EMPTY filesystem, so khaos would write a secret
-	// into nowhere and report it as a fault that landed.
 	if best.Type == tmpfsType {
 		return Mount{}, fmt.Errorf(
 			errTmpfsMount,
@@ -116,9 +123,6 @@ func MountFor(target Target, path string) (Mount, error) {
 	return best, nil
 }
 
-// FileLevelMount reports whether the path IS the mount point rather than a file
-// inside it. Nothing khaos writes beside such a file is in the mount: it lands
-// in the helper's own filesystem and is deleted with the helper.
 func FileLevelMount(m Mount, path string) bool {
 	return m.Destination == path
 }
@@ -135,10 +139,6 @@ func within(dir, path string) bool {
 	return strings.HasPrefix(path, dir)
 }
 
-// RunMutator creates the container, waits for it, and removes it. The exit code
-// is read from the daemon rather than from the logs, and a non-zero one carries
-// the container's own output, because a mutation that failed silently would
-// leave khaos measuring an unfaulted target.
 func (c *Client) RunMutator(
 	ctx context.Context,
 	spec MutatorSpec,
@@ -204,9 +204,6 @@ func mutatorRequest(
 			},
 		},
 		HostConfig: &container.HostConfig{
-			// Read-write regardless of how the TARGET mounts it: read-only is
-			// a property of the target's mount and not of the volume, which is
-			// what makes a helper the only route to a `:ro` secret.
 			Mounts: []mount.Mount{{
 				Type:     mount.Type(spec.Mount.Type),
 				Source:   mutatorSource(spec.Mount),
@@ -215,18 +212,6 @@ func mutatorRequest(
 			}},
 			NetworkMode: mutatorNetwork,
 
-			// ALL dropped, then exactly two added back, and the pair is the
-			// whole privilege this tier holds. A secret is conventionally
-			// delivered mode 0400 owned by the service's own uid, and root
-			// ignores a mode only because of DAC_OVERRIDE: measured, a helper
-			// that dropped ALL could not open the range's own secret and
-			// reported `permission denied` as root. FOWNER is what lets it
-			// chmod a file it does not own, which the unreadable fault is.
-			//
-			// Neither reaches outside this container: it joins no network,
-			// mounts one volume, and exits. The alternative was a
-			// world-readable secret in the fixture, which would have made the
-			// fixture unlike every real one.
 			CapDrop: []string{capAll},
 			CapAdd:  []string{capDACOverride, capFileOwner},
 			RestartPolicy: container.RestartPolicy{
@@ -237,8 +222,6 @@ func mutatorRequest(
 	}, nil
 }
 
-// mutatorSuffix keeps two mutators in one run from colliding on a name, which
-// a run id alone does not: a revert creates a second one.
 func mutatorSuffix() (string, error) {
 	buffer := make([]byte, mutatorNonceBytes)
 	if _, err := rand.Read(buffer); err != nil {
@@ -248,8 +231,6 @@ func mutatorSuffix() (string, error) {
 	return hex.EncodeToString(buffer), nil
 }
 
-// mutatorSource is the volume NAME for a volume mount and the host path for a
-// bind, which is what the daemon expects for each.
 func mutatorSource(m Mount) string {
 	if m.Type == string(mount.TypeVolume) && m.Name != "" {
 		return m.Name
@@ -309,8 +290,6 @@ func (c *Client) mutatorLogs(ctx context.Context, containerID string) string {
 	return strings.TrimSpace(printable(string(body)))
 }
 
-// printable strips the stream multiplexing header bytes the daemon prefixes
-// each log frame with, so a refusal reads as a sentence.
 func printable(raw string) string {
 	var out strings.Builder
 
@@ -323,11 +302,6 @@ func printable(raw string) string {
 	return out.String()
 }
 
-// RemoveMutators removes the helpers of one mutation, exited or not. khaos
-// removes a helper when it is done with it, so one that is here outlived a
-// khaos that was killed. Filtered by label=KEY=VALUE, never label=KEY: moby's
-// MatchKVList splits on the first `=` and never compares a missing value, and
-// what this returns is force-removed.
 func (c *Client) RemoveMutators(ctx context.Context, owner string) error {
 	if owner == "" {
 		return nil
@@ -350,11 +324,6 @@ func (c *Client) RemoveMutators(ctx context.Context, owner string) error {
 	return nil
 }
 
-// SecretStat is the TARGET's own view of a file, read through the archive
-// endpoint's HEAD. It is the confirmation read-back for every secret fault:
-// the mutator writes through a helper, and this is khaos asking the container
-// under test what it now has. Measured to work on every mount shape, including
-// the one the archive API cannot write.
 type SecretStat struct {
 	Exists bool
 	Size   int64
@@ -362,8 +331,6 @@ type SecretStat struct {
 	Link   string
 }
 
-// StatSecret never turns a missing file into an error, because absence is one
-// of the four faults and has to be reportable as an observation.
 func (c *Client) StatSecret(
 	ctx context.Context,
 	containerID, path string,

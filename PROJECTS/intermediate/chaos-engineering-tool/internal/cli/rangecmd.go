@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// rangecmd.go
+/*
+©AngelaMos | 2026
+rangecmd.go
+
+The range commands, which start, stop and show the stack to practice on
+
+Every mode is checked before anything starts. A gateway that gets one it does
+not know falls back to another and says nothing, and the experiments would
+then measure something nobody asked for. The ports have to be free on the
+Docker bridge as well as on loopback, because khaos itself listens there
+during a run. Every `range up` makes new passwords and keys.
+
+Key exports:
+  ErrUnknownFailMode and five more - a setting that the range cannot use
+
+Connects to:
+  root.go - adds the command
+  rangelab.go - Lab starts and stops the stack, Discover() finds its ports
+  mode.go, verifier.go (verifier) - know the TLS modes and verifier defects
+  targets.go - tableOf() lays out the containers for `range status`
+  resolvercmd.go, reclaim.go - have newNonce() and warnLeftBehind()
+*/
 
 package cli
 
@@ -220,9 +240,6 @@ func newRangeUpCmd() *cobra.Command {
 	return cmd
 }
 
-// rangeModes is the per-fixture configuration one `range up` carries. Grouped
-// because they are passed through two functions, and a row of positional strings
-// is how two of them end up swapped.
 type rangeModes struct {
 	pool     string
 	secret   string
@@ -231,10 +248,6 @@ type rangeModes struct {
 	cacheTTL time.Duration
 }
 
-// mintRangeSecrets gives the range a fresh nonce and a fresh database password
-// per `range up`. One that outlived the range would let anything that had seen
-// it arm the resolver, and a credential written into a public compose file is a
-// credential forever.
 func mintRangeSecrets(lab *rangelab.Lab) error {
 	secrets := make([]string, 0, mintedSecrets)
 
@@ -248,33 +261,16 @@ func mintRangeSecrets(lab *rangelab.Lab) error {
 
 	lab.ResolverNonce = secrets[0]
 
-	// Two database secrets, never one: the administrative credential khaos
-	// performs a rotation WITH must not be the credential it rotates.
 	lab.DBPassword = secrets[1]
 	lab.DBAppPassword = secrets[2]
 
-	// The HMAC secret the environment fixture verifies with. The file fixture
-	// gets its own from the range IMAGE, because a volume seeded from the
-	// image is what lets it be mounted read-only.
 	lab.SecretValue = secrets[3]
 
-	// The control gateway's signing key. It authenticates by SIGNATURE rather
-	// than from a set it remembers, because the cold-start experiment restarts
-	// it: an in-memory set is empty afterwards, every credential khaos holds
-	// reads as unknown, and the run measures the restart instead of the
-	// policy.
 	lab.ControlSecret = secrets[4]
 
 	return nil
 }
 
-// knownPoolModes is validated against the whole set and an unknown value is
-// refused by name, because one that silently left the fixture on its default
-// would report every pooled experiment against a stack that was not carrying
-// the configuration it was asked for.
-// knownSecretModes is validated against the whole set, because a typo that
-// left the fixture on its default would report every secret experiment against
-// a stack that was not carrying the configuration it was asked for.
 func knownSecretModes() []string {
 	return []string{rangelab.SecretValidated, rangelab.SecretUnchecked}
 }
@@ -287,9 +283,6 @@ func knownPoolModes() []string {
 	}
 }
 
-// knownDNSModes is validated by name for the same reason as the rest: a gateway
-// that does not know its mode keeps one connection open, so a typo would hand
-// every DNS fault a target that never asks again.
 func knownDNSModes() []string {
 	return []string{
 		rangelab.DNSReresolve,
@@ -298,9 +291,6 @@ func knownDNSModes() []string {
 	}
 }
 
-// knownAuthzModes is validated against the whole set for the same reason as
-// the other three: `collapses` is the DEFAULT here, so a typo would hand the
-// experiment a correct caller and report the defect as absent.
 func knownAuthzModes() []string {
 	return []string{
 		rangelab.AuthzDistinguishes,
@@ -354,8 +344,6 @@ func newRangeStatusCmd() *cobra.Command {
 	}
 }
 
-// knownFailModes is every value the range answers to. An unrecognised one
-// would leave EVERY gateway behaving correctly, so a typo is refused by name.
 func knownFailModes() []string {
 	modes := []string{
 		rangelab.FailModeShut,
@@ -372,11 +360,6 @@ func knownFailModes() []string {
 	return modes
 }
 
-// validateModes refuses a value the fixtures cannot use, by name. One flag
-// drives every gateway and an unrecognised value would leave the whole range
-// behaving CORRECTLY, which makes a typo the worst possible outcome: the stack
-// comes up, nothing is broken, and every experiment reports a clean survival
-// against a fixture that was supposed to carry the bug.
 func validateModes(failMode string, modes rangeModes) error {
 	if !slices.Contains(knownFailModes(), failMode) {
 		return fmt.Errorf(errUnknownFailMode, ErrUnknownFailMode, failMode,
@@ -410,11 +393,6 @@ func validateModes(failMode string, modes rangeModes) error {
 	return nil
 }
 
-// alsoBoundOn is every address BESIDES loopback that a port has to be free on.
-// Four of the tiers bind the Docker bridge gateway rather than loopback, so a
-// port khaos proved free on 127.0.0.1 can still be taken where they will bind
-// it. A daemon that will not answer is not fatal: the free check degrades to
-// loopback and the tier's own bind refusal names the port.
 func alsoBoundOn(ctx context.Context, work *workspace.Workspace) []string {
 	gateway, err := work.Docker.BridgeGateway(ctx)
 	if err != nil {
@@ -424,8 +402,6 @@ func alsoBoundOn(ctx context.Context, work *workspace.Workspace) []string {
 	return []string{gateway}
 }
 
-// sayRangeIsUp is the operator-facing summary, split out so the function that
-// builds the range is about building it.
 func sayRangeIsUp(
 	out io.Writer,
 	failMode string,
@@ -457,7 +433,6 @@ func runRangeUp(
 		return err
 	}
 
-	// Refused here because the container has nobody to return an error to.
 	if _, err := tlsclient.ParseMode(tlsMode); err != nil {
 		return err
 	}
@@ -486,7 +461,6 @@ func runRangeUp(
 	also := alsoBoundOn(ctx, work)
 
 	for attempt := range portAttempts {
-		// Only the direct gateway's port is pinnable; the others are plumbing.
 		ports, err := rangelab.FreePorts(also...)
 		if err != nil {
 			return err
@@ -531,8 +505,6 @@ func runRangeUp(
 
 	sayRangeIsUp(out, failMode, modes.cacheTTL, lab.Port, withDB)
 
-	// Read back from the containers, which are the only authority on where
-	// they will actually dial and which issuer they will trust.
 	describeEntryPoints(ctx, out, work.Docker)
 
 	return nil
@@ -573,7 +545,6 @@ func runRangeStatus(ctx context.Context, out io.Writer) error {
 
 	fmt.Fprintln(out)
 
-	// The container listing says nothing about which tier is reached how.
 	describeEntryPoints(ctx, out, work.Docker)
 
 	return nil

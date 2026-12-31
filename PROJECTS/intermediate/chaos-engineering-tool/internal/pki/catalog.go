@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// catalog.go
+/*
+©AngelaMos | 2026
+catalog.go
+
+All certificate faults, with their default values and a description of each
+
+LifetimeCapDays is the limit of the CA/Browser Forum for public certificates. It
+goes down to 100 days on 2027-03-15, and no test will notice. DefaultWindow is a
+whole day, because some clients forgive a clock that is a few minutes wrong.
+
+Key exports:
+  Kinds - Every fault that can be armed
+  GoAccepts - Whether Go's own verification lets a fault pass
+  Describe - What a trap does to a target, with its values
+  RouteCRL, RouteOCSP, RouteHealth, RouteRoot - The paths of the HTTP routes
+
+Connects to:
+  trap.go - has the faults, and checks their values
+  tlstier.go - asks GoAccepts() what it means when a target carries on
+  pkifault.go - describes a fault to the user
+  client.go (tlsclient) - has the same limit, as MaximumLifetimeDays
+*/
 
 package pki
 
@@ -12,16 +32,12 @@ import (
 const (
 	StrongBits = 2048
 
-	// crypto/rsa refuses to GENERATE below this, so a smaller size is not a
-	// weak key khaos can serve, it is an arm that fails with a mint error.
 	MinimumBits = 1024
 
-	// The CA/Browser Forum cap, which nothing outside a browser enforces.
 	LifetimeCapDays = 200
 
 	DefaultLeafDays = 90
 
-	// Far longer than any clock skew: a fault inside the tolerance is none.
 	DefaultWindow = 24 * time.Hour
 
 	DefaultWeakBits = 1024
@@ -32,21 +48,14 @@ const (
 
 	loopbackSAN = "127.0.0.1"
 
-	// Backdates honest certificates, so one minted and presented at once
-	// cannot land on the wrong side of NotBefore.
 	clockSlack = time.Minute
 )
 
 const (
-	// RouteCRL, RouteOCSP and RouteHealth are the authority's HTTP surface.
-	// Health keeps answering while CRL or OCSP refuses, so khaos can show it
-	// broke one endpoint rather than fell over.
 	RouteCRL    = "/crl"
 	RouteOCSP   = "/ocsp"
 	RouteHealth = "/healthz"
 
-	// RouteRoot is read per request, because CASwap replaces the anchor at arm
-	// time.
 	RouteRoot = "/root"
 )
 
@@ -102,9 +111,6 @@ func joinKinds() string {
 	return strings.Join(Kinds(), trapSep)
 }
 
-// GoAccepts reports whether go1.26.5's own verification returns a NIL error
-// for this trap, which decides what an acceptance means: for a trap Go
-// refuses, the target skipped a check; for one Go accepts, there was none.
 func GoAccepts(kind Kind) bool {
 	switch kind {
 	case WeakKey, ExcessiveLifetime, KeyUsageWithoutDigitalSignature,
@@ -115,7 +121,6 @@ func GoAccepts(kind Kind) bool {
 		return true
 
 	case ClientCertExpired, ClientCertAbsent:
-		// The DEPENDENCY's certificate is impeccable; khaos rejects the client.
 		return true
 
 	case PassThrough, LeafExpired, LeafNotYetValid, IntermediateExpired,
@@ -126,14 +131,10 @@ func GoAccepts(kind Kind) bool {
 		return false
 
 	default:
-		// An unknown kind is refused, which claims less about a target.
 		return false
 	}
 }
 
-// Describe states the trap with its actual magnitude, for the consent prompt.
-// Naming a parameter without its value would have the operator approve one
-// sentence and get a different fault.
 func (t Trap) Describe(target string) string {
 	switch t.Kind {
 	case LeafExpired, LeafNotYetValid, IntermediateExpired, WrongSAN,

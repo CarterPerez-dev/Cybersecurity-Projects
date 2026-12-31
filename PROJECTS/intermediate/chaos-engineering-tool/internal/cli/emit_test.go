@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// emit_test.go
+/*
+©AngelaMos | 2026
+emit_test.go
+
+Tests for the files and the JSON that a run leaves behind
+
+emitted() is a finished run with nothing wrong in it. The paths below /proc
+stand for a place where nobody can write, not even root.
+
+Tests:
+  --output json prints the record and nothing else, also after a failed write
+  The record, JUnit and the metrics have the code that khaos returns
+  A defect is reported even if a file cannot be written, a clean run fails
+  Only the metrics file is readable by other users
+  An unknown --output is refused, and --help tells a folder from a file
+
+Connects to:
+  emit.go - the code under test
+  exit_test.go, experiment_test.go - have held(), find() and outage()
+*/
 
 package cli
 
@@ -72,9 +90,6 @@ func TestSurvivingArtifactsCarryProjectionFailureAndFinalExit(t *testing.T) {
 	}
 }
 
-// Under --output json, stdout carries the record and NOTHING else. A single
-// banner line makes `khaos run x --output json | jq .verdict` fail on the
-// first byte, and that failure names jq rather than khaos.
 func TestJSONOutputWritesOnlyTheRecord(t *testing.T) {
 	result, definition := emitted(t)
 
@@ -106,8 +121,6 @@ func TestJSONOutputWritesOnlyTheRecord(t *testing.T) {
 	}
 }
 
-// The text shape writes no record to stdout at all, or every existing
-// consumer of the terminal report gets a wall of JSON appended to it.
 func TestTextOutputWritesNoRecordToStdout(t *testing.T) {
 	result, definition := emitted(t)
 
@@ -128,8 +141,6 @@ func TestTextOutputWritesNoRecordToStdout(t *testing.T) {
 	}
 }
 
-// The record carries the code khaos is about to return, because the exit
-// status is the only part of a run most CI ever sees.
 func TestTheRecordCarriesTheExitItIsAbout(t *testing.T) {
 	result, definition := emitted(t)
 
@@ -203,8 +214,6 @@ func TestTheRecordCarriesTheExitItIsAbout(t *testing.T) {
 	}
 }
 
-// A verdict khaos reached outranks a file it could not write: a run that
-// found a bypass still exits on the bypass.
 func TestAVerdictOutranksARecordThatCouldNotBeWritten(t *testing.T) {
 	result, definition := emitted(t)
 
@@ -233,10 +242,6 @@ func TestAVerdictOutranksARecordThatCouldNotBeWritten(t *testing.T) {
 		t.Fatalf("the defect was masked by the write failure: %v", err)
 	}
 
-	// And the failure is still SAID, because an operator who asked for a
-	// record and did not get one must not have to guess. On the DIAGNOSTIC
-	// stream, not the report stream: the same line on stdout appended prose to
-	// the JSON document under --output json.
 	if !strings.Contains(
 		diagnostic.String(),
 		"could not write the run record",
@@ -252,8 +257,6 @@ func TestAVerdictOutranksARecordThatCouldNotBeWritten(t *testing.T) {
 	}
 }
 
-// But a CLEAN run that could not write the record the operator asked for
-// fails on the write: in CI they believe they have an artifact and do not.
 func TestACleanRunFailsWhenItsRecordCannotBeWritten(t *testing.T) {
 	result, definition := emitted(t)
 
@@ -273,10 +276,6 @@ func TestACleanRunFailsWhenItsRecordCannotBeWritten(t *testing.T) {
 	}
 }
 
-// THE PROJECTION INVARIANT. The record is canonical and the stdout form is a
-// projection of it, so the bytes on stdout and the bytes on disk have to be
-// the same record. If they can differ, "the pretty output says one thing and
-// the JSON says another" is back.
 func TestTheRecordOnStdoutIsTheRecordOnDisk(t *testing.T) {
 	result, definition := emitted(t)
 	dir := t.TempDir()
@@ -305,9 +304,6 @@ func TestTheRecordOnStdoutIsTheRecordOnDisk(t *testing.T) {
 	}
 }
 
-// An unrecognised --output is refused rather than falling back to the
-// terminal report: a pipeline that asked for json and silently got a banner
-// fails somewhere that does not name the cause.
 func TestAnUnknownOutputShapeIsRefused(t *testing.T) {
 	cmd := find(t, NewRoot(), "run")
 
@@ -323,8 +319,6 @@ func TestAnUnknownOutputShapeIsRefused(t *testing.T) {
 	}
 }
 
-// Both shapes are accepted, so the refusal above cannot be passing because
-// outputShape refuses everything.
 func TestBothOutputShapesAreAccepted(t *testing.T) {
 	cmd := find(t, NewRoot(), "run")
 	sub := find(t, cmd, "control.policy_store_down")
@@ -345,10 +339,6 @@ func TestBothOutputShapesAreAccepted(t *testing.T) {
 	}
 }
 
-// Both projections are written from the FINISHED record, so they describe
-// the same run as the file on disk. Deriving either one before the record is
-// complete is how a JUnit suite ends up naming a different exit code than
-// the record beside it.
 func TestTheProjectionsDescribeTheSameRunAsTheRecord(t *testing.T) {
 	result, definition := emitted(t)
 	dir := t.TempDir()
@@ -398,8 +388,6 @@ func TestTheProjectionsDescribeTheSameRunAsTheRecord(t *testing.T) {
 		t.Fatalf("read the metrics: %v", err)
 	}
 
-	// The run id ties all three together, and the exit code is the thing
-	// most likely to be computed twice and disagree.
 	for name, body := range map[string]string{
 		"junit":   string(xmlBody),
 		"metrics": string(promBody),
@@ -417,16 +405,11 @@ func TestTheProjectionsDescribeTheSameRunAsTheRecord(t *testing.T) {
 		}
 	}
 
-	// And the record's own events reference survived being written before
-	// the projections were derived from it.
 	if parsed.Events == nil || parsed.Events.SHA256 == "" {
 		t.Error("the record on disk carries no events reference")
 	}
 }
 
-// node_exporter opens the metrics file as a user of its own. The others can
-// quote the target or an error it caused, and nobody but the operator has to
-// read them.
 func TestOnlyTheMetricsFileIsReadableByOtherUsers(t *testing.T) {
 	result, definition := emitted(t)
 	dir := t.TempDir()
@@ -463,8 +446,6 @@ func TestOnlyTheMetricsFileIsReadableByOtherUsers(t *testing.T) {
 	}
 }
 
-// A projection khaos could not write follows the same rule as the record: a
-// verdict outranks it, and it is never silent.
 func TestAProjectionThatCannotBeWrittenIsNotSilent(t *testing.T) {
 	result, definition := emitted(t)
 
@@ -487,10 +468,6 @@ func TestAProjectionThatCannotBeWrittenIsNotSilent(t *testing.T) {
 	}
 }
 
-// pflag advertises a flag's value by the FIRST backquoted word in its usage
-// string, so the placeholder is prose maintained like a signature. --record
-// takes a DIRECTORY, and advertising a filename sends an operator to the
-// wrong shape.
 func TestTheReportingFlagsAdvertiseWhatTheyTake(t *testing.T) {
 	definition := outage(t)
 	sub := experimentCmdFor(t, newRunCmd(), definition)
@@ -518,9 +495,6 @@ func TestTheReportingFlagsAdvertiseWhatTheyTake(t *testing.T) {
 	}
 }
 
-// --output json promises stdout carries the record and nothing else, so
-// `khaos run x --output json | jq .verdict` works. A defect plus an
-// unwritable --record must not append prose to that document.
 func TestAnArtifactFailureNeverContaminatesTheJSONStream(t *testing.T) {
 	result, definition := emitted(t)
 
@@ -545,7 +519,6 @@ func TestAnArtifactFailureNeverContaminatesTheJSONStream(t *testing.T) {
 		},
 	)
 
-	// The verdict outranks the bookkeeping: the defect still comes back.
 	if !errors.Is(err, ErrDefectFound) {
 		t.Fatalf("the defect was replaced by the write failure: %v", err)
 	}
@@ -561,8 +534,6 @@ func TestAnArtifactFailureNeverContaminatesTheJSONStream(t *testing.T) {
 		)
 	}
 
-	// And the failure is not swallowed: in CI the operator believes they have
-	// an artifact, so the warning has to land somewhere they will see it.
 	if !strings.Contains(diagnostic.String(), "could not write") {
 		t.Fatalf(
 			"the artifact failure was not reported on the diagnostic stream: %q",

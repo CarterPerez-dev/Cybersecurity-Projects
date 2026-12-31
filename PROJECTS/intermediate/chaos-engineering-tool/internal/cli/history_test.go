@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// history_test.go
+/*
+©AngelaMos | 2026
+history_test.go
+
+Test that one broken run does not hide the others from `khaos runs`
+
+Three runs are saved, and the second one loses its record, its events, or both.
+With one of them gone the command names that run on stderr and ends with an
+error. Without both it is only a directory, and khaos skips it.
+
+Tests:
+  TestARunThatCannotBeReadHidesNoOtherRun - the other two are always listed
+
+Connects to:
+  history.go - the code under test
+  emit_test.go - has emitted(), the run that is saved three times
+*/
 
 package cli
 
@@ -12,8 +27,6 @@ import (
 	"github.com/CarterPerez-dev/khaos/internal/record"
 )
 
-// A run that is killed while it saves leaves its events and no record, and a
-// directory somebody names can hold more than runs.
 func TestARunThatCannotBeReadHidesNoOtherRun(t *testing.T) {
 	result, definition := emitted(t)
 	save := func(t *testing.T, dir, id string) {

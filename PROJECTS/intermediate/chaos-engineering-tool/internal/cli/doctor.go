@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// doctor.go
+/*
+©AngelaMos | 2026
+doctor.go
+
+The doctor command, which shows what is wrong with the setup and how to fix it
+
+The checks themselves are in dockerx. This file prints a row for each of them,
+with the fix below it if there is one. A check that could not run is shown as
+skipped. A single failed check makes the command end with code 1.
+
+Connects to:
+  root.go - adds the command
+  doctor.go (dockerx) - Diagnose() runs the checks
+  render.go - pads the names of the checks into a column
+*/
 
 package cli
 

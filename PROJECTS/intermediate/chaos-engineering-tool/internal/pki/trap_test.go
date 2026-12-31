@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// trap_test.go
+/*
+©AngelaMos | 2026
+trap_test.go
+
+Tests for the smallest and the largest key that WeakKey can have
+
+crypto/rsa decides about the smallest one. One test asks it, so a change in Go
+shows up here and not in the middle of a run.
+
+Tests:
+  Keys below 1024 bits and from 2048 bits on are refused, with both limits
+  crypto/rsa generates a key of 1024 bits, and none that is one bit smaller
+
+Connects to:
+  trap.go, catalog.go - have Validate() and the limits
+*/
 
 package pki
 
@@ -29,9 +43,6 @@ func TestWeakKeyRefusesASizeCryptoRSAWillNotGenerate(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(strconv.Itoa(c.bits), func(t *testing.T) {
-			// Host is set on EVERY case, including the refused ones. Validate
-			// also refuses a missing host, so a trap without one is rejected
-			// either way and the bits check would be alibied by it.
 			err := Trap{
 				Kind: WeakKey,
 				Bits: c.bits,
@@ -59,11 +70,6 @@ func TestWeakKeyRefusesASizeCryptoRSAWillNotGenerate(t *testing.T) {
 	}
 }
 
-// The differential that keeps MinimumBits honest. Validate restating a number
-// proves nothing; what matters is that crypto/rsa agrees, so every size
-// Validate ACCEPTS has to generate and every size it refuses for being too
-// small has to fail. If Go moves its floor, this fails here rather than at arm
-// time in front of an operator.
 func TestValidateAgreesWithCryptoRSAAboutTheFloor(t *testing.T) {
 	generates := func(bits int) bool {
 		_, err := rsa.GenerateKey(rand.Reader, bits)

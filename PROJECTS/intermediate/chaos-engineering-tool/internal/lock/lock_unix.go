@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// lock_unix.go
+/*
+©AngelaMos | 2026
+lock_unix.go
+
+File locks that keep two khaos processes out of each other's way
+
+There is one for the whole instance, one for each fault while khaos applies or
+reverts it, one for the journal and one for settling what is in it. The kernel
+frees a lock when its process dies. Release() leaves the file in place, and only
+Discard() deletes it. A lock on a deleted file keeps nobody out, so Acquire()
+starts over if the file that it locked is no longer the one at its path.
+
+Key exports:
+  Acquire, AcquireContext - Take a lock now, or try every 20ms until ctx ends
+  Discard - Deletes a lock file that nobody needs any more
+  ErrHeld, ErrUnsupported - Somebody has it, or the filesystem cannot lock
+
+Connects to:
+  workspace.go, shell.go - take the lock of the instance, or see if it is free
+  session.go (run), reclaim.go (run) - lock a fault, or the settling of faults
+  journal.go - takes one for every read and write
+*/
 
 package lock
 
@@ -96,9 +116,6 @@ func Acquire(path string) (*Lock, error) {
 	}
 }
 
-// claim locks an open file, and then looks whether it is still the one at its
-// path. A file that was discarded in between can be locked and excludes nobody:
-// the next process makes a new one there.
 func claim(file *os.File, path string) error {
 	if err := unix.Flock(
 		fd(file),
@@ -124,9 +141,6 @@ func claim(file *os.File, path string) error {
 	return nil
 }
 
-// Discard deletes a lock file that nobody will need again. It holds the lock
-// while it does, so the file is never taken from under somebody, and a process
-// that had already opened it finds out in claim.
 func Discard(path string) error {
 	//nolint:gosec // khaos's own state dir, from statedir.Paths
 	file, err := os.OpenFile(path, os.O_RDWR, fileMode)
@@ -157,8 +171,6 @@ func (l *Lock) Release() error {
 	return l.file.Close()
 }
 
-// fd narrows a descriptor for the flock wrapper, which wants an int. RLIMIT_NOFILE
-// bounds it far below MaxInt, so the conversion cannot overflow.
 func fd(file *os.File) int {
 	return int(file.Fd()) //nolint:gosec // bounded by RLIMIT_NOFILE
 }

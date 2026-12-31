@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// cleanup_test.go
+/*
+©AngelaMos | 2026
+cleanup_test.go
+
+Tests that a run reverts its fault even if it panics or is cancelled
+
+Tests:
+  A panic during a stage reverts the fault once and is not swallowed
+  A rollback goes on after the run was cancelled, but not past its time limit
+  A run that is cancelled while it confirms the fault ends as interrupted
+
+Connects to:
+  engine.go - has recoverFault() and rollback(), the code under test
+  engine_test.go - has scriptedProbe, scriptedInjector and spec()
+  clock_test.go - has the clock that skips the waiting
+*/
 
 package experiment
 

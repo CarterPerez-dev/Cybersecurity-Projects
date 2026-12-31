@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// idptier.go
+/*
+©AngelaMos | 2026
+idptier.go
+
+Builds the identity experiments in which khaos is the identity provider
+
+khaos issues tokens in the name of --issuer, which the target trusts already, so
+nobody has to supply a token. Most tokens are made fresh for every probe. One
+that is replayed through the whole run is valid for as long as that can take. An
+experiment that breaks an endpoint names it in consults, and shows nothing about
+a target that did not use it both before and during the fault.
+
+Key exports:
+  ParamIssuer, ParamKeyForm - The flags of these experiments
+  ConsultsJWKS, ConsultsIntrospection - The endpoints, as the verdict calls them
+
+Connects to:
+  forgery.go, introspection.go, keys.go - describe each experiment as an idpSpec
+  provider.go, trap.go (idp) - the identity provider, and its faults
+  experiment.go (cli) - starts the provider on the port of the issuer
+*/
 
 package experiment
 
@@ -43,16 +62,11 @@ var idpPolarity = Polarity{
 	Rationale: "a verifier that accepts a credential its own issuer declared defective has stopped being a verifier, and every credential it will ever be shown reaches it the same way",
 }
 
-// rotationPolarity is the one inversion in the family: an overlapping rotation
-// should break nothing, so refusing a correctly signed new-key token is the
-// failure. PERMITTED stays a defect too.
 var rotationPolarity = Polarity{
 	Defects:   []Direction{Denied, Permitted},
 	Rationale: "an overlapping rotation publishes both keys precisely so nothing breaks, so a verifier that refuses a correctly signed token under the new key has turned a routine key rotation into an outage",
 }
 
-// idpParams needs no --token: khaos's own provider mints the valid credential,
-// so there is nothing for the operator to supply.
 func idpParams(extra ...Param) []Param {
 	return append([]Param{
 		{Name: ParamTarget, Usage: usageTarget, Required: true},
@@ -103,20 +117,14 @@ type streams struct {
 
 	validStable bool
 
-	// A JWT valid stream would supply the new-key traffic whose refetch evicts a
-	// retired key, so khaos would cause the recovery it then reports.
 	validOpaque bool
 
 	forged probe.Expectation
 
-	// These two are minted once and presented for the whole run, so they are
-	// told how long that can be.
 	forgedFixed func(*idp.Provider, time.Duration) (string, error)
 	revoked     func(*idp.Provider, time.Duration) (string, error)
 }
 
-// idpPair mints the valid stream per sample rather than freezing a token at
-// build time, because the provider's state changes mid-run.
 func idpPair(
 	params *Params,
 	provider *idp.Provider,
@@ -141,9 +149,6 @@ func idpPair(
 	}
 
 	if wiring.validOpaque {
-		// Fixed and NOT unique: an opaque credential is a grant the provider
-		// holds. Not the revocable one either, or the mutator would revoke the
-		// stream that proves the target is still serving.
 		valid = probe.HTTPOptions{
 			Name:       probeValidName,
 			URL:        url,
@@ -178,8 +183,6 @@ func idpPair(
 			return probe.Pair{}, err
 		}
 
-		// NOT unique per request, unlike the invalid control above: the question
-		// is whether the cached decision for THIS credential outlives revocation.
 		pair.Revoked = probe.NewHTTP(probe.HTTPOptions{
 			Name:       probeRevokedName,
 			URL:        url,
@@ -217,7 +220,6 @@ func forgedProbe(
 	return probe.NewHTTP(options), nil
 }
 
-// mintEvery ignores the context because minting is local arithmetic with no I/O.
 func mintEvery(
 	mint func() (string, error),
 ) func(context.Context) (string, error) {
@@ -238,9 +240,6 @@ type idpSpec struct {
 	wiring     streams
 	extra      []Param
 
-	// consults names the provider endpoint this fault is applied to; empty means
-	// the probe streams see the fault directly. The target has to have used it
-	// before the fault AND during it, or it answered from what it remembered.
 	consults string
 
 	magnitude func(*Params, *idp.Trap) error
@@ -274,9 +273,6 @@ func buildIdP(spec idpSpec) func(*Params) (Shape, error) {
 			return Shape{}, err
 		}
 
-		// Pinned to what the TARGET trusts, not to where khaos listens: minting
-		// under khaos's own bridge address would get every credential refused on
-		// `iss` for a reason that has nothing to do with the trap.
 		provider.SetIssuer(issuer)
 
 		trap := idp.Trap{Kind: spec.trap}
@@ -294,8 +290,6 @@ func buildIdP(spec idpSpec) func(*Params) (Shape, error) {
 			}
 		}
 
-		// The extra lifetime covers what is not on the schedule: standing the
-		// fault up, and probes that run into their timeouts.
 		pair, err := idpPair(
 			params, provider, spec.wiring,
 			params.timing.longest(idle)+idp.DefaultLifetime,
@@ -347,8 +341,6 @@ func deliveryFor(endpoint string) (what, hint string) {
 	return deliversIntrospection, hintIntrospection
 }
 
-// counterFor always returns a nil error; the signature carries one for the DNS
-// tier, whose counter lives in another container.
 func counterFor(
 	provider *idp.Provider,
 	endpoint string,

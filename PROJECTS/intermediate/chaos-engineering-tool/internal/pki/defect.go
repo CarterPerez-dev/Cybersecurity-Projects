@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// defect.go
+/*
+©AngelaMos | 2026
+defect.go
+
+Builds the chain for every fault, with one thing wrong in it
+
+Each chain starts from an honest leaf. With two things wrong, nobody could tell
+which one a client noticed. The honest leaf names the CRL and the OCSP responder
+as well, so khaos sees before the fault whether a client asks there. UntrustedCA
+and CASwap build the same chain, and only CASwap makes the target trust it.
+
+Connects to:
+  authority.go - calls build(), and hands out another root for CASwap
+  issuers.go, mint.go - have the CAs, and sign the leaf
+  revocation.go - makes the staple, the CRL and the OCSP answer
+  observe.go - calls build() for an honest chain to compare with
+  trap.go, catalog.go - have the faults and their values
+*/
 
 package pki
 
@@ -11,8 +27,6 @@ import (
 	"golang.org/x/crypto/ocsp"
 )
 
-// Every trap starts from the HONEST leaf template and corrupts exactly one
-// property of it, because a certificate wrong twice isolates neither check.
 func (a *Authority) build(trap Trap) (*Chain, error) {
 	now := a.clock()
 
@@ -26,8 +40,6 @@ func (a *Authority) build(trap Trap) (*Chain, error) {
 		return nil, err
 	}
 
-	// staple decides per kind, and some deliberately staple nothing. For
-	// StapleAbsent the baseline has to staple, or the fault changes nothing.
 	if chain, err = a.staple(trap, chain, now); err != nil {
 		return nil, err
 	}
@@ -113,8 +125,6 @@ func (a *Authority) honest(host string, now time.Time) (*Chain, error) {
 	return a.assemble(template, a.inter, a.root.cert, StrongBits, true)
 }
 
-// The honest leaf names both revocation endpoints too, or "the target queried
-// OCSP" would be true only when khaos was already attacking it.
 func (a *Authority) leaf(
 	host string,
 	now time.Time,
@@ -133,7 +143,6 @@ func (a *Authority) leaf(
 	return template, nil
 }
 
-// presentChain is the entire MissingIntermediate fault.
 func (a *Authority) assemble(
 	template *x509.Certificate,
 	issuer *pair,
@@ -185,7 +194,6 @@ func (a *Authority) buildValidity(
 
 	switch trap.Kind {
 	case LeafExpired:
-		// NotBefore moves with NotAfter, so it is expired and nothing else.
 		template.NotBefore = now.Add(-window - DefaultWindow)
 		template.NotAfter = now.Add(-window)
 
@@ -194,13 +202,11 @@ func (a *Authority) buildValidity(
 		template.NotAfter = now.Add(window).AddDate(0, 0, DefaultLeafDays)
 
 	default:
-		// Every other kind leaves the validity window honest.
 	}
 
 	return a.assemble(template, a.inter, a.root.cert, StrongBits, true)
 }
 
-// The leaf is deliberately blameless, so leaf-expiry monitoring sees nothing.
 func (a *Authority) underExpiredCA(
 	host string,
 	now time.Time,
@@ -250,9 +256,6 @@ func (a *Authority) buildIdentity(
 		template.Subject = pkix.Name{CommonName: foreignHost}
 
 	case CommonNameOnly:
-		// Go removed the CommonName fallback, so this is not a plain mismatch.
-		// A client that kept it uses it only without a SAN extension, and one
-		// entry left in either list writes that extension.
 		template.DNSNames = nil
 		template.IPAddresses = nil
 		template.Subject = pkix.Name{CommonName: host}
@@ -264,7 +267,6 @@ func (a *Authority) buildIdentity(
 		}
 
 	default:
-		// Every other kind leaves the identity fields honest.
 	}
 
 	return a.assemble(template, a.inter, a.root.cert, StrongBits, true)
@@ -322,8 +324,6 @@ func (a *Authority) under(
 	return a.assemble(template, issuer, a.root.cert, StrongBits, true)
 }
 
-// BOTH intermediates are presented. With only the lower one the client cannot
-// reach the root, and Go reports an unknown authority instead.
 func (a *Authority) overDeep(
 	template *x509.Certificate,
 ) (*Chain, error) {
@@ -347,8 +347,6 @@ func (a *Authority) overDeep(
 func (a *Authority) selfSigned(
 	template *x509.Certificate,
 ) (*Chain, error) {
-	// CertSign because Go refuses to let a non-CA sign anything, itself
-	// included. CRLSign because this leaf is its own issuer and signs its CRL.
 	template.IsCA = true
 	template.BasicConstraintsValid = true
 	template.KeyUsage |= x509.KeyUsageCertSign | x509.KeyUsageCRLSign
@@ -391,11 +389,9 @@ func (a *Authority) buildAlgorithm(
 		template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 
 	case EKUConstrainedIntermediate:
-		// The LEAF is blameless; the constraint is on the CA above it.
 		return a.under(a.clientAuthOnlyCA, template)
 
 	default:
-		// Every other kind leaves the signature algorithm honest.
 	}
 
 	return a.assemble(template, a.inter, a.root.cert, StrongBits, true)
@@ -423,12 +419,9 @@ func (a *Authority) buildPolicy(
 	}
 
 	if trap.Kind == KeyUsageWithoutDigitalSignature {
-		// Verify enforces EXTENDED key usage down the chain and never looks at
-		// the basic KeyUsage bits RFC 5280 requires of a TLS leaf.
 		template.KeyUsage = x509.KeyUsageCRLSign
 	}
 
-	// bits, not StrongBits, or WeakKey arms and serves a strong key.
 	return a.assemble(template, a.inter, a.root.cert, bits, true)
 }
 

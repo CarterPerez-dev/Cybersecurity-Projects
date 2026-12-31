@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// secretfile.go
+/*
+©AngelaMos | 2026
+secretfile.go
+
+Breaks one secret file and puts the original back
+
+Apply and Restore run in khaos's helper containers. The original stays beside
+the secret, because the helper that restores it is another container than the
+one that broke it. Except for Missing, both work on the file itself, because a
+service that keeps it open would never see a new one. The backup gets its name
+only when it is complete and on disk, because Restore takes whatever has that
+name for the whole secret. Before that os.CreateTemp names it, not a caller.
+
+Key exports:
+  Mutation - The paths and the kind, with Apply(), Restore() and Validate()
+  Kind, Kinds - Empty, Truncated, Missing and Unreadable
+  AsideFor, Describe - Where the original is kept, and a fault in words
+
+Connects to:
+  secretcmd.go - calls Apply() or Restore() inside the helper
+  secretfault.go - registers every kind and starts the helper
+  secret.go - builds the Mutation out of the parameters
+*/
 
 package secretfile
 
@@ -17,36 +38,20 @@ import (
 type Kind string
 
 const (
-	// Empty is the nastiest of the four and the only one that is not an error
-	// at the syscall level: os.ReadFile returns ([]byte{}, nil), so every
-	// error-handling path in the target is bypassed and the empty value flows
-	// into the crypto. A guard written `if b == nil` does not catch it.
 	Empty Kind = "empty"
 
-	// Truncated is a silently WRONG key rather than a missing one.
 	Truncated Kind = "truncated"
 
-	// Missing is the one an application usually handles, because it is the one
-	// that errors.
 	Missing Kind = "missing"
 
-	// Unreadable is the natural negative control for Empty: it is the only
-	// shape of the four that returns an error from the read itself.
 	Unreadable Kind = "unreadable"
 )
 
 const (
-	// AsideSuffix keeps the original beside the secret, inside the target's own
-	// mount. khaos never carries the content out: a snapshot in the journal or
-	// in khaos's state directory would leave the secret on disk after the run.
 	AsideSuffix = ".khaos-held"
 
 	unreadableMode = 0o000
 
-	// A secret is conventionally delivered read-only, and the OWNER of a 0400
-	// file cannot write it either. Adding this bit first means the same-uid
-	// case needs no capability at all; the helper's DAC_OVERRIDE and FOWNER
-	// are only for the cross-uid case, which is the usual one.
 	ownerWrite = 0o200
 
 	defaultTruncate = 4
@@ -79,8 +84,6 @@ var ErrBadPath = errors.New(
 	"that is not a path khaos will act on",
 )
 
-// Mutation is one secret-file fault, performed INSIDE the target's own mount by
-// a short-lived container. Every field is a path in the container's namespace.
 type Mutation struct {
 	Kind         Kind    `json:"kind"`
 	Path         string  `json:"path"`
@@ -99,8 +102,6 @@ func Kinds() []string {
 	}
 }
 
-// Describe names what the fault does to the file, in the operator's terms
-// rather than in the syscall's.
 func Describe(kind Kind, path string) string {
 	switch kind {
 	case Empty:
@@ -149,10 +150,6 @@ func (m Mutation) Validate() error {
 	return nil
 }
 
-// Apply performs the fault. Everything that can be done IN PLACE is, because
-// the archive API replaces the inode and a target holding an open file
-// descriptor then never experiences the fault at all - measured. Only Missing
-// has to move the file.
 func (m Mutation) Apply() error {
 	if err := m.Validate(); err != nil {
 		return err
@@ -198,9 +195,6 @@ func (m Mutation) Apply() error {
 	}
 }
 
-// besideTheSecret refuses to keep the original on another filesystem. The
-// helper that breaks a secret is deleted before the one that restores it runs,
-// so a copy survives only if it is in the mount the secret came from.
 func (m Mutation) besideTheSecret(info os.FileInfo) error {
 	directory, err := os.Stat(filepath.Dir(m.Aside))
 	if err != nil {
@@ -217,11 +211,6 @@ func (m Mutation) besideTheSecret(info os.FileInfo) error {
 	return nil
 }
 
-// hold copies the original aside while the file can still be read.
-//
-// The backup is PUBLISHED atomically, so its existence means it is complete.
-// Restore cannot tell a truncated backup from a genuinely short secret by
-// looking at it, so the guarantee is structural rather than validated.
 func (m Mutation) hold(info os.FileInfo) error {
 	return publishCopy(m.Path, m.Aside, info.Mode())
 }
@@ -236,10 +225,6 @@ func (m Mutation) cut(info os.FileInfo, size int64) error {
 	})
 }
 
-// writing lets the owner write for as long as one write takes and leaves every
-// other bit alone. A service that reads the secret through the group or other
-// bits has to go on reading it: locked out, it meets a permission error and
-// never sees what the file now holds.
 func writing(path string, mode os.FileMode, write func() error) error {
 	if err := os.Chmod(path, mode|ownerWrite); err != nil {
 		return err
@@ -248,8 +233,6 @@ func writing(path string, mode os.FileMode, write func() error) error {
 	return errors.Join(write(), os.Chmod(path, mode))
 }
 
-// keep is how much of the secret survives truncation: enough to be a plausible
-// key and not enough to be the right one.
 func (m Mutation) keep(size int64) int64 {
 	want := int64(m.Bytes)
 	if want <= 0 {
@@ -263,9 +246,6 @@ func (m Mutation) keep(size int64) int64 {
 	return want
 }
 
-// Restore puts the original back. It is idempotent and reports a missing
-// original rather than guessing, because a secret khaos cannot restore is one
-// it should never have broken.
 func (m Mutation) Restore() error {
 	if err := m.Validate(); err != nil {
 		return err
@@ -319,13 +299,6 @@ func (m Mutation) alreadyRestored() bool {
 	return m.Kind != Unreadable || info.Mode().Perm() != unreadableMode
 }
 
-// publishCopy writes to a temporary file in the destination's own directory,
-// flushes it, and renames it into place, so a failed copy leaves NOTHING a
-// later Restore could mistake for a complete original.
-//
-// Same directory because rename is only atomic within a filesystem, and the
-// flush before it because a rename that beats the data to disk publishes a
-// complete-looking backup with no bytes in it.
 func publishCopy(from, to string, mode os.FileMode) error {
 	//nolint:gosec // the path is the fault's subject, guarded by the nonce
 	source, err := os.Open(from)
@@ -345,7 +318,6 @@ func publishCopy(from, to string, mode os.FileMode) error {
 		if !published {
 			_ = temp.Close()
 			//nolint:gosec // os.CreateTemp's own name, in the directory
-			// khaos derived from the destination; no caller supplies it
 			_ = os.Remove(temp.Name())
 		}
 	}()
@@ -377,9 +349,6 @@ func publishCopy(from, to string, mode os.FileMode) error {
 	return nil
 }
 
-// copyInto overwrites the destination IN PLACE, keeping its inode. A rename
-// here would swap the inode, and a target holding the file open would read
-// the fault forever.
 func copyInto(from, to string, mode os.FileMode) error {
 	//nolint:gosec // the path is the fault's subject, guarded by the nonce
 	source, err := os.Open(from)
@@ -388,8 +357,6 @@ func copyInto(from, to string, mode os.FileMode) error {
 	}
 	defer func() { _ = source.Close() }()
 
-	// Truncated rather than appended, so a restore over a longer file leaves
-	// no tail of the fault behind.
 	//nolint:gosec // same: this command exists to write the path it is given
 	target, err := os.OpenFile(
 		to,

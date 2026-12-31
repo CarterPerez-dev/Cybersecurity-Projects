@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// record.go
+/*
+©AngelaMos | 2026
+record.go
+
+The shape of run.json, and how the result of a run gets into it
+
+JUnit, the metrics and the JSON on stdout are all made from this record. Of()
+copies the fields one by one, so anything new in a Result or a Verdict has to be
+added here before a file can have it, and so has a new window, in Phases(). One
+that was never measured is left out, because zeros would look like a result.
+Version goes up when the shape changes, and Read() takes the older ones too.
+
+Key exports:
+  Record, Of - Everything in run.json, and the function that fills it
+  Phase, Phases - The windows of a run, and what the files call them
+  Version, RecordFile, EventsFile - The version of the shape, and the two files
+
+Connects to:
+  verdict.go, experiment.go (experiment) - have the Observation and the Result
+  sample.go - counts the outcomes of a window
+  write.go, read.go, junit.go, metrics.go - save, read and convert a record
+  emit.go - calls Of() at the end of a run
+*/
 
 package record
 
@@ -11,20 +32,11 @@ import (
 )
 
 const (
-	// Version is the record's own schema version, independent of khaos's. A
-	// consumer that parses this file needs to know when its shape changed,
-	// and the binary's version moves for reasons that do not touch it.
 	Version = 2
 
-	// EventsFile sits beside the record rather than inside it. A sixty-second
-	// run at 300ms over four streams is roughly 800 observations: embedded
-	// they make the record impossible to read or paste into a ticket, and
-	// discarded they make the verdict unauditable.
 	RecordFile = "run.json"
 	EventsFile = "events.jsonl"
 
-	// RFC 3339 with nanoseconds, so events at a 300ms interval sort
-	// lexicographically as well as chronologically.
 	timeLayout = time.RFC3339Nano
 )
 
@@ -46,14 +58,9 @@ type Record struct {
 
 	Verdict Verdict `json:"verdict"`
 
-	// Exit is what khaos returned to the shell, in the record, because the
-	// exit code is the only part of a run most CI ever sees and a record that
-	// cannot explain it is not a record of the run.
 	Exit           Exit     `json:"exit"`
 	ArtifactErrors []string `json:"artifact_errors,omitempty"`
 
-	// Events names the file beside this one and the hash of its bytes, so a
-	// record cannot be silently separated from the observations it summarises.
 	Events *Events `json:"events,omitempty"`
 }
 
@@ -62,9 +69,6 @@ type Experiment struct {
 	Family     string `json:"family"`
 	Hypothesis string `json:"hypothesis"`
 
-	// Defects is the directions THIS experiment declares a defect, which is
-	// what makes the verdict's direction readable: the same direction is a
-	// finding for one control and correct for another.
 	Defects   []string `json:"declared_defects"`
 	Rationale string   `json:"polarity_rationale,omitempty"`
 }
@@ -73,9 +77,6 @@ type Fault struct {
 	Kind   string `json:"kind"`
 	Target string `json:"target"`
 
-	// Confirmed is REQUIRED for any verdict khaos will stand behind: an
-	// injection the API accepted is not a fault that took effect, and a run
-	// measuring no fault at all reads as a pass.
 	Confirmed bool   `json:"confirmed"`
 	Method    string `json:"confirm_method,omitempty"`
 
@@ -84,8 +85,6 @@ type Fault struct {
 	RollbackFailed bool `json:"rollback_failed"`
 }
 
-// Window is one measurement window, aggregated. The raw per-observation data
-// is in the events file.
 type Window struct {
 	Paired   int               `json:"paired"`
 	Requests int               `json:"requests"`
@@ -120,8 +119,6 @@ type Events struct {
 	Count  int    `json:"count"`
 }
 
-// Of projects a finished run onto the record. It is the ONE place the shape
-// is decided, so the stdout form and the files cannot drift from each other.
 func Of(
 	version string,
 	result experiment.Result,
@@ -186,16 +183,11 @@ func warnings(from []experiment.Warning) []string {
 	return out
 }
 
-// Phase is one measured window under the name the record calls it by.
 type Phase struct {
 	Name   string
 	Window probe.Window
 }
 
-// Phases is the ONE enumeration of the measured windows, in the order the
-// engine measures them. Both serializers read it, so a phase added to the
-// engine cannot go missing from one of them and leave a verdict resting on
-// observations the record does not carry.
 func Phases(observation experiment.Observation) []Phase {
 	return []Phase{
 		{"baseline", observation.Baseline},
@@ -206,9 +198,6 @@ func Phases(observation experiment.Observation) []Phase {
 	}
 }
 
-// windows omits a window that was never measured rather than recording it as
-// zero: "khaos did not get here" and "khaos measured nothing here" are
-// different facts, and a reader cannot tell them apart from a zero.
 func windows(observation experiment.Observation) map[string]Window {
 	out := map[string]Window{}
 

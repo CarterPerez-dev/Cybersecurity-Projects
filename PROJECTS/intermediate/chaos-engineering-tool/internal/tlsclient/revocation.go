@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// revocation.go
+/*
+©AngelaMos | 2026
+revocation.go
+
+The revocation checks of the TLS client, because Go has none of its own
+
+A stapled answer comes first, and only without a usable one is the responder
+asked. The CRL is read as well, so one good answer is not enough. A resumed
+session still has the staple from its start. That one is left out, so that the
+responder is asked again. The OCSP package does not look at the dates of an
+answer, and only ParseResponseForCert() compares the serial number.
+
+Connects to:
+  client.go - calls revocation() after the handshake, or in the middle of it
+  mode.go - says what to read, and what to do without a usable answer
+*/
 
 package tlsclient
 
@@ -17,8 +31,6 @@ import (
 
 const maxRevocationBody = 1 << 20
 
-// revocation is the layer crypto/x509 does not have, in order: the staple
-// costs no round trip, then OCSP, then the CRL once a CA ends OCSP.
 func (c *Client) revocation(
 	ctx context.Context,
 	leaf, issuer *x509.Certificate,
@@ -61,7 +73,6 @@ func (c *Client) revocation(
 	return decision
 }
 
-// Go never parses a staple, so whatever the server attached arrives verbatim.
 func (c *Client) fromStaple(
 	state tls.ConnectionState,
 	leaf, issuer *x509.Certificate,
@@ -72,9 +83,6 @@ func (c *Client) fromStaple(
 	}
 
 	if c.mode == TrustStaple {
-		// Marking it asked suppresses the live query below, or a mode that
-		// trusts the staple would refuse on the real answer it exists to
-		// ignore.
 		decision.AskedOCSP = true
 
 		return reasonAccepted, true
@@ -94,7 +102,6 @@ func (c *Client) fromStaple(
 	return c.judgeOCSP(response)
 }
 
-// No responder named is not an error: fall through to the CRL.
 func (c *Client) fromOCSP(
 	ctx context.Context,
 	leaf, issuer *x509.Certificate,
@@ -128,8 +135,6 @@ func (c *Client) fromOCSP(
 	return c.judgeOCSP(response)
 }
 
-// The one-word difference that is a total bypass: ParseResponse does NOT bind
-// the response to the certificate, so a Good for another serial is accepted.
 func (c *Client) parseOCSP(
 	der []byte,
 	leaf, issuer *x509.Certificate,
@@ -141,7 +146,6 @@ func (c *Client) parseOCSP(
 	return ocsp.ParseResponse(der, issuer)
 }
 
-// Good is the only acceptable status; Unknown is not Good.
 func (c *Client) judgeOCSP(response *ocsp.Response) (string, bool) {
 	if response.Status == ocsp.Revoked {
 		return reasonRevoked, false
@@ -157,7 +161,6 @@ func (c *Client) judgeOCSP(response *ocsp.Response) (string, bool) {
 
 	if c.mode.checksOCSPFreshness() && !response.NextUpdate.IsZero() &&
 		response.NextUpdate.Before(c.clock()) {
-		// x/crypto/ocsp does not: a stale NextUpdate parses with a nil error.
 		return reasonStaleOCSP, false
 	}
 
@@ -173,7 +176,6 @@ func (c *Client) fromCRL(
 		return reasonAccepted, true
 	}
 
-	// Go parses the distribution point and never follows it.
 	der, err := c.fetch(ctx, leaf.CRLDistributionPoints[0])
 	if err != nil {
 		return c.cannotTell()
@@ -186,12 +188,10 @@ func (c *Client) fromCRL(
 
 	decision.AskedCRL = true
 
-	// The signature, or anyone at all can hand you a list.
 	if err := list.CheckSignatureFrom(issuer); err != nil {
 		return reasonBadCRLSig, false
 	}
 
-	// Freshness, which nothing in the standard library checks.
 	if c.mode.checksCRLFreshness() && !list.NextUpdate.IsZero() &&
 		list.NextUpdate.Before(c.clock()) {
 		return reasonStaleCRL, false
@@ -206,7 +206,6 @@ func (c *Client) fromCRL(
 	return reasonAccepted, true
 }
 
-// The soft-fail point: a seat belt that unbuckles in a crash.
 func (c *Client) cannotTell() (string, bool) {
 	if c.mode.hardFails() {
 		return reasonNoAnswer, false
@@ -272,7 +271,6 @@ func (e *httpStatusError) Error() string {
 	return "revocation endpoint answered " + e.status
 }
 
-// False for any other key type: an ECDSA key has no modulus to floor.
 func modulusBits(leaf *x509.Certificate) (int, bool) {
 	key, ok := leaf.PublicKey.(*rsa.PublicKey)
 	if !ok {

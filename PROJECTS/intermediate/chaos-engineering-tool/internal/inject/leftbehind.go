@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// leftbehind.go
+/*
+©AngelaMos | 2026
+leftbehind.go
+
+Says what stays changed at a target when nobody reverts a fault
+
+`khaos reclaim --forget` settles a fault without undoing it and prints this. The
+text comes from the journal alone, because the container or the database may be
+gone by then. The journal does not say how far an interrupted fault got, so most
+of the texts say what may have happened. For a fault that ends together with
+khaos the text is empty.
+
+Connects to:
+  registry.go, credfault.go, envfault.go and others - have the payloads it reads
+  reclaim.go (cli) - prints the text
+*/
 
 package inject
 
@@ -26,10 +40,6 @@ const (
 	networkSep = ", "
 )
 
-// LeftBehind names what stays changed when nobody reverts a record, for the
-// faults that outlive khaos. It reads only the journal, because by then there
-// may be nothing else left to ask, and the journal does not say how far a fault
-// got that was interrupted.
 func LeftBehind(record journal.Record) string {
 	target := record.TargetName
 

@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// fault.go
+/*
+©AngelaMos | 2026
+fault.go
+
+The faults of the proxy, and what each of them needs
+
+Hang, Reset and EOF cut the target off, while the other three change how the
+answer arrives. Nobody can arm PassThrough. It is the proxy without a fault, and
+the baseline is measured through it. Latency holds back every chunk in both
+directions, so the first byte of an answer is late by at least twice the delay.
+
+Key exports:
+  Kind, Fault - The name of a fault, and a fault with its delay or byte count
+  Kinds, ParseKind - The faults that can be armed, and a check for a name
+  ErrUnknownKind, ErrFaultIncomplete - What Validate() returns
+
+Connects to:
+  proxy.go - Arm() asks Validate(), and handle() asks Severs() what to do
+  proxyfault.go - registers every kind as a fault
+  network.go - turns --delay and --bytes into a Fault
+*/
 
 package proxy
 
@@ -14,29 +33,18 @@ import (
 type Kind string
 
 const (
-	// A real mode rather than the absence of one, because the baseline is
-	// measured through the proxy as well.
 	PassThrough Kind = "pass-through"
 
-	// Accepts and never answers. A refused connection and a hung one hit
-	// different client branches, and the hang branch carries the bad default.
 	Hang Kind = "hang"
 
-	// RST rather than FIN, which needs SO_LINGER 0.
 	Reset Kind = "reset"
 
-	// Closes cleanly, as a stopped dependency does; even SIGKILL sends FIN.
 	EOF Kind = "eof"
 
-	// Delays both directions, for a timeout too generous rather than missing.
 	Latency Kind = "latency"
 
-	// Forwards a prefix then closes, which finds a parser treating a short read
-	// as empty-but-successful.
 	Partial Kind = "partial"
 
-	// Forwards everything, then holds the connection open, stalling a client
-	// that waits for close rather than for Content-Length.
 	SlowClose Kind = "slow-close"
 )
 
@@ -62,8 +70,6 @@ var ErrFaultIncomplete = errors.New(
 	"that proxy fault needs a parameter it was not given",
 )
 
-// Fault is the whole mutable state of an armed proxy, so reverting is
-// assigning PassThrough over it rather than undoing anything.
 type Fault struct {
 	Kind  Kind
 	Delay time.Duration
@@ -92,8 +98,6 @@ func ParseKind(name string) (Kind, error) {
 	return kind, nil
 }
 
-// Validate refuses a fault that cannot express itself: a latency with no delay
-// or a partial with no byte count is pass-through that reports as armed.
 func (f Fault) Validate() error {
 	switch f.Kind {
 	case Latency, SlowClose:
@@ -106,9 +110,6 @@ func (f Fault) Validate() error {
 		}
 	case Hang, Reset, EOF:
 	default:
-		// The whitelist is the point: naming only the parameterised kinds
-		// accepts the zero Fault and a misspelling, and an unmarshalled journal
-		// payload reaches here with no other guard.
 		return fmt.Errorf(
 			errUnknownKind,
 			ErrUnknownKind,
@@ -139,8 +140,6 @@ func (f Fault) Describe(target string) string {
 	}
 }
 
-// Severs separates the two confirmations: unreachability THROUGH the proxy, or
-// an altered stream. Neither observation can stand in for the other.
 func (f Fault) Severs() bool {
 	return f.Kind == Hang || f.Kind == Reset || f.Kind == EOF
 }

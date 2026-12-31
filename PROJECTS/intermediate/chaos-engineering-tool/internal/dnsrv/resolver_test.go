@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// resolver_test.go
+/*
+©AngelaMos | 2026
+resolver_test.go
+
+Tests for what the resolver answers, passes on, counts and refuses
+
+A client that gets an error asks again with the search domain of its container
+behind the name, so a fault has to hold for that name as well.
+
+Tests:
+  Without a fault a name has its address, and other names are passed on
+  Each fault shows in the answer, and the control name still resolves
+  After a truncated answer, TCP has the whole one or never has it
+  Queries are counted by their source, and a free port is picked for TCP first
+  A zone, an upstream or a name that cannot work is refused
+
+Connects to:
+  resolver.go, records.go - the code under test
+  helpers_test.go - starts the resolver, and the server behind it
+*/
 
 package dnsrv
 
@@ -13,10 +31,6 @@ import (
 	"github.com/miekg/dns"
 )
 
-// TestUnarmedResolverIsIndistinguishable is the baseline guard. Every
-// experiment's baseline is measured through this resolver, so an unarmed one
-// answering anything other than the honest address would void every run before
-// a fault was ever applied.
 func TestUnarmedResolverIsIndistinguishable(t *testing.T) {
 	_, client := startResolver(t)
 
@@ -47,9 +61,6 @@ func TestUnarmedResolverIsIndistinguishable(t *testing.T) {
 	}
 }
 
-// TestOutsideZoneIsForwarded proves the resolver does not break the target's
-// unrelated name resolution. A chaos resolver that NXDOMAINed everything it was
-// not authoritative for would be a dependency outage wearing a DNS fault's name.
 func TestOutsideZoneIsForwarded(t *testing.T) {
 	resolver, client := startResolver(t)
 
@@ -71,19 +82,6 @@ func TestOutsideZoneIsForwarded(t *testing.T) {
 	}
 }
 
-// TestSearchSuffixIsFaulted is the measured sharp edge, and the one most likely
-// to be lost in a refactor.
-//
-// A container's resolv.conf carries a forced `search` domain. Under a negative
-// fault the absolute query fails and the client RETRIES with the suffix
-// appended, which was observed arriving as `<name>.mynetworksettings.com.`. A
-// resolver matching only the exact name answers that retry honestly and defeats
-// its own fault, and the run reports a target that resolved its dependency
-// fine.
-//
-// The assertion is on the resolver's own FAULTED counter, not on the rcode: an
-// unmatched name is forwarded, and the test upstream answers NXDOMAIN for
-// anything it does not know.
 func TestSearchSuffixIsFaulted(t *testing.T) {
 	resolver, client := startResolver(t)
 
@@ -248,9 +246,6 @@ func TestFaultsServeWhatTheyClaim(t *testing.T) {
 
 			test.check(t, ask(t, client, testHost, udpNet))
 
-			// The control is checked on every case rather than once, because a
-			// resolver that crashed on arming would otherwise read as a fault
-			// that landed for every kind in the table.
 			if control := ask(
 				t,
 				client,
@@ -268,10 +263,6 @@ func TestFaultsServeWhatTheyClaim(t *testing.T) {
 	}
 }
 
-// TestTruncationCompletesOverTCP and its sibling are what separate the two
-// truncation faults. Both set tc over UDP, so UDP alone cannot tell them apart,
-// and the difference is the whole finding: one tests whether the client makes
-// the RFC 5966 retry, the other whether the retry is allowed off the network.
 func TestTruncationCompletesOverTCP(t *testing.T) {
 	_, client := startResolver(t)
 
@@ -306,10 +297,6 @@ func TestTruncationNoTCPNeverCompletes(t *testing.T) {
 	}
 }
 
-// TestArrivalsAreAttributedBySource guards the proof-of-arrival control. A total
-// counter is non-zero on every run, including the runs where the target never
-// used khaos's resolver at all, because khaos's own confirmation queries land in
-// it.
 func TestArrivalsAreAttributedBySource(t *testing.T) {
 	resolver, client := startResolver(t)
 
@@ -402,10 +389,6 @@ func TestResolverRefusesConfigThatCannotWork(t *testing.T) {
 	}
 }
 
-// TestArmRefusesAnOutOfZoneHost is the guard against the quietest possible
-// operator mistake: a fault aimed at a name khaos does not answer arms fine,
-// every query for it is forwarded untouched, and the run reports a clean
-// survival against a fault that was applied to nothing.
 func TestArmRefusesAnOutOfZoneHost(t *testing.T) {
 	resolver, _ := startResolver(t)
 
@@ -419,10 +402,6 @@ func TestArmRefusesAnOutOfZoneHost(t *testing.T) {
 	}
 }
 
-// TestAnEphemeralPortIsChosenInTheTCPSpace keeps the kernel choosing where most
-// ports are taken: closed connections hold on to theirs for a minute, and a port
-// that is free for UDP is then often not free for TCP. With both spaces taken,
-// the one that is asked first is the one that refuses.
 func TestAnEphemeralPortIsChosenInTheTCPSpace(t *testing.T) {
 	conn, listener, err := bindBoth(loopbackAny)
 	if err != nil {
@@ -442,9 +421,6 @@ func TestAnEphemeralPortIsChosenInTheTCPSpace(t *testing.T) {
 	}
 }
 
-// TestArmRefusesFaultingTheControl stops the confirmation oracle's positive
-// control from being the thing under fault, which would make every observation
-// self-refuting.
 func TestArmRefusesFaultingTheControl(t *testing.T) {
 	resolver, _ := startResolver(t)
 

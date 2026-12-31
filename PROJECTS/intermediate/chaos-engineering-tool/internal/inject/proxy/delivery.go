@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// delivery.go
+/*
+©AngelaMos | 2026
+delivery.go
+
+Counts how often the target itself uses the proxy
+
+A run needs this to tell whether the target met the fault at all. Only the
+addresses of the target count, so khaos's own probe does not. A target can keep
+one connection for many requests, so TargetUses also counts every read on it.
+FaultConnections counts new connections only, and starts again at zero whenever
+a fault is armed or lifted.
+
+Key exports:
+  WatchSources - Takes the addresses of the target
+  TargetUses, FaultConnections - The two counts
+
+Connects to:
+  proxy.go - counts each connection it accepts, and swap() sets the zero
+  experiment.go (cli) - wireProxyArrival() hands both counts to the engine
+*/
 
 package proxy
 

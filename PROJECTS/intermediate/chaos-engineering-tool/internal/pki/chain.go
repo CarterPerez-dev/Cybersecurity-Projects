@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// chain.go
+/*
+©AngelaMos | 2026
+chain.go
+
+A certificate chain, and everything that the authority serves along with it
+
+Issuer signed the leaf and signs its CRL. presented has what the handshake
+carries besides the leaf, because MissingIntermediate leaves the issuer out
+there. The CRL and the OCSP answer are made before anybody asks for them. crlOut
+and ocspOut say that such a request gets a closed connection and no answer.
+
+Key exports:
+  Chain - The leaf, its issuer, the root and the staple
+  TLS, CRL, OCSP - What the two servers hand out
+
+Connects to:
+  defect.go, revocation.go - fill it
+  server.go, routes.go - serve it
+  observe.go, observe_revocation.go - look for the fault in it
+*/
 
 package pki
 
@@ -9,15 +27,11 @@ import (
 	"crypto/x509"
 )
 
-// Chain is one chain as it will be PRESENTED in a handshake. Issuer is kept
-// apart from presented so a CA can be withheld from the handshake while still
-// signing the leaf and the CRL that covers it.
 type Chain struct {
 	Leaf    *x509.Certificate
 	leafDER []byte
 	leafKey crypto.Signer
 
-	// Can be empty even when the real chain has an intermediate.
 	presented [][]byte
 
 	Issuer    *x509.Certificate
@@ -25,14 +39,11 @@ type Chain struct {
 
 	Root *x509.Certificate
 
-	// Go never parses this; the application receives it verbatim.
 	Staple []byte
 
-	// Minted at ARM time, as a real CA publishes a list rather than per fetch.
 	crl  []byte
 	ocsp []byte
 
-	// An unreachable endpoint cannot be expressed in pre-minted bytes.
 	crlOut  bool
 	ocspOut bool
 }
@@ -71,7 +82,6 @@ func (c *Chain) Presented() int {
 	return len(c.presented)
 }
 
-// Supplying khaos's real intermediate here would repair MissingIntermediate.
 func (c *Chain) PresentedPool() (*x509.CertPool, error) {
 	pool := x509.NewCertPool()
 
