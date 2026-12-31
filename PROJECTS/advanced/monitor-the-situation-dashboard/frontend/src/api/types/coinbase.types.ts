@@ -1,5 +1,22 @@
+// ===================
 // ©AngelaMos | 2026
 // coinbase.types.ts
+//
+// Schemas and types for the prices from Coinbase
+//
+// The WebSocket sends one tick at a time, the snapshot has a map with the last
+// tick of every symbol. A tick has no change_pct_1h until the backend has
+// collected the prices of about an hour.
+//
+// Key exports:
+//   CoinbaseTick, CoinbasePriceMap - A single tick, and the map
+//   isValidCoinbaseTick, isValidCoinbasePriceMap - Check one and the other
+//
+// Connects to:
+//   lifecycle.ts - checks the ticks that arrive
+//   useCoinbasePrices.ts - checks the map of the snapshot
+//   prices.ts - keeps the ticks
+// ===================
 
 import { z } from 'zod'
 

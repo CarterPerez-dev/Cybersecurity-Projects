@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// repository.go
+/*
+©AngelaMos | 2026
+repository.go
+
+SQL for the alert rules, the offered defaults and the history of alerts
+
+Whoever reads, changes or deletes a single rule has to pass the ID of its
+owner, so nobody reaches the rules of somebody else. SeedDefaults gives an
+account every default rule that it has not been offered before.
+
+Key exports:
+  Repository, NewRepository - Interface of the store and its Postgres version
+  ErrRuleLimit - Returned by Create when the account has 25 rules
+
+Connects to:
+  engine.go - loads the enabled rules of all users and records alerts
+  handler.go - serves the rules and the history of one user
+  service.go (auth) - seeds the defaults through a function that main.go sets
+  database.go - DBTX runs the statements
+*/
 
 package alerts
 
@@ -171,8 +189,6 @@ func (r *repository) Delete(ctx context.Context, id, userID string) error {
 	return nil
 }
 
-// SeedDefaults runs at every login, which is how existing accounts get a new
-// default. A rule that its owner removed or renamed must not come back.
 func (r *repository) SeedDefaults(ctx context.Context, userID string) error {
 	defaults, err := json.Marshal(Defaults())
 	if err != nil {

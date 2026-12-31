@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, from the feed of USGS to rows and events
+
+The rows are in a Postgres in a container. The feeds are made up, or they are a
+recorded one in which a time, an ID or a magnitude is changed.
+
+Tests:
+  New quakes and new magnitudes are announced, each of them once
+  A quake keeps its ID when USGS prefers another one
+  Two quakes that turn out to be one are joined without an event
+  A feed that stands still fails the poll, but its quakes are announced
+  A quake that cannot be stored fails the poll and holds up no other
+
+Connects to:
+  collector.go, repo.go - the code under test
+  client.go - reads the recorded feed
+  testdb.go - starts Postgres
+*/
 
 package usgs_test
 

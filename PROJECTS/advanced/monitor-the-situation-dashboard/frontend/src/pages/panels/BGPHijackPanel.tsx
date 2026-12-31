@@ -1,5 +1,21 @@
+// ===================
 // ©AngelaMos | 2026
 // BGPHijackPanel.tsx
+//
+// Panel with the newest BGP hijacks that Cloudflare Radar reports
+//
+// Lists six of them with the network that announced the prefix, its country, the
+// provider of the prefix, the prefix and the age. A hijack that arrives while the
+// page is open flashes once. If the backend has no token for Radar, the panel
+// says so in place of the table.
+//
+// Connects to:
+//   useBgpHijackData.ts - the hijacks, newest first
+//   useCollectors.ts - whether the cfradar collector is on and up to date
+//   threat.types.ts - hijackCountry() picks the country to show
+//   Panel.tsx - frame around the table
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useEffect, useRef, useState } from 'react'
 import { useBgpHijackData, useCollectorStatus } from '@/api/hooks'

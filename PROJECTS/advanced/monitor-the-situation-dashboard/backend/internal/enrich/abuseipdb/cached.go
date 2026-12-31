@@ -1,5 +1,14 @@
-// ©AngelaMos | 2026
-// cached.go
+/*
+©AngelaMos | 2026
+cached.go
+
+AbuseIPDB client that keeps its answers in Redis for a week
+
+Connects to:
+  cached.go (enrich) - keeps the answers
+  client.go - Lookup() asks AbuseIPDB
+  main.go - creates it if there is a key, for the scan sources and the hijacks
+*/
 
 package abuseipdb
 

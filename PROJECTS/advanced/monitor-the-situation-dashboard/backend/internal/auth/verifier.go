@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// verifier.go
+/*
+©AngelaMos | 2026
+verifier.go
+
+Decides whether the access token of a request is still good
+
+After the signature and the claims it checks what the token itself cannot know:
+whether it was logged out, and whether all sessions of the account were ended
+since. The role and the tier come from the account and not from the token, so a
+change also applies to tokens that are already in use.
+
+Connects to:
+  auth.go (middleware) - Authenticator() calls it through TokenVerifier
+  jwt.go - VerifyAccessToken() checks the signature and the claims
+  service.go - IsAccessTokenBlacklisted() looks for logged out tokens in Redis
+  service.go (user) - GetByID() loads the account
+  main.go - creates it
+*/
 
 package auth
 
@@ -12,11 +28,6 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/middleware"
 )
 
-// Verifier composes JWT validation, token-version check, and JTI blacklist
-// check into a single TokenVerifier the middleware can use. This is what
-// wires the auth-service's revocation infrastructure (LogoutAll's
-// IncrementTokenVersion, Logout's RevokeAccessToken) into the request
-// path — without it, those calls were dead code.
 type Verifier struct {
 	jwt          *JWTManager
 	service      *Service
@@ -35,15 +46,6 @@ func NewVerifier(
 	}
 }
 
-// VerifyAccessToken parses the JWT, then enforces:
-//   - The user's current token_version is <= the version embedded in this
-//     token. A LogoutAll bump invalidates every previously-issued access
-//     token by raising the floor.
-//   - The token's JTI is not in the Redis blacklist (Logout adds it there
-//     to revoke a single session immediately, not just the refresh token).
-//
-// The role and the tier are not in the token. They come from the user row, so
-// a change also applies to the tokens that are already in use.
 func (v *Verifier) VerifyAccessToken(
 	ctx context.Context,
 	tokenString string,

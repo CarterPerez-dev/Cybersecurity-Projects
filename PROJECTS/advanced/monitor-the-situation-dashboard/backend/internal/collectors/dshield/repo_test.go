@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// repo_test.go
+/*
+©AngelaMos | 2026
+repo_test.go
+
+Tests for the stored DShield lists, with a Postgres in a container
+
+Tests:
+  A stored list is returned as it was
+  A second list with the same time and kind replaces the first
+  LatestByKind returns the newest list first
+
+Connects to:
+  repo.go - the code under test
+  testdb.go - starts Postgres
+*/
 
 package dshield_test
 

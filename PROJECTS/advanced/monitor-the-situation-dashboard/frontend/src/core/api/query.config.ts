@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2025
 // query.config.ts
+//
+// Settings for TanStack Query, and the query client of the app
+//
+// By default a failed query is tried again three times, but not after an error
+// that would only come back, such as a 404. If it fails while there is older
+// data, a toast says so, except for the queries of the dashboard. A failed
+// mutation shows a toast if it does not handle the error itself.
+//
+// Key exports:
+//   queryClient - The client, with the defaults for queries and mutations
+//   QUERY_STRATEGIES, QueryStrategy - When data of a kind is loaded again
+//
+// Connects to:
+//   config.ts - QUERY_CONFIG has the times
+//   errors.ts - ApiError has the code of the error and the text for the toast
+//   snapshot.ts, useFeed.ts and four more hooks - choose a strategy
+//   App.tsx - gives the client to the app
 // ===================
 
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'
@@ -57,8 +74,6 @@ const handleMutationCacheError = (
   }
 }
 
-// The dashboard polls in the background and shows a failure in its status dots.
-// A toast for every failed poll would cover a wall display during an outage.
 const QUIET = { quiet: true } as const
 
 export const QUERY_STRATEGIES = {
@@ -82,8 +97,6 @@ export const QUERY_STRATEGIES = {
     gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,
     retry: QUERY_CONFIG.RETRY.NONE,
   },
-  // Events wait while the snapshot is fetched, and the pauses between retries
-  // would count as fetching. So a failed snapshot is polled instead.
   snapshot: {
     staleTime: QUERY_CONFIG.STALE_TIME.STATIC,
     gcTime: QUERY_CONFIG.GC_TIME.DEFAULT,

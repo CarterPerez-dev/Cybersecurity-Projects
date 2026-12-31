@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// bus.go
+/*
+©AngelaMos | 2026
+bus.go
+
+Event bus between the collectors and whatever uses their events
+
+Emit puts an event into a buffer, for 512 events by default, and never waits. If
+the buffer is full, the event is dropped. Run takes out one event after the
+other and hands it to the snapshot, to the browsers and then to each subscriber.
+A subscriber that falls behind misses events without holding up the others.
+
+Key exports:
+  Bus, New, Config - Emit() for the collectors, Subscribe(), and Run()
+
+Connects to:
+  persister.go - has the interfaces to the snapshot and to the browsers
+  collectors - call Emit() through interfaces of their own
+  dispatcher.go - reads the channel from Subscribe() for the alert engine
+  main.go - creates the bus and runs it in a goroutine
+*/
 
 package bus
 
@@ -67,16 +85,10 @@ func (b *Bus) DroppedCount() uint64 {
 	return b.dropped.Load()
 }
 
-// SubscriberDroppedCount counts events dropped to channel subscribers
-// (separate from the main bus drop counter).
 func (b *Bus) SubscriberDroppedCount() uint64 {
 	return b.subDropped.Load()
 }
 
-// Subscribe returns a buffered channel that receives every event the bus
-// sees. Slow subscribers drop events rather than block the persist+
-// broadcast hot path; SubscriberDroppedCount reports total drops. Wire
-// subscribers at startup before Run() begins.
 func (b *Bus) Subscribe() <-chan events.Event {
 	b.subsMu.Lock()
 	defer b.subsMu.Unlock()

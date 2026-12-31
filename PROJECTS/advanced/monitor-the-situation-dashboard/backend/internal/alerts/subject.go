@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// subject.go
+/*
+©AngelaMos | 2026
+subject.go
+
+Picks the payload fields that say what an alert is about
+
+For each topic, key lists the fields that tell one item from another, such as
+the ID of a CVE, and line lists those that describe the item in a message.
+Alerts of a rule that have the same key share a cooldown.
+
+Connects to:
+  outbox.go - newAlert() makes the subject of an alert from key
+  message.go - summary() makes the line for a list from line
+  engine.go - cooldownKey() contains the subject
+  topic.go - defines the topics
+*/
 
 package alerts
 
@@ -16,9 +30,6 @@ const (
 	pathSeparator  = "."
 )
 
-// A topic that reports one level that keeps changing, such as space weather,
-// has no entry. All of its events are about the same thing, so they have to
-// share a cooldown.
 var subjects = map[events.Topic]struct{ key, line []string }{
 	events.TopicBGPHijack: {
 		key: []string{"id"},

@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, from the messages of Coinbase to events and bars
+
+A local server sends the messages, and again from the first one to every new
+connection. The bars are kept in memory, so the tests need no database.
+
+Tests:
+  Every price goes out, and each minute is stored as one bar
+  A bar that cannot be stored is a failure but holds up no price
+  The change over an hour needs almost an hour of prices, or the stored bars
+  A gap in the sequence numbers does not end the connection
+  A price that is missing or six minutes old is a failure and is not shown
+  A clock that is four minutes fast does no harm
+
+Connects to:
+  collector.go - the code under test
+  client_test.go - has the server and reads testdata
+  repo_test.go - has minuteBar()
+*/
 
 package coinbase_test
 
@@ -267,7 +287,6 @@ func TestCollector_KeepsTheConnectionAfterASequenceGap(t *testing.T) {
 		tickerFrame(501, "BTC-USD", "42200", now),
 	)
 
-	// Every connection to the server starts with the first price again.
 	require.Equal(t, []price{
 		{Symbol: "BTC-USD", Price: "42000"},
 		{Symbol: "BTC-USD", Price: "42100"},

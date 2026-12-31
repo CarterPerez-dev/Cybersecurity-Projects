@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector for the space weather
+
+Solar wind, magnetic field and X-rays are polled every minute, the Kp index
+every three hours, or every minute as long as there is no current one. Every
+poll sends one event with the last reading of each feed, also if some of them
+have failed. NOAA keeps serving the last file of a feed that has stopped, so
+readings that are too old make the poll fail and are left out of the event.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls the four feeds
+  Name - Name of the feed
+
+Connects to:
+  client.go - fetches the files
+  entity.go (alerts) - has the default rule for a high Kp or an X-class flare
+  main.go - creates and runs it
+*/
 
 package swpc
 
@@ -20,8 +39,6 @@ const (
 	defaultFastInterval = time.Minute
 	defaultSlowInterval = 3 * time.Hour
 
-	// The letters A to X grade the flux in this channel. NOAA lists a second
-	// one, 0.05-0.4nm, which reads far lower.
 	flareChannel = "0.1-0.8nm"
 
 	xrayBaseB = 1e-7
@@ -29,9 +46,6 @@ const (
 	xrayBaseM = 1e-5
 	xrayBaseX = 1e-4
 
-	// How old the newest reading of a working feed can be. NOAA dates a Kp
-	// value by the start of its three hours, publishes it when they are over
-	// and replaces it three hours later.
 	maxReadingAge = 30 * time.Minute
 	maxKpAge      = 7 * time.Hour
 )
@@ -70,8 +84,6 @@ type Collector struct {
 	latestMag    *MagTick
 	latestXray   *XrayTick
 
-	// Kp stays due until there is a current value. The next poll would be hours
-	// away, and until then the other feeds would hide the failure.
 	isKpDue bool
 }
 
@@ -132,7 +144,6 @@ func (c *Collector) tick(ctx context.Context) {
 			hasFailed = true
 		}
 	}
-	// An event also takes the readings off the page that have become too old.
 	if c.latestKp != nil || c.latestPlasma != nil ||
 		c.latestMag != nil || c.latestXray != nil {
 		c.emitCombined()
@@ -152,8 +163,6 @@ func (c *Collector) emitCombined() {
 	})
 }
 
-// buildPayload leaves out readings that are too old. The collector still holds
-// the last one of a feed that has stopped, and the event has the current time.
 func (c *Collector) buildPayload() map[string]any {
 	now := time.Now().UTC()
 	oldest := now.Add(-maxReadingAge - c.cfg.FastInterval)
@@ -263,8 +272,6 @@ func lastMatch[T any](rows []T, ok func(T) bool) (*T, error) {
 	return nil, fmt.Errorf("swpc: no reading in %d rows", len(rows))
 }
 
-// checkAge finds the feeds that have stopped. NOAA goes on serving the last file
-// of each, with the status 200.
 func checkAge(newest time.Time, maxAge time.Duration) error {
 	if time.Since(newest) > maxAge {
 		return fmt.Errorf("swpc: no reading since %s",

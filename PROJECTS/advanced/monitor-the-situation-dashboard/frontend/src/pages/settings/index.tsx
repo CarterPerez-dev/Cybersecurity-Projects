@@ -1,6 +1,21 @@
 // ===================
 // © AngelaMos | 2026
 // index.tsx
+//
+// Settings page for the account, the password and the alerts of a user
+//
+// Rules can be turned on and off and removed here, and missing default rules
+// restored. Alerts go to Slack, Discord or a Telegram bot. If the backend has no
+// valid encryption key, the page says so in place of the rules and channels.
+//
+// Key components:
+//   Component - The page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useUsers.ts, useAuth.ts - change the account and the password, sign out
+//   useAlerts.ts, useNotifications.ts - load and change the rules and channels
+//   notification.types.ts - checks the forms for a webhook and for a bot
+//   routers.tsx - loads the page for signed-in users
 // ===================
 
 import { useEffect, useState } from 'react'

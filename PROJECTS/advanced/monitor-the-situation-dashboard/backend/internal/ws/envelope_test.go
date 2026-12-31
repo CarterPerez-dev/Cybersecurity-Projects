@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// envelope_test.go
+/*
+©AngelaMos | 2026
+envelope_test.go
+
+Tests for the message in which an event is sent
+
+Tests:
+  The message is valid JSON with the topic, the payload and a time
+  Without a payload, data is null
+
+Connects to:
+  envelope.go - the code under test
+*/
 
 package ws_test
 

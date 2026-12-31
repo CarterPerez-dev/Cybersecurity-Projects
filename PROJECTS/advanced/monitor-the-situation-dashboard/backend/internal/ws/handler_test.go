@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Tests for the limits on WebSocket connections
+
+Tests:
+  A client is refused when it has as many connections as it may have
+  All addresses of an IPv6 /64 network share one limit, others do not
+  A connection that is closed makes room for the next one
+  Reading from a connection for which the hub has no room ends in an error
+
+Connects to:
+  handler.go, hub.go - the code under test
+*/
 
 package ws_test
 

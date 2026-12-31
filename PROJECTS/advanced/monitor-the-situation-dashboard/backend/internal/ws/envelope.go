@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// envelope.go
+/*
+©AngelaMos | 2026
+envelope.go
+
+Builds the message in which an event is sent to the browsers
+
+The message is a JSON object with the topic as ch, the payload as data and the
+time of sending as ts. The payload has to be JSON already, because it is copied
+as it is. Without one, data is null.
+
+Key exports:
+  EncodeEnvelope - Returns the message
+
+Connects to:
+  hub.go - encodes each event once for all connections
+  ws.ts - reads the message in the browser
+*/
 
 package ws
 

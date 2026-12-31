@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // useAuth.ts
+//
+// Hooks for logging in and out and for changing the password
+//
+// A login puts the user and the access token into the auth store. The refresh
+// token is in a cookie that scripts cannot read, so no hook deals with it.
+// useLogout ends the session in the browser even if its request fails.
+//
+// Key exports:
+//   useLogin, useLogout, useLogoutAll - Begin a session, end it, end all of them
+//   useCurrentUser, useChangePassword - The user's own account, and its password
+//   authQueries - Keys under which the account is cached
+//
+// Connects to:
+//   auth.store.ts - keeps the user and the access token
+//   auth.types.ts - checks the answers and has texts for the messages
+//   protected-route.tsx - loads the account with useCurrentUser()
 // ===================
 
 import {
@@ -102,7 +118,6 @@ export const useLogin = (): UseMutationResult<
 }
 
 const performLogout = async (): Promise<void> => {
-  // Refresh-token cookie is sent automatically by axios via withCredentials.
   await apiClient.post(API_ENDPOINTS.AUTH.LOGOUT, {})
 }
 

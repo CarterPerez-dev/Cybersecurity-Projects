@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// confirm.go
+/*
+©AngelaMos | 2026
+confirm.go
+
+Checks whether an outage also shows in a second signal
+
+Networks can stop answering pings while everybody is online. So the searches on
+Google or the routes have to be a tenth lower than usual as well, in the half
+hour in which the pings fell or in the hour after the fall. Usual is the median
+at the same time of day in the two weeks before, and less on a quiet day. Both
+signals arrive later than the pings, so a no can still become a yes at one of
+the next polls. learn/01-CONCEPTS.md explains the limits with real data.
+
+Connects to:
+  collector.go - readCountry() asks about every outage that is not stored yet
+  client.go - FetchReadings() returns the searches and the routes
+  signal.go - has Reading, usualSpan and middle()
+*/
 
 package ioda
 
@@ -9,26 +25,15 @@ import (
 	"time"
 )
 
-// learn/01-CONCEPTS.md explains these numbers with real data.
 const (
 	minOtherFall = 0.1
 	levelSpan    = 12 * time.Hour
 
-	// Sooner or later every signal falls by a tenth. It only says something about
-	// an outage if it happens together with the pings.
 	sameTime = time.Hour
 
-	// A reading of the searches is about a half hour that can have begun before
-	// the outage.
 	searchStep = 30 * time.Minute
 )
 
-// isConfirmed tells whether people disappeared from Google or routes from the
-// Internet when the pings fell. Networks can also just stop answering pings.
-//
-// Both signals arrive later than the pings. Until then the answer is no, and the
-// next poll asks again. It is final once the country was read with everything
-// there.
 func (c *Collector) isConfirmed(
 	ctx context.Context,
 	country string,
@@ -51,10 +56,6 @@ func (c *Collector) isConfirmed(
 	return false, nil
 }
 
-// hasFallen tells whether a signal was unusually low at some moment between from
-// and until. What is usual follows the time of day, so it is the median at the
-// same time on the days before. On a Sunday or a holiday it is less, so the hours
-// before from can lower it.
 func hasFallen(readings []Reading, from, until time.Time) bool {
 	values := make(map[time.Time]float64, len(readings))
 	before, level := []float64{}, 1.0

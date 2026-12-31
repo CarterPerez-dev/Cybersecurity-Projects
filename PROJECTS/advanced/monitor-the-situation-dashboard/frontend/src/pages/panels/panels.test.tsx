@@ -1,5 +1,26 @@
+// ===================
 // ©AngelaMos | 2026
 // panels.test.tsx
+//
+// Tests for the panels that show polled feeds, and for how fresh they look
+//
+// The panels run with their real hooks and stores. The backend is a fake that
+// answers each URL with prepared data, and the clock moves when a test moves it.
+//
+// Tests:
+//   Each panel lists the newest entry first, and the CVEs are ranked by EPSS
+//   Outages show their extent or their cause and credit the source in use
+//   The hijack panel says what it needs when its feed is off
+//   A page that stays open shows the same rows as one that was just opened
+//   A CVE from last week whose score rose today stays in the list
+//   The dots follow the last successful poll, in the panels and in the footer
+//   A polled feed looks stale while the backend or the network is gone
+//
+// Connects to:
+//   OutagePanel.tsx, CVEVelocityPanel.tsx and six more panels - under test
+//   StatusFooter.tsx - under test for the state of each polled feed
+//   harness.tsx - renders a panel and fakes the backend
+// ===================
 
 import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

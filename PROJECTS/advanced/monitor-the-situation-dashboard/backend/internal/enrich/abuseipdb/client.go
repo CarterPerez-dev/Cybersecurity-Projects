@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for what AbuseIPDB knows about an IP address
+
+Lookup asks for the reports of the last 90 days. The backend uses the country,
+the provider and the abuse score of the answer. A request that fails is repeated
+for two seconds at most.
+
+Key exports:
+  Client, NewClient, ClientConfig - Sends the requests with an API key
+  Verdict - The answer about an address
+  ErrUnknownIP - Error for an address that AbuseIPDB does not know
+
+Connects to:
+  cached.go - keeps the answers for a week
+  main.go - turns a Verdict into what the hijacks and the scan sources need
+  client.go (httpx) - limits and repeats the requests
+*/
 
 package abuseipdb
 
@@ -28,8 +46,6 @@ const (
 	defaultAIDBRequestTO  = 10 * time.Second
 	defaultAIDBMaxAgeDays = 90
 
-	// A collector looks up one address after the other, and what it still has
-	// to announce waits for that. The answers are only an extra.
 	defaultAIDBMaxRetry = 2 * time.Second
 )
 

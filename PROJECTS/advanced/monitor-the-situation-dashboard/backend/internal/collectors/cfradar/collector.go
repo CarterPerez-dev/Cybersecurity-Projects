@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector for the outages and BGP hijacks that Cloudflare Radar reports
+
+Every poll gives the outages to the tracker, stores the hijacks and announces
+those that were not stored before. With a key for AbuseIPDB, a new hijack also
+gets the country and the provider of its first prefix. The poll has failed if
+one of the two halves fails, but the other half still counts.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls Radar
+  EnrichedHijack, Enrichment - Payload of an event, and what AbuseIPDB adds
+  Name - Name of the feed, and the source of its outages in the database
+
+Connects to:
+  client.go - fetches the outages and the hijacks
+  repo.go - stores the hijacks and knows which ones are new
+  tracker.go - stores the outages and announces when one begins or is over
+  main.go - creates it if there is a token for Radar
+*/
 
 package cfradar
 

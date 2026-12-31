@@ -1,5 +1,17 @@
+// ===================
 // ©AngelaMos | 2026
 // App.tsx
+//
+// Root component, with the router and what every page needs around it
+//
+// That is the query client and the toasts, which disappear after 2.5 seconds. In
+// development, the devtools of TanStack Query are there as well.
+//
+// Connects to:
+//   main.tsx - renders it
+//   routers.tsx - has the pages
+//   query.config.ts - has the query client
+// ===================
 
 import { QueryClientProvider } from '@tanstack/react-query'
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'

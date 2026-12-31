@@ -1,5 +1,23 @@
-// AngelaMos | 2026
-// handler.go
+/*
+AngelaMos | 2026
+handler.go
+
+Endpoints that say whether the backend is alive and ready for requests
+
+/healthz and /livez answer 200 until the server begins to shut down. /readyz
+also pings Postgres and Redis, both at the same time and for five seconds at
+most. It has the result of each ping, and the status 503 if one of them fails.
+
+Key exports:
+  Handler, NewHandler - The endpoints, with SetReady() and SetShutdown()
+  Checker - What the handler can ping
+  StatusResponse, ReadinessResponse, HealthCheck - The answers
+
+Connects to:
+  server.go - says when the shutdown begins
+  database.go, redis.go (core) - are the two Checkers
+  main.go - adds the routes, and asks /healthz itself with -healthcheck
+*/
 
 package health
 

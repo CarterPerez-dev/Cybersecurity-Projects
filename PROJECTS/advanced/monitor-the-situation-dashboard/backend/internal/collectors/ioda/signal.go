@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// signal.go
+/*
+©AngelaMos | 2026
+signal.go
+
+Finds the outages of a country in its pings
+
+An outage begins when at least half of the usual networks are gone. It is over
+when 80% of them have answered for an hour, or more than half for a whole day.
+Usual is the median of the two weeks before. learn/01-CONCEPTS.md explains the
+limits with twelve weeks of real data.
+
+Key exports:
+  Reading - The value of a signal in the time that begins with At
+
+Connects to:
+  collector.go - calls findOutages() for every country that it reads
+  client.go - FetchReadings() returns the pings
+  confirm.go - uses usualSpan and middle() for the other signals
+  outage.go - Outage is the result
+*/
 
 package ioda
 
@@ -12,28 +30,20 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/collectors/outage"
 )
 
-// learn/01-CONCEPTS.md explains these numbers with real data.
 const (
 	minDownPct = 50
 	usualSpan  = 14 * 24 * time.Hour
 
-	// An outage is over when most of the networks have been back for backFor. A
-	// part of them can stay away for good, so half of them for halfBackFor count
-	// as well.
 	backShare   = 0.8
 	backFor     = time.Hour
 	halfBackFor = 24 * time.Hour
 )
 
-// Reading is the value of a signal in the time that begins with At.
 type Reading struct {
 	At    time.Time
 	Value float64
 }
 
-// findOutages returns what the pings show as outages of a country that began at
-// since or later. One that is known to have begun at since is found whatever its
-// first reading says, so that it gets an end.
 func findOutages(
 	country string,
 	pings []Reading,

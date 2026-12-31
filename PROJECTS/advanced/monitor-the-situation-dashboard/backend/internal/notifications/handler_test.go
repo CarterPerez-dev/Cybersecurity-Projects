@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Tests for the API of the Slack and Discord channels
+
+The requests go through the real routes to a Postgres in a container. The type
+outside takes the place of the network: it answers every request of the sender
+and remembers what was sent where.
+
+Tests:
+  Without a key the routes say that notifications are disabled
+  A successful test makes an invalid channel usable again, a 503 does not
+  Only webhooks on the hosts of the chosen service are accepted
+  A stored URL on another host is never called, and no redirect is followed
+  A failed test names the reason and not the URL
+
+Connects to:
+  handler.go, service.go, sender.go, webhook.go - the code under test
+  bridge_test.go, telegram_test.go - use the helpers of this file as well
+  testdb.go - starts Postgres
+*/
 
 package notifications_test
 

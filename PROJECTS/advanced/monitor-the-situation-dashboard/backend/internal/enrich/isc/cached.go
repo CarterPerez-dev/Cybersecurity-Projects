@@ -1,5 +1,14 @@
-// ©AngelaMos | 2026
-// cached.go
+/*
+©AngelaMos | 2026
+cached.go
+
+Client of the Internet Storm Center that keeps its answers in Redis for a week
+
+Connects to:
+  cached.go (enrich) - keeps the answers
+  client.go - Lookup() asks for the country
+  main.go - creates it for the scan sources, no key is needed
+*/
 
 package isc
 

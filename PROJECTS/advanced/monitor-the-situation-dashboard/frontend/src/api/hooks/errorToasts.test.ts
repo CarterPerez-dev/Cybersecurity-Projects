@@ -1,5 +1,17 @@
+// ===================
 // ©AngelaMos | 2026
 // errorToasts.test.ts
+//
+// Tests for the message that a user sees when a change fails
+//
+// Tests:
+//   A refused password, email address or channel is shown with the reason
+//   A fault of the server is shown without its details
+//
+// Connects to:
+//   useAuth.ts, useUsers.ts, useNotifications.ts - their hooks are under test
+//   harness.tsx - fakeBackend() answers the requests, submit() runs a hook
+// ===================
 
 import { toast } from 'sonner'
 import { beforeEach, expect, it, vi } from 'vitest'

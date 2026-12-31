@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// message.go
+/*
+©AngelaMos | 2026
+message.go
+
+Writes the text of the messages that report alerts
+
+compose takes alerts of the same rule. A single one is reported with its
+payload as JSON, several become a list with one line each, spread over as many
+messages as the length limit asks for. Every message begins with the rule, the
+source, the topic and the time, and names the provider if credits has it.
+
+Connects to:
+  engine.go - notify() calls compose and sends the messages
+  subject.go - picks the fields of the summary line
+  outbox.go - defines the alert type
+  collectors - their Name constants are the keys of credits
+*/
 
 package alerts
 
@@ -18,7 +33,6 @@ import (
 )
 
 const (
-	// Discord refuses anything longer. Slack and Telegram accept more.
 	maxMessageLength = 2000
 	ellipsis         = "..."
 )

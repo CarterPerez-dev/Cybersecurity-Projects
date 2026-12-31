@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // Panel.tsx
+//
+// Frame that all panels of the dashboard share
+//
+// Draws the title with a link to the source of the data and a dot that tells
+// whether the data is fresh, and puts the content of the panel below. The accent
+// sets the color of the line at the left edge.
+//
+// Key components:
+//   Panel - Takes title, source, rawHref, accent, children and what the dot needs
+//
+// Connects to:
+//   StaleIndicator.tsx - draws the dot from isStale, lastTickAt and staleAfterMs
+//   BTCPanel.tsx, KEVPanel.tsx and ten more panels - wrap their content in it
+// ===================
 
 import type { ReactNode } from 'react'
 import { FiExternalLink } from 'react-icons/fi'

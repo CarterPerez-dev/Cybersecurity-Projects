@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// migrations_test.go
+/*
+©AngelaMos | 2026
+migrations_test.go
+
+Tests for the migrations, on tables that already have data
+
+databaseOfVersion stops at an older migration, in a Postgres in a container. A
+test fills the tables as they were then, runs the remaining migrations and
+looks at the rows, mostly through the repositories that read them today.
+
+Tests:
+  Every migration runs once, and a second start keeps the data
+  A headline is listed once, with its first time, and then gets its article
+  Old outages belong to Radar, and those of IODA go when 0018 is undone
+  The history of alerts keeps the fields of a victim that the page shows
+  Accounts, rules, bots, history and CVEs of version 5 are brought up to date
+
+Connects to:
+  migrations.go, embed.go - the code under test
+  repo.go, repository.go - those of wikipedia, outage, state and alerts are used
+  testdb.go - starts Postgres
+*/
 
 package core_test
 

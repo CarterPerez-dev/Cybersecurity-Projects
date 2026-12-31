@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// slot_test.go
+/*
+©AngelaMos | 2026
+slot_test.go
+
+Tests for the reservation of requests, with Redis in a container
+
+Tests:
+  The first call may go ahead, the next one learns how long to wait
+  A slot is free again after its interval, and each name has its own
+  Without a connection to Redis the call fails
+
+Connects to:
+  slot.go - the code under test
+  testdb.go - starts Redis
+*/
 
 package ratelimit_test
 

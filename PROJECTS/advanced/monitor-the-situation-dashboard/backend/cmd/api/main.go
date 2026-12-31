@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// main.go
+/*
+©AngelaMos | 2026
+main.go
+
+Entry point of the backend, one process for the API and all feeds
+
+run applies the migrations, creates the JWT keys if there are none, and starts
+a goroutine for the event bus and for each enabled collector. Then it serves
+the API until SIGINT or SIGTERM. With -healthcheck the binary only asks a
+running server whether it is alive, and -create-admin makes somebody an admin.
+
+Connects to:
+  config.go - Load() has the settings and picks IODA or Radar for the outages
+  collectors - run() creates the enabled ones and gives them the bus
+  bus.go - takes the events to the snapshot, the browsers and the alert engine
+  abuseipdb, greynoise, isc - look up addresses for cfradar and dshield
+  server.go - serves the routes until the process has to stop
+  create_admin.go - has the command behind -create-admin
+*/
 
 package main
 
@@ -78,7 +95,6 @@ func (a abuseipdbEnricher) Lookup(
 	}, nil
 }
 
-// AbuseIPDB and GreyNoise are nil without a key.
 type scanSourceEnricher struct {
 	isc   *isc.Cached
 	abuse *abuseipdb.Cached

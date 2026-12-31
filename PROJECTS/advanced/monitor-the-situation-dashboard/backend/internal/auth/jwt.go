@@ -1,5 +1,24 @@
-// AngelaMos | 2026
-// jwt.go
+/*
+AngelaMos | 2026
+jwt.go
+
+Signs and verifies the access tokens, and creates the refresh tokens
+
+An access token is a JWT with an ES256 signature. It is only accepted with the
+right issuer, audience and type, and until it expires. The public key is
+published as a JWKS for other services. A refresh token is a random string.
+
+Key exports:
+  JWTManager, NewJWTManager - Works with the private key of a PEM file
+  GenerateKeyPair - Writes a new pair of keys to two PEM files
+
+Connects to:
+  service.go - creates both tokens when somebody logs in or refreshes
+  verifier.go - VerifyAccessToken() is the first of its checks
+  main.go - generates missing keys and serves GetJWKSHandler()
+  config.go - JWTConfig has the key paths, lifetimes, issuer and audience
+  security.go - generates and hashes the refresh tokens
+*/
 
 package auth
 

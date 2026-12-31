@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// crypto.go
+/*
+©AngelaMos | 2026
+crypto.go
+
+AES-256-GCM encryption for the webhook URLs and bot tokens in the database
+
+Encrypt picks a random nonce for every value and returns it together with the
+ciphertext, because Decrypt needs both. Decrypt fails if one of them was
+changed or if the key is another one.
+
+Key exports:
+  Encryptor - Encrypt() and Decrypt() with one key
+  NewEncryptor - Takes a key of 32 bytes in base64
+
+Connects to:
+  service.go - encrypts credentials to store them and decrypts them to send
+  main.go - passes the key from the configuration
+*/
 
 package notifications
 

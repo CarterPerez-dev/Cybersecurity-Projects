@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // api.config.ts
+//
+// Axios client for all requests to the backend
+//
+// It adds the access token and unwraps the data in the answers. After a 401 it
+// gets a new token and sends the request again. Requests that fail together share
+// this refresh, and the tabs of a browser take turns. Only a refresh that answers
+// 400 or 401 ends the session and leads to the login page.
+//
+// Key exports:
+//   apiClient - The client, which fails with an ApiError
+//
+// Connects to:
+//   errors.ts - transformAxiosError() makes the ApiError
+//   auth.store.ts - keeps the access token and the session
+//   config.ts - has the endpoints and the name of the lock
+//   hooks, snapshot.ts - send their requests with the client
 // ===================
 
 import axios, {
@@ -57,21 +73,14 @@ const refreshAccessToken = (): Promise<string> => {
   return pendingRefresh
 }
 
-// All tabs send the same refresh cookie, and the server accepts each value of
-// it once. Browsers offer locks only on https and on localhost.
 const inTurnWithOtherTabs = async (
   task: () => Promise<string>
 ): Promise<string> => navigator.locks?.request(LOCK_NAMES.REFRESH, task) ?? task()
 
 const requestAccessToken = async (): Promise<string> => {
-  // Refresh token rides in the HttpOnly cookie set by the backend on login.
-  // axios sends it automatically because the client is configured with
-  // withCredentials: true. We don't read or send it from JS at all.
   const response = await apiClient
     .post<unknown>(API_ENDPOINTS.AUTH.REFRESH, {})
     .catch((error: unknown) => {
-      // Any other status is a passing problem on the way to the backend, so
-      // the refresh token may still be good.
       if (
         error instanceof ApiError &&
         SESSION_ENDED_STATUSES.includes(error.statusCode)
@@ -159,10 +168,6 @@ apiClient.interceptors.response.use(
     const hadBearerToken =
       typeof originalRequest.headers.Authorization === 'string' &&
       originalRequest.headers.Authorization.startsWith('Bearer ')
-    // Cold-load hydration: persisted isAuthenticated=true but accessToken
-    // is missing (it's not persisted across reloads). The first protected
-    // call has no Bearer header, gets 401, and we should still try a
-    // refresh via the HttpOnly cookie.
     const persistedAuth = useAuthStore.getState().isAuthenticated
 
     if (

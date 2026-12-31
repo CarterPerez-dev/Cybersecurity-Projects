@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for the space weather files of NOAA
+
+There is a method for each file: solar wind, magnetic field, Kp index and
+X-rays. The first two list several spacecraft, with the newest row on top. Only
+the active one counts, and its rows are turned around, so that the newest row
+is the last one in every answer. A row of the first three files without its
+number is left out.
+
+Key exports:
+  Client, NewClient, ClientConfig - Fetches the four files
+  PlasmaTick, MagTick, KpTick, XrayTick - A reading of each kind
+  ParseTime - Reads the times of NOAA, with or without a zone, as UTC
+
+Connects to:
+  collector.go - calls the methods through Fetcher and takes the last reading
+  client.go (httpx) - limits and repeats the requests
+*/
 
 package swpc
 

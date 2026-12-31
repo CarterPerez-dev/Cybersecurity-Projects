@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for the API of IODA, the outage detection of Georgia Tech
+
+FetchDrops returns the list of times at which fewer networks of a country than
+usual answered a ping. IODA puts the oldest first and stops after 500 unless it
+is told otherwise, so a limit that is too low loses the newest ones.
+FetchReadings returns what IODA has measured in one country, without the times
+for which it has no number. The pings of the two hours after such a gap are left
+out as well.
+
+Key exports:
+  Client, NewClient, ClientConfig - Sends the requests
+  Signal - What IODA measures: networks that answer Pings, Searches on Google,
+    and networks that others have Routes to
+
+Connects to:
+  collector.go, confirm.go - fetch the list and the signals through Fetcher
+  drops.go, signal.go - Drop and Reading are the results
+  client.go (httpx) - limits and repeats the requests
+*/
 
 package ioda
 
@@ -24,26 +45,18 @@ const (
 	defaultIODABudget  = 5
 	defaultIODABreaker = 60 * time.Second
 
-	// IODA lists the oldest events first and stops after 500 unless it is told
-	// otherwise. When its probes fail, a single day has 200.
 	maxEvents = "5000"
 
-	// When the probes start again after a failure, the readings are far too low
-	// at first. In Egypt that has lasted for more than an hour.
 	settlingTime = 2 * time.Hour
 )
 
-// Signal is something that IODA measures in every country.
 type Signal string
 
 const (
-	// Pings is the number of /24 networks that answer one.
 	Pings Signal = "ping-slash24"
 
-	// Searches is the number of searches on Google in half an hour.
 	Searches Signal = "gtr"
 
-	// Routes is the number of /24 networks that other networks have a route to.
 	Routes Signal = "bgp"
 )
 
@@ -85,10 +98,6 @@ type series struct {
 	Values []*float64 `json:"values"`
 }
 
-// FetchDrops returns the drops in the pings that went on at some time between
-// from and until, also those that began before, by up to the extension. IODA has a
-// list for the routes as well, but it reports a country for 1% fewer of them
-// already.
 func (c *Client) FetchDrops(
 	ctx context.Context,
 	from, until time.Time,
@@ -119,8 +128,6 @@ func (c *Client) FetchDrops(
 	return drops, nil
 }
 
-// FetchReadings leaves out the times for which IODA has no usable number. Nothing
-// is left if it does not have the signal for a country.
 func (c *Client) FetchReadings(
 	ctx context.Context,
 	signal Signal,

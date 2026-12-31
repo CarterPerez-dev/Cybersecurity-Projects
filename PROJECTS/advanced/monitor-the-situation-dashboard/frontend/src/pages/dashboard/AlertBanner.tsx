@@ -1,5 +1,17 @@
+// ===================
 // ©AngelaMos | 2026
 // AlertBanner.tsx
+//
+// Banner that announces new KEV entries and strong earthquakes
+//
+// It shows one alert at a time, in the order in which they arrived. An alert
+// goes away after 30 seconds or when it is dismissed, and the next one follows.
+//
+// Connects to:
+//   ui.ts - has the alerts, dismissAlert() removes the first
+//   lifecycle.ts - adds an alert when such an event arrives
+//   Dashboard.tsx - renders the banner
+// ===================
 
 import { useEffect } from 'react'
 import { FiX } from 'react-icons/fi'

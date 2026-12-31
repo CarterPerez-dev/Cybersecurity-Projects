@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// ring_test.go
+/*
+©AngelaMos | 2026
+ring_test.go
+
+Tests for the series in Redis, which runs in a container
+
+Tests:
+  Recent returns as many payloads as it is asked for
+  Push deletes payloads that are older than the retention
+  Range returns what lies between two times, both included
+
+Connects to:
+  ring.go - the code under test
+*/
 
 package redisring_test
 

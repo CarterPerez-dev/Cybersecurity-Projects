@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// epss_client.go
+/*
+©AngelaMos | 2026
+epss_client.go
+
+Client for the EPSS scores of FIRST
+
+LookupBatch asks for up to 100 CVEs with each request. A score that it cannot
+read, or that is more than four days old, is logged and left out. Only if none
+is left is that an error, because then FIRST has probably changed the format or
+stopped publishing.
+
+Key exports:
+  EPSSClient, NewEPSSClient, EPSSClientConfig - Sends the requests
+  EPSSScore - Score and percentile of a CVE, as numbers between 0 and 1
+
+Connects to:
+  collector.go - looks up the scores of changed and of recent CVEs
+  client.go (httpx) - limits and repeats the requests
+*/
 
 package cve
 
@@ -82,8 +99,6 @@ func (s *EPSSScore) parse() (err error) {
 	return err
 }
 
-// The scores of a month are stored in one statement. A number that the columns
-// cannot hold would make it fail for all of them.
 func parseShare(raw string) (float64, error) {
 	share, err := strconv.ParseFloat(raw, 64)
 	if err != nil {

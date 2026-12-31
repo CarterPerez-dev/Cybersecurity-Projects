@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// hub_test.go
+/*
+©AngelaMos | 2026
+hub_test.go
+
+Tests for the hub, with real connections to a local server
+
+Tests:
+  A connection gets the events of its topics and no others
+  A message from the browser does not end the connection
+  A connection with a full buffer is closed with StatusPolicyViolation
+
+Connects to:
+  hub.go - the code under test
+*/
 
 package ws_test
 
@@ -94,12 +106,6 @@ func TestHub_TopicFiltering(t *testing.T) {
 	require.NotContains(t, string(msg), "CVE-2026-0001")
 }
 
-// TestHub_ClientMessageDoesNotKillConnection: regression for the bug
-// where Hub.Serve used c.CloseRead(ctx), which silently closes the
-// connection with StatusPolicyViolation on receiving any client→server
-// message. The frontend's setReady() handshake sends a `{"op":"init"}`
-// line, which would trigger this and put the dashboard into a 10-second
-// flap loop. Hub now drains client messages instead.
 func TestHub_ClientMessageDoesNotKillConnection(t *testing.T) {
 	hub := ws.NewHub(ws.HubConfig{})
 
@@ -133,9 +139,6 @@ func TestHub_ClientMessageDoesNotKillConnection(t *testing.T) {
 		conn.Write(ctx, cdrws.MessageText, []byte(`{"op":"init"}`)),
 	)
 
-	// Server must keep delivering events — pre-fix this Broadcast would
-	// race with the Policy-Violation close from CloseRead and frequently
-	// fail to reach the client.
 	time.Sleep(100 * time.Millisecond)
 	hub.Broadcast(events.TopicHeartbeat, []byte(`{"ts":"after-init"}`))
 

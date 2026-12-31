@@ -1,5 +1,22 @@
-// AngelaMos | 2026
-// dto.go
+/*
+AngelaMos | 2026
+dto.go
+
+Bodies of the requests and responses of the auth API
+
+TokenResponse leaves the refresh token out of the JSON. That one only travels
+in an HttpOnly cookie, where no script can read it. A new password has to have
+8 to 128 characters.
+
+Key exports:
+  LoginRequest, RegisterRequest, ChangePasswordRequest - What the client sends
+  AuthResponse - The account with its tokens, also the answer to a refresh
+  UserResponse, SessionsResponse - The account alone, and its active sessions
+
+Connects to:
+  handler.go - decodes the requests and checks their validate tags
+  service.go - returns the account, the tokens and the sessions
+*/
 
 package auth
 
@@ -18,8 +35,6 @@ type RegisterRequest struct {
 	Name     string `json:"name"     validate:"required,min=1,max=100"`
 }
 
-// TokenResponse leaves the refresh token out of the JSON. It goes into an
-// HttpOnly cookie, so that an injected script cannot read it.
 type TokenResponse struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"-"`

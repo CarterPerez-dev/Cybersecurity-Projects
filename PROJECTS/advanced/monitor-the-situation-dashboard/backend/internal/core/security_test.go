@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// security_test.go
+/*
+©AngelaMos | 2026
+security_test.go
+
+Test for the limit on passwords that are hashed at the same time
+
+It is in the package core itself, because it occupies all hashSlots and then
+looks whether another hash waits until they are free.
+
+Tests:
+  HashPassword and VerifyPassword wait for a free slot
+
+Connects to:
+  security.go - the code under test
+*/
 
 package core
 

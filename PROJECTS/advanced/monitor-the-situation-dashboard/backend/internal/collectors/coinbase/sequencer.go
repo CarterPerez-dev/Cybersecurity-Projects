@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// sequencer.go
+/*
+©AngelaMos | 2026
+sequencer.go
+
+Notices gaps in the sequence numbers of a connection
+
+Observe returns true if a number is not the one after the last. The first
+number is never a gap, and neither is the first one after Reset.
+
+Connects to:
+  readloop.go - observes tickers and heartbeats, and resets it at a snapshot
+  collector.go - creates one for every connection
+*/
 
 package coinbase
 

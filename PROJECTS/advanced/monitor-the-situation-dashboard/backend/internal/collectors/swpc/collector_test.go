@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, with feeds that work, stand still or fail
+
+The collector runs in a synctest bubble, which has a clock of its own, so ten
+hours of polls take no time. The feeds are fakes, except for a recorded file
+with X-rays.
+
+Tests:
+  Every poll sends one event with the last reading of each feed
+  The class of a flare comes from the right channel of the X-rays
+  A reading that is too old fails the poll and disappears from the event
+  A Kp that is missing or too old is asked for again every minute
+  A feed that fails, or that has no reading, does not stop the others
+  Nothing is sent before there is a first reading
+
+Connects to:
+  collector.go - the code under test
+  client_test.go - has answering() and recorded()
+*/
 
 package swpc_test
 
@@ -35,7 +55,6 @@ type fakeFetcher struct {
 	works  time.Duration
 }
 
-// failure is nil until the feeds have worked for a while.
 func (f *fakeFetcher) failure() error {
 	if len(f.kp) > 0 && time.Since(f.kp[0].TimeTag) < f.works {
 		return nil
@@ -65,8 +84,6 @@ func (f *fakeFetcher) FetchXray(_ context.Context) ([]swpc.XrayTick, error) {
 	return f.xray, f.failure()
 }
 
-// everyFeed has a current reading of each feed. It has to run in a synctest
-// bubble, which has a time of its own.
 func everyFeed() *fakeFetcher {
 	now := time.Now()
 	return &fakeFetcher{
@@ -79,7 +96,6 @@ func everyFeed() *fakeFetcher {
 	}
 }
 
-// noaa has a new reading of every feed whenever it is asked.
 type noaa struct{}
 
 func (noaa) FetchPlasma(context.Context) ([]swpc.PlasmaTick, error) {
@@ -122,7 +138,6 @@ func (e *fakeEmitter) lastPayload(t *testing.T) map[string]any {
 	return payload
 }
 
-// lastReadings lists what the last event has a value for.
 func (e *fakeEmitter) lastReadings(t *testing.T) []string {
 	t.Helper()
 	payload := e.lastPayload(t)
@@ -145,7 +160,6 @@ func (s *recordingState) RecordError(_ context.Context, _, _ string) {
 	s.failures++
 }
 
-// collect has to run in a synctest bubble, where waiting takes no time.
 func collect(
 	t *testing.T,
 	fetcher swpc.Fetcher,
@@ -341,8 +355,6 @@ func TestCollector_AKpThatStandsStillFailsUntilItMoves(t *testing.T) {
 		}
 		_, st := collect(t, feeds, hours*time.Hour+time.Second)
 
-		// The tick that makes Kp due and the one that polls come at the same
-		// time, in any order.
 		require.InDelta(t, minutesLate, st.failures, 1)
 		require.Equal(t, hours*60+1-st.failures, st.successes)
 		const atStart, afterThreeAndSixHours, whenItMoves = 1, 2, 1

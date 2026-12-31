@@ -1,5 +1,15 @@
+// ===================
 // ©AngelaMos | 2026
 // ethos-tokens.ts
+//
+// Colors, spacing and font sizes of the dashboard as constants for TypeScript
+//
+// Nothing imports them yet. The page uses the CSS variables in _tokens.scss, and
+// there the four fg colors, everything in density and numXL have other values.
+//
+// Key exports:
+//   colors, density, typeSizes - The constants
+// ===================
 
 export const colors = {
   bg: '#0a0a0a',

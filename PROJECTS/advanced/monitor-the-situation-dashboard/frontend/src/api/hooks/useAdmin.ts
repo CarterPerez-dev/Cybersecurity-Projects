@@ -1,6 +1,20 @@
 // ===================
 // © AngelaMos | 2025
 // useAdmin.ts
+//
+// Hooks with which the admin page lists and changes the user accounts
+//
+// A change that worked shows a message and has the list loaded again. An answer
+// that does not match its schema counts as an error.
+//
+// Key exports:
+//   useAdminUsers, useAdminUser - One page of the list, or a single account
+//   useAdminCreateUser, useAdminUpdateUser, useAdminDeleteUser - The changes
+//   adminQueries - Keys under which the answers are cached
+//
+// Connects to:
+//   user.types.ts, auth.types.ts - check the answers
+//   index.tsx - the admin page, which uses all hooks but useAdminUser
 // ===================
 
 import {

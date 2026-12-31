@@ -1,5 +1,9 @@
-// ©AngelaMos | 2026
-// embed.go
+/*
+©AngelaMos | 2026
+embed.go
+
+Embeds the SQL migrations into the binary
+*/
 
 package migrations
 

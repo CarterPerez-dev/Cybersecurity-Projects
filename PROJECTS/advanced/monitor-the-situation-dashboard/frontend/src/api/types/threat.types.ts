@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // threat.types.ts
+//
+// Schemas and types for ransomware victims, scan data and BGP hijacks
+//
+// hijackCountry returns the country of the hijacker or, if Radar did not name
+// it, the one that AbuseIPDB has for the prefix. The entries of topports are not
+// checked here, DShieldPanel.tsx does that.
+//
+// Key exports:
+//   RansomwareVictim, DShieldData, BgpHijack - One type for each
+//   isValidRansomwareVictim, isValidDShieldData, isValidBgpHijack - Check them
+//   hijackCountry - The country that is shown for a hijack
+//
+// Connects to:
+//   lifecycle.ts - checks the events
+//   useDShieldData.ts and two more hooks - check the data that they return
+//   BGPHijackPanel.tsx, globeLayers.ts - call hijackCountry()
+// ===================
 
 import { z } from 'zod'
 

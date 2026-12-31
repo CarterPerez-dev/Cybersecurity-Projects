@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// reconnect_test.go
+/*
+©AngelaMos | 2026
+reconnect_test.go
+
+Tests for the waits between two connections, and for what ends the loop
+
+No connection is real. The first test runs in a synctest bubble, where thirty
+sessions of a day each take no time.
+
+Tests:
+  The wait grows only as long as the sessions are short
+  A context that is cancelled or expires ends the loop
+  A dial that fails is tried again
+  A permanent error of the handler ends the loop and is returned
+
+Connects to:
+  reconnect.go - the code under test
+*/
 
 package coinbase_test
 

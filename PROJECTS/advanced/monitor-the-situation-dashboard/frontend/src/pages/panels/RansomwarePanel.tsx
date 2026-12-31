@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // RansomwarePanel.tsx
+//
+// Panel with the newest victims that ransomware groups have posted
+//
+// Lists six of them with the group, the country and the time since the post was
+// discovered. A victim that arrives while the page is open flashes once, those of
+// the first list do not.
+//
+// Connects to:
+//   useRansomwareData.ts - the victims, newest first
+//   ransomware.ts - victimKey() tells two victims apart, since they have no ID
+//   useCollectors.ts - age of the last successful poll
+//   Panel.tsx - frame around the table, with the link to ransomware.live
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useEffect, useRef, useState } from 'react'
 import { useCollectorStatus, useRansomwareData } from '@/api/hooks'

@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for the outages and BGP hijacks on Cloudflare Radar
+
+FetchOutages asks for the last four weeks and FetchHijacks for the last day,
+each for 100 entries at most. Cloudflare does not say whether a range selects
+outages by their start, so it has to reach back to the start of those that are
+not over yet. The fields get the names that the page and the alert rules use. An
+entry that lacks one they need is left out. If all of them do, the answer is an
+error, but an empty list only means that it was quiet.
+
+Key exports:
+  Client, NewClient, ClientConfig - Sends the requests with an API token
+  HijackEvent - A hijack as it is stored, sent to browsers and seen by rules
+
+Connects to:
+  collector.go - calls both methods through Fetcher
+  outage.go - Outage is the type of an outage
+  client.go (httpx) - limits and repeats the requests
+  complete.go (httpx) - Complete() leaves out the incomplete entries
+*/
 
 package cfradar
 
@@ -32,8 +53,6 @@ const (
 	sortNewestFirst  = "DESC"
 	radarTimeLayout  = "2006-01-02T15:04:05"
 
-	// Cloudflare does not say whether a range selects outages by their start.
-	// So it has to reach back to the start of those that are not over yet.
 	outageDateRange = "4w"
 )
 
@@ -67,8 +86,6 @@ type HijackBody struct {
 	Events []HijackEvent
 }
 
-// HijackEvent is a hijack as the dashboard stores, streams and matches it in
-// alert rules. Radar names the same fields differently.
 type HijackEvent struct {
 	ID              int64     `json:"id"`
 	DetectedAt      time.Time `json:"detectedAt"`
@@ -136,8 +153,6 @@ func (h radarHijack) isComplete() bool {
 		h.HijackerASN != 0 && len(h.Prefixes) > 0
 }
 
-// radarTime reads both formats Radar uses: RFC 3339 for outages, and UTC
-// without a zone for hijacks.
 type radarTime struct {
 	time.Time
 }

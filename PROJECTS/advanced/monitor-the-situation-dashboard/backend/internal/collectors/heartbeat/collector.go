@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Sends an event every five seconds, so that a page knows its connection works
+
+There is no provider behind it. The first event goes out at once. The dot on the
+globe reads LIVE while these events arrive, and NO SIGNAL when the last one is
+twelve seconds old.
+
+Key exports:
+  Collector, New, Config - Run() sends the events until its context is cancelled
+
+Connects to:
+  bus.go - takes the events, through Emitter
+  main.go - creates the collector and always runs it
+  lifecycle.ts - receives the events on the page
+  Globe.tsx - has the dot
+*/
 
 package heartbeat
 

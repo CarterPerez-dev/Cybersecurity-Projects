@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector for the headlines in the news box of Wikipedia
+
+Every five minutes it stores the current revision of the box and announces the
+headlines that are new or have another text. A box without a headline fails
+the poll. So does one that nobody has edited for a week, but its headlines
+still count.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls the box
+  Name - Name of the feed
+
+Connects to:
+  client.go - fetches the box and the time of its last edit
+  parser.go - ParseEntries() finds the headlines
+  repo.go - StoreRevision() tells which headlines have changed
+  main.go - creates and runs it
+*/
 
 package wikipedia
 
@@ -91,8 +110,6 @@ func (c *Collector) tick(ctx context.Context) {
 	c.cfg.State.RecordSuccess(ctx, Name, emitted)
 }
 
-// The page always has headlines. If there seem to be none, its layout has
-// changed.
 func (c *Collector) poll(ctx context.Context) (int64, error) {
 	now := time.Now().UTC()
 	resp, err := c.cfg.Fetcher.Fetch(ctx)
@@ -136,8 +153,6 @@ func (c *Collector) checkAge(
 	return nil
 }
 
-// The page lists the newest headline first and gives no times. So each one
-// gets a time one millisecond before the one above it.
 func headlines(entries []ITNEntry, now time.Time) []Headline {
 	out := make([]Headline, 0, len(entries))
 	for position, e := range entries {

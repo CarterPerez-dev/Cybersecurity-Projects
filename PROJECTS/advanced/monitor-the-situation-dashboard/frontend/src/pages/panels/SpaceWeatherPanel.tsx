@@ -1,5 +1,19 @@
+// ===================
 // ©AngelaMos | 2026
 // SpaceWeatherPanel.tsx
+//
+// Panel with the Kp index, the solar wind and the X-ray flux of the sun
+//
+// A value that the backend leaves out, because its reading is too old, is shown
+// as a dash. A Kp of 7 or more and an X-ray flux of class M or X are highlighted.
+// KpBar draws the Kp index as a bar of nine segments.
+//
+// Connects to:
+//   useSpaceWeather.ts - last readings from the snapshot or the WebSocket
+//   useCollectors.ts - age of the last successful poll
+//   Panel.tsx - frame around the values
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useCollectorStatus, useSpaceWeather } from '@/api/hooks'
 import { Panel } from './Panel'

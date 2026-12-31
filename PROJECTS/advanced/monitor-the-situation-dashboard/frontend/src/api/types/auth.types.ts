@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2025
 // auth.types.ts
+//
+// Schemas, types and texts for accounts, logins and passwords
+//
+// The isValid functions check an answer of the backend before a hook uses it. If
+// one has another format, useAuth.ts throws an AuthResponseError.
+//
+// Key exports:
+//   UserRole, UserResponse - The roles, and an account as the backend sends it
+//   loginRequestSchema - Checks the login form
+//   isValidUserResponse - Checks an account
+//   isValidTokenWithUserResponse - Checks the answer to a login
+//   AUTH_ERROR_MESSAGES, AUTH_SUCCESS_MESSAGES - Texts for the user
+//
+// Connects to:
+//   useAuth.ts - checks the answers and shows the texts
+//   user.types.ts - uses UserRole and userResponseSchema in its own schemas
+//   auth.store.ts - keeps a UserResponse
 // ===================
 
 import { z } from 'zod'

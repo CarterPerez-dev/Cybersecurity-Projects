@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Test for the list of collector states, with a Postgres in a container
+
+Tests:
+  Every collector that is turned on is listed, and no other
+  One that has not reported yet is pending and does not count as stale
+  One is stale after two intervals without a success, or if it only had errors
+  The text of an error is not in the answer
+
+Connects to:
+  handler.go, repo.go - the code under test
+  testdb.go - starts Postgres
+*/
 
 package state_test
 

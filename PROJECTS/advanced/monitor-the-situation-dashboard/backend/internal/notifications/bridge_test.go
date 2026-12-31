@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// bridge_test.go
+/*
+©AngelaMos | 2026
+bridge_test.go
+
+Tests for the way of an alert from the engine to Slack, Discord and Telegram
+
+The channels are in a Postgres in a container, and a fake transport answers in
+place of the services, so no request leaves the machine.
+
+Tests:
+  A 429, a 5xx or no answer is worth a retry, a deleted webhook is not
+  A channel whose service refuses it gets no more alerts, but a 403 from Slack or
+    Discord, a 429, a 502 and a 400 do not count as a refusal
+  LoadChannels decrypts nothing, so an unreadable channel does not stop the rest
+  The text of an alert cannot mention anybody on Slack or Discord
+  Neither the history of the alerts nor the log contains a webhook URL or a token
+
+Connects to:
+  bridge.go, sender.go, service.go - the code under test
+  engine.go - delivers the alert of the last test
+  handler_test.go, telegram_test.go - have the fakes and helpers
+  testdb.go - starts Postgres and Redis
+*/
 
 package notifications_test
 

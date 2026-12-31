@@ -1,6 +1,23 @@
 // ===================
 // © AngelaMos | 2025
 // auth.store.ts
+//
+// Store for the user who is logged in, and for the access token
+//
+// The user is remembered in localStorage, the access token is gone after a
+// reload. The API client then gets another one with the refresh token, which is
+// in a cookie that scripts cannot read.
+//
+// Key exports:
+//   useAuthStore - The store, with login(), logout() and setAccessToken()
+//   useUser, useAccessToken, useIsAuthenticated, useIsAuthLoading - One value
+//   useHasRole, useIsAdmin - Compare the role of the user
+//
+// Connects to:
+//   api.config.ts - sends the access token, replaces it and logs out
+//   useAuth.ts, useUsers.ts - log in and out, and update the user
+//   protected-route.tsx - lets the user in or not
+//   TopStrip.tsx, index.tsx (settings) - ask for the user, or if there is one
 // ===================
 
 import { create } from 'zustand'
@@ -8,11 +25,6 @@ import { devtools, persist } from 'zustand/middleware'
 import { type UserResponse, UserRole } from '@/api/types'
 import { STORAGE_KEYS } from '@/config'
 
-// Refresh tokens live in an HttpOnly cookie set by the backend, NOT in JS
-// state — so XSS-leakable storage doesn't carry the long-lived credential.
-// The access token stays in memory (not persisted) and is short-lived (15m);
-// `isAuthenticated` is persisted so the UI knows to attempt a hydration call
-// on cold load instead of immediately bouncing to /login.
 interface AuthState {
   user: UserResponse | null
   accessToken: string | null

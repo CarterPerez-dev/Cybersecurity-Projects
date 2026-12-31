@@ -1,7 +1,22 @@
-/**
- * ©AngelaMos | 2025
- * index.tsx
- */
+// ===================
+// ©AngelaMos | 2025
+// index.tsx
+//
+// Login page
+//
+// The email address and the length of the password are checked before anything
+// is sent, and the first mistake is shown as a toast. After the login the
+// dashboard opens. Until then the address is kept, even across a reload.
+//
+// Key components:
+//   Component - The page, under the name that lazy routes of the router expect
+//
+// Connects to:
+//   useAuth.ts - useLogin() sends the form and begins the session
+//   auth.types.ts - loginRequestSchema checks the form
+//   auth.form.store.ts - keeps the email address
+//   routers.tsx - loads the page
+// ===================
 
 import { useState } from 'react'
 import { FiArrowLeft } from 'react-icons/fi'

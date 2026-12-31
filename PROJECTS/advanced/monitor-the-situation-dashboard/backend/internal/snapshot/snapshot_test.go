@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// snapshot_test.go
+/*
+©AngelaMos | 2026
+snapshot_test.go
+
+Tests for the snapshot, from an event to the answer, with a Redis in a container
+
+Tests:
+  The last events of several topics are returned together
+  Of a victim, only the fields that the page shows are sent
+  Nobody waits for a Redis that hangs, and it has the last events afterwards
+  An event that Redis refused is written later, unless a newer one has come
+  A price without a symbol is ignored
+
+Connects to:
+  store.go, persister.go, handler.go - the code under test
+  bus.go - delivers the events while Redis hangs
+*/
 
 package snapshot_test
 

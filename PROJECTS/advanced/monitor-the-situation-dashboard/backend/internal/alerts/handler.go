@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+HTTP API for the alert rules and the alert history of the signed-in user
+
+Serves /me/alerts. An unknown topic or a predicate that does not compile is
+answered with 400 before anything is stored. A rule for cve_updated, epss or
+collector_state is accepted but never fires, because nothing sends these topics.
+POST /me/alerts/defaults brings back the default rules that are missing.
+
+Connects to:
+  repository.go - stores the rules and reads the history
+  predicate.go - compiles each predicate
+  topic.go - IsValid() knows the topics
+  main.go - mounts the routes under /v1
+  useAlerts.ts - has a frontend hook for each route except create
+*/
 
 package alerts
 

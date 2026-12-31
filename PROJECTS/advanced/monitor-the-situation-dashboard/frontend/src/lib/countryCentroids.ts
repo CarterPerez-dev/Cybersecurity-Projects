@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // countryCentroids.ts
+//
+// Coordinates of the middle of each country, for the points on the globe
+//
+// getCentroid finds a country by its two-letter code and also accepts UK for GB.
+// It looks into COUNTRY_CENTROIDS first. SUPPLEMENTARY_CENTROIDS has the small
+// countries and territories that are missing there.
+//
+// Key exports:
+//   getCentroid - Latitude and longitude of a country, or null for another code
+//   COUNTRY_CENTROIDS, Centroid - The first table, and the type of an entry
+//
+// Connects to:
+//   globeLayers.ts - places everything with it that only has a country
+// ===================
 
 export interface Centroid {
   lat: number

@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the KEV client, against a local server with a recorded catalog
+
+Tests:
+  The entries and the release date of the recorded catalog are read
+  A catalog without entries, or without a field of the panel, is an error
+  A single entry without an ID is left out
+  An answer with the status 400 is an error
+
+Connects to:
+  client.go - the code under test
+  collector_test.go - uses recorded() and answering() as well
+*/
 
 package kev_test
 

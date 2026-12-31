@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for the RSS feed of ransomware.live
+
+FetchRecent asks once and reads the entries one by one, so a broken one does not
+hold up the others. The names of the victim and the group come from the link,
+which ends in victim@group as base64. An entry without a victim, a group, a time
+or a country is left out, and a feed without any other is an error.
+
+Key exports:
+  Client, NewClient, ClientConfig - Fetches the feed
+  Victim - As it is stored and sent, with an ID() of name, group and time
+
+Connects to:
+  collector.go - calls FetchRecent() through Fetcher
+  repo.go - stores a Victim under its ID
+  handler.go (snapshot) - cuts the last event down to the fields of Victim
+  client.go (httpx) - limits the requests
+*/
 
 package ransomware
 
@@ -64,9 +83,8 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 }
 
-// Victim is all that leaves the backend about a victim. The terms of
-// ransomware.live allow a page to show its data and forbid passing on its
-// records, so another field needs a place on the page first.
+// Victim is all that leaves the backend about a victim, because the terms of
+// ransomware.live forbid passing on its records. Add only what the page shows.
 type Victim struct {
 	PostTitle  string    `json:"post_title"        db:"post_title"`
 	GroupName  string    `json:"group_name"        db:"group_name"`
@@ -149,14 +167,12 @@ func (e feedEntry) victim() (Victim, error) {
 	victim := Victim{
 		PostTitle: name, GroupName: group, Discovered: discovered.UTC(),
 	}
-	// An unknown country is "N/A".
 	if len(e.Country) == countryCodeLen {
 		victim.Country = e.Country
 	}
 	return victim, nil
 }
 
-// The address of a victim's page ends in "victim@group", encoded as base64.
 func splitVictimPage(link string) (victim, group string, err error) {
 	_, id, _ := strings.Cut(link, victimPagePath)
 	id, err = url.PathUnescape(id)
@@ -172,7 +188,6 @@ func splitVictimPage(link string) (victim, group string, err error) {
 	if at < 1 || at == len(text)-1 {
 		return "", "", fmt.Errorf("no victim and group in %q", text)
 	}
-	// Postgres stores neither, and one entry must not hold up the others.
 	if !utf8.Valid(text) || bytes.IndexByte(text, 0) >= 0 {
 		return "", "", fmt.Errorf("%q is not text", text)
 	}

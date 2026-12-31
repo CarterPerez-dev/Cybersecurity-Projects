@@ -109,7 +109,6 @@
 }
 
 // ── ≤749px: stack layout ─────────────────────────────────────
-// Left → Right → Globe, full-width, page scrolls.
 
 @media (width <= 749px) {
   .root {
@@ -201,7 +200,6 @@
 }
 
 // ── Landscape ≤550px: base phone landscape ───────────────────
-// 3-column stays, timezone dropped, type scaled down.
 
 @media (height <= 550px) and (orientation: landscape) and (width >= 500px) {
   :root {

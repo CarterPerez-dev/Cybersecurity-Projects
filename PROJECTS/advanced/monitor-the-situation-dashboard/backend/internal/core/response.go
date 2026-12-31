@@ -1,5 +1,24 @@
-// AngelaMos | 2026
-// response.go
+/*
+AngelaMos | 2026
+response.go
+
+Writes the JSON answers of the API, all in the same form
+
+Every answer but NoContent says in success whether the request worked, and has
+either data or an error with a code and a message. A list with pages also has
+meta. InternalServerError logs the error, because the client does not see it.
+
+Key exports:
+  OK, Created, NoContent, Paginated - Answers to a request that worked
+  BadRequest, NotFound, Unauthorized, Forbidden, InternalServerError - Failures
+  JSONError - Answer to any error, with the status of its AppError
+  Response, Error, Meta - The form of an answer
+
+Connects to:
+  errors.go - GetAppError() has the status, the code and the message
+  handler.go - every handler answers with it, except those of health and ws
+  auth.go (middleware) - refuses requests without a valid token
+*/
 
 package core
 

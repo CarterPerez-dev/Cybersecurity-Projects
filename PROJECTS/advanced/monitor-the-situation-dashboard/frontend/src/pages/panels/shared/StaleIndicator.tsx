@@ -1,5 +1,21 @@
+// ===================
 // ©AngelaMos | 2026
 // StaleIndicator.tsx
+//
+// Dot that shows whether the data of a panel is up to date
+//
+// It is green for a live feed, amber for a polled one, and gray when the data is
+// stale. A polled feed passes stale, which follows the state of its collector. A
+// live one passes staleAfterMs, and the dot checks once a second whether the last
+// event is older than that.
+//
+// Key components:
+//   StaleIndicator - Takes stale and batch, or lastTickAt and staleAfterMs
+//
+// Connects to:
+//   Panel.tsx - renders it in the title of every panel
+//   useNow.ts - tells the time once a second
+// ===================
 
 import { useNow } from '@/lib/useNow'
 import styles from './StaleIndicator.module.scss'
@@ -13,9 +29,6 @@ export interface StaleIndicatorProps {
   batch?: boolean
 }
 
-// A polled feed passes stale, which the server decides. A live one passes
-// staleAfterMs instead. When its events stop nothing renders the panel again,
-// so the age is checked here once a second.
 export function StaleIndicator({
   stale = true,
   lastTickAt,

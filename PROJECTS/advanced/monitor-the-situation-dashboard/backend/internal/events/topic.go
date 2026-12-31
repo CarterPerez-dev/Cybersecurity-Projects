@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// topic.go
+/*
+©AngelaMos | 2026
+topic.go
+
+Topics of the events, one for each kind
+
+The names are the same everywhere: on the WebSocket, in the snapshot and in the
+alert rules. IsValid and AllTopics have lists of their own, so a new topic has
+to go into both. Nothing sends cve_updated, epss or collector_state.
+
+Key exports:
+  Topic - Type of a topic, with IsValid()
+  AllTopics - What a browser gets if it does not ask for certain topics
+
+Connects to:
+  event.go - Topic is a field of every event
+  handler.go (ws) - reads the topics that a browser asks for
+  handler.go (alerts) - refuses a rule with an unknown topic
+  lifecycle.ts - subscribes to all topics that are sent
+*/
 
 package events
 

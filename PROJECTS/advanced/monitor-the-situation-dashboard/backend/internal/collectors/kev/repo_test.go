@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// repo_test.go
+/*
+©AngelaMos | 2026
+repo_test.go
+
+Tests for the stored KEV catalog, with a Postgres in a container
+
+Tests:
+  The first catalog adds nothing, a later one returns only the new IDs
+  An entry that has changed replaces the stored one
+  Nothing of a catalog is stored if the table refuses one of its entries
+
+Connects to:
+  repo.go - the code under test
+  testdb.go - starts Postgres
+*/
 
 package kev_test
 

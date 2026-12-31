@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector for the CVEs of NVD and their EPSS scores
+
+Every poll reads what NVD has changed since the newest change in the database,
+so a failed poll or a restart leaves no gap. The scores of all CVEs from the
+last 30 days are looked up again every six hours. An event goes out when a CVE
+is new, gets another CVSS score, or rises to an EPSS percentile of 0.95.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls NVD and refreshes the scores
+  Name, AlertPercentile - Name of the feed, and the percentile that is news
+
+Connects to:
+  nvd_client.go, epss_client.go - fetch the CVEs and their scores
+  repo.go - stores both and knows how a CVE was rated before
+  entity.go (alerts) - has the default rule for these events
+  main.go - creates and runs it
+*/
 
 package cve
 
@@ -26,10 +45,8 @@ const (
 	maxSilence    = 24 * time.Hour
 	firstWindow   = 24 * time.Hour
 	windowOverlap = time.Minute
-	// NVD answers for 120 days at most. A week also keeps the answer small.
-	maxWindow = 7 * 24 * time.Hour
+	maxWindow     = 7 * 24 * time.Hour
 
-	// The default CVE alert rule waits for the same EPSS percentile.
 	AlertPercentile = 0.95
 )
 
@@ -79,12 +96,8 @@ type Collector struct {
 	cfg    CollectorConfig
 	logger *slog.Logger
 
-	// The NVD poll and the score refresh both write scores, and both compare
-	// them with the ones before. At the same time, both would announce a rise.
 	scores sync.Mutex
 
-	// How the last refresh ended. Every poll reports it, because the small lookup
-	// inside a poll can work while the refresh of a whole month does not.
 	refreshErr atomic.Pointer[error]
 }
 
@@ -136,8 +149,6 @@ func (c *Collector) tick(ctx context.Context) {
 	c.cfg.State.RecordSuccess(ctx, Name, emitted)
 }
 
-// poll reads everything since the newest change in the database, so a poll
-// that failed or a backend that was down leaves no gap.
 func (c *Collector) poll(ctx context.Context) (int64, error) {
 	now := time.Now().UTC()
 	newest, err := c.cfg.Repo.NewestChange(ctx, now.Add(-firstWindow))
@@ -174,9 +185,6 @@ func (c *Collector) checkSilence(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// readWindow stores the oldest change first and stops at the first failure.
-// Otherwise the newest stored change would hide the ones that are missing. A CVE
-// without its score is stored all the same, because the refresh can add it later.
 func (c *Collector) readWindow(
 	ctx context.Context,
 	start, end time.Time,
@@ -239,8 +247,6 @@ func isLikelyExploited(percentile *float64) bool {
 	return percentile != nil && *percentile >= AlertPercentile
 }
 
-// keepScoresFresh runs next to the NVD poll, not inside it: looking up a
-// month of CVEs can take longer than the time between two polls.
 func (c *Collector) keepScoresFresh(ctx context.Context) {
 	for {
 		wait := c.cfg.EPSSInterval

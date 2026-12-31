@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector that sends the prices of Coinbase to the dashboard
+
+By default it emits up to four prices a second for each symbol, with the change
+over the last hour as soon as the prices go back 55 minutes. Every closed
+minute is stored as a bar, and after a restart the bars of the last hour stand
+in for the prices. While prices arrive, the state is recorded every 30 seconds.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Runs the feed
+  Name, StateInterval - Name of the feed, and how often it records its state
+
+Connects to:
+  reconnect.go, readloop.go - keep a connection open and read it
+  aggregator.go, repo.go - build the bars and store them
+  entity.go (alerts) - two of the default rules use change_pct_1h
+  main.go - creates it, unless COINBASE_ENABLED is false
+*/
 
 package coinbase
 
@@ -61,9 +80,7 @@ type priceObs struct {
 
 const (
 	priceHistoryWindow = time.Hour
-	// change_pct_1h is left out until the prices go back almost an hour. The
-	// panel labels it "1H" and the default alert rules call it a 1h drop.
-	minHistoryAge = 55 * time.Minute
+	minHistoryAge      = 55 * time.Minute
 )
 
 type Collector struct {
@@ -118,8 +135,6 @@ func (c *Collector) Run(ctx context.Context) error {
 	return err
 }
 
-// Without this, the dashboard and the alerts have no 1h change for the first
-// hour after a restart.
 func (c *Collector) loadPriceHistory(ctx context.Context) {
 	since := time.Now().Add(-priceHistoryWindow)
 	for _, symbol := range c.cfg.ProductIDs {
@@ -256,9 +271,6 @@ func (c *Collector) emitTick(t Tick) {
 	})
 }
 
-// recordPrice keeps a sliding 1-hour window of (timestamp, price)
-// observations per symbol so we can compute trailing percentage change
-// without hitting the database on every tick.
 func (c *Collector) recordPrice(
 	symbol string,
 	ts time.Time,
@@ -276,11 +288,6 @@ func (c *Collector) recordPrice(
 	c.priceHistory[symbol] = hist
 }
 
-// changePct1h returns the percent change from the oldest observation in
-// the sliding window to `current`. Returns false if we haven't yet seen
-// minHistoryAge of data — predicates against early-life ticks would
-// otherwise fire on noisy short windows. Used by the alerts engine via
-// the emitted `change_pct_1h` field.
 func (c *Collector) changePct1h(
 	symbol string,
 	currentTs time.Time,

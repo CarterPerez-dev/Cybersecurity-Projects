@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the DShield lists
+
+PutSnapshot stores a list as JSON, under the time of the poll and the kind of
+the list. LatestByKind returns the newest lists of one kind. Only the tests call
+it so far.
+
+Key exports:
+  Repo, NewRepo - Reads and writes dshield_snapshots
+  Snapshot - A stored list
+
+Connects to:
+  collector.go - stores the lists of each poll
+  retention.go - deletes them after 90 days
+*/
 
 package dshield
 

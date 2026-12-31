@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// service.go
+/*
+©AngelaMos | 2026
+service.go
+
+Manages the notification channels of the users and sends messages through them
+
+Webhook URLs and bot tokens are encrypted before they are stored, and only
+decrypted to use them. A channel whose service refuses it is marked as invalid
+until a message gets through again. A bot is linked to the chat that sends it
+/start with the code from the settings page.
+
+Connects to:
+  handler.go - calls it for the routes
+  bridge.go - sends the alerts through it
+  repository.go - stores channels and bots
+  crypto.go, sender.go, webhook.go - encrypt secrets, send messages, check URLs
+  main.go - creates it if there is a usable key
+*/
 
 package notifications
 
@@ -366,8 +382,6 @@ func (s *Service) HandleTelegramUpdate(
 	)
 }
 
-// In a group, Telegram puts the name of the bot behind the command:
-// "/start@the_bot <code>".
 func parseLinkCode(text string) (string, bool) {
 	command, code, found := strings.Cut(strings.TrimSpace(text), " ")
 	command, _, _ = strings.Cut(command, "@")

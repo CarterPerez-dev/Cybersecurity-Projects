@@ -1,5 +1,15 @@
+// ===================
 // ©AngelaMos | 2026
 // countryCentroids.test.ts
+//
+// Test for the coordinates of the countries
+//
+// Tests:
+//   Each of the 249 country codes of ISO 3166 has coordinates
+//
+// Connects to:
+//   countryCentroids.ts - getCentroid() is under test
+// ===================
 
 import { expect, it } from 'vitest'
 import { getCentroid } from './countryCentroids'

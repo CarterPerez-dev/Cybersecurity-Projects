@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// config.go
+/*
+©AngelaMos | 2026
+config.go
+
+Settings of the backend, from defaults, a YAML file and the environment
+
+Load reads them in this order, so the environment wins. Only the variables in
+envKeyMap count. The Radar collector is turned off without a token, and the one
+for IODA while Radar is on. Settings that cannot work, such as a missing
+database URL, are an error.
+
+Key exports:
+  Config, Load - All settings, and the function that reads them
+  CollectorsConfig - Which collectors run, how often and with which keys
+
+Connects to:
+  main.go, create_admin.go - call Load() with the path of config.yaml
+  server.go, database.go, redis.go, telemetry.go - take their part of it
+  jwt.go, headers.go - take JWTConfig and CORSConfig
+*/
 
 package config
 
@@ -202,8 +220,6 @@ func Load(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("unmarshal config: %w", err)
 	}
 
-	// Cloudflare refuses every request without a token. With one, Radar reports
-	// outages too, and knows their causes.
 	radar := &cfg.Collectors.CFRadar
 	radar.Enabled = radar.Enabled && radar.BearerToken != ""
 	cfg.Collectors.IODA.Enabled = cfg.Collectors.IODA.Enabled && !radar.Enabled

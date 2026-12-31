@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// handler_internal_test.go
+/*
+©AngelaMos | 2026
+handler_internal_test.go
+
+Test for the number of connections that the handler remembers per client
+
+It is in the package ws itself, because it reads a field that is not exported.
+
+Tests:
+  A client is forgotten when its last connection is closed
+
+Connects to:
+  handler.go - the code under test
+*/
 
 package ws
 

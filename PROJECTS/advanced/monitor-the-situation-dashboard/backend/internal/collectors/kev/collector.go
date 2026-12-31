@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector for the CVEs that CISA adds to the KEV catalog
+
+Every hour it stores the catalog and announces the entries that are new. The
+first catalog is stored without an event. If the catalog was released more than
+30 days ago, the poll has failed, but its entries still count.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls the catalog
+  Name - Name of the feed
+
+Connects to:
+  client.go - fetches the catalog
+  repo.go - stores it and tells which entries are new
+  entity.go (alerts) - has the default rule for every new entry
+  main.go - creates and runs it
+*/
 
 package kev
 

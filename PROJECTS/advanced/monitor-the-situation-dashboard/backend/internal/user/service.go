@@ -1,5 +1,20 @@
-// AngelaMos | 2026
-// service.go
+/*
+AngelaMos | 2026
+service.go
+
+Manages the accounts, for their owners, for admins and for the auth package
+
+Email addresses are stored in lower case. A new account has the role user and
+the tier free, unless an admin creates it with others. CanDeleteUser lets
+admins delete every account but that of another admin.
+
+Connects to:
+  handler.go - calls it for the routes
+  repository.go - reads and writes the accounts
+  service.go (auth) - reaches the accounts through auth.UserProvider
+  security.go - hashes and verifies the passwords
+  main.go, create_admin.go - create it
+*/
 
 package user
 
@@ -96,9 +111,6 @@ func (s *Service) SetRole(ctx context.Context, userID, role string) error {
 	return s.repo.Update(ctx, user)
 }
 
-// UpdateEmail changes a user's email after re-verifying their password.
-// Email is normalized to lowercase. Returns ErrDuplicateKey if the new
-// email is already taken by another account.
 func (s *Service) UpdateEmail(
 	ctx context.Context,
 	userID, currentPassword, newEmail string,

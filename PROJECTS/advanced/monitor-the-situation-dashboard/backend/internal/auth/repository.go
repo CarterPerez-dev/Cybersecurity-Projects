@@ -1,5 +1,22 @@
-// AngelaMos | 2026
-// repository.go
+/*
+AngelaMos | 2026
+repository.go
+
+SQL for the refresh tokens
+
+MarkAsUsed only changes a token that was not used before, so of two requests
+with the same token one gets ErrNotFound. The active sessions of a user are the
+tokens that are not used, revoked or expired.
+
+Key exports:
+  Repository, NewRepository - Interface of the store and its Postgres version
+
+Connects to:
+  service.go - stores, finds, uses and revokes the tokens
+  entity.go - RefreshToken is a row
+  database.go - DBTX runs the statements
+  retention.go - deletes the rows a day after the tokens expire
+*/
 
 package auth
 

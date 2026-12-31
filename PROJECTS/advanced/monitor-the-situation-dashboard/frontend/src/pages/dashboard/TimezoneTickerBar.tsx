@@ -1,5 +1,18 @@
+// ===================
 // ©AngelaMos | 2026
 // TimezoneTickerBar.tsx
+//
+// Scrolling strip with the current time in UTC and in ten cities
+//
+// The dot in front of a name tells whether it is office time there (9 to 18),
+// whether people are awake (7 to 22) or asleep. The list is rendered twice for
+// the endless scroll. The strip is hidden in presentation mode.
+//
+// Connects to:
+//   ui.ts - presentationMode
+//   TimezoneTickerBar.module.scss - has the animation
+//   Dashboard.tsx - renders the strip
+// ===================
 
 import { useEffect, useState } from 'react'
 import { useUIStore } from '@/stores/ui'

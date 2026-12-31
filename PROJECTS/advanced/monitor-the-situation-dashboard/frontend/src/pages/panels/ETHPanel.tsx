@@ -1,5 +1,19 @@
+// ===================
 // ©AngelaMos | 2026
 // ETHPanel.tsx
+//
+// Panel with the live price of Ether and its change over the last hour
+//
+// Prices can arrive several times a second, so the number changes at most every
+// 1.5 seconds. It flashes green when it rises and red when it falls. After a
+// minute without a price the dot turns gray.
+//
+// Connects to:
+//   useCoinbasePrices.ts - last tick of ETH-USD, with the change over an hour
+//   useThrottledValue.ts, usePriceFlash.ts - slow the number down and color it
+//   Panel.tsx - frame around the price
+//   Dashboard.tsx - renders the panel unless Coinbase is turned off
+// ===================
 
 import { useCoinbasePrices } from '@/api/hooks'
 import { usePriceFlash } from '@/lib/usePriceFlash'

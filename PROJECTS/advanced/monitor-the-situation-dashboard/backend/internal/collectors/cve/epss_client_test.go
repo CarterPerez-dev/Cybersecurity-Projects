@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// epss_client_test.go
+/*
+©AngelaMos | 2026
+epss_client_test.go
+
+Tests for the EPSS client, against a local server in place of FIRST
+
+Tests:
+  The scores of a recorded answer are read, unless they are too old
+  250 CVEs take three requests, and an empty list takes none
+  Scores that cannot be read are left out, and the others are returned
+  If no score can be read, the lookup stops with an error
+  An answer in another format is an error
+
+Connects to:
+  epss_client.go - the code under test
+*/
 
 package cve_test
 
@@ -88,8 +102,6 @@ func TestEPSSClient_ChunksOver100PerRequest(t *testing.T) {
 	require.EqualValues(t, 3, hits.Load())
 }
 
-// first answers like api.first.org, with the given percentiles and 0.5 for every
-// other CVE, and counts the requests.
 func first(
 	t *testing.T,
 	percentiles map[string]string,

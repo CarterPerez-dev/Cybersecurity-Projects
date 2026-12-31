@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// drops.go
+/*
+©AngelaMos | 2026
+drops.go
+
+Drops on the list of IODA, without those that IODA caused itself
+
+A Drop means that fewer networks of a country than usual answered. While it is
+open, its End is the time of the request. If 20 or more countries drop at the
+same moment, the probes of IODA have failed, and withoutFailures removes them.
+
+Connects to:
+  client.go - FetchDrops() returns the drops
+  collector.go - countriesToRead() removes the failures from both lists
+*/
 
 package ioda
 
@@ -8,13 +20,8 @@ import (
 	"time"
 )
 
-// Nothing on the Internet begins in this many countries within the same ten
-// minutes. If IODA reports it, its own probes have failed, and asking for the
-// signal of each country would be hundreds of requests for nothing.
 const maxCountriesAtOnce = 20
 
-// Drop is an entry in IODA's list of countries where fewer networks answer than
-// usual. End is the time of the request as long as IODA regards it as open.
 type Drop struct {
 	Country string
 	Start   time.Time

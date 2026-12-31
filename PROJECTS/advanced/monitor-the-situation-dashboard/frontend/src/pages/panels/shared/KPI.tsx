@@ -1,5 +1,12 @@
+// ===================
 // ©AngelaMos | 2026
 // KPI.tsx
+//
+// Large number with a small label below it
+//
+// Connects to:
+//   CVEVelocityPanel.tsx - shows its three counters with it
+// ===================
 
 import type { ReactNode } from 'react'
 import styles from './KPI.module.scss'

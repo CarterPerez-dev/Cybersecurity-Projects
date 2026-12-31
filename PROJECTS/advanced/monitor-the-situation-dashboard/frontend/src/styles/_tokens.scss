@@ -77,11 +77,9 @@ $tracking-wider: 0.05em;
 $white: hsl(0, 0%, 100%);
 $black: hsl(0, 0%, 0%);
 
-// Auth
 $bg-page: hsl(0, 0%, 10.5%);
 $bg-card: hsl(0, 0%, 6.2%);
 
-// Home/landing
 $bg-landing: hsl(0, 0%, 10.8%);
 
 $bg-default: hsl(0, 0%, 7.1%);
@@ -168,70 +166,55 @@ $container-2xl: 42rem;
 $container-full: 100%;
 
 // ============================================================================
-// ETHOS TOKENS — operator-grade dashboard surface.
-// Per docs/design/ethos-reference.md (also mirrored in _ethos.scss).
-// Used by /pages/dashboard/, /pages/globe/, /pages/panels/. NOT used by
-// auth pages — those keep the template's SCSS variables above.
+// ETHOS TOKENS
 // ============================================================================
 
 @import 'ethos';
 
 :root {
-  // Background tiers
-  --bg:           #0a0a0a;   // very dark neutral, NOT pure black
-  --bg-panel:     #0f0f0f;   // panel surface, one tier lighter
-  --bg-row-hover: #141414;   // table-row hover, subtle (no interactive theatre)
+  --bg:           #0a0a0a;
+  --bg-panel:     #0f0f0f;
+  --bg-row-hover: #141414;
 
-  // Text tiers (3 + 1 muted/border)
-  --fg-1: #e8e4dc;   // primary (warm near-white)
-  --fg-2: #b3aea4;   // secondary (warm gray, labels/axes/headers)
-  --fg-3: #7a7368;   // muted (warm gray, timestamps/footnotes)
-  --fg-4: #2e2e2e;   // borders / lines (panel chrome)
+  --fg-1: #e8e4dc;
+  --fg-2: #b3aea4;
+  --fg-3: #7a7368;
+  --fg-4: #2e2e2e;
 
-  // Rule weights — used for anchoring panel headers above panel borders.
-  // --rule-strong is intentionally brighter than --fg-4 so the hairline under
-  // a panel title reads as the start of a new section.
   --rule-strong: #4a4a4a;
 
-  // Accents — ONE green, ONE amber. That is all.
-  --ok:    #4ade80;  // live / healthy / busy
-  --amber: #f59e0b;  // stale / breached / anomaly. NEVER for decoration.
-  --amber-fg: #1a1a1a;  // near-black text-on-amber pairing (alert banner only)
+  --ok:    #4ade80;
+  --amber: #f59e0b;
+  --amber-fg: #1a1a1a;
 
-  // Type — Inter for everything; Geist Mono for IDs / IPs / ports / coords only
   --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, "SF Mono", "Cascadia Code", monospace;
 
-  // Density — asymmetric padding (more horizontal, less vertical)
   --row-py: 3px;
   --row-px: 12px;
   --col-px: 3px;
   --line-height-tight: 1.35;
   --letter-spacing-label: 0.09em;
 
-  // Sizes — intentionally smaller than SaaS defaults for operator density
   --type-body:    10px;
-  --type-label:   10px;   // panel titles (UPPERCASE)
-  --type-col:     9.5px;  // column headers (UPPERCASE, dim)
-  --type-meta:    10px;   // source attribution / footnotes
-  --type-num-l:   18px;   // KPI numbers
-  --type-num-xl:  22px;   // hero KPI numbers (rare; only top-of-panel)
+  --type-label:   10px;
+  --type-col:     9.5px;
+  --type-meta:    10px;
+  --type-num-l:   18px;
+  --type-num-xl:  22px;
 
-  // Categorical accent colors — used ONLY on panel-header left edges
-  // Carries taxonomy (which event type), never decoration of data.
-  --accent-bgp:        #ef4444;  // red — hijacks
-  --accent-outage:     #fb923c;  // orange — outages
-  --accent-kev:        #d946ef;  // magenta — exploited CVEs
-  --accent-ransomware: #facc15;  // yellow — victims
-  --accent-dshield:    #38bdf8;  // blue — mass scan
-  --accent-quake:      #a78bfa;  // purple — earthquakes
-  --accent-iss:        #4ade80;  // green — ISS / live
-  --accent-spacewx:    #4ade80;  // green — space weather
-  --accent-cve:        #d946ef;  // magenta — CVE velocity
-  --accent-wiki:       #2dd4bf;  // teal — news
-  --accent-btc:        #f7931a;  // bitcoin orange
-  --accent-eth:        #8b9eff;  // ethereum periwinkle
+  --accent-bgp:        #ef4444;
+  --accent-outage:     #fb923c;
+  --accent-kev:        #d946ef;
+  --accent-ransomware: #facc15;
+  --accent-dshield:    #38bdf8;
+  --accent-quake:      #a78bfa;
+  --accent-iss:        #4ade80;
+  --accent-spacewx:    #4ade80;
+  --accent-cve:        #d946ef;
+  --accent-wiki:       #2dd4bf;
+  --accent-btc:        #f7931a;
+  --accent-eth:        #8b9eff;
 
-  // Layout — fixed panel column width (spec §11.1)
   --col-panel-width: 320px;
 }

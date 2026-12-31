@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// entity.go
+/*
+©AngelaMos | 2026
+entity.go
+
+Alert rules, the history of alerts, and the default rules
+
+A Rule belongs to one user and watches one topic. Its predicate is a CEL
+expression that sees the payload as event, and an empty one matches every
+event. Defaults returns the rules that every account is offered.
+
+Key exports:
+  Rule, HistoryRow - Rows of alert_rules and alert_history
+  Defaults, DefaultRuleSeed - The default rules and their type
+
+Connects to:
+  repository.go - reads and writes the rows and seeds the defaults
+  handler.go - restores missing defaults on request
+  engine.go - runs the rules and records a HistoryRow
+*/
 
 package alerts
 
@@ -10,9 +27,6 @@ import (
 	"github.com/lib/pq"
 )
 
-// Rule mirrors the alert_rules table. Predicate is a CEL expression
-// evaluated against {event: <topic payload>}. Empty predicate means
-// "always fire" — used for default rules like "every KEV add".
 type Rule struct {
 	ID          string    `db:"id"`
 	UserID      string    `db:"user_id"`
@@ -25,8 +39,6 @@ type Rule struct {
 	UpdatedAt   time.Time `db:"updated_at"`
 }
 
-// HistoryRow mirrors alert_history. Used both for delivery audit and so
-// the UI can show "last fired".
 type HistoryRow struct {
 	ID             int64           `db:"id"              json:"id"`
 	RuleID         string          `db:"rule_id"         json:"rule_id"`
@@ -37,9 +49,6 @@ type HistoryRow struct {
 	DeliveryErrors json.RawMessage `db:"delivery_errors" json:"delivery_errors"`
 }
 
-// DefaultRuleSeed is what registers as the bootstrap rule set for a new
-// user. The predicates come straight from
-// docs/specs/2026-05-01-monitor-the-situation-design.md.
 type DefaultRuleSeed struct {
 	Name        string `json:"name"`
 	Topic       string `json:"topic"`
@@ -47,14 +56,6 @@ type DefaultRuleSeed struct {
 	CooldownSec int    `json:"cooldown_sec"`
 }
 
-// Defaults returns the seed rules. KEV is the highest-priority alarm
-// (per spec); CVE filters to severe items only; earthquake / space
-// weather use the spec thresholds; ransomware fires on every entry.
-// BTC / ETH ride on the `change_pct_1h` field the coinbase collector
-// computes from a 1-hour sliding window — `has(...)` guards against
-// firing during the warmup period when the window isn't full yet.
-// Cooldowns are sized so a sustained crash doesn't spam — 30 min for
-// the price drops; you can shorten in the settings UI per-rule.
 func Defaults() []DefaultRuleSeed {
 	return []DefaultRuleSeed{
 		{

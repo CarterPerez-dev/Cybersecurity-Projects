@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// create_admin.go
+/*
+©AngelaMos | 2026
+create_admin.go
+
+Command that gives an account the admin role and a new password
+
+It runs instead of the server when the binary gets -create-admin with an email
+address, and creates the account if there is none. The password is generated
+and printed once, because the database only keeps its hash. An account that
+exists already is logged out everywhere.
+
+Connects to:
+  main.go - calls createAdmin() for the flag -create-admin
+  service.go (auth) - CreateAdmin() does the work
+  service.go (user) - finds or creates the account and sets its role
+  database.go - NewDatabase() opens the database
+  Justfile - create-admin and dev-create-admin run it in the backend container
+*/
 
 package main
 

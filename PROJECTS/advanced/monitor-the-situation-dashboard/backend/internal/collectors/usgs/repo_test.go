@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// repo_test.go
+/*
+©AngelaMos | 2026
+repo_test.go
+
+Tests for the stored earthquakes, with a Postgres in a container
+
+Tests:
+  A revision replaces the row, but only another magnitude counts as a change
+  RecentByMag lists the strongest quakes first
+
+Connects to:
+  repo.go - the code under test
+  testdb.go - starts Postgres
+*/
 
 package usgs_test
 

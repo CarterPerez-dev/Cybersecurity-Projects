@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector that finds the countries that are offline
+
+The list of IODA only says where to look. A poll reads the pings of every
+country with a recent drop or an outage that is not over, and works out the
+outages itself. A new one also needs a second signal. If the newest readings
+for the United States are too old, IODA has stopped, and the poll fails.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls IODA
+  Name - Name of the feed, and the source of its outages in the database
+
+Connects to:
+  client.go, drops.go - fetch the list and remove what IODA caused itself
+  signal.go, confirm.go - find the outages in the pings and confirm them
+  tracker.go - stores the outages, announces when one begins and when it ends
+  main.go - creates it, unless there is a token for Cloudflare Radar
+*/
 
 package ioda
 
@@ -19,18 +38,12 @@ const (
 	Name                = "ioda"
 	defaultIODAInterval = 10 * time.Minute
 
-	// The list of IODA goes back 28 days at most.
 	reach = 27 * 24 * time.Hour
 
 	newsSpan = 24 * time.Hour
 
-	// A signal goes back 100 days at most, and what was usual before the outage
-	// has to be in there as well.
 	maxOutageAge = 85 * 24 * time.Hour
 
-	// IODA also answers with status 200 when it has stopped measuring. For this
-	// country it always has a reading. The newest ping is usually a quarter of
-	// an hour old, and the newest reading of the searches up to two hours.
 	referenceCountry = "US"
 	maxPingAge       = 2 * time.Hour
 	maxSignalAge     = 3 * time.Hour
@@ -76,9 +89,6 @@ type Collector struct {
 	cfg    CollectorConfig
 	logger *slog.Logger
 
-	// When the signals of each country were last read, or of all of them before
-	// the backend was started. A country without an answer must not make every
-	// poll read the others from the beginning.
 	readAt  map[string]time.Time
 	lastRun time.Time
 }
@@ -137,8 +147,6 @@ func (c *Collector) poll(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 
-	// While the searches or the routes stand still, an outage can lack its
-	// confirmation. So the next poll reads the countries again.
 	incomplete := errors.Join(
 		c.checkAge(ctx, Searches, maxSignalAge, now),
 		c.checkAge(ctx, Routes, maxSignalAge, now),
@@ -150,7 +158,6 @@ func (c *Collector) poll(ctx context.Context) (int64, error) {
 		found, readErr := c.readCountry(ctx, country, w, now)
 		if readErr != nil {
 			c.logger.Warn("ioda signal", "country", country, "err", readErr)
-			// The feed works without the signal of a drop from weeks ago.
 			if !w.until.Before(now.Add(-maxSignalAge)) {
 				failed = errors.Join(failed, readErr)
 			}
@@ -159,7 +166,6 @@ func (c *Collector) poll(ctx context.Context) (int64, error) {
 		read = append(read, country)
 		outages = append(outages, found...)
 	}
-	// The snapshot keeps the last event, which has to be the newest outage.
 	slices.SortStableFunc(outages, func(a, b outage.Outage) int {
 		return a.StartDate.Compare(b.StartDate)
 	})
@@ -193,8 +199,6 @@ func (c *Collector) checkAge(
 	return nil
 }
 
-// readCountry returns the outages of a country that another signal confirms. The
-// one that is stored already does not need it again.
 func (c *Collector) readCountry(
 	ctx context.Context,
 	country string,
@@ -233,19 +237,11 @@ func (c *Collector) lastRead(country string) time.Time {
 	return c.lastRun
 }
 
-// watch says what to look for in the signal of a country: outages that began at
-// since or later, and the end of the one that began at since if it isDown.
-//
-// The drops on the list go on from since to until. One that comes later can be a
-// part of the same outage, so the search always begins with the first.
 type watch struct {
 	since, until time.Time
 	isDown       bool
 }
 
-// countriesToRead takes the countries where IODA has seen a drop since their
-// signal was last read, and those with an outage that is stored as active. IODA
-// takes a drop off its list after two weeks, even if the networks are not back.
 func (c *Collector) countriesToRead(
 	ctx context.Context,
 	now time.Time,
@@ -255,7 +251,6 @@ func (c *Collector) countriesToRead(
 	if err != nil {
 		return nil, err
 	}
-	// An entry that stays open hides later drops from every list that has it.
 	news, err := c.cfg.Fetcher.FetchDrops(ctx, now.Add(-newsSpan), now, 0)
 	if err != nil {
 		return nil, err

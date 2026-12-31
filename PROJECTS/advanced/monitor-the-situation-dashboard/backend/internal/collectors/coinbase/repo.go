@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the minute bars of the prices
+
+UpsertMinute stores a bar, or replaces the one that is there for the same
+minute. MinutesSince returns the bars of one symbol, the oldest first.
+
+Key exports:
+  Repo, NewRepo - Reads and writes btc_eth_minute
+  MinuteBar - The prices of a minute, and the 24-hour volume at its end
+
+Connects to:
+  collector.go - stores the closed bars and loads the last hour at startup
+  aggregator.go - builds the bars
+  retention.go - deletes the bars after 90 days
+*/
 
 package coinbase
 
@@ -12,10 +28,6 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// MinuteBar holds a per-minute OHLC for a symbol plus the rolling 24h
-// volume sampled at the minute's close. The Coinbase ticker channel only
-// publishes 24h volume, not per-trade size, so true per-minute volume
-// would require the market_trades channel — out of scope here.
 type MinuteBar struct {
 	Symbol           string          `db:"symbol"`
 	Minute           time.Time       `db:"minute"`

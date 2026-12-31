@@ -1,5 +1,19 @@
+// ===================
 // ©AngelaMos | 2026
 // Sparkline.tsx
+//
+// Small line chart without axes or labels
+//
+// Scales the values so that the smallest is at the bottom and the largest at the
+// top, and draws them as one line in the color of the text around it. With fewer
+// than two values it renders nothing.
+//
+// Key components:
+//   Sparkline - Takes data as a list of numbers, and optionally width and height
+//
+// Connects to:
+//   CVEVelocityPanel.tsx - draws the CVEs published per hour with it
+// ===================
 
 import { extent } from 'd3-array'
 import { scaleLinear } from 'd3-scale'

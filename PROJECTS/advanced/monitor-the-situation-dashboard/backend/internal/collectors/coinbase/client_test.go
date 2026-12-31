@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the WebSocket client, against a local server in place of Coinbase
+
+fakeServer waits for two subscriptions and then sends its frames. loadFixture
+reads a message from testdata and sets its time to now, or the client would
+refuse the price as too old.
+
+Tests:
+  Dial subscribes to the ticker of the products and to the heartbeats
+  Every price of a snapshot is read
+  A ticker without a product, a price or a volume is unusable
+  The time in a heartbeat is read
+
+Connects to:
+  client.go - the code under test
+  collector_test.go, readloop_test.go - use fakeServer and loadFixture as well
+*/
 
 package coinbase_test
 

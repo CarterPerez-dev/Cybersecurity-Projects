@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// client.go
+/*
+©AngelaMos | 2026
+client.go
+
+Client for the scan statistics of DShield
+
+FetchAll asks for three lists, one after the other: the most targeted ports of
+the day before, the totals of that day, and the addresses that scanned the most
+targets in the last 30 days. Addresses that were last seen before that day are
+left out, the others get the field names of the dashboard. If a list is empty or
+lacks a field that the page needs, FetchAll fails.
+
+Key exports:
+  Client, NewClient, ClientConfig - Fetches ten ports and addresses by default
+  SnapshotPayload - One of the lists as JSON, with its kind
+  KindTopPorts, KindTopIPs, KindDailySummary - The kinds, and keys of the event
+
+Connects to:
+  collector.go - calls FetchAll() through Fetcher
+  types.go - says which fields an entry needs
+  client.go (httpx) - limits and repeats the requests
+*/
 
 package dshield
 

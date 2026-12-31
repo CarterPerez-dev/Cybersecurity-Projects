@@ -1,7 +1,19 @@
-/**
- * ©AngelaMos | 2025
- * vite.config.ts
- */
+// ===================
+// ©AngelaMos | 2025
+// vite.config.ts
+//
+// Settings of Vite for the dev server and the build, and of Vitest for the tests
+//
+// The proxy for /api is only used without nginx. It sends requests, but not the
+// WebSocket, to VITE_API_TARGET or else to localhost:8000. The build puts React
+// DOM with the router, TanStack Query and Zustand into files of their own. It
+// also writes source maps, which the files do not refer to.
+//
+// Connects to:
+//   dev.nginx - sends /api to the backend and everything else to the dev server
+//   tsconfig.app.json - has the alias @ for src as well
+//   package.json - the scripts dev, build and test use these settings
+// ===================
 
 import path from 'node:path'
 import react from '@vitejs/plugin-react'
@@ -71,8 +83,6 @@ export default defineConfig(({ mode }) => {
       port: 4173,
     },
 
-    // The localStorage that Node brings itself is undefined and hides the one of
-    // happy-dom.
     test: {
       environment: 'happy-dom',
       execArgv: ['--no-experimental-webstorage'],

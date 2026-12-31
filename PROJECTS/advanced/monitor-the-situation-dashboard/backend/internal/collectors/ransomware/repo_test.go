@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// repo_test.go
+/*
+©AngelaMos | 2026
+repo_test.go
+
+Tests for the stored victims, with a Postgres in a container
+
+Tests:
+  A victim that is stored twice is there only once
+  No IDs and an empty table give empty results and no error
+
+Connects to:
+  repo.go - the code under test
+  collector_test.go - has victim()
+  testdb.go - starts Postgres
+*/
 
 package ransomware_test
 

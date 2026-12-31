@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the collector, from revisions of the page to rows and events
+
+newsPage runs a collector with a Postgres in a container. publish gives it a
+revision, waits for a few polls and returns the headlines that were announced.
+
+Tests:
+  The headlines keep the order of the page, and the top one is announced last
+  A headline with another text or another link keeps its ID and its time
+  An article that comes back is news again if the text is another one
+  An article or a text that is on the page twice is listed once
+  A revision is stored completely, or not at all and then again
+  A page without headlines or without an edit for a week is an error
+
+Connects to:
+  collector.go, repo.go - the code under test
+  parser_test.go - has readPage()
+  testdb.go - starts Postgres
+*/
 
 package wikipedia_test
 

@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the ransomware.live client, against a local server with a feed
+
+Most of the feeds are put together from entry(), victimPage() and feed(). The ID
+of a victim is compared with a fixed value, because with other IDs every stored
+victim would be announced again. The victims in testdata/rss.xml are invented,
+because the terms of ransomware.live forbid publishing its data in a file.
+
+Tests:
+  The victims of testdata/rss.xml are read with their time and their country
+  A description that is not valid XML holds up no other entry
+  Entries without a victim, a group, a time or a country are left out
+  A refused request is not repeated
+  The link is read in every spelling of base64
+  The ID depends on the victim, the group and the second, not on the country
+
+Connects to:
+  client.go - the code under test
+  collector_test.go - uses entry(), victimPage() and feed() as well
+*/
 
 package ransomware_test
 
@@ -46,8 +67,6 @@ func victimPage(id string) string {
 		base64.StdEncoding.EncodeToString([]byte(id))
 }
 
-// The terms of ransomware.live forbid publishing its data in a file. So the
-// recorded feed has the form of 2026-12-26, but the victims are invented.
 func TestClient_ReadsTheVictimsOfTheFeed(t *testing.T) {
 	recorded, err := os.ReadFile("testdata/rss.xml")
 	require.NoError(t, err)

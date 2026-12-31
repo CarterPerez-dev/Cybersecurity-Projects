@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the CVEs and their scores
+
+Upsert stores a CVE and also returns the rating that it had before. If the new
+row has no EPSS score, the stored one stays. UpdateEPSS writes many scores at
+once and returns the CVEs that rose to a threshold. Whether a CVE is in the KEV
+catalog is looked up in kev_entries every time.
+
+Key exports:
+  Repo, NewRepo - Reads and writes cve_events
+  Row - A stored CVE, whose field names are also the JSON keys of its events
+  Rating - CVSS score and EPSS percentile of a CVE before an update
+
+Connects to:
+  collector.go - stores what it has fetched and asks for the newest change
+  handler.go (intel) - lists the recent CVEs and counts the new ones per hour
+  repo.go (kev) - fills kev_entries
+*/
 
 package cve
 
@@ -59,8 +78,6 @@ func (r *Repo) NewestChange(
 	return newest, nil
 }
 
-// FIRST does not return a score for every CVE every time, so a row without one
-// must not erase the score that is stored.
 func (r *Repo) Upsert(ctx context.Context, row Row) (Row, *Rating, error) {
 	var stored struct {
 		Row

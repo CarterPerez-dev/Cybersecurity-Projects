@@ -11,8 +11,6 @@
 @use 'styles/tokens' as *;
 @use 'styles/fonts' as *;
 
-// Ethos-aligned base for the dashboard surface. Auth pages override
-// with their own per-module styles (template residue — left alone).
 html, body {
   background: var(--bg);
   color: var(--fg-1);

@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// event_test.go
+/*
+©AngelaMos | 2026
+event_test.go
+
+Tests for the events and their topics
+
+Tests:
+  The topic, the source and the time of an event survive a trip through JSON
+  IsValid accepts every topic in AllTopics and refuses an unknown one
+
+Connects to:
+  event.go, topic.go - the code under test
+*/
 
 package events_test
 

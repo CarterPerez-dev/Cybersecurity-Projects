@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// collector_test.go
+/*
+©AngelaMos | 2026
+collector_test.go
+
+Tests for the heartbeat
+
+Tests:
+  The first event goes out at once, even if the interval is an hour
+  Others follow at the interval, with the topic and the source of a heartbeat
+
+Connects to:
+  collector.go - the code under test
+  topic.go - TopicHeartbeat is the topic that is expected
+*/
 
 package heartbeat_test
 

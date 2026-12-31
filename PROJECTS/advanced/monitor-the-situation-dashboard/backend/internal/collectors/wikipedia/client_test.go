@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the Wikipedia client, against a local server with recorded answers
+
+Tests:
+  Fetch asks for the template with the news and returns its HTML and revision
+  FetchEditTime returns when a revision was edited
+  An answer without that time is an error, whatever else is in it
+
+Connects to:
+  client.go - the code under test
+*/
 
 package wikipedia_test
 

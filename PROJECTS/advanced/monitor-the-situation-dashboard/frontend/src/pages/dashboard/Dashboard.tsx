@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // Dashboard.tsx
+//
+// The page with the globe in the middle and the panels on both sides
+//
+// Puts all parts of the dashboard together and starts the live connection. The
+// two price panels are left out if the backend has Coinbase turned off. The
+// strips at the top and at the bottom hide themselves in presentation mode.
+//
+// Connects to:
+//   lifecycle.ts - opens the WebSocket and fills the stores
+//   presentationMode.ts - turns the presentation mode on and off by key
+//   useCollectors.ts - useHasPrices()
+//   Globe.tsx, KEVPanel.tsx and eleven more panels - the content of the page
+//   index.tsx - exports it for the router
+// ===================
 
 import { useHasPrices } from '@/api/hooks'
 import { Globe } from '@/pages/globe/Globe'

@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the earthquakes
+
+Upsert stores a quake or replaces the one with the same ID, and returns
+whether the quake or its magnitude is new. DeleteAllBut keeps one of several
+rows that turned out to be the same quake.
+
+Key exports:
+  Repo, NewRepo - Reads and writes earthquakes
+  Row - A stored quake, with its Feature as the payload
+
+Connects to:
+  collector.go - stores the quakes and asks which IDs are known
+  handler.go (intel) - lists the payloads of the latest quakes
+*/
 
 package usgs
 
@@ -63,8 +79,6 @@ func (r *Repo) DeleteAllBut(
 	return nil
 }
 
-// The mag column rounds to one decimal, so a small revision only shows in the
-// payload.
 func (r *Repo) Upsert(ctx context.Context, row Row) (bool, error) {
 	var changed bool
 	err := r.db.GetContext(ctx, &changed, `

@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// limiter.go
+/*
+©AngelaMos | 2026
+limiter.go
+
+Rate limit and circuit breaker for the calls to one service
+
+Do waits until the rate allows the next call. When several calls in a row have
+failed, five by default, the breaker opens. Then Do returns an error at once,
+for 30 seconds by default. After that it lets one call through, and if that one
+succeeds, the breaker closes again.
+
+Key exports:
+  Limiter, New, Config - Do() runs a function within the limits
+
+Connects to:
+  client.go (httpx) - sends each request through Do()
+*/
 
 package ratelimit
 

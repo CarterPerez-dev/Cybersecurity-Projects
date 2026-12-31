@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// webhook.go
+/*
+©AngelaMos | 2026
+webhook.go
+
+Checks that a webhook URL leads to Slack or Discord
+
+The backend sends the request, so any other URL could reach into the network
+behind it. Only https URLs on the hosts in webhookHosts pass, and none with a
+port or a user name.
+
+Connects to:
+  service.go - checks a URL before it is stored
+  sender.go - checks it again before every request
+*/
 
 package notifications
 

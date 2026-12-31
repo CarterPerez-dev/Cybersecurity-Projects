@@ -1,5 +1,26 @@
+// ===================
 // ©AngelaMos | 2026
 // lifecycle.test.tsx
+//
+// Tests for the live connection of the dashboard and what its events show
+//
+// The hook runs with real panels, the ticker and the banner. The backend and the
+// WebSocket are fakes, and the clock moves when a test moves it.
+//
+// Tests:
+//   Events wait for the snapshot, but not for one that fails
+//   A lost connection or a visit to another page leaves no gap in the data
+//   Of an event and a snapshot, the later one counts
+//   A reworded headline replaces the old one, and ages count from the event
+//   The ticker keeps its speed and its place when the text gets longer
+//   The price panels show the change over an hour and stop looking live
+//   The banner announces KEV entries and earthquakes from magnitude 6.5
+//
+// Connects to:
+//   lifecycle.ts - useDashboardLifecycle() is under test
+//   AlertBanner.tsx, BottomTicker.tsx, BTCPanel.tsx, ETHPanel.tsx - under test
+//   harness.tsx - fakes the backend and the WebSocket and renders the parts
+// ===================
 
 import { act, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

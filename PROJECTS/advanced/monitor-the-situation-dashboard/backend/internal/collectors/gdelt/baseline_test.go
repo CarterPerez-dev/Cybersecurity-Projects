@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// baseline_test.go
+/*
+©AngelaMos | 2026
+baseline_test.go
+
+Tests for the score of a theme
+
+zScore fills the hours before a file with a few counts that repeat, so the
+expected scores can be worked out by hand.
+
+Tests:
+  The score is 0 until the files before cover almost a whole day
+  A file that was not read, or not for this theme, is left out of the baseline
+  The score is the distance from the mean in standard deviations
+  A single article about a rare theme scores no more than 1
+  More articles about everything score 0, and so do fewer about the rest
+
+Connects to:
+  baseline.go - the code under test
+  client_test.go, collector_test.go - use terror() as well
+*/
 
 package gdelt_test
 
@@ -20,7 +38,6 @@ func terror(count, articles int) gdelt.Count {
 	}
 }
 
-// zScore compares a count with files before it, which repeat.
 func zScore(now gdelt.Count, files int, before ...gdelt.Count) float64 {
 	file := time.Date(2026, 12, 21, 11, 30, 0, 0, time.UTC)
 	counts := gdelt.Counts{file: now}

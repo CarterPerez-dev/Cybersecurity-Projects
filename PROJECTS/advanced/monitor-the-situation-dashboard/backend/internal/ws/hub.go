@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// hub.go
+/*
+©AngelaMos | 2026
+hub.go
+
+Sends each event to the WebSocket connections that asked for its topic
+
+Every connection has a buffer. If it is full, the hub closes the connection
+instead of waiting, so a slow browser does not hold up the others. The buffer
+takes 256 messages by default, because 16 were too few for one garbage
+collection in the browser. A connection also ends if a ping gets no answer
+within ten seconds. The hub takes 5000 of them by default.
+
+Key exports:
+  Hub, NewHub, HubConfig - Broadcast() sends, Serve() runs one connection
+  ErrAtCapacity - Error of Serve() if the hub has no room
+
+Connects to:
+  broadcaster.go - passes on the events of the bus
+  handler.go - calls Serve() for each connection
+  subscriber.go - has the topics and the buffer of a connection
+  envelope.go - builds the message
+*/
 
 package ws
 
@@ -16,11 +36,6 @@ import (
 )
 
 const (
-	// Per-connection outbound buffer. Must absorb peak event rate ×
-	// browser stutter window: heartbeat (5s) + coinbase (~8/s peak) +
-	// ISS (10s) + occasional bursts of CVE/KEV/ransomware. 16 is too
-	// small — a single browser GC pause fills it and triggers slow-
-	// consumer close, which the user sees as "NO SIGNAL".
 	defaultSubscriberBuf = 256
 	defaultPingInterval  = 30 * time.Second
 	defaultPingTimeout   = 10 * time.Second
@@ -28,8 +43,6 @@ const (
 	defaultMaxSubs       = 5000
 )
 
-// ErrAtCapacity signals the hub has reached MaxSubscribers and refuses
-// to accept new connections.
 var ErrAtCapacity = errors.New("ws hub at capacity")
 
 type HubConfig struct {
@@ -117,14 +130,6 @@ func (h *Hub) Serve(
 	}
 	defer h.remove(sub)
 
-	// Drain client→server messages without closing on receive. The
-	// dashboard's WS protocol is currently server-push only (server
-	// broadcasts, client listens), but the frontend's setReady() handshake
-	// sends a `{"op":"init"}` line. The previous c.CloseRead(ctx) call
-	// killed the connection with StatusPolicyViolation on receiving any
-	// data message — turning every client init into a forced disconnect
-	// and reconnect-loop. This loop reads and discards instead, leaving
-	// ping/pong + close frames intact.
 	connCtx, cancelRead := context.WithCancel(ctx)
 	defer cancelRead()
 	go func() {

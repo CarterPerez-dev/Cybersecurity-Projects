@@ -1,5 +1,22 @@
+// ===================
 // ©AngelaMos | 2026
 // api.config.test.ts
+//
+// Tests for requests whose access token has expired
+//
+// Tests:
+//   Requests that fail together share one refresh, and each is sent again
+//   A request that fails while another one is sent again gets its answer as well
+//   An error of the request that was sent again does not end the session
+//   A refresh that answers 400 or 401 does, any other failed refresh does not
+//   A wrong password at the login does not start a refresh
+//   Two tabs refresh one after the other
+//
+// Connects to:
+//   api.config.ts - apiClient is under test
+//   auth.store.ts - has the session
+//   harness.tsx - fakeBackend() answers the requests
+// ===================
 
 import type { AxiosInstance, InternalAxiosRequestConfig } from 'axios'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'

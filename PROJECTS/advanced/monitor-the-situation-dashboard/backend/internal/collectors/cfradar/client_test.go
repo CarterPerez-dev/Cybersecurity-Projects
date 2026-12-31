@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the Radar client, against a local server in place of Cloudflare
+
+newRadarServer checks the parameters of each request and answers with the files
+in testdata. Other tests rename a field in those files, or empty it.
+
+Tests:
+  The token is sent, and the fields get the names of the dashboard
+  An answer without success, or with a time in another format, is an error
+  So is an answer in which every entry lacks the same field of the page
+  A single entry without its ID or its hijacker is left out
+  No events, no end and no list of ASNs are nothing unusual
+
+Connects to:
+  client.go - the code under test
+  collector_test.go - uses newRadarServer() as well
+*/
 
 package cfradar_test
 

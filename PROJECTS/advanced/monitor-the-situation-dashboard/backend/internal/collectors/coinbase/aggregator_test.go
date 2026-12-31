@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// aggregator_test.go
+/*
+©AngelaMos | 2026
+aggregator_test.go
+
+Tests for the minute bars
+
+Every price has a fixed time, so no test has to wait for a minute to pass.
+
+Tests:
+  The first price opens a bar, and later ones move its high, low and close
+  The volume of a bar is that of its last price
+  A price of the next minute closes the bar and opens another one
+  Each symbol has a bar of its own
+  Flush returns the open bars of all symbols
+
+Connects to:
+  aggregator.go - the code under test
+*/
 
 package coinbase_test
 

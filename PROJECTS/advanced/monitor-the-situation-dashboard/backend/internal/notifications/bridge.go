@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// bridge.go
+/*
+©AngelaMos | 2026
+bridge.go
+
+Connects the alert engine to the notification channels
+
+LoadChannels lists the channels of a user without their credentials and leaves
+out those that are marked as invalid, and a Telegram bot that is not linked
+yet. SendAlert sends one message, and marks each failure that no retry would
+fix as permanent.
+
+Connects to:
+  engine.go - uses the Bridge as its Notifier and its ChannelLoader
+  service.go - decrypts the credentials of a channel and sends
+  sender.go - isTemporary() says which failures are worth a retry
+  main.go - creates the Bridge if there is a Service
+*/
 
 package notifications
 
@@ -15,9 +30,6 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
 
-// Bridge wires the notifications module into the alerts engine. The engine
-// only knows which channels a user has. The webhook URL or bot token behind a
-// channel is decrypted here, for the moment it takes to send a message.
 type Bridge struct {
 	service *Service
 	logger  *slog.Logger
@@ -30,8 +42,6 @@ func NewBridge(service *Service, logger *slog.Logger) *Bridge {
 	return &Bridge{service: service, logger: logger}
 }
 
-// LoadChannels implements alerts.ChannelLoader. A channel that is marked as
-// invalid must not get any alerts.
 func (b *Bridge) LoadChannels(
 	ctx context.Context,
 	userID string,
@@ -65,7 +75,6 @@ func (b *Bridge) LoadChannels(
 	return channels, nil
 }
 
-// SendAlert implements alerts.Notifier.
 func (b *Bridge) SendAlert(
 	ctx context.Context,
 	ch alerts.Channel,

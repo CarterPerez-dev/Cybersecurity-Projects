@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // DShieldPanel.tsx
+//
+// Panel with the most scanned ports and the busiest scan sources
+//
+// Lists the first eight of both in the order of their rank, and below them the
+// totals of the newest daily summary. The tag of a source is the name or the
+// class that GreyNoise has for it, which the backend only gets with a key.
+//
+// Connects to:
+//   useDShieldData.ts - last scan data from the snapshot or the WebSocket
+//   useCollectors.ts - age of the last successful poll
+//   threat.types.ts - types of the ports, the sources and the summary
+//   Panel.tsx - frame around the tables
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useCollectorStatus, useDShieldData } from '@/api/hooks'
 import type { DShieldDailySummary, DShieldPort, DShieldSource } from '@/api/types'

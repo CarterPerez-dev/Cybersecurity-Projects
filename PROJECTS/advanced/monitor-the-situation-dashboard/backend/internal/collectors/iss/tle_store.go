@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// tle_store.go
+/*
+©AngelaMos | 2026
+tle_store.go
+
+Keeps the orbital elements of the ISS in Redis
+
+Save stores them without an expiry, so they stay until there are newer ones.
+Load returns them, and false if there are none. Only the tests call it so far.
+The Slot in the store has Reserve, which says whether a download is due.
+
+Key exports:
+  TLEStore, NewTLEStore - Save(), Load() and Reserve()
+
+Connects to:
+  collector.go - reserves each download and saves the result
+  client.go - TLE is the type of the elements
+  slot.go - keeps the reservation in Redis
+*/
 
 package iss
 
@@ -25,8 +41,6 @@ func NewTLEStore(rdb *redis.Client) *TLEStore {
 	return &TLEStore{Slot: ratelimit.NewSlot(rdb, tleKey), rdb: rdb}
 }
 
-// Save keeps the orbit until the next one. It loses precision by the day, which
-// FetchedAt shows, but there may be no other for a while.
 func (s *TLEStore) Save(ctx context.Context, tle TLE) error {
 	body, err := json.Marshal(tle)
 	if err != nil {

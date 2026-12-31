@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// readloop_test.go
+/*
+©AngelaMos | 2026
+readloop_test.go
+
+Tests for the loop that reads the frames of a connection
+
+deliveredKinds sends frames through a real WebSocket and lists the kinds that
+reach the handler.
+
+Tests:
+  The handler gets every frame, in the order in which they were sent
+  A gap in the sequence numbers does not end the loop
+  A snapshot in the middle of a connection reaches the handler as well
+
+Connects to:
+  readloop.go - the code under test
+  client_test.go - has the server and reads testdata
+  collector_test.go - has tickerFrame()
+*/
 
 package coinbase_test
 

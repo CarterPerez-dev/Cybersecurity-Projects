@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the outages of one feed
+
+The table also keeps the outages of a feed that was in use before. Active and
+Recent leave them out. Upsert stores an outage or updates the one with the same
+ID. Known says for each ID that is stored whether that outage is over, and
+Active returns those that have no end.
+
+Key exports:
+  Repo, NewRepo - Reads and writes outage_events for one source
+
+Connects to:
+  tracker.go - stores outages, and asks for known and for active ones
+  handler.go (intel) - sends the newest outages to the page
+  main.go - names the source, ioda or cfradar
+*/
 
 package outage
 
@@ -18,9 +35,6 @@ type Repo struct {
 	source string
 }
 
-// NewRepo gives access to the outages of one source. The table can also hold
-// those of a source that was in use before. Nothing reports their end any more,
-// and some would be listed twice.
 func NewRepo(db *sqlx.DB, source string) *Repo {
 	return &Repo{db: db, source: source}
 }
@@ -101,7 +115,6 @@ func (r *Repo) Active(
 	return outages, nil
 }
 
-// Recent returns the newest outages in the form in which they are streamed.
 func (r *Repo) Recent(
 	ctx context.Context,
 	limit int,

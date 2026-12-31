@@ -1,5 +1,20 @@
+// ===================
 // ©AngelaMos | 2026
 // settings.test.tsx
+//
+// Tests for the alert rules and the notification channels on the settings page
+//
+// Tests:
+//   Without an encryption key on the server, the reason replaces the sections
+//   Channels that could not be loaded are not reported as missing
+//   A test message shows whether a channel or the bot still accepts any
+//   The page shows the command that links a bot, until the bot is linked
+//   Default rules can be restored, and a refusal is shown with its reason
+//
+// Connects to:
+//   index.tsx - the settings page, under test
+//   harness.tsx - fakeBackend() answers the requests, render() shows the page
+// ===================
 
 import { act } from 'react'
 import { MemoryRouter } from 'react-router-dom'

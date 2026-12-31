@@ -1,5 +1,15 @@
-// ©AngelaMos | 2026
-// headers_test.go
+/*
+©AngelaMos | 2026
+headers_test.go
+
+Test for the header that pins HTTPS
+
+Tests:
+  Only production sends it, for a year and without the subdomains
+
+Connects to:
+  headers.go - SecurityHeaders() is under test
+*/
 
 package middleware_test
 

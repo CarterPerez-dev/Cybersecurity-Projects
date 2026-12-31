@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// repo.go
+/*
+©AngelaMos | 2026
+repo.go
+
+SQL for the KEV catalog
+
+Store writes a whole catalog and replaces the entries that have changed. It
+returns the IDs that were not there before, and none if the table was empty.
+RecentByDateAdded lists the entries that CISA added last.
+
+Key exports:
+  Repo, NewRepo - Reads and writes kev_entries
+  Row - A stored entry, with the Vulnerability as its payload
+
+Connects to:
+  collector.go - stores each catalog and announces the new IDs
+  handler.go (intel) - lists the newest entries
+  repo.go (cve) - looks up in kev_entries whether a CVE is in the catalog
+*/
 
 package kev
 
@@ -29,9 +46,6 @@ type Repo struct {
 
 func NewRepo(db *sqlx.DB) *Repo { return &Repo{db: db} }
 
-// The first catalog adds nothing: it lists years of entries, and none of them
-// is news. All of a catalog is stored or nothing, or else the next one would
-// seem to add the rest.
 func (r *Repo) Store(ctx context.Context, rows []Row) ([]string, error) {
 	catalog, err := json.Marshal(rows)
 	if err != nil {

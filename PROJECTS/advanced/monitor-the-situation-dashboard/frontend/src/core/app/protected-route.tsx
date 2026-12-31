@@ -1,6 +1,22 @@
 // ===================
 // © AngelaMos | 2025
 // protected-route.tsx
+//
+// Route for pages that need a login, or a role as well
+//
+// Without a login it leads to the login page, and with another role to
+// /unauthorized. The auth store remembers the user, so the page is shown while
+// /auth/me is still loading, and it stays open if that request fails. The API
+// client ends the session when the backend refuses the refresh token.
+//
+// Key components:
+//   ProtectedRoute - Renders the routes below it, for allowedRoles if they are
+//     given. redirectTo can name another page than the login page
+//
+// Connects to:
+//   routers.tsx - puts it around the settings and the admin page
+//   useAuth.ts - useCurrentUser() asks for /auth/me
+//   auth.store.ts - has the user, the role and the state of the session
 // ===================
 
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
@@ -21,19 +37,12 @@ export function ProtectedRoute({
   const location = useLocation()
   const { isAuthenticated, isLoading, user } = useAuthStore()
 
-  // On cold load, isAuthenticated is restored from localStorage but the
-  // access token is gone (not persisted). useCurrentUser fires /auth/me;
-  // the axios interceptor catches the inevitable 401 and refreshes via
-  // the HttpOnly cookie. While that's in flight we hold the route — no
-  // flash of protected content before bouncing to /login.
   const { isLoading: hydrating, isError: hydrationFailed } = useCurrentUser()
 
   if (isLoading || (isAuthenticated && hydrating && user === null)) {
     return <div>Loading…</div>
   }
 
-  // A failed /auth/me alone does not end the session: the API client signs the
-  // user out when the backend rejects the refresh token.
   if (!isAuthenticated || (hydrationFailed && user === null)) {
     return (
       <Navigate

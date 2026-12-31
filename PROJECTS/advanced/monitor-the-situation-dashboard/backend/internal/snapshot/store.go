@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// store.go
+/*
+©AngelaMos | 2026
+store.go
+
+Keeps the last event of every topic in Redis
+
+PutLatest replaces the event of a topic. The prices are a hash instead, in which
+MergeSymbolMap sets the field of one symbol, so BTC does not replace ETH. No
+key expires. GetAll returns all topics, except for a key that it cannot read.
+
+Key exports:
+  Store, NewStore - Reads and writes the keys that begin with state:
+
+Connects to:
+  persister.go - writes the events
+  handler.go - sends the result of GetAll() to the page
+  main.go - calls Forget() for the prices if Coinbase is turned off
+*/
 
 package snapshot
 

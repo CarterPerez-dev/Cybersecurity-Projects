@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// propagator_test.go
+/*
+©AngelaMos | 2026
+propagator_test.go
+
+Tests for the computed orbit, with elements that were recorded in May 2026
+
+They only look whether the results are possible, so a wrong position can pass.
+
+Tests:
+  The altitude is one that the station can have, and the coordinates exist
+  The angles for an observer in New York are within their range
+  Text that is no element set is an error
+
+Connects to:
+  propagator.go - the code under test
+*/
 
 package iss_test
 

@@ -1,5 +1,16 @@
+// ===================
 // ©AngelaMos | 2026
 // useThrottledValue.ts
+//
+// Hook that slows down a value that changes too often
+//
+// It returns a new value once per interval at most, by default every 200
+// milliseconds. The values in between are skipped, except for the last one, which
+// follows when the interval is over.
+//
+// Connects to:
+//   BTCPanel.tsx, ETHPanel.tsx - show a new price every 1.5 seconds at most
+// ===================
 
 import { useEffect, useRef, useState } from 'react'
 

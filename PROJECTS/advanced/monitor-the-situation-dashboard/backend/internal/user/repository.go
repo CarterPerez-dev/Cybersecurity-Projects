@@ -1,5 +1,22 @@
-// AngelaMos | 2026
-// repository.go
+/*
+AngelaMos | 2026
+repository.go
+
+SQL for the accounts
+
+Create and UpdateEmail return ErrDuplicateKey if the address is taken. Delete
+only removes the account, and the foreign keys take its rules, channels, alert
+history and sessions with it. List returns one page of the accounts that match
+the filters, and how many match in total.
+
+Key exports:
+  Repository, NewRepository - Interface of the store and its Postgres version
+
+Connects to:
+  service.go - reads and changes the accounts through it
+  entity.go, dto.go - User is a row, ListUsersParams has the page and filters
+  database.go - DBTX runs the statements
+*/
 
 package user
 
@@ -200,8 +217,6 @@ func (r *repository) IncrementTokenVersion(
 	return nil
 }
 
-// Delete removes the account. The foreign keys on it cascade, so its rules,
-// channels, history and sessions go with it.
 func (r *repository) Delete(ctx context.Context, id string) error {
 	query := `DELETE FROM users WHERE id = $1`
 

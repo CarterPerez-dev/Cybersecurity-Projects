@@ -1,5 +1,19 @@
+// ===================
 // ©AngelaMos | 2026
 // account.test.ts
+//
+// Tests for the hooks that log a user in and create an account
+//
+// Tests:
+//   A login works although the answer does not contain the refresh token
+//   After a registration, a message says that the account can log in now
+//
+// Connects to:
+//   useAuth.ts - useLogin() is under test
+//   useUsers.ts - useRegister() is under test
+//   auth.store.ts - has the user and the access token after a login
+//   harness.tsx - fakeBackend() answers the requests, submit() runs a hook
+// ===================
 
 import { toast } from 'sonner'
 import { beforeEach, expect, it, vi } from 'vitest'

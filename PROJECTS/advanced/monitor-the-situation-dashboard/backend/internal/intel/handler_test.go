@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// handler_test.go
+/*
+©AngelaMos | 2026
+handler_test.go
+
+Tests for the lists in the panels, with a Postgres in a container
+
+Tests:
+  A shared cache may reuse a list, a browser may not
+  A CVE says whether it is in the KEV catalog
+  Every stored CVE counts in the hour in which it was published
+  Outages and headlines are listed with the newest first, up to the limit
+  A victim has only the four fields that the page shows, and 100 are the most
+
+Connects to:
+  handler.go - the code under test
+  repo.go - those of cve, kev, outage, ransomware and wikipedia are used
+  testdb.go - starts Postgres
+*/
 
 package intel_test
 

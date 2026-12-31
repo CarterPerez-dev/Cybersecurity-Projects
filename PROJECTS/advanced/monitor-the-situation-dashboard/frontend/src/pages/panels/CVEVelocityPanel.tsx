@@ -1,5 +1,21 @@
+// ===================
 // ©AngelaMos | 2026
 // CVEVelocityPanel.tsx
+//
+// Panel with the number of new CVEs and the ones most likely to be exploited
+//
+// The counters show how many CVEs were published in the last 1, 6 and 24 hours,
+// and the sparkline shows it hour by hour. The table has the five recent CVEs
+// with the highest EPSS percentile, and a badge on those in the CISA KEV catalog.
+//
+// Connects to:
+//   useCveData.ts - recently changed CVEs with their EPSS percentile
+//   useCveVelocity.ts - number of CVEs published in each of the last 24 hours
+//   useCollectors.ts - age of the last successful poll
+//   KPI.tsx, Sparkline.tsx - draw the counters and the line
+//   Panel.tsx - frame around all of it
+//   Dashboard.tsx - renders the panel
+// ===================
 
 import { useMemo } from 'react'
 import { useCollectorStatus, useCveData, useCveVelocity } from '@/api/hooks'

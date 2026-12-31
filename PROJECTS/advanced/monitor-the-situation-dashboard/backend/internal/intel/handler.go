@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// handler.go
+/*
+©AngelaMos | 2026
+handler.go
+
+HTTP API for the lists in the panels of the dashboard
+
+The snapshot only has the last event of each topic, so a page gets the rows of
+its panels from /intel, with the same field names as in the events. A request
+gets 50 rows by default and 500 at most, or 100 if they are ransomware victims.
+The page needs no more, and the terms of ransomware.live forbid serving its data
+on like an API. A shared cache may keep a list for 30 seconds, which feed.ts
+allows for, but a browser may not, because a page asks again after a reconnect.
+/intel/cves/velocity counts the CVEs published in each of the last 24 hours.
+
+Key exports:
+  Handler, NewHandler - The routes, which are public
+  HandlerConfig - A repository for each list, which stays empty without one
+
+Connects to:
+  repo.go - in cve, kev, cfradar, outage, ransomware, usgs and wikipedia
+  main.go - fills the config and mounts the routes under /v1
+  useFeed.ts, useCveVelocity.ts - load the lists and the counts
+*/
 
 package intel
 
@@ -21,25 +42,12 @@ import (
 	"github.com/carterperez-dev/monitor-the-situation/backend/internal/core"
 )
 
-// Backfill endpoints. The dashboard's snapshot store keeps only the latest
-// SINGLE event per topic, so on cold load the panels are nearly empty until
-// the next collector tick fires (up to 1h for KEV). These endpoints read
-// directly from the persistent stores so the panels populate immediately,
-// and the WS path layers deltas on top.
-//
-// All routes are GET, public (same posture as /snapshot). A shared cache may
-// keep a response for 30 seconds to absorb the cold-load thundering herd if
-// the dashboard happens to be popular. Browsers may not: a page that
-// reconnects asks again to learn what it missed.
-
 const (
 	defaultLimit = 50
 	maxLimit     = 500
+
 	cacheControl = "public, max-age=0, s-maxage=30"
 
-	// The terms of ransomware.live forbid serving its data on like an API. So
-	// nobody gets more than the page needs, which marks the countries of all
-	// victims of a day on the globe.
 	maxVictims = 100
 )
 
@@ -150,8 +158,6 @@ type velocityDTO struct {
 	Hourly []int `json:"hourly"`
 }
 
-// The panel cannot count the published CVEs itself: the rows it holds are the
-// last ones modified.
 func (h *Handler) cveVelocity(w http.ResponseWriter, r *http.Request) {
 	if h.cveRepo == nil {
 		core.OK(w, velocityDTO{Hourly: []int{}})
@@ -180,10 +186,6 @@ func (h *Handler) recentKEV(w http.ResponseWriter, r *http.Request) {
 	core.OK(w, intelKEVRows(rows))
 }
 
-// recentHijacks returns the raw payload column (the same EnrichedHijack
-// JSON the WS path emits at collector time) so the dashboard panel sees
-// `prefixes` and `enrichment` alongside the row metadata. Building a
-// flat DTO loses fields the panel renders → empty rows.
 func (h *Handler) recentHijacks(w http.ResponseWriter, r *http.Request) {
 	if h.cfradarRepo == nil {
 		core.OK(w, []any{})
@@ -243,8 +245,6 @@ func (h *Handler) recentQuakes(w http.ResponseWriter, r *http.Request) {
 		core.InternalServerError(w, err)
 		return
 	}
-	// Return the raw GeoJSON Feature shape the frontend (and the live WS
-	// path) already speak. Row.Payload IS the upstream feature.
 	out := make([]json.RawMessage, 0, len(rows))
 	for _, r := range rows {
 		if len(r.Payload) > 0 {
@@ -268,15 +268,6 @@ func (h *Handler) recentNews(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", cacheControl)
 	core.OK(w, headlines)
 }
-
-// The collectors' Row types embed the raw upstream payload as
-// json.RawMessage. The dashboard panels consume the upstream shape (CveID,
-// Severity, etc.), so we forward the payloads — they're already the right
-// shape for the existing zod schemas on the frontend. For panels that
-// derive fields server-side (severity/cvss numeric vs the NVD nested
-// structure) we expand back to the same flat shape the live WS event
-// emits, so the frontend stores can dedupe by ID across cold-load and live
-// streams without remembering two formats.
 
 type cveDTO struct {
 	CveID          string          `json:"CveID"`
@@ -335,8 +326,3 @@ func intelKEVRows(rows []kev.Row) []kevDTO {
 	}
 	return out
 }
-
-// Hijack and outage endpoints return the raw collector payload (the JSON
-// the WS path emits), so the dashboard's panel-render fields like
-// prefixes/enrichment survive the cold-load → live-stream transition
-// without shape divergence.

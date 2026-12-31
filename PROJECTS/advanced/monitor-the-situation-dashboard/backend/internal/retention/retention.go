@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// retention.go
+/*
+©AngelaMos | 2026
+retention.go
+
+Deletes old rows, when the backend starts and then every hour
+
+Minute bars, scan snapshots, the article counts of GDELT and the history of
+alerts go after 90 days, refresh tokens a day after they expire. The events of
+the feeds stay, such as CVEs, outages and earthquakes. If a KEV entry were
+deleted, the next poll would announce it as a new one. If a statement fails, the
+error is logged and the next one runs.
+
+Key exports:
+  Run - Deletes and waits in turn until its context is cancelled
+
+Connects to:
+  repo.go - those of coinbase, dshield and gdelt write three of the tables
+  repository.go - those of auth and alerts write the tokens and the history
+  main.go - runs it next to the collectors
+*/
 
 package retention
 
@@ -17,8 +35,6 @@ const (
 	historyAge        = 90 * 24 * time.Hour
 )
 
-// The events of the feeds are not in this list. They come in slowly, and they
-// are the history that the dashboard is for.
 var rules = []struct {
 	age    time.Duration
 	delete string

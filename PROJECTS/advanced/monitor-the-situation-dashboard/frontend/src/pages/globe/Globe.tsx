@@ -1,5 +1,22 @@
+// ===================
 // ©AngelaMos | 2026
 // Globe.tsx
+//
+// Globe with the recent events, and a dot that shows the state of the connection
+//
+// The globe turns by itself. It stops while somebody moves it and goes on three
+// seconds later. The dot reads CONNECTING until the first heartbeat, then LIVE,
+// or NO SIGNAL if none has arrived for twelve seconds. The legend at the bottom
+// names the colors of the points.
+//
+// Connects to:
+//   globeLayers.ts - computes the points and the rings
+//   globeEvents.ts - focusEvent is the place for the camera, nothing sets it yet
+//   globeCamera.ts - panTo() moves the camera there
+//   heartbeat.ts - has the time of the last heartbeat
+//   world-countries-110m.geo.json - has the outlines of the countries
+//   Dashboard.tsx - renders the globe
+// ===================
 
 import { memo, useEffect, useRef, useState } from 'react'
 import GlobeGL, { type GlobeMethods } from 'react-globe.gl'

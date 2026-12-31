@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// outbox.go
+/*
+©AngelaMos | 2026
+outbox.go
+
+Alerts that wait for delivery, kept apart for each user
+
+While a delivery to a user is running, further alerts wait here. The next batch
+takes the oldest one and all others of its rule, so a poll that brings fifty
+matches does not send fifty messages. An alert with the same rule and subject
+as a waiting one replaces it. At most 256 can wait per user.
+
+Connects to:
+  engine.go - puts matches in and delivers the batches
+  subject.go - names the item that an alert is about
+  queue.go - defines the limit per user
+  message.go - writes the text of a batch
+*/
 
 package alerts
 
@@ -27,8 +42,6 @@ func newAlert(rule Rule, ev events.Event, payload map[string]any) alert {
 	}
 }
 
-// Alerts that arrive during a delivery wait and go out together. Without that,
-// a poll that brings fifty victims would send fifty messages.
 type outbox struct {
 	deliver func(ctx context.Context, batch []alert)
 

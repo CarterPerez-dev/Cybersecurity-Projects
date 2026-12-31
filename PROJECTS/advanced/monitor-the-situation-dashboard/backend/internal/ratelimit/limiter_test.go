@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// limiter_test.go
+/*
+©AngelaMos | 2026
+limiter_test.go
+
+Tests for the rate limit and the circuit breaker
+
+Tests:
+  A burst of four calls goes through
+  After three failures in a row the breaker is open, and nothing is called
+  An open breaker answers at once, even if the rate allows no call for an hour
+
+Connects to:
+  limiter.go - the code under test
+*/
 
 package ratelimit_test
 

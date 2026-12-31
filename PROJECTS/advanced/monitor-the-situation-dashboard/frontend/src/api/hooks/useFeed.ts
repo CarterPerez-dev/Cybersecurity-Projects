@@ -1,5 +1,23 @@
+// ===================
 // ©AngelaMos | 2026
 // useFeed.ts
+//
+// Hook behind the panels that show a list, such as CVEs or earthquakes
+//
+// The rows reach a store in two ways, as events and as a list over REST. This
+// hook loads the list when a panel opens and again every five minutes, which
+// also brings changes without an event, such as a new EPSS score. Rows of the
+// list that do not have the expected format are left out.
+//
+// Key exports:
+//   useFeed - Loads the list into a store and returns what is in there
+//   FeedData - Type of the result
+//
+// Connects to:
+//   feed.ts - load() of a store merges the list with the events
+//   query.config.ts - QUERY_STRATEGIES.feed says when the list is loaded again
+//   useKevData.ts and six more hooks - call it for their feed
+// ===================
 
 import { useQuery } from '@tanstack/react-query'
 import { useEffect } from 'react'
@@ -21,8 +39,6 @@ export interface FeedData<T> {
   items: T[]
 }
 
-// Some changes come without an event, such as a new EPSS score or the cause of
-// an outage, so the rows are loaded again from time to time.
 export function useFeed<T>({
   useStore,
   queryKey,

@@ -1,5 +1,27 @@
-// ©AngelaMos | 2026
-// engine_test.go
+/*
+©AngelaMos | 2026
+engine_test.go
+
+Tests for the alert engine, from an event to the message about it
+
+The rules come from memory and the messages end up in an inbox. The tests of
+cooldowns use a Redis in a container or a client that cannot connect to one.
+
+Tests:
+  The rule, channel lookup or webhook of one user never delays another user
+  A predicate that costs too much is stopped
+  A cooldown mutes the same item, even one that keeps changing, but not the next
+  Alerts go out while Redis is down or hangs, and none repeats once it is back
+  A server that stops is not taken for a Redis that failed
+  Alerts that arrive during a delivery are listed together, and at most 256 wait
+  Messages are short enough for Discord and credit the providers the page credits
+  An outage is reported with its extent or cause, and rules can use the extent
+  A failure is retried unless it is permanent, and leaves a short cooldown
+
+Connects to:
+  engine.go, dispatcher.go, cooldown.go, message.go - the code under test
+  testdb.go - starts Redis
+*/
 
 package alerts_test
 
@@ -503,8 +525,6 @@ func TestEngine_AlertsGoOutWhileRedisIsDown(t *testing.T) {
 	down.Store(true)
 
 	synctest.Test(t, func(t *testing.T) {
-		// The client looks up a host name. After a lookup in a bubble, package
-		// net crashes at the next one outside of it, so this is an IP address.
 		rdb := unsteadyRedis(redis.Options{Addr: "127.0.0.1:6379"}, &down)
 		defer rdb.Close()
 		var refusal error

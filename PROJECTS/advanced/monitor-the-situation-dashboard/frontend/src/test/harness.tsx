@@ -1,5 +1,25 @@
+// ===================
 // ©AngelaMos | 2026
 // harness.tsx
+//
+// Fakes and helpers for the tests of hooks, panels and pages
+//
+// The API client gets its answers from fakeBackend, and FakeSocket takes the
+// place of the WebSocket. The helpers that render something or wait move the
+// clock of Vitest, so a test has to call vi.useFakeTimers() first. After each
+// test, what it has rendered is unmounted.
+//
+// Key exports:
+//   fakeBackend - Answers each request and returns the list of all requests
+//   FakeSocket, useFakeSockets - WebSocket that a test opens, feeds and drops
+//   render, renderHook, submit - Show a component, run a hook, start a mutation
+//   settle, advance - Let what is pending finish, or let time pass
+//   tableRows - The text of each row in the tables of a page
+//
+// Connects to:
+//   api.config.ts - apiClient gets the fake answers, unless a test names another
+//   panels.test.tsx, lifecycle.test.tsx and others - are the tests that use it
+// ===================
 
 import {
   QueryClient,

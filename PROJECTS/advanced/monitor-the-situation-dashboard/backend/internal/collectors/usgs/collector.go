@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// collector.go
+/*
+©AngelaMos | 2026
+collector.go
+
+Collector for the earthquakes of the last day
+
+Every minute it stores the quakes in the feed of USGS, and announces those that
+are new or have another magnitude. Two quakes that turn out to be one become
+one row. If USGS has not updated the feed for 15 minutes, the poll has failed,
+but its quakes still count.
+
+Key exports:
+  Collector, NewCollector, CollectorConfig - Polls the feed
+  Name - Name of the feed
+
+Connects to:
+  client.go - fetches the feed and knows every ID of a quake
+  repo.go - stores the quakes and tells whether a magnitude is new
+  entity.go (alerts) - has the default rule for quakes of M6.5 and more
+  main.go - creates and runs it
+*/
 
 package usgs
 
@@ -19,7 +38,6 @@ const (
 	defaultUSGSInterval  = time.Minute
 	defaultLogPlaceLimit = 64
 
-	// USGS updates the feed every minute, also when there is no new quake.
 	maxFeedAge = 15 * time.Minute
 )
 
@@ -135,9 +153,6 @@ func (c *Collector) poll(ctx context.Context) (int64, error) {
 	return emitted, failed
 }
 
-// store lets a quake keep the id under which it is stored, because the page and
-// the alerts tell quakes apart by it. If USGS finds that two of them are one,
-// the other row goes.
 func (c *Collector) store(
 	ctx context.Context,
 	f Feature,

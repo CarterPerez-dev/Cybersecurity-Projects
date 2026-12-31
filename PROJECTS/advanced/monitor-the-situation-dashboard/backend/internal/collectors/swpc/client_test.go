@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// client_test.go
+/*
+©AngelaMos | 2026
+client_test.go
+
+Tests for the NOAA client, against a local server with recorded files
+
+Tests:
+  The solar wind and the magnetic field are those of the active spacecraft
+  Kp and both channels of the X-rays are read
+  Rows without an active spacecraft are an error
+  A row without its number, or with another name for it, is not read as 0
+  Times are read with and without a zone
+
+Connects to:
+  client.go - the code under test
+  collector_test.go - names the channels, uses recorded() and answering()
+*/
 
 package swpc_test
 
