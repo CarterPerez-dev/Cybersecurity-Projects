@@ -11,11 +11,15 @@
 # would change the machine the tests run on. A command that is neither
 # is simply not found. _in_test_root moves the paths outside quotes into
 # the test root, so a rule written below it still names /etc/passwd.
+# Nothing here proves the fixes of the controls in NOT_REPRODUCIBLE:
+# ownership, modes, and open ports need a live system, and
+# test_05_access_password.sh covers the two fixes for PAM.
 #
 # PACKAGE_FILES lists which Debian 12 package owns the files that the
-# controls look for. As with the real apt-get, remove leaves the
-# configuration behind and purge does not, except for files that an
-# administrator wrote, such as an inetd.conf that names a service.
+# controls look for (prelink was last in Debian 10). As with the real
+# apt-get, remove leaves the configuration behind and purge does not,
+# except for files that an administrator wrote, such as an inetd.conf
+# that names a service.
 #
 # A reboot keeps only what a fix wrote to a file. _boot_sysctls reads
 # /etc/sysctl.d as systemd-sysctl does, in the order of the file names.
@@ -34,9 +38,6 @@
 declare -gr REAL_TOOLS="awk cat chmod cp grep mkdir paste rm sed sh sort tail tee tr"
 declare -gr LOADED_MODULES="cramfs freevxfs jffs2 hfs hfsplus squashfs udf vfat dccp sctp rds tipc"
 
-# These cannot fail in a test root: ownership, permissions, and rules for
-# open ports need a live system. The two PAM fixes go through
-# pam-auth-update, which test_05_access_password.sh covers.
 declare -gr NOT_REPRODUCIBLE=" 1.4.2 3.3.5 5.1.2 5.1.3 5.1.4 5.2.1 5.2.3 5.3.1 5.5.1 6.1.1 6.1.2 6.1.3 6.1.4 6.1.5 "
 
 declare -gr PACKAGE_FILES="\

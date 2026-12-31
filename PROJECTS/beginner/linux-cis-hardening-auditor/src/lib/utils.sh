@@ -4,8 +4,8 @@
 #
 # Shared utility functions for logging and system inspection
 #
-# Provides ANSI-colored log helpers (info, warn, fail) that
-# respect the QUIET flag, inline progress display with carriage-return
+# Provides ANSI-colored log helpers (info and warn obey the QUIET flag,
+# fail always prints), inline progress display with carriage-return
 # clearing, root privilege detection, and OS identification from
 # /etc/os-release. Wraps all filesystem access through SYSROOT so
 # checks work against both the live system and test fixture
@@ -51,8 +51,6 @@ check_root() {
 is_utf8() {
     local LC_ALL=C
 
-    # The target is UTF-16 because iconv lets code points that do not
-    # exist pass from UTF-8 to UTF-8, and a JSON parser does not.
     [[ "$1" != *[^[:ascii:]]* ]] || iconv -f UTF-8 -t UTF-16 <<< "$1" &> /dev/null
 }
 
@@ -174,8 +172,6 @@ range_error() {
     local min="$2"
     local max="${3:-}"
 
-    # Shell arithmetic executes $(...) inside the value of a variable, so
-    # nothing but a plain number may reach the comparisons below.
     if [[ ! "$value" =~ ^[+-]?(0[0-7]{0,9}|[1-9][0-9]{0,8})$ ]]; then
         echo "not a valid number"
     elif (( value < min )); then

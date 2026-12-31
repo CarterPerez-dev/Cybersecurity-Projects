@@ -13,7 +13,9 @@
 # Supports running specific test files as CLI arguments or
 # auto-discovering all files in the tests directory. Prints the
 # aggregated pass/fail summary via print_results and exits non-zero on
-# any failures.
+# any failures. TMPDIR is the user's cache folder, because a hardened
+# system may mount /tmp noexec: the stand-ins would not start there, and
+# the tests would run the real sudo.
 #
 # Connects to:
 #   tests/test_helpers.sh   - assertion framework (setup_test, assert_*,
@@ -22,7 +24,6 @@
 #   tests/test_*.sh         - individual test files discovered and run
 
 set -euo pipefail
-# With CDPATH set, cd prints where it went, which would end up in a path below
 unset CDPATH
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,8 +44,6 @@ source "${SCRIPT_DIR}/test_helpers.sh"
 
 trap cleanup_test EXIT
 
-# A hardened system does not run programs from /tmp. There, the stand-ins would
-# not start, and the tests would reach the real sudo.
 export TMPDIR="${XDG_CACHE_HOME:-$HOME/.cache}"
 mkdir -p "$TMPDIR"
 

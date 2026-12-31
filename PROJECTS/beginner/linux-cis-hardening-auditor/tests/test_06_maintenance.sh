@@ -7,12 +7,13 @@
 # Uses pass and fail fixture directories to verify duplicate UID
 # detection (6.2.1), duplicate GID detection (6.2.2), duplicate
 # username detection (6.2.3), UID 0 root-only enforcement (6.2.4),
-# and legacy NIS '+' entry detection (6.2.5). Each test asserts
+# and legacy NIS '+:' entry detection (6.2.5). Each test asserts
 # the expected status and evidence substrings against fixture
-# /etc/passwd and /etc/group contents. The file permission helper runs
-# in live mode against real files owned by the current user. Every
-# permission control, including the one for SSH host keys (5.2.3), is
-# asserted to apply the limit of its own file and to skip in a test root.
+# /etc/passwd, /etc/shadow, and /etc/group contents. The file permission
+# helper runs in live mode against real files owned by the current user.
+# Every permission control, including the one for SSH host keys (5.2.3),
+# is asserted to apply the limit of its own file and to skip in a test
+# root.
 #
 # Connects to:
 #   checks/06_maintenance.sh - check functions under test
@@ -135,7 +136,6 @@ test_permission_controls_apply_their_own_limit() {
     setup_test_root
     mkdir -p "${TEST_ROOT}/etc/cron.hourly" "${TEST_ROOT}/etc/cron.daily"
 
-    # Only the mode is real: a normal user cannot create files owned by root.
     # shellcheck disable=SC2317,SC2329 # called by the check under test
     run_cmd() { echo "$(stat -Lc %a "${!#}") root ${group}"; }
     while read -r id path widest wider group; do

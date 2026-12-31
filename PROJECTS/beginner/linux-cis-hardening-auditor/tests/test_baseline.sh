@@ -16,8 +16,9 @@
 #   lib/baseline.sh    - save_baseline, load_baseline, diff_baseline,
 #                         BASELINE_STATUS
 #   lib/engine.sh      - compute_scores (required before save)
-#   tests/test_helpers.sh - setup_test, setup_test_root, assert_equals,
-#                            assert_contains, assert_json_valid
+#   tests/test_helpers.sh - setup_test_root, write_root_file,
+#                            assert_equals, assert_contains,
+#                            assert_json_valid
 
 _save_results() {
     reset_results

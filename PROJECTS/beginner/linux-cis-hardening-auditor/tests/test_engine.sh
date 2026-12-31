@@ -5,12 +5,12 @@
 # Tests for the scoring engine
 #
 # Verifies compute_scores produces correct results across six
-# scenarios: overall score is non-zero when checks produce mixed
-# results from fixtures, per-section scores are populated for Initial
+# scenarios: overall score is non-zero when seven checks run on the
+# passing fixture, per-section scores are populated for Initial
 # Setup and Network Configuration, all-pass checks yield exactly
 # 100.0 overall, one pass plus one fail yields exactly 50.0, unscored
 # controls are counted but change no score, and reset_results clears
-# all counters and result arrays to zero.
+# the pass and fail totals and RESULT_ORDER.
 #
 # Connects to:
 #   lib/engine.sh       - compute_scores, SCORE_OVERALL, SCORE_BY_SECTION

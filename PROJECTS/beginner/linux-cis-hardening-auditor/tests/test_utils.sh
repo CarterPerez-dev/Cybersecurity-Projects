@@ -6,11 +6,11 @@
 #
 # Covers the system names that detect_os reads from os-release files,
 # which may leave out a key or quote it in either style. Checks that the
-# log functions and printable cannot pass an escape sequence on to the
-# terminal, that printable keeps the letters of every language, that
-# unreadable_path names the file or directory that stops the current
-# user, and that service queries print nothing, because their output
-# would end up in a report.
+# log functions print a backslash sequence as text, that printable
+# leaves nothing a terminal would act on and keeps the letters of every
+# language, that unreadable_path names the file or directory that stops
+# the current user, and that service queries print nothing, because
+# their output would end up in a report.
 #
 # Connects to:
 #   lib/utils.sh          - functions under test
@@ -67,7 +67,6 @@ test_printable_leaves_nothing_a_terminal_would_act_on() {
 test_printable_keeps_text_in_every_language() {
     local text
 
-    # In UTF-8 the letter ě ends in the byte 0x9b, an 8-bit control.
     for text in "müller, möller" "ěščřž" "Ελλάδα" "日本語"; do
         CURRENT_TEST="test_printable_keeps_text_in_every_language (${text})"
         assert_equals "text" "$text" "$(printable "$text")"

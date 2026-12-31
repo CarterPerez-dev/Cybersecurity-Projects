@@ -4,7 +4,7 @@
 #
 # Test assertion framework for the bash test harness
 #
-# Provides the core testing primitives: setup_test resets registry state
+# Provides the core testing primitives: setup_test clears all results
 # and sets SYSROOT to a fixture directory for isolated filesystem
 # checks. setup_test_root does the same on a throwaway copy (TEST_ROOT)
 # of the passing fixture, or of the fixture it is given, which

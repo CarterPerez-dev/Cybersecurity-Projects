@@ -12,8 +12,8 @@
 # benchmark, which numbers its controls differently.
 # record_result captures per-control pass/fail/warn/skip status with
 # evidence and maintains running totals. Query helpers retrieve
-# controls by section or level. reset_results clears all state for
-# test isolation.
+# controls by section or level. reset_results clears results and totals
+# for test isolation and keeps the controls.
 #
 # Connects to:
 #   lib/constants.sh         - STATUS_PASS/FAIL/WARN/SKIP
