@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_pdf.py
+
+Tests for scanning PDF files
+
+The PDFs are built with PyMuPDF and then changed object by object, to get
+pages that show too much text, draw a form over and over, or point to
+content that is missing. A page with too much text must not even be built,
+so one test watches Page.get_text().
+
+Tests:
+  PDFExtractor - size limits, forms, and damaged pages
+
+Connects to:
+  file_scanner.py - FileScanner
+  pdf.py - PAGE_MAX_CHARS
 """
 
 import random
@@ -40,7 +54,7 @@ def _set_content(document: Any, number: int, content: bytes) -> None:
 
 def _add_form(document: Any, content: bytes, uses: int | None = None) -> int:
     """
-    Add a form that draws something, and may draw another form under any name
+    Add a form that draws something, and may draw another form named Fm#201
     """
     fonts = document.xref_get_key(document[0].xref, "Resources/Font")[1]
     others = f"/XObject<</Fm#201 {uses} 0 R>>" if uses else ""
@@ -129,6 +143,9 @@ class TestPagesWithTooMuchText:
         get_text = pymupdf.Page.get_text
 
         def build(page: Any, *args: Any) -> Any:
+            """
+            Build the text of a page and note its number
+            """
             built.append(page.number + 1)
             return get_text(page, *args)
 

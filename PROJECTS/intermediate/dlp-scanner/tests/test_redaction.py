@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_redaction.py
+
+Tests for the snippets of a report
+
+Hypothesis puts SSNs, card numbers, email addresses, and tokens beside each
+other in any order, and no snippet may show any of them unless the style is
+none. The others compare one snippet in each style with what it should be.
+
+Tests:
+  Redactor - the styles partial, full, and none
+
+Connects to:
+  redaction.py - Redactor
+  registry.py - DetectorRegistry finds the values to hide
+  constants.py - RedactionStyle
 """
 
 import pytest

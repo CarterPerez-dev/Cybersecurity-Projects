@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 timing.py
+
+Tells if the time of some work grows in step with its input
+
+growth() runs the work for one input and for another that is four times as
+large, and compares the fastest runs. Linear work gives about 4 and
+quadratic work 16. LINEAR_LIMIT is 8. A busy machine can slow down any run,
+so a result above it only counts after MOST_TURNS turns.
+
+Key exports:
+  growth() - how many times longer the larger input takes
+  LINEAR_LIMIT - what the result has to stay below
+  SIZE_FACTOR - how much larger the second input is
+
+Connects to:
+  test_registry.py, test_protocols.py, test_file_coverage.py - call growth()
+  test_timing.py - checks that quadratic work is noticed
 """
 
 import math
@@ -20,7 +36,7 @@ def growth(work: Callable[[int], object], size: int) -> float:
 
     That is about 4 if the cost is linear, and 16 if it grows with the square.
     Other programs can slow down any run, so both sizes take turns, only the
-    fastest run of each counts, and too high a result gets more turns.
+    fastest run of each counts, and too high a result gets more turns
     """
     fastest = {size: math.inf, size * SIZE_FACTOR: math.inf}
     ratio = math.inf

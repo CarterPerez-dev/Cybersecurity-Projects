@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 cli.py
+
+Typer application behind the dlp-scan command
+
+Puts the scan commands and the report group together and takes the options
+that come before them. The callback leaves --config and --verbose in the
+Click context, where _run_scan() picks them up. The report commands ignore
+both.
+
+Key exports:
+  app - Typer application that pyproject.toml installs as dlp-scan
+
+Connects to:
+  scan.py - register() adds the commands file, db, and network
+  report.py - report_app is mounted as the group report
+  __init__.py - __version__ for --version
 """
 
 from typing import Annotated

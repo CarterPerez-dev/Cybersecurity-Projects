@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 captures.py
+
+Builds network traffic and capture files for the tests
+
+tcp_frame() and udp_frame() return a whole Ethernet frame, over IPv4 or
+IPv6 depending on the addresses. A PCAPNG file gets an interface for each
+link type, so it can hold frames of several kinds, which a PCAP file cannot.
+
+Key exports:
+  tcp_frame(), udp_frame() - one packet, from CLIENT to SERVER by default
+  http_request(), http_response(), dns_query() - payloads to put into it
+  write_pcap(), write_pcapng() - save frames as a capture
+
+Connects to:
+  test_pcap.py, test_protocols.py - read what is built here
+  test_network_scanner.py, test_finding_locations.py - scan it
 """
 
 import socket

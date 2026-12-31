@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_context_distance.py
+
+Tests for how close a keyword has to be, and for what counts as one
+
+Hypothesis varies the words between a keyword and a value, and a closer
+keyword may never add less. Compact JSON, form data, and XML have no spaces
+between their fields, and one label in them must not count for every number.
+Letters inside another word, like "sin" in "Business", add nothing.
+
+Tests:
+  apply_context_boost() - distances, the window, and spellings of a label
+  DetectorRegistry - labels and ordinary words in whole texts
+
+Connects to:
+  context.py, registry.py - apply_context_boost() and DetectorRegistry
+  base.py, constants.py - DetectorMatch, and the limits to compare with
 """
 
 import pytest

@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_values.py
+
+Tests for label_values()
+
+They compare the lines that come out of a document with the expected ones.
+Hypothesis nests lists and mappings at random, and every value has to come
+out in order. A container that is used twice, or that holds itself, is read
+only once.
+
+Tests:
+  label_values() - labels, types, shared containers, and deep nesting
+
+Connects to:
+  values.py - label_values()
+  registry.py - DetectorRegistry, for keys that must not run together
 """
 
 from datetime import datetime, UTC
@@ -158,6 +172,9 @@ documents = st.recursive(
 @given(documents)
 def test_every_value_of_any_document_is_found_in_order(document: Any) -> None:
     def walk(node: Any) -> list[str]:
+        """
+        List the values below a node as text, in their order
+        """
         if isinstance(node, dict):
             return [text for value in node.values() for text in walk(value)]
         if isinstance(node, list):

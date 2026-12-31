@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_config.py
+
+Tests for ScanConfig and load_config()
+
+They compare default values with constants.py, and check that a file only
+has to name what it changes. What a setting does in a scan, and how a wrong
+one is reported, is tested in test_cli_config.py.
+
+Tests:
+  ScanConfig - default values
+  load_config() - values from a file, and defaults for all the others
+
+Connects to:
+  config.py - ScanConfig and load_config()
+  constants.py - the values to compare with
 """
 
 from pathlib import Path

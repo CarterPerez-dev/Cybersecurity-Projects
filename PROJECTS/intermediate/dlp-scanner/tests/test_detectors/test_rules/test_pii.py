@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_pii.py
+
+Tests for the patterns of the PII rules
+
+Values that only look right must not match, such as an SSN that starts with
+666, or an IP address like 127.0.0.1 that leads to nobody. Passports and
+licenses are looked for by the registry, because they score too low without
+a label. Digits that are no phone number are tested in test_registry.py.
+
+Tests:
+  Patterns - SSNs, emails, US phone numbers, and IPv4 addresses
+  Document numbers - US passports, and licenses from Florida and Illinois
+
+Connects to:
+  pii.py - the patterns and _validate_ssn()
+  registry.py - DetectorRegistry
 """
 
 import pytest

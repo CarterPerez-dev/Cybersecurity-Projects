@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 json_report.py
+
+JSON report with metadata, findings, and counts
+
+This is the only format that can be loaded again. The commands in report.py
+build a ScanResult from scan_metadata and findings, so the keys in there
+have to be the names of the fields in models.py. total_findings and the
+summary are for other readers and are counted anew.
+
+Key exports:
+  JsonReporter - generate() returns the report as text
+
+Connects to:
+  engine.py - creates the reporter
+  base.py - to_json()
+  models.py - ScanResult
 """
 
 from dataclasses import asdict

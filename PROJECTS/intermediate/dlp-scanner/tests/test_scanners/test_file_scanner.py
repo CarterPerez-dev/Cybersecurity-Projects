@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_file_scanner.py
+
+Basic tests for FileScanner
+
+They scan the small folder from conftest.py and check rules, severity,
+frameworks, and snippets. The other tests are about the extension, which
+decides who reads a file. Odd files are tested in test_file_coverage.py.
+
+Tests:
+  FileScanner - folders, single files, exclude patterns, and the size limit
+  _build_extension_map() - common file types have an extractor
+  _get_full_suffix() - .tar.gz, .env files, and names without a type
+
+Connects to:
+  file_scanner.py - the class and both functions
+  conftest.py - temp_dir and temp_dir_with_pii
 """
 
 from pathlib import Path

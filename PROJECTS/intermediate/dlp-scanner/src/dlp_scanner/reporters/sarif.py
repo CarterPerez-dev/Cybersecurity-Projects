@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 sarif.py
+
+SARIF 2.1.0 report for code scanning in CI
+
+Critical and high findings become errors, medium ones warnings, and low
+ones notes. What SARIF has no field for, such as the page, sheet, table,
+or packet of a finding, goes into logicalLocations. The invocation lists
+the errors of the scan, because a scan that failed would otherwise look
+like one that found nothing.
+
+Key exports:
+  SarifReporter - generate() returns the report as text
+
+Connects to:
+  engine.py - creates the reporter
+  base.py, constants.py - to_json() and SARIF_SEVERITY_MAP
+  models.py - Finding and ScanResult
 """
 
 from typing import Any
@@ -65,9 +81,9 @@ def _build_sarif(
 
 def _build_invocation(result: ScanResult) -> dict[str, Any]:
     """
-    Tell whether the scan could read everything, and what it could not read
+    Tell whether the scan had errors, and list them
 
-    Without this, a scan that failed looks like one that found nothing.
+    Without this, a scan that failed looks like one that found nothing
     """
     return {
         "executionSuccessful":

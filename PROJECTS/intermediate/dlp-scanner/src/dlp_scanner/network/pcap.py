@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 pcap.py
+
+Reads the TCP and UDP packets of a PCAP or PCAPNG file
+
+dpkt parses the packets, but every frame first needs the decoder for its
+link type: Ethernet, loopback, raw IP, or Linux cooked. With a wrong one
+it looks like a frame without an IP packet. So a link type that is not
+supported is an error, and so is a capture in which none of the frames
+holds TCP or UDP. A capture without any frame is not, and neither is a
+frame that dpkt cannot decode. IP fragments are not put together, so only
+the first one is read.
+
+Key exports:
+  read_pcap() - yields packets, at most max_packets unless that is 0
+  PacketInfo - addresses, ports, payload, and number of a packet
+
+Connects to:
+  network_scanner.py - reads a capture with read_pcap()
+  flow_tracker.py - imports PacketInfo
+  errors.py - ExtractionError
 """
 
 import os
@@ -51,7 +70,7 @@ class PacketInfo:
     """
     Parsed network packet with extracted metadata
 
-    Its number is the one of its frame in the capture, which Wireshark shows.
+    Its number is the one of its frame in the capture, which Wireshark shows
     """
 
     timestamp: float
@@ -74,7 +93,7 @@ def read_pcap(
     """
     Read the TCP and UDP packets of a PCAP or PCAPNG file
 
-    Everything that can be read is yielded before an error is raised.
+    Everything that can be read is yielded before an error is raised
     """
     decoders = _frame_decoders()
     unsupported: set[int] = set()
@@ -133,7 +152,7 @@ def _packet_link_types(file: BinaryIO) -> Iterator[int]:
     Read the link type of the interface that each packet of a PCAPNG came from
 
     dpkt decodes the packets, but only tells the link type of the first
-    interface. A capture of several can mix them.
+    interface. A capture of several can mix them
     """
     from dpkt import pcapng
 
@@ -160,16 +179,22 @@ def _frame_decoders() -> dict[int, FrameDecoder]:
 
     Linux writes cooked frames for the interface "any". They name their
     protocol like Ethernet and can hold VLAN tags, so they are decoded as
-    Ethernet frames without addresses.
+    Ethernet frames without addresses
     """
     import dpkt
 
     ethernet = dpkt.ethernet.Ethernet
 
     def decode_sll(frame: bytes) -> Any:
+        """
+        Decode a cooked frame, whose header ends with the protocol
+        """
         return ethernet(ETHERNET_ADDRESSES + frame[SLL_TYPE_OFFSET :])
 
     def decode_sll2(frame: bytes) -> Any:
+        """
+        Decode a cooked frame of version 2, whose header starts with the protocol
+        """
         protocol, packet = frame[: ETHERTYPE_BYTES], frame[SLL2_HEADER_BYTES :]
         return ethernet(ETHERNET_ADDRESSES + protocol + packet)
 
@@ -198,7 +223,7 @@ def _parse_frame(frame: Frame, decode: FrameDecoder) -> PacketInfo | None:
     """
     Find the TCP or UDP packet in a frame, or in a tunnel that it belongs to
 
-    dpkt raises errors of any kind for a malformed frame, which is skipped.
+    dpkt raises errors of any kind for a malformed frame, which is skipped
     """
     import dpkt
 

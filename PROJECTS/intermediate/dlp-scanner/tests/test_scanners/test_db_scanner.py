@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_db_scanner.py
+
+Basic tests for DatabaseScanner, with SQLite
+
+They scan two made-up employees and an empty table, and check that the
+config can leave a table out. More about SQLite is in test_db_sqlite.py, and
+PostgreSQL, MySQL, and MongoDB are in test_db_servers.py.
+
+Tests:
+  DatabaseScanner - findings, table filters, and an unknown scheme
+
+Connects to:
+  db_scanner.py - DatabaseScanner
+  config.py, registry.py - ScanConfig and DetectorRegistry
+  conftest.py - temp_dir for the database files
 """
 
 import sqlite3

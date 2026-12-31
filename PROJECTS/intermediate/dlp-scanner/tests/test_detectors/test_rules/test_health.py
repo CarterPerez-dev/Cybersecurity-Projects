@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_health.py
+
+Tests for medical record numbers, DEA numbers, and NPIs
+
+Patterns and check digits are tested apart from each other. An NPI has to
+be valid exactly when luhn_check() accepts it with 80840 in front, and
+Hypothesis compares the two on random numbers. What a label does for the
+score of an NPI is tested in test_registry.py.
+
+Tests:
+  MEDICAL_RECORD_PATTERN, DEA_NUMBER_PATTERN, NPI_PATTERN - what they match
+  _validate_dea_number(), _validate_npi() - check digits and wrong input
+
+Connects to:
+  health.py - the patterns and both checks
+  financial.py - luhn_check()
 """
 
 import string

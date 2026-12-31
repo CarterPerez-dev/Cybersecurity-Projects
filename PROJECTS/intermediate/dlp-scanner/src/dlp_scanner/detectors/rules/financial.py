@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 financial.py
+
+Detection rules for payment cards, IBANs, and NHS numbers
+
+Every rule here has a checksum: Luhn for cards, mod-97 for IBANs, and
+mod-11 for NHS numbers. An IBAN is only found if its country is in
+IBAN_COUNTRIES, because the length for that country tells where a printed
+IBAN ends. Digits behind a decimal point are not taken for a card number.
+
+Key exports:
+  FINANCIAL_RULES - rules for four card brands, IBANs, and NHS numbers
+  luhn_check() - card check, false for anything under 13 digits
+  iban_check(), nhs_check() - checks for the other two
+  IBAN_COUNTRIES - country codes by the length of their IBANs
+
+Connects to:
+  base.py - DetectionRule
+  registry.py - adds the rules to ALL_RULES
 """
 
 import re
@@ -57,7 +74,7 @@ def _build_iban_pattern(countries: dict[int, str]) -> re.Pattern[str]:
     Match IBANs without spaces, or printed in groups of four characters
 
     Every country has one fixed length. Without it, a printed IBAN would seem
-    to go on into the next word.
+    to go on into the next word
     """
     forms = []
     for length, codes in countries.items():

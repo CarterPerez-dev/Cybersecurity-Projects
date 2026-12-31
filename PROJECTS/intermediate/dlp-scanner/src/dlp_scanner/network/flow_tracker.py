@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 flow_tracker.py
+
+Groups packets into flows and puts their payloads back together
+
+Both directions of a conversation are one flow, but each side is put
+together by itself, because client and server number their bytes
+independently. TCP segments are sorted by sequence number, and bytes that
+were sent twice are dropped. UDP datagrams stay in the order in which they
+arrived. A packet that the capture missed leaves no mark in the stream.
+
+Key exports:
+  FlowTracker - sorts packets into flows
+  FlowStats - one flow with the segments of each sender
+  reassemble_sides() - one byte stream for each sender
+  describe_direction() - "sender -> receiver" for a report
+
+Connects to:
+  pcap.py - PacketInfo
+  network_scanner.py - fills the tracker and scans the streams
 """
 
 from dataclasses import dataclass, field
@@ -107,7 +125,7 @@ def make_flow_key(
     Create a bidirectional flow key from a packet
 
     TCP and UDP ports are independent, so two hosts can use the same pair of
-    ports for a flow of each.
+    ports for a flow of each
     """
     forward = (
         packet.src_ip,
@@ -141,7 +159,7 @@ def reassemble_sides(flow: FlowStats) -> list[bytes]:
     Reassemble what each side of a flow sent
 
     The two sides number their bytes independently of each other, so their
-    segments cannot be put into one order.
+    segments cannot be put into one order
     """
     join = _join_segments if flow.protocol == "tcp" else _join_datagrams
     return [join(segments) for segments in flow.segments.values()]

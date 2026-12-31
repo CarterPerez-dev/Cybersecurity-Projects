@@ -1,6 +1,25 @@
 """
 ©AngelaMos | 2026
 protocols.py
+
+Reads HTTP and DNS messages, and recognizes other protocols
+
+split_http() finds the HTTP/1 messages in what one side of a connection
+sent. A capture can miss packets, so it searches for the next start line
+and does not rely on Content-Length alone. Bodies are decompressed, and a
+message says in its gap why part of one is missing. DNS questions are read
+here, because dpkt raises an error for a name that is not UTF-8.
+
+Key exports:
+  split_http() - the HTTP messages in a stream and the bytes around them
+  parse_dns() - the questions of a DNS message
+  identify_protocol(), contains_tls() - tell a protocol by its bytes
+  HttpMessage, DnsRecord, DnsQuery - what the parsers return
+
+Connects to:
+  network_scanner.py - calls all of these functions
+  exfiltration.py - imports DnsQuery
+  limits.py, errors.py - ExpansionLimit stops a body that expands too far
 """
 
 import io
@@ -123,7 +142,7 @@ def split_http(stream: bytes) -> Iterator[HttpMessage | bytes]:
 
     The bytes around them are returned as they are. A capture can begin in the
     middle of a message or miss a packet, so the next message is searched for
-    instead of expected.
+    instead of expected
     """
     position = unread = 0
     while start := HTTP_START.search(stream, position):
@@ -144,7 +163,7 @@ def parse_dns(
     Parse the questions of a DNS message from a raw UDP payload
 
     The records behind them are left alone, because nothing in an answer may
-    keep the scanner from reading a question.
+    keep the scanner from reading a question
     """
     try:
         transaction_id, flags, count, *_ = DNS_HEADER.unpack_from(payload)
@@ -204,7 +223,7 @@ def contains_tls(stream: bytes) -> bool:
     Look for a TLS record that is followed by another one
 
     That finds TLS behind a plaintext greeting, and in a capture that starts
-    in the middle of a record.
+    in the middle of a record
     """
     for header in TLS_RECORD_HEADER.finditer(stream):
         body_start = header.end() + TLS_LENGTH_BYTES
@@ -233,7 +252,7 @@ def _read_message(
     Read one message as far as it was captured, and tell where it ends
 
     If anything but headers follows the first line, it is no message. The
-    position is where reading them stopped.
+    position is where reading them stopped
     """
     headers, position = _read_headers(stream, start.end())
     end_of_headers = END_OF_HEADERS.match(stream, position)
@@ -261,7 +280,7 @@ def _read_headers(stream: bytes, position: int) -> tuple[dict[str, str], int]:
     """
     Read header lines until something else comes, and join repeated ones
 
-    A value goes on in the next line if that starts with a space.
+    A value goes on in the next line if that starts with a space
     """
     values: dict[str, list[str]] = {}
     while header := HTTP_HEADER.match(stream, position):
@@ -287,7 +306,7 @@ def _read_body(
     An answer to a HEAD request names the size of a body that is not sent, so
     the next answer follows its headers. The size is also wrong if a packet is
     missing. Unless another message follows the body, it ends at the next one
-    there is. So does a body whose size is unknown.
+    there is. So does a body whose size is unknown
     """
     if not is_request and stream.startswith(HTTP_RESPONSE_PREFIX, position):
         return b"", position
@@ -317,7 +336,7 @@ def _read_chunks(stream: bytes, position: int) -> tuple[bytes, int]:
     Join the chunks of a body, and tell where it ends
 
     A chunk without another one behind it is damaged, or the last that was
-    captured. What follows is kept as it is, up to the next message.
+    captured. What follows is kept as it is, up to the next message
     """
     chunks: list[bytes] = []
     start = end = position
@@ -345,7 +364,7 @@ def _decode_body(body: bytes, headers: Mapping[str, str]) -> tuple[bytes, str]:
     Undo the encodings of a body, and tell why part of it is missing
 
     Its chunks are joined already. A body that does not expand at all is
-    returned as it is. Some proxies expand it themselves and leave the header.
+    returned as it is. Some proxies expand it themselves and leave the header
     """
     limit = ExpansionLimit(len(body))
     gap = ""
@@ -364,7 +383,7 @@ def _list_encodings(headers: Mapping[str, str]) -> Iterator[tuple[str, str]]:
     List what has to be undone to read a body, in that order
 
     A header names its encodings in the order in which they were applied. The
-    Transfer-Encoding is applied after the Content-Encoding.
+    Transfer-Encoding is applied after the Content-Encoding
     """
     content = headers.get("content-encoding", "").lower()
     transfer = headers.get("transfer-encoding", "").lower().removesuffix(CHUNKED)
@@ -382,7 +401,7 @@ def _inflate(body: bytes, limit: ExpansionLimit) -> tuple[bytes, str]:
     Decompress a body as far as possible, and tell what stopped it
 
     A body that just ends too early is not a gap, because all of it was read.
-    Small steps keep most of what precedes the damage.
+    Small steps keep most of what precedes the damage
     """
     decompressor = zlib.decompressobj(ZLIB_OR_GZIP)
     compressed = io.BytesIO(body)
@@ -408,7 +427,7 @@ def _read_dns_name(payload: bytes, position: int) -> tuple[str, int]:
 
     A name can hold any bytes, and data that leaves through DNS often does.
     Each byte that is not text becomes one character, so a label keeps its
-    length and its randomness.
+    length and its randomness
     """
     labels: list[bytes] = []
     while length := payload[position]:

@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 redaction.py
+
+Report snippets that hide what was found
+
+A snippet quotes a match with 20 characters on either side. The partial
+style keeps the end of a value readable, or the domain of an email
+address, and hides other values of up to 8 characters completely. It also
+masks every other match around it and every word that could be a value,
+because one secret often stands beside the next. full shows no text at
+all, and none hides nothing.
+
+Key exports:
+  Redactor - writes the snippets for one text
+  REDACTED_LABEL - what stands in for a hidden value
+
+Connects to:
+  scoring.py - builds one Redactor for each text
+  exfiltration.py - uses REDACTED_LABEL for its evidence
+  constants.py - RedactionStyle
 """
 
 import re
@@ -59,7 +77,7 @@ def _mask_values(text: str, spans: Iterable[Span]) -> str:
     Blank out every match and every other word that could be a value
 
     A word counts as a possible value when it holds a digit or an @, or is
-    too long for an ordinary label.
+    too long for an ordinary label
     """
     masked = SENSITIVE_TOKEN.sub(lambda word: MASK_CHAR * len(word.group()), text)
 

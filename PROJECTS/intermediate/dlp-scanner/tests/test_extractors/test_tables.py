@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 test_tables.py
+
+Tests for the headings and the lines of a table
+
+A table is written as text with commas, and its labeled rows are compared
+with what they should be. What can go wrong is a title above the headings,
+a column without a name, or a table that has no headings at all.
+
+Tests:
+  label_rows() - which row holds the headings, and what a cell is called
+  chunk_rows() - the line at which the next chunk starts
+
+Connects to:
+  tables.py - label_rows() and chunk_rows()
+  plaintext.py, models.py - CHUNK_MAX_LINES and Location
 """
 
 import pytest

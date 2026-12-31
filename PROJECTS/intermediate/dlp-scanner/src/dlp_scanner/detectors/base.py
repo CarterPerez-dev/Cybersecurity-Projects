@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 base.py
+
+Types that the rules and the detectors share
+
+A DetectionRule says what to look for. A DetectorMatch says what was
+found, where, and with what score, and context.py replaces it with a copy
+when that score goes up. The Detector protocol describes detect() for
+text. Nothing imports it, and EntropyDetector does not fit it, because
+that one reads bytes.
+
+Key exports:
+  DetectionRule - pattern, base score, keywords, and validator
+  DetectorMatch - matched text with its position and score
+  Detector - protocol for detectors that read text
+
+Connects to:
+  credentials.py, financial.py, health.py, pii.py - lists of DetectionRule
+  pattern.py, entropy.py - create a DetectorMatch
+  context.py, scoring.py - raise its score, then turn it into a finding
 """
 
 import re
@@ -18,7 +36,7 @@ class DetectionRule:
     value itself with a group called "value". Set boost_needs_context for
     a number that means little without its label. Until a context keyword
     is found, its checksum counts for nothing, and a finding nearby does
-    not lift it over the reporting threshold.
+    not lift it over the default reporting threshold
     """
     rule_id: str
     rule_name: str
@@ -33,9 +51,9 @@ class DetectionRule:
 @dataclass(frozen = True, slots = True)
 class DetectorMatch:
     """
-    A raw match from a detector before scoring
+    A match from a detector with the score it has so far
 
-    The pending boost is added once a context keyword is found.
+    The pending boost is added once a context keyword is found
     """
     rule_id: str
     rule_name: str
@@ -51,7 +69,7 @@ class DetectorMatch:
 
 class Detector(Protocol):
     """
-    Protocol for all detection strategies
+    Protocol for detection strategies that work on text
     """
     def detect(self, text: str) -> list[DetectorMatch]:
         """

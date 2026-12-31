@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 credentials.py
+
+Detection rules for API keys, tokens, and private keys
+
+Most of these start with a fixed prefix or header, so a match is strong
+evidence without any context and starts with a high score. The generic
+rule needs a label like api_key in front, and names the key itself with
+the group "value", so that the label is not part of the match. A value
+with slashes has to mix capitals, small letters, and digits, or file
+paths would count as keys.
+
+Key exports:
+  CREDENTIAL_RULES - AWS, GitHub, JWT, Stripe, Slack, private and other keys
+
+Connects to:
+  base.py - DetectionRule
+  registry.py - adds the rules to ALL_RULES
 """
 
 import re

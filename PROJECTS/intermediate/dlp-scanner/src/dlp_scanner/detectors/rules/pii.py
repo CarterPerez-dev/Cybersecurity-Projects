@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 pii.py
+
+Detection rules for SSNs, emails, phones, passports, licenses, and IPs
+
+SSNs and US phone numbers have two rules each, both under the same ID. A
+number that is written in groups, like 456-78-9012, scores higher than
+the same digits in one piece, which can just as well be an order number.
+Rules for bare digits set boost_needs_context, so without a keyword
+nearby they stay below the default min_confidence.
+
+Key exports:
+  PII_RULES - all rules of this file
+
+Connects to:
+  base.py - DetectionRule
+  registry.py - adds the rules to ALL_RULES
 """
 
 import re

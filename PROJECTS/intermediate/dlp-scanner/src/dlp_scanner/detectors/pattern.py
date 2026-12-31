@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 pattern.py
+
+Regex matching with checksums and an allowlist
+
+Runs every rule over a text. A match that fails the validator of its rule
+is dropped. One that passes gets a higher score, at once or when
+context.py finds a keyword. Allowlisted values are compared in one
+spelling, so 123456789 also stands for 123-45-6789. An allowlist in the
+config replaces KNOWN_TEST_VALUES and does not add to it. If it is empty,
+these values stay suppressed.
+
+Key exports:
+  PatternDetector - matches a list of rules against a text
+  join_groups() - one spelling for a number that is written in groups
+
+Connects to:
+  registry.py - passes the enabled rules and the allowlist
+  scoring.py - compares values with join_groups()
+  base.py, constants.py - rules and matches, CHECKSUM_BOOST
 """
 
 import re
@@ -91,7 +109,7 @@ def join_groups(value: str) -> str:
 
     Some numbers, such as IBANs, contain capitals. The country code of a US
     phone number is left out, since most people do not write it. The dots of
-    an IP address stay, because they tell 192.168.1.10 from 192.168.11.0.
+    an IP address stay, because they tell 192.168.1.10 from 192.168.11.0
     """
     value = value.strip()
     joined = GROUP_SEPARATOR.sub("", value)

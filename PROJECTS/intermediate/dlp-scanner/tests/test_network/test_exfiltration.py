@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_exfiltration.py
+
+Tests for finding data in DNS names and in payloads
+
+ORDINARY_NAMES are names as clouds and company networks use them. Many have
+parts that look random, and none may be reported. ENCODED_NAMES hold a small
+table with an SSN, or the start of it, encoded in three ways and in one or
+several labels. All have to be reported, without showing the data.
+
+Tests:
+  DnsExfilDetector - label and name length, entropy, hex, and TXT queries
+  detect_base64_payload() - base64, hashes, and paths that are neither
+  _extract_base_domain() - the last two labels of a name
+
+Connects to:
+  exfiltration.py, protocols.py - what is tested, and DnsQuery
 """
 
 import base64

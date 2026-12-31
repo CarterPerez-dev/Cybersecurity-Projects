@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_members.py
+
+Tests for files inside archives and mails
+
+Every file in FILES is put into a ZIP, a TAR, an EML, and an MSG file, and
+has to be read like a file of its own. An archive in an archive uses up the
+limit of the outer one, and what is nested deeper than three levels is
+reported.
+
+Tests:
+  MemberExtractor - types, broken members, and nesting
+  ExpansionLimit - one limit for everything inside a file
+
+Connects to:
+  file_scanner.py - FileScanner
+  documents.py - builds the members and their containers
 """
 
 from collections.abc import Callable

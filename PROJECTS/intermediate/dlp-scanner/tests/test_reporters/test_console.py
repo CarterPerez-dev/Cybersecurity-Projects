@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 test_console.py
+
+Tests for the console report
+
+Tables are drawn at several widths and read back cell by cell, because a
+narrow terminal must not drop a column. Markup, control characters, and
+line breaks in scanned text have to come out as harmless text.
+
+Tests:
+  ConsoleReporter - display() and generate()
+
+Connects to:
+  console.py - ConsoleReporter
+  models.py - Finding, Location, and ScanResult to report on
 """
 
 import io

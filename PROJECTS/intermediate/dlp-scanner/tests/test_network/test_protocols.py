@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_protocols.py
+
+Tests for reading HTTP and DNS, and for telling protocols apart
+
+Most of them build a stream of HTTP messages, and every body has to come out
+as it was sent. Some streams have what real captures have: a lost packet, a
+wrong size, or headers whose body was never sent. What expands to 30 MB has
+to stop at its limit. Two tests measure how the time grows with the input.
+
+Tests:
+  split_http() - bodies, headers, compression, and lost packets
+  parse_dns() - questions, odd bytes in names, and broken messages
+  identify_protocol(), contains_tls() - HTTP, TLS, SSH, SMTP, and STARTTLS
+
+Connects to:
+  protocols.py - all of these functions
+  captures.py, timing.py - messages to read, and growth()
 """
 
 import gzip
@@ -328,6 +344,9 @@ class TestSeveralMessagesOnOneConnection:
 
     def test_cost_grows_with_the_number_of_messages_not_its_square(self) -> None:
         def read(count: int) -> None:
+            """
+            Split a stream of this many requests and count them
+            """
             stream = http_request("x" * 2000) * count
             assert sum(1 for _ in split_http(stream)) == count
 
@@ -355,6 +374,9 @@ class TestSeveralMessagesOnOneConnection:
         hostile: bytes,
     ) -> None:
         def read(size: int) -> None:
+            """
+            Split a stream with this many hostile bytes in it
+            """
             stream = opening + (hostile * size)[: size]
             stream += b"\r\nContent-Length: many\r\n\r\n"
             for _ in split_http(stream):

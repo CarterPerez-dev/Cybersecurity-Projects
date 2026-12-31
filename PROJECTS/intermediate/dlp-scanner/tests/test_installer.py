@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 test_installer.py
+
+Tests for install.sh on a machine whose programs reach neither root nor the net
+
+_bash() starts the script with a home and a PATH of its own. The PATH has a few
+real tools and small scripts in place of uv, git, curl, sudo and the package
+managers, which only write down what they are asked for.
+
+Tests:
+  A new shell of every kind finds dlp-scan, and the commands shown at the end run
+  A clone that was cut off, changed or renamed is made again, updated or kept
+  Folders and files of somebody else are named, with the command to get them back
+  After sudo, nothing in the home of the caller belongs to root
+  A run that is stopped cleans up, and an option of no use installs nothing
+
+Connects to:
+  install.sh - the script under test
+  test_documented_commands.py - assert_exist() asks for the help of each command
 """
 
 import os

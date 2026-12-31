@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_cli_config.py
+
+Tests for config files, and for the options that win over them
+
+Most of them write a config file, run a scan, and look for the effect in
+the report or in the log. The sample .dlp-scanner.yml of the project is
+compared with the defaults. Only its allowlists may differ, and a new
+setting in config.py has to be added there as well.
+
+Tests:
+  Config files - where they are found, what is an error, and empty keys
+  Settings - thresholds, allowlists, frameworks, output, and logging
+
+Connects to:
+  cli.py - app runs the scans
+  config.py, constants.py - load_config(), ScanConfig, KNOWN_TEST_VALUES
 """
 
 import json

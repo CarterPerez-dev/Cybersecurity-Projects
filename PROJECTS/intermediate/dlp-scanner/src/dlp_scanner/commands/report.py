@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 report.py
+
+Report commands of the CLI: convert and summary
+
+Both start from the JSON report of an earlier scan. _load_report() turns
+it back into a ScanResult and refuses any other file, because a file
+without findings would pass for a clean scan. convert also prints the
+errors of that scan to stderr, since a CSV report has no place for them.
+
+Key exports:
+  report_app - Typer group with both commands
+
+Connects to:
+  cli.py - mounts report_app
+  scan.py - fail() ends a command with an error
+  engine.py, console.py - write the other format and print the summary
+  models.py - ScanResult, which the report is read into
 """
 
 import json
@@ -88,7 +104,7 @@ def _load_report(input_file: str) -> ScanResult:
     Read a JSON report back into the scan result it was written from
 
     Any other file is refused. It has no findings, so it would look like the
-    report of a clean scan.
+    report of a clean scan
     """
     from pydantic import TypeAdapter
 

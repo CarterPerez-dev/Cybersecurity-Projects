@@ -1,6 +1,20 @@
 """
 ©AngelaMos | 2026
 log.py
+
+Logging setup for structlog and the standard library
+
+Log lines go to stderr, so that a report on stdout can be piped, and also
+to a file if the config names one. Libraries can only log warnings and
+errors, and without a traceback, because their debug messages and the
+variables in a traceback can show the data that is being scanned.
+
+Key exports:
+  configure_logging() - sets the level, the format, and the log file
+
+Connects to:
+  scan.py - calls configure_logging() before every scan
+  constants.py - LogLevel
 """
 
 import logging
@@ -31,7 +45,7 @@ def configure_logging(
     Set up structlog with stdlib integration
 
     Libraries are limited to warnings. A database driver would otherwise log
-    every document it receives while this program is being debugged.
+    every document it receives while this program is being debugged
     """
     structlog.configure(
         processors = [
@@ -70,7 +84,7 @@ def _build_formatter(
     Render log events as JSON lines or as readable text
 
     Values are written in quotes, because a file name can contain escape
-    sequences for the terminal.
+    sequences for the terminal
     """
     renderer: structlog.types.Processor = (
         structlog.processors.JSONRenderer() if json_output else
@@ -95,7 +109,7 @@ def _drop_traceback(
     """
     Leave the tracebacks out that libraries log
 
-    They show the values of local variables, which is the data being scanned.
+    They show the values of local variables, which is the data being scanned
     """
     event.pop("exc_info", None)
     return event

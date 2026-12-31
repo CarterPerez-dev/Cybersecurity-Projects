@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_cli.py
+
+Tests for the dlp-scan command line
+
+They run the Typer application in this process and check exit codes and
+output. Of db and network only the help is checked here. A file that is no
+JSON report of this scanner has to be refused by the report commands,
+because without findings it would look like a clean scan.
+
+Tests:
+  Help - what --help lists, and --version
+  dlp-scan file - formats, output file, config file, and bad arguments
+  dlp-scan report - convert and summary, and files that are no report
+
+Connects to:
+  cli.py - app
 """
 
 import json

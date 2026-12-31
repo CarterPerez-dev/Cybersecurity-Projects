@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 file_scanner.py
+
+Scans a file, or all files below a folder
+
+Finds the extractor for a file by its extension and scans every chunk of
+text as soon as it is read. A file only counts as scanned once it was
+read to its end. The extensions, exclude patterns, and size limit of the
+config are for the files that a folder scan comes across. A file that is
+named on the command line is read whatever they say, or reported if it is
+binary and of an unknown type.
+
+Key exports:
+  FileScanner - scan() for a file or a folder
+
+Connects to:
+  engine.py - creates the scanner
+  extractors/ - one extractor for each file type
+  registry.py, scoring.py - find the matches and build the findings
+  errors.py - record_error() for what could not be read
 """
 
 import fnmatch
@@ -119,6 +137,9 @@ class FileScanner:
         Yield the files below a directory and record folders that cannot be read
         """
         def record(exc: OSError) -> None:
+            """
+            Report a folder that could not be listed
+            """
             self._record_failure(Path(exc.filename or directory), exc, result)
 
         for folder, subfolders, names in directory.walk(on_error = record):
@@ -166,7 +187,7 @@ class FileScanner:
         """
         Find the extractor for the type of a file
 
-        A file of an unknown type is read as plain text, unless it is binary.
+        A file of an unknown type is read as plain text, unless it is binary
         """
         extractor = self._extension_map.get(_get_full_suffix(path))
         if extractor is not None:
@@ -196,7 +217,7 @@ class FileScanner:
         Check if a path matches any exclude pattern
 
         A pattern is compared with the name and with the path below the
-        scanned folder. Where that folder itself is does not matter.
+        scanned folder. Where that folder itself is does not matter
         """
         names = (path.name, str(path.relative_to(base)))
         return any(
@@ -212,7 +233,7 @@ def _build_extension_map() -> dict[str, Extractor]:
     Build a mapping from file extension to extractor instance
 
     Archives and mails find the extractor for a file inside them in the same
-    mapping.
+    mapping
     """
     ext_map: dict[str, Extractor] = {}
     members = MemberExtractor(lambda name: ext_map.get(_get_full_suffix(Path(name))))
@@ -245,7 +266,7 @@ def _get_full_suffix(path: Path) -> str:
     """
     Get full suffix including compound extensions
 
-    A file like .env.production tells its type at the start of its name.
+    A file like .env.production tells its type at the start of its name
     """
     name = path.name.lower()
     for compound in COMPOUND_SUFFIXES:

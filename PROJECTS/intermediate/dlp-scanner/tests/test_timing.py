@@ -1,6 +1,14 @@
 """
 ©AngelaMos | 2026
 test_timing.py
+
+Test that growth() does not take quadratic work for linear
+
+Tests:
+  A cost that grows with the square stays over the limit after all turns
+
+Connects to:
+  timing.py - the function under test
 """
 
 from tests.timing import LINEAR_LIMIT, growth

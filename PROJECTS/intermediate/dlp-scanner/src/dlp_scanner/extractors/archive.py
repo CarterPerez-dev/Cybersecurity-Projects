@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 archive.py
+
+Reads the files inside ZIP and TAR archives
+
+Lists the members of an archive with a way to read each of them, and
+leaves the reading to MemberExtractor. Whether a TAR file is compressed
+is told by its first bytes and not by its name. Everything that is
+unpacked counts towards the ExpansionLimit of the archive. An encrypted
+member, or one over 50 MB, is reported as not read.
+
+Key exports:
+  ArchiveExtractor - extractor for .zip, .tar, .tar.gz, .tgz, and .tar.bz2
+  CappedReader - counts the bytes of a TAR file as they are unpacked
+
+Connects to:
+  file_scanner.py - creates the extractor
+  members.py - MemberExtractor reads what is listed here
+  limits.py - stops an archive that expands too far
 """
 
 import bz2
@@ -46,7 +63,7 @@ class ArchiveExtractor:
 
     def extract(self, source: Source) -> Iterator[TextChunk]:
         """
-        Extract text from archive members and raise if any were not read
+        Extract text from archive members and raise if any could not be read
         """
         is_zip = source.location.uri.lower().endswith(".zip")
         list_members = _zip_members if is_zip else _tar_members
@@ -75,7 +92,7 @@ def _zip_members(source: Source) -> Iterator[Member]:
     List the files in a ZIP archive with a way to read them
 
     A member that is too large to be read is never decompressed, so it does
-    not count towards the limit.
+    not count towards the limit
     """
     with zipfile.ZipFile(source.file) as archive:
         for info in archive.infolist():

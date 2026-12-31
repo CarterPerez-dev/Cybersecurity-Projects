@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 base.py
+
+What an extractor gets, and what it has to do
+
+A Source is an open file with its location and its expansion limit. It can
+be on disk or in memory, so the same extractor reads a file from a folder
+and one from inside an archive. extract() yields text as it goes, and it
+has to raise if it could not read everything, because a file that ends
+without an error counts as scanned.
+
+Key exports:
+  Source - open file to read, and member() for a file inside it
+  open_source() - opens a file on disk
+  Extractor - protocol with extract() and supported_extensions
+
+Connects to:
+  file_scanner.py - opens files and picks the extractor for each
+  members.py - wraps every member of an archive or mail in a Source
+  limits.py, models.py - ExpansionLimit, Location, and TextChunk
 """
 
 import os
@@ -23,6 +41,7 @@ class Source:
     A file inside an archive or a mail is read from memory and never written
     to disk, where a copy of its content could be left behind. It shares the
     expansion limit of the file it came from, so nesting does not raise it.
+    Only the values of JSON and YAML files count against a limit of their own
     """
     file: BinaryIO
     location: Location

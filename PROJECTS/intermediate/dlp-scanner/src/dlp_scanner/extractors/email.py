@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 email.py
+
+Reads EML and Outlook MSG mails with their attachments
+
+The plain text of a mail can be a mere note that the rest is in HTML, so
+every version of the text is read. All but the first are marked with
+is_other_version, so that a value is reported once. HTML is read without
+its tags and again with them. Of the headers, only From, To, and Subject
+are read, and Cc in EML files. Attachments go to MemberExtractor.
+
+Key exports:
+  EmlExtractor - extractor for .eml, built on the email package of Python
+  MsgExtractor - extractor for .msg, built on extract_msg
+
+Connects to:
+  file_scanner.py - creates both extractors and reads is_other_version
+  members.py - reads attachments and forwarded mails
+  plaintext.py - guess_encoding() for the HTML and RTF of Outlook
 """
 
 import email as email_lib
@@ -92,7 +109,7 @@ class MsgExtractor:
         Parse MSG and extract headers, body text and attachments
 
         The library would turn RTF into plain text if there is none. That takes
-        long and is left out, because the RTF is read as it is.
+        long and is left out, because the RTF is read as it is
         """
         import extract_msg
         from extract_msg.enums import BodyTypes, ErrorBehavior
@@ -139,7 +156,7 @@ def _chunk_versions(
     Yield the headers of a mail with its text, then all other versions of that
 
     Most mails say the same in plain text and in HTML. In some, the plain text
-    is only a note that there is a version in HTML.
+    is only a note that there is a version in HTML
     """
     lines = [f"{name}: {value}" for name, value in headers if value]
     first, *others = [text for text in versions if text.strip()] or [""]
@@ -158,7 +175,7 @@ def _read_html(html: str) -> list[str]:
     The tags put many words of style between a label and its value. They can
     also have values of their own, as in links. No character has a number of
     a hundred digits, and Python raises an error if that is far exceeded, so
-    such numbers are left out with the tags.
+    such numbers are left out with the tags
     """
     return [unescape(MARKUP.sub(" ", html)), html]
 
@@ -179,7 +196,7 @@ def _list_parts(part: Any, in_alternative: bool = False) -> Iterator[tuple[Any, 
     List every part of a mail, and tell if it belongs to the version in HTML
 
     Mail programs nest attachments in different ways, so they can be at any
-    level, also in the middle of that version.
+    level, also in the middle of that version
     """
     kind = part.get_content_type()
 
@@ -233,7 +250,7 @@ def _read_outlook_attachment(attachment: Any) -> bytes:
     """
     Read a file attached to an Outlook mail, or a mail as a file of its own
 
-    An attachment can also be nothing but a link, which has no data.
+    An attachment can also be nothing but a link, which has no data
     """
     try:
         content = attachment.data

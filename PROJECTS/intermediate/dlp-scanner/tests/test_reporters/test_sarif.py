@@ -1,6 +1,19 @@
 """
 ©AngelaMos | 2026
 test_sarif.py
+
+Tests for the SARIF report
+
+They write a result with a finding in a file and one in a database, since
+the two have different kinds of locations, and check the parts of the
+SARIF document one by one.
+
+Tests:
+  SarifReporter - version, tool, rules, levels, locations, and properties
+
+Connects to:
+  sarif.py - SarifReporter
+  models.py - Finding, Location, and ScanResult to report on
 """
 
 import json

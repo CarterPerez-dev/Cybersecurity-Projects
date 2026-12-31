@@ -1,6 +1,23 @@
 """
 ©AngelaMos | 2026
 context.py
+
+Raises the score of a match by what stands around it
+
+A keyword such as "ssn" near a match adds a boost that fades with the
+distance. That is counted in tokens up to the edge of the context window,
+and only the nearest keyword counts, so repeating one does not help. A
+match can also get a fixed boost from another rule that matched something
+else less than 500 characters away.
+
+Key exports:
+  apply_context_boost() - raises the scores of the matches in one text
+  KeywordIndex - distance from a match to its nearest keyword
+
+Connects to:
+  registry.py - calls apply_context_boost() after matching
+  base.py - DetectorMatch
+  constants.py - size of the boosts, the window, and the distance
 """
 
 import re
@@ -36,7 +53,7 @@ class KeywordIndex:
     Tells how far the nearest context keyword is from a match in one text
 
     The distance is counted in tokens. Compact JSON, form data and XML have
-    no spaces, so a token also ends where one of their fields does.
+    no spaces, so a token also ends where one of their fields does
     """
     def __init__(self, text: str) -> None:
         self._text = text
@@ -144,9 +161,9 @@ def _apply_cooccurrence_boost(
     """
     Boost scores when multiple PII types appear near each other
 
-    Only a match that would be reported by itself counts as evidence for
-    its neighbors, and a number still waiting for a keyword stays unreported
-    whatever is beside it.
+    At the default min_confidence, only a match that would be reported by
+    itself counts as evidence for its neighbors, and a number still waiting
+    for a keyword stays unreported whatever is beside it
     """
     witnesses = sorted(
         (m for m in matches if m.score >= DEFAULT_MIN_CONFIDENCE),

@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_db_servers.py
+
+Tests for scans of PostgreSQL, MySQL, and MongoDB
+
+The drivers are replaced by stand-ins, so no test needs a server. The ones
+for SQL read a statement like a server does, and _serve() notes how a scan
+connected. That way quotes, read-only mode, and passwords can be checked.
+
+Tests:
+  DatabaseScanner - names, privileges, column types, samples, and filters
+  display_uri() - a URI without its password
+
+Connects to:
+  db_scanner.py - DatabaseScanner and display_uri()
+  fake_servers.py - the stand-ins
+  cli.py - app, for reports and logs
 """
 
 from collections.abc import Callable
@@ -60,19 +75,28 @@ def _serve(
     Answer both database drivers from the given tables
 
     MySQL lets a client connect without choosing a database. It sees no
-    tables then.
+    tables then
     """
     traffic = Traffic()
 
     def start(quote: str, options: dict[str, Any], visible: Tables) -> FakeServer:
+        """
+        Note the options of a connection and start a server for it
+        """
         traffic.connections.append(options)
         traffic.servers.append(FakeServer(visible, quote, **server_options))
         return traffic.servers[-1]
 
     async def connect_postgres(dsn: str, **options: Any) -> FakePostgres:
+        """
+        Take the place of asyncpg.connect()
+        """
         return FakePostgres(start('"', {"dsn": dsn, **options}, tables))
 
     async def connect_mysql(**options: Any) -> FakeMysql:
+        """
+        Take the place of aiomysql.connect(), and run its init_command
+        """
         server = start("`", options, tables if options["db"] else {})
         if "init_command" in options:
             server.run(options["init_command"])
@@ -195,9 +219,9 @@ class TestNoTables:
     @pytest.fixture
     def server(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """
-        Answer every driver from a database whose only table is staff
+        Answer the SQL drivers from a database whose only table is staff
 
-        The MySQL account has no privilege for that table.
+        The account has no privilege for that table. MongoDB has no collections
         """
         _serve(monkeypatch, STAFF, hidden = {"staff"})
         mongo = FakeMongo({})
@@ -359,6 +383,9 @@ class TestMongo:
         Answer the MongoDB driver from the given collections
         """
         def start(**collections: Any) -> FakeMongo:
+            """
+            Make the driver connect to a server with these collections
+            """
             server = FakeMongo(collections)
             monkeypatch.setattr(pymongo, "AsyncMongoClient", lambda uri: server)
             return server

@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_registry.py
+
+Tests for the scores that the rules give to whole texts
+
+Most of them look at what reaches the default min_confidence. An order
+number or a timestamp must not pass for an SSN, a phone number, or an NPI
+unless a label says so. TestDetectionCost measures time. It may only grow in
+step with the text, even for one that is made to slow a regex down.
+
+Tests:
+  DetectorRegistry - labels, spellings, and other data nearby
+  ALL_RULES - the time of every pattern on repeated input
+
+Connects to:
+  registry.py, constants.py - both of these, and DEFAULT_MIN_CONFIDENCE
+  timing.py - growth()
 """
 
 import random
@@ -206,6 +221,9 @@ class TestCooccurrence:
 class TestDetectionCost:
     def test_cost_grows_with_text_length_not_its_square(self) -> None:
         def table(rows: int) -> str:
+            """
+            Write rows that each hold an email, an SSN, and a phone number
+            """
             rng = random.Random(1)
             return "\n".join(
                 f"{i} | Person {i} | person{i}@corp.org | "
@@ -248,6 +266,9 @@ class TestDetectionCost:
         ending: str,
     ) -> None:
         def scan(length: int) -> None:
+            """
+            Search a hostile text of this length with every rule
+            """
             text = (hostile * length)[: length] + ending
             for rule in ALL_RULES:
                 for _ in rule.pattern.finditer(text):
@@ -258,6 +279,9 @@ class TestDetectionCost:
     @pytest.mark.parametrize("opening", ["MED", "MRN", "api_key", "secret_key"])
     def test_no_rule_backtracks_on_a_long_gap(self, opening: str) -> None:
         def scan(length: int) -> None:
+            """
+            Search a label and a gap of this length with every rule
+            """
             text = opening + " " * length
             for rule in ALL_RULES:
                 for _ in rule.pattern.finditer(text):

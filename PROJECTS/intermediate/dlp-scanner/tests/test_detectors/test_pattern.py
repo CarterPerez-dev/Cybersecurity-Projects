@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_pattern.py
+
+Tests for PatternDetector, its allowlist, and the checksums
+
+One spelling of a number on the allowlist has to cover all the others, so
+555.234.5678 also stands for +1 (555) 234-5678. An empty allowlist becomes
+KNOWN_TEST_VALUES, so a test that wants a match has to use another value.
+
+Tests:
+  Allowlist - spellings, and similar values that are still reported
+  Checksums - cards, IBANs, NHS and DEA numbers, and NPIs
+  PatternDetector - SSNs and emails in short texts
+
+Connects to:
+  pattern.py - PatternDetector
+  registry.py, pii.py - ALL_RULES and PII_RULES
 """
 
 import pytest

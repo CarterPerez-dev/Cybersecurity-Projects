@@ -1,6 +1,22 @@
 """
 ©AngelaMos | 2026
 test_network_scanner.py
+
+Tests for scans of network captures
+
+Nearly every test builds frames, saves them as a capture, and scans it. An
+SSN has to be found even if it is split, sent twice, or compressed. A link
+type that is not supported or a body that cannot be decompressed has to be
+an error, while TLS is skipped without one.
+
+Tests:
+  Streams - directions, reassembly, HTTP messages, and link types
+  Exfiltration - DNS names and encoded payloads, redaction, and settings
+  High entropy - random data, but not TLS, SSH, or text
+
+Connects to:
+  engine.py, captures.py - ScanEngine, and the frames that it scans
+  exfiltration.py, registry.py - a method of each is made to fail
 """
 
 import base64

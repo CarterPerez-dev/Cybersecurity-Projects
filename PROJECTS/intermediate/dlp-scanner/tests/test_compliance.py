@@ -1,6 +1,18 @@
 """
 ©AngelaMos | 2026
 test_compliance.py
+
+Tests for severity levels, frameworks, and remediation advice
+
+Each limit between two levels is checked from both sides. Of the two tables
+only a few entries are looked up, along with a rule that is in neither.
+
+Tests:
+  score_to_severity() - the score at which each level begins
+  get_frameworks_for_rule(), get_remediation_for_rule() - table lookups
+
+Connects to:
+  compliance.py - these functions and DEFAULT_REMEDIATION
 """
 
 from dlp_scanner.compliance import (

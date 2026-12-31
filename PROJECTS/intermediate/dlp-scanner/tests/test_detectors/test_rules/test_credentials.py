@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_credentials.py
+
+Tests for the credential rules
+
+Keys with a fixed prefix are only matched against their pattern. The generic
+rule mostly runs in the registry, because its match has to be the value
+without the label in front. Slashes or padding must not cut that value
+short, and a file path behind a label like secret_key is not a key.
+
+Tests:
+  Patterns - AWS, GitHub PATs, JWT, Stripe, Slack, and private keys
+  CRED_GENERIC_API_KEY - syntaxes, values with slashes, and file paths
+
+Connects to:
+  credentials.py - the patterns
+  registry.py - DetectorRegistry
 """
 
 import pytest

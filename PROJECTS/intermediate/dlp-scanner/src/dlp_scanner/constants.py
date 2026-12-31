@@ -1,6 +1,24 @@
 """
 ©AngelaMos | 2026
 constants.py
+
+Defaults, thresholds, and fixed choices of the scanner
+
+The Literal types list what a setting may be. A score is the base score of
+a rule plus the boosts from here, so a change to a boost or to
+SEVERITY_SCORE_THRESHOLDS moves findings to other levels. The database
+types are those to skip, so that a column of an unknown type is scanned.
+
+Key exports:
+  Severity, OutputFormat, RedactionStyle, ComplianceFramework - choices
+  KNOWN_TEST_VALUES - example values that are not reported by default
+  SCANNABLE_EXTENSIONS - file types that a folder scan reads by default
+
+Connects to:
+  config.py - defaults and choices of the settings
+  detectors/ - boosts, context window, and entropy threshold
+  scanners/, extractors/, limits.py - file types, column types, and sizes
+  reporters/ - severity colors and SARIF levels
 """
 
 from typing import Literal, get_args

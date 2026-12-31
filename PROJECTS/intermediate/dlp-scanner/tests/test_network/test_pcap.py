@@ -1,6 +1,21 @@
 """
 ©AngelaMos | 2026
 test_pcap.py
+
+Tests for reading packets from captures
+
+LINK_LAYERS wraps an IP packet like the supported kinds of interface do, and
+the same packet has to come out every time. A WiFi capture, or one cut off in
+a frame header, has to raise an ExtractionError with the reason. Frames that
+make no sense are skipped, and random ones must not raise anything else.
+
+Tests:
+  read_pcap() - link types, PCAPNG, tunnels, frame numbers, and bad files
+  PacketInfo - default values, and that it is frozen
+
+Connects to:
+  pcap.py, errors.py - read_pcap(), PacketInfo, and ExtractionError
+  captures.py - builds frames and capture files
 """
 
 import random
