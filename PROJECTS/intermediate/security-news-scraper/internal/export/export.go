@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// export.go
+/*
+©AngelaMos | 2026
+export.go
+
+Turns ranked stories into a digest in Markdown or JSON
+
+The headline of a story is that of its newest article, and CVEs on the KEV list
+come first. Other programs read the JSON, so the names of its fields have to
+stay as they are.
+
+Key exports:
+  Markdown, JSON - The digest as text
+  Build, Digest, Entry, CVEEntry - The digest as a value
+
+Connects to:
+  digest.go - calls Markdown or JSON
+  rank.go - has the stories in their order, each with its score
+*/
 
 package export
 

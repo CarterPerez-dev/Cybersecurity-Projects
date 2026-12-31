@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// kev.go
+/*
+©AngelaMos | 2026
+kev.go
+
+Client for the CISA list of vulnerabilities that are already exploited
+
+The list is one file. The client remembers it with its ETag or Last-Modified, so
+watch downloads it again only after a change. An answer without a single CVE is
+an error, because it would clear every KEV flag in the store. The ransomware
+field is a string, Known or Unknown.
+
+Key exports:
+  KEVClient - Fetches the list
+  KEVCatalog, KEVEntry - The listed CVEs, and what the list says about one
+
+Connects to:
+  enrich.go (cmd) - creates the client
+  enrich.go (enrich) - compares the list with every stored CVE
+  http.go (cve) - getJSON sends the request
+*/
 
 package cve
 

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// http.go
+/*
+©AngelaMos | 2026
+http.go
+
+Requests and errors that the three CVE clients share
+
+getJSON makes one request and reads up to 32 MiB. retriable tells cvelist.go
+when another one makes sense: after a broken connection, a 429, a server error,
+or any refusal with a Retry-After. After a timeout, or a complete answer that is
+something else, the next one would be the same.
+
+Key exports:
+  TimedOut - Whether nothing arrived in time
+  NeedsBreak - Whether the source wants a break of more than a minute
+
+Connects to:
+  cvelist.go, kev.go, epss.go - call getJSON
+  enrich.go (enrich) - asks TimedOut and NeedsBreak whether to go on
+  fetch.go - RetryAfter reads the header
+*/
 
 package cve
 
@@ -72,7 +90,6 @@ func retriable(err error) bool {
 	return !TimedOut(err) && !errors.Is(err, context.Canceled) && !errors.Is(err, errTooLarge) && !answeredOtherwise(err)
 }
 
-// A complete answer that is no JSON, or other JSON, will be the same the next time.
 func answeredOtherwise(err error) bool {
 	var syntax *json.SyntaxError
 	var mismatch *json.UnmarshalTypeError

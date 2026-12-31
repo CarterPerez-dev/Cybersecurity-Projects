@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// digest_test.go
+/*
+©AngelaMos | 2026
+digest_test.go
+
+Tests for reading the stories together with their articles and CVEs
+
+Tests:
+  Every article and CVE comes with its own story, and a shared CVE only once
+  A digest is one snapshot while another connection rebuilds the clusters
+  It does not wait for a connection that is writing
+  A story whose last article is older than since is left out
+
+Connects to:
+  store.go - the code under test
+  store_test.go, ai_notes_test.go, cve_test.go (store) - have the helpers
+*/
 
 package store
 

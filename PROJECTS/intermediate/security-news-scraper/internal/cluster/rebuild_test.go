@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// rebuild_test.go
+/*
+©AngelaMos | 2026
+rebuild_test.go
+
+Tests for rebuilding the clusters in a real database
+
+Tests:
+  The clusters of the stored articles are written, each article once
+  A second rebuild replaces the first
+  Old articles are left out, unless they were first fetched a short time ago
+
+Connects to:
+  rebuild.go - the code under test
+  store.go - holds the articles and the clusters
+  cluster_test.go - has the threshold and the window
+*/
 
 package cluster
 

@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// browser.go
+/*
+©AngelaMos | 2026
+browser.go
+
+Opens a story in the default browser
+
+The address comes from a feed, and for other schemes the system could start
+another program, so only http and https are allowed. Variables that are named
+like an API key are left out of the environment of the browser. openURL does not
+wait for the opener, so nobody notices if that fails after it was started.
+
+Connects to:
+  model.go - the o key calls openURL
+  credentials.go - NonSecretEnviron leaves out the keys
+*/
 
 package tui
 

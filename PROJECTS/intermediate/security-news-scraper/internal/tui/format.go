@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// format.go
+/*
+©AngelaMos | 2026
+format.go
+
+Turns scores, times, and long text into what the terminal UI shows
+
+A band is a severity, and it decides the color. CVSS has the usual limits of 9,
+7, and 4. For EPSS, 50 percent counts as critical and 10 percent as high. A story
+with a CVE on the KEV list is always critical. truncate and padRight count
+terminal cells, because a Chinese character takes up two of them.
+
+Connects to:
+  list.go (tui), detail.go, view.go - use the helpers
+  theme.go - gives each band its color
+*/
 
 package tui
 

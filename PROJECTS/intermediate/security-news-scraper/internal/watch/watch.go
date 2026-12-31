@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// watch.go
+/*
+©AngelaMos | 2026
+watch.go
+
+The loop of the watch daemon, which runs one cycle for every tick
+
+It knows nothing about feeds or the store. The cycle, the ticker, and the
+notifier come in through Options, so a test needs no clock and no network. A
+cycle that fails is logged, and the loop goes on. Report.Err is returned last,
+because waiting alerts should go out even if every feed failed.
+
+Key exports:
+  Run, Once - The loop until the context ends, and a single cycle for cron
+  Options, Ticker - What the loop needs, and the clock that a test replaces
+
+Connects to:
+  watch.go (cmd) - calls Run or Once with the real cycle
+  notify.go, report.go - have the Notifier and the Report
+*/
 
 package watch
 

@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// normalize_test.go
+/*
+©AngelaMos | 2026
+normalize_test.go
+
+Tests for canonical addresses, titles, HTML, and unsafe characters
+
+Tests:
+  Links that differ only in tracking, anchor, or a last slash are one address
+  An address without a host is an error
+  Titles that differ only in case and punctuation have one hash
+  HTML becomes text, with a space where an element ends a line or a cell
+  The mark stands only between two digits that markup separates
+  Control and direction characters are removed, and other scripts stay
+  ContentHash still gives the hashes that existing databases hold
+
+Connects to:
+  normalize.go - the code under test
+*/
 
 package normalize
 

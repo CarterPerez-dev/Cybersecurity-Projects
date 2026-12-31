@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// vocabulary.go
+/*
+©AngelaMos | 2026
+vocabulary.go
+
+Sorts the words of a headline into names, everyday words, and filler
+
+classify brings a word into a common form and looks it up in four lists. Numbers
+and single letters are filler. Any other word that no list has counts as a name,
+unless it is in lower case without a digit, so an ordinary word that is missing
+from common_words.txt can join unrelated headlines. An entry with a capital
+letter is found only if the headline writes the word with one, which tells
+Exchange from a crypto exchange.
+
+Connects to:
+  headline.go - readHeadline asks classify about every word
+  common_words.txt, filler_words.txt - everyday words, and filler
+  famous_names.txt, background_names.txt - names that are always in the news
+*/
 
 package cluster
 

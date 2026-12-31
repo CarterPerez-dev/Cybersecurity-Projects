@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// source.go
+/*
+©AngelaMos | 2026
+source.go
+
+Reads and checks the list of news feeds, the built-in one or the user's own
+
+sources.yaml is compiled into the binary, and a file named in sources_path
+replaces it. An unknown key is an error, so a typo in enabled cannot switch a
+feed off unnoticed. Names are unique, because the store tells feeds apart by
+them. The type is checked and stored, but gofeed detects the format by itself.
+
+Key exports:
+  Load, Defaults - The list in a file, and the built-in one
+  Source, Enabled - One feed, and the filter for those that are switched on
+
+Connects to:
+  scrape.go, sources.go, watch.go (cmd) - call Load and Enabled
+  pipeline.go, ingest.go - get the feeds to read as a list of Source
+  sources.yaml - the built-in list
+*/
 
 package source
 

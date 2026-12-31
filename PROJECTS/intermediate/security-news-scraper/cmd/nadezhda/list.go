@@ -1,5 +1,17 @@
-// ©AngelaMos | 2026
-// list.go
+/*
+©AngelaMos | 2026
+list.go
+
+The list command: stored articles, newest first, narrowed down by flags
+
+An article has to meet every flag that is set. One without a publish date is
+sorted and filtered by the time it was fetched, and its date column shows only
+dashes. --limit 0 lists everything.
+
+Connects to:
+  root.go - loadConfig has the path of the database
+  store.go - ListArticles turns the flags into one query
+*/
 
 package main
 

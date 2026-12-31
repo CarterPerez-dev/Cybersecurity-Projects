@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// pipeline.go
+/*
+©AngelaMos | 2026
+pipeline.go
+
+The steps of the pipeline that scrape and watch share
+
+ingestAndCluster reads the feeds and then builds all clusters again. Both
+commands call this one function, so a step that is added here reaches both of
+them. The clusters cover every article that was published or first fetched in
+the last cluster.lookback_hours. Looking up the CVEs is not part of it. Each
+command does that afterwards.
+
+Connects to:
+  scrape.go, watch.go (cmd) - call ingestAndCluster
+  ingest.go - Run reads the feeds and stores their articles
+  rebuild.go - Rebuild groups the stored articles into stories
+*/
 
 package main
 

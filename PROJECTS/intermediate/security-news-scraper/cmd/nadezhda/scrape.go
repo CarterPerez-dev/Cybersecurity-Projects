@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// scrape.go
+/*
+©AngelaMos | 2026
+scrape.go
+
+The scrape command: read the feeds once, cluster the stories, look up their CVEs
+
+The lookups come last and are best effort: their errors are printed and do not
+make the command fail. They have five minutes, which leaves room for the breaks
+that the CVE List may ask for, up to a minute for each of three failed lookups
+in a row. The command fails if it is interrupted or if every feed failed.
+--source reads a single feed, also one that is switched off in the list.
+
+Connects to:
+  pipeline.go - ingestAndCluster does everything before the lookups
+  enrich.go (cmd) - has the clients and prints the failed lookups
+  source.go - Load and Enabled return the feeds
+  fetch.go - New makes the client for the feeds
+  watch.go (cmd) - uses enrichBudget and printSourceProblems as well
+*/
 
 package main
 

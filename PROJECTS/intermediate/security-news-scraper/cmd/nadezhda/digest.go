@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// digest.go
+/*
+©AngelaMos | 2026
+digest.go
+
+The digest command: the ranked stories as Markdown or JSON
+
+The scores depend on the current time, because the recency of a story fades. The
+same store therefore gives other scores an hour later. --since keeps the stories
+whose newest article is recent enough, and --top 0 prints all of them.
+
+Connects to:
+  root.go - loadConfig has the weights and the path of the database
+  store.go - DigestClusters reads the stories with their articles and CVEs
+  rank.go - Rank scores and sorts them
+  export.go - Markdown and JSON turn them into text
+*/
 
 package main
 

@@ -1,5 +1,16 @@
-// ©AngelaMos | 2026
-// mock_test.go
+/*
+©AngelaMos | 2026
+mock_test.go
+
+Tests for the provider that other tests use in place of a real one
+
+Tests:
+  It returns the result and the error that were put in, and counts the calls
+  Without a name it is called mock
+
+Connects to:
+  mock.go - the code under test
+*/
 
 package ai
 

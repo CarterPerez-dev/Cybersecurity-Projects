@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// prompt.go
+/*
+©AngelaMos | 2026
+prompt.go
+
+The question to the model, and the search for JSON in its answer
+
+A model may wrap its JSON in prose or a code fence, so parseResult tries each
+object in braces and takes the first with a summary and at least one angle. A
+brace in the prose that is never closed hides the JSON behind it. The texts are
+cleaned, because they are stored and later printed on a terminal.
+
+Connects to:
+  openai.go, anthropic.go - call buildPrompt and parseResult
+  normalize.go - CleanText removes control characters
+*/
 
 package ai
 

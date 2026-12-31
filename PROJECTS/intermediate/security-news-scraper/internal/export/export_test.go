@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// export_test.go
+/*
+©AngelaMos | 2026
+export_test.go
+
+Tests for the digest that Build makes, and for its two formats
+
+The JSON is read back into the type that wrote it, so these tests do not notice
+a renamed field.
+
+Tests:
+  The newest article gives the headline and the link
+  Outlets are sorted and named once, and CVEs on the KEV list come first
+  top limits the number of stories
+  The JSON is valid, and the Markdown has the title, the outlets, and the CVEs
+
+Connects to:
+  export.go - the code under test
+*/
 
 package export
 

@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// view.go
+/*
+©AngelaMos | 2026
+view.go
+
+The frame of the screens, and the footer with the keys and the messages
+
+View picks the screen that belongs to the state. Below 44 columns or 10 rows it
+only says that the terminal is too small. Next to the keys the footer shows the
+current message or, if there is room, the color legend. severityLegend repeats
+the colors of bandColor in theme.go, so both have to change together.
+
+Connects to:
+  model.go - has the state that is drawn
+  list.go (tui) - listView draws the list
+  keys.go - has the help texts for the footer
+  format.go, theme.go - shorten the messages, and color them
+*/
 
 package tui
 

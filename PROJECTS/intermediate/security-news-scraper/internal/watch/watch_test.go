@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// watch_test.go
+/*
+©AngelaMos | 2026
+watch_test.go
+
+Tests for the loop of the daemon, with a ticker that the test moves by hand
+
+Tests:
+  A cycle runs at the start and after a tick, and cancelling ends the loop
+  A cycle that fails does not stop the daemon
+  Once returns an error if the cycle, every feed, or the webhook failed
+  An interrupted delivery is a clean end
+  Without notable stories the notifier is not called
+  The log names skipped items, waiting stories, and expired alerts
+
+Connects to:
+  watch.go (watch) - the code under test
+*/
 
 package watch
 

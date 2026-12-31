@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// vocabulary_test.go
+/*
+©AngelaMos | 2026
+vocabulary_test.go
+
+Tests for what kind of word classify sees, and for the word lists
+
+The last test reads the lists themselves, so it fails if one list overrules an
+entry of another.
+
+Tests:
+  Names, famous names, places, everyday words, and filler are told apart
+  The forms of a word count as one word, and similar words do not
+  Every entry has the kind of its list
+
+Connects to:
+  vocabulary.go - the code under test
+*/
 
 package cluster
 

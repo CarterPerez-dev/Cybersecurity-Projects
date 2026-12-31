@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// ideate_test.go
+/*
+©AngelaMos | 2026
+ideate_test.go
+
+Tests for AI notes: when a provider is asked, and which story gets the answer
+
+newModel starts a server that answers like a local model and remembers every
+request.
+
+Tests:
+  A second run skips stories that have a note, and --force asks again
+  A note stays with its story, also when a scrape runs while the model thinks
+  --model replaces the configured model
+  AI that is turned off in the config file stays off, and nothing is sent
+  The TUI shows the latest note of a story
+  Without a provider and a terminal, ideate stops with an error
+
+Connects to:
+  ideate.go, tui.go - the code under test
+  harness_test.go - has the lab
+  scrape_test.go - uses newModel as well
+*/
 
 package main
 

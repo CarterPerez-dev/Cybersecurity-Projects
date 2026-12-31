@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// epss.go
+/*
+©AngelaMos | 2026
+epss.go
+
+Client for EPSS, the chance that a CVE is exploited within 30 days
+
+EPSS answers with at most 100 scores unless a request asks for more, and a list
+of CVEs over 2,000 characters, about 130 IDs, always gets none. Neither is an
+error, so a larger batch would lose scores unnoticed. The numbers arrive as
+strings, and a CVE without a score is left out. An empty list of scores counts
+only with status-code 200 in the body, because an error can bring one as well.
+
+Key exports:
+  EPSSClient, EPSSScore - The client, and a chance with its percentile
+  EPSSBatchSize - The most CVEs for one request
+
+Connects to:
+  enrich.go (cmd) - creates the client
+  enrich.go (enrich) - splits the CVEs into batches and calls Fetch
+  http.go (cve) - getJSON sends the request
+*/
 
 package cve
 

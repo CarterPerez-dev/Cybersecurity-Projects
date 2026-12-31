@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// alerts_test.go
+/*
+©AngelaMos | 2026
+alerts_test.go
+
+Tests for which stories watch sends to the webhook, and how often
+
+Every test runs whole watch cycles against feeds and a webhook of its own. The
+webhook can refuse requests, and passHours makes the stored news older.
+
+Tests:
+  A refused alert and a story beyond the cap wait for a later cycle
+  A waiting alert expires together with its story, and the log says so once
+  A story is sent once, and once more when CISA lists one of its CVEs
+  What was fetched since watch first ran with a webhook is new, however old it is
+  Without a webhook, stories are only counted
+  watch --once fails if an alert was not delivered or every feed failed
+  The log names what failed, but never the address of the webhook
+
+Connects to:
+  watch.go (cmd) - the code under test
+  harness_test.go - has the feeds, the webhook, and passHours
+*/
 
 package main
 

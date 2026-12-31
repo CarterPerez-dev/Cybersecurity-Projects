@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// rebuild.go
+/*
+©AngelaMos | 2026
+rebuild.go
+
+Builds all clusters again from the articles in the store
+
+Each run starts from nothing and replaces the clusters of the last one. If it is
+interrupted, those stay. An article counts if it was published or first fetched
+no earlier than sinceUnix, and one without a publish date goes by its fetch
+time.
+
+Key exports:
+  Rebuild - Groups the stored articles again
+  Stats - The number of clusters, of those with several outlets, and the largest
+
+Connects to:
+  pipeline.go - calls Rebuild once the feeds are read
+  cluster.go - Compute does the grouping
+  store.go - ClusterCandidates and ReplaceClusters read and write
+*/
 
 package cluster
 

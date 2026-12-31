@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// cve_test.go
+/*
+©AngelaMos | 2026
+cve_test.go
+
+Tests for the lookup queues, the CVE columns, and the lists of articles
+
+Tests:
+  A CVE is due if it was never looked up or its answer is too old
+  The record that was looked up the longest ago comes first, failed or not
+  CVEs of a failed EPSS batch come after all the others
+  An answer clears the mark of a failed lookup
+  The record, KEV, and EPSS keep each other's data
+  Articles are filtered by KEV, score, keyword, source, and age
+  The upgrade that added failed lookups loses nothing about a CVE
+
+Connects to:
+  enrichment.go, store.go - the code under test
+  store_test.go, fetch_state_test.go - have openTemp, upgradeFrom, seedSource
+  digest_test.go, watch_test.go (store) - use addCVEs and enrich as well
+*/
 
 package store
 

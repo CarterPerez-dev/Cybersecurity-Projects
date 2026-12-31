@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// theme.go
+/*
+©AngelaMos | 2026
+theme.go
+
+Colors, text styles, and bars of the terminal UI
+
+bandColor gives each severity its color in the list and on the story page. The
+legend in view.go names the same colors a second time, so both have to change
+together.
+
+Key exports:
+  Theme, NewTheme - All text styles, and the helpers for bars and chips
+
+Connects to:
+  model.go - New creates the theme
+  list.go (tui), detail.go, view.go - draw with it
+  format.go - has the bands and clamp01
+*/
 
 package tui
 

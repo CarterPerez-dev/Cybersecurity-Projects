@@ -1,5 +1,18 @@
-// ©AngelaMos | 2026
-// extract.go
+/*
+©AngelaMos | 2026
+extract.go
+
+Finds the CVE IDs in the text of an article
+
+StripHTML marks the places where only markup separates two digits. If an ID
+could already end there, nobody can tell whether the next digit belongs to it,
+so Extract drops it, as it does with more than seven digits after the year. A
+missing CVE is better than a wrong one.
+
+Connects to:
+  ingest.go - feedItem calls Extract with the title, summary, and body
+  normalize.go - StripHTML sets the mark, and WithoutEdges takes it out
+*/
 
 package cve
 

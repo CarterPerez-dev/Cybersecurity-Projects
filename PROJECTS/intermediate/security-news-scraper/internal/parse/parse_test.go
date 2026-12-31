@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// parse_test.go
+/*
+©AngelaMos | 2026
+parse_test.go
+
+Tests for reading feeds, and for answers that are no feed
+
+testdata/feeds has a captured file of each default source, with three items.
+
+Tests:
+  Every source gives titles, links, and dates, and some give the full text
+  Titles and dates are exact
+  Entities are decoded, and control characters are removed
+  An error message or a web page is an error, and a feed without items is not
+
+Connects to:
+  parse.go - the code under test
+*/
 
 package parse
 

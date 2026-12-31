@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// anthropic.go
+/*
+©AngelaMos | 2026
+anthropic.go
+
+Client for the Messages API of Anthropic
+
+Anthropic needs a client of its own, because its API differs from that of
+OpenAI: the key is in x-api-key, the system prompt is a field of its own,
+max_tokens is required, and the text comes in blocks. A refusal becomes
+ErrRefused, which ideate counts apart from the failures.
+
+Connects to:
+  provider.go - Factory creates it
+  prompt.go - buildPrompt writes the question, parseResult reads the answer
+  http.go (ai) - postJSON sends the request
+*/
 
 package ai
 

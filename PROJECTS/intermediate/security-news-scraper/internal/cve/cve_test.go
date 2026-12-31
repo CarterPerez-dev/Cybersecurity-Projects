@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// cve_test.go
+/*
+©AngelaMos | 2026
+cve_test.go
+
+Tests for finding CVE IDs, for KEV and EPSS, and for when a client asks again
+
+timedService answers from a list of replies, and synctest moves the clock, so a
+break of a minute takes no time.
+
+Tests:
+  An ID is found once, and dropped if nobody can tell where it ends
+  An unchanged KEV list is downloaded once, and one without CVEs is an error
+  EPSS scores are read from strings, and a message in their place is an error
+  A 503 or an answer that breaks off is asked again, a timeout is not
+  A break is kept up to a minute, and beyond that NeedsBreak is true
+  A lookup ends with its context, and nobody waits for the rest of an error page
+
+Connects to:
+  extract.go, kev.go, epss.go, cvelist.go, http.go (cve) - the code under test
+*/
 
 package cve
 

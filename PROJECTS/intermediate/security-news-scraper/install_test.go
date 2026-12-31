@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// install_test.go
+/*
+©AngelaMos | 2026
+install_test.go
+
+Tests for install.sh on a machine that is made of stand-ins
+
+newMachine gives each test a home with a blank in its name and a PATH with a few
+real tools and scripts in place of git, Go, curl, sudo and the package managers.
+One of them hands out a release that the test has packed. So nothing is
+downloaded or installed, and nobody becomes root.
+
+Tests:
+  A release that matches its checksum is installed, and a damaged one is not
+  Without a release nadezhda is built, with a Go for this build if yours is no use
+  A run that fails or is stopped leaves nothing behind, and an old copy stays
+  The PATH goes into the file that the shell of the user reads
+  Folders of somebody else are named, with the command that gives them back
+  An option that cannot be used, and --help, change nothing
+
+Connects to:
+  install.sh - the script under test
+*/
 
 package nadezhda
 

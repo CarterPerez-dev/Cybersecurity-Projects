@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// watch.go
+/*
+©AngelaMos | 2026
+watch.go
+
+The watch command: the scrape pipeline on a timer, with alerts for new stories
+
+The loop itself is in internal/watch and knows nothing about feeds or the store.
+This file builds one cycle for it: read and cluster the news, look up the CVEs,
+pick the stories that deserve an alert, and queue them in the store. A story is
+new if it was fetched since watch first ran with a webhook, whatever its publish
+time says. markSent runs after the webhook has accepted a message, so a crash in
+between repeats an alert instead of losing it. Without a webhook, stories are
+only counted.
+
+Connects to:
+  pipeline.go, enrich.go (cmd), scrape.go - have the first half of a cycle
+  watch.go (watch) - Run and Once drive the cycle
+  notify.go - WebhookNotifier posts the alerts
+  watch.go (store) - keeps the start time and the state of each alert
+  rank.go - scores the new stories
+*/
 
 package main
 

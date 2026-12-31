@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// source_test.go
+/*
+©AngelaMos | 2026
+source_test.go
+
+Tests for the built-in feeds, and for what a feed list may contain
+
+TestEmbeddedDefaultsParse knows the seven built-in feeds by name, so it does not
+notice a new one in sources.yaml that has no weight or is switched off.
+
+Tests:
+  The built-in feeds are all there and switched on, with a weight up to 1
+  A list in a file replaces the built-in one
+  A missing file is an error that names its path, and an empty one fails too
+  A misspelled key, the type html, a word as URL, and a double name are errors
+  Enabled returns only the feeds that are switched on
+
+Connects to:
+  source.go - the code under test
+  sources.yaml - has the built-in feeds
+*/
 
 package source
 

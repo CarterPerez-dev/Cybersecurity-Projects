@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// headline_test.go
+/*
+©AngelaMos | 2026
+headline_test.go
+
+Tests for which headlines match, each pair with the reason in its name
+
+A pair that is grouped wrongly belongs in one of the two tables first. Once the
+test fails, change the word lists or the rule, and then run stories_test.go to
+see whether a real story got lost.
+
+Tests:
+  Pairs that tell one story, and pairs that do not
+  A roundup or a headline about several vendors ties no stories together
+  A story stays together however many outlets report it
+  Only the first 100 words of a title are compared
+
+Connects to:
+  headline.go, vocabulary.go - the code under test
+  cluster_test.go - has compute and findCluster
+*/
 
 package cluster
 

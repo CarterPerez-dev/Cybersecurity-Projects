@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// rank_test.go
+/*
+©AngelaMos | 2026
+rank_test.go
+
+Tests for the score, the order of the stories, and the watchlist
+
+Tests:
+  A fresh story about an exploited CVE beats an old and quiet one
+  Recency halves with every half-life
+  Velocity needs two outlets, and a follow-up by the same one adds nothing
+  A watchlist term matches where a word starts, and never half a number
+  A term does not match across two headlines
+
+Connects to:
+  rank.go - the code under test
+  config.go - Default has the weights
+*/
 
 package rank
 

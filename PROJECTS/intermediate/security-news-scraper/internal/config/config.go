@@ -1,5 +1,26 @@
-// ©AngelaMos | 2026
-// config.go
+/*
+©AngelaMos | 2026
+config.go
+
+All settings with their defaults, and the config file that changes them
+
+Load puts the file on top of the settings it gets, so a file holds only what
+differs. An unknown key is an error, and so is a number that cannot work. The
+ranking weights are the exception, because nobody checks them: their defaults
+add up to 1 and keep a score between 0 and 1, and other weights may not. The
+default model of Qwen has to be the one that ollama.compose.yml pulls and that
+wizard.go names. No test compares them.
+
+Key exports:
+  Config - All settings, with a struct for each section of the file
+  Default, Load - The settings without a config file, and with one
+  MinWatchInterval - The shortest interval that watch accepts
+
+Connects to:
+  root.go - loadConfig calls Default and Load
+  ingest.go, rank.go, provider.go - read their settings from it
+  watch.go (cmd) - checks --interval against MinWatchInterval
+*/
 
 package config
 

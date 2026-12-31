@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// ingest_test.go
+/*
+©AngelaMos | 2026
+ingest_test.go
+
+Tests for reading feeds from a local server into a real store
+
+serveOnce answers 304 after one download, serveInTurn has a document per run.
+
+Tests:
+  A second run stores nothing twice, and an unchanged feed is not downloaded
+  A feed that could not be stored, or has a new address, is read in full
+  Nothing is stored after an interrupt or once the time of a source is up
+  Items without a link are counted, and a bad source stops no other
+  Bulletins on one page are separate articles, together or one at a time
+  A date in the future becomes the fetch time, and markup changes no CVE ID
+
+Connects to:
+  ingest.go - the code under test
+  fetch.go, parse.go, normalize.go, extract.go, store.go - take part as well
+*/
 
 package ingest
 

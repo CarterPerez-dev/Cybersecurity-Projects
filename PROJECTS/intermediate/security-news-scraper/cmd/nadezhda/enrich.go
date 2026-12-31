@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// enrich.go
+/*
+©AngelaMos | 2026
+enrich.go
+
+The enrich command, and the CVE clients that scrape and watch use as well
+
+enrich has no overall time limit, while scrape and watch stop their lookups
+after five minutes. buildEnrichClients gives all clients one transport that puts
+the configured User-Agent on every request. printFailedLookups says for the CVE
+List and for EPSS how many CVEs still wait and why, so a source that refuses
+everything does not look like a quiet day.
+
+Connects to:
+  root.go - loadConfig has the timeout, the User-Agent, and the cache times
+  enrich.go (enrich) - Run does the lookups
+  cvelist.go, kev.go, epss.go - have the clients
+  scrape.go, watch.go (cmd) - call buildEnrichClients and printFailedLookups
+*/
 
 package main
 

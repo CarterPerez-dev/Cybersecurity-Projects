@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// model.go
+/*
+©AngelaMos | 2026
+model.go
+
+State of the terminal UI, and what keys, data, and answers do to it
+
+The stories are read once at the start, so what a scrape adds in the meantime
+shows up after a restart. Spinner ticks are dropped when nothing is loading and
+no model is thinking. Each tick asks for the next one, and an idle UI would
+otherwise wake up ten times a second.
+
+Key exports:
+  Run - Shows the UI until the user quits
+  Model, New - The bubbletea model
+  Data, Loader - The stories, and the function that reads them
+  Ideator - Asks for ideas about one story, nil if AI is not set up
+
+Connects to:
+  tui.go - calls Run with both functions
+  view.go, list.go (tui), detail.go - draw the model
+  keys.go, browser.go - have the keys, and open the selected story
+*/
 
 package tui
 

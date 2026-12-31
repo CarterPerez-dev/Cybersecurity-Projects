@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// cluster_test.go
+/*
+©AngelaMos | 2026
+cluster_test.go
+
+Tests for which articles Compute puts into one cluster
+
+The threshold is the default from config.go, so a new default is tested as well.
+
+Tests:
+  The same title joins two outlets, but not two articles of one outlet
+  CVEs join articles if they are more than half of what each of them names
+  A bulletin with many CVEs does not tie two stories together
+  Names and everyday words bring their points, and the threshold is exact
+  The time window separates, and a third article can link two others
+  The earliest article gives the key, and an ended context stops the run
+
+Connects to:
+  cluster.go, headline.go - the code under test
+  headline_test.go, rebuild_test.go, stories_test.go - use its helpers or limits
+*/
 
 package cluster
 

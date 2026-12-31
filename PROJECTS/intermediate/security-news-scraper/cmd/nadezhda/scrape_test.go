@@ -1,5 +1,24 @@
-// ©AngelaMos | 2026
-// scrape_test.go
+/*
+©AngelaMos | 2026
+scrape_test.go
+
+Tests for scrape, and for the commands that show or refresh what it stored
+
+Tests:
+  scrape fails if it is interrupted or every feed failed, but not for one feed
+  An interrupted scrape keeps the last clusters and says how far it came
+  scrape, enrich, and watch say which lookups failed, why, and what still waits
+  A story that two outlets carry is one cluster
+  A bulletin that names several CVEs keeps the stories about them apart
+  A feed is cut to its newest 1,000 items, and undated items go by fetch time
+  A KEV listing and an EPSS score do not wait for a new CVE record
+  Every request for feeds and CVEs has the configured User-Agent
+  Control characters from outside never reach the terminal
+
+Connects to:
+  scrape.go, enrich.go (cmd), cve.go, list.go (cmd), digest.go - under test
+  harness_test.go, ideate_test.go - have the lab and the model
+*/
 
 package main
 

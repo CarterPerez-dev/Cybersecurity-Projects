@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// format_test.go
+/*
+©AngelaMos | 2026
+format_test.go
+
+Tests for severity bands, number formats, ages, and text widths
+
+Tests:
+  CVSS and EPSS bands change exactly at their limits
+  A CVE on the KEV list makes its story critical
+  Scores and ages have one format, and a missing value is a dash
+  truncate and padRight count terminal cells, also with Chinese characters
+  outletColor changes with the number of outlets
+
+Connects to:
+  format.go - the code under test
+  list.go (tui) - has outletColor
+  model_test.go - uses ptr as well
+*/
 
 package tui
 

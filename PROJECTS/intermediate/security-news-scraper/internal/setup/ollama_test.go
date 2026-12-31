@@ -1,5 +1,22 @@
-// ©AngelaMos | 2026
-// ollama_test.go
+/*
+©AngelaMos | 2026
+ollama_test.go
+
+Tests for finding Ollama, and for the compose file that starts it
+
+runningOllama stands in for Ollama on a free port, and setPorts tells
+DetectOllama where to look. closedPort is a port where nothing listens.
+
+Tests:
+  DetectOllama prefers the container over a normal installation
+  The default port is the same here, in config.go, and in the compose file
+  WriteCompose writes the embedded file unchanged
+
+Connects to:
+  ollama.go, ollama.compose.yml - the code under test
+  config.go - has the default address of the local model
+  wizard_test.go - uses runningOllama, setPorts, and closedPort as well
+*/
 
 package setup
 

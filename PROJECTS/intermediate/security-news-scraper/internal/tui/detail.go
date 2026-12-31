@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// detail.go
+/*
+©AngelaMos | 2026
+detail.go
+
+Draws the page of one story: its outlets, its CVEs, and the AI ideas
+
+The newest article comes first. CVEs on the KEV list come before the others, and
+after that the higher CVSS score decides. A CVE whose details could not be read
+is drawn with the few values that came with the story.
+
+Connects to:
+  model.go - puts the text into the viewport that scrolls it
+  format.go - turns scores and times into text
+  theme.go - has the styles and the bars
+  list.go (tui) - headlineOf gives the page its title
+*/
 
 package tui
 

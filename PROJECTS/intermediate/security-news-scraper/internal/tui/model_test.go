@@ -1,5 +1,25 @@
-// ©AngelaMos | 2026
-// model_test.go
+/*
+©AngelaMos | 2026
+model_test.go
+
+Tests for the terminal UI, driven by messages instead of a terminal
+
+step sends one message to Update, and screen returns the drawn text without its
+colors.
+
+Tests:
+  Loading ends in the list or the error page, and enter and esc change the page
+  The cursor stops at both ends, and the visible rows follow it
+  ? lists exactly the keys that do something
+  The list of keys fits every terminal from 44x10 up
+  Wide headlines and errors of several lines do not break the layout
+  o opens the newest article, and only an http or https address
+  i asks for ideas on the story page only, and shows them or the error
+
+Connects to:
+  model.go, view.go, list.go (tui), browser.go - the code under test
+  format_test.go - has ptr
+*/
 
 package tui
 

@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// enrich_test.go
+/*
+©AngelaMos | 2026
+enrich_test.go
+
+Tests for what a run asks the sources, what it stores, and when it gives up
+
+newSources serves all three sources locally, and a test can take each one down.
+
+Tests:
+  A CVE gets its record, its KEV entry, and its EPSS score
+  The KEV list applies to every stored CVE, and a failed download ends the run
+  A failed or missing answer erases nothing that is stored
+  A source that is down or wants a long break is soon left alone
+  Every CVE gets its turn, even if others always fail or the run is short
+  A write that the store refuses ends the run
+
+Connects to:
+  enrich.go (enrich), enrichment.go - the code under test
+  cvelist.go, kev.go, epss.go - the real clients take part
+*/
 
 package enrich
 

@@ -1,5 +1,20 @@
-// ©AngelaMos | 2026
-// headline.go
+/*
+©AngelaMos | 2026
+headline.go
+
+Decides whether two headlines tell the same story
+
+As a rule, the names in both have to agree, and the words they share have to
+bring enough points: 4 for a name, 1 for most other words. For a headline that
+lists several names or reads like a roundup the rule is stricter, because it
+could tie unrelated stories together. The answer depends on nothing but the two
+headlines, so more news never splits a cluster. 01-CONCEPTS.md has the whole
+rule with its reasons and examples.
+
+Connects to:
+  vocabulary.go - classify says what kind of word it is
+  cluster.go - Compute reads every headline once and compares them in pairs
+*/
 
 package cluster
 

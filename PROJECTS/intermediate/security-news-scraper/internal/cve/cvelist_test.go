@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// cvelist_test.go
+/*
+©AngelaMos | 2026
+cvelist_test.go
+
+Tests for reading a CVE record
+
+The record of Log4Shell is a real one. Its vendor gave no CVSS score, so the
+10.0 has to come from the container that CISA added.
+
+Tests:
+  Log4Shell has its score, weakness, description, and dates
+  A missing record is no error, and the record of another CVE is one
+  The newest CVSS version wins, whatever container it is in
+  CVSS 2 has no critical severity
+  The address of a record has a folder for every thousand numbers
+
+Connects to:
+  cvelist.go - the code under test
+  cve_test.go (cve) - has jsonServer, and the tests for breaks and retries
+*/
 
 package cve
 

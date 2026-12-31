@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// harness_test.go
+/*
+©AngelaMos | 2026
+harness_test.go
+
+Helpers that run the real commands without the internet
+
+newLab gives a test its own home directory, database, config file, and feed
+server. It also replaces http.DefaultTransport: the CVE List, CISA, and EPSS
+give the answers that the test prepared, and a request to any other host than
+this machine is an error. Commands run as plain functions, so set changes the
+variable of a flag for one test and no flag is parsed. passHours moves the
+stored times into the past, so no test has to wait.
+
+Connects to:
+  alerts_test.go, ideate_test.go, root_test.go, scrape_test.go - use the lab
+*/
 
 package main
 

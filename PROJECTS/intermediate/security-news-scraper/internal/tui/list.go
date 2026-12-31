@@ -1,5 +1,19 @@
-// ©AngelaMos | 2026
-// list.go
+/*
+©AngelaMos | 2026
+list.go
+
+Draws the list of stories, one row for each
+
+A row shows the rank, the headline, the score, up to six dots for the outlets,
+and a KEV chip or the highest CVSS score. The headline is that of the newest
+article, as in the digest, and it gets the width that the other columns leave.
+
+Connects to:
+  view.go - View calls listView, and footer draws the keys
+  model.go - opens the article that headlineArticle picks
+  detail.go - uses headlineOf as the title of its page
+  format.go, theme.go - have the texts and the colors
+*/
 
 package tui
 

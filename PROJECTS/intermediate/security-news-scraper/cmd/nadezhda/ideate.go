@@ -1,5 +1,23 @@
-// ©AngelaMos | 2026
-// ideate.go
+/*
+©AngelaMos | 2026
+ideate.go
+
+The ideate command: content ideas for the top stories from an AI provider
+
+AI is off until somebody sets up a provider. On a terminal, ideate then starts
+the setup wizard, and in a script it stops with an error. A story that has a
+note from this provider is skipped unless --force is set, so a second run asks
+only about new ones. The note goes to the last stored article of its story,
+because every scrape builds new clusters. --top 0 asks about every story.
+
+Connects to:
+  tui.go - calls saveNote for the ideas that it got
+  wizard.go - Run sets up a provider
+  credentials.go - Load tells whether one was ever saved
+  provider.go - Factory and RequestFromCluster prepare the question
+  rank.go - puts the stories in order
+  ai_notes.go - InsertAINote stores the note
+*/
 
 package main
 

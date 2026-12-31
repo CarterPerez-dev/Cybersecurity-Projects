@@ -1,5 +1,21 @@
-// ©AngelaMos | 2026
-// fetch_state_test.go
+/*
+©AngelaMos | 2026
+fetch_state_test.go
+
+Tests for what the store remembers about the last request to a feed
+
+seedSource adds one feed and serves other tests of the package as well.
+
+Tests:
+  A new source has no state, and a saved one comes back unchanged
+  An upgrade forgets every ETag once, so the next scrape reads each feed in full
+  InsertArticle stores the hash of the title
+
+Connects to:
+  store.go, 0009_forget_feed_validators.sql - the code under test
+  store_test.go - has openTemp and upgradeFrom, and uses seedSource
+  cve_test.go (store) - uses seedSource
+*/
 
 package store
 
