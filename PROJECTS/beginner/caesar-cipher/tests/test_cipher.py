@@ -10,7 +10,7 @@ Tests:
   encrypt/decrypt roundtrip fidelity
   key validation and edge cases (zero key, negative key, alphabet wrapping)
   custom alphabets: letter order, case, validation, and cracking
-  crack() generating all 26 shifts and locating the correct one
+  crack() generating all 26 shifts, the correct one among them
 
 Connects to:
   cipher.py - the class under test

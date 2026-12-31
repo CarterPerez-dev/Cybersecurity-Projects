@@ -11,7 +11,7 @@ table with the best match underneath.
 
 Rich draws the labels and the table, but it reads square brackets as
 markup and drops control characters, so the text itself is only ever
-printed by write_output() or wrapped in Text.
+printed by write_output() or wrapped in Text, which keeps the brackets.
 
 Errors go to stderr, except for a broken pipe. That only means a reader
 such as head stopped early, so it is raised again for Typer, which ends
@@ -21,7 +21,7 @@ Key exports:
   app - Typer application, registered as the caesar-cipher CLI entry point
 
 Connects to:
-  cipher.py - instantiates CaesarCipher for all three commands
+  cipher.py - instantiates CaesarCipher to encrypt and decrypt, calls its static crack()
   analyzer.py - crack command uses FrequencyAnalyzer to count letters and rank candidates
   constants.py - imports MIN_KEY, MAX_KEY, MIN_RELIABLE_LETTERS, PREVIEW_LENGTH
   utils.py - imports read_input, write_output

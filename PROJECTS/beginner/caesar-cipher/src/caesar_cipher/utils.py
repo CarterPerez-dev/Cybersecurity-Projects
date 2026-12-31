@@ -7,8 +7,9 @@ Input/output helpers shared across CLI commands
 Handles the three sources of input (positional argument, file, or stdin)
 and routes output to either stdout or a file. Text is always read and
 written as UTF-8 bytes, because Python's own text streams change line
-endings on Windows and may use another encoding there. stdout gains a
-final newline only when the text does not already end with one.
+endings on Windows and may use another encoding there, and read_text()
+changes them on every system. stdout gains a final newline only when the
+text does not already end with one.
 
 Connects to:
   main.py - imports read_input, write_output
