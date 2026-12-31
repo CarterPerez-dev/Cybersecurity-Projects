@@ -166,6 +166,25 @@
   white-space: pre-wrap;
 }
 
+.reload {
+  padding: $space-2-5 $space-4;
+  font-family: $font-mono;
+  font-size: $font-size-xs;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: $bone;
+  background: $ink-700;
+  border: 1px solid $line;
+  @include transition-fast;
+
+  @include hover {
+    color: $thermal;
+    background: $ink-600;
+    border-color: $line-strong;
+  }
+}
+
 .loading {
   display: flex;
   align-items: center;
