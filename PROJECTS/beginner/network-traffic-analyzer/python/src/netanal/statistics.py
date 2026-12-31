@@ -8,7 +8,8 @@ StatisticsCollector is called from a background consumer thread while
 the capture engine enqueues packets. All internal state is protected by
 a single threading.Lock. The timestamps of the packets divide a session into
 bandwidth intervals, for a live capture as well as for a pcap file. A silence
-of any length becomes two samples of zero, one at each end.
+adds at most two samples of zero, one at each end, however long it lasts, or
+three if the session begins with it.
 
 Key exports:
   StatisticsCollector - Thread-safe accumulator that builds CaptureStatistics from PacketInfo
@@ -174,7 +175,8 @@ class StatisticsCollector:
 
     def get_statistics(self) -> CaptureStatistics:
         """
-        Get current capture statistics snapshot (thread-safe)
+        Get current capture statistics (thread-safe), in which the endpoints and
+        conversations keep counting
         """
         with self._lock:
             return CaptureStatistics(

@@ -1,3 +1,20 @@
+/*
+protocolStats.cpp
+
+Implements Stats: the counting, the table rows, the bandwidth and the exports
+
+Applications are counted by payload bytes and everything else by whole
+frames, so the percentages in the application table do not add up to 100.
+update_bandwidth() samples a live capture by the clock, sample_arrivals()
+samples a pcap file by the timestamps of its packets. The graph is drawn from
+a smoothed bandwidth, the exports hold the measured one. They also hold every
+host, while the screen only shows the top ten.
+
+Connects to:
+  protocolStats.hpp - declares Stats and what a snapshot holds
+  main.cpp - has the tables rebuilt and starts the exports
+*/
+
 #include "../../include/stats/protocolStats.hpp"
 #include <algorithm>
 #include <arpa/inet.h>
@@ -15,7 +32,6 @@
 namespace {
 constexpr double SAMPLE_INTERVAL = 1.0;
 
-/* as text 10.0.0.10 comes before 10.0.0.9, so addresses are compared by their bytes, IPv4 before IPv6 */
 using AddressKey = std::pair<bool, std::array<uint8_t, sizeof(in6_addr)>>;
 
 AddressKey address_key(const std::string &address) {
@@ -50,7 +66,6 @@ void check_export_path(const std::string &filename) {
 	namespace fs = std::filesystem;
 	std::error_code error;
 
-	/* opening a named pipe waits for its reader, who takes the closing for the end of the results */
 	if (fs::is_fifo(filename, error)) {
 		return;
 	}
@@ -62,19 +77,6 @@ void check_export_path(const std::string &filename) {
 }
 
 Stats::Stats() : last_tick(std::chrono::steady_clock::now()) {}
-/**
- * @brief Aggregates a newly captured packet.
- *
- * Updates:
- *  - Total packet/byte counters
- *  - Transport protocol stats
- *  - Application protocol stats
- *  - IP-level statistics
- *  - Communication pairs
- *
- * Must be called only from capture thread.
- * Protected by mutex.
- */
 void Stats::add_packet(const Packet &packet) {
 	std::lock_guard<std::mutex> lock(mtx);
 
@@ -157,15 +159,6 @@ const char *app_to_str(ApplicationProtocol p) {
 	}
 }
 
-/**
- * @brief Rebuilds transport protocol snapshot table.
- *
- * Sorts protocols by packet count (descending).
- * Calculates percentage relative to total traffic.
- *
- * Called periodically by UI update thread.
- */
-
 void Stats::update_transport_stats() {
 	std::lock_guard<std::mutex> lock(mtx);
 	snapshot.transport_rows.clear();
@@ -181,12 +174,6 @@ void Stats::update_transport_stats() {
 	}
 }
 
-/**
- * @brief Rebuilds application protocol snapshot.
- *
- * Sorted by packet count.
- * Percent calculated relative to total bytes.
- */
 void Stats::update_application_stats() {
 	std::lock_guard<std::mutex> lock(mtx);
 	std::vector<std::pair<ApplicationProtocol, protocolStats>> apps(application_map.begin(), application_map.end());
@@ -204,14 +191,6 @@ void Stats::update_application_stats() {
 	}
 }
 
-/**
- * @brief Generates snapshot for top IP addresses.
- *
- * @param limit Maximum number of IPs to display.
- *
- * Sorted by --sort and --order. Hosts with equal traffic are in the order of their addresses,
- * otherwise they would change places from one refresh to the next.
- */
 void Stats::update_ip_stats(size_t limit) {
 	std::lock_guard<std::mutex> lock(mtx);
 	snapshot.rows.clear();
@@ -239,14 +218,6 @@ void Stats::update_ip_stats(size_t limit) {
 								 "RX: " + std::to_string(s.packets_received), std::to_string(s.bytes())});
 	}
 }
-
-/**
- * @brief Builds snapshot of top communication pairs.
- *
- * @param limit Maximum number of pairs to include.
- *
- * Sorted by total bytes transferred.
- */
 
 void Stats::update_pairs(size_t limit) {
 	std::lock_guard<std::mutex> lock(mtx);
@@ -287,15 +258,6 @@ void Stats::update_packets() {
 	}
 }
 
-/**
- * @brief Samples the bandwidth of a live capture (bytes/sec).
- *
- * Uses:
- *   - Bytes since the last sample
- *   - Time elapsed on the steady clock
- *
- * Called regularly by the UI update thread, takes a sample once a second.
- */
 void Stats::update_bandwidth() {
 	std::lock_guard<std::mutex> lock(mtx);
 	using namespace std::chrono;
@@ -319,14 +281,6 @@ void Stats::add_arrival(double time) {
 	arrivals.push_back({.time = time, .bytes = 0});
 }
 
-/**
- * @brief Samples the bandwidth of a capture file, called after its last packet.
- *
- * A file is read much faster than it was captured, so the clock says nothing here. The seconds
- * are counted from the earliest packet, which can be anywhere in the file: a merged file is not
- * always in the order of time. The silence between two packets becomes a single sample of zero,
- * however long it was: timestamps come from the file and can be years apart.
- */
 void Stats::sample_arrivals() {
 	std::lock_guard<std::mutex> lock(mtx);
 	if (arrivals.empty()) {
@@ -353,8 +307,6 @@ void Stats::sample_arrivals() {
 	}
 	record_bandwidth({.timestamp = interval_end, .bytes_per_sec = interval_bytes / SAMPLE_INTERVAL});
 
-	/* the file ends inside the last second, so that one only says how much traffic there was at least. This can
-	   be the maximum, but it must not look like a drop */
 	auto &history = snapshot.bandwidth_history;
 	if (history.size() > 1) {
 		const BandwidthPoint &last_whole_second = history[history.size() - 2];
@@ -363,7 +315,6 @@ void Stats::sample_arrivals() {
 	}
 }
 
-/* exponential smoothing reduces the noise in the graph, the first sample has no past to be averaged with */
 void Stats::record_bandwidth(BandwidthPoint measured) {
 	snapshot.bandwidth = measured.bytes_per_sec;
 	snapshot.max_bandwidth = std::max(snapshot.max_bandwidth, snapshot.bandwidth);
@@ -374,17 +325,6 @@ void Stats::record_bandwidth(BandwidthPoint measured) {
 	measured.smoothed = alpha * measured.bytes_per_sec + (1.0 - alpha) * past;
 	history.push_back(measured);
 }
-
-/**
- * @brief Exports current statistics to CSV file.
- *
- * Includes:
- *  - Summary
- *  - Transport protocols
- *  - Application protocols
- *  - IP statistics
- *  - Bandwidth history
- */
 
 void Stats::export_csv(const std::string &filename) {
 	std::lock_guard<std::mutex> lock(mtx);
@@ -434,14 +374,6 @@ void Stats::export_csv(const std::string &filename) {
 
 	close_export(file, filename);
 }
-/**
- * @brief Exports statistics to JSON format.
- *
- * Designed for:
- *  - External processing
- *  - Visualization tools
- *  - Data pipelines
- */
 void Stats::export_json(const std::string &filename) {
 	std::lock_guard<std::mutex> lock(mtx);
 	std::ofstream file = open_export(filename);

@@ -233,6 +233,9 @@ def capture(
     packets_captured: list[PacketInfo] = []
 
     def on_packet(packet: PacketInfo) -> None:
+        """
+        Print a packet with --verbose, and keep it for --output
+        """
         if verbose:
             print_packet(packet)
         if output:
@@ -248,8 +251,6 @@ def capture(
     print_status(f"Starting capture on {engine.interface}...")
     console.print("[dim]Press Ctrl+C to stop[/dim]\n")
 
-    # The report stays inside the block. Programs that start others, such as timeout and
-    # uv, can deliver a signal twice, and the second one would cut the report short
     with GracefulCapture(engine) as cap:
         stats = cap.wait()
 

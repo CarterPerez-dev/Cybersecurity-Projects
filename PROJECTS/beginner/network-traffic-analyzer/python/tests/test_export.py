@@ -6,7 +6,8 @@ Tests for reading an export back, and for files that cannot be written or read
 
 Tests:
   TestExportErrors - every function raises ExportError and names the file
-  TestLoadFromJson - what was exported is what is loaded, and nothing is left out silently
+  TestLoadFromJson - what was exported is what is loaded, and a known part that cannot be
+    rebuilt is an error
 
 Connects to:
   export.py - imports the functions under test
@@ -190,7 +191,7 @@ class TestLoadFromJson:
     )
     def test_unexpected_content_is_an_error(self, tmp_path, content):
         """
-        Verify a file is refused instead of loaded without the parts that make no sense
+        Verify a file is refused as a whole if a known part of it cannot be rebuilt
         """
         path = tmp_path / "out.json"
         path.write_text(content)

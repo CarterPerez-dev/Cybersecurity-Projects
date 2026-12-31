@@ -1,3 +1,20 @@
+/*
+filter.cpp
+
+Turns the values of -f into one BPF expression
+
+A single lowercase word in front of the first colon is a key. Anything else
+is a BPF expression, such as "host 2001:db8::1". Unknown keys and empty
+values throw, because a filter that is ignored would let all traffic through.
+Values of the same key are alternatives, everything else has to match as
+well. The names in SERVICES stand for ports, any other protocol name is
+handed to BPF as it is.
+
+Connects to:
+  filter.hpp - filter and filter_type
+  main.cpp - calls parse() for every -f, then get_bpf_filter()
+*/
+
 #include "../../include/cli/filter.hpp"
 #include <algorithm>
 #include <array>
@@ -59,7 +76,6 @@ std::string to_bpf(const filter &f) {
 	}
 }
 
-/* "and" and "or" have the same precedence in BPF, so every part needs its own parentheses */
 std::string join(const std::vector<std::string> &parts, const std::string &word) {
 	if (parts.size() == 1) {
 		return parts.front();
@@ -75,7 +91,6 @@ std::string join(const std::vector<std::string> &parts, const std::string &word)
 }
 } // namespace
 
-/* without a single word in front of the first ':', as in "ether host 02:00:00:00:00:01", it is a BPF expression */
 filter parse(const std::string &str) {
 	const auto pos = str.find(':');
 	const std::string key = str.substr(0, pos);
@@ -95,11 +110,6 @@ filter parse(const std::string &str) {
 	return {.type = known->second, .val = value};
 }
 
-/**
- * Filters with the same key are alternatives, everything else has to match as well.
- *
- * The BPF expressions stay in front: "vlan" makes the rest of the filter look behind the VLAN tag.
- */
 std::string get_bpf_filter(const std::vector<filter> &f) {
 	std::map<filter_type, std::vector<std::string>> alternatives;
 	std::vector<std::string> conditions;

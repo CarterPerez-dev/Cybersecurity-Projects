@@ -71,6 +71,9 @@ def send():
         receiver.bind(("127.0.0.1", PORT))
 
         def to_local_port(sizes, pause = 0.0):
+            """
+            Send one datagram of each size, with a pause after each
+            """
             for size in sizes:
                 sender.sendto(b"x" * size, ("127.0.0.1", PORT))
                 time.sleep(pause)
@@ -137,6 +140,9 @@ def knock_until_captured(process, send, size):
     captured = threading.Event()
 
     def knock():
+        """
+        Send a datagram every 50 milliseconds until one was captured
+        """
         while not captured.wait(0.05):
             send([size])
             sent.append(size)

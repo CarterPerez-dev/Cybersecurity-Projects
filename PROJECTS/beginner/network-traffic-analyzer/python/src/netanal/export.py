@@ -5,10 +5,12 @@ export.py
 Export capture data to CSV and JSON formats
 
 Serializes CaptureStatistics and PacketInfo to disk. JSON export is
-selective — ExportOptions flags control whether packets, endpoints, and
-conversations are included. Separate CSV helpers write endpoint stats and
+selective: ExportOptions flags control whether statistics, packets, endpoints,
+and conversations are included. Separate CSV helpers write endpoint stats and
 protocol summaries as standalone files. load_from_json() reconstructs
-everything that a JSON export contains, and refuses a file it cannot read in full.
+everything that a JSON export contains, and refuses a file that is not a JSON
+object or has a known part it cannot rebuild. A part that is missing or has an
+unknown name is no error, so the output of analyze --json loads as (None, []).
 
 Key exports:
   statistics_to_dict() - Converts CaptureStatistics to a JSON-serializable dict
@@ -17,7 +19,7 @@ Key exports:
   export_to_csv() - Writes packet rows to a CSV file
   export_endpoints_csv() - Writes per-endpoint stats to a CSV file
   export_protocol_summary_csv() - Writes protocol distribution to a CSV file
-  check_export_path() - Finds out whether a file can be written without creating or changing it
+  check_export_path() - Finds out whether a file can be written, and leaves everything as it was
   load_from_json() - Reads a JSON export and reconstructs CaptureStatistics and packets
 
 Connects to:
@@ -66,7 +68,6 @@ def check_export_path(filepath: Path) -> None:
     """
     Raise ExportError if a file cannot be written, and leave everything as it was
     """
-    # Opening a named pipe waits for its reader, who takes the closing for the end
     if filepath.is_fifo():
         return
 

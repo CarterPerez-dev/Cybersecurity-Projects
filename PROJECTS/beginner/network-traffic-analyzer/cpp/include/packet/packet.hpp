@@ -1,3 +1,23 @@
+/*
+packet.hpp
+
+Packet struct and the enums for IP versions and protocols
+
+Every frame that can be read becomes one Packet for the statistics. The
+constructor looks at the payload to name the application protocol, but it
+does not keep the payload: those bytes belong to libpcap and are only valid
+until the callback for the frame returns.
+
+Key exports:
+  Packet - Addresses, ports, protocols and lengths of one frame
+  TransportProtocol, ApplicationProtocol - UNKNOWN stands for all the others
+
+Connects to:
+  packet.cpp - implements get_application_protocol()
+  pcapCapture.cpp - builds the packets
+  protocolStats.hpp - Stats counts them and keeps the newest ones
+*/
+
 #ifndef PACKET_HPP
 #define PACKET_HPP
 #include <cstdint>
@@ -34,9 +54,7 @@ struct Packet {
 	IPVersion ip_version;
 	TransportProtocol transport_protocol;
 	ApplicationProtocol application_protocol;
-	// src address
 	std::string src;
-	// dest address
 	std::string dst;
 	uint16_t src_port;
 	uint16_t dst_port;
@@ -44,7 +62,6 @@ struct Packet {
 	uint32_t total_len;
 	uint32_t payload_len;
 
-	/* payload holds the captured part of the payload_len bytes and is only valid during the call */
 	Packet(IPVersion version, TransportProtocol protocol, std::string src, std::string dst, uint16_t src_port,
 		   uint16_t dst_port, uint32_t total_len, uint32_t payload_len, std::span<const uint8_t> payload)
 		: ip_version(version), transport_protocol(protocol), src(std::move(src)), dst(std::move(dst)),
@@ -55,4 +72,4 @@ struct Packet {
   private:
 	ApplicationProtocol get_application_protocol(std::span<const uint8_t> payload) const;
 };
-#endif // PACKET_HPP
+#endif

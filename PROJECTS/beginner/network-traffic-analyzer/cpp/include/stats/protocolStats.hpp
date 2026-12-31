@@ -1,3 +1,26 @@
+/*
+protocolStats.hpp
+
+Declares Stats, which counts packets and prepares the tables for the screen
+
+In a live capture, one thread adds packets while another one rebuilds the
+tables and takes a copy with get_snapshot(). A mutex keeps them apart, but not
+in set_packets_limit() and set_ip_order(), so call those two before the
+capture starts. add_arrival() is only for pcap files. It comes before the
+add_packet() of the same frame, and sample_arrivals() after the last one.
+
+Key exports:
+  Stats - Counters per protocol, host and pair, the bandwidth and the exports
+  StatsSnapshot - Copy of the totals, the table rows and the bandwidth
+  SortField, SortOrder - How the top IP addresses are sorted
+  check_export_path() - Throws if a file cannot be written, and changes nothing
+
+Connects to:
+  packet.hpp - Packet and the protocol enums
+  pcapCapture.cpp - adds packets and counts skipped and dropped ones
+  main.cpp, view.cpp - take the snapshots and draw them
+*/
+
 #ifndef PROTOCOLSTATS_HPP
 #define PROTOCOLSTATS_HPP
 
@@ -37,10 +60,8 @@ struct IPStats {
 };
 
 struct BandwidthPoint {
-	/* seconds since 1970, on the clock of the capture */
 	double timestamp;
 	double bytes_per_sec;
-	/* what the graph shows, the exports hold the measured value */
 	double smoothed = 0.0;
 };
 
@@ -53,31 +74,16 @@ struct StatsSnapshot {
 
 	uint64_t total_p = 0, total_b = 0;
 	uint64_t skipped = 0;
-	// packets that arrived faster than they were read, unknown for a pcap file
 	std::optional<uint64_t> dropped;
-	// bandwidth
 	std::vector<BandwidthPoint> bandwidth_history;
 	double bandwidth = 0;
 	double max_bandwidth = 0;
 };
 
-/**
- * @brief Thread-safe statistics engine.
- *
- * Responsible for:
- *  - Aggregating packet statistics
- *  - Maintaining protocol distributions
- *  - Tracking IP traffic
- *  - Calculating bandwidth
- *  - Providing snapshot for UI rendering
- *
- * All write operations are protected by mutex.
- */
 class Stats {
   private:
 	std::mutex mtx;
 
-	/* live captures are sampled by the clock, capture files by the timestamps of their packets */
 	uint64_t last_b = 0;
 	std::chrono::steady_clock::time_point last_tick;
 	struct Arrival {
@@ -117,7 +123,6 @@ class Stats {
 		return snapshot;
 	}
 	void update_bandwidth();
-	/* for capture files only, add_packet() assigns its bytes to the arrival that was added last */
 	void add_arrival(double time);
 	void sample_arrivals();
 
@@ -143,7 +148,6 @@ class Stats {
 	Stats();
 };
 
-/* throws if a file cannot be written, and neither changes it nor leaves a new one behind */
 void check_export_path(const std::string &filename);
 
-#endif // PROTOCOLSTATS_HPP
+#endif

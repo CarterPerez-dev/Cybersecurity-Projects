@@ -6,9 +6,10 @@ BPF filter builder for kernel-level packet filtering
 
 Provides a fluent FilterBuilder that assembles Berkeley Packet Filter
 expressions from typed method calls rather than raw strings. All inputs
-are validated before being added. The build() method joins accumulated
-expressions with a logical AND or OR operator. BPF gives both operators the
-same precedence, so whatever can contain one is added in parentheses.
+are validated before being added, except for the expressions of raw(). The
+build() method joins accumulated expressions with a logical AND or OR
+operator. BPF gives both operators the same precedence, so whatever can
+contain one is added in parentheses.
 
 Key exports:
   FilterBuilder - Fluent builder for BPF filter strings with input validation
@@ -19,7 +20,7 @@ Key exports:
 
 Connects to:
   models.py - imports Protocol for the BPF mapping
-  constants.py - imports PortRange for validation bounds, Ports for DNS filter
+  constants.py - imports PortRange for validation bounds, Ports for DNS, HTTP, and HTTPS filters
   exceptions.py - raises ValidationError for ports, IPs, networks, and protocols that cannot be filtered, CaptureError without libpcap
   capture.py - calls validate_bpf_filter() before it opens the capture socket
 """
@@ -81,7 +82,7 @@ def _validate_ip_address(ip_address: str) -> None:
 
 def _normalize_network(network: str) -> str:
     """
-    Get a network in the only notation BPF accepts, without host bits or a netmask
+    Get a network in a notation that BPF accepts, without host bits or a netmask
     """
     try:
         normalized = ipaddress.ip_network(network, strict = False)

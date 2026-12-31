@@ -2,7 +2,7 @@
 ⒸAngelaMos | 2026
 test_models.py
 
-Basic happy path tests for data models
+Tests for the data models
 
 Covers Protocol enum values, PacketInfo field storage and optional field
 defaults, CaptureConfig defaults, custom and impossible values, EndpointStats
@@ -19,7 +19,7 @@ Tests:
 
 Connects to:
   exceptions.py - imports ValidationError
-  models.py - all symbols imported and tested here
+  models.py - imports all models but ConversationStats and ExportOptions
 """
 
 import pytest

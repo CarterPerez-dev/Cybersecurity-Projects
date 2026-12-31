@@ -6,8 +6,9 @@ Matplotlib chart generation for network traffic analysis
 
 Generates PNG charts from CaptureStatistics. The Agg backend is forced
 at import time so charts work without a display. Protocol colors come
-from ProtocolColors.HEX to stay consistent with Rich console colors.
-All chart functions return a Figure so the caller controls save timing.
+from ProtocolColors.HEX, a palette that only partly matches the colors of
+the Rich console. All chart functions return a Figure so the caller controls
+save timing.
 
 Key exports:
   create_protocol_pie_chart() - Pie chart of packet count by protocol

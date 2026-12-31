@@ -1,3 +1,17 @@
+/*
+packet.cpp
+
+Names the application protocol of a packet
+
+A TCP payload that starts with GET, POST, HEAD, PUT or HTTP is HTTP on any
+port, and one that starts like a TLS handshake is HTTPS on any port but 53.
+What the payload does not show is taken from the port numbers, mostly from
+the lower one, because that is usually the well-known port of the server.
+
+Connects to:
+  packet.hpp - the constructor of Packet calls get_application_protocol()
+*/
+
 #include "../../include/packet/packet.hpp"
 #include <cstring>
 

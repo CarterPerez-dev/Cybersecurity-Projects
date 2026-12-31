@@ -1,3 +1,21 @@
+/*
+IP.cpp
+
+Parses IPv4 and IPv6 headers and the TCP or UDP header behind them
+
+The sender can write anything into the length fields, so nothing is read
+beyond the captured bytes and no length counts for more than was on the wire.
+An IP length of 0 is normal for a large packet that the network card has not
+split yet, and the length on the wire takes its place. IPv6 extension headers
+are skipped. A later fragment has no transport header, so all of it is
+payload. read_header() copies each header, because a packet can start at an
+address that is not aligned for the struct.
+
+Connects to:
+  IP.hpp - declares the classes
+  pcapCapture.cpp - creates one of them for every IP packet
+*/
+
 #include "../../include/packet/IP.hpp"
 
 #include <algorithm>
@@ -15,7 +33,6 @@
 namespace {
 constexpr std::size_t IPV6_EXTENSION_UNIT = 8;
 
-/* the header is copied because a captured packet can start at any address, aligned or not */
 template <typename Header> std::optional<Header> read_header(std::span<const uint8_t> data) {
 	if (data.size() < sizeof(Header)) {
 		return std::nullopt;
@@ -65,7 +82,6 @@ bool is_ipv6_extension(uint8_t number) {
 void IP_class::parse_transport(const Segment &segment) {
 	protocol = to_transport_protocol(segment.protocol);
 
-	/* only the first fragment starts with a transport header, the others are payload throughout */
 	if (segment.later_fragment) {
 		payload_len = static_cast<uint32_t>(segment.length);
 		return;
@@ -104,7 +120,6 @@ void IP_class::handle_udp(Segment segment) {
 	src_port = ntohs(header->source);
 	dest_port = ntohs(header->dest);
 
-	/* in the first fragment this is the length of the whole datagram, not of the fragment */
 	segment.length = std::min<std::size_t>(segment.length, ntohs(header->len));
 	set_payload(segment, sizeof(udphdr));
 }
@@ -117,7 +132,6 @@ void IP_class::set_payload(const Segment &segment, std::size_t header_len) {
 	payload = limit(skip(segment.captured, header_len), payload_len);
 }
 
-/*** Ipv4 ***/
 IPv4::IPv4(std::span<const uint8_t> data, std::size_t wire_len) {
 	const auto header = read_header<ip>(data);
 	if (!header || header->ip_v != IPVERSION || static_cast<std::size_t>(header->ip_hl) * 4U < sizeof(ip)) {
@@ -127,7 +141,6 @@ IPv4::IPv4(std::span<const uint8_t> data, std::size_t wire_len) {
 	src = to_text(AF_INET, header->ip_src);
 	dst = to_text(AF_INET, header->ip_dst);
 
-	/* a length of 0 means that the network card fills it in when it splits the packet for sending */
 	const std::size_t total_len =
 		header->ip_len == 0 ? wire_len : std::min<std::size_t>(ntohs(header->ip_len), wire_len);
 	const std::size_t header_len = std::min(static_cast<std::size_t>(header->ip_hl) * 4U, total_len);
@@ -139,7 +152,6 @@ IPv4::IPv4(std::span<const uint8_t> data, std::size_t wire_len) {
 	});
 }
 
-/*** Ipv6 ***/
 IPv6::IPv6(std::span<const uint8_t> data, std::size_t wire_len) {
 	const auto header = read_header<ip6_hdr>(data);
 	if (!header || ip_version(header->ip6_vfc) != IP_VERSION_6) {

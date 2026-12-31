@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# install.sh
+#
+# Builds the analyzer in this folder, after installing a compiler, the
+# libraries and just with the package manager
+#
+# A problem of the package manager does not end the run, because what is there
+# may be enough. A build that fails is tried once more with the folders of the
+# system only: a cmake or a compiler that comes first in the PATH can fail where
+# the packages work.
+
 set -euo pipefail
 
 if [ -z "${HOME:-}" ]; then
